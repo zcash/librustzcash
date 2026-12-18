@@ -4,8 +4,41 @@
 //! for the Zcash main and test networks, as well types for representing ZEC amounts and value
 //! balances.
 //!
+//! ## Scope
+//!
+//! This crate provides constants and types that other Zcash crates share:
+//!
+//! - the consensus parameters for each network ([`consensus`]): network upgrades,
+//!   activation heights, consensus branch IDs, block heights, and the target block
+//!   spacing;
+//! - the amount types [`value::Zatoshis`] and [`value::ZatBalance`], with their bounds;
+//! - the memo types ([`memo`]);
+//! - the transaction identifier [`TxId`];
+//! - the value pool identifiers [`PoolType`] and [`ShieldedPool`];
+//! - transaction version constants and SLIP 44 coin types ([`constants`]);
+//! - the shielded action limits of [ZIP 218] ([`zip218`]);
+//! - the parameters for [ZIP 318] pool migrations ([`zip318`]).
+//!
+//! None of these items needs a cryptographic dependency.
+//!
+//! The following belong in other crates:
+//!
+//! - transaction types and block types: `zcash_primitives`;
+//! - key types: `zcash_keys`;
+//! - address types: `zcash_address` and `zcash_keys`;
+//! - the string-encoding prefixes for addresses: `zcash_address::constants`;
+//! - the string-encoding prefixes for keys: `zcash_keys::constants`;
+//! - every cryptographic operation.
+//!
+//! Most crates in this workspace depend on this crate. Among the crates of this
+//! workspace, this crate depends on `zcash_encoding` only. This crate depends on no
+//! payment protocol crate (`zcash_transparent`, `sapling-crypto`, or `orchard`).
+//!
+//! [ZIP 218]: https://zips.z.cash/zip-0218
+//! [ZIP 318]: https://zips.z.cash/zip-0318
+//!
 #![cfg_attr(feature = "std", doc = "## Feature flags")]
-#![cfg_attr(feature = "std", doc = document_features::document_features!())]
+#![cfg_attr(feature = "document-features", doc = document_features::document_features!())]
 //!
 
 #![no_std]
@@ -28,6 +61,7 @@ pub mod constants;
 pub mod local_consensus;
 pub mod memo;
 pub mod value;
+pub mod zip218;
 pub mod zip318;
 
 mod txid;

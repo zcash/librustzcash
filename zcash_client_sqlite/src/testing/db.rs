@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::time::Duration;
 use std::{
     collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
 use uuid::Uuid;
@@ -28,7 +29,7 @@ use zcash_client_backend::{
         error::{LockError, RewindError},
         scanning::{ScanPriority, ScanRange},
         testing::{DataStoreFactory, Reset, TestState},
-        wallet::{ConfirmationsPolicy, TargetHeight, input_selection::LockFilter},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight, input_selection::LockFilter},
         *,
     },
     wallet::{LockOwner, Note, NoteId, OutputRef, ReceivedNote, WalletTransparentOutput},
@@ -53,16 +54,26 @@ use crate::{
 };
 
 #[cfg(feature = "transparent-inputs")]
+use transparent::bundle::pq::bonsai;
+
+#[cfg(feature = "transparent-inputs")]
 use {
     crate::TransparentAddressMetadata,
-    ::transparent::{
-        address::TransparentAddress,
-        bundle::OutPoint,
-        keys::{NonHardenedChildIndex, TransparentKeyScope},
-    },
+    ::transparent::{address::TransparentAddress, bundle::OutPoint},
+    zcash_address::unified::PqP2shReceiver,
     zcash_client_backend::fees::StandardFeeRule,
-    zcash_keys::keys::transparent::gap_limits::GapLimits,
+    zcash_keys::{
+        address::TransparentReceiver,
+        keys::transparent::{
+            NonHardenedChildIndex, TransparentKeyScope,
+            gap_limits::GapLimits,
+            pq::{PqKeyIndex, PqKeyOrigin},
+        },
+    },
 };
+
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::transparent::zip48;
 
 /// Tuesday, 25 February 2025 00:00:00Z (the day the clock code was added).
 const TEST_EPOCH_SECONDS_OFFSET: Duration = Duration::from_secs(1740441600);
@@ -200,6 +211,9 @@ unsafe fn run_sqlite3<S: AsRef<OsStr>>(db_path: S, command: &str) {
 /// A [`DataStoreFactory`] that builds fresh in-memory [`TestDb`] wallets, optionally migrated only
 /// to a given set of migrations rather than all of them.
 ///
+/// A wallet with every migration applied is a copy of a database that the factory migrates once
+/// for each network in the test process, because a full migration costs far more than a copy.
+///
 /// Tests that exercise reopening or multiple independent connections can opt into file-backed
 /// storage with [`Self::file_backed`].
 #[derive(Default)]
@@ -209,6 +223,15 @@ pub struct TestDbFactory {
 }
 
 impl TestDbFactory {
+    /// Constructs a factory that applies only the given migration targets and their dependencies.
+    #[cfg(all(test, feature = "transparent-inputs"))]
+    pub(crate) fn for_migrations(target_migrations: Vec<Uuid>) -> Self {
+        Self {
+            target_migrations: Some(target_migrations),
+            ..Self::default()
+        }
+    }
+
     /// Constructs a factory for tests that require a database file.
     pub fn file_backed() -> Self {
         Self {
@@ -216,6 +239,88 @@ impl TestDbFactory {
             file_backed: true,
         }
     }
+
+    /// Applies the migrations of this factory to `db_data`: the target migrations and their
+    /// dependencies when the factory has targets, and otherwise every migration.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `db_data`: the wallet database to migrate.
+    ///
+    /// Outputs: None. A migration failure panics, because it makes the test setup invalid.
+    ///
+    /// Side effects: writes the schema and the migration records to the database of `db_data`.
+    fn migrate(&self, db_data: &mut WalletDb<Connection, LocalNetwork, FixedClock, ChaChaRng>) {
+        let migrator = WalletMigrator::new();
+        if let Some(migrations) = &self.target_migrations {
+            migrator
+                .init_or_migrate_to(db_data, migrations)
+                .expect("wallet migration succeeds for test setup with target migrations");
+        } else {
+            migrator
+                .init_or_migrate(db_data)
+                .expect("wallet migration succeeds for test setup with default migrations");
+        }
+    }
+}
+
+/// Opens an empty in-memory database connection with the `rarray` table-valued function that the
+/// wallet queries use.
+fn in_memory_connection() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    rusqlite::vtab::array::load_module(&conn).unwrap();
+    conn
+}
+
+/// Returns the serialized image of an empty wallet database with every migration applied.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `network`: the network for the migrations. Some migrations write the activation heights of
+///   the network into view definitions, so each network has its own image.
+///
+/// Outputs: the image of the `main` schema of the migrated database.
+///
+/// Side effects: the first call for each network migrates a database and keeps its image for the
+/// life of the test process. Two concurrent first calls can both migrate; the image of the first
+/// call to finish is kept.
+fn migrated_image(network: LocalNetwork) -> Arc<[u8]> {
+    static IMAGES: OnceLock<Mutex<HashMap<LocalNetwork, Arc<[u8]>>>> = OnceLock::new();
+    let images = IMAGES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(image) = images.lock().unwrap().get(&network) {
+        return Arc::clone(image);
+    }
+    let mut db_data =
+        WalletDb::from_connection(in_memory_connection(), network, test_clock(), test_rng());
+    WalletMigrator::new()
+        .init_or_migrate(&mut db_data)
+        .expect("wallet migration succeeds for the template database");
+    let serialized = db_data.conn.serialize(rusqlite::MAIN_DB).unwrap();
+    let image = Arc::<[u8]>::from(&serialized[..]);
+    Arc::clone(images.lock().unwrap().entry(network).or_insert(image))
+}
+
+/// Opens an in-memory connection to a copy of the empty wallet database with every migration
+/// applied for `network`.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `network`: the network for the migrations.
+///
+/// Outputs: the connection, with foreign key enforcement on, as a migration leaves it.
+///
+/// Side effects: the same as for [`migrated_image`].
+fn migrated_connection(network: LocalNetwork) -> Connection {
+    let image = migrated_image(network);
+    let mut conn = in_memory_connection();
+    conn.deserialize_read_exact(rusqlite::MAIN_DB, &image[..], image.len(), false)
+        .unwrap();
+    // The image holds the schema and the rows, but not this per-connection setting.
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    conn
 }
 
 impl DataStoreFactory for TestDbFactory {
@@ -233,12 +338,21 @@ impl DataStoreFactory for TestDbFactory {
     ) -> Result<Self::DataStore, Self::Error> {
         let (mut db_data, data_file) = if self.file_backed {
             let data_file = NamedTempFile::new().unwrap();
-            let db_data =
+            let mut db_data =
                 WalletDb::for_path(data_file.path(), network, test_clock(), test_rng()).unwrap();
+            self.migrate(&mut db_data);
             (db_data, Some(data_file))
+        } else if self.target_migrations.is_some() {
+            let mut db_data = WalletDb::from_connection(
+                in_memory_connection(),
+                network,
+                test_clock(),
+                test_rng(),
+            );
+            self.migrate(&mut db_data);
+            (db_data, None)
         } else {
-            let conn = Connection::open_in_memory().unwrap();
-            rusqlite::vtab::array::load_module(&conn).unwrap();
+            let conn = migrated_connection(network);
             (
                 WalletDb::from_connection(conn, network, test_clock(), test_rng()),
                 None,
@@ -250,17 +364,6 @@ impl DataStoreFactory for TestDbFactory {
         #[cfg(feature = "transparent-inputs")]
         if let Some(gap_limits) = gap_limits {
             db_data = db_data.with_gap_limits(gap_limits);
-        }
-
-        let migrator = WalletMigrator::new();
-        if let Some(migrations) = &self.target_migrations {
-            migrator
-                .init_or_migrate_to(&mut db_data, migrations)
-                .expect("wallet migration succeeds for test setup with target migrations");
-        } else {
-            migrator
-                .init_or_migrate(&mut db_data)
-                .expect("wallet migration succeeds for test setup with default migrations");
         }
         Ok(TestDb::from_parts(db_data, data_file))
     }
@@ -286,5 +389,91 @@ impl Reset for TestDb {
                 .unwrap(),
         );
         old_db.take_data_file()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use rusqlite::{Connection, types::Value};
+    use zcash_protocol::local_consensus::testing::arb_local_network;
+
+    use super::{in_memory_connection, migrated_connection, test_clock, test_rng};
+    use crate::{WalletDb, wallet::init::WalletMigrator};
+
+    /// The number of networks for which the copy test compares databases. Each case runs two
+    /// full migrations: one for the copied image, and one for the expected database.
+    const COPY_CASES: u32 = 4;
+
+    /// The database settings that the copy test compares.
+    const COMPARED_PRAGMAS: [&str; 3] = ["user_version", "application_id", "foreign_keys"];
+
+    /// Returns the contents of the database of `conn` as text in a fixed order: each schema
+    /// entry, the rows of each table in sorted order, and the values of [`COMPARED_PRAGMAS`].
+    fn database_contents(conn: &Connection) -> Vec<String> {
+        let mut schema = conn
+            .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+            .unwrap();
+        let entries = schema
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut contents = vec![];
+        for (kind, name, sql) in &entries {
+            contents.push(format!("{kind} {name}: {sql:?}"));
+            if kind == "table" {
+                let query = format!("SELECT * FROM \"{name}\"");
+                let mut select = conn.prepare(&query).unwrap();
+                let column_count = select.column_count();
+                let mut rows = select
+                    .query_map([], |row| {
+                        (0..column_count)
+                            .map(|column| row.get::<_, Value>(column))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .unwrap()
+                    .map(|row| format!("{name} row: {:?}", row.unwrap()))
+                    .collect::<Vec<_>>();
+                rows.sort();
+                contents.extend(rows);
+            }
+        }
+        for pragma in COMPARED_PRAGMAS {
+            let query = format!("PRAGMA {pragma}");
+            let value = conn
+                .query_row(&query, [], |row| row.get::<_, i64>(0))
+                .unwrap();
+            contents.push(format!("{pragma} = {value}"));
+        }
+        contents
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(COPY_CASES))]
+
+        #[test]
+        fn a_copied_wallet_database_matches_a_freshly_migrated_database(
+            network in arb_local_network(),
+        ) {
+            let mut exp_db = WalletDb::from_connection(
+                in_memory_connection(),
+                network,
+                test_clock(),
+                test_rng(),
+            );
+            WalletMigrator::new().init_or_migrate(&mut exp_db).unwrap();
+            let exp_contents = database_contents(&exp_db.conn);
+
+            let contents = database_contents(&migrated_connection(network));
+
+            prop_assert_eq!(contents, exp_contents);
+        }
     }
 }

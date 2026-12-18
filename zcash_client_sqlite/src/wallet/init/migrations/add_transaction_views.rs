@@ -287,11 +287,16 @@ mod tests {
         },
         ::transparent::{
             address::Script,
-            bundle::{self as transparent, Authorized, OutPoint, TxIn, TxOut},
-            keys::{IncomingViewingKey, NonHardenedChildIndex},
+            bundle::{Authorized, OutPoint, TxIn, TxOut},
         },
         zcash_client_backend::keys::UnifiedAddressRequest,
-        zcash_keys::{encoding::AddressCodec, keys::ReceiverRequirement::*},
+        zcash_keys::{
+            encoding::AddressCodec,
+            keys::{
+                ReceiverRequirement::*,
+                transparent::{IncomingViewingKey, NonHardenedChildIndex},
+            },
+        },
         zcash_primitives::transaction::{TransactionData, TxVersion},
         zcash_protocol::{
             consensus::{BlockHeight, BranchId},
@@ -417,18 +422,19 @@ mod tests {
             BranchId::Canopy,
             0,
             BlockHeight::from(3),
-            Some(transparent::Bundle {
-                vin: vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vout: vec![TxOut::new(
+            Some(transparent::bundle::Bundle::from_legacy_parts(
+                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
+                vec![TxOut::new(
                     Zatoshis::const_from_u64(1100000000),
                     Script::default(),
                 )],
-                authorization: Authorized,
-            }),
+                Authorized,
+            )),
             None,
             None,
             None,
         )
+        .unwrap()
         .freeze()
         .unwrap();
 

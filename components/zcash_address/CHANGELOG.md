@@ -10,6 +10,111 @@ workspace.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-16
+
+### Added
+- `zcash_address::unified::PqP2shReceivers::is_prefix_of`
+- `zcash_address::unified::testing::arb_unknown_typecode` (behind the `test-dependencies` feature).
+- `zcash_address::ZcashAddress::matches_receiver_on`
+
+### Changed
+- `zcash_address::unified::Encoding::{decode, try_from_items}` now reject a Revision 0 Unified Address, UFVK, or UIVK with data items but no Sapling or Orchard item, returning `zcash_address::unified::ParseError::OnlyTransparent`. An item of an unrecognised typecode no longer satisfies this requirement. `ZcashAddress` parsing reports the address error as `zcash_address::ParseError::Unified`.
+- `zcash_address::unified::testing::arb_shielded_typecode` now generates only the Sapling and Orchard typecodes. Use `arb_unknown_typecode` to generate unrecognised typecodes. `zcash_address::unified::testing::arb_typecodes` now generates only sets that contain a Sapling or Orchard typecode.
+
+### Deprecated
+- `zcash_address::unified::testing::arb_known_shielded_typecode`; use `arb_shielded_typecode`.
+
+## [0.15.0] - 2026-12-14
+
+### Added
+- `zcash_address::unified`:
+  - `PqScheme`, `PqP2shReceiver` and `PqP2shReceivers`
+  - `DataTypecode::PqP2sh`
+  - `Typecode::PQ_P2SH`
+  - `Receiver::PqP2sh`
+  - `Ivk::PqP2sh`
+  - `ParseError::NotPermittedBesidePqP2sh`
+  - `testing::{arb_pq_scheme, arb_pq_p2sh_receiver, arb_pq_p2sh_receivers,
+    arb_r2_pq_p2sh_address}` (behind the `test-dependencies` feature flag)
+
+### Changed
+- Migrated to `zcash_encoding 0.6.0`, `zcash_protocol 0.12.0`.
+- MSRV is now 1.91.
+- In a Unified Address of either revision, and in a Revision 2 Unified
+  Incoming Viewing Key, typecode `0x04` denotes a post-quantum P2SH item, as
+  specified in ZIP 273. A decoded container of these kinds holds a
+  `Receiver::PqP2sh` or an `Ivk::PqP2sh` where it previously held an unknown
+  item of typecode `0x04`. In a Unified Full Viewing Key, and in a Revision 0
+  Unified Incoming Viewing Key, an item of typecode `0x04` is still an unknown
+  item.
+- `zcash_address::unified::Encoding::decode` returns an error for a Unified
+  Address, or a Revision 2 Unified Incoming Viewing Key, that holds an item of
+  typecode `0x04`, in these cases:
+  - `ParseError::InvalidEncoding`, if the data of the item has an invalid
+    length;
+  - `ParseError::NotPermittedBesidePqP2sh`, if the container also holds a
+    P2PKH, P2SH or Sapling item;
+  - `ParseError::OnlyTransparent`, if the container is a Revision 0 Unified
+    Address that holds none of those items and no Orchard receiver.
+
+  `ZcashAddress::try_from_encoded` returns each of these errors inside
+  `zcash_address::ParseError::Unified`.
+- `zcash_address::unified::Encoding::try_from_items` returns
+  `ParseError::NotDefinedInRevision` for a Revision 0 Unified Address that
+  holds an item of typecode `0x04`, and for a Revision 0 Unified Incoming
+  Viewing Key that holds an `Ivk::PqP2sh`. For a Revision 2 Unified Address,
+  or a Revision 2 Unified Incoming Viewing Key, that holds an item of typecode
+  `0x04`, it returns `ParseError::InvalidEncoding` and
+  `ParseError::NotPermittedBesidePqP2sh` in the cases in which
+  `Encoding::decode` returns them.
+- `zcash_address::unified::DataTypecode::is_transparent` returns `true` for
+  `DataTypecode::PqP2sh`. `Encoding::encode` therefore uses the
+  transparent-including (`tu`) prefix for a Revision 2 Unified Address that
+  holds a `Receiver::PqP2sh`.
+- `zcash_address::unified::Address::has_receiver_of_type(PoolType::Transparent)`,
+  and therefore `ZcashAddress::can_receive_as` and
+  `ZcashAddress::is_transparent_only`, count a `Receiver::PqP2sh`.
+
+### Fixed
+- `ZcashAddress::from_str` and `zcash_address::unified::Encoding::decode` now
+  accept all-uppercase Bech32 and Bech32m Sapling, TEX, and Unified (UA, UFVK,
+  UIVK) encodings, treating them as their lowercase form while continuing to
+  reject mixed-case strings.
+- `ZcashAddress::from_str` (for Sapling and TEX addresses) and
+  `zcash_address::unified::Encoding::decode` now reject Bech32 and Bech32m
+  encodings with nonzero or excess (> 4 bits) trailing padding bits, as
+  required by ZIP 173, ZIP 316, and ZIP 320.
+
+## [0.14.1] - 2026-12-07
+
+### Fixed
+- `zcash_address::unified::Encoding::encode` now encodes a Revision 2
+  `unified::Address` that `Encoding::decode` decoded with the prefix of the
+  encoding it was decoded from. Previously, a `tu` address that held no
+  transparent receiver of a type this library recognizes was re-encoded with
+  the `zu` prefix.
+- `zcash_address::unified::Encoding::try_from_items` now constructs a Revision 2
+  `unified::Address` that is encoded with the `tu` prefix if it holds a
+  receiver of a type this library does not recognize. Previously, such an
+  address was encoded with the `zu` prefix unless it also held a P2PKH or P2SH
+  receiver.
+- A Revision 2 `unified::Address` that `Encoding::decode` decodes from a `zu`
+  encoding, and that holds a receiver of a type this library does not
+  recognize, is not equal to the `unified::Address` that
+  `Encoding::try_from_items` constructs from the same items, because the two
+  are encoded with different prefixes. The same holds for a `ZcashAddress`
+  that contains such an address.
+- `zcash_address::unified::Encoding::try_from_items` now interprets an unknown
+  data item or an unknown metadata item that holds a typecode with a defined
+  meaning in the same way that `Encoding::decode` interprets the encoding of
+  the item, and returns an error if the data of such an item is not valid for
+  its typecode. Previously it kept such an item unchanged.
+- `zcash_address::unified::Encoding::try_from_items` now returns
+  `ParseError::InvalidP2shItem` for a Unified Incoming Viewing Key that holds
+  an `Ivk::P2sh` item, or a Unified Full Viewing Key that holds an `Fvk::P2sh`
+  item, whose data is not a valid P2SH viewing key item. Previously it
+  returned a container whose encoding `Encoding::decode` rejected.
+
 ## [0.14.0] - 2026-10-21
 
 ### Added

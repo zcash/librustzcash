@@ -49,6 +49,7 @@ message CompactBlock {
 // is relevant to it (either pays to it or spends from it) via shielded elements. Additionally,
 // it can optionally include the minimum necessary data to detect payments to transparent addresses
 // related to your wallet.
+// It can also include post-quantum (PQ) transparent inputs and outputs.
 message CompactTx {
     // The index of the transaction within the block.
     uint64 index = 1;
@@ -60,10 +61,19 @@ message CompactTx {
     // exclusively a textual representation of a txid.
     bytes txid = 2;
 
-    // The transaction fee: present if server can provide. In the case of a
-    // stateless server and a transaction with transparent inputs, this will be
-    // unset because the calculation requires reference to prior transactions.
-    // If there are no transparent inputs, the fee will be calculable as:
+    // The transaction fee, if the server can provide it.
+    //
+    // For a non-coinbase v7 transaction, the fee is the negated ZIP 248 fee
+    // bundle delta (bundle type 5). If the fee-bundle entry is absent, the
+    // fee is zero. If the fee exceeds uint32's maximum, leave this field at
+    // zero (unreported); do not truncate or wrap it. A coinbase transaction
+    // pays no fee, so its fee is zero even if its fee-bundle delta records
+    // fees collected by the block. Zero also represents an unreported fee;
+    // clients requiring an exact fee can decode the full transaction.
+    //
+    // For earlier versions, a stateless server leaves this unset when the
+    // transaction has transparent inputs. If there are no transparent inputs,
+    // the fee is:
     //    valueBalanceSapling + valueBalanceOrchard + valueBalanceIronwood
     //    + sum(vPubNew) - sum(vPubOld) - sum(tOut)
     uint32 fee = 3;
@@ -81,8 +91,23 @@ message CompactTx {
     // first transaction in any block.
     repeated CompactTxIn vin = 7;
 
-    // A sequence of transparent outputs being created by the transaction.
+    // Legacy transparent outputs (outpoint indices 0 to n - 1).
+    // PQ outputs appear in `pqVout`.
     repeated TxOut vout = 8;
+
+    // PQ transparent inputs of a v7 transaction, in list order.
+    // Included when the request selects `PoolType.PQ_TRANSPARENT` and
+    // `LightdInfo.pqCompactSupport` is true, or in `GetBlock` when that flag
+    // is true. Clients MUST check the flag before treating an empty list as
+    // evidence that the transaction has no PQ inputs.
+    repeated CompactTxIn pqVin = 10;
+
+    // PQ transparent outputs of a v7 transaction, in list order.
+    // Included when the request selects `PoolType.PQ_TRANSPARENT` and
+    // `LightdInfo.pqCompactSupport` is true, or in `GetBlock` when that flag
+    // is true. Clients MUST check the flag before treating an empty list as
+    // evidence that the transaction has no PQ outputs.
+    repeated CompactPqTxOut pqVout = 11;
 }
 
 // A compact representation of a transparent transaction input.
@@ -92,8 +117,8 @@ message CompactTxIn {
     // hex-encoded.
     bytes prevoutTxid = 1;
 
-    // The index of the output being spent in the `vout` array of the
-    // transaction referred to by `prevoutTxid`.
+    // Output index in `prevoutTxid`: `vout` index for `vin`, or
+    // `CompactPqTxOut.index` for `pqVin`.
     uint32 prevoutIndex = 2;
 }
 
@@ -107,6 +132,18 @@ message TxOut {
 
     // The script pubkey that must be satisfied in order to spend this output.
     bytes scriptPubKey = 2;
+}
+
+// A v7 post-quantum (PQ) transparent output (ZIP 273).
+message CompactPqTxOut {
+    uint64 value = 1;       // Output value in zatoshis.
+    uint32 format = 2;      // Output format byte (0 for ZIP 273 format 0).
+    uint32 scheme = 3;      // Signature scheme byte within `format` (1 for Bonsai).
+    bytes commitment = 4;   // Script body commitment bytes (32 bytes for format 0).
+    // Shared outpoint index n + j: n is the count of legacy outputs in the
+    // full creating transaction, even when `CompactTx.vout` is filtered out;
+    // j is this output's zero-based position in `CompactTx.pqVout`.
+    uint32 index = 5;
 }
 
 // A compact representation of a [Sapling Spend](https://zips.z.cash/protocol/protocol.pdf#spendencodingandconsensus).

@@ -10,7 +10,7 @@ use crate::{
     testing::{BlockCache, db::TestDbFactory},
 };
 use zcash_client_backend::data_api::{
-    WalletWrite,
+    WalletRead, WalletWrite,
     anchor_retention::AnchorRetentionInterval,
     chain::{ChainState, error::Error},
     testing::{
@@ -20,8 +20,6 @@ use zcash_client_backend::data_api::{
     },
 };
 
-#[cfg(feature = "transparent-inputs")]
-use rusqlite::named_params;
 use zcash_protocol::{
     consensus::{NetworkUpgrade, Parameters},
     value::Zatoshis,
@@ -32,6 +30,8 @@ use {
     zcash_client_backend::data_api::testing::orchard::OrchardPoolTester,
     zcash_protocol::ShieldedPool,
 };
+#[cfg(feature = "transparent-inputs")]
+use {proptest::test_runner::Config as ProptestConfig, rusqlite::named_params};
 
 pub(crate) trait ShieldedPoolPersistence {
     const TABLES_PREFIX: &'static str;
@@ -46,8 +46,63 @@ impl ShieldedPoolPersistence for OrchardPoolTester {
     const TABLES_PREFIX: &'static str = ORCHARD_TABLES_PREFIX;
 }
 
+pub(crate) fn received_outputs_exclude_outputs_to_outside_recipients<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::received_outputs_exclude_outputs_to_outside_recipients::<T>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 pub(crate) fn send_single_step_proposed_transfer<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::send_single_step_proposed_transfer::<T>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn send_max_to_pq_p2sh_only_address() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::send_max_to_pq_p2sh_only_address(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn proposal_to_pq_p2sh_receiver_survives_encoding() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::proposal_to_pq_p2sh_receiver_survives_encoding(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn pay_p2pkh_and_pq_p2sh_together() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::pay_p2pkh_and_pq_p2sh_together(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn pay_pq_p2sh_only_address() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::pay_pq_p2sh_only_address(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(all(feature = "orchard", feature = "pczt-tests"))]
+pub(crate) fn pczt_pays_pq_p2sh_receiver() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::pczt_pays_pq_p2sh_receiver(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn proposal_to_pq_p2sh_only_address_is_unsupported() {
+    zcash_client_backend::data_api::testing::pool::pq_p2sh::proposal_to_pq_p2sh_only_address_is_unsupported(
         TestDbFactory::default(),
         BlockCache::new(),
     )
@@ -70,6 +125,30 @@ pub(crate) fn create_proposed_transactions_uses_nu7_default_expiry<T: ShieldedPo
 #[cfg(feature = "pczt-tests")]
 pub(crate) fn create_pczt_uses_nu7_default_expiry<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::create_pczt_uses_nu7_default_expiry::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn proposal_fee_is_fixed_at_its_target_height_across_fee_reduction<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::proposal_fee_is_fixed_at_its_target_height_across_fee_reduction::<T>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn dust_threshold_follows_marginal_fee_at_target_height<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::dust_threshold_follows_marginal_fee_at_target_height::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+pub(crate) fn canonical_crossing_fee_follows_marginal_fee_at_target_height() {
+    zcash_client_backend::data_api::testing::pool::canonical_crossing_fee_follows_marginal_fee_at_target_height(
         TestDbFactory::default(),
         BlockCache::new(),
     )
@@ -179,6 +258,14 @@ pub(crate) fn send_max_fails_when_balance_is_consumed_by_fees<T: ShieldedPoolTes
     >(TestDbFactory::default(), BlockCache::new())
 }
 
+// Registered for Orchard only: a Sapling wallet needs about 5,200 notes to exceed the block size.
+#[cfg(feature = "orchard")]
+pub(crate) fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::send_max_exceeding_the_block_size_limit_is_an_error::<
+        T,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
 pub(crate) fn send_max_proposal_fails_when_unconfirmed_funds_present<T: ShieldedPoolTester>() {
     zcash_client_backend::data_api::testing::pool::spend_everything_proposal_fails_when_unconfirmed_funds_present::<T>(
         TestDbFactory::default(),
@@ -247,6 +334,26 @@ pub(crate) fn send_multi_step_proposed_transfer<T: ShieldedPoolTester>() {
                 crate::error::SqliteClientError::ReachedGapLimit(_, bad_index)
                 if bad_index == &expected_bad_index)
         },
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn expired_shielded_funded_tex_transfer_releases_its_ephemeral_address<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::expired_shielded_funded_tex_transfer_releases_its_ephemeral_address::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
     )
 }
 
@@ -359,6 +466,213 @@ pub(crate) fn shield_transparent<T: ShieldedPoolTester>() {
     )
 }
 
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool<T: ShieldedPoolTester>(
+    to_pool: zcash_protocol::ShieldedPool,
+) {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+        to_pool,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_consolidates_source_addresses<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_threshold_and_dust<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_threshold_and_dust::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_counts_locked_and_unconfirmed<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_counts_locked_and_unconfirmed::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_input_cap::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_rejects_foreign_source::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub(crate) fn shield_transparent_to_pool_without_receiver_fails() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_without_receiver_fails(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub(crate) fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<T, _, _>(
+        TestDbFactory::default,
+        BlockCache::new,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_follows_nu8_activation() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_nu8_activation(
+        TestDbFactory::default,
+        BlockCache::new,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_checks_inputs_selected_after_read<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_checks_inputs_selected_after_read::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_checks_everything_against_spent_inputs::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_counts_immature_coinbase<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_counts_immature_coinbase::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_drains_input_cap_across_addresses<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_drains_input_cap_across_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_sums_funds_left_across_addresses<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_sums_funds_left_across_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_one_address_per_transaction<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_one_address_per_transaction::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_from_internal_and_ephemeral_addresses::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_reads_source_list_as_set::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester>(
+    config: ProptestConfig,
+) {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_matches_model::<T, _, _>(
+        TestDbFactory::default,
+        BlockCache::new,
+        config,
+    )
+}
+
+#[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+pub(crate) fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester>(
+    to_pool: zcash_protocol::ShieldedPool,
+) {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_via_pczt::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+        to_pool,
+    )
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_with_custom_fee_rule<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_with_custom_fee_rule::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_ignores_fee_rule_dust<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_ignores_fee_rule_dust::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_refuses_uneconomic_note::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn shield_transparent_to_pool_everything_reports_unselectable_funds<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_everything_reports_unselectable_funds::<
+        T,
+        _,
+        _,
+    >(TestDbFactory::default, BlockCache::new)
+}
+
 // FIXME: This requires fixes to the test framework.
 #[allow(dead_code)]
 pub(crate) fn birthday_in_anchor_shard<T: ShieldedPoolTester>() {
@@ -408,6 +722,23 @@ pub(crate) fn empty_boundary_blocks_are_checkpointed_and_retained<T: ShieldedPoo
         TestDbFactory::default(),
         BlockCache::new(),
         AnchorRetentionInterval::custom(NonZeroU32::new(7).expect("nonzero")),
+    )
+}
+
+/// Runs the below-window retention check at a short interval, so a handful of filler blocks
+/// crosses two boundaries.
+#[cfg(feature = "orchard")]
+pub(crate) fn retained_boundaries_below_window_are_usable_anchors<T: ShieldedPoolTester>(
+    scan_order: zcash_client_backend::data_api::testing::pool::BoundaryScanOrder,
+) {
+    zcash_client_backend::data_api::testing::pool::retained_boundaries_below_window_are_usable_anchors::<
+        T,
+        _,
+    >(
+        TestDbFactory::default(),
+        BlockCache::new(),
+        AnchorRetentionInterval::custom(NonZeroU32::new(7).expect("nonzero")),
+        scan_order,
     )
 }
 
@@ -698,17 +1029,17 @@ pub(crate) fn truncate_to_chain_state_commitment_tree_error<T: ShieldedPoolTeste
     }
 }
 
-/// Regression test: a note-commitment-tree error encountered while storing scanned blocks via
-/// `put_blocks` must surface as [`SqliteClientError::PutBlocksCommitmentTree`], carrying the
-/// affected shielded pool and the range of block heights being added, rather than as the bare
-/// `CommitmentTree` variant.
+/// A note commitment tree conflict encountered while storing scanned blocks via `put_blocks` is a
+/// chain-continuity failure: the batch, or the `from_state` it extends, disagrees with tree state
+/// the wallet already holds, so a sync loop must rewind and re-fetch rather than abort. The
+/// failure is reported at the first block of the batch, and nothing from the batch is persisted.
 ///
-/// The error is forced by scanning a contiguous range of wallet A's blocks but supplying a
+/// The conflict is forced by scanning a contiguous range of wallet A's blocks but supplying a
 /// `from_state` whose frontier was captured from a second wallet that scanned the same number of
 /// blocks with different note values: the chain state has the same tree shape (so it passes
 /// `put_blocks`' sequentiality checks) but conflicting node hashes, so `insert_frontier` inside
 /// `put_blocks` fails.
-pub(crate) fn put_blocks_commitment_tree_error<T: ShieldedPoolTester>() {
+pub(crate) fn put_blocks_commitment_tree_conflict_is_a_continuity_error<T: ShieldedPoolTester>() {
     // Wallet A: scan an initial range of blocks and capture its (consistent) chain state at the
     // last scanned height.
     let mut wallet_a =
@@ -810,19 +1141,21 @@ pub(crate) fn put_blocks_commitment_tree_error<T: ShieldedPoolTester>() {
         &bad_from_state,
         scan_blocks as usize,
     ) {
-        Err(Error::Wallet(SqliteClientError::PutBlocksCommitmentTree {
-            pool,
-            block_range,
-            ..
-        })) => {
-            assert_eq!(pool, T::SHIELDED_PROTOCOL);
-            // `put_blocks` reports the range as `from_state.block_height()..(last_scanned + 1)`,
-            // i.e. starting at the frontier/`from_state` height and ending one past the last
-            // scanned block.
-            assert_eq!(block_range, (from_height - 1)..(from_height + scan_blocks));
+        Err(Error::Scan(err)) if err.is_continuity_error() => {
+            assert_eq!(err.at_height(), from_height);
         }
-        other => panic!("expected PutBlocksCommitmentTree error, got {other:?}"),
+        other => panic!("expected a continuity error, got {other:?}"),
     }
+
+    // Nothing from the rejected batch was persisted.
+    assert_eq!(
+        wallet_a
+            .wallet()
+            .block_max_scanned()
+            .unwrap()
+            .map(|meta| meta.block_height()),
+        Some(from_height - 1)
+    );
 }
 
 pub(crate) fn rewind_to_chain_state_deep<T: ShieldedPoolTester>() {
@@ -846,17 +1179,108 @@ pub(crate) fn rewind_after_non_contiguous_scan<T: ShieldedPoolTester>() {
     )
 }
 
-#[cfg(feature = "expensive-tests")]
-pub(crate) fn stabilized_note_spendable_after_deep_rewind<T: ShieldedPoolTester>() {
-    zcash_client_backend::data_api::testing::pool::stabilized_note_spendable_after_deep_rewind::<T, _>(
+pub(crate) fn b_note_stable_across_rewind_below_birthday<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::b_note_stable_across_rewind_below_birthday::<T, _>(
         TestDbFactory::default(),
         BlockCache::new(),
     )
 }
 
-#[cfg(feature = "expensive-tests")]
-pub(crate) fn newly_discovered_notes_become_stabilized<T: ShieldedPoolTester>() {
-    zcash_client_backend::data_api::testing::pool::newly_discovered_notes_become_stabilized::<T, _>(
+pub(crate) fn completed_shard_note_spendable_across_older_birthday_import<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::completed_shard_note_spendable_across_older_birthday_import::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn open_shard_note_spendable_across_older_birthday_import<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::open_shard_note_spendable_across_older_birthday_import::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn completed_shard_note_spendable_after_rewind_once_window_rescanned<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::completed_shard_note_spendable_after_rewind_once_window_rescanned::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn stabilized_note_rewind_above_shard_end<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::stabilized_note_rewind_above_shard_end::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn stabilized_note_rewind_un_mines_shard_completion<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::stabilized_note_rewind_un_mines_shard_completion::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+pub(crate) fn note_in_recently_completed_shard_spendable_once_confirmed<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::note_in_recently_completed_shard_spendable_once_confirmed::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+pub(crate) fn stabilized_note_spendable_across_small_tip_advance<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::stabilized_note_spendable_across_small_tip_advance::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+pub(crate) fn anchor_is_policy_depth_state_or_absent<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::anchor_is_policy_depth_state_or_absent::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn completed_shard_note_spendable_after_scanning_anchor_window<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::completed_shard_note_spendable_after_scanning_anchor_window::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+pub(crate) fn spendable_balance_agrees_with_note_selection<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::spendable_balance_agrees_with_note_selection::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+pub(crate) fn shard_completeness_derives_from_scan_queue<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::shard_completeness_derives_from_scan_queue::<T, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
+pub(crate) fn open_shard_note_spendable_across_commitment_free_stretch<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::open_shard_note_spendable_across_commitment_free_stretch::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+pub(crate) fn completed_shard_note_spendable_with_unscanned_gap_below_it<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::completed_shard_note_spendable_with_unscanned_gap_below_it::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
+
+pub(crate) fn stabilized_note_settled_height_invalidated_by_reorg<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::stabilized_note_settled_height_invalidated_by_reorg::<T, _>(
         TestDbFactory::default(),
         BlockCache::new(),
     )
@@ -1080,4 +1504,11 @@ pub(crate) fn proposal_records_and_serializes_proposed_version() {
         TestDbFactory::default(),
         BlockCache::new(),
     );
+}
+
+pub(crate) fn reorg_below_scanned_height_is_a_continuity_error<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::reorg_below_scanned_height_is_a_continuity_error::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
 }

@@ -1,9 +1,7 @@
 //! Support for legacy transparent addresses and scripts.
 
 use core::fmt;
-use corez::io::{self, Read, Write};
 
-use zcash_encoding::Vector;
 use zcash_script::{
     op,
     script::{self, Evaluable},
@@ -55,25 +53,6 @@ impl PartialEq for Script {
 }
 
 impl Eq for Script {}
-
-impl Script {
-    pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
-        let script = Vector::read(&mut reader, |r| {
-            let mut bytes = [0; 1];
-            r.read_exact(&mut bytes).map(|_| bytes[0])
-        })?;
-        Ok(Script(script::Code(script)))
-    }
-
-    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        Vector::write(&mut writer, &self.0.0, |w, e| w.write_all(&[*e]))
-    }
-
-    /// Returns the length of this script as encoded (including the initial CompactSize).
-    pub fn serialized_size(&self) -> usize {
-        Vector::serialized_size_of_u8_vec(&self.0.0)
-    }
-}
 
 impl From<script::FromChain> for Script {
     fn from(value: script::FromChain) -> Self {

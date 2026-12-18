@@ -1183,6 +1183,14 @@ mod tests {
             )
         }
 
+        #[test]
+        fn send_max_beyond_the_action_limits_locks_nothing() {
+            pool::send_max_beyond_the_action_limits_locks_nothing::<SaplingPoolTester>(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            )
+        }
+
         proptest::proptest! {
             // Each case builds a fresh wallet and replays an operation sequence, so keep the
             // case count moderate; the sequences themselves explore the expiry boundaries.
@@ -1280,6 +1288,14 @@ mod tests {
         #[test]
         fn single_note_selection_honors_lock_tier_preference() {
             pool::single_note_selection_honors_lock_tier_preference::<OrchardPoolTester>(
+                TestDbFactory::default(),
+                BlockCache::new(),
+            )
+        }
+
+        #[test]
+        fn send_max_beyond_the_action_limits_locks_nothing() {
+            pool::send_max_beyond_the_action_limits_locks_nothing::<OrchardPoolTester>(
                 TestDbFactory::default(),
                 BlockCache::new(),
             )

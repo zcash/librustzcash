@@ -6,6 +6,9 @@ use std::{
 };
 
 use nonempty::NonEmpty;
+use transparent::bundle::pq;
+#[cfg(feature = "transparent-inputs")]
+use zcash_keys::address::TransparentReceiver;
 #[cfg(feature = "orchard")]
 use zcash_primitives::transaction::components::orchard::{
     ACTION_SIZE as ORCHARD_ACTION_SIZE, BUNDLE_OVERHEAD as ORCHARD_BUNDLE_OVERHEAD,
@@ -13,25 +16,25 @@ use zcash_primitives::transaction::components::orchard::{
 };
 use zcash_primitives::transaction::{
     TxId, TxVersion,
+    builder::BundlePadding,
     components::sapling::{
         BUNDLE_OVERHEAD as SAPLING_BUNDLE_OVERHEAD, OUTPUT_DESCRIPTION_SIZE, SPEND_DESCRIPTION_SIZE,
     },
     fees::transparent as transparent_fees,
-    fees::zip317::{
-        MAX_TRANSPARENT_INPUT_SIZE, P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE,
-        TRANSPARENT_BUNDLE_OVERHEAD, TX_HEADER_SIZE,
-    },
+    fees::zip317::{P2PKH_STANDARD_OUTPUT_SIZE, TRANSPARENT_BUNDLE_OVERHEAD, TX_HEADER_SIZE},
 };
 use zcash_protocol::{
     PoolType, ShieldedPool,
-    consensus::{BlockHeight, BranchId},
+    consensus::{self, BlockHeight, BranchId},
     constants::MAX_BLOCK_BYTES,
     value::Zatoshis,
+    zip218::{self, ShieldedCounts, ShieldedLimitExceeded},
 };
 use zip321::{TransactionRequest, Zip321Error};
 #[cfg(feature = "orchard")]
 use {
-    orchard::Proof, zcash_primitives::transaction::builder::BundlePadding,
+    orchard::{Proof, ValuePool},
+    zcash_primitives::transaction::components::orchard::bundle_version_for_branch,
     zcash_protocol::zip318::PoolMigrationConstants,
 };
 
@@ -40,6 +43,51 @@ use crate::{
     fees::TransactionBalance,
     wallet::{Note, OutputRef, ReceivedNote, WalletTransparentOutput},
 };
+
+#[cfg(feature = "orchard")]
+use crate::fees::orchard as orchard_fees;
+
+/// A bound on the serialized size of a transaction, in bytes, of at most [`MAX_BLOCK_BYTES`].
+///
+/// The default is [`MaxTransactionSize::ZIP_273_DEFAULT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MaxTransactionSize(usize);
+
+impl MaxTransactionSize {
+    /// The default maximum that the relay policy of [ZIP 273] asks nodes to accept into their
+    /// mempools, for every transaction, whether or not it has post-quantum inputs.
+    ///
+    /// A larger transaction can be valid in a block, but nodes that follow that policy refuse to
+    /// relay it, so a wallet that creates one may be unable to broadcast it.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    pub const ZIP_273_DEFAULT: Self = Self(320_000);
+
+    /// The block size, [`MAX_BLOCK_BYTES`]: the bound that consensus imposes on every
+    /// transaction.
+    pub const BLOCK: Self = Self(MAX_BLOCK_BYTES);
+
+    /// Returns the bound of `bytes` bytes, or `None` if `bytes` exceeds [`MAX_BLOCK_BYTES`].
+    pub const fn new(bytes: usize) -> Option<Self> {
+        if bytes <= MAX_BLOCK_BYTES {
+            Some(Self(bytes))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the bound, in bytes.
+    pub const fn bytes(self) -> usize {
+        self.0
+    }
+}
+
+/// Returns [`MaxTransactionSize::ZIP_273_DEFAULT`].
+impl Default for MaxTransactionSize {
+    fn default() -> Self {
+        Self::ZIP_273_DEFAULT
+    }
+}
 
 /// Errors that can occur in construction of a [`Step`].
 #[derive(Debug, Clone)]
@@ -110,6 +158,46 @@ pub enum ProposalError {
     /// receiver. Shielding requires the destination to be able to receive shielded value.
     #[cfg(feature = "transparent-inputs")]
     ShieldingRequiresShieldedRecipient,
+    /// A shielding proposal was required to place the shielded value in the wrapped pool,
+    /// but the value cannot go there: the account has no receiver in that pool, or the pool
+    /// cannot accept deposits at the target height: Sapling is withdrawal-only from NU8,
+    /// Orchard is unavailable before NU5 and withdrawal-only from NU6.3, and Ironwood is
+    /// unavailable before NU6.3.
+    #[cfg(feature = "transparent-inputs")]
+    ShieldingPoolUnavailable(ShieldedPool),
+    /// A source address of a shielding or post-quantum transfer received funds on behalf of
+    /// another account.
+    #[cfg(feature = "transparent-inputs")]
+    ShieldingSourceNotOwned(TransparentReceiver),
+    /// A shielding or post-quantum transfer was required to spend every eligible transparent
+    /// output at its source addresses, but would leave outputs of the wrapped total value unspent.
+    #[cfg(feature = "transparent-inputs")]
+    ShieldingIncomplete {
+        /// The total value of the outputs the proposal would leave unspent.
+        value_left: Zatoshis,
+    },
+    /// The account's post-quantum P2SH receiver at external key index zero is not provisioned.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferNoReceiver,
+    /// The account has no internal Ironwood receiver for the change this transfer requires.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferNoIronwoodReceiver,
+    /// The caller specified an exact legacy transparent source amount for a post-quantum transfer.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferExactLegacyUnsupported,
+    /// The requested source pool for a post-quantum transfer is not supported by this build.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferSourceUnsupported(ShieldedPool),
+    /// An exact or all-funds request exceeds the spendable value in a shielded source pool.
+    #[cfg(feature = "transparent-inputs")]
+    PqTransferInsufficientSource {
+        /// The pool in which the wallet could not select enough notes.
+        pool: ShieldedPool,
+        /// The value selected from the pool.
+        available: Zatoshis,
+        /// The requested amount before fees.
+        required: Zatoshis,
+    },
     /// The transaction version requested is not compatible with the consensus branch for which the
     /// transaction is intended.
     IncompatibleTxVersion(BranchId),
@@ -119,6 +207,19 @@ pub enum ProposalError {
     /// consensus rule after NU6.3: no payment may add value to the Orchard pool, so such a payment
     /// cannot be delivered as a plain Orchard output either.)
     OrchardReceiverRequiresIronwood(TxVersion),
+    /// A payment to a post-quantum P2SH receiver requires a version 7 transaction, and the
+    /// explicitly-requested transaction version is a different one.
+    PqReceiverRequiresV7(TxVersion),
+    /// A payment to a post-quantum P2SH receiver is below the relay dust threshold of
+    /// [ZIP 273], and the change strategy's dust output policy rejects dust.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273#relay-policy
+    PqPaymentBelowDustThreshold {
+        /// The index of the payment in the transaction request.
+        payment_index: usize,
+        /// The value of the payment.
+        value: Zatoshis,
+    },
     /// After Ironwood activation, a proposal step would create value in the Orchard pool.
     /// The turnstile only permits value to leave the pool: a step may return change to it
     /// only when strictly less value returns than the step's Orchard inputs remove.
@@ -138,10 +239,14 @@ pub enum ProposalError {
     /// classification routes Orchard-receiver payments to the Ironwood pool instead.
     #[cfg(feature = "orchard")]
     OrchardPoolPayment(usize),
-    /// The transaction the step describes would exceed the maximum size a Zcash block may
-    /// carry, and so cannot be included in any block. The serialized size of the step's
-    /// transaction was estimated from its inputs, outputs, and change, using conservative
-    /// per-element byte costs; the estimate exceeds [`MAX_BLOCK_BYTES`].
+    /// The transaction the step describes would exceed the bound on its serialized size. The
+    /// serialized size of the step's transaction was estimated from its inputs, outputs, and
+    /// change, using conservative per-element byte costs; the estimate exceeds `limit`.
+    ///
+    /// When a proposal is created, the bound is the one the caller passes, usually
+    /// [`MaxTransactionSize::ZIP_273_DEFAULT`]: a larger transaction may not be relayed. When a
+    /// transaction is built from a proposal, the bound is [`MaxTransactionSize::BLOCK`], since a
+    /// larger transaction cannot be included in any block.
     ///
     /// `MAX_BLOCK_BYTES` is the *block* size limit, not a per-transaction limit: a
     /// transaction that fits just under it still cannot be mined, because the block must
@@ -160,7 +265,7 @@ pub enum ProposalError {
     TransactionTooLarge {
         /// The conservative upper-bound estimate of the step's serialized byte size.
         estimated_size: usize,
-        /// The maximum serialized byte size a Zcash block may carry (`MAX_BLOCK_BYTES`).
+        /// The bound on the serialized size of the transaction, in bytes.
         limit: usize,
         /// The number of Sapling inputs the step spends, including prior-step inputs.
         /// Carried so a wallet can explain the situation in terms of notes rather than
@@ -173,6 +278,14 @@ pub enum ProposalError {
         #[cfg(feature = "orchard")]
         ironwood_input_count: usize,
     },
+    /// At a target height where NU7 is active, the transaction that a step describes exceeds a
+    /// shielded action limit of [ZIP 218], and so cannot be included in any block.
+    ///
+    /// A caller that receives this error must pay the amount in several smaller transactions,
+    /// or consolidate small notes first, so that each transaction spends fewer notes.
+    ///
+    /// [ZIP 218]: https://zips.z.cash/zip-0218#transactions-exceeding-a-block-limit
+    ShieldedActionLimitExceeded(ShieldedLimitExceeded),
 }
 
 impl Display for ProposalError {
@@ -269,6 +382,61 @@ impl Display for ProposalError {
                 f,
                 "A shielding proposal's destination must have a shielded receiver."
             ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::ShieldingPoolUnavailable(pool) => write!(
+                f,
+                "The shielded value cannot be placed in the {pool:?} pool at the target height."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::ShieldingSourceNotOwned(_) => write!(
+                f,
+                "A source address received funds on behalf of another account."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::ShieldingIncomplete { value_left } => write!(
+                f,
+                "The shielding would leave {} zatoshis of transparent outputs unspent.",
+                u64::from(*value_left)
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferNoReceiver => {
+                write!(
+                    f,
+                    "The account's post-quantum P2SH receiver at external key index zero is not provisioned."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferNoIronwoodReceiver => {
+                write!(
+                    f,
+                    "The account has no internal Ironwood receiver for change."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferExactLegacyUnsupported => {
+                write!(
+                    f,
+                    "A post-quantum transfer cannot take an exact legacy transparent amount."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferSourceUnsupported(pool) => {
+                write!(
+                    f,
+                    "This build cannot spend {pool:?} notes in a post-quantum transfer."
+                )
+            }
+            #[cfg(feature = "transparent-inputs")]
+            ProposalError::PqTransferInsufficientSource {
+                pool,
+                available,
+                required,
+            } => write!(
+                f,
+                "The {pool:?} pool can supply only {} zatoshis of the requested {}.",
+                u64::from(*available),
+                u64::from(*required),
+            ),
             #[cfg(feature = "orchard")]
             ProposalError::OrchardPoolValueCreation {
                 input_total,
@@ -292,6 +460,18 @@ impl Display for ProposalError {
                 f,
                 "After NU6.3 activation, a payment to an Orchard receiver requires a version 6 (Ironwood) transaction, but version {version:?} was requested."
             ),
+            ProposalError::PqReceiverRequiresV7(version) => write!(
+                f,
+                "A payment to a post-quantum P2SH receiver requires a version 7 transaction, but version {version:?} was requested."
+            ),
+            ProposalError::PqPaymentBelowDustThreshold {
+                payment_index,
+                value,
+            } => write!(
+                f,
+                "Payment {payment_index} to a post-quantum P2SH receiver, of {} zatoshis, is below the relay dust threshold.",
+                u64::from(*value)
+            ),
             ProposalError::TransactionTooLarge {
                 estimated_size,
                 limit,
@@ -305,7 +485,7 @@ impl Display for ProposalError {
                 let _ = (orchard_input_count, ironwood_input_count);
                 write!(
                     f,
-                    "The proposed transaction's estimated serialized size ({estimated_size} bytes) exceeds the maximum block size ({limit} bytes). It spends {sapling_input_count} Sapling inputs"
+                    "The proposed transaction's estimated serialized size ({estimated_size} bytes) exceeds the limit of {limit} bytes. It spends {sapling_input_count} Sapling inputs"
                 )?;
                 #[cfg(feature = "orchard")]
                 {
@@ -319,6 +499,7 @@ impl Display for ProposalError {
                     "; reduce the payment amount or consolidate small notes before retrying."
                 )
             }
+            ProposalError::ShieldedActionLimitExceeded(exceeded) => write!(f, "{exceeded}"),
         }
     }
 }
@@ -357,9 +538,9 @@ pub struct Proposal<FeeRuleT, NoteRef> {
     /// see [`Step::anchor_height`]).
     confirmations_policy: ConfirmationsPolicy,
     steps: NonEmpty<Step<NoteRef>>,
-    /// The transaction version explicitly requested when the proposal was constructed, if any.
-    /// When `None`, the transaction is built at the version implied by the target height (version 6
-    /// from NU6.3 onward).
+    /// The transaction version to build, if one was requested or chosen during proposal
+    /// construction. When `None`, the transaction is built at the version implied by the target
+    /// height (version 6 from NU6.3 onward).
     proposed_version: Option<TxVersion>,
 }
 
@@ -443,8 +624,8 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
 
     /// Constructs a validated [`Proposal`] having only a single step from its constituent parts.
     ///
-    /// This operation validates the proposal for balance consistency and agreement between
-    /// the `is_shielding` flag and the structure of the proposal.
+    /// This operation validates balance consistency, payment pool and memo compatibility,
+    /// and agreement between the `is_shielding` flag and the structure of the proposal.
     ///
     /// Parameters:
     /// * `transaction_request`: The ZIP 321 transaction request describing the payments to be
@@ -514,17 +695,16 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         self.confirmations_policy
     }
 
-    /// Returns the transaction version explicitly requested when the proposal was constructed, if
-    /// any. When `None`, the transaction is built at the version implied by the target height
+    /// Returns the transaction version to build, if one was requested or chosen during proposal
+    /// construction. When `None`, the transaction is built at the version implied by the target height
     /// (version 6 from NU6.3 onward).
     pub fn proposed_version(&self) -> Option<TxVersion> {
         self.proposed_version
     }
 
-    /// Returns this proposal with its requested transaction version set to the given value.
+    /// Returns this proposal with the transaction version to build set to the given value.
     ///
-    /// This records the version passed to proposal construction so that it is carried through to
-    /// transaction building; it does not re-validate the proposal against the version.
+    /// This does not re-validate the proposal against the version.
     pub fn with_proposed_version(mut self, proposed_version: Option<TxVersion>) -> Self {
         self.proposed_version = proposed_version;
         self
@@ -556,83 +736,93 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
     /// so the total is the sum of the per-step serialized sizes, not the size of a
     /// single transaction.
     ///
-    /// The estimate is conservative (it never under-counts). See
+    /// `params` selects the version implied by the target height when no version is
+    /// explicitly proposed. The estimate is conservative (it never under-counts). See
     /// [`Step::estimated_serialized_size`] for the per-element costs and the
     /// mineability caveat.
-    pub fn estimated_serialized_size(&self) -> usize {
+    pub fn estimated_serialized_size<P: consensus::Parameters>(&self, params: &P) -> usize {
         let steps = self.steps();
+        let version = self.effective_version(params);
         steps
             .iter()
             .map(|step| {
-                step.estimated_serialized_size(&|s_ref| {
+                step.estimated_serialized_size(version, &|s_ref| {
                     Self::resolve_prior_output_pool(steps, s_ref)
                 })
             })
             .sum()
     }
 
-    /// Checks whether every step's estimated serialized size fits within the maximum
-    /// a Zcash block may carry, returning [`ProposalError::TransactionTooLarge`] for
-    /// the first step that does not.
+    fn effective_version<P: consensus::Parameters>(&self, params: &P) -> TxVersion {
+        self.proposed_version.unwrap_or_else(|| {
+            TxVersion::suggested_for_height(params, self.min_target_height.into())
+        })
+    }
+
+    /// Checks whether every step's estimated serialized size fits within `max_size`, returning
+    /// [`ProposalError::TransactionTooLarge`] for the first step that does not.
     ///
-    /// This is called by the public `propose_transfer` / `propose_shielding` wrappers
-    /// and the `create_proposed_transactions` / `create_pczt_from_proposal` build
-    /// entry points, so it protects all input selectors (including third-party ones)
-    /// and all build paths. It is not called during proposal deserialization, so
+    /// `params` selects the version implied by the target height when no version is
+    /// explicitly proposed. This is called by the public proposal functions of
+    /// `data_api::wallet` and the `create_proposed_transactions` /
+    /// `create_pczt_from_proposal` build entry points, so it protects all input selectors
+    /// (including third-party ones) and all build paths. It is not called during proposal deserialization, so
     /// previously-persisted proposals remain recoverable.
-    pub fn check_transaction_size(&self) -> Result<(), ProposalError> {
+    pub fn check_transaction_size<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        max_size: MaxTransactionSize,
+    ) -> Result<(), ProposalError> {
         let steps = self.steps();
+        let version = self.effective_version(params);
         for step in steps.iter() {
-            let estimated_size = step
-                .estimated_serialized_size(&|s_ref| Self::resolve_prior_output_pool(steps, s_ref));
-            if estimated_size > MAX_BLOCK_BYTES {
-                // Count per-pool shielded inputs (both the step's own and prior-step)
-                // so the counts match what the estimate charged.
-                let sapling_input_count = step.input_count_in_pool(PoolType::SAPLING)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::SAPLING
-                        })
-                        .count();
-                #[cfg(feature = "orchard")]
-                let orchard_input_count = step.input_count_in_pool(PoolType::ORCHARD)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::ORCHARD
-                        })
-                        .count();
-                #[cfg(feature = "orchard")]
-                let ironwood_input_count = step.input_count_in_pool(PoolType::IRONWOOD)
-                    + step
-                        .prior_step_inputs()
-                        .iter()
-                        .filter(|s_ref| {
-                            Self::resolve_prior_output_pool(steps, s_ref) == PoolType::IRONWOOD
-                        })
-                        .count();
-                return Err(ProposalError::TransactionTooLarge {
-                    estimated_size,
-                    limit: MAX_BLOCK_BYTES,
-                    sapling_input_count,
-                    #[cfg(feature = "orchard")]
-                    orchard_input_count,
-                    #[cfg(feature = "orchard")]
-                    ironwood_input_count,
-                });
-            }
+            step.size_estimate(version, &|s_ref| {
+                Self::resolve_prior_output_pool(steps, s_ref)
+            })
+            .remaining_bytes(version, max_size)?;
+        }
+        Ok(())
+    }
+
+    /// Checks every step against the shielded action limits of [ZIP 218], if the limits apply
+    /// at the target height of the proposal: if NU7 is active there.
+    ///
+    /// Returns [`ProposalError::ShieldedActionLimitExceeded`] for the first step whose
+    /// transaction exceeds a limit, and [`ProposalError::IncompatibleTxVersion`] if the counts of
+    /// a step cannot form the bundles of the consensus branch; see [`Step::shielded_counts`].
+    /// This is called wherever [`Self::check_transaction_size`] is called.
+    ///
+    /// [ZIP 218]: https://zips.z.cash/zip-0218#transactions-exceeding-a-block-limit
+    pub fn check_shielded_action_limits<P: consensus::Parameters>(
+        &self,
+        params: &P,
+    ) -> Result<(), ProposalError> {
+        self.check_shielded_action_limits_with_padding(params, BundlePadding::DEFAULT)
+    }
+
+    pub(crate) fn check_shielded_action_limits_with_padding<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        orchard_padding: BundlePadding,
+    ) -> Result<(), ProposalError> {
+        let height = BlockHeight::from(self.min_target_height);
+        if !zip218::action_limits_apply(params, height) {
+            return Ok(());
+        }
+        let branch_id = BranchId::for_height(params, height);
+        let steps = self.steps();
+        for step in steps {
+            step.shielded_counts_with_padding(branch_id, orchard_padding, |reference| {
+                Self::resolve_prior_output_pool(steps, reference)
+            })?
+            .check_transaction_limits()
+            .map_err(ProposalError::ShieldedActionLimitExceeded)?;
         }
         Ok(())
     }
 
     /// Resolves the pool of a prior-step output referenced by `s_ref`, by looking up
-    /// the referenced step in the proposal's step list. Shared by
-    /// [`estimated_serialized_size`](Self::estimated_serialized_size) and
-    /// [`check_transaction_size`](Self::check_transaction_size) to avoid duplicating the
-    /// `StepOutput`-to-`PoolType` resolution logic.
+    /// the referenced step in the proposal's step list.
     fn resolve_prior_output_pool(steps: &NonEmpty<Step<NoteRef>>, s_ref: &StepOutput) -> PoolType {
         let prior = &steps[s_ref.step_index()];
         match s_ref.output_index() {
@@ -735,8 +925,8 @@ pub(crate) fn produces_shielded_bundle(
 impl<NoteRef> Step<NoteRef> {
     /// Constructs a validated [`Step`] from its constituent parts.
     ///
-    /// This operation validates the proposal for balance consistency and agreement between
-    /// the `is_shielding` flag and the structure of the proposal.
+    /// This operation validates balance consistency, payment pool and memo compatibility,
+    /// and agreement between the `is_shielding` flag and the structure of the proposal.
     ///
     /// Parameters:
     /// * `transaction_request`: The ZIP 321 transaction request describing the payments
@@ -791,6 +981,9 @@ impl<NoteRef> Step<NoteRef> {
                 if !deliverable {
                     return Err(ProposalError::PaymentPoolsMismatch);
                 }
+                if *pool == PoolType::TRANSPARENT && payment.memo().is_some() {
+                    return Err(ProposalError::Zip321(Zip321Error::TransparentMemo(*idx)));
+                }
                 if payment.amount().is_none() {
                     return Err(ProposalError::PaymentAmountMissing(*idx));
                 }
@@ -801,7 +994,7 @@ impl<NoteRef> Step<NoteRef> {
 
         let transparent_input_total = transparent_inputs
             .iter()
-            .map(|out| out.txout().value())
+            .map(|out| out.value())
             .try_fold(Zatoshis::ZERO, |acc, a| {
                 (acc + a).ok_or(ProposalError::Overflow)
             })?;
@@ -1174,6 +1367,7 @@ impl<NoteRef> Step<NoteRef> {
             return BundlePadding::DEFAULT;
         };
 
+        let ironwood_spends = self.input_count_in_pool(PoolType::IRONWOOD);
         let real_outputs = self.output_count_in_pool(PoolType::IRONWOOD)
             + self.change_count_in_pool(PoolType::IRONWOOD);
         let target_actions = real_outputs + dummy_outputs.ironwood();
@@ -1182,9 +1376,7 @@ impl<NoteRef> Step<NoteRef> {
         // that, its real spends and outputs already force the required action count, so no floor
         // is needed.
         u8::try_from(target_actions).map_or(BundlePadding::UNPADDED, |minimum| BundlePadding {
-            bundle_required: target_actions > 0
-                && self.input_count_in_pool(PoolType::IRONWOOD) == 0
-                && real_outputs == 0,
+            bundle_required: target_actions > 0 && ironwood_spends == 0 && real_outputs == 0,
             pad_to_minimum: Some(minimum.max(1)),
         })
     }
@@ -1193,13 +1385,14 @@ impl<NoteRef> Step<NoteRef> {
     fn orchard_style_action_count(
         &self,
         pool_type: PoolType,
+        spends: usize,
         padding: BundlePadding,
         bundle_version: ::orchard::bundle::BundleVersion,
     ) -> Result<usize, &'static str> {
-        crate::fees::orchard::transactional_action_count(
+        orchard_fees::transactional_action_count(
             padding.bundle_type(),
             bundle_version,
-            self.input_count_in_pool(pool_type),
+            spends,
             self.output_count_in_pool(pool_type) + self.change_count_in_pool(pool_type),
         )
     }
@@ -1216,8 +1409,9 @@ impl<NoteRef> Step<NoteRef> {
     /// The caller must pass the same padding and version the transaction builder will be
     /// configured with, otherwise the count will not match the bundle that is built.
     /// [`bundle_version_for_branch`] returns the version applicable to a given consensus branch
-    /// and pool. The Orchard bundle is always padded to the default floor; only the Ironwood
-    /// bundle's padding varies, and [`Step::ironwood_bundle_padding`] derives it.
+    /// and pool. Standard transactions use [`BundlePadding::DEFAULT`] for Orchard; PCZT
+    /// creation accepts Orchard padding from the caller. [`Step::ironwood_bundle_padding`]
+    /// derives the Ironwood padding.
     ///
     /// A step describes a wallet spend, which is never a coinbase transaction, so this takes a
     /// [`BundlePadding`] rather than a full bundle type: coinbase construction is a property of the
@@ -1235,7 +1429,8 @@ impl<NoteRef> Step<NoteRef> {
         padding: BundlePadding,
         bundle_version: ::orchard::bundle::BundleVersion,
     ) -> Result<usize, &'static str> {
-        self.orchard_style_action_count(PoolType::ORCHARD, padding, bundle_version)
+        let spends = self.input_count_in_pool(PoolType::ORCHARD);
+        self.orchard_style_action_count(PoolType::ORCHARD, spends, padding, bundle_version)
     }
 
     /// Returns the number of actions the transaction builder will produce for this step's
@@ -1255,16 +1450,159 @@ impl<NoteRef> Step<NoteRef> {
         padding: BundlePadding,
         bundle_version: ::orchard::bundle::BundleVersion,
     ) -> Result<usize, &'static str> {
-        self.orchard_style_action_count(PoolType::IRONWOOD, padding, bundle_version)
+        let spends = self.input_count_in_pool(PoolType::IRONWOOD);
+        self.orchard_style_action_count(PoolType::IRONWOOD, spends, padding, bundle_version)
+    }
+
+    /// Returns the counts of the shielded components of the transaction that this step
+    /// describes, as [ZIP 218] counts them, for a transaction in the consensus branch
+    /// `branch_id`.
+    ///
+    /// The counts are those of the bundles that the transaction builder produces:
+    /// - the Sapling bundle with the padding of `sapling::builder::BundleType::DEFAULT`, counting
+    ///   the dummy Sapling outputs that the change strategy recorded;
+    /// - the Orchard bundle with [`BundlePadding::DEFAULT`];
+    /// - the Ironwood bundle with the padding of [`Step::ironwood_bundle_padding`].
+    ///
+    /// A step creates no Sprout JoinSplit.
+    /// This counts only direct inputs. Use [`Proposal::check_shielded_action_limits`] to
+    /// account for references to prior steps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProposalError::IncompatibleTxVersion`] if the Orchard or Ironwood spends and
+    /// outputs of the step cannot form a bundle of the version that `branch_id` uses for that
+    /// pool.
+    ///
+    /// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`BundlePadding::DEFAULT`]: Step"
+    )]
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "[`Step::ironwood_bundle_padding`]: Step"
+    )]
+    pub fn shielded_counts(&self, branch_id: BranchId) -> Result<ShieldedCounts, ProposalError> {
+        self.shielded_counts_with_padding(branch_id, BundlePadding::DEFAULT, |_| {
+            PoolType::Transparent
+        })
+    }
+
+    fn shielded_counts_with_padding(
+        &self,
+        branch_id: BranchId,
+        orchard_padding: BundlePadding,
+        resolve_prior_pool: impl Fn(&StepOutput) -> PoolType,
+    ) -> Result<ShieldedCounts, ProposalError> {
+        let spends = |pool| {
+            let pool = PoolType::Shielded(pool);
+            self.input_count_in_pool(pool)
+                + self
+                    .prior_step_inputs()
+                    .iter()
+                    .filter(|reference| resolve_prior_pool(reference) == pool)
+                    .count()
+        };
+        let outputs = |pool| {
+            let pool_type = PoolType::Shielded(pool);
+            self.output_count_in_pool(pool_type)
+                + self.change_count_in_pool(pool_type)
+                + if pool == ShieldedPool::Sapling {
+                    self.balance()
+                        .dummy_outputs()
+                        .map_or(0, |dummy| dummy.sapling())
+                } else {
+                    0
+                }
+        };
+        #[cfg(feature = "orchard")]
+        let ironwood_padding = self.ironwood_bundle_padding();
+        #[cfg(not(feature = "orchard"))]
+        let ironwood_padding = BundlePadding::DEFAULT;
+        Self::shielded_counts_for_shape(
+            branch_id,
+            spends,
+            outputs,
+            orchard_padding,
+            ironwood_padding,
+        )
+    }
+
+    /// Counts the padded bundles for the given spends, outputs, and padding policies.
+    /// `outputs` includes any explicitly requested dummy Sapling outputs.
+    pub(crate) fn shielded_counts_for_shape(
+        branch_id: BranchId,
+        spends: impl Fn(ShieldedPool) -> usize,
+        outputs: impl Fn(ShieldedPool) -> usize,
+        _orchard_padding: BundlePadding,
+        _ironwood_padding: BundlePadding,
+    ) -> Result<ShieldedCounts, ProposalError> {
+        let sapling_type = ::sapling::builder::BundleType::DEFAULT;
+        let incompatible = |_| ProposalError::IncompatibleTxVersion(branch_id);
+        let requested_sapling_spends = spends(ShieldedPool::Sapling);
+        let requested_sapling_outputs = outputs(ShieldedPool::Sapling);
+        let sapling_spends = sapling_type
+            .num_spends(requested_sapling_spends)
+            .map_err(incompatible)?;
+        let sapling_outputs = sapling_type
+            .num_outputs(requested_sapling_spends, requested_sapling_outputs)
+            .map_err(incompatible)?;
+
+        // A pool without a bundle version in `branch_id` can carry no spend or output.
+        #[cfg(feature = "orchard")]
+        let (orchard_actions, ironwood_actions) = {
+            let orchard_spends = spends(ShieldedPool::Orchard);
+            let ironwood_spends = spends(ShieldedPool::Ironwood);
+            let orchard_outputs = outputs(ShieldedPool::Orchard);
+            let ironwood_outputs = outputs(ShieldedPool::Ironwood);
+            let has_orchard_bundle = orchard_spends + orchard_outputs > 0;
+            let orchard_actions = match bundle_version_for_branch(branch_id, ValuePool::Orchard) {
+                Some(version) if has_orchard_bundle => orchard_fees::transactional_action_count(
+                    _orchard_padding.bundle_type(),
+                    version,
+                    orchard_spends,
+                    orchard_outputs,
+                )
+                .map_err(incompatible)?,
+                None if has_orchard_bundle => {
+                    return Err(ProposalError::IncompatibleTxVersion(branch_id));
+                }
+                Some(_) | None => 0,
+            };
+            let ironwood_actions = match bundle_version_for_branch(branch_id, ValuePool::Ironwood) {
+                Some(version) => orchard_fees::transactional_action_count(
+                    _ironwood_padding.bundle_type(),
+                    version,
+                    ironwood_spends,
+                    ironwood_outputs,
+                )
+                .map_err(incompatible)?,
+                None if ironwood_spends + ironwood_outputs > 0 => {
+                    return Err(ProposalError::IncompatibleTxVersion(branch_id));
+                }
+                None => 0,
+            };
+            (orchard_actions, ironwood_actions)
+        };
+        #[cfg(not(feature = "orchard"))]
+        let (orchard_actions, ironwood_actions) = (0, 0);
+
+        Ok(ShieldedCounts::new(
+            sapling_spends,
+            sapling_outputs,
+            orchard_actions,
+            ironwood_actions,
+            0,
+        ))
     }
 
     /// Returns a conservative upper-bound estimate of the serialized byte size of the
     /// transaction this step describes.
     ///
-    /// `prior_steps` is the slice of all steps in the proposal (the same slice
-    /// [`Step::from_parts`] receives), used to resolve the pool of each prior-step
-    /// output this step spends. The caller — typically [`Proposal::check_transaction_size`]
-    /// — passes the full proposal's step list so `step_index()` always resolves.
+    /// `resolve_prior_pool` resolves the pool of each prior-step output this step spends.
+    /// The caller passes the proposal's full step list so `step_index()` always resolves.
     ///
     /// The estimate sums the per-element byte costs of every input, output, and change
     /// output the step carries — including prior-step inputs and dummy outputs — plus
@@ -1288,6 +1626,10 @@ impl<NoteRef> Step<NoteRef> {
     /// [`TransactionBalance::dummy_outputs`], taking the larger so a nonzero dummy count
     /// is never under-counted.
     ///
+    /// For a v7 transaction, the estimate also counts the [ZIP 248] framing: the value pool
+    /// deltas, the map entry headers of each bundle, the extra fields of the transparent
+    /// bundle, and the sighash information of each shielded signature.
+    ///
     /// The estimate is conservative (it never under-counts), so comparing it against
     /// [`MAX_BLOCK_BYTES`] is a safe size bound: a step whose estimate fits within a
     /// block will fit when built, and a step whose estimate exceeds a block may or may
@@ -1300,14 +1642,21 @@ impl<NoteRef> Step<NoteRef> {
     ///
     /// [`ACTION_SIZE`]: zcash_primitives::transaction::components::orchard::ACTION_SIZE
     /// [`MAX_BLOCK_BYTES`]: zcash_protocol::constants::MAX_BLOCK_BYTES
+    /// [ZIP 248]: https://zips.z.cash/zip-0248
     pub(crate) fn estimated_serialized_size(
         &self,
+        version: TxVersion,
         resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
     ) -> usize {
-        // The maximum padding the default Orchard/Ironwood bundle type applies.
-        #[cfg(feature = "orchard")]
-        const ORCHARD_PADDING_ACTIONS: usize = 2;
+        self.size_estimate(version, resolve_prior_pool)
+            .serialized_size(version)
+    }
 
+    fn size_estimate(
+        &self,
+        version: TxVersion,
+        resolve_prior_pool: &impl Fn(&StepOutput) -> PoolType,
+    ) -> TransactionSizeEstimate {
         // Single-pass tally of shielded inputs by pool, counting both the step's own
         // shielded inputs and prior-step inputs that spend shielded outputs.
         let mut sapling_spends = 0usize;
@@ -1335,8 +1684,12 @@ impl<NoteRef> Step<NoteRef> {
             match pool {
                 PoolType::Transparent => {
                     let size = match s_ref.output_index() {
-                        StepOutputIndex::Payment(_) => MAX_TRANSPARENT_INPUT_SIZE,
-                        StepOutputIndex::Change(_) => P2PKH_STANDARD_INPUT_SIZE,
+                        StepOutputIndex::Payment(_) => {
+                            transparent_fees::max_legacy_input_size(version)
+                        }
+                        StepOutputIndex::Change(_) => {
+                            transparent_fees::standard_p2pkh_input_size(version)
+                        }
                     };
                     prior_transparent_input_bytes += size;
                 }
@@ -1352,19 +1705,30 @@ impl<NoteRef> Step<NoteRef> {
         let transparent_input_bytes = self
             .transparent_inputs()
             .iter()
-            .map(
-                |input| match transparent_fees::InputView::serialized_size(input) {
-                    transparent_fees::InputSize::Known(size) => size,
-                    transparent_fees::InputSize::Unknown(_) => MAX_TRANSPARENT_INPUT_SIZE,
-                },
-            )
+            .map(|input| estimated_transparent_input_bytes(input, version))
             .sum::<usize>();
 
-        // Transparent outputs.
+        // Transparent outputs. A transparent payment may be to a legacy address or to a
+        // post-quantum P2SH receiver, so charge each one the larger of the two sizes.
         let transparent_payment_outputs =
-            self.output_count_in_pool(PoolType::Transparent) * P2PKH_STANDARD_OUTPUT_SIZE;
-        let transparent_change_outputs =
-            self.change_count_in_pool(PoolType::Transparent) * P2PKH_STANDARD_OUTPUT_SIZE;
+            self.output_count_in_pool(PoolType::Transparent) * TRANSPARENT_PAYMENT_OUTPUT_SIZE;
+        let pays_pq_change = self
+            .transparent_inputs()
+            .iter()
+            .any(|input| matches!(input.coin(), crate::wallet::WalletTransparentCoin::Pq(_)));
+        let transparent_change_outputs = self
+            .balance()
+            .proposed_change()
+            .iter()
+            .filter(|change| change.output_pool() == PoolType::Transparent)
+            .map(|change| {
+                if pays_pq_change && !change.is_ephemeral() {
+                    pq::OUTPUT_BYTES
+                } else {
+                    P2PKH_STANDARD_OUTPUT_SIZE
+                }
+            })
+            .sum::<usize>();
         let transparent_present = !self.transparent_inputs().is_empty()
             || prior_transparent_input_bytes > 0
             || transparent_payment_outputs > 0
@@ -1374,14 +1738,205 @@ impl<NoteRef> Step<NoteRef> {
         // beyond the default `spends + outputs + 2` floor; the estimate must charge for
         // them so a nonzero dummy count is never under-counted.
         let dummy = self.balance().dummy_outputs();
+        #[cfg(not(feature = "orchard"))]
+        let _ = (orchard_spends, ironwood_spends);
+
+        TransactionSizeEstimate {
+            transparent_input_bytes: transparent_input_bytes + prior_transparent_input_bytes,
+            transparent_output_bytes: transparent_payment_outputs + transparent_change_outputs,
+            transparent_present,
+            sapling: BundleSizeEstimate {
+                spends: sapling_spends,
+                outputs: self.output_count_in_pool(PoolType::SAPLING)
+                    + self.change_count_in_pool(PoolType::SAPLING),
+                dummy: dummy.map_or(0, |d| d.sapling()),
+            },
+            #[cfg(feature = "orchard")]
+            orchard: BundleSizeEstimate {
+                spends: orchard_spends,
+                outputs: self.output_count_in_pool(PoolType::ORCHARD)
+                    + self.change_count_in_pool(PoolType::ORCHARD),
+                dummy: dummy.map_or(0, |d| d.orchard()),
+            },
+            #[cfg(feature = "orchard")]
+            ironwood: BundleSizeEstimate {
+                spends: ironwood_spends,
+                outputs: self.output_count_in_pool(PoolType::IRONWOOD)
+                    + self.change_count_in_pool(PoolType::IRONWOOD),
+                dummy: dummy.map_or(0, |d| d.ironwood()),
+            },
+        }
+    }
+}
+
+/// The number of shielded outputs of a shielding transaction, its payment and its padding,
+/// that [`TransactionSizeEstimate::shielding_input_allowance`] reserves room for.
+#[cfg(feature = "transparent-inputs")]
+const SHIELDING_OUTPUT_COUNT: usize = 2;
+
+/// The size charged for a transparent payment output, which may be to a legacy address or to a
+/// post-quantum P2SH receiver: the larger of the two sizes.
+const TRANSPARENT_PAYMENT_OUTPUT_SIZE: usize = if pq::OUTPUT_BYTES > P2PKH_STANDARD_OUTPUT_SIZE {
+    pq::OUTPUT_BYTES
+} else {
+    P2PKH_STANDARD_OUTPUT_SIZE
+};
+
+/// Returns the input's known size, or the consensus maximum for an unknown legacy input.
+pub(crate) fn estimated_transparent_input_bytes(
+    input: &impl transparent_fees::InputView,
+    version: TxVersion,
+) -> usize {
+    match input.serialized_size(version) {
+        transparent_fees::InputSize::Legacy(size) | transparent_fees::InputSize::Pq(size) => size,
+        transparent_fees::InputSize::Unknown(_) => transparent_fees::max_legacy_input_size(version),
+    }
+}
+
+/// The counts needed to estimate a shielded bundle's size.
+pub(crate) struct BundleSizeEstimate {
+    pub(crate) spends: usize,
+    pub(crate) outputs: usize,
+    pub(crate) dummy: usize,
+}
+
+/// The shape needed to bound a transaction's serialized size before constructing it.
+pub(crate) struct TransactionSizeEstimate {
+    pub(crate) transparent_input_bytes: usize,
+    pub(crate) transparent_output_bytes: usize,
+    pub(crate) transparent_present: bool,
+    pub(crate) sapling: BundleSizeEstimate,
+    #[cfg(feature = "orchard")]
+    pub(crate) orchard: BundleSizeEstimate,
+    #[cfg(feature = "orchard")]
+    pub(crate) ironwood: BundleSizeEstimate,
+}
+
+impl TransactionSizeEstimate {
+    /// Returns the estimate for a transaction that spends the given transparent inputs and
+    /// `spends(pool)` notes of each shielded pool, has `transparent_outputs` transparent
+    /// outputs (payments, ephemeral outputs, and change), and sends `shielded_outputs(pool)`
+    /// outputs, payments and change, to each shielded pool. It has no dummy outputs beyond the
+    /// default padding.
+    pub(crate) fn for_shape(
+        version: TxVersion,
+        transparent_inputs: &[impl transparent_fees::InputView],
+        transparent_outputs: usize,
+        spends: impl Fn(ShieldedPool) -> usize,
+        shielded_outputs: impl Fn(ShieldedPool) -> usize,
+    ) -> Self {
+        let bundle = |pool| BundleSizeEstimate {
+            spends: spends(pool),
+            outputs: shielded_outputs(pool),
+            dummy: 0,
+        };
+        #[cfg(not(feature = "orchard"))]
+        let _ = (
+            spends(ShieldedPool::Orchard),
+            spends(ShieldedPool::Ironwood),
+        );
+        TransactionSizeEstimate {
+            transparent_input_bytes: transparent_inputs
+                .iter()
+                .map(|input| estimated_transparent_input_bytes(input, version))
+                .sum(),
+            transparent_output_bytes: transparent_outputs * TRANSPARENT_PAYMENT_OUTPUT_SIZE,
+            transparent_present: !transparent_inputs.is_empty() || transparent_outputs > 0,
+            sapling: bundle(ShieldedPool::Sapling),
+            #[cfg(feature = "orchard")]
+            orchard: bundle(ShieldedPool::Orchard),
+            #[cfg(feature = "orchard")]
+            ironwood: bundle(ShieldedPool::Ironwood),
+        }
+    }
+
+    /// Returns the estimate for a transaction that spends transparent inputs (counted
+    /// separately) and sends a shielding transaction's two outputs, its payment and its
+    /// padding, to `pool`.
+    #[cfg(feature = "transparent-inputs")]
+    fn shielding_outputs(pool: ShieldedPool) -> Self {
+        let bundle = |bundle_pool| BundleSizeEstimate {
+            spends: 0,
+            outputs: if bundle_pool == pool {
+                SHIELDING_OUTPUT_COUNT
+            } else {
+                0
+            },
+            dummy: 0,
+        };
+        TransactionSizeEstimate {
+            transparent_input_bytes: 0,
+            transparent_output_bytes: 0,
+            transparent_present: true,
+            sapling: bundle(ShieldedPool::Sapling),
+            #[cfg(feature = "orchard")]
+            orchard: bundle(ShieldedPool::Orchard),
+            #[cfg(feature = "orchard")]
+            ironwood: bundle(ShieldedPool::Ironwood),
+        }
+    }
+
+    /// Returns the bytes that the transparent inputs of a shielding transaction may occupy within
+    /// `max_size`: the bound less the size of the rest of the transaction, framing and outputs,
+    /// for the shielded pool and transaction version that make it largest.
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn shielding_input_allowance(max_size: MaxTransactionSize) -> usize {
+        let pools = [
+            ShieldedPool::Sapling,
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Orchard,
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Ironwood,
+        ];
+        let versions = [TxVersion::V5, TxVersion::V6, TxVersion::V7];
+        let overhead = pools
+            .iter()
+            .flat_map(|pool| {
+                versions
+                    .iter()
+                    .map(|version| Self::shielding_outputs(*pool).serialized_size(*version))
+            })
+            .max()
+            .unwrap_or(0);
+        max_size.bytes().saturating_sub(overhead)
+    }
+
+    /// Returns the bytes that remain below `max_size` after the estimated serialized size of the
+    /// transaction.
+    pub(crate) fn remaining_bytes(
+        &self,
+        version: TxVersion,
+        max_size: MaxTransactionSize,
+    ) -> Result<usize, ProposalError> {
+        let limit = max_size.bytes();
+        let estimated_size = self.serialized_size(version);
+        limit
+            .checked_sub(estimated_size)
+            .ok_or(ProposalError::TransactionTooLarge {
+                estimated_size,
+                limit,
+                sapling_input_count: self.sapling.spends,
+                #[cfg(feature = "orchard")]
+                orchard_input_count: self.orchard.spends,
+                #[cfg(feature = "orchard")]
+                ironwood_input_count: self.ironwood.spends,
+            })
+    }
+
+    fn serialized_size(&self, version: TxVersion) -> usize {
+        // The maximum padding the default Orchard/Ironwood bundle type applies.
+        #[cfg(feature = "orchard")]
+        const ORCHARD_PADDING_ACTIONS: usize = 2;
 
         // Sapling spends and outputs. The default bundle type pads to at least two
         // outputs when there are any spends or outputs; adding 2 to each count covers
         // the padding floor. If the change strategy recorded dummy Sapling outputs,
         // charge for those too.
-        let sapling_outputs = self.output_count_in_pool(PoolType::SAPLING)
-            + self.change_count_in_pool(PoolType::SAPLING);
-        let sapling_dummy = dummy.map_or(0, |d| d.sapling());
+        let BundleSizeEstimate {
+            spends: sapling_spends,
+            outputs: sapling_outputs,
+            dummy: sapling_dummy,
+        } = self.sapling;
         let sapling_bundle_present = sapling_spends > 0 || sapling_outputs > 0 || sapling_dummy > 0;
         let sapling_spend_bytes = if sapling_bundle_present {
             (sapling_spends + 2) * SPEND_DESCRIPTION_SIZE
@@ -1399,64 +1954,151 @@ impl<NoteRef> Step<NoteRef> {
         // `Proof::expected_proof_size(num_actions)` (a fixed base plus a per-action
         // share), computed via the orchard crate's own `pub const fn`.
         #[cfg(feature = "orchard")]
-        let orchard_bundle_bytes = orchard_style_bundle_bytes(
-            orchard_spends,
-            self.output_count_in_pool(PoolType::ORCHARD)
-                + self.change_count_in_pool(PoolType::ORCHARD),
-            dummy.map_or(0, |d| d.orchard()),
+        let orchard_actions = orchard_style_action_count(
+            self.orchard.spends,
+            self.orchard.outputs,
+            self.orchard.dummy,
             ORCHARD_PADDING_ACTIONS,
         );
-        #[cfg(not(feature = "orchard"))]
-        let orchard_bundle_bytes: usize = 0;
-        #[cfg(not(feature = "orchard"))]
-        let _ = (orchard_spends, ironwood_spends);
-
         #[cfg(feature = "orchard")]
-        let ironwood_bundle_bytes = orchard_style_bundle_bytes(
-            ironwood_spends,
-            self.output_count_in_pool(PoolType::IRONWOOD)
-                + self.change_count_in_pool(PoolType::IRONWOOD),
-            dummy.map_or(0, |d| d.ironwood()),
+        let ironwood_actions = orchard_style_action_count(
+            self.ironwood.spends,
+            self.ironwood.outputs,
+            self.ironwood.dummy,
             ORCHARD_PADDING_ACTIONS,
         );
         #[cfg(not(feature = "orchard"))]
-        let ironwood_bundle_bytes: usize = 0;
+        let (orchard_actions, ironwood_actions) = (0usize, 0usize);
+        #[cfg(feature = "orchard")]
+        let (orchard_bundle_bytes, ironwood_bundle_bytes) = (
+            orchard_style_bundle_bytes(orchard_actions),
+            orchard_style_bundle_bytes(ironwood_actions),
+        );
+        #[cfg(not(feature = "orchard"))]
+        let (orchard_bundle_bytes, ironwood_bundle_bytes) = (0usize, 0usize);
+
+        // Each present bundle signs once for its binding signature, in addition to one
+        // signature per Sapling spend or Orchard-family action.
+        let binding_signature = |count: usize| count + usize::from(count > 0);
+        let v7_framing = v7_framing_bytes(
+            version,
+            V7FramingShape {
+                bundles: usize::from(self.transparent_present)
+                    + usize::from(sapling_bundle_present)
+                    + usize::from(orchard_actions > 0)
+                    + usize::from(ironwood_actions > 0),
+                transparent: self.transparent_present,
+                shielded_signatures: binding_signature(if sapling_bundle_present {
+                    sapling_spends + 2
+                } else {
+                    0
+                }) + binding_signature(orchard_actions)
+                    + binding_signature(ironwood_actions),
+            },
+        );
 
         TX_HEADER_SIZE
-            + (transparent_present as usize) * TRANSPARENT_BUNDLE_OVERHEAD
-            + transparent_input_bytes
-            + prior_transparent_input_bytes
-            + transparent_payment_outputs
-            + transparent_change_outputs
+            + usize::from(self.transparent_present) * TRANSPARENT_BUNDLE_OVERHEAD
+            + self.transparent_input_bytes
+            + self.transparent_output_bytes
             + (sapling_bundle_present as usize) * SAPLING_BUNDLE_OVERHEAD
             + sapling_spend_bytes
             + sapling_output_bytes
             + orchard_bundle_bytes
             + ironwood_bundle_bytes
+            + v7_framing
     }
 }
 
-/// Computes the estimated byte size of an Orchard-family bundle (Orchard or Ironwood)
-/// for the given pool, given the number of shielded spends, real outputs, and dummy
-/// outputs the step directs to that pool. The action count is
-/// `max(spends + outputs + padding, outputs + dummy)`, so a nonzero dummy count is
-/// never under-counted.
+/// Returns an upper bound on the number of actions in an Orchard-family bundle (Orchard or
+/// Ironwood), given the number of shielded spends, real outputs, and dummy outputs the step
+/// directs to that pool.
+///
+/// The count is zero when the step directs nothing to the pool, because the transaction then
+/// has no bundle for it. Otherwise it is `max(spends + outputs + padding, outputs + dummy)`, so
+/// a nonzero dummy count is never under-counted.
 #[cfg(feature = "orchard")]
-fn orchard_style_bundle_bytes(
+fn orchard_style_action_count(
     spends: usize,
     outputs: usize,
     dummy_outputs: usize,
     padding_actions: usize,
 ) -> usize {
-    let default_count = spends + outputs + padding_actions;
-    let dummy_count = outputs + dummy_outputs;
-    let num_actions = default_count.max(dummy_count);
+    if spends == 0 && outputs == 0 && dummy_outputs == 0 {
+        0
+    } else {
+        (spends + outputs + padding_actions).max(outputs + dummy_outputs)
+    }
+}
+
+/// Returns the estimated byte size of an Orchard-family bundle with `num_actions` actions, or
+/// zero when `num_actions` is zero.
+#[cfg(feature = "orchard")]
+fn orchard_style_bundle_bytes(num_actions: usize) -> usize {
     if num_actions > 0 {
         ORCHARD_BUNDLE_OVERHEAD
             + Proof::expected_proof_size(num_actions)
             + num_actions * (ORCHARD_ACTION_SIZE + ORCHARD_AUTH_SIG_SIZE)
     } else {
         0
+    }
+}
+
+/// The parts of a step's transaction that determine the size of its v7 framing.
+struct V7FramingShape {
+    /// The number of bundles the transaction carries.
+    bundles: usize,
+    /// Whether the transaction carries a transparent bundle.
+    transparent: bool,
+    /// The number of Sapling, Orchard and Ironwood signatures, binding signatures included.
+    shielded_signatures: usize,
+}
+
+/// The size of an `mValuePoolDeltas` entry of a v7 transaction: the one-byte compactSize
+/// encodings of a registered `bundleType` and of `bundleVariant`, and the 8-byte value.
+const V7_VALUE_POOL_DELTA_SIZE: usize = 1 + 1 + 8;
+
+/// The number of bundle types with a value pool in the [ZIP 248] bundle type registry. A v7
+/// transaction carries at most one `mValuePoolDeltas` entry for each.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
+const V7_VALUE_POOL_BUNDLE_TYPES: usize = 7;
+
+/// An upper bound on the key and length prefix of an `mEffectBundles` or `mAuthBundles` entry
+/// of a v7 transaction: the one-byte compactSize encodings of a registered `bundleType` and of
+/// `bundleVariant`, and the compactSize encoding of a payload length below 2^32.
+const V7_BUNDLE_ENTRY_HEADER_SIZE: usize = 1 + 1 + 5;
+
+/// The fields of a v7 transparent bundle that [`TRANSPARENT_BUNDLE_OVERHEAD`] does not cover:
+/// the compactSize counts of the PQ input and PQ output lists, and the lock time.
+const V7_TRANSPARENT_EXTRA_SIZE: usize = 9 + 9 + 4;
+
+/// Returns an upper bound on the bytes that the [ZIP 248] encoding of a v7 transaction adds to
+/// the per-element and per-bundle sizes that [`Step::estimated_serialized_size`] sums.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `version`: the version of the transaction.
+/// - `shape`: the bundles and signatures of the transaction.
+///
+/// Outputs: zero for a version before v7. For v7, the sum of the `mValuePoolDeltas` entries,
+/// the two map entry headers of each bundle, the extra transparent fields, and the sighash
+/// information of each shielded signature. The v7 header and the three map counts fit in
+/// [`TX_HEADER_SIZE`].
+///
+/// Side effects: None.
+///
+/// [ZIP 248]: https://zips.z.cash/zip-0248
+fn v7_framing_bytes(version: TxVersion, shape: V7FramingShape) -> usize {
+    match version {
+        TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 | TxVersion::V5 | TxVersion::V6 => 0,
+        TxVersion::V7 => {
+            V7_VALUE_POOL_BUNDLE_TYPES * V7_VALUE_POOL_DELTA_SIZE
+                + shape.bundles * 2 * V7_BUNDLE_ENTRY_HEADER_SIZE
+                + usize::from(shape.transparent) * V7_TRANSPARENT_EXTRA_SIZE
+                + shape.shielded_signatures * transparent_fees::sighash_info_size(version)
+        }
     }
 }
 
@@ -1487,9 +2129,9 @@ mod tests {
     use nonempty::NonEmpty;
     use zcash_address::ZcashAddress;
     use zcash_primitives::transaction::{
-        TxId,
+        TxId, TxVersion,
         builder::BundlePadding,
-        components::orchard::{ACTION_SIZE, bundle_version_for_branch},
+        components::orchard::{ACTION_SIZE, SPEND_AUTH_SIG_SIZE, bundle_version_for_branch},
     };
 
     use crate::{
@@ -1505,6 +2147,7 @@ mod tests {
         consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters},
         constants::MAX_BLOCK_BYTES,
         value::{COIN, Zatoshis},
+        zip218::ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT,
         zip318::PoolMigrationConstants,
     };
     use zip321::{Payment, TransactionRequest};
@@ -1518,7 +2161,35 @@ mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{Proposal, ProposalError, ShieldedInputs, Step};
+    use super::{
+        MaxTransactionSize, Proposal, ProposalError, ShieldedInputs, Step, StepOutput,
+        StepOutputIndex, V7FramingShape, v7_framing_bytes,
+    };
+
+    /// Returns the v7 framing of a transaction whose only bundle is a transparent bundle.
+    fn transparent_only_v7_framing() -> usize {
+        v7_framing_bytes(
+            TxVersion::V7,
+            V7FramingShape {
+                bundles: 1,
+                transparent: true,
+                shielded_signatures: 0,
+            },
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    use {
+        crate::wallet::WalletTransparentOutput,
+        transparent::{
+            address::TransparentAddress,
+            bundle::{OutPoint, TxOut},
+        },
+        zcash_primitives::transaction::fees::{
+            transparent::{InputSize, InputView as _},
+            zip317::{P2PKH_STANDARD_INPUT_SIZE, V7_P2PKH_STANDARD_INPUT_SIZE},
+        },
+    };
 
     // Builds an Orchard note of the given version and value. The recipient, rho, and rseed are
     // fixed; only the version and value vary, which is all `Note::pool`/`Note::protocol` depend on.
@@ -1909,7 +2580,7 @@ mod tests {
 
         // `check_transaction_size` rejects it.
         assert_matches!(
-            proposal.check_transaction_size(),
+            proposal.check_transaction_size(&Network::TestNetwork, MaxTransactionSize::BLOCK),
             Err(ProposalError::TransactionTooLarge {
                 estimated_size,
                 limit,
@@ -1955,7 +2626,170 @@ mod tests {
         )
         .expect("multi_step accepts a valid step");
 
-        assert_matches!(proposal.check_transaction_size(), Ok(()));
+        assert_matches!(
+            proposal.check_transaction_size(&Network::TestNetwork, MaxTransactionSize::BLOCK),
+            Ok(())
+        );
+    }
+
+    /// `check_transaction_size` applies the bound it is given.
+    #[test]
+    fn check_transaction_size_applies_the_given_bound() {
+        /// A target height, as the neighboring tests use; the bounds under test do not depend on it.
+        const TARGET_HEIGHT: u32 = 100;
+        let proof_per_action =
+            orchard::Proof::expected_proof_size(2) - orchard::Proof::expected_proof_size(1);
+        let full_action_cost = ACTION_SIZE + SPEND_AUTH_SIG_SIZE + proof_per_action;
+        // More actions than fit in the default bound, and fewer than fit in a block.
+        let spend_count = MaxTransactionSize::ZIP_273_DEFAULT.bytes() / full_action_cost + 1;
+
+        let one_zato = Zatoshis::const_from_u64(1);
+        let input_total = (one_zato * spend_count).unwrap();
+        let change = ChangeValue::shielded(ShieldedPool::Orchard, input_total, None);
+        let balance = TransactionBalance::new(vec![change], Zatoshis::ZERO).unwrap();
+        let step = validated_step(
+            orchard_and_ironwood_notes((spend_count, 1), (0, 0)),
+            balance,
+            false,
+        )
+        .expect("from_parts accepts steps that fit");
+        let proposal = Proposal::multi_step(
+            (),
+            TargetHeight::from(TARGET_HEIGHT),
+            ConfirmationsPolicy::default(),
+            NonEmpty::singleton(step),
+        )
+        .expect("multi_step accepts a valid step");
+        let exp_size = proposal.estimated_serialized_size(&Network::TestNetwork);
+        let exact_bound = MaxTransactionSize::new(exp_size).expect("the estimate is below a block");
+        let tight_bound = MaxTransactionSize::new(exp_size - 1).expect("below a block");
+
+        let at_default =
+            proposal.check_transaction_size(&Network::TestNetwork, MaxTransactionSize::default());
+        let at_size = proposal.check_transaction_size(&Network::TestNetwork, exact_bound);
+        let below_size = proposal.check_transaction_size(&Network::TestNetwork, tight_bound);
+        let at_block =
+            proposal.check_transaction_size(&Network::TestNetwork, MaxTransactionSize::BLOCK);
+
+        assert_matches!(
+            at_default,
+            Err(ProposalError::TransactionTooLarge { estimated_size, limit, .. })
+                if estimated_size == exp_size
+                    && limit == MaxTransactionSize::ZIP_273_DEFAULT.bytes()
+        );
+        assert_matches!(at_size, Ok(()));
+        assert_matches!(
+            below_size,
+            Err(ProposalError::TransactionTooLarge { limit, .. }) if limit == exp_size - 1
+        );
+        assert_matches!(at_block, Ok(()));
+    }
+
+    /// A bound above the block size is refused, and the block size is accepted.
+    #[test]
+    fn max_transaction_size_is_at_most_a_block() {
+        let at_block = MaxTransactionSize::new(MAX_BLOCK_BYTES);
+        let above_block = MaxTransactionSize::new(MAX_BLOCK_BYTES + 1);
+
+        assert_eq!(at_block, Some(MaxTransactionSize::BLOCK));
+        assert_eq!(above_block, None);
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn transparent_size_gate_uses_effective_version_at_the_block_limit() {
+        // A number of P2PKH inputs whose size estimate fits in a block at the standard size for
+        // version 6, and exceeds the block size at the standard size for v7.
+        const INPUT_COUNT: u32 = 13_245;
+
+        let address = TransparentAddress::PublicKeyHash([0; 20]);
+        let inputs = (0..INPUT_COUNT)
+            .map(|i| {
+                WalletTransparentOutput::from_parts(
+                    OutPoint::new([0; 32], i),
+                    TxOut::new(Zatoshis::const_from_u64(1), address.script().into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inputs[0].serialized_size(TxVersion::V6),
+            InputSize::Legacy(P2PKH_STANDARD_INPUT_SIZE)
+        );
+        assert_eq!(
+            inputs[0].serialized_size(TxVersion::V7),
+            InputSize::Legacy(V7_P2PKH_STANDARD_INPUT_SIZE)
+        );
+
+        let target_height = Network::TestNetwork
+            .activation_height(NetworkUpgrade::Nu8)
+            .unwrap();
+        let step: Step<u32> = Step {
+            transaction_request: TransactionRequest::empty(),
+            payment_pools: BTreeMap::new(),
+            transparent_inputs: inputs,
+            shielded_inputs: None,
+            anchor_height: None,
+            prior_step_inputs: vec![],
+            balance: TransactionBalance::new(
+                vec![ChangeValue::transparent(Zatoshis::const_from_u64(
+                    u64::from(INPUT_COUNT),
+                ))],
+                Zatoshis::ZERO,
+            )
+            .unwrap(),
+            is_shielding: false,
+        };
+        let proposal = Proposal::multi_step(
+            (),
+            TargetHeight::from(u32::from(target_height)),
+            ConfirmationsPolicy::default(),
+            NonEmpty::singleton(step),
+        )
+        .unwrap();
+
+        assert_matches!(
+            proposal.check_transaction_size(&Network::TestNetwork, MaxTransactionSize::BLOCK),
+            Ok(())
+        );
+        let explicit_v6 = proposal.clone().with_proposed_version(Some(TxVersion::V6));
+        assert_eq!(
+            proposal.estimated_serialized_size(&Network::TestNetwork),
+            explicit_v6.estimated_serialized_size(&Network::TestNetwork)
+        );
+        let v7 = proposal.with_proposed_version(Some(TxVersion::V7));
+        assert_matches!(
+            v7.check_transaction_size(&Network::TestNetwork, MaxTransactionSize::BLOCK),
+            Err(ProposalError::TransactionTooLarge { .. })
+        );
+        assert_eq!(
+            v7.estimated_serialized_size(&Network::TestNetwork)
+                - explicit_v6.estimated_serialized_size(&Network::TestNetwork),
+            usize::try_from(INPUT_COUNT).unwrap()
+                * (V7_P2PKH_STANDARD_INPUT_SIZE - P2PKH_STANDARD_INPUT_SIZE)
+                + transparent_only_v7_framing()
+        );
+    }
+
+    #[test]
+    fn prior_transparent_inputs_use_the_transaction_version() {
+        let mut step = step_with_notes(vec![]);
+        step.prior_step_inputs = vec![
+            StepOutput::new(0, StepOutputIndex::Payment(0)),
+            StepOutput::new(0, StepOutputIndex::Change(0)),
+        ];
+        let estimate =
+            |version| step.estimated_serialized_size(version, &|_| PoolType::Transparent);
+        // Each prior transparent input grows in v7, the payment by its sighash information and
+        // the change by the difference of the standard P2PKH sizes.
+        assert_eq!(
+            estimate(TxVersion::V7) - estimate(TxVersion::V6),
+            3 + transparent_only_v7_framing()
+        );
     }
 
     #[test]
@@ -2572,6 +3406,244 @@ mod tests {
             prop_assert_eq!(
                 proposal.input_count_in_pool(PoolType::IRONWOOD),
                 n_ironwood + m_ironwood
+            );
+        }
+    }
+
+    /// The actions of an Orchard or Ironwood bundle with `spends` spends and no outputs, from
+    /// NU6.3: one action per spend, padded to the two actions of `BundlePadding::DEFAULT`.
+    fn spend_only_bundle_actions(spends: usize) -> usize {
+        /// The minimum number of actions in a padded Orchard-protocol bundle.
+        const PADDED_MINIMUM_ACTIONS: usize = 2;
+        if spends == 0 {
+            0
+        } else {
+            spends.max(PADDED_MINIMUM_ACTIONS)
+        }
+    }
+
+    /// A proposal with one step spending `orchard_spends` Orchard notes and `ironwood_spends`
+    /// Ironwood notes, with no outputs, at the activation height of `upgrade` on the test network.
+    fn spend_only_proposal(
+        orchard_spends: usize,
+        ironwood_spends: usize,
+        upgrade: NetworkUpgrade,
+    ) -> Proposal<(), u32> {
+        /// Every note of these proposals is worth one zatoshi; an action count does not depend
+        /// on note values.
+        const NOTE_VALUE: u64 = 1;
+        let notes =
+            orchard_and_ironwood_notes((orchard_spends, NOTE_VALUE), (ironwood_spends, NOTE_VALUE));
+        let step = step_with_notes(notes);
+        let height = Network::TestNetwork.activation_height(upgrade).unwrap();
+        Proposal::multi_step(
+            (),
+            TargetHeight::from(height),
+            ConfirmationsPolicy::default(),
+            NonEmpty::singleton(step),
+        )
+        .unwrap()
+    }
+
+    /// Spend counts that reach past the ZIP 218 limits.
+    fn arb_limit_spend_count() -> impl Strategy<Value = usize> {
+        0..=2 * zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET
+    }
+
+    #[test]
+    fn unpadded_orchard_can_fit_at_the_shielded_action_limit() {
+        const ORCHARD_SPENDS: usize = 1;
+        const IRONWOOD_SPENDS: usize =
+            zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET - ORCHARD_SPENDS;
+        let proposal = spend_only_proposal(ORCHARD_SPENDS, IRONWOOD_SPENDS, NetworkUpgrade::Nu7);
+        let params = Network::TestNetwork;
+
+        assert_matches::assert_matches!(
+            proposal.check_shielded_action_limits(&params),
+            Err(ProposalError::ShieldedActionLimitExceeded(_))
+        );
+        assert!(
+            proposal
+                .check_shielded_action_limits_with_padding(&params, BundlePadding::UNPADDED)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn zip218_counts_prior_step_shielded_payments_as_spends() {
+        const NOTE_VALUE: u64 = 1;
+        let params = Network::TestNetwork;
+        let height = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let prior = orchard_payment_step(PoolType::IRONWOOD, true).unwrap();
+        let prior_value = prior.transaction_request().total().unwrap().unwrap();
+        let direct_spends = ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT;
+        let notes = orchard_and_ironwood_notes((0, 0), (direct_spends, NOTE_VALUE));
+        let direct_value = Zatoshis::from_u64(direct_spends as u64 * NOTE_VALUE).unwrap();
+        let fee = (prior_value + direct_value).unwrap();
+        let prior_steps = [prior];
+        let spender = Step::from_parts(
+            &prior_steps,
+            TransactionRequest::empty(),
+            BTreeMap::new(),
+            vec![],
+            shielded_inputs_for(notes),
+            Some(height - 1),
+            vec![StepOutput::new(0, StepOutputIndex::Payment(0))],
+            TransactionBalance::new(vec![], fee).unwrap(),
+            false,
+            true,
+        )
+        .unwrap();
+        let [prior] = prior_steps;
+        let proposal = Proposal::multi_step(
+            (),
+            TargetHeight::from(height),
+            ConfirmationsPolicy::default(),
+            NonEmpty::from_vec(vec![prior, spender]).unwrap(),
+        )
+        .unwrap();
+        let exp_actions = direct_spends + 1;
+
+        assert_matches::assert_matches!(
+            proposal.check_shielded_action_limits(&params),
+            Err(ProposalError::ShieldedActionLimitExceeded(exceeded))
+                if exceeded.counts().ironwood_actions() == exp_actions
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn a_proposal_is_checked_against_the_zip218_limits_from_nu7(
+            orchard_spends in arb_limit_spend_count(),
+            ironwood_spends in arb_limit_spend_count(),
+        ) {
+            use zcash_protocol::zip218::{GLOBAL_SHIELDED_BUDGET, ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT};
+            let exp_orchard_actions = spend_only_bundle_actions(orchard_spends);
+            let exp_ironwood_actions = spend_only_bundle_actions(ironwood_spends);
+            let exp_within_limits = exp_orchard_actions <= ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+                && exp_ironwood_actions <= ORCHARD_PROTOCOL_BLOCK_ACTION_LIMIT
+                && exp_orchard_actions + exp_ironwood_actions <= GLOBAL_SHIELDED_BUDGET;
+            let at_nu7 = spend_only_proposal(orchard_spends, ironwood_spends, NetworkUpgrade::Nu7);
+            let before_nu7 =
+                spend_only_proposal(orchard_spends, ironwood_spends, NetworkUpgrade::Nu6_3);
+
+            let at_nu7_result = at_nu7.check_shielded_action_limits(&Network::TestNetwork);
+            let before_nu7_result =
+                before_nu7.check_shielded_action_limits(&Network::TestNetwork);
+
+            prop_assert!(before_nu7_result.is_ok());
+            match at_nu7_result {
+                Ok(()) => prop_assert!(exp_within_limits),
+                Err(ProposalError::ShieldedActionLimitExceeded(exceeded)) => {
+                    prop_assert!(!exp_within_limits);
+                    prop_assert_eq!(exceeded.counts().orchard_actions(), exp_orchard_actions);
+                    prop_assert_eq!(exceeded.counts().ironwood_actions(), exp_ironwood_actions);
+                }
+                Err(other) => prop_assert!(false, "unexpected error: {other}"),
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod v7_size_tests {
+    use std::collections::BTreeMap;
+
+    use transparent::{
+        address::{Script, TransparentAddress},
+        bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
+    };
+    use zcash_primitives::transaction::{TransactionData, TxVersion};
+    use zcash_protocol::{
+        PoolType,
+        consensus::{BlockHeight, BranchId},
+        value::{ZatBalance, Zatoshis},
+    };
+    use zcash_script::script;
+    use zip321::TransactionRequest;
+
+    use super::Step;
+    use crate::{
+        fees::{ChangeValue, TransactionBalance},
+        wallet::WalletTransparentOutput,
+    };
+
+    /// The length of the largest scriptSig of a P2PKH input with a compressed public key: a
+    /// push of a DER signature of at most 72 bytes followed by its sighash type byte, and a
+    /// push of a 33-byte public key.
+    const MAX_P2PKH_SCRIPT_SIG_LEN: usize = 1 + 72 + 1 + 1 + 33;
+
+    #[test]
+    fn v7_transparent_estimate_covers_the_encoded_transaction() {
+        const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+        const FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
+        let address = TransparentAddress::PublicKeyHash([7; 20]);
+
+        for input_count in [1u32, 3, 300] {
+            let outpoints = (0..input_count)
+                .map(|index| OutPoint::new([1; 32], index))
+                .collect::<Vec<_>>();
+            let change = ((INPUT_VALUE * u64::from(input_count)).unwrap() - FEE).unwrap();
+
+            let step: Step<u32> = Step {
+                transaction_request: TransactionRequest::empty(),
+                payment_pools: BTreeMap::new(),
+                transparent_inputs: outpoints
+                    .iter()
+                    .map(|outpoint| {
+                        WalletTransparentOutput::from_parts(
+                            outpoint.clone(),
+                            TxOut::new(INPUT_VALUE, address.script().into()),
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+                shielded_inputs: None,
+                anchor_height: None,
+                prior_step_inputs: vec![],
+                balance: TransactionBalance::new(vec![ChangeValue::transparent(change)], FEE)
+                    .unwrap(),
+                is_shielding: false,
+            };
+            let estimate =
+                step.estimated_serialized_size(TxVersion::V7, &|_| PoolType::Transparent);
+
+            let script_sig = Script(script::Code(vec![0; MAX_P2PKH_SCRIPT_SIG_LEN]));
+            let bundle = Bundle::from_legacy_parts(
+                outpoints
+                    .iter()
+                    .map(|outpoint| TxIn::from_parts(outpoint.clone(), script_sig.clone(), 0))
+                    .collect(),
+                vec![TxOut::new(change, address.script().into())],
+                Authorized,
+            );
+            let tx = TransactionData::from_parts_v7(
+                BranchId::Nu8,
+                0,
+                BlockHeight::from_u32(1_000_000),
+                ZatBalance::from(FEE),
+                |_| Some(INPUT_VALUE),
+                Zatoshis::ZERO,
+                FEE,
+                Some(bundle),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
+            let mut encoded = vec![];
+            tx.write(&mut encoded).unwrap();
+
+            assert!(
+                estimate >= encoded.len(),
+                "{input_count} inputs: estimate {estimate} < encoded length {}",
+                encoded.len()
             );
         }
     }

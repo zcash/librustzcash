@@ -7,6 +7,11 @@ PCZTs, schedules them by block height, and persists its state through a wallet
 backend; the consuming application broadcasts the transactions and reports results
 back.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

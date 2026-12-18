@@ -11,28 +11,29 @@ use incrementalmerkletree::{Hashable, Level, Position, frontier::Frontier};
 use rand::{Rng, RngExt};
 use secrecy::Secret;
 use shardtree::error::ShardTreeError;
+use subtle::ConditionallySelectable;
 
 use transparent::address::TransparentAddress;
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     keys::{UnifiedAddressRequest, UnifiedSpendingKey},
 };
 use zcash_primitives::{
     block::BlockHash,
     transaction::{
         Transaction,
-        builder::{
-            BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA, default_tx_expiry_delta,
-        },
-        fees::zip317::{FeeRule as Zip317FeeRule, MARGINAL_FEE, MINIMUM_FEE},
+        fees::zip317::{FeeRule as Zip317FeeRule, marginal_fee, minimum_fee},
     },
 };
 use zcash_protocol::{
     ShieldedPool,
-    consensus::{self, BlockHeight, BranchId, NetworkUpgrade, Parameters},
+    consensus::{
+        self, BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, BlockHeight, BranchId, NU7_DEFAULT_TX_EXPIRY_DELTA,
+        NetworkUpgrade, Parameters, default_tx_expiry_delta,
+    },
     local_consensus::LocalNetwork,
     memo::{Memo, MemoBytes},
-    value::Zatoshis,
+    value::{COIN, MAX_MONEY, Zatoshis},
 };
 use zip32::Scope;
 use zip321::{Payment, TransactionRequest};
@@ -40,17 +41,19 @@ use zip321::{Payment, TransactionRequest};
 use crate::{
     data_api::{
         self, Account as _, AccountBirthday, BoundedU8, DecryptedTransaction, InputSource,
-        MaxSpendMode, NoteFilter, Ratio, TargetValue, WalletCommitmentTrees, WalletRead,
-        WalletSummary, WalletTest, WalletWrite,
+        MaxSpendMode, NoteFilter, Ratio, SAPLING_SHARD_HEIGHT, TargetValue, WalletCommitmentTrees,
+        WalletRead, WalletSummary, WalletTest, WalletWrite,
         anchor_retention::AnchorRetentionInterval,
-        chain::{self, ChainState, CommitmentTreeRoot, ScanSummary},
+        chain::{self, BlockSource, ChainState, CommitmentTreeRoot, ScanSummary},
         error::{AddressExpiryError, Error},
+        scanning::ScanPriority,
         testing::{
             AddressType, CacheInsertionResult, FakeCompactOutput, InitialChainState, TestBuilder,
             single_output_change_strategy,
         },
         wallet::{
-            ConfirmationsPolicy, TargetHeight, TransferErrT, decrypt_and_store_transaction,
+            ConfirmationsPolicy, SpendPurpose, TargetHeight, TransferErrT,
+            decrypt_and_store_transaction,
             input_selection::{GreedyInputSelector, LockFilter},
         },
     },
@@ -59,11 +62,15 @@ use crate::{
         self, DustOutputPolicy, SplitPolicy, StandardFeeRule,
         standard::{self, SingleOutputChangeStrategy},
     },
+    proposal::MaxTransactionSize,
     scanning::ScanError,
     wallet::{Note, NoteId, OvkPolicy, ReceivedNote},
 };
 
 use super::{DataStoreFactory, Reset, TestCache, TestFvk, TestState};
+
+#[cfg(all(feature = "transparent-inputs", feature = "test-dependencies"))]
+mod shielding;
 
 use crate::data_api::ll::wallet::PRUNING_DEPTH;
 use crate::data_api::wallet::input_selection::GreedyInputSelectorError;
@@ -84,9 +91,8 @@ use zcash_protocol::PoolType;
 #[cfg(feature = "orchard")]
 use {
     super::orchard::OrchardPoolTester,
-    crate::data_api::wallet::propose_transfer,
-    std::collections::BTreeMap,
-    zcash_primitives::transaction::{TxVersion, builder::BundlePadding},
+    crate::data_api::{ORCHARD_SHARD_HEIGHT, wallet::propose_transfer},
+    zcash_primitives::transaction::builder::BundlePadding,
     zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
 };
 
@@ -101,32 +107,43 @@ use zcash_address::{
 #[cfg(all(feature = "orchard", not(feature = "transparent-inputs")))]
 use crate::proposal::ProposalError;
 
-// `SpendPolicy` is used only by scenarios behind one of these two features.
+// `SpendPolicy`, `BTreeMap` and `TxVersion` are used only by scenarios behind one of these two
+// features.
 #[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
-use crate::data_api::wallet::input_selection::SpendPolicy;
+use {
+    crate::data_api::wallet::input_selection::SpendPolicy, std::collections::BTreeMap,
+    zcash_primitives::transaction::TxVersion,
+};
 
 #[cfg(feature = "transparent-inputs")]
 use {
+    super::transparent::settle_payment_at,
     crate::{
         data_api::{
-            CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionStatus,
-            wallet::input_selection::TransparentSpendPolicy,
+            CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionExpiry,
+            TransactionStatus,
+            wallet::{SpendingKeys, input_selection::TransparentSpendPolicy},
         },
         fees::ChangeValue,
         proposal::{Proposal, ProposalError, StepOutput, StepOutputIndex},
         wallet::{Exposure, TransparentAddressSource, WalletTransparentOutput},
     },
+    proptest::{
+        collection::vec,
+        prelude::*,
+        test_runner::{Config as ProptestConfig, TestRunner},
+    },
     secrecy::ExposeSecret,
     std::str::FromStr,
-    transparent::{
-        bundle::{OutPoint, TxOut},
-        keys::{NonHardenedChildIndex, TransparentKeyScope},
+    transparent::bundle::{OutPoint, TxOut},
+    zcash_keys::keys::transparent::{
+        NonHardenedChildIndex, TransparentKeyScope, gap_limits::GapLimits, window::SETTLEMENT_DEPTH,
     },
-    zcash_keys::keys::transparent::gap_limits::GapLimits,
     zcash_primitives::transaction::fees::{FeeRule, transparent::InputSize, zip317},
     zcash_protocol::{
         TxId,
-        value::{BalanceError, MAX_MONEY, ZatBalance},
+        consensus::COINBASE_MATURITY_BLOCKS,
+        value::{BalanceError, ZatBalance},
     },
 };
 
@@ -146,7 +163,9 @@ use {
 #[cfg(all(feature = "pczt", feature = "transparent-inputs"))]
 use {
     crate::data_api::wallet::input_selection::LockedInputPolicy,
-    zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS,
+    rand::SeedableRng,
+    rand_chacha::ChaChaRng,
+    transparent::{address::Script, sighash::TransparentAuthorizingContext},
 };
 
 pub mod dsl;
@@ -154,6 +173,636 @@ use dsl::{TestDsl, TestNoteConfig, TestScenario};
 
 pub mod locking;
 pub use locking::*;
+
+#[cfg(feature = "orchard")]
+pub mod pq_p2sh;
+
+/// Value of the single wallet note placed in shard 1 by the
+/// [`build_stable_shard_fixture`] and [`build_tip_shard_fixture`] fixtures.
+pub(crate) const SHARD_1_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(150_000);
+
+/// Number of empty cached (but unscanned) blocks that
+/// [`build_shard_1_note_fixture`] places *below* the account birthday, so
+/// that a rewind which lowers the account birthday can recover by re-scanning
+/// genuine cached blocks. Deliberately not aligned with any rewind target or
+/// window boundary used by the tests, so boundary off-by-one errors cannot be
+/// masked by coincidentally-matching fixture geometry.
+pub(crate) const PRE_BIRTHDAY_BLOCKS: u32 = 55;
+
+/// Value of account A's wallet note (placed in the interior of completed
+/// shard 1) in the [`build_two_account_recovery_fixture`] fixture.
+const RECOVERY_A_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(150_000);
+
+/// Value of account B's wallet note (placed in the chain-tip shard) in the
+/// [`build_two_account_recovery_fixture`] fixture.
+const RECOVERY_B_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(80_000);
+
+/// The order in which [`build_shard_1_note_fixture`] scans the block holding the wallet note
+/// (Block A) and the block completing shard 1 (Block B).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shard1ScanOrder {
+    /// Scan Block A, then Block B, then record shard 1's root. The wallet discovers the note while
+    /// shard 1 is open.
+    NoteFirst,
+    /// Scan Block B, record shard 1's root, then scan Block A. The wallet discovers the note in a
+    /// completed shard.
+    CompletionFirst,
+}
+
+/// The number of leaves between the shard 1 fixtures' initial frontier and the end of shard 1.
+/// The frontier ends at position 131000, so shard 1's last position is 131071.
+const SHARD_1_FRONTIER_GAP: u32 = 71;
+
+/// Builds the starting state shared by the shard 1 fixtures: note commitment trees whose
+/// frontier lies [`SHARD_1_FRONTIER_GAP`] leaves short of shard 1's end,
+/// [`PRE_BIRTHDAY_BLOCKS`] cached empty blocks below the birthday, and an account imported
+/// at the birthday. Returns the test state, the account's id, its spending key, and its
+/// viewing key for pool `T`.
+fn build_shard_1_prefix_fixture<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) -> (
+    TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+    <Dsf as DataStoreFactory>::AccountId,
+    UnifiedSpendingKey,
+    T::Fvk,
+)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    // Sapling and Orchard shards have the same height, so one shard size positions the
+    // frontier of each pool.
+    const SHARD_POSITIONS: u32 = 1 << SAPLING_SHARD_HEIGHT;
+    #[cfg(feature = "orchard")]
+    const _: () = assert!(SAPLING_SHARD_HEIGHT == ORCHARD_SHARD_HEIGHT);
+
+    // Matches the hard-coded seed used by
+    // `TestBuilder::with_account_having_current_birthday`, so the imported
+    // account carries the keys that builder-created accounts would have.
+    const TEST_SEED: [u8; 32] = [0u8; 32];
+
+    // The frontier is unaligned with shard boundaries; a boundary-aligned
+    // frontier would cause `prior_subtree_roots` to cache shard 1 and then
+    // `insert_frontier` would fail trying to reinstall its leaf into the
+    // cached-leaf-form shard.
+    let initial_tree_size: u32 = 2 * SHARD_POSITIONS - SHARD_1_FRONTIER_GAP;
+
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(ds_factory)
+        .with_block_cache(cache)
+        .with_initial_chain_state(|rng, network| {
+            let birthday_height = network.activation_height(NetworkUpgrade::Nu5).unwrap() + 1000;
+
+            let (prior_sapling_roots, sapling_initial_tree) =
+                Frontier::random_with_prior_subtree_roots(
+                    rng,
+                    initial_tree_size.into(),
+                    NonZeroU8::new(SAPLING_SHARD_HEIGHT).unwrap(),
+                );
+            let prior_sapling_roots = prior_sapling_roots
+                .into_iter()
+                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
+                .collect::<Vec<_>>();
+
+            #[cfg(feature = "orchard")]
+            let (prior_orchard_roots, orchard_initial_tree) =
+                Frontier::random_with_prior_subtree_roots(
+                    rng,
+                    initial_tree_size.into(),
+                    NonZeroU8::new(ORCHARD_SHARD_HEIGHT).unwrap(),
+                );
+            #[cfg(feature = "orchard")]
+            let prior_orchard_roots = prior_orchard_roots
+                .into_iter()
+                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
+                .collect::<Vec<_>>();
+
+            // Ironwood is not active at these test heights, so its tree is empty.
+            #[cfg(feature = "orchard")]
+            let ironwood_initial_tree = Frontier::empty();
+
+            InitialChainState {
+                chain_state: ChainState::new(
+                    birthday_height - 1 - PRE_BIRTHDAY_BLOCKS,
+                    BlockHash([5; 32]),
+                    sapling_initial_tree,
+                    #[cfg(feature = "orchard")]
+                    orchard_initial_tree,
+                    #[cfg(feature = "orchard")]
+                    ironwood_initial_tree,
+                ),
+                prior_sapling_roots,
+                #[cfg(feature = "orchard")]
+                prior_orchard_roots,
+            }
+        })
+        .build();
+
+    // Pre-birthday history: empty blocks at
+    // `[birthday - PRE_BIRTHDAY_BLOCKS, birthday - 1]`, cached but never
+    // scanned during fixture setup. Empty blocks leave the note commitment
+    // trees untouched, so the chain state at `birthday - 1` carries the same
+    // frontier the initial chain state installed.
+    for _ in 0..PRE_BIRTHDAY_BLOCKS {
+        st.generate_empty_block();
+    }
+
+    // Import the wallet account with birthday `birthday_height`, anchored on
+    // the chain state of the cached block at `birthday - 1`. This decouples
+    // the account birthday from the cache floor: the cache extends
+    // `PRE_BIRTHDAY_BLOCKS` below the birthday.
+    let usk = UnifiedSpendingKey::from_seed(st.network(), &TEST_SEED, zip32::AccountId::ZERO)
+        .expect("account USK derivation from seed should succeed");
+    let dfvk = T::sk_to_fvk(T::usk_to_sk(&usk));
+    let birthday_prior_chain_state = st
+        .latest_cached_block()
+        .expect("pre-birthday blocks have been cached")
+        .chain_state()
+        .clone();
+    let birthday = AccountBirthday::from_parts(birthday_prior_chain_state, None);
+    let seed = Secret::new(TEST_SEED.to_vec());
+    let (account, _) = st
+        .wallet_mut()
+        .import_account_hd("primary", &seed, zip32::AccountId::ZERO, &birthday, None)
+        .expect("account import should succeed");
+    let account_id = account.id();
+
+    (st, account_id, usk, dfvk)
+}
+
+/// Shared construction for the stable- and tip-shard fixtures. Both fixtures
+/// use the same initial chain state and two real blocks (Block A places a
+/// wallet note in shard 1's interior, Block B's scan completes shard 1 via
+/// real leaves and spills 9 leaves into shard 2). They differ only in how
+/// many trailing filler blocks are scanned past Block B:
+/// * [`build_stable_shard_fixture`] appends `PRUNING_DEPTH + 10` trailing
+///   blocks, pushing the pruning floor above shard 1's `subtree_end_height`
+///   so the note stabilizes against the completed-shard interpretation.
+/// * [`build_tip_shard_fixture`] appends only 5 trailing blocks, leaving
+///   the wallet's birthday inside the chain-tip pruning window so the note
+///   stabilizes against the active-shard interpretation.
+///
+/// `scan_order` selects whether the wallet discovers the note before or after shard 1 completes.
+///
+/// The block cache also holds [`PRE_BIRTHDAY_BLOCKS`] empty blocks *below*
+/// the account birthday. These are never scanned during fixture setup —
+/// mirroring production, where the chain always has (unscanned) history
+/// below any account's birthday — but they give a rewind-then-rescan flow
+/// real cached blocks to re-scan when a rewind lowers the account birthday.
+/// To decouple the account birthday from the cache floor, the account is
+/// imported mid-fixture (once the pre-birthday blocks exist) rather than
+/// created by `TestBuilder`; its birthday frontier is the chain state of the
+/// cached block at `birthday - 1`.
+///
+/// All block sizes here are well within plausible mainnet limits (the
+/// 300-output-per-block ceiling we use as our model upper bound), and every
+/// block is generated, so the block cache is contiguous from
+/// `birthday - PRE_BIRTHDAY_BLOCKS` to `chain_tip` and any
+/// rewind-then-rescan flow can drive a continuous re-scan.
+///
+/// In the diagram, `X` is the wallet's note commitment, `f` counts
+/// non-wallet filler commitments, `P` is [`PRE_BIRTHDAY_BLOCKS`], and `N` is
+/// `trailing_filler_blocks`. The shard 1/2 boundary falls inside Block B,
+/// whose 30 leaves split 21/9 across it.
+///
+/// ```text
+/// blocks:  |<-(faked state)->|<--P empty blk-->|<------A------>|<------B------>|<-----N blk----->|
+///     birthday-P-1      birthday-P         birthday        birthday+1      birthday+2        chain_tip
+/// leaves:  |<---(2^17-71)--->|<-------0------->|<----X+49f---->|<-----30f----->|<------N f------>|
+/// shards:  |<shard 0>|<--------------------shard 1--------------------->|<-------shard 2------>|...
+/// ```
+///
+/// Wallet notes placed by this fixture:
+///
+/// | height     | position | shard | value      |
+/// |------------|----------|-------|------------|
+/// | `birthday` | 131001   | 1     | 150 000    |
+fn build_shard_1_note_fixture<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+    trailing_filler_blocks: u32,
+    scan_order: Shard1ScanOrder,
+) -> (
+    TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+    <Dsf as DataStoreFactory>::AccountId,
+    UnifiedSpendingKey,
+)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, usk, dfvk) = build_shard_1_prefix_fixture::<T, Dsf>(ds_factory, cache);
+
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler_value = Zatoshis::const_from_u64(1000);
+
+    // Block A at `birthday`: 50 outputs at positions 131001..131050. The
+    // first output is the wallet note (position 131001); outputs 2..50 are
+    // non-wallet fillers. The note sits deep in shard 1's interior, well
+    // away from any shard boundary.
+    let mut block_a_outputs = Vec::with_capacity(50);
+    block_a_outputs.push(FakeCompactOutput::new(
+        dfvk.clone(),
+        AddressType::DefaultExternal,
+        SHARD_1_NOTE_VALUE,
+    ));
+    for _ in 1..50 {
+        block_a_outputs.push(FakeCompactOutput::new(
+            not_our_key.clone(),
+            AddressType::DefaultExternal,
+            filler_value,
+        ));
+    }
+    let (block_a_height, _, _) = st.generate_next_block_multi(&block_a_outputs);
+    if scan_order == Shard1ScanOrder::NoteFirst {
+        st.scan_cached_blocks(block_a_height, 1);
+    }
+
+    // Block B at `birthday + 1`: 30 outputs at positions 131051..131080.
+    // Outputs 1..21 fill the remaining slots of shard 1 (positions
+    // 131051..131071); outputs 22..30 land in shard 2 (positions
+    // 131072..131080). Output 21 fills shard 1's last slot.
+    let block_b_outputs: Vec<_> = (0..30)
+        .map(|_| {
+            FakeCompactOutput::new(
+                not_our_key.clone(),
+                AddressType::DefaultExternal,
+                filler_value,
+            )
+        })
+        .collect();
+    let (block_b_height, _, _) = st.generate_next_block_multi(&block_b_outputs);
+    st.scan_cached_blocks(block_b_height, 1);
+
+    // Declare shard 1 complete at `block_b_height` (= `birthday + 1`).
+    // Scanning Block B fills shard 1's last leaf, but the wallet's scanning
+    // path does not on its own write `subtree_end_height` into the
+    // `*_tree_shards` table; that's the caller's responsibility (modelling
+    // the server-cap-sync path in production). Without this call,
+    // `mark_stabilized_notes` would never see a non-NULL
+    // `subtree_end_height` for shard 1 and the wallet note would never
+    // stabilize.
+    let shard_1_root = T::shard_root(&mut st, 1).unwrap();
+    T::put_subtree_roots(
+        &mut st,
+        1,
+        &[CommitmentTreeRoot::from_parts(block_b_height, shard_1_root)],
+    )
+    .unwrap();
+    if scan_order == Shard1ScanOrder::CompletionFirst {
+        st.scan_cached_blocks(block_a_height, 1);
+    }
+
+    // Trailing filler blocks past Block B, each adding 1 non-wallet output to
+    // shard 2.
+    if trailing_filler_blocks > 0 {
+        for _ in 0..trailing_filler_blocks {
+            st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+        }
+        st.scan_cached_blocks(block_b_height + 1, trailing_filler_blocks as usize);
+    }
+
+    (st, account_id, usk)
+}
+
+/// Builds a fixture in which the wallet's shard 1 contains a real wallet
+/// note at position 131001, the shard completes via real scanning at
+/// `birthday + 1`, and `PRUNING_DEPTH + 10` trailing filler blocks push the
+/// pruning floor above shard 1's `subtree_end_height`. Under the corrected
+/// spendability rule the note is stabilized with `witness_settled_height =
+/// birthday + 1` (the completed-shard `subtree_end_height`).
+///
+/// Final state:
+///   `chain_tip = birthday + PRUNING_DEPTH + 11`
+///   `pruning_floor = birthday + 11`
+///   shard 1: complete (positions 65536..131071), `subtree_end_height = birthday + 1`
+///   shard 2: partial (positions 131072..131072 + 8 + PRUNING_DEPTH + 10)
+pub(crate) fn build_stable_shard_fixture<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) -> (
+    TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+    <Dsf as DataStoreFactory>::AccountId,
+    UnifiedSpendingKey,
+)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    build_shard_1_note_fixture::<T, Dsf>(
+        ds_factory,
+        cache,
+        PRUNING_DEPTH + 10,
+        Shard1ScanOrder::NoteFirst,
+    )
+}
+
+/// Builds a fixture in which the wallet's shard 1 contains a real wallet
+/// note at position 131001 and the shard completes via real scanning at
+/// `birthday + 1`, but only 5 trailing filler blocks follow -- keeping the
+/// chain tip close enough to the birthday that the birthday height sits
+/// *inside* the chain-tip pruning window. Under the corrected spendability
+/// rule the note is stabilized via the active-shard interpretation:
+/// `witness_settled_height = birthday` (= `t.block`, Block A's height, not
+/// the shard's `subtree_end_height`).
+///
+/// Final state:
+///   `chain_tip = birthday + 6`
+///   `pruning_floor = birthday - 94`  (chain_tip - PRUNING_DEPTH)
+///   `lowest_window_checkpoint = birthday - 93`  (pruning_floor + 1)
+///   birthday sits inside the pruning window; shard 1 is complete but its
+///   `subtree_end_height` (= birthday + 1) is above the pruning floor.
+pub(crate) fn build_tip_shard_fixture<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) -> (
+    TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+    <Dsf as DataStoreFactory>::AccountId,
+    UnifiedSpendingKey,
+)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    build_shard_1_note_fixture::<T, Dsf>(ds_factory, cache, 5, Shard1ScanOrder::NoteFirst)
+}
+
+/// Builds a two-account fixture backed by a single contiguous run of real blocks, used by the
+/// rewind-recovery tests that need genuine chain history on *both* sides of a wallet birthday.
+///
+/// Account A is the wallet's primary account (zip32 index 0 on seed `[0u8; 32]`, created by
+/// `TestBuilder`); account B is derived from the same seed at zip32 index 1 and imported once the
+/// chain has been scanned up to the block before B's birthday. Importing B mid-fixture is what
+/// lets B's own note be created in a block that the fixture generates.
+///
+/// In the diagram, `A` is account A's note commitment, `B` is account B's note commitment, and `f`
+/// counts non-wallet filler commitments. Heights are `b_A = Nu5 + 1000` (account A's birthday) and
+/// `b_A + 5` (account B's birthday, also denoted `b_B`); the trailing `PRUNING_DEPTH + 10` blocks
+/// push the pruning floor (`chain_tip - PRUNING_DEPTH`) above shard 1's `subtree_end_height`.
+///
+/// ```text
+/// blocks:  |<-(faked state)->|<----A1----->|<----A2---->|<---3 blk--->|<----B----->|<---PD+10 blk--->|
+///       nu5+999             b_A          b_A+1        b_A+2      (b_A+5;b_B)     b_B+4           chain_tip
+/// leaves:  |<---2^17 - 71--->|<---A+34f--->|<----36f--->|<----3f----->|<---B+4f--->|<----PD+10 f---->|
+/// shards:  |<shard 0>|<----------shard 1--------------->|<------------------shard 2------------------>..
+/// ```
+///
+/// * Shard 1 is completed by Block A2's last leaf and declared at
+///   `subtree_end_height = H_A + 1` via `put_subtree_roots`. Account A's note
+///   sits in its interior (position 131001), clear of any shard boundary.
+/// * Shard 2 is the partial chain-tip shard; account B's note (position
+///   131075) sits in its interior.
+/// * Blocks A1, A2, the three fillers, Block B, and the trailing fillers form
+///   one gap-free cached run, so a rewind to any height above `H_A` can be
+///   recovered by re-scanning real blocks rather than faked tree state.
+///
+/// Wallet notes placed by this fixture:
+///
+/// | account | height    | position | shard | value   |
+/// |---------|-----------|----------|-------|---------|
+/// | A       | `H_A`     | 131001   | 1     | 150 000 |
+/// | B       | `H_A + 5` | 131075   | 2     |  80 000 |
+fn build_two_account_recovery_fixture<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) -> (
+    TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+    <Dsf as DataStoreFactory>::AccountId,
+    UnifiedSpendingKey,
+)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    // Sapling and Orchard shards have the same height, so one shard size positions the
+    // frontier of each pool.
+    const SHARD_POSITIONS: u32 = 1 << SAPLING_SHARD_HEIGHT;
+    #[cfg(feature = "orchard")]
+    const _: () = assert!(SAPLING_SHARD_HEIGHT == ORCHARD_SHARD_HEIGHT);
+
+    // Matches the hard-coded seed used by
+    // `TestBuilder::with_account_having_current_birthday`, so account B can
+    // be derived from the same seed at zip32 index 1.
+    const TEST_SEED: [u8; 32] = [0u8; 32];
+
+    // Initial frontier 71 positions short of shard 1's end (position
+    // 131000); see [`build_shard_1_note_fixture`] for why the frontier is
+    // kept off the shard boundary.
+    let initial_tree_size: u32 = 2 * SHARD_POSITIONS - 71;
+
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(ds_factory)
+        .with_block_cache(cache)
+        .with_initial_chain_state(|rng, network| {
+            let birthday_height = network.activation_height(NetworkUpgrade::Nu5).unwrap() + 1000;
+
+            let (prior_sapling_roots, sapling_initial_tree) =
+                Frontier::random_with_prior_subtree_roots(
+                    rng,
+                    initial_tree_size.into(),
+                    NonZeroU8::new(SAPLING_SHARD_HEIGHT).unwrap(),
+                );
+            let prior_sapling_roots = prior_sapling_roots
+                .into_iter()
+                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
+                .collect::<Vec<_>>();
+
+            #[cfg(feature = "orchard")]
+            let (prior_orchard_roots, orchard_initial_tree) =
+                Frontier::random_with_prior_subtree_roots(
+                    rng,
+                    initial_tree_size.into(),
+                    NonZeroU8::new(ORCHARD_SHARD_HEIGHT).unwrap(),
+                );
+            #[cfg(feature = "orchard")]
+            let prior_orchard_roots = prior_orchard_roots
+                .into_iter()
+                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
+                .collect::<Vec<_>>();
+
+            // Ironwood is not active at these test heights, so its tree is empty.
+            #[cfg(feature = "orchard")]
+            let ironwood_initial_tree = Frontier::empty();
+
+            InitialChainState {
+                chain_state: ChainState::new(
+                    birthday_height - 1,
+                    BlockHash([5; 32]),
+                    sapling_initial_tree,
+                    #[cfg(feature = "orchard")]
+                    orchard_initial_tree,
+                    #[cfg(feature = "orchard")]
+                    ironwood_initial_tree,
+                ),
+                prior_sapling_roots,
+                #[cfg(feature = "orchard")]
+                prior_orchard_roots,
+            }
+        })
+        .with_account_having_current_birthday()
+        .build();
+
+    let dfvk_a = T::test_account_fvk(&st);
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler_value = Zatoshis::const_from_u64(1000);
+
+    // Derive account B's viewing key ahead of any scanning so Block B can
+    // carry a B-destined output.
+    let zip32_index_b = zip32::AccountId::ZERO.next().unwrap();
+    let usk_b = UnifiedSpendingKey::from_seed(st.network(), &TEST_SEED, zip32_index_b)
+        .expect("account B USK derivation from seed should succeed");
+    let fvk_b = T::sk_to_fvk(T::usk_to_sk(&usk_b));
+
+    // Block A1 at `H_A`: 35 outputs at positions 131001..131035. Output #1 is
+    // account A's wallet note (position 131001); the rest are non-wallet
+    // fillers.
+    let mut block_a1_outputs = Vec::with_capacity(35);
+    block_a1_outputs.push(FakeCompactOutput::new(
+        dfvk_a.clone(),
+        AddressType::DefaultExternal,
+        RECOVERY_A_NOTE_VALUE,
+    ));
+    for _ in 1..35 {
+        block_a1_outputs.push(FakeCompactOutput::new(
+            not_our_key.clone(),
+            AddressType::DefaultExternal,
+            filler_value,
+        ));
+    }
+    let (block_a1_height, _, _) = st.generate_next_block_multi(&block_a1_outputs);
+
+    // Block A2 at `H_A + 1`: 36 non-wallet outputs at positions
+    // 131036..131071. Output #36 fills shard 1's last leaf.
+    let block_a2_outputs: Vec<_> = (0..36)
+        .map(|_| {
+            FakeCompactOutput::new(
+                not_our_key.clone(),
+                AddressType::DefaultExternal,
+                filler_value,
+            )
+        })
+        .collect();
+    let (block_a2_height, _, _) = st.generate_next_block_multi(&block_a2_outputs);
+    st.scan_cached_blocks(block_a1_height, 2);
+
+    // Declare shard 1 complete at `H_A + 1`; scanning alone does not write
+    // `subtree_end_height` (see [`build_shard_1_note_fixture`]).
+    let shard_1_root = T::shard_root(&mut st, 1).unwrap();
+    T::put_subtree_roots(
+        &mut st,
+        1,
+        &[CommitmentTreeRoot::from_parts(
+            block_a2_height,
+            shard_1_root,
+        )],
+    )
+    .unwrap();
+
+    // Three filler blocks at `H_A + 2 ..= H_A + 4`, one non-wallet output
+    // each (positions 131072..131074, the start of shard 2).
+    for _ in 0..3 {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    st.scan_cached_blocks(block_a2_height + 1, 3);
+
+    // Import account B with a birthday one block above the current tip
+    // (`H_A + 5`). The prior chain state is taken from the latest cached
+    // block so B's birthday frontier reflects real scanned history.
+    let b_prior_chain_state = st
+        .latest_cached_block()
+        .expect("blocks have been scanned")
+        .chain_state()
+        .clone();
+    let b_birthday = AccountBirthday::from_parts(b_prior_chain_state, None);
+    let seed = Secret::new(TEST_SEED.to_vec());
+    let (account_b, _) = st
+        .wallet_mut()
+        .import_account_hd("account B", &seed, zip32_index_b, &b_birthday, None)
+        .expect("account B import should succeed");
+    let account_b_id = account_b.id();
+
+    // Block B at `H_A + 5`: 5 outputs at positions 131075..131079. Output #1
+    // is account B's wallet note (position 131075); the rest are fillers.
+    let mut block_b_outputs = Vec::with_capacity(5);
+    block_b_outputs.push(FakeCompactOutput::new(
+        fvk_b.clone(),
+        AddressType::DefaultExternal,
+        RECOVERY_B_NOTE_VALUE,
+    ));
+    for _ in 1..5 {
+        block_b_outputs.push(FakeCompactOutput::new(
+            not_our_key.clone(),
+            AddressType::DefaultExternal,
+            filler_value,
+        ));
+    }
+    let (block_b_height, _, _) = st.generate_next_block_multi(&block_b_outputs);
+
+    // `PRUNING_DEPTH + 10` trailing filler blocks push the pruning floor
+    // above shard 1's `subtree_end_height`.
+    let trailing_filler_blocks = PRUNING_DEPTH + 10;
+    for _ in 0..trailing_filler_blocks {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    st.scan_cached_blocks(block_b_height, 1 + trailing_filler_blocks as usize);
+
+    (st, account_b_id, usk_b)
+}
+
+/// Asserts that a send-max-spendable proposal for `account` consumes exactly
+/// `expected_balance`: the proposal's output amounts plus its required fee
+/// must sum to `expected_balance`. Catches the case where the spend path can
+/// see fewer notes than the balance path reported.
+pub(crate) fn assert_send_max_consumes_balance<T, Cache, DbT, ParamsT, AccountIdT, ErrT>(
+    st: &mut TestState<Cache, DbT, ParamsT>,
+    account_id: AccountIdT,
+    expected_balance: Zatoshis,
+) where
+    T: ShieldedPoolTester,
+    Cache: TestCache,
+    <Cache::BlockSource as BlockSource>::Error: std::fmt::Debug,
+    ParamsT: consensus::Parameters + Send + 'static,
+    AccountIdT: std::fmt::Debug + std::cmp::Eq + std::hash::Hash,
+    ErrT: std::fmt::Debug,
+    DbT: InputSource<AccountId = AccountIdT, Error = ErrT>
+        + WalletTest
+        + WalletWrite
+        + WalletRead<AccountId = AccountIdT, Error = ErrT>
+        + WalletCommitmentTrees,
+    <DbT as WalletRead>::AccountId: ConditionallySelectable + Default + Send + 'static,
+{
+    let send_max_recipient = T::sk_default_address(&T::sk(&[0xdd; 32]));
+    let proposal = st
+        .propose_send_max_transfer(
+            account_id,
+            &Zip317FeeRule::standard(),
+            send_max_recipient.to_zcash_address(st.network()),
+            None,
+            MaxSpendMode::MaxSpendable,
+            ConfirmationsPolicy::MIN,
+        )
+        .expect("send-max proposal should succeed when spendable balance is non-zero");
+    let step = proposal.steps().first();
+    let total_payments: Zatoshis = step
+        .transaction_request()
+        .payments()
+        .values()
+        .map(|p| p.amount().expect("send-max proposal payments have amounts"))
+        .sum::<Option<Zatoshis>>()
+        .expect("send-max payments should not overflow");
+    let fee = step.balance().fee_required();
+    assert_eq!(
+        (total_payments + fee).expect("payments + fee should not overflow"),
+        expected_balance,
+        "send-max proposal outputs + fee must equal the spendable balance",
+    );
+}
 
 /// Trait that exposes the pool-specific types and operations necessary to run the
 /// single-shielded-pool tests on a given pool.
@@ -280,6 +929,62 @@ fn anchor_grid<P: consensus::Parameters>(
         interval,
         zcash_protocol::zip318::BlockSpacing::for_network(network),
     )
+}
+
+/// Tests that [`WalletRead::get_received_outputs`] returns, for a transaction that the wallet
+/// sent, only the outputs that the wallet received: its change output, and not its payment to a
+/// recipient outside the wallet.
+///
+/// [`WalletRead::get_received_outputs`]: crate::data_api::WalletRead::get_received_outputs
+pub fn received_outputs_exclude_outputs_to_outside_recipients<T: ShieldedPoolTester>(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
+    let (h, _, _) = st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(60000));
+
+    let to: Address = T::sk_default_address(&T::sk(&[0xf5; 32]));
+    let payment_value = Zatoshis::const_from_u64(10000);
+    let request = zip321::TransactionRequest::new(vec![Payment::without_memo(
+        to.to_zcash_address(st.network()),
+        payment_value,
+    )])
+    .unwrap();
+    let change_strategy = standard::SingleOutputChangeStrategy::new(
+        StandardFeeRule::Zip317,
+        None,
+        T::SHIELDED_PROTOCOL,
+        DustOutputPolicy::default(),
+    );
+    let account = st.get_account();
+    let proposal = st
+        .propose_transfer(
+            account.id(),
+            &GreedyInputSelector::new(),
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+        )
+        .unwrap();
+    let sent_tx_id = st.create_proposed_expecting(&proposal, 1)[0];
+
+    // The transaction has two outputs: the payment and the change.
+    let change_value = proposal.steps().head.balance().proposed_change()[0].value();
+    let outputs = st
+        .wallet()
+        .get_received_outputs(
+            sent_tx_id,
+            TargetHeight::from(h + 1),
+            ConfirmationsPolicy::default(),
+            SpendPurpose::Payment,
+        )
+        .unwrap();
+    assert_eq!(outputs.len(), 1, "only the change output is received");
+    assert_eq!(
+        outputs[0].pool_type(),
+        PoolType::Shielded(T::SHIELDED_PROTOCOL)
+    );
+    assert_eq!(outputs[0].value(), change_value);
 }
 
 /// Tests sending funds within the given shielded pool in a single transaction.
@@ -647,20 +1352,29 @@ pub fn zip_315_confirmations_test_steps<T: ShieldedPoolTester>(
     let add_confirmation = |i: u32| {
         let (h, _) = st.generate_empty_block();
         st.scan_cached_blocks(h, 1);
-        let outputs = st
-            .wallet()
-            .get_received_outputs(txid, TargetHeight::from(h + 1), confirmations_policy)
-            .unwrap();
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(
-            outputs[0].confirmations_until_spendable(),
-            u32::from(if trusted {
-                confirmations_policy.trusted()
-            } else {
-                confirmations_policy.untrusted()
-            })
-            .saturating_sub(i + 1)
-        );
+        // The purpose of the spend has no effect on the confirmations of a shielded output.
+        for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+            let outputs = st
+                .wallet()
+                .get_received_outputs(
+                    txid,
+                    TargetHeight::from(h + 1),
+                    confirmations_policy,
+                    spend_purpose,
+                )
+                .unwrap();
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(
+                outputs[0].confirmations_until_spendable(),
+                u32::from(if trusted {
+                    confirmations_policy.trusted()
+                } else {
+                    confirmations_policy.untrusted()
+                })
+                .saturating_sub(i + 1),
+                "{spend_purpose:?}",
+            );
+        }
         ConfirmationStep {
             i,
             confirmation_requirement: min_confirmations,
@@ -1045,7 +1759,7 @@ pub fn send_max_spendable_to_transparent<T: ShieldedPoolTester>(
 
     // The proposed transaction carries one shielded spend (padded to two shielded
     // outputs) and one transparent output.
-    let expected_fee = (zip317::MARGINAL_FEE * 3u64).unwrap();
+    let expected_fee = (marginal_fee_at_target(&st) * 3u64).unwrap();
     let expected_payment = (value - expected_fee).unwrap();
 
     let addy = to.to_zcash_address(st.network());
@@ -1170,7 +1884,7 @@ pub fn send_max_spends_inputs_across_pools<P0: ShieldedPoolTester, P1: ShieldedP
     // The proposed transaction spends one note in each pool and pays a single shielded
     // output; under ZIP 317, each of the two shielded bundles is padded to two logical
     // actions.
-    let expected_fee = (MARGINAL_FEE * 4u64).unwrap();
+    let expected_fee = (marginal_fee_at_target(&st) * 4u64).unwrap();
     let expected_payment = (total - expected_fee).unwrap();
 
     let addy = to.to_zcash_address(st.network());
@@ -1239,13 +1953,42 @@ const DUST_SHORTFALL_P1_NOTE_COVERING_FEE: Zatoshis = Zatoshis::const_from_u64(2
 #[cfg(feature = "orchard")]
 const DUST_SHORTFALL_P1_NOTE_BELOW_FEE: Zatoshis = Zatoshis::const_from_u64(6_000);
 
+/// Returns the ZIP 317 marginal fee in effect at the [`proposal_target_height`] of `st`.
+fn marginal_fee_at_target<C: TestCache, D: WalletTest + WalletWrite, P: Parameters>(
+    st: &TestState<C, D, P>,
+) -> Zatoshis {
+    marginal_fee(st.network(), proposal_target_height(st))
+}
+
+/// Returns the ZIP 317 minimum conventional fee in effect at the [`proposal_target_height`] of
+/// `st`.
+fn minimum_fee_at_target<C: TestCache, D: WalletTest + WalletWrite, P: Parameters>(
+    st: &TestState<C, D, P>,
+) -> Zatoshis {
+    minimum_fee(st.network(), proposal_target_height(st))
+}
+
+/// Returns the target height the wallet of `st` assigns to a transaction proposed now.
+fn proposal_target_height<C: TestCache, D: WalletTest + WalletWrite, P: Parameters>(
+    st: &TestState<C, D, P>,
+) -> BlockHeight {
+    st.wallet()
+        .get_target_and_anchor_heights(NonZeroU32::MIN)
+        .expect("the wallet can be read")
+        .expect("the wallet knows its chain tip")
+        .0
+        .into()
+}
+
 /// The ZIP 317 fee of a transaction spending from two shielded pools, each bundle padded to
 /// two logical actions.
 #[cfg(feature = "orchard")]
-fn two_bundle_fee() -> Zatoshis {
+fn two_bundle_fee<C: TestCache, D: WalletTest + WalletWrite, P: Parameters>(
+    st: &TestState<C, D, P>,
+) -> Zatoshis {
     const BUNDLES: u64 = 2;
     const PADDED_ACTIONS_PER_BUNDLE: u64 = 2;
-    (MARGINAL_FEE * (BUNDLES * PADDED_ACTIONS_PER_BUNDLE)).unwrap()
+    (marginal_fee_at_target(st) * (BUNDLES * PADDED_ACTIONS_PER_BUNDLE)).unwrap()
 }
 
 /// The across-pools dust shortfall scenario: an account holding a `P0` note and a smaller `P1`
@@ -1323,7 +2066,7 @@ pub fn transfer_grows_across_pools_at_a_dust_shortfall<
         DUST_SHORTFALL_P1_NOTE_COVERING_FEE,
     );
 
-    let expected_fee = two_bundle_fee();
+    let expected_fee = two_bundle_fee(&st);
     let expected_change = (total - amount - expected_fee).unwrap();
 
     let proposal = st.propose_transfer_to(&recipient, amount);
@@ -1383,7 +2126,7 @@ pub fn transfer_fails_across_pools_at_a_dust_shortfall<
         DUST_SHORTFALL_P1_NOTE_BELOW_FEE,
     );
 
-    let required = (amount + two_bundle_fee()).unwrap();
+    let required = (amount + two_bundle_fee(&st)).unwrap();
 
     st.expect_insufficient_funds(&recipient, amount, total, required);
 }
@@ -1457,7 +2200,7 @@ pub fn send_max_delivers_via_sapling_when_orchard_is_unavailable<T: ShieldedPool
 
     // The proposed transaction carries one Sapling spend and one requested Sapling
     // output (padded to two logical actions under ZIP 317).
-    let expected_fee = MINIMUM_FEE;
+    let expected_fee = minimum_fee_at_target(&st);
     let expected_payment = (value - expected_fee).unwrap();
 
     let proposal = st
@@ -1538,10 +2281,10 @@ pub fn send_max_fails_when_balance_is_consumed_by_fees<T: ShieldedPoolTester>(
 
     // Add funds equal to the exact fee of a send-max transaction spending a single note
     // to a same-pool recipient (two logical actions under ZIP 317).
-    let value = MINIMUM_FEE;
+    let account = st.test_account().cloned().unwrap();
+    let value = minimum_fee(st.network(), account.birthday().height() + 1);
     st.add_a_single_note_checking_balance(value);
 
-    let account = st.test_account().cloned().unwrap();
     let to: Address = T::sk_default_address(&T::sk(&[0xf5; 32]));
     let fee_rule = StandardFeeRule::Zip317;
 
@@ -1558,6 +2301,98 @@ pub fn send_max_fails_when_balance_is_consumed_by_fees<T: ShieldedPoolTester>(
         Err(data_api::error::Error::InsufficientFunds { available, required })
             if available == value && required > value
     );
+}
+
+/// Returns a number of spends from `pool` whose serialized size alone exceeds the maximum
+/// serialized size of a block.
+///
+/// The count divides the block size by a lower bound on the size of one spend: a Sapling spend
+/// description, or an Orchard-family action with its share of the bundle proof.
+fn spend_count_exceeding_block_size(pool: ShieldedPool) -> usize {
+    use zcash_primitives::transaction::components::sapling::SPEND_DESCRIPTION_SIZE;
+    use zcash_protocol::constants::MAX_BLOCK_BYTES;
+
+    let spend_size = match pool {
+        ShieldedPool::Sapling => SPEND_DESCRIPTION_SIZE,
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => {
+            zcash_primitives::transaction::components::orchard::ACTION_SIZE
+                + orchard::Proof::expected_proof_size(2)
+                - orchard::Proof::expected_proof_size(1)
+        }
+        #[cfg(not(feature = "orchard"))]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => {
+            panic!("{pool:?} spends require the `orchard` feature")
+        }
+    };
+    MAX_BLOCK_BYTES / spend_size + 1
+}
+
+/// Tests that a send-max proposal whose transaction would exceed the block size limit returns
+/// [`ProposalError::TransactionTooLarge`] in both [`MaxSpendMode`]s, and locks none of the notes
+/// it selected.
+///
+/// [`ProposalError::TransactionTooLarge`]: crate::proposal::ProposalError::TransactionTooLarge
+pub fn send_max_exceeding_the_block_size_limit_is_an_error<T: ShieldedPoolTester>(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let mut st = TestDsl::with_sapling_birthday_account(dsf, cache).build::<T>();
+    let account = st.test_account().cloned().unwrap();
+
+    // Each note is worth twice its marginal fee, so the payment after fees is positive.
+    let note_count = spend_count_exceeding_block_size(T::SHIELDED_PROTOCOL);
+    let note_value = Zatoshis::const_from_u64(10_000);
+    st.add_notes_checking_balance([vec![note_value; note_count]]);
+
+    let to = T::sk_default_address(&T::sk(&[0xf5; 32])).to_zcash_address(st.network());
+    let network = *st.network();
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x13; 32]),
+        10,
+    );
+    // Every note is spendable, so both modes select all of them.
+    for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        let result = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
+            st.wallet_mut(),
+            &network,
+            account.id(),
+            &[T::SHIELDED_PROTOCOL],
+            &StandardFeeRule::Zip317,
+            to.clone(),
+            None,
+            mode,
+            ConfirmationsPolicy::MIN,
+            &crate::data_api::wallet::input_selection::LockedInputPolicy::Exclude,
+            MaxTransactionSize::BLOCK,
+            Some(lock),
+        );
+        match result {
+            Err(Error::Proposal(crate::proposal::ProposalError::TransactionTooLarge {
+                estimated_size,
+                limit,
+                sapling_input_count,
+                #[cfg(feature = "orchard")]
+                orchard_input_count,
+                #[cfg(feature = "orchard")]
+                ironwood_input_count,
+            })) => {
+                #[cfg(feature = "orchard")]
+                let input_count = sapling_input_count + orchard_input_count + ironwood_input_count;
+                #[cfg(not(feature = "orchard"))]
+                let input_count = sapling_input_count;
+                assert!(estimated_size > limit);
+                assert_eq!(limit, MaxTransactionSize::BLOCK.bytes());
+                assert_eq!(input_count, note_count);
+            }
+            other => panic!("{mode:?}: expected `TransactionTooLarge`, got {other:?}"),
+        }
+        assert!(
+            crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 /// Tests that attempting to send all the spendable funds within the given shielded pool in a
@@ -1772,6 +2607,24 @@ pub fn send_max_spendable_proposal_succeeds_when_unconfirmed_funds_present<
     );
 }
 
+/// The ephemeral gap limit of the multi-step transfer tests: small, so that a test fills the
+/// ephemeral window with a few transactions.
+#[cfg(feature = "transparent-inputs")]
+const MULTI_STEP_EPHEMERAL_GAP_LIMIT: NonZeroU32 = NonZeroU32::new(3).unwrap();
+
+/// Returns the gap limits of the multi-step transfer tests: the default external and internal
+/// limits, and [`MULTI_STEP_EPHEMERAL_GAP_LIMIT`].
+#[cfg(feature = "transparent-inputs")]
+fn multi_step_gap_limits() -> GapLimits {
+    let defaults = GapLimits::default();
+    GapLimits::new(
+        defaults.external(),
+        defaults.internal(),
+        MULTI_STEP_EPHEMERAL_GAP_LIMIT,
+        defaults.pq_external(),
+    )
+}
+
 /// This test attempts to send the max spendable funds to a TEX address recipient
 /// checks that the transactions were stored and that the amounts involved are correct
 #[cfg(feature = "transparent-inputs")]
@@ -1783,7 +2636,7 @@ pub fn spend_everything_multi_step_single_note_proposed_transfer<T: ShieldedPool
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let account = st.test_account().cloned().unwrap();
@@ -1799,8 +2652,8 @@ pub fn spend_everything_multi_step_single_note_proposed_transfer<T: ShieldedPool
         initial_balance
     );
 
-    let expected_step0_fee = (zip317::MARGINAL_FEE * 3u64).unwrap();
-    let expected_step1_fee = zip317::MINIMUM_FEE;
+    let expected_step0_fee = (marginal_fee_at_target(&st) * 3u64).unwrap();
+    let expected_step1_fee = minimum_fee_at_target(&st);
     let expected_ephemeral_spend = (value - expected_step0_fee - expected_step1_fee).unwrap();
     let expected_ephemeral_balance = (value - expected_step0_fee).unwrap();
     let expected_step0_change = (value - expected_step0_fee).unwrap();
@@ -1932,7 +2785,7 @@ pub fn spend_everything_multi_step_many_notes_proposed_transfer<T: ShieldedPoolT
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let number_of_notes = 3u64;
@@ -1952,8 +2805,8 @@ pub fn spend_everything_multi_step_many_notes_proposed_transfer<T: ShieldedPoolT
         initial_balance
     );
 
-    let expected_step0_fee = (zip317::MARGINAL_FEE * 4u64).unwrap();
-    let expected_step1_fee = zip317::MINIMUM_FEE;
+    let expected_step0_fee = (marginal_fee_at_target(&st) * 4u64).unwrap();
+    let expected_step1_fee = minimum_fee_at_target(&st);
     let expected_ephemeral_spend = (value - expected_step0_fee - expected_step1_fee).unwrap();
     let expected_ephemeral_balance = (value - expected_step0_fee).unwrap();
     let expected_step0_change = (value - expected_step0_fee).unwrap();
@@ -2078,7 +2931,7 @@ pub fn spend_everything_multi_step_with_marginal_notes_proposed_transfer<
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let number_of_notes = 10u64;
@@ -2088,7 +2941,8 @@ pub fn spend_everything_multi_step_with_marginal_notes_proposed_transfer<
 
     for _ in 0..number_of_notes {
         st.add_a_single_note_checking_balance(note_value);
-        st.add_a_single_note_checking_balance(zip317::MARGINAL_FEE);
+        let marginal_fee = marginal_fee_at_target(&st);
+        st.add_a_single_note_checking_balance(marginal_fee);
     }
 
     let account = st.test_account().cloned().unwrap();
@@ -2098,8 +2952,8 @@ pub fn spend_everything_multi_step_with_marginal_notes_proposed_transfer<
         non_marginal_notes_value
     );
 
-    let expected_step0_fee = (zip317::MARGINAL_FEE * (number_of_notes + 1)).unwrap();
-    let expected_step1_fee = zip317::MINIMUM_FEE;
+    let expected_step0_fee = (marginal_fee_at_target(&st) * (number_of_notes + 1)).unwrap();
+    let expected_step1_fee = minimum_fee_at_target(&st);
     let expected_ephemeral_spend =
         (non_marginal_notes_value - expected_step0_fee - expected_step1_fee).unwrap();
     let expected_ephemeral_balance = (non_marginal_notes_value - expected_step0_fee).unwrap();
@@ -2239,7 +3093,10 @@ pub fn insufficient_funds_counts_transparent_inputs<T: ShieldedPoolTester>(
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     let utxo_value = Zatoshis::const_from_u64(30_000);
     let utxo = WalletTransparentOutput::from_parts(
@@ -2270,7 +3127,7 @@ pub fn insufficient_funds_counts_transparent_inputs<T: ShieldedPoolTester>(
     // The transaction would spend the transparent input and the note, paying the recipient
     // and a change output in the note's pool: one transparent logical action plus two
     // shielded ones.
-    let expected_required = (amount + (MARGINAL_FEE * 3u64).unwrap()).unwrap();
+    let expected_required = (amount + (marginal_fee_at_target(&st) * 3u64).unwrap()).unwrap();
     let expected_available = (note_value + utxo_value).unwrap();
 
     assert_matches!(
@@ -2456,7 +3313,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
 ) where
     Dsf: DataStoreFactory,
 {
-    let gap_limits = GapLimits::new(10, 5, 3);
+    let gap_limits = multi_step_gap_limits();
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
         .map(|builder| builder.with_gap_limits(gap_limits))
         .build::<T>();
@@ -2493,8 +3350,8 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
             initial_balance.unwrap()
         );
 
-        let expected_step0_fee = (zip317::MARGINAL_FEE * 3u64).unwrap();
-        let expected_step1_fee = zip317::MINIMUM_FEE;
+        let expected_step0_fee = (marginal_fee_at_target(st) * 3u64).unwrap();
+        let expected_step1_fee = minimum_fee_at_target(st);
         let expected_ephemeral = (transfer_amount + expected_step1_fee).unwrap();
         let expected_step0_change =
             (initial_balance - expected_ephemeral - expected_step0_fee).expect("sufficient funds");
@@ -2668,7 +3525,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         .unwrap();
     assert_eq!(
         known_addrs.len(),
-        usize::try_from(gap_limits.ephemeral() + 2).unwrap()
+        usize::try_from(gap_limits.ephemeral().get() + 2).unwrap()
     );
 
     // Check that the addresses are all distinct.
@@ -2685,8 +3542,9 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         );
     }
 
-    let (colliding_addr, _) = &known_addrs[usize::try_from(gap_limits.ephemeral() - 1).unwrap()];
-    let utxo_value = (value - zip317::MINIMUM_FEE).unwrap();
+    let (colliding_addr, _) =
+        &known_addrs[usize::try_from(gap_limits.ephemeral().get() - 1).unwrap()];
+    let utxo_value = (value - minimum_fee_at_target(&st)).unwrap();
     let to = Address::from(*colliding_addr);
     let proposal = st.propose_transfer_to(&to, utxo_value);
 
@@ -2708,6 +3566,11 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         .set_transaction_status(txids.head, TransactionStatus::Mined(h))
         .unwrap();
 
+    // The wallet issues ephemeral addresses only within the window over settled payments, so
+    // mine blocks until the payments to the ephemeral addresses have `SETTLEMENT_DEPTH`
+    // confirmations.
+    settle_payment_at::<Dsf>(&mut st, h);
+
     // At this point the start of the gap should be at index `gap_limits.ephemeral()` and the new
     // size of the known address set should be `gap_limits.ephemeral() * 2`.
     let new_known_addrs = st
@@ -2716,7 +3579,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         .unwrap();
     assert_eq!(
         new_known_addrs.len(),
-        usize::try_from(gap_limits.ephemeral() * 2).unwrap()
+        usize::try_from(gap_limits.ephemeral().get() * 2).unwrap()
     );
 
     // check that known_addrs is a prefix of new_known_addrs; we have already checked their
@@ -2733,7 +3596,11 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     let reservation_should_succeed = |st: &mut TestState<_, Dsf::DataStore, _>, n: u32| {
         let reserved = st
             .wallet_mut()
-            .reserve_next_n_ephemeral_addresses(account_id, n.try_into().unwrap())
+            .reserve_next_n_ephemeral_addresses(
+                account_id,
+                n.try_into().unwrap(),
+                TransactionExpiry::NEVER,
+            )
             .unwrap();
         assert_eq!(reserved.len(), usize::try_from(n).unwrap());
         reserved
@@ -2742,12 +3609,16 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         |st: &mut TestState<_, Dsf::DataStore, _>, n: u32, expected_bad_index| {
             assert_matches!(st
             .wallet_mut()
-            .reserve_next_n_ephemeral_addresses(account_id, n.try_into().unwrap()),
+            .reserve_next_n_ephemeral_addresses(
+                account_id,
+                n.try_into().unwrap(),
+                TransactionExpiry::NEVER,
+            ),
             Err(e) if is_reached_gap_limit(&e, account_id, expected_bad_index));
         };
 
     assert_matches!(
-        known_addrs[usize::try_from(gap_limits.ephemeral()).unwrap()]
+        known_addrs[usize::try_from(gap_limits.ephemeral().get()).unwrap()]
             .1
             .exposure(),
         Exposure::Unknown
@@ -2757,7 +3628,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
 
     // By reserving the address, its exposure has transitioned from "unknown" to "exposed".
     let gap_position = 0;
-    let expected = &known_addrs[usize::try_from(gap_limits.ephemeral()).unwrap()];
+    let expected = &known_addrs[usize::try_from(gap_limits.ephemeral().get()).unwrap()];
     let actual = &next_reserved[usize::try_from(gap_position).unwrap()];
     assert_eq!(actual.0, expected.0);
     assert_eq!(actual.1.source(), expected.1.source());
@@ -2768,7 +3639,7 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
             at_height: st.latest_block_height.unwrap(),
             gap_metadata: crate::wallet::GapMetadata::InGap {
                 gap_position,
-                gap_limit: gap_limits.ephemeral(),
+                gap_limit: gap_limits.ephemeral().get(),
             }
         }
     );
@@ -2777,10 +3648,14 @@ pub fn send_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     // 0..(gap_limits.ephemeral() * 2 - 1)`, and we have already reserved or used
     // `gap_limits.ephemeral() + 1`, addresses, so trying to reserve another
     // `gap_limits.ephemeral()` should fail.
-    reservation_should_fail(&mut st, gap_limits.ephemeral(), gap_limits.ephemeral() * 2);
-    reservation_should_succeed(&mut st, gap_limits.ephemeral() - 1);
+    reservation_should_fail(
+        &mut st,
+        gap_limits.ephemeral().get(),
+        gap_limits.ephemeral().get() * 2,
+    );
+    reservation_should_succeed(&mut st, gap_limits.ephemeral().get() - 1);
     // Now we've reserved everything we can, we can't reserve one more
-    reservation_should_fail(&mut st, 1, gap_limits.ephemeral() * 2);
+    reservation_should_fail(&mut st, 1, gap_limits.ephemeral().get() * 2);
 }
 
 /// Tests spending all funds within the given shielded pool in a single transaction.
@@ -2941,7 +3816,7 @@ pub fn spend_all_funds_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache)
-        .map(|builder| builder.with_gap_limits(GapLimits::new(10, 5, 3)))
+        .map(|builder| builder.with_gap_limits(multi_step_gap_limits()))
         .build::<T>();
 
     let account = st.test_account().cloned().unwrap();
@@ -2961,8 +3836,8 @@ pub fn spend_all_funds_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
         initial_balance
     );
 
-    let expected_step0_fee = (zip317::MARGINAL_FEE * 3u64).unwrap();
-    let expected_step1_fee = zip317::MINIMUM_FEE;
+    let expected_step0_fee = (marginal_fee_at_target(&st) * 3u64).unwrap();
+    let expected_step1_fee = minimum_fee_at_target(&st);
     let expected_ephemeral = (transfer_amount + expected_step1_fee).unwrap();
     let expected_step0_change =
         (initial_balance - expected_ephemeral - expected_step0_fee).expect("sufficient funds");
@@ -3061,6 +3936,180 @@ pub fn spend_all_funds_multi_step_proposed_transfer<T: ShieldedPoolTester, Dsf>(
 
     let ending_balance = st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN);
     assert_eq!(initial_balance - total_sent, ending_balance.into());
+}
+
+/// Sends an unmined ZIP 320 transfer to a TEX address, funded by a shielded note of the test
+/// account.
+///
+/// Preconditions: the wallet has scanned every block of the block cache.
+///
+/// Inputs: the test state.
+///
+/// Outputs: the txids of the two transactions of the transfer, the child index of the
+/// ephemeral address that the first transaction pays, and the expiry height of the first
+/// transaction.
+///
+/// Side effects: mines and scans a block that funds the test account, and stores the two
+/// transactions of the transfer unmined. Panics if any step fails.
+#[cfg(feature = "transparent-inputs")]
+fn send_unmined_shielded_funded_tex_transfer<T: ShieldedPoolTester, Dsf: DataStoreFactory>(
+    st: &mut TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+) -> (NonEmpty<TxId>, NonHardenedChildIndex, BlockHeight) {
+    let account = st.test_account().cloned().unwrap();
+    let dfvk = T::test_account_fvk(st);
+    let (h, _, _) = st.generate_next_block(
+        &dfvk,
+        AddressType::DefaultExternal,
+        Zatoshis::const_from_u64(100_000),
+    );
+    st.scan_cached_blocks(h, 1);
+
+    let proposal = st
+        .propose_standard_transfer::<Infallible>(
+            account.id(),
+            StandardFeeRule::Zip317,
+            ConfirmationsPolicy::MIN,
+            &Address::Tex([0x4; 20]),
+            Zatoshis::const_from_u64(50_000),
+            None,
+            None,
+            T::SHIELDED_PROTOCOL,
+        )
+        .unwrap();
+    let txids = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap();
+    assert_eq!(txids.len(), 2);
+
+    let ephemeral_index = st
+        .wallet()
+        .get_sent_outputs(txids.first())
+        .unwrap()
+        .into_iter()
+        .find_map(|output| output.ephemeral_address.map(|(_, index)| index))
+        .expect("the first transaction pays an ephemeral address");
+    let expiry = st
+        .wallet()
+        .get_transaction(*txids.first())
+        .unwrap()
+        .expect("the wallet stores the transaction it sent")
+        .expiry_height();
+
+    (txids, ephemeral_index, expiry)
+}
+
+/// Responds to each status request that the wallet emits, reporting that the chain does not
+/// hold the transaction.
+#[cfg(feature = "transparent-inputs")]
+fn report_requested_transactions_absent<Dsf: DataStoreFactory>(
+    st: &mut TestState<impl TestCache, Dsf::DataStore, LocalNetwork>,
+) {
+    for request in st.wallet().transaction_data_requests().unwrap() {
+        if let TransactionDataRequest::GetStatus(txid) = request {
+            st.wallet_mut()
+                .set_transaction_status(txid, TransactionStatus::TxidNotRecognized)
+                .unwrap();
+        }
+    }
+}
+
+/// Tests that the wallet releases the ephemeral address of a ZIP 320 transfer funded from a
+/// shielded note once the first transaction of the transfer expires unmined, when the caller
+/// answers only the transaction data requests that the wallet emits.
+#[cfg(feature = "transparent-inputs")]
+pub fn expired_shielded_funded_tex_transfer_releases_its_ephemeral_address<
+    T: ShieldedPoolTester,
+    Dsf,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let (txids, ephemeral_index, expiry) =
+        send_unmined_shielded_funded_tex_transfer::<T, Dsf>(&mut st);
+
+    // Compact-block scanning observes neither transaction, and the block at the expiry height
+    // gets SETTLEMENT_DEPTH confirmations.
+    settle_payment_at::<Dsf>(&mut st, expiry);
+
+    // Without an observation of absence, the address stays reserved.
+    let held = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_ne!(held[0].1.address_index(), Some(ephemeral_index));
+
+    // The wallet requests the status of the shielded-funded transaction, and the answers
+    // release the address.
+    assert!(
+        st.wallet()
+            .transaction_data_requests()
+            .unwrap()
+            .contains(&TransactionDataRequest::GetStatus(*txids.first()))
+    );
+    report_requested_transactions_absent::<Dsf>(&mut st);
+    let again = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_eq!(again[0].1.address_index(), Some(ephemeral_index));
+}
+
+/// Tests that an observation of absence made on blocks that a reorg discards does not release
+/// the ephemeral address of a ZIP 320 transfer, even after the chain tip advances past the
+/// settlement depth and before the wallet scans the replacement blocks, and that the wallet
+/// requests the status of the transaction again.
+#[cfg(feature = "transparent-inputs")]
+pub fn absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address<
+    T: ShieldedPoolTester,
+    Dsf,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let account_id = st.test_account().cloned().unwrap().id();
+    let (txids, ephemeral_index, expiry) =
+        send_unmined_shielded_funded_tex_transfer::<T, Dsf>(&mut st);
+
+    // Mine and scan empty blocks up to the expiry height, and observe the transactions absent
+    // at that tip.
+    let tip = st.latest_cached_block().unwrap().height();
+    let blocks = usize::try_from(u32::from(expiry) - u32::from(tip)).unwrap();
+    for _ in 0..blocks {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(tip + 1, blocks);
+    report_requested_transactions_absent::<Dsf>(&mut st);
+
+    // A reorg replaces the block at the expiry height. The chain tip then advances so that the
+    // expiry height has SETTLEMENT_DEPTH confirmations, but the wallet scans no replacement
+    // block.
+    st.truncate_to_height(expiry - 1);
+    st.wallet_mut()
+        .update_chain_tip(expiry + (SETTLEMENT_DEPTH - 1))
+        .unwrap();
+
+    let held = st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account_id, 1, TransactionExpiry::NEVER)
+        .unwrap();
+    assert_ne!(held[0].1.address_index(), Some(ephemeral_index));
+    assert!(
+        st.wallet()
+            .transaction_data_requests()
+            .unwrap()
+            .contains(&TransactionDataRequest::GetStatus(*txids.first()))
+    );
 }
 
 #[cfg(feature = "transparent-inputs")]
@@ -3574,7 +4623,7 @@ where
         )
         .unwrap()[0];
 
-    let bal_1 = (value - (bal_2 + MINIMUM_FEE).unwrap()).unwrap();
+    let bal_1 = (value - (bal_2 + minimum_fee_at_target(&st)).unwrap()).unwrap();
     assert_eq!(st.get_total_balance(account1), bal_1);
 
     let (h, _) = st.generate_next_block_including(txid1);
@@ -3644,7 +4693,7 @@ where
         )
         .unwrap()[0];
 
-    let bal_2_final = (bal_2 - (bal_3 + MINIMUM_FEE).unwrap()).unwrap();
+    let bal_2_final = (bal_2 - (bal_3 + minimum_fee_at_target(&st)).unwrap()).unwrap();
     assert_eq!(st.get_total_balance(account2), bal_2_final);
 
     let (h, _) = st.generate_next_block_including(txid2);
@@ -3896,7 +4945,9 @@ pub fn external_address_change_spends_detected_in_restore_from_seed<T: ShieldedP
         )
         .unwrap()[0];
 
-    let amount_left = (value - (amount_sent + MINIMUM_FEE + MARGINAL_FEE).unwrap()).unwrap();
+    let amount_left = (value
+        - (amount_sent + minimum_fee_at_target(&st) + marginal_fee_at_target(&st)).unwrap())
+    .unwrap();
     let pending_change = (amount_left - amount_legacy_change).unwrap();
 
     // The "legacy change" is not counted by get_pending_change().
@@ -4039,7 +5090,10 @@ where
         .get_last_generated_address_matching(account.id(), UnifiedAddressRequest::AllAvailableKeys)
         .unwrap()
         .unwrap();
-    let taddr = uaddr.transparent().unwrap();
+    let taddr = uaddr
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
 
     // Ensure that the wallet has at least one block
     let (h, _, _) = st.generate_next_block(
@@ -4067,13 +5121,14 @@ where
     let change_strategy =
         single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
 
+    let spending_keys = SpendingKeys::from_unified_spending_key(account.usk().clone());
     let txids = st
         .shield_transparent_funds(
             &input_selector,
             &change_strategy,
             Zatoshis::from_u64(10000).unwrap(),
-            account.usk(),
-            &[*taddr],
+            &spending_keys,
+            &[TransparentReceiver::from(*taddr)],
             account.id(),
             ConfirmationsPolicy::MIN,
         )
@@ -4108,15 +5163,6 @@ where
     assert_eq!(tx_summary.sent_note_count(), 0);
     assert!(tx_summary.is_shielding());
 
-    // Verify that a transaction enhancement request for the transaction containing the spent
-    // outpoint does not yet exist.
-    let requests = st.wallet().transaction_data_requests().unwrap();
-    assert!(
-        !requests
-            .iter()
-            .any(|req| req == &TransactionDataRequest::Enhancement(*spent_outpoint.txid()))
-    );
-
     // Use `decrypt_and_store_transaction` for the side effect of creating enhancement requests for
     // the transparent inputs of the transaction.
     let tx = st
@@ -4130,9 +5176,8 @@ where
     // Verify that a transaction enhancement request for the received transaction was created
     let requests = st.wallet().transaction_data_requests().unwrap();
     assert!(
-        requests
-            .iter()
-            .any(|req| req == &TransactionDataRequest::Enhancement(*spent_outpoint.txid()))
+        requests.iter().any(|req| req
+            == &TransactionDataRequest::Enhancement(TxId::from_bytes(*spent_outpoint.hash())))
     );
 
     // Now advance the chain by the pre-NU7 default expiry delta; even though a record for the transaction that created
@@ -4153,7 +5198,7 @@ where
     // Simulate the situation where the enhancement request results in `TxidNotRecognized`
     st.wallet_mut()
         .set_transaction_status(
-            *spent_outpoint.txid(),
+            TxId::from_bytes(*spent_outpoint.hash()),
             data_api::TransactionStatus::TxidNotRecognized,
         )
         .unwrap();
@@ -4161,10 +5206,3092 @@ where
     // Verify that the transaction enhancement request for the invalid txid has been deleted.
     let requests = st.wallet().transaction_data_requests().unwrap();
     assert!(
-        !requests
-            .iter()
-            .any(|req| req == &TransactionDataRequest::Enhancement(*spent_outpoint.txid()))
+        !requests.iter().any(|req| req
+            == &TransactionDataRequest::Enhancement(TxId::from_bytes(*spent_outpoint.hash())))
     );
+}
+
+/// The value of the transparent UTXO that the `shield_transparent_to_pool` tests shield.
+#[cfg(feature = "transparent-inputs")]
+const SHIELD_TO_POOL_UTXO_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+/// The value of the shielded note that the `shield_transparent_to_pool` tests mine before
+/// shielding, so that the wallet has a scanned chain tip.
+#[cfg(feature = "transparent-inputs")]
+const SHIELD_TO_POOL_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(50_000);
+
+/// The number of blocks for which the `shield_transparent_to_pool` tests lock inputs.
+#[cfg(feature = "transparent-inputs")]
+const SHIELD_TO_POOL_LOCK_BLOCKS: u32 = 10;
+
+/// The test network with NU6.3 (Ironwood) active from the Sapling activation height.
+#[cfg(feature = "transparent-inputs")]
+fn ironwood_active_network() -> LocalNetwork {
+    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order")
+}
+
+/// Builds a wallet on `network` whose account holds one mined shielded note of
+/// [`SHIELD_TO_POOL_NOTE_VALUE`] in `T`'s pool and one transparent UTXO of
+/// [`SHIELD_TO_POOL_UTXO_VALUE`] at its default transparent address, as the output
+/// `OutPoint::fake()`. Returns the wallet, that address, and the height of the block both
+/// were mined in.
+#[cfg(feature = "transparent-inputs")]
+fn wallet_with_shieldable_utxo<T, Dsf, C>(
+    ds_factory: Dsf,
+    cache: C,
+    network: LocalNetwork,
+) -> (
+    TestDsl<TestScenario<T, C, Dsf>>,
+    TransparentAddress,
+    BlockHeight,
+)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(ds_factory)
+            .with_block_cache(cache)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<T>();
+
+    let account_id = st.test_account().unwrap().id();
+    let dfvk = T::test_account_fvk(&st);
+    let taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+
+    let (h, _, _) = st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+    st.scan_cached_blocks(h, 1);
+
+    let utxo = WalletTransparentOutput::from_parts(
+        OutPoint::fake(),
+        TxOut::new(SHIELD_TO_POOL_UTXO_VALUE, taddr.script().into()),
+        Some(h),
+        Some(account_id),
+        Some(TransparentKeyScope::EXTERNAL),
+        None,
+    )
+    .unwrap();
+    st.wallet_mut()
+        .put_received_transparent_utxo(&utxo)
+        .unwrap();
+
+    (st, taddr, h)
+}
+
+/// Records a transparent UTXO of `value` at `taddr`, received by `account_id` in the block at
+/// `height`, as the only output of a fake transaction identified by `n`; returns its
+/// outpoint.
+#[cfg(feature = "transparent-inputs")]
+fn receive_utxo<DbT>(
+    wallet: &mut DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+    taddr: TransparentAddress,
+    value: Zatoshis,
+    height: BlockHeight,
+    n: u32,
+) -> OutPoint
+where
+    DbT: WalletWrite,
+    <DbT as WalletRead>::Error: std::fmt::Debug,
+{
+    receive_utxo_in_scope(
+        wallet,
+        account_id,
+        taddr,
+        TransparentKeyScope::EXTERNAL,
+        value,
+        height,
+        n,
+    )
+}
+
+/// Records a transparent UTXO as [`receive_utxo`] does, at an address of the given key scope.
+#[cfg(feature = "transparent-inputs")]
+fn receive_utxo_in_scope<DbT>(
+    wallet: &mut DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+    taddr: TransparentAddress,
+    key_scope: TransparentKeyScope,
+    value: Zatoshis,
+    height: BlockHeight,
+    n: u32,
+) -> OutPoint
+where
+    DbT: WalletWrite,
+    <DbT as WalletRead>::Error: std::fmt::Debug,
+{
+    let mut txid = [0xa5; 32];
+    txid[..4].copy_from_slice(&n.to_le_bytes());
+    let outpoint = OutPoint::new(txid, 0);
+    let utxo = WalletTransparentOutput::from_parts(
+        outpoint.clone(),
+        TxOut::new(value, taddr.script().into()),
+        Some(height),
+        Some(account_id),
+        Some(key_scope),
+        None,
+    )
+    .unwrap();
+    wallet.put_received_transparent_utxo(&utxo).unwrap();
+    outpoint
+}
+
+/// Returns the outpoints of the transparent inputs the proposal spends.
+#[cfg(feature = "transparent-inputs")]
+fn proposal_outpoints<FeeRuleT, NoteRef>(
+    proposal: &Proposal<FeeRuleT, NoteRef>,
+) -> BTreeSet<OutPoint> {
+    proposal
+        .steps()
+        .iter()
+        .flat_map(|step| step.transparent_inputs())
+        .map(|utxo| utxo.outpoint().clone())
+        .collect()
+}
+
+/// Returns the total value the account holds in `pool`, according to `summary`.
+#[cfg(feature = "transparent-inputs")]
+fn pool_total<AccountId>(
+    summary: &WalletSummary<AccountId>,
+    account_id: AccountId,
+    pool: ShieldedPool,
+) -> Zatoshis
+where
+    AccountId: std::hash::Hash + Eq,
+{
+    let balance = summary.account_balances().get(&account_id).unwrap();
+    match pool {
+        ShieldedPool::Sapling => balance.sapling_balance().total(),
+        ShieldedPool::Orchard => balance.orchard_balance().total(),
+        ShieldedPool::Ironwood => balance.ironwood_balance().total(),
+    }
+}
+
+/// Shields a transparent UTXO into `to_pool` end to end, and spends the result.
+///
+/// Proposes with `propose_shielding_to_pool`, checks that the whole value less the fee is a
+/// single change note in `to_pool`, builds and mines the transaction, and checks that the
+/// UTXO is spent and the note is in the wallet's `to_pool` balance. It then sends
+/// everything in `to_pool` to an external transparent address, which spends the new note,
+/// and checks that the pool is emptied. Ironwood is exercised on a network where NU6.3 is
+/// active, every other pool on one where it is not.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+    to_pool: ShieldedPool,
+) where
+    Dsf: DataStoreFactory,
+{
+    let network = match to_pool {
+        ShieldedPool::Ironwood => ironwood_active_network(),
+        ShieldedPool::Sapling | ShieldedPool::Orchard => TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    };
+    let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(ds_factory, cache, network);
+    let account = st.test_account().cloned().unwrap();
+    let pool_total_before = pool_total(
+        &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+        account.id(),
+        to_pool,
+    );
+
+    let proposal = st
+        .propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[TransparentReceiver::from(taddr)],
+            account.id(),
+            to_pool,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(proposal.steps().len(), 1);
+    let balance = proposal.steps().first().balance();
+    let [change] = balance.proposed_change() else {
+        panic!("expected a single change output");
+    };
+    assert_eq!(change.output_pool(), PoolType::Shielded(to_pool));
+    let shielded_value = change.value();
+    assert_eq!(
+        Some(shielded_value),
+        SHIELD_TO_POOL_UTXO_VALUE - balance.fee_required()
+    );
+
+    let txids = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap();
+    assert_eq!(txids.len(), 1);
+    let shielding_txid = *txids.first();
+
+    let (h, _) = st.generate_next_block_including(shielding_txid);
+    st.scan_cached_blocks(h, 1);
+
+    let tx_summary = st.get_tx_from_history(shielding_txid).unwrap().unwrap();
+    assert!(tx_summary.is_shielding());
+    assert!(tx_summary.has_change());
+    assert_eq!(tx_summary.sent_note_count(), 0);
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(account_balance.unshielded_balance().total(), Zatoshis::ZERO);
+    let pool_total_after_shielding = pool_total(
+        &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+        account.id(),
+        to_pool,
+    );
+    assert_eq!(
+        Some(pool_total_after_shielding),
+        pool_total_before + shielded_value
+    );
+
+    // Spend everything in `to_pool`, which includes the note the shielding created.
+    let recipient = Address::Transparent(TransparentAddress::PublicKeyHash([0x5a; 20]))
+        .to_zcash_address(st.network());
+    let network = *st.network();
+    let spend = crate::data_api::wallet::propose_send_max_transfer::<_, _, _, Infallible>(
+        st.wallet_mut(),
+        &network,
+        account.id(),
+        &[to_pool],
+        &StandardFeeRule::Zip317,
+        recipient,
+        None,
+        MaxSpendMode::Everything,
+        ConfirmationsPolicy::MIN,
+        &crate::data_api::wallet::input_selection::LockedInputPolicy::default(),
+        MaxTransactionSize::default(),
+        None,
+    )
+    .unwrap();
+    let spend_step = spend.steps().first();
+    let spent_value = spend_step
+        .payment_pools()
+        .keys()
+        .map(|i| {
+            spend_step.transaction_request().payments()[i]
+                .amount()
+                .unwrap()
+        })
+        .sum::<Option<Zatoshis>>()
+        .unwrap();
+    assert_eq!(
+        Some(spent_value),
+        pool_total_after_shielding - spend_step.balance().fee_required()
+    );
+
+    let txids = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &spend,
+        )
+        .unwrap();
+    let (h, _) = st.generate_next_block_including(*txids.first());
+    st.scan_cached_blocks(h, 1);
+
+    assert_eq!(
+        pool_total(
+            &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+            account.id(),
+            to_pool,
+        ),
+        Zatoshis::ZERO
+    );
+}
+
+/// Checks that Sapling shielding succeeds immediately before NU8, and is rejected without
+/// locking inputs at NU8 activation and afterward.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_follows_nu8_activation<Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let overwinter = default_network
+        .activation_height(NetworkUpgrade::Overwinter)
+        .expect("the default test network activates Overwinter");
+    let sapling = default_network
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    let network = LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, overwinter),
+        (NetworkUpgrade::Sapling, sapling),
+        (NetworkUpgrade::Blossom, sapling + 1),
+        (NetworkUpgrade::Heartwood, sapling + 2),
+        (NetworkUpgrade::Canopy, sapling + 3),
+        (NetworkUpgrade::Nu5, sapling + 4),
+        (NetworkUpgrade::Nu6, sapling + 5),
+        (NetworkUpgrade::Nu6_1, sapling + 6),
+        (NetworkUpgrade::Nu6_2, sapling + 7),
+        (NetworkUpgrade::Nu6_3, sapling + 8),
+        (NetworkUpgrade::Nu7, sapling + 9),
+        (NetworkUpgrade::Nu8, sapling + 11),
+    ])
+    .expect("the activation heights are in activation order");
+    let nu8 = network.activation_height(NetworkUpgrade::Nu8).unwrap();
+    for target in [nu8 - 1, nu8, nu8 + 1] {
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<
+            super::sapling::SaplingPoolTester,
+            _,
+            _,
+        >(ds_factory(), cache(), network);
+        st.generate_and_scan_empty_blocks(usize::try_from(target - (h + 1)).unwrap());
+        let account = st.test_account().cloned().unwrap();
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x13; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        let result = st.propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[TransparentReceiver::from(taddr)],
+            account.id(),
+            ShieldedPool::Sapling,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            Some(lock),
+        );
+        if target < nu8 {
+            let proposal = result.unwrap();
+            assert_eq!(BlockHeight::from(proposal.min_target_height()), target);
+            assert_eq!(
+                proposal_outpoints(&proposal),
+                BTreeSet::from([OutPoint::fake()])
+            );
+            let [change] = proposal.steps().first().balance().proposed_change() else {
+                panic!("expected a single change output");
+            };
+            assert_eq!(change.output_pool(), PoolType::SAPLING);
+            assert!(change.value() > Zatoshis::ZERO);
+            st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+                account.usk(),
+                OvkPolicy::Sender,
+                &proposal,
+            )
+            .unwrap();
+        } else {
+            assert_matches!(
+                result,
+                Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+                    ShieldedPool::Sapling
+                )))
+            );
+            assert!(
+                crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+}
+
+/// Checks that `propose_shielding_to_pool` rejects a pool that cannot accept value at the
+/// target height before NU5, and permits an Orchard transaction at NU5 activation.
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub fn shield_transparent_to_pool_follows_nu5_activation<Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let overwinter = default_network
+        .activation_height(NetworkUpgrade::Overwinter)
+        .expect("the default test network activates Overwinter");
+    let sapling = default_network
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    let target = sapling + 1;
+    for nu5 in [target + 1, target] {
+        // Every upgrade from Sapling through Canopy activates at the default Sapling height.
+        let network = LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, overwinter),
+            (NetworkUpgrade::Canopy, sapling),
+            (NetworkUpgrade::Nu5, nu5),
+        ])
+        .expect("the activation heights are in activation order");
+        // The funding note is Sapling, which is active before NU5.
+        let (mut st, taddr, _) = wallet_with_shieldable_utxo::<
+            super::sapling::SaplingPoolTester,
+            _,
+            _,
+        >(ds_factory(), cache(), network);
+        let account = st.test_account().cloned().unwrap();
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x12; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        let result = st.propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[TransparentReceiver::from(taddr)],
+            account.id(),
+            ShieldedPool::Orchard,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            Some(lock),
+        );
+        if nu5 > target {
+            assert_matches!(
+                result,
+                Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+                    ShieldedPool::Orchard
+                )))
+            );
+            assert!(
+                crate::data_api::OutputLockStore::get_locked_outputs(st.wallet(), account.id())
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            let proposal = result.unwrap();
+            assert_eq!(BlockHeight::from(proposal.min_target_height()), nu5);
+            assert_eq!(
+                proposal.steps().first().balance().proposed_change()[0].output_pool(),
+                PoolType::ORCHARD
+            );
+            st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+                account.usk(),
+                OvkPolicy::Sender,
+                &proposal,
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// Checks that `propose_shielding_to_pool` rejects a pool that cannot accept value at the
+/// target height (the Ironwood pool before NU6.3 activation, and the Orchard pool after it)
+/// without locking the inputs it selected, and accepts the pool that can.
+///
+/// Each case builds a fresh wallet from `ds_factory` and `cache`.
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub fn shield_transparent_to_pool_follows_ironwood_activation<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    // The wallet's single block is mined at the Sapling activation height, so every proposal
+    // targets the next height. NU6.3 activating exactly at that target height makes the target
+    // the first Ironwood block; activating one block later leaves it the last Orchard block.
+    let sapling_activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    let target = sapling_activation + 1;
+    // Every upgrade from NU6 through NU6.2 activates at the Sapling activation height, as on
+    // `ironwood_active_network`.
+    let nu6_3_at = |height| {
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_2, sapling_activation)
+            .and_then(|network| network.activating_through(NetworkUpgrade::Nu6_3, height))
+            .expect("the activation heights are in activation order")
+    };
+
+    for (network, to_pool, accepted) in [
+        (
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+            ShieldedPool::Ironwood,
+            false,
+        ),
+        (
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+            ShieldedPool::Orchard,
+            true,
+        ),
+        (ironwood_active_network(), ShieldedPool::Orchard, false),
+        (ironwood_active_network(), ShieldedPool::Ironwood, true),
+        (nu6_3_at(target), ShieldedPool::Orchard, false),
+        (nu6_3_at(target), ShieldedPool::Ironwood, true),
+        (nu6_3_at(target + 1), ShieldedPool::Orchard, true),
+        (nu6_3_at(target + 1), ShieldedPool::Ironwood, false),
+    ] {
+        let (mut st, taddr, _) =
+            wallet_with_shieldable_utxo::<T, _, _>(ds_factory(), cache(), network);
+        let account_id = st.test_account().unwrap().id();
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x11; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+
+        let result = st.propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[TransparentReceiver::from(taddr)],
+            account_id,
+            to_pool,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            Some(lock),
+        );
+
+        if accepted {
+            let proposal = result.unwrap();
+            assert_eq!(BlockHeight::from(proposal.min_target_height()), target);
+            let change = proposal.steps().first().balance().proposed_change();
+            assert!(
+                change
+                    .iter()
+                    .all(|c| c.output_pool() == PoolType::Shielded(to_pool))
+            );
+        } else {
+            assert_matches!(
+                result,
+                Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(pool)))
+                    if pool == to_pool
+            );
+            // The rejected proposal locked nothing: the UTXO is still available to a
+            // shielding that can succeed.
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account_id,
+                ShieldedPool::Sapling,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                Some(lock),
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// Checks that `propose_shielding_to_pool` consolidates every UTXO at every source address
+/// into a single note, and leaves UTXOs at other addresses of the account untouched, also
+/// under [`MaxSpendMode::Everything`].
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_consolidates_source_addresses<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr1, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account = st.test_account().cloned().unwrap();
+    let mut next_taddrs = (0..2).map(|_| {
+        *st.wallet_mut()
+            .get_next_available_address(account.id(), UnifiedAddressRequest::AllAvailableKeys)
+            .unwrap()
+            .unwrap()
+            .0
+            .transparent()
+            .and_then(TransparentReceiver::legacy)
+            .unwrap()
+    });
+    let taddr2 = next_taddrs.next().unwrap();
+    let taddr3 = next_taddrs.next().unwrap();
+    drop(next_taddrs);
+
+    let value1 = Zatoshis::const_from_u64(30_000);
+    let value2 = Zatoshis::const_from_u64(40_000);
+    let untouched_value = Zatoshis::const_from_u64(50_000);
+    let second_at_1 = receive_utxo(st.wallet_mut(), account.id(), taddr1, value1, h, 1);
+    let first_at_2 = receive_utxo(st.wallet_mut(), account.id(), taddr2, value2, h, 2);
+    let untouched = receive_utxo(st.wallet_mut(), account.id(), taddr3, untouched_value, h, 3);
+
+    let proposal = st
+        .propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[
+                TransparentReceiver::from(taddr1),
+                TransparentReceiver::from(taddr2),
+            ],
+            account.id(),
+            T::SHIELDED_PROTOCOL,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            None,
+        )
+        .unwrap();
+
+    let spent = proposal_outpoints(&proposal);
+    assert_eq!(
+        spent,
+        BTreeSet::from([OutPoint::fake(), second_at_1, first_at_2])
+    );
+    assert!(!spent.contains(&untouched));
+    let balance = proposal.steps().first().balance();
+    let [change] = balance.proposed_change() else {
+        panic!("expected a single change output");
+    };
+    let input_total = (SHIELD_TO_POOL_UTXO_VALUE + value1 + value2).unwrap();
+    assert_eq!(Some(change.value()), input_total - balance.fee_required());
+
+    let txids = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            account.usk(),
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap();
+    let (h, _) = st.generate_next_block_including(*txids.first());
+    st.scan_cached_blocks(h, 1);
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(
+        account_balance.unshielded_balance().total(),
+        untouched_value
+    );
+}
+
+/// Checks how `propose_shielding_to_pool` treats a small balance: `shielding_threshold` is
+/// compared with the total value of the selected inputs, and a UTXO worth no more than the fee
+/// to spend it is neither spent nor counted by [`MaxSpendMode::Everything`], because the wallet
+/// does not consider it spendable.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_threshold_and_dust<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    macro_rules! propose {
+        ($threshold:expr, $mode:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                $threshold,
+                &[TransparentReceiver::from(taddr)],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+
+    propose!(SHIELD_TO_POOL_UTXO_VALUE, MaxSpendMode::Everything).unwrap();
+    let above_threshold = (SHIELD_TO_POOL_UTXO_VALUE + Zatoshis::const_from_u64(1)).unwrap();
+    assert_matches!(
+        propose!(above_threshold, MaxSpendMode::Everything),
+        Err(Error::InsufficientFunds { available, required })
+            if available == SHIELD_TO_POOL_UTXO_VALUE && required == above_threshold
+    );
+
+    // Worth less than the ZIP 317 marginal fee its input would add.
+    let dust_value = Zatoshis::const_from_u64(1_000);
+    let dust = receive_utxo(st.wallet_mut(), account_id, taddr, dust_value, h, 1);
+
+    for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        let proposal = propose!(Zatoshis::ZERO, mode).unwrap();
+        let spent = proposal_outpoints(&proposal);
+        assert_eq!(spent, BTreeSet::from([OutPoint::fake()]));
+        assert!(!spent.contains(&dust));
+    }
+}
+
+/// Checks that [`MaxSpendMode::Everything`] counts the UTXOs that `propose_shielding_to_pool`
+/// skips because another proposal locked them or because they lack the confirmations the
+/// policy requires, while [`MaxSpendMode::MaxSpendable`] shields the rest.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_counts_locked_and_unconfirmed<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    let dfvk = T::test_account_fvk(&st);
+    // Two confirmations, with no zero-confirmation shielding: a UTXO mined in the chain tip's
+    // block has one confirmation and is not eligible.
+    let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+    macro_rules! propose {
+        ($mode:expr, $confirmations_policy:expr, $lock_inputs:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                $confirmations_policy,
+                CoinbaseFilter::AllTransparentOutputs,
+                $lock_inputs,
+            )
+        };
+    }
+
+    // Another proposal locks the UTXO the wallet was built with.
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x22; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+    propose!(
+        MaxSpendMode::MaxSpendable,
+        ConfirmationsPolicy::MIN,
+        Some(lock)
+    )
+    .unwrap();
+
+    let confirmed_value = Zatoshis::const_from_u64(60_000);
+    let confirmed = receive_utxo(st.wallet_mut(), account_id, taddr, confirmed_value, h, 1);
+    let (tip, _, _) =
+        st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+    st.scan_cached_blocks(tip, 1);
+    let unconfirmed_value = Zatoshis::const_from_u64(70_000);
+    receive_utxo(
+        st.wallet_mut(),
+        account_id,
+        taddr,
+        unconfirmed_value,
+        tip,
+        2,
+    );
+
+    let proposal = propose!(MaxSpendMode::MaxSpendable, two_confirmations, None).unwrap();
+    assert_eq!(proposal_outpoints(&proposal), BTreeSet::from([confirmed]));
+
+    let left = (SHIELD_TO_POOL_UTXO_VALUE + unconfirmed_value).unwrap();
+    assert_matches!(
+        propose!(MaxSpendMode::Everything, two_confirmations, None),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == left
+    );
+}
+
+/// Checks that `propose_shielding_to_pool` spends at most as many UTXOs as fit the input
+/// selector's share of a block, keeping the most valuable, and that
+/// [`MaxSpendMode::Everything`] reports the rest.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_input_cap<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    const BLOCK_SPACE_PERCENT: u32 = 1;
+
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+
+    // The cap for the version of the shielding transaction, which sets no proposed version.
+    let max_inputs = u32::try_from(
+        crate::data_api::wallet::input_selection::shielding_max_inputs(
+            crate::data_api::wallet::input_selection::transparent_input_bytes(
+                BLOCK_SPACE_PERCENT,
+                MaxTransactionSize::default(),
+            ),
+            TxVersion::suggested_for_height(st.network(), h),
+        ),
+    )
+    .unwrap();
+    let account_id = st.test_account().unwrap().id();
+
+    // `max_inputs` further UTXOs, so that one more than the cap is available. The least
+    // valuable is the one left unspent.
+    let smallest_value = Zatoshis::const_from_u64(20_000);
+    let mut outpoints = vec![];
+    for n in 1..=max_inputs {
+        let value = (smallest_value + Zatoshis::from_u64(u64::from(n - 1)).unwrap()).unwrap();
+        outpoints.push(receive_utxo(
+            st.wallet_mut(),
+            account_id,
+            taddr,
+            value,
+            h,
+            n,
+        ));
+    }
+    let smallest = outpoints.first().unwrap().clone();
+
+    let input_selector =
+        GreedyInputSelector::new().with_shielding_block_space_percent(BLOCK_SPACE_PERCENT);
+    macro_rules! propose {
+        ($mode:expr) => {
+            st.propose_shielding_to_pool(
+                &input_selector,
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+
+    let proposal = propose!(MaxSpendMode::MaxSpendable).unwrap();
+    let spent = proposal_outpoints(&proposal);
+    assert_eq!(spent.len(), usize::try_from(max_inputs).unwrap());
+    assert!(!spent.contains(&smallest));
+
+    assert_matches!(
+        propose!(MaxSpendMode::Everything),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == smallest_value
+    );
+}
+
+/// Checks that `propose_shielding_to_pool` refuses a source address at which another account
+/// of the wallet received funds, rather than shielding them into `account`.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_rejects_foreign_source<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+
+    // Born at the chain tip, so that importing it does not require a rescan.
+    let birthday = AccountBirthday::from_parts(
+        st.latest_cached_block().unwrap().chain_state().clone(),
+        None,
+    );
+    let other_usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x2d; 32], zip32::AccountId::ZERO).unwrap();
+    let other_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "other",
+            &other_usk.to_unified_full_viewing_key(),
+            &birthday,
+            crate::data_api::AccountPurpose::ViewOnly,
+            None,
+        )
+        .unwrap()
+        .id();
+    let foreign_taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(other_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+    receive_utxo(
+        st.wallet_mut(),
+        other_id,
+        foreign_taddr,
+        Zatoshis::const_from_u64(80_000),
+        h,
+        1,
+    );
+
+    macro_rules! propose {
+        ($from_addrs:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                $from_addrs,
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+
+    for from_addrs in [
+        &[
+            TransparentReceiver::from(taddr),
+            TransparentReceiver::from(foreign_taddr),
+        ][..],
+        &[TransparentReceiver::from(foreign_taddr)][..],
+    ] {
+        assert_matches!(
+            propose!(from_addrs),
+            Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+                if address == foreign_taddr.into(),
+            "from {from_addrs:?}"
+        );
+    }
+    assert_eq!(
+        proposal_outpoints(&propose!(&[TransparentReceiver::from(taddr)]).unwrap()),
+        BTreeSet::from([OutPoint::fake()])
+    );
+}
+
+/// Checks the ownership check that `propose_shielding_to_pool` applies after selection, to the
+/// inputs that its first read of the source addresses did not contain, as when a UTXO is
+/// recorded between that read and selection.
+///
+/// A proposal spending another account's UTXO, which `propose_shielding` builds without any
+/// ownership check, is rejected unless that UTXO was among the outputs already checked, and a
+/// proposal spending only the account's own UTXOs passes whether or not they were.
+/// With `test-dependencies`, a saved candidate read also exercises this check through the
+/// public proposal function, without locking any rejected inputs.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_checks_inputs_selected_after_read<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+
+    // Born at the chain tip, so that importing it does not require a rescan.
+    let birthday = AccountBirthday::from_parts(
+        st.latest_cached_block().unwrap().chain_state().clone(),
+        None,
+    );
+    let other_usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x4d; 32], zip32::AccountId::ZERO).unwrap();
+    let other_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "other",
+            &other_usk.to_unified_full_viewing_key(),
+            &birthday,
+            crate::data_api::AccountPurpose::ViewOnly,
+            None,
+        )
+        .unwrap()
+        .id();
+    let foreign_taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(other_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+    let foreign = receive_utxo(
+        st.wallet_mut(),
+        other_id,
+        foreign_taddr,
+        Zatoshis::const_from_u64(80_000),
+        h,
+        1,
+    );
+
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let mut proposals = vec![];
+    for from_addr in [taddr, foreign_taddr] {
+        proposals.push(
+            st.propose_shielding(
+                &GreedyInputSelector::new(),
+                &change_strategy,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(from_addr)],
+                account_id,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+            )
+            .unwrap(),
+        );
+    }
+    let [own_proposal, foreign_proposal] = &proposals[..] else {
+        unreachable!("one proposal per address");
+    };
+    assert_eq!(
+        proposal_outpoints(foreign_proposal),
+        BTreeSet::from([foreign.clone()])
+    );
+
+    let target_height = foreign_proposal.min_target_height();
+    macro_rules! check {
+        ($proposal:expr, $candidates:expr) => {
+            crate::data_api::wallet::check_shielding_inputs_owned::<
+                _,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+            >(
+                st.wallet(),
+                $candidates,
+                $proposal
+                    .steps()
+                    .iter()
+                    .flat_map(|step| step.transparent_inputs()),
+                &account_id,
+                target_height,
+            )
+        };
+    }
+
+    let own = st
+        .wallet()
+        .get_unspent_transparent_output(&OutPoint::fake(), target_height)
+        .unwrap()
+        .unwrap();
+    assert_matches!(check!(own_proposal, &[]), Ok(()));
+    assert_matches!(check!(own_proposal, &[own]), Ok(()));
+    assert_matches!(
+        check!(foreign_proposal, &[]),
+        Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+            if address == foreign_taddr.into()
+    );
+    let foreign_input = &foreign_proposal.steps().first().transparent_inputs()[0];
+    let unknown_owner = WalletTransparentOutput::from_parts(
+        foreign,
+        foreign_input.txout().clone(),
+        foreign_input.mined_height(),
+        None,
+        foreign_input.recipient_key_scope(),
+        None,
+    )
+    .unwrap();
+    assert_matches!(
+        check!(foreign_proposal, &[unknown_owner]),
+        Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+            if address == foreign_taddr.into()
+    );
+
+    #[cfg(feature = "test-dependencies")]
+    {
+        let network = *st.network();
+        let own_snapshot = st
+            .wallet()
+            .get_spendable_transparent_outputs_for_addresses(
+                &[taddr.into()],
+                target_height,
+                ConfirmationsPolicy::MIN,
+                SpendPurpose::Shielding,
+                CoinbaseFilter::AllTransparentOutputs,
+                LockFilter::Unfiltered,
+            )
+            .unwrap();
+        // Replay the candidate read from before the foreign output became visible. The
+        // selector and the post-selection lookup read the current wallet, including it.
+        let mut wallet = shielding::InputSnapshots::new(st.wallet_mut(), [own_snapshot]);
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x31; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        assert_matches!(
+            crate::data_api::wallet::propose_shielding_to_pool::<_, _, _, Infallible>(
+                &mut wallet,
+                &network,
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr), TransparentReceiver::from(foreign_taddr)],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::MaxSpendable,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                MaxTransactionSize::default(),
+                Some(lock),
+            ),
+            Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(address)))
+                if address == foreign_taddr.into()
+        );
+        wallet.assert_snapshots_consumed();
+        for account in [account_id, other_id] {
+            assert!(
+                crate::data_api::OutputLockStore::get_locked_outputs(&wallet, account)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+}
+
+/// Checks the completeness check that `propose_shielding_to_pool` applies under
+/// [`MaxSpendMode::Everything`] after selection, against the inputs the proposal actually
+/// spends, as when another proposal locks an output between the first read of the source
+/// addresses and selection.
+///
+/// A proposal that leaves out an output read at the source addresses is reported with the
+/// output's value, and one that spends every output is not. A dust output that the proposal
+/// leaves out is not counted.
+/// With `test-dependencies`, saved unlocked reads also exercise the public proposal function
+/// against an output locked before final selection, without locking the remaining inputs.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
+    T: ShieldedPoolTester,
+    Dsf,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr_a, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    let taddr_b = next_external_taddr(st.wallet_mut(), account_id);
+    let value_b = Zatoshis::const_from_u64(70_000);
+    receive_utxo(st.wallet_mut(), account_id, taddr_b, value_b, h, 1);
+
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let mut proposals = vec![];
+    for from_addrs in [
+        &[TransparentReceiver::from(taddr_a)][..],
+        &[
+            TransparentReceiver::from(taddr_a),
+            TransparentReceiver::from(taddr_b),
+        ][..],
+    ] {
+        proposals.push(
+            st.propose_shielding(
+                &GreedyInputSelector::new(),
+                &change_strategy,
+                Zatoshis::ZERO,
+                from_addrs,
+                account_id,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+            )
+            .unwrap(),
+        );
+    }
+    let [partial, complete] = &proposals[..] else {
+        unreachable!("one proposal per source list");
+    };
+    let target_height = complete.min_target_height();
+
+    // An output at the second address that no proposal spends, worth more than the standard
+    // marginal fee, so that the wallet returns it, but no more than the marginal fee of a fee
+    // rule charging more, under which it is dust.
+    let dust_value = (marginal_fee(st.network(), target_height.into())
+        + Zatoshis::const_from_u64(1_000))
+    .unwrap();
+    let fee_rule_marginal_fee = dust_value;
+    receive_utxo(st.wallet_mut(), account_id, taddr_b, dust_value, h, 2);
+    let candidates = st
+        .wallet()
+        .get_spendable_transparent_outputs_for_addresses(
+            &[taddr_a.into(), taddr_b.into()],
+            target_height,
+            ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
+            CoinbaseFilter::AllTransparentOutputs,
+            crate::data_api::locking::LockFilter::Unfiltered,
+        )
+        .unwrap();
+    macro_rules! check {
+        ($proposal:expr) => {{
+            let spent = $proposal
+                .steps()
+                .iter()
+                .flat_map(|step| step.transparent_inputs());
+            crate::data_api::wallet::check_shielding_complete::<
+                _,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+                Infallible,
+            >(&candidates, spent, |utxo| {
+                Ok(utxo.value() > fee_rule_marginal_fee)
+            })
+        }};
+    }
+
+    assert_matches!(
+        check!(partial),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == value_b
+    );
+    assert_eq!(candidates.len(), 3);
+    assert_matches!(check!(complete), Ok(()));
+
+    #[cfg(feature = "test-dependencies")]
+    {
+        let network = *st.network();
+        let outpoint_b = candidates
+            .iter()
+            .find(|utxo| *utxo.recipient_address() == taddr_b && utxo.value() == value_b)
+            .unwrap()
+            .outpoint();
+        let locked = crate::wallet::OutputRef::new(
+            TxId::from_bytes(*outpoint_b.hash()),
+            PoolType::TRANSPARENT,
+            outpoint_b.n(),
+        );
+        crate::data_api::OutputLockStore::lock_outputs(
+            st.wallet_mut(),
+            std::slice::from_ref(&locked),
+            crate::data_api::locking::LockOwner::new([0x32; 32]),
+            BlockHeight::from(target_height) + SHIELD_TO_POOL_LOCK_BLOCKS,
+        )
+        .unwrap();
+        // Both the candidate read and Everything's precheck see the saved unlocked state.
+        // Final selection reads the real database, where B is now locked by another owner.
+        let mut wallet =
+            shielding::InputSnapshots::new(st.wallet_mut(), [candidates.clone(), candidates]);
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new([0x33; 32]),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        assert_matches!(
+            crate::data_api::wallet::propose_shielding_to_pool::<_, _, _, Infallible>(
+                &mut wallet,
+                &network,
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr_a), TransparentReceiver::from(taddr_b)],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                MaxTransactionSize::default(),
+                Some(lock),
+            ),
+            Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+                if value_left == value_b
+        );
+        wallet.assert_snapshots_consumed();
+        assert_eq!(
+            crate::data_api::OutputLockStore::get_locked_outputs(&wallet, account_id).unwrap(),
+            vec![locked],
+        );
+    }
+}
+
+/// Checks that [`MaxSpendMode::Everything`] reports a coinbase output at a source address that
+/// has not reached maturity, as it does an output that lacks confirmations, and spends it once
+/// it has matured. [`MaxSpendMode::MaxSpendable`] leaves the immature output unspent, and an
+/// output filter that does not admit coinbase outputs does not count it.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_counts_immature_coinbase<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+
+    let coinbase_value = Zatoshis::const_from_u64(60_000);
+    let coinbase_tx = super::transparent::fake_transparent_coinbase_tx(0, coinbase_value, &taddr);
+    let coinbase = OutPoint::new(*coinbase_tx.txid().as_ref(), 0);
+    let (h, _) = st.generate_next_block_from_tx(0, &coinbase_tx);
+    st.scan_cached_blocks(h, 1);
+    let network = *st.network();
+    decrypt_and_store_transaction(&network, st.wallet_mut(), &coinbase_tx, Some(h)).unwrap();
+
+    macro_rules! propose {
+        ($mode:expr, $output_filter:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                $output_filter,
+                None,
+            )
+        };
+    }
+
+    assert_matches!(
+        propose!(MaxSpendMode::Everything, CoinbaseFilter::AllTransparentOutputs),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == coinbase_value
+    );
+    for (mode, output_filter) in [
+        (
+            MaxSpendMode::MaxSpendable,
+            CoinbaseFilter::AllTransparentOutputs,
+        ),
+        (MaxSpendMode::Everything, CoinbaseFilter::NonCoinbaseOnly),
+    ] {
+        assert_eq!(
+            proposal_outpoints(&propose!(mode, output_filter).unwrap()),
+            BTreeSet::from([OutPoint::fake()]),
+            "{mode:?} with {output_filter:?}"
+        );
+    }
+
+    for _ in 0..COINBASE_MATURITY_BLOCKS {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(h + 1, COINBASE_MATURITY_BLOCKS as usize);
+    assert_eq!(
+        proposal_outpoints(
+            &propose!(
+                MaxSpendMode::Everything,
+                CoinbaseFilter::AllTransparentOutputs
+            )
+            .unwrap()
+        ),
+        BTreeSet::from([OutPoint::fake(), coinbase])
+    );
+}
+
+/// Checks that `propose_shielding_to_pool` rejects a pool in which the account has no
+/// receiver, rather than shielding into another pool: an account imported from a viewing
+/// key with transparent and Sapling components cannot shield into the Orchard pool, but can
+/// shield into the Sapling pool, and an account imported from a viewing key with only a
+/// transparent component cannot shield into any pool.
+#[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+pub fn shield_transparent_to_pool_without_receiver_fails<Dsf, C>(ds_factory: Dsf, cache: C)
+where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let mut st = TestBuilder::new()
+        .with_data_store_factory(ds_factory)
+        .with_block_cache(cache)
+        .build();
+
+    let birthday = AccountBirthday::from_parts(
+        ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
+        None,
+    );
+    let usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x2c; 32], zip32::AccountId::ZERO).unwrap();
+    let full_ufvk = usk.to_unified_full_viewing_key();
+    let ufvk = zcash_keys::keys::UnifiedFullViewingKey::new(
+        full_ufvk.p2pkh().cloned(),
+        full_ufvk.sapling().cloned(),
+        None,
+    )
+    .unwrap();
+    let account_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "no orchard",
+            &ufvk,
+            &birthday,
+            crate::data_api::AccountPurpose::Spending { derivation: None },
+            None,
+        )
+        .unwrap()
+        .id();
+
+    let dfvk = ufvk.sapling().unwrap().clone();
+    let (h, _, _) = st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+    st.scan_cached_blocks(h, 1);
+
+    let taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+    let utxo = WalletTransparentOutput::from_parts(
+        OutPoint::fake(),
+        TxOut::new(SHIELD_TO_POOL_UTXO_VALUE, taddr.script().into()),
+        Some(h),
+        Some(account_id),
+        Some(TransparentKeyScope::EXTERNAL),
+        None,
+    )
+    .unwrap();
+    st.wallet_mut()
+        .put_received_transparent_utxo(&utxo)
+        .unwrap();
+
+    let mut propose = |to_pool| {
+        st.propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[TransparentReceiver::from(taddr)],
+            account_id,
+            to_pool,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            None,
+        )
+    };
+
+    assert_matches!(
+        propose(ShieldedPool::Orchard),
+        Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            ShieldedPool::Orchard
+        )))
+    );
+    let proposal = propose(ShieldedPool::Sapling).unwrap();
+    assert!(
+        proposal
+            .steps()
+            .first()
+            .balance()
+            .proposed_change()
+            .iter()
+            .all(|c| c.output_pool() == PoolType::Shielded(ShieldedPool::Sapling))
+    );
+
+    // Born at the chain tip, so that importing it does not require a rescan.
+    let birthday = AccountBirthday::from_parts(
+        st.latest_cached_block().unwrap().chain_state().clone(),
+        None,
+    );
+    let transparent_usk =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x2e; 32], zip32::AccountId::ZERO).unwrap();
+    let transparent_ufvk = zcash_keys::keys::UnifiedFullViewingKey::new(
+        transparent_usk
+            .to_unified_full_viewing_key()
+            .p2pkh()
+            .cloned(),
+        None,
+        None,
+    )
+    .unwrap();
+    let transparent_id = st
+        .wallet_mut()
+        .import_account_ufvk(
+            "transparent only",
+            &transparent_ufvk,
+            &birthday,
+            crate::data_api::AccountPurpose::Spending { derivation: None },
+            None,
+        )
+        .unwrap()
+        .id();
+    let transparent_taddr = *st
+        .wallet()
+        .get_last_generated_address_matching(
+            transparent_id,
+            UnifiedAddressRequest::AllAvailableKeys,
+        )
+        .unwrap()
+        .unwrap()
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap();
+    receive_utxo(
+        st.wallet_mut(),
+        transparent_id,
+        transparent_taddr,
+        SHIELD_TO_POOL_UTXO_VALUE,
+        h,
+        1,
+    );
+    for to_pool in [ShieldedPool::Sapling, ShieldedPool::Orchard] {
+        assert_matches!(
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(transparent_taddr)],
+                transparent_id,
+                to_pool,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            ),
+            Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(pool)))
+                if pool == to_pool,
+            "{to_pool:?}"
+        );
+    }
+}
+
+/// Shields transparent UTXOs into `to_pool` through the PCZT flow, as a hardware wallet
+/// such as Keystone would: the proposal from `propose_shielding_to_pool` becomes a PCZT,
+/// which is proven and signed out of band, then extracted, stored, mined and scanned.
+///
+/// The UTXOs are at three addresses of different derivation paths (two external, one
+/// internal), so the signer must sign each input with the key of the receiver it spends from.
+///
+/// Checks that the PCZT carries the change output in the bundle of `to_pool` and in no
+/// other, that the extracted transaction spends exactly the proposed UTXOs, and that the
+/// wallet then holds the shielded value in `to_pool` and nothing transparent. Ironwood is
+/// exercised on a network where NU6.3 is active, every other pool on one where it is not.
+#[cfg(all(feature = "pczt", feature = "transparent-inputs"))]
+pub fn shield_transparent_to_pool_via_pczt<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+    to_pool: ShieldedPool,
+) where
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let network = match to_pool {
+        ShieldedPool::Ironwood => ironwood_active_network(),
+        ShieldedPool::Sapling | ShieldedPool::Orchard => TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    };
+    // A PCZT with Sapling outputs requires ZIP 212 to be enforced, so the wallet's birthday
+    // is past the end of its grace period.
+    let mut st = TestBuilder::new()
+        .with_network(network)
+        .with_data_store_factory(ds_factory)
+        .with_block_cache(cache)
+        .with_initial_chain_state(|_, network| {
+            let birthday_height = std::cmp::max(
+                network.activation_height(NetworkUpgrade::Nu5).unwrap(),
+                network.activation_height(NetworkUpgrade::Canopy).unwrap() + ZIP212_GRACE_PERIOD,
+            );
+            InitialChainState {
+                chain_state: ChainState::new(
+                    birthday_height - 1,
+                    BlockHash([5; 32]),
+                    Frontier::empty(),
+                    #[cfg(feature = "orchard")]
+                    Frontier::empty(),
+                    #[cfg(feature = "orchard")]
+                    Frontier::empty(),
+                ),
+                prior_sapling_roots: vec![],
+                #[cfg(feature = "orchard")]
+                prior_orchard_roots: vec![],
+            }
+        })
+        .with_account_having_current_birthday()
+        .build();
+    let account = st.test_account().cloned().unwrap();
+    let dfvk = T::test_account_fvk(&st);
+    let (h, _, _) = st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+    st.scan_cached_blocks(h, 1);
+
+    // UTXOs at three addresses of different derivation paths: the default external address,
+    // a further external address, and an internal one.
+    let (taddr, _) = account.usk().default_transparent_address();
+    let second_taddr = next_external_taddr(st.wallet_mut(), account.id());
+    let internal_taddr = st
+        .wallet()
+        .get_transparent_receivers(account.id(), true, false)
+        .unwrap()
+        .into_iter()
+        .find_map(|(address, metadata)| {
+            (metadata.scope() == Some(TransparentKeyScope::INTERNAL))
+                .then(|| address.legacy().copied())
+                .flatten()
+        })
+        .expect("the wallet tracks internal addresses within the gap limit");
+    let second_value = Zatoshis::const_from_u64(40_000);
+    let internal_value = Zatoshis::const_from_u64(30_000);
+    let outpoints = BTreeSet::from([
+        receive_utxo(
+            st.wallet_mut(),
+            account.id(),
+            taddr,
+            SHIELD_TO_POOL_UTXO_VALUE,
+            h,
+            0,
+        ),
+        receive_utxo(
+            st.wallet_mut(),
+            account.id(),
+            second_taddr,
+            second_value,
+            h,
+            1,
+        ),
+        receive_utxo_in_scope(
+            st.wallet_mut(),
+            account.id(),
+            internal_taddr,
+            TransparentKeyScope::INTERNAL,
+            internal_value,
+            h,
+            2,
+        ),
+    ]);
+    let input_total = (SHIELD_TO_POOL_UTXO_VALUE + second_value + internal_value).unwrap();
+    let pool_total_before = pool_total(
+        &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+        account.id(),
+        to_pool,
+    );
+
+    let proposal = st
+        .propose_shielding_to_pool(
+            &GreedyInputSelector::new(),
+            &StandardFeeRule::Zip317,
+            Zatoshis::ZERO,
+            &[
+                TransparentReceiver::from(taddr),
+                TransparentReceiver::from(second_taddr),
+                TransparentReceiver::from(internal_taddr),
+            ],
+            account.id(),
+            to_pool,
+            MaxSpendMode::Everything,
+            ConfirmationsPolicy::MIN,
+            CoinbaseFilter::AllTransparentOutputs,
+            None,
+        )
+        .unwrap();
+    assert_eq!(proposal_outpoints(&proposal), outpoints);
+    let balance = proposal.steps().first().balance();
+    let shielded_value = shielded_value(&proposal);
+    assert_eq!(Some(shielded_value), input_total - balance.fee_required());
+
+    // The signer holds the account's transparent key and nothing about the wallet's addresses,
+    // so it derives the key of each input from the receiver its previous output pays.
+    let signing_keys = st
+        .wallet()
+        .get_transparent_receivers(account.id(), true, false)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(address, metadata)| {
+            // The account's transparent key signs only for its legacy receivers.
+            let address = address.legacy()?;
+            let sk = account
+                .usk()
+                .transparent()
+                .unwrap()
+                .derive_secret_key(metadata.scope().unwrap(), metadata.address_index().unwrap())
+                .unwrap();
+            Some((address.script().into(), sk))
+        })
+        .collect::<Vec<(Script, _)>>();
+
+    // A shielding proposal spends no notes, so its note reference type is `Infallible`
+    // rather than the store's, which `TestState::create_pczt_from_proposal` requires.
+    let network = *st.network();
+    let clock = st.clock().clone();
+    let mut rng = ChaChaRng::from_seed([0x5c; 32]);
+    let pczt =
+        crate::data_api::wallet::create_pczt_from_proposal::<_, _, Infallible, _, Infallible, _>(
+            st.wallet_mut(),
+            &network,
+            &clock,
+            &mut rng,
+            account.id(),
+            OvkPolicy::Sender,
+            &proposal,
+            None,
+            zcash_primitives::transaction::builder::BundlePadding::DEFAULT,
+        )
+        .unwrap();
+    assert_eq!(pczt.transparent().inputs().len(), outpoints.len());
+    assert!(pczt.transparent().outputs().is_empty());
+    let has_outputs = |pool| match pool {
+        ShieldedPool::Sapling => !pczt.sapling().outputs().is_empty(),
+        ShieldedPool::Orchard => !pczt.orchard().actions().is_empty(),
+        ShieldedPool::Ironwood => !pczt.ironwood().actions().is_empty(),
+    };
+    for pool in [
+        ShieldedPool::Sapling,
+        ShieldedPool::Orchard,
+        ShieldedPool::Ironwood,
+    ] {
+        assert_eq!(has_outputs(pool), pool == to_pool, "bundle of {pool:?}");
+    }
+
+    let branch_id = consensus::BranchId::try_from(*pczt.global().consensus_branch_id()).unwrap();
+    let prover = Prover::new(pczt).expect("valid PCZT");
+    let prover = match to_pool {
+        ShieldedPool::Sapling => {
+            let sapling_prover = LocalTxProver::bundled();
+            prover
+                .create_sapling_proofs(UnwrapErr(SysRng), &sapling_prover, &sapling_prover)
+                .unwrap()
+        }
+        // Post-NU6.3 one proving key, selected by the Orchard pool's circuit version, governs
+        // both the Orchard and the Ironwood bundles.
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => {
+            let orchard_pk = zcash_primitives::transaction::builder::cached_orchard_proving_key(
+                zcash_primitives::transaction::components::orchard::bundle_version_for_branch(
+                    branch_id,
+                    ::orchard::ValuePool::Orchard,
+                )
+                .unwrap()
+                .circuit_version(),
+            );
+            if to_pool == ShieldedPool::Orchard {
+                prover
+                    .create_orchard_proof(UnwrapErr(SysRng), orchard_pk)
+                    .unwrap()
+            } else {
+                prover
+                    .create_ironwood_proof(UnwrapErr(SysRng), orchard_pk)
+                    .unwrap()
+            }
+        }
+    };
+    let pczt_proven = prover.finish();
+
+    let input_scripts = pczt_proven
+        .transparent_signing_context()
+        .unwrap()
+        .spent_outputs()
+        .map(|(_, output)| output.script_pubkey().clone())
+        .collect::<Vec<_>>();
+    let network = st.network().network_type();
+    let mut signer = Signer::new(pczt_proven, network).unwrap();
+    for (index, script) in input_scripts.iter().enumerate() {
+        let (_, sk) = signing_keys
+            .iter()
+            .find(|(receiver, _)| receiver == script)
+            .expect("every input pays a receiver of the account");
+        signer.sign_transparent(index, sk).unwrap();
+    }
+    // A change output in a vanilla pool can be paired with a wallet-controlled zero-value
+    // spend, which the account's spend authorizing key signs.
+    #[cfg(feature = "orchard")]
+    {
+        let ask = ::orchard::keys::SpendAuthorizingKey::from(account.usk().orchard().unwrap());
+        for index in 0.. {
+            let result = match to_pool {
+                ShieldedPool::Ironwood => signer.sign_ironwood(UnwrapErr(SysRng), index, &ask),
+                _ => signer.sign_orchard(UnwrapErr(SysRng), index, &ask),
+            };
+            match result {
+                Err(pczt::roles::signer::Error::InvalidIndex) => break,
+                Ok(())
+                | Err(pczt::roles::signer::Error::OrchardSign(
+                    ::orchard::pczt::SignerError::WrongSpendAuthorizingKey,
+                ))
+                | Err(pczt::roles::signer::Error::IronwoodSign(
+                    ::orchard::pczt::SignerError::WrongSpendAuthorizingKey,
+                )) => (),
+                Err(e) => panic!("unexpected signing error: {e:?}"),
+            }
+        }
+    }
+    let pczt_authorized = signer.finish();
+
+    let txid = st
+        .extract_and_store_transaction_from_pczt(pczt_authorized)
+        .unwrap();
+    let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
+    let spent = tx
+        .transparent_bundle()
+        .unwrap()
+        .vin()
+        .iter()
+        .map(|txin| txin.prevout().clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(spent, proposal_outpoints(&proposal));
+
+    let (h, _) = st.generate_next_block_including(txid);
+    st.scan_cached_blocks(h, 1);
+
+    let tx_summary = st.get_tx_from_history(txid).unwrap().unwrap();
+    assert!(tx_summary.is_shielding());
+    assert_eq!(tx_summary.fee_paid(), Some(balance.fee_required()));
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(account_balance.unshielded_balance().total(), Zatoshis::ZERO);
+    assert_eq!(
+        Some(pool_total(&summary, account.id(), to_pool)),
+        pool_total_before + shielded_value
+    );
+}
+
+/// Shields transparent UTXOs into `T`'s pool under a non-standard ZIP 317 fee rule, end to
+/// end.
+///
+/// The rule charges a marginal fee that is not a multiple of the standard one and grants a
+/// number of grace actions different from the standard two. Two cases are checked: one where
+/// the grace actions dominate (one input and a padded change bundle, three logical actions
+/// against four grace actions), and one where the logical actions do (three inputs, five
+/// logical actions). In each case the proposal charges exactly
+/// that fee, shields the rest, and the mined transaction pays exactly that fee.
+#[cfg(all(feature = "transparent-inputs", feature = "non-standard-fees"))]
+pub fn shield_transparent_to_pool_with_custom_fee_rule<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(7_000);
+    const GRACE_ACTIONS: usize = 4;
+    const P2PKH_INPUT_SIZE: usize = 150;
+    const P2PKH_OUTPUT_SIZE: usize = 34;
+    let fee_rule = Zip317FeeRule::non_standard(
+        MARGINAL_FEE,
+        GRACE_ACTIONS,
+        P2PKH_INPUT_SIZE,
+        P2PKH_OUTPUT_SIZE,
+    )
+    .unwrap();
+    let to_pool = T::SHIELDED_PROTOCOL;
+
+    // Each UTXO costs one transparent logical action. The change note costs two shielded
+    // ones, as its bundle is padded to two Sapling outputs or two Orchard actions.
+    const PADDED_CHANGE_ACTIONS: usize = 2;
+    for utxo_count in [1u32, 3] {
+        let logical_actions = usize::try_from(utxo_count).unwrap() + PADDED_CHANGE_ACTIONS;
+        let expected_fee =
+            (MARGINAL_FEE * u64::try_from(logical_actions.max(GRACE_ACTIONS)).unwrap()).unwrap();
+
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account = st.test_account().cloned().unwrap();
+        let mut total = SHIELD_TO_POOL_UTXO_VALUE;
+        for n in 1..utxo_count {
+            receive_utxo(
+                st.wallet_mut(),
+                account.id(),
+                taddr,
+                SHIELD_TO_POOL_UTXO_VALUE,
+                h,
+                n,
+            );
+            total = (total + SHIELD_TO_POOL_UTXO_VALUE).unwrap();
+        }
+        let pool_total_before = pool_total(
+            &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+            account.id(),
+            to_pool,
+        );
+
+        let proposal = st
+            .propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &fee_rule,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account.id(),
+                to_pool,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            proposal_outpoints(&proposal).len(),
+            usize::try_from(utxo_count).unwrap()
+        );
+        let balance = proposal.steps().first().balance();
+        assert_eq!(balance.fee_required(), expected_fee, "{utxo_count} UTXOs");
+        let [change] = balance.proposed_change() else {
+            panic!("expected a single change output");
+        };
+        assert_eq!(Some(change.value()), total - expected_fee);
+
+        let txids = st
+            .create_proposed_transactions::<Infallible, _, Infallible, _>(
+                account.usk(),
+                OvkPolicy::Sender,
+                &proposal,
+            )
+            .unwrap();
+        let txid = *txids.first();
+        let (h, _) = st.generate_next_block_including(txid);
+        st.scan_cached_blocks(h, 1);
+
+        let tx_summary = st.get_tx_from_history(txid).unwrap().unwrap();
+        assert_eq!(tx_summary.fee_paid(), Some(expected_fee));
+        assert_eq!(
+            Some(pool_total(
+                &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+                account.id(),
+                to_pool,
+            )),
+            pool_total_before + change.value()
+        );
+    }
+}
+
+/// Under a fee rule whose marginal fee exceeds the standard one, a UTXO worth more than the
+/// standard marginal fee but no more than the rule's is uneconomic to spend: the proposal leaves
+/// it unspent, and [`MaxSpendMode::Everything`] does not count it as left behind.
+#[cfg(all(feature = "transparent-inputs", feature = "non-standard-fees"))]
+pub fn shield_transparent_to_pool_ignores_fee_rule_dust<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(7_000);
+    const GRACE_ACTIONS: usize = 4;
+    const P2PKH_INPUT_SIZE: usize = 150;
+    const P2PKH_OUTPUT_SIZE: usize = 34;
+    let fee_rule = Zip317FeeRule::non_standard(
+        MARGINAL_FEE,
+        GRACE_ACTIONS,
+        P2PKH_INPUT_SIZE,
+        P2PKH_OUTPUT_SIZE,
+    )
+    .unwrap();
+
+    // Above the standard marginal fee, so the wallet reports it as spendable, but no more than
+    // `MARGINAL_FEE`, so spending it under `fee_rule` costs more than it is worth.
+    const FEE_RULE_DUST: Zatoshis = Zatoshis::const_from_u64(6_000);
+    // With the change note's two padded actions, three inputs exceed `GRACE_ACTIONS`, so the
+    // dust input would add a marginal fee rather than ride in a grace action.
+    const ECONOMIC_UTXOS: u32 = 3;
+
+    for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account = st.test_account().cloned().unwrap();
+        for n in 1..ECONOMIC_UTXOS {
+            receive_utxo(
+                st.wallet_mut(),
+                account.id(),
+                taddr,
+                SHIELD_TO_POOL_UTXO_VALUE,
+                h,
+                n,
+            );
+        }
+        let dust = receive_utxo(
+            st.wallet_mut(),
+            account.id(),
+            taddr,
+            FEE_RULE_DUST,
+            h,
+            ECONOMIC_UTXOS,
+        );
+
+        let proposal = st
+            .propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &fee_rule,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account.id(),
+                T::SHIELDED_PROTOCOL,
+                mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{mode:?}: {e:?}"));
+        let spent = proposal_outpoints(&proposal);
+        assert_eq!(spent.len(), usize::try_from(ECONOMIC_UTXOS).unwrap());
+        assert!(!spent.contains(&dust));
+    }
+}
+
+/// Checks that `propose_shielding_to_pool` never proposes a note worth less than the
+/// marginal fee, including a zero-valued one, which would make the transaction's only effect
+/// paying the fee: with a single selectable UTXO worth the fee, or the fee plus one zatoshi
+/// less than the marginal fee, it returns the same `ChangeError::InsufficientFunds`; worth the
+/// fee plus the marginal fee, it shields exactly the marginal fee.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_refuses_uneconomic_note<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x44; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+    let one_zatoshi = Zatoshis::const_from_u64(1);
+
+    // The fee and marginal fee of a shielding that spends one UTXO, which every case below
+    // proposes.
+    let (fee, marginal) = {
+        let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account_id = st.test_account().unwrap().id();
+        let proposal = st
+            .propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::MaxSpendable,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+            .unwrap();
+        let target_height = BlockHeight::from(proposal.min_target_height());
+        (
+            proposal.steps().first().balance().fee_required(),
+            marginal_fee(st.network(), target_height),
+        )
+    };
+    let refused_below = (fee + marginal).unwrap();
+
+    for (value, shielded) in [
+        (fee, None),
+        ((refused_below - one_zatoshi).unwrap(), None),
+        (refused_below, Some(marginal)),
+    ] {
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account_id = st.test_account().unwrap().id();
+        macro_rules! propose {
+            ($lock_inputs:expr) => {
+                st.propose_shielding_to_pool(
+                    &GreedyInputSelector::new(),
+                    &StandardFeeRule::Zip317,
+                    Zatoshis::ZERO,
+                    &[TransparentReceiver::from(taddr)],
+                    account_id,
+                    T::SHIELDED_PROTOCOL,
+                    MaxSpendMode::MaxSpendable,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    $lock_inputs,
+                )
+            };
+        }
+
+        // Lock the UTXO the wallet was built with, so that only the one below is selectable.
+        propose!(Some(lock)).unwrap();
+        receive_utxo(st.wallet_mut(), account_id, taddr, value, h, 1);
+
+        let result = propose!(None);
+        match shielded {
+            None => assert_matches!(
+                result,
+                Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+                    available,
+                    required,
+                })) if available == value && required == refused_below
+            ),
+            Some(shielded) => {
+                let proposal = result.unwrap();
+                let [change] = proposal.steps().first().balance().proposed_change() else {
+                    panic!("expected a single change output");
+                };
+                assert_eq!(change.value(), shielded);
+            }
+        }
+    }
+}
+
+/// Checks that [`MaxSpendMode::Everything`] reports the funds at the source addresses that
+/// `propose_shielding_to_pool` can select none of, because every UTXO there is locked by
+/// another proposal or lacks the confirmations the policy requires, as left behind rather
+/// than as insufficient funds. [`MaxSpendMode::MaxSpendable`] still reports insufficient funds.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_everything_reports_unselectable_funds<
+    T: ShieldedPoolTester,
+    Dsf,
+    C,
+>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    // Two confirmations, with no zero-confirmation shielding: the wallet's UTXO, mined in the
+    // chain tip's block, has one confirmation and is not eligible.
+    let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+    let lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x55; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+
+    for locked in [true, false] {
+        let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account_id = st.test_account().unwrap().id();
+        let confirmations_policy = if locked {
+            ConfirmationsPolicy::MIN
+        } else {
+            two_confirmations
+        };
+        macro_rules! propose {
+            ($mode:expr, $lock_inputs:expr) => {
+                st.propose_shielding_to_pool(
+                    &GreedyInputSelector::new(),
+                    &StandardFeeRule::Zip317,
+                    Zatoshis::ZERO,
+                    &[TransparentReceiver::from(taddr)],
+                    account_id,
+                    T::SHIELDED_PROTOCOL,
+                    $mode,
+                    confirmations_policy,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    $lock_inputs,
+                )
+            };
+        }
+
+        if locked {
+            // Another proposal locks the only UTXO.
+            propose!(MaxSpendMode::MaxSpendable, Some(lock)).unwrap();
+        }
+
+        assert_matches!(
+            propose!(MaxSpendMode::Everything, None),
+            Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+                if value_left == SHIELD_TO_POOL_UTXO_VALUE,
+            "locked: {locked}"
+        );
+        assert_matches!(
+            propose!(MaxSpendMode::MaxSpendable, None),
+            Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+                available,
+                ..
+            })) if available == Zatoshis::ZERO,
+            "locked: {locked}"
+        );
+    }
+}
+
+/// Returns the value of the single change output of a single-step shielding proposal.
+#[cfg(feature = "transparent-inputs")]
+fn shielded_value<FeeRuleT, NoteRef>(proposal: &Proposal<FeeRuleT, NoteRef>) -> Zatoshis {
+    let [change] = proposal.steps().first().balance().proposed_change() else {
+        panic!("expected a single change output");
+    };
+    change.value()
+}
+
+/// Returns a further external transparent address of `account_id`, never returned before.
+#[cfg(feature = "transparent-inputs")]
+fn next_external_taddr<DbT>(
+    wallet: &mut DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+) -> TransparentAddress
+where
+    DbT: WalletWrite,
+    <DbT as WalletRead>::Error: std::fmt::Debug,
+{
+    *wallet
+        .get_next_available_address(account_id, UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap()
+        .unwrap()
+        .0
+        .transparent()
+        .and_then(TransparentReceiver::legacy)
+        .unwrap()
+}
+
+/// Returns the funds `available` that an insufficient-funds error reports, whether the input
+/// selector or the change strategy raised it, and `None` for any other outcome.
+#[cfg(feature = "transparent-inputs")]
+macro_rules! insufficient_funds_available {
+    ($result:expr) => {
+        match $result {
+            Err(Error::InsufficientFunds { available, .. })
+            | Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+                available, ..
+            })) => Some(available),
+            _ => None,
+        }
+    };
+}
+
+/// Drains UTXOs spread over two source addresses, more than one transaction can spend, as a
+/// wallet holding many small receipts (mining payouts, exchange withdrawals) does: each call
+/// with [`MaxSpendMode::MaxSpendable`] shields what fits, and once the rest fits,
+/// [`MaxSpendMode::Everything`] shields it.
+///
+/// The input cap is applied across the source addresses, not per address: with one UTXO more
+/// than the cap, the least valuable is left out whichever address holds it, and
+/// [`MaxSpendMode::Everything`] reports exactly its value.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_drains_input_cap_across_addresses<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    const BLOCK_SPACE_PERCENT: u32 = 1;
+
+    let (mut st, taddr1, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+
+    // The cap for the version of the shielding transaction, which sets no proposed version.
+    let max_inputs = u32::try_from(
+        crate::data_api::wallet::input_selection::shielding_max_inputs(
+            crate::data_api::wallet::input_selection::transparent_input_bytes(
+                BLOCK_SPACE_PERCENT,
+                MaxTransactionSize::default(),
+            ),
+            TxVersion::suggested_for_height(st.network(), h),
+        ),
+    )
+    .unwrap();
+    let account = st.test_account().cloned().unwrap();
+    let taddr2 = next_external_taddr(st.wallet_mut(), account.id());
+
+    // `max_inputs` further UTXOs alternating between the two addresses, so that one more than
+    // the cap is available. The least valuable, at the second address, is the one left out.
+    let smallest_value = Zatoshis::const_from_u64(30_000);
+    let mut outpoints = vec![];
+    for n in 1..=max_inputs {
+        let taddr = if n % 2 == 1 { taddr2 } else { taddr1 };
+        let value = (smallest_value + Zatoshis::from_u64(u64::from(n - 1)).unwrap()).unwrap();
+        outpoints.push(receive_utxo(
+            st.wallet_mut(),
+            account.id(),
+            taddr,
+            value,
+            h,
+            n,
+        ));
+    }
+    let smallest = outpoints.first().unwrap().clone();
+    let all_outpoints = outpoints
+        .iter()
+        .cloned()
+        .chain([OutPoint::fake()])
+        .collect::<BTreeSet<_>>();
+
+    let input_selector =
+        GreedyInputSelector::new().with_shielding_block_space_percent(BLOCK_SPACE_PERCENT);
+    macro_rules! propose {
+        ($mode:expr) => {
+            st.propose_shielding_to_pool(
+                &input_selector,
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[
+                    TransparentReceiver::from(taddr1),
+                    TransparentReceiver::from(taddr2),
+                ],
+                account.id(),
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+    macro_rules! shield {
+        ($proposal:expr) => {{
+            let txids = st
+                .create_proposed_transactions::<Infallible, _, Infallible, _>(
+                    account.usk(),
+                    OvkPolicy::Sender,
+                    &$proposal,
+                )
+                .unwrap();
+            let (h, _) = st.generate_next_block_including(*txids.first());
+            st.scan_cached_blocks(h, 1);
+        }};
+    }
+
+    assert_matches!(
+        propose!(MaxSpendMode::Everything),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == smallest_value
+    );
+    let first = propose!(MaxSpendMode::MaxSpendable).unwrap();
+    let mut first_spent = all_outpoints.clone();
+    first_spent.remove(&smallest);
+    assert_eq!(proposal_outpoints(&first), first_spent);
+    shield!(first);
+
+    let rest = propose!(MaxSpendMode::Everything).unwrap();
+    assert_eq!(proposal_outpoints(&rest), BTreeSet::from([smallest]));
+    shield!(rest);
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(account_balance.unshielded_balance().total(), Zatoshis::ZERO);
+    assert_matches!(
+        insufficient_funds_available!(propose!(MaxSpendMode::Everything)),
+        Some(available) if available == Zatoshis::ZERO
+    );
+}
+
+/// Checks that [`MaxSpendMode::Everything`] adds up the funds left behind at every source
+/// address, as when a background auto-shielding proposal has locked one address's UTXOs, another
+/// address has only just been paid, and the user asks to shield all of them.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_sums_funds_left_across_addresses<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, locked_taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    let dfvk = T::test_account_fvk(&st);
+    let unconfirmed_taddr = next_external_taddr(st.wallet_mut(), account_id);
+    let ready_taddr = next_external_taddr(st.wallet_mut(), account_id);
+    // Two confirmations, with no zero-confirmation shielding: a UTXO mined in the chain tip's
+    // block has one confirmation and is not eligible.
+    let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+    let background_lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x61; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+    let user_lock = crate::data_api::locking::LockRequest::new(
+        crate::data_api::locking::LockOwner::new([0x62; 32]),
+        SHIELD_TO_POOL_LOCK_BLOCKS,
+    );
+    macro_rules! propose {
+        ($from_addrs:expr, $mode:expr, $confirmations_policy:expr, $lock_inputs:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                $from_addrs,
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                $confirmations_policy,
+                CoinbaseFilter::AllTransparentOutputs,
+                $lock_inputs,
+            )
+        };
+    }
+
+    propose!(
+        &[TransparentReceiver::from(locked_taddr)],
+        MaxSpendMode::MaxSpendable,
+        ConfirmationsPolicy::MIN,
+        Some(background_lock)
+    )
+    .unwrap();
+    let ready_value = Zatoshis::const_from_u64(60_000);
+    let ready = receive_utxo(st.wallet_mut(), account_id, ready_taddr, ready_value, h, 1);
+    let (tip, _, _) =
+        st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+    st.scan_cached_blocks(tip, 1);
+    let unconfirmed_value = Zatoshis::const_from_u64(70_000);
+    receive_utxo(
+        st.wallet_mut(),
+        account_id,
+        unconfirmed_taddr,
+        unconfirmed_value,
+        tip,
+        2,
+    );
+
+    let every_source =
+        [locked_taddr, unconfirmed_taddr, ready_taddr].map(TransparentReceiver::from);
+    let left_unselectable = (SHIELD_TO_POOL_UTXO_VALUE + unconfirmed_value).unwrap();
+    assert_matches!(
+        propose!(&every_source, MaxSpendMode::Everything, two_confirmations, None),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == left_unselectable
+    );
+    // Neither of these two addresses has a selectable UTXO: their funds are still reported as
+    // left behind rather than as missing.
+    assert_matches!(
+        propose!(
+            &[TransparentReceiver::from(locked_taddr), TransparentReceiver::from(unconfirmed_taddr)],
+            MaxSpendMode::Everything,
+            two_confirmations,
+            None
+        ),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if value_left == left_unselectable
+    );
+    assert_matches!(
+        insufficient_funds_available!(propose!(
+            &[TransparentReceiver::from(locked_taddr), TransparentReceiver::from(unconfirmed_taddr)],
+            MaxSpendMode::MaxSpendable,
+            two_confirmations,
+            None
+        )),
+        Some(available) if available == Zatoshis::ZERO
+    );
+
+    // The user's own proposal takes what is selectable and locks it, so that a further
+    // proposal finds every source address's funds unselectable.
+    let user = propose!(
+        &every_source,
+        MaxSpendMode::MaxSpendable,
+        two_confirmations,
+        Some(user_lock)
+    )
+    .unwrap();
+    assert_eq!(proposal_outpoints(&user), BTreeSet::from([ready]));
+    assert_matches!(
+        propose!(&every_source, MaxSpendMode::Everything, two_confirmations, None),
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete { value_left }))
+            if Some(value_left) == left_unselectable + ready_value
+    );
+}
+
+/// Shields each source address in a transaction of its own, as a wallet does to avoid linking
+/// its addresses on chain: one locked proposal per address, both built before either is mined.
+///
+/// Checks that each transaction spends exactly its own address's UTXOs, and that once both are
+/// mined the account holds nothing transparent and both shielded values in the pool.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_one_address_per_transaction<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr_a, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account = st.test_account().cloned().unwrap();
+    let taddr_b = next_external_taddr(st.wallet_mut(), account.id());
+    let second_at_a = receive_utxo(
+        st.wallet_mut(),
+        account.id(),
+        taddr_a,
+        Zatoshis::const_from_u64(40_000),
+        h,
+        1,
+    );
+    let at_b = receive_utxo(
+        st.wallet_mut(),
+        account.id(),
+        taddr_b,
+        Zatoshis::const_from_u64(80_000),
+        h,
+        2,
+    );
+    let pool_total_before = pool_total(
+        &st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap(),
+        account.id(),
+        T::SHIELDED_PROTOCOL,
+    );
+
+    let mut proposals = vec![];
+    for (taddr, owner) in [(taddr_a, [0x71; 32]), (taddr_b, [0x72; 32])] {
+        let lock = crate::data_api::locking::LockRequest::new(
+            crate::data_api::locking::LockOwner::new(owner),
+            SHIELD_TO_POOL_LOCK_BLOCKS,
+        );
+        proposals.push(
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                &[TransparentReceiver::from(taddr)],
+                account.id(),
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                Some(lock),
+            )
+            .unwrap(),
+        );
+    }
+    let [proposal_a, proposal_b] = &proposals[..] else {
+        unreachable!("one proposal per address");
+    };
+    assert_eq!(
+        proposal_outpoints(proposal_a),
+        BTreeSet::from([OutPoint::fake(), second_at_a])
+    );
+    assert_eq!(proposal_outpoints(proposal_b), BTreeSet::from([at_b]));
+
+    let mut txids = vec![];
+    for proposal in &proposals {
+        txids.push(
+            *st.create_proposed_transactions::<Infallible, _, Infallible, _>(
+                account.usk(),
+                OvkPolicy::Sender,
+                proposal,
+            )
+            .unwrap()
+            .first(),
+        );
+    }
+    for (txid, proposal) in txids.iter().zip(&proposals) {
+        let tx = st.wallet().get_transaction(*txid).unwrap().unwrap();
+        let spent = tx
+            .transparent_bundle()
+            .unwrap()
+            .vin()
+            .iter()
+            .map(|txin| txin.prevout().clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(spent, proposal_outpoints(proposal));
+    }
+    let (first_height, _) = st.generate_next_block_including(txids[0]);
+    st.generate_next_block_including(txids[1]);
+    st.scan_cached_blocks(first_height, 2);
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(account_balance.unshielded_balance().total(), Zatoshis::ZERO);
+    assert_eq!(
+        Some(pool_total(&summary, account.id(), T::SHIELDED_PROTOCOL)),
+        pool_total_before + shielded_value(proposal_a) + shielded_value(proposal_b)
+    );
+}
+
+/// Shields UTXOs received at an internal (change) address and at an ephemeral address, end
+/// to end: funds a wallet may hold at its change addresses (for instance after importing a
+/// `zcashd` wallet) or at an ephemeral address (for instance a refund of a payment to a TEX
+/// address).
+///
+/// An internal address is shielded together with an external one. An ephemeral address is
+/// never spent from together with another address, since that would link it to the rest of
+/// the wallet: listing it with others is refused with
+/// [`ProposalError::EphemeralAddressLinkability`], so its funds are shielded on their own.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses<
+    T: ShieldedPoolTester,
+    Dsf,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account = st.test_account().cloned().unwrap();
+    let internal_taddr = st
+        .wallet()
+        .get_transparent_receivers(account.id(), true, false)
+        .unwrap()
+        .into_iter()
+        .find_map(|(address, metadata)| {
+            (metadata.scope() == Some(TransparentKeyScope::INTERNAL))
+                .then(|| address.legacy().copied())
+                .flatten()
+        })
+        .expect("the wallet tracks internal addresses within the gap limit");
+    let [(ephemeral_taddr, _)] = &st
+        .wallet_mut()
+        .reserve_next_n_ephemeral_addresses(account.id(), 1, TransactionExpiry::NEVER)
+        .unwrap()[..]
+    else {
+        panic!("expected one ephemeral address");
+    };
+    let ephemeral_taddr = *ephemeral_taddr;
+
+    let internal_value = Zatoshis::const_from_u64(60_000);
+    let ephemeral_value = Zatoshis::const_from_u64(70_000);
+    let at_internal = receive_utxo_in_scope(
+        st.wallet_mut(),
+        account.id(),
+        internal_taddr,
+        TransparentKeyScope::INTERNAL,
+        internal_value,
+        h,
+        1,
+    );
+    let at_ephemeral = receive_utxo_in_scope(
+        st.wallet_mut(),
+        account.id(),
+        ephemeral_taddr,
+        TransparentKeyScope::EPHEMERAL,
+        ephemeral_value,
+        h,
+        2,
+    );
+
+    macro_rules! propose {
+        ($from_addrs:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                $from_addrs,
+                account.id(),
+                T::SHIELDED_PROTOCOL,
+                MaxSpendMode::Everything,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+    macro_rules! shield {
+        ($proposal:expr) => {{
+            let txids = st
+                .create_proposed_transactions::<Infallible, _, Infallible, _>(
+                    account.usk(),
+                    OvkPolicy::Sender,
+                    &$proposal,
+                )
+                .unwrap();
+            let (h, _) = st.generate_next_block_including(*txids.first());
+            st.scan_cached_blocks(h, 1);
+        }};
+    }
+
+    for from_addrs in [
+        &[
+            TransparentReceiver::from(taddr),
+            TransparentReceiver::from(internal_taddr),
+            TransparentReceiver::from(ephemeral_taddr),
+        ][..],
+        &[
+            TransparentReceiver::from(internal_taddr),
+            TransparentReceiver::from(ephemeral_taddr),
+        ][..],
+    ] {
+        assert_matches!(
+            propose!(from_addrs),
+            Err(Error::Proposal(ProposalError::EphemeralAddressLinkability)),
+            "from {from_addrs:?}"
+        );
+    }
+
+    let proposal = propose!(&[
+        TransparentReceiver::from(taddr),
+        TransparentReceiver::from(internal_taddr)
+    ])
+    .unwrap();
+    assert_eq!(
+        proposal_outpoints(&proposal),
+        BTreeSet::from([OutPoint::fake(), at_internal])
+    );
+    let input_total = (SHIELD_TO_POOL_UTXO_VALUE + internal_value).unwrap();
+    assert_eq!(
+        Some(shielded_value(&proposal)),
+        input_total - proposal.steps().first().balance().fee_required()
+    );
+    shield!(proposal);
+
+    let proposal = propose!(&[TransparentReceiver::from(ephemeral_taddr)]).unwrap();
+    assert_eq!(
+        proposal_outpoints(&proposal),
+        BTreeSet::from([at_ephemeral])
+    );
+    shield!(proposal);
+
+    let summary = st.get_wallet_summary(ConfirmationsPolicy::MIN).unwrap();
+    let account_balance = summary.account_balances().get(&account.id()).unwrap();
+    assert_eq!(account_balance.unshielded_balance().total(), Zatoshis::ZERO);
+}
+
+/// Checks how `propose_shielding_to_pool` reads the list of source addresses, as a "shield
+/// all" action builds it from every receiver the wallet knows: an address listed twice, an
+/// address without UTXOs, and an address the wallet does not know change nothing, and an empty
+/// list, or one with no funds, is insufficient funds rather than an error of its own.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_reads_source_list_as_set<T: ShieldedPoolTester, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    Dsf: DataStoreFactory,
+{
+    let (mut st, taddr, _) = wallet_with_shieldable_utxo::<T, _, _>(
+        ds_factory,
+        cache,
+        TestBuilder::<(), ()>::DEFAULT_NETWORK,
+    );
+    let account_id = st.test_account().unwrap().id();
+    let every_receiver = st
+        .wallet()
+        .get_transparent_receivers(account_id, true, false)
+        .unwrap()
+        .into_keys()
+        .collect::<Vec<_>>();
+    assert!(every_receiver.contains(&taddr.into()));
+    assert!(every_receiver.len() > 1);
+    let unknown_taddr =
+        UnifiedSpendingKey::from_seed(st.network(), &[0x3e; 32], zip32::AccountId::ZERO)
+            .unwrap()
+            .default_transparent_address()
+            .0;
+    assert!(!every_receiver.contains(&unknown_taddr.into()));
+
+    macro_rules! propose {
+        ($from_addrs:expr, $mode:expr) => {
+            st.propose_shielding_to_pool(
+                &GreedyInputSelector::new(),
+                &StandardFeeRule::Zip317,
+                Zatoshis::ZERO,
+                $from_addrs,
+                account_id,
+                T::SHIELDED_PROTOCOL,
+                $mode,
+                ConfirmationsPolicy::MIN,
+                CoinbaseFilter::AllTransparentOutputs,
+                None,
+            )
+        };
+    }
+
+    let expected = propose!(
+        &[TransparentReceiver::from(taddr)],
+        MaxSpendMode::Everything
+    )
+    .unwrap();
+    let every_legacy_address = every_receiver
+        .into_iter()
+        .filter(|receiver| receiver.legacy().is_some())
+        .collect();
+    for (case, from_addrs) in [
+        ("duplicate", vec![TransparentReceiver::from(taddr); 2]),
+        ("every receiver", every_legacy_address),
+        (
+            "unknown address",
+            vec![
+                TransparentReceiver::from(unknown_taddr),
+                TransparentReceiver::from(taddr),
+            ],
+        ),
+    ] {
+        let proposal = propose!(&from_addrs, MaxSpendMode::Everything).unwrap();
+        assert_eq!(
+            proposal_outpoints(&proposal),
+            proposal_outpoints(&expected),
+            "{case}"
+        );
+        assert_eq!(
+            shielded_value(&proposal),
+            shielded_value(&expected),
+            "{case}"
+        );
+    }
+
+    for mode in [MaxSpendMode::MaxSpendable, MaxSpendMode::Everything] {
+        for from_addrs in [&[][..], &[TransparentReceiver::from(unknown_taddr)][..]] {
+            assert_matches!(
+                insufficient_funds_available!(propose!(from_addrs, mode)),
+                Some(available) if available == Zatoshis::ZERO,
+                "{mode:?} from {from_addrs:?}"
+            );
+        }
+    }
+}
+
+/// The most addresses of the account that [`shield_transparent_to_pool_matches_model`] draws.
+#[cfg(feature = "transparent-inputs")]
+const MODEL_MAX_ADDRESSES: usize = 4;
+
+/// The most UTXOs that [`shield_transparent_to_pool_matches_model`] draws for one address.
+#[cfg(feature = "transparent-inputs")]
+const MODEL_MAX_UTXOS_PER_ADDRESS: usize = 3;
+
+/// The largest UTXO value that [`shield_transparent_to_pool_matches_model`] draws.
+#[cfg(feature = "transparent-inputs")]
+const MODEL_MAX_UTXO_VALUE: u64 = 60_000;
+
+/// One address of the account in [`shield_transparent_to_pool_matches_model`]: whether it is
+/// passed as a source address, whether another proposal locks its UTXOs first, and its UTXOs,
+/// each a value and whether it has the confirmations the proposals under test require.
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Debug)]
+struct ModelAddress {
+    is_source: bool,
+    locked: bool,
+    utxos: Vec<(Zatoshis, bool)>,
+}
+
+/// A UTXO value: worth no more than `marginal_fee` (dust the wallet does not consider
+/// spendable) one time in five, and more than it otherwise.
+#[cfg(feature = "transparent-inputs")]
+fn arb_model_utxo_value(marginal_fee: Zatoshis) -> impl Strategy<Value = Zatoshis> {
+    let marginal_fee = u64::from(marginal_fee);
+    prop_oneof![
+        1 => 1..=marginal_fee,
+        4 => (marginal_fee + 1)..=MODEL_MAX_UTXO_VALUE,
+    ]
+    .prop_map(|value| Zatoshis::from_u64(value).unwrap())
+}
+
+#[cfg(feature = "transparent-inputs")]
+fn arb_model_address(marginal_fee: Zatoshis) -> impl Strategy<Value = ModelAddress> {
+    (
+        any::<bool>(),
+        any::<bool>(),
+        vec(
+            (arb_model_utxo_value(marginal_fee), any::<bool>()),
+            0..=MODEL_MAX_UTXOS_PER_ADDRESS,
+        ),
+    )
+        .prop_map(|(is_source, locked, utxos)| ModelAddress {
+            is_source,
+            locked,
+            utxos,
+        })
+}
+
+/// Checks `propose_shielding_to_pool` against a model of which UTXOs it may spend, over random
+/// sets of addresses of one account, some passed as sources and some not, some locked by an
+/// earlier proposal, holding UTXOs that are confirmed or not, dust or not.
+///
+/// The model: the eligible UTXOs are those at a source address that are confirmed, unlocked and
+/// worth more than the marginal fee; the economic ones are those at a source address worth more
+/// than the marginal fee. Then:
+///
+/// - [`MaxSpendMode::MaxSpendable`] spends exactly the eligible UTXOs, into a note worth their
+///   total less the ZIP 317 fee, when that note is worth at least the marginal fee, and
+///   otherwise reports their total as the funds available;
+/// - [`MaxSpendMode::Everything`] reports the economic value it leaves behind, the economic
+///   total less the eligible total, when there is any, and otherwise behaves as
+///   [`MaxSpendMode::MaxSpendable`].
+///
+/// Each case builds a fresh wallet from `ds_factory` and `cache`. `config` sets the number of
+/// cases and the other settings of the property test runner.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_matches_model<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+    config: ProptestConfig,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    /// The actions of a single change note: one Sapling output or Orchard action, padded to
+    /// two.
+    const PADDED_CHANGE_ACTIONS: usize = 2;
+    // Every proposal targets the block after the chain tip, which is one block past the
+    // wallet's single block at the Sapling activation height.
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let marginal_fee = marginal_fee(
+        &network,
+        network
+            .activation_height(NetworkUpgrade::Sapling)
+            .expect("the default test network activates Sapling")
+            + 2,
+    );
+    let fee_for = |inputs: usize| {
+        (marginal_fee * zip317::GRACE_ACTIONS.max(inputs + PADDED_CHANGE_ACTIONS)).unwrap()
+    };
+    let total =
+        |values: &mut dyn Iterator<Item = Zatoshis>| values.sum::<Option<Zatoshis>>().unwrap();
+    // Two confirmations, with no zero-confirmation shielding: a UTXO mined in the chain tip's
+    // block has one confirmation and is not eligible.
+    let two_confirmations = ConfirmationsPolicy::new_symmetrical_unchecked(2, false);
+
+    let mut runner = TestRunner::new(config);
+    runner
+        .run(
+            &vec(arb_model_address(marginal_fee), 1..=MODEL_MAX_ADDRESSES),
+            |addresses| {
+                let (mut st, default_taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+                    ds_factory(),
+                    cache(),
+                    TestBuilder::<(), ()>::DEFAULT_NETWORK,
+                );
+                let account_id = st.test_account().unwrap().id();
+                let dfvk = T::test_account_fvk(&st);
+                let mut taddrs = vec![default_taddr];
+                while taddrs.len() < addresses.len() {
+                    taddrs.push(next_external_taddr(st.wallet_mut(), account_id));
+                }
+
+                // Each UTXO as its outpoint, value, address and whether it is confirmed. The
+                // wallet already holds one, confirmed, at the first address.
+                let mut utxos = vec![(OutPoint::fake(), SHIELD_TO_POOL_UTXO_VALUE, 0, true)];
+                let mut n = 0;
+                for (index, address) in addresses.iter().enumerate() {
+                    for (value, _) in address.utxos.iter().filter(|(_, confirmed)| *confirmed) {
+                        n += 1;
+                        let outpoint =
+                            receive_utxo(st.wallet_mut(), account_id, taddrs[index], *value, h, n);
+                        utxos.push((outpoint, *value, index, true));
+                    }
+                }
+                let (tip, _, _) =
+                    st.generate_next_block(&dfvk, AddressType::Internal, SHIELD_TO_POOL_NOTE_VALUE);
+                st.scan_cached_blocks(tip, 1);
+                for (index, address) in addresses.iter().enumerate() {
+                    for (value, _) in address.utxos.iter().filter(|(_, confirmed)| !*confirmed) {
+                        n += 1;
+                        let outpoint = receive_utxo(
+                            st.wallet_mut(),
+                            account_id,
+                            taddrs[index],
+                            *value,
+                            tip,
+                            n,
+                        );
+                        utxos.push((outpoint, *value, index, false));
+                    }
+                }
+
+                macro_rules! propose {
+                    ($from_addrs:expr, $mode:expr, $confirmations_policy:expr, $lock_inputs:expr) => {
+                        st.propose_shielding_to_pool(
+                            &GreedyInputSelector::new(),
+                            &StandardFeeRule::Zip317,
+                            Zatoshis::ZERO,
+                            $from_addrs,
+                            account_id,
+                            T::SHIELDED_PROTOCOL,
+                            $mode,
+                            $confirmations_policy,
+                            CoinbaseFilter::AllTransparentOutputs,
+                            $lock_inputs,
+                        )
+                    };
+                }
+
+                // Another proposal for each locked address locks what it selects there, which
+                // is nothing when the address cannot pay for a shielding transaction.
+                let mut locked = BTreeSet::new();
+                for (index, address) in addresses.iter().enumerate() {
+                    if address.locked {
+                        let lock = crate::data_api::locking::LockRequest::new(
+                            crate::data_api::locking::LockOwner::new(
+                                [u8::try_from(index).unwrap(); 32],
+                            ),
+                            SHIELD_TO_POOL_LOCK_BLOCKS,
+                        );
+                        if let Ok(proposal) = propose!(
+                            &[TransparentReceiver::from(taddrs[index])],
+                            MaxSpendMode::MaxSpendable,
+                            ConfirmationsPolicy::MIN,
+                            Some(lock)
+                        ) {
+                            locked.extend(proposal_outpoints(&proposal));
+                        }
+                    }
+                }
+
+                let from_addrs = addresses
+                    .iter()
+                    .zip(&taddrs)
+                    .filter(|(address, _)| address.is_source)
+                    .map(|(_, taddr)| TransparentReceiver::from(*taddr))
+                    .collect::<Vec<_>>();
+                let economic = utxos
+                    .iter()
+                    .filter(|(_, value, index, _)| {
+                        addresses[*index].is_source && *value > marginal_fee
+                    })
+                    .collect::<Vec<_>>();
+                let eligible = economic
+                    .iter()
+                    .filter(|(outpoint, _, _, confirmed)| *confirmed && !locked.contains(outpoint))
+                    .map(|(outpoint, value, _, _)| (outpoint.clone(), *value))
+                    .collect::<BTreeMap<_, _>>();
+                let eligible_total = total(&mut eligible.values().copied());
+                let economic_total = total(&mut economic.iter().map(|(_, value, _, _)| *value));
+                let fee = fee_for(eligible.len());
+                let shieldable = !eligible.is_empty()
+                    && Some(eligible_total) >= fee + marginal_fee;
+                let value_left = (economic_total - eligible_total).unwrap();
+
+                let max_spendable =
+                    propose!(&from_addrs, MaxSpendMode::MaxSpendable, two_confirmations, None);
+                let everything =
+                    propose!(&from_addrs, MaxSpendMode::Everything, two_confirmations, None);
+                for (mode, result) in [("MaxSpendable", max_spendable), ("Everything", everything)]
+                {
+                    if mode == "Everything" && value_left > Zatoshis::ZERO {
+                        prop_assert!(
+                            matches!(
+                                result,
+                                Err(Error::Proposal(ProposalError::ShieldingIncomplete {
+                                    value_left: reported
+                                })) if reported == value_left
+                            ),
+                            "{mode}: expected {value_left:?} left behind"
+                        );
+                    } else if shieldable {
+                        let proposal = result.unwrap();
+                        prop_assert_eq!(
+                            proposal_outpoints(&proposal),
+                            eligible.keys().cloned().collect::<BTreeSet<_>>(),
+                            "{}", mode
+                        );
+                        prop_assert_eq!(
+                            proposal.steps().first().balance().fee_required(),
+                            fee,
+                            "{}", mode
+                        );
+                        prop_assert_eq!(
+                            Some(shielded_value(&proposal)),
+                            eligible_total - fee,
+                            "{}", mode
+                        );
+                    } else {
+                        prop_assert_eq!(
+                            insufficient_funds_available!(result),
+                            Some(eligible_total),
+                            "{}", mode
+                        );
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
 }
 
 // FIXME: This requires fixes to the test framework.
@@ -4294,81 +8421,107 @@ pub fn birthday_in_anchor_shard<T: ShieldedPoolTester>(
     assert_eq!(spendable.len(), 1);
 }
 
+/// A gap in scanned coverage directly below the policy depth withholds the anchor: the wallet
+/// cannot know that its latest checkpoint carries the tree state at that depth. Scanning the
+/// gap restores the anchor without any new checkpoint, since the gap's blocks add no
+/// commitments.
 pub fn checkpoint_gaps<T: ShieldedPoolTester, Dsf: DataStoreFactory>(
     ds_factory: Dsf,
     cache: impl TestCache,
 ) {
     let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
 
-    // Generate a block with funds belonging to our wallet.
     st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(500000));
 
-    // Create a gap of 10 blocks having no shielded outputs, then add a block that doesn't
-    // belong to us so that we can get a checkpoint in the tree.
     let account = st.test_account().cloned().unwrap();
+    let birthday = account.birthday().height();
     let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
     let not_our_value = Zatoshis::const_from_u64(10000);
-    let sapling_end_size = st.latest_cached_block().unwrap().sapling_end_size();
-    let orchard_end_size = st.latest_cached_block().unwrap().orchard_end_size();
-    let ironwood_end_size = st.latest_cached_block().unwrap().ironwood_end_size();
-    st.generate_block_at(
-        account.birthday().height() + 10,
-        BlockHash([0; 32]),
-        &[FakeCompactOutput::new(
-            &not_our_key,
-            AddressType::DefaultExternal,
-            not_our_value,
-        )],
-        sapling_end_size,
-        orchard_end_size,
-        ironwood_end_size,
+
+    // Nine empty blocks, then a block carrying a foreign output. Scanning only the last leaves
+    // the wallet with checkpoints at `birthday` and `birthday + 10` and no scanned coverage in
+    // between.
+    const GAP_BLOCKS: u32 = 9;
+    for _ in 0..GAP_BLOCKS {
+        st.generate_empty_block();
+    }
+    let (checkpoint_above_gap, _, _) =
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, not_our_value);
+    assert_eq!(checkpoint_above_gap, birthday + GAP_BLOCKS + 1);
+    st.scan_cached_blocks(checkpoint_above_gap, 1);
+
+    let selection_policy = ConfirmationsPolicy::new_unchecked(
+        1,
+        5,
+        #[cfg(feature = "transparent-inputs")]
         false,
     );
+    let spend_policy = ConfirmationsPolicy::new_symmetrical_unchecked(
+        5,
+        #[cfg(feature = "transparent-inputs")]
+        false,
+    );
+    let input_selector = GreedyInputSelector::<Dsf::DataStore>::new();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let to = T::fvk_default_address(&not_our_key).to_zcash_address(st.network());
+    let request = || {
+        TransactionRequest::new(vec![Payment::without_memo(
+            to.clone(),
+            Zatoshis::const_from_u64(10000),
+        )])
+        .unwrap()
+    };
 
-    // Scan the block
-    st.scan_cached_blocks(account.birthday().height() + 10, 1);
-
-    // Verify that our note is considered spendable
+    // The policy depth lies inside the gap: there is no anchor, so nothing is selectable and
+    // a spend is refused rather than built against the older checkpoint.
     let spendable = T::select_spendable_notes(
         &st,
         account.id(),
         TargetValue::AtLeast(Zatoshis::const_from_u64(300000)),
-        TargetHeight::from(account.birthday().height() + 5),
-        ConfirmationsPolicy::new_unchecked(
-            1,
-            5,
-            #[cfg(feature = "transparent-inputs")]
-            false,
-        ),
+        TargetHeight::from(birthday + 5),
+        selection_policy,
         &[],
     )
     .unwrap();
-    assert_eq!(spendable.len(), 1);
-
-    let input_selector = GreedyInputSelector::<Dsf::DataStore>::new();
-    let change_strategy =
-        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
-
-    let to = T::fvk_default_address(&not_our_key);
-    let req = TransactionRequest::new(vec![Payment::without_memo(
-        to.to_zcash_address(st.network()),
-        Zatoshis::const_from_u64(10000),
-    )])
-    .unwrap();
-
-    // Attempt to spend the note with 5 confirmations
+    assert!(
+        spendable.is_empty(),
+        "the policy depth lies in the unscanned gap, so there is no anchor"
+    );
     assert_matches!(
         st.spend(
             &input_selector,
             &change_strategy,
             account.usk(),
-            req,
+            request(),
             OvkPolicy::Sender,
-            ConfirmationsPolicy::new_symmetrical_unchecked(
-                5,
-                #[cfg(feature = "transparent-inputs")]
-                false
-            ),
+            spend_policy,
+        ),
+        Err(Error::ScanRequired)
+    );
+
+    // Scanning the gap restores the anchor: the checkpoint at `birthday` carries the tree
+    // state at every height through `birthday + 9`.
+    st.scan_cached_blocks(birthday + 1, GAP_BLOCKS as usize);
+
+    let spendable = T::select_spendable_notes(
+        &st,
+        account.id(),
+        TargetValue::AtLeast(Zatoshis::const_from_u64(300000)),
+        TargetHeight::from(birthday + 5),
+        selection_policy,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(spendable.len(), 1);
+    assert_matches!(
+        st.spend(
+            &input_selector,
+            &change_strategy,
+            account.usk(),
+            request(),
+            OvkPolicy::Sender,
+            spend_policy,
         ),
         Ok(_)
     );
@@ -4444,13 +8597,9 @@ pub fn anchor_checkpoints_retained_across_deep_scan<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -4589,13 +8738,9 @@ pub fn empty_boundary_blocks_are_checkpointed_and_retained<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -4709,6 +8854,304 @@ pub fn empty_boundary_blocks_are_checkpointed_and_retained<
         assert!(
             ironwood_retained.contains(&BlockHeight::from_u32(boundary)),
             "the Ironwood tree must retain the empty boundary at height {boundary}",
+        );
+    }
+}
+
+/// The order in which [`retained_boundaries_below_window_are_usable_anchors`] scans the batch
+/// that holds the anchor-retention boundaries.
+#[cfg(feature = "orchard")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryScanOrder {
+    /// The wallet learns of a distant chain tip, then scans the batch that holds the boundaries.
+    /// The boundaries lie below the checkpoint window.
+    Forward,
+    /// The wallet scans the checkpoint window at the chain tip first, which fills the checkpoint
+    /// budget, and then scans the older batch that holds the boundaries.
+    TipFirst,
+}
+
+/// Whether a tree holds a checkpoint at an anchor height, retains it, and can compute a note's
+/// witness at it.
+#[cfg(feature = "orchard")]
+#[derive(Debug, PartialEq, Eq)]
+struct RetainedAnchorState {
+    checkpointed: bool,
+    retained: bool,
+    witness_computable: bool,
+}
+
+/// Returns the [`RetainedAnchorState`] of `tree` at `anchor_height` for the note at
+/// `note_position`. A witness that the tree cannot compute, for any reason, counts as not
+/// computable.
+#[cfg(feature = "orchard")]
+fn retained_anchor_state<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
+    tree: &mut ShardTree<S, DEPTH, SHARD_HEIGHT>,
+    note_position: Position,
+    anchor_height: BlockHeight,
+) -> Result<RetainedAnchorState, ShardTreeError<S::Error>>
+where
+    S: ShardStore<CheckpointId = BlockHeight>,
+    S::H: Hashable + Clone + PartialEq,
+{
+    let checkpointed = tree
+        .store()
+        .get_checkpoint(&anchor_height)
+        .map_err(ShardTreeError::Storage)?
+        .is_some();
+    let retained = tree
+        .store()
+        .retained_checkpoints()
+        .map_err(ShardTreeError::Storage)?
+        .contains(&anchor_height);
+    let witness_computable = matches!(
+        tree.witness_at_checkpoint_id(note_position, &anchor_height),
+        Ok(Some(_))
+    );
+    Ok(RetainedAnchorState {
+        checkpointed,
+        retained,
+        witness_computable,
+    })
+}
+
+/// Returns, for each retained checkpoint of `tree`, whether the tree can compute its root.
+#[cfg(feature = "orchard")]
+fn retained_checkpoint_roots<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
+    tree: &mut ShardTree<S, DEPTH, SHARD_HEIGHT>,
+) -> Result<BTreeMap<BlockHeight, bool>, ShardTreeError<S::Error>>
+where
+    S: ShardStore<CheckpointId = BlockHeight>,
+    S::H: Hashable + Clone + PartialEq,
+{
+    let retained = tree
+        .store()
+        .retained_checkpoints()
+        .map_err(ShardTreeError::Storage)?;
+    let mut roots = BTreeMap::new();
+    for height in retained {
+        let computable = matches!(tree.root_at_checkpoint_id(&height), Ok(Some(_)));
+        roots.insert(height, computable);
+    }
+    Ok(roots)
+}
+
+/// Anchor-retention boundaries that lie below the checkpoint window, on blocks that carry no
+/// note commitment, are checkpointed and retained in every tree, and each such checkpoint is a
+/// usable anchor: its root is computable, and the received note has a witness there. This holds
+/// whether the wallet scans the boundaries before or after the checkpoint window at the tip.
+#[cfg(feature = "orchard")]
+pub fn retained_boundaries_below_window_are_usable_anchors<
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+    interval: AnchorRetentionInterval,
+    scan_order: BoundaryScanOrder,
+) {
+    /// The number of blocks between the last boundary and the bottom of the checkpoint window.
+    const BLOCKS_BELOW_WINDOW: u32 = 20;
+    /// The number of blocks by which the chain tip advances after the wallet scans the
+    /// checkpoint window, in the tip-first order. The advance creates enough checkpoints to
+    /// exceed the checkpoint budget, so the oldest checkpoints are pruned.
+    const TIP_ADVANCE: u32 = 20;
+
+    let interval_blocks = interval.block_count().get();
+
+    // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
+    // retention is live with its floor at the account birthday.
+    let activation = BlockHeight::from_u32(100_000);
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
+
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(ironwood_active_network)
+            .with_data_store_factory(ds_factory)
+            .with_block_cache(cache)
+            .with_anchor_retention_interval(interval)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<T>();
+
+    let (received_height, _, _) =
+        st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(500_000));
+    let received = u32::from(received_height);
+    let account_id = st.get_account().id();
+    let note_position = T::select_spendable_notes(
+        &st,
+        account_id,
+        TargetValue::AtLeast(Zatoshis::const_from_u64(1)),
+        TargetHeight::from(received_height + 1),
+        ConfirmationsPolicy::MIN,
+        &[],
+    )
+    .unwrap()
+    .first()
+    .expect("the received note is selectable")
+    .note_commitment_tree_position();
+
+    // Boundaries strictly above the received note. Every boundary block is empty, so it has no
+    // checkpoint of its own, and the block below it carries between one and
+    // `MAX_OUTPUTS_BELOW_BOUNDARY` commitments, so the leaf that ends it falls at varying
+    // positions within its subtree.
+    const BOUNDARY_COUNT: u32 = 6;
+    const MAX_OUTPUTS_BELOW_BOUNDARY: u32 = 3;
+    let first_boundary = {
+        let mut b = u32::from(anchor_grid(st.network(), interval).boundary_at_or_above(activation));
+        while b <= received + 1 {
+            b += interval_blocks;
+        }
+        b
+    };
+    let boundaries = (0..BOUNDARY_COUNT)
+        .map(|i| first_boundary + i * interval_blocks)
+        .collect::<Vec<_>>();
+    let batch_end = boundaries[boundaries.len() - 1] + 2;
+    let tip = batch_end + BLOCKS_BELOW_WINDOW + PRUNING_DEPTH;
+
+    // Above the boundary batch every block carries a commitment, so scanning the checkpoint
+    // window creates a checkpoint at each of its heights and exceeds the checkpoint budget.
+    let not_our_fvk = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler = || {
+        FakeCompactOutput::new(
+            not_our_fvk.clone(),
+            AddressType::DefaultExternal,
+            Zatoshis::const_from_u64(10_000),
+        )
+    };
+    for height in (received + 1)..=(tip + TIP_ADVANCE) {
+        let below_batch_end = height <= batch_end;
+        let generated = if below_batch_end
+            && anchor_grid(st.network(), interval).is_boundary(BlockHeight::from_u32(height))
+        {
+            st.generate_empty_block().0
+        } else if let Some(index) = boundaries
+            .iter()
+            .position(|boundary| below_batch_end && *boundary == height + 1)
+        {
+            let output_count = (index as u32 % MAX_OUTPUTS_BELOW_BOUNDARY) + 1;
+            let outputs = (0..output_count).map(|_| filler()).collect::<Vec<_>>();
+            st.generate_next_block_multi(&outputs).0
+        } else {
+            st.generate_next_block_multi(&[filler()]).0
+        };
+        assert_eq!(u32::from(generated), height, "cache height must track");
+    }
+
+    st.wallet_mut()
+        .update_chain_tip(BlockHeight::from_u32(tip))
+        .unwrap();
+    let window_start = tip - (PRUNING_DEPTH - 1);
+    if scan_order == BoundaryScanOrder::TipFirst {
+        st.scan_cached_blocks(BlockHeight::from_u32(window_start), PRUNING_DEPTH as usize);
+        st.wallet_mut()
+            .update_chain_tip(BlockHeight::from_u32(tip + TIP_ADVANCE))
+            .unwrap();
+        st.scan_cached_blocks(BlockHeight::from_u32(tip + 1), TIP_ADVANCE as usize);
+        let min_checkpoint = match T::SHIELDED_PROTOCOL {
+            ShieldedPool::Sapling => st
+                .wallet_mut()
+                .with_sapling_tree_mut(|tree| {
+                    tree.store()
+                        .min_checkpoint_id()
+                        .map_err(ShardTreeError::Storage)
+                })
+                .unwrap(),
+            ShieldedPool::Orchard => st
+                .wallet_mut()
+                .with_orchard_tree_mut(|tree| {
+                    tree.store()
+                        .min_checkpoint_id()
+                        .map_err(ShardTreeError::Storage)
+                })
+                .unwrap(),
+            other => {
+                unreachable!("this test covers only Sapling and Orchard, got {other:?}")
+            }
+        };
+        assert!(
+            min_checkpoint > Some(BlockHeight::from_u32(batch_end)),
+            "test invariant: the oldest checkpoint must lie above the boundary batch, \
+             found {min_checkpoint:?}",
+        );
+    }
+    // One batch, covering both boundaries, entirely below the checkpoint window.
+    st.scan_cached_blocks(received_height + 1, (batch_end - received) as usize);
+
+    for &boundary in &boundaries {
+        let anchor_height = BlockHeight::from_u32(boundary);
+        let state = match T::SHIELDED_PROTOCOL {
+            ShieldedPool::Sapling => st
+                .wallet_mut()
+                .with_sapling_tree_mut(|tree| {
+                    retained_anchor_state(tree, note_position, anchor_height)
+                })
+                .unwrap(),
+            ShieldedPool::Orchard => st
+                .wallet_mut()
+                .with_orchard_tree_mut(|tree| {
+                    retained_anchor_state(tree, note_position, anchor_height)
+                })
+                .unwrap(),
+            other => {
+                unreachable!("this test covers only Sapling and Orchard, got {other:?}")
+            }
+        };
+        assert_eq!(
+            state,
+            RetainedAnchorState {
+                checkpointed: true,
+                retained: true,
+                witness_computable: true,
+            },
+            "the empty boundary at height {boundary} must be a retained checkpoint at which the \
+             received note has a witness ({scan_order:?})",
+        );
+    }
+
+    // Each callback must be a closure: `with_*_tree_mut` requires a callback that is generic over
+    // the lifetime of the tree it receives, which a function item does not satisfy.
+    #[allow(clippy::redundant_closure)]
+    let roots = [
+        (
+            "Sapling",
+            st.wallet_mut()
+                .with_sapling_tree_mut(|tree| retained_checkpoint_roots(tree))
+                .unwrap(),
+        ),
+        (
+            "Orchard",
+            st.wallet_mut()
+                .with_orchard_tree_mut(|tree| retained_checkpoint_roots(tree))
+                .unwrap(),
+        ),
+        (
+            "Ironwood",
+            st.wallet_mut()
+                .with_ironwood_tree_mut(|tree| retained_checkpoint_roots(tree))
+                .unwrap()
+                .expect("the data store maintains an Ironwood tree"),
+        ),
+    ];
+    for (pool, roots) in roots {
+        for &boundary in &boundaries {
+            assert!(
+                roots.contains_key(&BlockHeight::from_u32(boundary)),
+                "the {pool} tree must retain the boundary at height {boundary} ({scan_order:?})",
+            );
+        }
+        let unusable = roots
+            .iter()
+            .filter(|(_, computable)| !**computable)
+            .map(|(height, _)| *height)
+            .collect::<Vec<_>>();
+        assert!(
+            unusable.is_empty(),
+            "the {pool} tree cannot compute the root of retained checkpoints {unusable:?} \
+             ({scan_order:?})",
         );
     }
 }
@@ -5093,33 +9536,26 @@ pub fn multi_pool_checkpoint<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     .unwrap();
     assert_eq!(st.get_total_balance(acct_id), expected_final);
 
-    let expected_checkpoints_p0: Vec<(BlockHeight, Option<Position>)> = [
-        (99999, None),
-        (100000, Some(0)),
-        (100001, Some(1)),
-        (100002, Some(1)),
-        (100007, Some(1)), // synthetic checkpoint in empty span from scan start
-        (100013, Some(3)),
-        (100014, Some(5)),
-        (100020, Some(6)),
-    ]
-    .into_iter()
-    .map(|(h, pos)| (BlockHeight::from(h), pos.map(Position::from)))
-    .collect();
+    // Every scanned height lies within `PRUNING_DEPTH` of the chain tip, so each one carries a
+    // checkpoint in both trees, at the position of the nearest preceding commitment in that
+    // tree.
+    let expected_checkpoints_p0: Vec<(BlockHeight, Option<Position>)> = [(99999u32, None)]
+        .into_iter()
+        .chain([(100000, Some(0u64))])
+        .chain((100001..=100012).map(|h| (h, Some(1))))
+        .chain([(100013, Some(3))])
+        .chain((100014..=100019).map(|h| (h, Some(5))))
+        .chain([(100020, Some(6))])
+        .map(|(h, pos)| (BlockHeight::from(h), pos.map(Position::from)))
+        .collect();
 
-    let expected_checkpoints_p1: Vec<(BlockHeight, Option<Position>)> = [
-        (99999, None),
-        (100000, None),
-        (100001, None),
-        (100002, Some(0)),
-        (100007, Some(0)), // synthetic checkpoint in empty span from scan start
-        (100013, Some(0)),
-        (100014, Some(2)),
-        (100020, Some(2)),
-    ]
-    .into_iter()
-    .map(|(h, pos)| (BlockHeight::from(h), pos.map(Position::from)))
-    .collect();
+    let expected_checkpoints_p1: Vec<(BlockHeight, Option<Position>)> = [(99999u32, None)]
+        .into_iter()
+        .chain([(100000, None), (100001, None)])
+        .chain((100002..=100013).map(|h| (h, Some(0u64))))
+        .chain((100014..=100020).map(|h| (h, Some(2))))
+        .map(|(h, pos)| (BlockHeight::from(h), pos.map(Position::from)))
+        .collect();
 
     let p0_checkpoints = st
         .wallet()
@@ -5971,211 +10407,34 @@ pub fn rewind_after_non_contiguous_scan<T: ShieldedPoolTester, Dsf>(
         .expect("rewind_to_chain_state should succeed across a non-contiguous scan");
 }
 
-/// Multiple wallet notes in a stabilized shard remain spendable after a deep
-/// `rewind_to_chain_state` moves the scan queue below them.
-pub fn stabilized_note_spendable_after_deep_rewind<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
-where
+/// Helper: drive the value-conservation checks once a recovery sequence
+/// claims the note is spendable again. Run a send-max proposal (consume
+/// exactly the reported balance) and a real fixed-value spend that must
+/// construct a transaction end-to-end.
+fn assert_recovered_balance_spends<T, Cache, DbT, ParamsT, AccountIdT, ErrT>(
+    st: &mut TestState<Cache, DbT, ParamsT>,
+    account_id: AccountIdT,
+    usk: &UnifiedSpendingKey,
+    expected_balance: Zatoshis,
+) where
     T: ShieldedPoolTester,
-    Dsf: DataStoreFactory,
-    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+    Cache: TestCache,
+    <Cache::BlockSource as BlockSource>::Error: std::fmt::Debug,
+    ParamsT: consensus::Parameters + Send + 'static,
+    AccountIdT: std::fmt::Debug + std::cmp::Eq + std::hash::Hash + Copy,
+    ErrT: std::fmt::Debug,
+    DbT: InputSource<AccountId = AccountIdT, Error = ErrT>
+        + WalletTest
+        + WalletWrite
+        + WalletRead<AccountId = AccountIdT, Error = ErrT>
+        + WalletCommitmentTrees,
+    <DbT as WalletRead>::AccountId: ConditionallySelectable + Default + Send + Sync + 'static,
+    <DbT as WalletRead>::Account: data_api::Account<AccountId = AccountIdT>,
 {
-    // Test plan:
-    // 1. Set up a wallet with an initial chain state whose tree has shard 0 fully
-    //    cached and shard 1 one position short of full (frontier at position
-    //    `2 * 2^16 - 2 = 131070`). The frontier lives in a partial shard 1 rather
-    //    than at a shard boundary; a boundary-aligned frontier would cause
-    //    `prior_subtree_roots` to cache shard 1 and then `insert_frontier` would
-    //    fail trying to reinstall its leaf into the cached-leaf-form shard.
-    // 2. Scan a single block of 65537 outputs. The first output finishes shard 1
-    //    (position 131071) and the remaining 65536 outputs fill all of shard 2
-    //    (positions 131072..196607). Three of those outputs are wallet-owned and
-    //    land at the first, middle, and last slots of shard 2 (tree positions
-    //    131072, 163840, and 196607); every other slot is non-wallet filler.
-    // 3. Declare shard 2 complete at `note_height` via `put_subtree_roots(2, ...)`
-    //    so `mark_stabilized_notes` has the `subtree_end_height` it needs to flip
-    //    the shard 2 notes' `witness_stabilized` flag once the pruning floor rises
-    //    above the shard.
-    // 4. Scan `PRUNING_DEPTH + 10` one-output post-note blocks. They land in shard
-    //    3 (positions 196608+), pushing the pruning-floor checkpoint's tree
-    //    position into shard 3 so `shardtree::truncate_shards(3)` — invoked by the
-    //    upcoming rewind — preserves shard 2 and every row it indexes.
-    // 5. Deep-rewind to a height below `note_height` and verify `scan_queue` is
-    //    rewound all the way to the target.
-    // 6. Before restoring the chain tip: the balance path reads the witness_stabilized
-    //    flag directly, so `get_spendable_balance` must return the full
-    //    three-note sum; the spend path requires a chain tip for the anchor, so
-    //    `propose_transfer` must fail with `ScanRequired`/`InsufficientFunds`.
-    // 7. Call `update_chain_tip(pre_rewind_tip)` and re-verify the balance.
-    // 8. Build and sign an actual spend — exercising the full note-selection and
-    //    witness-construction path — and assert it produces exactly one tx.
+    // Send-max consumes exactly the reported balance.
+    assert_send_max_consumes_balance::<T, _, _, _, _, _>(st, account_id, expected_balance);
 
-    const SHARD_HEIGHT: u32 = 16;
-    const SHARD_POSITIONS: u32 = 1 << SHARD_HEIGHT; // 65536
-
-    // Step 1: set up the wallet with shard 0 cached + frontier in a partial shard 1.
-    let initial_tree_size: u32 = 2 * SHARD_POSITIONS - 1;
-
-    let mut st = TestBuilder::new()
-        .with_data_store_factory(ds_factory)
-        .with_block_cache(cache)
-        .with_initial_chain_state(|rng, network| {
-            // The birthday is anchored at NU5 + 1000 rather than the more common
-            // Sapling-activation baseline because the orchard variant of this test
-            // pre-populates an orchard commitment-tree frontier; that requires
-            // Orchard to be active at the birthday height, which isn't true at
-            // Sapling activation. `+ 1000` is an arbitrary buffer past NU5 so
-            // heights like `birthday_height - 500` (see below) stay comfortably
-            // within the activated range.
-            let birthday_height = network.activation_height(NetworkUpgrade::Nu5).unwrap() + 1000;
-
-            let (prior_sapling_roots, sapling_initial_tree) =
-                Frontier::random_with_prior_subtree_roots(
-                    rng,
-                    initial_tree_size.into(),
-                    NonZeroU8::new(SHARD_HEIGHT as u8).unwrap(),
-                );
-            // Shard 0 is the only complete shard at this tree size.
-            let prior_sapling_roots = prior_sapling_roots
-                .into_iter()
-                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
-                .collect::<Vec<_>>();
-
-            #[cfg(feature = "orchard")]
-            let (prior_orchard_roots, orchard_initial_tree) =
-                Frontier::random_with_prior_subtree_roots(
-                    rng,
-                    initial_tree_size.into(),
-                    NonZeroU8::new(SHARD_HEIGHT as u8).unwrap(),
-                );
-            #[cfg(feature = "orchard")]
-            let prior_orchard_roots = prior_orchard_roots
-                .into_iter()
-                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
-                .collect::<Vec<_>>();
-
-            // Ironwood is not active at these test heights, so its tree is empty.
-            #[cfg(feature = "orchard")]
-            let ironwood_initial_tree = Frontier::empty();
-
-            InitialChainState {
-                chain_state: ChainState::new(
-                    birthday_height - 1,
-                    BlockHash([5; 32]),
-                    sapling_initial_tree,
-                    #[cfg(feature = "orchard")]
-                    orchard_initial_tree,
-                    #[cfg(feature = "orchard")]
-                    ironwood_initial_tree,
-                ),
-                prior_sapling_roots,
-                #[cfg(feature = "orchard")]
-                prior_orchard_roots,
-            }
-        })
-        .with_account_having_current_birthday()
-        .build();
-
-    let dfvk = T::test_account_fvk(&st);
-    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
-    let filler_value = Zatoshis::const_from_u64(1000);
-
-    // Step 2: scan a single block whose outputs finish shard 1 and fill all of
-    // shard 2. Three wallet outputs at the first, middle, and last slots of
-    // shard 2; everything else is non-wallet filler. Distinct wallet-output
-    // values keep failures easier to diagnose.
-    let note_values = [
-        Zatoshis::const_from_u64(100_000),
-        Zatoshis::const_from_u64(200_000),
-        Zatoshis::const_from_u64(150_000),
-    ];
-    let total_note_value = note_values.iter().sum::<Option<Zatoshis>>().unwrap();
-    // Shard 2 spans tree positions 2 * 2^16 .. 3 * 2^16 - 1 = 131072..196607.
-    let note_tree_positions: [u32; 3] = [
-        2 * SHARD_POSITIONS,                       // first slot of shard 2
-        2 * SHARD_POSITIONS + SHARD_POSITIONS / 2, // middle slot of shard 2
-        3 * SHARD_POSITIONS - 1,                   // last slot of shard 2
-    ];
-
-    let scan_block_size: u32 = SHARD_POSITIONS + 1; // finish shard 1 + fill shard 2
-    let first_scanned_position: u32 = initial_tree_size; // = 131071
-    let mut outputs = Vec::with_capacity(scan_block_size as usize);
-    let mut next_wallet_ix = 0;
-    for offset in 0..scan_block_size {
-        let tree_pos = first_scanned_position + offset;
-        if next_wallet_ix < note_tree_positions.len()
-            && tree_pos == note_tree_positions[next_wallet_ix]
-        {
-            outputs.push(FakeCompactOutput::new(
-                dfvk.clone(),
-                AddressType::DefaultExternal,
-                note_values[next_wallet_ix],
-            ));
-            next_wallet_ix += 1;
-        } else {
-            outputs.push(FakeCompactOutput::new(
-                not_our_key.clone(),
-                AddressType::DefaultExternal,
-                filler_value,
-            ));
-        }
-    }
-    let (note_height, _, _) = st.generate_next_block_multi(&outputs);
-    st.scan_cached_blocks(note_height, 1);
-
-    // Pick a rewind target well below the wallet's birthday so the rewind
-    // drops every initially-seeded scan_queue row — exercising the case where
-    // stabilized-shard metadata is the only thing keeping the notes spendable.
-    let birthday_height = st
-        .wallet()
-        .get_wallet_birthday()
-        .unwrap()
-        .expect("account birthday should be set");
-    let rewind_target = birthday_height - 100;
-
-    // Step 3: declare shard 2 complete at `note_height`. We must pass shard 2's
-    // actual computed root (not an arbitrary placeholder) because the cap already
-    // contains annotations inherited from the initial chain state's frontier, and
-    // `put_subtree_roots` refuses to install a conflicting root.
-    let shard_2_root = T::shard_root(&mut st, 2).unwrap();
-    T::put_subtree_roots(
-        &mut st,
-        2,
-        &[CommitmentTreeRoot::from_parts(note_height, shard_2_root)],
-    )
-    .unwrap();
-
-    // Step 4: scan more than `PRUNING_DEPTH` blocks past the note-filled block
-    // into shard 3, so the rewind's truncation position is in shard 3 and the
-    // ensuing `truncate_shards(3)` leaves shard 2 intact.
-    let extra_blocks = PRUNING_DEPTH + 10;
-    for _ in 0..extra_blocks {
-        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
-    }
-    st.scan_cached_blocks(note_height + 1, extra_blocks as usize);
-
-    let account = st.test_account().unwrap().clone();
-
-    // Step 5: deep-rewind to the target. The rewind target is below the account birthday,
-    // so the account must be included in the reset set for the birthday to be lowered.
-    // `rewind_to_chain_state` overwrites the scan-queue range above the rewind target with
-    // a `Historic` rescan range, so the chain tip remains observable as the pre-rewind tip
-    // and notes whose `witness_stabilized = 1` flag survives can still be spent.
-    st.wallet_mut()
-        .rewind_to_chain_state(
-            ChainState::empty(rewind_target, BlockHash([0; 32])),
-            HashSet::from([account.id()]),
-        )
-        .expect("rewind_to_chain_state should succeed");
-
-    // Step 6: balance reflects all three stabilized notes, and a spend can be proposed
-    // immediately because the chain tip is preserved by the rewind.
-    assert_eq!(
-        st.get_spendable_balance(account.id(), ConfirmationsPolicy::MIN),
-        total_note_value,
-        "all stabilized notes should remain spendable after deep rewind"
-    );
-
-    // Step 7: build and sign a real spend end-to-end.
+    // A small fixed-value spend must construct a transaction.
     let to_extsk = T::sk(&[0xcc; 32]);
     let to: Address = T::sk_default_address(&to_extsk);
     let send_value = Zatoshis::const_from_u64(10_000);
@@ -6189,302 +10448,1358 @@ where
     let input_selector = GreedyInputSelector::new();
     let proposal = st
         .propose_transfer(
-            account.id(),
+            account_id,
             &input_selector,
             &change_strategy,
             request,
             ConfirmationsPolicy::MIN,
         )
-        .expect("proposal should succeed with stabilized note after deep rewind");
+        .expect("propose_transfer should succeed against stabilized notes after the recovery scan");
     let txids = st
         .create_proposed_transactions::<std::convert::Infallible, _, std::convert::Infallible, _>(
-            account.usk(),
+            usk,
             OvkPolicy::Sender,
             &proposal,
         )
-        .expect("spend construction should succeed");
+        .expect("transaction construction should succeed");
     assert_eq!(
         txids.len(),
         1,
-        "the spend should produce exactly one transaction"
+        "the spend should produce exactly one transaction",
     );
 }
 
-/// Verifies that when a new account is imported into a fully-scanned wallet,
-/// the ensuing re-scan discovers the new account's previously-unknown notes
-/// and `scan_complete → mark_stabilized_notes` flags them `witness_stabilized`
-/// on the fly, so they remain spendable across a subsequent deep
-/// `rewind_to_chain_state`.
-pub fn newly_discovered_notes_become_stabilized<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
+/// A note in the chain-tip shard stays recoverable across a rewind to below
+/// its account's birthday, as long as the chain has real history there to
+/// re-scan.
+///
+/// Uses `build_two_account_recovery_fixture`: account B's birthday is
+/// `H_A + 5`, and account A contributes the real blocks `H_A ..= H_A + 4`.
+/// The rewind targets `H_A + 2` -- below B's birthday but inside A's history
+/// -- so the recovery re-scan covers genuine cached blocks rather than faked
+/// tree state (the `CacheMiss` failure mode of an all-faked pre-birthday
+/// fixture).
+///
+///   1. Baseline: both accounts' notes are spendable.
+///   2. After the rewind: B's balance is zero (its chain-tip shard is
+///      re-dirtied and the pruning window has `Anchor` priority).
+///   3. After re-scanning the dirty range: B's note is spendable again and
+///      value conservation holds.
+pub fn b_note_stable_across_rewind_below_birthday<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
 where
     T: ShieldedPoolTester,
     Dsf: DataStoreFactory,
     <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
 {
-    // Test plan:
-    //
-    // 1. Build a fully-scanned wallet containing account A:
-    //    (a) install an initial chain state whose commitment tree has shard 0
-    //        cached and a frontier sitting in a partial shard 1 (the same
-    //        setup used by `stabilized_note_spendable_after_deep_rewind`);
-    //    (b) generate one note-containing block at `birthday_height` that
-    //        finishes shard 1 and fills shard 2, with three A-owned outputs
-    //        and three outputs for a not-yet-imported account B, non-wallet
-    //        filler elsewhere;
-    //    (c) generate `PRUNING_DEPTH + 10` filler blocks past the note block
-    //        to push the pruning floor past shard 2;
-    //    (d) scan the note block, declare shard 2 complete via
-    //        `put_subtree_roots`, then scan the filler blocks — the
-    //        second-batch `mark_stabilized_notes` call flips A's three notes
-    //        to `witness_stabilized = 1`. B's outputs are in the cached
-    //        blocks but produce no `*_received_notes` rows because B is not
-    //        yet in the wallet.
-    // 2. Confirm A's notes are spendable (sanity check on the initial
-    //    stabilization).
-    // 3. Import account B from the same seed at zip32 index 1, sharing A's
-    //    `AccountBirthday`. `add_account` rewrites `scan_queue` to replace
-    //    the post-birthday `Scanned` range with `Historic`, forcing a
-    //    re-scan.
-    // 4. Re-scan the cached blocks from the birthday through the chain tip.
-    //    The blocks are now processed against both A and B; three new
-    //    `*_received_notes` rows get inserted at B's shard-2 positions.
-    //    Confirm both accounts' balances reflect their respective totals.
-    // 5. Deep-rewind to well below the birthday. A non-stabilized note
-    //    cannot pass the post-rewind scan-state gate in
-    //    `select_spendable_notes_matching_value`, so if B's notes remain
-    //    spendable after this rewind, they *must* have been flagged
-    //    `witness_stabilized` during the re-scan of step 4. Assert that both
-    //    A's and B's full totals are spendable.
-
-    const SHARD_HEIGHT: u32 = 16;
-    const SHARD_POSITIONS: u32 = 1 << SHARD_HEIGHT; // 65536
-
-    // Matches the hard-coded seed used by
-    // `TestBuilder::with_account_having_current_birthday`. Re-using it at
-    // zip32 index 1 lets us deterministically derive B's viewing key before
-    // B is imported, and guarantees that the later `import_account_hd(index=1)`
-    // call recovers the same key (zip32 derivation is deterministic).
-    const TEST_SEED: [u8; 32] = [0u8; 32];
-
-    // Step 1a: initial tree state — shard 0 fully cached, frontier at one
-    // position short of shard 1's last slot. A boundary-aligned frontier
-    // would cause `prior_subtree_roots` to cache shard 1 and then
-    // `insert_frontier` would fail trying to reinstall its leaf into the
-    // cached-leaf-form shard.
-    let initial_tree_size: u32 = 2 * SHARD_POSITIONS - 1;
-
-    let mut st = TestBuilder::new()
-        .with_data_store_factory(ds_factory)
-        .with_block_cache(cache)
-        .with_initial_chain_state(|rng, network| {
-            // The birthday is anchored at NU5 + 1000 rather than the more common
-            // Sapling-activation baseline because the orchard variant of this test
-            // pre-populates an orchard commitment-tree frontier; that requires
-            // Orchard to be active at the birthday height, which isn't true at
-            // Sapling activation. `+ 1000` is an arbitrary buffer past NU5 so
-            // heights like `birthday_height - 500` (see below) stay comfortably
-            // within the activated range.
-            let birthday_height = network.activation_height(NetworkUpgrade::Nu5).unwrap() + 1000;
-
-            let (prior_sapling_roots, sapling_initial_tree) =
-                Frontier::random_with_prior_subtree_roots(
-                    rng,
-                    initial_tree_size.into(),
-                    NonZeroU8::new(SHARD_HEIGHT as u8).unwrap(),
-                );
-            // Each prior subtree root is attached to one arbitrary height
-            // well before the birthday. 500 is a round buffer past NU5 but
-            // strictly below `birthday_height`; the exact value doesn't
-            // matter because stabilization only cares about shard *end*
-            // heights.
-            let prior_sapling_roots = prior_sapling_roots
-                .into_iter()
-                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
-                .collect::<Vec<_>>();
-
-            #[cfg(feature = "orchard")]
-            let (prior_orchard_roots, orchard_initial_tree) =
-                Frontier::random_with_prior_subtree_roots(
-                    rng,
-                    initial_tree_size.into(),
-                    NonZeroU8::new(SHARD_HEIGHT as u8).unwrap(),
-                );
-            #[cfg(feature = "orchard")]
-            let prior_orchard_roots = prior_orchard_roots
-                .into_iter()
-                .map(|root| CommitmentTreeRoot::from_parts(birthday_height - 500, root))
-                .collect::<Vec<_>>();
-
-            // Ironwood is not active at these test heights, so its tree is empty.
-            #[cfg(feature = "orchard")]
-            let ironwood_initial_tree = Frontier::empty();
-
-            InitialChainState {
-                chain_state: ChainState::new(
-                    birthday_height - 1,
-                    BlockHash([5; 32]),
-                    sapling_initial_tree,
-                    #[cfg(feature = "orchard")]
-                    orchard_initial_tree,
-                    #[cfg(feature = "orchard")]
-                    ironwood_initial_tree,
-                ),
-                prior_sapling_roots,
-                #[cfg(feature = "orchard")]
-                prior_orchard_roots,
-            }
-        })
-        .with_account_having_current_birthday()
-        .build();
-
-    let dfvk_a = T::test_account_fvk(&st);
-    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
-    let filler_value = Zatoshis::const_from_u64(1000);
-
-    // Derive account B's viewing key from the same seed at zip32 index 1.
-    // This must run before any scanning so the note block below can place
-    // B-destined outputs even though B is absent from the wallet.
-    let zip32_index_b = zip32::AccountId::ZERO.next().unwrap();
-    let usk_b = UnifiedSpendingKey::from_seed(st.network(), &TEST_SEED, zip32_index_b)
-        .expect("account B USK derivation from seed should succeed");
-    let fvk_b = T::sk_to_fvk(T::usk_to_sk(&usk_b));
-
-    // Step 1b: build the note block. A's three outputs sit at the first,
-    // middle, and last slots of shard 2; B's three outputs occupy adjacent
-    // (but distinct) slots. Everything else is non-wallet filler.
-    let a_positions: [u32; 3] = [
-        2 * SHARD_POSITIONS,                       // first slot of shard 2
-        2 * SHARD_POSITIONS + SHARD_POSITIONS / 2, // middle slot of shard 2
-        3 * SHARD_POSITIONS - 1,                   // last slot of shard 2
-    ];
-    let b_positions: [u32; 3] = [
-        2 * SHARD_POSITIONS + 1,                       // one after A's first
-        2 * SHARD_POSITIONS + SHARD_POSITIONS / 2 + 1, // one after A's middle
-        3 * SHARD_POSITIONS - 2,                       // one before A's last
-    ];
-    let a_values = [
-        Zatoshis::const_from_u64(100_000),
-        Zatoshis::const_from_u64(200_000),
-        Zatoshis::const_from_u64(150_000),
-    ];
-    let b_values = [
-        Zatoshis::const_from_u64(70_000),
-        Zatoshis::const_from_u64(80_000),
-        Zatoshis::const_from_u64(90_000),
-    ];
-    let total_a = a_values.iter().sum::<Option<Zatoshis>>().unwrap();
-    let total_b = b_values.iter().sum::<Option<Zatoshis>>().unwrap();
-
-    // `scan_block_size = SHARD_POSITIONS + 1`: one slot finishes shard 1,
-    // the remaining 65 536 fill all of shard 2.
-    let scan_block_size: u32 = SHARD_POSITIONS + 1;
-    let first_scanned_position: u32 = initial_tree_size;
-    let mut outputs = Vec::with_capacity(scan_block_size as usize);
-    for offset in 0..scan_block_size {
-        let tree_pos = first_scanned_position + offset;
-        let output = if let Some(ix) = a_positions.iter().position(|&p| p == tree_pos) {
-            FakeCompactOutput::new(dfvk_a.clone(), AddressType::DefaultExternal, a_values[ix])
-        } else if let Some(ix) = b_positions.iter().position(|&p| p == tree_pos) {
-            FakeCompactOutput::new(fvk_b.clone(), AddressType::DefaultExternal, b_values[ix])
-        } else {
-            FakeCompactOutput::new(
-                not_our_key.clone(),
-                AddressType::DefaultExternal,
-                filler_value,
-            )
-        };
-        outputs.push(output);
-    }
-    let (note_height, _, _) = st.generate_next_block_multi(&outputs);
-
-    // Step 1c: filler blocks past the note block, sized to put the pruning
-    // floor past shard 2's end height in step 1d.
-    let extra_blocks = PRUNING_DEPTH + 10;
-    for _ in 0..extra_blocks {
-        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
-    }
-
-    // Step 1d: scan the note block, declare shard 2 complete, scan the
-    // filler blocks. The batch ordering mirrors
-    // `stabilized_note_spendable_after_deep_rewind`: shard 2's root can
-    // only be computed after its leaves are in the wallet's tree, and
-    // `put_subtree_roots` must run before the next scan batch so
-    // `mark_stabilized_notes` sees shard 2's `subtree_end_height`.
-    st.scan_cached_blocks(note_height, 1);
-    let shard_2_root = T::shard_root(&mut st, 2).unwrap();
-    T::put_subtree_roots(
-        &mut st,
-        2,
-        &[CommitmentTreeRoot::from_parts(note_height, shard_2_root)],
-    )
-    .unwrap();
-    st.scan_cached_blocks(note_height + 1, extra_blocks as usize);
-
+    let (mut st, account_b_id, usk_b) =
+        build_two_account_recovery_fixture::<T, Dsf>(ds_factory, cache);
     let account_a = st.test_account().unwrap().clone();
+    let birthday_a = account_a.birthday().height();
+    let birthday_b = birthday_a + 5;
 
-    // Step 2: baseline. A's notes are discovered and stabilized; B's
-    // outputs have no corresponding wallet rows (B absent).
+    // (1) Baseline: both notes spendable.
     assert_eq!(
         st.get_spendable_balance(account_a.id(), ConfirmationsPolicy::MIN),
-        total_a,
-        "A's three notes must be spendable after the initial scan + stabilization",
-    );
-
-    // Step 3: import account B, sharing A's birthday so `add_account`
-    // rewrites the post-birthday `Scanned` range to `Historic` (forcing
-    // a re-scan).
-    let b_birthday = account_a.birthday().clone();
-    let seed = Secret::new(TEST_SEED.to_vec());
-    let (account_b, _usk_b) = st
-        .wallet_mut()
-        .import_account_hd("account B", &seed, zip32_index_b, &b_birthday, None)
-        .expect("account B import should succeed");
-
-    // Step 4: re-scan every cached block at or after the birthday. The
-    // blocks were previously processed only against A; now they're
-    // processed against B too, inserting three new `*_received_notes`
-    // rows at B's shard-2 positions. After this batch
-    // `mark_stabilized_notes` runs and should flip B's new rows to
-    // `witness_stabilized = 1`.
-    st.scan_cached_blocks(note_height, (1 + extra_blocks) as usize);
-
-    assert_eq!(
-        st.get_spendable_balance(account_b.id(), ConfirmationsPolicy::MIN),
-        total_b,
-        "B's three newly-discovered notes must be spendable after the re-scan",
+        RECOVERY_A_NOTE_VALUE,
+        "account A's note must be spendable in the freshly-built fixture",
     );
     assert_eq!(
-        st.get_spendable_balance(account_a.id(), ConfirmationsPolicy::MIN),
-        total_a,
-        "A's notes must remain spendable across B's import and re-scan",
+        st.get_spendable_balance(account_b_id, ConfirmationsPolicy::MIN),
+        RECOVERY_B_NOTE_VALUE,
+        "account B's note must be spendable in the freshly-built fixture",
     );
 
-    // Step 5: deep-rewind. The rewind target sits well below the wallet's
-    // birthday so `scan_queue` is rewound all the way out of any range
-    // covering shard 2. Only notes flagged `witness_stabilized = 1` can
-    // pass the post-rewind scan-state gate in
-    // `select_spendable_notes_matching_value`; any B note that was never
-    // stabilized would drop out of the balance here.
-    let rewind_target = account_a.birthday().height() - 100;
+    // (2) Rewind to `H_A + 2`: below B's birthday (`H_A + 5`) but within the
+    // run of real blocks contributed by account A.
+    let rewind_target = birthday_a + 2;
+    assert!(
+        rewind_target < birthday_b,
+        "the rewind target must sit below account B's birthday",
+    );
     st.wallet_mut()
         .rewind_to_chain_state(
             ChainState::empty(rewind_target, BlockHash([0; 32])),
-            HashSet::from([account_a.id(), account_b.id()]),
+            HashSet::from([account_b_id]),
+        )
+        .expect("rewind_to_chain_state should succeed");
+
+    assert_eq!(
+        st.get_spendable_balance(account_b_id, ConfirmationsPolicy::MIN),
+        Zatoshis::ZERO,
+        "immediately after the rewind account B's note must not be spendable",
+    );
+
+    // (3) Re-scan every dirtied block. `H_A + 3 ..= chain_tip` is a
+    // contiguous run of real cached blocks, so the re-scan completes without
+    // a `CacheMiss`.
+    let chain_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip should still be set after rewind");
+    let rescan_from = rewind_target + 1;
+    let rescan_count = u32::from(chain_tip) - u32::from(rescan_from) + 1;
+    st.scan_cached_blocks(rescan_from, rescan_count as usize);
+
+    assert_eq!(
+        st.get_spendable_balance(account_b_id, ConfirmationsPolicy::MIN),
+        RECOVERY_B_NOTE_VALUE,
+        "after re-scanning the dirty range account B's note must be spendable again",
+    );
+    assert_eq!(
+        st.get_spendable_balance(account_a.id(), ConfirmationsPolicy::MIN),
+        RECOVERY_A_NOTE_VALUE,
+        "account A's note is unaffected by a rewind that stays above its shard",
+    );
+
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(
+        &mut st,
+        account_b_id,
+        &usk_b,
+        RECOVERY_B_NOTE_VALUE,
+    );
+}
+
+/// A rewind below an account's birthday requeues every block above the rewind target for
+/// scanning, but it truncates only the chain-tip pruning window. The witness data that the wallet
+/// holds below the window for a note in a completed shard is unaffected, so the note is spendable
+/// again as soon as the pruning window is rescanned, while its own shard's blocks are still
+/// queued.
+///
+/// Uses `build_two_account_recovery_fixture`. Account A's note sits at the start of shard 1,
+/// which Block A2 completes. The rewind targets `H_A - 1`:
+///
+///   1. Baseline: A's note is spendable.
+///   2. After the rewind: A's balance is zero, because the pruning window is unscanned.
+///   3. After rescanning only the pruning window: A's note is spendable, while Blocks A1 and A2
+///      remain queued for scanning.
+pub fn completed_shard_note_spendable_after_rewind_once_window_rescanned<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_b_id, _) = build_two_account_recovery_fixture::<T, Dsf>(ds_factory, cache);
+    let account_a = st.test_account().unwrap().clone();
+    let birthday_a = account_a.birthday().height();
+    let block_a1_height = birthday_a;
+
+    // (1) Baseline.
+    assert_eq!(
+        st.get_spendable_balance(account_a.id(), ConfirmationsPolicy::MIN),
+        RECOVERY_A_NOTE_VALUE,
+        "account A's note must be spendable in the freshly-built fixture",
+    );
+
+    // (2) Rewind below A's birthday. Both accounts' birthdays sit above the target, so both are
+    // reset.
+    let rewind_target = birthday_a - 1;
+    st.wallet_mut()
+        .rewind_to_chain_state(
+            ChainState::empty(rewind_target, BlockHash([0; 32])),
+            HashSet::from([account_a.id(), account_b_id]),
         )
         .expect("rewind_to_chain_state should succeed");
 
     assert_eq!(
         st.get_spendable_balance(account_a.id(), ConfirmationsPolicy::MIN),
-        total_a,
-        "A's notes must survive the deep rewind, confirming they were and \
-         remain witness_stabilized",
+        Zatoshis::ZERO,
+        "immediately after the rewind account A's note must not be spendable",
+    );
+
+    // (3) Rescan only the chain-tip pruning window.
+    let chain_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip should still be set after rewind");
+    let pruning_window_start = chain_tip - (PRUNING_DEPTH - 1);
+    st.scan_cached_blocks(pruning_window_start, PRUNING_DEPTH as usize);
+
+    let unscanned = st.wallet().suggest_scan_ranges().unwrap();
+    assert!(
+        unscanned
+            .iter()
+            .any(|range| range.block_range().contains(&block_a1_height)),
+        "test invariant: Block A1 must still be queued for scanning: {unscanned:?}",
     );
     assert_eq!(
-        st.get_spendable_balance(account_b.id(), ConfirmationsPolicy::MIN),
-        total_b,
-        "B's three re-scan-discovered notes must survive the deep rewind, \
-         confirming that mark_stabilized_notes fired on the freshly-inserted \
-         B rows during the re-scan",
+        st.get_spendable_balance(account_a.id(), ConfirmationsPolicy::MIN),
+        RECOVERY_A_NOTE_VALUE,
+        "once the pruning window is rescanned account A's note is spendable again",
+    );
+
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(
+        &mut st,
+        account_a.id(),
+        account_a.usk(),
+        RECOVERY_A_NOTE_VALUE,
+    );
+}
+
+/// Imports an account whose birthday lies `PRE_BIRTHDAY_BLOCKS / 2` blocks below the wallet
+/// birthday, which requeues every block above the new birthday for scanning. The account's seed
+/// differs from the seed of every fixture account.
+fn import_account_below_wallet_birthday<Cache, DbT, ParamsT>(
+    st: &mut TestState<Cache, DbT, ParamsT>,
+) where
+    Cache: TestCache,
+    DbT: WalletTest + WalletWrite,
+    ParamsT: consensus::Parameters + Send + 'static,
+{
+    const IMPORTED_SEED: [u8; 32] = [7u8; 32];
+    let wallet_birthday = st
+        .wallet()
+        .get_wallet_birthday()
+        .unwrap()
+        .expect("the wallet has a birthday");
+    let prior_height = wallet_birthday - PRE_BIRTHDAY_BLOCKS / 2 - 1;
+    let prior_chain_state = st
+        .cached_blocks
+        .get(&prior_height)
+        .expect("the block below the new birthday is cached")
+        .chain_state()
+        .clone();
+    let birthday = AccountBirthday::from_parts(prior_chain_state, None);
+    st.wallet_mut()
+        .import_account_hd(
+            "imported",
+            &Secret::new(IMPORTED_SEED.to_vec()),
+            zip32::AccountId::ZERO,
+            &birthday,
+            None,
+        )
+        .expect("account import should succeed");
+}
+
+/// Importing an account whose birthday lies below the wallet birthday requeues the blocks above
+/// the new birthday so that they are scanned with the new account's keys. The witness data that
+/// the wallet holds for an existing note in a completed shard is unaffected, so the note is
+/// spendable again as soon as the chain-tip pruning window is rescanned.
+pub fn completed_shard_note_spendable_across_older_birthday_import<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, usk) = build_stable_shard_fixture::<T, Dsf>(ds_factory, cache);
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        SHARD_1_NOTE_VALUE
+    );
+
+    import_account_below_wallet_birthday(&mut st);
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        Zatoshis::ZERO,
+        "immediately after the import the pruning window is unscanned",
+    );
+
+    let chain_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    let pruning_window_start = chain_tip - (PRUNING_DEPTH - 1);
+    st.scan_cached_blocks(pruning_window_start, PRUNING_DEPTH as usize);
+
+    let unscanned = st.wallet().suggest_scan_ranges().unwrap();
+    assert!(
+        unscanned
+            .iter()
+            .any(|range| range.block_range().start < pruning_window_start),
+        "test invariant: blocks below the pruning window must remain queued: {unscanned:?}",
+    );
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        SHARD_1_NOTE_VALUE,
+        "once the pruning window is rescanned the completed-shard note is spendable again",
+    );
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(
+        &mut st,
+        account_id,
+        &usk,
+        SHARD_1_NOTE_VALUE,
+    );
+}
+
+/// As [`completed_shard_note_spendable_across_older_birthday_import`] describes, an import below
+/// the wallet birthday requeues the blocks above the new birthday. A note in the open chain-tip
+/// shard, buried deeper than the pruning window, has its witness data settled through the pruning
+/// floor, so it too is spendable again as soon as the pruning window is rescanned.
+pub fn open_shard_note_spendable_across_older_birthday_import<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    const OPEN_SHARD_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(70_000);
+
+    let (mut st, account_id, usk) = build_stable_shard_fixture::<T, Dsf>(ds_factory, cache);
+    let dfvk = T::sk_to_fvk(T::usk_to_sk(&usk));
+
+    // Place a note in the open shard 2, then bury it deeper than the pruning window with empty
+    // blocks, so that shard 2 stays open.
+    let (note_height, _, _) =
+        st.generate_next_block(&dfvk, AddressType::DefaultExternal, OPEN_SHARD_NOTE_VALUE);
+    let burial = PRUNING_DEPTH + 10;
+    for _ in 0..burial {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(note_height, (burial + 1) as usize);
+    let total = (SHARD_1_NOTE_VALUE + OPEN_SHARD_NOTE_VALUE).unwrap();
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        total
+    );
+
+    import_account_below_wallet_birthday(&mut st);
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        Zatoshis::ZERO,
+        "immediately after the import the pruning window is unscanned",
+    );
+
+    let chain_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    let pruning_window_start = chain_tip - (PRUNING_DEPTH - 1);
+    st.scan_cached_blocks(pruning_window_start, PRUNING_DEPTH as usize);
+
+    let unscanned = st.wallet().suggest_scan_ranges().unwrap();
+    assert!(
+        unscanned
+            .iter()
+            .any(|range| range.block_range().start < pruning_window_start),
+        "test invariant: blocks below the pruning window must remain queued: {unscanned:?}",
+    );
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        total,
+        "once the pruning window is rescanned both existing notes are spendable again",
+    );
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(&mut st, account_id, &usk, total);
+}
+
+/// R2: rewind to a height above shard 1's end (stable-shard fixture).
+///
+/// The rewind target sits *above* `shard 1`'s `subtree_end_height`
+/// (= `birthday + 1`). The force-rewrite covers
+/// `(new_birthday = target + 1, chain_tip + 1]` as `Historic`; that range
+/// starts above shard 1's end and therefore does *not* overlap shard 1's
+/// extent. `mark_anchor_priority_window` upgrades the pruning window
+/// portion of the rewrite to `Anchor`.
+///
+/// Class 2 (target between shard end and pruning floor) and Class 3 (target
+/// inside pruning window) of the previous test suite collapse here: in both
+/// cases the rewrite range starts above shard 1 and so leaves the shard's
+/// scan-state untouched. We pick `birthday + 5` as a representative target.
+///
+/// The note's settled height is shard 1's end, below the truncation height, so
+/// the rewind keeps it, and only the chain-tip pruning window needs to be
+/// rescanned to restore the note's `spendable` status.
+pub fn stabilized_note_rewind_above_shard_end<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, usk) = build_stable_shard_fixture::<T, Dsf>(ds_factory, cache);
+    let birthday_height = st
+        .wallet()
+        .get_wallet_birthday()
+        .unwrap()
+        .expect("account birthday should be set");
+
+    // Baseline.
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        SHARD_1_NOTE_VALUE,
+        "fixture must report the stabilized note as spendable",
+    );
+
+    // Rewind to a height above shard 1's end (= birthday + 1). Picking
+    // `birthday + 5` lands in the Historic territory below the pruning
+    // window; any choice in `(birthday + 1, chain_tip]` would exercise the
+    // same regime.
+    let rewind_target = birthday_height + 5;
+    st.wallet_mut()
+        .rewind_to_chain_state(
+            ChainState::empty(rewind_target, BlockHash([0; 32])),
+            HashSet::new(),
+        )
+        .expect("rewind_to_chain_state should succeed");
+
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        Zatoshis::ZERO,
+        "immediately after rewind the window's `Anchor` priority blocks the balance",
+    );
+
+    // Rescan only the chain-tip pruning window. Shard 1's extent
+    // `(shard_0_end, birthday + 1]` sits below the rewrite range, so the
+    // note's settled height survives the rewind, and rescanning the window
+    // restores the note to `spendable`.
+    let chain_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip should still be set after rewind");
+    let pruning_window_start = chain_tip - (PRUNING_DEPTH - 1);
+    st.scan_cached_blocks(pruning_window_start, PRUNING_DEPTH as usize);
+
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        SHARD_1_NOTE_VALUE,
+        "shard 1's extent is below the rewrite range; pruning-window rescan must restore the note",
+    );
+
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(
+        &mut st,
+        account_id,
+        &usk,
+        SHARD_1_NOTE_VALUE,
+    );
+}
+
+/// R3: rewind un-mines the shard-completion block (tip-shard fixture).
+///
+/// The tip-shard fixture leaves the wallet's birthday inside the chain-tip
+/// pruning window (`chain_tip = birthday + 6`,
+/// `pruning_floor = birthday - 94`,
+/// `lowest_window_checkpoint = birthday - 93`). A rewind target below the
+/// birthday therefore drives `truncation_target` to
+/// `max(target, birthday - 93)`; with `target = birthday - 50` the
+/// truncation lands at the lowest checkpoint at or above `birthday - 50`,
+/// which is the account's birthday-frontier checkpoint at `birthday - 1`
+/// (the pre-birthday blocks are unscanned and so carry no checkpoints).
+/// Truncation removes shardtree state strictly above `birthday - 1`, which
+/// discards the leaves inserted by Blocks A and B (positions
+/// 131001..131080). Shard 1's last leaf (position 131071) is among those
+/// discarded, so shard 1 reverts from complete to partial.
+///
+/// The truncation clears the note's settled height, so the note must not be
+/// reported as spendable. Recovery requires rescanning from the lowered
+/// birthday through the chain tip — all genuine cached blocks — so that
+/// shard 1's leaves are reinserted and the note stabilizes again.
+pub fn stabilized_note_rewind_un_mines_shard_completion<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, usk) = build_tip_shard_fixture::<T, Dsf>(ds_factory, cache);
+    let birthday_height = st
+        .wallet()
+        .get_wallet_birthday()
+        .unwrap()
+        .expect("account birthday should be set");
+
+    // Baseline: the note is stabilized via the active-shard interpretation
+    // (witness_settled_height = birthday = Block A's height), and the rule
+    // accepts it because every block above that height has been scanned.
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        SHARD_1_NOTE_VALUE,
+        "tip-shard fixture must report the active-shard-stabilized note as spendable",
+    );
+
+    // Rewind to a height well below the birthday, acknowledging that this
+    // lowers the account birthday to `rewind_target + 1`. Truncation lands at
+    // the lowest tree checkpoint at or above the target — the account's
+    // birthday-frontier checkpoint at `birthday - 1` — removing both Block
+    // A's and Block B's leaves and reverting shard 1 to partial. The rewind
+    // target sits above the cache floor
+    // (`birthday - PRE_BIRTHDAY_BLOCKS`), so the whole post-rewind scan
+    // range is backed by genuine cached blocks.
+    let rewind_target = birthday_height - 50;
+    st.wallet_mut()
+        .rewind_to_chain_state(
+            ChainState::empty(rewind_target, BlockHash([0; 32])),
+            HashSet::from([account_id]),
+        )
+        .expect("rewind_to_chain_state should succeed");
+
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        Zatoshis::ZERO,
+        "after rewind the cleared settled height withholds the note",
+    );
+
+    // Recover by re-scanning every cached block from the lowered birthday
+    // (`rewind_target + 1`) through the chain tip: 49 pre-birthday empty
+    // blocks, Block A, Block B, and the 5 trailing fillers. The block cache
+    // is contiguous across the original birthday, so a single
+    // `scan_cached_blocks` call drives the full re-scan. After this, shard 1
+    // is complete and the note has a settled height again.
+    let new_birthday = rewind_target + 1;
+    let recovery_block_count = 49 + 1 + 1 + 5;
+    st.scan_cached_blocks(new_birthday, recovery_block_count as usize);
+
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::MIN),
+        SHARD_1_NOTE_VALUE,
+        "after re-scanning from the lowered birthday through the chain tip, shard 1 is \
+         complete and the note is spendable again",
+    );
+
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(
+        &mut st,
+        account_id,
+        &usk,
+        SHARD_1_NOTE_VALUE,
+    );
+}
+
+/// A stabilized note must remain spendable across a chain-tip advance smaller than the
+/// trusted anchor depth, and must stop being spendable once the advance reaches that
+/// depth.
+///
+/// `update_chain_tip` queues the unscanned extension `(max_scanned, new_tip]` at
+/// `ChainTip` priority. The anchor the wallet will select for a spend is derived from
+/// the *new* tip (`target - min_confirmations(trusted)`); while the tip has advanced by
+/// fewer than `min_confirmations` blocks, that anchor still lies within scanned history:
+/// the tree structure between the note's settled height and the anchor is fully
+/// known and a witness against exactly that anchor's root is constructable, so the
+/// unscanned extension — which lies entirely *above* the anchor and cannot participate
+/// in the witness — must not veto spendability.
+///
+/// Once the advance reaches the anchor depth, the policy anchor lies in unscanned
+/// territory, so the wallet has no anchor and must report zero spendable value until it
+/// has scanned forward.
+pub fn stabilized_note_spendable_across_small_tip_advance<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, _usk) = build_stable_shard_fixture::<T, Dsf>(ds_factory, cache);
+
+    let policy = ConfirmationsPolicy::default();
+    let anchor_depth = u32::from(policy.trusted());
+    assert!(
+        anchor_depth > 1,
+        "this test requires a trusted anchor depth of at least 2 so that a nonzero tip \
+         advance can stay below it",
+    );
+
+    // Baseline: the wallet is fully scanned and the stabilized note is spendable.
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE,
+        "fixture must report the stabilized note as spendable under the default policy",
+    );
+
+    let scanned_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+
+    // Advance the chain tip by one block fewer than the trusted anchor depth, without
+    // scanning. The policy anchor against the new tip
+    // (`new_tip + 1 - anchor_depth = scanned_tip - 1`) is still within scanned history,
+    // so the note must remain spendable.
+    st.wallet_mut()
+        .update_chain_tip(scanned_tip + (anchor_depth - 1))
+        .unwrap();
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE,
+        "a tip advance smaller than the anchor depth must not suspend spendability",
+    );
+
+    // Advance the tip by exactly the anchor depth. The policy anchor
+    // (`new_tip + 1 - anchor_depth = scanned_tip + 1`) now lies in the unscanned
+    // extension, so nothing may be reported spendable until the wallet scans forward.
+    st.wallet_mut()
+        .update_chain_tip(scanned_tip + anchor_depth)
+        .unwrap();
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        Zatoshis::ZERO,
+        "a tip advance reaching the anchor depth must suspend spendability until the \
+         wallet has scanned to the new anchor",
+    );
+}
+
+/// A note that the wallet discovers in a shard completed within the last `min_confirmations`
+/// blocks has a settled height at the shard's end, above the anchor height. The note is
+/// spendable, and a transaction spending it can be built, as soon as it has the required
+/// confirmations.
+pub fn note_in_recently_completed_shard_spendable_once_confirmed<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let confirmations = ConfirmationsPolicy::default().untrusted();
+    let policy = ConfirmationsPolicy::new_symmetrical(
+        confirmations,
+        #[cfg(feature = "transparent-inputs")]
+        false,
+    );
+
+    // The fixture's chain tip is `birthday + 1 + trailing_blocks`, and the note is mined at
+    // `birthday`, so the note has `trailing_blocks + 2` confirmations: one fewer than required.
+    let trailing_blocks = confirmations.get() - 3;
+    let (mut st, account_id, usk) = build_shard_1_note_fixture::<T, Dsf>(
+        ds_factory,
+        cache,
+        trailing_blocks,
+        Shard1ScanOrder::CompletionFirst,
+    );
+    assert_eq!(st.get_spendable_balance(account_id, policy), Zatoshis::ZERO);
+
+    // One more block confirms the note. The anchor height is then the note's own block, below
+    // shard 1's end at `birthday + 1`.
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let (h, _, _) = st.generate_next_block(
+        &not_our_key,
+        AddressType::DefaultExternal,
+        Zatoshis::const_from_u64(1000),
+    );
+    st.scan_cached_blocks(h, 1);
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE
+    );
+
+    let to = T::sk_default_address(&T::sk(&[0xcc; 32]));
+    let request = zip321::TransactionRequest::new(vec![Payment::without_memo(
+        to.to_zcash_address(st.network()),
+        Zatoshis::const_from_u64(10_000),
+    )])
+    .unwrap();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let proposal = st
+        .propose_transfer(
+            account_id,
+            &GreedyInputSelector::new(),
+            &change_strategy,
+            request,
+            policy,
+        )
+        .unwrap();
+    let txids = st
+        .create_proposed_transactions::<std::convert::Infallible, _, std::convert::Infallible, _>(
+            &usk,
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap();
+    assert_eq!(txids.len(), 1);
+}
+
+/// The anchor for a new transaction is the tree state `trusted` confirmations below the
+/// target, or absent. The wallet never substitutes an older tree state: an anchor older than
+/// the policy depth would publish, on chain, how far behind the tip the wallet was when it
+/// spent. Every height within the pruning window is checkpointed, so scanned empty blocks do
+/// not move the anchor below the policy depth.
+pub fn anchor_is_policy_depth_state_or_absent<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, _usk) = build_stable_shard_fixture::<T, Dsf>(ds_factory, cache);
+    let policy = ConfirmationsPolicy::default();
+
+    // Synced to the tip: the anchor sits exactly `trusted` below the target.
+    let (target, anchor) = st
+        .wallet()
+        .get_target_and_anchor_heights(policy.trusted())
+        .unwrap()
+        .expect("a synced wallet has an anchor");
+    assert_eq!(anchor, policy.anchor_height(target));
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE
+    );
+
+    // Reopen after an offline period longer than the pruning window. The sync loop's first
+    // act is `update_chain_tip`; nothing above the old tip has been scanned.
+    let scanned_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    let advance = PRUNING_DEPTH + 10;
+    st.wallet_mut()
+        .update_chain_tip(scanned_tip + advance)
+        .unwrap();
+
+    assert_eq!(
+        st.wallet()
+            .get_target_and_anchor_heights(policy.trusted())
+            .unwrap(),
+        None,
+        "no checkpoint exists at the policy anchor, so there must be no anchor at all",
+    );
+    assert_eq!(st.get_spendable_balance(account_id, policy), Zatoshis::ZERO);
+
+    let to = T::sk_default_address(&T::sk(&[0xf5; 32]));
+    let request = TransactionRequest::new(vec![Payment::without_memo(
+        to.to_zcash_address(st.network()),
+        Zatoshis::const_from_u64(10000),
+    )])
+    .unwrap();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let input_selector = GreedyInputSelector::new();
+    assert_matches!(
+        st.propose_transfer(
+            account_id,
+            &input_selector,
+            &change_strategy,
+            request,
+            policy
+        ),
+        Err(Error::ScanRequired)
+    );
+
+    // Catch up. Once the block at the policy anchor is scanned, the anchor returns at exactly
+    // `trusted` below the new target and the note is spendable again.
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    for _ in 0..advance {
+        st.generate_next_block(
+            &not_our_key,
+            AddressType::DefaultExternal,
+            Zatoshis::const_from_u64(1000),
+        );
+    }
+    st.scan_cached_blocks(scanned_tip + 1, advance as usize);
+    let (target, anchor) = st
+        .wallet()
+        .get_target_and_anchor_heights(policy.trusted())
+        .unwrap()
+        .expect("a caught-up wallet has an anchor");
+    assert_eq!(anchor, policy.anchor_height(target));
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE
+    );
+
+    // Scanned empty blocks carry no new commitments, but every height within the pruning
+    // window is checkpointed, so the anchor stays at the policy depth once it lies among them.
+    let last_filler = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    let empty_blocks = u32::from(policy.trusted()) + 2;
+    for _ in 0..empty_blocks {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(last_filler + 1, empty_blocks as usize);
+    let (target, anchor) = st
+        .wallet()
+        .get_target_and_anchor_heights(policy.trusted())
+        .unwrap()
+        .expect("a wallet synced across empty blocks has an anchor");
+    assert!(
+        policy.anchor_height(target) > last_filler,
+        "test invariant: the policy depth must lie among the empty blocks",
+    );
+    assert_eq!(anchor, policy.anchor_height(target));
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE
+    );
+}
+
+/// The spendable balance that the wallet summary reports equals the value of the notes that note
+/// selection returns for the same confirmations policy, through both selection paths, in each of
+/// several wallet states: confirmed notes, an unconfirmed note, a chain tip advance shorter than
+/// the anchor depth, a chain tip advance far beyond the pruning window, and after the wallet
+/// scans to the new tip.
+pub fn spendable_balance_agrees_with_note_selection<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    /// The number of wallet notes received before the first comparison.
+    const RECEIVED_NOTES: u32 = 3;
+    /// The number of blocks by which a small chain tip advance moves the tip; fewer than the
+    /// trusted confirmations of the default policy.
+    const SMALL_TIP_ADVANCE: u32 = 2;
+    /// The number of blocks beyond the pruning depth by which a far chain tip advance moves the
+    /// tip.
+    const FAR_TIP_ADVANCE_BEYOND_WINDOW: u32 = 20;
+
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let account_id = st.test_account().unwrap().id();
+    let policy = ConfirmationsPolicy::default();
+    let fvk = T::test_account_fvk(&st);
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let note_value = Zatoshis::const_from_u64(100_000);
+    let filler_value = Zatoshis::const_from_u64(1000);
+
+    macro_rules! assert_agreement {
+        ($state:expr) => {{
+            let chain_tip = st
+                .wallet()
+                .chain_height()
+                .unwrap()
+                .expect("chain tip is known");
+            let target_height = TargetHeight::from(chain_tip + 1);
+            let summary = st.get_spendable_balance(account_id, policy);
+            let selected_value = |target_value| {
+                T::select_spendable_notes(&st, account_id, target_value, target_height, policy, &[])
+                    .unwrap()
+                    .iter()
+                    .map(|note| T::note_value(note.note()))
+                    .try_fold(Zatoshis::ZERO, |sum, value| sum + value)
+                    .expect("the selected value is in range")
+            };
+            assert_eq!(
+                selected_value(TargetValue::AllFunds(MaxSpendMode::MaxSpendable)),
+                summary,
+                "selection of all spendable funds disagrees with the summary: {}",
+                $state,
+            );
+            assert_eq!(
+                selected_value(TargetValue::AtLeast(Zatoshis::const_from_u64(MAX_MONEY))),
+                summary,
+                "value-targeted selection disagrees with the summary: {}",
+                $state,
+            );
+            summary
+        }};
+    }
+
+    let first_note_height = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .map_or_else(|| st.sapling_activation_height(), |tip| tip + 1);
+    for _ in 0..RECEIVED_NOTES {
+        st.generate_next_block(&fvk, AddressType::DefaultExternal, note_value);
+    }
+    let confirming_blocks = u32::from(policy.untrusted());
+    for _ in 0..confirming_blocks {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    st.scan_cached_blocks(
+        first_note_height,
+        (RECEIVED_NOTES + confirming_blocks) as usize,
+    );
+    let confirmed_balance = assert_agreement!("confirmed notes");
+    assert!(
+        confirmed_balance > Zatoshis::ZERO,
+        "test invariant: the confirmed notes must be spendable",
+    );
+
+    let (unconfirmed_height, _, _) =
+        st.generate_next_block(&fvk, AddressType::DefaultExternal, note_value);
+    st.scan_cached_blocks(unconfirmed_height, 1);
+    assert_agreement!("an unconfirmed note");
+
+    let tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    st.wallet_mut()
+        .update_chain_tip(tip + SMALL_TIP_ADVANCE)
+        .unwrap();
+    assert_agreement!("a chain tip advance shorter than the anchor depth");
+
+    let far_tip = tip + PRUNING_DEPTH + FAR_TIP_ADVANCE_BEYOND_WINDOW;
+    st.wallet_mut().update_chain_tip(far_tip).unwrap();
+    assert_eq!(
+        assert_agreement!("a chain tip advance far beyond the pruning window"),
+        Zatoshis::ZERO,
+        "test invariant: no note is spendable before the wallet scans to the new tip",
+    );
+
+    for _ in u32::from(tip)..u32::from(far_tip) {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    st.scan_cached_blocks(tip + 1, (far_tip - tip) as usize);
+    assert!(
+        assert_agreement!("after the wallet scans to the new tip") > confirmed_balance,
+        "test invariant: every received note must be spendable once the wallet is synced",
+    );
+}
+
+/// Shard completeness is a property of the scan queue, not of the subtree-root table. A note
+/// stabilized in the open tip shard, whose shard the server later reports complete while the
+/// blocks between the wallet's scanned tip and the shard's end remain unscanned, must not be
+/// reported spendable: the wallet holds no leaves for that region, so no witness against any
+/// later anchor can be built. Scanning the region restores spendability.
+pub fn shard_completeness_derives_from_scan_queue<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let value = Zatoshis::const_from_u64(500_000);
+    let (note_height, _, _) = st.add_a_single_note_checking_balance(value);
+    let account_id = st.test_account().unwrap().id();
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler_value = Zatoshis::const_from_u64(1000);
+    let policy = ConfirmationsPolicy::default();
+
+    // Bury the note beyond the pruning depth so that it stabilizes while its shard is open.
+    let buried_blocks = PRUNING_DEPTH + 10;
+    for _ in 0..buried_blocks {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    st.scan_cached_blocks(note_height + 1, buried_blocks as usize);
+    let scanned_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    assert_eq!(st.get_spendable_balance(account_id, policy), value);
+
+    // Offline: the server reports the note's shard complete at `shard_end`, the tip advances
+    // to `new_tip`, and the wallet scans only the pruning window at the new tip. The blocks
+    // between the old tip and `shard_end` stay unscanned.
+    let shard_end = scanned_tip + 300;
+    let new_tip = scanned_tip + 400;
+    T::put_subtree_roots(
+        &mut st,
+        0,
+        &[CommitmentTreeRoot::from_parts(
+            shard_end,
+            T::empty_tree_leaf(),
+        )],
+    )
+    .unwrap();
+    st.wallet_mut().update_chain_tip(new_tip).unwrap();
+    for _ in 0..(new_tip - scanned_tip) {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    let window_start = new_tip - (PRUNING_DEPTH - 1);
+    st.scan_cached_blocks(window_start, PRUNING_DEPTH as usize);
+
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        Zatoshis::ZERO,
+        "the note's shard has unscanned blocks below the pruning window, so the note is not \
+         witnessable and must not be reported spendable",
+    );
+
+    // Scanning the unscanned region makes the note spendable.
+    st.scan_cached_blocks(scanned_tip + 1, (window_start - scanned_tip - 1) as usize);
+    assert_eq!(st.get_spendable_balance(account_id, policy), value);
+}
+
+/// A chain tip advance that leaves the wallet more than the pruning window behind schedules the
+/// window ahead of the rest of the unscanned range. Scanning only the ranges scheduled above
+/// [`ScanPriority::ChainTip`] makes a note in a completed shard spendable again, while blocks
+/// between the previously scanned tip and the window remain unscanned.
+pub fn completed_shard_note_spendable_after_scanning_anchor_window<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, usk) = build_stable_shard_fixture::<T, Dsf>(ds_factory, cache);
+    let policy = ConfirmationsPolicy::default();
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE
+    );
+
+    // Fall behind the chain by twice the pruning window, as a wallet does when it is reopened
+    // after a period offline.
+    let scanned_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    let advance = 2 * PRUNING_DEPTH;
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler_value = Zatoshis::const_from_u64(1000);
+    for _ in 0..advance {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    let new_tip = scanned_tip + advance;
+    st.wallet_mut().update_chain_tip(new_tip).unwrap();
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        Zatoshis::ZERO,
+        "nothing is spendable until the wallet has scanned to the policy anchor",
+    );
+
+    // Scan, in suggested order, only the ranges scheduled ahead of ordinary forward sync.
+    while let Some(range) = st
+        .wallet()
+        .suggest_scan_ranges()
+        .unwrap()
+        .into_iter()
+        .find(|range| range.priority() > ScanPriority::ChainTip)
+    {
+        st.scan_cached_blocks(range.block_range().start, range.len());
+    }
+
+    let window_start = new_tip - (PRUNING_DEPTH - 1);
+    let unscanned = st.wallet().suggest_scan_ranges().unwrap();
+    assert!(
+        unscanned
+            .iter()
+            .any(|range| range.block_range().start < window_start),
+        "test invariant: blocks below the pruning window must remain unscanned: {unscanned:?}",
+    );
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE,
+        "once the pruning window is scanned, the completed-shard note must be spendable",
+    );
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(
+        &mut st,
+        account_id,
+        &usk,
+        SHARD_1_NOTE_VALUE,
+    );
+}
+
+/// `Checkpoint` retention covers every height within `PRUNING_DEPTH` of the chain tip, so a
+/// commitment-free stretch of blocks never leaves the wallet without an anchor at the policy
+/// depth. A note in the open tip shard, whose settled height advances with the pruning floor,
+/// therefore stays spendable across such a stretch.
+pub fn open_shard_note_spendable_across_commitment_free_stretch<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let value = Zatoshis::const_from_u64(500_000);
+    let (note_height, _, _) = st.add_a_single_note_checking_balance(value);
+    let account_id = st.test_account().unwrap().id();
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let policy = ConfirmationsPolicy::default();
+
+    // Bury the note beyond the pruning depth so that it stabilizes while its shard is open.
+    let buried_blocks = PRUNING_DEPTH + 10;
+    for _ in 0..buried_blocks {
+        st.generate_next_block(
+            &not_our_key,
+            AddressType::DefaultExternal,
+            Zatoshis::const_from_u64(1000),
+        );
+    }
+    st.scan_cached_blocks(note_height + 1, buried_blocks as usize);
+    let last_commitment = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+    assert_eq!(st.get_spendable_balance(account_id, policy), value);
+
+    // More than `PRUNING_DEPTH` blocks without a shielded output in any pool, scanned as one
+    // batch, so no block-end checkpoint is created for any of them.
+    let stretch = PRUNING_DEPTH + 10;
+    for _ in 0..stretch {
+        st.generate_empty_block();
+    }
+    st.scan_cached_blocks(last_commitment + 1, stretch as usize);
+
+    let (target, anchor) = st
+        .wallet()
+        .get_target_and_anchor_heights(policy.trusted())
+        .unwrap()
+        .expect("a synced wallet has an anchor");
+    assert_eq!(
+        anchor,
+        policy.anchor_height(target),
+        "every height within the pruning window is checkpointed, so the anchor is the policy \
+         depth even though no block there carries a commitment",
+    );
+    assert_eq!(st.get_spendable_balance(account_id, policy), value);
+}
+
+/// A note's in-shard witness needs every leaf to its right through the shard's end, and none
+/// to its left beyond what the frontier inserted when its block was scanned already supplies.
+/// A note found in the block that completes its shard is therefore spendable while the earlier
+/// block of that shard remains unscanned.
+pub fn completed_shard_note_spendable_with_unscanned_gap_below_it<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    /// The number of non-wallet outputs in Block A1, which precede the wallet note in shard 1.
+    const BLOCK_A1_FILLERS: u32 = 35;
+    const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(150_000);
+
+    let (mut st, account_id, usk, dfvk) = build_shard_1_prefix_fixture::<T, Dsf>(ds_factory, cache);
+
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler_value = Zatoshis::const_from_u64(1000);
+
+    // Block A1 at the birthday: the first `BLOCK_A1_FILLERS` positions of the gap below the
+    // end of shard 1, all non-wallet fillers.
+    let block_a1_outputs: Vec<_> = (0..BLOCK_A1_FILLERS)
+        .map(|_| {
+            FakeCompactOutput::new(
+                not_our_key.clone(),
+                AddressType::DefaultExternal,
+                filler_value,
+            )
+        })
+        .collect();
+    let (block_a1_height, _, _) = st.generate_next_block_multi(&block_a1_outputs);
+
+    // Block A2: the wallet note, then fillers through the last position of shard 1.
+    let block_a2_output_count = SHARD_1_FRONTIER_GAP - BLOCK_A1_FILLERS;
+    let mut block_a2_outputs = Vec::with_capacity(block_a2_output_count as usize);
+    block_a2_outputs.push(FakeCompactOutput::new(
+        dfvk.clone(),
+        AddressType::DefaultExternal,
+        NOTE_VALUE,
+    ));
+    for _ in 1..block_a2_output_count {
+        block_a2_outputs.push(FakeCompactOutput::new(
+            not_our_key.clone(),
+            AddressType::DefaultExternal,
+            filler_value,
+        ));
+    }
+    let (block_a2_height, _, _) = st.generate_next_block_multi(&block_a2_outputs);
+
+    // Bury shard 1 beyond the pruning depth.
+    let trailing_blocks = PRUNING_DEPTH + 10;
+    for _ in 0..trailing_blocks {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    let chain_tip = block_a2_height + trailing_blocks;
+
+    // Scan from Block A2 onward only, leaving Block A1 unscanned below the note.
+    st.wallet_mut().update_chain_tip(chain_tip).unwrap();
+    st.scan_cached_blocks(block_a2_height, 1);
+    let shard_1_root = T::shard_root(&mut st, 1).unwrap();
+    T::put_subtree_roots(
+        &mut st,
+        1,
+        &[CommitmentTreeRoot::from_parts(
+            block_a2_height,
+            shard_1_root,
+        )],
+    )
+    .unwrap();
+    st.scan_cached_blocks(block_a2_height + 1, trailing_blocks as usize);
+
+    let unscanned = st.wallet().suggest_scan_ranges().unwrap();
+    assert!(
+        unscanned
+            .iter()
+            .any(|range| range.block_range().contains(&block_a1_height)),
+        "test invariant: Block A1 must remain unscanned: {unscanned:?}",
+    );
+
+    assert_eq!(
+        st.get_spendable_balance(account_id, ConfirmationsPolicy::default()),
+        NOTE_VALUE,
+        "every leaf after the note through its shard's end is present, so the note is \
+         witnessable and must be spendable",
+    );
+    assert_recovered_balance_spends::<T, _, _, _, _, _>(&mut st, account_id, &usk, NOTE_VALUE);
+}
+
+/// A note's settled height (`witness_settled_height`) is a claim about the chain the wallet
+/// was observing when the height was written: every block bearing on the note's witness
+/// context up to that height has been scanned, so the wallet's determination of witness
+/// constructability is grounded in chain data it has verified. A rewind that truncates wallet
+/// state below a settled height discards the scanned blocks and tree data backing that claim,
+/// so the claim must not survive the truncation.
+///
+/// This test drives the false positive that arises if it does. A change note is mined at
+/// the chain tip and stabilizes with its settled height at its own mined height. A reorg then
+/// rewinds the wallet three blocks below that height, and the same transaction is
+/// re-mined two blocks lower on the new chain, with a non-wallet output in the block
+/// directly above it that the wallet does not (yet) scan. Once the new chain advances far
+/// enough that the unscanned block falls below the chain-tip pruning window, the
+/// window-scanned check no longer sees the gap, and the stale settled height — exactly at
+/// the gap's upper boundary — vouches that the region between the note and the window is
+/// durably scanned. Every spendability check then passes and the wallet reports the note
+/// spendable, even though that determination rests on blocks that exist only on the
+/// reorged-away chain: the unscanned gap on the new chain has been neither
+/// hash-chain-verified nor checked for spends of the wallet's notes.
+///
+/// The truncation must instead clear the settled height. The note then re-stabilizes from
+/// new-chain data only once the gap is scanned, so the wallet reports zero
+/// spendable value while the gap remains, and the note becomes spendable when the gap is
+/// scanned.
+pub fn stabilized_note_settled_height_invalidated_by_reorg<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    let (mut st, account_id, usk) = build_stable_shard_fixture::<T, Dsf>(ds_factory, cache);
+    let policy = ConfirmationsPolicy::default();
+
+    // Baseline: the fixture note is stabilized and spendable.
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        SHARD_1_NOTE_VALUE,
+        "fixture must report the stabilized note as spendable under the default policy",
+    );
+
+    // Spend the fixture note, producing a wallet transaction whose change note carries
+    // the settled height under test. (A received note cannot be used here: re-mining
+    // the *same* transaction at a different height is what lets the note row keep its
+    // settled height across the reorg, and only wallet-created transactions can be mined
+    // into the fake chain twice.) The proposal is created against the fixture chain
+    // state, before the additional blocks below are generated, so input selection can
+    // only see the fixture note.
+    let to = T::sk_default_address(&T::sk(&[0xf5; 32]));
+    let request = TransactionRequest::new(vec![Payment::without_memo(
+        to.to_zcash_address(st.network()),
+        Zatoshis::const_from_u64(10000),
+    )])
+    .unwrap();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+    let input_selector = GreedyInputSelector::new();
+    let proposal = st
+        .propose_transfer(
+            account_id,
+            &input_selector,
+            &change_strategy,
+            request,
+            policy,
+        )
+        .unwrap();
+    let txid = st
+        .create_proposed_transactions::<Infallible, _, Infallible, _>(
+            &usk,
+            OvkPolicy::Sender,
+            &proposal,
+        )
+        .unwrap()[0];
+
+    // Extend the old chain by three scanned blocks: a second wallet note, a non-wallet
+    // filler, and the transaction created above. The second wallet note is structural:
+    // it occupies the first note-commitment-tree position that the upcoming rewind
+    // truncates away. A marked (wallet-note) leaf keeps its pruned sibling's hash stored
+    // explicitly, so truncating at its boundary cleanly splits the pair; were the leaf a
+    // pruned non-wallet commitment, truncation would leave behind a merged hash node
+    // spanning the boundary, and re-scanning the divergent chain would hit a note
+    // commitment tree insertion conflict instead of exercising the spendability rule.
+    let dfvk = T::sk_to_fvk(T::usk_to_sk(&usk));
+    let extra_note_value = Zatoshis::const_from_u64(25000);
+    let (extra_height, _, _) =
+        st.generate_next_block(&dfvk, AddressType::DefaultExternal, extra_note_value);
+
+    let not_our_fvk = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler_value = Zatoshis::const_from_u64(1000);
+    st.generate_next_block(&not_our_fvk, AddressType::DefaultExternal, filler_value);
+
+    let (tx_height, _) = st.generate_next_block_including(txid);
+
+    // Scan all three blocks in a single batch. This matters for the tree surgery below:
+    // scanning in one batch writes no batch-boundary frontier (and thus no cached
+    // interior-node hash annotations) above the rewind target, so truncating there and
+    // re-scanning the divergent chain does not conflict with stale annotations. The
+    // change note lands in the open chain-tip shard, which has no unscanned range after
+    // the batch, so it stabilizes immediately with its settled height at its own mined
+    // height (above the pruning floor).
+    st.scan_cached_blocks(extra_height, 3);
+
+    // The wallet's whole balance is now the change note plus the second wallet note (the
+    // fixture note is spent). The reorg below permanently un-mines the second note, so
+    // the recovered balance at the end of the test is the change value alone.
+    let change_value = (st.get_total_balance(account_id) - extra_note_value)
+        .expect("balance covers the extra note value");
+    assert!(change_value > Zatoshis::ZERO);
+
+    // Reorg: rewind the wallet to three blocks below the transaction's mined height —
+    // just below the second wallet note. This truncates the tree data above the rewind
+    // target, including everything the change note's settled height vouches for, and
+    // un-mines both the transaction and the second note. The block cache is truncated
+    // separately so that the chain regenerated below diverges from the reorged-away one.
+    let rewind_target = tx_height - 3;
+    st.wallet_mut()
+        .rewind_to_chain_state(
+            ChainState::empty(rewind_target, BlockHash([0; 32])),
+            HashSet::new(),
+        )
+        .expect("rewind_to_chain_state should succeed");
+    st.truncate_cache_to_height(rewind_target);
+
+    // On the new chain, the same transaction is re-mined two blocks lower than before
+    // (the second wallet note is not re-mined at all)...
+    let (remine_height, _) = st.generate_next_block_including(txid);
+    assert_eq!(remine_height, tx_height - 2);
+
+    // ...with a non-wallet output in the block directly above it. The output makes the
+    // gap material: the wallet can obtain that commitment's value only by scanning the
+    // gap block or by trusting a server-supplied frontier, and until the block is
+    // scanned it may conceal spends of the wallet's notes.
+    let (gap_height, _, _) =
+        st.generate_next_block(&not_our_fvk, AddressType::DefaultExternal, filler_value);
+    assert_eq!(gap_height, tx_height - 1);
+
+    // Extend the new chain with single-output filler blocks (empty blocks would leave
+    // the note commitment tree without checkpoints at the new heights, clamping the
+    // wallet's anchor selection below the region under test) until the gap block sits
+    // just below the pruning window of the new tip
+    // (`new_tip - PRUNING_DEPTH = gap_height + 1`).
+    let mut new_tip = gap_height;
+    for _ in 0..(PRUNING_DEPTH + 1) {
+        new_tip = st
+            .generate_next_block(&not_our_fvk, AddressType::DefaultExternal, filler_value)
+            .0;
+    }
+
+    // Scan the re-mined transaction's block, then everything above the gap block, which
+    // is deliberately left unscanned: it is the only hole in the wallet's view of the
+    // new chain, and it lies below the pruning window, where only the note's settled
+    // height guards against it.
+    st.scan_cached_blocks(remine_height, 1);
+    st.wallet_mut().update_chain_tip(new_tip).unwrap();
+    st.scan_cached_blocks(gap_height + 1, (PRUNING_DEPTH + 1) as usize);
+
+    // The change note's old settled height (its old-chain mined height) sits exactly at
+    // the top of the unscanned gap; were it to survive the truncation, it would vouch that
+    // the gap does not matter and the note would be reported spendable. The truncation
+    // must instead have cleared it, and the note must not have re-stabilized while its
+    // shard holds the unscanned gap.
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        Zatoshis::ZERO,
+        "a settled height written on the reorged-away chain must not vouch for \
+         spendability while the new chain has an unscanned gap below the pruning window",
+    );
+
+    // Scanning the gap block closes the hole: the change note re-stabilizes from
+    // new-chain data and becomes spendable.
+    st.scan_cached_blocks(gap_height, 1);
+    assert_eq!(
+        st.get_spendable_balance(account_id, policy),
+        change_value,
+        "closing the gap must restore spendability of the change note",
     );
 }
 
@@ -7061,6 +12376,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
         }
     }
     pczt::roles::verifier::Verifier::new(pczt_created.clone())
+        .expect("valid PCZT")
         .with_orchard::<Infallible, _>(|bundle| {
             assert_signable_orchard_bundle(bundle);
             Ok(())
@@ -7108,6 +12424,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
         .circuit_version(),
     );
     let pczt_proven = Prover::new(pczt_updated)
+        .expect("valid PCZT")
         .create_orchard_proof(UnwrapErr(SysRng), orchard_pk)
         .unwrap()
         .create_sapling_proofs(UnwrapErr(SysRng), &sapling_prover, &sapling_prover)
@@ -7118,7 +12435,11 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
     // anchors are retained, while Orchard effecting fields are compacted using
     // the v2 PCZT encoding. Passing the proof-bearing authoritative copy also
     // exercises redaction of data that the external Signer does not need.
-    let original_sighash = Signer::new(pczt_proven.clone()).unwrap().shielded_sighash();
+    let network = st.network().network_type();
+    let original_sighash = Signer::new(pczt_proven.clone(), network)
+        .unwrap()
+        .shielded_sighash()
+        .unwrap();
     let original_len = pczt_proven.clone().serialize().unwrap().len();
     let signer_view = redact_pczt_for_signer(&pczt_proven, SignerView::Compact);
     assert_eq!(
@@ -7148,7 +12469,10 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
     assert!(signer_view_bytes.len() < original_len);
     let signer_view = pczt::Pczt::parse(&signer_view_bytes).unwrap();
     assert_eq!(
-        Signer::new(signer_view.clone()).unwrap().shielded_sighash(),
+        Signer::new(signer_view.clone(), network)
+            .unwrap()
+            .shielded_sighash()
+            .unwrap(),
         original_sighash,
     );
 
@@ -7158,7 +12482,10 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
     // remains representable in the v1 PCZT encoding.
     let full_view = redact_pczt_for_signer(&pczt_proven, SignerView::Full);
     assert_eq!(
-        Signer::new(full_view.clone()).unwrap().shielded_sighash(),
+        Signer::new(full_view.clone(), network)
+            .unwrap()
+            .shielded_sighash()
+            .unwrap(),
         original_sighash,
     );
     assert_eq!(full_view.orchard().anchor(), pczt_proven.orchard().anchor());
@@ -7215,7 +12542,7 @@ pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
 
     // Apply signatures to the transported signer view, then combine the
     // contribution with the proof-bearing authoritative copy.
-    let mut signer = Signer::new(signer_view).unwrap();
+    let mut signer = Signer::new(signer_view, network).unwrap();
     P0::apply_signatures_to_pczt(&mut signer, account.usk()).unwrap();
     let pczt_authorized = Combiner::new(vec![pczt_proven, signer.finish()])
         .combine()
@@ -7298,12 +12625,12 @@ pub fn wallet_recovery_computes_fees<T: ShieldedPoolTester, DsF: DataStoreFactor
         // Make the destination account aware of the received UTXOs
         let tx = st.wallet().get_transaction(txid).unwrap().unwrap();
         let t_bundle = tx.transparent_bundle().unwrap();
-        assert_eq!(t_bundle.vout.len(), 1);
+        assert_eq!(t_bundle.vout().len(), 1);
 
         let outpoint = OutPoint::new(*txid.as_ref(), 0);
         let utxo = WalletTransparentOutput::from_parts(
             outpoint,
-            t_bundle.vout[0].clone(),
+            t_bundle.vout()[0].clone(),
             Some(h),
             Some(dest_account_id),
             Some(TransparentKeyScope::EXTERNAL),
@@ -7331,7 +12658,7 @@ pub fn wallet_recovery_computes_fees<T: ShieldedPoolTester, DsF: DataStoreFactor
             &input_selector,
             &change_strategy,
             Zatoshis::const_from_u64(10000),
-            &[to],
+            &[TransparentReceiver::from(to)],
             dest_account_id,
             ConfirmationsPolicy::MIN,
             CoinbaseFilter::AllTransparentOutputs,
@@ -7461,6 +12788,7 @@ fn build_transparent_coinbase_tx(
         .build(
             // unused internally
             &TransparentSigningSet::new(),
+            &transparent::builder::NoPqKeys,
             // unused internally
             &[],
             // unused internally
@@ -7512,9 +12840,10 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
         let spendable_utxos = st
             .wallet()
             .get_spendable_transparent_outputs(
-                &t_addr,
+                &t_addr.into(),
                 TargetHeight::from(h + i),
                 ConfirmationsPolicy::default(),
+                SpendPurpose::Shielding,
                 CoinbaseFilter::AllTransparentOutputs,
                 LockFilter::Policy(&LockedInputPolicy::Exclude),
             )
@@ -7536,9 +12865,10 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
     let spendable_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -7558,7 +12888,7 @@ pub fn immature_coinbase_outputs_are_excluded_from_note_selection<T: ShieldedPoo
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::AllTransparentOutputs,
@@ -7624,9 +12954,10 @@ where
     let all_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::AllTransparentOutputs,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -7650,9 +12981,10 @@ where
     let coinbase_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::CoinbaseOnly,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -7671,9 +13003,10 @@ where
     let non_coinbase_utxos = st
         .wallet()
         .get_spendable_transparent_outputs(
-            &t_addr,
+            &t_addr.into(),
             target_height,
             ConfirmationsPolicy::default(),
+            SpendPurpose::Shielding,
             CoinbaseFilter::NonCoinbaseOnly,
             LockFilter::Policy(&LockedInputPolicy::Exclude),
         )
@@ -7692,7 +13025,7 @@ where
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::CoinbaseOnly,
@@ -7713,7 +13046,7 @@ where
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::NonCoinbaseOnly,
@@ -7734,7 +13067,7 @@ where
             &GreedyInputSelector::new(),
             &single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL),
             Zatoshis::from_u64(10000).unwrap(),
-            &[t_addr],
+            &[TransparentReceiver::from(t_addr)],
             account,
             ConfirmationsPolicy::default(),
             CoinbaseFilter::AllTransparentOutputs,
@@ -7922,6 +13255,11 @@ pub fn proposal_without_confirmations_policy_builds<T: ShieldedPoolTester, Dsf>(
         decoded.steps().first().anchor_height(),
         Some(selected_anchor),
         "decoding must preserve the serialized anchor",
+    );
+    assert_eq!(
+        decoded.min_target_height(),
+        proposal.min_target_height(),
+        "decoding must preserve the target height the proposal's fee was computed at",
     );
 
     let usk = st.get_account().usk().clone();
@@ -8241,13 +13579,9 @@ pub fn shielding_coinbase_to_orchard_receiver_delivers_via_ironwood<Dsf>(
     // A network on which Ironwood (NU6.3) is active from the Sapling activation height.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -8386,13 +13720,9 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
     // A network on which Ironwood (NU6.3) is active from the Sapling activation height.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -8431,6 +13761,7 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
         request,
         ConfirmationsPolicy::MIN,
         &SpendPolicy::default(),
+        MaxTransactionSize::default(),
         None,
         Some(TxVersion::V5),
     );
@@ -8456,13 +13787,9 @@ where
     // A network on which NU6.3 — the version 6 transaction format — is active from height 100_000.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -8565,6 +13892,7 @@ where
         let mut orchard = vec![];
         let mut ironwood = vec![];
         pczt::roles::verifier::Verifier::new(pczt)
+            .expect("valid PCZT")
             .with_orchard::<Infallible, _>(|bundle| {
                 orchard = for_bundle(bundle);
                 Ok(())
@@ -8578,7 +13906,11 @@ where
         (orchard, ironwood)
     }
 
-    let original_sighash = Signer::new(pczt.clone()).unwrap().shielded_sighash();
+    let network = st.network().network_type();
+    let original_sighash = Signer::new(pczt.clone(), network)
+        .unwrap()
+        .shielded_sighash()
+        .unwrap();
     let original_spend_states = spend_states(pczt.clone());
 
     // Every action in both bundles is either already signed (a pre-signed protocol padding
@@ -8688,7 +14020,10 @@ where
     // the same transaction effects and, unlike the compact view, retains v6 anchors.
     let full_view = redact_pczt_for_signer(&pczt, SignerView::Full);
     assert_eq!(
-        Signer::new(full_view.clone()).unwrap().shielded_sighash(),
+        Signer::new(full_view.clone(), network)
+            .unwrap()
+            .shielded_sighash()
+            .unwrap(),
         original_sighash,
     );
     assert!(full_view.ironwood().actions().iter().all(|action| {
@@ -8774,9 +14109,10 @@ where
             }
         }
         assert_eq!(
-            Signer::new((*compact_view).clone())
+            Signer::new((*compact_view).clone(), network)
                 .unwrap()
-                .shielded_sighash(),
+                .shielded_sighash()
+                .unwrap(),
             original_sighash,
         );
     }
@@ -8809,6 +14145,7 @@ where
     let usk = st.get_account().usk().clone();
     let ask = orchard::keys::SpendAuthorizingKey::from(OrchardPoolTester::usk_to_sk(&usk));
     let signed_view = pczt::roles::low_level_signer::Signer::new(transported_view)
+        .expect("valid PCZT")
         .sign_orchard_with::<pczt::roles::low_level_signer::OrchardParseError, _>(|_, bundle, _| {
             for &index in &orchard_signable {
                 bundle.actions_mut()[index]
@@ -8855,7 +14192,7 @@ where
             .unwrap();
     assert_eq!(response.signatures().len(), 1);
 
-    let mut signer = Signer::new(pczt.clone()).unwrap();
+    let mut signer = Signer::new(pczt.clone(), network).unwrap();
     for signature in &response.signatures()[0] {
         signer
             .apply_orchard_spend_auth_signature(signature)
@@ -8920,6 +14257,7 @@ where
         .circuit_version(),
     );
     let proven = Prover::new(authorized)
+        .expect("valid PCZT")
         .create_orchard_proof(UnwrapErr(SysRng), orchard_pk)
         .unwrap()
         .create_ironwood_proof(UnwrapErr(SysRng), orchard_pk)
@@ -8963,13 +14301,9 @@ pub fn orchard_to_ironwood_payment_reports_net_value_delta<Dsf>(
     // A network on which NU6.3, the version 6 transaction format, is active from height 100_000.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -9107,13 +14441,9 @@ pub fn orchard_to_ironwood_self_migration_reports_fee_only_delta<Dsf>(
     // A network on which NU6.3, the version 6 transaction format, is active from height 100_000.
     let ironwood_active_network = {
         let activation = BlockHeight::from_u32(100_000);
-        LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        }
+        TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order")
     };
 
     let mut st = TestDsl::from(
@@ -9287,6 +14617,7 @@ where
         request,
         ConfirmationsPolicy::MIN,
         &SpendPolicy::default(),
+        MaxTransactionSize::default(),
         None,
         Some(TxVersion::V5),
     )
@@ -9324,13 +14655,9 @@ pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
     // A short grid, so the test need not mine 144 blocks to cross a boundary.
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -9549,13 +14876,9 @@ pub fn canonical_crossing_builds_at_empty_boundary_block<Dsf: DataStoreFactory>(
     // A short grid, so the test need not mine 144 blocks to cross a boundary.
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -9675,13 +14998,9 @@ pub fn multi_note_crossing_is_not_bucketed<Dsf: DataStoreFactory>(
 ) {
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -9780,13 +15099,9 @@ pub fn canonical_crossing_prefers_single_note<Dsf: DataStoreFactory>(
 ) {
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -9909,13 +15224,9 @@ pub fn canonical_crossing_abandoned_without_anchor_checkpoint<Dsf, TC>(
 {
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -10034,13 +15345,9 @@ pub fn self_migration_keeps_spending_orchard<Dsf: DataStoreFactory>(
 ) {
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
     let activation = BlockHeight::from_u32(100_000);
-    let network = LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    };
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order");
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -10201,7 +15508,10 @@ pub fn create_to_address_respects_recipient_expiry<T: ShieldedPoolTester>(
             #[cfg(feature = "orchard")]
             default_addr.orchard().copied(),
             default_addr.sapling().copied(),
-            default_addr.transparent().copied(),
+            default_addr
+                .transparent()
+                .and_then(TransparentReceiver::legacy)
+                .copied(),
             expiry_height,
             expiry_time,
         )
@@ -10401,19 +15711,20 @@ pub fn create_to_address_respects_recipient_expiry<T: ShieldedPoolTester>(
 const NU7_ACTIVATION_OFFSET: u32 = 10;
 
 /// Returns a test network on which every upgrade through NU6.3 activates at Sapling activation,
-/// and NU7 activates [`NU7_ACTIVATION_OFFSET`] blocks later.
-fn nu7_activating_network() -> LocalNetwork {
+/// and NU7 activates [`NU7_ACTIVATION_OFFSET`] blocks later. On a regtest network the fee
+/// reduction of [ZIP 2009] takes effect at the NU7 activation height.
+///
+/// [ZIP 2009]: https://zips.z.cash/zip-2009
+pub(crate) fn nu7_activating_network() -> LocalNetwork {
     let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .sapling
+        .activation_height(NetworkUpgrade::Sapling)
         .expect("the default test network activates Sapling");
-    LocalNetwork {
-        nu6: Some(activation),
-        nu6_1: Some(activation),
-        nu6_2: Some(activation),
-        nu6_3: Some(activation),
-        nu7: Some(activation + NU7_ACTIVATION_OFFSET),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .and_then(|network| {
+            network.activating_through(NetworkUpgrade::Nu7, activation + NU7_ACTIVATION_OFFSET)
+        })
+        .expect("the activation heights are in activation order")
 }
 
 /// Builds a wallet on [`nu7_activating_network`] that holds two spendable notes, with its chain
@@ -10524,4 +15835,394 @@ pub fn create_pczt_uses_nu7_default_expiry<T: ShieldedPoolTester, Dsf>(
 
         st.add_empty_blocks(1);
     }
+}
+
+/// A proposal's fee is the ZIP 317 fee in effect at its target height, and the transaction built
+/// from it pays that fee even when the chain crosses the fee reduction height of [ZIP 2009]
+/// between proposal and build; a proposal made from that height onward pays the reduced fee.
+///
+/// [ZIP 2009]: https://zips.z.cash/zip-2009
+pub fn proposal_fee_is_fixed_at_its_target_height_across_fee_reduction<T: ShieldedPoolTester>(
+    dsf: impl DataStoreFactory,
+    cache: impl TestCache,
+) {
+    let (mut st, nu7_activation) = nu7_default_expiry_scenario::<T, _, _>(dsf, cache);
+    // On a regtest network the fee reduction takes effect at NU7 activation.
+    let reduction_height = nu7_activation;
+    let recipient = T::fvk_default_address(&T::sk_to_fvk(&T::sk(&[0xf5; 32])));
+    let payment_value = Zatoshis::const_from_u64(20_000);
+
+    // Proposed with the block before the reduction as its target: a whole number of the marginal
+    // fees in effect there. The number of logical actions charged depends on the pool's bundle
+    // shape, so it is read from this proposal; the proposal made after the reduction below has
+    // the same shape (one input, the payment and change).
+    let proposal = st.propose_transfer_to(&recipient, payment_value);
+    let target_height = BlockHeight::from(proposal.min_target_height());
+    assert_eq!(target_height, reduction_height - 1);
+    let pre_reduction_fee = proposal.steps().first().balance().fee_required();
+    let logical_actions =
+        u64::from(pre_reduction_fee) / u64::from(marginal_fee(st.network(), target_height));
+    assert_eq!(
+        (marginal_fee(st.network(), target_height) * logical_actions).unwrap(),
+        pre_reduction_fee
+    );
+
+    // The chain crosses the reduction height before the proposal is built. The built transaction
+    // pays the fee the proposal was priced at, not the fee in effect at the new tip.
+    let tip = st.add_empty_blocks(2);
+    assert!(tip >= reduction_height);
+    let txids = st.create_proposed_expecting(&proposal, 1);
+    let tx = st
+        .get_tx_from_history(txids[0])
+        .unwrap()
+        .expect("the built transaction is in the history");
+    assert_eq!(tx.fee_paid(), Some(pre_reduction_fee));
+
+    // A proposal of the same shape made from the reduction height onward charges the same
+    // logical actions at the reduced marginal fee.
+    let proposal = st.propose_transfer_to(&recipient, payment_value);
+    let target_height = BlockHeight::from(proposal.min_target_height());
+    assert!(target_height >= reduction_height);
+    let reduced_fee = proposal.steps().first().balance().fee_required();
+    assert_eq!(
+        reduced_fee,
+        (marginal_fee(st.network(), target_height) * logical_actions).unwrap()
+    );
+    assert!(reduced_fee < pre_reduction_fee);
+}
+
+/// The wallet classifies a note as uneconomic by the ZIP 317 marginal fee in effect at the target
+/// height: a note worth the marginal fee before the fee reduction height of [ZIP 2009] is reported
+/// as uneconomic and left out of selection and proposals while the target height is below that
+/// height, and is spendable and selected from it.
+///
+/// [ZIP 2009]: https://zips.z.cash/zip-2009
+pub fn dust_threshold_follows_marginal_fee_at_target_height<T, Dsf>(dsf: Dsf, cache: impl TestCache)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+{
+    let network = nu7_activating_network();
+    // On a regtest network the fee reduction takes effect at NU7 activation.
+    let reduction_height = network
+        .activation_height(NetworkUpgrade::Nu7)
+        .expect("the test network activates NU7");
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(dsf)
+            .with_block_cache(cache)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<T>();
+    let account_id = st.get_account().id();
+    let recipient = T::fvk_default_address(&T::sk_to_fvk(&T::sk(&[0xf5; 32])));
+    let policy = ConfirmationsPolicy::MIN;
+
+    // A note worth one coin, then a note worth exactly the marginal fee before the reduction: at
+    // the threshold there, and above the reduced one. It is received second, so that accumulation
+    // draws on the large note first and reaches it only when the large note does not suffice.
+    let large_value = Zatoshis::const_from_u64(COIN);
+    let small_value = marginal_fee(st.network(), reduction_height - 1);
+    assert!(small_value > marginal_fee(st.network(), reduction_height));
+    st.add_notes_checking_balance([[large_value], [small_value]]);
+
+    // The summary buckets and both selection paths (every spendable note, and accumulation
+    // towards a value) at the target height of a transaction built at the current tip.
+    macro_rules! assert_classified {
+        ($uneconomic:expr, $spendable:expr) => {{
+            let tip = st
+                .wallet()
+                .chain_height()
+                .unwrap()
+                .expect("the chain tip is known");
+            let target_height = TargetHeight::from(tip + 1);
+            let balance = st
+                .get_account_balance(policy)
+                .expect("the wallet has scanned blocks");
+            assert_eq!(balance.uneconomic_value(), $uneconomic);
+            assert_eq!(balance.spendable_value(), $spendable);
+            for target_value in [
+                TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
+                TargetValue::AtLeast(Zatoshis::const_from_u64(MAX_MONEY)),
+            ] {
+                let selected = T::select_spendable_notes(
+                    &st,
+                    account_id,
+                    target_value,
+                    target_height,
+                    policy,
+                    &[],
+                )
+                .unwrap()
+                .iter()
+                .map(|note| T::note_value(note.note()))
+                .try_fold(Zatoshis::ZERO, |sum, value| sum + value)
+                .expect("the selected value is in range");
+                assert_eq!(
+                    selected, $spendable,
+                    "{target_value:?} at {target_height:?}"
+                );
+            }
+        }};
+    }
+
+    // Advance the tip to two blocks below the reduction, so that the next transaction targets the
+    // block before it.
+    let tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("the chain tip is known");
+    let blocks_to_add = u32::from(reduction_height) - 2 - u32::from(tip);
+    let tip =
+        st.add_empty_blocks(usize::try_from(blocks_to_add).expect("block count fits in a usize"));
+    assert_eq!(tip, reduction_height - 2);
+
+    // Below the reduction, the small note is uneconomic: a payment of the large note's whole
+    // value, whose fee only the small note could cover, cannot be funded.
+    assert_classified!(small_value, large_value);
+    assert_matches!(
+        st.propose_standard_transfer::<Infallible>(
+            account_id,
+            StandardFeeRule::Zip317,
+            policy,
+            &recipient,
+            large_value,
+            None,
+            None,
+            T::SHIELDED_PROTOCOL,
+        ),
+        Err(Error::InsufficientFunds { available, .. }) if available == large_value
+    );
+
+    // From the reduction height, the small note is spendable, and that payment spends both notes.
+    st.add_empty_blocks(1);
+    assert_classified!(Zatoshis::ZERO, (large_value + small_value).unwrap());
+    let proposal = st.propose_transfer_to(&recipient, large_value);
+    assert_eq!(
+        BlockHeight::from(proposal.min_target_height()),
+        reduction_height
+    );
+    let mut input_values = proposal
+        .steps()
+        .first()
+        .shielded_inputs()
+        .expect("the payment is funded from shielded notes")
+        .notes()
+        .iter()
+        .map(|note| note.note().value())
+        .collect::<Vec<_>>();
+    input_values.sort();
+    assert_eq!(input_values, vec![small_value, large_value]);
+}
+
+/// A canonical ZIP 318 crossing pays the canonical fee in effect at its target height
+/// ([`fees::canonical_crossing_fee`]): the fee before the fee reduction height of [ZIP 2009]
+/// when it targets the block before it, even if built after the chain has crossed it, and the
+/// reduced fee from it.
+///
+/// [ZIP 2009]: https://zips.z.cash/zip-2009
+#[cfg(feature = "orchard")]
+pub fn canonical_crossing_fee_follows_marginal_fee_at_target_height<Dsf: DataStoreFactory>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) {
+    // A short grid, so the test need not mine 144 blocks to cross a boundary.
+    let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
+    /// One block per Orchard funding note.
+    const FUNDING_BLOCKS: u32 = 2;
+    let nu5_activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Nu5)
+        .expect("the default test network activates NU5");
+    let ironwood_activation = nu5_activation + FUNDING_BLOCKS;
+    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_2, nu5_activation)
+        .and_then(|network| network.activating_through(NetworkUpgrade::Nu6_3, ironwood_activation))
+        .expect("the activation heights are in activation order");
+
+    // The Orchard funding notes are received from NU5 activation until NU6.2, before NU6.3
+    // activates Ironwood, and the tip is then set well past the next grid boundary and deliberately OFF a boundary, as in
+    // `canonical_crossing_is_bucketed_and_unpadded`, so that a bucketed anchor exists. The grid
+    // is uniform below the fee reduction height, so it can be computed before that height is
+    // chosen: two blocks above this tip, so that the first proposal targets the block before it.
+    // On a regtest network the fee reduction height is the NU7 activation height.
+    let interval_blocks = interval.block_count().get();
+    let pre_reduction_tip = anchor_grid(&ironwood_active_network, interval)
+        .boundary_at_or_above(ironwood_activation)
+        + (3 * interval_blocks + 5);
+    let reduction_height = pre_reduction_tip + 2;
+    let network = ironwood_active_network
+        .activating_through(NetworkUpgrade::Nu7, reduction_height)
+        .expect("NU7 activates above the NU6.3 activation height");
+
+    let mut st = TestDsl::from(
+        TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(ds_factory)
+            .with_block_cache(cache)
+            .with_anchor_retention_interval(interval)
+            .with_account_from_sapling_activation(BlockHash([0; 32])),
+    )
+    .build::<OrchardPoolTester>();
+
+    let account = st.test_account().cloned().unwrap();
+    let fvk = OrchardPoolTester::test_account_fvk(&st);
+    let recipient = OrchardPoolTester::fvk_default_address(&fvk).to_zcash_address(st.network());
+    let zip318 = st.wallet().pool_migration_params(st.network());
+
+    let pre_reduction_fee = fees::canonical_crossing_fee(st.network(), reduction_height - 1)
+        .expect("the canonical shape is a valid input to the ZIP 317 rule");
+    let reduced_fee = fees::canonical_crossing_fee(st.network(), reduction_height)
+        .expect("the canonical shape is a valid input to the ZIP 317 rule");
+    assert!(reduced_fee < pre_reduction_fee);
+
+    // Two notes comfortably larger than a canonical denomination plus fees, one per crossing.
+    let note_value = Zatoshis::const_from_u64(10_000_000);
+    let funded = st.add_notes_checking_balance([[note_value], [note_value]]);
+    assert_eq!(funded.first_block_height(), Some(nu5_activation));
+    let funded_height = funded.block_height().expect("blocks were added");
+    assert!(funded_height < ironwood_activation);
+
+    // Fillers pay a non-wallet key, so each block adds a commitment (and thus a checkpoint)
+    // without changing the wallet's spendable set.
+    let not_our_fvk = OrchardPoolTester::sk_to_fvk(&OrchardPoolTester::sk(&[0xf5; 32]));
+    let filler_count = u32::from(pre_reduction_tip) - u32::from(funded_height);
+    for _ in 0..filler_count {
+        st.generate_next_block(
+            &not_our_fvk,
+            AddressType::DefaultExternal,
+            Zatoshis::const_from_u64(10_000),
+        );
+    }
+    st.scan_cached_blocks(funded_height + 1, filler_count as usize);
+    assert_eq!(st.wallet().chain_height().unwrap(), Some(pre_reduction_tip));
+
+    let input_selector = GreedyInputSelector::new();
+    let change_strategy =
+        single_output_change_strategy(StandardFeeRule::Zip317, None, ShieldedPool::Orchard);
+    let propose = |st: &mut TestState<_, _, _>| {
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            recipient.clone(),
+            MAX_RESIDUAL_VALUE,
+        )])
+        .unwrap();
+        st.propose_transfer(
+            account.id(),
+            &input_selector,
+            &change_strategy,
+            request,
+            ConfirmationsPolicy::MIN,
+        )
+        .expect("the wallet can fund this")
+    };
+    // The proposal is canonical at `$fee`, and the transaction built from it keeps the single
+    // unpadded Ironwood action of the canonical shape and pays `$fee`.
+    macro_rules! assert_canonical_built {
+        ($proposal:expr, $fee:expr) => {{
+            assert_eq!($proposal.steps().len(), 1);
+            let step = $proposal.steps().first();
+            assert_eq!(step.balance().fee_required(), $fee);
+            assert!(
+                step.is_canonical_crossing(&zip318, $fee),
+                "the payment must be recognized as a canonical crossing"
+            );
+            let txids = st.create_proposed_expecting(&$proposal, 1);
+            let built = st
+                .wallet()
+                .get_transaction(txids[0])
+                .unwrap()
+                .expect("the transaction was stored");
+            assert_eq!(
+                built
+                    .ironwood_bundle()
+                    .expect("a crossing carries an Ironwood bundle")
+                    .actions()
+                    .len(),
+                1,
+                "the BUILT Ironwood bundle must have the single action of the canonical shape"
+            );
+            let tx = st.get_tx_from_history(txids[0]).unwrap().unwrap();
+            assert_eq!(tx.fee_paid(), Some($fee));
+        }};
+    }
+
+    // Targeting the block before the reduction: the canonical fee in effect there, kept by the
+    // transaction built after the chain has crossed the reduction height.
+    let pre_reduction_proposal = propose(&mut st);
+    assert_eq!(
+        BlockHeight::from(pre_reduction_proposal.min_target_height()),
+        reduction_height - 1
+    );
+    let tip = st.add_empty_blocks(2);
+    assert_eq!(tip, reduction_height);
+    assert_canonical_built!(pre_reduction_proposal, pre_reduction_fee);
+
+    // Targeting a height from the reduction onward: the reduced canonical fee.
+    let reduced_proposal = propose(&mut st);
+    assert!(BlockHeight::from(reduced_proposal.min_target_height()) >= reduction_height);
+    assert_canonical_built!(reduced_proposal, reduced_fee);
+}
+
+/// A block downloaded for a height the wallet has already scanned, carrying a different hash,
+/// is a chain reorg. Scanning must report it as a continuity error before any wallet state is
+/// written, so that the sync loop rewinds, rather than surface it from the storage layer as a
+/// conflict the loop cannot classify.
+pub fn reorg_below_scanned_height_is_a_continuity_error<T, Dsf>(
+    ds_factory: Dsf,
+    cache: impl TestCache,
+) where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+{
+    use crate::data_api::chain::error::Error as ChainError;
+
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let (note_height, _, _) =
+        st.add_a_single_note_checking_balance(Zatoshis::const_from_u64(500_000));
+    let not_our_key = T::sk_to_fvk(&T::sk(&[0xf5; 32]));
+    let filler_value = Zatoshis::const_from_u64(1000);
+
+    const SCANNED_BLOCKS: u32 = 10;
+    for _ in 0..SCANNED_BLOCKS {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    st.scan_cached_blocks(note_height + 1, SCANNED_BLOCKS as usize);
+    let scanned_tip = st
+        .wallet()
+        .chain_height()
+        .unwrap()
+        .expect("chain tip is known");
+
+    // Replace the three blocks above the fork with different ones, leaving the wallet's rows
+    // for those heights in place.
+    const REORG_DEPTH: u32 = 3;
+    let fork_height = scanned_tip - REORG_DEPTH;
+    st.truncate_cache_to_height(fork_height);
+    for _ in 0..REORG_DEPTH {
+        st.generate_next_block(&not_our_key, AddressType::DefaultExternal, filler_value);
+    }
+    let stored_hash = st
+        .wallet()
+        .block_metadata(fork_height + 1)
+        .unwrap()
+        .expect("the block above the fork was scanned")
+        .block_hash();
+
+    let result = st.try_scan_cached_blocks(fork_height + 1, REORG_DEPTH as usize);
+    assert_matches!(
+        result,
+        Err(ChainError::Scan(ref err)) if err.is_continuity_error() && err.at_height() == fork_height + 1
+    );
+
+    // Nothing was written: the recorded tip and the stored block are as before.
+    assert_eq!(st.wallet().chain_height().unwrap(), Some(scanned_tip));
+    assert_eq!(
+        st.wallet()
+            .block_metadata(fork_height + 1)
+            .unwrap()
+            .map(|meta| meta.block_hash()),
+        Some(stored_hash),
+    );
 }

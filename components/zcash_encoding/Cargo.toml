@@ -1,12 +1,11 @@
 [package]
 name = "zcash_encoding"
 description = "Binary encodings used throughout the Zcash ecosystem."
-version = "0.5.0"
+version = "0.6.0"
 authors = [
     "Jack Grigg <jack@electriccoin.co>",
     "Kris Nuttycombe <kris@electriccoin.co>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true
@@ -21,6 +20,7 @@ hex.workspace = true
 nonempty.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
 
 [features]
@@ -32,6 +32,10 @@ test-dependencies = []
 
 [lib]
 bench = false
+
+[[bench]]
+name = "byte_vector"
+harness = false
 
 [lints]
 workspace = true

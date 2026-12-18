@@ -26,8 +26,12 @@ use zip32::Scope;
 use crate::{AccountRef, AccountUuid, AddressRef, ReceivedNoteId, TxRef, error::SqliteClientError};
 
 use super::{
-    KeyScope, common::UnspentNoteMeta, get_account, get_account_ref, memo_repr, upsert_address,
+    KeyScope, common::UnspentNoteMeta, get_account, get_account_ref, memo_repr,
+    upsert_address_and_reconcile,
 };
+
+#[cfg(feature = "transparent-inputs")]
+use crate::GapLimits;
 
 pub(crate) fn to_received_note<P: consensus::Parameters>(
     params: &P,
@@ -326,6 +330,7 @@ pub(crate) fn ensure_address<
     params: &P,
     output: &T,
     exposure_height: Option<BlockHeight>,
+    #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
 ) -> Result<Option<AddressRef>, SqliteClientError> {
     if output.recipient_key_scope() != Some(Scope::Internal) {
         let account = get_account(conn, params, output.account_id())?
@@ -345,7 +350,7 @@ pub(crate) fn ensure_address<
             .uivk()
             .address(diversifier_index, UnifiedAddressRequest::ALLOW_ALL)?;
 
-        upsert_address(
+        upsert_address_and_reconcile(
             conn,
             params,
             account.internal_id(),
@@ -353,6 +358,8 @@ pub(crate) fn ensure_address<
             &ua,
             exposure_height,
             false,
+            #[cfg(feature = "transparent-inputs")]
+            gap_limits,
         )
         .map(Some)
     } else {
@@ -377,9 +384,17 @@ pub(crate) fn put_received_note<
     tx_ref: TxRef,
     target_or_mined_height: Option<BlockHeight>,
     spent_in: Option<TxRef>,
+    #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
 ) -> Result<AccountRef, SqliteClientError> {
     let account_id = get_account_ref(conn, output.account_id())?;
-    let address_id = ensure_address(conn, params, output, target_or_mined_height)?;
+    let address_id = ensure_address(
+        conn,
+        params,
+        output,
+        target_or_mined_height,
+        #[cfg(feature = "transparent-inputs")]
+        gap_limits,
+    )?;
     let mut stmt_upsert_received_note = conn.prepare_cached(
         "INSERT INTO sapling_received_notes (
             transaction_id, output_index, account_id, address_id,
@@ -459,8 +474,15 @@ pub(crate) mod tests {
 
     use crate::testing;
 
+    #[cfg(feature = "transparent-inputs")]
+    use proptest::test_runner::Config as ProptestConfig;
     #[cfg(feature = "orchard")]
     use zcash_client_backend::data_api::testing::orchard::OrchardPoolTester;
+
+    #[test]
+    fn received_outputs_exclude_outputs_to_outside_recipients() {
+        testing::pool::received_outputs_exclude_outputs_to_outside_recipients::<SaplingPoolTester>()
+    }
 
     #[test]
     fn send_single_step_proposed_transfer() {
@@ -475,6 +497,18 @@ pub(crate) mod tests {
     #[test]
     fn create_proposed_transactions_uses_nu7_default_expiry() {
         testing::pool::create_proposed_transactions_uses_nu7_default_expiry::<SaplingPoolTester>()
+    }
+
+    #[test]
+    fn proposal_fee_is_fixed_at_its_target_height_across_fee_reduction() {
+        testing::pool::proposal_fee_is_fixed_at_its_target_height_across_fee_reduction::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    fn dust_threshold_follows_marginal_fee_at_target_height() {
+        testing::pool::dust_threshold_follows_marginal_fee_at_target_height::<SaplingPoolTester>()
     }
 
     #[test]
@@ -603,6 +637,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn expired_shielded_funded_tex_transfer_releases_its_ephemeral_address() {
+        testing::pool::expired_shielded_funded_tex_transfer_releases_its_ephemeral_address::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address() {
+        testing::pool::absence_observed_on_a_discarded_chain_does_not_release_an_ephemeral_address::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
     fn spend_all_funds_single_step_proposed_transfer() {
         testing::pool::spend_all_funds_single_step_proposed_transfer::<SaplingPoolTester>()
     }
@@ -684,6 +734,185 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_sapling() {
+        testing::pool::shield_transparent_to_pool::<SaplingPoolTester>(
+            zcash_protocol::ShieldedPool::Sapling,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_orchard() {
+        testing::pool::shield_transparent_to_pool::<SaplingPoolTester>(
+            zcash_protocol::ShieldedPool::Orchard,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_ironwood() {
+        testing::pool::shield_transparent_to_pool::<SaplingPoolTester>(
+            zcash_protocol::ShieldedPool::Ironwood,
+        )
+    }
+
+    #[test]
+    #[cfg(all(feature = "pczt-tests", feature = "transparent-inputs"))]
+    fn shield_transparent_to_sapling_via_pczt() {
+        testing::pool::shield_transparent_to_pool_via_pczt::<SaplingPoolTester>(
+            zcash_protocol::ShieldedPool::Sapling,
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_with_custom_fee_rule() {
+        testing::pool::shield_transparent_to_pool_with_custom_fee_rule::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_ignores_fee_rule_dust() {
+        testing::pool::shield_transparent_to_pool_ignores_fee_rule_dust::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_refuses_uneconomic_note() {
+        testing::pool::shield_transparent_to_pool_refuses_uneconomic_note::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_everything_reports_unselectable_funds() {
+        testing::pool::shield_transparent_to_pool_everything_reports_unselectable_funds::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_consolidates_source_addresses() {
+        testing::pool::shield_transparent_to_pool_consolidates_source_addresses::<SaplingPoolTester>(
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_threshold_and_dust() {
+        testing::pool::shield_transparent_to_pool_threshold_and_dust::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_counts_locked_and_unconfirmed() {
+        testing::pool::shield_transparent_to_pool_counts_locked_and_unconfirmed::<SaplingPoolTester>(
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_input_cap() {
+        testing::pool::shield_transparent_to_pool_input_cap::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_rejects_foreign_source() {
+        testing::pool::shield_transparent_to_pool_rejects_foreign_source::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_pool_follows_ironwood_activation() {
+        testing::pool::shield_transparent_to_pool_follows_ironwood_activation::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(all(feature = "transparent-inputs", feature = "orchard"))]
+    fn shield_transparent_to_pool_follows_nu5_activation() {
+        zcash_client_backend::data_api::testing::pool::shield_transparent_to_pool_follows_nu5_activation(
+            crate::testing::db::TestDbFactory::default,
+            crate::testing::BlockCache::new,
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_follows_nu8_activation() {
+        testing::pool::shield_transparent_to_pool_follows_nu8_activation()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_drains_input_cap_across_addresses() {
+        testing::pool::shield_transparent_to_pool_drains_input_cap_across_addresses::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_sums_funds_left_across_addresses() {
+        testing::pool::shield_transparent_to_pool_sums_funds_left_across_addresses::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_one_address_per_transaction() {
+        testing::pool::shield_transparent_to_pool_one_address_per_transaction::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_from_internal_and_ephemeral_addresses() {
+        testing::pool::shield_transparent_to_pool_from_internal_and_ephemeral_addresses::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_reads_source_list_as_set() {
+        testing::pool::shield_transparent_to_pool_reads_source_list_as_set::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_matches_model() {
+        // The model concerns the transparent inputs, so the full run of cases uses the pool that
+        // every feature set supports.
+        testing::pool::shield_transparent_to_pool_matches_model::<SaplingPoolTester>(
+            ProptestConfig::default(),
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_counts_immature_coinbase() {
+        testing::pool::shield_transparent_to_pool_counts_immature_coinbase::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_checks_everything_against_spent_inputs() {
+        testing::pool::shield_transparent_to_pool_checks_everything_against_spent_inputs::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
+    #[cfg(feature = "transparent-inputs")]
+    fn shield_transparent_to_pool_checks_inputs_selected_after_read() {
+        testing::pool::shield_transparent_to_pool_checks_inputs_selected_after_read::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
     fn birthday_in_anchor_shard() {
         testing::pool::birthday_in_anchor_shard::<SaplingPoolTester>()
     }
@@ -702,6 +931,22 @@ pub(crate) mod tests {
     #[test]
     fn empty_boundary_blocks_are_checkpointed_and_retained() {
         testing::pool::empty_boundary_blocks_are_checkpointed_and_retained::<SaplingPoolTester>()
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn retained_boundaries_below_window_are_usable_anchors_forward() {
+        testing::pool::retained_boundaries_below_window_are_usable_anchors::<SaplingPoolTester>(
+            zcash_client_backend::data_api::testing::pool::BoundaryScanOrder::Forward,
+        )
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn retained_boundaries_below_window_are_usable_anchors_tip_first() {
+        testing::pool::retained_boundaries_below_window_are_usable_anchors::<SaplingPoolTester>(
+            zcash_client_backend::data_api::testing::pool::BoundaryScanOrder::TipFirst,
+        )
     }
 
     #[test]

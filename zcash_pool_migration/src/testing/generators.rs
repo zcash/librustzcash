@@ -17,8 +17,8 @@ use zcash_protocol::value::testing::arb_zatoshis;
 
 use crate::denomination::DenominationPlan;
 use crate::engine::{
-    MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
-    MigrationTxKind, MigrationTxState,
+    BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
+    MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
 use crate::preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan};
 use crate::satisfiability::{ReplanThreshold, UnsatisfiableKind};
@@ -139,6 +139,7 @@ pub fn arb_migration_tx_kind() -> impl Strategy<Value = MigrationTxKind> {
 /// and height payloads).
 pub fn arb_migration_tx_state() -> impl Strategy<Value = MigrationTxState> {
     prop_oneof![
+        Just(MigrationTxState::Planned),
         Just(MigrationTxState::AwaitingSignature),
         Just(MigrationTxState::Signed),
         Just(MigrationTxState::Proved),
@@ -178,8 +179,12 @@ pub fn arb_lock_owner() -> impl Strategy<Value = Option<MigrationLockOwner>> {
 pub fn arb_state_and_spend_nullifiers() -> impl Strategy<Value = (MigrationTxState, Vec<[u8; 32]>)>
 {
     arb_migration_tx_state().prop_flat_map(|state| {
-        let admits_empty = matches!(state, MigrationTxState::Mined { .. });
-        let count = if admits_empty { 0..3usize } else { 1..3usize };
+        // An unbuilt transaction has no PCZT to extract nullifiers from, so its cache is empty.
+        let count = match state {
+            MigrationTxState::Planned => 0..1usize,
+            MigrationTxState::Mined { .. } => 0..3usize,
+            _ => 1..3usize,
+        };
         (
             Just(state),
             prop::collection::vec(prop::array::uniform32(any::<u8>()), count),
@@ -235,7 +240,9 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
         arb_state_and_spend_nullifiers(),
         arb_lock_owner(),
         arb_unsatisfiability_mark(),
-        arb_broadcast_failure(),
+        // Paired only because `proptest` implements `Strategy` for tuples of at most twelve
+        // elements; the two are drawn independently.
+        (arb_broadcast_failure(), prop::option::of(arb_zatoshis())),
     )
         .prop_map(
             |(
@@ -250,7 +257,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                 (drawn_state, spend_nullifiers),
                 lock_owner,
                 unsatisfiable,
-                broadcast_failure_at,
+                (broadcast_failure_at, orchard_change),
             )| {
                 // A lifecycle state that carries a txid carries THIS transaction's: the row's id
                 // and the copy the state holds are one value, written to one column, so a store is
@@ -263,21 +270,26 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                     }
                     other => other,
                 };
+                // Only a built state carries the artifact, so the pair is consistent by construction.
+                let built = state
+                    .is_built()
+                    .then(|| BuiltTransaction::from_parts(pczt, txid));
                 MigrationTransaction::from_parts(
                     id,
                     kind,
-                    pczt,
+                    built,
                     depends_on,
                     scheduled_height,
                     expiry_height,
                     anchor_boundary,
-                    txid,
                     state,
                     lock_owner,
                     unsatisfiable,
                     spend_nullifiers,
                     broadcast_failure_at,
+                    orchard_change,
                 )
+                .expect("the artifact is drawn to match the state")
             },
         )
 }
@@ -331,18 +343,19 @@ pub fn arb_migration_state() -> impl Strategy<Value = MigrationState> {
                         MigrationTransaction::from_parts(
                             MigrationTransferId::new(i as u32),
                             tx.kind(),
-                            tx.pczt().clone(),
+                            tx.built().cloned(),
                             tx.depends_on().clone(),
                             tx.scheduled_height(),
                             tx.expiry_height(),
                             tx.anchor_boundary(),
-                            tx.txid(),
                             tx.state(),
                             tx.lock_owner(),
                             tx.unsatisfiable(),
                             tx.spend_nullifiers().clone(),
                             tx.broadcast_failure_at(),
+                            tx.orchard_change(),
                         )
+                        .expect("re-keying keeps the artifact consistent with the state")
                     })
                     .collect();
                 MigrationState::from_parts(

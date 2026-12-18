@@ -10,6 +10,7 @@
 use orchard::keys::SpendAuthorizingKey;
 use pczt::roles::signer::{Error as SignerError, Signer};
 use rand_core::{CryptoRng, Rng};
+use zcash_protocol::consensus::NetworkType;
 
 use super::BuildError;
 
@@ -17,19 +18,21 @@ use super::BuildError;
 /// signed (still unproven) PCZT. Spends the key does not own are left unsigned: the builder's
 /// fabricated zero-valued dummy spends, and any real spend belonging to another account.
 ///
-/// `rng` provides the randomness for the signatures.
+/// `rng` provides the randomness for the signatures. `network` is the network of `ask`.
 ///
 /// # Errors
 ///
-/// Returns [`BuildError::Build`] if the signer cannot be initialized, or if a spend fails to sign
-/// for a reason other than the spend not being authorized by `ask`.
+/// Returns [`BuildError::Build`] if the signer cannot be initialized, which includes a PCZT
+/// for another network than `network`, or if a spend fails to sign for a reason other than
+/// the spend not being authorized by `ask`.
 pub fn sign_pczt<R: Rng + CryptoRng>(
     mut rng: R,
     pczt: pczt::Pczt,
+    network: NetworkType,
     ask: &SpendAuthorizingKey,
 ) -> Result<pczt::Pczt, BuildError> {
     let mut signer =
-        Signer::new(pczt).map_err(|e| BuildError::Build(format!("signer init: {e:?}")))?;
+        Signer::new(pczt, network).map_err(|e| BuildError::Build(format!("signer init: {e:?}")))?;
     for index in 0.. {
         match signer.sign_orchard(&mut rng, index, ask) {
             Ok(()) => {}
@@ -46,12 +49,15 @@ pub fn sign_pczt<R: Rng + CryptoRng>(
 
 #[cfg(test)]
 mod tests {
+    // Network-less planner arithmetic at the pre-Revision-2 marginal fee.
+    #![allow(deprecated)]
+
     use super::*;
     use orchard::keys::FullViewingKey;
     use proptest::prelude::*;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
-    use zcash_protocol::value::COIN;
+    use zcash_protocol::{consensus::Parameters as _, value::COIN};
 
     use crate::build::build_prep_tx;
     use crate::build::test_util::{
@@ -112,7 +118,8 @@ mod tests {
             // each comparison builds a fresh (identical) unsigned PCZT.
             let unsigned = build_prep(&fvk, note_seed).serialize().expect("serialize");
 
-            let signed = sign_pczt(ChaCha8Rng::seed_from_u64(note_seed), build_prep(&fvk, note_seed), &ask)
+            let network = regtest_network(true).network_type();
+            let signed = sign_pczt(ChaCha8Rng::seed_from_u64(note_seed), build_prep(&fvk, note_seed), network, &ask)
                 .expect("signing the account's own spend")
                 .serialize()
                 .expect("serialize");
@@ -120,7 +127,7 @@ mod tests {
 
             // A foreign key authorizes nothing: the real spend is skipped as a key mismatch.
             let foreign_ask = SpendAuthorizingKey::from(&spending_key(account_seed ^ 0x5a5a_5a5a));
-            let untouched = sign_pczt(ChaCha8Rng::seed_from_u64(note_seed), build_prep(&fvk, note_seed), &foreign_ask)
+            let untouched = sign_pczt(ChaCha8Rng::seed_from_u64(note_seed), build_prep(&fvk, note_seed), network, &foreign_ask)
                 .expect("a foreign key signs nothing")
                 .serialize()
                 .expect("serialize");

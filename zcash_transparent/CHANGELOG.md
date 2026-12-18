@@ -10,26 +10,282 @@ workspace.
 
 ## [Unreleased]
 
-## [0.11.0-keystone.0] - 2026-11-10
+## [0.13.1] - 2026-12-16
 
-This is a backport release to enable downstream users that cannot yet
-upgrade from `secp256k1 0.29` to adapt to NU7 and otherwise take advantage of
-features supported by `zcash_transparent 0.11.0`.
+### Added
+- `zcash_transparent::builder::PqSigner::held_keys`
+- `zcash_transparent::bundle::pq`:
+  - `SpendBody`
+  - `threshold::{ThresholdBody, ThresholdBodyError, NotEnoughSignatures, MAX_KEYS, MIN_KEYS}`
+- `zcash_transparent::pczt`:
+  - `PqInput::{append_signature_by, signature_status, signer_body, spend_body}`
+  - `PqSignatureStatus`
+  - `ParseError::WrongPqBody`
+  - `SpendFinalizerError::{InvalidPqSignature, MissingPqSignatures}`
+  - `VerifyError::{InvalidThresholdBody, PqBodyHasSeveralKeys, UnsortedThresholdKeys}`
+  - `impl core::fmt::Display` and `impl core::error::Error` for `SignerError`,
+    `SpendFinalizerError` and `VerifyError`
+- Behind the `test-dependencies` feature flag:
+  - `zcash_transparent::bundle::pq::testing::arb_input_script_error`
+  - `zcash_transparent::bundle::pq::threshold::testing::{arb_threshold_body, arb_threshold_body_error, threshold_body_in_order}`
 
 ### Changed
-- This release has the following differences from `zcash_transparent 0.11.0`:
-  - It depends on `bip32 =0.6.0-pre.1`, `secp256k1 0.29`, and
-    `zcash_script 0.4`, in place of `bip32 0.6`, `secp256k1 0.33`, and
-    `zcash_script 0.6`.
-  - `zcash_transparent::builder::TransparentSignatureContext` has a lifetime
-    parameter and a `secp256k1::Verification` type parameter, and
-    `zcash_transparent::bundle::Bundle<Unauthorized>::prepare_transparent_signatures`
-    takes a `&secp256k1::Secp256k1<secp256k1::VerifyOnly>` context as its
-    final argument.
-  - `zcash_transparent::pczt::Input::{sign, sign_with_sighash_policy,
-    append_signature, append_signature_with_sighash_policy}` take a
-    `&secp256k1::Secp256k1` context argument after the signing key or
-    signature argument.
+- Migrated to `zcash_script 0.7.1`.
+- `zcash_transparent::bundle::pq::InputScriptError` is now a re-export of
+  `zcash_script::pq::InputScriptError`, which has the same variants.
+- `zcash_transparent::pczt::PqInput`:
+  - `single_key` now returns `VerifyError::PqBodyHasSeveralKeys` for an input whose body is a threshold body. Before, it returned `VerifyError::UnsupportedPqBody`.
+  - `single_key` now returns `VerifyError::InvalidThresholdBody` for an input whose body is a script of the threshold template with an invalid key count, a repeated key or an invalid threshold. Before, it returned `VerifyError::UnsupportedPqBody`.
+  - `append_signature` now returns `SignerError::InvalidInput(VerifyError::PqBodyHasSeveralKeys)` for a threshold body, and `SignerError::InvalidInput(VerifyError::InvalidThresholdBody(_))` for an invalid script of the threshold template. Before, it returned `SignerError::InvalidInput(VerifyError::UnsupportedPqBody)` for both.
+- `zcash_transparent::pczt::Bundle::finalize_pq_spends` now returns
+  `SpendFinalizerError::InvalidPqSignature` for a stored signature that does not verify,
+  and `SpendFinalizerError::MissingPqSignatures` for an input with too few signatures.
+  Each error names the PQ input. Before, the method returned
+  `SpendFinalizerError::InvalidSignature` and `SpendFinalizerError::MissingSignature`.
+- `zcash_transparent::pczt::SignatureStatusError` now prints the `SignerError` of
+  `Unsignable` and the `SpendFinalizerError` of `Unfinalizable` with `Display`
+  instead of `Debug`, and `Error::source` returns them. Before, `source` returned
+  `None` for every variant.
+
+### Fixed
+- `zcash_transparent::sighash::SighashPolicy::permits` now returns `false` for a `SighashType` from `SighashType::from_raw` whose byte is not a ZIP 244 sighash type, instead of panicking (in debug builds) or reading the bit of a defined type (in release builds). `SighashPolicy::permitting` ignores such a type.
+- `zcash_transparent::pczt::Bundle::finalize_pq_spends` now leaves every PQ input
+  unchanged when it returns an error. Before, each PQ input before the failing input
+  had its `input_script` set.
+- `zcash_transparent::pczt::{PqInput::parse, PqOutput::parse}` now return `ParseError::WrongPqBody` when the body is present and the commitment of the coin is not the commitment to the body. They accepted such a coin before.
+## [0.13.0] - 2026-12-14
+
+### Added
+- `zcash_transparent::bundle::pq`, which holds post-quantum (PQ) transparent
+  inputs and outputs. Within it:
+  - `Output::{verify_spend, spend_sigop_count}`, the `verification` module and
+    `bonsai::PublicKey::verify` are behind the `pq-verification` feature flag.
+  - `bonsai::{SigningKey, SigningSecret}` are behind the `pq-signing` feature
+    flag.
+  - The `testing` and `bonsai::testing` modules are behind the
+    `test-dependencies` feature flag.
+- A `pq-verification` feature flag, which enables verification of spends of
+  PQ transparent outputs with the draft Bonsai signature scheme of ZIP 274.
+- A `pq-signing` feature flag, which enables `pq-verification` and a signer
+  for the draft Bonsai signature scheme of ZIP 274.
+- A `multicore` feature flag, which generates high-volume Bonsai keys on every
+  available thread.
+- `zcash_transparent::bundle`:
+  - `Bundle::{from_parts, from_legacy_parts, vin, vout, authorization,
+    pq_inputs, pq_outputs, prevouts, output_values, outputs_with_index, output,
+    input_count, output_count, has_inputs, is_empty, has_pq, pq_output_index,
+    map_authorization_with}`
+  - `Bundle::try_apply_signatures`, for unauthorized transparent bundles.
+  - `OutputRef`
+  - `TxIn::map_script_sig`
+  - `testing::arb_v7_bundle`
+- `zcash_transparent::builder`:
+  - `PqInputInfo`, `PqInputError`, `SingleKeyBody` and
+    `TransparentBuilder::{add_pq_input, pq_inputs}` (behind the
+    `transparent-inputs` feature flag)
+  - `TransparentBuilder::{add_pq_output, pq_outputs, has_pq}`
+  - `PqSigner`, `PqSigningRequest`, `PqSigningOutcome` and `NoPqKeys`
+  - `impl<S: PqSigner + ?Sized> PqSigner for &S` and
+    `impl<S: PqSigner + ?Sized> PqSigner for Box<S>`
+  - `impl From<core::convert::Infallible> for Error`
+- `zcash_transparent::sighash`:
+  - `TransparentSigningContext`
+  - `SignablePqInput` and `SignableTransparentInput`
+  - `SignableInput::{from_inputs, prevout, sequence}`
+- `zcash_transparent::pczt`:
+  - `PqInput`, `PqOutput` and `PqKeyOrigin`
+  - `MIN_PQ_KEY_PATH_ELEMENTS` and `MAX_PQ_KEY_PATH_ELEMENTS`
+  - `Bundle::{signing_context, pq_inputs, pq_outputs, pq_inputs_mut,
+    pq_outputs_mut, parse_with_pq}`
+  - `Input::{try_sign_with_sighash_policy,
+    try_append_signature_with_sighash_policy, try_signature_status}`
+  - `Input::signature_status`, `SignatureStatus` and `SignatureStatusError`
+    (behind the `transparent-inputs` feature flag)
+  - `Input::{partial_signatures_mut, set_sighash_type}` (behind the
+    `test-dependencies` feature flag)
+  - `ParseError::{InvalidPqFormat, InvalidPqScheme}`
+  - `core::fmt::Display` and `core::error::Error` implementations for
+    `ParseError`
+  - `UpdaterError::{UnsupportedPqCoin, WrongPqBody, PqKeyNotInBody,
+    InvalidPqOrigin}`
+  - `TxExtractorError::{MissingPqScriptSig, NullPqPrevout,
+    UnsupportedPqProtocol}`
+  - Behind the `pq-verification` feature flag:
+    - `Bundle::finalize_pq_spends`
+    - `Updater::{update_pq_input_with, update_pq_output_with}`,
+      `PqInputUpdater` and `PqOutputUpdater`
+    - `PqKeyOrigin::check`, `pq_key_in_body`, `supported_pq_coin`,
+      `verify_pq_metadata` and `PqMetadataError`
+    - `VerifyError::{UnsupportedPqCoin, WrongPqBody, MissingPqBody,
+      UnsupportedPqBody}`
+    - `SpendFinalizerError::{InvalidPqDigestCount, InvalidPqBody,
+      InvalidPqInputScript}`
+
+### Changed
+- Migrated to `zcash_script 0.7.0`.
+- MSRV is now 1.91.
+- `zcash_transparent::bundle::Bundle` has separate PQ input and output lists,
+  and its fields are crate-private. Use `Bundle::from_parts` with all four
+  lists, or `Bundle::from_legacy_parts` for legacy-only data. Use the accessors
+  to read fields, and `Bundle::map_authorization_with` to replace the
+  authorization without dropping effects.
+- `zcash_transparent::bundle::EffectsOnly` is a unit marker. It has no type
+  parameter, holds no previous outputs, and no longer implements
+  `sighash::TransparentAuthorizingContext`. Use
+  `sighash::TransparentSigningContext` to supply previous outputs separately.
+  `pczt::Bundle::extract_effects` now returns a `Bundle<EffectsOnly, V>`.
+- `zcash_transparent::sighash::TransparentAuthorizingContext`:
+  - no longer requires `bundle::Authorization`;
+  - replace `input_amounts` and `input_scriptpubkeys` with `spent_outputs`,
+    which borrows each legacy outpoint and its complete previous output, in
+    input order. Implement `spent_pq_outputs` to supply each PQ outpoint and
+    its previous output, in PQ input order; its default supplies none.
+  - Both methods return `impl ExactSizeIterator`, so the trait is no longer
+    dyn-compatible. Replace trait objects with generic parameters or
+    `impl TransparentAuthorizingContext`.
+- `zcash_transparent::builder::Error` is now `#[non_exhaustive]`, and has the
+  new variants `UnsupportedPq`, `UnsupportedPcztPqScheme`,
+  `InputOutpointMismatch`, `PqInputOutpointMismatch`, `InvalidPqSignature` and
+  `PqSignatureCountMismatch`.
+- `zcash_transparent::pczt::{VerifyError, UpdaterError, SpendFinalizerError,
+  TxExtractorError}` are now `#[non_exhaustive]`. Add fallback arms to
+  exhaustive matches.
+- `zcash_transparent::builder::TransparentBuilder::build_for_pczt` now returns
+  `Result<Option<pczt::Bundle<V>>, builder::Error>`. The returned bundle
+  includes the PQ inputs and outputs. The method returns
+  `builder::Error::UnsupportedPcztPqScheme` for a PQ input or a PQ output whose
+  signature scheme is not Bonsai.
+- `zcash_transparent::bundle::Bundle::<builder::Unauthorized<V>, V>::apply_signatures`
+  takes a third argument, `pq_signer: &S` with `S: builder::PqSigner + ?Sized`,
+  and requires `builder::Error: From<S::Error>`. It passes its
+  `calculate_sighash` callback a `sighash::SignableTransparentInput<V>` instead
+  of a `sighash::SignableInput<V>`; a legacy input arrives as
+  `SignableTransparentInput::Legacy`. It signs each PQ input that spends a
+  Bonsai coin through a single-key body, and returns
+  `builder::Error::UnsupportedScript` for any other PQ input. A caller without
+  PQ inputs passes `&builder::NoPqKeys`.
+- `zcash_transparent::bundle::Bundle::<builder::Unauthorized<V>, V>::prepare_transparent_signatures`
+  returns `builder::Error::UnsupportedPq` for a bundle that has PQ inputs.
+- `zcash_transparent::pczt::Unbound<V>` now has
+  `zcash_transparent::address::Script` as its `Authorization::ScriptSig` type,
+  instead of `zcash_script::script::Sig`.
+
+### Fixed
+- `zcash_transparent::builder` rejects inputs that do not match their signing
+  records before calculating signature hashes.
+- `zcash_transparent::pczt::Bundle::{finalize_spends, finalize_spends_with_sighash_policy}`
+  no longer clear the `required_time_lock_time` and `required_height_lock_time`
+  fields of the inputs that they finalize. The transaction extracted from a
+  finalized PCZT now has the lock time that its signatures commit to.
+## [0.12.0] - 2026-11-26
+
+### Added
+- `zcash_transparent::builder::TransparentBuilder::add_script_output`
+
+### Changed
+- `zcash_transparent` no longer enables the following features of its
+  dependencies. A crate that relied on one being enabled through
+  `zcash_transparent` must now enable it directly.
+  - `bip32/secp256k1-ffi`, previously enabled by `transparent-inputs`.
+  - `zcash_script/descriptor`, previously always enabled.
+  - `zcash_protocol/test-dependencies`, previously enabled by
+    `test-dependencies`.
+- `zcash_transparent::pczt::Input::prevout_txid` now returns `&[u8; 32]`
+  instead of `&zcash_protocol::TxId`. Wrap it with
+  `zcash_protocol::TxId::from_bytes` where a `TxId` is needed.
+- The value of a transparent output is now a type parameter `V` instead of
+  `zcash_protocol::value::Zatoshis`. Callers that used `Zatoshis` write it as
+  the parameter, for example `TxOut<Zatoshis>` and `Bundle<A, Zatoshis>`. The
+  following items gained the parameter:
+  - `zcash_transparent::bundle::{TxOut, Bundle, EffectsOnly}`
+  - `zcash_transparent::builder::{TransparentBuilder, TransparentInputInfo,
+    Unauthorized, TransparentSignatureContext}`
+  - `zcash_transparent::sighash::{SignableInput, TransparentAuthorizingContext}`
+  - `zcash_transparent::pczt::{Bundle, Input, Output, Unbound, Updater,
+    InputUpdater, OutputUpdater}`
+- A value type `V` that implements `Copy` and `core::fmt::Debug` can be used
+  with every item in the crate. `zcash_transparent::pczt::{Input, Output}::parse`
+  additionally require `V: TryFrom<u64>`. `zcash_protocol::value::Zatoshis`
+  satisfies all three.
+- `zcash_transparent::bundle::testing::{arb_txout, arb_bundle}` take a strategy
+  for the output value as an argument.
+
+### Removed
+- The transaction wire codecs. Use the functions in
+  `zcash_primitives::transaction::components::transparent` instead:
+  - `zcash_transparent::bundle::OutPoint::{read, write}` are replaced by
+    `read_outpoint` and `write_outpoint`.
+  - `zcash_transparent::bundle::TxIn::<Authorized>::{read, write}` are replaced
+    by `read_txin` and `write_txin`.
+  - `zcash_transparent::bundle::TxOut::{read, write}` are replaced by
+    `read_txout` and `write_txout`.
+  - `zcash_transparent::address::Script::{read, write, serialized_size}` are
+    replaced by `read_script`, `write_script` and `script_serialized_size`.
+- `zcash_transparent::builder::p2sh_input_serialized_len`. Use
+  `zcash_primitives::transaction::fees::transparent::p2sh_input_serialized_len`.
+- `zcash_transparent::builder::TransparentInputInfo::serialized_len`. For fee
+  computation, use
+  `zcash_primitives::transaction::fees::transparent::InputView::serialized_size`.
+  It returns an `InputSize` instead of an `Option<usize>`, with
+  `InputSize::Unknown` in place of `None`. For a P2PKH input it returns the
+  ZIP 317 standard size of 150 bytes, where `serialized_len` returned an upper
+  bound of 149 bytes.
+- `zcash_transparent::zip48`. The module is now
+  `zcash_keys::keys::transparent::zip48`, with the same items. It requires the
+  `transparent-inputs` feature of `zcash_keys`.
+- `zcash_transparent::keys`. Every item is now in
+  `zcash_keys::keys::transparent` under the same name. `AccountPrivKey`,
+  `AccountPubKey`, `IncomingViewingKey`, `ExternalIvk`, `InternalIvk` and
+  `EphemeralIvk` require the `transparent-inputs` feature of `zcash_keys`. The
+  other items require any one of its `orchard`, `sapling` or
+  `transparent-inputs` features.
+- `zcash_transparent::pczt::Bip32Derivation::{extract_bip_44_fields,
+  extract_zip_48_fields}`. Use the free functions
+  `zcash_keys::keys::transparent::{extract_bip_44_fields,
+  extract_zip_48_fields}`, which take the derivation as their first argument.
+  They require any one of the `orchard`, `sapling` or `transparent-inputs`
+  features of `zcash_keys`.
+- Coinbase transaction support. Use `zcash_primitives::transaction::coinbase`:
+  - `zcash_transparent::coinbase` (the module, its constants and `Error`) is
+    now `zcash_primitives::transaction::coinbase`.
+  - `zcash_transparent::builder::Coinbase` is now
+    `zcash_primitives::transaction::coinbase::Coinbase`.
+  - `zcash_transparent::bundle::TxIn::<Coinbase>::coinbase` is replaced by
+    `zcash_primitives::transaction::coinbase::coinbase_input`.
+  - `zcash_transparent::builder::TransparentBuilder::build_coinbase` is
+    removed; build coinbase transactions with
+    `zcash_primitives::transaction::builder::BuildConfig::Coinbase`, or
+    construct the transparent bundle directly from
+    `zcash_primitives::transaction::coinbase::coinbase_input` and
+    `TransparentBuilder::outputs`.
+  - `zcash_transparent::bundle::Bundle::is_coinbase` is replaced by
+    `zcash_primitives::transaction::coinbase::is_coinbase`, which takes the
+    transaction rather than its transparent bundle.
+- `zcash_transparent::bundle::Bundle::value_balance`. Use
+  `zcash_primitives::transaction::components::transparent::value_balance`,
+  which takes the bundle as its first argument.
+- `zcash_transparent::builder::TransparentBuilder::value_balance`. Compute it
+  as the sum of `TransparentInputInfo::coin().value()` over
+  `TransparentBuilder::inputs`, minus the sum of `TxOut::value` over
+  `TransparentBuilder::outputs`. `inputs` exists only with the
+  `transparent-inputs` feature; without it the builder has no inputs.
+- `zcash_transparent::builder::TransparentBuilder::add_null_data_output`. Use
+  `zcash_primitives::transaction::builder::Builder::add_transparent_null_data_output`,
+  or build the `OP_RETURN` script and pass it to
+  `TransparentBuilder::add_script_output`.
+- `zcash_transparent::builder::Error::NullDataTooLong`. The error is now
+  `zcash_primitives::transaction::builder::Error::NullDataTooLong`.
+- `zcash_transparent::bundle::OutPoint::txid`. Use
+  `zcash_protocol::TxId::from_bytes(*outpoint.hash())`.
+- `zcash_transparent::util::sha256d`. The module is now
+  `zcash_primitives::transaction::util::sha256d`, with the same items.
+
+## [0.11.1] - 2026-11-12
+
+### Changed
+- `zcash_transparent::address::Script::{read, write}` now read and write the
+  script bytes in bulk, rather than making one call to the underlying reader or
+  writer per byte.
 
 ## [0.11.0] - 2026-10-21
 
@@ -97,6 +353,27 @@ features supported by `zcash_transparent 0.11.0`.
 - Iterating over a `zcash_transparent::keys::NonHardenedChildRange` whose start
   is not less than its end now yields no indices. It previously yielded the
   start index.
+
+## [0.11.0-keystone.0] - 2026-11-10
+
+This is a backport release to enable downstream users that cannot yet
+upgrade from `secp256k1 0.29` to adapt to NU7 and otherwise take advantage of
+features supported by `zcash_transparent 0.11.0`.
+
+### Changed
+- This release has the following differences from `zcash_transparent 0.11.0`:
+  - It depends on `bip32 =0.6.0-pre.1`, `secp256k1 0.29`, and
+    `zcash_script 0.4`, in place of `bip32 0.6`, `secp256k1 0.33`, and
+    `zcash_script 0.6`.
+  - `zcash_transparent::builder::TransparentSignatureContext` has a lifetime
+    parameter and a `secp256k1::Verification` type parameter, and
+    `zcash_transparent::bundle::Bundle<Unauthorized>::prepare_transparent_signatures`
+    takes a `&secp256k1::Secp256k1<secp256k1::VerifyOnly>` context as its
+    final argument.
+  - `zcash_transparent::pczt::Input::{sign, sign_with_sighash_policy,
+    append_signature, append_signature_with_sighash_policy}` take a
+    `&secp256k1::Secp256k1` context argument after the signing key or
+    signature argument.
 
 ## [0.10.0] - 2026-07-23
 

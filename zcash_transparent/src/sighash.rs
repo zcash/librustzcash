@@ -1,11 +1,10 @@
 use alloc::vec::Vec;
 use core::fmt;
 use getset::Getters;
-use zcash_protocol::value::Zatoshis;
 
 use crate::{
     address::Script,
-    bundle::{Authorization, Bundle},
+    bundle::{Authorization, Bundle, OutPoint, TxOut, pq},
 };
 
 pub const SIGHASH_ALL: u8 = 0x01;
@@ -103,11 +102,21 @@ impl SighashPolicy {
         .permitting(SighashType::SINGLE_ANYONECANPAY);
 
     /// Returns the bit representing `hash_type` within the policy.
+    ///
+    /// A `SighashType` from [`SighashType::from_raw`] may hold a byte that is not a
+    /// [ZIP 244] sighash type; such a type has no bit, so no policy permits it.
+    ///
+    /// [ZIP 244]: https://zips.z.cash/zip-0244#s-2a-hash-type
     const fn bit(hash_type: SighashType) -> u8 {
-        // `SighashType` is correct by construction, so the masked value is always one of
-        // `SIGHASH_ALL`, `SIGHASH_NONE`, or `SIGHASH_SINGLE`, i.e. 1, 2, or 3;
-        // `SIGHASH_ANYONECANPAY` shifts it into the upper half of the mask.
-        1 << ((hash_type.0 & !SIGHASH_ANYONECANPAY) - 1 + (hash_type.0 >> 7) * 3)
+        match hash_type {
+            SighashType::ALL => 1 << 0,
+            SighashType::NONE => 1 << 1,
+            SighashType::SINGLE => 1 << 2,
+            SighashType::ALL_ANYONECANPAY => 1 << 3,
+            SighashType::NONE_ANYONECANPAY => 1 << 4,
+            SighashType::SINGLE_ANYONECANPAY => 1 << 5,
+            _ => 0,
+        }
     }
 
     /// Returns a policy permitting everything this policy permits, and `hash_type`.
@@ -121,19 +130,61 @@ impl SighashPolicy {
     }
 }
 
-/// Additional context that is needed to compute signature hashes
-/// for transactions that include transparent inputs or outputs.
-pub trait TransparentAuthorizingContext: Authorization {
-    /// Returns the list of all transparent input amounts, provided
-    /// so that wallets can commit to the transparent input breakdown
-    /// without requiring the full data of the previous transactions
-    /// providing these inputs.
-    fn input_amounts(&self) -> Vec<Zatoshis>;
-    /// Returns the list of all transparent input scriptPubKeys, provided
-    /// so that wallets can commit to the transparent input breakdown
-    /// without requiring the full data of the previous transactions
-    /// providing these inputs.
-    fn input_scriptpubkeys(&self) -> Vec<Script>;
+/// Outpoint-bound previous outputs for signature hashing.
+pub trait TransparentAuthorizingContext<V> {
+    /// Borrows each spent legacy coin and its outpoint, in legacy input order.
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
+    where
+        V: 'a;
+
+    /// Borrows each spent PQ coin and its outpoint, in independent PQ input order.
+    ///
+    /// Every PQ coin is required even when signing a legacy input or a shielded bundle.
+    fn spent_pq_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a pq::Output<V>)>
+    where
+        V: 'a,
+    {
+        core::iter::empty()
+    }
+}
+
+/// Outpoint-bound previous outputs in the independent legacy and PQ input orders.
+#[derive(Clone, Debug)]
+pub struct TransparentSigningContext<V> {
+    inputs: Vec<(OutPoint, TxOut<V>)>,
+    pq_inputs: Vec<(OutPoint, pq::Output<V>)>,
+}
+
+impl<V> TransparentSigningContext<V> {
+    /// Supplies all previous outputs with their outpoints, in each input list's wire order.
+    pub fn new(
+        inputs: Vec<(OutPoint, TxOut<V>)>,
+        pq_inputs: Vec<(OutPoint, pq::Output<V>)>,
+    ) -> Self {
+        Self { inputs, pq_inputs }
+    }
+}
+
+impl<V> TransparentAuthorizingContext<V> for TransparentSigningContext<V> {
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<V>)>
+    where
+        V: 'a,
+    {
+        self.inputs.iter().map(|(outpoint, coin)| (outpoint, coin))
+    }
+
+    fn spent_pq_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a pq::Output<V>)>
+    where
+        V: 'a,
+    {
+        self.pq_inputs
+            .iter()
+            .map(|(outpoint, coin)| (outpoint, coin))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,34 +208,61 @@ impl core::error::Error for InvalidInputIndex {}
 /// A transparent input that is signable because we know its value and `script_pubkey`.
 #[derive(Debug, Getters)]
 #[getset(get = "pub")]
-pub struct SignableInput<'a> {
+pub struct SignableInput<'a, V> {
     pub(crate) hash_type: SighashType,
     pub(crate) index: usize,
+    /// The outpoint spent by this input.
+    pub(crate) prevout: OutPoint,
+    /// The sequence number of this input.
+    pub(crate) sequence: u32,
     pub(crate) script_code: &'a Script,
     pub(crate) script_pubkey: &'a Script,
-    pub(crate) value: Zatoshis,
+    pub(crate) value: V,
 }
 
-impl<'a> SignableInput<'a> {
-    /// Constructs a signable input from its parts.
+impl<'a, V> SignableInput<'a, V> {
+    /// Constructs a signable input, recording the outpoint and sequence at `index`.
+    ///
+    /// Returns an error if `index` is out of range for `bundle`.
     pub fn from_parts<A: Authorization>(
-        bundle: &Bundle<A>,
+        bundle: &Bundle<A, V>,
         hash_type: SighashType,
         index: usize,
         script_code: &'a Script,
         script_pubkey: &'a Script,
-        value: Zatoshis,
+        value: V,
     ) -> Result<Self, InvalidInputIndex> {
-        if index >= bundle.vin.len() {
-            return Err(InvalidInputIndex {
-                index,
-                input_count: bundle.vin.len(),
-            });
-        }
+        Self::from_inputs(
+            bundle.vin(),
+            hash_type,
+            index,
+            script_code,
+            script_pubkey,
+            value,
+        )
+    }
+
+    /// Constructs a signable input from the legacy input list.
+    ///
+    /// Returns an error if `index` is out of range for `inputs`.
+    pub fn from_inputs<A: Authorization>(
+        inputs: &[crate::bundle::TxIn<A>],
+        hash_type: SighashType,
+        index: usize,
+        script_code: &'a Script,
+        script_pubkey: &'a Script,
+        value: V,
+    ) -> Result<Self, InvalidInputIndex> {
+        let txin = inputs.get(index).ok_or(InvalidInputIndex {
+            index,
+            input_count: inputs.len(),
+        })?;
 
         Ok(Self {
             hash_type,
             index,
+            prevout: txin.prevout().clone(),
+            sequence: txin.sequence(),
             script_code,
             script_pubkey,
             value,
@@ -192,40 +270,189 @@ impl<'a> SignableInput<'a> {
     }
 }
 
+/// A PQ input that is signable because the coin it spends is known.
+#[derive(Debug, Getters)]
+#[getset(get = "pub")]
+pub struct SignablePqInput<'a, V> {
+    /// The index of this input in the PQ input list.
+    pub(crate) index: usize,
+    /// The outpoint spent by this input.
+    pub(crate) prevout: OutPoint,
+    /// The sequence number of this input.
+    pub(crate) sequence: u32,
+    /// The PQ coin that this input spends.
+    pub(crate) coin: &'a pq::Output<V>,
+}
+
+impl<'a, V> SignablePqInput<'a, V> {
+    /// Constructs a signable input from the PQ input at `index` and the `coin` it spends.
+    ///
+    /// Returns an error if `index` is out of range for [`Bundle::pq_inputs`].
+    pub fn from_parts<A: Authorization>(
+        bundle: &Bundle<A, V>,
+        index: usize,
+        coin: &'a pq::Output<V>,
+    ) -> Result<Self, InvalidInputIndex> {
+        let inputs = bundle.pq_inputs();
+        let txin = inputs.get(index).ok_or(InvalidInputIndex {
+            index,
+            input_count: inputs.len(),
+        })?;
+
+        Ok(Self {
+            index,
+            prevout: txin.prevout().clone(),
+            sequence: txin.sequence(),
+            coin,
+        })
+    }
+}
+
+/// An input of a transparent bundle, legacy or PQ, whose signature digest a signer needs.
+#[derive(Debug)]
+pub enum SignableTransparentInput<'a, V> {
+    /// An input in the legacy input list.
+    Legacy(SignableInput<'a, V>),
+    /// An input in the PQ input list.
+    Pq(SignablePqInput<'a, V>),
+}
+
 #[cfg(test)]
 mod tests {
-    use zcash_protocol::value::Zatoshis;
 
-    use super::{InvalidInputIndex, SighashPolicy, SighashType, SignableInput};
+    use super::{
+        InvalidInputIndex, SighashPolicy, SighashType, SignableInput, SignablePqInput,
+        TransparentAuthorizingContext, TransparentSigningContext,
+    };
     use crate::{
         address::Script,
-        bundle::{Bundle, EffectsOnly, OutPoint, TxIn},
+        bundle::{Bundle, EffectsOnly, OutPoint, TxIn, TxOut, pq},
     };
+
+    /// An arbitrary input value for the signable input tests.
+    const INPUT_VALUE: u64 = 0;
+
+    #[test]
+    fn signing_context_preserves_previous_output_order() {
+        let outpoints = [OutPoint::new([1; 32], 0), OutPoint::new([2; 32], 1)];
+        let values = vec![1u64, 2];
+        let scripts = vec![
+            Script::default(),
+            Script(zcash_script::script::Code(vec![0x51])),
+        ];
+        let inputs = outpoints
+            .iter()
+            .zip(&values)
+            .zip(&scripts)
+            .map(|((outpoint, value), script)| {
+                (outpoint.clone(), TxOut::new(*value, script.clone()))
+            })
+            .collect();
+        let context = TransparentSigningContext::new(inputs, vec![]);
+        for ((outpoint, output), ((expected_outpoint, value), script)) in context
+            .spent_outputs()
+            .zip(outpoints.iter().zip(&values).zip(&scripts))
+        {
+            assert_eq!(outpoint, expected_outpoint);
+            assert_eq!(output.value(), *value);
+            assert_eq!(output.script_pubkey(), script);
+        }
+        assert_eq!(context.spent_outputs().len(), outpoints.len());
+        let absent = TransparentSigningContext::<u64>::new(vec![], vec![]);
+        assert_eq!(absent.spent_outputs().len(), 0);
+        assert_eq!(absent.spent_pq_outputs().len(), 0);
+    }
+
+    #[test]
+    fn signing_context_preserves_independent_pq_order() {
+        let coins = vec![
+            (
+                OutPoint::new([3; 32], 2),
+                pq::Output::new(
+                    3u64,
+                    pq::Scheme::BONSAI,
+                    pq::Commitment::from_bytes([3; pq::COMMITMENT_BYTES]),
+                ),
+            ),
+            (
+                OutPoint::new([4; 32], 3),
+                pq::Output::new(
+                    4u64,
+                    pq::Scheme::from_byte(0xff),
+                    pq::Commitment::from_bytes([4; pq::COMMITMENT_BYTES]),
+                ),
+            ),
+        ];
+        for inputs in [
+            vec![],
+            vec![(OutPoint::fake(), TxOut::new(1u64, Script::default()))],
+        ] {
+            let context = TransparentSigningContext::new(inputs.clone(), coins.clone());
+            assert!(
+                context
+                    .spent_pq_outputs()
+                    .eq(coins.iter().map(|(outpoint, coin)| (outpoint, coin)))
+            );
+            assert!(
+                context
+                    .spent_outputs()
+                    .eq(inputs.iter().map(|(outpoint, coin)| (outpoint, coin)))
+            );
+        }
+    }
 
     #[test]
     fn signable_input_rejects_out_of_range_index() {
-        let bundle = Bundle {
-            vin: vec![TxIn::from_parts(OutPoint::fake(), (), u32::MAX)],
-            vout: vec![],
-            authorization: EffectsOnly { inputs: vec![] },
-        };
+        let bundle: Bundle<EffectsOnly, u64> = Bundle::from_legacy_parts(
+            vec![TxIn::from_parts(OutPoint::fake(), (), u32::MAX)],
+            vec![],
+            EffectsOnly,
+        );
         let script = Script::default();
 
-        let err = SignableInput::from_parts(
-            &bundle,
-            SighashType::ALL,
-            1,
-            &script,
-            &script,
-            Zatoshis::ZERO,
-        )
-        .unwrap_err();
+        let err =
+            SignableInput::from_parts(&bundle, SighashType::ALL, 1, &script, &script, INPUT_VALUE)
+                .unwrap_err();
 
         assert_eq!(
             err,
             InvalidInputIndex {
                 index: 1,
                 input_count: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn signable_pq_input_uses_the_pq_list_index() {
+        let prevout = OutPoint::new([2; 32], 3);
+        let bundle: Bundle<EffectsOnly, u64> = Bundle::from_parts(
+            vec![TxIn::from_parts(OutPoint::fake(), (), u32::MAX)],
+            vec![],
+            vec![
+                pq::Input::new(OutPoint::new([1; 32], 0), (), 1).unwrap(),
+                pq::Input::new(prevout.clone(), (), 42).unwrap(),
+            ],
+            vec![],
+            EffectsOnly,
+        );
+        let coin = pq::Output::new(
+            INPUT_VALUE,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([3; pq::COMMITMENT_BYTES]),
+        );
+
+        let input = SignablePqInput::from_parts(&bundle, 1, &coin).unwrap();
+        assert_eq!(*input.index(), 1);
+        assert_eq!(input.prevout(), &prevout);
+        assert_eq!(*input.sequence(), 42);
+        assert_eq!(*input.coin(), &coin);
+
+        assert_eq!(
+            SignablePqInput::from_parts(&bundle, 2, &coin).unwrap_err(),
+            InvalidInputIndex {
+                index: 2,
+                input_count: 2,
             }
         );
     }
@@ -289,5 +516,17 @@ mod tests {
     #[test]
     fn default_is_all_only() {
         assert_eq!(SighashPolicy::default(), SighashPolicy::ALL_ONLY);
+    }
+
+    #[test]
+    fn undefined_types_are_never_permitted() {
+        for byte in 0..=u8::MAX {
+            if SighashType::parse(byte).is_none() {
+                assert!(
+                    !SighashPolicy::ANY.permits(SighashType::from_raw(byte)),
+                    "{byte:#04x} is not a ZIP 244 sighash type",
+                );
+            }
+        }
     }
 }

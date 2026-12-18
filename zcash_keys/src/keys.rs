@@ -4,7 +4,10 @@ use core::fmt::{self, Display};
 use nonempty::NonEmpty;
 #[cfg(feature = "transparent-inputs")]
 use {
-    ::transparent::keys::{IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope},
+    crate::keys::transparent::{
+        IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
+        zip48::{P2shFullViewingKey, P2shIncomingViewingKey},
+    },
     core::convert::TryInto,
 };
 
@@ -30,8 +33,6 @@ use zcash_protocol::consensus::NetworkConstants;
     any(test, feature = "test-dependencies")
 ))]
 use ::transparent::address::TransparentAddress;
-#[cfg(feature = "transparent-inputs")]
-use ::transparent::zip48::{P2shFullViewingKey, P2shIncomingViewingKey};
 
 #[cfg(feature = "unstable")]
 use {
@@ -106,7 +107,6 @@ pub mod sapling {
     }
 }
 
-#[cfg(any(feature = "transparent-key-encoding", feature = "transparent-inputs"))]
 pub mod transparent;
 
 #[cfg(feature = "zcashd-compat")]
@@ -132,6 +132,8 @@ pub enum DerivationError {
     Orchard(orchard::zip32::Error),
     #[cfg(feature = "transparent-inputs")]
     Transparent(bip32::Error),
+    /// A [`UnifiedSpendingKey`] was constructed without a key for any protocol.
+    Empty,
 }
 
 impl Display for DerivationError {
@@ -145,14 +147,7 @@ impl Display for DerivationError {
             DerivationError::Orchard(e) => write!(_f, "Orchard error: {e}"),
             #[cfg(feature = "transparent-inputs")]
             DerivationError::Transparent(e) => write!(_f, "Transparent error: {e}"),
-            #[cfg(not(any(
-                feature = "sapling",
-                feature = "orchard",
-                feature = "transparent-inputs"
-            )))]
-            other => {
-                unreachable!("Unhandled DerivationError variant {:?}", other)
-            }
+            DerivationError::Empty => write!(_f, "No key was provided for any protocol"),
         }
     }
 }
@@ -191,6 +186,12 @@ pub enum DecodingError {
     LengthMismatch(Typecode, u32),
     #[cfg(feature = "unstable")]
     InsufficientData(Typecode),
+    /// The encoding holds two items with the given typecode.
+    #[cfg(feature = "unstable")]
+    DuplicateTypecode(Typecode),
+    /// The encoding holds no key for a protocol that the enabled features support.
+    #[cfg(feature = "unstable")]
+    Empty,
     /// The key data could not be decoded from its string representation to a valid key.
     KeyDataInvalid(Typecode),
 }
@@ -216,6 +217,10 @@ impl core::fmt::Display for DecodingError {
             DecodingError::InsufficientData(t) => {
                 write!(f, "Insufficient data for typecode {t:?}")
             }
+            #[cfg(feature = "unstable")]
+            DecodingError::DuplicateTypecode(t) => write!(f, "Duplicate typecode {t:?}"),
+            #[cfg(feature = "unstable")]
+            DecodingError::Empty => write!(f, "No key for any supported protocol"),
             DecodingError::KeyDataInvalid(t) => write!(f, "Invalid key data for key type {t:?}"),
         }
     }
@@ -243,34 +248,48 @@ impl Era {
     }
 }
 
-/// A set of spending keys that are all associated with a single ZIP-0032 account identifier.
+/// A set of spending keys for a single account, holding at most one key per protocol.
+///
+/// A key derived with [`Self::from_seed`] holds a key for every protocol that the enabled
+/// features support. A key built with [`Self::from_parts`] may hold any non-empty subset.
 ///
 /// With the `zeroize` feature, the Sapling and Orchard spending keys are erased from
 /// memory when this key is dropped. The transparent spending key is not erased.
 #[derive(Clone)]
 pub struct UnifiedSpendingKey {
     #[cfg(feature = "transparent-inputs")]
-    transparent: ::transparent::keys::AccountPrivKey,
+    transparent: Option<crate::keys::transparent::AccountPrivKey>,
     #[cfg(feature = "sapling")]
-    sapling: sapling::ExtendedSpendingKey,
+    sapling: Option<sapling::ExtendedSpendingKey>,
     #[cfg(feature = "orchard")]
-    orchard: orchard::keys::SpendingKey,
+    orchard: Option<orchard::keys::SpendingKey>,
 }
 
 impl core::fmt::Debug for UnifiedSpendingKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut d = f.debug_struct("UnifiedSpendingKey");
         #[cfg(feature = "transparent-inputs")]
-        d.field("transparent", &"...");
+        d.field("transparent", &self.transparent.as_ref().map(|_| "..."));
         #[cfg(feature = "sapling")]
-        d.field("sapling", &"...");
+        d.field("sapling", &self.sapling.as_ref().map(|_| "..."));
         #[cfg(feature = "orchard")]
-        d.field("orchard", &"...");
+        d.field("orchard", &self.orchard.as_ref().map(|_| "..."));
         d.finish()
     }
 }
 
 impl UnifiedSpendingKey {
+    /// Derives the spending keys for the given ZIP 32 account from a seed.
+    ///
+    /// The result holds a key for every protocol that the enabled features support.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `seed` is shorter than 32 bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`DerivationError`] for the first protocol whose key derivation fails.
     pub fn from_seed<P: consensus::Parameters>(
         _params: &P,
         seed: &[u8],
@@ -280,49 +299,108 @@ impl UnifiedSpendingKey {
             panic!("ZIP 32 seeds MUST be at least 32 bytes");
         }
 
-        UnifiedSpendingKey::from_checked_parts(
+        UnifiedSpendingKey::from_parts(
             #[cfg(feature = "transparent-inputs")]
-            ::transparent::keys::AccountPrivKey::from_seed(_params, seed, _account)
-                .map_err(DerivationError::Transparent)?,
+            Some(
+                crate::keys::transparent::AccountPrivKey::from_seed(_params, seed, _account)
+                    .map_err(DerivationError::Transparent)?,
+            ),
             #[cfg(feature = "sapling")]
-            sapling::spending_key(seed, _params.coin_type(), _account)
-                .ok_or(DerivationError::Sapling)?,
+            Some(
+                sapling::spending_key(seed, _params.coin_type(), _account)
+                    .ok_or(DerivationError::Sapling)?,
+            ),
             #[cfg(feature = "orchard")]
-            orchard::keys::SpendingKey::from_zip32_seed(seed, _params.coin_type(), _account)
-                .map_err(DerivationError::Orchard)?,
+            Some(
+                orchard::keys::SpendingKey::from_zip32_seed(seed, _params.coin_type(), _account)
+                    .map_err(DerivationError::Orchard)?,
+            ),
         )
     }
 
-    /// Construct a USK from its constituent parts, after verifying that UIVK derivation can
-    /// succeed.
-    fn from_checked_parts(
-        #[cfg(feature = "transparent-inputs")] transparent: ::transparent::keys::AccountPrivKey,
-        #[cfg(feature = "sapling")] sapling: sapling::ExtendedSpendingKey,
-        #[cfg(feature = "orchard")] orchard: orchard::keys::SpendingKey,
+    /// Constructs a spending key from the keys it holds for each protocol.
+    ///
+    /// A seed does not necessarily back up a key built this way. Wallets that store it
+    /// must also store, or otherwise back up, each of its parts.
+    ///
+    /// # Errors
+    ///
+    /// - [`DerivationError::Empty`] if every part is `None`.
+    /// - [`DerivationError::Transparent`] if transparent address derivation fails for the
+    ///   transparent part.
+    #[cfg_attr(
+        not(feature = "transparent-inputs"),
+        doc = "",
+        doc = "[`DerivationError::Transparent`]: DerivationError"
+    )]
+    pub fn from_parts(
+        #[cfg(feature = "transparent-inputs")] transparent: Option<
+            crate::keys::transparent::AccountPrivKey,
+        >,
+        #[cfg(feature = "sapling")] sapling: Option<sapling::ExtendedSpendingKey>,
+        #[cfg(feature = "orchard")] orchard: Option<orchard::keys::SpendingKey>,
     ) -> Result<UnifiedSpendingKey, DerivationError> {
-        // Verify that FVK and IVK derivation succeed; we don't want to construct a USK
-        // that can't derive transparent addresses.
-        #[cfg(feature = "transparent-inputs")]
-        let _ = transparent.to_account_pubkey().derive_external_ivk()?;
-
-        Ok(UnifiedSpendingKey {
+        let usk = UnifiedSpendingKey {
             #[cfg(feature = "transparent-inputs")]
             transparent,
             #[cfg(feature = "sapling")]
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
-        })
+        };
+
+        if usk.is_empty() {
+            return Err(DerivationError::Empty);
+        }
+
+        // Verify that FVK and IVK derivation succeed; we don't want to construct a USK
+        // that can't derive transparent addresses.
+        #[cfg(feature = "transparent-inputs")]
+        if let Some(transparent) = usk.transparent.as_ref() {
+            let _ = transparent.to_account_pubkey().derive_external_ivk()?;
+        }
+
+        Ok(usk)
     }
 
+    /// Returns `true` if this key holds no key for any protocol.
+    fn is_empty(&self) -> bool {
+        #[cfg(feature = "transparent-inputs")]
+        let has_transparent = self.transparent.is_some();
+        #[cfg(not(feature = "transparent-inputs"))]
+        let has_transparent = false;
+
+        #[cfg(feature = "sapling")]
+        let has_sapling = self.sapling.is_some();
+        #[cfg(not(feature = "sapling"))]
+        let has_sapling = false;
+
+        #[cfg(feature = "orchard")]
+        let has_orchard = self.orchard.is_some();
+        #[cfg(not(feature = "orchard"))]
+        let has_orchard = false;
+
+        !(has_transparent || has_sapling || has_orchard)
+    }
+
+    /// Returns the full viewing key for this key.
+    ///
+    /// The result holds a viewing key for exactly the protocols that this key holds a
+    /// spending key for.
     pub fn to_unified_full_viewing_key(&self) -> UnifiedFullViewingKey {
         UnifiedFullViewingKey {
             #[cfg(feature = "transparent-inputs")]
-            transparent: Some(TransparentFvk::P2pkh(self.transparent.to_account_pubkey())),
+            transparent: self
+                .transparent
+                .as_ref()
+                .map(|t| TransparentFvk::P2pkh(t.to_account_pubkey())),
             #[cfg(feature = "sapling")]
-            sapling: Some(self.sapling.to_diversifiable_full_viewing_key()),
+            sapling: self
+                .sapling
+                .as_ref()
+                .map(|s| s.to_diversifiable_full_viewing_key()),
             #[cfg(feature = "orchard")]
-            orchard: Some((&self.orchard).into()),
+            orchard: self.orchard.as_ref().map(|o| o.into()),
             unknown: vec![],
             expiry_height: None,
             expiry_time: None,
@@ -330,23 +408,25 @@ impl UnifiedSpendingKey {
         }
     }
 
-    /// Returns the transparent component of the unified key at the
-    /// BIP44 path `m/44'/<coin_type>'/<account>'`.
+    /// Returns the transparent component of this key, if it has one.
+    ///
+    /// For a key derived with [`Self::from_seed`], this is the key at the BIP 44 path
+    /// `m/44'/<coin_type>'/<account>'`.
     #[cfg(feature = "transparent-inputs")]
-    pub fn transparent(&self) -> &::transparent::keys::AccountPrivKey {
-        &self.transparent
+    pub fn transparent(&self) -> Option<&crate::keys::transparent::AccountPrivKey> {
+        self.transparent.as_ref()
     }
 
-    /// Returns the Sapling extended spending key component of this unified spending key.
+    /// Returns the Sapling extended spending key component of this key, if it has one.
     #[cfg(feature = "sapling")]
-    pub fn sapling(&self) -> &sapling::ExtendedSpendingKey {
-        &self.sapling
+    pub fn sapling(&self) -> Option<&sapling::ExtendedSpendingKey> {
+        self.sapling.as_ref()
     }
 
-    /// Returns the Orchard spending key component of this unified spending key.
+    /// Returns the Orchard spending key component of this key, if it has one.
     #[cfg(feature = "orchard")]
-    pub fn orchard(&self) -> &orchard::keys::SpendingKey {
-        &self.orchard
+    pub fn orchard(&self) -> Option<&orchard::keys::SpendingKey> {
+        self.orchard.as_ref()
     }
 
     /// Returns a binary encoding of this key suitable for decoding with [`Self::from_bytes`].
@@ -358,21 +438,31 @@ impl UnifiedSpendingKey {
     /// internal validation metadata (such as checksums) as keys decoded from
     /// this form will necessarily be validated when the attempt is made to
     /// spend a note that they have authority for.
+    ///
+    /// The encoding holds an item for each protocol that this key holds a key for.
     #[cfg(feature = "unstable")]
     pub fn to_bytes(&self, era: Era) -> SecretVec<u8> {
         #[cfg(feature = "sapling")]
-        let sapling_key_bytes = Zeroizing::new(self.sapling().to_bytes());
+        let sapling_key_bytes = self.sapling().map(|k| Zeroizing::new(k.to_bytes()));
         #[cfg(feature = "transparent-inputs")]
-        let transparent_key_bytes = Zeroizing::new(self.transparent().to_bytes());
+        let transparent_key_bytes = self.transparent().map(|k| Zeroizing::new(k.to_bytes()));
 
-        let items: Vec<(Typecode, &[u8])> = vec![
+        let items: Vec<(Typecode, &[u8])> = [
             #[cfg(feature = "orchard")]
-            (Typecode::ORCHARD, &self.orchard().to_bytes()[..]),
+            self.orchard()
+                .map(|k| (Typecode::ORCHARD, &k.to_bytes()[..])),
             #[cfg(feature = "sapling")]
-            (Typecode::SAPLING, &sapling_key_bytes[..]),
+            sapling_key_bytes
+                .as_ref()
+                .map(|k| (Typecode::SAPLING, &k[..])),
             #[cfg(feature = "transparent-inputs")]
-            (Typecode::P2PKH, &transparent_key_bytes[..]),
-        ];
+            transparent_key_bytes
+                .as_ref()
+                .map(|k| (Typecode::P2PKH, &k[..])),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
 
         // Reserve the full length up front, so that growing the buffer does not leave
         // copies of the key material in freed memory.
@@ -398,7 +488,14 @@ impl UnifiedSpendingKey {
     /// Decodes a [`UnifiedSpendingKey`] value from its serialized representation.
     ///
     /// See [`Self::to_bytes`] for additional detail about the encoded form.
-    #[allow(clippy::unnecessary_unwrap)]
+    ///
+    /// # Errors
+    ///
+    /// - [`DecodingError::Empty`] if the encoding holds no key for a protocol that the
+    ///   enabled features support.
+    /// - [`DecodingError::DuplicateTypecode`] if the encoding holds two items with the
+    ///   same typecode.
+    /// - Any other [`DecodingError`] if the encoding is malformed or holds an invalid key.
     #[cfg(feature = "unstable")]
     pub fn from_bytes(era: Era, encoded: &[u8]) -> Result<Self, DecodingError> {
         let mut source = corez::io::Cursor::new(encoded);
@@ -417,10 +514,16 @@ impl UnifiedSpendingKey {
         let mut sapling = None;
         #[cfg(feature = "transparent-inputs")]
         let mut transparent = None;
-        loop {
+        let mut seen_typecodes: Vec<Typecode> = vec![];
+        while usize::try_from(source.position()).is_ok_and(|pos| pos < encoded.len()) {
             let tc = CompactSize::read_t::<_, u32>(&mut source)
                 .map_err(|_| DecodingError::ReadError("typecode"))
                 .and_then(|v| Typecode::try_from(v).map_err(|_| DecodingError::TypecodeInvalid))?;
+
+            if seen_typecodes.contains(&tc) {
+                return Err(DecodingError::DuplicateTypecode(tc));
+            }
+            seen_typecodes.push(tc);
 
             let len = CompactSize::read_t::<_, u32>(&mut source)
                 .map_err(|_| DecodingError::ReadError("key length"))?;
@@ -477,7 +580,7 @@ impl UnifiedSpendingKey {
                     #[cfg(feature = "transparent-inputs")]
                     {
                         transparent = Some(
-                            ::transparent::keys::AccountPrivKey::from_bytes(&key)
+                            crate::keys::transparent::AccountPrivKey::from_bytes(&key)
                                 .ok_or(DecodingError::KeyDataInvalid(Typecode::P2PKH))?,
                         );
                     }
@@ -486,34 +589,20 @@ impl UnifiedSpendingKey {
                     return Err(DecodingError::TypecodeInvalid);
                 }
             }
-
-            #[cfg(feature = "orchard")]
-            let has_orchard = orchard.is_some();
-            #[cfg(not(feature = "orchard"))]
-            let has_orchard = true;
-
-            #[cfg(feature = "sapling")]
-            let has_sapling = sapling.is_some();
-            #[cfg(not(feature = "sapling"))]
-            let has_sapling = true;
-
-            #[cfg(feature = "transparent-inputs")]
-            let has_transparent = transparent.is_some();
-            #[cfg(not(feature = "transparent-inputs"))]
-            let has_transparent = true;
-
-            if has_orchard && has_sapling && has_transparent {
-                return UnifiedSpendingKey::from_checked_parts(
-                    #[cfg(feature = "transparent-inputs")]
-                    transparent.unwrap(),
-                    #[cfg(feature = "sapling")]
-                    sapling.unwrap(),
-                    #[cfg(feature = "orchard")]
-                    orchard.unwrap(),
-                )
-                .map_err(|_| DecodingError::KeyDataInvalid(Typecode::P2PKH));
-            }
         }
+
+        UnifiedSpendingKey::from_parts(
+            #[cfg(feature = "transparent-inputs")]
+            transparent,
+            #[cfg(feature = "sapling")]
+            sapling,
+            #[cfg(feature = "orchard")]
+            orchard,
+        )
+        .map_err(|e| match e {
+            DerivationError::Empty => DecodingError::Empty,
+            _ => DecodingError::KeyDataInvalid(Typecode::P2PKH),
+        })
     }
 
     /// Returns the unified address corresponding to the smallest valid diversifier index,
@@ -534,13 +623,14 @@ impl UnifiedSpendingKey {
     ///
     /// See [`ExternalIvk::default_address`] for more information.
     ///
-    /// [`ExternalIvk::default_address`]: ::transparent::keys::ExternalIvk::default_address
+    /// [`ExternalIvk::default_address`]: crate::keys::transparent::ExternalIvk::default_address
     #[cfg(all(
         feature = "transparent-inputs",
         any(test, feature = "test-dependencies")
     ))]
     pub fn default_transparent_address(&self) -> (TransparentAddress, NonHardenedChildIndex) {
         self.transparent()
+            .expect("the key has a transparent component")
             .to_account_pubkey()
             .derive_external_ivk()
             .unwrap()
@@ -578,6 +668,11 @@ pub enum AddressGenerationError {
     /// Omitting both shielded receiver types is permitted only for a key that has no shielded
     /// item; see [`ReceiverRequirements::TRANSPARENT_ONLY`].
     NoSatisfiableReceiver,
+    /// The address request requires a post-quantum P2SH receiver, and the requested
+    /// diversifier index is at or beyond the end of the key's list of post-quantum P2SH
+    /// receivers. A watch-only wallet can obtain receivers at further indices only from an
+    /// updated export of the key.
+    PqP2shIndexOutOfRange(DiversifierIndex),
 }
 
 impl fmt::Display for AddressGenerationError {
@@ -629,6 +724,12 @@ impl fmt::Display for AddressGenerationError {
                     "The address request permits no receiver that this Unified Viewing Key can provide."
                 )
             }
+            AddressGenerationError::PqP2shIndexOutOfRange(i) => {
+                write!(
+                    f,
+                    "Index {i:?} is beyond the end of the list of post-quantum P2SH receivers"
+                )
+            }
         }
     }
 }
@@ -654,6 +755,12 @@ pub enum ReceiverRequirementError {
     /// See [`ReceiverRequirements::TRANSPARENT_ONLY`] for the one set of requirements that
     /// permits no shielded receiver.
     NoShieldedReceiver,
+    /// A set of receiver requirements would permit a post-quantum P2SH receiver beside a
+    /// Sapling or a P2PKH receiver. Under [ZIP 273], a producer may place only an Orchard
+    /// receiver beside a post-quantum P2SH receiver.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    IncompatibleWithPqP2sh,
 }
 
 impl Display for ReceiverRequirementError {
@@ -666,6 +773,12 @@ impl Display for ReceiverRequirementError {
                 write!(
                     f,
                     "These receiver requirements must permit at least one shielded receiver"
+                )
+            }
+            ReceiverRequirementError::IncompatibleWithPqP2sh => {
+                write!(
+                    f,
+                    "A post-quantum P2SH receiver may not accompany a Sapling or a P2PKH receiver"
                 )
             }
         }
@@ -729,6 +842,13 @@ impl UnifiedAddressRequest {
     /// address.
     pub const TRANSPARENT_ONLY: Self = Self::Custom(ReceiverRequirements::TRANSPARENT_ONLY);
 
+    /// Constructs a new unified address request that requires a post-quantum P2SH receiver
+    /// and no others.
+    ///
+    /// See [`ReceiverRequirements::PQ_P2SH_ONLY`] for the constraints on the resulting
+    /// address.
+    pub const PQ_P2SH_ONLY: Self = Self::Custom(ReceiverRequirements::PQ_P2SH_ONLY);
+
     pub fn custom(
         orchard: ReceiverRequirement,
         sapling: ReceiverRequirement,
@@ -752,6 +872,7 @@ pub struct ReceiverRequirements {
     orchard: ReceiverRequirement,
     sapling: ReceiverRequirement,
     p2pkh: ReceiverRequirement,
+    pq_p2sh: ReceiverRequirement,
 }
 
 impl ReceiverRequirements {
@@ -761,6 +882,8 @@ impl ReceiverRequirements {
     /// receiver. A unified address containing only a transparent receiver cannot be requested
     /// this way; use [`Self::TRANSPARENT_ONLY`], which is applicable only to keys that have no
     /// shielded item at all.
+    ///
+    /// The result omits a post-quantum P2SH receiver.
     pub fn new(
         orchard: ReceiverRequirement,
         sapling: ReceiverRequirement,
@@ -773,7 +896,37 @@ impl ReceiverRequirements {
                 orchard,
                 sapling,
                 p2pkh,
+                pq_p2sh: Omit,
             })
+        }
+    }
+
+    /// Returns these requirements with the given requirement for a post-quantum P2SH
+    /// receiver, as specified in [ZIP 273].
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `pq_p2sh`: the requirement for inclusion of a post-quantum P2SH receiver.
+    ///
+    /// Outputs: the requirements, or [`ReceiverRequirementError::IncompatibleWithPqP2sh`] if
+    /// `pq_p2sh` is not [`Omit`] and these requirements do not omit both the Sapling and the
+    /// P2PKH receiver. Under ZIP 273, a producer may place only an Orchard receiver beside
+    /// a post-quantum P2SH receiver. Use [`Self::PQ_P2SH_ONLY`] to request no receiver
+    /// besides the post-quantum P2SH receiver.
+    ///
+    /// Side effects: None.
+    ///
+    /// [`Omit`]: ReceiverRequirement::Omit
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    pub fn with_pq_p2sh(
+        self,
+        pq_p2sh: ReceiverRequirement,
+    ) -> Result<Self, ReceiverRequirementError> {
+        if pq_p2sh != Omit && (self.sapling != Omit || self.p2pkh != Omit) {
+            Err(ReceiverRequirementError::IncompatibleWithPqP2sh)
+        } else {
+            Ok(Self { pq_p2sh, ..self })
         }
     }
 
@@ -801,6 +954,24 @@ impl ReceiverRequirements {
         orchard: Omit,
         sapling: Omit,
         p2pkh: Require,
+        pq_p2sh: Omit,
+    };
+
+    /// Constructs a new unified address request that requires a post-quantum P2SH receiver,
+    /// and no others.
+    ///
+    /// An address satisfying these requirements has no shielded receiver, and so is
+    /// representable only as a [ZIP 316] Revision 2 transparent-including (`tu`) unified
+    /// address. This is the appropriate request only for a key whose only data item is a
+    /// post-quantum P2SH item; for a key that also has an Orchard item, request
+    /// [`Self::ORCHARD`] with [`Self::with_pq_p2sh`] instead.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub const PQ_P2SH_ONLY: ReceiverRequirements = Self {
+        orchard: Omit,
+        sapling: Omit,
+        p2pkh: Omit,
+        pq_p2sh: Require,
     };
 
     /// Constructs a new unified address request that includes only the receivers that are allowed
@@ -810,7 +981,8 @@ impl ReceiverRequirements {
     /// Intersection preserves [`Omit`], so its result permits no shielded receiver only if at
     /// least one of the operands already permitted none. In that case the result is no less
     /// honest than the operand it came from and is returned; otherwise the shielded-receiver
-    /// requirement of [`Self::new`] applies.
+    /// requirement of [`Self::new`] applies. The result
+    /// is also subject to the post-quantum P2SH rule of `with_pq_p2sh`.
     ///
     /// This operation is commutative and idempotent, but it is not associative. The rule above
     /// inspects the operands and not only the meet, so an intermediate result that permits no
@@ -824,12 +996,24 @@ impl ReceiverRequirements {
         let orchard = self.orchard.intersect(other.orchard)?;
         let sapling = self.sapling.intersect(other.sapling)?;
         let p2pkh = self.p2pkh.intersect(other.p2pkh)?;
-        match (orchard, sapling, p2pkh) {
+
+        let pq_p2sh = self.pq_p2sh.intersect(other.pq_p2sh)?;
+        if (orchard, sapling, p2pkh, pq_p2sh) == (Omit, Omit, Omit, Require)
+            && (self.is_pq_p2sh_only() || other.is_pq_p2sh_only())
+        {
+            return Ok(Self::PQ_P2SH_ONLY);
+        }
+
+        let intersection = match (orchard, sapling, p2pkh) {
             (Omit, Omit, Require) if self.is_transparent_only() || other.is_transparent_only() => {
                 Ok(Self::TRANSPARENT_ONLY)
             }
             _ => Self::new(orchard, sapling, p2pkh),
-        }
+        }?;
+
+        let intersection = intersection.with_pq_p2sh(pq_p2sh)?;
+
+        Ok(intersection)
     }
 
     /// Construct a new unified address request from its constituent parts.
@@ -849,12 +1033,22 @@ impl ReceiverRequirements {
             orchard,
             sapling,
             p2pkh,
+            pq_p2sh: Omit,
         }
     }
 
     /// Returns whether these requirements permit no shielded receiver.
     fn is_transparent_only(&self) -> bool {
         self.orchard == Omit && self.sapling == Omit
+    }
+
+    /// Returns whether these requirements permit no receiver except a post-quantum P2SH
+    /// receiver, and require that receiver.
+    fn is_pq_p2sh_only(&self) -> bool {
+        self.orchard == Omit
+            && self.sapling == Omit
+            && self.p2pkh == Omit
+            && self.pq_p2sh == Require
     }
 
     /// Returns the [`ReceiverRequirement`] for inclusion of an Orchard receiver.
@@ -870,6 +1064,11 @@ impl ReceiverRequirements {
     /// Returns the [`ReceiverRequirement`] for inclusion of a P2PKH receiver.
     pub fn p2pkh(&self) -> ReceiverRequirement {
         self.p2pkh
+    }
+
+    /// Returns the [`ReceiverRequirement`] for inclusion of a post-quantum P2SH receiver.
+    pub fn pq_p2sh(&self) -> ReceiverRequirement {
+        self.pq_p2sh
     }
 }
 
@@ -953,7 +1152,7 @@ pub struct UnifiedFullViewingKey {
 #[cfg(feature = "transparent-inputs")]
 #[derive(Clone, PartialEq, Eq)]
 enum TransparentFvk {
-    P2pkh(::transparent::keys::AccountPubKey),
+    P2pkh(crate::keys::transparent::AccountPubKey),
     P2sh(P2shFullViewingKey),
 }
 
@@ -964,7 +1163,7 @@ enum TransparentFvk {
 #[cfg(feature = "transparent-inputs")]
 #[derive(Clone, PartialEq, Eq)]
 enum TransparentIvk {
-    P2pkh(::transparent::keys::ExternalIvk),
+    P2pkh(crate::keys::transparent::ExternalIvk),
     P2sh(P2shIncomingViewingKey),
 }
 
@@ -1010,7 +1209,7 @@ impl UnifiedFullViewingKey {
     #[cfg(any(test, feature = "test-dependencies"))]
     pub fn new(
         #[cfg(feature = "transparent-inputs")] transparent: Option<
-            ::transparent::keys::AccountPubKey,
+            crate::keys::transparent::AccountPubKey,
         >,
         #[cfg(feature = "sapling")] sapling: Option<sapling::DiversifiableFullViewingKey>,
         #[cfg(feature = "orchard")] orchard: Option<orchard::keys::FullViewingKey>,
@@ -1213,7 +1412,7 @@ impl UnifiedFullViewingKey {
                     #[cfg(feature = "transparent-inputs")]
                     {
                         transparent = Some(TransparentFvk::P2pkh(
-                            ::transparent::keys::AccountPubKey::deserialize(data)
+                            crate::keys::transparent::AccountPubKey::deserialize(data)
                                 .map_err(|_| Typecode::P2PKH)?,
                         ));
                     }
@@ -1374,6 +1573,8 @@ impl UnifiedFullViewingKey {
             sapling: self.sapling.as_ref().map(|s| s.to_external_ivk()),
             #[cfg(feature = "orchard")]
             orchard: self.orchard.as_ref().map(|o| o.to_ivk(Scope::External)),
+            // A full viewing key never holds post-quantum P2SH receivers.
+            pq_p2sh: None,
             expiry_height: self.expiry_height,
             expiry_time: self.expiry_time,
             // An item that this build cannot interpret has no derivable incoming viewing key
@@ -1390,7 +1591,7 @@ impl UnifiedFullViewingKey {
     /// BIP44 path `m/44'/<coin_type>'/<account>'`, if present.
     #[cfg(feature = "transparent-inputs")]
     #[deprecated(note = "Use `UnifiedFullViewingKey::p2pkh` instead.")]
-    pub fn transparent(&self) -> Option<&::transparent::keys::AccountPubKey> {
+    pub fn transparent(&self) -> Option<&crate::keys::transparent::AccountPubKey> {
         self.p2pkh()
     }
 
@@ -1400,7 +1601,7 @@ impl UnifiedFullViewingKey {
     /// Returns `None` if the key has no transparent component, or carries a P2SH viewing
     /// key item instead; the two are mutually exclusive.
     #[cfg(feature = "transparent-inputs")]
-    pub fn p2pkh(&self) -> Option<&::transparent::keys::AccountPubKey> {
+    pub fn p2pkh(&self) -> Option<&crate::keys::transparent::AccountPubKey> {
         match self.transparent.as_ref() {
             Some(TransparentFvk::P2pkh(k)) => Some(k),
             Some(TransparentFvk::P2sh(_)) | None => None,
@@ -1554,7 +1755,7 @@ impl UnifiedFullViewingKey {
     ///
     /// See [`ExternalIvk::default_address`] for more information.
     ///
-    /// [`ExternalIvk::default_address`]: ::transparent::keys::ExternalIvk::default_address
+    /// [`ExternalIvk::default_address`]: crate::keys::transparent::ExternalIvk::default_address
     #[cfg(all(
         feature = "transparent-inputs",
         any(test, feature = "test-dependencies")
@@ -1636,6 +1837,7 @@ pub struct UnifiedIncomingViewingKey {
     sapling: Option<::sapling::zip32::IncomingViewingKey>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::keys::IncomingViewingKey>,
+    pq_p2sh: Option<unified::PqP2shReceivers>,
     unknown: Vec<(u32, Vec<u8>)>,
     /// The typecodes of the data items of the full viewing key that this key was derived from
     /// that could not be carried over, because this build cannot interpret them.
@@ -1660,6 +1862,7 @@ impl core::fmt::Debug for UnifiedIncomingViewingKey {
         d.field("sapling", &self.sapling.as_ref().map(|_| "..."));
         #[cfg(feature = "orchard")]
         d.field("orchard", &self.orchard.as_ref().map(|_| "..."));
+        d.field("pq_p2sh", &self.pq_p2sh);
         d.field(
             "unknown_typecodes",
             &self
@@ -1700,7 +1903,7 @@ impl UnifiedIncomingViewingKey {
     #[cfg(any(test, feature = "test-dependencies"))]
     pub fn new(
         #[cfg(feature = "transparent-inputs")] transparent: Option<
-            ::transparent::keys::ExternalIvk,
+            crate::keys::transparent::ExternalIvk,
         >,
         #[cfg(feature = "sapling")] sapling: Option<::sapling::zip32::IncomingViewingKey>,
         #[cfg(feature = "orchard")] orchard: Option<orchard::keys::IncomingViewingKey>,
@@ -1716,12 +1919,76 @@ impl UnifiedIncomingViewingKey {
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
+            pq_p2sh: None,
             unknown,
             unconverted_typecodes: vec![],
             expiry_height,
             expiry_time,
             unknown_metadata,
         }
+    }
+
+    /// Returns this key with the given list of post-quantum P2SH receivers, as specified in
+    /// [ZIP 273].
+    ///
+    /// A watch-only wallet cannot derive a post-quantum P2SH receiver from a key, so the
+    /// holder of the spending keys adds the receivers themselves. Under ZIP 273, a
+    /// Unified Address derived from the result at diversifier index `j` holds entry `j` of
+    /// `receivers`.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `receivers`: the receivers, in the order of the diversifier indices that they
+    ///   serve. They replace any list that this key holds.
+    ///
+    /// Outputs: the key. Returns [`UnifiedEncodingError::NotRepresentable`] if the result
+    /// has no [ZIP 316] Revision 2 encoding, or if this key holds a data item with a
+    /// typecode that this crate does not recognize. Under ZIP 273, a producer may place
+    /// only an Orchard item and metadata items beside a post-quantum P2SH item, so a key
+    /// with a Sapling item, a transparent item or an item with an unrecognized typecode
+    /// cannot gain the list. A key with an Orchard item can gain the list in every build,
+    /// including a build without the `orchard` feature. A decoded key can hold an item
+    /// with an unrecognized typecode beside the list, because a consumer must ignore such
+    /// an item.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn with_pq_p2sh_receivers(
+        self,
+        receivers: unified::PqP2shReceivers,
+    ) -> Result<Self, UnifiedEncodingError> {
+        // `render` accepts a data item with an unrecognized typecode beside the list, as a
+        // decoder must. A producer must not create that combination. `render` rejects
+        // every other data item that cannot accompany the list. Without the `orchard`
+        // feature, `self.unknown` also holds an Orchard item, which may accompany the list.
+        let unrecognized_typecode =
+            self.unknown
+                .iter()
+                .map(|(typecode, _)| *typecode)
+                .find(|typecode| {
+                    matches!(
+                        unified::Typecode::try_from(*typecode),
+                        Ok(unified::Typecode::Data(unified::DataTypecode::Unknown(_)))
+                    )
+                });
+        if let Some(typecode) = unrecognized_typecode {
+            return Err(UnifiedEncodingError::NotRepresentable {
+                revision: Revision::R2,
+                cause: unified::ParseError::NotPermittedBesidePqP2sh(
+                    unified::DataTypecode::Unknown(typecode),
+                ),
+            });
+        }
+
+        let key = Self {
+            pq_p2sh: Some(receivers),
+            ..self
+        };
+        key.render(Revision::R2)?;
+        Ok(key)
     }
 
     /// Parses a `UnifiedIncomingViewingKey` from its [ZIP 316] string encoding at any
@@ -1761,6 +2028,7 @@ impl UnifiedIncomingViewingKey {
         let mut sapling = None;
         #[cfg(feature = "transparent-inputs")]
         let mut transparent = None;
+        let mut pq_p2sh = None;
         let mut unknown = vec![];
         let mut expiry_height = None;
         let mut expiry_time = None;
@@ -1794,7 +2062,7 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(feature = "transparent-inputs")]
                     {
                         transparent = Some(TransparentIvk::P2pkh(
-                            ::transparent::keys::ExternalIvk::deserialize(data)
+                            crate::keys::transparent::ExternalIvk::deserialize(data)
                                 .map_err(|_| Typecode::P2PKH)?,
                         ));
                     }
@@ -1810,6 +2078,9 @@ impl UnifiedIncomingViewingKey {
                     }
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
+                }
+                Uitem::Data(unified::Ivk::PqP2sh(receivers)) => {
+                    pq_p2sh = Some(receivers.clone());
                 }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
@@ -1833,6 +2104,7 @@ impl UnifiedIncomingViewingKey {
             sapling,
             #[cfg(feature = "orchard")]
             orchard,
+            pq_p2sh,
             unknown,
             // A parsed key keeps every item that it cannot interpret in `unknown`, and so
             // describes itself completely.
@@ -1907,6 +2179,7 @@ impl UnifiedIncomingViewingKey {
             }
             TransparentIvk::P2sh(p) => unified::Ivk::P2sh(p.to_bytes()),
         }));
+        let data_items = data_items.chain(self.pq_p2sh.clone().map(unified::Ivk::PqP2sh));
 
         let meta_items = core::iter::empty()
             .chain(self.unknown_metadata.iter().map(|(typecode, data)| {
@@ -1944,7 +2217,7 @@ impl UnifiedIncomingViewingKey {
     /// Returns the transparent external IVK, if present.
     #[cfg(feature = "transparent-inputs")]
     #[deprecated(note = "Use `UnifiedIncomingViewingKey::p2pkh` instead.")]
-    pub fn transparent(&self) -> Option<&::transparent::keys::ExternalIvk> {
+    pub fn transparent(&self) -> Option<&crate::keys::transparent::ExternalIvk> {
         self.p2pkh()
     }
 
@@ -1953,7 +2226,7 @@ impl UnifiedIncomingViewingKey {
     /// Returns `None` if the key has no transparent component, or carries a P2SH viewing
     /// key item instead; the two are mutually exclusive.
     #[cfg(feature = "transparent-inputs")]
-    pub fn p2pkh(&self) -> Option<&::transparent::keys::ExternalIvk> {
+    pub fn p2pkh(&self) -> Option<&crate::keys::transparent::ExternalIvk> {
         match self.transparent.as_ref() {
             Some(TransparentIvk::P2pkh(k)) => Some(k),
             Some(TransparentIvk::P2sh(_)) | None => None,
@@ -2004,6 +2277,41 @@ impl UnifiedIncomingViewingKey {
         &self.orchard
     }
 
+    /// Returns whether this key has a list of post-quantum P2SH receivers.
+    pub fn has_pq_p2sh(&self) -> bool {
+        self.pq_p2sh.is_some()
+    }
+
+    /// Returns the list of post-quantum P2SH receivers of this key, if present.
+    pub fn pq_p2sh(&self) -> Option<&unified::PqP2shReceivers> {
+        self.pq_p2sh.as_ref()
+    }
+
+    /// Returns whether this key derives every address at a transparent child index.
+    ///
+    /// That holds exactly when the key has a transparent item and no Sapling item, no Orchard
+    /// item, no post-quantum P2SH list, and no data item that this build cannot interpret,
+    /// since such an item might be a shielded one. For such a key,
+    /// [`Self::to_receiver_requirements`] returns [`ReceiverRequirements::TRANSPARENT_ONLY`].
+    pub fn is_transparent_only(&self) -> bool {
+        self.has_transparent()
+            && !self.has_sapling()
+            && !self.has_orchard()
+            && !self.has_pq_p2sh()
+            && !self.has_uninterpretable_data_item()
+    }
+
+    /// Returns whether this key derives an address that satisfies `requirements` at a
+    /// transparent child index: the requirements require a transparent receiver, or allow one
+    /// and this key [is transparent-only](Self::is_transparent_only).
+    pub fn derives_at_transparent_index(&self, requirements: &ReceiverRequirements) -> bool {
+        match requirements.p2pkh() {
+            ReceiverRequirement::Require => true,
+            ReceiverRequirement::Allow => self.is_transparent_only(),
+            ReceiverRequirement::Omit => false,
+        }
+    }
+
     /// Returns the expiry height metadata for this key, if present.
     pub fn expiry_height(&self) -> Option<consensus::BlockHeight> {
         self.expiry_height
@@ -2020,6 +2328,13 @@ impl UnifiedIncomingViewingKey {
     ///
     /// For unknown items, exact equality of (typecode, data) is required. Future
     /// revisions may apply more specific semantics for known metadata typecodes.
+    ///
+    /// A list of post-quantum P2SH receivers in `self` matches the list in `other` if it
+    /// holds every receiver of the list in `other` at the same index, and possibly further
+    /// receivers after them. This is the append-only rule of [ZIP 273] for an updated
+    /// export of the list.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     pub fn subsumes(&self, other: &UnifiedIncomingViewingKey) -> bool {
         #[cfg(feature = "orchard")]
         match (other.orchard(), &self.orchard) {
@@ -2048,6 +2363,14 @@ impl UnifiedIncomingViewingKey {
             _ => {}
         }
 
+        match (&other.pq_p2sh, &self.pq_p2sh) {
+            (Some(e), Some(n)) if !e.is_prefix_of(n) => {
+                return false;
+            }
+            (Some(_), None) => return false,
+            _ => {}
+        }
+
         // Every unknown item in `other` must have an identical entry in `self`.
         for item in &other.unknown {
             if !self.unknown.contains(item) {
@@ -2062,6 +2385,12 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Returns an error if the this key does not produce a valid receiver for a required receiver
     /// type at the given diversifier index.
+    ///
+    /// The post-quantum P2SH receiver of the address at
+    /// index `j` is entry `j` of this key's list of such receivers. If `j` is at or beyond
+    /// the end of the list, a request that requires the receiver fails with
+    /// `AddressGenerationError::PqP2shIndexOutOfRange`, and a request that allows it omits
+    /// it.
     pub fn address(
         &self,
         _j: DiversifierIndex,
@@ -2163,6 +2492,36 @@ impl UnifiedIncomingViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent = None;
 
+        // Under ZIP 273, the address at index `j` holds entry `j` of the key's list of
+        // post-quantum P2SH receivers.
+        if request.pq_p2sh != Omit {
+            let entry = match &self.pq_p2sh {
+                Some(list) => usize::try_from(_j).ok().and_then(|index| list.get(index)),
+                None if request.pq_p2sh == Require => {
+                    return Err(AddressGenerationError::KeyNotAvailable(Typecode::PQ_P2SH));
+                }
+                None => None,
+            };
+            match (request.pq_p2sh, entry) {
+                // Every `ReceiverRequirements` value that permits a post-quantum P2SH
+                // receiver omits the Sapling and the P2PKH receiver, so `sapling` and
+                // `transparent` are `None` here.
+                (_, Some(pq_p2sh)) => {
+                    return Ok(UnifiedAddress::from_pq_p2sh_receiver(
+                        #[cfg(feature = "orchard")]
+                        orchard,
+                        pq_p2sh,
+                        self.expiry_height,
+                        self.expiry_time,
+                    ));
+                }
+                (Require, None) => {
+                    return Err(AddressGenerationError::PqP2shIndexOutOfRange(_j));
+                }
+                _ => {}
+            }
+        }
+
         UnifiedAddress::from_receivers(
             #[cfg(feature = "orchard")]
             orchard,
@@ -2185,6 +2544,11 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Returns an `Err(AddressGenerationError)` if no valid diversifier exists or if the features
     /// required to satisfy the unified address request are not enabled.
+    ///
+    /// The search does not continue past the end of
+    /// this key's list of post-quantum P2SH receivers: a request that requires such a
+    /// receiver at an index beyond the list fails with
+    /// `AddressGenerationError::PqP2shIndexOutOfRange`.
     ///
     /// [`Require`]: ReceiverRequirement::Require
     #[allow(unused_mut)]
@@ -2287,6 +2651,12 @@ impl UnifiedIncomingViewingKey {
                     ));
                 }
 
+                if req.pq_p2sh() == Require && !self.has_pq_p2sh() {
+                    return Err(AddressGenerationError::ReceiverTypeNotSupported(
+                        Typecode::PQ_P2SH,
+                    ));
+                }
+
                 Ok(req)
             }
         }
@@ -2300,16 +2670,20 @@ impl UnifiedIncomingViewingKey {
         !self.unknown.is_empty() || !self.unconverted_typecodes.is_empty()
     }
 
-    /// Constructs the [`ReceiverRequirements`] that requires a receiver for each data item of this UIVK.
+    /// Constructs the [`ReceiverRequirements`] that requires a receiver for each supported
+    /// data item of this UIVK.
     ///
     /// A key that has nothing but a transparent item describes a transparent-only account, and
     /// yields [`ReceiverRequirements::TRANSPARENT_ONLY`]; addresses generated from it are
     /// representable as [ZIP 316] Revision 2 transparent-including (`tu`) unified addresses.
     ///
     /// Returns an error if this key has no item for which a receiver can be derived, and also
-    /// if the only receiver it can derive is transparent but the key has a data item that this
-    /// build cannot interpret. A metadata item never prevents address generation.
+    /// if the only receiver it can derive is legacy transparent but the key has a data item
+    /// that this build cannot interpret. For a post-quantum P2SH list, unrecognized data items
+    /// are ignored as required by [ZIP 273], but a known shielded item whose feature is disabled
+    /// still prevents a transparent-only result. A metadata item never prevents address generation.
     ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_receiver_requirements(
         &self,
@@ -2321,6 +2695,29 @@ impl UnifiedIncomingViewingKey {
         } else {
             Omit
         };
+
+        // ZIP 273 requires ignoring unrecognized items beside the list. A known shielded
+        // item whose feature is disabled must not silently become a PQ-only request.
+        if self.has_pq_p2sh() {
+            let has_uninterpretable_shielded_item = self
+                .unknown
+                .iter()
+                .map(|(typecode, _)| typecode)
+                .chain(self.unconverted_typecodes.iter())
+                .any(|typecode| {
+                    matches!(
+                        Typecode::try_from(*typecode),
+                        Ok(Typecode::SAPLING | Typecode::ORCHARD)
+                    )
+                });
+
+            return match (orchard, sapling, p2pkh) {
+                (Omit, Omit, Omit) if !has_uninterpretable_shielded_item => {
+                    Ok(ReceiverRequirements::PQ_P2SH_ONLY)
+                }
+                _ => ReceiverRequirements::new(orchard, sapling, p2pkh)?.with_pq_p2sh(Require),
+            };
+        }
 
         match (orchard, sapling, p2pkh) {
             // Omitting the shielded receivers is the honest description of a key that has
@@ -2344,7 +2741,7 @@ impl UnifiedIncomingViewingKey {
     ///
     /// See [`ExternalIvk::default_address`] for more information.
     ///
-    /// [`ExternalIvk::default_address`]: ::transparent::keys::ExternalIvk::default_address
+    /// [`ExternalIvk::default_address`]: crate::keys::transparent::ExternalIvk::default_address
     #[cfg(all(
         feature = "transparent-inputs",
         any(test, feature = "test-dependencies")
@@ -2360,9 +2757,30 @@ impl UnifiedIncomingViewingKey {
 pub mod testing {
     use proptest::prelude::*;
 
-    use super::UnifiedSpendingKey;
+    use super::{
+        ReceiverRequirement::{Allow, Omit, Require},
+        UnifiedAddressRequest, UnifiedSpendingKey,
+    };
     use zcash_protocol::consensus::Network;
     use zip32::AccountId;
+
+    /// Generates a [`UnifiedAddressRequest`] that allows a transparent receiver: Orchard and
+    /// Sapling each allowed or omitted, at least one of them allowed, and P2PKH allowed or
+    /// required; or [`UnifiedAddressRequest::TRANSPARENT_ONLY`], the one valid request that
+    /// omits both shielded receivers.
+    pub fn arb_transparent_allowing_request() -> impl Strategy<Value = UnifiedAddressRequest> {
+        let allow_or_omit = || prop_oneof![Just(Allow), Just(Omit)];
+        prop_oneof![
+            4 => (allow_or_omit(), allow_or_omit(), prop_oneof![Just(Allow), Just(Require)])
+                .prop_filter("a request allows a shielded receiver", |(orchard, sapling, _)| {
+                    *orchard == Allow || *sapling == Allow
+                })
+                .prop_map(|(orchard, sapling, p2pkh)| {
+                    UnifiedAddressRequest::unsafe_custom(orchard, sapling, p2pkh)
+                }),
+            1 => Just(UnifiedAddressRequest::TRANSPARENT_ONLY),
+        ]
+    }
 
     pub fn arb_unified_spending_key(params: Network) -> impl Strategy<Value = UnifiedSpendingKey> {
         prop::array::uniform32(prop::num::u8::ANY).prop_flat_map(move |seed| {
@@ -2377,6 +2795,33 @@ pub mod testing {
                 .prop_filter("seeds must generate valid USKs", |v| v.is_ok())
                 .prop_map(|v| v.unwrap())
         })
+    }
+
+    /// Generates a [`UnifiedSpendingKey`] that holds a random non-empty subset of the
+    /// protocol keys that the enabled features support.
+    pub fn arb_partial_unified_spending_key(
+        params: Network,
+    ) -> impl Strategy<Value = UnifiedSpendingKey> {
+        (
+            arb_unified_spending_key(params),
+            prop::bool::ANY,
+            prop::bool::ANY,
+            prop::bool::ANY,
+        )
+            .prop_filter_map(
+                "the key must hold at least one component",
+                |(usk, _keep_transparent, _keep_sapling, _keep_orchard)| {
+                    UnifiedSpendingKey::from_parts(
+                        #[cfg(feature = "transparent-inputs")]
+                        usk.transparent().filter(|_| _keep_transparent).cloned(),
+                        #[cfg(feature = "sapling")]
+                        usk.sapling().filter(|_| _keep_sapling).cloned(),
+                        #[cfg(feature = "orchard")]
+                        usk.orchard().filter(|_| _keep_orchard).cloned(),
+                    )
+                    .ok()
+                },
+            )
     }
 }
 
@@ -2399,8 +2844,10 @@ mod tests {
 
     #[cfg(feature = "transparent-inputs")]
     use {
-        crate::encoding::AddressCodec,
-        ::transparent::keys::{AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex},
+        crate::{
+            encoding::AddressCodec,
+            keys::transparent::{AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex},
+        },
         alloc::{string::ToString, vec::Vec},
         zcash_address::unified::Revision,
     };
@@ -2432,28 +2879,26 @@ mod tests {
     #[cfg(feature = "unstable")]
     use secrecy::ExposeSecret;
 
-    #[cfg(feature = "zeroize")]
+    #[cfg(all(feature = "zeroize", any(feature = "sapling", feature = "orchard")))]
     use zeroize::ZeroizeOnDrop;
 
     #[cfg(feature = "sapling")]
     use super::sapling;
 
-    // `UnifiedSpendingKey` is used both by the `unstable` serialization tests and by the
-    // derivation tests, which are enabled by a different set of features.
-    #[cfg(any(
-        feature = "unstable",
-        all(
-            feature = "transparent-inputs",
-            any(feature = "orchard", feature = "sapling")
-        )
-    ))]
-    use super::UnifiedSpendingKey;
+    use super::{DerivationError, UnifiedSpendingKey};
 
     #[cfg(feature = "unstable")]
-    use super::{Era, testing::arb_unified_spending_key};
+    use {
+        super::{DecodingError, Era, testing::arb_partial_unified_spending_key},
+        zcash_address::unified::Typecode,
+        zcash_protocol::consensus::BranchId,
+    };
 
     #[cfg(all(feature = "orchard", feature = "unstable"))]
     use subtle::ConstantTimeEq;
+
+    #[cfg(feature = "transparent-inputs")]
+    use crate::address::TransparentReceiver;
 
     #[cfg(feature = "transparent-inputs")]
     fn seed() -> Vec<u8> {
@@ -2954,7 +3399,7 @@ mod tests {
     proptest! {
         #[test]
         #[cfg(feature = "unstable")]
-        fn prop_usk_roundtrip(usk in arb_unified_spending_key(zcash_protocol::consensus::Network::MainNetwork)) {
+        fn prop_usk_roundtrip(usk in arb_partial_unified_spending_key(zcash_protocol::consensus::Network::MainNetwork)) {
             let encoded = usk.to_bytes(Era::Orchard);
             let encoded = encoded.expose_secret();
 
@@ -2963,15 +3408,15 @@ mod tests {
                 let len = 4;
 
                 #[cfg(feature = "orchard")]
-                let len = len + 2 + 32;
+                let len = len + usk.orchard().map_or(0, |_| 2 + 32);
 
                 #[cfg(feature = "sapling")]
-                let len = len + 2 + 169;
+                let len = len + usk.sapling().map_or(0, |_| 2 + 169);
 
                 // Transparent part is an `xprv` transparent extended key deserialized
                 // into bytes from Base58, minus the 4 prefix bytes.
                 #[cfg(feature = "transparent-inputs")]
-                let len = len + 2 + 74;
+                let len = len + usk.transparent().map_or(0, |_| 2 + 74);
 
                 #[allow(clippy::let_and_return)]
                 len
@@ -2982,14 +3427,74 @@ mod tests {
             let decoded = decoded.unwrap_or_else(|e| panic!("Error decoding USK: {:?}", e));
 
             #[cfg(feature = "orchard")]
-            assert!(bool::from(decoded.orchard().ct_eq(usk.orchard())));
+            match (decoded.orchard(), usk.orchard()) {
+                (Some(d), Some(u)) => assert!(bool::from(d.ct_eq(u))),
+                (None, None) => {}
+                _ => panic!("Orchard component presence changed in round trip"),
+            }
 
             #[cfg(feature = "sapling")]
             assert_eq!(decoded.sapling(), usk.sapling());
 
             #[cfg(feature = "transparent-inputs")]
-            assert_eq!(decoded.transparent().to_bytes(), usk.transparent().to_bytes());
+            assert_eq!(
+                decoded.transparent().map(|k| k.to_bytes()),
+                usk.transparent().map(|k| k.to_bytes())
+            );
+
+            // The viewing key holds exactly the protocols that the spending key holds.
+            let ufvk = usk.to_unified_full_viewing_key();
+            #[cfg(feature = "orchard")]
+            assert_eq!(ufvk.orchard().is_some(), usk.orchard().is_some());
+            #[cfg(feature = "sapling")]
+            assert_eq!(ufvk.sapling().is_some(), usk.sapling().is_some());
+            #[cfg(feature = "transparent-inputs")]
+            assert_eq!(ufvk.p2pkh().is_some(), usk.transparent().is_some());
         }
+    }
+
+    #[test]
+    fn usk_from_parts_rejects_empty() {
+        assert!(matches!(
+            UnifiedSpendingKey::from_parts(
+                #[cfg(feature = "transparent-inputs")]
+                None,
+                #[cfg(feature = "sapling")]
+                None,
+                #[cfg(feature = "orchard")]
+                None,
+            ),
+            Err(DerivationError::Empty)
+        ));
+    }
+
+    #[test]
+    #[cfg(feature = "unstable")]
+    fn usk_from_bytes_rejects_empty_encoding() {
+        let encoded = u32::from(BranchId::Nu5).to_le_bytes();
+        assert_eq!(
+            UnifiedSpendingKey::from_bytes(Era::Orchard, &encoded).err(),
+            Some(DecodingError::Empty)
+        );
+    }
+
+    #[test]
+    #[cfg(all(feature = "unstable", feature = "sapling"))]
+    fn usk_from_bytes_rejects_duplicate_typecode() {
+        let usk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[0; 32], AccountId::ZERO).unwrap();
+        let sapling_key_bytes = usk.sapling().unwrap().to_bytes();
+
+        let mut encoded = u32::from(BranchId::Nu5).to_le_bytes().to_vec();
+        for _ in 0..2 {
+            CompactSize::write(&mut encoded, usize::try_from(Typecode::SAPLING).unwrap()).unwrap();
+            CompactSize::write(&mut encoded, sapling_key_bytes.len()).unwrap();
+            encoded.extend_from_slice(&sapling_key_bytes);
+        }
+
+        assert_eq!(
+            UnifiedSpendingKey::from_bytes(Era::Orchard, &encoded).err(),
+            Some(DecodingError::DuplicateTypecode(Typecode::SAPLING))
+        );
     }
 
     #[test]
@@ -3102,7 +3607,9 @@ mod tests {
         assert!(!ufvk_addr.has_sapling());
         assert!(!ufvk_addr.has_orchard());
         assert_eq!(
-            ufvk_addr.transparent(),
+            ufvk_addr
+                .transparent()
+                .and_then(TransparentReceiver::legacy),
             ufvk.default_transparent_address()
                 .map(|(addr, _)| addr)
                 .as_ref()
@@ -3140,7 +3647,7 @@ mod tests {
 
         // A data typecode that this crate does not know. Metadata typecodes start at 0xC0, so
         // this is a data item: a pool that postdates this crate.
-        const FUTURE_POOL_TYPECODE: u32 = 0x04;
+        const FUTURE_POOL_TYPECODE: u32 = 0x05;
 
         let account_privkey =
             AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO).unwrap();
@@ -3390,18 +3897,15 @@ mod tests {
     #[cfg(feature = "transparent-inputs")]
     fn ufvk_from_p2sh_round_trips_and_is_transparent_only() {
         use super::{UnifiedAddressRequest, UnifiedFullViewingKey};
-        use ::transparent::zip48::{P2shFullViewingKey, P2shKey};
+        use crate::keys::transparent::zip48::{P2shFullViewingKey, P2shKey};
         use core::num::NonZeroU8;
         use secp256k1::{PublicKey, SecretKey};
 
         let key_info = [1u8, 2, 3]
             .iter()
             .map(|i| {
-                let sk = SecretKey::from_slice(&[*i; 32]).expect("valid secret key");
-                P2shKey::new(
-                    [*i; 32],
-                    PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &sk),
-                )
+                let sk = SecretKey::from_secret_bytes([*i; 32]).expect("valid secret key");
+                P2shKey::new([*i; 32], PublicKey::from_secret_key(&sk))
             })
             .collect::<Vec<_>>();
         let item = P2shFullViewingKey::new(NonZeroU8::new(2).unwrap(), key_info)
@@ -3439,9 +3943,8 @@ mod tests {
         /// `P2shFullViewingKey::parse` only supports ZIP 48.
         const TEMPLATE: &str = "sh(sortedmulti(1,@0/**))";
 
-        let secret_key = SecretKey::from_slice(&[1; 32]).unwrap();
-        let public_key =
-            PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &secret_key);
+        let secret_key = SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let public_key = PublicKey::from_secret_key(&secret_key);
 
         let mut payload = vec![];
         CompactSize::write(&mut payload, TEMPLATE.len()).unwrap();
@@ -3647,7 +4150,7 @@ mod tests {
 
     /// Fails to compile unless the shielded spending keys held by a
     /// `UnifiedSpendingKey` erase themselves on drop.
-    #[cfg(feature = "zeroize")]
+    #[cfg(all(feature = "zeroize", any(feature = "sapling", feature = "orchard")))]
     #[test]
     fn shielded_spending_keys_zeroize_on_drop() {
         fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
@@ -3655,5 +4158,760 @@ mod tests {
         assert_zeroize_on_drop::<::sapling::zip32::ExtendedSpendingKey>();
         #[cfg(feature = "orchard")]
         assert_zeroize_on_drop::<::orchard::keys::SpendingKey>();
+    }
+
+    /// Tests of the post-quantum P2SH receiver support of ZIP 273.
+    mod pq_p2sh {
+        use alloc::vec::Vec;
+
+        use zcash_address::unified::{
+            self, Container, Encoding, Ivk, ParseError, PqP2shReceiver, PqP2shReceivers, PqScheme,
+            Revision, Typecode, Uitem,
+        };
+        use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType};
+        use zip32::{AccountId, DiversifierIndex, Scope};
+
+        use crate::{
+            encoding::UnifiedEncodingError,
+            keys::{
+                AddressGenerationError,
+                ReceiverRequirement::{Allow, Omit, Require},
+                ReceiverRequirementError, ReceiverRequirements, UnifiedAddressRequest,
+                UnifiedFullViewingKey, UnifiedIncomingViewingKey,
+            },
+        };
+
+        #[cfg(feature = "orchard")]
+        use {crate::keys::ReceiverRequirement, alloc::collections::BTreeSet};
+
+        /// A post-quantum P2SH receiver for the Bonsai scheme whose commitment is 32 copies
+        /// of `byte`.
+        fn receiver(byte: u8) -> PqP2shReceiver {
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, [byte; 32])
+        }
+
+        /// The list of post-quantum P2SH receivers whose commitment bytes are `bytes`.
+        fn receivers(bytes: &[u8]) -> PqP2shReceivers {
+            let receivers: Vec<_> = bytes.iter().copied().map(receiver).collect();
+            PqP2shReceivers::from_receivers(&receivers).expect("the list is not empty")
+        }
+
+        /// Decodes a Revision 2 UIVK whose data items are `items`.
+        fn uivk_from_items(items: Vec<Ivk>) -> UnifiedIncomingViewingKey {
+            let container = unified::Uivk::try_from_items(
+                Revision::R2,
+                items.into_iter().map(Uitem::Data).collect(),
+            )
+            .expect("the items form a valid Revision 2 UIVK");
+            UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &container.encode(&NetworkType::Main))
+                .expect("the items are valid keys")
+        }
+
+        /// The Orchard incoming viewing key item of a fixed test account.
+        fn orchard_ivk_item() -> Ivk {
+            let sk = orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 1, AccountId::ZERO)
+                .expect("the derivation path yields a valid key");
+            let fvk = orchard::keys::FullViewingKey::from(&sk);
+            Ivk::Orchard(fvk.to_ivk(Scope::External).to_bytes())
+        }
+
+        /// The Orchard full viewing key item of a fixed test account.
+        fn orchard_fvk_item() -> unified::Fvk {
+            let sk = orchard::keys::SpendingKey::from_zip32_seed(&[0; 32], 1, AccountId::ZERO)
+                .expect("the derivation path yields a valid key");
+            unified::Fvk::Orchard(orchard::keys::FullViewingKey::from(&sk).to_bytes())
+        }
+
+        #[test]
+        fn ufvk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
+            let unknown_item = (
+                u32::from(unified::DataTypecode::PqP2sh),
+                receivers(&[1]).as_bytes().to_vec(),
+            );
+
+            for revision in [Revision::R0, Revision::R2] {
+                let container = unified::Ufvk::try_from_items(
+                    revision,
+                    vec![
+                        Uitem::Data(orchard_fvk_item()),
+                        Uitem::Data(unified::Fvk::Unknown {
+                            typecode: unknown_item.0,
+                            data: unknown_item.1.clone(),
+                        }),
+                    ],
+                )
+                .expect("a UFVK may hold an unknown item with this typecode");
+                let encoded = container.encode(&NetworkType::Main);
+
+                let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &encoded)
+                    .expect("the decoder keeps the item as an unknown item");
+                assert!(ufvk.unknown.contains(&unknown_item));
+                assert_eq!(ufvk.encode_revision(&MAIN_NETWORK, revision), Ok(encoded));
+            }
+        }
+
+        #[test]
+        fn r0_uivk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
+            let unknown_item = (
+                u32::from(unified::DataTypecode::PqP2sh),
+                receivers(&[1]).as_bytes().to_vec(),
+            );
+            let container = unified::Uivk::try_from_items(
+                Revision::R0,
+                vec![
+                    Uitem::Data(orchard_ivk_item()),
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: unknown_item.0,
+                        data: unknown_item.1.clone(),
+                    }),
+                ],
+            )
+            .expect("a Revision 0 UIVK may hold an unknown item with this typecode");
+            let encoded = container.encode(&NetworkType::Main);
+
+            let uivk = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded)
+                .expect("the decoder keeps the item as an unknown item");
+            assert!(uivk.unknown.contains(&unknown_item));
+            assert_eq!(uivk.pq_p2sh(), None);
+            assert_eq!(uivk.encode(&MAIN_NETWORK), Ok(encoded));
+        }
+
+        #[test]
+        fn imported_pq_p2sh_only_uivk_keeps_its_list_and_encodes_at_revision_2() {
+            let list = receivers(&[1, 2]);
+            let uivk = uivk_from_items(vec![Ivk::PqP2sh(list.clone())]);
+            assert_eq!(
+                uivk.pq_p2sh()
+                    .map(|list| list.receivers().collect::<Vec<_>>()),
+                Some(vec![receiver(1), receiver(2)])
+            );
+
+            // Revision 0 defines no post-quantum P2SH item.
+            assert_eq!(
+                uivk.encode_revision(&MAIN_NETWORK, Revision::R0),
+                Err(UnifiedEncodingError::NotRepresentable {
+                    revision: Revision::R0,
+                    cause: ParseError::NotDefinedInRevision {
+                        typecode: Typecode::PQ_P2SH,
+                        revision: Revision::R0,
+                    },
+                })
+            );
+
+            // The default encoding uses Revision 2 and keeps the receivers in order.
+            let encoded = uivk
+                .encode(&MAIN_NETWORK)
+                .expect("Revision 2 encodes the key");
+            let (_, revision, container) =
+                unified::Uivk::decode(&encoded).expect("the encoding is a valid UIVK");
+            assert_eq!(revision, Revision::R2);
+            assert_eq!(container.items(), vec![Ivk::PqP2sh(list)]);
+            assert_eq!(
+                UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded),
+                Ok(uivk)
+            );
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn uivk_with_orchard_and_pq_p2sh_items_round_trips_at_revision_2() {
+            let list = receivers(&[1, 2]);
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(list.clone())]);
+            assert!(uivk.has_orchard());
+            assert_eq!(uivk.pq_p2sh(), Some(&list));
+            assert!(uivk.unknown.is_empty());
+
+            assert!(matches!(
+                uivk.encode_revision(&MAIN_NETWORK, Revision::R0),
+                Err(UnifiedEncodingError::NotRepresentable { .. })
+            ));
+            let encoded = uivk
+                .encode(&MAIN_NETWORK)
+                .expect("Revision 2 encodes the key");
+            assert_eq!(
+                UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded),
+                Ok(uivk)
+            );
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn pq_p2sh_receivers_may_be_added_to_an_orchard_only_key() {
+            let list = receivers(&[1, 2]);
+            let with_list = uivk_from_items(vec![orchard_ivk_item()])
+                .with_pq_p2sh_receivers(list.clone())
+                .expect("an Orchard item may accompany a post-quantum P2SH item");
+            assert_eq!(
+                with_list,
+                uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(list)])
+            );
+        }
+
+        #[cfg(feature = "sapling")]
+        #[test]
+        fn pq_p2sh_receivers_may_not_be_added_to_a_key_with_a_sapling_item() {
+            let extsk = crate::keys::sapling::spending_key(&[0; 32], 1, AccountId::ZERO)
+                .expect("the derivation path yields a valid key");
+            let sapling_ivk = extsk
+                .to_diversifiable_full_viewing_key()
+                .to_external_ivk()
+                .to_bytes();
+            assert!(matches!(
+                uivk_from_items(vec![Ivk::Sapling(sapling_ivk)])
+                    .with_pq_p2sh_receivers(receivers(&[1])),
+                Err(UnifiedEncodingError::NotRepresentable { .. })
+            ));
+        }
+
+        #[test]
+        fn unknown_item_beside_pq_p2sh_list_is_kept_on_import_and_rejected_from_a_producer() {
+            // A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316, which
+            // has no meaning in any revision.
+            const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+            let list = receivers(&[1, 2]);
+            let container = unified::Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::PqP2sh(list.clone())),
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: EXPERIMENTAL_TYPECODE,
+                        data: vec![0; 32],
+                    }),
+                ],
+            )
+            .expect("a decoder accepts an unknown item beside the list");
+            let encoded = container.encode(&NetworkType::Main);
+
+            // A consumer keeps the unknown item of an imported key, and writes the item
+            // back when it encodes the key.
+            let imported = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded)
+                .expect("the items are valid keys");
+            assert_eq!(imported.pq_p2sh(), Some(&list));
+            assert_eq!(imported.unknown, [(EXPERIMENTAL_TYPECODE, vec![0; 32])]);
+            assert_eq!(imported.encode(&MAIN_NETWORK), Ok(encoded));
+
+            // A consumer ignores the unknown item when deriving an address.
+            let request = UnifiedAddressRequest::AllAvailableKeys;
+            let (default_address, default_index) = imported
+                .default_address(request)
+                .expect("the unknown item does not prevent address derivation");
+            assert_eq!(default_index, DiversifierIndex::new());
+            assert_eq!(default_address.pq_p2sh(), Some(&receiver(1)));
+            assert!(default_address.unknown().is_empty());
+
+            let second_index = DiversifierIndex::from(1u32);
+            let (second_address, found_index) = imported
+                .find_address(second_index, request)
+                .expect("index 1 is within the list");
+            assert_eq!(found_index, second_index);
+            assert_eq!(second_address.pq_p2sh(), Some(&receiver(2)));
+            assert!(second_address.unknown().is_empty());
+
+            let exhausted_index = DiversifierIndex::from(2u32);
+            assert!(matches!(
+                imported.address(exhausted_index, request),
+                Err(AddressGenerationError::PqP2shIndexOutOfRange(index))
+                    if index == exhausted_index
+            ));
+
+            // A producer does not create a key that holds both items.
+            assert_eq!(
+                imported.with_pq_p2sh_receivers(list),
+                Err(UnifiedEncodingError::NotRepresentable {
+                    revision: Revision::R2,
+                    cause: unified::ParseError::NotPermittedBesidePqP2sh(
+                        unified::DataTypecode::Unknown(EXPERIMENTAL_TYPECODE)
+                    ),
+                })
+            );
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn pq_p2sh_receivers_may_be_added_to_an_orchard_key_without_the_orchard_feature() {
+            // Without the `orchard` feature, this crate keeps an Orchard item as opaque data.
+            let list = receivers(&[1, 2]);
+            let with_list = uivk_from_items(vec![orchard_ivk_item()])
+                .with_pq_p2sh_receivers(list.clone())
+                .expect("an Orchard item may accompany a post-quantum P2SH item");
+            assert_eq!(
+                with_list,
+                uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(list)])
+            );
+        }
+
+        #[cfg(not(feature = "orchard"))]
+        #[test]
+        fn disabled_orchard_item_prevents_pq_p2sh_only_default_address() {
+            let imported = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1]))]);
+            // A UIVK derived from a UFVK records disabled items as unconverted typecodes.
+            let derived = UnifiedIncomingViewingKey {
+                unknown: vec![],
+                unconverted_typecodes: vec![Typecode::ORCHARD.into()],
+                ..imported.clone()
+            };
+
+            for key in [imported, derived] {
+                assert_eq!(
+                    key.to_receiver_requirements().err(),
+                    Some(ReceiverRequirementError::NoShieldedReceiver)
+                );
+                assert!(matches!(
+                    key.default_address(UnifiedAddressRequest::AllAvailableKeys),
+                    Err(AddressGenerationError::NoSatisfiableReceiver)
+                ));
+            }
+        }
+
+        #[test]
+        fn extended_receiver_list_subsumes_the_list_it_extends() {
+            let first = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let second = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2, 3]))]);
+            assert!(second.subsumes(&first));
+            assert!(!first.subsumes(&second));
+            assert_ne!(first, second);
+        }
+
+        #[test]
+        fn receiver_list_with_a_changed_entry_does_not_subsume_the_original() {
+            let original = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let changed = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 9, 3]))]);
+            assert!(!changed.subsumes(&original));
+            assert!(!original.subsumes(&changed));
+        }
+
+        /// The request for an Orchard receiver and a post-quantum P2SH receiver, with the
+        /// given requirement for the latter.
+        #[cfg(feature = "orchard")]
+        fn orchard_and_pq_p2sh_request(pq_p2sh: ReceiverRequirement) -> UnifiedAddressRequest {
+            UnifiedAddressRequest::Custom(
+                ReceiverRequirements::ORCHARD
+                    .with_pq_p2sh(pq_p2sh)
+                    .expect("an Orchard receiver may accompany a post-quantum P2SH receiver"),
+            )
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn address_within_receiver_list_holds_the_entry_at_its_index() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let j = DiversifierIndex::from(1u32);
+            let ua = uivk
+                .address(j, orchard_and_pq_p2sh_request(Require))
+                .expect("index 1 is within the list");
+            assert_eq!(ua.pq_p2sh(), Some(&receiver(2)));
+            assert_eq!(uivk.decrypt_diversifiers(&ua), BTreeSet::from([j]));
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn address_beyond_receiver_list_fails_when_receiver_is_required() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let j = DiversifierIndex::from(2u32);
+            assert!(matches!(
+                uivk.address(j, orchard_and_pq_p2sh_request(Require)),
+                Err(AddressGenerationError::PqP2shIndexOutOfRange(index)) if index == j
+            ));
+            assert!(matches!(
+                uivk.find_address(j, orchard_and_pq_p2sh_request(Require)),
+                Err(AddressGenerationError::PqP2shIndexOutOfRange(index)) if index == j
+            ));
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn address_beyond_receiver_list_omits_receiver_when_receiver_is_allowed() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let ua = uivk
+                .address(
+                    DiversifierIndex::from(2u32),
+                    orchard_and_pq_p2sh_request(Allow),
+                )
+                .expect("the Orchard receiver exists at every index");
+            assert!(ua.has_orchard());
+            assert!(!ua.has_pq_p2sh());
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn required_receiver_from_key_without_receiver_list_is_not_supported() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item()]);
+            assert!(matches!(
+                uivk.receiver_requirements(orchard_and_pq_p2sh_request(Require)),
+                Err(AddressGenerationError::ReceiverTypeNotSupported(
+                    Typecode::PQ_P2SH
+                ))
+            ));
+            assert!(matches!(
+                uivk.address(
+                    DiversifierIndex::new(),
+                    orchard_and_pq_p2sh_request(Require)
+                ),
+                Err(AddressGenerationError::NoSatisfiableReceiver)
+            ));
+        }
+
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn requirements_of_orchard_and_pq_p2sh_key_require_both_receivers() {
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1]))]);
+            let requirements = uivk.to_receiver_requirements().unwrap();
+            assert_eq!(requirements.orchard(), Require);
+            assert_eq!(requirements.sapling(), Omit);
+            assert_eq!(requirements.p2pkh(), Omit);
+            assert_eq!(requirements.pq_p2sh(), Require);
+
+            let (ua, j) = uivk
+                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .unwrap();
+            assert_eq!(j, DiversifierIndex::new());
+            assert!(ua.has_orchard());
+            assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+        }
+
+        #[test]
+        fn all_available_keys_of_pq_p2sh_only_key_give_pq_p2sh_only_address() {
+            let uivk = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let (ua, j) = uivk
+                .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                .expect("index 0 is within the list");
+            assert_eq!(j, DiversifierIndex::new());
+            assert!(!ua.has_orchard());
+            assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+        }
+
+        #[test]
+        fn reimported_extended_list_keeps_the_receivers_at_earlier_indices() {
+            let first = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let second = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2, 3]))]);
+            let request = UnifiedAddressRequest::PQ_P2SH_ONLY;
+
+            for j in 0u32..2 {
+                let j = DiversifierIndex::from(j);
+                assert_eq!(
+                    first.address(j, request).unwrap(),
+                    second.address(j, request).unwrap()
+                );
+            }
+
+            let j = DiversifierIndex::from(2u32);
+            assert_eq!(
+                second.address(j, request).unwrap().pq_p2sh(),
+                Some(&receiver(3))
+            );
+            assert!(matches!(
+                first.address(j, request),
+                Err(AddressGenerationError::PqP2shIndexOutOfRange(_))
+            ));
+        }
+
+        #[test]
+        fn key_without_receiver_list_does_not_subsume_a_key_with_one() {
+            let with_list = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1]))]);
+            #[cfg(feature = "orchard")]
+            {
+                let without_list = uivk_from_items(vec![orchard_ivk_item()]);
+                assert!(!without_list.subsumes(&with_list));
+            }
+            assert!(with_list.subsumes(&with_list));
+        }
+
+        #[test]
+        fn existing_requirements_omit_pq_p2sh_receiver() {
+            for requirements in [
+                ReceiverRequirements::ALLOW_ALL,
+                ReceiverRequirements::SHIELDED,
+                ReceiverRequirements::ORCHARD,
+                ReceiverRequirements::TRANSPARENT_ONLY,
+            ] {
+                assert_eq!(requirements.pq_p2sh(), Omit);
+            }
+        }
+
+        #[test]
+        fn orchard_requirements_accept_pq_p2sh_requirement() {
+            let requirements = ReceiverRequirements::ORCHARD
+                .with_pq_p2sh(Require)
+                .expect("an Orchard receiver may accompany a post-quantum P2SH receiver");
+            assert_eq!(requirements.orchard(), Require);
+            assert_eq!(requirements.sapling(), Omit);
+            assert_eq!(requirements.p2pkh(), Omit);
+            assert_eq!(requirements.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn pq_p2sh_requirement_beside_sapling_or_p2pkh_is_rejected() {
+            for requirements in [
+                ReceiverRequirements::ALLOW_ALL,
+                ReceiverRequirements::SHIELDED,
+                ReceiverRequirements::unsafe_new(Require, Omit, Allow),
+            ] {
+                for pq_p2sh in [Allow, Require] {
+                    assert_eq!(
+                        requirements.with_pq_p2sh(pq_p2sh).err(),
+                        Some(ReceiverRequirementError::IncompatibleWithPqP2sh)
+                    );
+                }
+                assert!(requirements.with_pq_p2sh(Omit).is_ok());
+            }
+        }
+
+        #[test]
+        fn pq_p2sh_only_requirements_require_only_pq_p2sh_receiver() {
+            let requirements = ReceiverRequirements::PQ_P2SH_ONLY;
+            assert_eq!(requirements.orchard(), Omit);
+            assert_eq!(requirements.sapling(), Omit);
+            assert_eq!(requirements.p2pkh(), Omit);
+            assert_eq!(requirements.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn intersection_with_pq_p2sh_only_operand_is_pq_p2sh_only() {
+            let intersected = ReceiverRequirements::PQ_P2SH_ONLY
+                .intersect(&ReceiverRequirements::PQ_P2SH_ONLY)
+                .expect("an operand intersected with itself is compatible");
+            assert_eq!(intersected.orchard(), Omit);
+            assert_eq!(intersected.pq_p2sh(), Require);
+
+            let orchard_allowed = ReceiverRequirements::unsafe_new(Allow, Omit, Omit)
+                .with_pq_p2sh(Allow)
+                .unwrap();
+            let intersected = ReceiverRequirements::PQ_P2SH_ONLY
+                .intersect(&orchard_allowed)
+                .expect("a post-quantum P2SH only operand keeps the intersection so");
+            assert_eq!(intersected.orchard(), Omit);
+            assert_eq!(intersected.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn intersection_keeps_the_stronger_pq_p2sh_requirement() {
+            let required = ReceiverRequirements::ORCHARD.with_pq_p2sh(Require).unwrap();
+            let allowed = ReceiverRequirements::unsafe_new(Allow, Omit, Omit)
+                .with_pq_p2sh(Allow)
+                .unwrap();
+            let intersected = required.intersect(&allowed).unwrap();
+            assert_eq!(intersected.orchard(), Require);
+            assert_eq!(intersected.pq_p2sh(), Require);
+        }
+
+        #[test]
+        fn intersection_of_required_and_omitted_pq_p2sh_receiver_is_conflict() {
+            let required = ReceiverRequirements::ORCHARD.with_pq_p2sh(Require).unwrap();
+            assert_eq!(
+                required.intersect(&ReceiverRequirements::ORCHARD).err(),
+                Some(ReceiverRequirementError::Conflict)
+            );
+        }
+    }
+
+    /// Tests of [`UnifiedIncomingViewingKey::is_transparent_only`] and
+    /// [`UnifiedIncomingViewingKey::derives_at_transparent_index`].
+    #[cfg(all(
+        feature = "orchard",
+        feature = "sapling",
+        feature = "transparent-inputs"
+    ))]
+    mod transparent_only {
+        use alloc::{vec, vec::Vec};
+
+        use proptest::{array::uniform32, prelude::*};
+        use zcash_address::unified::{
+            self, Container, Encoding, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
+            Uitem,
+        };
+        use zcash_protocol::consensus::{MAIN_NETWORK, Network, NetworkType};
+        use zip32::DiversifierIndex;
+
+        use crate::{
+            address::TransparentReceiver,
+            keys::{
+                ReceiverRequirement::{self, Allow, Omit, Require},
+                ReceiverRequirements, UnifiedFullViewingKey, UnifiedIncomingViewingKey,
+                UnifiedSpendingKey,
+                testing::{arb_transparent_allowing_request, arb_unified_spending_key},
+                transparent::{
+                    IncomingViewingKey as _, NonHardenedChildIndex,
+                    testing::arb_non_hardened_child_index,
+                },
+            },
+        };
+
+        /// A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316, which has
+        /// no meaning in any revision, so this build cannot interpret an item with it.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        /// Decodes a Revision 2 UIVK whose data items are `items`.
+        fn uivk_from_items(items: Vec<Ivk>) -> UnifiedIncomingViewingKey {
+            let container = unified::Uivk::try_from_items(
+                Revision::R2,
+                items.into_iter().map(Uitem::Data).collect(),
+            )
+            .expect("the items form a valid Revision 2 UIVK");
+            UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &container.encode(&NetworkType::Main))
+                .expect("the items are valid keys")
+        }
+
+        /// Returns the data items of `uivk`.
+        fn items_of(uivk: &UnifiedIncomingViewingKey) -> Vec<Ivk> {
+            let encoded = uivk.encode(&MAIN_NETWORK).expect("the key encodes");
+            let (_, _, container) = unified::Uivk::decode(&encoded).expect("the key decodes");
+            container.items()
+        }
+
+        /// Returns a UIVK of every shape that the tests distinguish, derived from `usk` and
+        /// `commitments`, each with whether it is transparent-only: every combination of a
+        /// transparent, a Sapling and an Orchard item; a post-quantum P2SH list alone and beside
+        /// an Orchard item; and a transparent item beside an item that this build cannot
+        /// interpret.
+        fn key_shapes(
+            usk: &UnifiedSpendingKey,
+            commitments: &[[u8; 32]; 2],
+        ) -> Vec<(UnifiedIncomingViewingKey, bool)> {
+            let ufvk = usk.to_unified_full_viewing_key();
+            let transparent = ufvk.p2pkh().cloned();
+            let sapling = ufvk.sapling().cloned();
+            let orchard = ufvk.orchard().cloned();
+
+            let mut shapes = vec![];
+            for (has_t, has_s, has_o) in [
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+                (true, true, false),
+                (true, false, true),
+                (false, true, true),
+                (true, true, true),
+            ] {
+                let uivk = UnifiedFullViewingKey::new(
+                    transparent.clone().filter(|_| has_t),
+                    sapling.clone().filter(|_| has_s),
+                    orchard.clone().filter(|_| has_o),
+                )
+                .expect("the key has an item")
+                .to_unified_incoming_viewing_key();
+                shapes.push((uivk, has_t && !has_s && !has_o));
+            }
+
+            let list = PqP2shReceivers::from_receivers(
+                &commitments.map(|c| PqP2shReceiver::from_parts(PqScheme::BONSAI, c)),
+            )
+            .expect("the list is not empty");
+            shapes.push((uivk_from_items(vec![Ivk::PqP2sh(list.clone())]), false));
+
+            let orchard_only = UnifiedFullViewingKey::new(None, None, orchard)
+                .expect("the key has an item")
+                .to_unified_incoming_viewing_key();
+            let mut orchard_and_list = items_of(&orchard_only);
+            orchard_and_list.push(Ivk::PqP2sh(list));
+            shapes.push((uivk_from_items(orchard_and_list), false));
+
+            let transparent_only = UnifiedFullViewingKey::new(transparent, None, None)
+                .expect("the key has an item")
+                .to_unified_incoming_viewing_key();
+            let mut transparent_and_unknown = items_of(&transparent_only);
+            transparent_and_unknown.push(Ivk::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: commitments[0].to_vec(),
+            });
+            shapes.push((uivk_from_items(transparent_and_unknown), false));
+
+            shapes
+        }
+
+        /// Returns every set of requirements over the three receiver types that can be
+        /// constructed, and `TRANSPARENT_ONLY`.
+        fn all_requirements() -> Vec<ReceiverRequirements> {
+            let values = [Require, Allow, Omit];
+            let mut all = vec![ReceiverRequirements::TRANSPARENT_ONLY];
+            for orchard in values {
+                for sapling in values {
+                    for p2pkh in values {
+                        if let Ok(r) = ReceiverRequirements::new(orchard, sapling, p2pkh) {
+                            all.push(r);
+                        }
+                    }
+                }
+            }
+            all
+        }
+
+        proptest! {
+            /// A key is transparent-only exactly when its only item is a transparent one, and
+            /// exactly then `to_receiver_requirements` requires a transparent receiver and omits
+            /// both shielded ones.
+            #[test]
+            fn transparent_only_keys_are_exactly_those_with_only_a_transparent_item(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                commitments in uniform32(any::<u8>()).prop_flat_map(|a| {
+                    uniform32(any::<u8>()).prop_map(move |b| [a, b])
+                }),
+            ) {
+                for (uivk, exp_transparent_only) in key_shapes(&usk, &commitments) {
+                    prop_assert_eq!(uivk.is_transparent_only(), exp_transparent_only);
+                    let requirements_are_transparent_only = matches!(
+                        uivk.to_receiver_requirements(),
+                        Ok(r) if r.orchard() == Omit && r.sapling() == Omit && r.p2pkh() == Require
+                    );
+                    prop_assert_eq!(requirements_are_transparent_only, exp_transparent_only);
+                }
+            }
+
+            /// An address is derived at a transparent child index exactly when the requirements
+            /// require a transparent receiver, or allow one and the key is transparent-only.
+            #[test]
+            fn derives_at_transparent_index_follows_the_p2pkh_requirement(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                commitments in uniform32(any::<u8>()).prop_flat_map(|a| {
+                    uniform32(any::<u8>()).prop_map(move |b| [a, b])
+                }),
+            ) {
+                for (uivk, transparent_only) in key_shapes(&usk, &commitments) {
+                    for requirements in all_requirements() {
+                        let exp_derives = match requirements.p2pkh() {
+                            ReceiverRequirement::Require => true,
+                            ReceiverRequirement::Allow => transparent_only,
+                            ReceiverRequirement::Omit => false,
+                        };
+                        prop_assert_eq!(
+                            uivk.derives_at_transparent_index(&requirements),
+                            exp_derives
+                        );
+                    }
+                }
+            }
+
+            /// A transparent-only key serves every transparent-allowing request at each
+            /// transparent child index, with the transparent address of that index, and at no
+            /// index beyond the transparent child indices.
+            #[test]
+            fn transparent_only_key_derives_only_at_transparent_child_indices(
+                usk in arb_unified_spending_key(Network::MainNetwork),
+                request in arb_transparent_allowing_request(),
+                index in arb_non_hardened_child_index(u32::MAX),
+                beyond in (u64::from(NonHardenedChildIndex::MAX.index()) + 1)..=u64::MAX,
+            ) {
+                let ufvk = usk.to_unified_full_viewing_key();
+                let external = ufvk.p2pkh().expect("the key has a transparent item").clone();
+                let uivk = UnifiedFullViewingKey::new(Some(external.clone()), None, None)
+                    .expect("the key has an item")
+                    .to_unified_incoming_viewing_key();
+                prop_assert!(uivk.is_transparent_only());
+
+                let ua = uivk
+                    .address(DiversifierIndex::from(index), request)
+                    .expect("a transparent child index serves the request");
+                let exp_address = external
+                    .derive_external_ivk()
+                    .expect("the external scope is derivable")
+                    .derive_address(index)
+                    .expect("the index is valid");
+                prop_assert_eq!(
+                    ua.transparent().and_then(TransparentReceiver::legacy),
+                    Some(&exp_address)
+                );
+                prop_assert!(uivk.address(DiversifierIndex::from(beyond), request).is_err());
+            }
+        }
     }
 }

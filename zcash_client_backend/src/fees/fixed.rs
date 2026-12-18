@@ -2,7 +2,10 @@
 
 use core::marker::PhantomData;
 
-use zcash_primitives::transaction::fees::{fixed::FeeRule as FixedFeeRule, transparent};
+use zcash_primitives::transaction::{
+    TxVersion,
+    fees::{fixed::FeeRule as FixedFeeRule, transparent},
+};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -65,11 +68,10 @@ impl<I> SingleOutputChangeStrategy<I> {
     }
 
     /// Sets the [`TransparentChangePolicy`] to be used by this change strategy, determining
-    /// whether change may be returned to the transparent pool when the flows of the transaction
-    /// under construction are fully transparent.
+    /// whether change may be returned to the transparent pool. Each variant of
+    /// [`TransparentChangePolicy`] states the transactions to which it applies.
     ///
-    /// The default is [`TransparentChangePolicy::ShieldChange`]. This policy has no effect on
-    /// transactions that involve any shielded flows.
+    /// The default is [`TransparentChangePolicy::ShieldChange`].
     #[cfg(feature = "transparent-inputs")]
     pub fn with_transparent_change_policy(
         mut self,
@@ -90,8 +92,13 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
         &self.fee_rule
     }
 
-    fn fetch_wallet_meta(
+    fn dust_output_policy(&self) -> &DustOutputPolicy {
+        &self.dust_output_policy
+    }
+
+    fn fetch_wallet_meta<P: consensus::Parameters>(
         &self,
+        _params: &P,
         meta_source: &Self::MetaSource,
         account: <Self::MetaSource as InputSource>::AccountId,
         _target_height: TargetHeight,
@@ -104,6 +111,7 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
         &self,
         params: &P,
         target_height: TargetHeight,
+        tx_version: TxVersion,
         anchor_height: BlockHeight,
         zip318: &PoolMigrationParams,
         transparent_inputs: &[impl transparent::InputView],
@@ -133,6 +141,7 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
             None,
             wallet_meta,
             target_height,
+            tx_version,
             transparent_inputs,
             transparent_outputs,
             sapling,
@@ -153,11 +162,15 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
 
 #[cfg(test)]
 mod tests {
+    // Fixtures are pre-Revision-2 (no NU7 activation), where the fee is the 5000-zatoshi constant.
+    #![allow(deprecated)]
+
     use crate::data_api::anchor_retention::{AnchorRetentionInterval, PoolMigrationParams};
     use crate::fees::tests::all_change_receivers;
     use ::transparent::bundle::TxOut;
-    use zcash_primitives::transaction::fees::{
-        fixed::FeeRule as FixedFeeRule, zip317::MINIMUM_FEE,
+    use zcash_primitives::transaction::{
+        TxVersion,
+        fees::{fixed::FeeRule as FixedFeeRule, zip317::MINIMUM_FEE},
     };
     use zcash_protocol::consensus::BlockHeight;
     use zcash_protocol::{
@@ -195,13 +208,14 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
                 AnchorRetentionInterval::ZIP_318,
             ),
             &[] as &[TestTransparentInput],
-            &[] as &[TxOut],
+            &[] as &[TxOut<Zatoshis>],
             &(
                 sapling::builder::BundleType::DEFAULT,
                 &[TestSaplingInput {
@@ -243,13 +257,14 @@ mod tests {
                 .activation_height(NetworkUpgrade::Nu5)
                 .unwrap()
                 .into(),
+            TxVersion::V5,
             BlockHeight::from_u32(1),
             &PoolMigrationParams::new(
                 zcash_protocol::zip318::BlockSpacing::UNIFORM,
                 AnchorRetentionInterval::ZIP_318,
             ),
             &[] as &[TestTransparentInput],
-            &[] as &[TxOut],
+            &[] as &[TxOut<Zatoshis>],
             &(
                 sapling::builder::BundleType::DEFAULT,
                 &[

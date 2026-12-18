@@ -45,9 +45,10 @@ use {
     crate::wallet::WalletTransparentOutput,
     ::transparent::{
         address::Script,
-        bundle::{OutPoint, TxOut},
+        bundle::{OutPoint, TxOut, pq},
     },
-    zcash_keys::encoding::AddressCodec as _,
+    std::collections::HashSet,
+    zcash_keys::address::{Address, TransparentReceiver},
     zcash_protocol::value::Zatoshis,
     zcash_script::script,
 };
@@ -81,7 +82,24 @@ where
     // 2) Pass the commitment tree data to the database.
     update_subtree_roots(client, db_data).await?;
 
-    while running(client, params, db_cache, db_data, batch_size).await? {}
+    #[cfg(feature = "transparent-inputs")]
+    let pq_supported = match client.get_lightd_info(service::Empty {}).await {
+        Ok(info) => info.get_ref().pq_transparent_support,
+        Err(status) if status.code() == tonic::Code::Unimplemented => false,
+        Err(status) => return Err(status.into()),
+    };
+
+    while running(
+        client,
+        params,
+        db_cache,
+        db_data,
+        batch_size,
+        #[cfg(feature = "transparent-inputs")]
+        pq_supported,
+    )
+    .await?
+    {}
 
     Ok(())
 }
@@ -93,6 +111,7 @@ async fn running<P, ChT, CaT, DbT, TrErr>(
     db_cache: &CaT,
     db_data: &mut DbT,
     batch_size: u32,
+    #[cfg(feature = "transparent-inputs")] pq_supported: bool,
 ) -> Result<bool, Error<CaT::Error, <DbT as WalletRead>::Error, TrErr>>
 where
     P: Parameters + Send + 'static,
@@ -115,14 +134,7 @@ where
     // fully-scanned height and the current chain tip.
     #[cfg(feature = "transparent-inputs")]
     for account_id in db_data.get_account_ids().map_err(Error::Wallet)? {
-        let start_height = db_data
-            .utxo_query_height(account_id)
-            .map_err(Error::Wallet)?;
-        info!(
-            "Refreshing UTXOs for {:?} from height {}",
-            account_id, start_height,
-        );
-        refresh_utxos(params, client, db_data, account_id, start_height).await?;
+        refresh_utxos(params, client, db_data, account_id, pq_supported).await?;
     }
 
     // 5) Get the suggested scan ranges from the wallet database
@@ -466,7 +478,7 @@ where
     }
 }
 
-/// Refreshes the given account's view of UTXOs that exist starting at the given height.
+/// Refreshes the given account's view of UTXOs.
 ///
 /// ## Note about UTXO tracking
 ///
@@ -497,7 +509,7 @@ async fn refresh_utxos<P, ChT, DbT, CaErr, TrErr>(
     client: &mut CompactTxStreamerClient<ChT>,
     db_data: &mut DbT,
     account_id: <DbT as WalletRead>::AccountId,
-    start_height: BlockHeight,
+    pq_supported: bool,
 ) -> Result<(), Error<CaErr, <DbT as WalletRead>::Error, TrErr>>
 where
     P: Parameters + Send + 'static,
@@ -508,59 +520,131 @@ where
     DbT: WalletWrite,
     <DbT as WalletRead>::Error: std::error::Error + Send + Sync + 'static,
 {
-    let request = service::GetAddressUtxosArg {
-        addresses: db_data
-            .get_transparent_receivers(account_id, true, true)
-            .map_err(Error::Wallet)?
-            .into_keys()
-            .map(|addr| addr.encode(params))
-            .collect(),
-        start_height: start_height.into(),
-        max_entries: 0,
+    let legacy_height = db_data
+        .utxo_query_height(account_id)
+        .map_err(Error::Wallet)?;
+    refresh_utxo_queries(
+        db_data,
+        legacy_height,
+        pq_supported,
+        |db| {
+            db.get_transparent_receivers(account_id, true, true)
+                .map(|receivers| receivers.into_keys())
+                .map_err(Error::Wallet)
+        },
+        |db| db.get_account_birthday(account_id).map_err(Error::Wallet),
+        async |db, start_height, requested| {
+            info!(
+                "Refreshing UTXOs for {:?} from height {}",
+                account_id, start_height
+            );
+            let request = service::GetAddressUtxosArg {
+                addresses: requested
+                    .iter()
+                    .map(|r| Address::from(*r).encode(params))
+                    .collect(),
+                start_height: start_height.into(),
+                max_entries: 0,
+            };
+            let mut replies = client.get_address_utxos_stream(request).await?.into_inner();
+            while let Some(reply) = replies.message().await? {
+                let output = decode_utxo(params, account_id, requested, start_height, reply)
+                    .ok_or(Error::MisbehavingServer)?;
+                db.put_received_transparent_utxo(&output)
+                    .map_err(Error::Wallet)?;
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+#[cfg(all(feature = "sync", feature = "transparent-inputs"))]
+async fn refresh_utxo_queries<Db, I: Iterator<Item = TransparentReceiver>, E>(
+    db: &mut Db,
+    legacy_height: BlockHeight,
+    pq_supported: bool,
+    watched: impl Fn(&Db) -> Result<I, E>,
+    account_birthday: impl FnOnce(&Db) -> Result<BlockHeight, E>,
+    mut refresh: impl AsyncFnMut(&mut Db, BlockHeight, &HashSet<TransparentReceiver>) -> Result<(), E>,
+) -> Result<(), E> {
+    let legacy = watched(db)?
+        .filter(TransparentReceiver::is_legacy)
+        .collect::<HashSet<_>>();
+    if !legacy.is_empty() {
+        refresh(db, legacy_height, &legacy).await?;
+    }
+    if pq_supported {
+        // Storing receipts can extend the watch window. Query each newly
+        // watched PQ receiver from the birthday, regardless of legacy activity.
+        let mut pq = watched(db)?
+            .filter(|r| !r.is_legacy())
+            .collect::<HashSet<_>>();
+        if pq.is_empty() {
+            return Ok(());
+        }
+        let birthday = account_birthday(db)?;
+        let mut queried = HashSet::new();
+        while !pq.is_empty() {
+            refresh(db, birthday, &pq).await?;
+            queried.extend(pq.drain());
+            pq.extend(watched(db)?.filter(|r| !r.is_legacy() && !queried.contains(r)));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "sync", feature = "transparent-inputs"))]
+fn decode_utxo<AccountId>(
+    params: &impl Parameters,
+    account_id: AccountId,
+    requested: &HashSet<TransparentReceiver>,
+    start_height: BlockHeight,
+    reply: service::GetAddressUtxosReply,
+) -> Option<WalletTransparentOutput<AccountId>> {
+    let height = BlockHeight::try_from(reply.height).ok()?;
+    if height < start_height {
+        return None;
+    }
+    let outpoint = OutPoint::new(reply.txid.try_into().ok()?, reply.index.try_into().ok()?);
+    let value = Zatoshis::from_nonnegative_i64(reply.value_zat).ok()?;
+    let output = match reply.pq {
+        Some(data) => {
+            if !reply.script.is_empty() || data.format != u32::from(pq::Format::V0.to_byte()) {
+                return None;
+            }
+            let scheme = pq::Scheme::from_byte(data.scheme.try_into().ok()?);
+            let commitment = pq::Commitment::from_bytes(data.commitment.try_into().ok()?);
+            let coin = pq::Output::new(value, scheme, commitment);
+            WalletTransparentOutput::from_pq_coin(
+                outpoint,
+                coin,
+                Some(height),
+                Some(account_id),
+                None,
+                None,
+            )
+        }
+        None => {
+            let txout = TxOut::new(value, Script(script::Code(reply.script)));
+            WalletTransparentOutput::from_parts(
+                outpoint,
+                txout,
+                Some(height),
+                Some(account_id),
+                None,
+                None,
+            )?
+        }
     };
 
-    if request.addresses.is_empty() {
-        info!("{:?} has no transparent receivers", account_id);
-    } else {
-        client
-            .get_address_utxos_stream(request)
-            .await?
-            .into_inner()
-            .map_err(Error::Server)
-            .and_then(|reply| async move {
-                WalletTransparentOutput::from_parts(
-                    OutPoint::new(
-                        reply.txid[..]
-                            .try_into()
-                            .map_err(|_| Error::MisbehavingServer)?,
-                        reply
-                            .index
-                            .try_into()
-                            .map_err(|_| Error::MisbehavingServer)?,
-                    ),
-                    TxOut::new(
-                        Zatoshis::from_nonnegative_i64(reply.value_zat)
-                            .map_err(|_| Error::MisbehavingServer)?,
-                        Script(script::Code(reply.script)),
-                    ),
-                    Some(
-                        BlockHeight::try_from(reply.height)
-                            .map_err(|_| Error::MisbehavingServer)?,
-                    ),
-                    Some(account_id),
-                    None,
-                    None,
-                )
-                .ok_or(Error::MisbehavingServer)
-            })
-            .try_for_each(|output| {
-                let res = db_data.put_received_transparent_utxo(&output).map(|_| ());
-                async move { res.map_err(Error::Wallet) }
-            })
-            .await?;
-    }
-
-    Ok(())
+    // A legacy server may omit the address; the script still identifies the
+    // recipient. A PQ reply must name the canonical lookup address.
+    let recipient = output.recipient();
+    (requested.contains(&recipient)
+        && ((recipient.is_legacy() && reply.address.is_empty())
+            || reply.address == Address::from(recipient).encode(params)))
+    .then_some(output)
 }
 
 /// Errors that can occur while syncing.
@@ -695,5 +779,128 @@ mod tests {
         });
 
         assert_eq!(request_count.load(Ordering::Relaxed), 3);
+    }
+}
+
+#[cfg(all(test, feature = "sync", feature = "transparent-inputs"))]
+mod utxo_tests {
+    use std::collections::HashSet;
+
+    use ::transparent::{address::testing::arb_transparent_addr, bundle::testing::arb_outpoint};
+    use futures_util::FutureExt;
+    use proptest::prelude::*;
+    use prost::Message;
+    use zcash_address::unified::testing::arb_pq_p2sh_receiver;
+    use zcash_keys::address::{Address, TransparentReceiver};
+    use zcash_protocol::{
+        consensus::{TEST_NETWORK, testing::arb_block_height},
+        value::testing::arb_zatoshis,
+    };
+    use zcash_script::script::Evaluable;
+
+    use super::{decode_utxo, refresh_utxo_queries, service};
+
+    proptest! {
+        #[test]
+        fn refresh_queries_respect_server_support_and_account_birthday(
+            legacy in arb_transparent_addr(),
+            pq in prop::collection::vec(arb_pq_p2sh_receiver(), 3),
+            birthday in arb_block_height(),
+        ) {
+            let legacy = TransparentReceiver::from(legacy);
+            let pq: Vec<_> = pq.into_iter().map(TransparentReceiver::from).collect();
+            prop_assume!(pq.iter().collect::<HashSet<_>>().len() == pq.len());
+            let later_legacy_height = birthday + 2;
+            let exp_legacy_query = (later_legacy_height, HashSet::from([legacy]));
+
+            // A pre-PQ server omits the capability field.
+            let old_server = service::LightdInfo::decode(&[][..]).unwrap();
+            for supported in [old_server.pq_transparent_support, true] {
+                let mut watched = vec![legacy, pq[0]];
+                let mut queries = vec![];
+                refresh_utxo_queries(
+                    &mut watched, later_legacy_height, supported,
+                    |watched| Ok(watched.clone().into_iter()),
+                    |_| supported.then_some(birthday).ok_or(()),
+                    async |watched, height, requested| {
+                        // Storing a receipt at the edge exposes the next receiver.
+                        for pair in pq.windows(2) {
+                            if requested.contains(&pair[0]) {
+                                watched.push(pair[1]);
+                            }
+                        }
+                        queries.push((height, requested.clone()));
+                        Ok(())
+                    },
+                ).now_or_never().unwrap().unwrap();
+                let mut exp_queries = vec![exp_legacy_query.clone()];
+                if supported {
+                    exp_queries.extend(pq.iter().map(|r| (birthday, HashSet::from([*r]))));
+                }
+                prop_assert_eq!(queries, exp_queries);
+            }
+        }
+
+        #[test]
+        fn utxo_reply_must_pay_a_requested_receiver(
+            legacy in arb_transparent_addr(),
+            pq in arb_pq_p2sh_receiver(),
+            outpoint in arb_outpoint(),
+            height in arb_block_height(),
+            value in arb_zatoshis(),
+        ) {
+            let pq_receiver = TransparentReceiver::from(pq);
+            let legacy_receiver = TransparentReceiver::from(legacy);
+            let requested = HashSet::from([pq_receiver, legacy_receiver]);
+            let decode = |reply| decode_utxo(&TEST_NETWORK, (), &requested, height, reply);
+            let pq_address = Address::from(pq_receiver).encode(&TEST_NETWORK);
+            let legacy_address = Address::from(legacy_receiver).encode(&TEST_NETWORK);
+            let data = service::PqOutputData {
+                format: u32::from(::transparent::bundle::pq::Format::V0.to_byte()),
+                scheme: u32::from(pq.scheme().to_u8()),
+                commitment: pq.commitment().to_vec(),
+            };
+            let mut reply = service::GetAddressUtxosReply {
+                txid: outpoint.hash().to_vec(),
+                index: outpoint.n().try_into().unwrap(),
+                value_zat: value.into_u64().try_into().unwrap(),
+                height: height.into(),
+                address: pq_address.clone(),
+                script: vec![],
+                pq: Some(data.clone()),
+            };
+            let output = decode(reply.clone()).unwrap();
+            prop_assert_eq!(output.recipient(), pq_receiver);
+            prop_assert_eq!(output.outpoint(), &outpoint);
+            prop_assert_eq!(output.value(), value);
+            prop_assert!(decode_utxo(&TEST_NETWORK, (), &requested, height + 1, reply.clone()).is_none());
+
+            let mut wrong_commitment = data.commitment.clone();
+            wrong_commitment[0] ^= 1;
+            for invalid in [
+                service::PqOutputData { format: data.format + 1, ..data.clone() },
+                service::PqOutputData { scheme: data.scheme ^ 1, ..data.clone() },
+                service::PqOutputData { commitment: wrong_commitment, ..data.clone() },
+                service::PqOutputData { commitment: vec![], ..data.clone() },
+            ] {
+                reply.pq = Some(invalid);
+                prop_assert!(decode(reply.clone()).is_none());
+            }
+            reply.pq = Some(data);
+            reply.address = legacy_address.clone();
+            prop_assert!(decode(reply.clone()).is_none());
+            reply.address = pq_address;
+            reply.script = legacy.script().to_bytes();
+            prop_assert!(decode(reply.clone()).is_none());
+            reply.pq = None;
+            prop_assert!(decode(reply.clone()).is_none());
+
+            reply.address = legacy_address;
+            prop_assert_eq!(decode(reply.clone()).unwrap().recipient(), legacy_receiver);
+            reply.address.clear();
+            prop_assert_eq!(decode(reply.clone()).unwrap().recipient(), legacy_receiver);
+            let other_request = HashSet::from([pq_receiver]);
+            prop_assert!(decode_utxo(&TEST_NETWORK, (), &other_request, height, reply).is_none());
+        }
     }
 }

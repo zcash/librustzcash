@@ -48,6 +48,20 @@ impl fmt::Display for ParseError {
 #[cfg(feature = "std")]
 impl Error for ParseError {}
 
+/// Converts the data part of a checked Bech32 or Bech32m string to bytes.
+///
+/// Returns `None` if the conversion leaves more than 4 bits over, or leaves bits that are
+/// not zero. [ZIP 173] specifies this rule for Bech32, [ZIP 320] applies it to TEX
+/// addresses, and [ZIP 316] applies it to Unified Addresses and viewing keys.
+///
+/// [ZIP 173]: https://zips.z.cash/zip-0173#decoding
+/// [ZIP 320]: https://zips.z.cash/zip-0320#specification
+/// [ZIP 316]: https://zips.z.cash/zip-0316#encoding-of-unified-addresses
+pub(crate) fn data_to_bytes(parsed: &CheckedHrpstring<'_>) -> Option<Vec<u8>> {
+    parsed.validate_segwit_padding().ok()?;
+    Some(parsed.byte_iter().collect())
+}
+
 impl FromStr for ZcashAddress {
     type Err = ParseError;
 
@@ -75,7 +89,7 @@ impl FromStr for ZcashAddress {
         // Try decoding as a Sapling address (Bech32)
         if let Ok(parsed) = CheckedHrpstring::new::<Bech32>(s) {
             // If we reached this point, the encoding is found to be valid Bech32.
-            let net = match parsed.hrp().as_str() {
+            let net = match parsed.hrp().to_lowercase().as_str() {
                 mainnet::HRP_SAPLING_PAYMENT_ADDRESS => NetworkType::Main,
                 testnet::HRP_SAPLING_PAYMENT_ADDRESS => NetworkType::Test,
                 regtest::HRP_SAPLING_PAYMENT_ADDRESS => NetworkType::Regtest,
@@ -85,7 +99,7 @@ impl FromStr for ZcashAddress {
                 }
             };
 
-            let data = parsed.byte_iter().collect::<Vec<_>>();
+            let data = data_to_bytes(&parsed).ok_or(ParseError::InvalidEncoding)?;
 
             return data
                 .try_into()
@@ -97,7 +111,7 @@ impl FromStr for ZcashAddress {
         // Try decoding as a TEX address (Bech32m)
         if let Ok(parsed) = CheckedHrpstring::new::<Bech32m>(s) {
             // If we reached this point, the encoding is found to be valid Bech32m.
-            let net = match parsed.hrp().as_str() {
+            let net = match parsed.hrp().to_lowercase().as_str() {
                 mainnet::HRP_TEX_ADDRESS => NetworkType::Main,
                 testnet::HRP_TEX_ADDRESS => NetworkType::Test,
                 regtest::HRP_TEX_ADDRESS => NetworkType::Regtest,
@@ -107,7 +121,7 @@ impl FromStr for ZcashAddress {
                 }
             };
 
-            let data = parsed.byte_iter().collect::<Vec<_>>();
+            let data = data_to_bytes(&parsed).ok_or(ParseError::InvalidEncoding)?;
 
             return data
                 .try_into()
@@ -252,7 +266,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Main,
                 kind: AddressKind::Unified(unified::Address {
-                    revision: unified::Revision::R0,
+                    hrp: unified::address::AddressHrp::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
                     ))],
@@ -264,7 +278,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Test,
                 kind: AddressKind::Unified(unified::Address {
-                    revision: unified::Revision::R0,
+                    hrp: unified::address::AddressHrp::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
                     ))],
@@ -276,7 +290,7 @@ mod tests {
             ZcashAddress {
                 net: NetworkType::Regtest,
                 kind: AddressKind::Unified(unified::Address {
-                    revision: unified::Revision::R0,
+                    hrp: unified::address::AddressHrp::R0,
                     items: vec![unified::Uitem::Data(unified::address::Receiver::Sapling(
                         [0; 43],
                     ))],
@@ -411,5 +425,258 @@ mod tests {
             "something t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs".parse::<ZcashAddress>(),
             Err(ParseError::NotZcash),
         );
+    }
+}
+
+#[cfg(test)]
+mod bech32_tests {
+    use alloc::{
+        string::{String, ToString},
+        vec::Vec,
+    };
+
+    use bech32::{
+        Bech32, Bech32m, Checksum, Fe32, Fe32IterExt, Hrp, primitives::decode::CheckedHrpstring,
+    };
+    use zcash_protocol::consensus::NetworkType;
+
+    use super::ParseError;
+    use crate::{
+        ZcashAddress,
+        kind::unified::{
+            self, Bech32mZip316, Encoding, Fvk, Ivk, Receiver, Revision, Ufvk, Uitem, Uivk,
+        },
+    };
+
+    const SAPLING: &str =
+        "zs1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpq6d8g";
+    const TEX: &str = "tex1s2rt77ggv6q989lr49rkgzmh5slsksa9khdgte";
+
+    fn mixed_case(s: &str) -> String {
+        let mut out = s.to_string();
+        out[..1].make_ascii_uppercase();
+        out
+    }
+
+    fn with_groups<Ck: Checksum>(encoded: &str, change: impl FnOnce(&mut Vec<Fe32>)) -> String {
+        let parsed = CheckedHrpstring::new::<Ck>(encoded).unwrap();
+        let mut groups = parsed
+            .data_part_ascii_no_checksum()
+            .iter()
+            .map(|&c| Fe32::from_char(c.into()).unwrap())
+            .collect::<Vec<_>>();
+        change(&mut groups);
+        groups
+            .into_iter()
+            .with_checksum::<Ck>(&parsed.hrp())
+            .chars()
+            .collect()
+    }
+
+    fn nonzero_padding<Ck: Checksum>(encoded: &str) -> String {
+        with_groups::<Ck>(encoded, |groups| {
+            assert_ne!(groups.len() * 5 % 8, 0);
+            let last = groups.last_mut().unwrap();
+            *last = Fe32::try_from(last.to_u8() | 1).unwrap();
+        })
+    }
+
+    fn excess_padding<Ck: Checksum>(encoded: &str) -> String {
+        with_groups::<Ck>(encoded, |groups| {
+            groups.push(Fe32::Q);
+            assert!(groups.len() * 5 % 8 > 4);
+        })
+    }
+
+    fn unified_strings() -> Vec<(&'static str, String)> {
+        let main = NetworkType::Main;
+        let address = |revision, receiver| {
+            unified::Address::try_from_items(revision, vec![Uitem::Data(receiver)])
+                .unwrap()
+                .encode(&main)
+        };
+        vec![
+            ("u", address(Revision::R0, Receiver::Orchard([1; 43]))),
+            ("zu", address(Revision::R2, Receiver::Orchard([1; 43]))),
+            ("tu", address(Revision::R2, Receiver::P2pkh([1; 20]))),
+            (
+                "uview",
+                Ufvk::try_from_items(Revision::R0, vec![Uitem::Data(Fvk::Orchard([2; 96]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+            (
+                "uvf",
+                Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(Fvk::Orchard([2; 96]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+            (
+                "uivk",
+                Uivk::try_from_items(Revision::R0, vec![Uitem::Data(Ivk::Orchard([3; 64]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+            (
+                "uvi",
+                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Orchard([3; 64]))])
+                    .unwrap()
+                    .encode(&main),
+            ),
+        ]
+    }
+
+    fn decode_and_reencode_unified(hrp: &str, s: &str) -> Result<String, unified::ParseError> {
+        fn go<C: Encoding>(s: &str) -> Result<String, unified::ParseError> {
+            C::decode(s).map(|(net, _, container)| container.encode(&net))
+        }
+        match hrp {
+            "u" | "zu" | "tu" => go::<unified::Address>(s),
+            "uview" | "uvf" => go::<Ufvk>(s),
+            _ => go::<Uivk>(s),
+        }
+    }
+
+    #[test]
+    fn uppercase_bech32_and_bech32m_decode_as_lowercase() {
+        for s in [SAPLING, TEX] {
+            let upper = s.to_ascii_uppercase();
+            let decoded = upper.parse::<ZcashAddress>();
+            assert_eq!(decoded, s.parse::<ZcashAddress>());
+            assert_eq!(decoded.unwrap().to_string(), s);
+        }
+
+        for (hrp, s) in unified_strings() {
+            let upper = s.to_ascii_uppercase();
+            assert_eq!(
+                decode_and_reencode_unified(hrp, &upper),
+                Ok(s.clone()),
+                "{hrp}"
+            );
+            if matches!(hrp, "u" | "zu" | "tu") {
+                let decoded = upper.parse::<ZcashAddress>();
+                assert_eq!(decoded, s.parse::<ZcashAddress>(), "{hrp}");
+                assert_eq!(decoded.unwrap().to_string(), s, "{hrp}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_case_bech32_and_bech32m_are_rejected() {
+        for s in [SAPLING, TEX] {
+            assert_eq!(
+                mixed_case(s).parse::<ZcashAddress>(),
+                Err(ParseError::NotZcash)
+            );
+        }
+
+        for (hrp, s) in unified_strings() {
+            let mixed = mixed_case(&s);
+            assert_eq!(
+                decode_and_reencode_unified(hrp, &mixed),
+                Err(unified::ParseError::NotUnified),
+                "{hrp}"
+            );
+            if matches!(hrp, "u" | "zu" | "tu") {
+                assert_eq!(
+                    mixed.parse::<ZcashAddress>(),
+                    Err(ParseError::NotZcash),
+                    "{hrp}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn uppercase_wrong_hrp_is_rejected() {
+        let unknown_unified = "UINVALID1CK5NAVQWCNG43GVSXWRXSPLC22P7UZLCAG6QFA0ZH09E87EFQ6RQ8WSNV25UMQJJRAVW70RL994N5UEUHZA2FGHGE5GL7ZRL2QP6CWMP";
+        assert_eq!(
+            unified::Address::decode(unknown_unified),
+            Err(unified::ParseError::UnknownPrefix("UINVALID".to_string()))
+        );
+        assert_eq!(
+            unknown_unified.parse::<ZcashAddress>(),
+            Err(ParseError::NotZcash)
+        );
+        assert_eq!(
+            unified::Address::decode(&TEX.to_ascii_uppercase()),
+            Err(unified::ParseError::UnknownPrefix("TEX".to_string()))
+        );
+    }
+
+    #[test]
+    fn canonical_and_nonzero_padding() {
+        assert!(SAPLING.parse::<ZcashAddress>().is_ok());
+        assert_eq!(
+            nonzero_padding::<Bech32>(SAPLING).parse::<ZcashAddress>(),
+            Err(ParseError::InvalidEncoding)
+        );
+
+        for (hrp, s) in unified_strings() {
+            assert_eq!(decode_and_reencode_unified(hrp, &s), Ok(s.clone()), "{hrp}");
+            let changed = nonzero_padding::<Bech32mZip316>(&s);
+            assert!(
+                matches!(
+                    decode_and_reencode_unified(hrp, &changed),
+                    Err(unified::ParseError::InvalidEncoding(_))
+                ),
+                "{hrp}"
+            );
+            if matches!(hrp, "u" | "zu" | "tu") {
+                assert_eq!(
+                    changed.parse::<ZcashAddress>(),
+                    Err(ParseError::InvalidEncoding),
+                    "{hrp}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn excess_padding_and_prefix_fallthrough() {
+        assert!(TEX.parse::<ZcashAddress>().is_ok());
+        assert_eq!(
+            excess_padding::<Bech32>(SAPLING).parse::<ZcashAddress>(),
+            Err(ParseError::InvalidEncoding)
+        );
+        assert_eq!(
+            excess_padding::<Bech32m>(TEX).parse::<ZcashAddress>(),
+            Err(ParseError::InvalidEncoding)
+        );
+        // ZIP 320 invalid vectors: 5 zero padding bits, and 5 padding bits with a nonzero bit.
+        for s in [
+            "tex1s2rt77ggv6q989lr49rkgzmh5slsksa9qsjp53u",
+            "tex1s2rt77ggv6q989lr49rkgzmh5slsksa9pdy4pvw",
+        ] {
+            assert_eq!(s.parse::<ZcashAddress>(), Err(ParseError::InvalidEncoding));
+        }
+
+        // A non-Zcash Bech32m string with invalid padding still returns NotZcash.
+        let non_zcash = [Fe32::P]
+            .into_iter()
+            .with_checksum::<Bech32m>(&Hrp::parse_unchecked("other"))
+            .chars()
+            .collect::<String>();
+        assert_eq!(non_zcash.parse::<ZcashAddress>(), Err(ParseError::NotZcash));
+
+        let mut tested = 0;
+        for (hrp, s) in unified_strings() {
+            let groups = CheckedHrpstring::new::<Bech32mZip316>(&s)
+                .unwrap()
+                .data_part_ascii_no_checksum()
+                .len();
+            if groups * 5 % 8 <= 2 {
+                let changed = excess_padding::<Bech32mZip316>(&s);
+                assert!(
+                    matches!(
+                        decode_and_reencode_unified(hrp, &changed),
+                        Err(unified::ParseError::InvalidEncoding(_))
+                    ),
+                    "{hrp}"
+                );
+                tested += 1;
+            }
+        }
+        assert!(tested > 0);
     }
 }

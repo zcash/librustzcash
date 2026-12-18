@@ -1,11 +1,10 @@
 //! # Functions for creating Zcash transactions that spend funds belonging to the wallet
 //!
 //!
-//! This module contains several different ways of creating Zcash transactions. This module is
-//! designed around the idea that a Zcash wallet holds its funds in notes in either the Orchard
-//! or Sapling shielded pool. In order to better preserve users' privacy, it does not provide any
-//! functionality that allows users to directly spend transparent funds except by sending them to a
-//! shielded internal address belonging to their wallet.
+//! This module proposes and creates wallet transactions, including payments, shielding, and
+//! transfers to the account's post-quantum receiver.
+//! Ordinary payment proposals use shielded funds by default. Callers can explicitly permit
+//! transparent inputs with a [`SpendPolicy`].
 //!
 //! The important high-level operations provided by this module are [`propose_transfer`],
 //! and [`create_proposed_transactions`].
@@ -33,6 +32,7 @@ to a wallet-internal shielded address, as described in [ZIP 316](https://zips.z.
 )]
 //! [`TransactionRequest`]: crate::zip321::TransactionRequest
 //! [`propose_transfer`]: crate::data_api::wallet::propose_transfer
+//! [`SpendPolicy`]: input_selection::SpendPolicy
 
 use nonempty::NonEmpty;
 use rand_core::CryptoRng;
@@ -57,7 +57,7 @@ use crate::{
     fees::{
         ChangeStrategy, DustOutputPolicy, StandardFeeRule, standard::SingleOutputChangeStrategy,
     },
-    proposal::{Proposal, ProposalError, Step, StepOutputIndex},
+    proposal::{MaxTransactionSize, Proposal, ProposalError, Step, StepOutputIndex},
     util::Clock,
     wallet::{Note, OvkPolicy, Recipient},
 };
@@ -68,8 +68,8 @@ use sapling::{
 use transparent::{address::TransparentAddress, builder::TransparentSigningSet, bundle::OutPoint};
 use zcash_address::ZcashAddress;
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
-    keys::{UnifiedFullViewingKey, UnifiedSpendingKey},
+    address::{Address, TransparentReceiver, UnifiedAddress},
+    keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::pq::receiver_output},
 };
 use zcash_primitives::transaction::{
     Transaction, TxId, TxVersion,
@@ -89,25 +89,54 @@ use zip321::Payment;
 #[cfg(feature = "orchard")]
 use {
     crate::data_api::anchor_retention::PoolMigrationParams,
-    zcash_protocol::{consensus::NetworkUpgrade, zip318::PoolMigrationConstants},
+    zcash_protocol::zip318::PoolMigrationConstants,
 };
+
+#[cfg(any(feature = "orchard", feature = "transparent-inputs"))]
+use zcash_protocol::consensus::NetworkUpgrade;
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    super::CoinbaseFilter,
+    super::{CoinbaseFilter, TransactionExpiry},
     crate::{
-        fees::ChangeValue,
+        fees::{
+            ChangeValue,
+            common::standalone_transparent_input_fee,
+            zip317::{self, Zip317FeeRule},
+        },
         proposal::StepOutput,
-        wallet::{TransparentAddressMetadata, TransparentAddressSource},
+        wallet::{
+            TransparentAddressMetadata, TransparentAddressSource, WalletTransparentCoin,
+            WalletTransparentOutput,
+        },
     },
     core::convert::Infallible,
-    input_selection::ShieldingSelector,
-    std::collections::HashMap,
-    transparent::bundle::TxOut,
+    input_selection::{LockFilter, ShieldingExclusions, ShieldingSelector},
+    std::{
+        cell::RefCell,
+        collections::{BTreeSet, HashMap, hash_map::Entry},
+        error::Error as StdError,
+    },
+    transparent::{
+        builder::{NoPqKeys, PqSigner, PqSigningOutcome, PqSigningRequest},
+        bundle::TxOut,
+    },
+    zcash_address::unified::PqP2shReceiver,
+    zcash_keys::keys::transparent::pq::PqKeyIndex,
 };
 
+#[cfg(any(feature = "transparent-key-import", feature = "pczt"))]
+use zcash_script::script as zs_script;
 #[cfg(feature = "transparent-key-import")]
-use zcash_script::script::{self as zs_script, Evaluable};
+use zcash_script::script::Evaluable;
+
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+use {
+    crate::wallet::Exposure,
+    secp256k1::PublicKey,
+    zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48},
+    zip32::fingerprint::SeedFingerprint,
+};
 
 #[cfg(feature = "pczt")]
 use {
@@ -121,12 +150,21 @@ use {
     sapling::note_encryption::SaplingDomain,
     serde::{Deserialize, Serialize},
     std::collections::BTreeMap,
-    transparent::pczt::Bip32Derivation,
+    transparent::{
+        bundle::pq::Scheme as PqScheme,
+        pczt::{Bip32Derivation, PqKeyOrigin as PcztPqKeyOrigin},
+    },
+    zcash_keys::keys::transparent::pq::{PqKeyOrigin, output_receiver},
     zcash_note_encryption::{Domain, ShieldedOutput, try_output_recovery_with_pkd_esk},
-    zcash_protocol::{consensus::NetworkConstants, value::BalanceError},
+    zcash_protocol::consensus::NetworkConstants,
 };
 
+#[cfg(any(feature = "transparent-inputs", feature = "pczt"))]
+use zcash_protocol::value::BalanceError;
+
 pub mod input_selection;
+#[cfg(feature = "transparent-inputs")]
+pub mod pq_transfer;
 use input_selection::{
     GreedyInputSelector, GreedyInputSelectorError, InputSelector, InputSelectorError,
 };
@@ -236,6 +274,9 @@ impl<AccountId: Copy> PcztRecipient<AccountId> {
             ),
             #[cfg(feature = "transparent-inputs")]
             TransparentBuildRecipient::InternalTransparent {
+                receiving_account, ..
+            }
+            | TransparentBuildRecipient::InternalPq {
                 receiving_account, ..
             } => (
                 PcztRecipient::InternalTransparent { receiving_account },
@@ -348,6 +389,12 @@ pub type ExtractErrT<DbT, N> = Error<
     N,
 >;
 
+/// Errors that may be generated when the wallet reads or updates the state that a PCZT refers
+/// to, without building or extracting a transaction.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+pub type PcztWalletErrT<DbT> =
+    Error<<DbT as WalletRead>::Error, Infallible, Infallible, Infallible, Infallible, Infallible>;
+
 /// A wrapper type around [`BlockHeight`] that represents the _next_ chain tip.
 ///
 /// Addition and subtraction are provided by proxying to [`BlockHeight`].
@@ -436,6 +483,24 @@ pub struct ConfirmationsPolicy {
     untrusted: NonZeroU32,
     #[cfg(feature = "transparent-inputs")]
     allow_zero_conf_shielding: bool,
+}
+
+/// The kind of transaction in which a wallet intends to spend an output.
+///
+/// [`ConfirmationsPolicy::confirmations_until_spendable`] takes the purpose as an input, because
+/// the policy's `allow_zero_conf_shielding` setting permits zero-confirmation spends of
+/// transparent outputs in shielding transactions only. The purpose has no effect on the
+/// confirmations required of shielded outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpendPurpose {
+    /// A transaction that pays a recipient, or that spends outputs for any purpose other than
+    /// shielding. A transparent output spent in such a transaction requires the trusted or
+    /// untrusted confirmations of the [`ConfirmationsPolicy`], whatever its zero-confirmation
+    /// shielding allowance.
+    Payment,
+    /// A transaction that moves transparent funds of an account into a shielded pool of the same
+    /// account, such as one that `propose_shielding` proposes.
+    Shielding,
 }
 
 /// The default confirmations policy according to [`ZIP 315`].
@@ -650,33 +715,66 @@ impl ConfirmationsPolicy {
         self.allow_zero_conf_shielding
     }
 
-    /// Returns the number of confirmations until a transaction output is considered spendable,
-    /// given information about the output and the inputs to the transaction that produced it.
+    /// Returns the number of confirmations until a transaction output is considered spendable
+    /// in a transaction of the given purpose, given information about the output and the inputs
+    /// to the transaction that produced it.
+    ///
+    /// A transparent output is trusted, in the sense of [`ZIP 315`], if any of these holds:
+    /// 1. the output was received at a receiver of internal key scope
+    ///    (`receiving_key_scope == Some(Scope::Internal)`);
+    /// 2. the wallet sent the output to one of its own receivers, of any key scope
+    ///    (`sent_by_wallet_to_self`);
+    /// 3. the user explicitly marked the transaction that produced the output as trusted
+    ///    (`tx_trusted`).
+    ///
+    /// Every other transparent output is untrusted. When `spend_purpose` is
+    /// [`SpendPurpose::Shielding`] and the policy allows zero-confirmation shielding, a
+    /// transparent output requires no confirmations, whether trusted or not.
+    ///
+    /// A shielded output is trusted if `tx_trusted` is `true` or if it was received at a
+    /// receiver of internal key scope. For an output at an internal receiver of a shielding
+    /// transaction that the user has not marked as trusted, this function instead counts
+    /// confirmations from `max_shielding_input_height`, and applies the trust that
+    /// `tx_shielding_inputs_trusted` gives. `spend_purpose` and `sent_by_wallet_to_self` have no
+    /// effect on shielded outputs.
     ///
     /// # Parameters
     /// - `target_height`: The minimum height at which the output will be potentially spent.
+    /// - `spend_purpose`: The kind of transaction in which the caller intends to spend the
+    ///   output.
     /// - `pool_type`: The Zcash pool that the output was received into.
     /// - `receiving_key_scope`: The ZIP 32 [`Scope`] of the key that received the output,
     ///   or `None` if the scope is unknown or corresponds to the ephemeral transparent
     ///   key scope.
     /// - `mined_height`: The block height at which the transaction that produced the output was
     ///   mined, if any.
-    /// - `tx_trusted`: A boolean flag indicating whether the received transaction has been
-    ///   explicitly marked as trusted by the user.
+    /// - `tx_trusted`: Whether the user has explicitly marked the transaction that produced the
+    ///   output as trusted.
+    /// - `sent_by_wallet_to_self`: Whether the wallet sent the output to one of its own
+    ///   receivers.
     /// - `max_shielding_input_height`: For outputs that are the result of wallet-internal
     ///   shielding transactions, the maximum height at which any transparent input to that
     ///   transaction was received.
     /// - `tx_shielding_inputs_trusted`: For outputs that are the result of wallet-internal
     ///   shielding transactions, a flag indicating whether all transparent inputs to that
     ///   transaction have been explicitly marked as trusted by the user.
+    ///
+    /// # Returns
+    /// The number of further confirmations that the output requires; `0` if the output may be
+    /// spent in a transaction mined at `target_height`. An output of an unmined transaction
+    /// requires the full number of confirmations that applies to it.
+    ///
+    /// [`ZIP 315`]: https://zips.z.cash/zip-0315#trusted-and-untrusted-txos
     #[allow(clippy::too_many_arguments)]
     pub fn confirmations_until_spendable(
         &self,
         target_height: TargetHeight,
+        spend_purpose: SpendPurpose,
         pool_type: PoolType,
         receiving_key_scope: Option<Scope>,
         mined_height: Option<BlockHeight>,
         tx_trusted: bool,
+        sent_by_wallet_to_self: bool,
         max_shielding_input_height: Option<BlockHeight>,
         tx_shielding_inputs_trusted: bool,
     ) -> u32 {
@@ -703,9 +801,12 @@ impl ConfirmationsPolicy {
                 #[cfg(not(feature = "transparent-inputs"))]
                 let zc_shielding = false;
 
-                if zc_shielding {
+                if zc_shielding && spend_purpose == SpendPurpose::Shielding {
                     0
-                } else if tx_trusted || receiving_key_scope == Some(Scope::Internal) {
+                } else if tx_trusted
+                    || sent_by_wallet_to_self
+                    || receiving_key_scope == Some(Scope::Internal)
+                {
                     confs_for_trusted
                 } else {
                     confs_for_untrusted
@@ -738,6 +839,11 @@ impl ConfirmationsPolicy {
 /// Select transaction inputs, compute fees, and construct a proposal for a transaction or series
 /// of transactions that can then be authorized and made ready for submission to the network with
 /// [`create_proposed_transactions`].
+///
+/// Returns [`ProposalError::TransactionTooLarge`] if a transaction of the proposal would exceed
+/// `max_transaction_size` bytes, as [`Proposal::check_transaction_size`] decides, and locks no
+/// inputs. Pass [`MaxTransactionSize::ZIP_273_DEFAULT`]
+/// for the default relay limit.
 ///
 /// When `lock_inputs` is `Some(request)`, every input selected by the returned proposal is
 /// locked via [`OutputLockStore::lock_outputs`] on behalf of the request's [`LockOwner`], with an
@@ -783,6 +889,7 @@ pub fn propose_transfer<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
     request: zip321::TransactionRequest,
     confirmations_policy: ConfirmationsPolicy,
     spend_policy: &input_selection::SpendPolicy,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
     proposed_version: Option<TxVersion>,
 ) -> Result<
@@ -893,6 +1000,7 @@ where
             change_strategy,
             &orchard_only,
             proposed_version,
+            max_transaction_size,
         )
     });
 
@@ -936,17 +1044,23 @@ where
             change_strategy,
             spend_policy,
             proposed_version,
+            max_transaction_size,
         )?,
     };
-    proposal.check_transaction_size()?;
+    // Record the requested version on the proposal so that it is carried through to transaction
+    // building, keeping a version that input selection chose when none was requested. When the
+    // proposal has none, building falls back to the version implied by the target height. The
+    // size check uses the recorded version.
+    let version = proposed_version.or(proposal.proposed_version());
+    let proposal = proposal.with_proposed_version(version);
+    proposal.check_transaction_size(params, max_transaction_size)?;
+    proposal.check_shielded_action_limits(params)?;
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
         lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
     }
 
-    // Record the requested version on the proposal so that it is carried through to transaction
-    // building; when `None`, building falls back to the version implied by the target height.
-    Ok(proposal.with_proposed_version(proposed_version))
+    Ok(proposal)
 }
 
 /// Returns whether `request` is worth attempting as a canonical ZIP 318 crossing: a single
@@ -1020,6 +1134,8 @@ where
 /// * `change_memo`: A memo to be included in any change output that is created.
 /// * `fallback_change_pool`: The shielded pool to which change should be sent if
 ///   automatic change pool determination fails.
+/// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
+///   for [`propose_transfer`].
 /// * `lock_inputs`: When `Some(request)`, the inputs selected by the proposal are locked on
 ///   behalf of the request's owner until `target_height + request.for_blocks()` to prevent
 ///   concurrent proposals from selecting them; when `None`, no locking is performed. See
@@ -1037,6 +1153,7 @@ pub fn propose_standard_transfer_to_address<DbT, ParamsT, CommitmentTreeErrT>(
     memo: Option<MemoBytes>,
     change_memo: Option<MemoBytes>,
     fallback_change_pool: ShieldedPool,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
     proposed_version: Option<TxVersion>,
 ) -> Result<
@@ -1087,6 +1204,7 @@ where
         request,
         confirmations_policy,
         &input_selection::SpendPolicy::default(),
+        max_transaction_size,
         lock_inputs,
         proposed_version,
     )
@@ -1107,6 +1225,9 @@ where
 ///
 /// The wallet must have been scanned far enough to establish target and anchor heights;
 /// otherwise [`InputSelectorError::SyncRequired`] is returned.
+///
+/// If a transaction of the proposal would exceed `max_transaction_size`, this returns
+/// [`Error::Proposal`] wrapping [`ProposalError::TransactionTooLarge`], and locks no inputs.
 ///
 /// Parameters:
 /// * `wallet_db`: A read/write reference to the wallet database.
@@ -1135,6 +1256,8 @@ where
 ///   amount, exactly as [`input_selection::SpendPolicy::locked_input_policy`] does for
 ///   [`propose_transfer`]; pass `&LockedInputPolicy::Exclude` (its default) to never select
 ///   a locked note.
+/// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
+///   for [`propose_transfer`].
 /// * `lock_inputs`: When `Some(request)`, the inputs selected by the proposal are locked on
 ///   behalf of the request's owner until `target_height + request.for_blocks()` to prevent
 ///   concurrent proposals from selecting them; when `None`, no locking is performed. See
@@ -1152,6 +1275,7 @@ pub fn propose_send_max_transfer<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
     mode: MaxSpendMode,
     confirmations_policy: ConfirmationsPolicy,
     locked_input_policy: &input_selection::LockedInputPolicy,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
 ) -> Result<
     Proposal<FeeRuleT, <DbT as InputSource>::NoteRef>,
@@ -1186,6 +1310,8 @@ where
         memo,
         locked_input_policy,
     )?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1195,11 +1321,20 @@ where
     Ok(proposal)
 }
 
-/// Constructs a proposal to shield all of the funds belonging to the provided set of
-/// addresses.
+/// Constructs a proposal to shield all of the funds received at the provided transparent
+/// receivers.
+///
+/// Each of `from_receivers` is a legacy transparent address or a post-quantum P2SH receiver.
+/// A proposal that spends an output at a post-quantum receiver is built as a version 7
+/// transaction.
 ///
 /// The `output_filter` parameter controls which transparent outputs are eligible for
 /// inclusion in the proposal. See [`CoinbaseFilter`] for details.
+///
+/// Returns [`ProposalError::TransactionTooLarge`] if a transaction of the proposal would exceed
+/// `max_transaction_size` bytes, as [`Proposal::check_transaction_size`] decides, and locks no
+/// inputs. Pass [`MaxTransactionSize::ZIP_273_DEFAULT`]
+/// for the default relay limit.
 ///
 /// When `lock_inputs` is `Some(request)`, the inputs selected by the proposal are locked on
 /// behalf of the request's owner until `target_height + request.for_blocks()` to prevent
@@ -1214,10 +1349,11 @@ pub fn propose_shielding<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
     input_selector: &InputsT,
     change_strategy: &ChangeT,
     shielding_threshold: Zatoshis,
-    from_addrs: &[TransparentAddress],
+    from_receivers: &[TransparentReceiver],
     to_account: <DbT as InputSource>::AccountId,
     confirmations_policy: ConfirmationsPolicy,
     output_filter: CoinbaseFilter,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
 ) -> Result<
     Proposal<ChangeT::FeeRule, Infallible>,
@@ -1240,17 +1376,19 @@ where
             wallet_db,
             change_strategy,
             shielding_threshold,
-            from_addrs,
+            from_receivers,
             to_account,
             target_height,
             anchor_height,
             &wallet_db.pool_migration_params(params),
             confirmations_policy,
             output_filter,
+            max_transaction_size,
         )
         .map_err(Error::from)?;
 
-    proposal.check_transaction_size()?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1258,6 +1396,474 @@ where
     }
 
     Ok(proposal)
+}
+
+/// Constructs a proposal to shield all of the funds received at the provided transparent
+/// receivers into a single note of `account` in the `to_pool` shielded pool.
+///
+/// Each of `from_receivers` is a legacy transparent address or a post-quantum P2SH receiver.
+/// A proposal that spends an output at a post-quantum receiver is built as a version 7
+/// transaction.
+///
+/// The value of that note is the total of the selected UTXOs less the fee, and must be at
+/// least `fee_rule`'s marginal fee, the dust limit. When the selected UTXOs are worth less
+/// than the fee plus the marginal fee, this returns [`Error::Change`] with
+/// [`ChangeError::InsufficientFunds`] instead of proposing a dust note, or a note worth
+/// nothing.
+///
+/// Where [`propose_shielding`] lets its change strategy prefer a pool, here `to_pool` is a
+/// requirement: if the value cannot be placed in it, this returns
+/// [`ProposalError::ShieldingPoolUnavailable`] and locks no inputs. That happens when the
+/// account has no receiver in `to_pool`, and when `to_pool` is not accepting deposits at the
+/// target height: Sapling is withdrawal-only from NU8, Orchard is unavailable before NU5
+/// and withdrawal-only from NU6.3, and Ironwood is unavailable before NU6.3.
+///
+/// Only funds of `account` are shielded: if `from_receivers` contains a receiver at which the
+/// wallet holds funds of another account, this returns
+/// [`ProposalError::ShieldingSourceNotOwned`].
+///
+/// Spending outputs from several of `from_receivers` in one transaction links those receivers
+/// on chain. Pass a single receiver to shield its funds without linking it to the others. An
+/// ephemeral address is never linked this way: if funds at an ephemeral address would be spent
+/// together with funds at any other address, this returns
+/// [`ProposalError::EphemeralAddressLinkability`], and the ephemeral address must be shielded
+/// on its own.
+///
+/// `mode` states what happens to outputs at `from_receivers` that `output_filter` admits but the
+/// proposal does not spend: those that lack the confirmations `confirmations_policy`
+/// requires, coinbase outputs that have not reached maturity, those locked by another
+/// proposal, and those beyond the number of inputs that fits in one transaction.
+/// [`MaxSpendMode::MaxSpendable`] leaves them unspent; [`MaxSpendMode::Everything`] returns
+/// [`ProposalError::ShieldingIncomplete`] instead. An output worth no more than the fee that
+/// `fee_rule` charges for spending it on its own costs more to spend than it is worth, and is
+/// not counted. That fee is the marginal fee times the logical actions of the input, so it is
+/// larger for a post-quantum input than for a P2PKH input.
+///
+/// `fee_rule` determines the fee. `shielding_threshold`, `confirmations_policy`,
+/// `output_filter`, `max_transaction_size`, and `lock_inputs` have the meaning they have for
+/// [`propose_shielding`].
+///
+/// [`ChangeError::InsufficientFunds`]: crate::fees::ChangeError::InsufficientFunds
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn propose_shielding_to_pool<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
+    wallet_db: &mut DbT,
+    params: &ParamsT,
+    input_selector: &GreedyInputSelector<DbT>,
+    fee_rule: &FeeRuleT,
+    shielding_threshold: Zatoshis,
+    from_receivers: &[TransparentReceiver],
+    account: <DbT as InputSource>::AccountId,
+    to_pool: ShieldedPool,
+    mode: MaxSpendMode,
+    confirmations_policy: ConfirmationsPolicy,
+    output_filter: CoinbaseFilter,
+    max_transaction_size: MaxTransactionSize,
+    lock_inputs: Option<LockRequest>,
+) -> Result<
+    Proposal<FeeRuleT, Infallible>,
+    ProposeShieldingErrT<
+        DbT,
+        CommitmentTreeErrT,
+        GreedyInputSelector<DbT>,
+        zip317::SingleOutputChangeStrategy<FeeRuleT, DbT>,
+    >,
+>
+where
+    ParamsT: consensus::Parameters,
+    DbT: WalletWrite + InputSource<Error = <DbT as WalletRead>::Error>,
+    FeeRuleT: Zip317FeeRule + Clone,
+    <FeeRuleT as FeeRule>::Error: From<BalanceError>,
+{
+    let (target_height, anchor_height) = wallet_db
+        .get_target_and_anchor_heights(confirmations_policy.trusted)
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .ok_or_else(|| Error::from(InputSelectorError::SyncRequired))?;
+
+    let pool_open = match to_pool {
+        ShieldedPool::Sapling => !params.is_nu_active(NetworkUpgrade::Nu8, target_height.into()),
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Orchard => {
+            params.is_nu_active(NetworkUpgrade::Nu5, target_height.into())
+                && !ironwood_active_at(params, target_height)
+        }
+        #[cfg(feature = "orchard")]
+        ShieldedPool::Ironwood => ironwood_active_at(params, target_height),
+        #[cfg(not(feature = "orchard"))]
+        ShieldedPool::Orchard | ShieldedPool::Ironwood => false,
+    };
+    if !pool_open {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
+    // The change strategy falls back to another pool when the account has no receiver in
+    // `to_pool`, and fails when it has no shielded receiver at all, so the receiver is checked
+    // here, before selection.
+    let can_receive = wallet_db
+        .get_change_receivers(account)
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .can_receive(PoolType::Shielded(to_pool));
+    if !can_receive {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
+    // Every output at `from_receivers` that `output_filter` admits, whatever its confirmation
+    // depth, lock state or coinbase maturity: the outputs that ownership and
+    // `MaxSpendMode::Everything` are judged against.
+    let candidate_utxos = transparent_spend_candidates(
+        wallet_db,
+        from_receivers,
+        target_height,
+        &account,
+        output_filter,
+        ConfirmationsPolicy::MIN,
+    )?;
+
+    // The change strategy leaves out an output worth no more than the fee that `fee_rule`
+    // charges for spending it on its own, which depends on the size of the input: such an output
+    // costs more to spend than it is worth. `MaxSpendMode::Everything` does not count those as
+    // left behind.
+    let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
+    let suggested_version =
+        TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
+    let economic_at = |tx_version, utxo: &WalletTransparentOutput<_>| {
+        transparent_output_is_economic(params, fee_rule, target_height, tx_version, utxo)
+            .map_err(Error::Change)
+    };
+    // An output at a post-quantum receiver can be spent only in a version 7 transaction; any other
+    // output is judged in a transaction of the suggested version.
+    let is_economic = |utxo: &WalletTransparentOutput<_>| match utxo.recipient() {
+        TransparentReceiver::PqP2sh(_) => economic_at(TxVersion::V7, utxo),
+        TransparentReceiver::Legacy(_) => economic_at(suggested_version, utxo),
+    };
+
+    // Under `MaxSpendMode::Everything`, any economic value at `from_receivers` that the
+    // selector cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind.
+    // The selector reports the outputs it draws upon, so this is decided before selection,
+    // whether or not selection would then succeed.
+    if let MaxSpendMode::Everything = mode {
+        // The selector spends no output that costs more to spend than it is worth in the
+        // transaction it proposes, so no such output takes the block space of another.
+        let mut uneconomic = ShieldingExclusions::default();
+        for utxo in &candidate_utxos {
+            if !economic_at(TxVersion::V7, utxo)? {
+                uneconomic.at_v7.insert(utxo.outpoint().clone());
+            }
+            if matches!(utxo.recipient(), TransparentReceiver::Legacy(_))
+                && !economic_at(suggested_version, utxo)?
+            {
+                uneconomic
+                    .at_suggested_version
+                    .insert(utxo.outpoint().clone());
+            }
+        }
+        let selectable = input_selector
+            .shielding_inputs(
+                params,
+                wallet_db,
+                from_receivers,
+                target_height,
+                confirmations_policy,
+                output_filter,
+                &uneconomic,
+                max_transaction_size,
+            )
+            .map_err(Error::from)?;
+        check_shielding_complete(&candidate_utxos, &selectable.inputs, is_economic)?;
+    }
+
+    let change_strategy = zip317::SingleOutputChangeStrategy::<FeeRuleT, DbT>::new(
+        fee_rule.clone(),
+        None,
+        to_pool,
+        DustOutputPolicy::default(),
+    );
+    let proposal = input_selector
+        .propose_shielding(
+            params,
+            wallet_db,
+            &change_strategy,
+            shielding_threshold,
+            from_receivers,
+            account,
+            target_height,
+            anchor_height,
+            &wallet_db.pool_migration_params(params),
+            confirmations_policy,
+            output_filter,
+            max_transaction_size,
+        )
+        .map_err(Error::from)?;
+
+    let spent_inputs = proposal
+        .steps()
+        .iter()
+        .flat_map(|step| step.transparent_inputs());
+    check_shielding_inputs_owned(
+        wallet_db,
+        &candidate_utxos,
+        spent_inputs,
+        &account,
+        target_height,
+    )?;
+
+    // The change strategy only prefers `to_pool`: it falls back to another pool when the
+    // account cannot receive in `to_pool`, so the outcome is checked here, as the single
+    // note in `to_pool` that this function promises.
+    let lands_in_pool = proposal.steps().len() == 1
+        && matches!(
+            proposal.steps().first().balance().proposed_change(),
+            [change] if change.output_pool() == PoolType::Shielded(to_pool)
+        );
+    if !lands_in_pool {
+        return Err(Error::Proposal(ProposalError::ShieldingPoolUnavailable(
+            to_pool,
+        )));
+    }
+
+    // The change strategy refuses a note worth less than the marginal fee, requiring the fee
+    // plus the marginal fee, but lets a zero-valued note through. Shielding into one would
+    // make the transaction's only effect paying the fee, so it is refused the same way.
+    let balance = proposal.steps().first().balance();
+    if balance
+        .proposed_change()
+        .iter()
+        .all(|change| change.value() == Zatoshis::ZERO)
+    {
+        return Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+            available: balance.total(),
+            required: (balance.fee_required() + marginal_fee)
+                .ok_or(Error::BalanceError(BalanceError::Overflow))?,
+        }));
+    }
+
+    // Selection read the outputs again, so an output that was selectable above may have been
+    // locked by another proposal since, and left out of this one.
+    if let MaxSpendMode::Everything = mode {
+        let spent = proposal
+            .steps()
+            .iter()
+            .flat_map(|step| step.transparent_inputs());
+        check_shielding_complete(&candidate_utxos, spent, is_economic)?;
+    }
+
+    proposal.check_transaction_size(params, max_transaction_size)?;
+    proposal.check_shielded_action_limits(params)?;
+
+    if let Some(request) = lock_inputs {
+        let lock_expiry_height = target_height + request.for_blocks();
+        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
+    }
+
+    Ok(proposal)
+}
+
+/// Returns whether `utxo` is worth more than the fee that `fee_rule` charges for spending it on
+/// its own, in a transaction of version `tx_version` expected to be mined at `target_height`.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `params`, `target_height`: the network, and the height at which the transaction is expected
+///   to be mined.
+/// - `fee_rule`: the fee rule of the transaction.
+/// - `tx_version`: the version of the transaction, which determines the serialized size of the
+///   input.
+/// - `utxo`: the transparent output to spend.
+///
+/// Outputs:
+/// - `Ok(true)` if the value of `utxo` exceeds the fee for its input alone, or if the serialized
+///   size of the input is unknown, so that the fee is unknown.
+/// - `Ok(false)` otherwise.
+/// - [`ChangeError::StrategyError`] if `fee_rule` fails.
+///
+/// Side effects: None.
+///
+/// [`ChangeError::StrategyError`]: crate::fees::ChangeError::StrategyError
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn transparent_output_is_economic<P, F, AccountId>(
+    params: &P,
+    fee_rule: &F,
+    target_height: TargetHeight,
+    tx_version: TxVersion,
+    utxo: &WalletTransparentOutput<AccountId>,
+) -> Result<bool, crate::fees::ChangeError<F::Error, Infallible>>
+where
+    P: consensus::Parameters,
+    F: Zip317FeeRule,
+    F::Error: From<BalanceError>,
+    AccountId: std::fmt::Debug,
+{
+    let height = BlockHeight::from(target_height);
+    let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
+    let grace_actions = Zip317FeeRule::grace_actions(fee_rule);
+    let input_fee = standalone_transparent_input_fee(
+        params,
+        fee_rule,
+        height,
+        marginal_fee,
+        grace_actions,
+        tx_version,
+        utxo,
+    )?;
+    Ok(input_fee.is_none_or(|fee| utxo.value() > fee))
+}
+
+/// Reads and validates ownership of the transparent outputs against which completeness is judged.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+fn transparent_spend_candidates<
+    DbT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+    NoteRefT,
+>(
+    wallet_db: &DbT,
+    receivers: &[TransparentReceiver],
+    target_height: TargetHeight,
+    account: &DbT::AccountId,
+    output_filter: CoinbaseFilter,
+    confirmations_policy: ConfirmationsPolicy,
+) -> Result<
+    Vec<WalletTransparentOutput<DbT::AccountId>>,
+    Error<DbT::Error, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>,
+>
+where
+    DbT: InputSource,
+{
+    // Callers pass a policy that allows zero-confirmation shielding, under which a shielding
+    // spend requires no confirmations of any output.
+    let mut candidates = wallet_db
+        .get_spendable_transparent_outputs_for_addresses(
+            receivers,
+            target_height,
+            confirmations_policy,
+            SpendPurpose::Shielding,
+            output_filter,
+            LockFilter::Unfiltered,
+        )
+        .map_err(Error::DataSource)?;
+    candidates.extend(
+        wallet_db
+            .get_immature_coinbase_outputs_for_addresses(receivers, target_height, output_filter)
+            .map_err(Error::DataSource)?,
+    );
+    if let Some(foreign) = candidates.iter().find(|utxo| {
+        utxo.recipient_account()
+            .is_some_and(|recipient| recipient != account)
+    }) {
+        return Err(ProposalError::ShieldingSourceNotOwned(foreign.recipient()).into());
+    }
+    Ok(candidates)
+}
+
+/// Returns [`ProposalError::ShieldingIncomplete`] if any of `candidates` that is not in
+/// `inputs` is economic, reporting the total value of those outputs.
+///
+/// `is_economic` decides whether an output is worth more than the fee of spending it.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+pub(crate) fn check_shielding_complete<
+    'a,
+    AccountId,
+    DbErrT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+    NoteRefT,
+>(
+    candidates: &[WalletTransparentOutput<AccountId>],
+    inputs: impl IntoIterator<Item = &'a WalletTransparentOutput<()>>,
+    is_economic: impl Fn(
+        &WalletTransparentOutput<AccountId>,
+    ) -> Result<
+        bool,
+        Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>,
+    >,
+) -> Result<(), Error<DbErrT, CommitmentTreeErrT, SelectionErrT, FeeErrT, ChangeErrT, NoteRefT>> {
+    let covered: BTreeSet<_> = inputs.into_iter().map(|input| input.outpoint()).collect();
+    let mut value_left = Zatoshis::ZERO;
+    for utxo in candidates
+        .iter()
+        .filter(|utxo| !covered.contains(utxo.outpoint()))
+    {
+        if is_economic(utxo)? {
+            value_left =
+                (value_left + utxo.value()).ok_or(Error::BalanceError(BalanceError::Overflow))?;
+        }
+    }
+    if value_left > Zatoshis::ZERO {
+        Err(Error::Proposal(ProposalError::ShieldingIncomplete {
+            value_left,
+        }))
+    } else {
+        Ok(())
+    }
+}
+
+/// Returns [`ProposalError::ShieldingSourceNotOwned`] if `inputs` contains a transparent
+/// output that the wallet does not record as received by `account` and spendable at
+/// `target_height`. Only candidates explicitly attributed to `account` skip the lookup.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+pub(crate) fn check_shielding_inputs_owned<
+    'a,
+    DbT,
+    CommitmentTreeErrT,
+    SelectionErrT,
+    FeeErrT,
+    ChangeErrT,
+    NoteRefT,
+>(
+    wallet_db: &DbT,
+    candidates: &[WalletTransparentOutput<DbT::AccountId>],
+    inputs: impl IntoIterator<Item = &'a WalletTransparentOutput<()>>,
+    account: &<DbT as InputSource>::AccountId,
+    target_height: TargetHeight,
+) -> Result<
+    (),
+    Error<
+        <DbT as InputSource>::Error,
+        CommitmentTreeErrT,
+        SelectionErrT,
+        FeeErrT,
+        ChangeErrT,
+        NoteRefT,
+    >,
+>
+where
+    DbT: InputSource,
+{
+    let checked: BTreeSet<_> = candidates
+        .iter()
+        .filter(|utxo| utxo.recipient_account() == Some(account))
+        .map(|utxo| utxo.outpoint())
+        .collect();
+    for input in inputs
+        .into_iter()
+        .filter(|input| !checked.contains(input.outpoint()))
+    {
+        // An output's account never changes once recorded, so reading it after selection
+        // is sound. An output no longer spendable cannot be confirmed as `account`'s.
+        let owned = wallet_db
+            .get_unspent_transparent_output(input.outpoint(), target_height)
+            .map_err(Error::DataSource)?
+            .is_some_and(|output| output.recipient_account() == Some(account));
+        if !owned {
+            return Err(Error::Proposal(ProposalError::ShieldingSourceNotOwned(
+                input.recipient(),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Errors that may be generated in construction of proposals for shielding coinbase
@@ -1291,6 +1897,8 @@ pub type ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT
 ///   most `n`, keeping the highest-value UTXOs (with a stable tiebreaker by
 ///   outpoint). `Some(0)` selects no inputs and therefore returns
 ///   [`InputSelectorError::InsufficientFunds`].
+/// - Returns [`ProposalError::TransactionTooLarge`] if the transaction would exceed
+///   `max_transaction_size` bytes, as for [`propose_shielding`], before it locks any input.
 ///
 /// When `lock_inputs` is `Some(request)`, the coinbase inputs selected by the proposal are
 /// locked on behalf of the request's owner until `target_height + request.for_blocks()` to
@@ -1305,6 +1913,7 @@ pub type ProposeShieldingCoinbaseErrT<DbT, CommitmentTreeErrT, InputsT, FeeRuleT
 ///
 /// [`InputSelectorError::InsufficientFunds`]: crate::data_api::wallet::input_selection::InputSelectorError::InsufficientFunds
 /// [`ProposalError::ShieldingRequiresShieldedRecipient`]: crate::proposal::ProposalError::ShieldingRequiresShieldedRecipient
+/// [`ProposalError::TransactionTooLarge`]: crate::proposal::ProposalError::TransactionTooLarge
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
@@ -1318,6 +1927,7 @@ pub fn propose_shielding_coinbase<DbT, ParamsT, InputsT, FeeRuleT, CommitmentTre
     to_address: ZcashAddress,
     memo: Option<MemoBytes>,
     limit: Option<usize>,
+    max_transaction_size: MaxTransactionSize,
     lock_inputs: Option<LockRequest>,
 ) -> Result<
     Proposal<FeeRuleT, Infallible>,
@@ -1346,8 +1956,10 @@ where
             limit,
             target_height,
             anchor_height,
+            max_transaction_size,
         )
         .map_err(Error::from)?;
+    proposal.check_transaction_size(params, max_transaction_size)?;
 
     if let Some(request) = lock_inputs {
         let lock_expiry_height = target_height + request.for_blocks();
@@ -1367,15 +1979,22 @@ struct StepResult<AccountId> {
 
 /// A set of spending keys for an account, for use in execution of transaction proposals.
 ///
-/// This consists of a [`UnifiedSpendingKey`], plus (if the `transparent-key-import` feature is
+/// This consists of a [`UnifiedSpendingKey`], which may hold keys for only some protocols, plus (if the `transparent-key-import` feature is
 /// enabled) a set of standalone transparent spending keys corresponding to inputs being spent in a
 /// transaction under construction.
 ///
 /// When this value is dropped, the standalone transparent spending keys it holds are
 /// overwritten. Copies of those keys made elsewhere are not overwritten, because
 /// [`secp256k1::SecretKey`] is `Copy`.
+#[cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "",
+    doc = "[`secp256k1::SecretKey`]: https://docs.rs/secp256k1/latest/secp256k1/struct.SecretKey.html"
+)]
 pub struct SpendingKeys {
     usk: UnifiedSpendingKey,
+    #[cfg(feature = "transparent-inputs")]
+    pq_signer: Option<Box<dyn PqSigner<Error = Box<dyn StdError + Send + Sync>> + Send + Sync>>,
     #[cfg(feature = "transparent-key-import")]
     standalone_transparent_keys: HashMap<TransparentAddress, Vec<secp256k1::SecretKey>>,
 }
@@ -1391,6 +2010,8 @@ impl SpendingKeys {
     ) -> Self {
         Self {
             usk,
+            #[cfg(feature = "transparent-inputs")]
+            pq_signer: None,
             #[cfg(feature = "transparent-key-import")]
             standalone_transparent_keys,
         }
@@ -1401,9 +2022,74 @@ impl SpendingKeys {
     pub fn from_unified_spending_key(usk: UnifiedSpendingKey) -> Self {
         Self {
             usk,
+            #[cfg(feature = "transparent-inputs")]
+            pq_signer: None,
             #[cfg(feature = "transparent-key-import")]
             standalone_transparent_keys: HashMap::new(),
         }
+    }
+
+    /// Supplies a signer for ZIP 333 inputs. The signer must be able to sign with the
+    /// public keys registered for the account and manage each key's signature budget.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn with_pq_signer<S>(mut self, signer: S) -> Self
+    where
+        S: PqSigner + Send + Sync + 'static,
+        S::Error: StdError + Send + Sync + 'static,
+    {
+        self.pq_signer = Some(Box::new(WalletPqSigner(signer)));
+        self
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+struct WalletPqSigner<S>(S);
+
+#[cfg(feature = "transparent-inputs")]
+impl<S: PqSigner> PqSigner for WalletPqSigner<S>
+where
+    S::Error: StdError + Send + Sync + 'static,
+{
+    type Error = Box<dyn StdError + Send + Sync>;
+
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Self::Error> {
+        self.0.sign(requests).map_err(|error| Box::new(error) as _)
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+enum PqSigningFailure {
+    NoSigner,
+    MissingKey(usize),
+    Signer(Box<dyn StdError + Send + Sync>),
+}
+
+/// Retains the signer's failure details while the transaction builder aborts authorization
+/// with its existing missing-signing-key error.
+#[cfg(feature = "transparent-inputs")]
+struct RecordPqSigningFailure<'a> {
+    keys: &'a SpendingKeys,
+    failure: RefCell<Option<PqSigningFailure>>,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl PqSigner for RecordPqSigningFailure<'_> {
+    type Error = Infallible;
+
+    fn sign(&self, requests: &[PqSigningRequest]) -> Result<PqSigningOutcome, Infallible> {
+        if let Some(signer) = &self.keys.pq_signer {
+            let failure = match signer.sign(requests) {
+                Ok(PqSigningOutcome::Signed(signatures)) => {
+                    return Ok(PqSigningOutcome::Signed(signatures));
+                }
+                Ok(PqSigningOutcome::MissingKey(index)) => PqSigningFailure::MissingKey(index),
+                Err(error) => PqSigningFailure::Signer(error),
+            };
+            self.failure.replace(Some(failure));
+        } else {
+            self.failure.replace(Some(PqSigningFailure::NoSigner));
+        }
+        NoPqKeys.sign(requests)
     }
 }
 
@@ -1423,6 +2109,18 @@ impl Drop for SpendingKeys {
 /// an error occurs in transaction construction, proving, or signing.
 ///
 /// `rng` supplies the randomness used to construct, prove, and sign each transaction.
+///
+/// The account is the one that the viewing key of `spending_keys`'s [`UnifiedSpendingKey`]
+/// identifies. That key may hold keys for only some protocols. If the proposal spends from, or
+/// sends change to, a pool for which it holds no key, this returns [`Error::KeyNotAvailable`].
+/// If the proposal spends a ZIP 333 output, this returns [`Error::PqSignerNotConfigured`] when
+/// no PQ signer is supplied and [`Error::PqSigningKeyUnavailable`] when the signer lacks a key.
+#[cfg_attr(
+    not(feature = "transparent-inputs"),
+    doc = "",
+    doc = "[`Error::PqSignerNotConfigured`]: Error",
+    doc = "[`Error::PqSigningKeyUnavailable`]: Error"
+)]
 ///
 /// When evaluating multi-step proposals, only transparent outputs of any given step may be spent
 /// in later steps; attempting to spend a shielded note (including change) output by an earlier
@@ -1463,7 +2161,8 @@ where
     // Defense-in-depth: reject oversized proposals at the build entry point, so a
     // proposal from a third-party input selector or a deserialized proposal that
     // bypassed the `propose_*` wrappers cannot reach the expensive proving path.
-    proposal.check_transaction_size()?;
+    proposal.check_transaction_size(params, MaxTransactionSize::BLOCK)?;
+    proposal.check_shielded_action_limits(params)?;
 
     if let Some(expiry_height) = expiry_height {
         let min_target_height = BlockHeight::from(proposal.min_target_height());
@@ -1610,6 +2309,11 @@ enum TransparentBuildRecipient<AccountId> {
         receiving_account: AccountId,
         recipient_address: TransparentAddress,
     },
+    #[cfg(feature = "transparent-inputs")]
+    InternalPq {
+        receiving_account: AccountId,
+        receiver: PqP2shReceiver,
+    },
     /// Never constructed. Present only so that `AccountId` remains a used type parameter
     /// when `transparent-inputs` is disabled, in which case the two variants above (the
     /// only ones that otherwise reference it) do not exist. The uninhabited
@@ -1654,6 +2358,14 @@ impl<AccountId> TransparentBuildRecipient<AccountId> {
                 receiving_account,
                 recipient_address,
             },
+            #[cfg(feature = "transparent-inputs")]
+            TransparentBuildRecipient::InternalPq {
+                receiving_account,
+                receiver,
+            } => Recipient::InternalPq {
+                receiving_account,
+                receiver,
+            },
             #[cfg(not(feature = "transparent-inputs"))]
             TransparentBuildRecipient::Unconstructible(_, absurd) => match absurd {},
         }
@@ -1690,6 +2402,13 @@ struct BuildState<P, AccountId> {
         Zatoshis,
         StepOutputIndex,
     )>,
+    /// The post-quantum outputs that pay post-quantum P2SH receivers, in the order of the
+    /// transaction's PQ output list.
+    pq_output_meta: Vec<(TransparentBuildRecipient<AccountId>, Zatoshis)>,
+    /// The redeem scripts of the entries of `transparent_output_meta` that pay P2SH addresses
+    /// of the account, by index.
+    #[cfg(feature = "pczt")]
+    transparent_output_redeem_scripts: HashMap<usize, zs_script::Redeem>,
     #[cfg(feature = "transparent-inputs")]
     utxos_spent: Vec<OutPoint>,
 }
@@ -1744,6 +2463,181 @@ fn check_recipient_expiry(
         }
     }
 
+    Ok(())
+}
+
+/// The transparent inputs that were added to a transaction under construction.
+#[cfg(feature = "transparent-inputs")]
+struct TransparentInputs {
+    addresses: HashMap<TransparentAddress, TransparentAddressMetadata>,
+    outpoints: Vec<OutPoint>,
+}
+
+/// Adds to `builder` the wallet outputs and the outputs of prior steps that `proposal_step`
+/// spends, in this order.
+///
+/// Removes each output of a prior step that it spends from `unused_transparent_outputs`, which
+/// maps each transparent step output that no step has spent yet to its address and outpoint.
+#[cfg(feature = "transparent-inputs")]
+#[allow(clippy::type_complexity)]
+fn add_transparent_inputs<DbT, ParamsT, InputsErrT, FeeRuleT, ChangeErrT, N>(
+    wallet_db: &DbT,
+    builder: &mut Builder<ParamsT, ()>,
+    ufvk: &UnifiedFullViewingKey,
+    account_id: <DbT as WalletRead>::AccountId,
+    prior_step_results: &[(&Step<N>, StepResult<<DbT as WalletRead>::AccountId>)],
+    proposal_step: &Step<N>,
+    unused_transparent_outputs: &mut HashMap<StepOutput, (TransparentAddress, OutPoint)>,
+) -> Result<TransparentInputs, CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>>
+where
+    DbT: WalletRead + WalletCommitmentTrees,
+    ParamsT: consensus::Parameters,
+    FeeRuleT: FeeRule,
+{
+    let mut addresses = HashMap::<TransparentAddress, TransparentAddressMetadata>::new();
+    let mut outpoints = vec![];
+    let mut add_input = |address: TransparentAddress,
+                         outpoint: OutPoint,
+                         txout: TxOut<Zatoshis>|
+     -> Result<(), CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>> {
+        let metadata = match addresses.entry(address) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                // `wallet_db.get_transparent_address_metadata` includes reserved ephemeral
+                // addresses in its lookup. We don't need to include these in order to be
+                // able to construct ZIP 320 transactions, because in that case the ephemeral
+                // output is represented via a "change" reference to a previous step. However,
+                // we do need them in order to create a transaction from a proposal that
+                // explicitly spends an output from an ephemeral address (only for outputs
+                // already detected by this wallet instance).
+                let receiver = TransparentReceiver::from(address);
+                let metadata = wallet_db
+                    .get_transparent_address_metadata(account_id, &receiver)
+                    .map_err(InputSelectorError::DataSource)?
+                    .ok_or(Error::AddressNotRecognized(address))?;
+                entry.insert(metadata)
+            }
+        };
+        let source = metadata.source();
+        add_transparent_input(builder, ufvk, source, outpoint.clone(), txout)?;
+        outpoints.push(outpoint);
+        Ok(())
+    };
+
+    for utxo in proposal_step.transparent_inputs() {
+        if let WalletTransparentCoin::Legacy(txout) = utxo.coin() {
+            let address = *utxo.recipient_address();
+            let outpoint = utxo.outpoint().clone();
+            add_input(address, outpoint, txout.clone())?;
+        }
+    }
+    for input_ref in proposal_step.prior_step_inputs() {
+        // A referenced transparent step output must exist and be referenced *at most* once.
+        // (Exactly once in the case of ephemeral outputs.)
+        let (address, outpoint) = unused_transparent_outputs
+            .remove(input_ref)
+            .ok_or(Error::Proposal(ProposalError::ReferenceError(*input_ref)))?;
+
+        // A later step can spend only a legacy output of an earlier step.
+        let txout = prior_step_results[input_ref.step_index()]
+            .1
+            .build_result
+            .transaction()
+            .transparent_bundle()
+            .and_then(|bundle| bundle.output(outpoint.n()))
+            .and_then(|output| output.legacy())
+            .ok_or(ProposalError::ReferenceError(*input_ref))?;
+
+        add_input(address, outpoint, txout.clone())?;
+    }
+
+    for utxo in proposal_step.transparent_inputs() {
+        let receiver = utxo.recipient();
+        if matches!(receiver, TransparentReceiver::PqP2sh(_)) {
+            let outpoint = utxo.outpoint();
+            let metadata = wallet_db
+                .get_transparent_address_metadata(account_id, &receiver)
+                .map_err(Error::DataSource)?;
+            if metadata
+                .and_then(|metadata| metadata.pq_key_index())
+                .is_none()
+            {
+                return Err(Error::PqSpendingDataUnavailable(outpoint.clone()));
+            }
+            let input = utxo
+                .pq_input()
+                .ok_or_else(|| Error::PqSpendingDataUnavailable(outpoint.clone()))?;
+            builder.add_transparent_pq_input(input);
+            outpoints.push(outpoint.clone());
+        }
+    }
+
+    Ok(TransparentInputs {
+        addresses,
+        outpoints,
+    })
+}
+
+/// Adds to `builder` an input that spends `txout`, an output at an address of the given source.
+///
+/// Returns [`Error::KeyNotAvailable`], and leaves `builder` unchanged, if the wallet cannot
+/// spend from the address.
+#[cfg(feature = "transparent-inputs")]
+fn add_transparent_input<ParamsT, DE, TE, SE, FE, CE, N>(
+    builder: &mut Builder<ParamsT, ()>,
+    ufvk: &UnifiedFullViewingKey,
+    source: &TransparentAddressSource,
+    outpoint: OutPoint,
+    txout: TxOut<Zatoshis>,
+) -> Result<(), Error<DE, TE, SE, FE, CE, N>>
+where
+    ParamsT: consensus::Parameters,
+{
+    match source {
+        TransparentAddressSource::PqP2sh { .. } => {
+            return Err(Error::KeyNotAvailable(PoolType::Transparent));
+        }
+        TransparentAddressSource::Derived {
+            scope,
+            address_index,
+        } => {
+            let pubkey = ufvk
+                .p2pkh()
+                .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                .derive_address_pubkey(*scope, *address_index)
+                .expect("spending key derivation should not fail");
+            builder.add_transparent_p2pkh_input(pubkey, outpoint, txout)?;
+        }
+        #[cfg(feature = "transparent-key-import")]
+        TransparentAddressSource::StandalonePubkey(pubkey) => {
+            builder.add_transparent_p2pkh_input(*pubkey, outpoint, txout)?;
+        }
+        #[cfg(feature = "transparent-key-import")]
+        TransparentAddressSource::StandaloneScript(redeem_script) => {
+            let script_code = zs_script::Code(redeem_script.to_bytes());
+            let from_chain = zs_script::FromChain::parse(&script_code)
+                .map_err(|_| ::transparent::builder::Error::UnsupportedScript)?;
+            builder.add_transparent_p2sh_input(from_chain, outpoint, txout)?;
+        }
+        // An address imported without key material cannot construct a spend: the
+        // wallet holds neither the pubkey nor the redeem script for the input.
+        #[cfg(feature = "transparent-key-import")]
+        TransparentAddressSource::StandaloneAddress => {
+            return Err(Error::KeyNotAvailable(PoolType::Transparent));
+        }
+        TransparentAddressSource::Zip48 {
+            scope,
+            address_index,
+        } => {
+            let redeem_script = ufvk
+                .p2sh()
+                .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                .derive_address(*scope, *address_index)
+                .1
+                .weaken();
+            builder.add_transparent_p2sh_input(redeem_script, outpoint, txout)?;
+        }
+    }
     Ok(())
 }
 
@@ -2028,6 +2922,10 @@ where
 
     // The expiry height the built transaction will carry, or `None` if it does not expire.
     let tx_expiry_height = Some(builder.expiry_height()).filter(|h| *h != consensus::H0);
+    // The expiry of the built transaction, under which the wallet reserves its transparent
+    // change and ephemeral addresses.
+    #[cfg(feature = "transparent-inputs")]
+    let tx_expiry = TransactionExpiry::from_expiry_height(builder.expiry_height());
 
     if let Some(version) = proposed_version {
         builder.propose_version(version)?;
@@ -2098,127 +2996,42 @@ where
     }
 
     #[cfg(feature = "transparent-inputs")]
-    let mut transparent_input_addresses =
-        HashMap::<TransparentAddress, TransparentAddressMetadata>::new();
+    let TransparentInputs {
+        addresses: transparent_input_addresses,
+        outpoints: utxos_spent,
+    } = add_transparent_inputs::<_, _, _, FeeRuleT, _, _>(
+        wallet_db,
+        &mut builder,
+        ufvk,
+        account_id,
+        prior_step_results,
+        proposal_step,
+        unused_transparent_outputs,
+    )?;
 
-    #[cfg(feature = "transparent-inputs")]
-    let mut metadata_from_address = |addr: &TransparentAddress| -> Result<
-        TransparentAddressMetadata,
-        CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>,
-    > {
-        match transparent_input_addresses.get(addr) {
-            Some(result) => Ok(result.clone()),
-            None => {
-                // `wallet_db.get_transparent_address_metadata` includes reserved ephemeral
-                // addresses in its lookup. We don't need to include these in order to be
-                // able to construct ZIP 320 transactions, because in that case the ephemeral
-                // output is represented via a "change" reference to a previous step. However,
-                // we do need them in order to create a transaction from a proposal that
-                // explicitly spends an output from an ephemeral address (only for outputs
-                // already detected by this wallet instance).
-
-                let result = wallet_db
-                    .get_transparent_address_metadata(account_id, addr)
-                    .map_err(InputSelectorError::DataSource)?
-                    .ok_or(Error::AddressNotRecognized(*addr))?;
-
-                transparent_input_addresses.insert(*addr, result.clone());
-                Ok(result)
-            }
-        }
-    };
-
-    #[cfg(feature = "transparent-inputs")]
-    let utxos_spent = {
-        let mut utxos_spent: Vec<OutPoint> = vec![];
-        let mut add_transparent_input =
-            |builder: &mut Builder<_, _>,
-             utxos_spent: &mut Vec<_>,
-             recipient_address: &TransparentAddress,
-             outpoint: OutPoint,
-             txout: TxOut|
-             -> Result<(), CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>> {
-                let metadata = metadata_from_address(recipient_address)?;
-                match metadata.source() {
-                    TransparentAddressSource::Derived {
-                        scope,
-                        address_index,
-                    } => {
-                        let pubkey = ufvk
-                            .p2pkh()
-                            .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
-                            .derive_address_pubkey(*scope, *address_index)
-                            .expect("spending key derivation should not fail");
-                        utxos_spent.push(outpoint.clone());
-                        builder.add_transparent_p2pkh_input(pubkey, outpoint, txout)?;
-                    }
-                    #[cfg(feature = "transparent-key-import")]
-                    TransparentAddressSource::StandalonePubkey(pubkey) => {
-                        utxos_spent.push(outpoint.clone());
-                        builder.add_transparent_p2pkh_input(*pubkey, outpoint, txout)?;
-                    }
-                    #[cfg(feature = "transparent-key-import")]
-                    TransparentAddressSource::StandaloneScript(redeem_script) => {
-                        let from_chain =
-                            zs_script::FromChain::parse(&zs_script::Code(redeem_script.to_bytes()))
-                                .map_err(|_| ::transparent::builder::Error::UnsupportedScript)?;
-                        utxos_spent.push(outpoint.clone());
-                        builder.add_transparent_p2sh_input(from_chain, outpoint, txout)?;
-                    }
-                    // An address imported without key material cannot construct a spend: the
-                    // wallet holds neither the pubkey nor the redeem script for the input.
-                    #[cfg(feature = "transparent-key-import")]
-                    TransparentAddressSource::StandaloneAddress => {
-                        return Err(Error::KeyNotAvailable(PoolType::Transparent));
-                    }
-                }
-
-                Ok(())
-            };
-
-        for utxo in proposal_step.transparent_inputs() {
-            add_transparent_input(
-                &mut builder,
-                &mut utxos_spent,
-                utxo.recipient_address(),
-                utxo.outpoint().clone(),
-                utxo.txout().clone(),
-            )?;
-        }
-        for input_ref in proposal_step.prior_step_inputs() {
-            // A referenced transparent step output must exist and be referenced *at most* once.
-            // (Exactly once in the case of ephemeral outputs.)
-            let (address, outpoint) = unused_transparent_outputs
-                .remove(input_ref)
-                .ok_or(Error::Proposal(ProposalError::ReferenceError(*input_ref)))?;
-
-            let txout = &prior_step_results[input_ref.step_index()]
-                .1
-                .build_result
-                .transaction()
-                .transparent_bundle()
-                .ok_or(ProposalError::ReferenceError(*input_ref))?
-                .vout[outpoint.n() as usize];
-
-            add_transparent_input(
-                &mut builder,
-                &mut utxos_spent,
-                &address,
-                outpoint,
-                txout.clone(),
-            )?;
-        }
-        utxos_spent
-    };
+    // Only shielded outputs are encrypted to an outgoing viewing key.
+    let has_shielded_outputs = proposal_step
+        .payment_pools()
+        .values()
+        .copied()
+        .chain(
+            proposal_step
+                .balance()
+                .proposed_change()
+                .iter()
+                .map(|change| change.output_pool()),
+        )
+        .any(|pool| matches!(pool, PoolType::Shielded(_)));
 
     let (external_ovk, internal_ovk) = match ovk_policy {
-        OvkPolicy::Sender => (
+        OvkPolicy::Sender if has_shielded_outputs => (
             Some(
                 ufvk.select_ovk(zip32::Scope::External, &input_sources)
                     .ok_or(Error::KeyNotAvailable(input_sources.head))?,
             ),
             None,
         ),
+        OvkPolicy::Sender => (None, None),
         OvkPolicy::Custom {
             external_ovk,
             internal_ovk,
@@ -2243,6 +3056,7 @@ where
         Zatoshis,
         StepOutputIndex,
     )> = vec![];
+    let mut pq_output_meta = vec![];
 
     for (&payment_index, output_pool) in proposal_step.payment_pools() {
         let payment = proposal_step
@@ -2366,6 +3180,9 @@ where
         }
 
         match recipient {
+            // `Step::from_parts` checks the payment pool against the receivers that
+            // `zcash_address` recognizes, not against `ua`. Each arm therefore reports a
+            // missing receiver as an error.
             Address::Unified(ua) => match output_pool {
                 #[cfg(not(feature = "orchard"))]
                 PoolType::Shielded(ShieldedPool::Orchard) => {
@@ -2376,22 +3193,48 @@ where
                     // Legacy Orchard payment (pre-NU6.3). Once Ironwood is active, input
                     // selection assigns Orchard-receiver payments the Ironwood output pool
                     // instead, so this arm always builds a plain Orchard output.
-                    let to = *ua.orchard().expect("The mapping between payment pool and receiver is checked in step construction");
+                    let to = *ua.orchard().ok_or(ProposalError::PaymentPoolsMismatch)?;
                     add_orchard_output(&mut builder, &mut orchard_output_meta, to)?;
                 }
                 PoolType::Shielded(ShieldedPool::Sapling) => {
-                    let to = *ua.sapling().expect("The mapping between payment pool and receiver is checked in step construction");
+                    let to = *ua.sapling().ok_or(ProposalError::PaymentPoolsMismatch)?;
                     add_sapling_output(&mut builder, &mut sapling_output_meta, to)?;
                 }
                 PoolType::Transparent => {
-                    let to = *ua.transparent().expect("The mapping between payment pool and receiver is checked in step construction");
-                    add_transparent_output(&mut builder, &mut transparent_output_meta, to)?;
+                    match ua
+                        .transparent()
+                        .ok_or(ProposalError::PaymentPoolsMismatch)?
+                    {
+                        TransparentReceiver::Legacy(to) => {
+                            add_transparent_output(
+                                &mut builder,
+                                &mut transparent_output_meta,
+                                *to,
+                            )?;
+                        }
+                        TransparentReceiver::PqP2sh(receiver) => {
+                            if payment.memo().is_some() {
+                                return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
+                            }
+                            builder.add_transparent_pq_output(receiver_output(
+                                receiver,
+                                payment_amount,
+                            ));
+                            pq_output_meta.push((
+                                TransparentBuildRecipient::External {
+                                    recipient_address: recipient_address.clone(),
+                                    output_pool: PoolType::TRANSPARENT,
+                                },
+                                payment_amount,
+                            ));
+                        }
+                    }
                 }
                 #[cfg(feature = "orchard")]
                 PoolType::Shielded(ShieldedPool::Ironwood) => {
                     // Ironwood payment (post-NU6.3): delivered to the recipient's Orchard
                     // receiver, but through the Ironwood bundle, a pool distinct from Orchard.
-                    let to = *ua.orchard().expect("The mapping between payment pool and receiver is checked in step construction");
+                    let to = *ua.orchard().ok_or(ProposalError::PaymentPoolsMismatch)?;
                     add_ironwood_output(&mut builder, &mut ironwood_output_meta, to)?;
                 }
                 #[cfg(not(feature = "orchard"))]
@@ -2536,9 +3379,9 @@ where
         }
     }
 
-    // This reserves the ephemeral addresses even if transaction construction fails.
-    // It is not worth the complexity of being able to unreserve them, because there
-    // are few failure modes after this point that would allow us to do so.
+    // This reserves the ephemeral addresses even if transaction construction fails. The wallet
+    // releases the reservation once the transaction, had it been completed, could no longer be
+    // mined.
     #[cfg(feature = "transparent-inputs")]
     {
         let ephemeral_outputs: Vec<(usize, &ChangeValue)> = proposal_step
@@ -2552,7 +3395,7 @@ where
             .collect();
 
         let addresses_and_metadata = wallet_db
-            .reserve_next_n_ephemeral_addresses(account_id, ephemeral_outputs.len())
+            .reserve_next_n_ephemeral_addresses(account_id, ephemeral_outputs.len(), tx_expiry)
             .map_err(Error::DataSource)?;
         assert_eq!(addresses_and_metadata.len(), ephemeral_outputs.len());
 
@@ -2575,6 +3418,11 @@ where
         }
     }
 
+    // The redeem scripts of the transparent outputs that pay P2SH addresses of the account, by
+    // index in `transparent_output_meta`.
+    #[cfg(feature = "pczt")]
+    let mut transparent_output_redeem_scripts = HashMap::new();
+
     // Add any transparent change outputs, sending them to the next available internal-scope
     // (change) transparent addresses of the account. As with ephemeral addresses above, this
     // reserves the internal addresses even if transaction construction subsequently fails.
@@ -2590,20 +3438,52 @@ where
             })
             .collect();
 
-        if !transparent_change_outputs.is_empty() {
+        if !transparent_change_outputs.is_empty() && !builder.transparent_pq_inputs().is_empty() {
+            let receiver = wallet_db
+                .get_pq_receiver_for_index(account_id, PqKeyIndex::ZERO)
+                .map_err(Error::DataSource)?
+                .ok_or(Error::PqChangeReceiverUnavailable)?;
+            for (_, change) in transparent_change_outputs {
+                builder.add_transparent_pq_output(receiver_output(&receiver, change.value()));
+                let recipient = TransparentBuildRecipient::InternalPq {
+                    receiving_account: account_id,
+                    receiver,
+                };
+                pq_output_meta.push((recipient, change.value()));
+            }
+        } else if !transparent_change_outputs.is_empty() {
             let addresses_and_metadata = wallet_db
-                .reserve_next_n_internal_addresses(account_id, transparent_change_outputs.len())
+                .reserve_next_n_internal_addresses(
+                    account_id,
+                    transparent_change_outputs.len(),
+                    tx_expiry,
+                )
                 .map_err(Error::DataSource)?;
             assert_eq!(
                 addresses_and_metadata.len(),
                 transparent_change_outputs.len()
             );
 
-            for ((change_index, change_value), (change_address, _)) in transparent_change_outputs
-                .iter()
-                .zip(addresses_and_metadata)
+            #[cfg_attr(not(feature = "pczt"), allow(unused_variables))]
+            for ((change_index, change_value), (change_address, change_metadata)) in
+                transparent_change_outputs
+                    .iter()
+                    .zip(addresses_and_metadata)
             {
                 builder.add_transparent_output(&change_address, change_value.value())?;
+                #[cfg(feature = "pczt")]
+                if let TransparentAddressSource::Zip48 {
+                    scope,
+                    address_index,
+                } = change_metadata.source()
+                {
+                    let (_, redeem_script) = ufvk
+                        .p2sh()
+                        .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                        .derive_address(*scope, *address_index);
+                    transparent_output_redeem_scripts
+                        .insert(transparent_output_meta.len(), redeem_script);
+                }
                 transparent_output_meta.push((
                     TransparentBuildRecipient::InternalTransparent {
                         receiving_account: account_id,
@@ -2629,9 +3509,69 @@ where
         ironwood_output_meta,
         sapling_output_meta,
         transparent_output_meta,
+        pq_output_meta,
+        #[cfg(feature = "pczt")]
+        transparent_output_redeem_scripts,
         #[cfg(feature = "transparent-inputs")]
         utxos_spent,
     })
+}
+
+/// Returns the keys that sign the transparent inputs at the given addresses.
+///
+/// Returns [`Error::KeyNotAvailable`] or [`Error::AddressNotRecognized`] if `spending_keys` has
+/// no key for one of the addresses. It never has one for a post-quantum receiver.
+#[cfg(feature = "transparent-inputs")]
+fn transparent_signing_set<DE, TE, SE, FE, CE, N>(
+    spending_keys: &SpendingKeys,
+    input_addresses: &HashMap<TransparentAddress, TransparentAddressMetadata>,
+) -> Result<TransparentSigningSet, Error<DE, TE, SE, FE, CE, N>> {
+    let mut signing_set = TransparentSigningSet::new();
+    let input_sources = input_addresses
+        .iter()
+        .map(|(address, metadata)| (address, metadata.source()));
+    for (_address, source) in input_sources {
+        match source {
+            TransparentAddressSource::PqP2sh { .. } => {
+                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            }
+            TransparentAddressSource::Derived {
+                scope,
+                address_index,
+            } => {
+                let secret_key = spending_keys
+                    .usk
+                    .transparent()
+                    .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                    .derive_secret_key(*scope, *address_index)
+                    .expect("spending key derivation should not fail");
+                signing_set.add_key(secret_key);
+            }
+            #[cfg(feature = "transparent-key-import")]
+            TransparentAddressSource::StandalonePubkey(_)
+            | TransparentAddressSource::StandaloneScript(_) => {
+                let keys = spending_keys
+                    .standalone_transparent_keys
+                    .get(_address)
+                    .ok_or(Error::AddressNotRecognized(*_address))?;
+                for key in keys {
+                    signing_set.add_key(*key);
+                }
+            }
+            // Unreachable in practice: inputs from an address imported without key material
+            // are rejected when the proposed transaction is constructed.
+            #[cfg(feature = "transparent-key-import")]
+            TransparentAddressSource::StandaloneAddress => {
+                return Err(Error::AddressNotRecognized(*_address));
+            }
+            // Unreachable in practice: a unified spending key has no P2SH item, so building a
+            // transaction that spends from a ZIP 48 multisig address fails before this point.
+            TransparentAddressSource::Zip48 { .. } => {
+                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            }
+        }
+    }
+    Ok(signing_set)
 }
 
 // `unused_transparent_outputs` maps `StepOutput`s for transparent outputs
@@ -2689,73 +3629,82 @@ where
     )?;
 
     // Build the transaction with the specified fee rule
-    #[cfg_attr(not(feature = "transparent-inputs"), allow(unused_mut))]
-    let mut transparent_signing_set = TransparentSigningSet::new();
+    #[cfg(not(feature = "transparent-inputs"))]
+    let transparent_signing_set = TransparentSigningSet::new();
     #[cfg(feature = "transparent-inputs")]
-    for (_address, address_metadata) in build_state.transparent_input_addresses {
-        match address_metadata.source() {
-            TransparentAddressSource::Derived {
-                scope,
-                address_index,
-            } => {
-                transparent_signing_set.add_key(
-                    spending_keys
-                        .usk
-                        .transparent()
-                        .derive_secret_key(*scope, *address_index)
-                        .expect("spending key derivation should not fail"),
-                );
-            }
-            #[cfg(feature = "transparent-key-import")]
-            TransparentAddressSource::StandalonePubkey(_)
-            | TransparentAddressSource::StandaloneScript(_) => {
-                let keys = spending_keys
-                    .standalone_transparent_keys
-                    .get(&_address)
-                    .ok_or(Error::AddressNotRecognized(_address))?;
-                for key in keys {
-                    transparent_signing_set.add_key(*key);
-                }
-            }
-            // Unreachable in practice: inputs from an address imported without key material
-            // are rejected when the proposed transaction is constructed.
-            #[cfg(feature = "transparent-key-import")]
-            TransparentAddressSource::StandaloneAddress => {
-                return Err(Error::AddressNotRecognized(_address));
-            }
-        }
-    }
-    let sapling_extsks = &[
-        spending_keys.usk.sapling().clone(),
-        spending_keys
-            .usk
-            .sapling()
-            .derive_internal()
-            .ok_or(Error::KeyNotAvailable(PoolType::SAPLING))?,
-    ];
+    let transparent_signing_set =
+        transparent_signing_set(spending_keys, &build_state.transparent_input_addresses)?;
+    let sapling_extsks = match spending_keys.usk.sapling() {
+        Some(extsk) => vec![
+            extsk.clone(),
+            extsk
+                .derive_internal()
+                .ok_or(Error::KeyNotAvailable(PoolType::SAPLING))?,
+        ],
+        None => vec![],
+    };
     #[cfg(feature = "orchard")]
-    let orchard_saks = &[spending_keys.usk.orchard().into()];
+    let orchard_saks: Vec<orchard::keys::SpendAuthorizingKey> = spending_keys
+        .usk
+        .orchard()
+        .map(|sk| sk.into())
+        .into_iter()
+        .collect();
     #[cfg(not(feature = "orchard"))]
-    let orchard_saks = &[];
+    let orchard_saks = vec![];
+    #[cfg(feature = "transparent-inputs")]
+    let pq_outpoints: Vec<_> = build_state
+        .builder
+        .transparent_pq_inputs()
+        .iter()
+        .map(|input| input.outpoint().clone())
+        .collect();
+    #[cfg(feature = "transparent-inputs")]
+    let pq_signer = RecordPqSigningFailure {
+        keys: spending_keys,
+        failure: RefCell::new(None),
+    };
+    #[cfg(not(feature = "transparent-inputs"))]
+    let pq_signer = transparent::builder::NoPqKeys;
     let build_result = build_state.builder.build(
         &transparent_signing_set,
-        sapling_extsks,
-        orchard_saks,
+        &pq_signer,
+        &sapling_extsks,
+        &orchard_saks,
         rng,
         spend_prover,
         output_prover,
         fee_rule,
-    )?;
+    );
+    #[cfg(feature = "transparent-inputs")]
+    match pq_signer.failure.into_inner() {
+        Some(PqSigningFailure::NoSigner) => return Err(Error::PqSignerNotConfigured),
+        Some(PqSigningFailure::Signer(error)) => return Err(Error::PqSigner(error)),
+        Some(PqSigningFailure::MissingKey(index)) => {
+            if let Some(outpoint) = pq_outpoints.get(index) {
+                return Err(Error::PqSigningKeyUnavailable(outpoint.clone()));
+            }
+        }
+        None => {}
+    }
+    let build_result = build_result?;
 
+    // The builder adds wallet-internal outputs only to pools for which the spending key holds
+    // a key, so the IVK for each such output is present.
     #[cfg(feature = "orchard")]
-    let orchard_fvk: orchard::keys::FullViewingKey = spending_keys.usk.orchard().into();
+    let orchard_fvk: Option<orchard::keys::FullViewingKey> =
+        spending_keys.usk.orchard().map(|sk| sk.into());
     #[cfg(feature = "orchard")]
-    let orchard_internal_ivk = orchard_fvk.to_ivk(orchard::keys::Scope::Internal);
+    let orchard_internal_ivk = orchard_fvk
+        .as_ref()
+        .map(|fvk| fvk.to_ivk(orchard::keys::Scope::Internal));
     // Same-address Orchard change (post-NU6.3, when spending Orchard notes) is returned to a spent
     // note's own address, which may be external-scoped; try the external IVK as well so such change
     // outputs remain decryptable for recording.
     #[cfg(feature = "orchard")]
-    let orchard_external_ivk = orchard_fvk.to_ivk(orchard::keys::Scope::External);
+    let orchard_external_ivk = orchard_fvk
+        .as_ref()
+        .map(|fvk| fvk.to_ivk(orchard::keys::Scope::External));
     #[cfg(feature = "orchard")]
     let orchard_outputs = build_state.orchard_output_meta.into_iter().enumerate().map(
         |(i, (recipient, value, memo))| {
@@ -2768,12 +3717,15 @@ where
                 build_result
                     .transaction()
                     .orchard_bundle()
-                    .and_then(|bundle| {
+                    .zip(
+                        orchard_internal_ivk
+                            .as_ref()
+                            .zip(orchard_external_ivk.as_ref()),
+                    )
+                    .and_then(|(bundle, (internal_ivk, external_ivk))| {
                         bundle
-                            .decrypt_output_with_key(output_index, &orchard_internal_ivk)
-                            .or_else(|| {
-                                bundle.decrypt_output_with_key(output_index, &orchard_external_ivk)
-                            })
+                            .decrypt_output_with_key(output_index, internal_ivk)
+                            .or_else(|| bundle.decrypt_output_with_key(output_index, external_ivk))
                             .map(|(note, _, _)| Note::Orchard {
                                 note,
                                 pool: orchard::ValuePool::Orchard,
@@ -2807,9 +3759,10 @@ where
                 build_result
                     .transaction()
                     .ironwood_bundle()
-                    .and_then(|bundle| {
+                    .zip(orchard_internal_ivk.as_ref())
+                    .and_then(|(bundle, internal_ivk)| {
                         bundle
-                            .decrypt_output_with_key(raw_output_index, &orchard_internal_ivk)
+                            .decrypt_output_with_key(raw_output_index, internal_ivk)
                             .map(|(note, _, _)| Note::Orchard { note, pool: orchard::ValuePool::Ironwood })
                     })
                     .expect(
@@ -2830,12 +3783,13 @@ where
             )
         });
 
-    let sapling_dfvk = spending_keys
-        .usk
-        .sapling()
-        .to_diversifiable_full_viewing_key();
-    let sapling_internal_ivk =
-        PreparedIncomingViewingKey::new(&sapling_dfvk.to_ivk(Scope::Internal));
+    let sapling_internal_ivk = spending_keys.usk.sapling().map(|extsk| {
+        PreparedIncomingViewingKey::new(
+            &extsk
+                .to_diversifiable_full_viewing_key()
+                .to_ivk(Scope::Internal),
+        )
+    });
     let sapling_outputs = build_state.sapling_output_meta.into_iter().enumerate().map(
         |(i, (recipient, value, memo))| {
             let output_index = build_result
@@ -2847,9 +3801,10 @@ where
                 build_result
                     .transaction()
                     .sapling_bundle()
-                    .and_then(|bundle| {
+                    .zip(sapling_internal_ivk.as_ref())
+                    .and_then(|(bundle, internal_ivk)| {
                         try_sapling_note_decryption(
-                            &sapling_internal_ivk,
+                            internal_ivk,
                             &bundle.shielded_outputs()[output_index],
                             zip212_enforcement(params, min_target_height.into()),
                         )
@@ -2869,12 +3824,10 @@ where
     );
 
     let txid: [u8; 32] = build_result.transaction().txid().into();
+    let transparent_bundle = build_result.transaction().transparent_bundle();
     assert_eq!(
         build_state.transparent_output_meta.len(),
-        build_result
-            .transaction()
-            .transparent_bundle()
-            .map_or(0, |b| b.vout.len()),
+        transparent_bundle.map_or(0, |b| b.vout().len()),
     );
 
     #[allow(unused_variables)]
@@ -2902,6 +3855,32 @@ where
             SentTransactionOutput::from_parts(n, recipient, value, None)
         });
 
+    assert_eq!(
+        build_state.pq_output_meta.len(),
+        transparent_bundle.map_or(0, |b| b.pq_outputs().len()),
+    );
+    // PQ outputs are numbered after the legacy outputs, in the order they were added. None is
+    // spent by a later step, so none enters `unused_transparent_outputs`.
+    let pq_outputs =
+        build_state
+            .pq_output_meta
+            .into_iter()
+            .enumerate()
+            .map(|(i, (recipient, value))| {
+                let n = transparent_bundle
+                    .and_then(|b| b.pq_output_index(i))
+                    .expect("every PQ output has an index in the outpoint numbering");
+                SentTransactionOutput::from_parts(
+                    usize::try_from(n).expect("an outpoint index fits in usize"),
+                    recipient.into_recipient(
+                        #[cfg(feature = "transparent-inputs")]
+                        OutPoint::new(txid, n),
+                    ),
+                    value,
+                    None,
+                )
+            });
+
     let mut outputs: Vec<SentTransactionOutput<_>> = vec![];
     #[cfg(feature = "orchard")]
     outputs.extend(orchard_outputs);
@@ -2909,6 +3888,7 @@ where
     outputs.extend(ironwood_outputs);
     outputs.extend(sapling_outputs);
     outputs.extend(transparent_outputs);
+    outputs.extend(pq_outputs);
 
     Ok(StepResult {
         build_result,
@@ -2922,6 +3902,9 @@ where
 /// Constructs a transaction using the inputs supplied by the given proposal.
 ///
 /// Only single-step proposals are currently supported.
+/// Creating a PCZT for ZIP 333 inputs requires the account's seed fingerprint and account index.
+/// Returns [`Error::PqSpendingDataUnavailable`] if the derivation or the input's public key is
+/// unavailable.
 ///
 /// Returns a partially-created Zcash transaction (PCZT) that is ready to be authorized.
 /// You can use the following roles for this:
@@ -2990,7 +3973,8 @@ where
     }
 
     // Defense-in-depth: reject oversized proposals at the build entry point.
-    proposal.check_transaction_size()?;
+    proposal.check_transaction_size(params, MaxTransactionSize::BLOCK)?;
+    proposal.check_shielded_action_limits_with_padding(params, orchard_pool_padding)?;
 
     let fee_rule = proposal.fee_rule();
     let min_target_height = proposal.min_target_height();
@@ -3007,6 +3991,43 @@ where
 
     let prior_step_results = &[];
     let proposal_step = proposal.steps().first();
+
+    let pq_origins = proposal_step
+        .transparent_inputs()
+        .iter()
+        .filter(|input| matches!(input.recipient(), TransparentReceiver::PqP2sh(_)))
+        .map(
+            |input| -> Result<_, CreateErrT<DbT, InputsErrT, FeeRuleT, ChangeErrT, N>> {
+                let unavailable = || Error::PqSpendingDataUnavailable(input.outpoint().clone());
+                let derivation = account_derivation.ok_or_else(unavailable)?;
+                let (public_key, mode) = input.pq_spending_key().ok_or_else(unavailable)?;
+                let receiver = input.recipient();
+                let key_index = wallet_db
+                    .get_transparent_address_metadata(account_id, &receiver)
+                    .map_err(Error::DataSource)?
+                    .and_then(|metadata| metadata.pq_key_index())
+                    .ok_or_else(unavailable)?;
+                let origin = PqKeyOrigin::zip333(
+                    params.network_type(),
+                    derivation.account_index(),
+                    Scope::External,
+                    key_index,
+                    PqScheme::BONSAI,
+                    mode,
+                );
+                Ok((
+                    public_key,
+                    PcztPqKeyOrigin::parse(
+                        derivation.seed_fingerprint().to_bytes(),
+                        u32::from(origin.tree().zip_number()),
+                        origin.registered_path(),
+                        origin.scheme().to_byte(),
+                        origin.mode().to_byte(),
+                    ),
+                ))
+            },
+        )
+        .collect::<Result<Vec<_>, _>>()?;
 
     let unused_transparent_outputs = &mut HashMap::new();
     // Build at the version the proposal requested, falling back to the version implied by the
@@ -3037,7 +4058,8 @@ where
     // `build_proposed_transaction` above, so the PCZT parts already carry it.
     let build_result = build_state.builder.build_for_pczt(&mut *rng, fee_rule)?;
 
-    let created = Creator::build_from_parts(build_result.pczt_parts).ok_or(PcztError::Build)?;
+    let created =
+        Creator::build_from_parts(build_result.pczt_parts).map_err(|_| PcztError::Build)?;
 
     let io_finalized = IoFinalizer::new(created).finalize_io(rng)?;
 
@@ -3095,6 +4117,7 @@ where
         .collect::<HashMap<_, _>>();
 
     let pczt = Updater::new(io_finalized)
+        .expect("PCZT was IO-finalized")
         .update_global_with(|mut updater| {
             updater.set_proprietary(
                 PROPRIETARY_PROPOSAL_INFO.into(),
@@ -3291,10 +4314,15 @@ where
                                 .expect("we created this with a supported transparent address"),
                         )?;
                         match address_metadata.source() {
+                            TransparentAddressSource::PqP2sh { .. } => None,
                             TransparentAddressSource::Derived {
                                 scope,
                                 address_index,
                             } => Some((index, *scope, *address_index)),
+                            // The wallet knows the key origins of the participants of a ZIP 48
+                            // multisig, but not the ZIP 32 seed fingerprints that a derivation
+                            // names; each participant adds its own.
+                            TransparentAddressSource::Zip48 { .. } => None,
                             #[cfg(feature = "transparent-key-import")]
                             TransparentAddressSource::StandalonePubkey(_)
                             | TransparentAddressSource::StandaloneScript(_)
@@ -3336,10 +4364,14 @@ where
                 build_state.transparent_output_meta.len(),
                 updater.bundle().outputs().len(),
             );
+            let mut redeem_scripts = build_state.transparent_output_redeem_scripts;
             for (index, (recipient, _, _, _)) in
                 build_state.transparent_output_meta.into_iter().enumerate()
             {
                 updater.update_output_with(index, |mut output_updater| {
+                    if let Some(redeem_script) = redeem_scripts.remove(&index) {
+                        output_updater.set_redeem_script(redeem_script)?;
+                    }
                     let (pczt_recipient, external_address) =
                         PcztRecipient::from_transparent_recipient(recipient);
                     if let Some(user_address) = external_address {
@@ -3354,11 +4386,433 @@ where
                 })?;
             }
 
+            let coin_type = params.network_type().coin_type();
+            for (index, (key, origin)) in pq_origins.into_iter().enumerate() {
+                updater.update_pq_input_with(index, |mut input| {
+                    // The builder has already supplied the committed body.
+                    input.set_key_origin(*key.as_bytes(), origin, coin_type)
+                })?;
+            }
+
+            for (index, (recipient, _)) in build_state.pq_output_meta.into_iter().enumerate() {
+                updater.update_pq_output_with(index, |mut output| {
+                    let (recipient, external_address) =
+                        PcztRecipient::from_transparent_recipient(recipient);
+                    if let Some(address) = external_address {
+                        output.set_user_address(address.encode());
+                    }
+                    output.set_proprietary(
+                        PROPRIETARY_OUTPUT_INFO.into(),
+                        postcard::to_allocvec(&recipient)
+                            .expect("postcard encoding of PCZT recipient metadata should not fail"),
+                    );
+                    Ok(())
+                })?;
+            }
+
             Ok(())
         })?
         .finish();
 
     Ok(pczt)
+}
+
+/// An address of a [ZIP 48] account, at a scope and address index of the account.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zip48AccountAddress {
+    scope: zip32::Scope,
+    address_index: NonHardenedChildIndex,
+    exposed_at: Option<BlockHeight>,
+}
+
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+impl Zip48AccountAddress {
+    /// Constructs the address of a ZIP 48 account at `scope` and `address_index`, which the
+    /// wallet exposed at `exposed_at`, if it did.
+    pub fn new(
+        scope: zip32::Scope,
+        address_index: NonHardenedChildIndex,
+        exposed_at: Option<BlockHeight>,
+    ) -> Self {
+        Zip48AccountAddress {
+            scope,
+            address_index,
+            exposed_at,
+        }
+    }
+
+    /// Returns the scope of the address. An output to an internal address is change.
+    pub fn scope(&self) -> zip32::Scope {
+        self.scope
+    }
+
+    /// Returns the address index of the address within its scope.
+    pub fn address_index(&self) -> NonHardenedChildIndex {
+        self.address_index
+    }
+
+    /// Returns the height at which the wallet exposed the address, if it did. For change, an
+    /// exposed address is already allocated, such as to change of another transaction, and a
+    /// transaction that pays it is linkable to that one.
+    pub fn exposed_at(&self) -> Option<BlockHeight> {
+        self.exposed_at
+    }
+}
+
+/// Returns the height at which the wallet exposed the address that `metadata` describes, if
+/// it did.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+fn exposed_at(metadata: &TransparentAddressMetadata) -> Option<BlockHeight> {
+    match metadata.exposure() {
+        Exposure::Exposed { at_height, .. } => Some(at_height),
+        Exposure::Unknown | Exposure::CannotKnow => None,
+    }
+}
+
+/// The recipient of a transparent output of a PCZT that spends from a [ZIP 48] account.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zip48OutputRecipient {
+    /// An address of the account.
+    Account(Zip48AccountAddress),
+    /// An address that the wallet does not recognize as an address of the account.
+    Foreign,
+}
+
+/// A PCZT to which [`add_zip48_cosigner_derivations`] added the derivations of a participant,
+/// with the recipient of each of its transparent outputs.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+#[derive(Debug)]
+pub struct Zip48CosignedPczt {
+    pczt: pczt::Pczt,
+    recipients: Vec<Zip48OutputRecipient>,
+}
+
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+impl Zip48CosignedPczt {
+    /// Returns the updated PCZT.
+    pub fn pczt(&self) -> &pczt::Pczt {
+        &self.pczt
+    }
+
+    /// Returns the recipient of each transparent output of the PCZT, in output order.
+    pub fn recipients(&self) -> &[Zip48OutputRecipient] {
+        &self.recipients
+    }
+
+    /// Returns the updated PCZT and the recipients of its transparent outputs.
+    pub fn into_parts(self) -> (pczt::Pczt, Vec<Zip48OutputRecipient>) {
+        (self.pczt, self.recipients)
+    }
+}
+
+/// Adds to `pczt` the BIP 32 derivations of the keys that the participant `cosigner` of the
+/// [ZIP 48] multisig of `account_id` derives for the transparent inputs and outputs of `pczt`
+/// at addresses of the account. `seed_fingerprint` is the ZIP 32 fingerprint of the seed from
+/// which `cosigner` is derived.
+///
+/// Each transparent input must spend from an address of the account that the wallet tracks.
+/// A transparent output is to an address of the account if the wallet tracks it, or if it is
+/// the one change output that [`WalletRead::recognize_internal_addresses`] recognizes. Other
+/// change is reported as [`Zip48OutputRecipient::Foreign`]. The function sets the redeem
+/// script of each input and output at an address of the account, and the derivation of the key
+/// of `cosigner` with the full ZIP 48 path
+/// `m/48'/<coin_type>'/<account>'/133000'/<scope>/<address_index>`.
+///
+/// Returns the updated PCZT, with the recipient of each of its transparent outputs in order.
+/// The recipient of change that the wallet had already exposed carries the height at which it
+/// did. Unless the wallet exposed it for this same transaction, such as by an earlier call to
+/// [`expose_pczt_change`], the transaction reuses the address of other change, and the caller
+/// should warn about it or refuse to sign.
+///
+/// Returns:
+/// - [`Error::KeyNotAvailable`] if the account has no ZIP 48 full viewing key.
+/// - [`PcztError::PqReceiverNotSupported`] if `pczt` contains PQ transparent inputs or outputs.
+/// - [`PcztError::NoTransparentInputs`] if `pczt` has no transparent input.
+/// - [`PcztError::UnrecognizedTransparentInput`] if a transparent input does not spend from a
+///   P2PKH or P2SH address.
+/// - [`Error::AddressNotRecognized`] if a transparent input does not spend from an address of
+///   the account that the wallet tracks.
+/// - [`PcztError::Zip48CosignerDerivation`] if `cosigner` is not a participant of the
+///   multisig, or if the wallet stores a scope and index for an address of the account from
+///   which the account derives another address.
+/// - [`Error::DataSource`] if more than one output is to an internal address of the account,
+///   from [`WalletRead::recognize_internal_addresses`].
+/// - [`PcztError::ForeignOutputDerivation`] if an output that is not to an address of the
+///   account carries a derivation from the seed of `cosigner`. A Signer that holds that seed
+///   might then treat the output as an output of the account.
+///
+/// This function does not write to the wallet. Once the user accepts `pczt`, call
+/// [`expose_pczt_change`] so that the wallet does not reserve its change address for other
+/// change.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+pub fn add_zip48_cosigner_derivations<DbT>(
+    wallet_db: &DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+    pczt: pczt::Pczt,
+    cosigner: &zip48::AccountPubKey,
+    seed_fingerprint: &SeedFingerprint,
+) -> Result<Zip48CosignedPczt, PcztWalletErrT<DbT>>
+where
+    DbT: WalletRead,
+{
+    let fvk = wallet_db
+        .get_zip48_full_viewing_key(account_id)
+        .map_err(Error::DataSource)?
+        .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?;
+
+    let transparent = pczt.transparent();
+    if !transparent.pq_inputs().is_empty() || !transparent.pq_outputs().is_empty() {
+        return Err(PcztError::PqReceiverNotSupported.into());
+    }
+
+    let mut input_addresses = vec![];
+    let mut output_addresses = vec![];
+    // The indices of the outputs that carry a derivation from the seed of the cosigner.
+    let mut outputs_derived_from_seed = vec![];
+    let updater =
+        Updater::new(pczt)
+            .expect("PCZT invariants checked on creation")
+            .update_transparent_with(|updater| {
+                for input in updater.bundle().inputs() {
+                    input_addresses.push(TransparentAddress::from_script_from_chain(
+                        input.script_pubkey(),
+                    ));
+                }
+                for (index, output) in updater.bundle().outputs().iter().enumerate() {
+                    output_addresses.push(TransparentAddress::from_script_pubkey(
+                        output.script_pubkey(),
+                    ));
+                    if output.bip32_derivation().values().any(|derivation| {
+                        derivation.seed_fingerprint() == &seed_fingerprint.to_bytes()
+                    }) {
+                        outputs_derived_from_seed.push(index);
+                    }
+                }
+                Ok(())
+            })?;
+
+    if input_addresses.is_empty() {
+        return Err(PcztError::NoTransparentInputs.into());
+    }
+    let mut inputs = vec![];
+    for (index, address) in input_addresses.into_iter().enumerate() {
+        inputs.push(address.ok_or(PcztError::UnrecognizedTransparentInput(index))?);
+    }
+
+    // The ZIP 48 paths of the input and output addresses that the wallet tracks, looked up at
+    // once.
+    let receivers = inputs
+        .iter()
+        .chain(output_addresses.iter().flatten())
+        .copied()
+        .map(TransparentReceiver::from)
+        .collect::<Vec<_>>();
+    let paths = wallet_db
+        .get_transparent_addresses_metadata(account_id, &receivers)
+        .map_err(Error::DataSource)?
+        .into_iter()
+        .map(|metadata| {
+            metadata.and_then(|metadata| match metadata.source() {
+                TransparentAddressSource::Zip48 {
+                    scope,
+                    address_index,
+                } => Some(Zip48AccountAddress::new(
+                    *scope,
+                    *address_index,
+                    exposed_at(&metadata),
+                )),
+                _ => None,
+            })
+        })
+        .collect::<Vec<_>>();
+    // A data source that returns fewer entries than addresses leaves the rest unrecognized.
+    let (input_paths, output_paths) = paths
+        .split_at_checked(inputs.len())
+        .unwrap_or((&paths[..], &[]));
+
+    // The redeem script and the derivation of each input, computed before any write.
+    let mut input_updates = vec![];
+    for (index, address) in inputs.iter().enumerate() {
+        let path = input_paths
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or(Error::AddressNotRecognized(*address))?;
+        input_updates.push(zip48_cosigner_update(
+            &fvk,
+            cosigner,
+            seed_fingerprint,
+            path,
+            address,
+        )?);
+    }
+
+    // The recipients of the outputs to tracked external addresses of the account, and the
+    // candidates for change: the other P2SH outputs, and those to tracked internal addresses.
+    let mut output_path_iter = output_paths.iter();
+    let mut recipients = vec![];
+    let mut change_candidates = vec![];
+    for (index, address) in output_addresses.iter().enumerate() {
+        let Some(address) = address else {
+            recipients.push(Zip48OutputRecipient::Foreign);
+            continue;
+        };
+        match (output_path_iter.next().copied().flatten(), address) {
+            (Some(path), _) if path.scope() == zip32::Scope::External => {
+                recipients.push(Zip48OutputRecipient::Account(path));
+            }
+            (Some(path), _) => {
+                recipients.push(Zip48OutputRecipient::Foreign);
+                change_candidates.push((index, *address, path.exposed_at()));
+            }
+            (None, TransparentAddress::ScriptHash(_)) => {
+                recipients.push(Zip48OutputRecipient::Foreign);
+                change_candidates.push((index, *address, None));
+            }
+            (None, TransparentAddress::PublicKeyHash(_)) => {
+                recipients.push(Zip48OutputRecipient::Foreign);
+            }
+        }
+    }
+    let change_indices = wallet_db
+        .recognize_internal_addresses(
+            account_id,
+            &change_candidates
+                .iter()
+                .map(|(_, address, _)| *address)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(Error::DataSource)?;
+    for ((index, _, exposed_at), change_index) in change_candidates.into_iter().zip(change_indices)
+    {
+        if let Some(address_index) = change_index {
+            // `index` enumerates `output_addresses`, and `recipients` has one entry for each of
+            // them, so the index is in bounds.
+            recipients[index] = Zip48OutputRecipient::Account(Zip48AccountAddress::new(
+                zip32::Scope::Internal,
+                address_index,
+                exposed_at,
+            ));
+        }
+    }
+
+    for output_index in outputs_derived_from_seed {
+        if recipients.get(output_index) == Some(&Zip48OutputRecipient::Foreign) {
+            return Err(PcztError::ForeignOutputDerivation { output_index }.into());
+        }
+    }
+
+    // The redeem script and the derivation of each output to an address of the account.
+    let mut output_updates = vec![];
+    for (index, (recipient, address)) in recipients.iter().zip(&output_addresses).enumerate() {
+        if let (Zip48OutputRecipient::Account(path), Some(address)) = (recipient, address) {
+            output_updates.push((
+                index,
+                zip48_cosigner_update(&fvk, cosigner, seed_fingerprint, *path, address)?,
+            ));
+        }
+    }
+
+    let pczt = updater
+        .update_transparent_with(|mut updater| {
+            for (index, (redeem_script, pubkey, derivation)) in
+                input_updates.into_iter().enumerate()
+            {
+                updater.update_input_with(index, |mut input_updater| {
+                    input_updater.set_redeem_script(redeem_script.weaken())?;
+                    input_updater.set_bip32_derivation(pubkey.serialize(), derivation);
+                    Ok(())
+                })?;
+            }
+            for (index, (redeem_script, pubkey, derivation)) in output_updates {
+                updater.update_output_with(index, |mut output_updater| {
+                    output_updater.set_redeem_script(redeem_script)?;
+                    output_updater.set_bip32_derivation(pubkey.serialize(), derivation);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?
+        .finish();
+
+    Ok(Zip48CosignedPczt { pczt, recipients })
+}
+
+/// Marks the change output of `pczt`, if it pays an internal-scope transparent address of
+/// `account_id`, as exposed at the current chain tip height, so that the wallet does not
+/// reserve that address for other change while the transaction of `pczt` can be mined.
+///
+/// The change address is recognized as [`WalletWrite::expose_internal_addresses`] recognizes
+/// it. Returns the address index of the change address, or `None` if no transparent output of
+/// `pczt` pays an internal address of the account.
+///
+/// Returns [`Error::DataSource`] if more than one transparent output pays an internal address
+/// of the account, from [`WalletWrite::expose_internal_addresses`]. The wallet is then left
+/// unchanged.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+pub fn expose_pczt_change<DbT>(
+    wallet_db: &mut DbT,
+    account_id: <DbT as WalletRead>::AccountId,
+    pczt: &pczt::Pczt,
+) -> Result<Option<NonHardenedChildIndex>, PcztWalletErrT<DbT>>
+where
+    DbT: WalletWrite,
+{
+    let mut output_addresses = vec![];
+    Updater::new(pczt.clone())
+        .expect("PCZT invariants checked on creation")
+        .update_transparent_with(|updater| {
+            for output in updater.bundle().outputs() {
+                output_addresses.extend(TransparentAddress::from_script_pubkey(
+                    output.script_pubkey(),
+                ));
+            }
+            Ok(())
+        })?;
+
+    let expiry =
+        TransactionExpiry::from_expiry_height(BlockHeight::from(*pczt.global().expiry_height()));
+    Ok(wallet_db
+        .expose_internal_addresses(account_id, &output_addresses, expiry)
+        .map_err(Error::DataSource)?
+        .into_iter()
+        .flatten()
+        .next())
+}
+
+/// Returns the redeem script of the address `address` of the ZIP 48 account `fvk` at `path`,
+/// with the key that `cosigner` derives for it and the BIP 32 derivation of that key.
+///
+/// Returns [`PcztError::Zip48CosignerDerivation`] if `cosigner` is not a participant of the
+/// account, or if the account does not derive `address` at `path`.
+#[cfg(all(feature = "pczt", feature = "zip-48"))]
+fn zip48_cosigner_update(
+    fvk: &zip48::FullViewingKey,
+    cosigner: &zip48::AccountPubKey,
+    seed_fingerprint: &SeedFingerprint,
+    path: Zip48AccountAddress,
+    address: &TransparentAddress,
+) -> Result<(zs_script::Redeem, PublicKey, Bip32Derivation), PcztError> {
+    let (_, redeem_script) = fvk.derive_address(path.scope(), path.address_index());
+    let (pubkey, derivation) = fvk
+        .cosigner_bip32_derivation(
+            cosigner,
+            seed_fingerprint,
+            path.scope(),
+            path.address_index(),
+            address,
+            &redeem_script.clone().weaken(),
+        )
+        .map_err(PcztError::Zip48CosignerDerivation)?;
+    Ok((redeem_script, pubkey, derivation))
 }
 
 /// Selects the view produced by [`redact_pczt_for_signer`], according to the
@@ -3428,11 +4882,15 @@ fn full_signer_view(pczt: &pczt::Pczt) -> pczt::Pczt {
     }
 
     Redactor::new(pczt.clone())
+        .expect("PCZT invariants checked on creation")
         .redact_global_with(|mut redactor| {
             redactor.redact_proprietary(PROPRIETARY_PROPOSAL_INFO);
         })
         .redact_transparent_with(|mut redactor| {
             redactor.redact_outputs(|mut output| {
+                output.redact_proprietary(PROPRIETARY_OUTPUT_INFO);
+            });
+            redactor.redact_pq_outputs(|mut output| {
                 output.redact_proprietary(PROPRIETARY_OUTPUT_INFO);
             });
         })
@@ -3474,11 +4932,15 @@ fn compact_signer_view(pczt: &pczt::Pczt) -> pczt::Pczt {
     }
 
     Redactor::new(pczt.clone())
+        .expect("PCZT invariants checked on creation")
         .redact_global_with(|mut redactor| {
             redactor.redact_proprietary(PROPRIETARY_PROPOSAL_INFO);
         })
         .redact_transparent_with(|mut redactor| {
             redactor.redact_outputs(|mut output| {
+                output.redact_proprietary(PROPRIETARY_OUTPUT_INFO);
+            });
+            redactor.redact_pq_outputs(|mut output| {
                 output.redact_proprietary(PROPRIETARY_OUTPUT_INFO);
             });
         })
@@ -3557,6 +5019,7 @@ pub fn redact_pczt_for_batch_signer(pczt: &pczt::Pczt) -> pczt::Pczt {
 
     // Apply the policy shared by every external Signer first.
     Redactor::new(redact_pczt_for_signer(pczt, SignerView::Compact))
+        .expect("PCZT invariants checked on creation")
         .redact_orchard_with(|redactor| {
             redact_orchard_bundle(redactor, &orchard_preauthorized);
         })
@@ -3737,33 +5200,42 @@ where
         })
         .collect::<Result<Vec<_>, PcztError>>()?;
 
-    let transparent_output_info = finalized
-        .transparent()
+    let parse_recipient = |address: Option<&str>, metadata: Option<&Vec<u8>>| {
+        let user_address = address
+            .map(ZcashAddress::try_from_encoded)
+            .transpose()
+            .map_err(|e| PcztError::Invalid(format!("Invalid user_address: {e}")))?;
+        let recipient = metadata
+            .map(|v| postcard::from_bytes::<PcztRecipient<<DbT as WalletRead>::AccountId>>(v))
+            .transpose()
+            .map_err(|e| {
+                PcztError::Invalid(format!(
+                    "Postcard decoding of proprietary output info failed: {e}"
+                ))
+            })?;
+        Ok::<_, PcztError>(recipient.map(|recipient| (recipient, user_address)))
+    };
+    let transparent = finalized.transparent();
+    let transparent_output_info = transparent
         .outputs()
         .iter()
         .map(|out| {
-            let external_address = out
-                .user_address()
-                .as_deref()
-                .map(ZcashAddress::try_from_encoded)
-                .transpose()
-                .map_err(|e| PcztError::Invalid(format!("Invalid user_address: {e}")))?;
-
-            let pczt_recipient = out
-                .proprietary()
-                .get(PROPRIETARY_OUTPUT_INFO)
-                .map(|v| postcard::from_bytes::<PcztRecipient<<DbT as WalletRead>::AccountId>>(v))
-                .transpose()
-                .map_err(|e: postcard::Error| {
-                    PcztError::Invalid(format!(
-                        "Postcard decoding of proprietary output info failed: {e}"
-                    ))
-                })?
-                .map(|pczt_recipient| (pczt_recipient, external_address));
-
-            Ok(pczt_recipient)
+            parse_recipient(
+                out.user_address().as_deref(),
+                out.proprietary().get(PROPRIETARY_OUTPUT_INFO),
+            )
         })
-        .collect::<Result<Vec<_>, PcztError>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    let pq_output_info = transparent
+        .pq_outputs()
+        .iter()
+        .map(|out| {
+            parse_recipient(
+                out.user_address().as_deref(),
+                out.proprietary().get(PROPRIETARY_OUTPUT_INFO),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let utxos_map = finalized
         .transparent()
@@ -3777,6 +5249,14 @@ where
                 )
             })
         })
+        .chain(finalized.transparent().pq_inputs().iter().map(|input| {
+            Zatoshis::from_u64(*input.value()).map(|value| {
+                (
+                    OutPoint::new(*input.prevout_txid(), *input.prevout_index()),
+                    value,
+                )
+            })
+        }))
         .collect::<Result<BTreeMap<_, _>, _>>()?;
 
     let mut tx_extractor = TransactionExtractor::new(finalized);
@@ -3961,9 +5441,9 @@ where
     let transparent_outputs = transaction
         .transparent_bundle()
         .map(|bundle| {
-            assert_eq!(bundle.vout.len(), transparent_output_info.len());
+            assert_eq!(bundle.vout().len(), transparent_output_info.len());
             bundle
-                .vout
+                .vout()
                 .iter()
                 .zip(transparent_output_info)
                 .enumerate()
@@ -4038,6 +5518,66 @@ where
     outputs.extend(sapling_outputs.into_iter().flatten());
     outputs.extend(transparent_outputs.into_iter().flatten());
 
+    if let Some(bundle) = transaction.transparent_bundle() {
+        for (index, (coin, info)) in bundle.pq_outputs().iter().zip(pq_output_info).enumerate() {
+            let Some((recipient, user_address)) = info else {
+                continue;
+            };
+            let recipient = match (recipient, user_address) {
+                (PcztRecipient::External, Some(address)) => Recipient::External {
+                    recipient_address: address,
+                    output_pool: PoolType::TRANSPARENT,
+                },
+                (PcztRecipient::InternalTransparent { receiving_account }, None) => {
+                    let receiver = output_receiver(coin);
+                    let expected_receiver = wallet_db
+                        .get_pq_receiver_for_index(receiving_account, PqKeyIndex::ZERO)
+                        .map_err(Error::DataSource)?;
+                    if receiving_account != proposal_info.from_account
+                        || expected_receiver != Some(receiver)
+                    {
+                        return Err(
+                            PcztError::Invalid("Invalid ZIP 333 change receiver".into()).into()
+                        );
+                    }
+                    let owned = wallet_db
+                        .get_unspent_transparent_outpoints()
+                        .map_err(Error::DataSource)?;
+                    if !bundle
+                        .pq_inputs()
+                        .iter()
+                        .any(|input| owned.get(input.prevout()) == Some(&receiving_account))
+                    {
+                        return Err(PcztError::Invalid(
+                            "ZIP 333 change requires an input owned by the receiving account"
+                                .into(),
+                        )
+                        .into());
+                    }
+                    Recipient::InternalPq {
+                        receiving_account,
+                        receiver,
+                    }
+                }
+                (PcztRecipient::External, None)
+                | (PcztRecipient::InternalTransparent { .. }, Some(_))
+                | (PcztRecipient::InternalShielded { .. }, _)
+                | (PcztRecipient::EphemeralTransparent { .. }, _) => {
+                    return Err(PcztError::Invalid("Invalid PQ recipient metadata".into()).into());
+                }
+            };
+            let output_index = bundle
+                .pq_output_index(index)
+                .expect("every PQ output has a shared outpoint index");
+            outputs.push(SentTransactionOutput::from_parts(
+                usize::try_from(output_index).expect("an outpoint index fits in usize"),
+                recipient,
+                coin.value(),
+                None,
+            ));
+        }
+    }
+
     let fee_amount = transaction
         .fee_paid(|outpoint| Ok::<_, BalanceError>(utxos_map.get(outpoint).copied()))?
         // We should never obtain a `None` result because we constructed the UTXOs map and the
@@ -4091,13 +5631,15 @@ where
 ///   receiver corresponding to this account, or if no shielded receiver can be used for this
 ///   account, this function will return an error. This procedure will return an error if the
 ///   USK does not correspond to an account known to the wallet.
-/// * `from_addrs`: The list of transparent addresses that will be used to filter transaparent
-///   UTXOs received by the wallet. Only UTXOs received at one of the provided addresses will
-///   be selected to be shielded.
+/// * `from_receivers`: The legacy transparent addresses and post-quantum P2SH receivers whose
+///   UTXOs may be shielded. Only UTXOs received at one of these receivers will be selected to
+///   be shielded.
 /// * `min_confirmations`: The minimum number of confirmations that a previously
 ///   received note must have in the blockchain in order to be considered for being
 ///   spent. A value of 10 confirmations is recommended and 0-conf transactions are
 ///   not supported.
+/// * `max_transaction_size`: The bound on the serialized size of the transaction, in bytes, as
+///   for [`propose_shielding`].
 ///
 /// [`sapling::SpendProver`]: sapling::prover::SpendProver
 /// [`sapling::OutputProver`]: sapling::prover::OutputProver
@@ -4115,9 +5657,10 @@ pub fn shield_transparent_funds<DbT, ParamsT, InputsT, ChangeT>(
     change_strategy: &ChangeT,
     shielding_threshold: Zatoshis,
     spending_keys: &SpendingKeys,
-    from_addrs: &[TransparentAddress],
+    from_receivers: &[TransparentReceiver],
     to_account: <DbT as InputSource>::AccountId,
     confirmations_policy: ConfirmationsPolicy,
+    max_transaction_size: MaxTransactionSize,
 ) -> Result<NonEmpty<TxId>, ShieldErrT<DbT, InputsT, ChangeT>>
 where
     ParamsT: consensus::Parameters,
@@ -4131,10 +5674,11 @@ where
         input_selector,
         change_strategy,
         shielding_threshold,
-        from_addrs,
+        from_receivers,
         to_account,
         confirmations_policy,
         CoinbaseFilter::AllTransparentOutputs,
+        max_transaction_size,
         None,
     )?;
 
@@ -4152,11 +5696,333 @@ where
     )
 }
 
+#[cfg(all(test, feature = "transparent-inputs"))]
+mod pq_input_tests {
+    use std::collections::HashMap;
+
+    use assert_matches::assert_matches;
+    use proptest::prelude::*;
+    use transparent::{address::testing::arb_transparent_addr, bundle::testing::arb_outpoint};
+    use zcash_keys::keys::{
+        testing::arb_unified_spending_key, transparent::pq::testing::arb_pq_key_index,
+    };
+    use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
+    use zcash_protocol::{
+        PoolType,
+        consensus::{Network, testing::arb_block_height},
+        value::testing::arb_zatoshis,
+    };
+
+    use super::{SpendingKeys, add_transparent_input, transparent_signing_set};
+    use crate::{
+        data_api::error::Error,
+        wallet::{
+            TransparentAddressMetadata, TransparentAddressSource,
+            testing::{arb_exposure, arb_p2pkh_wallet_output},
+        },
+    };
+
+    /// The error type of the functions under test, for which they do not need a data source.
+    type TestError = Error<(), (), (), (), (), ()>;
+
+    /// The number of cases of each property that derives a unified spending key in every case.
+    const KEY_CASES: u32 = 16;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(KEY_CASES))]
+
+        #[test]
+        fn an_input_at_a_pq_address_is_not_added(
+            usk in arb_unified_spending_key(Network::TestNetwork),
+            target_height in arb_block_height(),
+            key_index in arb_pq_key_index(u32::MAX),
+            outpoint in arb_outpoint(),
+            output in arb_p2pkh_wallet_output::<u32>(arb_zatoshis()),
+        ) {
+            let ufvk = usk.to_unified_full_viewing_key();
+            let source = TransparentAddressSource::PqP2sh { key_index };
+            let txout = output.txout().clone();
+            let build_config = BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            };
+            let mut builder = Builder::new(Network::TestNetwork, target_height, build_config);
+
+            let result: Result<_, TestError> =
+                add_transparent_input(&mut builder, &ufvk, &source, outpoint, txout);
+
+            assert_matches!(result, Err(Error::KeyNotAvailable(PoolType::Transparent)));
+            prop_assert!(builder.transparent_inputs().is_empty());
+        }
+
+        /// A legacy signing set does not accept metadata for ZIP 333 receivers.
+        #[test]
+        fn an_input_at_a_pq_address_has_no_signing_key(
+            usk in arb_unified_spending_key(Network::TestNetwork),
+            address in arb_transparent_addr(),
+            key_index in arb_pq_key_index(u32::MAX),
+            exposure in arb_exposure(),
+        ) {
+            let spending_keys = SpendingKeys::from_unified_spending_key(usk);
+            let metadata = TransparentAddressMetadata::pq_p2sh(key_index, exposure, None);
+            let input_addresses = HashMap::from([(address, metadata)]);
+
+            let result: Result<_, TestError> =
+                transparent_signing_set(&spending_keys, &input_addresses);
+            let error = result.err();
+
+            assert_matches!(error, Some(Error::KeyNotAvailable(PoolType::Transparent)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use zcash_protocol::zip318::{AnchorBucketInterval, BlockSpacing};
+
+    #[cfg(feature = "transparent-inputs")]
+    use {
+        crate::{data_api::testing::MockWalletDb, fees::TransactionBalance, wallet::Exposure},
+        rand::SeedableRng,
+        rand_chacha::ChaChaRng,
+        sapling::prover::mock::{MockOutputProver, MockSpendProver},
+        std::collections::BTreeMap,
+        transparent::bundle::pq,
+        zcash_address::unified::{PqP2shReceiver, PqScheme},
+        zcash_primitives::transaction::fees::transparent::testing::SINGLE_KEY_INPUT_BYTES,
+        zcash_protocol::consensus::{Network, Parameters as _},
+        zip321::TransactionRequest,
+    };
+
+    #[cfg(all(feature = "transparent-inputs", feature = "pczt"))]
+    use {
+        crate::util::testing::FixedClock,
+        zcash_primitives::transaction::fees::transparent::{InputSize, standard_p2pkh_input_size},
+        zcash_protocol::zip218::GLOBAL_SHIELDED_BUDGET,
+    };
+
+    #[cfg(feature = "pczt")]
+    #[test]
+    fn pczt_checks_the_orchard_padding_requested_by_the_caller() {
+        const PADDED_ORCHARD_ACTIONS: u8 = 3;
+        const IRONWOOD_OUTPUTS: usize = GLOBAL_SHIELDED_BUDGET - 2;
+        const CHANGE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+        let params = Network::TestNetwork;
+        let nu7 = params.activation_height(NetworkUpgrade::Nu7).unwrap();
+        let usk = UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+        let account_id = 0;
+        let mut wallet = MockWalletDb::from_account_ufvks(
+            params,
+            [(account_id, usk.to_unified_full_viewing_key())],
+        );
+        let fee_rule = StandardFeeRule::Zip317;
+        let input_size = [InputSize::Legacy(standard_p2pkh_input_size(TxVersion::V6))];
+        let fee = fee_rule
+            .fee_required(
+                &params,
+                nu7,
+                input_size,
+                [],
+                0,
+                0,
+                usize::from(PADDED_ORCHARD_ACTIONS),
+                IRONWOOD_OUTPUTS,
+            )
+            .unwrap();
+        let value = ((CHANGE_VALUE * IRONWOOD_OUTPUTS).unwrap() + fee).unwrap();
+        let (address, _) = usk.default_transparent_address();
+        let coin = TxOut::new(value, address.script().into());
+        let input = WalletTransparentOutput::from_parts(
+            OutPoint::new([0; 32], 0),
+            coin,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut change = vec![ChangeValue::ironwood(CHANGE_VALUE, None); IRONWOOD_OUTPUTS];
+        // A zero-valued Orchard output requires a bundle without crossing the turnstile.
+        change.push(ChangeValue::orchard(Zatoshis::ZERO, None));
+        let balance = TransactionBalance::new(change, fee).unwrap();
+        let proposal = Proposal::<_, u32>::single_step(
+            TransactionRequest::empty(),
+            BTreeMap::new(),
+            vec![input],
+            None,
+            nu7 - 1,
+            balance,
+            fee_rule,
+            TargetHeight::from(nu7),
+            ConfirmationsPolicy::MIN,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(proposal.check_shielded_action_limits(&params).is_ok());
+
+        let padding = BundlePadding {
+            bundle_required: false,
+            pad_to_minimum: Some(PADDED_ORCHARD_ACTIONS),
+        };
+        let clock = FixedClock::new(SystemTime::UNIX_EPOCH);
+        let mut rng = ChaChaRng::seed_from_u64(0);
+        let result = create_pczt_from_proposal::<_, _, Infallible, _, Infallible, _>(
+            &mut wallet,
+            &params,
+            &clock,
+            &mut rng,
+            account_id,
+            OvkPolicy::Sender,
+            &proposal,
+            None,
+            padding,
+        );
+
+        let exp_orchard_actions = usize::from(PADDED_ORCHARD_ACTIONS);
+        assert_matches::assert_matches!(
+            result,
+            Err(Error::Proposal(ProposalError::ShieldedActionLimitExceeded(exceeded))) => {
+                assert_eq!(exceeded.counts().orchard_actions(), exp_orchard_actions);
+                assert_eq!(exceeded.counts().ironwood_actions(), IRONWOOD_OUTPUTS);
+            }
+        );
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn pq_inputs_and_pq_metadata_are_rejected_before_signing() {
+        let params = Network::TestNetwork;
+        let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let target_height = TargetHeight::from(nu8);
+        let usk = UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+        let ufvk = usk.to_unified_full_viewing_key();
+        let account_id = 0;
+        let mut wallet = MockWalletDb::from_account_ufvks(params, [(account_id, ufvk)]);
+
+        let value = Zatoshis::const_from_u64(1_000_000);
+        let destination = Address::Transparent(TransparentAddress::PublicKeyHash([1; 20]));
+        let legacy_address = usk.default_transparent_address().0;
+        let legacy_coin = TxOut::new(value, legacy_address.script().into());
+        let legacy_input = WalletTransparentOutput::from_parts(
+            OutPoint::new([2; 32], 0),
+            legacy_coin,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        // Exercise the metadata guard independently of the PQ coin guard.
+        let metadata =
+            TransparentAddressMetadata::pq_p2sh(pq::PqKeyIndex::ZERO, Exposure::Unknown, None);
+        wallet.add_transparent_metadata(account_id, legacy_input.recipient(), metadata);
+        let commitment = [3; pq::COMMITMENT_BYTES];
+        let pq_receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+        let pq_coin = receiver_output(&pq_receiver, value);
+        let pq_input = WalletTransparentOutput::from_pq_parts(
+            OutPoint::new([4; 32], 0),
+            pq_coin,
+            pq_receiver,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_known_input_size(SINGLE_KEY_INPUT_BYTES);
+
+        let fee = Zatoshis::const_from_u64(100_000);
+        let amount = (value - fee).unwrap();
+        let payment = Payment::without_memo(destination.to_zcash_address(&params), amount);
+        let request = TransactionRequest::new(vec![payment]).unwrap();
+        let fee_rule = StandardFeeRule::Zip317;
+        let spending_keys = SpendingKeys::from_unified_spending_key(usk);
+        let mut rng = ChaChaRng::seed_from_u64(0);
+        for input in [pq_input, legacy_input] {
+            let pq_outpoint = matches!(input.coin(), WalletTransparentCoin::Pq(_))
+                .then(|| input.outpoint().clone());
+            let balance = TransactionBalance::new(vec![], fee).unwrap();
+            let proposal = Proposal::<_, u32>::single_step(
+                request.clone(),
+                BTreeMap::from([(0, PoolType::Transparent)]),
+                vec![input],
+                None,
+                nu8 - 1,
+                balance,
+                fee_rule,
+                target_height,
+                ConfirmationsPolicy::MIN,
+                false,
+                #[cfg(feature = "orchard")]
+                true,
+            )
+            .unwrap()
+            .with_proposed_version(Some(TxVersion::V7));
+
+            let mut prior_outputs = HashMap::new();
+            let result = create_proposed_transaction::<_, _, Infallible, _, Infallible, _>(
+                &mut wallet,
+                &params,
+                &mut rng,
+                &MockSpendProver,
+                &MockOutputProver,
+                &spending_keys,
+                account_id,
+                OvkPolicy::Sender,
+                proposal.fee_rule(),
+                target_height,
+                ConfirmationsPolicy::MIN,
+                &[],
+                &proposal.steps().head,
+                &mut prior_outputs,
+                proposal.proposed_version(),
+                None,
+                SystemTime::UNIX_EPOCH,
+            );
+            match pq_outpoint {
+                Some(ref outpoint) => assert!(
+                    matches!(result, Err(Error::PqSpendingDataUnavailable(actual)) if &actual == outpoint)
+                ),
+                None => assert!(matches!(
+                    result,
+                    Err(Error::KeyNotAvailable(PoolType::Transparent))
+                )),
+            }
+
+            #[cfg(feature = "pczt")]
+            {
+                let clock = FixedClock::new(SystemTime::UNIX_EPOCH);
+                let result = create_pczt_from_proposal::<_, _, Infallible, _, Infallible, _>(
+                    &mut wallet,
+                    &params,
+                    &clock,
+                    &mut rng,
+                    account_id,
+                    OvkPolicy::Sender,
+                    &proposal,
+                    None,
+                    BundlePadding::DEFAULT,
+                );
+                match pq_outpoint {
+                    Some(outpoint) => assert!(
+                        matches!(result, Err(Error::PqSpendingDataUnavailable(actual)) if actual == outpoint)
+                    ),
+                    None => assert!(matches!(
+                        result,
+                        Err(Error::KeyNotAvailable(PoolType::Transparent))
+                    )),
+                }
+            }
+        }
+    }
 
     fn policy(confirmations: u32) -> ConfirmationsPolicy {
         ConfirmationsPolicy::new_symmetrical_unchecked(
@@ -4283,5 +6149,167 @@ mod tests {
         let most_recent = u32::from(grid.boundary_at_or_below(policy.anchor_height(target)));
         assert_eq!(most_recent % scaled_interval, 0);
         assert_eq!(anchor, most_recent - scaled_interval);
+    }
+
+    /// The facts that make a transparent output trusted, as inputs of
+    /// [`ConfirmationsPolicy::confirmations_until_spendable`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TrustSource {
+        /// The output was received at a receiver of internal key scope.
+        InternalScope,
+        /// The wallet sent the output to one of its own receivers of external key scope.
+        SentByWalletToSelf,
+        /// The user explicitly marked the output's transaction as trusted.
+        ExplicitMark,
+        /// None of the above: a third party sent the output to an external receiver.
+        Untrusted,
+    }
+
+    const TRUST_SOURCES: [TrustSource; 4] = [
+        TrustSource::InternalScope,
+        TrustSource::SentByWalletToSelf,
+        TrustSource::ExplicitMark,
+        TrustSource::Untrusted,
+    ];
+
+    /// Returns the result of the rule for a transparent output of the given facts, spent at
+    /// `target_height`.
+    fn transparent_confirmations_until_spendable(
+        policy: ConfirmationsPolicy,
+        target_height: TargetHeight,
+        spend_purpose: SpendPurpose,
+        trust: TrustSource,
+        mined_height: Option<BlockHeight>,
+    ) -> u32 {
+        policy.confirmations_until_spendable(
+            target_height,
+            spend_purpose,
+            PoolType::Transparent,
+            Some(if trust == TrustSource::InternalScope {
+                Scope::Internal
+            } else {
+                Scope::External
+            }),
+            mined_height,
+            trust == TrustSource::ExplicitMark,
+            trust == TrustSource::SentByWalletToSelf,
+            None,
+            false,
+        )
+    }
+
+    /// Every combination of spend purpose, trust, zero-confirmation shielding allowance and
+    /// confirmation depth (including an unmined transaction) yields the requirement of ZIP 315: the
+    /// allowance applies only to shielding, and each of the three sources of trust selects the
+    /// trusted requirement.
+    #[test]
+    fn transparent_confirmations_follow_purpose_and_trust() {
+        let trusted = 3u32;
+        let untrusted = 10u32;
+        let target_height = target(1_000);
+        #[cfg(feature = "transparent-inputs")]
+        let allowances = [false, true];
+        #[cfg(not(feature = "transparent-inputs"))]
+        let allowances = [false];
+        for allow_zero_conf_shielding in allowances {
+            let policy = ConfirmationsPolicy::new(
+                NonZeroU32::new(trusted).unwrap(),
+                NonZeroU32::new(untrusted).unwrap(),
+                #[cfg(feature = "transparent-inputs")]
+                allow_zero_conf_shielding,
+            )
+            .unwrap();
+            for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+                for trust in TRUST_SOURCES {
+                    let required = if trust == TrustSource::Untrusted {
+                        untrusted
+                    } else {
+                        trusted
+                    };
+                    let mined_heights = (0..=untrusted + 1)
+                        .map(|confirmations| Some(BlockHeight::from(target_height) - confirmations))
+                        .chain([None]);
+                    for mined_height in mined_heights {
+                        let expected = if allow_zero_conf_shielding
+                            && spend_purpose == SpendPurpose::Shielding
+                        {
+                            0
+                        } else {
+                            match mined_height {
+                                None => required,
+                                Some(h) => {
+                                    required.saturating_sub(u32::from(target_height) - u32::from(h))
+                                }
+                            }
+                        };
+                        assert_eq!(
+                            transparent_confirmations_until_spendable(
+                                policy,
+                                target_height,
+                                spend_purpose,
+                                trust,
+                                mined_height,
+                            ),
+                            expected,
+                            "allowance {allow_zero_conf_shielding}, {spend_purpose:?}, \
+                             {trust:?}, mined at {mined_height:?}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The spend purpose and whether the wallet sent the output to itself do not change the
+    /// confirmations required of a shielded output.
+    #[test]
+    fn shielded_confirmations_ignore_purpose_and_self_send() {
+        #[cfg(feature = "transparent-inputs")]
+        let allowance = true;
+        let policy = ConfirmationsPolicy::new(
+            NonZeroU32::new(3).unwrap(),
+            NonZeroU32::new(10).unwrap(),
+            #[cfg(feature = "transparent-inputs")]
+            allowance,
+        )
+        .unwrap();
+        let target_height = target(1_000);
+        let shielding_input_heights = [None, Some(BlockHeight::from_u32(995))];
+        for scope in [Some(Scope::Internal), Some(Scope::External), None] {
+            for mined_height in [
+                None,
+                Some(BlockHeight::from_u32(990)),
+                Some(BlockHeight::from_u32(998)),
+            ] {
+                for tx_trusted in [false, true] {
+                    for max_shielding_input_height in shielding_input_heights {
+                        for tx_shielding_inputs_trusted in [false, true] {
+                            let rule = |spend_purpose, sent_by_wallet_to_self| {
+                                policy.confirmations_until_spendable(
+                                    target_height,
+                                    spend_purpose,
+                                    PoolType::SAPLING,
+                                    scope,
+                                    mined_height,
+                                    tx_trusted,
+                                    sent_by_wallet_to_self,
+                                    max_shielding_input_height,
+                                    tx_shielding_inputs_trusted,
+                                )
+                            };
+                            let reference = rule(SpendPurpose::Payment, false);
+                            for spend_purpose in [SpendPurpose::Payment, SpendPurpose::Shielding] {
+                                for sent_by_wallet_to_self in [false, true] {
+                                    assert_eq!(
+                                        rule(spend_purpose, sent_by_wallet_to_self),
+                                        reference
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

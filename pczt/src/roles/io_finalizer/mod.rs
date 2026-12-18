@@ -4,16 +4,9 @@
 //! - Updates the various bsk values using the rcv information from spends and outputs.
 
 use rand_core::{CryptoRng, Rng};
-use zcash_primitives::transaction::sighash::SignableInput;
+use zcash_primitives::transaction::sighash::{SignableInput, V7SignatureContext};
 
-use crate::{
-    ExtractError, ParsedPczt, Pczt,
-    common::{
-        FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE,
-        FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE,
-    },
-    precompute_sighash_data, sighash,
-};
+use crate::{ExtractError, ParsedPczt, Pczt, PcztSighashData, precompute_sighash_data};
 
 pub struct IoFinalizer {
     pczt: Pczt,
@@ -28,8 +21,16 @@ impl IoFinalizer {
     /// Finalizes the IO of the PCZT.
     ///
     /// `rng` provides the randomness for the signatures of any dummy shielded spends.
+    ///
+    /// A positive V7 ZIP 233 amount satisfies the output requirement even if there are
+    /// no ordinary outputs.
+    ///
+    /// Returns [`Error::Extract`] if a shielded delta of a V7 transaction is outside the
+    /// range that ZIP 248 permits for its pool.
     pub fn finalize_io<R: Rng + CryptoRng>(self, mut rng: R) -> Result<Pczt, Error> {
         let Self { pczt } = self;
+        pczt.validate_v7_shielded_deltas()
+            .map_err(ExtractError::InvalidPczt)?;
 
         let has_orchard_actions = !pczt.orchard.actions.is_empty();
         let has_ironwood_actions = !pczt.ironwood.actions.is_empty();
@@ -37,13 +38,21 @@ impl IoFinalizer {
         let has_shielded_spends = has_sapling_spends || has_orchard_actions || has_ironwood_actions;
         let has_shielded_outputs =
             !(pczt.sapling.outputs.is_empty() && !has_orchard_actions && !has_ironwood_actions);
+        let has_zip233_output = pczt.global.is_v7()
+            && pczt.global.zip233_amount > zcash_protocol::value::Zatoshis::ZERO;
 
         // We can't build a transaction that has no spends or outputs.
         // However, we don't attempt to reject an entirely dummy transaction.
-        if pczt.transparent.inputs.is_empty() && !has_shielded_spends {
+        let has_pq_spends = !pczt.transparent.pq_inputs.is_empty();
+        let has_pq_outputs = !pczt.transparent.pq_outputs.is_empty();
+        if pczt.transparent.inputs.is_empty() && !has_pq_spends && !has_shielded_spends {
             return Err(Error::NoSpends);
         }
-        if pczt.transparent.outputs.is_empty() && !has_shielded_outputs {
+        if pczt.transparent.outputs.is_empty()
+            && !has_pq_outputs
+            && !has_shielded_outputs
+            && !has_zip233_output
+        {
             return Err(Error::NoOutputs);
         }
 
@@ -63,51 +72,97 @@ impl IoFinalizer {
                 t.extract_effects()
                     .map_err(ExtractError::TransparentExtract)
             },
-            |s| s.extract_effects().map_err(ExtractError::SaplingExtract),
-            |o| o.extract_effects().map_err(ExtractError::OrchardExtract),
-            |i| i.extract_effects().map_err(ExtractError::IronwoodExtract),
+            |s| {
+                crate::extract_sapling_effects(s, anchor_requirement)
+                    .map_err(ExtractError::SaplingExtract)
+            },
+            |o| {
+                crate::extract_orchard_effects(o, anchor_requirement)
+                    .map_err(ExtractError::OrchardExtract)
+            },
+            |i| {
+                crate::extract_orchard_effects(i, anchor_requirement)
+                    .map_err(ExtractError::IronwoodExtract)
+            },
         )?;
 
         // After shielded IO finalization, the transaction effects cannot be modified
         // because dummy spends will have been signed.
-        if has_shielded_spends || has_shielded_outputs {
-            global.tx_modifiable &= !(FLAG_TRANSPARENT_INPUTS_MODIFIABLE
-                | FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE
-                | FLAG_SHIELDED_MODIFIABLE);
+        if has_shielded_spends || has_shielded_outputs || global.is_v7() {
+            global.freeze_modifications();
         }
-        let sighash_data = precompute_sighash_data(&global, tx_data)?;
-        let shielded_sighash = sighash(&sighash_data, &SignableInput::Shielded);
+        let sighash_data = precompute_sighash_data(&global, tx_data, &transparent)?;
 
         // The Sapling bundle is always finalized: unlike the Orchard-protocol
         // Transaction Extractor, the Sapling one requires `bsk` to be set even when
         // the bundle is empty.
-        sapling
-            .bundle
-            .finalize_io(shielded_sighash, &mut rng)
-            .map_err(Error::SaplingFinalize)?;
         // An empty Orchard-protocol bundle carries no value commitment information
         // and contributes nothing to the transaction; leave its `bsk` unset so that
         // it stays in its canonical empty form (and so remains omissible by, or
         // representable in, the serialization formats).
-        if has_orchard_actions {
-            orchard
-                .bundle
-                .finalize_io(shielded_sighash, &mut rng)
-                .map_err(Error::OrchardFinalize)?;
-        }
-        if has_ironwood_actions {
-            ironwood
-                .bundle
-                .finalize_io(shielded_sighash, &mut rng)
-                .map_err(Error::IronwoodFinalize)?;
+        match &sighash_data {
+            PcztSighashData::PreV7(data) => {
+                let shielded_sighash = *data
+                    .signature_hash(&SignableInput::Shielded)
+                    .map_err(ExtractError::Sighash)?
+                    .as_ref();
+                sapling
+                    .finalize_io(shielded_sighash, &mut rng)
+                    .map_err(Error::SaplingFinalize)?;
+                if has_orchard_actions {
+                    orchard
+                        .finalize_io(shielded_sighash, &mut rng)
+                        .map_err(Error::OrchardFinalize)?;
+                }
+                if has_ironwood_actions {
+                    ironwood
+                        .finalize_io(shielded_sighash, &mut rng)
+                        .map_err(Error::IronwoodFinalize)?;
+                }
+            }
+            PcztSighashData::V7(data) => {
+                let spend_sighashes = (0..sapling.spends().len())
+                    .map(|index| {
+                        data.signature_hash(&V7SignatureContext::SaplingSpend { index })
+                            .map(|hash| *hash.as_ref())
+                            .map_err(ExtractError::Sighash)
+                    })
+                    .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+                sapling
+                    .finalize_io_with_sighashes(&spend_sighashes, &mut rng)
+                    .map_err(Error::SaplingFinalize)?;
+
+                macro_rules! finalize_orchard_pool {
+                    ($bundle:expr, $action:ident, $finalize:ident) => {{
+                        let bundle = &mut $bundle;
+                        let action_sighashes = (0..bundle.actions().len())
+                            .map(|index| {
+                                data.signature_hash(&V7SignatureContext::$action { index })
+                                    .map(|hash| *hash.as_ref())
+                                    .map_err(ExtractError::Sighash)
+                            })
+                            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+                        bundle
+                            .finalize_io_with_sighashes(&action_sighashes, &mut rng)
+                            .map_err(Error::$finalize)?;
+                    }};
+                }
+
+                if has_orchard_actions {
+                    finalize_orchard_pool!(orchard, OrchardAction, OrchardFinalize);
+                }
+                if has_ironwood_actions {
+                    finalize_orchard_pool!(ironwood, IronwoodAction, IronwoodFinalize);
+                }
+            }
         }
 
         Ok(Pczt {
             global,
             transparent: crate::transparent::Bundle::serialize_from(transparent),
-            sapling: sapling.reserialize(),
-            orchard: orchard.reserialize(),
-            ironwood: ironwood.reserialize(),
+            sapling: crate::sapling::Bundle::serialize_from(sapling),
+            orchard: crate::orchard::Bundle::serialize_from(orchard),
+            ironwood: crate::orchard::Bundle::serialize_from(ironwood),
         })
     }
 }

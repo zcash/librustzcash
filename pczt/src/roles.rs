@@ -10,6 +10,29 @@
 
 pub mod creator;
 
+/// The sighash policy to apply to a version 7 transparent input.
+///
+/// Version 7 variant 0 signatures support only `SIGHASH_ALL`. A configured policy
+/// that permits it therefore collapses to
+/// [`SighashPolicy::ALL_ONLY`](::transparent::sighash::SighashPolicy::ALL_ONLY),
+/// which keeps the caller's restriction; one that does not becomes
+/// [`SighashPolicy::EMPTY`](::transparent::sighash::SighashPolicy::EMPTY), so
+/// every input is refused.
+#[cfg(any(
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "spend-finalizer"
+))]
+pub(crate) fn v7_sighash_policy(
+    policy: ::transparent::sighash::SighashPolicy,
+) -> ::transparent::sighash::SighashPolicy {
+    if policy.permits(::transparent::sighash::SighashType::ALL) {
+        ::transparent::sighash::SighashPolicy::ALL_ONLY
+    } else {
+        ::transparent::sighash::SighashPolicy::EMPTY
+    }
+}
+
 #[cfg(feature = "io-finalizer")]
 pub mod io_finalizer;
 
@@ -117,7 +140,7 @@ mod tests {
         use ::transparent::{
             address::TransparentAddress,
             bundle::{OutPoint, TxOut},
-            pczt::{SignerError, SpendFinalizerError, VerifyError},
+            pczt::{SignatureStatusError, SignerError, SpendFinalizerError, VerifyError},
             sighash::{
                 SIGHASH_ALL, SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy,
             },
@@ -127,10 +150,14 @@ mod tests {
             builder::{BuildConfig, Builder, BundlePadding, PcztResult},
             fees::zip317,
         };
-        use zcash_protocol::{consensus::MainNetwork, value::Zatoshis};
+        use zcash_protocol::{
+            consensus::{BlockHeight, NetworkType, NetworkUpgrade},
+            local_consensus::LocalNetwork,
+            value::Zatoshis,
+        };
 
         use crate::{
-            Pczt,
+            Pczt, TransparentSignatureStatusError,
             roles::{
                 creator::Creator, io_finalizer::IoFinalizer, signer, signer::Signer,
                 spend_finalizer, spend_finalizer::SpendFinalizer,
@@ -139,27 +166,50 @@ mod tests {
 
         const SIGHASH_ALL_ANYONECANPAY: u8 = SIGHASH_ALL | SIGHASH_ANYONECANPAY;
 
+        /// The height the test transactions are built for.
+        const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(10_000_000);
+
+        /// A network on which every upgrade through NU7 is active from height 1, and no
+        /// later upgrade has an activation height. [`TARGET_HEIGHT`] is therefore in the
+        /// NU7 consensus branch.
+        fn params() -> LocalNetwork {
+            LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))])
+                .expect("a single step is in activation order")
+        }
+
+        /// The value of every coin the test transactions spend.
+        const COIN_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+
+        /// The single output of a transaction spending `coins` coins into one output: their value
+        /// less the ZIP 317 minimum fee at [`TARGET_HEIGHT`], which a transaction of at most two
+        /// transparent inputs and one transparent output pays.
+        fn output_after_fee(coins: u64) -> Zatoshis {
+            (COIN_VALUE * coins)
+                .and_then(|value| value - zip317::minimum_fee(&params(), TARGET_HEIGHT))
+                .expect("the coins cover the fee")
+        }
+
         fn secret_key() -> secp256k1::SecretKey {
-            secp256k1::SecretKey::from_slice(&[1; 32]).expect("valid")
+            secp256k1::SecretKey::from_secret_bytes([1; 32]).expect("valid")
         }
 
         fn public_key(sk: &secp256k1::SecretKey) -> secp256k1::PublicKey {
-            sk.public_key(&secp256k1::Secp256k1::signing_only())
+            sk.public_key()
         }
 
         /// The coin the victim is being asked to spend.
-        fn victim_coin() -> (OutPoint, TxOut) {
+        fn victim_coin() -> (OutPoint, TxOut<Zatoshis>) {
             let addr = TransparentAddress::from_pubkey(&public_key(&secret_key()));
             (
                 OutPoint::new([1; 32], 1),
-                TxOut::new(Zatoshis::const_from_u64(1_000_000), addr.script().into()),
+                TxOut::new(COIN_VALUE, addr.script().into()),
             )
         }
 
-        fn builder() -> Builder<MainNetwork, ()> {
+        fn builder() -> Builder<LocalNetwork, ()> {
             Builder::new(
-                MainNetwork,
-                10_000_000.into(),
+                params(),
+                TARGET_HEIGHT,
                 BuildConfig::Standard {
                     sapling_anchor: None,
                     orchard_anchor: None,
@@ -170,7 +220,7 @@ mod tests {
             )
         }
 
-        fn finalize(builder: Builder<MainNetwork, ()>) -> Pczt {
+        fn finalize(builder: Builder<LocalNetwork, ()>) -> Pczt {
             let PcztResult { pczt_parts, .. } = builder
                 .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
                 .unwrap();
@@ -192,7 +242,7 @@ mod tests {
                 .add_transparent_p2pkh_input(pubkey, utxo, coin)
                 .unwrap();
             builder
-                .add_transparent_output(&addr, Zatoshis::const_from_u64(990_000))
+                .add_transparent_output(&addr, output_after_fee(1))
                 .unwrap();
             finalize(builder)
         }
@@ -209,7 +259,7 @@ mod tests {
             f: impl FnOnce(&mut crate::transparent::Input),
             sighash_policy: SighashPolicy,
         ) -> Signer {
-            Signer::new(tampered_pczt(f))
+            Signer::new(tampered_pczt(f), NetworkType::Regtest)
                 .unwrap()
                 .with_transparent_sighash_policy(sighash_policy)
         }
@@ -217,7 +267,7 @@ mod tests {
         /// The sighash for the single input of `pczt`, computed under a policy wide
         /// enough to admit whatever sighash type it carries.
         fn unguarded_sighash(pczt: Pczt) -> [u8; 32] {
-            Signer::new(pczt)
+            Signer::new(pczt, NetworkType::Regtest)
                 .unwrap()
                 .with_transparent_sighash_policy(SighashPolicy::ANY)
                 .transparent_sighash(0)
@@ -228,9 +278,9 @@ mod tests {
         /// sighash type would — and offers the signature to a Signer with the default
         /// policy.
         fn append(pczt: Pczt, sighash: [u8; 32]) -> Result<(), signer::Error> {
-            let sig = secp256k1::Secp256k1::new()
-                .sign_ecdsa(&secp256k1::Message::from_digest(sighash), &secret_key());
-            Signer::new(pczt)
+            let sig =
+                secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), &secret_key());
+            Signer::new(pczt, NetworkType::Regtest)
                 .unwrap()
                 .append_transparent_signature(0, sig)
         }
@@ -385,14 +435,50 @@ mod tests {
             assert!(SpendFinalizer::new(pczt).finalize_spends().is_ok());
         }
 
+        #[test]
+        fn signature_status_identifies_the_input_of_an_invalid_signature() {
+            let pczt = transparent_pczt();
+            assert!(matches!(
+                pczt.transparent_signature_status(SighashPolicy::ALL_ONLY)
+                    .unwrap()[..],
+                [status] if (status.signatures(), status.is_complete()) == (0, false)
+            ));
+
+            let mut pczt = signed(|_| (), SighashPolicy::ALL_ONLY);
+            assert!(matches!(
+                pczt.transparent_signature_status(SighashPolicy::ALL_ONLY)
+                    .unwrap()[..],
+                [status] if status.is_complete()
+            ));
+
+            // A signature under the signer's pubkey, over another message.
+            let pubkey = public_key(&secret_key()).serialize();
+            let mut sig =
+                secp256k1::ecdsa::sign(secp256k1::Message::from_digest([0; 32]), &secret_key())
+                    .serialize_der()
+                    .to_vec();
+            sig.push(SIGHASH_ALL);
+            pczt.transparent.inputs[0]
+                .partial_signatures
+                .insert(pubkey, sig);
+            assert!(matches!(
+                pczt.transparent_signature_status(SighashPolicy::ALL_ONLY),
+                Err(TransparentSignatureStatusError::Input {
+                    index: 0,
+                    error: SignatureStatusError::InvalidSignature(signer),
+                }) if signer == pubkey
+            ));
+        }
+
         /// The attacker's own coin, which they contribute to their own transaction.
-        fn attacker_coin() -> (secp256k1::PublicKey, OutPoint, TxOut) {
-            let pubkey = public_key(&secp256k1::SecretKey::from_slice(&[2; 32]).expect("valid"));
+        fn attacker_coin() -> (secp256k1::PublicKey, OutPoint, TxOut<Zatoshis>) {
+            let pubkey =
+                public_key(&secp256k1::SecretKey::from_secret_bytes([2; 32]).expect("valid"));
             let addr = TransparentAddress::from_pubkey(&pubkey);
             (
                 pubkey,
                 OutPoint::new([2; 32], 0),
-                TxOut::new(Zatoshis::const_from_u64(1_000_000), addr.script().into()),
+                TxOut::new(COIN_VALUE, addr.script().into()),
             )
         }
 
@@ -412,7 +498,7 @@ mod tests {
                 .add_transparent_p2pkh_input(attacker_pubkey, attacker_utxo, attacker_coin)
                 .unwrap();
             builder
-                .add_transparent_output(&attacker_addr, Zatoshis::const_from_u64(1_990_000))
+                .add_transparent_output(&attacker_addr, output_after_fee(2))
                 .unwrap();
 
             let mut pczt = finalize(builder);
@@ -441,13 +527,12 @@ mod tests {
         fn authorizes(sig: &[u8], pczt: Pczt) -> bool {
             let sighash = unguarded_sighash(pczt);
 
-            secp256k1::Secp256k1::new()
-                .verify_ecdsa(
-                    &secp256k1::Message::from_digest(sighash),
-                    &secp256k1::ecdsa::Signature::from_der(sig).expect("DER-encoded"),
-                    &public_key(&secret_key()),
-                )
-                .is_ok()
+            secp256k1::ecdsa::verify(
+                &secp256k1::ecdsa::Signature::from_der(sig).expect("DER-encoded"),
+                secp256k1::Message::from_digest(sighash),
+                &public_key(&secret_key()),
+            )
+            .is_ok()
         }
 
         /// Why `SighashPolicy::ALL_ONLY` is the default: a signature the victim was
@@ -513,11 +598,11 @@ mod tests {
         /// `SIGHASH_ALL` signature over their own input.
         #[test]
         fn finalizer_accepts_mixed_sighash_types() {
-            let contributor_sk = secp256k1::SecretKey::from_slice(&[3; 32]).expect("valid");
+            let contributor_sk = secp256k1::SecretKey::from_secret_bytes([3; 32]).expect("valid");
             let contributor_pubkey = public_key(&contributor_sk);
             let contributor_utxo = OutPoint::new([3; 32], 0);
             let contributor_coin = TxOut::new(
-                Zatoshis::const_from_u64(1_000_000),
+                COIN_VALUE,
                 TransparentAddress::from_pubkey(&contributor_pubkey)
                     .script()
                     .into(),
@@ -537,13 +622,13 @@ mod tests {
                 .add_transparent_p2pkh_input(contributor_pubkey, contributor_utxo, contributor_coin)
                 .unwrap();
             builder
-                .add_transparent_output(&addr, Zatoshis::const_from_u64(1_990_000))
+                .add_transparent_output(&addr, output_after_fee(2))
                 .unwrap();
 
             let mut pczt = finalize(builder);
             pczt.transparent.inputs[1].sighash_type = SIGHASH_ALL_ANYONECANPAY;
 
-            let mut signer = Signer::new(pczt)
+            let mut signer = Signer::new(pczt, NetworkType::Regtest)
                 .unwrap()
                 .with_transparent_sighash_policy(SighashPolicy::ANY);
             signer.sign_transparent(0, &secret_key()).unwrap();

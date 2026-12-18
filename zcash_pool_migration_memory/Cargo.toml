@@ -7,30 +7,51 @@ authors = [
     "John Boyd <john@coldnoise.net>",
     "Michal Fousek <michal.fousek@chlup.info>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 categories.workspace = true
+publish = false
 
 [dependencies]
 # The engine traits and types these mocks implement. The crypto mocks and the witness helpers need
-# the engine's Orchard surface (`MigrationCrypto`, `build::sign_pczt`), so enable its `orchard`
-# feature unconditionally: this crate exists only to support the engine's tests.
-zcash_pool_migration = { path = "../zcash_pool_migration", features = [
-    "orchard",
-] }
+# the engine's Orchard surface (`MigrationCrypto`, `build::sign_pczt`), which this crate's
+# `orchard` feature enables.
+zcash_pool_migration = { path = "../zcash_pool_migration", optional = true }
 
-orchard = { workspace = true }
-pczt = { workspace = true }
+orchard = { workspace = true, optional = true }
+pczt = { workspace = true, optional = true }
 # Constructs the `AccountDerivation` the crypto mock reports.
-zip32 = { workspace = true }
-rand_chacha.workspace = true
-rand_core.workspace = true
-incrementalmerkletree.workspace = true
+zip32 = { workspace = true, optional = true }
+# Construct the unified full viewing key the crypto mock reports, from its Orchard key alone.
+zcash_address = { workspace = true, optional = true }
+zcash_keys = { workspace = true, optional = true, features = ["orchard"] }
+rand_chacha = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+incrementalmerkletree = { workspace = true, optional = true }
 # `local-consensus` exposes `LocalNetwork`, used to build regtest params with NU6.3 active.
-zcash_protocol = { workspace = true, features = ["local-consensus"] }
+zcash_protocol = { workspace = true, optional = true, features = ["local-consensus"] }
+
+[features]
+default = ["orchard"]
+## Builds the mocks, which need the engine's Orchard surface. On by default; it is a feature only
+## so that a workspace build with `--no-default-features` does not switch on
+## `zcash_pool_migration/orchard` and with it `zcash_keys/orchard` while
+## `zcash_client_backend/orchard` stays off, a combination `zcash_client_backend` does not build in.
+orchard = [
+    "dep:incrementalmerkletree",
+    "dep:orchard",
+    "dep:pczt",
+    "dep:rand_chacha",
+    "dep:rand_core",
+    "dep:zcash_address",
+    "dep:zcash_keys",
+    "dep:zcash_pool_migration",
+    "dep:zcash_protocol",
+    "dep:zip32",
+    "zcash_pool_migration/orchard",
+]
 
 [lints]
 workspace = true

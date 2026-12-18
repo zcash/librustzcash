@@ -66,6 +66,7 @@ use crate::engine::{
     PoolMigrationWrite, ProveFailure,
 };
 use crate::pczt_spends::RealSpendError;
+use crate::pools::crossing::OrchardToIronwood;
 use crate::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use crate::scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParams};
 
@@ -141,7 +142,7 @@ where
     /// constructing an adapter asks nothing of the key: an account whose unified key has no
     /// Orchard component is a real account, and the fact that this crate cannot serve it is
     /// reported by the operation that needs the Orchard key, not by the act of naming the account
-    /// (see [`MigrationCrypto::orchard_fvk`]).
+    /// (see [`MigrationCrypto::ufvk`]).
     ufvk: UnifiedFullViewingKey,
     store: St,
     /// The inter-arrival delays to schedule under, or `None` to derive them from the wallet's own
@@ -281,7 +282,9 @@ where
 {
     type Error = AdapterError<W, St>;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+    type Crossing = OrchardToIronwood;
+
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
         self.spendable_orchard()?
             .iter()
             .enumerate()
@@ -321,15 +324,10 @@ where
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationRead,
 {
-    type Error = AdapterError<W, St>;
-
-    /// The Orchard component of the key the adapter was constructed with — never re-read from the
-    /// account record, so a migration is built against exactly the key its caller named.
-    ///
-    /// `None` for a unified key that carries no Orchard component: such an account holds no notes
-    /// this crate can migrate, which each engine entry point reports for itself.
-    fn orchard_fvk(&self) -> Option<&FullViewingKey> {
-        self.ufvk.orchard()
+    /// The key the adapter was constructed with. It is never re-read from the account record, so
+    /// a migration is built against exactly the key its caller named.
+    fn ufvk(&self) -> &UnifiedFullViewingKey {
+        &self.ufvk
     }
 
     /// The account's derivation as the wallet records it, or `None` for an account the wallet
@@ -361,6 +359,8 @@ where
     St: PoolMigrationRead,
 {
     type Error = AdapterError<W, St>;
+
+    type Crossing = St::Crossing;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         self.store.get_migration().map_err(Error::Store)
@@ -831,6 +831,7 @@ where
         // Install the deferred data through the Updater role: the Orchard source anchor and every
         // spend's witness, plus (for a transfer) the Ironwood destination anchor.
         let mut updater = Updater::new(pczt)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
             .set_orchard_anchor(anchor)
             .map_err(WalletProveError::Anchor)?
             .set_orchard_spend_witnesses(witnesses)
@@ -846,6 +847,7 @@ where
         // post-NU6.3 Orchard proving key.
         let pk = cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3);
         let orchard_proven = Prover::new(updated)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
             .create_orchard_proof(&mut self.rng, pk)
             .map_err(|e| WalletProveError::Prove(alloc::format!("orchard proof: {e:?}")))?;
         let proven = if has_ironwood {
@@ -914,6 +916,8 @@ where
     R: Rng + CryptoRng,
 {
     type Error = ProverError<W>;
+
+    type Crossing = OrchardToIronwood;
 
     fn prove_transfer(
         &mut self,
@@ -992,6 +996,8 @@ mod tests {
     impl PoolMigrationRead for NoStore {
         type Error = core::convert::Infallible;
 
+        type Crossing = OrchardToIronwood;
+
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(None)
         }
@@ -1030,14 +1036,14 @@ mod tests {
     fn the_adapter_serves_the_viewing_key_it_was_built_with() {
         let wallet = MockWalletDb::new(Network::TestNetwork);
         let usk = account_usk(3);
-        let expected = FullViewingKey::from(usk.orchard());
+        let expected = FullViewingKey::from(usk.orchard().unwrap());
 
         let adapter = WalletMigration::new(&wallet, 0, usk.to_unified_full_viewing_key(), NoStore);
 
         assert_eq!(
-            adapter.orchard_fvk(),
+            adapter.ufvk().orchard(),
             Some(&expected),
-            "the adapter extracts the Orchard component of the key it was given",
+            "the adapter serves the key it was given",
         );
     }
 
@@ -1055,7 +1061,7 @@ mod tests {
         P: Parameters + Clone,
         W: WalletRead<AccountId = <W as InputSource>::AccountId> + InputSource + 'a,
         <W as InputSource>::AccountId: Copy,
-        St: PoolMigrationWrite,
+        St: PoolMigrationWrite<Crossing = OrchardToIronwood>,
         R: Rng + CryptoRng,
     {
         let _ = commit_preparation::<P, WalletMigration<'a, W, St>, R>;

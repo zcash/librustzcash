@@ -15,6 +15,7 @@ use shardtree::error::ShardTreeError;
 use uuid::Uuid;
 use zcash_address::ParseError;
 use zcash_client_backend::data_api::NoteFilter;
+use zcash_client_backend::data_api::PutBlocksError as WalletPutBlocksError;
 use zcash_client_backend::data_api::error::RewindError;
 use zcash_client_backend::data_api::ll;
 use zcash_client_backend::data_api::ll::wallet::PutBlocksError;
@@ -22,6 +23,8 @@ use zcash_client_backend::wallet::OutputRef;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::UnifiedEncodingError;
 use zcash_keys::keys::AddressGenerationError;
+#[cfg(feature = "zip-48")]
+use zcash_keys::keys::{DerivationError, transparent::zip48::MultipathDescriptorError};
 use zcash_protocol::{PoolType, ShieldedPool, TxId, consensus::BlockHeight, value::BalanceError};
 use zip32::DiversifierIndex;
 
@@ -33,9 +36,15 @@ use crate::{
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::wallet::transparent::SchedulingError,
-    ::transparent::{address::TransparentAddress, keys::TransparentKeyScope},
+    ::transparent::address::TransparentAddress,
+    std::ops::RangeInclusive,
     zcash_keys::{
-        encoding::TransparentCodecError, keys::transparent::gap_limits::GapAddressesError,
+        address::TransparentReceiver,
+        encoding::{TransparentCodecError, UnifiedDecodingError},
+        keys::transparent::{
+            TransparentKeyScope, gap_limits::GapAddressesError, pq::PqKeyIndex,
+            window::SETTLEMENT_DEPTH,
+        },
     },
 };
 
@@ -103,6 +112,16 @@ pub enum SqliteClientError {
         requested_height: BlockHeight,
     },
 
+    /// A request to prune the scan queue named a height above the wallet birthday. Blocks at or
+    /// above the wallet birthday may hold an account's notes, or the note commitments that the
+    /// witnesses for those notes require, so the scan queue must keep them.
+    PruneAboveWalletBirthday {
+        /// The height below which the caller asked to prune the scan queue.
+        requested_height: BlockHeight,
+        /// The wallet birthday: the lowest birthday of any account in the wallet.
+        wallet_birthday: BlockHeight,
+    },
+
     /// An error occurred in generating a Zcash address.
     AddressGeneration(AddressGenerationError),
 
@@ -131,7 +150,7 @@ pub enum SqliteClientError {
     /// The address associated with a record being inserted was not recognized as
     /// belonging to the wallet.
     #[cfg(feature = "transparent-inputs")]
-    AddressNotRecognized(TransparentAddress),
+    AddressNotRecognized(TransparentReceiver),
 
     /// An error occurred in inserting data into or accessing data from one of the wallet's note
     /// commitment trees.
@@ -216,11 +235,19 @@ pub enum SqliteClientError {
     /// A note selection query contained an invalid constant or was otherwise not supported.
     NoteFilterInvalid(NoteFilter),
 
-    /// An address cannot be reserved, or a proposal cannot be constructed until a transaction
-    /// containing outputs belonging to a previously reserved address has been mined. The error
-    /// contains the index that could not safely be reserved.
+    /// An address cannot be reserved, or a proposal cannot be constructed, until a payment to a
+    /// previously reserved address is settled, that is, has [`SETTLEMENT_DEPTH`] confirmations.
+    /// The error contains the index that could not safely be reserved.
     #[cfg(feature = "transparent-inputs")]
     ReachedGapLimit(TransparentKeyScope, u32),
+
+    /// More than one of the addresses given to
+    /// [`WalletWrite::expose_internal_addresses`] is an internal address of the account,
+    /// whereas a transaction has at most one change output.
+    ///
+    /// [`WalletWrite::expose_internal_addresses`]: zcash_client_backend::data_api::WalletWrite::expose_internal_addresses
+    #[cfg(feature = "zip-48")]
+    MultipleChangeAddresses,
 
     /// The backend encountered an attempt to reuse a diversifier index to generate an address
     /// having different receivers from an address that had previously been exposed for that
@@ -241,6 +268,35 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     Scheduling(SchedulingError),
 
+    /// An address that the wallet stores for an account is in a key scope from which the
+    /// account's viewing key derives no addresses.
+    #[cfg(feature = "transparent-inputs")]
+    UnsupportedStoredAddressScope(TransparentKeyScope),
+
+    /// The redeem script that the wallet stores for a standalone P2SH address cannot be parsed.
+    #[cfg(feature = "transparent-inputs")]
+    UnparsableRedeemScript(zcash_script::script::Error),
+
+    /// The public key that the wallet stores for a standalone P2PKH address is not a 33-byte
+    /// compressed encoding.
+    #[cfg(feature = "transparent-inputs")]
+    InvalidStoredPublicKeyLength,
+
+    /// The wallet stores a standalone transparent address, which this build cannot read
+    /// because the `transparent-key-import` feature is not enabled.
+    #[cfg(feature = "transparent-inputs")]
+    StandaloneAddressesNotSupported,
+
+    /// The wallet cannot derive the redeem script of a stored [ZIP 48] address.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    #[cfg(feature = "transparent-inputs")]
+    Zip48Address(Zip48AddressError),
+
+    /// A ZIP 48 multisig account cannot be imported or read.
+    #[cfg(feature = "zip-48")]
+    Zip48(Zip48Error),
+
     /// The caller responded to a [`TransactionsInvolvingAddress`] request by querying a range of
     /// block heights ending at a height that did not match the (exclusive) end of the requested
     /// range.
@@ -254,6 +310,15 @@ pub enum SqliteClientError {
         actual: BlockHeight,
     },
 
+    /// The caller notified the completion of a [`TransactionsInvolvingAddress`] request for a
+    /// post-quantum receiver with status filters that the wallet does not request for one. The
+    /// wallet requests the history of a post-quantum receiver for mined transactions and all of
+    /// their outputs.
+    ///
+    /// [`TransactionsInvolvingAddress`]: zcash_client_backend::data_api::TransactionsInvolvingAddress
+    #[cfg(feature = "transparent-inputs")]
+    PqHistoryFilterMismatch,
+
     /// An attempt to import a standalone transparent address failed because it had already been
     /// imported to a different account.
     #[cfg(feature = "transparent-key-import")]
@@ -266,6 +331,51 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     FeeRuleError(Box<dyn error::Error + Send + Sync>),
 
+    /// [`WalletWrite::store_pq_p2sh_receivers`] was given receivers that start at key index
+    /// `start`, after `provisioned_end`, the first key index of the account without a stored
+    /// receiver.
+    ///
+    /// [`WalletWrite::store_pq_p2sh_receivers`]: zcash_client_backend::data_api::WalletWrite::store_pq_p2sh_receivers
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiverGap {
+        /// The first key index of the account without a stored receiver.
+        provisioned_end: PqKeyIndex,
+        /// The key index of the first given receiver.
+        start: PqKeyIndex,
+    },
+
+    /// A post-quantum P2SH receiver given for this key index differs from the receiver that
+    /// the wallet stores at the same key index.
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiverMismatch(PqKeyIndex),
+
+    /// No receiver at this ZIP 333 index matches the registered spending key.
+    #[cfg(feature = "transparent-inputs")]
+    PqSpendingKeyMismatch(PqKeyIndex),
+
+    /// A ZIP 333 spending key uses a different key mode than the account's registered keys.
+    #[cfg(feature = "transparent-inputs")]
+    PqSpendingKeyModeMismatch(PqKeyIndex),
+
+    /// A post-quantum P2SH receiver given for this key index is already stored at another key
+    /// index or for another account.
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiverConflict(PqKeyIndex),
+
+    /// The wallet cannot issue a post-quantum P2SH address, because it stores no receiver at
+    /// these key indices of the account's issue window. The application obtains the receivers
+    /// from the account's signer and stores them with [`WalletWrite::store_pq_p2sh_receivers`].
+    ///
+    /// [`WalletWrite::store_pq_p2sh_receivers`]: zcash_client_backend::data_api::WalletWrite::store_pq_p2sh_receivers
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiversNotProvisioned(RangeInclusive<PqKeyIndex>),
+
+    /// The wallet has issued the post-quantum P2SH receiver of every key index in the account's
+    /// issue window. The window moves once a payment to an issued receiver has
+    /// [`SETTLEMENT_DEPTH`] confirmations. The value holds the key indices of the window.
+    #[cfg(feature = "transparent-inputs")]
+    PqWindowFull(RangeInclusive<PqKeyIndex>),
+
     /// A `zcash_client_backend` error value carried a variant that this crate has no
     /// translation for; the wrapped value carries the error itself.
     ///
@@ -275,6 +385,121 @@ pub enum SqliteClientError {
     /// the `zcash_client_backend` release this crate is built against; encountering it
     /// means this crate needs updating to translate the new variant.
     BackendError(BackendError),
+}
+
+/// The errors of deriving the redeem script of a stored [ZIP 48] address, as reported by
+/// [`SqliteClientError::Zip48Address`].
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(feature = "transparent-inputs")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Zip48AddressError {
+    /// The stored address has no valid non-hardened child index.
+    InvalidChildIndex(TransparentAddress),
+    /// The account has a P2SH viewing key item, but the wallet stores no UFVK for it.
+    MissingViewingKey(AccountUuid),
+    /// The stored UFVK of the account cannot be decoded.
+    UnparsableViewingKey(AccountUuid, UnifiedDecodingError),
+    /// The stored UFVK of the account has no P2SH viewing key item.
+    MissingP2shItem(AccountUuid),
+    /// The address that the account derives at the stored scope and child index is not the
+    /// stored address.
+    DerivationMismatch(TransparentAddress),
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl fmt::Display for Zip48AddressError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Zip48AddressError::InvalidChildIndex(address) => write!(
+                f,
+                "The stored ZIP 48 address {address:?} has no valid non-hardened child index"
+            ),
+            Zip48AddressError::MissingViewingKey(account) => write!(
+                f,
+                "Account {account:?} has a P2SH viewing key item but no stored UFVK"
+            ),
+            Zip48AddressError::UnparsableViewingKey(account, e) => write!(
+                f,
+                "The stored UFVK of account {account:?} cannot be decoded: {e}"
+            ),
+            Zip48AddressError::MissingP2shItem(account) => write!(
+                f,
+                "The stored UFVK of account {account:?} has no P2SH viewing key item"
+            ),
+            Zip48AddressError::DerivationMismatch(address) => write!(
+                f,
+                "The stored ZIP 48 address {address:?} does not match its derivation"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl error::Error for Zip48AddressError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Zip48AddressError::UnparsableViewingKey(_, e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// The errors of importing and reading a [ZIP 48] multisig account, as reported by
+/// [`SqliteClientError::Zip48`].
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(feature = "zip-48")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Zip48Error {
+    /// The full viewing key to import is not for the network of the wallet.
+    ForeignNetwork(MultipathDescriptorError),
+    /// The P2SH viewing key item of the full viewing key does not form a unified full viewing
+    /// key.
+    ViewingKey(DerivationError),
+    /// The stored descriptor of the account cannot be parsed.
+    UnparsableDescriptor(AccountUuid, MultipathDescriptorError),
+    /// The stored descriptor of the account does not match the account's unified full viewing
+    /// key.
+    DescriptorMismatch(AccountUuid),
+}
+
+#[cfg(feature = "zip-48")]
+impl fmt::Display for Zip48Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Zip48Error::ForeignNetwork(e) => write!(
+                f,
+                "The ZIP 48 full viewing key is not for the network of the wallet: {e}"
+            ),
+            Zip48Error::ViewingKey(e) => write!(
+                f,
+                "The ZIP 48 full viewing key does not form a unified full viewing key: {e}"
+            ),
+            Zip48Error::UnparsableDescriptor(account, e) => write!(
+                f,
+                "The stored ZIP 48 descriptor of account {account:?} cannot be parsed: {e}"
+            ),
+            Zip48Error::DescriptorMismatch(account) => write!(
+                f,
+                "The stored ZIP 48 descriptor of account {account:?} does not match its viewing key"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "zip-48")]
+impl error::Error for Zip48Error {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Zip48Error::ForeignNetwork(e) => Some(e),
+            Zip48Error::ViewingKey(e) => Some(e),
+            Zip48Error::UnparsableDescriptor(_, e) => Some(e),
+            Zip48Error::DescriptorMismatch(_) => None,
+        }
+    }
 }
 
 /// A `zcash_client_backend` error carrying a variant that this crate has no translation for,
@@ -313,6 +538,10 @@ impl error::Error for SqliteClientError {
             SqliteClientError::HistoricalFrontierInvalid(e) => Some(e),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::FeeRuleError(e) => Some(&**e),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::Zip48Address(e) => Some(e),
+            #[cfg(feature = "zip-48")]
+            SqliteClientError::Zip48(e) => Some(e),
             _ => None,
         }
     }
@@ -352,6 +581,13 @@ impl fmt::Display for SqliteClientError {
                 safe_rewind_height.map_or("<unavailable>".to_owned(), |h0| format!("{h0}")),
                 requested_height
             ),
+            SqliteClientError::PruneAboveWalletBirthday {
+                requested_height,
+                wallet_birthday,
+            } => write!(
+                f,
+                "The scan queue may only be pruned below the wallet birthday {wallet_birthday}; the requested height was {requested_height}."
+            ),
             SqliteClientError::DecodingError(e) => write!(f, "{e}"),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::TransparentDerivation(e) => write!(f, "{e:?}"),
@@ -386,6 +622,30 @@ impl fmt::Display for SqliteClientError {
                 u32::from(*zip32_index)
             ),
             SqliteClientError::BadAccountData(e) => write!(f, "Failed to add account: {e}"),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::UnsupportedStoredAddressScope(scope) => write!(
+                f,
+                "The wallet stores an address in key scope {scope:?}, from which the account's viewing key derives no addresses."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::UnparsableRedeemScript(e) => write!(
+                f,
+                "The stored redeem script of a standalone P2SH address cannot be parsed: {e:?}"
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::InvalidStoredPublicKeyLength => write!(
+                f,
+                "The stored public key of a standalone P2PKH address is not 33 bytes long."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::StandaloneAddressesNotSupported => write!(
+                f,
+                "The wallet stores a standalone transparent address, which this build cannot read without the `transparent-key-import` feature."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::Zip48Address(e) => write!(f, "{e}"),
+            #[cfg(feature = "zip-48")]
+            SqliteClientError::Zip48(e) => write!(f, "{e}"),
             SqliteClientError::Zip32AccountIndexOutOfRange => write!(
                 f,
                 "ZIP 32 account identifiers must be less than 0x7FFFFFFF."
@@ -447,11 +707,16 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::NoteFilterInvalid(s) => {
                 write!(f, "Could not evaluate filter query: {s:?}")
             }
+            #[cfg(feature = "zip-48")]
+            SqliteClientError::MultipleChangeAddresses => write!(
+                f,
+                "More than one of the given addresses is an internal address of the account."
+            ),
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::ReachedGapLimit(key_scope, bad_index) => write!(
                 f,
-                "The proposal cannot be constructed until a transaction with outputs to a previously reserved {} address has been mined. \
-                 The address at index {bad_index} could not be safely reserved.",
+                "The proposal cannot be constructed until a payment to a previously reserved {} address is settled \
+                 (has {SETTLEMENT_DEPTH} confirmations). The address at index {bad_index} could not be safely reserved.",
                 match *key_scope {
                     TransparentKeyScope::EXTERNAL => "external transparent",
                     TransparentKeyScope::INTERNAL => "transparent change",
@@ -483,6 +748,11 @@ impl fmt::Display for SqliteClientError {
                     "The client performed an address check over a block range that did not match the requested range; expected as_of_height: {expected}, actual as_of_height: {actual}"
                 )
             }
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqHistoryFilterMismatch => write!(
+                f,
+                "The client notified a history check of a post-quantum receiver with filters other than mined transactions and all outputs"
+            ),
             SqliteClientError::IneligibleNotes => {
                 write!(
                     f,
@@ -498,6 +768,59 @@ impl fmt::Display for SqliteClientError {
             }
             #[cfg(feature = "transparent-inputs")]
             SqliteClientError::FeeRuleError(e) => write!(f, "Fee rule error: {e}"),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiverGap {
+                provisioned_end,
+                start,
+            } => write!(
+                f,
+                "Post-quantum P2SH receivers starting at key index {} were given, but the wallet \
+                 stores no receiver at key index {}",
+                start.to_u32(),
+                provisioned_end.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiverMismatch(index) => write!(
+                f,
+                "The post-quantum P2SH receiver given for key index {} differs from the stored one",
+                index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqSpendingKeyMismatch(index) => write!(
+                f,
+                "The post-quantum public key does not match a stored receiver at index {}",
+                index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqSpendingKeyModeMismatch(index) => write!(
+                f,
+                "The post-quantum public key at index {} uses a different mode than the account",
+                index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiverConflict(index) => write!(
+                f,
+                "The post-quantum P2SH receiver given for key index {} is already stored at \
+                 another key index or for another account",
+                index.to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiversNotProvisioned(indices) => write!(
+                f,
+                "The wallet stores no post-quantum P2SH receiver at key indices {} through {} of \
+                 the issue window; the application must obtain them from the account's signer",
+                indices.start().to_u32(),
+                indices.end().to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqWindowFull(indices) => write!(
+                f,
+                "Every post-quantum P2SH receiver of the issue window, key indices {} through \
+                 {}, has been issued. A new receiver can be issued once a payment to an issued \
+                 receiver is settled (has {SETTLEMENT_DEPTH} confirmations).",
+                indices.start().to_u32(),
+                indices.end().to_u32()
+            ),
             SqliteClientError::BackendError(e) => write!(
                 f,
                 "The zcash_client_backend error reported for {e} is not one this version of \
@@ -623,9 +946,10 @@ impl From<PutBlocksError<SqliteClientError, commitment_tree::Error>> for SqliteC
             },
             #[cfg(feature = "transparent-inputs")]
             ll::wallet::PutBlocksError::GapAddresses(e) => SqliteClientError::from(e),
-            // `PutBlocksError` is `#[non_exhaustive]`, so a variant introduced by a future
-            // `zcash_client_backend` release reaches this conversion with no counterpart
-            // here until this crate is updated to map it. Report it rather than panicking.
+            // `WalletWrite::put_blocks` reports `Continuity` through its own error type, so that
+            // variant reaches this conversion only from other callers. `PutBlocksError` is
+            // `#[non_exhaustive]`, so a variant that a future `zcash_client_backend` release adds
+            // also reaches this arm. Both are reported unclassified rather than lost.
             other => SqliteClientError::BackendError(BackendError::PutBlocks(Box::new(other))),
         }
     }
@@ -659,6 +983,33 @@ impl From<LockError> for zcash_client_backend::data_api::error::LockError<Sqlite
             ),
             LockError::LockFailure(output) => {
                 zcash_client_backend::data_api::error::LockError::LockFailure(output)
+            }
+        }
+    }
+}
+
+/// Carries the outcome of `WalletWrite::put_blocks` through `WalletDb::transactionally`, which
+/// also needs somewhere to report the transaction's own failure to begin or commit.
+pub(crate) enum PutBlocksTransactionError {
+    /// The batch was rejected or could not be persisted.
+    Batch(WalletPutBlocksError<SqliteClientError>),
+    /// The enclosing transaction could not be begun or committed.
+    Transaction(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for PutBlocksTransactionError {
+    fn from(e: rusqlite::Error) -> Self {
+        PutBlocksTransactionError::Transaction(e)
+    }
+}
+
+impl PutBlocksTransactionError {
+    /// Folds a transaction failure into the batch error's wallet-error case.
+    pub(crate) fn into_put_blocks_error(self) -> WalletPutBlocksError<SqliteClientError> {
+        match self {
+            PutBlocksTransactionError::Batch(e) => e,
+            PutBlocksTransactionError::Transaction(e) => {
+                WalletPutBlocksError::Wallet(SqliteClientError::from(e))
             }
         }
     }

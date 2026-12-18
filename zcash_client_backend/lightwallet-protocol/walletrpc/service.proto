@@ -15,6 +15,11 @@ enum PoolType {
     SAPLING = 2;
     ORCHARD = 3;
     IRONWOOD = 4;
+    // Selects `CompactTx.pqVin` and `CompactTx.pqVout` only.
+    // If `LightdInfo.pqCompactSupport` is false, `GetBlockRange` and `GetMempoolTx`
+    // MUST return `UNIMPLEMENTED` when the request includes `PQ_TRANSPARENT`.
+    // Clients MUST check `pqCompactSupport`.
+    PQ_TRANSPARENT = 5;
 }
 
 // A BlockID message contains identifiers to select a block: a height or a
@@ -33,9 +38,8 @@ message BlockID {
 // behavior of returning only data relevant to the shielded (Sapling, Orchard,
 // and Ironwood) pools; otherwise, the server should prune `CompactBlock`s
 // returned to include only data relevant to the requested pool types. Clients MUST
-// verify that the version of the server they are connected to are capable
-// of returning pruned and/or transparent data before setting `poolTypes`
-// to a non-empty value.
+// verify server support before setting `poolTypes`, and MUST check
+// `LightdInfo.pqCompactSupport` before naming `PQ_TRANSPARENT`.
 message BlockRange {
     BlockID start = 1;
     BlockID end = 2;
@@ -116,6 +120,8 @@ message LightdInfo {
     string upgradeName = 16;            // name of next pending network upgrade, empty if none scheduled
     uint64 upgradeHeight = 17;          // height of next pending upgrade, zero if none is scheduled
     string lightwalletProtocolVersion = 18; // version of https://github.com/zcash/lightwallet-protocol served by this server
+    bool pqTransparentSupport = 19; // true if address RPCs accept PQ lookup addresses and set `GetAddressUtxosReply.pq`
+    bool pqCompactSupport = 20;     // true if compact RPCs populate `CompactTx.pqVin` and `CompactTx.pqVout`
 }
 
 // TransparentAddressBlockFilter restricts the results of the GRPC methods that
@@ -126,7 +132,7 @@ message LightdInfo {
 // The `poolTypes` field of the `range` argument should be ignored.
 // Implementations MAY consider it an error if any pool types are specified.
 message TransparentAddressBlockFilter {
-    string address = 1;     // t-address
+    string address = 1;     // legacy t-address or PQ tu-address (see `Address` for lookup rules)
     BlockRange range = 2;   // start, end heights only
 }
 
@@ -145,11 +151,31 @@ message PingResponse {
     int64 exit = 2;
 }
 
+// StandardFee is the reply to the GetStandardFee rpc: the ZIP 317
+// marginal fee, in zatoshis per logical action, that wallets should
+// pay for a transaction to be mined in the next block, as reported by
+// the backend's `getstandardfee` RPC.
+message StandardFee {
+    uint64 feeZat = 1;           // standard fee in zatoshis per logical action
+    uint32 estimatorVersion = 2; // backend fee-estimator version, 0 = static ZIP 317 marginal fee
+}
+
+// Transparent address string: a legacy t-address or, when
+// `LightdInfo.pqTransparentSupport` is true, a PQ lookup address.
+//
+// A PQ lookup address is a ZIP 316 Revision 2 Unified Address (`tu`, `tutest`,
+// or `turegtest`, max 256 chars) whose only receiver is one `0x04` receiver
+// (33 bytes: scheme || commitment). Valid metadata items may also be present.
+// The lookup-address rules in the draft light client PQ ZIP
+// (https://github.com/zcash/zips/pull/1530) reject payment addresses with
+// other receivers, including Orchard. Expiry metadata is ignored; replies
+// return the lowercase, metadata-free string. Servers with
+// `pqTransparentSupport == false` return `UNIMPLEMENTED` for valid PQ addresses.
 message Address {
-    string address = 1;
+    string address = 1;     // legacy t-address or PQ lookup address
 }
 message AddressList {
-    repeated string addresses = 1;
+    repeated string addresses = 1;  // legacy t-addresses or PQ lookup addresses
 }
 message Balance {
     int64 valueZat = 1;
@@ -202,20 +228,31 @@ message SubtreeRoot {
     uint64 completingBlockHeight = 4;       // The height of the block that completed this subtree in the main chain.
 }
 
+// Metadata for a v7 PQ transparent output (ZIP 273).
+message PqOutputData {
+    uint32 format = 1;      // Output format byte (0 for ZIP 273 format 0).
+    uint32 scheme = 2;      // Signature scheme byte (1 for Bonsai).
+    bytes commitment = 3;   // Script body commitment bytes (32 bytes for format 0).
+}
+
 // Results are sorted by height, which makes it easy to issue another
 // request that picks up from where the previous left off.
 message GetAddressUtxosArg {
-    repeated string addresses = 1;
+    repeated string addresses = 1;  // legacy t-addresses or PQ lookup addresses (see `Address`)
     uint64 startHeight = 2;
     uint32 maxEntries = 3; // zero means unlimited
 }
 message GetAddressUtxosReply {
-    string address = 6;
+    string address = 6;     // t-address, or canonical PQ lookup address
     bytes txid = 1;
-    int32 index = 2;
-    bytes script = 3;
+    int32 index = 2;        // shared transparent outpoint index (0..n-1 legacy, n + j PQ)
+    bytes script = 3;       // legacy `scriptPubKey`; empty for PQ outputs
     int64 valueZat = 4;
     uint64 height = 5;
+    // Present for every PQ coin and absent for every legacy coin. Clients MUST
+    // test message presence, not `pq.format != 0`: format 0 is valid and proto3
+    // omits zero-valued scalar fields.
+    PqOutputData pq = 7;
 }
 message GetAddressUtxosReplyList {
     repeated GetAddressUtxosReply addressUtxos = 1;
@@ -228,7 +265,10 @@ service CompactTxStreamer {
     // Return the compact block corresponding to the given block identifier.
     //
     // The returned `CompactBlock` includes transaction data for all value
-    // pools, including transparent inputs (`vin`) and outputs (`vout`). This
+    // pools, including transparent inputs (`vin`) and outputs (`vout`).
+    // It includes post-quantum transparent inputs (`pqVin`) and outputs
+    // (`pqVout`) when `LightdInfo.pqCompactSupport` is true. Clients MUST
+    // check that flag before treating empty PQ fields as complete. This
     // differs from `GetBlockRange`, which supports filtering by pool type and
     // defaults to returning only shielded (Sapling, Orchard, and Ironwood)
     // data. Clients that require only data for specific pools should use
@@ -263,8 +303,8 @@ service CompactTxStreamer {
     // (Sapling spend nullifiers, Orchard action nullifiers, and Ironwood action
     // nullifiers). Transparent transaction data, Sapling outputs, full
     // Orchard/Ironwood action data, and commitment tree sizes are not included.
-    // Implementations MUST ignore any
-    // `PoolType::TRANSPARENT` member of the `poolTypes` field of the request.
+    // Implementations MUST ignore `PoolType::TRANSPARENT` and
+    // `PoolType::PQ_TRANSPARENT`, even when `pqCompactSupport` is false.
     //
     // Note: this method is deprecated; use `GetBlockRange` with the
     // appropriate `poolTypes` instead.
@@ -278,16 +318,26 @@ service CompactTxStreamer {
     // Submit the given transaction to the Zcash network
     rpc SendTransaction(RawTransaction) returns (SendResponse) {}
 
-    // Return RawTransactions that match the given transparent address filter.
+    // Return RawTransactions that match the given legacy t-address or PQ tu-address (see `Address`).
+    // For a PQ lookup address, include every mined transaction in the requested
+    // range that creates an output to the receiver or spends an output created
+    // to it, even when the creating transaction predates the requested range.
+    // Return each matching transaction once. A server that cannot return the
+    // complete result MUST fail rather than return a partial history.
     //
     // Note: This function is misnamed, it returns complete `RawTransaction` values, not TxIds.
     // NOTE: this method is deprecated, please use GetTaddressTransactions instead.
     rpc GetTaddressTxids(TransparentAddressBlockFilter) returns (stream RawTransaction) {}
 
-    // Return the transactions corresponding to the given t-address within the given block range.
-    // Mempool transactions are not included in the results.
+    // Return mined transactions for the given legacy t-address or PQ tu-address (see `Address`).
+    // For a PQ lookup address, include every mined transaction in the requested
+    // range that creates an output to the receiver or spends an output created
+    // to it, even when the creating transaction predates the requested range.
+    // Return each matching transaction once. A server that cannot return the
+    // complete result MUST fail rather than return a partial history.
     rpc GetTaddressTransactions(TransparentAddressBlockFilter) returns (stream RawTransaction) {}
 
+    // Return the total balance of the given transparent or PQ lookup addresses (see `Address`).
     rpc GetTaddressBalance(AddressList) returns (Balance) {}
     rpc GetTaddressBalanceStream(stream Address) returns (Balance) {}
 
@@ -320,11 +370,19 @@ service CompactTxStreamer {
     // for the specified shielded pool (Sapling, Orchard, or Ironwood).
     rpc GetSubtreeRoots(GetSubtreeRootsArg) returns (stream SubtreeRoot) {}
 
+    // Return unspent outputs of the given transparent or PQ lookup addresses (see `Address`).
     rpc GetAddressUtxos(GetAddressUtxosArg) returns (GetAddressUtxosReplyList) {}
     rpc GetAddressUtxosStream(GetAddressUtxosArg) returns (stream GetAddressUtxosReply) {}
 
     // Return information about this lightwalletd instance and the blockchain
     rpc GetLightdInfo(Empty) returns (LightdInfo) {}
+
+    // Return the standard fee (the ZIP 317 marginal fee, in zatoshis per
+    // logical action) that the backend recommends wallets pay for a
+    // transaction to be mined in the next block. Requires a backend that
+    // implements the `getstandardfee` RPC. Backends that lack it return
+    // Unimplemented.
+    rpc GetStandardFee(Empty) returns (StandardFee) {}
 
     // Testing-only, requires lightwalletd --ping-very-insecure (do not enable in production)
     rpc Ping(Duration) returns (PingResponse) {}

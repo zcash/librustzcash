@@ -1,6 +1,8 @@
 name: CI
 
-permissions: {}
+# contents: read lets actions/checkout clone the repository when it is private.
+permissions:
+  contents: read
 
 on:
   pull_request:
@@ -53,7 +55,7 @@ jobs:
           ${{
             fromJSON(
               github.event_name == 'schedule'
-              && '["transparent", "transparent-inputs-only", "transparent-key-encoding-only", "Sapling-only", "Orchard", "all-pools", "all-features", "NU7", "NuTachyon"]'
+              && '["transparent", "transparent-inputs-only", "transparent-key-encoding-only", "Sapling-only", "Orchard", "all-pools", "all-features", "NuTachyon"]'
               || (
                 github.event_name == 'pull_request'
                 && '["all-features"]'
@@ -69,17 +71,13 @@ jobs:
     env:
       RUSTFLAGS: >-
         ${{
-          matrix.state == 'NU7'
-          && '--cfg zcash_unstable="nu7"'
-          || matrix.state == 'NuTachyon'
+          matrix.state == 'NuTachyon'
           && '--cfg zcash_unstable="nutachyon"'
           || ''
         }}
       RUSTDOCFLAGS: >-
         ${{
-          matrix.state == 'NU7'
-          && '--cfg zcash_unstable="nu7"'
-          || matrix.state == 'NuTachyon'
+          matrix.state == 'NuTachyon'
           && '--cfg zcash_unstable="nutachyon"'
           || ''
         }}
@@ -89,12 +87,12 @@ jobs:
         with:
           persist-credentials: false
       - id: prepare
-        uses: ./.github/actions/prepare
+        uses: $/.github/actions/prepare
         with:
           transparent-pool: ${{ matrix.state == 'transparent' }}
           orchard-pool: ${{ matrix.state == 'Orchard' }}
           all-pools: ${{ matrix.state == 'all-pools' }}
-          all-features: ${{ matrix.state == 'all-features' || matrix.state == 'NU7' || matrix.state == 'NuTachyon' }}
+          all-features: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
           extra-features: >-
             ${{
               matrix.state == 'transparent-inputs-only'
@@ -105,11 +103,11 @@ jobs:
                 || ''
               )
             }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: msrv
           # Unstable cfg states have distinct RUSTFLAGS-derived cache keys.
-          save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NU7' || matrix.state == 'NuTachyon' }}
+          save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Run tests
         shell: bash
         env:
@@ -145,7 +143,7 @@ jobs:
           persist-credentials: false
       - id: prepare
         if: ${{ github.event_name == 'pull_request' }}
-        uses: ./.github/actions/prepare
+        uses: $/.github/actions/prepare
         with:
           transparent-pool: ${{ matrix.state == 'transparent' }}
           orchard-pool: ${{ matrix.state == 'Orchard' }}
@@ -160,11 +158,20 @@ jobs:
                 || ''
               )
             }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ github.event_name == 'pull_request' }}
         with:
           shared-key: msrv
           save-if: "false"
+      # The script must fail when it cannot list the crates or their features, rather than
+      # check nothing and pass.
+      - name: Test the feature check script
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        run: scripts/test-check-features-per-crate.sh
+      # Checks each crate on its own: a workspace build gives every crate the union of the
+      # features any crate enables on it, which hides a missing `cfg` gate. The script carries
+      # the full rationale and can be run locally.
       - name: Check all test targets
         if: ${{ github.event_name == 'pull_request' }}
         shell: bash
@@ -172,13 +179,21 @@ jobs:
           ALL_FEATURES: ${{ steps.prepare.outputs.all-features }}
           FEATURES: ${{ steps.prepare.outputs.feature-list }}
         run: |
-          feature_flags=()
           if [[ "$ALL_FEATURES" == true ]]; then
-            feature_flags+=(--all-features)
-          elif [[ -n "$FEATURES" ]]; then
-            feature_flags+=(--features "$FEATURES")
+            scripts/check-features-per-crate.sh --all-features
+          else
+            scripts/check-features-per-crate.sh "$FEATURES"
           fi
-          cargo check --workspace --all-targets "${feature_flags[@]}"
+      # Checks the workspace as a whole, which is how the runtime matrix builds it after merge.
+      # A dependency or dev-dependency that enables a feature of another crate enables it for
+      # every crate in the build, and can break one that does not enable its own counterpart.
+      # Checking each crate on its own cannot find this.
+      - name: Check all test targets in a workspace build
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          FEATURES: ${{ steps.prepare.outputs.feature-list }}
+        run: cargo check --workspace --all-targets --features "$FEATURES"
       - name: Feature configuration runtime coverage
         if: ${{ github.event_name != 'pull_request' }}
         run: echo "The full feature matrix runs tests for this event."
@@ -197,7 +212,7 @@ jobs:
           ${{
             fromJSON(
               github.event_name == 'schedule'
-              && '["all-features", "NU7", "NuTachyon"]'
+              && '["all-features", "NuTachyon"]'
               || '["all-features"]'
             )
           }}
@@ -210,24 +225,18 @@ jobs:
 
         exclude:
           - target: macOS
-            state: NU7
-          - target: macOS
             state: NuTachyon
 
     env:
       RUSTFLAGS: >-
         ${{
-          matrix.state == 'NU7'
-          && '--cfg zcash_unstable="nu7"'
-          || matrix.state == 'NuTachyon'
+          matrix.state == 'NuTachyon'
           && '--cfg zcash_unstable="nutachyon"'
           || ''
         }}
       RUSTDOCFLAGS: >-
         ${{
-          matrix.state == 'NU7'
-          && '--cfg zcash_unstable="nu7"'
-          || matrix.state == 'NuTachyon'
+          matrix.state == 'NuTachyon'
           && '--cfg zcash_unstable="nutachyon"'
           || ''
         }}
@@ -237,13 +246,13 @@ jobs:
         with:
           persist-credentials: false
       - id: prepare
-        uses: ./.github/actions/prepare
+        uses: $/.github/actions/prepare
         with:
           all-features: true
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: msrv
-          save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NU7' || matrix.state == 'NuTachyon' }}
+          save-if: ${{ matrix.state == 'all-features' || matrix.state == 'NuTachyon' }}
       - name: Run tests
         shell: bash
         env:
@@ -272,7 +281,7 @@ jobs:
           ${{
             fromJSON(
               github.event_name == 'schedule'
-              && '["all-pools", "NU7", "NuTachyon"]'
+              && '["all-pools", "NuTachyon"]'
               || '["all-pools"]'
             )
           }}
@@ -281,10 +290,10 @@ jobs:
           - target: Linux
             os: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
 
-          - state: NU7
-            rustflags: '--cfg zcash_unstable="nu7"'
-
-          - state: NuTachyon
+          # This is a standalone row when NuTachyon is not in the state axis.
+          - target: Linux
+            state: NuTachyon
+            os: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
             rustflags: '--cfg zcash_unstable="nutachyon"'
 
     env:
@@ -296,11 +305,11 @@ jobs:
         with:
           persist-credentials: false
       - id: prepare
-        uses: ./.github/actions/prepare
+        uses: $/.github/actions/prepare
         with:
           all-pools: true
           extra-features: pczt-tests
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: msrv
           save-if: "false"
@@ -336,7 +345,7 @@ jobs:
       TEST_RESULT: ${{ needs.test-slow.result }}
     steps:
       - name: Notify Slack
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           errors: true
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
@@ -361,8 +370,8 @@ jobs:
         with:
           persist-credentials: false
       - id: prepare
-        uses: ./.github/actions/prepare
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: $/.github/actions/prepare
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: latest
       # macOS-latest pre-installs a system `rustc` that is not a rustup proxy
@@ -371,7 +380,7 @@ jobs:
       - name: Ensure rustup proxies take precedence
         shell: bash
         run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         id: toolchain
         with:
           toolchain: stable
@@ -482,7 +491,7 @@ jobs:
         run: cargo add --no-default-features --path ../crates/zcash_keys
       - name: Add pczt as a dependency of the synthetic crate
         working-directory: ./ci-build
-        run: cargo add --no-default-features --path ../crates/pczt
+        run: cargo add --no-default-features --features signer,io-finalizer --path ../crates/pczt
       - name: Add zcash_primitives as a dependency of the synthetic crate
         working-directory: ./ci-build
         run: cargo add --no-default-features --path ../crates/zcash_primitives
@@ -501,6 +510,326 @@ jobs:
         working-directory: ./ci-build
         run: cargo build --verbose --target ${{ matrix.target }}
 
+  feature-boundaries:
+    name: Feature boundaries
+    runs-on: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Direct `--lib` checks, without workspace dev-dependency feature
+      # unification, of each feature whose availability the crate's API depends
+      # on, including V7 support.
+      - name: Check zcash_primitives feature boundaries
+        shell: bash
+        run: |
+          cargo check -p zcash_primitives --lib --no-default-features
+          for feature in circuits test-dependencies transparent-inputs; do
+            cargo check \
+              -p zcash_primitives \
+              --lib \
+              --no-default-features \
+              --features "$feature"
+          done
+      - name: Test zcash_primitives typed and byte APIs without default features
+        shell: bash
+        run: |
+          cargo test -p zcash_primitives --lib --no-default-features -- \
+            transaction::bytes::tests:: \
+            transaction::zip248::tests:: \
+            transaction::tests::tx_serialization_roundtrip_canopy \
+            transaction::tests::tx_serialization_roundtrip_nu5 \
+            transaction::tests::tx_serialization_roundtrip_nu7 \
+            transaction::v4_sapling_tests::
+      - name: Check standalone pczt roles
+        run: .github/helpers/check-pczt-features.sh
+      - name: Test PCZT compatibility, activation, and NuTachyon V7 workflows
+        run: .github/helpers/test-pczt-v7.sh
+      # The `circuits` feature adds proof creation to both shielded protocols.
+      # Probe it outside the workspace to avoid feature unification.
+      - name: Check standalone proving feature boundaries from a downstream crate
+        shell: bash
+        env:
+          CRATES: ${{ github.workspace }}
+          FIXTURE: ${{ runner.temp }}/proving-feature-fixture
+        run: |
+          cargo init --lib "$FIXTURE"
+          cp "$CRATES/rust-toolchain.toml" "$FIXTURE/"
+          cp "$CRATES/Cargo.lock" "$FIXTURE/"
+          {
+            echo '[patch.crates-io]'
+            sed -n '/^\[patch.crates-io\]/,$p' "$CRATES/Cargo.toml" | tail -n +2
+          } >> "$FIXTURE/Cargo.toml"
+          # Use the workspace's requirements on the shielded protocol crates, so
+          # that the fixture resolves the same versions as `zcash_primitives`.
+          sapling_req=$(sed -n 's/^sapling = { package = "sapling-crypto", version = "\([^"]*\)".*/\1/p' "$CRATES/Cargo.toml")
+          orchard_req=$(sed -n 's/^orchard = { version = "\([^"]*\)".*/\1/p' "$CRATES/Cargo.toml")
+          : "${sapling_req:?Cargo.toml has no sapling-crypto requirement}"
+          : "${orchard_req:?Cargo.toml has no orchard requirement}"
+          cd "$FIXTURE"
+          cargo add --path "$CRATES/zcash_primitives" --no-default-features
+          cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
+          cargo add rand_core@0.10 --no-default-features
+          cargo add "sapling-crypto@$sapling_req" \
+            --no-default-features --rename sapling \
+            --features test-dependencies
+          cargo add "orchard@$orchard_req" \
+            --no-default-features
+          cat >> Cargo.toml <<'TOML'
+
+          [features]
+          circuits = ["zcash_primitives/circuits"]
+          TOML
+          cat > src/lib.rs <<'RS'
+          //! Probes `zcash_primitives` proof creation for Sapling and Orchard.
+
+          #![no_std]
+
+          #[cfg(feature = "circuits")]
+          pub mod sapling_proving {
+              use rand_core::Rng;
+              use sapling::{
+                  Anchor,
+                  builder::{Builder, BundleType},
+                  prover::mock::{MockOutputProver, MockSpendProver},
+                  zip32::ExtendedSpendingKey,
+              };
+              use zcash_primitives::transaction::components::sapling::zip212_enforcement;
+              use zcash_protocol::consensus::{BlockHeight, MainNetwork};
+
+              /// Requires Sapling proof creation through the forwarded `circuit` feature.
+              pub fn probe<R: Rng>(rng: R, extsks: &[ExtendedSpendingKey]) {
+                  let builder = Builder::new(
+                      zip212_enforcement(&MainNetwork, BlockHeight::from_u32(1)),
+                      BundleType::Coinbase,
+                      Anchor::empty_tree(),
+                  );
+                  let _ = builder.build::<MockSpendProver, MockOutputProver, _, i64>(extsks, rng);
+              }
+          }
+
+          #[cfg(feature = "circuits")]
+          pub mod orchard_proving {
+              use orchard::{
+                  Anchor,
+                  builder::{Builder, BundleType},
+                  bundle::{BundleVersion, Flags},
+              };
+              use rand_core::Rng;
+
+              /// Requires Orchard proof creation through the forwarded `circuit` feature.
+              pub fn probe<R: Rng>(rng: R) {
+                  let builder = Builder::new(
+                      BundleType::Coinbase,
+                      BundleVersion::orchard_v2(),
+                      Flags::SPENDS_DISABLED,
+                      Anchor::empty_tree(),
+                  )
+                  .expect("coinbase flags are representable");
+                  let _ = builder.build::<i64>(rng);
+              }
+          }
+          RS
+          cargo check --lib --no-default-features --features circuits
+          for protocol in sapling-crypto orchard; do
+            tree=$(cargo tree --no-default-features --features circuits -e features -i "$protocol")
+            if ! grep -Fq "$protocol feature \"circuit\"" <<< "$tree"; then
+              echo "zcash_primitives/circuits does not activate $protocol/circuit"
+              exit 1
+            fi
+          done
+      # Resolve the proof-free builder API from outside the workspace so that
+      # dev-dependencies cannot restore it by enabling `circuits`.
+      - name: Check proof-free PCZT construction from a downstream crate
+        shell: bash
+        env:
+          CRATES: ${{ github.workspace }}
+          FIXTURE: ${{ runner.temp }}/proof-free-builder-fixture
+        run: |
+          cargo init --lib "$FIXTURE"
+          cp "$CRATES/rust-toolchain.toml" "$FIXTURE/"
+          cp "$CRATES/Cargo.lock" "$FIXTURE/"
+          {
+            echo '[patch.crates-io]'
+            sed -n '/^\[patch.crates-io\]/,$p' "$CRATES/Cargo.toml" | tail -n +2
+          } >> "$FIXTURE/Cargo.toml"
+          cd "$FIXTURE"
+          cargo add --path "$CRATES/zcash_primitives" --no-default-features
+          cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
+          cargo add rand_core@0.10 --no-default-features
+          cat >> Cargo.toml <<'TOML'
+
+          [features]
+          test-dependencies = ["zcash_primitives/test-dependencies"]
+          TOML
+          cat > src/lib.rs <<'RS'
+          //! Requires PCZT construction without proof creation.
+
+          #![no_std]
+
+          use rand_core::{CryptoRng, Rng};
+          use zcash_primitives::transaction::{
+              Authorized, TransactionData,
+              builder::{BuildConfig, Builder, BundlePadding},
+              fees::zip317,
+          };
+          use zcash_protocol::consensus::{BlockHeight, MainNetwork};
+
+          /// Resolves the builder and its proof-free PCZT construction method.
+          pub fn probe_builder(rng: impl Rng + CryptoRng) {
+              let builder = Builder::new(
+                  MainNetwork,
+                  BlockHeight::from_u32(1),
+                  BuildConfig::Standard {
+                      sapling_anchor: None,
+                      orchard_anchor: None,
+                      ironwood_anchor: None,
+                      orchard_padding: BundlePadding::DEFAULT,
+                      ironwood_padding: BundlePadding::DEFAULT,
+                  },
+              );
+              let _ = builder.build_for_pczt(rng, &zip317::FeeRule::standard());
+          }
+
+          /// Resolves all typed bundle slots and transaction-local validation.
+          pub fn probe_typed_v7(tx: &TransactionData<Authorized>) {
+              let _ = (
+                  tx.sapling_bundle(),
+                  tx.orchard_bundle(),
+                  tx.ironwood_bundle(),
+                  tx.check_v7_consensus_rules(),
+              );
+          }
+
+          /// Resolves the TxId strategy with only `test-dependencies` enabled.
+          #[cfg(feature = "test-dependencies")]
+          pub fn probe_txid_strategy() {
+              let _ = zcash_primitives::transaction::testing::arb_txid();
+          }
+          RS
+          for protocol in sapling-crypto orchard; do
+            tree=$(cargo tree -e features -i "$protocol")
+            if grep -Fq "$protocol feature \"circuit\"" <<< "$tree"; then
+              echo "The proof-free builder fixture activates $protocol/circuit"
+              exit 1
+            fi
+          done
+          cargo check --lib
+          cargo check --lib --features test-dependencies
+      # Non-role PCZT handling must not pull in `zcash_primitives` and its
+      # transparent dependency.
+      - name: Check standalone pczt protocol features stay lightweight
+        shell: bash
+        run: |
+          for feature in orchard sapling; do
+            if cargo tree \
+              -p pczt \
+              --no-default-features \
+              --features "$feature" \
+              -e normal \
+              | grep -q zcash_primitives; then
+              echo "pczt --features $feature activates zcash_primitives"
+              exit 1
+            fi
+          done
+      - name: Check zcash facade compatibility
+        shell: bash
+        run: |
+          cargo check -p zcash --lib
+          cargo check -p zcash --lib --no-default-features
+          cargo check -p zcash --lib --no-default-features --features transparent-inputs
+      - name: Build with NuTachyon
+        run: >
+          RUSTFLAGS='--cfg zcash_unstable="nutachyon"'
+          cargo check -p zcash_primitives -p pczt -p zcash --lib --all-features
+      # A synthetic downstream crate keeps workspace dev-dependencies from
+      # restoring APIs that the facade's compatibility interface must enable.
+      - name: Check the zcash facade's API from a downstream crate
+        shell: bash
+        env:
+          CRATES: ${{ github.workspace }}
+          FIXTURE: ${{ runner.temp }}/facade-fixture
+        run: |
+          cargo init --lib "$FIXTURE"
+          cp "$CRATES/rust-toolchain.toml" "$FIXTURE/"
+          cp "$CRATES/Cargo.lock" "$FIXTURE/"
+          {
+            echo '[patch.crates-io]'
+            sed -n '/^\[patch.crates-io\]/,$p' "$CRATES/Cargo.toml" | tail -n +2
+          } >> "$FIXTURE/Cargo.toml"
+          cd "$FIXTURE"
+          cargo add --path "$CRATES/zcash" --no-default-features
+          cargo add --path "$CRATES/components/zcash_protocol" --no-default-features
+          cargo add rand_core@0.10 --no-default-features
+          cat >> Cargo.toml <<'TOML'
+          [features]
+          default = ["zcash/default"]
+          transparent-inputs = ["zcash/transparent-inputs"]
+          TOML
+          cat > src/lib.rs <<'RS'
+          //! Requires the typed API of the `zcash` facade.
+
+          use rand_core::{CryptoRng, Rng};
+          use zcash::primitives::{
+              block::Block,
+              transaction::{
+                  TxVersion,
+                  builder::{BuildConfig, Builder, BundlePadding},
+                  components::{orchard, sapling},
+                  fees::zip317,
+              },
+          };
+          use zcash_protocol::consensus::{BlockHeight, BranchId, MainNetwork};
+
+          /// Resolves the block module and its typed reader.
+          pub fn probe_block() {
+              let _ = Block::read(&[][..], &MainNetwork);
+          }
+
+          /// Resolves the builder and the typed Sapling module.
+          pub fn probe_builder(rng: impl Rng + CryptoRng) {
+              let mut builder = Builder::new(
+                  MainNetwork,
+                  BlockHeight::from_u32(1),
+                  BuildConfig::Standard {
+                      sapling_anchor: None,
+                      orchard_anchor: None,
+                      ironwood_anchor: None,
+                      orchard_padding: BundlePadding::DEFAULT,
+                      ironwood_padding: BundlePadding::DEFAULT,
+                  },
+              );
+              let _ = builder.propose_version::<zip317::FeeRule>(TxVersion::V6);
+              let _ = sapling::zip212_enforcement(&MainNetwork, BlockHeight::from_u32(1));
+              let _ = builder.build_for_pczt(rng, &zip317::FeeRule::standard());
+          }
+
+          /// Resolves the typed Orchard module and its bundle reader.
+          pub fn probe_orchard() {
+              let _ = orchard::read_v5_bundle(&[][..], BranchId::Nu5);
+          }
+          RS
+          for features in default none transparent-inputs; do
+            flags=()
+            if [[ "$features" != default ]]; then
+              flags+=(--no-default-features)
+              if [[ "$features" != none ]]; then
+                flags+=(--features "$features")
+              fi
+            fi
+            if cargo tree "${flags[@]}" -e normal \
+              | grep -Eq ' (bellman|groth16|halo2_proofs) v'; then
+              echo "The facade fixture activates proof creation"
+              exit 1
+            fi
+            if cargo tree "${flags[@]}" -e features -i zcash_primitives \
+              | grep -q 'zcash_primitives feature "circuits"'; then
+              echo "The facade fixture activates circuits"
+              exit 1
+            fi
+            cargo check --lib "${flags[@]}"
+          done
+
   bitrot:
     name: Bitrot check
     runs-on: ubuntu-latest
@@ -516,6 +845,7 @@ jobs:
     name: Clippy (MSRV)
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       checks: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -542,7 +872,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         id: toolchain
         with:
           toolchain: stable
@@ -558,6 +888,7 @@ jobs:
     name: Clippy (beta)
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       checks: write
     continue-on-error: true
     steps:
@@ -567,7 +898,7 @@ jobs:
       # We can't currently use only the common feature set (to exclude checking of
       # unstable in-progress code) because this action doesn't support spaces within CLI
       # arguments. Once it does, switch back to `prepare` instead of `--all-features`.
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         id: toolchain
         with:
           toolchain: beta
@@ -617,7 +948,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         id: toolchain
         with:
           toolchain: stable
@@ -642,8 +973,8 @@ jobs:
         with:
           persist-credentials: false
       - id: prepare
-        uses: ./.github/actions/prepare
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+        uses: $/.github/actions/prepare
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         id: toolchain
         with:
           toolchain: nightly
@@ -666,6 +997,16 @@ jobs:
             feature_flags+=(--features "$FEATURES")
           fi
           cargo doc --no-deps --workspace "${feature_flags[@]}" --document-private-items
+      # A link from ungated documentation to a feature-gated item resolves with the
+      # features above, and fails without them. The next two steps catch such a link.
+      - name: Check intra-doc links with default features
+        env:
+          RUSTDOCFLAGS: -Z unstable-options --enable-index-page --cfg docsrs
+        run: cargo doc --no-deps --workspace --document-private-items
+      - name: Check intra-doc links without default features
+        env:
+          RUSTDOCFLAGS: -Z unstable-options --enable-index-page --cfg docsrs
+        run: cargo doc --no-deps --workspace --no-default-features --document-private-items
 
   fmt:
     name: Rustfmt
@@ -676,6 +1017,16 @@ jobs:
           persist-credentials: false
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint CI shell scripts
+        run: shellcheck .github/helpers/*.sh
 
   readme-graph:
     name: Readme dependency graph
@@ -689,12 +1040,17 @@ jobs:
 
   release-tags:
     name: Bumped crate versions are tagged
+    # Release tags belong to the repository that publishes the crates; a private
+    # mirror publishes nothing and does not carry them.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: false
+          # check-release-tags.py runs `git ls-remote origin`, which needs the
+          # token when the repository is private.
+          persist-credentials: ${{ github.event.repository.private }}
       - name: Check that each bumped crate version is tagged upstream
         env:
           BASE_SHA: >-
@@ -709,6 +1065,32 @@ jobs:
             }}
         run: python3 .github/helpers/check-release-tags.py
 
+  changelogs:
+    name: Changelog sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the changelog tool
+        run: python3 -m unittest discover -s scripts
+      - name: Check change fragments and generated changelogs
+        env:
+          BASE_SHA: >-
+            ${{
+              github.event.pull_request.base.sha
+              || github.event.merge_group.base_sha
+            }}
+        shell: bash
+        run: |
+          cargo metadata --no-deps --format-version 1 > "${RUNNER_TEMP}/metadata.json"
+          args=(--cargo-metadata "${RUNNER_TEMP}/metadata.json")
+          if [[ -n "${BASE_SHA}" ]]; then
+            args+=(--base "${BASE_SHA}")
+          fi
+          python3 scripts/changelog.py check "${args[@]}"
+
   protobuf:
     name: protobuf consistency
     runs-on: ubuntu-latest
@@ -717,7 +1099,7 @@ jobs:
         with:
           persist-credentials: false
       - id: prepare
-        uses: ./.github/actions/prepare
+        uses: $/.github/actions/prepare
       - name: Install protoc
         uses: supplypike/setup-bin@8365380a806a88e7a0f0d07059b175ca2f5418d7 # v5.0.1
         with:
@@ -785,7 +1167,9 @@ jobs:
       - build-latest
       - build-nodefault
       - build-nostd
+      - feature-boundaries
       - bitrot
+      - changelogs
       - clippy
       - clippy-nodefault
       - clippy-features-discover
@@ -793,6 +1177,7 @@ jobs:
       - doc-links
       - fmt
       - protobuf
+      - shellcheck
       - release-tags
       - uuid
     if: ${{ always() }}
@@ -800,6 +1185,7 @@ jobs:
     steps:
       - name: Determine whether all required-pass steps succeeded
         run: |
-          echo "${NEEDS}" | jq -e '[ .[] | .result == "success" ] | all'
+          # release-tags is skipped, not run, in a private repository.
+          echo "${NEEDS}" | jq -e '[ to_entries[] | .value.result == "success" or (.key == "release-tags" and .value.result == "skipped") ] | all'
         env:
           NEEDS: ${{ toJSON(needs) }}

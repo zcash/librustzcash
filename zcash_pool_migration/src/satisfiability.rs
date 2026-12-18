@@ -676,7 +676,7 @@ impl Advance {
 ///   none to two transactions sit between broadcast and mining), and it is the only check for
 ///   transactions the kernel will never name as a step;
 /// - per PROVED transaction, one PCZT parse and txid derivation
-///   ([`pczt_txid`](crate::pczt_txid::pczt_txid)) plus the same indexed lookup, catching a
+///   ([`pczt_txid`]) plus the same indexed lookup, catching a
 ///   broadcast the consumer failed to record. This is the sweep's only per-row cost that is not a
 ///   database query, and it is paid on a set that empties as transactions are broadcast. A store
 ///   that persists each transaction's derived id could answer from there instead; nothing here
@@ -723,10 +723,22 @@ impl Advance {
 /// dispatched it offers proving work in the same loop — so a wallet honoring the separation stops
 /// driving the migration after broadcasting and leaves the offered proving work to its next sync
 /// wake-up.
-///
-/// [`prove_transfer`]: crate::engine::prove_transfer
-/// [`prove_preparation`]: crate::engine::prove_preparation
-/// [`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer
+#[cfg_attr(
+    feature = "orchard",
+    doc = "",
+    doc = "[`pczt_txid`]: crate::pczt_txid::pczt_txid",
+    doc = "[`prove_preparation`]: crate::engine::prove_preparation",
+    doc = "[`prove_transfer`]: crate::engine::prove_transfer",
+    doc = "[`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer"
+)]
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`pczt_txid`]: crate",
+    doc = "[`prove_preparation`]: crate::engine",
+    doc = "[`prove_transfer`]: crate::engine",
+    doc = "[`rebuild_expired_transfer`]: crate::engine"
+)]
 pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
     store: &mut St,
     state: &mut MigrationState,
@@ -790,7 +802,9 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
             // A row that was never proved was never broadcast — it carries no proofs, so no node
             // would have accepted it — and cannot be on chain. Nothing to ask.
             MigrationTxState::Proved => {
-                if let Some(height) = store.mined_height(tx.txid())? {
+                if let Some(txid) = tx.txid()
+                    && let Some(height) = store.mined_height(txid)?
+                {
                     unrecorded.push((tx.id(), height));
                 }
                 // A `Proved` row has no other question: the anchor judgment applies to a
@@ -1216,12 +1230,13 @@ fn broaden_after_discovery<St: PoolMigrationRead>(
 #[cfg(test)]
 mod advance_tests {
     use super::*;
+    use crate::pools::crossing::OrchardToIronwood;
     use alloc::collections::BTreeMap;
     use core::cell::Cell;
     use zcash_protocol::{TxId, value::Zatoshis};
 
     use crate::denomination::DenominationPlan;
-    use crate::engine::{MigrationStatus, MigrationTransaction, MigrationTxKind};
+    use crate::engine::{BuiltTransaction, MigrationStatus, MigrationTransaction, MigrationTxKind};
     use crate::preparation::PreparationPlan;
     use crate::state::ProveTarget;
 
@@ -1272,6 +1287,8 @@ mod advance_tests {
 
     impl PoolMigrationRead for TestStore {
         type Error = core::convert::Infallible;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(self.stored.clone())
@@ -1343,17 +1360,20 @@ mod advance_tests {
         MigrationTransaction {
             id: MigrationTransferId(id),
             kind,
-            pczt: Vec::new(),
+            built: state.is_built().then(|| BuiltTransaction {
+                pczt: Vec::new(),
+                txid,
+            }),
             depends_on: Vec::new(),
             scheduled_height: BlockHeight::from_u32(0),
             expiry_height: BlockHeight::from_u32(0),
             anchor_boundary: None,
-            txid,
             state,
             lock_owner: None,
             unsatisfiable: None,
             spend_nullifiers: Vec::new(),
             broadcast_failure_at: None,
+            orchard_change: None,
         }
     }
 
@@ -1491,6 +1511,8 @@ mod advance_tests {
 
     impl PoolMigrationRead for FailingStore {
         type Error = StoreFailed;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(self.stored.clone())

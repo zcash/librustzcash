@@ -16,11 +16,22 @@
 //! It mirrors how [`zcash_client_memory`] relates to `zcash_client_backend`: a shared, test-support
 //! crate so several test suites can reuse the same mock implementations.
 //!
+//! ## Scope
+//!
+//! This crate provides implementations of the [`zcash_pool_migration`] engine traits for
+//! use in tests. This crate is not published.
+//!
+//! A type or a function that an application can use does not belong in this crate. The
+//! `zcash_pool_migration` crate provides the engine. A storage crate such as
+//! `zcash_client_sqlite` provides storage for migration state.
+//!
 //! [`MigrationBackend`]: zcash_pool_migration::engine::MigrationBackend
 //! [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
 //! [`MigrationCrypto`]: zcash_pool_migration::engine::MigrationCrypto
 //! [`zcash_client_memory`]: https://docs.rs/zcash_client_memory
+
+#![cfg(feature = "orchard")]
 
 use core::cell::Cell;
 use std::collections::BTreeMap;
@@ -33,8 +44,10 @@ use orchard::value::NoteValue;
 use orchard::{Anchor, NOTE_COMMITMENT_TREE_DEPTH};
 use rand_chacha::ChaCha8Rng;
 use rand_core::{Rng, SeedableRng};
+use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem};
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::TxId;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 
@@ -43,6 +56,7 @@ use zcash_pool_migration::engine::{
     MigrationBackend, MigrationCrypto, MigrationState, MigrationTransaction, MigrationTransferId,
     MigrationTxState, PoolMigrationRead, PoolMigrationWrite, ProvedTransaction,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_pool_migration::scheduling::SchedulingParams;
 
@@ -55,6 +69,16 @@ fn draw_bytes(rng: &mut ChaCha8Rng) -> [u8; 32] {
     let mut bytes = [0u8; 32];
     rng.fill_bytes(&mut bytes);
     bytes
+}
+
+/// The unified full viewing key of an account whose only key is the Orchard key `fvk`.
+pub fn orchard_ufvk(fvk: &FullViewingKey) -> UnifiedFullViewingKey {
+    let ufvk = Ufvk::try_from_items(
+        Revision::R0,
+        vec![Uitem::Data(Fvk::Orchard(fvk.to_bytes()))],
+    )
+    .expect("an Orchard key alone forms a valid unified full viewing key");
+    UnifiedFullViewingKey::parse(&ufvk).expect("a valid Orchard key parses")
 }
 
 /// An account's Orchard spending key, derived from `seed` so tests can vary the account across
@@ -85,25 +109,24 @@ pub fn account_derivation(seed: u64) -> AccountDerivation {
 /// A regtest network with the pre-NU6.3 upgrades active, and NU6.3 active only when requested.
 /// The migration builds on a network where NU6.3 (the Ironwood pool) is live.
 pub fn regtest_network(nu6_3_active: bool) -> LocalNetwork {
-    let nu6_3 = if nu6_3_active {
-        Some(BlockHeight::from_u32(10))
+    let pre_nu6_3 = LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
+        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
+        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
+        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
+        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
+        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
+        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
+    ])
+    .expect("the activation heights are in activation order");
+    if nu6_3_active {
+        pre_nu6_3
+            .activating_through(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10))
+            .expect("NU6.3 activates after NU6.2")
     } else {
-        None
-    };
-    LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(2)),
-        blossom: Some(BlockHeight::from_u32(3)),
-        heartwood: Some(BlockHeight::from_u32(4)),
-        canopy: Some(BlockHeight::from_u32(5)),
-        nu5: Some(BlockHeight::from_u32(6)),
-        nu6: Some(BlockHeight::from_u32(7)),
-        nu6_1: Some(BlockHeight::from_u32(8)),
-        nu6_2: Some(BlockHeight::from_u32(9)),
-        nu6_3,
-        nu7: None,
-        #[cfg(zcash_unstable = "nutachyon")]
-        nu_tachyon: None,
+        pre_nu6_3
     }
 }
 
@@ -235,6 +258,10 @@ pub fn shared_anchor_witnesses(
 /// carries (its unsatisfiability mark, its broadcast-failure report): a store advancing a
 /// lifecycle state records exactly that, and dropping a field here would silently erase a
 /// determination the engine is relying on.
+///
+/// A state that disagrees with whether the transaction is built (a built row moved to
+/// [`Planned`](MigrationTxState::Planned), or a planned row to any other state) leaves it
+/// unchanged: building a planned transaction replaces the migration rather than updating a row.
 fn set_transaction_state(
     stored: &mut MigrationState,
     id: MigrationTransferId,
@@ -248,18 +275,19 @@ fn set_transaction_state(
                 MigrationTransaction::from_parts(
                     t.id(),
                     t.kind(),
-                    t.pczt().clone(),
+                    t.built().cloned(),
                     t.depends_on().clone(),
                     t.scheduled_height(),
                     t.expiry_height(),
                     t.anchor_boundary(),
-                    t.txid(),
                     state,
                     t.lock_owner(),
                     t.unsatisfiable(),
                     t.spend_nullifiers().clone(),
                     t.broadcast_failure_at(),
+                    t.orchard_change(),
                 )
+                .unwrap_or_else(|_| t.clone())
             } else {
                 t.clone()
             }
@@ -327,7 +355,9 @@ impl MockBackend {
 impl MigrationBackend for MockBackend {
     type Error = core::convert::Infallible;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+    type Crossing = OrchardToIronwood;
+
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
         Ok(self.notes.clone())
     }
 
@@ -342,6 +372,8 @@ impl MigrationBackend for MockBackend {
 
 impl PoolMigrationRead for MockBackend {
     type Error = core::convert::Infallible;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         // Pending-only, per the trait contract: a terminal state is history.
@@ -417,6 +449,8 @@ pub struct CommitMock {
     pub wallet_notes: Vec<Note>,
     /// The account's Orchard full viewing key.
     pub fvk: FullViewingKey,
+    /// The account's unified full viewing key, holding [`Self::fvk`] as its only component.
+    pub ufvk: UnifiedFullViewingKey,
     /// The account's Orchard spend-authorizing key. The mock does NOT sign with it: the engine
     /// takes the spend authority as an argument to the calls that sign, so a test passes this to
     /// `commit_preparation` / `rebuild_expired_transfer` (and uses it to play the external signer)
@@ -455,6 +489,7 @@ impl CommitMock {
             .collect();
         CommitMock {
             wallet_notes,
+            ufvk: orchard_ufvk(&fvk),
             fvk,
             ask: SpendAuthorizingKey::from(&sk),
             account_derivation: Some(account_derivation(seed)),
@@ -485,7 +520,9 @@ impl CommitMock {
 impl MigrationBackend for CommitMock {
     type Error = core::convert::Infallible;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+    type Crossing = OrchardToIronwood;
+
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
         Ok(self
             .wallet_notes
             .iter()
@@ -504,6 +541,8 @@ impl MigrationBackend for CommitMock {
 
 impl PoolMigrationRead for CommitMock {
     type Error = core::convert::Infallible;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         // Pending-only, per the trait contract: a terminal state is history.
@@ -565,10 +604,8 @@ impl PoolMigrationWrite for CommitMock {
 }
 
 impl MigrationCrypto for CommitMock {
-    type Error = core::convert::Infallible;
-
-    fn orchard_fvk(&self) -> Option<&FullViewingKey> {
-        Some(&self.fvk)
+    fn ufvk(&self) -> &UnifiedFullViewingKey {
+        &self.ufvk
     }
 
     fn account_derivation(&self) -> Result<Option<AccountDerivation>, Self::Error> {

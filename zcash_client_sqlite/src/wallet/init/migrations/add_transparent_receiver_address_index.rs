@@ -30,10 +30,12 @@ use super::standalone_p2sh;
 use crate::wallet::{encoding::KeyScope, init::WalletMigrationError};
 #[cfg(feature = "transparent-inputs")]
 use {
-    transparent::keys::{IncomingViewingKey as _, NonHardenedChildIndex},
     zcash_keys::{
         encoding::AddressCodec as _,
-        keys::{UnifiedFullViewingKey, UnifiedIncomingViewingKey},
+        keys::{
+            UnifiedFullViewingKey, UnifiedIncomingViewingKey,
+            transparent::{IncomingViewingKey as _, NonHardenedChildIndex},
+        },
     },
 };
 
@@ -129,8 +131,8 @@ fn record_derives_receiver<P: consensus::Parameters>(
             .and_then(|apk| apk.derive_ephemeral_ivk().ok())
             .and_then(|ivk| ivk.derive_ephemeral_address(idx).ok()),
         // A `Foreign` record has no derivation relationship to its account, so it cannot be
-        // verified.
-        KeyScope::Foreign => None,
+        // verified. No `PqExternal` record exists when this migration runs.
+        KeyScope::Foreign | KeyScope::PqExternal => None,
     };
 
     derived.is_some_and(|d| d.encode(params) == addr)
@@ -333,9 +335,9 @@ mod tests {
 
     use super::{DEPENDENCIES, MIGRATION_ID};
     #[cfg(feature = "transparent-inputs")]
-    use {
-        transparent::keys::{IncomingViewingKey as _, NonHardenedChildIndex},
-        zcash_keys::encoding::AddressCodec as _,
+    use zcash_keys::{
+        encoding::AddressCodec as _,
+        keys::transparent::{IncomingViewingKey as _, NonHardenedChildIndex},
     };
 
     #[test]

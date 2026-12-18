@@ -19,6 +19,7 @@ use zcash_pool_migration::engine::{
     MigrationState, MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
     PoolMigrationWrite,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
@@ -149,13 +150,8 @@ pub(crate) fn account_index_sql() -> String {
     store::create_account_index_sql(&TABLES)
 }
 
-/// The Orchard -> Ironwood transactions-table DDL, from the store's one generator, for the
+/// The due-transactions index DDL, from the store's one generator, for the
 /// `orchard_ironwood_migration_txid_blob` schema migration's table rebuild.
-pub(crate) fn transactions_table_sql() -> String {
-    store::create_transactions_sql(&TABLES)
-}
-
-/// The due-transactions index DDL, from the store's one generator, recreated by the same rebuild.
 pub(crate) fn tx_due_index_sql() -> String {
     store::create_tx_due_index_sql(&TABLES)
 }
@@ -349,6 +345,8 @@ where
 impl<C: Borrow<Connection>, P, CL> PoolMigrationRead for PoolMigrations<C, P, CL> {
     type Error = Error;
 
+    type Crossing = OrchardToIronwood;
+
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         self.store.get_migration()
     }
@@ -491,7 +489,8 @@ where
         // Finalize the spend authorizations and extract the transaction. Extraction re-verifies
         // the proofs and signatures it assembles, so a PCZT that would not survive broadcast is
         // rejected here rather than recorded.
-        let pczt = ::pczt::Pczt::parse(row.pczt())
+        // A proved row is built (the store's read path admits no other), so it has a PCZT.
+        let pczt = ::pczt::Pczt::parse(row.pczt().ok_or(Error::NotProved(proved))?)
             .map_err(|e| Error::Finalize(FinalizeError::Parse(e)))?;
         let finalized = ::pczt::roles::spend_finalizer::SpendFinalizer::new(pczt)
             .finalize_spends()
@@ -669,13 +668,9 @@ mod retention_follows_the_committed_migration {
     #[test]
     fn misconfigured_reopen_keeps_retaining_the_committed_grid() {
         let activation = zcash_protocol::consensus::BlockHeight::from_u32(100_000);
-        let network = zcash_protocol::local_consensus::LocalNetwork {
-            nu6: Some(activation),
-            nu6_1: Some(activation),
-            nu6_2: Some(activation),
-            nu6_3: Some(activation),
-            ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-        };
+        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(zcash_protocol::consensus::NetworkUpgrade::Nu6_3, activation)
+            .expect("the activation heights are in activation order");
 
         // The wallet is left at the ZIP 318 default: this stands for an application that
         // configured a short grid when it committed, then reopened without reapplying it.
@@ -800,8 +795,9 @@ mod check_step_satisfiability {
     use zcash_client_backend::data_api::{Account as _, WalletRead};
     use zcash_pool_migration::denomination::DenominationPlan;
     use zcash_pool_migration::engine::{
-        MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
-        MigrationTxKind, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
+        BuiltTransaction, MigrationState, MigrationStatus, MigrationTransaction,
+        MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
+        PoolMigrationWrite,
     };
     use zcash_pool_migration::preparation::PreparationPlan;
     use zcash_pool_migration::satisfiability::{
@@ -968,18 +964,22 @@ mod check_step_satisfiability {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0xAB],
+            Some(BuiltTransaction::from_parts(
+                vec![0xAB],
+                TxId::from_bytes([0; 32]),
+            )),
             Vec::new(),
             BlockHeight::from_u32(0),
             BlockHeight::from_u32(expiry),
             None,
-            TxId::from_bytes([0; 32]),
             MigrationTxState::Signed,
             None,
             None,
             cache(nfs),
             None,
+            None,
         )
+        .expect("the artifact matches the state")
     }
 
     /// A transfer recorded MINED at `height` with an EMPTY real-spend nullifier cache: the shape
@@ -994,12 +994,14 @@ mod check_step_satisfiability {
         MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![0xAB],
+            Some(BuiltTransaction::from_parts(
+                vec![0xAB],
+                TxId::from_bytes([9; 32]),
+            )),
             Vec::new(),
             BlockHeight::from_u32(0),
             BlockHeight::from_u32(0),
             None,
-            TxId::from_bytes([9; 32]),
             MigrationTxState::Mined {
                 txid: TxId::from_bytes([9; 32]),
                 height,
@@ -1008,7 +1010,9 @@ mod check_step_satisfiability {
             None,
             Vec::new(),
             None,
+            None,
         )
+        .expect("the artifact matches the state")
     }
 
     /// A PCZT whose Orchard bundle carries `anchor` as its installed anchor, serialized as the
@@ -1049,27 +1053,29 @@ mod check_step_satisfiability {
         nfs: Vec<Nullifier>,
         anchor: Anchor,
     ) -> MigrationTransaction {
+        // The row's id is the one its lifecycle state carries, where the state has one: the store
+        // keeps a single txid column, so a fixture stating two different ones would describe a row
+        // it cannot represent.
+        let txid = match state {
+            MigrationTxState::Broadcast { txid } | MigrationTxState::Mined { txid, .. } => txid,
+            _ => TxId::from_bytes([0; 32]),
+        };
         MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             kind,
-            pczt_anchored_at(anchor),
+            Some(BuiltTransaction::from_parts(pczt_anchored_at(anchor), txid)),
             Vec::new(),
             BlockHeight::from_u32(0),
             BlockHeight::from_u32(0),
             boundary,
-            // The row's id is the one its lifecycle state carries, where the state has one: the
-            // store keeps a single txid column, so a fixture stating two different ones would
-            // describe a row it cannot represent.
-            match state {
-                MigrationTxState::Broadcast { txid } | MigrationTxState::Mined { txid, .. } => txid,
-                _ => TxId::from_bytes([0; 32]),
-            },
             state,
             None,
             None,
             cache(nfs),
             None,
+            None,
         )
+        .expect("the transaction is built")
     }
 
     /// A pre-signed transfer that has been BROADCAST and not yet mined, proven against `boundary`
@@ -1787,6 +1793,7 @@ mod check_step_satisfiability {
 #[cfg(all(test, feature = "orchard"))]
 mod mined_height {
     use rusqlite::named_params;
+    use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 
     use core::convert::Infallible;
 
@@ -1814,6 +1821,8 @@ mod mined_height {
 
     impl PoolMigrationRead for NoStore {
         type Error = Infallible;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             panic!("the mining comparison reads no migration")
@@ -2081,8 +2090,9 @@ mod truncation_follows_the_wallet {
     use zcash_client_backend::data_api::{Account as _, WalletRead, WalletWrite};
     use zcash_pool_migration::denomination::DenominationPlan;
     use zcash_pool_migration::engine::{
-        MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
-        MigrationTxKind, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
+        BuiltTransaction, MigrationState, MigrationStatus, MigrationTransaction,
+        MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
+        PoolMigrationWrite,
     };
     use zcash_pool_migration::preparation::PreparationPlan;
     use zcash_pool_migration::satisfiability::{ReplanThreshold, UnsatisfiableKind};
@@ -2110,27 +2120,29 @@ mod truncation_follows_the_wallet {
         state: MigrationTxState,
         unsatisfiable_at: Option<BlockHeight>,
     ) -> MigrationTransaction {
+        // One txid per row: where the lifecycle state carries one, that IS the row's.
+        let txid = match state {
+            MigrationTxState::Broadcast { txid } | MigrationTxState::Mined { txid, .. } => txid,
+            _ => TxId::from_bytes([id as u8; 32]),
+        };
         MigrationTransaction::from_parts(
             MigrationTransferId::new(id),
             MigrationTxKind::Transfer {
                 crossing: id as usize,
             },
-            vec![0xAB],
+            Some(BuiltTransaction::from_parts(vec![0xAB], txid)),
             Vec::new(),
             BlockHeight::from_u32(0),
             BlockHeight::from_u32(0),
             None,
-            // One txid per row: where the lifecycle state carries one, that IS the row's.
-            match state {
-                MigrationTxState::Broadcast { txid } | MigrationTxState::Mined { txid, .. } => txid,
-                _ => TxId::from_bytes([id as u8; 32]),
-            },
             state,
             None,
             unsatisfiable_at.map(|at| (at, UnsatisfiableKind::InputsSpent)),
             vec![[id as u8; 32]],
             None,
+            None,
         )
+        .expect("the transaction is built")
     }
 
     /// A migration in `status` carrying `transactions`.
@@ -2327,9 +2339,9 @@ mod tests {
     use zcash_pool_migration::{
         denomination::DenominationPlan,
         engine::{
-            MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
-            MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
-            PoolMigrationWrite,
+            BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus,
+            MigrationTransaction, MigrationTransferId, MigrationTxKind, MigrationTxState,
+            PoolMigrationRead, PoolMigrationWrite,
         },
         preparation::PreparationPlan,
         satisfiability::{
@@ -2520,21 +2532,24 @@ mod tests {
             )
             .expect("a consistent stored plan reconstructs"),
             PreparationPlan::from_parts(Vec::new(), Vec::new()),
-            vec![MigrationTransaction::from_parts(
-                MigrationTransferId::new(0),
-                MigrationTxKind::Transfer { crossing: 0 },
-                vec![0xAB; 4],
-                Vec::new(),
-                BlockHeight::from_u32(10),
-                BlockHeight::from_u32(0),
-                None,
-                txid,
-                tx_state,
-                None,
-                None,
-                vec![[9; 32]],
-                None,
-            )],
+            vec![
+                MigrationTransaction::from_parts(
+                    MigrationTransferId::new(0),
+                    MigrationTxKind::Transfer { crossing: 0 },
+                    Some(BuiltTransaction::from_parts(vec![0xAB; 4], txid)),
+                    Vec::new(),
+                    BlockHeight::from_u32(10),
+                    BlockHeight::from_u32(0),
+                    None,
+                    tx_state,
+                    None,
+                    None,
+                    vec![[9; 32]],
+                    None,
+                    None,
+                )
+                .expect("the artifact matches the state"),
+            ],
             AnchorBucketInterval::ZIP_318,
             ReplanThreshold::DEFAULT,
         )
@@ -2722,50 +2737,63 @@ mod tests {
         txs[0] = MigrationTransaction::from_parts(
             txs[0].id(),
             txs[0].kind(),
-            txs[0].pczt().to_vec(),
+            txs[0].built().cloned(),
             txs[0].depends_on().to_vec(),
             txs[0].scheduled_height(),
             txs[0].expiry_height(),
             txs[0].anchor_boundary(),
-            txs[0].txid(),
             MigrationTxState::Proved,
             Some(MigrationLockOwner::from_bytes(owner)),
             None,
             txs[0].spend_nullifiers().to_vec(),
             None,
+            None,
+        )
+        .expect("the artifact matches the state");
+        txs.push(
+            MigrationTransaction::from_parts(
+                MigrationTransferId::new(1),
+                MigrationTxKind::Preparation { layer: 0, index: 0 },
+                Some(BuiltTransaction::from_parts(
+                    vec![1],
+                    TxId::from_bytes([0xB0; 32]),
+                )),
+                Vec::new(),
+                BlockHeight::from_u32(5),
+                BlockHeight::from_u32(0),
+                None,
+                MigrationTxState::Broadcast {
+                    txid: TxId::from_bytes([0xB0; 32]),
+                },
+                None,
+                None,
+                Vec::new(),
+                None,
+                None,
+            )
+            .expect("the artifact matches the state"),
         );
-        txs.push(MigrationTransaction::from_parts(
-            MigrationTransferId::new(1),
-            MigrationTxKind::Preparation { layer: 0, index: 0 },
-            vec![1],
-            Vec::new(),
-            BlockHeight::from_u32(5),
-            BlockHeight::from_u32(0),
-            None,
-            TxId::from_bytes([0xB0; 32]),
-            MigrationTxState::Broadcast {
-                txid: TxId::from_bytes([0xB0; 32]),
-            },
-            None,
-            None,
-            Vec::new(),
-            None,
-        ));
-        txs.push(MigrationTransaction::from_parts(
-            MigrationTransferId::new(2),
-            MigrationTxKind::Preparation { layer: 0, index: 1 },
-            vec![2],
-            Vec::new(),
-            BlockHeight::from_u32(5),
-            BlockHeight::from_u32(0),
-            None,
-            TxId::from_bytes([0xC0; 32]),
-            mined_state,
-            None,
-            None,
-            Vec::new(),
-            None,
-        ));
+        txs.push(
+            MigrationTransaction::from_parts(
+                MigrationTransferId::new(2),
+                MigrationTxKind::Preparation { layer: 0, index: 1 },
+                Some(BuiltTransaction::from_parts(
+                    vec![2],
+                    TxId::from_bytes([0xC0; 32]),
+                )),
+                Vec::new(),
+                BlockHeight::from_u32(5),
+                BlockHeight::from_u32(0),
+                None,
+                mined_state,
+                None,
+                None,
+                Vec::new(),
+                None,
+                None,
+            )
+            .expect("the artifact matches the state"),
+        );
         proved = MigrationState::from_parts(
             MigrationStatus::InProgress,
             proved.denominations().clone(),
@@ -2870,18 +2898,19 @@ mod tests {
         txs[0] = MigrationTransaction::from_parts(
             txs[0].id(),
             txs[0].kind(),
-            txs[0].pczt().to_vec(),
+            txs[0].built().cloned(),
             txs[0].depends_on().to_vec(),
             txs[0].scheduled_height(),
             txs[0].expiry_height(),
             txs[0].anchor_boundary(),
-            txs[0].txid(),
             MigrationTxState::Proved,
             Some(MigrationLockOwner::from_bytes(owner)),
             None,
             txs[0].spend_nullifiers().to_vec(),
             None,
-        );
+            None,
+        )
+        .expect("the artifact matches the state");
         let failed =
             migration_with_transfer(MigrationStatus::Failed, 40_000, MigrationTxState::Proved);
         let failed = MigrationState::from_parts(
@@ -2939,18 +2968,19 @@ mod tests {
         txs[0] = MigrationTransaction::from_parts(
             txs[0].id(),
             txs[0].kind(),
-            txs[0].pczt().to_vec(),
+            txs[0].built().cloned(),
             txs[0].depends_on().to_vec(),
             txs[0].scheduled_height(),
             txs[0].expiry_height(),
             txs[0].anchor_boundary(),
-            txs[0].txid(),
             MigrationTxState::Proved,
             Some(MigrationLockOwner::from_bytes(owner)),
             None,
             txs[0].spend_nullifiers().to_vec(),
             None,
-        );
+            None,
+        )
+        .expect("the artifact matches the state");
         let mut live = MigrationState::from_parts(
             MigrationStatus::InProgress,
             live.denominations().clone(),
@@ -3095,33 +3125,41 @@ mod tests {
         let locked = MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Preparation { layer: 0, index: 0 },
-            vec![1, 2, 3],
+            Some(BuiltTransaction::from_parts(
+                vec![1, 2, 3],
+                TxId::from_bytes([0; 32]),
+            )),
             depends_on.clone(),
             BlockHeight::from_u32(100),
             BlockHeight::from_u32(200),
             anchor_boundary,
-            TxId::from_bytes([0; 32]),
             MigrationTxState::Signed,
             Some(owner),
             unsatisfiable,
             spend_nullifiers.clone(),
             broadcast_failure_at,
-        );
+            None,
+        )
+        .expect("the artifact matches the state");
         let unlocked = MigrationTransaction::from_parts(
             MigrationTransferId::new(1),
             MigrationTxKind::Transfer { crossing: 0 },
-            vec![4, 5, 6],
+            Some(BuiltTransaction::from_parts(
+                vec![4, 5, 6],
+                TxId::from_bytes([1; 32]),
+            )),
             depends_on,
             BlockHeight::from_u32(100),
             BlockHeight::from_u32(200),
             anchor_boundary,
-            TxId::from_bytes([1; 32]),
             MigrationTxState::Signed,
             None,
             unsatisfiable,
             spend_nullifiers,
             broadcast_failure_at,
-        );
+            None,
+        )
+        .expect("the artifact matches the state");
         let state = MigrationState::from_parts(
             MigrationStatus::Committed,
             denominations,
@@ -3183,18 +3221,22 @@ mod tests {
             MigrationTransaction::from_parts(
                 MigrationTransferId::new(id),
                 MigrationTxKind::Transfer { crossing },
-                vec![id as u8],
+                Some(BuiltTransaction::from_parts(
+                    vec![id as u8],
+                    TxId::from_bytes([0; 32]),
+                )),
                 Vec::new(),
                 BlockHeight::from_u32(100),
                 BlockHeight::from_u32(200),
                 None,
-                TxId::from_bytes([0; 32]),
                 MigrationTxState::Signed,
                 lock_owner,
                 None,
                 Vec::new(),
                 None,
+                None,
             )
+            .expect("the artifact matches the state")
         };
 
         let state = MigrationState::from_parts(
@@ -3274,21 +3316,27 @@ mod tests {
             MigrationStatus::Committed,
             denominations,
             PreparationPlan::from_parts(Vec::new(), Vec::new()),
-            vec![MigrationTransaction::from_parts(
-                MigrationTransferId::new(0),
-                MigrationTxKind::Transfer { crossing: 0 },
-                vec![1, 2, 3],
-                Vec::new(),
-                BlockHeight::from_u32(100),
-                BlockHeight::from_u32(200),
-                None,
-                TxId::from_bytes([0; 32]),
-                MigrationTxState::Signed,
-                None,
-                None,
-                vec![[7u8; 32]],
-                None,
-            )],
+            vec![
+                MigrationTransaction::from_parts(
+                    MigrationTransferId::new(0),
+                    MigrationTxKind::Transfer { crossing: 0 },
+                    Some(BuiltTransaction::from_parts(
+                        vec![1, 2, 3],
+                        TxId::from_bytes([0; 32]),
+                    )),
+                    Vec::new(),
+                    BlockHeight::from_u32(100),
+                    BlockHeight::from_u32(200),
+                    None,
+                    MigrationTxState::Signed,
+                    None,
+                    None,
+                    vec![[7u8; 32]],
+                    None,
+                    None,
+                )
+                .expect("the artifact matches the state"),
+            ],
             AnchorBucketInterval::ZIP_318,
             ReplanThreshold::DEFAULT,
         )
@@ -3368,18 +3416,22 @@ mod tests {
                 MigrationTxKind::Transfer {
                     crossing: id as usize,
                 },
-                vec![1, 2, 3],
+                Some(BuiltTransaction::from_parts(
+                    vec![1, 2, 3],
+                    TxId::from_bytes([0; 32]),
+                )),
                 depends_on,
                 BlockHeight::from_u32(100),
                 BlockHeight::from_u32(0),
                 None,
-                TxId::from_bytes([0; 32]),
                 MigrationTxState::Signed,
                 None,
                 None,
                 vec![[id as u8; 32]],
                 None,
+                None,
             )
+            .expect("the artifact matches the state")
         };
         let mut state = MigrationState::from_parts(
             MigrationStatus::Committed,
@@ -3673,6 +3725,36 @@ mod tests {
             assert_put_replaces(&mut fresh_store(), &first, &second);
         }
 
+        /// An error returned from the closure `replace_migration_with` runs inside its transaction
+        /// rolls the whole replacement back: the previously stored migration reads back unchanged,
+        /// `orchard_change` included, and no row of the replacement survives.
+        #[test]
+        fn replace_migration_with_rolls_back_on_error(
+            first in arb_migration_state(),
+            second in arb_migration_state(),
+        ) {
+            // A terminal state is retained as history rather than read back as the account's
+            // migration, so only a pending `first` can be compared against.
+            prop_assume!(!first.is_terminal());
+            let mut s = fresh_store();
+            s.replace_migration(&first).expect("write first");
+            let result = s
+                .store
+                .replace_migration_with(&second, |_| Err(Error::Corrupt("injected")));
+            prop_assert!(matches!(result, Err(Error::Corrupt("injected"))));
+            prop_assert_eq!(s.get_migration().expect("read"), Some(first.clone()));
+            let rows: i64 = s
+                .store
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM orchard_ironwood_migration_transactions",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count");
+            prop_assert_eq!(rows, first.transactions().len() as i64);
+        }
+
         /// Updating a stored transaction's lifecycle state persists (the shared update property),
         /// exercised across every state variant, including the `Mined` and `Broadcast` payloads.
         #[test]
@@ -3807,6 +3889,8 @@ mod tests {
             // pending-migration operation, which is all this scoping property is about.
             prop_assume!(!state.is_terminal());
             let id = first_transaction_id(&state).expect("non-empty by the assumption above");
+            // A lifecycle update never changes whether a row is built.
+            prop_assume!(new.is_built() == state.transactions()[0].state().is_built());
 
             let mut conn = fresh_conn();
             let account_a = insert_account(&conn);

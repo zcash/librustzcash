@@ -15,6 +15,11 @@ of the following:
 This library contains APIs that collectively implement a Zcash light client in
 an SQLite database.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

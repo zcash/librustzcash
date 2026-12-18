@@ -17,8 +17,11 @@ pub struct Redactor {
 
 impl Redactor {
     /// Instantiates the Redactor role with the given PCZT.
-    pub fn new(pczt: Pczt) -> Self {
-        Self { pczt }
+    ///
+    /// Returns an error for repeated transparent outpoints or invalid modification flags.
+    pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
+        pczt.validate()?;
+        Ok(Self { pczt })
     }
 
     /// Redacts the global transaction details with the given closure.
@@ -27,6 +30,21 @@ impl Redactor {
         F: FnOnce(GlobalRedactor<'_>),
     {
         f(GlobalRedactor(&mut self.pczt.global));
+        self
+    }
+
+    /// Removes the request for post-quantum public keys, and keeps the answers.
+    #[cfg(feature = "pq-key-request")]
+    pub fn redact_pq_key_request(mut self) -> Self {
+        crate::pq_key_request::redact_request(&mut self.pczt.global);
+        self
+    }
+
+    /// Removes every answer to the request for post-quantum public keys, and keeps the
+    /// request.
+    #[cfg(feature = "pq-key-request")]
+    pub fn redact_pq_key_responses(mut self) -> Self {
+        crate::pq_key_request::redact_responses(&mut self.pczt.global);
         self
     }
 
