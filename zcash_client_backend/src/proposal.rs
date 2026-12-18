@@ -210,6 +210,12 @@ pub enum ProposalError {
     /// A payment to a post-quantum P2SH receiver requires a version 7 transaction, and the
     /// explicitly-requested transaction version is a different one.
     PqReceiverRequiresV7(TxVersion),
+    /// The transaction request removes a nonzero amount from circulation under [ZIP 233], which
+    /// requires a version 7 transaction, and the transaction would be another version: either
+    /// that version was explicitly requested, or version 7 is not valid at the target height.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
+    Zip233RequiresV7(TxVersion),
     /// A payment to a post-quantum P2SH receiver is below the relay dust threshold of
     /// [ZIP 273], and the change strategy's dust output policy rejects dust.
     ///
@@ -463,6 +469,10 @@ impl Display for ProposalError {
             ProposalError::PqReceiverRequiresV7(version) => write!(
                 f,
                 "A payment to a post-quantum P2SH receiver requires a version 7 transaction, but version {version:?} was requested."
+            ),
+            ProposalError::Zip233RequiresV7(version) => write!(
+                f,
+                "Removing value from circulation under ZIP 233 requires a version 7 transaction, but the transaction would be version {version:?}."
             ),
             ProposalError::PqPaymentBelowDustThreshold {
                 payment_index,
@@ -930,7 +940,7 @@ impl<NoteRef> Step<NoteRef> {
     ///
     /// Parameters:
     /// * `transaction_request`: The ZIP 321 transaction request describing the payments
-    ///   to be made.
+    ///   to be made, and the ZIP 233 amount to be removed from circulation.
     /// * `payment_pools`: A map from payment index to pool type. The set of payment indices
     ///   provided here must exactly match the set of payment indices in the [`TransactionRequest`],
     ///   and the selected pool for an index must correspond to a valid receiver of the
@@ -1040,12 +1050,18 @@ impl<NoteRef> Step<NoteRef> {
             .total()
             .map_err(|_| ProposalError::RequestTotalInvalid)?
             .expect("all payments previously checked to have amount values");
-        let output_total = (request_total + balance.total()).ok_or(ProposalError::Overflow)?;
+        // The ZIP 233 amount leaves the transaction without an output, so the inputs cover it
+        // in addition to the payments, the change, and the fee.
+        let zip233_amount = transaction_request.zip233_amount();
+        let output_total = (request_total + zip233_amount)
+            .and_then(|total| total + balance.total())
+            .ok_or(ProposalError::Overflow)?;
 
         if is_shielding
             && (transparent_input_total == Zatoshis::ZERO
                 || shielded_input_total > Zatoshis::ZERO
-                || request_total > Zatoshis::ZERO)
+                || request_total > Zatoshis::ZERO
+                || zip233_amount > Zatoshis::ZERO)
         {
             return Err(ProposalError::ShieldingInvalid);
         }
@@ -1305,6 +1321,8 @@ impl<NoteRef> Step<NoteRef> {
     /// - no Ironwood change, leaving a single Ironwood output;
     /// - that output's value is a canonical denomination under `params`;
     /// - the step's anchor lies on `params`' anchor bucket grid;
+    /// - the step removes nothing from circulation under ZIP 233, which no migration transfer
+    ///   does;
     /// - the fee equals `canonical_fee`, which the caller obtains from
     ///   [`fees::canonical_crossing_fee`] for the consensus parameters and target height the
     ///   transaction will actually be built against.
@@ -1340,6 +1358,9 @@ impl<NoteRef> Step<NoteRef> {
             && self
                 .anchor_height()
                 .is_some_and(|anchor| params.anchor_grid().is_boundary(anchor))
+            // A nonzero ZIP 233 amount is public, and requires a version 7 transaction. Either
+            // one distinguishes the transaction from every migration transfer.
+            && self.transaction_request().zip233_amount().is_zero()
             // ZIP 318 forbids a non-standard fee, which would partition the anonymity set as
             // surely as a non-standard shape. A `ChangeStrategy` may be built on any fee rule,
             // including a fixed non-standard one, so a structurally perfect crossing can still
@@ -2416,6 +2437,22 @@ mod tests {
         assert!(!step.is_canonical_crossing(&zip318(), canonical_fee()));
     }
 
+    /// A step that removes a ZIP 233 amount is not a canonical crossing, however canonical the
+    /// rest of its shape: the amount is public, and no migration transfer removes one.
+    #[test]
+    fn zip233_amount_is_not_a_canonical_crossing() {
+        /// The smallest nonzero ZIP 233 amount.
+        const SMALLEST_ZIP233_AMOUNT: Zatoshis = Zatoshis::const_from_u64(1);
+        let mut step = ironwood_payment_step(COIN, vec![]);
+        assert!(step.is_canonical_crossing(&zip318(), canonical_fee()));
+
+        step.transaction_request = step
+            .transaction_request
+            .clone()
+            .with_zip233_amount(SMALLEST_ZIP233_AMOUNT);
+        assert!(!step.is_canonical_crossing(&zip318(), canonical_fee()));
+    }
+
     /// Overridden ZIP 318 parameters narrow which crossings are canonical, and the padding follows.
     #[test]
     fn canonical_crossing_respects_overridden_parameters() {
@@ -2541,6 +2578,63 @@ mod tests {
             ),
             Ok(_)
         );
+    }
+
+    /// The largest change value, fee, and ZIP 233 amount of a step in
+    /// `step_inputs_cover_the_zip233_amount`. Their sum is a valid amount.
+    const MAX_STEP_PART: u64 = 1_000_000;
+
+    proptest! {
+        /// The inputs of a step cover the ZIP 233 amount of its request in addition to the
+        /// change and the fee.
+        #[test]
+        fn step_inputs_cover_the_zip233_amount(
+            change in 1..=MAX_STEP_PART,
+            fee in 0..=MAX_STEP_PART,
+            zip233_amount in 1..=MAX_STEP_PART,
+        ) {
+            let exp_zip233_amount = Zatoshis::const_from_u64(zip233_amount);
+            let exp_uncovered_input_total = Zatoshis::const_from_u64(change + fee);
+            let exp_output_total = Zatoshis::const_from_u64(change + fee + zip233_amount);
+            let step_with_input = |input_value: u64| {
+                let request = TransactionRequest::empty().with_zip233_amount(exp_zip233_amount);
+                let notes = orchard_and_ironwood_notes((1, input_value), (0, 0));
+                let balance = TransactionBalance::new(
+                    vec![shielded_change(ShieldedPool::Orchard, change)],
+                    Zatoshis::const_from_u64(fee),
+                )
+                .unwrap();
+                Step::from_parts(
+                    &[],
+                    request,
+                    BTreeMap::new(),
+                    vec![],
+                    shielded_inputs_for(notes),
+                    Some(BlockHeight::from_u32(100)),
+                    vec![],
+                    balance,
+                    false,
+                    false,
+                )
+            };
+
+            let covered = step_with_input(change + fee + zip233_amount);
+            let uncovered = step_with_input(change + fee);
+
+            let covered_keeps_amount = matches!(
+                covered,
+                Ok(step) if step.transaction_request().zip233_amount() == exp_zip233_amount
+            );
+            let uncovered_is_unbalanced = matches!(
+                uncovered,
+                Err(ProposalError::BalanceError {
+                    input_total,
+                    output_total,
+                }) if input_total == exp_uncovered_input_total && output_total == exp_output_total
+            );
+            prop_assert!(covered_keeps_amount);
+            prop_assert!(uncovered_is_unbalanced);
+        }
     }
 
     /// A proposal whose estimated serialized size exceeds the maximum a Zcash block may

@@ -284,10 +284,22 @@ pub trait InputSelector {
     /// is `None`, the implementation may record on the proposal a version that its outputs
     /// require (see [`Proposal::proposed_version`]).
     ///
+    /// The proposal must fund the [ZIP 233] amount of `transaction_request`
+    /// ([`TransactionRequest::zip233_amount`]) in addition to its payments. A nonzero amount
+    /// requires a version 7 transaction: the implementation must return
+    /// [`ProposalError::Zip233RequiresV7`] if `proposed_version` is another version, or if
+    /// `proposed_version` is `None` and version 7 is not valid at `target_height`. A
+    /// `proposed_version` of version 7 that is not valid at `target_height` gets
+    /// [`ProposalError::IncompatibleTxVersion`], as for a request without the amount. In a
+    /// [ZIP 320] pair of transactions, the first transaction removes the amount.
+    ///
     /// `max_transaction_size` bounds the serialized size of each proposed transaction, as
     /// [`Proposal::check_transaction_size`] applies it. An implementation selects inputs within
     /// the bound, and returns [`ProposalError::TransactionTooLarge`] if no selection within it
     /// pays the request.
+    ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
+    /// [ZIP 320]: https://zips.z.cash/zip-0320
     #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
     fn propose_transaction<ParamsT, ChangeT>(
@@ -975,7 +987,8 @@ impl<DbT> GreedyInputSelector<DbT> {
         ChangeT: ChangeStrategy<MetaSource = DbT>,
     {
         let max_money = Zatoshis::const_from_u64(zcash_protocol::value::MAX_MONEY);
-        let mut total_opt: Option<Zatoshis> = Some(Zatoshis::ZERO);
+        // The inputs must cover the ZIP 233 amount as well as the payments.
+        let mut total_opt: Option<Zatoshis> = Some(transaction_request.zip233_amount());
         for payment in transaction_request.payments().values() {
             let Some(payment_amount) = payment.amount() else {
                 total_opt = None;
@@ -1242,8 +1255,25 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             }
         }
 
+        // A nonzero ZIP 233 amount can be carried only by a version 7 transaction.
+        let zip233_amount = transaction_request.zip233_amount();
+        let removes_zip233 = zip233_amount.is_positive();
+        if removes_zip233 {
+            match proposed_version {
+                Some(v) if v != TxVersion::V7 => {
+                    return Err(ProposalError::Zip233RequiresV7(v).into());
+                }
+                None if !pq_supported => {
+                    let suggested_version =
+                        TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
+                    return Err(ProposalError::Zip233RequiresV7(suggested_version).into());
+                }
+                _ => {}
+            }
+        }
+
         let base_tx_version = proposed_version
-            .or(pays_pq_receiver.then_some(TxVersion::V7))
+            .or((pays_pq_receiver || removes_zip233).then_some(TxVersion::V7))
             .unwrap_or_else(|| {
                 TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
             });
@@ -1691,7 +1721,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 &orchard_view,
                 #[cfg(feature = "orchard")]
                 &ironwood_view,
-                Zatoshis::ZERO,
+                zip233_amount,
                 ephemeral_output_value.map(EphemeralBalance::Output),
                 &wallet_meta,
             );
@@ -1736,7 +1766,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     )
                     .map(|proposal| {
                         proposal.with_proposed_version(
-                            proposed_version.or(uses_pq.then_some(TxVersion::V7)),
+                            proposed_version
+                                .or((uses_pq || removes_zip233).then_some(TxVersion::V7)),
                         )
                     })
                     .map_err(InputSelectorError::Proposal)?;
@@ -3173,7 +3204,9 @@ fn build_proposal<FeeRuleT: FeeRule + Clone, NoteRef>(
                 .map(|(k, v)| (*k, v.clone()))
                 .collect(),
         )
-        .expect("removing payments from a TransactionRequest preserves validity");
+        .expect("removing payments from a TransactionRequest preserves validity")
+        // The first transaction spends the wallet's funds, so it removes the ZIP 233 amount.
+        .with_zip233_amount(transaction_request.zip233_amount());
 
         let mut steps = vec![];
         let step0 = Step::from_parts(
@@ -6678,6 +6711,142 @@ mod greedy_selection_tests {
             assert!(propose_value(dust, DustAction::AllowDustChange).is_ok());
             assert!(propose_value(dust, DustAction::AddDustToFee).is_ok());
             assert!(propose_value(PQ_OUTPUT_DUST_THRESHOLD, DustAction::Reject).is_ok());
+        }
+    }
+
+    /// Requests that remove a ZIP 233 amount from circulation.
+    mod zip233 {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// The value of the Sapling note that funds each proposal.
+        const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+        /// The largest ZIP 233 amount of these tests. The note of [`NOTE_VALUE`] covers it, the
+        /// fee, and change above the dust threshold.
+        const MAX_ZIP233_AMOUNT: u64 = 900_000;
+
+        fn arb_zip233_amount() -> impl Strategy<Value = Zatoshis> {
+            (1..=MAX_ZIP233_AMOUNT).prop_map(Zatoshis::const_from_u64)
+        }
+
+        /// Proposes a transaction with no payment that removes `zip233_amount` from circulation,
+        /// from one Sapling note of [`NOTE_VALUE`], with a target height at the activation of
+        /// `upgrade`. Returns the proposal, or the reason that the proposal is invalid.
+        fn propose_removal(
+            zip233_amount: Zatoshis,
+            upgrade: NetworkUpgrade,
+            proposed_version: Option<TxVersion>,
+        ) -> Result<Proposal<Zip317FeeRule, u32>, ProposalError> {
+            let params = Network::TestNetwork;
+            let target_height = params
+                .activation_height(upgrade)
+                .expect("the upgrade activates on testnet");
+            let wallet = FixedNotes::new(&[(ShieldedPool::Sapling, SAPLING_NOTE_ID, NOTE_VALUE)])
+                .with_selection_limit(SELECTION_LIMIT);
+            let request = TransactionRequest::empty().with_zip233_amount(zip233_amount);
+            let zip318 = PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            );
+
+            GreedyInputSelector::new()
+                .propose_transaction(
+                    &params,
+                    &wallet,
+                    TargetHeight::from(target_height),
+                    target_height - 1,
+                    &zip318,
+                    ConfirmationsPolicy::default(),
+                    ACCOUNT,
+                    request,
+                    &standard_strategy(),
+                    &SpendPolicy::default(),
+                    proposed_version,
+                    MaxTransactionSize::default(),
+                )
+                .map_err(|e| match e {
+                    InputSelectorError::Proposal(e) => e,
+                    other => panic!("unexpected input selection error: {other:?}"),
+                })
+        }
+
+        proptest! {
+            /// A request with a ZIP 233 amount is proposed as a version 7 transaction. Its
+            /// inputs cover the amount in addition to the change and the fee.
+            #[test]
+            fn a_zip233_amount_is_proposed_at_v7(exp_zip233_amount in arb_zip233_amount()) {
+                let exp_change_and_fee = (NOTE_VALUE - exp_zip233_amount).unwrap();
+
+                let proposal =
+                    propose_removal(exp_zip233_amount, NetworkUpgrade::Nu8, None).unwrap();
+                let step = proposal.steps().first();
+
+                prop_assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
+                prop_assert_eq!(step.transaction_request().zip233_amount(), exp_zip233_amount);
+                prop_assert_eq!(step.balance().total(), exp_change_and_fee);
+            }
+
+            /// A proposal pinned to a version other than 7 is rejected for a ZIP 233 amount.
+            #[test]
+            fn a_version_other_than_v7_cannot_remove_a_zip233_amount(
+                zip233_amount in arb_zip233_amount(),
+            ) {
+                let exp_version = TxVersion::V6;
+
+                let result =
+                    propose_removal(zip233_amount, NetworkUpgrade::Nu8, Some(exp_version));
+
+                let is_rejected = matches!(
+                    result,
+                    Err(ProposalError::Zip233RequiresV7(v)) if v == exp_version
+                );
+                prop_assert!(is_rejected);
+            }
+
+            /// Before version 7 is valid, a ZIP 233 amount is rejected with the version that
+            /// the transaction would have.
+            #[test]
+            fn a_zip233_amount_cannot_be_removed_before_nu8(
+                zip233_amount in arb_zip233_amount(),
+            ) {
+                let params = Network::TestNetwork;
+                let nu7 = params
+                    .activation_height(NetworkUpgrade::Nu7)
+                    .expect("NU7 activates on testnet");
+                let exp_version = TxVersion::suggested_for_height(&params, nu7);
+
+                let result = propose_removal(zip233_amount, NetworkUpgrade::Nu7, None);
+
+                let is_rejected = matches!(
+                    result,
+                    Err(ProposalError::Zip233RequiresV7(v)) if v == exp_version
+                );
+                prop_assert!(is_rejected);
+            }
+
+            /// A proposal pinned to version 7 before version 7 is valid is rejected for its
+            /// version, as it is without a ZIP 233 amount.
+            #[test]
+            fn a_pinned_v7_before_nu8_is_an_incompatible_version(
+                zip233_amount in arb_zip233_amount(),
+            ) {
+                let params = Network::TestNetwork;
+                let nu7 = params
+                    .activation_height(NetworkUpgrade::Nu7)
+                    .expect("NU7 activates on testnet");
+                let exp_branch_id = consensus::BranchId::for_height(&params, nu7);
+
+                let result =
+                    propose_removal(zip233_amount, NetworkUpgrade::Nu7, Some(TxVersion::V7));
+
+                let is_rejected = matches!(
+                    result,
+                    Err(ProposalError::IncompatibleTxVersion(branch_id))
+                        if branch_id == exp_branch_id
+                );
+                prop_assert!(is_rejected);
+            }
         }
     }
 
