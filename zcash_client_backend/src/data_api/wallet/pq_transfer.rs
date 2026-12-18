@@ -16,11 +16,10 @@ use zcash_keys::{
 use zcash_primitives::transaction::{
     TxVersion,
     builder::BundlePadding,
-    coinbase::is_coinbase,
     fees::{FeeRule, transparent::InputView},
 };
 use zcash_protocol::{
-    PoolType, ShieldedPool, TxId,
+    PoolType, ShieldedPool,
     consensus::{BlockHeight, BranchId, Parameters},
     value::{BalanceError, Zatoshis},
     zip218,
@@ -706,12 +705,10 @@ where
         if matches!(utxo.recipient(), TransparentReceiver::PqP2sh(_)) {
             return Err(Error::ProposalNotSupported);
         }
-        if utxo.is_known_non_coinbase()
-            || wallet_db
-                .get_transaction(TxId::from_bytes(*utxo.outpoint().hash()))
-                .map_err(Error::DataSource)?
-                .is_some_and(|tx| !is_coinbase(&tx))
-        {
+        let known_non_coinbase = utxo
+            .funding_known_non_coinbase(wallet_db)
+            .map_err(Error::DataSource)?;
+        if known_non_coinbase {
             selected.push(utxo.redact_account_data());
         }
     }
