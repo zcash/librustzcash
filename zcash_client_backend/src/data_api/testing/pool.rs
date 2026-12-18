@@ -12248,6 +12248,76 @@ pub fn metadata_queries_exclude_unwanted_notes<T: ShieldedPoolTester, Dsf, TC>(
     );
 }
 
+pub fn metadata_queries_exclude_notes_mined_at_or_above_target_height<
+    T: ShieldedPoolTester,
+    Dsf,
+    TC,
+>(
+    ds_factory: Dsf,
+    cache: TC,
+) where
+    Dsf: DataStoreFactory,
+    <Dsf as DataStoreFactory>::AccountId: std::fmt::Debug,
+    TC: TestCache,
+{
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+
+    let note_values = (1..=10)
+        .map(|i| Zatoshis::const_from_u64(i * 100_0000))
+        .collect::<Vec<_>>();
+    let h0 = st
+        .add_notes_checking_balance(note_values.into_iter().map(Some))
+        .first_block_height()
+        .unwrap();
+
+    let account = st.test_account().cloned().unwrap();
+    let test_meta = |query, target_height: BlockHeight, expected_count, expected_value: u64| {
+        let metadata = st
+            .wallet()
+            .get_account_metadata(
+                account.id(),
+                &query,
+                TargetHeight::from(target_height),
+                &[],
+                LockFilter::Unfiltered,
+            )
+            .unwrap();
+
+        assert_eq!(
+            metadata.note_count(T::SHIELDED_PROTOCOL),
+            expected_count,
+            "{query:?} at target height {target_height}"
+        );
+        assert_eq!(
+            metadata.total_value(),
+            Some(Zatoshis::const_from_u64(expected_value)),
+            "{query:?} at target height {target_height}"
+        );
+    };
+
+    test_meta(
+        NoteFilter::ExceedsMinValue(Zatoshis::ZERO),
+        h0 + 10,
+        Some(10),
+        5500_0000,
+    );
+    test_meta(
+        NoteFilter::ExceedsMinValue(Zatoshis::ZERO),
+        h0 + 5,
+        Some(5),
+        1500_0000,
+    );
+    test_meta(NoteFilter::ExceedsMinValue(Zatoshis::ZERO), h0, Some(0), 0);
+    // The notes mined below h0 + 5 hold 1500_0000 ZAT, so the 10% threshold is 150_0000 ZAT and
+    // only the 200_0000 to 500_0000 ZAT notes exceed it.
+    test_meta(
+        NoteFilter::ExceedsBalancePercentage(BoundedU8::new_const(10)),
+        h0 + 5,
+        Some(4),
+        1400_0000,
+    );
+}
+
 #[cfg(feature = "pczt")]
 pub fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester, Dsf>(
     ds_factory: Dsf,

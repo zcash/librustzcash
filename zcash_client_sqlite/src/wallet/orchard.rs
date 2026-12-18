@@ -1438,6 +1438,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn metadata_queries_exclude_notes_mined_at_or_above_target_height() {
+        testing::pool::metadata_queries_exclude_notes_mined_at_or_above_target_height::<
+            OrchardPoolTester,
+        >()
+    }
+
+    #[test]
     fn canonical_crossing_is_bucketed_and_unpadded() {
         testing::pool::canonical_crossing_is_bucketed_and_unpadded()
     }
