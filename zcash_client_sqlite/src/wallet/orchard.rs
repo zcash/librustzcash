@@ -772,6 +772,7 @@ pub(crate) mod tests {
         crate::testing::BlockCache,
         std::{collections::HashMap, convert::Infallible},
         zcash_client_backend::{
+            DecryptionOperation,
             data_api::{
                 Account, WalletRead,
                 testing::{
@@ -1982,7 +1983,14 @@ pub(crate) mod tests {
         // Decrypt the full transaction with the account's viewing keys.
         let mut ufvks = HashMap::new();
         ufvks.insert(account_id, account.ufvk().unwrap().clone());
-        let d_tx = decrypt_transaction(st.network(), None, None, &tx, &ufvks);
+        let d_tx = decrypt_transaction(
+            st.network(),
+            None,
+            None,
+            &tx,
+            &ufvks,
+            DecryptionOperation::ALL,
+        );
 
         // The wallet-owned Ironwood outputs are detected under the Ironwood domain (not
         // Orchard). Spending Ironwood funds to the account's own Orchard receiver produces both
@@ -2177,7 +2185,7 @@ pub(crate) mod tests {
         use proptest::prelude::*;
 
         use zcash_client_backend::{
-            TransferType,
+            DecryptionOperation, TransferType,
             data_api::{
                 Account, TargetValue, WalletCommitmentTrees, WalletRead, WalletWrite,
                 testing::{
@@ -2511,7 +2519,14 @@ pub(crate) mod tests {
             // shuffled and either may come first.
             let mut ufvks = HashMap::new();
             ufvks.insert(account_id, account.ufvk().unwrap().clone());
-            let d_tx = decrypt_transaction(st.network(), None, None, &tx, &ufvks);
+            let d_tx = decrypt_transaction(
+                st.network(),
+                None,
+                None,
+                &tx,
+                &ufvks,
+                DecryptionOperation::ALL,
+            );
             let change = d_tx
                 .ironwood_outputs()
                 .iter()

@@ -132,6 +132,7 @@ use wallet::{
 
 #[cfg(feature = "orchard")]
 use zcash_client_backend::{
+    DecryptionOperation,
     data_api::{
         IRONWOOD_SHARD_HEIGHT, ORCHARD_SHARD_HEIGHT, ll::ReceivedOrchardOutput,
         zip318::classify_decrypted_tx,
@@ -2979,8 +2980,14 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             // passes the chain tip in the same situation.
             #[cfg(feature = "orchard")]
             {
-                let decrypted =
-                    decrypt_transaction(&self.params, None, chain_tip, sent_tx.tx(), &ufvks);
+                let decrypted = decrypt_transaction(
+                    &self.params,
+                    None,
+                    chain_tip,
+                    sent_tx.tx(),
+                    &ufvks,
+                    DecryptionOperation::ALL,
+                );
                 let classification = classify_decrypted_tx(
                     sent_tx.tx(),
                     decrypted.orchard_outputs(),
