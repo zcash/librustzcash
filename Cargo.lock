@@ -3476,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "pczt"
-version = "0.11.0"
+version = "0.11.0-keystone.0"
 dependencies = [
  "blake2b_simd",
  "bls12_381",
