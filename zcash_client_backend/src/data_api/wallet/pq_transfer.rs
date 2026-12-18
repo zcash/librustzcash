@@ -315,15 +315,6 @@ where
         select_pool(ShieldedPool::Orchard, sources.orchard)?,
         select_pool(ShieldedPool::Ironwood, sources.ironwood)?,
     ];
-    let note_count = |pool, notes: &ReceivedNotes<DbT::NoteRef>| match pool {
-        ShieldedPool::Sapling => notes.sapling().len(),
-        #[cfg(feature = "orchard")]
-        ShieldedPool::Orchard => notes.orchard().len(),
-        #[cfg(feature = "orchard")]
-        ShieldedPool::Ironwood => notes.ironwood().len(),
-        #[cfg(not(feature = "orchard"))]
-        ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
-    };
     // The transaction: the post-quantum payment, the spends of each pool, and an Ironwood
     // change output if there is change. Legacy transparent inputs are added within the bytes
     // that it leaves.
@@ -371,7 +362,7 @@ where
         };
         let check_selection = |selection: &[(ReceivedNotes<DbT::NoteRef>, Zatoshis)]| {
             check_counts(
-                &SHIELDED_POOLS.map(|pool| note_count(pool, &selection[pool_index(pool)].0)),
+                &SHIELDED_POOLS.map(|pool| selection[pool_index(pool)].0.count_in_pool(pool)),
                 selection.iter().any(|(_, change)| change.is_positive()),
             )
         };
@@ -383,7 +374,7 @@ where
             let fixed_spends = SHIELDED_POOLS.map(|pool| {
                 let index = pool_index(pool);
                 if matches!(source_amounts[index], Some(PqTransferAmount::All(_))) {
-                    note_count(pool, &selected[index].0)
+                    selected[index].0.count_in_pool(pool)
                 } else {
                     0
                 }
@@ -454,7 +445,7 @@ where
         #[cfg(feature = "orchard")]
         ironwood.take_ironwood(),
     );
-    let spends = SHIELDED_POOLS.map(|pool| note_count(pool, &shielded));
+    let spends = SHIELDED_POOLS.map(|pool| shielded.count_in_pool(pool));
     let shape = size_shape(&spends, has_change);
     // The size check shared by the quote and the proposal: a selection whose shielded bundles
     // alone exceed the transaction size bound is refused, and legacy inputs are selected

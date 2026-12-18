@@ -3,7 +3,7 @@
 use {
     crate::{
         data_api::{CoinbaseFilter, wallet::SpendPurpose},
-        fees::{ChangeValue, StandardFeeRule},
+        fees::{ChangeValue, StandardFeeRule, common::TransparentEconomics, zip317::Zip317FeeRule},
         proposal::{StepOutput, StepOutputIndex, estimated_transparent_input_bytes},
     },
     std::convert::Infallible,
@@ -2872,58 +2872,38 @@ where
         )
         .map_err(InputSelectorError::DataSource)?;
 
-    let input_total = spendable_notes
-        .total_value()
-        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
-
     let mut payment_pools = BTreeMap::new();
 
-    // An Orchard receiver takes delivery precedence over a Sapling receiver only when
-    // this build is able to produce Orchard-family outputs; without the `orchard`
-    // feature, a payment to a recipient having both receivers is delivered via the
-    // Sapling receiver.
-    #[cfg(feature = "orchard")]
-    let orchard_receiver_payable = recipient.can_receive_as(PoolType::ORCHARD);
-    #[cfg(not(feature = "orchard"))]
-    let orchard_receiver_payable = false;
-
-    let pays_sapling = recipient.can_receive_as(PoolType::SAPLING) && !orchard_receiver_payable;
-    if pays_sapling {
-        payment_pools.insert(0, PoolType::SAPLING);
-    }
-
-    // A payment to an Orchard receiver is represented in the proposal as an Ironwood-pool output
-    // once Ironwood is active (delivered to the Orchard receiver via the Ironwood bundle), and as
-    // an Orchard-pool output otherwise. The per-bundle action counts below reflect that split.
-    #[cfg(feature = "orchard")]
-    let orchard_receivers_fill_ironwood = ironwood_active_at(params, target_height);
-    #[cfg(not(feature = "orchard"))]
-    let orchard_receivers_fill_ironwood = false;
-    #[cfg(feature = "orchard")]
-    if orchard_receiver_payable {
-        payment_pools.insert(
-            0,
-            if orchard_receivers_fill_ironwood {
-                PoolType::IRONWOOD
-            } else {
-                PoolType::ORCHARD
-            },
-        );
+    let delivery = {
+        let recipient_address: Address = recipient
+            .clone()
+            .convert_if_network(params.network_type())?;
+        SendMaxDelivery::of(params, target_height, &recipient_address)
+            .map_err(InputSelectorError::Selection)?
+    };
+    let pays_pq_receiver = delivery.pays_pq_receiver();
+    if let Some(pool) = delivery.payment_pool() {
+        payment_pools.insert(0, pool);
     }
 
     let ShieldedFeeCounts {
         sapling_outputs: sapling_output_count,
         orchard_actions: orchard_action_count,
         ironwood_actions: ironwood_action_count,
-    } = shielded_fee_counts(
-        params,
-        target_height,
-        &spendable_notes,
-        usize::from(pays_sapling),
-        usize::from(orchard_receiver_payable && !orchard_receivers_fill_ironwood),
-        usize::from(orchard_receiver_payable && orchard_receivers_fill_ironwood),
-    )
-    .map_err(|e| InputSelectorError::Change(ChangeError::BundleError(e)))?;
+    } = {
+        let sapling_payments = delivery.payment_count_in_pool(ShieldedPool::Sapling);
+        let orchard_payments = delivery.payment_count_in_pool(ShieldedPool::Orchard);
+        let ironwood_payments = delivery.payment_count_in_pool(ShieldedPool::Ironwood);
+        shielded_fee_counts(
+            params,
+            target_height,
+            &spendable_notes,
+            sapling_payments,
+            orchard_payments,
+            ironwood_payments,
+        )
+        .map_err(|e| InputSelectorError::Change(ChangeError::BundleError(e)))?
+    };
 
     let sapling_bundle_required = !spendable_notes.sapling().is_empty() || sapling_output_count > 0;
     #[cfg(feature = "orchard")]
@@ -2931,139 +2911,89 @@ where
     #[cfg(feature = "orchard")]
     let ironwood_bundle_required = ironwood_action_count > 0;
 
-    let recipient_address: Address = recipient
-        .clone()
-        .convert_if_network(params.network_type())?;
+    let input_total = spendable_notes
+        .total_value()
+        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
 
-    // A recipient with no selected shielded delivery pool is paid directly through its
-    // transparent receiver, if available. TEX recipients are excluded: their payment is
-    // delivered by the ephemeral second step. A post-quantum P2SH receiver requires a
-    // version 7 transaction; before that version is valid, the receiver is unusable.
-    let (pays_transparent_directly, pays_pq_receiver) = match &recipient_address {
-        Address::Transparent(_) => (true, false),
-        Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
-            Some(TransparentReceiver::Legacy(_)) => (true, false),
-            Some(TransparentReceiver::PqP2sh(_)) => {
-                let supported = pq_receivers_supported(params, target_height);
-                (supported, supported)
-            }
-            None => (false, false),
-        },
-        _ => (false, false),
-    };
-    if pays_transparent_directly {
-        payment_pools.insert(0, PoolType::Transparent);
-    }
+    let height = BlockHeight::from(target_height);
+    // The version that the proposal sets for all of its transactions: version 7 when a
+    // post-quantum receiver is paid, and otherwise none, so that the transactions are built at
+    // the version suggested for the target height.
+    let proposed_version = pays_pq_receiver.then_some(TxVersion::V7);
+    #[cfg(feature = "transparent-inputs")]
+    let tx_version =
+        proposed_version.unwrap_or_else(|| TxVersion::suggested_for_height(params, height));
 
-    // A unified address that has been assigned no payment pool by this point contains
-    // no receiver that this build is able to pay (for example, an address containing
-    // only an Orchard receiver, in a build made without the `orchard` feature). Other
-    // recipient kinds always receive an assignment above, except for TEX addresses,
-    // whose payment is delivered by the ephemeral second step.
-    if payment_pools.is_empty()
-        && let Address::Unified(addr) = &recipient_address
-    {
-        return Err(InputSelectorError::Selection(
-            GreedyInputSelectorError::UnsupportedAddress(addr.clone()),
-        ));
-    }
-
-    let (tr0_fee, tr1_fee) = match recipient_address {
-        Address::Sapling(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                [],
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .map(|fee| (fee, None)),
-        Address::Transparent(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                [P2PKH_STANDARD_OUTPUT_SIZE],
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .map(|fee| (fee, None)),
-        Address::Unified(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                pays_transparent_directly.then_some(if pays_pq_receiver {
-                    pq::OUTPUT_BYTES
-                } else {
-                    P2PKH_STANDARD_OUTPUT_SIZE
-                }),
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .map(|fee| (fee, None)),
+    // The transparent output of the first transaction: the payment itself, or for a TEX
+    // recipient, the ephemeral output that the second transaction spends.
+    let tr0_transparent_output = match delivery {
+        SendMaxDelivery::Shielded(_) => None,
+        SendMaxDelivery::LegacyTransparent => Some(P2PKH_STANDARD_OUTPUT_SIZE),
+        SendMaxDelivery::PqP2sh => Some(pq::OUTPUT_BYTES),
         // Paying a TEX recipient requires a second, purely transparent transaction that
         // spends an ephemeral output of the first; constructing that ZIP 320 pair is
         // only supported when the `transparent-inputs` feature is enabled.
         #[cfg(not(feature = "transparent-inputs"))]
-        Address::Tex(_) => {
+        SendMaxDelivery::ViaEphemeral => {
             return Err(InputSelectorError::Selection(
                 GreedyInputSelectorError::UnsupportedTexAddress,
             ));
         }
         #[cfg(feature = "transparent-inputs")]
-        Address::Tex(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                [P2PKH_STANDARD_OUTPUT_SIZE],
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .and_then(|tr0_fee| {
-                let tr1_fee = fee_rule.fee_required(
+        SendMaxDelivery::ViaEphemeral => Some(P2PKH_STANDARD_OUTPUT_SIZE),
+    };
+    let tr0_fee = fee_rule
+        .fee_required(
+            params,
+            height,
+            [],
+            tr0_transparent_output,
+            spendable_notes.sapling().len(),
+            sapling_output_count,
+            orchard_action_count,
+            ironwood_action_count,
+        )
+        .map_err(|fee_error| InputSelectorError::Change(ChangeError::StrategyError(fee_error)))?;
+    // The second transaction of a TEX payment spends the ephemeral output, in a transaction of
+    // the version that the proposal sets for all of its transactions.
+    #[cfg(feature = "transparent-inputs")]
+    let tr1_fee = match delivery {
+        SendMaxDelivery::ViaEphemeral => Some(
+            fee_rule
+                .fee_required(
                     params,
-                    BlockHeight::from(target_height),
-                    // A TEX payment does not set a proposed version, so the second
-                    // transaction uses the version suggested at the target height.
+                    height,
                     [InputSize::Legacy(
-                        transparent_fees::standard_p2pkh_input_size(
-                            TxVersion::suggested_for_height(
-                                params,
-                                BlockHeight::from(target_height),
-                            ),
-                        ),
+                        transparent_fees::standard_p2pkh_input_size(tx_version),
                     )],
                     [P2PKH_STANDARD_OUTPUT_SIZE],
                     0,
                     0,
                     0,
                     0,
-                )?;
-
-                Ok((tr0_fee, Some(tr1_fee)))
-            }),
-    }
-    .map_err(|fee_error| InputSelectorError::Change(ChangeError::StrategyError(fee_error)))?;
+                )
+                .map_err(|fee_error| {
+                    InputSelectorError::Change(ChangeError::StrategyError(fee_error))
+                })?,
+        ),
+        SendMaxDelivery::Shielded(_)
+        | SendMaxDelivery::LegacyTransparent
+        | SendMaxDelivery::PqP2sh => None,
+    };
+    #[cfg(not(feature = "transparent-inputs"))]
+    let tr1_fee: Option<Zatoshis> = None;
 
     // the total fee required for the all the involved transactions. For the case
     // of TEX it means the fee requied to send the max value to the ephemeral
     // address + the fee to send the value in that ephemeral change address to
     // the TEX address. The sum can only exceed the maximum monetary amount for a
     // fee rule that produces fees outside that amount's intended bounds.
-    let total_fee_required = (tr0_fee + tr1_fee.unwrap_or(Zatoshis::ZERO)).ok_or(
-        InputSelectorError::Selection(GreedyInputSelectorError::Balance(BalanceError::Overflow)),
-    )?;
+    let total_fee_required = tr1_fee
+        .iter()
+        .try_fold(tr0_fee, |sum, fee| sum + *fee)
+        .ok_or(InputSelectorError::Selection(
+            GreedyInputSelectorError::Balance(BalanceError::Overflow),
+        ))?;
 
     // the total amount involved in the "send max" operation. This is the total
     // spendable value present in the wallet minus the fees required to perform
@@ -3152,8 +3082,88 @@ where
                 tr1_payment_pools: BTreeMap::from_iter([(0, PoolType::Transparent)]),
             }),
     )
-    .map(|proposal| proposal.with_proposed_version(pays_pq_receiver.then_some(TxVersion::V7)))
+    .map(|proposal| proposal.with_proposed_version(proposed_version))
     .map_err(InputSelectorError::Proposal)
+}
+
+/// The output that pays the recipient of a [`propose_send_max`] proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendMaxDelivery {
+    /// An output of the given shielded pool.
+    Shielded(ShieldedPool),
+    /// An output to a P2PKH or P2SH receiver.
+    LegacyTransparent,
+    /// An output to a post-quantum P2SH receiver, which requires a version 7 transaction.
+    PqP2sh,
+    /// An output of a second transaction to a [ZIP 320] TEX address, which spends an ephemeral
+    /// transparent output of the first.
+    ///
+    /// [ZIP 320]: https://zips.z.cash/zip-0320
+    ViaEphemeral,
+}
+
+impl SendMaxDelivery {
+    /// Returns the delivery of a payment to `recipient`, in a transaction mined at
+    /// `target_height`.
+    ///
+    /// A unified address is paid at its Orchard receiver, or else its Sapling receiver, or else
+    /// its transparent one. A receiver that cannot be paid at that height or by this build is
+    /// skipped. Returns [`GreedyInputSelectorError::UnsupportedAddress`] if none is left.
+    fn of<P: consensus::Parameters>(
+        params: &P,
+        target_height: TargetHeight,
+        recipient: &Address,
+    ) -> Result<Self, GreedyInputSelectorError> {
+        let addr = match recipient {
+            Address::Sapling(_) => return Ok(Self::Shielded(ShieldedPool::Sapling)),
+            Address::Transparent(_) => return Ok(Self::LegacyTransparent),
+            Address::Tex(_) => return Ok(Self::ViaEphemeral),
+            Address::Unified(addr) => addr,
+        };
+        #[cfg(feature = "orchard")]
+        let orchard_family = recipient.can_receive_as(PoolType::ORCHARD).then(|| {
+            Self::Shielded(if ironwood_active_at(params, target_height) {
+                ShieldedPool::Ironwood
+            } else {
+                ShieldedPool::Orchard
+            })
+        });
+        #[cfg(not(feature = "orchard"))]
+        let orchard_family = None;
+        let sapling = recipient
+            .can_receive_as(PoolType::SAPLING)
+            .then_some(Self::Shielded(ShieldedPool::Sapling));
+        let transparent = match addr.transparent() {
+            Some(TransparentReceiver::Legacy(_)) => Some(Self::LegacyTransparent),
+            Some(TransparentReceiver::PqP2sh(_)) => {
+                pq_receivers_supported(params, target_height).then_some(Self::PqP2sh)
+            }
+            None => None,
+        };
+        orchard_family
+            .or(sapling)
+            .or(transparent)
+            .ok_or_else(|| GreedyInputSelectorError::UnsupportedAddress(addr.clone()))
+    }
+
+    /// Returns the pool of the payment, or `None` if the first transaction does not contain it.
+    fn payment_pool(self) -> Option<PoolType> {
+        match self {
+            Self::Shielded(pool) => Some(PoolType::Shielded(pool)),
+            Self::LegacyTransparent | Self::PqP2sh => Some(PoolType::Transparent),
+            Self::ViaEphemeral => None,
+        }
+    }
+
+    /// Returns whether the payment is an output to a post-quantum P2SH receiver.
+    fn pays_pq_receiver(self) -> bool {
+        self == Self::PqP2sh
+    }
+
+    /// Returns the number of outputs of `pool` that the payment adds to the transaction.
+    fn payment_count_in_pool(self, pool: ShieldedPool) -> usize {
+        usize::from(self == Self::Shielded(pool))
+    }
 }
 
 #[cfg(feature = "transparent-inputs")]
@@ -3462,6 +3472,33 @@ pub(crate) struct ShieldingExclusions {
 
 #[cfg(feature = "transparent-inputs")]
 impl ShieldingExclusions {
+    /// Excludes the outputs of `candidates` that `economics` judges not worth spending, for each
+    /// transaction version that could spend them.
+    pub(crate) fn uneconomic<P, F, AccountId, NoteRefT>(
+        economics: &TransparentEconomics<'_, P, F>,
+        candidates: &[WalletTransparentOutput<AccountId>],
+    ) -> Result<Self, ChangeError<F::Error, NoteRefT>>
+    where
+        P: consensus::Parameters,
+        F: Zip317FeeRule,
+        F::Error: From<BalanceError>,
+        AccountId: Debug,
+    {
+        let mut exclusions = Self::default();
+        for utxo in candidates {
+            let is_economic_at_v7 = economics.at(TxVersion::V7, utxo)?;
+            if !is_economic_at_v7 {
+                exclusions.at_v7.insert(utxo.outpoint().clone());
+            }
+            if utxo.recipient().is_legacy() && !economics.of_receiver(utxo)? {
+                exclusions
+                    .at_suggested_version
+                    .insert(utxo.outpoint().clone());
+            }
+        }
+        Ok(exclusions)
+    }
+
     /// Excludes `outpoints` for the transaction version `required_version`: version 7 if it is
     /// `Some`, and the suggested version otherwise.
     pub(crate) fn exclude(
@@ -6737,8 +6774,7 @@ mod greedy_selection_tests {
 
         use super::*;
         use crate::{
-            data_api::wallet::{check_shielding_complete, transparent_output_is_economic},
-            proposal::estimated_transparent_input_bytes,
+            data_api::wallet::check_shielding_complete, proposal::estimated_transparent_input_bytes,
         };
 
         #[cfg(feature = "non-standard-fees")]
@@ -6809,12 +6845,8 @@ mod greedy_selection_tests {
             target_height: TargetHeight,
             utxo: &WalletTransparentOutput<impl Debug>,
         ) -> bool {
-            let tx_version = if is_pq_input(utxo) {
-                TxVersion::V7
-            } else {
-                TxVersion::suggested_for_height(params, BlockHeight::from(target_height))
-            };
-            transparent_output_is_economic(params, fee_rule, target_height, tx_version, utxo)
+            TransparentEconomics::new(params, fee_rule, target_height)
+                .of_receiver::<_, Infallible>(utxo)
                 .unwrap()
         }
 

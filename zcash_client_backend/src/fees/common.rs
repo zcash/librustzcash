@@ -33,7 +33,12 @@ use super::{
 #[cfg(feature = "orchard")]
 use super::orchard::{self as orchard_fees, OutputView as _};
 #[cfg(feature = "transparent-inputs")]
-use {super::TransparentChangePolicy, crate::data_api::TransparentChangeKind};
+use {
+    super::{TransparentChangePolicy, zip317::Zip317FeeRule},
+    crate::{data_api::TransparentChangeKind, wallet::WalletTransparentOutput},
+    core::fmt::Debug,
+    zcash_keys::address::TransparentReceiver,
+};
 
 /// The most dust [`DustAction::AddDustToFee`] folds into the fee, as a multiple of the ZIP 317
 /// minimum fee in effect at the target height; change above this cap is kept as a change output
@@ -1075,7 +1080,7 @@ where
 ///
 /// Side effects: None.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn standalone_transparent_input_fee<P, F, E, NoteRefT>(
+fn standalone_transparent_input_fee<P, F, E, NoteRefT>(
     params: &P,
     fee_rule: &F,
     target_height: BlockHeight,
@@ -1105,6 +1110,83 @@ where
     (marginal_fee * actions)
         .map(Some)
         .ok_or(ChangeError::StrategyError(E::from(BalanceError::Overflow)))
+}
+
+/// Judges whether transparent outputs are worth more than the fee that a fee rule charges for
+/// spending each of them on its own, in a transaction expected to be mined at a target height.
+#[cfg(feature = "transparent-inputs")]
+pub(crate) struct TransparentEconomics<'a, P, F> {
+    params: &'a P,
+    fee_rule: &'a F,
+    target_height: TargetHeight,
+    suggested_version: TxVersion,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl<'a, P, F> TransparentEconomics<'a, P, F>
+where
+    P: consensus::Parameters,
+    F: Zip317FeeRule,
+    F::Error: From<BalanceError>,
+{
+    /// Returns the judge for transactions under `fee_rule` on the network of `params`, expected to
+    /// be mined at `target_height`.
+    pub(crate) fn new(params: &'a P, fee_rule: &'a F, target_height: TargetHeight) -> Self {
+        let suggested_version =
+            TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
+        Self {
+            params,
+            fee_rule,
+            target_height,
+            suggested_version,
+        }
+    }
+
+    /// Returns whether `utxo` is worth spending in a transaction of version `tx_version`, which
+    /// determines the serialized size of its input.
+    ///
+    /// Returns `Ok(true)` if the value of `utxo` exceeds the fee for its input alone, or if the
+    /// serialized size of the input is unknown, so that the fee is unknown, and `Ok(false)`
+    /// otherwise. Returns [`ChangeError::StrategyError`] if the fee rule fails.
+    pub(crate) fn at<AccountId, NoteRefT>(
+        &self,
+        tx_version: TxVersion,
+        utxo: &WalletTransparentOutput<AccountId>,
+    ) -> Result<bool, ChangeError<F::Error, NoteRefT>>
+    where
+        AccountId: Debug,
+    {
+        let height = BlockHeight::from(self.target_height);
+        let marginal_fee =
+            Zip317FeeRule::marginal_fee(self.fee_rule, self.params, self.target_height);
+        let grace_actions = Zip317FeeRule::grace_actions(self.fee_rule);
+        let input_fee = standalone_transparent_input_fee(
+            self.params,
+            self.fee_rule,
+            height,
+            marginal_fee,
+            grace_actions,
+            tx_version,
+            utxo,
+        )?;
+        Ok(input_fee.is_none_or(|fee| utxo.value() > fee))
+    }
+
+    /// Returns whether `utxo` is worth spending in the transaction version its receiver allows:
+    /// version 7 for an output at a post-quantum receiver, which only that version can spend,
+    /// and the suggested version for any other output.
+    pub(crate) fn of_receiver<AccountId, NoteRefT>(
+        &self,
+        utxo: &WalletTransparentOutput<AccountId>,
+    ) -> Result<bool, ChangeError<F::Error, NoteRefT>>
+    where
+        AccountId: Debug,
+    {
+        match utxo.recipient() {
+            TransparentReceiver::PqP2sh(_) => self.at(TxVersion::V7, utxo),
+            TransparentReceiver::Legacy(_) => self.at(self.suggested_version, utxo),
+        }
+    }
 }
 
 impl Add for TransparentInputBytes {
