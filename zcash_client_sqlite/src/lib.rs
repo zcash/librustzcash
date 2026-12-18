@@ -6013,8 +6013,11 @@ mod tests {
         let cosigners = [1u8, 2, 3]
             .iter()
             .map(|i| {
-                let sk = SecretKey::from_secret_bytes([*i; 32]).expect("valid secret key");
-                P2shKey::new([*i; 32], PublicKey::from_secret_key(&sk))
+                let sk = SecretKey::from_slice(&[*i; 32]).expect("valid secret key");
+                P2shKey::new(
+                    [*i; 32],
+                    PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &sk),
+                )
             })
             .collect::<Vec<_>>();
         let p2sh_fvk = P2shFullViewingKey::new(NonZeroU8::new(2).unwrap(), cosigners)

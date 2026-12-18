@@ -237,7 +237,8 @@ fn v7_coinbase_builder_rejects_transparent_inputs() {
     let mut builder = builder(config(HEIGHT, 1, 0, 0), 1);
     // Even a zero-valued input is forbidden.
     let pubkey = secp256k1::PublicKey::from_secret_key(
-        &secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap(),
+        &secp256k1::Secp256k1::signing_only(),
+        &secp256k1::SecretKey::from_slice(&[1; 32]).unwrap(),
     );
     builder.transparent_builder.add_input(
         transparent::builder::TransparentInputInfo::from_parts(

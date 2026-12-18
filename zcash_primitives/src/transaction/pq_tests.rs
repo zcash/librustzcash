@@ -372,7 +372,7 @@ mod builder_signing {
         let mut coins = Vec::new();
         let mut public_keys = Vec::new();
         for (byte, value) in [(0x11, 3000), (0x22, 5000)] {
-            let key = SecretKey::from_secret_bytes([byte; 32]).unwrap();
+            let key = SecretKey::from_slice(&[byte; 32]).unwrap();
             let public_key = keys.add_key(key);
             let address = TransparentAddress::from_pubkey(&public_key);
             let coin = TxOut::new(amount(value), address.script().into());
@@ -478,12 +478,20 @@ mod builder_signing {
                 assert_ne!(own, sibling);
                 assert_ne!(own, changed_output);
                 public_keys[index]
-                    .verify(Message::from_digest(own), &signature)
+                    .verify(
+                        &secp256k1::Secp256k1::verification_only(),
+                        &Message::from_digest(own),
+                        &signature,
+                    )
                     .expect("the signature must verify over its own independently computed digest");
                 for wrong in [sibling, changed_output] {
                     assert!(
                         public_keys[index]
-                            .verify(Message::from_digest(wrong), &signature)
+                            .verify(
+                                &secp256k1::Secp256k1::verification_only(),
+                                &Message::from_digest(wrong),
+                                &signature
+                            )
                             .is_err()
                     );
                 }

@@ -236,7 +236,9 @@ pub(crate) mod testing {
         /// A builder for this transaction. With `duplicate`, the coin is spent twice
         /// from the same outpoint, and the output grows by the second copy.
         pub(crate) fn builder(&self, duplicate: bool) -> Builder<LocalNetwork, ()> {
-            let address = TransparentAddress::from_pubkey(&self.sk.public_key());
+            let address = TransparentAddress::from_pubkey(
+                &self.sk.public_key(&secp256k1::Secp256k1::signing_only()),
+            );
             let mut builder = Builder::new(
                 params(),
                 BlockHeight::from_u32(TARGET_HEIGHT),
@@ -257,7 +259,7 @@ pub(crate) mod testing {
             for _ in 0..copies {
                 builder
                     .add_transparent_p2pkh_input(
-                        self.sk.public_key(),
+                        self.sk.public_key(&secp256k1::Secp256k1::signing_only()),
                         self.outpoint.clone(),
                         TxOut::new(self.value, address.script().into()),
                     )
@@ -278,7 +280,7 @@ pub(crate) mod testing {
         (
             any::<[u8; 32]>(),
             any::<[u8; 32]>().prop_filter_map("not a secp256k1 secret key", |bytes| {
-                secp256k1::SecretKey::from_secret_bytes(bytes).ok()
+                secp256k1::SecretKey::from_slice(&bytes).ok()
             }),
             arb_outpoint(),
             1..=MAX_COIN - fee - MIN_OUTPUT,

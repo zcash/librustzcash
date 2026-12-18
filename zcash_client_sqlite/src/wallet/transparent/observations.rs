@@ -1842,8 +1842,11 @@ pub(crate) mod tests {
         let account_uuid = st.test_account().unwrap().id();
         let mined_height = u32::from(st.test_account().unwrap().birthday().height()) + 10;
 
-        let secret_key = SecretKey::from_secret_bytes([0x2B; 32]).unwrap();
-        let pubkey = secp256k1::PublicKey::from_secret_key(&secret_key);
+        let secret_key = SecretKey::from_slice(&[0x2B; 32]).unwrap();
+        let pubkey = secp256k1::PublicKey::from_secret_key(
+            &secp256k1::Secp256k1::signing_only(),
+            &secret_key,
+        );
 
         let prevout = OutPoint::new([0xC0; 32], 3);
         {
@@ -1882,8 +1885,11 @@ pub(crate) mod tests {
         let account_uuid = st.test_account().unwrap().id();
         let mined_height = u32::from(st.test_account().unwrap().birthday().height()) + 10;
 
-        let secret_key = SecretKey::from_secret_bytes([0x2B; 32]).unwrap();
-        let pubkey = secp256k1::PublicKey::from_secret_key(&secret_key);
+        let secret_key = SecretKey::from_slice(&[0x2B; 32]).unwrap();
+        let pubkey = secp256k1::PublicKey::from_secret_key(
+            &secp256k1::Secp256k1::signing_only(),
+            &secret_key,
+        );
         let address = TransparentAddress::from_pubkey(&pubkey);
 
         // The transaction that paid the address, which the wallet stores but has never
@@ -2411,7 +2417,8 @@ pub(crate) mod tests {
         let ufvk = account.usk().to_unified_full_viewing_key();
 
         let pubkey = secp256k1::PublicKey::from_secret_key(
-            &SecretKey::from_secret_bytes([0x4D; 32]).unwrap(),
+            &secp256k1::Secp256k1::signing_only(),
+            &SecretKey::from_slice(&[0x4D; 32]).unwrap(),
         );
 
         // Hazard 1: transaction B spends an output of transaction A, whose stored bytes are
@@ -3347,7 +3354,8 @@ pub(crate) mod tests {
         let birthday_height = u32::from(account.birthday().height());
 
         let pubkey = secp256k1::PublicKey::from_secret_key(
-            &SecretKey::from_secret_bytes([0x6C; 32]).unwrap(),
+            &secp256k1::Secp256k1::signing_only(),
+            &SecretKey::from_slice(&[0x6C; 32]).unwrap(),
         );
         let address = TransparentAddress::from_pubkey(&pubkey);
 

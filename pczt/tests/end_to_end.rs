@@ -173,7 +173,8 @@ fn transparent_to_orchard() {
     let transparent_sk = transparent_account_sk
         .derive_external_secret_key(address_index)
         .unwrap();
-    let transparent_pubkey = transparent_sk.public_key();
+    let secp = secp256k1::Secp256k1::signing_only();
+    let transparent_pubkey = transparent_sk.public_key(&secp);
     let p2pkh_addr = TransparentAddress::from_pubkey(&transparent_pubkey);
 
     // Create an Orchard account to receive funds.
@@ -2088,7 +2089,8 @@ fn pczt_with_anchor(pool: ShieldedPool) -> Pczt {
     let transparent_sk = transparent_account_sk
         .derive_external_secret_key(address_index)
         .unwrap();
-    let transparent_pubkey = transparent_sk.public_key();
+    let secp = secp256k1::Secp256k1::signing_only();
+    let transparent_pubkey = transparent_sk.public_key(&secp);
 
     let orchard_sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
     let orchard_fvk = orchard::keys::FullViewingKey::from(&orchard_sk);
@@ -2715,8 +2717,9 @@ fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
 
 #[test]
 fn v7_zip233_only_output_can_be_finalized_signed_and_extracted() {
-    let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-    let address = TransparentAddress::from_pubkey(&sk.public_key());
+    let sk = secp256k1::SecretKey::from_slice(&[1; 32]).unwrap();
+    let address =
+        TransparentAddress::from_pubkey(&sk.public_key(&secp256k1::Secp256k1::signing_only()));
     let value = Zatoshis::const_from_u64(1_000_000);
     let mut builder = Builder::new(
         nu8_test_network(),
@@ -2734,7 +2737,7 @@ fn v7_zip233_only_output_can_be_finalized_signed_and_extracted() {
         .unwrap();
     builder
         .add_transparent_p2pkh_input(
-            sk.public_key(),
+            sk.public_key(&secp256k1::Secp256k1::signing_only()),
             transparent::OutPoint::new([1; 32], 0),
             transparent::TxOut::new(value, address.script().into()),
         )
@@ -4448,9 +4451,10 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
 
     // Two transparent keys: only the input's key, and so its `scriptPubKey`,
     // differs between the fixtures. Outputs always pay the first one.
-    let sk_a = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-    let sk_b = secp256k1::SecretKey::from_secret_bytes([2; 32]).unwrap();
-    let p2pkh_addr = TransparentAddress::from_pubkey(&sk_a.public_key());
+    let sk_a = secp256k1::SecretKey::from_slice(&[1; 32]).unwrap();
+    let sk_b = secp256k1::SecretKey::from_slice(&[2; 32]).unwrap();
+    let p2pkh_addr =
+        TransparentAddress::from_pubkey(&sk_a.public_key(&secp256k1::Secp256k1::signing_only()));
 
     // A Sapling account with one note to spend.
     let sapling_extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32])
@@ -4518,7 +4522,7 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
     // Builds the whole pipeline for a given transparent spending key.
     let build = |sk: &secp256k1::SecretKey| {
         let mut rng = ChaCha20Rng::from_seed(FIXTURE_SEED);
-        let pubkey = sk.public_key();
+        let pubkey = sk.public_key(&secp256k1::Secp256k1::signing_only());
         let input_addr = TransparentAddress::from_pubkey(&pubkey);
         let coin = transparent::TxOut::new(
             Zatoshis::const_from_u64(1_000_000),
@@ -4675,17 +4679,19 @@ fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
         .expect("the extracted signature is DER");
     let pubkey = secp256k1::PublicKey::from_slice(pubkey_bytes).unwrap();
     assert!(
-        signature
-            .verify(
-                secp256k1::Message::from_digest(transparent_sighash),
+        secp256k1::Secp256k1::verification_only()
+            .verify_ecdsa(
+                &secp256k1::Message::from_digest(transparent_sighash),
+                &signature,
                 &pubkey
             )
             .is_ok()
     );
     assert!(
-        signature
-            .verify(
-                secp256k1::Message::from_digest(other_transparent_sighash),
+        secp256k1::Secp256k1::verification_only()
+            .verify_ecdsa(
+                &secp256k1::Message::from_digest(other_transparent_sighash),
+                &signature,
                 &pubkey
             )
             .is_err()

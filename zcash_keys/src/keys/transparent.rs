@@ -24,7 +24,7 @@ use {
 use {
     bip32::{PrivateKey, PrivateKeyBytes},
     core::array::TryFromSliceError,
-    secp256k1::SecretKey,
+    secp256k1::{Secp256k1, SecretKey, Signing},
     secrecy::{ExposeSecret, SecretString, SecretVec, Zeroize, zeroize::ZeroizeOnDrop},
     zcash_protocol::consensus::NetworkType,
 };
@@ -148,7 +148,7 @@ impl Key {
         let input = SecretVec::new(
             crate::constants::b58_secret_key_prefix(network)
                 .iter()
-                .chain(self.secret.to_secret_bytes().iter())
+                .chain(self.secret.secret_bytes().iter())
                 .chain(self.compressed.then_some(&1))
                 .copied()
                 .collect(),
@@ -173,11 +173,25 @@ impl Key {
 
     /// Derives the secp256k1 public key corresponding to the secret key.
     pub fn pubkey(&self) -> PublicKey {
-        self.secret.public_key()
+        let secp = secp256k1::Secp256k1::signing_only();
+        self.pubkey_with_context(&secp)
+    }
+
+    /// Derives the secp256k1 public key corresponding to the secret key,
+    /// using the provided secp context.
+    pub fn pubkey_with_context<C: Signing>(&self, secp: &Secp256k1<C>) -> PublicKey {
+        self.secret.public_key(secp)
     }
 
     /// Generates the "openssh-inspired" DER encoding of the secret key used by zcashd.
     pub fn der_encode(&self) -> SecretVec<u8> {
+        let secp = secp256k1::Secp256k1::signing_only();
+        self.der_encode_with_context(&secp)
+    }
+
+    /// Generates the "openssh-inspired" DER encoding of the secret key used by zcashd,
+    /// using the provided secp context for pubkey encoding.
+    pub fn der_encode_with_context<C: Signing>(&self, secp: &Secp256k1<C>) -> SecretVec<u8> {
         // Ported from https://github.com/zcash/zcash/blob/1f1f7a385adc048154e7f25a3a0de76f3658ca09/src/key.cpp#L93
         // The original c++ code is retained as comments.
 
@@ -187,7 +201,7 @@ impl Key {
         //        *seckeylen = 0;
         //        return 0;
         //    }
-        let keypair = self.secret().keypair();
+        let keypair = self.secret().keypair(secp);
 
         if self.compressed {
             let begin = [0x30, 0x81, 0xD3, 0x02, 0x01, 0x01, 0x04, 0x20];
@@ -216,7 +230,7 @@ impl Key {
             SecretVec::new(
                 begin
                     .iter()
-                    .chain(keypair.to_secret_bytes().iter())
+                    .chain(keypair.secret_bytes().iter())
                     .chain(middle.iter())
                     .chain(keypair.public_key().serialize().iter())
                     .copied()
@@ -251,7 +265,7 @@ impl Key {
             SecretVec::new(
                 begin
                     .iter()
-                    .chain(keypair.to_secret_bytes().iter())
+                    .chain(keypair.secret_bytes().iter())
                     .chain(middle.iter())
                     .chain(keypair.public_key().serialize_uncompressed().iter())
                     .copied()
@@ -1235,7 +1249,7 @@ mod derivation_test_vectors;
 mod tests {
     use rand::{Rng, RngExt, SeedableRng as _};
     use rand_chacha::ChaChaRng;
-    use secp256k1::SecretKey;
+    use secp256k1::{Secp256k1, SecretKey};
     use secrecy::SecretString;
     use zcash_protocol::consensus::NetworkType;
     use zcash_script::script::Evaluable;
@@ -1251,7 +1265,7 @@ mod tests {
         loop {
             let mut bytes = [0u8; 32];
             rng.fill_bytes(&mut bytes);
-            if let Ok(secret) = SecretKey::from_secret_bytes(bytes) {
+            if let Ok(secret) = SecretKey::from_slice(&bytes) {
                 return secret;
             }
         }
@@ -1261,12 +1275,13 @@ mod tests {
     #[cfg(feature = "transparent-key-encoding")]
     fn der_encoding_roundtrip() {
         let mut rng = ChaChaRng::from_seed([0u8; 32]);
+        let secp = Secp256k1::new();
         for _ in 0..100 {
             let secret = random_secret_key(&mut rng);
             let compressed = rng.random_bool(0.5);
             let key = Key { secret, compressed };
 
-            let encoded = key.der_encode();
+            let encoded = key.der_encode_with_context(&secp);
             let decoded = Key::der_decode(&encoded, compressed).unwrap();
 
             assert_eq!(key.secret(), decoded.secret());
@@ -1283,10 +1298,7 @@ mod tests {
                     let secret = &SecretString::new(v.base58_encoding.into());
                     let privkey = Key::decode_base58(v.network, secret).unwrap();
                     assert_eq!(privkey.compressed, is_compressed);
-                    assert_eq!(
-                        hex::encode(privkey.secret.to_secret_bytes()),
-                        v.raw_bytes_hex
-                    );
+                    assert_eq!(hex::encode(privkey.secret.as_ref()), v.raw_bytes_hex);
 
                     // Private key must be invalid public key
                     assert_eq!(

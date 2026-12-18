@@ -175,7 +175,10 @@ fn pq_pczt_preserves_input_output_and_spent_coin() {
 #[test]
 #[cfg(feature = "transparent-inputs")]
 fn pq_pczt_keeps_legacy_and_pq_outputs_separate() {
-    let key = PublicKey::from_secret_key(&SecretKey::from_secret_bytes([1; 32]).unwrap());
+    let key = PublicKey::from_secret_key(
+        &secp256k1::Secp256k1::signing_only(),
+        &SecretKey::from_slice(&[1; 32]).unwrap(),
+    );
     let address = TransparentAddress::from_pubkey(&key);
     let spent_value = Zatoshis::const_from_u64(1_000_000);
     let outpoint = OutPoint::new([7; 32], 0);
@@ -450,7 +453,7 @@ mod signing {
         }
         let fee = payment.get_fee(&fee_rule()).unwrap();
         let mut keys = TransparentSigningSet::new();
-        let public_key = keys.add_key(SecretKey::from_secret_bytes([1; 32]).unwrap());
+        let public_key = keys.add_key(SecretKey::from_slice(&[1; 32]).unwrap());
         payment
             .add_transparent_p2pkh_input(
                 public_key,
@@ -593,7 +596,7 @@ mod signing {
             .add_sapling_spend::<Infallible>(fvk.fvk().clone(), note, witness.path().unwrap())
             .unwrap();
         let mut keys = TransparentSigningSet::new();
-        let public_key = keys.add_key(SecretKey::from_secret_bytes([1; 32]).unwrap());
+        let public_key = keys.add_key(SecretKey::from_slice(&[1; 32]).unwrap());
         let legacy_coin = TxOut::new(
             LEGACY_VALUE,
             TransparentAddress::from_pubkey(&public_key).script().into(),
@@ -637,10 +640,18 @@ mod signing {
         let script = &bundle.vin()[0].script_sig().0.0;
         let signature = Signature::from_der(&script[1..usize::from(script[0])]).unwrap();
         public_key
-            .verify(Message::from_digest(legacy_digest), &signature)
+            .verify(
+                &secp256k1::Secp256k1::verification_only(),
+                &Message::from_digest(legacy_digest),
+                &signature,
+            )
             .unwrap();
         public_key
-            .verify(Message::from_digest(pq_digest), &signature)
+            .verify(
+                &secp256k1::Secp256k1::verification_only(),
+                &Message::from_digest(pq_digest),
+                &signature,
+            )
             .unwrap_err();
         pq_coin
             .verify_spend(

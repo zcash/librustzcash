@@ -148,16 +148,17 @@ impl<V: Copy> Input<V> {
     /// - P2PKH
     /// - P2MS
     /// - P2PK
-    pub fn sign<F>(
+    pub fn sign<C: secp256k1::Signing, F>(
         &mut self,
         index: usize,
         calculate_sighash: F,
         sk: &secp256k1::SecretKey,
+        secp: &secp256k1::Secp256k1<C>,
     ) -> Result<(), SignerError>
     where
         F: FnOnce(SignableInput<V>) -> [u8; 32],
     {
-        self.sign_with_sighash_policy(index, calculate_sighash, sk, SighashPolicy::ALL_ONLY)
+        self.sign_with_sighash_policy(index, calculate_sighash, sk, secp, SighashPolicy::ALL_ONLY)
     }
 
     /// Signs the transparent spend with the given spend authorizing key, if the input’s
@@ -165,11 +166,12 @@ impl<V: Copy> Input<V> {
     /// is a decision for the Signer rather than for whoever supplied the PCZT.
     ///
     /// Otherwise behaves exactly as [`Input::sign`], which should be preferred.
-    pub fn sign_with_sighash_policy<F>(
+    pub fn sign_with_sighash_policy<C: secp256k1::Signing, F>(
         &mut self,
         index: usize,
         calculate_sighash: F,
         sk: &secp256k1::SecretKey,
+        secp: &secp256k1::Secp256k1<C>,
         sighash_policy: SighashPolicy,
     ) -> Result<(), SignerError>
     where
@@ -179,6 +181,7 @@ impl<V: Copy> Input<V> {
             index,
             |input| Ok(calculate_sighash(input)),
             sk,
+            secp,
             sighash_policy,
         )
     }
@@ -186,11 +189,12 @@ impl<V: Copy> Input<V> {
     /// Signs the input with the selected policy and a fallible sighash callback.
     ///
     /// Returns any signing or callback error without adding a signature.
-    pub fn try_sign_with_sighash_policy<F, E>(
+    pub fn try_sign_with_sighash_policy<C: secp256k1::Signing, F, E>(
         &mut self,
         index: usize,
         calculate_sighash: F,
         sk: &secp256k1::SecretKey,
+        secp: &secp256k1::Secp256k1<C>,
         sighash_policy: SighashPolicy,
     ) -> Result<(), E>
     where
@@ -200,7 +204,7 @@ impl<V: Copy> Input<V> {
         self.check_sighash_policy(sighash_policy)?;
         self.verify_for_signing()?;
 
-        let pubkey = sk.public_key().serialize();
+        let pubkey = sk.public_key(secp).serialize();
         let p2pkh_addr = TransparentAddress::from_pubkey_bytes(&pubkey);
 
         // For P2PKH, `script_code` is always the same as `script_pubkey`.
@@ -244,7 +248,7 @@ impl<V: Copy> Input<V> {
         })?;
 
         let msg = secp256k1::Message::from_digest(sighash);
-        let sig = secp256k1::ecdsa::sign(msg, sk);
+        let sig = secp.sign_ecdsa(&msg, sk);
 
         // Signature has to have the SighashType appended to it.
         let mut sig_bytes: Vec<u8> = sig.serialize_der()[..].to_vec();
@@ -275,11 +279,12 @@ impl<V: Copy> Input<V> {
     /// - P2PK
     ///
     /// [`Input::hash160_preimages`]: super::Input::hash160_preimages
-    pub fn append_signature<F>(
+    pub fn append_signature<C: secp256k1::Verification, F>(
         &mut self,
         index: usize,
         calculate_sighash: F,
         sig: secp256k1::ecdsa::Signature,
+        secp: &secp256k1::Secp256k1<C>,
     ) -> Result<(), SignerError>
     where
         F: FnOnce(SignableInput<V>) -> [u8; 32],
@@ -288,6 +293,7 @@ impl<V: Copy> Input<V> {
             index,
             calculate_sighash,
             sig,
+            secp,
             SighashPolicy::ALL_ONLY,
         )
     }
@@ -298,11 +304,12 @@ impl<V: Copy> Input<V> {
     ///
     /// Otherwise behaves exactly as [`Input::append_signature`], which should be
     /// preferred.
-    pub fn append_signature_with_sighash_policy<F>(
+    pub fn append_signature_with_sighash_policy<C: secp256k1::Verification, F>(
         &mut self,
         index: usize,
         calculate_sighash: F,
         sig: secp256k1::ecdsa::Signature,
+        secp: &secp256k1::Secp256k1<C>,
         sighash_policy: SighashPolicy,
     ) -> Result<(), SignerError>
     where
@@ -312,6 +319,7 @@ impl<V: Copy> Input<V> {
             index,
             |input| Ok(calculate_sighash(input)),
             sig,
+            secp,
             sighash_policy,
         )
     }
@@ -319,11 +327,12 @@ impl<V: Copy> Input<V> {
     /// Checks and appends an external signature using a fallible sighash callback.
     ///
     /// Returns any signing or callback error without adding a signature.
-    pub fn try_append_signature_with_sighash_policy<F, E>(
+    pub fn try_append_signature_with_sighash_policy<C: secp256k1::Verification, F, E>(
         &mut self,
         index: usize,
         calculate_sighash: F,
         sig: secp256k1::ecdsa::Signature,
+        secp: &secp256k1::Secp256k1<C>,
         sighash_policy: SighashPolicy,
     ) -> Result<(), E>
     where
@@ -381,7 +390,7 @@ impl<V: Copy> Input<V> {
             let pk = secp256k1::PublicKey::from_slice(&pubkey)
                 .map_err(|_| SignerError::UnsupportedPubkey)?;
 
-            if secp256k1::ecdsa::verify(&sig, msg, &pk).is_ok() {
+            if secp.verify_ecdsa(&msg, &sig, &pk).is_ok() {
                 // Signature has to have the SighashType appended to it.
                 let mut sig_bytes: Vec<u8> = sig.serialize_der()[..].to_vec();
                 sig_bytes.extend([self.sighash_type.encode()]);
@@ -450,6 +459,7 @@ impl<V: Copy> Input<V> {
             .finalizer_signatures()
             .map_err(SignatureStatusError::Unfinalizable)?;
 
+        let secp = secp256k1::Secp256k1::verification_only();
         for (pubkey, sig_bytes) in &selected.signatures {
             let invalid = || SignatureStatusError::InvalidSignature(**pubkey);
             let (hash_type, der) = sig_bytes.split_last().ok_or_else(invalid)?;
@@ -459,7 +469,7 @@ impl<V: Copy> Input<V> {
             let mut sig = secp256k1::ecdsa::Signature::from_der(der).map_err(|_| invalid())?;
             sig.normalize_s();
             let pk = secp256k1::PublicKey::from_slice(&pubkey[..]).map_err(|_| invalid())?;
-            secp256k1::ecdsa::verify(&sig, msg, &pk).map_err(|_| invalid())?;
+            secp.verify_ecdsa(&msg, &sig, &pk).map_err(|_| invalid())?;
         }
 
         Ok(SignatureStatus {
@@ -636,11 +646,12 @@ mod tests {
     const SIGHASH: [u8; 32] = [0; 32];
 
     fn secret_key(i: u8) -> secp256k1::SecretKey {
-        secp256k1::SecretKey::from_secret_bytes([i; 32]).expect("valid")
+        secp256k1::SecretKey::from_slice(&[i; 32]).expect("valid")
     }
 
     fn pubkey(sk: &secp256k1::SecretKey) -> [u8; 33] {
-        sk.public_key().serialize()
+        sk.public_key(&secp256k1::Secp256k1::signing_only())
+            .serialize()
     }
 
     fn sign(
@@ -648,7 +659,13 @@ mod tests {
         sk: &secp256k1::SecretKey,
         sighash_policy: SighashPolicy,
     ) -> Result<(), SignerError> {
-        input.sign_with_sighash_policy(0, |_| SIGHASH, sk, sighash_policy)
+        input.sign_with_sighash_policy(
+            0,
+            |_| SIGHASH,
+            sk,
+            &secp256k1::Secp256k1::signing_only(),
+            sighash_policy,
+        )
     }
 
     /// Appends an externally-produced signature over [`SIGHASH`] by `sk`.
@@ -657,8 +674,9 @@ mod tests {
         sk: &secp256k1::SecretKey,
         sighash_policy: SighashPolicy,
     ) -> Result<(), SignerError> {
-        let sig = secp256k1::ecdsa::sign(secp256k1::Message::from_digest(SIGHASH), sk);
-        input.append_signature_with_sighash_policy(0, |_| SIGHASH, sig, sighash_policy)
+        let secp = secp256k1::Secp256k1::new();
+        let sig = secp.sign_ecdsa(&secp256k1::Message::from_digest(SIGHASH), sk);
+        input.append_signature_with_sighash_policy(0, |_| SIGHASH, sig, &secp, sighash_policy)
     }
 
     /// A P2PKH input, with the `hash160` preimage that `Input::append_signature` needs in
@@ -698,12 +716,25 @@ mod tests {
         }
 
         assert_eq!(
-            input.try_sign_with_sighash_policy(0, fail, &sk, SighashPolicy::ALL_ONLY),
+            input.try_sign_with_sighash_policy(
+                0,
+                fail,
+                &sk,
+                &secp256k1::Secp256k1::signing_only(),
+                SighashPolicy::ALL_ONLY
+            ),
             Err(TestError::UnavailableSighash),
         );
-        let sig = secp256k1::ecdsa::sign(secp256k1::Message::from_digest(SIGHASH), &sk);
+        let sig = secp256k1::Secp256k1::signing_only()
+            .sign_ecdsa(&secp256k1::Message::from_digest(SIGHASH), &sk);
         assert_eq!(
-            input.try_append_signature_with_sighash_policy(0, fail, sig, SighashPolicy::ALL_ONLY),
+            input.try_append_signature_with_sighash_policy(
+                0,
+                fail,
+                sig,
+                &secp256k1::Secp256k1::verification_only(),
+                SighashPolicy::ALL_ONLY
+            ),
             Err(TestError::UnavailableSighash),
         );
         assert!(input.partial_signatures.is_empty());
@@ -984,7 +1015,8 @@ mod tests {
 
     /// The signature by `sk` over `sighash`.
     fn signature(sk: &secp256k1::SecretKey, sighash: [u8; 32]) -> Signature {
-        secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), sk)
+        secp256k1::Secp256k1::signing_only()
+            .sign_ecdsa(&secp256k1::Message::from_digest(sighash), sk)
     }
 
     #[test]

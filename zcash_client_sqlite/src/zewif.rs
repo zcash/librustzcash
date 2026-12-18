@@ -2171,8 +2171,8 @@ mod tests {
         let (_file, mut wdb) = test_wallet_db();
         let ts = test_seed(0);
 
-        let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
-        let pubkey = secret_key.public_key();
+        let secret_key = secp256k1::SecretKey::from_slice(&[0x42; 32]).unwrap();
+        let pubkey = secret_key.public_key(&secp256k1::Secp256k1::signing_only());
         let wif = Key::new(secret_key, true)
             .encode_base58(NetworkType::Test)
             .expose_secret()
@@ -2220,8 +2220,8 @@ mod tests {
         let (_file, mut wdb) = test_wallet_db();
         let ts = test_seed(0);
 
-        let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
-        let pubkey = secret_key.public_key();
+        let secret_key = secp256k1::SecretKey::from_slice(&[0x42; 32]).unwrap();
+        let pubkey = secret_key.public_key(&secp256k1::Secp256k1::signing_only());
         let address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
         let wif = Key::new(secret_key, true)
             .encode_base58(NetworkType::Test)
@@ -2280,8 +2280,8 @@ mod tests {
         let (_file, mut wdb) = test_wallet_db();
         let ts = test_seed(0);
 
-        let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
-        let pubkey = secret_key.public_key();
+        let secret_key = secp256k1::SecretKey::from_slice(&[0x42; 32]).unwrap();
+        let pubkey = secret_key.public_key(&secp256k1::Secp256k1::signing_only());
         let address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
         let wif = Key::new(secret_key, true)
             .encode_base58(NetworkType::Test)
@@ -2336,8 +2336,8 @@ mod tests {
     #[test]
     fn invalid_transparent_key_encoding_is_rejected_before_any_secret_reaches_the_sink() {
         let ts = test_seed(0);
-        let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
-        let pubkey = secret_key.public_key();
+        let secret_key = secp256k1::SecretKey::from_slice(&[0x42; 32]).unwrap();
+        let pubkey = secret_key.public_key(&secp256k1::Secp256k1::signing_only());
         let exp_address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
 
         let mainnet_wif = Key::new(secret_key, true)
@@ -2377,9 +2377,9 @@ mod tests {
         let (_file, mut wdb) = test_wallet_db();
         let ts = test_seed(0);
 
-        let recorded_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
-        let other_key = secp256k1::SecretKey::from_secret_bytes([0x43; 32]).unwrap();
-        let pubkey = recorded_key.public_key();
+        let recorded_key = secp256k1::SecretKey::from_slice(&[0x42; 32]).unwrap();
+        let other_key = secp256k1::SecretKey::from_slice(&[0x43; 32]).unwrap();
+        let pubkey = recorded_key.public_key(&secp256k1::Secp256k1::signing_only());
         let exp_address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
         let wif = Key::new(other_key, true)
             .encode_base58(NetworkType::Test)
@@ -2446,10 +2446,10 @@ mod tests {
         fn uncompressed_wif_for_a_compressed_public_key_is_a_mismatch(
             secret_key in uniform32(any::<u8>()).prop_filter_map(
                 "not a valid secp256k1 secret key",
-                |bytes| secp256k1::SecretKey::from_secret_bytes(bytes).ok(),
+                |bytes| secp256k1::SecretKey::from_slice(&bytes).ok(),
             ),
         ) {
-            let pubkey = secret_key.public_key();
+            let pubkey = secret_key.public_key(&secp256k1::Secp256k1::signing_only());
             let exp_address = TransparentAddress::from_pubkey(&pubkey).encode(&TEST_NETWORK);
             let pubkey_bytes = pubkey.serialize().to_vec();
             let recorded_pubkey = TransparentPubKey::from_bytes(pubkey_bytes).unwrap();
