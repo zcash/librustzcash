@@ -7790,12 +7790,15 @@ dependencies = [
 [[package]]
 name = "zcash_script"
 version = "0.7.1-keystone.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41a9ea6b9720412baf4fff6f8d5326495646baf3b4a798752a70b1472e47cc24"
 dependencies = [
  "bip32",
  "bitflags 2.13.2",
  "blake2b_simd",
  "bounded-vec",
  "hex",
+ "lazy_static",
  "ripemd 0.1.3",
  "secp256k1",
  "sha1",

@@ -1,6 +1,18 @@
 
 # cargo-vet imports lock
 
+[[unpublished.pczt]]
+version = "0.11.0-keystone.0"
+audited_as = "0.10.0"
+
+[[unpublished.zcash_keys]]
+version = "0.18.1-keystone.0"
+audited_as = "0.18.0"
+
+[[unpublished.zcash_primitives]]
+version = "0.32.1-keystone.0"
+audited_as = "0.32.0"
+
 [[unpublished.zcash_proofs]]
 version = "0.32.0-pre.0"
 audited_as = "0.31.0"
@@ -8,6 +20,10 @@ audited_as = "0.31.0"
 [[unpublished.zcash_proofs]]
 version = "0.32.0"
 audited_as = "0.32.0-pre.0"
+
+[[unpublished.zcash_transparent]]
+version = "0.13.1-keystone.0"
+audited_as = "0.13.0"
 
 [[publisher.addchain]]
 version = "0.3.0"
@@ -192,11 +208,11 @@ user-login = "str4d"
 user-name = "Jack Grigg"
 
 [[publisher.pczt]]
-version = "0.11.0"
-when = "2026-12-17"
-user-id = 169181
-user-login = "nuttycom"
-user-name = "Kris Nuttycombe"
+version = "0.10.0"
+when = "2026-10-21"
+user-id = 6289
+user-login = "str4d"
+user-name = "Jack Grigg"
 
 [[publisher.reddsa]]
 version = "0.6.1"
@@ -519,8 +535,8 @@ user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
 
 [[publisher.zcash_keys]]
-version = "0.18.1"
-when = "2026-12-17"
+version = "0.18.0"
+when = "2026-12-14"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
@@ -540,8 +556,8 @@ user-login = "str4d"
 user-name = "Jack Grigg"
 
 [[publisher.zcash_primitives]]
-version = "0.32.1"
-when = "2026-12-17"
+version = "0.32.0"
+when = "2026-12-14"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
@@ -575,8 +591,8 @@ user-login = "daira"
 user-name = "Daira-Emma Hopwood"
 
 [[publisher.zcash_transparent]]
-version = "0.13.1"
-when = "2026-12-17"
+version = "0.13.0"
+when = "2026-12-14"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
