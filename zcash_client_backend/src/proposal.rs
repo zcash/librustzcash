@@ -716,6 +716,12 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         &self.steps
     }
 
+    /// Returns the transparent inputs of every step of the proposal, in step order.
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn transparent_inputs(&self) -> impl Iterator<Item = &WalletTransparentOutput<()>> {
+        self.steps.iter().flat_map(|step| step.transparent_inputs())
+    }
+
     /// Returns the total number of inputs across all steps of this proposal that belong to the
     /// given pool.
     ///

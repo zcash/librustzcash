@@ -1527,17 +1527,16 @@ where
         )
         .map_err(Error::from)?;
 
-    let spent_inputs = proposal
-        .steps()
-        .iter()
-        .flat_map(|step| step.transparent_inputs());
-    check_shielding_inputs_owned(
-        wallet_db,
-        &candidate_utxos,
-        spent_inputs,
-        &account,
-        target_height,
-    )?;
+    {
+        let spent_inputs = proposal.transparent_inputs();
+        check_shielding_inputs_owned(
+            wallet_db,
+            &candidate_utxos,
+            spent_inputs,
+            &account,
+            target_height,
+        )?;
+    }
 
     // The change strategy only prefers `to_pool`: it falls back to another pool when the
     // account cannot receive in `to_pool`, so the outcome is checked here, as the single
@@ -1572,10 +1571,7 @@ where
     // Selection read the outputs again, so an output that was selectable above may have been
     // locked by another proposal since, and left out of this one.
     if let MaxSpendMode::Everything = mode {
-        let spent = proposal
-            .steps()
-            .iter()
-            .flat_map(|step| step.transparent_inputs());
+        let spent = proposal.transparent_inputs();
         check_shielding_complete(&candidate_utxos, spent, is_economic)?;
     }
 
