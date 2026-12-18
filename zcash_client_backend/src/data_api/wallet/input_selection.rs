@@ -837,20 +837,60 @@ impl TransparentSpendPolicy {
         self.coinbase
     }
 
-    // The outer option indicates whether this kind is allowed at all.
-    fn receivers(&self, pq: bool) -> Option<Option<Vec<TransparentReceiver>>> {
+    /// Returns the legacy receivers from which this policy permits outputs to be spent, or `None`
+    /// if it permits no spending from legacy receivers.
+    fn admitted_legacy_receivers(&self) -> Option<AdmittedReceivers> {
         match &self.source {
-            TransparentSource::FromAddresses(addrs) => {
-                let receivers: Vec<_> = addrs
-                    .iter()
-                    .copied()
-                    .filter(|addr| matches!(addr, TransparentReceiver::PqP2sh(_)) == pq)
-                    .collect();
-                (!receivers.is_empty()).then_some(Some(receivers))
+            TransparentSource::FromAddresses(receivers) => {
+                let legacy = receivers.iter().filter(|receiver| receiver.is_legacy());
+                AdmittedReceivers::from_named(legacy)
             }
-            TransparentSource::AnyAccountAddr => (!pq).then_some(None),
-            TransparentSource::AnyAccountPqReceiver => pq.then_some(None),
-            TransparentSource::AnyAccountReceiver => Some(None),
+            TransparentSource::AnyAccountAddr | TransparentSource::AnyAccountReceiver => {
+                Some(AdmittedReceivers::Any)
+            }
+            TransparentSource::AnyAccountPqReceiver => None,
+        }
+    }
+
+    /// Returns the post-quantum receivers from which this policy permits outputs to be spent, or
+    /// `None` if it permits no spending from post-quantum receivers.
+    fn admitted_pq_receivers(&self) -> Option<AdmittedReceivers> {
+        match &self.source {
+            TransparentSource::FromAddresses(receivers) => {
+                let pq = receivers.iter().filter(|receiver| !receiver.is_legacy());
+                AdmittedReceivers::from_named(pq)
+            }
+            TransparentSource::AnyAccountPqReceiver | TransparentSource::AnyAccountReceiver => {
+                Some(AdmittedReceivers::Any)
+            }
+            TransparentSource::AnyAccountAddr => None,
+        }
+    }
+}
+
+/// The legacy receivers, or the post-quantum receivers, that a [`TransparentSpendPolicy`] admits.
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Debug)]
+enum AdmittedReceivers {
+    /// Every receiver of the account.
+    Any,
+    /// Only these receivers, of which there is at least one.
+    Named(Vec<TransparentReceiver>),
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl AdmittedReceivers {
+    /// Returns the given receivers as the only ones admitted, or `None` if there are none.
+    fn from_named<'a>(receivers: impl Iterator<Item = &'a TransparentReceiver>) -> Option<Self> {
+        let named = receivers.copied().collect::<Vec<_>>();
+        (!named.is_empty()).then_some(Self::Named(named))
+    }
+
+    /// Returns the receivers that the policy names, or `None` if it admits any receiver.
+    fn named(&self) -> Option<&[TransparentReceiver]> {
+        match self {
+            Self::Any => None,
+            Self::Named(receivers) => Some(receivers),
         }
     }
 }
@@ -1253,14 +1293,18 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         #[cfg(feature = "transparent-inputs")]
         let mut amount_at_transparent_gather = Zatoshis::ZERO;
         #[cfg(feature = "transparent-inputs")]
-        let legacy_source = spend_policy
-            .transparent()
-            .and_then(|policy| policy.receivers(false).map(|receivers| (policy, receivers)));
+        let legacy_source = spend_policy.transparent().and_then(|policy| {
+            let receivers = policy.admitted_legacy_receivers()?;
+            Some((policy, receivers))
+        });
         #[cfg(feature = "transparent-inputs")]
         let pq_source = spend_policy
             .transparent()
             .filter(|_| pq_supported && proposed_version.is_none_or(|v| v == TxVersion::V7))
-            .and_then(|policy| policy.receivers(true).map(|receivers| (policy, receivers)));
+            .and_then(|policy| {
+                let receivers = policy.admitted_pq_receivers()?;
+                Some((policy, receivers))
+            });
         #[cfg(feature = "transparent-inputs")]
         let mut pq_gather = None;
         #[cfg(feature = "transparent-inputs")]
@@ -1277,7 +1321,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                     base_tx_version,
                     confirmations_policy,
                     account,
-                    receivers.as_deref(),
+                    receivers.named(),
                     coinbase,
                     &transaction_request,
                     &mut amount_at_transparent_gather,
@@ -1871,7 +1915,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 tx_version,
                                 confirmations_policy,
                                 coinbase,
-                                receivers.as_deref(),
+                                receivers.named(),
                                 target_value,
                                 max_inputs,
                                 &StandardFeeRule::Zip317,
@@ -2132,7 +2176,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 target_height,
                                 confirmations_policy,
                                 CoinbaseFilter::from(policy.coinbase()),
-                                receivers.as_deref(),
+                                receivers.named(),
                                 &transparent_dust,
                                 TargetValue::AtLeast(shortfall),
                                 budget,
