@@ -2,16 +2,14 @@
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::{
-        data_api::{CoinbaseFilter, wallet::SpendPurpose},
+        data_api::{Account, CoinbaseFilter, WalletRead, wallet::SpendPurpose},
         fees::{ChangeValue, StandardFeeRule, common::TransparentEconomics, zip317::Zip317FeeRule},
         proposal::{StepOutput, StepOutputIndex, estimated_transparent_input_bytes},
     },
     std::convert::Infallible,
     transparent::bundle::OutPoint,
-    zcash_keys::keys::transparent::TransparentKeyScope,
-    zcash_primitives::transaction::fees::{
-        transparent as transparent_fees, transparent::InputSize,
-    },
+    zcash_keys::keys::transparent::{TransparentKeyScope, pq::pq_receiver},
+    zcash_primitives::transaction::fees::transparent as transparent_fees,
     zcash_protocol::constants::MAX_BLOCK_BYTES,
     zip321::Payment,
 };
@@ -36,7 +34,7 @@ use zcash_primitives::transaction::{
     builder::BundlePadding,
     fees::{
         FeeRule,
-        transparent::{OutputView, PQ_OUTPUT_DUST_THRESHOLD},
+        transparent::{InputSize, OutputView, PQ_OUTPUT_DUST_THRESHOLD},
         zip317::P2PKH_STANDARD_OUTPUT_SIZE,
     },
 };
@@ -865,6 +863,96 @@ impl TransparentSpendPolicy {
             }
             TransparentSource::AnyAccountAddr => None,
         }
+    }
+
+    /// Returns the ephemeral addresses of `account` that [`Self::selectable_receivers`] leaves out
+    /// although this policy admits any legacy address of the account. Returns no address if the
+    /// policy does not admit any legacy address.
+    pub(crate) fn unselected_ephemeral_addresses<DbT>(
+        &self,
+        wallet_db: &DbT,
+        account: <DbT as WalletRead>::AccountId,
+    ) -> Result<Vec<TransparentAddress>, <DbT as WalletRead>::Error>
+    where
+        DbT: WalletRead,
+    {
+        match self.admitted_legacy_receivers() {
+            Some(AdmittedReceivers::Any) => {
+                let ephemeral = {
+                    // Every ephemeral address, however long ago it was exposed.
+                    let exposure_depth = u32::MAX;
+                    let exclude_used = false;
+                    wallet_db.get_ephemeral_transparent_receivers(
+                        account,
+                        exposure_depth,
+                        exclude_used,
+                    )?
+                };
+                Ok(ephemeral.into_keys().collect())
+            }
+            Some(AdmittedReceivers::Named(_)) | None => Ok(vec![]),
+        }
+    }
+
+    /// Returns the transparent receivers of `account` at which this policy permits outputs to
+    /// be spent, sorted and without duplicates.
+    ///
+    /// A policy that names receivers yields those receivers. A policy that admits any legacy
+    /// address yields the non-ephemeral legacy addresses that the wallet has derived for
+    /// `account`, including change addresses. A policy that admits any post-quantum receiver
+    /// yields the receivers of `account` for which a spending key is registered: an output at
+    /// any other post-quantum receiver cannot be spent. An account without a ZIP 32 account
+    /// index has no such receiver.
+    pub(crate) fn selectable_receivers<DbT>(
+        &self,
+        wallet_db: &DbT,
+        account: <DbT as WalletRead>::AccountId,
+    ) -> Result<Vec<TransparentReceiver>, <DbT as WalletRead>::Error>
+    where
+        DbT: WalletRead,
+    {
+        let mut receivers = vec![];
+        match self.admitted_legacy_receivers() {
+            None => {}
+            Some(AdmittedReceivers::Named(named)) => receivers.extend(named),
+            Some(AdmittedReceivers::Any) => {
+                let account_receivers = {
+                    let include_change = true;
+                    let include_standalone = true;
+                    wallet_db.get_transparent_receivers(
+                        account,
+                        include_change,
+                        include_standalone,
+                    )?
+                };
+                let legacy = account_receivers
+                    .into_keys()
+                    .filter(|receiver| matches!(receiver, TransparentReceiver::Legacy(_)));
+                receivers.extend(legacy);
+            }
+        }
+        match self.admitted_pq_receivers() {
+            None => {}
+            Some(AdmittedReceivers::Named(named)) => receivers.extend(named),
+            Some(AdmittedReceivers::Any) => {
+                // Only an account with a ZIP 32 account index has post-quantum key origins.
+                let has_zip32_index = wallet_db
+                    .get_account(account)?
+                    .is_some_and(|record| record.source().key_derivation().is_some());
+                let origins = if has_zip32_index {
+                    wallet_db.get_pq_spending_key_origins(account)?
+                } else {
+                    vec![]
+                };
+                let pq = origins
+                    .into_iter()
+                    .map(|(public_key, _)| TransparentReceiver::from(pq_receiver(&public_key)));
+                receivers.extend(pq);
+            }
+        }
+        receivers.sort();
+        receivers.dedup();
+        Ok(receivers)
     }
 }
 
@@ -2839,8 +2927,10 @@ pub(crate) fn propose_send_max<ParamsT, InputSourceT, FeeRuleT>(
     mode: MaxSpendMode,
     confirmations_policy: ConfirmationsPolicy,
     recipient: ZcashAddress,
+    payment_receiver: PaymentReceiver,
     memo: Option<MemoBytes>,
     locked_input_policy: &LockedInputPolicy,
+    #[cfg(feature = "transparent-inputs")] transparent: Option<TransparentSweepSource<'_>>,
 ) -> Result<
     Proposal<FeeRuleT, InputSourceT::NoteRef>,
     InputSelectorError<
@@ -2878,8 +2968,7 @@ where
         let recipient_address: Address = recipient
             .clone()
             .convert_if_network(params.network_type())?;
-        SendMaxDelivery::of(params, target_height, &recipient_address)
-            .map_err(InputSelectorError::Selection)?
+        SendMaxDelivery::of(params, target_height, &recipient_address, payment_receiver)?
     };
     let pays_pq_receiver = delivery.pays_pq_receiver();
     if let Some(pool) = delivery.payment_pool() {
@@ -2911,24 +3000,8 @@ where
     #[cfg(feature = "orchard")]
     let ironwood_bundle_required = ironwood_action_count > 0;
 
-    let sapling_total = spendable_notes
-        .sapling_value()
-        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
-    let input_total = spendable_notes
-        .total_value()
-        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
-
-    let height = BlockHeight::from(target_height);
-    // The version that the proposal sets for all of its transactions: version 7 when a
-    // post-quantum receiver is paid, and otherwise none, so that the transactions are built at
-    // the version suggested for the target height.
-    let proposed_version = pays_pq_receiver.then_some(TxVersion::V7);
-    #[cfg(feature = "transparent-inputs")]
-    let tx_version =
-        proposed_version.unwrap_or_else(|| TxVersion::suggested_for_height(params, height));
-
-    // The transparent output of the first transaction: the payment itself, or for a TEX
-    // recipient, the ephemeral output that the second transaction spends.
+    // The size of the transparent output of the first transaction: the payment itself, or for a
+    // TEX recipient, the ephemeral output that the second transaction spends.
     let tr0_transparent_output = match delivery {
         SendMaxDelivery::Shielded(_) => None,
         SendMaxDelivery::LegacyTransparent => Some(P2PKH_STANDARD_OUTPUT_SIZE),
@@ -2945,18 +3018,115 @@ where
         #[cfg(feature = "transparent-inputs")]
         SendMaxDelivery::ViaEphemeral => Some(P2PKH_STANDARD_OUTPUT_SIZE),
     };
-    let tr0_fee = fee_rule
-        .fee_required(
-            params,
-            height,
-            [],
-            tr0_transparent_output,
-            spendable_notes.sapling().len(),
-            sapling_output_count,
-            orchard_action_count,
-            ironwood_action_count,
-        )
-        .map_err(|fee_error| InputSelectorError::Change(ChangeError::StrategyError(fee_error)))?;
+
+    // The transparent outputs to spend, and the version that spending them requires. They are
+    // selected for version 7 when the payment requires it, so that a legacy output is judged at
+    // the size it has in the transaction that spends it.
+    #[cfg(feature = "transparent-inputs")]
+    let ShieldingInputs {
+        inputs: transparent_inputs,
+        required_version: inputs_version,
+    } = match transparent {
+        None => ShieldingInputs {
+            inputs: vec![],
+            required_version: None,
+        },
+        Some(source) => {
+            let selection = {
+                let outputs_version = OutputsVersion::of_payment(pays_pq_receiver);
+                let room_beside_notes = {
+                    // The transaction without its transparent inputs: the notes, the payment, and
+                    // for a TEX recipient the ephemeral output.
+                    let shape = {
+                        let version = TxVersion::V7;
+                        let transparent_inputs: [WalletTransparentOutput<()>; 0] = [];
+                        let transparent_outputs = usize::from(tr0_transparent_output.is_some());
+                        let spends = |pool| spendable_notes.count_in_pool(pool);
+                        let shielded_outputs = |pool| delivery.payment_count_in_pool(pool);
+                        TransactionSizeEstimate::for_shape(
+                            version,
+                            &transparent_inputs,
+                            transparent_outputs,
+                            spends,
+                            shielded_outputs,
+                        )
+                    };
+                    let suggested_version =
+                        TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
+                    [TxVersion::V7, suggested_version]
+                        .into_iter()
+                        .map(|version| shape.remaining_bytes(version, source.max_transaction_size))
+                        .try_fold(usize::MAX, |room, remaining| remaining.map(|r| room.min(r)))
+                        .map_err(InputSelectorError::Proposal)?
+                };
+                source.select(
+                    wallet_db,
+                    params,
+                    target_height,
+                    confirmations_policy,
+                    locked_input_policy,
+                    outputs_version,
+                    Some(room_beside_notes),
+                )?
+            };
+            let has_shielded_inputs = !spendable_notes.is_empty();
+            check_ephemeral_input_linkability(&selection.inputs, has_shielded_inputs)
+                .map_err(InputSelectorError::Proposal)?;
+            selection
+        }
+    };
+    #[cfg(not(feature = "transparent-inputs"))]
+    let (transparent_inputs, inputs_version) =
+        (Vec::<WalletTransparentOutput<()>>::new(), None::<TxVersion>);
+
+    let sapling_total = spendable_notes
+        .sapling_value()
+        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
+    let input_total = {
+        let shielded_total = spendable_notes
+            .total_value()
+            .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
+        transparent_inputs
+            .iter()
+            .map(WalletTransparentOutput::value)
+            .try_fold(shielded_total, |total, value| total + value)
+            .ok_or(InputSelectorError::Selection(
+                GreedyInputSelectorError::Balance(BalanceError::Overflow),
+            ))?
+    };
+
+    let height = BlockHeight::from(target_height);
+    // The version that the proposal sets for all of its transactions: version 7 when a
+    // post-quantum output is spent or a post-quantum receiver is paid, and otherwise none, so
+    // that the transactions are built at the version suggested for the target height.
+    let proposed_version = inputs_version.or(pays_pq_receiver.then_some(TxVersion::V7));
+    #[cfg(feature = "transparent-inputs")]
+    let tx_version =
+        proposed_version.unwrap_or_else(|| TxVersion::suggested_for_height(params, height));
+    let tr0_fee = {
+        #[cfg(feature = "transparent-inputs")]
+        let transparent_input_sizes = transparent_inputs
+            .iter()
+            .map(|input| transparent_fees::InputView::serialized_size(input, tx_version))
+            .collect::<Vec<_>>();
+        #[cfg(not(feature = "transparent-inputs"))]
+        let transparent_input_sizes: [InputSize; 0] = [];
+
+        fee_rule
+            .fee_required(
+                params,
+                height,
+                transparent_input_sizes,
+                tr0_transparent_output,
+                spendable_notes.sapling().len(),
+                sapling_output_count,
+                orchard_action_count,
+                ironwood_action_count,
+            )
+            .map_err(|fee_error| {
+                InputSelectorError::Change(ChangeError::StrategyError(fee_error))
+            })?
+    };
     // The second transaction of a TEX payment spends the ephemeral output, in a transaction of
     // the version that the proposal sets for all of its transactions.
     #[cfg(feature = "transparent-inputs")]
@@ -3080,7 +3250,7 @@ where
         anchor_height,
         confirmations_policy,
         shielded_inputs,
-        vec![],
+        transparent_inputs,
         transaction_request,
         payment_pools,
         #[cfg(feature = "orchard")]
@@ -3100,7 +3270,32 @@ where
     .map_err(InputSelectorError::Proposal)
 }
 
+/// The receiver of a recipient address that a payment must use.
+///
+/// An address can hold several receivers, and the receiver decides the pool that the payment
+/// goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaymentReceiver {
+    /// The receiver that this crate prefers: the Orchard receiver, or else the Sapling receiver,
+    /// or else the transparent one.
+    Preferred,
+    /// The Orchard receiver. The payment goes to the Ironwood pool once it is active, and to the
+    /// Orchard pool before.
+    Orchard,
+    /// The Sapling receiver.
+    Sapling,
+    /// The P2PKH or P2SH receiver, which includes that of a [ZIP 320] TEX address.
+    ///
+    /// [ZIP 320]: https://zips.z.cash/zip-0320
+    LegacyTransparent,
+    /// The post-quantum P2SH receiver, which can be paid from NU8.
+    PqP2sh,
+}
+
 /// The output that pays the recipient of a [`propose_send_max`] proposal.
+///
+/// A [`PaymentReceiver`] is a request of the caller. This is its resolution for one address and
+/// target height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SendMaxDelivery {
     /// An output of the given shielded pool.
@@ -3117,23 +3312,27 @@ enum SendMaxDelivery {
 }
 
 impl SendMaxDelivery {
-    /// Returns the delivery of a payment to `recipient`, in a transaction mined at
-    /// `target_height`.
+    /// Returns the delivery of a payment to the given `receiver` of `recipient`, in a transaction
+    /// mined at `target_height`.
     ///
-    /// A unified address is paid at its Orchard receiver, or else its Sapling receiver, or else
-    /// its transparent one. A receiver that cannot be paid at that height or by this build is
-    /// skipped. Returns [`GreedyInputSelectorError::UnsupportedAddress`] if none is left.
-    fn of<P: consensus::Parameters>(
+    /// [`PaymentReceiver::Preferred`] skips the receivers that cannot be paid at that height or by
+    /// this build.
+    ///
+    /// # Errors
+    ///
+    /// - [`GreedyInputSelectorError::UnsupportedAddress`] if the preferred receiver of a unified
+    ///   address is requested, and none of its receivers can be paid.
+    /// - [`ProposalError::PaymentReceiverUnavailable`] if `recipient` has no receiver of the
+    ///   requested kind, or if that receiver cannot be paid.
+    fn of<P, DbErrT, ChangeErrT, NoteRefT>(
         params: &P,
         target_height: TargetHeight,
         recipient: &Address,
-    ) -> Result<Self, GreedyInputSelectorError> {
-        let addr = match recipient {
-            Address::Sapling(_) => return Ok(Self::Shielded(ShieldedPool::Sapling)),
-            Address::Transparent(_) => return Ok(Self::LegacyTransparent),
-            Address::Tex(_) => return Ok(Self::ViaEphemeral),
-            Address::Unified(addr) => addr,
-        };
+        receiver: PaymentReceiver,
+    ) -> Result<Self, InputSelectorError<DbErrT, GreedyInputSelectorError, ChangeErrT, NoteRefT>>
+    where
+        P: consensus::Parameters,
+    {
         #[cfg(feature = "orchard")]
         let orchard_family = recipient.can_receive_as(PoolType::ORCHARD).then(|| {
             Self::Shielded(if ironwood_active_at(params, target_height) {
@@ -3147,17 +3346,33 @@ impl SendMaxDelivery {
         let sapling = recipient
             .can_receive_as(PoolType::SAPLING)
             .then_some(Self::Shielded(ShieldedPool::Sapling));
-        let transparent = match addr.transparent() {
-            Some(TransparentReceiver::Legacy(_)) => Some(Self::LegacyTransparent),
-            Some(TransparentReceiver::PqP2sh(_)) => {
-                pq_receivers_supported(params, target_height).then_some(Self::PqP2sh)
-            }
-            None => None,
+        let (legacy, pq) = match recipient {
+            Address::Sapling(_) => (None, None),
+            Address::Transparent(_) => (Some(Self::LegacyTransparent), None),
+            Address::Tex(_) => (Some(Self::ViaEphemeral), None),
+            Address::Unified(addr) => match addr.transparent() {
+                Some(TransparentReceiver::Legacy(_)) => (Some(Self::LegacyTransparent), None),
+                Some(TransparentReceiver::PqP2sh(_)) => {
+                    let payable = pq_receivers_supported(params, target_height);
+                    (None, payable.then_some(Self::PqP2sh))
+                }
+                None => (None, None),
+            },
         };
-        orchard_family
-            .or(sapling)
-            .or(transparent)
-            .ok_or_else(|| GreedyInputSelectorError::UnsupportedAddress(addr.clone()))
+
+        let delivery = match receiver {
+            PaymentReceiver::Preferred => orchard_family.or(sapling).or(legacy).or(pq),
+            PaymentReceiver::Orchard => orchard_family,
+            PaymentReceiver::Sapling => sapling,
+            PaymentReceiver::LegacyTransparent => legacy,
+            PaymentReceiver::PqP2sh => pq,
+        };
+        delivery.ok_or_else(|| match (receiver, recipient) {
+            (PaymentReceiver::Preferred, Address::Unified(addr)) => InputSelectorError::Selection(
+                GreedyInputSelectorError::UnsupportedAddress(addr.clone()),
+            ),
+            _ => InputSelectorError::Proposal(ProposalError::PaymentReceiverUnavailable(receiver)),
+        })
     }
 
     /// Returns the pool of the payment, or `None` if the first transaction does not contain it.
@@ -3177,6 +3392,103 @@ impl SendMaxDelivery {
     /// Returns the number of outputs of `pool` that the payment adds to the transaction.
     fn payment_count_in_pool(self, pool: ShieldedPool) -> usize {
         usize::from(self == Self::Shielded(pool))
+    }
+}
+
+/// Returns the version that the outputs of a [`propose_send_max`] payment to the given `receiver`
+/// of `recipient`, in a transaction mined at `target_height`, require.
+#[cfg(feature = "transparent-inputs")]
+pub(crate) fn send_max_outputs_version<P, DbErrT, ChangeErrT, NoteRefT>(
+    params: &P,
+    target_height: TargetHeight,
+    recipient: &ZcashAddress,
+    receiver: PaymentReceiver,
+) -> Result<
+    OutputsVersion,
+    InputSelectorError<DbErrT, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
+>
+where
+    P: consensus::Parameters,
+{
+    let recipient_address: Address = recipient
+        .clone()
+        .convert_if_network(params.network_type())?;
+    let delivery = SendMaxDelivery::of(params, target_height, &recipient_address, receiver)?;
+    Ok(OutputsVersion::of_payment(delivery.pays_pq_receiver()))
+}
+
+/// The transparent outputs that [`propose_send_max`] may spend: the non-coinbase outputs at
+/// `receivers` that `exclusions` does not name for the version of the proposed transaction,
+/// within the share of a block that shielding uses and the room that `max_transaction_size`
+/// leaves for transparent inputs.
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Copy)]
+pub(crate) struct TransparentSweepSource<'a> {
+    pub(crate) receivers: &'a [TransparentReceiver],
+    pub(crate) exclusions: &'a ShieldingExclusions,
+    pub(crate) max_transaction_size: MaxTransactionSize,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl TransparentSweepSource<'_> {
+    /// Selects the outputs of this source to spend in a transaction whose outputs require
+    /// `outputs_version`, as [`select_shielding_inputs`] does. Only outputs with the
+    /// confirmations that `confirmations_policy` requires of a payment are selected, and
+    /// `locked_input_policy` decides whether a locked output may be. The inputs take no more
+    /// than `room_beside_notes` bytes, when it is given: the room that the rest of the
+    /// transaction leaves below the size bound.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn select<DbT, ParamsT, ChangeErrT, NoteRefT>(
+        &self,
+        wallet_db: &DbT,
+        params: &ParamsT,
+        target_height: TargetHeight,
+        confirmations_policy: ConfirmationsPolicy,
+        locked_input_policy: &LockedInputPolicy,
+        outputs_version: OutputsVersion,
+        room_beside_notes: Option<usize>,
+    ) -> Result<
+        ShieldingInputs,
+        InputSelectorError<
+            <DbT as InputSource>::Error,
+            GreedyInputSelectorError,
+            ChangeErrT,
+            NoteRefT,
+        >,
+    >
+    where
+        DbT: InputSource,
+        ParamsT: consensus::Parameters,
+    {
+        let candidates = {
+            let purpose = SpendPurpose::Payment;
+            let output_filter = CoinbaseFilter::NonCoinbaseOnly;
+            read_shielding_candidates(
+                wallet_db,
+                self.receivers,
+                target_height,
+                confirmations_policy,
+                purpose,
+                output_filter,
+                locked_input_policy,
+            )?
+        };
+        let share_bytes = transparent_input_bytes(
+            DEFAULT_SHIELDING_BLOCK_SPACE_PERCENT,
+            self.max_transaction_size,
+        );
+        let input_bytes = room_beside_notes.map_or(share_bytes, |room| share_bytes.min(room));
+        let input_limit = None;
+        select_shielding_inputs(
+            &candidates,
+            self.exclusions,
+            params,
+            target_height,
+            input_bytes,
+            input_limit,
+            outputs_version,
+        )
     }
 }
 
@@ -3386,6 +3698,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
             source_receivers,
             target_height,
             confirmations_policy,
+            SpendPurpose::Shielding,
             output_filter,
             &self.locked_input_policy,
         )?;
@@ -3401,6 +3714,7 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
                 target_height,
                 transparent_input_bytes(self.shielding_block_space_percent, max_transaction_size),
                 None,
+                OutputsVersion::Any,
             )?;
             let tx_version = required_version.unwrap_or(suggested_version);
             match compute_shielding_balance::<DbT, ChangeT, ParamsT>(
@@ -3454,6 +3768,38 @@ impl<DbT: InputSource> GreedyInputSelector<DbT> {
                 available: balance.total(),
                 required: shielding_threshold,
             })
+        }
+    }
+}
+
+/// The transaction version that the outputs of a transaction require, independently of the
+/// transparent outputs it spends.
+#[cfg(feature = "transparent-inputs")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputsVersion {
+    /// The outputs can be carried by a transaction of any version valid at the target height.
+    Any,
+    /// The outputs require a version 7 transaction, as a payment to a post-quantum receiver does.
+    V7,
+}
+
+#[cfg(feature = "transparent-inputs")]
+impl OutputsVersion {
+    /// Returns the version that the outputs of a payment require: version 7 if
+    /// `pays_pq_receiver`, since only that version has post-quantum outputs.
+    pub(crate) fn of_payment(pays_pq_receiver: bool) -> Self {
+        if pays_pq_receiver {
+            Self::V7
+        } else {
+            Self::Any
+        }
+    }
+
+    /// Returns the transaction version that the outputs require, if any.
+    pub(crate) fn required_version(self) -> Option<TxVersion> {
+        match self {
+            Self::Any => None,
+            Self::V7 => Some(TxVersion::V7),
         }
     }
 }
@@ -3524,6 +3870,12 @@ impl ShieldingExclusions {
             Some(_) => self.at_v7.extend(outpoints),
             None => self.at_suggested_version.extend(outpoints),
         }
+    }
+
+    /// Excludes `outpoint` for every transaction version.
+    pub(crate) fn exclude_at_every_version(&mut self, outpoint: OutPoint) {
+        self.at_v7.insert(outpoint.clone());
+        self.at_suggested_version.insert(outpoint);
     }
 }
 
@@ -3789,6 +4141,7 @@ where
         source_receivers,
         target_height,
         confirmations_policy,
+        SpendPurpose::Shielding,
         output_filter,
         locked_input_policy,
     )?;
@@ -3799,6 +4152,7 @@ where
         target_height,
         input_bytes,
         input_limit,
+        OutputsVersion::Any,
     )
 }
 
@@ -3833,7 +4187,8 @@ fn by_descending_value<AccountId>(
 }
 
 /// Reads the spendable transparent outputs at `source_receivers` that `confirmations_policy`,
-/// `output_filter` and `locked_input_policy` admit, in one query.
+/// `output_filter` and `locked_input_policy` admit, for a transaction of the given `purpose`, in
+/// one query.
 #[cfg(feature = "transparent-inputs")]
 #[allow(clippy::type_complexity)]
 fn read_shielding_candidates<DbT, ChangeErrT, NoteRefT>(
@@ -3841,6 +4196,7 @@ fn read_shielding_candidates<DbT, ChangeErrT, NoteRefT>(
     source_receivers: &[TransparentReceiver],
     target_height: TargetHeight,
     confirmations_policy: ConfirmationsPolicy,
+    purpose: SpendPurpose,
     output_filter: CoinbaseFilter,
     locked_input_policy: &LockedInputPolicy,
 ) -> Result<
@@ -3863,7 +4219,7 @@ where
             source_receivers,
             target_height,
             confirmations_policy,
-            SpendPurpose::Shielding,
+            purpose,
             output_filter,
             LockFilter::Policy(locked_input_policy),
         )
@@ -3883,25 +4239,27 @@ where
 /// - `input_bytes`: the number of bytes that the transparent inputs of the transaction may
 ///   occupy, from [`transparent_input_bytes`].
 /// - `input_limit`: an optional further bound on the number of inputs.
+/// - `outputs_version`: the version that the outputs of the transaction require.
 ///
 /// Outputs:
 /// - The selected outputs, and the transaction version that spending them requires. The
 ///   function first selects for a version 7 transaction, from the candidates that
-///   `exclusions.at_v7` does not name, if a post-quantum output is among them. The most valuable
-///   outputs are selected first, of either kind, within two limits that the share of the block
-///   sets: an input count, which is the share divided by the standard P2PKH input size at
-///   version 7; and a total serialized size, summed over the selected inputs of both kinds at
-///   their estimated sizes at version 7. A legacy P2SH input counts at the size of its known
-///   redeem script, and an input of unknown size at the largest legacy input size, so a legacy
-///   input can take more of the share than the P2PKH size that the input count assumes. An
-///   output that does not fit is skipped, and a less valuable output that fits is still
-///   selected. If no post-quantum output is selected that way, the function selects the most
-///   valuable legacy outputs that `exclusions.at_suggested_version` does not name, within the
-///   input count of the suggested version, each counted at the standard P2PKH input size, with
-///   no limit on their total serialized size.
+///   `exclusions.at_v7` does not name, if a post-quantum output is among them or `outputs_version`
+///   is [`OutputsVersion::V7`]. The most valuable outputs are selected first, of either kind,
+///   within two limits that the share of the block sets: an input count, which is the share divided
+///   by the standard P2PKH input size at version 7; and a total serialized size, summed over the
+///   selected inputs of both kinds at their estimated sizes at version 7. A legacy P2SH input
+///   counts at the size of its known redeem script, and an input of unknown size at the largest
+///   legacy input size, so a legacy input can take more of the share than the P2PKH size that the
+///   input count assumes. An output that does not fit is skipped, and a less valuable output that
+///   fits is still selected. If no post-quantum output is selected that way and the outputs do not
+///   require version 7, the function selects the most valuable legacy outputs that
+///   `exclusions.at_suggested_version` does not name, within the input count of the suggested
+///   version, each counted at the standard P2PKH input size, with no limit on their total
+///   serialized size.
 /// - [`InputSelectorError::Proposal`] with [`ProposalError::IncompatibleTxVersion`] if a
-///   post-quantum output is a candidate for version 7, but a version 7 transaction is not valid
-///   at `target_height`.
+///   post-quantum output is a candidate for version 7, or `outputs_version` is
+///   [`OutputsVersion::V7`], but a version 7 transaction is not valid at `target_height`.
 /// - [`InputSelectorError::Proposal`] with [`ProposalError::EphemeralAddressLinkability`] if
 ///   the selected outputs combine an ephemeral address with another receiver.
 ///
@@ -3915,6 +4273,7 @@ fn select_shielding_inputs<AccountId, ParamsT, DbErrT, ChangeErrT, NoteRefT>(
     target_height: TargetHeight,
     input_bytes: usize,
     input_limit: Option<usize>,
+    outputs_version: OutputsVersion,
 ) -> Result<
     ShieldingInputs,
     InputSelectorError<DbErrT, GreedyInputSelectorError, ChangeErrT, NoteRefT>,
@@ -3935,8 +4294,12 @@ where
             .filter(|utxo| !exclusions.at_v7.contains(utxo.outpoint()))
     };
 
+    let outputs_require_v7 = match outputs_version {
+        OutputsVersion::Any => false,
+        OutputsVersion::V7 => true,
+    };
     let mut v7_selection = None;
-    if v7_candidates().any(is_pq_input) {
+    if outputs_require_v7 || v7_candidates().any(is_pq_input) {
         if !pq_receivers_supported(params, target_height) {
             let branch_id = consensus::BranchId::for_height(params, height);
             return Err(InputSelectorError::Proposal(
@@ -3952,7 +4315,7 @@ where
             .filter(|utxo| fits(utxo))
             .take(max_inputs(TxVersion::V7))
             .collect::<Vec<_>>();
-        if selected.iter().any(|utxo| is_pq_input(utxo)) {
+        if outputs_require_v7 || selected.iter().any(|utxo| is_pq_input(utxo)) {
             v7_selection = Some(selected);
         }
     }
@@ -4364,8 +4727,11 @@ mod greedy_selection_tests {
                 let mode = MaxSpendMode::Everything;
                 let confirmations_policy = ConfirmationsPolicy::default();
                 let recipient = recipient.clone();
+                let payment_receiver = PaymentReceiver::Preferred;
                 let memo = None;
                 let locked_input_policy = LockedInputPolicy::Exclude;
+                #[cfg(feature = "transparent-inputs")]
+                let transparent = None;
                 propose_send_max(
                     &params,
                     &wallet,
@@ -4377,8 +4743,11 @@ mod greedy_selection_tests {
                     mode,
                     confirmations_policy,
                     recipient,
+                    payment_receiver,
                     memo,
                     &locked_input_policy,
+                    #[cfg(feature = "transparent-inputs")]
+                    transparent,
                 )
             };
 
@@ -6701,6 +7070,8 @@ mod greedy_selection_tests {
         fn send_max_rejects_memo_on_orchard_pq_when_pq_is_selected() {
             let params = Network::TestNetwork;
             let target_height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            #[cfg(feature = "transparent-inputs")]
+            let transparent = None;
             assert_matches!(
                 propose_send_max(
                     &params,
@@ -6713,8 +7084,11 @@ mod greedy_selection_tests {
                     MaxSpendMode::Everything,
                     ConfirmationsPolicy::default(),
                     orchard_pq_address(),
+                    PaymentReceiver::Preferred,
                     Some(MemoBytes::empty()),
                     &LockedInputPolicy::Exclude,
+                    #[cfg(feature = "transparent-inputs")]
+                    transparent,
                 ),
                 Err(InputSelectorError::Proposal(ProposalError::Zip321(
                     zip321::Zip321Error::TransparentMemo(0)

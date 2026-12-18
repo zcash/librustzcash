@@ -39,7 +39,7 @@ use {
 };
 
 use crate::{
-    data_api::wallet::{ConfirmationsPolicy, TargetHeight},
+    data_api::wallet::{ConfirmationsPolicy, TargetHeight, input_selection::PaymentReceiver},
     fees::TransactionBalance,
     wallet::{Note, OutputRef, ReceivedNote, WalletTransparentOutput},
 };
@@ -167,13 +167,16 @@ pub enum ProposalError {
     /// another account.
     #[cfg(feature = "transparent-inputs")]
     ShieldingSourceNotOwned(TransparentReceiver),
-    /// A shielding or post-quantum transfer was required to spend every eligible transparent
-    /// output at its source addresses, but would leave outputs of the wrapped total value unspent.
+    /// A proposal was required to spend every eligible transparent output at its source
+    /// receivers, but would leave outputs of the wrapped total value unspent.
     #[cfg(feature = "transparent-inputs")]
     ShieldingIncomplete {
         /// The total value of the outputs the proposal would leave unspent.
         value_left: Zatoshis,
     },
+    /// The recipient of a payment has no receiver of the requested kind, or that receiver cannot
+    /// be paid at the target height or by this build.
+    PaymentReceiverUnavailable(PaymentReceiver),
     /// The account's post-quantum P2SH receiver at external key index zero is not provisioned.
     #[cfg(feature = "transparent-inputs")]
     PqTransferNoReceiver,
@@ -392,8 +395,12 @@ impl Display for ProposalError {
             #[cfg(feature = "transparent-inputs")]
             ProposalError::ShieldingIncomplete { value_left } => write!(
                 f,
-                "The shielding would leave {} zatoshis of transparent outputs unspent.",
+                "The proposal would leave {} zatoshis of transparent outputs unspent.",
                 u64::from(*value_left)
+            ),
+            ProposalError::PaymentReceiverUnavailable(receiver) => write!(
+                f,
+                "The {receiver:?} receiver of the recipient is missing, or cannot be paid."
             ),
             #[cfg(feature = "transparent-inputs")]
             ProposalError::PqTransferNoReceiver => {

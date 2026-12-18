@@ -1187,6 +1187,24 @@ where
             TransparentReceiver::Legacy(_) => self.at(self.suggested_version, utxo),
         }
     }
+
+    /// Returns whether `utxo` is worth spending in a transaction of version `proposed_version`,
+    /// or, when no version is proposed, in the version its receiver allows: see
+    /// [`Self::of_receiver`]. An output at a post-quantum receiver is judged at version 7 either
+    /// way, since only that version can spend it.
+    pub(crate) fn in_transaction<AccountId, NoteRefT>(
+        &self,
+        proposed_version: Option<TxVersion>,
+        utxo: &WalletTransparentOutput<AccountId>,
+    ) -> Result<bool, ChangeError<F::Error, NoteRefT>>
+    where
+        AccountId: Debug,
+    {
+        match proposed_version {
+            Some(version) => self.at(version, utxo),
+            None => self.of_receiver(utxo),
+        }
+    }
 }
 
 impl Add for TransparentInputBytes {
