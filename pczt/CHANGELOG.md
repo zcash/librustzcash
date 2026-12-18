@@ -225,6 +225,14 @@ workspace.
   - It keeps the `bsk` of a Sapling, Orchard or Ironwood bundle that only the later PCZT
     has, and keeps no dummy spend key in a bundle that has `bsk`. It dropped such a
     `bsk`, and kept the dummy spend keys of a PCZT from before IO finalization.
+## [0.11.0-keystone.0] - 2026-12-17
+
+This is a backport of `pczt 0.11.0` for Keystone.
+
+### Changed
+- Migrated to `secp256k1 0.29`, `zcash_script =0.7.1-keystone.0`,
+  `zcash_transparent =0.13.1-keystone.0`, `zcash_primitives =0.32.1-keystone.0`,
+  and `zcash_keys =0.18.1-keystone.0`.
 ## [0.10.0] - 2026-10-21
 
 ### Added

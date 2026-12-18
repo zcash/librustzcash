@@ -337,6 +337,8 @@ impl PqSigner for NoPqKeys {
 /// stored in this set and used to authorize transactions with transparent inputs.
 pub struct TransparentSigningSet {
     #[cfg(feature = "transparent-inputs")]
+    secp: secp256k1::Secp256k1<secp256k1::SignOnly>,
+    #[cfg(feature = "transparent-inputs")]
     keys: Vec<(secp256k1::SecretKey, secp256k1::PublicKey)>,
 }
 
@@ -351,6 +353,8 @@ impl TransparentSigningSet {
     pub fn new() -> Self {
         Self {
             #[cfg(feature = "transparent-inputs")]
+            secp: secp256k1::Secp256k1::signing_only(),
+            #[cfg(feature = "transparent-inputs")]
             keys: vec![],
         }
     }
@@ -360,7 +364,7 @@ impl TransparentSigningSet {
     /// Returns the corresponding pubkey.
     #[cfg(feature = "transparent-inputs")]
     pub fn add_key(&mut self, sk: secp256k1::SecretKey) -> secp256k1::PublicKey {
-        let pubkey = secp256k1::PublicKey::from_secret_key(&sk);
+        let pubkey = secp256k1::PublicKey::from_secret_key(&self.secp, &sk);
         // Cache the pubkey for ease of matching later.
         self.keys.push((sk, pubkey));
         pubkey
@@ -492,7 +496,7 @@ impl<V: fmt::Debug> Authorization for Unauthorized<V> {
 }
 
 #[cfg(feature = "transparent-inputs")]
-pub struct TransparentSignatureContext<V: fmt::Debug> {
+pub struct TransparentSignatureContext<'a, V: fmt::Debug> {
     // Data from the original Bundle<Unauthorized>, needed to reconstruct Bundle<Authorized>
     original_vin_unauthorized: Vec<TxIn<Unauthorized<V>>>,
     original_vout: Vec<TxOut<V>>,
@@ -501,6 +505,7 @@ pub struct TransparentSignatureContext<V: fmt::Debug> {
 
     // External data references
     sighashes: Vec<[u8; 32]>,
+    secp_ctx: &'a secp256k1::Secp256k1<secp256k1::VerifyOnly>,
 
     // Mutable state: accumulated script signatures for inputs
     final_script_sigs: Vec<Option<script::Sig>>,
@@ -993,7 +998,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                             }))?;
 
                         let msg = secp256k1::Message::from_digest(sighash);
-                        let sig = secp256k1::ecdsa::sign(msg, sk);
+                        let sig = signing_set.secp.sign_ecdsa(&msg, sk);
 
                         Ok(construct_script_sig(&sig, pubkey))
                     }
@@ -1036,7 +1041,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
                                         .iter()
                                         .find(|(_, pk)| pk.serialize() == pubkey_bytes)
                                     {
-                                        let sig = secp256k1::ecdsa::sign(msg, sk);
+                                        let sig = signing_set.secp.sign_ecdsa(&msg, sk);
                                         let mut sig_bytes: Vec<u8> = sig.serialize_der().to_vec();
                                         sig_bytes.push(SIGHASH_ALL);
                                         script_sig.push(
@@ -1161,7 +1166,8 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
     pub fn prepare_transparent_signatures<F>(
         self,
         calculate_sighash: F,
-    ) -> Result<TransparentSignatureContext<V>, Error>
+        secp_ctx: &secp256k1::Secp256k1<secp256k1::VerifyOnly>,
+    ) -> Result<TransparentSignatureContext<'_, V>, Error>
     where
         F: Fn(SignableInput<V>) -> [u8; 32], // The closure's signature
     {
@@ -1189,6 +1195,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
 
         let num_inputs = self.authorization.inputs.len();
         Ok(TransparentSignatureContext {
+            secp_ctx,
             original_vin_unauthorized: self.vin,
             original_vout: self.vout,
             original_pq_vout: self.pq_vout,
@@ -1200,7 +1207,7 @@ impl<V: Copy + fmt::Debug> Bundle<Unauthorized<V>, V> {
 }
 
 #[cfg(feature = "transparent-inputs")]
-impl<V: fmt::Debug> TransparentSignatureContext<V> {
+impl<V: fmt::Debug> TransparentSignatureContext<'_, V> {
     /// Appends a new batch of external signatures to the transparent inputs.
     ///
     /// This method iterates through the provided signatures, applying each one to the
@@ -1248,7 +1255,10 @@ impl<V: fmt::Debug> TransparentSignatureContext<V> {
 
             // We only support external signatures for P2PKH inputs.
             if let SpendInfo::P2pkh { pubkey } = &input_info.spend_info
-                && secp256k1::ecdsa::verify(signature, sighash_msg, pubkey).is_ok()
+                && self
+                    .secp_ctx
+                    .verify_ecdsa(&sighash_msg, signature, pubkey)
+                    .is_ok()
             {
                 if matched_input_idx.is_some() {
                     // This signature was already valid for a different input.
@@ -1366,8 +1376,8 @@ mod pq_tests {
 
     #[cfg(feature = "transparent-inputs")]
     fn legacy_input(index: u32) -> (SecretKey, TransparentInputInfo<u64>) {
-        let key = SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = PublicKey::from_secret_key(&key);
+        let key = SecretKey::from_slice(&[1; 32]).unwrap();
+        let pubkey = PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &key);
         let address =
             TransparentAddress::PublicKeyHash(crate::util::hash160::hash(&pubkey.serialize()));
         let input = TransparentInputInfo::from_parts(
@@ -1526,8 +1536,9 @@ mod pq_tests {
         assert_eq!(fallible.pq_outputs(), &expected);
         #[cfg(feature = "transparent-inputs")]
         {
+            let secp = secp256k1::Secp256k1::verification_only();
             let staged = bundle
-                .prepare_transparent_signatures(|_| panic!("no inputs to hash"))
+                .prepare_transparent_signatures(|_| panic!("no inputs to hash"), &secp)
                 .unwrap()
                 .append_external_signatures(&[])
                 .unwrap()
@@ -1541,6 +1552,7 @@ mod pq_tests {
     #[cfg(feature = "transparent-inputs")]
     #[test]
     fn legacy_signing_preserves_pq_outputs_direct_and_staged() {
+        let secp = secp256k1::Secp256k1::verification_only();
         let mut builder = TransparentBuilder::empty();
         let (key, input) = legacy_input(0);
         builder.add_input(input);
@@ -1561,9 +1573,10 @@ mod pq_tests {
             .clone()
             .try_apply_signatures::<_, _, Error>(|_| Ok(digest), &keys, &NoPqKeys)
             .unwrap();
-        let signature = secp256k1::ecdsa::sign(Message::from_digest(digest), &key);
+        let signature =
+            secp256k1::Secp256k1::signing_only().sign_ecdsa(&Message::from_digest(digest), &key);
         let staged = bundle
-            .prepare_transparent_signatures(|_| digest)
+            .prepare_transparent_signatures(|_| digest, &secp)
             .unwrap()
             .append_external_signatures(&[signature])
             .unwrap()
@@ -1670,10 +1683,13 @@ mod pq_tests {
             Some(&expected)
         );
         #[cfg(feature = "transparent-inputs")]
-        assert!(matches!(
-            bundle.prepare_transparent_signatures(|_| panic!("must not hash")),
-            Err(Error::UnsupportedPq)
-        ));
+        {
+            let secp = secp256k1::Secp256k1::verification_only();
+            assert!(matches!(
+                bundle.prepare_transparent_signatures(|_| panic!("must not hash"), &secp),
+                Err(Error::UnsupportedPq)
+            ));
+        }
     }
 
     #[test]
@@ -2008,8 +2024,8 @@ mod pq_tests {
 
             let signed = sign(builder, &signing_set, &KeySigner::new(vec![pq_key])).unwrap();
 
-            let legacy_signature =
-                secp256k1::ecdsa::sign(Message::from_digest(LEGACY_DIGEST), &legacy_key);
+            let legacy_signature = secp256k1::Secp256k1::signing_only()
+                .sign_ecdsa(&Message::from_digest(LEGACY_DIGEST), &legacy_key);
             assert_eq!(
                 signed.vin()[0].script_sig(),
                 &Script::from(construct_script_sig(&legacy_signature, &legacy_pubkey))
@@ -2021,12 +2037,13 @@ mod pq_tests {
             assert_eq!(signed.pq_inputs()[0].prevout(), &OutPoint::new([2; 32], 0));
             // Each signature verifies against its own input's digest.
             assert!(
-                secp256k1::ecdsa::verify(
-                    &legacy_signature,
-                    Message::from_digest(LEGACY_DIGEST),
-                    &legacy_pubkey
-                )
-                .is_ok()
+                secp256k1::Secp256k1::verification_only()
+                    .verify_ecdsa(
+                        &Message::from_digest(LEGACY_DIGEST),
+                        &legacy_signature,
+                        &legacy_pubkey
+                    )
+                    .is_ok()
             );
             #[cfg(feature = "pq-verification")]
             assert_eq!(
@@ -2325,13 +2342,14 @@ mod pq_tests {
 
         #[test]
         fn staged_signing_still_rejects_pq_inputs() {
+            let secp = secp256k1::Secp256k1::verification_only();
             let mut builder = TransparentBuilder::empty();
             builder.add_pq_input(single_key_input(0, &bonsai_key(1), pq::Scheme::BONSAI));
             assert!(matches!(
                 builder
                     .build()
                     .unwrap()
-                    .prepare_transparent_signatures(|_| panic!("must not hash")),
+                    .prepare_transparent_signatures(|_| panic!("must not hash"), &secp),
                 Err(Error::UnsupportedPq)
             ));
         }
@@ -2347,7 +2365,7 @@ mod tests {
         TxOut,
     };
     use crate::{address::TransparentAddress, sighash::SignableTransparentInput};
-    use secp256k1::{Message, SecretKey};
+    use secp256k1::{Message, Secp256k1, SecretKey};
 
     /// Adapts a sighash callback for legacy inputs to one for every input, for a bundle
     /// without PQ inputs.
@@ -2373,8 +2391,8 @@ mod tests {
     fn new_p2pkh_spend_with_key(
         key_bytes: [u8; 32],
     ) -> (SecretKey, secp256k1::PublicKey, TxOut<u64>, OutPoint) {
-        let sk = SecretKey::from_secret_bytes(key_bytes).expect("32 bytes is a valid secret key");
-        let pk = secp256k1::PublicKey::from_secret_key(&sk);
+        let sk = SecretKey::from_slice(&key_bytes).expect("32 bytes is a valid secret key");
+        let pk = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &sk);
 
         let taddr = TransparentAddress::PublicKeyHash(crate::util::hash160::hash(&pk.serialize()));
 
@@ -2388,6 +2406,7 @@ mod tests {
 
     #[test]
     fn signing_rejects_mutated_input_lists_before_callbacks() {
+        let secp = secp256k1::Secp256k1::verification_only();
         let mut keys = TransparentSigningSet::new();
         let (sk, pk, coin, utxo) = new_p2pkh_spend_with_key([1; 32]);
         keys.add_key(sk);
@@ -2430,13 +2449,16 @@ mod tests {
                     .as_ref(),
                 Some(&expected),
             );
-            let staged_error = invalid.prepare_transparent_signatures(callback).err();
+            let staged_error = invalid
+                .prepare_transparent_signatures(callback, &secp)
+                .err();
             assert_eq!(staged_error, Some(expected));
         }
     }
 
     #[test]
     fn signing_uses_the_transaction_input_sequence() {
+        let secp = secp256k1::Secp256k1::verification_only();
         const SEQUENCE: u32 = 123;
         let mut keys = TransparentSigningSet::new();
         let (sk, pk, coin, utxo) = new_p2pkh_spend_with_key([1; 32]);
@@ -2455,12 +2477,15 @@ mod tests {
             .apply_signatures(legacy_only(callback), &keys, &NoPqKeys)
             .unwrap();
         assert_eq!(signed.vin[0].sequence(), SEQUENCE);
-        let staged = bundle.prepare_transparent_signatures(callback).unwrap();
+        let staged = bundle
+            .prepare_transparent_signatures(callback, &secp)
+            .unwrap();
         assert_eq!(staged.original_vin_unauthorized[0].sequence(), SEQUENCE);
     }
 
     #[test]
     fn append_and_finalize_signatures() {
+        let secp = secp256k1::Secp256k1::verification_only();
         let taddr = TransparentAddress::PublicKeyHash(RECIPIENT_PUBKEY_HASH);
 
         // Create two inputs with corresponding secret keys for signing
@@ -2487,17 +2512,18 @@ mod tests {
 
         // Prepare the signing context
         let sig_context = bundle
-            .prepare_transparent_signatures(calculate_sighash)
+            .prepare_transparent_signatures(calculate_sighash, &secp)
             .unwrap();
 
         let sighash1 = sig_context.sighashes[0];
         let sighash2 = sig_context.sighashes[1];
 
         // Sign with the corresponding secret keys
-        let msg1 = Message::from_digest(sighash1);
-        let msg2 = Message::from_digest(sighash2);
-        let sig1 = secp256k1::ecdsa::sign(msg1, &sk1);
-        let sig2 = secp256k1::ecdsa::sign(msg2, &sk2);
+        let signing_secp = Secp256k1::signing_only();
+        let msg1 = Message::from_digest_slice(&sighash1).unwrap();
+        let msg2 = Message::from_digest_slice(&sighash2).unwrap();
+        let sig1 = signing_secp.sign_ecdsa(&msg1, &sk1);
+        let sig2 = signing_secp.sign_ecdsa(&msg2, &sk2);
 
         // Create a batch with the correct signatures
         let signatures_batch = vec![sig1, sig2];
@@ -2513,6 +2539,7 @@ mod tests {
 
     #[test]
     fn append_fails_for_unmatched_signature() {
+        let secp = secp256k1::Secp256k1::verification_only();
         // Create one input with a known secret key
         let (_sk1, pk1, coin1, utxo1) = new_p2pkh_spend_with_key([1; 32]);
         let mut builder = TransparentBuilder::empty();
@@ -2522,16 +2549,16 @@ mod tests {
         // Prepare the signing context
         let calculate_sighash = |input: SignableInput<u64>| [input.index as u8; 32];
         let sig_context = bundle
-            .prepare_transparent_signatures(calculate_sighash)
+            .prepare_transparent_signatures(calculate_sighash, &secp)
             .unwrap();
 
         // Create a signature from a different key
         let unrelated_sk_bytes = [2; 32];
-        let unrelated_sk = SecretKey::from_secret_bytes(unrelated_sk_bytes).unwrap();
+        let unrelated_sk = SecretKey::from_slice(&unrelated_sk_bytes).unwrap();
 
         let sighash = sig_context.sighashes[0];
         let msg = Message::from_digest(sighash);
-        let bad_signature = secp256k1::ecdsa::sign(msg, &unrelated_sk);
+        let bad_signature = secp256k1::Secp256k1::signing_only().sign_ecdsa(&msg, &unrelated_sk);
 
         // Assert that appending this "bad" signature fails with the correct error
         let result = sig_context.append_external_signatures(&[bad_signature]);
@@ -2543,6 +2570,7 @@ mod tests {
 
     #[test]
     fn append_fails_for_ambiguous_signature() {
+        let secp = secp256k1::Secp256k1::verification_only();
         // Create one keypair. We will use it to create two identical inputs.
         let (sk, pk, coin, _) = new_p2pkh_spend_with_key([1; 32]);
 
@@ -2562,13 +2590,13 @@ mod tests {
         // Make both sighashes the same for this test.
         let calculate_sighash = |_input: SignableInput<u64>| [42; 32];
         let sig_context = bundle
-            .prepare_transparent_signatures(calculate_sighash)
+            .prepare_transparent_signatures(calculate_sighash, &secp)
             .unwrap();
 
         // Create one signature from the first key that will now appear valid for both inputs
         let sighash = sig_context.sighashes[0]; // Both sighashes are identical ([42; 32])
         let msg = Message::from_digest(sighash);
-        let ambiguous_sig = secp256k1::ecdsa::sign(msg, &sk);
+        let ambiguous_sig = secp256k1::Secp256k1::signing_only().sign_ecdsa(&msg, &sk);
 
         // Assert that appending this one signature fails with DuplicateSignature
         let result = sig_context.append_external_signatures(&[ambiguous_sig]);
@@ -2577,6 +2605,7 @@ mod tests {
 
     #[test]
     fn finalize_fails_if_not_all_inputs_are_signed() {
+        let secp = secp256k1::Secp256k1::verification_only();
         // Create two distinct inputs that need to be signed.
         let (sk1, pk1, coin1, utxo1) = new_p2pkh_spend_with_key([1; 32]);
         let (_sk2, pk2, coin2, utxo2) = new_p2pkh_spend_with_key([2; 32]);
@@ -2593,13 +2622,13 @@ mod tests {
             sighash
         };
         let sig_context = bundle
-            .prepare_transparent_signatures(calculate_sighash)
+            .prepare_transparent_signatures(calculate_sighash, &secp)
             .unwrap();
 
         // Create and append a signature for only the first input
         let sighash1 = sig_context.sighashes[0];
         let msg1 = Message::from_digest(sighash1);
-        let sig1 = secp256k1::ecdsa::sign(msg1, &sk1);
+        let sig1 = secp256k1::Secp256k1::signing_only().sign_ecdsa(&msg1, &sk1);
 
         // This append operation should succeed, as we are providing one valid signature.
         let result_after_append = sig_context.append_external_signatures(&[sig1]);
@@ -2631,10 +2660,11 @@ mod tests {
         use zcash_script::pattern::check_multisig;
         use zcash_script::script::{Component, Evaluable, FromChain};
 
-        let sk1 = SecretKey::from_secret_bytes(key_bytes_1).unwrap();
-        let sk2 = SecretKey::from_secret_bytes(key_bytes_2).unwrap();
-        let pk1 = secp256k1::PublicKey::from_secret_key(&sk1);
-        let pk2 = secp256k1::PublicKey::from_secret_key(&sk2);
+        let secp = Secp256k1::new();
+        let sk1 = SecretKey::from_slice(&key_bytes_1).unwrap();
+        let sk2 = SecretKey::from_slice(&key_bytes_2).unwrap();
+        let pk1 = secp256k1::PublicKey::from_secret_key(&secp, &sk1);
+        let pk2 = secp256k1::PublicKey::from_secret_key(&secp, &sk2);
 
         // Build a 2-of-2 multisig redeem script
         let redeem_script: FromChain =

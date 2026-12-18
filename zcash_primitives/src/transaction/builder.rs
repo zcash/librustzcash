@@ -3198,8 +3198,9 @@ mod tests {
         let params = nu8_test_network();
         let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         let mut builder = Builder::new(params, height, standard_build_config());
-        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
-        let pubkey = secp256k1::PublicKey::from_secret_key(&sk);
+        let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let pubkey =
+            secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &sk);
         let prev_coin = TxOut::new(
             Zatoshis::const_from_u64(100_000),
             TransparentAddress::from_pubkey(&pubkey).script().into(),
@@ -3723,7 +3724,7 @@ mod tests {
             .unwrap();
 
         let mut transparent_signing_set = TransparentSigningSet::new();
-        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
         let pubkey = transparent_signing_set.add_key(sk);
         let prev_coin = TxOut::new(
             Zatoshis::const_from_u64(50000),
@@ -4181,7 +4182,7 @@ mod tests {
     fn nu8_builder_defaults_to_v6_and_allows_explicit_v7() {
         let build = |version: Option<TxVersion>| {
             let mut transparent_signing_set = TransparentSigningSet::new();
-            let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+            let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
             let pubkey = transparent_signing_set.add_key(sk);
             let prev_coin = TxOut::new(
                 Zatoshis::const_from_u64(100_000),
@@ -4232,8 +4233,8 @@ mod tests {
         /// A zero expiry height disables transaction expiry.
         const EXPIRY_DISABLED: u32 = 0;
         let mut keys = TransparentSigningSet::new();
-        let pubkey = keys
-            .add_key(secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap());
+        let pubkey =
+            keys.add_key(secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap());
         let recipient = TransparentAddress::from_pubkey(&pubkey);
         let fixture = |expiry_height| {
             let params = nu8_test_network();
@@ -4301,8 +4302,8 @@ mod tests {
         /// Enough outputs to exceed the payload limit even without counts or inputs.
         const OUTPUT_COUNT: usize = MAX_BLOCK_BYTES / P2PKH_STANDARD_OUTPUT_SIZE + 1;
         let mut keys = TransparentSigningSet::new();
-        let pubkey = keys
-            .add_key(secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap());
+        let pubkey =
+            keys.add_key(secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap());
         let recipient = TransparentAddress::from_pubkey(&pubkey);
         let params = nu8_test_network();
         let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
@@ -4348,8 +4349,8 @@ mod tests {
     ))]
     fn v7_builder_rejects_unaddressable_transparent_input_before_signing() {
         const COUNT: usize = super::MAX_V7_SIGNATURE_COUNT + 1;
-        let key = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
-        let pubkey = key.public_key();
+        let key = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let pubkey = key.public_key(&secp256k1::Secp256k1::signing_only());
         let recipient = TransparentAddress::from_pubkey(&pubkey);
         let params = nu8_test_network();
         let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
@@ -4396,7 +4397,7 @@ mod tests {
     #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]
     fn v7_build_balances_the_transparent_value_pool() {
         let mut transparent_signing_set = TransparentSigningSet::new();
-        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
         let pubkey = transparent_signing_set.add_key(sk);
         let prev_coin = TxOut::new(
             Zatoshis::const_from_u64(100_000),
@@ -4610,7 +4611,7 @@ mod tests {
 
         // Two distinct transparent P2PKH coins.
         let mut transparent_signing_set = TransparentSigningSet::new();
-        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
         let pubkey = transparent_signing_set.add_key(sk);
         let script: ::transparent::address::Script =
             TransparentAddress::from_pubkey(&pubkey).script().into();
@@ -4751,16 +4752,28 @@ mod tests {
             let sibling = digest(transparent_context(1 - i));
             assert_ne!(own, sibling);
             tx_pubkey
-                .verify(secp256k1::Message::from_digest(own), &sig)
+                .verify(
+                    &secp256k1::Secp256k1::verification_only(),
+                    &secp256k1::Message::from_digest(own),
+                    &sig,
+                )
                 .expect("each transparent input verifies over its own digest");
             assert!(
                 tx_pubkey
-                    .verify(secp256k1::Message::from_digest(sibling), &sig)
+                    .verify(
+                        &secp256k1::Secp256k1::verification_only(),
+                        &secp256k1::Message::from_digest(sibling),
+                        &sig
+                    )
                     .is_err()
             );
             assert!(
                 tx_pubkey
-                    .verify(secp256k1::Message::from_digest(binding_digest), &sig)
+                    .verify(
+                        &secp256k1::Secp256k1::verification_only(),
+                        &secp256k1::Message::from_digest(binding_digest),
+                        &sig
+                    )
                     .is_err()
             );
         }
@@ -4902,7 +4915,7 @@ mod tests {
         };
 
         let mut transparent_signing_set = TransparentSigningSet::new();
-        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
         let pubkey = transparent_signing_set.add_key(sk);
         let prev_coin = TxOut::new(
             Zatoshis::const_from_u64(50000),
@@ -4962,7 +4975,7 @@ mod tests {
         };
 
         let mut transparent_signing_set = TransparentSigningSet::new();
-        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
         let pubkey = transparent_signing_set.add_key(sk);
         let input_value = Zatoshis::const_from_u64(50000);
         let prev_coin = TxOut::new(
@@ -5014,7 +5027,7 @@ mod tests {
             Builder::new(TEST_NETWORK, tx_height, build_config).with_expiry_height(0u32.into());
 
         let mut transparent_signing_set = TransparentSigningSet::new();
-        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let sk = secp256k1::SecretKey::from_slice(&TEST_TRANSPARENT_SECRET_KEY).unwrap();
         let pubkey = transparent_signing_set.add_key(sk);
         let prev_coin = TxOut::new(
             Zatoshis::const_from_u64(50_000),

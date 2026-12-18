@@ -165,8 +165,10 @@ mod v7_policy_tests {
 
     /// A version 7 PCZT with one signed P2PKH input whose sighash type is `sighash_type`.
     fn pczt_with_input(sighash_type: SighashType) -> Pczt {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
+        let sk = secp256k1::SecretKey::from_slice(&[1; 32]).unwrap();
+        let pubkey = sk
+            .public_key(&secp256k1::Secp256k1::signing_only())
+            .serialize();
         let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
 
         let mut script_pubkey = vec![0x76, 0xa9, 0x14];
@@ -762,8 +764,10 @@ mod lock_time_tests {
     /// Adds to `pczt` one P2PKH input that carries a partial signature and requires the
     /// lock time `REQUIRED_HEIGHT`, and one output.
     fn with_lock_time_input(mut pczt: Pczt) -> Pczt {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
+        let sk = secp256k1::SecretKey::from_slice(&[1; 32]).unwrap();
+        let pubkey = sk
+            .public_key(&secp256k1::Secp256k1::signing_only())
+            .serialize();
         let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
 
         let mut script_pubkey = vec![0x76, 0xa9, 0x14];

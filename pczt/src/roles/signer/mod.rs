@@ -183,6 +183,7 @@ pub struct Signer {
     ironwood: ::orchard::pczt::Bundle,
     empty_ironwood: Option<crate::orchard::Bundle>,
     /// Cached across multiple signatures.
+    secp: secp256k1::Secp256k1<secp256k1::All>,
     sighash_data: PcztSighashData,
     shielded_sighash: Option<[u8; 32]>,
     transparent_sighash_policy: SighashPolicy,
@@ -604,6 +605,7 @@ impl Signer {
             empty_ironwood,
             sighash_data,
             shielded_sighash,
+            secp: secp256k1::Secp256k1::new(),
             transparent_sighash_policy: SighashPolicy::ALL_ONLY,
         })
     }
@@ -755,7 +757,7 @@ impl Signer {
         sk: &secp256k1::SecretKey,
     ) -> Result<(), Error> {
         let sighash_policy = self.transparent_sighash_policy();
-        self.generate_or_append_transparent_signature(index, |input, sighash_data| {
+        self.generate_or_append_transparent_signature(index, |input, sighash_data, secp| {
             input.try_sign_with_sighash_policy(
                 index,
                 |input| {
@@ -765,6 +767,7 @@ impl Signer {
                         .map_err(Error::from)
                 },
                 sk,
+                secp,
                 sighash_policy,
             )
         })
@@ -781,7 +784,7 @@ impl Signer {
         signature: secp256k1::ecdsa::Signature,
     ) -> Result<(), Error> {
         let sighash_policy = self.transparent_sighash_policy();
-        self.generate_or_append_transparent_signature(index, |input, sighash_data| {
+        self.generate_or_append_transparent_signature(index, |input, sighash_data, secp| {
             input.try_append_signature_with_sighash_policy(
                 index,
                 |input| {
@@ -791,6 +794,7 @@ impl Signer {
                         .map_err(Error::from)
                 },
                 signature,
+                secp,
                 sighash_policy,
             )
         })
@@ -805,6 +809,7 @@ impl Signer {
         F: FnOnce(
             &mut transparent::pczt::Input<zcash_protocol::value::Zatoshis>,
             &PcztSighashData,
+            &secp256k1::Secp256k1<secp256k1::All>,
         ) -> Result<(), Error>,
     {
         let input = self
@@ -819,7 +824,7 @@ impl Signer {
         // out the transparent bundle and calls those methods directly.
 
         // Generate or apply the signature.
-        f(input, &self.sighash_data)?;
+        f(input, &self.sighash_data, &self.secp)?;
 
         // Update transaction modifiability:
         // - If the Signer added a signature that does not use `SIGHASH_ANYONECANPAY`, the
@@ -1118,6 +1123,7 @@ impl Signer {
             empty_ironwood,
             sighash_data: _,
             shielded_sighash: _,
+            secp: _,
             transparent_sighash_policy: _,
         } = self;
 
@@ -2060,8 +2066,8 @@ mod tests {
                     ironwood_padding: BundlePadding::DEFAULT,
                 },
             );
-            let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).expect("valid");
-            let pubkey = sk.public_key();
+            let sk = secp256k1::SecretKey::from_slice(&[1; 32]).expect("valid");
+            let pubkey = sk.public_key(&secp256k1::Secp256k1::signing_only());
             let coin = TxOut::new(
                 COIN_VALUE,
                 TransparentAddress::from_pubkey(&pubkey).script().into(),
@@ -2341,8 +2347,10 @@ mod v7_policy_tests {
     /// A version 7 PCZT with one P2PKH input of the given sighash type, spendable by the
     /// returned key.
     fn pczt_with_p2pkh_input(sighash_type: SighashType) -> (Pczt, secp256k1::SecretKey) {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
+        let sk = secp256k1::SecretKey::from_slice(&[1; 32]).unwrap();
+        let pubkey = sk
+            .public_key(&secp256k1::Secp256k1::signing_only())
+            .serialize();
         let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
 
         let mut script_pubkey = vec![0x76, 0xa9, 0x14];
@@ -2406,7 +2414,8 @@ mod v7_policy_tests {
 
         assert!(disallowed(signer.sign_transparent(0, &sk)));
 
-        let signature = secp256k1::ecdsa::sign(secp256k1::Message::from_digest([0; 32]), &sk);
+        let signature = secp256k1::Secp256k1::signing_only()
+            .sign_ecdsa(&secp256k1::Message::from_digest([0; 32]), &sk);
         assert!(disallowed(
             signer.append_transparent_signature(0, signature)
         ));
@@ -2474,13 +2483,18 @@ mod v7_policy_tests {
         signer.sign_transparent(0, &sk).unwrap();
         let pczt = signer.finish();
 
-        let pubkey = sk.public_key().serialize();
+        let pubkey = sk
+            .public_key(&secp256k1::Secp256k1::signing_only())
+            .serialize();
         let signature = pczt.transparent.inputs[0].partial_signatures[&pubkey].clone();
         let (hash_type, der) = signature.split_last().unwrap();
         assert_eq!(*hash_type, SighashType::ALL.encode());
-        secp256k1::ecdsa::Signature::from_der(der)
-            .unwrap()
-            .verify(secp256k1::Message::from_digest(sighash), &sk.public_key())
+        secp256k1::Secp256k1::verification_only()
+            .verify_ecdsa(
+                &secp256k1::Message::from_digest(sighash),
+                &secp256k1::ecdsa::Signature::from_der(der).unwrap(),
+                &sk.public_key(&secp256k1::Secp256k1::signing_only()),
+            )
             .expect("the signature verifies over the Signer's version 7 digest");
 
         let pczt = SpendFinalizer::new(pczt)
@@ -2505,7 +2519,8 @@ mod v7_policy_tests {
             .unwrap();
         let mut signer = Signer::new(pczt, NetworkType::Main).unwrap();
         let sighash = signer.transparent_sighash(0).unwrap();
-        let signature = secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), &sk);
+        let signature = secp256k1::Secp256k1::signing_only()
+            .sign_ecdsa(&secp256k1::Message::from_digest(sighash), &sk);
         signer.append_transparent_signature(0, signature).unwrap();
         let pczt = signer.finish();
 

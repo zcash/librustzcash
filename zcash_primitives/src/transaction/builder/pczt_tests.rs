@@ -218,7 +218,7 @@ fn with_input(
     value: Zatoshis,
 ) -> Builder<LocalNetwork, ()> {
     let mut keys = TransparentSigningSet::new();
-    let pubkey = keys.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+    let pubkey = keys.add_key(secp256k1::SecretKey::from_slice(&[1; 32]).unwrap());
     builder
         .add_transparent_p2pkh_input(
             pubkey,
@@ -261,7 +261,7 @@ fn v7_pczt_null_prevout_rejected() {
 #[test]
 fn v7_pczt_signature_index_boundaries() {
     let mut keys = TransparentSigningSet::new();
-    let pubkey = keys.add_key(secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap());
+    let pubkey = keys.add_key(secp256k1::SecretKey::from_slice(&[1; 32]).unwrap());
     let recipient = TransparentAddress::from_pubkey(&pubkey);
     let limit = super::MAX_V7_SIGNATURE_COUNT;
     let (_, height) = network();

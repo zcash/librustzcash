@@ -28,6 +28,13 @@ workspace.
 - The `unstable-pczt-v3` feature flag. The items that it enabled,
   `zcash_primitives::transaction::builder::PcztParts::{with_v7_amounts, fee, zip233_amount}`,
   are now available without it.
+## [0.32.1-keystone.0] - 2026-12-17
+
+This is a backport of `zcash_primitives 0.32.1` for Keystone.
+
+### Changed
+- Migrated to `secp256k1 0.29`, `zcash_script =0.7.1-keystone.0`,
+  and `zcash_transparent =0.13.1-keystone.0`.
 ## [0.32.0] - 2026-12-14
 
 ### Added

@@ -514,8 +514,8 @@ pub(crate) mod pq_tests {
 
     #[test]
     fn pq_mixed_legacy_and_pq_fee() {
-        let sk = SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = PublicKey::from_secret_key(&sk);
+        let sk = SecretKey::from_slice(&[1; 32]).unwrap();
+        let pubkey = PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &sk);
         let address = TransparentAddress::PublicKeyHash(hash160::hash(&pubkey.serialize()));
         let legacy_output = TxOut::new(VALUE, address.script().into());
         let legacy_input = TransparentInputInfo::from_parts(
@@ -614,8 +614,8 @@ mod tests {
     const MULTISIG_OPCODES_LEN: usize = 3;
 
     fn pubkey(seed: u8) -> [u8; PUBLIC_KEY_SIZE] {
-        let sk = SecretKey::from_secret_bytes([seed; SECRET_KEY_SIZE]).unwrap();
-        PublicKey::from_secret_key(&sk).serialize()
+        let sk = SecretKey::from_slice(&[seed; SECRET_KEY_SIZE]).unwrap();
+        PublicKey::from_secret_key(&secp256k1::Secp256k1::signing_only(), &sk).serialize()
     }
 
     #[test]
