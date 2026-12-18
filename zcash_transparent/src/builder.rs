@@ -1512,7 +1512,6 @@ mod pq_tests {
 
     #[test]
     fn output_only_signing_preserves_pq_outputs_without_callbacks() {
-        let secp = secp256k1::Secp256k1::verification_only();
         let mut builder = TransparentBuilder::<u64>::empty();
         let expected = outputs();
         for output in expected.clone() {
@@ -1537,6 +1536,7 @@ mod pq_tests {
         assert_eq!(fallible.pq_outputs(), &expected);
         #[cfg(feature = "transparent-inputs")]
         {
+            let secp = secp256k1::Secp256k1::verification_only();
             let staged = bundle
                 .prepare_transparent_signatures(|_| panic!("no inputs to hash"), &secp)
                 .unwrap()
@@ -1665,7 +1665,6 @@ mod pq_tests {
     /// Asserts that direct signing rejects `bundle` with `expected`, and staged signing with
     /// [`Error::UnsupportedPq`], before either hashes an input.
     fn assert_signers_reject_pq_inputs(bundle: Bundle<Unauthorized<u64>, u64>, expected: Error) {
-        let secp = secp256k1::Secp256k1::verification_only();
         let keys = TransparentSigningSet::new();
         assert_eq!(
             bundle
@@ -1684,10 +1683,13 @@ mod pq_tests {
             Some(&expected)
         );
         #[cfg(feature = "transparent-inputs")]
-        assert!(matches!(
-            bundle.prepare_transparent_signatures(|_| panic!("must not hash"), &secp),
-            Err(Error::UnsupportedPq)
-        ));
+        {
+            let secp = secp256k1::Secp256k1::verification_only();
+            assert!(matches!(
+                bundle.prepare_transparent_signatures(|_| panic!("must not hash"), &secp),
+                Err(Error::UnsupportedPq)
+            ));
+        }
     }
 
     #[test]
