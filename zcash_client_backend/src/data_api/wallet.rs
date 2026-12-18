@@ -41,7 +41,7 @@ use std::{num::NonZeroU32, time::SystemTime};
 use shardtree::error::{QueryError, ShardTreeError};
 
 pub use super::locking::{LockRequest, unlock_proposal_inputs};
-use super::{InputSource, locking::lock_proposal_inputs};
+use super::{InputSource, locking::lock_requested_inputs};
 use crate::{
     data_api::{
         Account, MaxSpendMode, NoteCommitmentTree, SentTransaction, SentTransactionOutput,
@@ -991,10 +991,7 @@ where
     let proposal = proposal.with_proposed_version(version);
     proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
-    if let Some(request) = lock_inputs {
-        let lock_expiry_height = target_height + request.for_blocks();
-        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
-    }
+    lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
 
     Ok(proposal)
 }
@@ -1249,10 +1246,7 @@ where
     proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
 
-    if let Some(request) = lock_inputs {
-        let lock_expiry_height = target_height + request.for_blocks();
-        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
-    }
+    lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
 
     Ok(proposal)
 }
@@ -1326,10 +1320,7 @@ where
     proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
 
-    if let Some(request) = lock_inputs {
-        let lock_expiry_height = target_height + request.for_blocks();
-        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
-    }
+    lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
 
     Ok(proposal)
 }
@@ -1591,10 +1582,7 @@ where
     proposal.check_transaction_size(params, max_transaction_size)?;
     proposal.check_shielded_action_limits(params)?;
 
-    if let Some(request) = lock_inputs {
-        let lock_expiry_height = target_height + request.for_blocks();
-        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
-    }
+    lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
 
     Ok(proposal)
 }
@@ -1897,10 +1885,7 @@ where
         .map_err(Error::from)?;
     proposal.check_transaction_size(params, max_transaction_size)?;
 
-    if let Some(request) = lock_inputs {
-        let lock_expiry_height = target_height + request.for_blocks();
-        lock_proposal_inputs(wallet_db, &proposal, request.owner(), lock_expiry_height)?;
-    }
+    lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
 
     Ok(proposal)
 }
