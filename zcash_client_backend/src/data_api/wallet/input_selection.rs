@@ -6700,6 +6700,7 @@ mod greedy_selection_tests {
         #[cfg(feature = "non-standard-fees")]
         use zcash_primitives::transaction::fees::zip317::{
             GRACE_ACTIONS, REVISION_3_INPUT_BYTES_PER_ACTION,
+            testing::{UNECONOMIC_PQ_VALUE, VERSION_SENSITIVE_VALUE, version_sensitive_fee_rule},
         };
 
         /// The share of a block that the selectors of these tests give the transparent inputs.
@@ -7038,12 +7039,11 @@ mod greedy_selection_tests {
         ) {
             const LEGACY_INPUT_COUNT: u32 = 50;
             const LEGACY_VALUE: Zatoshis = Zatoshis::const_from_u64(9_000);
-            const PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(15_000);
             let legacy_outputs = (0..LEGACY_INPUT_COUNT)
                 .map(|index| legacy_output(outpoint(3, index), LEGACY_VALUE))
                 .collect();
             let pq_outputs = (0..2)
-                .map(|index| pq_output(outpoint(4, index), PQ_VALUE))
+                .map(|index| pq_output(outpoint(4, index), UNECONOMIC_PQ_VALUE))
                 .collect();
             (legacy_outputs, pq_outputs)
         }
@@ -7140,27 +7140,13 @@ mod greedy_selection_tests {
         #[cfg(feature = "non-standard-fees")]
         #[test]
         fn a_legacy_output_rejected_for_version_7_is_spent_at_the_suggested_version() {
-            /// A legacy input byte count per action at which a version 6 P2PKH input (150 bytes)
-            /// costs one action, and a version 7 P2PKH input (151 bytes) costs two.
-            const LEGACY_INPUT_BYTES_PER_ACTION: usize = 150;
-            /// The marginal fee of the rule.
-            const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(2_000);
-            /// A value between the fee of a P2PKH input at version 6 and at version 7.
-            const VERSION_SENSITIVE_VALUE: Zatoshis = Zatoshis::const_from_u64(3_000);
             const LARGE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
-            const PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(15_000);
-            let fee_rule = Zip317FeeRule::non_standard(
-                MARGINAL_FEE,
-                GRACE_ACTIONS,
-                LEGACY_INPUT_BYTES_PER_ACTION,
-                P2PKH_STANDARD_OUTPUT_SIZE,
-            )
-            .unwrap();
+            let fee_rule = version_sensitive_fee_rule();
             let legacy_outputs = vec![
                 legacy_output(outpoint(3, 0), LARGE_VALUE),
                 legacy_output(outpoint(3, 1), VERSION_SENSITIVE_VALUE),
             ];
-            let pq_outputs = vec![pq_output(outpoint(4, 0), PQ_VALUE)];
+            let pq_outputs = vec![pq_output(outpoint(4, 0), UNECONOMIC_PQ_VALUE)];
 
             assert_uneconomic_pq_outputs_change_nothing_under(
                 &fee_rule,
