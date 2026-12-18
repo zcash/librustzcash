@@ -2911,6 +2911,9 @@ where
     #[cfg(feature = "orchard")]
     let ironwood_bundle_required = ironwood_action_count > 0;
 
+    let sapling_total = spendable_notes
+        .sapling_value()
+        .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
     let input_total = spendable_notes
         .total_value()
         .map_err(|e| InputSelectorError::Selection(GreedyInputSelectorError::Balance(e)))?;
@@ -3008,6 +3011,17 @@ where
                 required,
             }
         })?;
+
+    // From NU8 no transaction may add value to the Sapling pool, so a payment to a Sapling
+    // receiver can be worth no more than the Sapling notes that the transaction spends.
+    if delivery == SendMaxDelivery::Shielded(ShieldedPool::Sapling)
+        && total_to_recipient > sapling_total
+        && params.is_nu_active(consensus::NetworkUpgrade::Nu8, height)
+    {
+        return Err(InputSelectorError::Proposal(
+            ProposalError::ShieldingPoolUnavailable(ShieldedPool::Sapling),
+        ));
+    }
 
     // Sending the maximum has no change strategy, and so no dust policy to relax this rule.
     if pays_pq_receiver {
@@ -4323,6 +4337,61 @@ mod greedy_selection_tests {
             ShieldedPool::Sapling,
             DustOutputPolicy::default(),
         )
+    }
+
+    /// Checks that a send max moves no value from another shielded pool into Sapling from NU8.
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn send_max_moves_no_shielded_value_into_sapling_from_nu8() {
+        const NOTE_ID: u32 = 1;
+        let params = Network::TestNetwork;
+        let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let recipient = {
+            let seed = [];
+            let (_, sapling_address) = ExtendedSpendingKey::master(&seed)
+                .expect("the master key of the empty seed is valid")
+                .default_address();
+            Address::from(sapling_address).to_zcash_address(&params)
+        };
+        let fee_rule = Zip317FeeRule::standard();
+        for pool in [ShieldedPool::Orchard, ShieldedPool::Ironwood] {
+            let wallet = FixedNotes::new(&[(pool, NOTE_ID, SAPLING_NOTE_VALUE)]);
+
+            let result = {
+                let spend_pools = [pool];
+                let target_height = TargetHeight::from(nu8);
+                let anchor_height = nu8 - 1;
+                let mode = MaxSpendMode::Everything;
+                let confirmations_policy = ConfirmationsPolicy::default();
+                let recipient = recipient.clone();
+                let memo = None;
+                let locked_input_policy = LockedInputPolicy::Exclude;
+                propose_send_max(
+                    &params,
+                    &wallet,
+                    &fee_rule,
+                    ACCOUNT,
+                    &spend_pools,
+                    target_height,
+                    anchor_height,
+                    mode,
+                    confirmations_policy,
+                    recipient,
+                    memo,
+                    &locked_input_policy,
+                )
+            };
+
+            assert!(
+                matches!(
+                    result,
+                    Err(InputSelectorError::Proposal(
+                        ProposalError::ShieldingPoolUnavailable(ShieldedPool::Sapling)
+                    ))
+                ),
+                "{pool:?}: {result:?}"
+            );
+        }
     }
 
     /// Proposes a payment of `payment` to a Sapling address from `wallet` with

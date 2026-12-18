@@ -158,12 +158,10 @@ pub enum ProposalError {
     /// receiver. Shielding requires the destination to be able to receive shielded value.
     #[cfg(feature = "transparent-inputs")]
     ShieldingRequiresShieldedRecipient,
-    /// A shielding proposal was required to place the shielded value in the wrapped pool,
-    /// but the value cannot go there: the account has no receiver in that pool, or the pool
-    /// cannot accept deposits at the target height: Sapling is withdrawal-only from NU8,
-    /// Orchard is unavailable before NU5 and withdrawal-only from NU6.3, and Ironwood is
-    /// unavailable before NU6.3.
-    #[cfg(feature = "transparent-inputs")]
+    /// A proposal was required to place value in the wrapped pool, but the value cannot go
+    /// there: the account has no receiver in that pool, or the pool cannot accept deposits at
+    /// the target height: Sapling is withdrawal-only from NU8, Orchard is unavailable before
+    /// NU5 and withdrawal-only from NU6.3, and Ironwood is unavailable before NU6.3.
     ShieldingPoolUnavailable(ShieldedPool),
     /// A source address of a shielding or post-quantum transfer received funds on behalf of
     /// another account.
@@ -382,10 +380,9 @@ impl Display for ProposalError {
                 f,
                 "A shielding proposal's destination must have a shielded receiver."
             ),
-            #[cfg(feature = "transparent-inputs")]
             ProposalError::ShieldingPoolUnavailable(pool) => write!(
                 f,
-                "The shielded value cannot be placed in the {pool:?} pool at the target height."
+                "The value cannot be placed in the {pool:?} pool at the target height."
             ),
             #[cfg(feature = "transparent-inputs")]
             ProposalError::ShieldingSourceNotOwned(_) => write!(
