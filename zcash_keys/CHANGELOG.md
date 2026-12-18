@@ -23,6 +23,18 @@ workspace.
   - `SeedPqSigner` implements `PqSigner::held_keys`, returning the candidate keys that
     have a registered origin.
   - `output_receiver`, `pczt_output_receiver`, `receiver_output`, `spend_body_receiver`
+## [0.18.1-keystone.0] - 2026-12-17
+
+This is a backport of `zcash_keys 0.18.1` for Keystone.
+
+### Added
+- `zcash_keys::keys::transparent::Key::{pubkey_with_context, der_encode_with_context}`
+  let callers reuse a signing context.
+
+### Changed
+- Migrated to `secp256k1 0.29`, `bip32 =0.6.0-pre.1`,
+  `zcash_script =0.7.1-keystone.0`,
+  and `zcash_transparent =0.13.1-keystone.0`.
 ## [0.18.0] - 2026-12-14
 
 ### Added

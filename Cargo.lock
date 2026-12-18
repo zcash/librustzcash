@@ -7624,7 +7624,7 @@ dependencies = [
 
 [[package]]
 name = "zcash_keys"
-version = "0.18.1"
+version = "0.18.1-keystone.0"
 dependencies = [
  "assert_matches",
  "bech32",
