@@ -98,7 +98,7 @@ use {
     crate::{
         fees::{
             ChangeValue,
-            common::standalone_transparent_input_fee,
+            common::TransparentEconomics,
             zip317::{self, Zip317FeeRule},
         },
         proposal::StepOutput,
@@ -1456,18 +1456,9 @@ where
     // costs more to spend than it is worth. `MaxSpendMode::Everything` does not count those as
     // left behind.
     let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
-    let suggested_version =
-        TxVersion::suggested_for_height(params, BlockHeight::from(target_height));
-    let economic_at = |tx_version, utxo: &WalletTransparentOutput<_>| {
-        transparent_output_is_economic(params, fee_rule, target_height, tx_version, utxo)
-            .map_err(Error::Change)
-    };
-    // An output at a post-quantum receiver can be spent only in a version 7 transaction; any other
-    // output is judged in a transaction of the suggested version.
-    let is_economic = |utxo: &WalletTransparentOutput<_>| match utxo.recipient() {
-        TransparentReceiver::PqP2sh(_) => economic_at(TxVersion::V7, utxo),
-        TransparentReceiver::Legacy(_) => economic_at(suggested_version, utxo),
-    };
+    let economics = TransparentEconomics::new(params, fee_rule, target_height);
+    let is_economic =
+        |utxo: &WalletTransparentOutput<_>| economics.of_receiver(utxo).map_err(Error::Change);
 
     // Under `MaxSpendMode::Everything`, any economic value at `from_receivers` that the
     // selector cannot draw upon (locked, unconfirmed, or beyond the input cap) is left behind.
@@ -1476,19 +1467,8 @@ where
     if let MaxSpendMode::Everything = mode {
         // The selector spends no output that costs more to spend than it is worth in the
         // transaction it proposes, so no such output takes the block space of another.
-        let mut uneconomic = ShieldingExclusions::default();
-        for utxo in &candidate_utxos {
-            if !economic_at(TxVersion::V7, utxo)? {
-                uneconomic.at_v7.insert(utxo.outpoint().clone());
-            }
-            if matches!(utxo.recipient(), TransparentReceiver::Legacy(_))
-                && !economic_at(suggested_version, utxo)?
-            {
-                uneconomic
-                    .at_suggested_version
-                    .insert(utxo.outpoint().clone());
-            }
-        }
+        let uneconomic =
+            ShieldingExclusions::uneconomic(&economics, &candidate_utxos).map_err(Error::Change)?;
         let selectable = input_selector
             .shielding_inputs(
                 params,
@@ -1581,57 +1561,6 @@ where
     lock_requested_inputs(wallet_db, &proposal, target_height, lock_inputs)?;
 
     Ok(proposal)
-}
-
-/// Returns whether `utxo` is worth more than the fee that `fee_rule` charges for spending it on
-/// its own, in a transaction of version `tx_version` expected to be mined at `target_height`.
-///
-/// Preconditions: None.
-///
-/// Inputs:
-/// - `params`, `target_height`: the network, and the height at which the transaction is expected
-///   to be mined.
-/// - `fee_rule`: the fee rule of the transaction.
-/// - `tx_version`: the version of the transaction, which determines the serialized size of the
-///   input.
-/// - `utxo`: the transparent output to spend.
-///
-/// Outputs:
-/// - `Ok(true)` if the value of `utxo` exceeds the fee for its input alone, or if the serialized
-///   size of the input is unknown, so that the fee is unknown.
-/// - `Ok(false)` otherwise.
-/// - [`ChangeError::StrategyError`] if `fee_rule` fails.
-///
-/// Side effects: None.
-///
-/// [`ChangeError::StrategyError`]: crate::fees::ChangeError::StrategyError
-#[cfg(feature = "transparent-inputs")]
-pub(crate) fn transparent_output_is_economic<P, F, AccountId>(
-    params: &P,
-    fee_rule: &F,
-    target_height: TargetHeight,
-    tx_version: TxVersion,
-    utxo: &WalletTransparentOutput<AccountId>,
-) -> Result<bool, crate::fees::ChangeError<F::Error, Infallible>>
-where
-    P: consensus::Parameters,
-    F: Zip317FeeRule,
-    F::Error: From<BalanceError>,
-    AccountId: std::fmt::Debug,
-{
-    let height = BlockHeight::from(target_height);
-    let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
-    let grace_actions = Zip317FeeRule::grace_actions(fee_rule);
-    let input_fee = standalone_transparent_input_fee(
-        params,
-        fee_rule,
-        height,
-        marginal_fee,
-        grace_actions,
-        tx_version,
-        utxo,
-    )?;
-    Ok(input_fee.is_none_or(|fee| utxo.value() > fee))
 }
 
 /// Reads and validates ownership of the transparent outputs against which completeness is judged.
