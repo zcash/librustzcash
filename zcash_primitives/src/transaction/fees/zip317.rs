@@ -412,6 +412,44 @@ impl super::FeeRule for FeeRule {
     }
 }
 
+/// A fee rule under which the fee of a transparent input depends on the transaction version,
+/// and values defined against it.
+#[cfg(all(
+    any(test, feature = "test-dependencies"),
+    feature = "non-standard-fees"
+))]
+pub mod testing {
+    use zcash_protocol::value::Zatoshis;
+
+    use super::{FeeRule, GRACE_ACTIONS, P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE};
+
+    /// The marginal fee of [`version_sensitive_fee_rule`].
+    pub const VERSION_SENSITIVE_MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(2_000);
+
+    /// More than the fee for a P2PKH input at version 6 (one action) under
+    /// [`version_sensitive_fee_rule`], and less than the fee for a P2PKH input at version 7 (two
+    /// actions).
+    pub const VERSION_SENSITIVE_VALUE: Zatoshis = Zatoshis::const_from_u64(3_000);
+
+    /// Less than the fee for a single-key post-quantum input from NU8 at a marginal fee of
+    /// [`VERSION_SENSITIVE_MARGINAL_FEE`]:
+    /// [`NU8_SINGLE_KEY_INPUT_ACTIONS`](crate::transaction::fees::transparent::testing::NU8_SINGLE_KEY_INPUT_ACTIONS)
+    /// actions.
+    pub const UNECONOMIC_PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(15_000);
+
+    /// Returns a fee rule under which a P2PKH input costs one action at version 6, where it has the
+    /// standard size, and two actions at version 7, where it is one byte larger.
+    pub fn version_sensitive_fee_rule() -> FeeRule {
+        FeeRule::non_standard(
+            VERSION_SENSITIVE_MARGINAL_FEE,
+            GRACE_ACTIONS,
+            P2PKH_STANDARD_INPUT_SIZE,
+            P2PKH_STANDARD_OUTPUT_SIZE,
+        )
+        .expect("the standard P2PKH sizes are nonzero")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // The tests pin the deprecated pre-Revision-2 constants themselves.

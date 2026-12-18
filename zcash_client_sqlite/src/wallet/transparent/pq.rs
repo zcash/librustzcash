@@ -1501,6 +1501,9 @@ mod tests {
             data_api::wallet::ProposeShieldingErrT, fees::ChangeError, proposal::ProposalError,
         },
         zcash_keys::keys::transparent::TransparentKeyScope,
+        zcash_primitives::transaction::fees::zip317::testing::{
+            UNECONOMIC_PQ_VALUE, VERSION_SENSITIVE_VALUE, version_sensitive_fee_rule,
+        },
         zcash_protocol::constants::MAX_BLOCK_BYTES,
     };
 
@@ -5496,24 +5499,9 @@ mod tests {
         fn shielding_everything_spends_a_legacy_coin_that_is_economic_at_the_suggested_version(
             legacy_outpoints in collection::btree_set(arb_outpoint(), 2),
         ) {
-            /// The marginal fee of the fee rule.
-            const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(2_000);
-            /// Less than the fee for a single-key ZIP 333 input under the fee rule.
-            const PQ_VALUE: Zatoshis = Zatoshis::const_from_u64(15_000);
-            /// More than the fee for a P2PKH input at version 6 (one action), and less than the
-            /// fee for a P2PKH input at version 7 (two actions).
-            const VERSION_SENSITIVE_VALUE: Zatoshis = Zatoshis::const_from_u64(3_000);
             const LARGE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
-            // A version 6 P2PKH input has the standard size, and costs one action. A version 7
-            // P2PKH input is one byte larger, and costs two.
-            let fee_rule = zip317::FeeRule::non_standard(
-                MARGINAL_FEE,
-                zip317::GRACE_ACTIONS,
-                zip317::P2PKH_STANDARD_INPUT_SIZE,
-                zip317::P2PKH_STANDARD_OUTPUT_SIZE,
-            )
-            .unwrap();
-            let mut fixture = PqSpendFixture::receive_worth(PQ_VALUE);
+            let fee_rule = version_sensitive_fee_rule();
+            let mut fixture = PqSpendFixture::receive_worth(UNECONOMIC_PQ_VALUE);
             let account = fixture.account;
             let legacy_address = fixture
                 .state
