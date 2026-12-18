@@ -353,6 +353,27 @@ imported names would collide, import the parent module or rename one import with
   expression, is a variable, a constant, a closure, a reference to one of these, or a
   constructor applied to them. Bind any other expression to a named variable with `let`
   first, and pass the variable.
+- **Scope intermediate values.** Put the `let` bindings that only build one value in a
+  block whose result is that value. They then end with the block, and nothing after it can
+  use them. This holds wherever intermediate values are built, not only for the arguments
+  of a call. An argument whose meaning the call does not show (a bare `None`, `true` or
+  `0`) is such a value: in that block, bind it to a name that says what it is.
+
+  ```rust
+  // Good: only `sources` stays in scope, and each argument has a name.
+  let sources = {
+      let max = PqTransferAmount::All(MaxSpendMode::MaxSpendable);
+      let legacy_transparent = Some(max);
+      let sapling = Some(max);
+      let orchard = None;
+      let ironwood = None;
+      PqTransferSources::new(legacy_transparent, sapling, orchard, ironwood)
+  };
+
+  // Bad: `max` stays in scope, and the reader must look up the order of the parameters.
+  let max = PqTransferAmount::All(MaxSpendMode::MaxSpendable);
+  let sources = PqTransferSources::new(Some(max), Some(max), None, None);
+  ```
 - **Convert once, at the boundary.** When a function receives a value in one type and uses
   it in another, convert it once, where the value enters the function, and use the
   converted value from there on. Do not repeat the conversion at each use. If several
