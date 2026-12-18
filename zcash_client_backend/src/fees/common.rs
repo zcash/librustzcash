@@ -18,7 +18,7 @@ use zcash_protocol::zip318::PoolMigrationConstants;
 use crate::data_api::anchor_retention::PoolMigrationParams;
 use zcash_protocol::{
     PoolType, ShieldedPool,
-    consensus::{self, BlockHeight, NetworkUpgrade},
+    consensus::{self, BlockHeight, BranchId, NetworkUpgrade},
     memo::MemoBytes,
     value::{BalanceError, Zatoshis},
 };
@@ -380,6 +380,7 @@ pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clo
     _anchor_height: BlockHeight,
     _zip318: &PoolMigrationParams,
     change_memo: Option<&MemoBytes>,
+    zip233_amount: Zatoshis,
     ephemeral_balance: Option<EphemeralBalance>,
 ) -> Result<TransactionBalance, ChangeError<E, NoteRefT>>
 where
@@ -453,9 +454,18 @@ where
     let total_in = net_flows
         .total_in()
         .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
-    let subtotal_out = net_flows
+    // The ZIP 233 amount is value that leaves the transaction without an output, so it adds to
+    // the value that the inputs must cover. It costs no logical action under ZIP 317.
+    let branch_id = BranchId::for_height(cfg.params, BlockHeight::from(target_height));
+    if zip233_amount.is_positive() && !tx_version.has_zip233(branch_id) {
+        return Err(ChangeError::BundleError(
+            "A nonzero ZIP 233 amount requires a version 7 transaction.",
+        ));
+    }
+    let payment_total = net_flows
         .total_out()
         .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
+    let subtotal_out = (payment_total + zip233_amount).ok_or_else(overflow)?;
 
     let sapling_input_count = sapling
         .bundle_type()
@@ -529,6 +539,10 @@ where
             }
             && constants
                 .anchor_grid().is_boundary(_anchor_height)
+            // A transaction that removes a ZIP 233 amount is distinguishable from every migration
+            // transfer, so it keeps the default padding. `Step::is_canonical_crossing` applies
+            // the same condition.
+            && zip233_amount.is_zero()
     };
     #[cfg(feature = "orchard")]
     let ironwood_action_count = |change: OutputManifest| {

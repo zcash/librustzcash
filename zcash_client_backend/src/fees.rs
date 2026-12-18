@@ -783,6 +783,10 @@ pub trait ChangeStrategy {
     ///   transaction carries a separate Ironwood bundle, distinct from `orchard`,
     ///   with its own action count; pass an empty view when nothing targets the
     ///   Ironwood pool.
+    /// - `zip233_amount`: the amount that the transaction removes from circulation under
+    ///   [ZIP 233]. The inputs must cover it in addition to the outputs, the change, and the
+    ///   fee. It adds no logical action, so it does not change the fee. Implementations must
+    ///   return an error for a nonzero amount if `tx_version` cannot carry one.
     /// - `ephemeral_balance`: if the transaction is to be constructed with either an
     ///   ephemeral transparent input or an ephemeral transparent output this argument
     ///   may be used to provide the value of that input or output. The value of this
@@ -792,6 +796,7 @@ pub trait ChangeStrategy {
     ///   should be computed excluding the inputs provided in the `transparent_inputs`,
     ///   `sapling`, `orchard`, and `ironwood` arguments.
     ///
+    /// [ZIP 233]: https://zips.z.cash/zip-0233
     /// [ZIP 320]: https://zips.z.cash/zip-0320
     #[allow(clippy::too_many_arguments)]
     fn compute_balance<P: consensus::Parameters, NoteRefT: Clone>(
@@ -806,6 +811,7 @@ pub trait ChangeStrategy {
         sapling: &impl sapling::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] orchard: &impl orchard::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] ironwood: &impl orchard::BundleView<NoteRefT>,
+        zip233_amount: Zatoshis,
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>>;

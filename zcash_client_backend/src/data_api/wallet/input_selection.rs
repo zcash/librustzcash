@@ -1567,6 +1567,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             &empty_orchard_view,
                             #[cfg(feature = "orchard")]
                             &empty_ironwood_view,
+                            Zatoshis::ZERO,
                             Some(EphemeralBalance::Input(Zatoshis::ZERO)),
                             &wallet_meta,
                         ) {
@@ -1609,6 +1610,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                         &empty_orchard_view,
                         #[cfg(feature = "orchard")]
                         &empty_ironwood_view,
+                        Zatoshis::ZERO,
                         Some(EphemeralBalance::Input(tr1_required_input_value)),
                         &wallet_meta,
                     )?;
@@ -1689,6 +1691,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                 &orchard_view,
                 #[cfg(feature = "orchard")]
                 &ironwood_view,
+                Zatoshis::ZERO,
                 ephemeral_output_value.map(EphemeralBalance::Output),
                 &wallet_meta,
             );
@@ -4067,6 +4070,7 @@ where
         &empty_orchard_view,
         #[cfg(feature = "orchard")]
         &empty_ironwood_view,
+        Zatoshis::ZERO,
         None,
         wallet_meta,
     )
@@ -5889,6 +5893,7 @@ mod greedy_selection_tests {
                 sapling: &impl sapling::BundleView<NoteRefT>,
                 #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
                 #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+                _zip233_amount: Zatoshis,
                 _ephemeral_balance: Option<EphemeralBalance>,
                 _wallet_meta: &Self::AccountMetaT,
             ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
@@ -5953,6 +5958,7 @@ mod greedy_selection_tests {
                 sapling: &impl sapling::BundleView<NoteRefT>,
                 #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
                 #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+                _zip233_amount: Zatoshis,
                 _ephemeral_balance: Option<EphemeralBalance>,
                 _wallet_meta: &Self::AccountMetaT,
             ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
