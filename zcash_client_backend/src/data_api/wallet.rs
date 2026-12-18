@@ -43,6 +43,7 @@ use shardtree::error::{QueryError, ShardTreeError};
 pub use super::locking::{LockRequest, unlock_proposal_inputs};
 use super::{InputSource, locking::lock_proposal_inputs};
 use crate::{
+    DecryptionOperation,
     data_api::{
         Account, MaxSpendMode, NoteCommitmentTree, SentTransaction, SentTransactionOutput,
         WalletCommitmentTrees, WalletRead, WalletWrite,
@@ -304,6 +305,7 @@ where
         data.chain_height()?,
         tx,
         &ufvks,
+        DecryptionOperation::ALL,
     ))?;
 
     Ok(())
