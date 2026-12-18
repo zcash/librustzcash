@@ -2704,6 +2704,7 @@ pub fn spend_everything_multi_step_single_note_proposed_transfer<T: ShieldedPool
         ]
     );
     assert_eq!(steps[1].balance().proposed_change(), []);
+    assert_eq!(proposal.payment_total(), Ok(expected_ephemeral_spend));
 
     let txids = st.create_proposed_expecting(&proposal, 2);
 
