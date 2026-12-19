@@ -181,7 +181,7 @@ where
     let recipient = Receiver::PqP2sh(selection.receiver).to_zcash_address(params.network_type());
     let payment = Payment::without_memo(recipient, payment_amount);
     let request = TransactionRequest::new(vec![payment]).map_err(ProposalError::Zip321)?;
-    let payment_pools = BTreeMap::from([(0, PoolType::LEGACY_TRANSPARENT)]);
+    let payment_pools = BTreeMap::from([(0, PoolType::ZIP273_TRANSPARENT)]);
     let proposal = Proposal::single_step(
         request,
         payment_pools,

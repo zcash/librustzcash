@@ -194,7 +194,8 @@ pub enum ValuePool {
     /// and we do not want to fall back to any default, so sending the
     /// PoolNotSpecified value will be treated as an error.
     PoolNotSpecified = 0,
-    /// The transparent value pool (P2SH is not distinguished from P2PKH)
+    /// The value of legacy transparent outputs (P2SH is not distinguished from
+    /// P2PKH)
     Transparent = 1,
     /// The Sapling value pool
     Sapling = 2,
@@ -204,6 +205,12 @@ pub enum ValuePool {
     /// belong to a distinct pool; older decoders that do not recognize this value
     /// will reject the proposal rather than misattribute it to Orchard.
     Ironwood = 4,
+    /// The value of post-quantum transparent outputs (ZIP 273). ZIP 273 counts
+    /// this value in the same chain value pool as legacy transparent value; a
+    /// wallet distinguishes the two kinds of output. Older decoders that do not
+    /// recognize this value will reject the proposal rather than misattribute it
+    /// to the legacy transparent pool.
+    PqTransparent = 5,
 }
 impl ValuePool {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -217,6 +224,7 @@ impl ValuePool {
             Self::Sapling => "Sapling",
             Self::Orchard => "Orchard",
             Self::Ironwood => "Ironwood",
+            Self::PqTransparent => "PqTransparent",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -227,6 +235,7 @@ impl ValuePool {
             "Sapling" => Some(Self::Sapling),
             "Orchard" => Some(Self::Orchard),
             "Ironwood" => Some(Self::Ironwood),
+            "PqTransparent" => Some(Self::PqTransparent),
             _ => None,
         }
     }
