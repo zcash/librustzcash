@@ -15,7 +15,7 @@ use zcash_address::{
     },
 };
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{self, NetworkType},
 };
 
@@ -1024,7 +1024,15 @@ impl Address {
             .map(|addr| addr.to_string())
     }
 
-    /// Returns whether or not this [`Address`] can receive funds in the specified pool.
+    /// Returns whether this [`Address`] can receive value in the given pool.
+    ///
+    /// - A Sapling address can receive value in [`PoolType::SAPLING`].
+    /// - A transparent address and a TEX address can receive value in
+    ///   [`PoolType::LEGACY_TRANSPARENT`].
+    /// - A unified address can receive value in [`PoolType::LEGACY_TRANSPARENT`] if it holds
+    ///   a P2PKH or P2SH receiver, in [`PoolType::ZIP273_TRANSPARENT`] if it holds a post-quantum
+    ///   P2SH receiver, in [`PoolType::SAPLING`] if it holds a Sapling receiver, and in
+    ///   [`PoolType::ORCHARD`] and [`PoolType::IRONWOOD`] if it holds an Orchard receiver.
     pub fn can_receive_as(&self, pool_type: PoolType) -> bool {
         match self {
             #[cfg(feature = "sapling")]
@@ -1032,10 +1040,13 @@ impl Address {
                 matches!(pool_type, PoolType::Shielded(ShieldedPool::Sapling))
             }
             Address::Transparent(_) | Address::Tex(_) => {
-                matches!(pool_type, PoolType::Transparent(_))
+                matches!(pool_type, PoolType::Transparent(TransparentPool::Legacy))
             }
             Address::Unified(ua) => match pool_type {
-                PoolType::Transparent(_) => ua.has_transparent(),
+                PoolType::Transparent(TransparentPool::Legacy) => {
+                    ua.transparent().is_some_and(TransparentReceiver::is_legacy)
+                }
+                PoolType::Transparent(TransparentPool::Zip273) => ua.has_pq_p2sh(),
                 PoolType::Shielded(ShieldedPool::Sapling) => ua.has_sapling(),
                 // Ironwood shares the Orchard receiver.
                 PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => {
@@ -1176,13 +1187,17 @@ mod tests {
     use transparent::address::TransparentAddress;
     use zcash_address::{
         test_vectors,
-        unified::{self, Encoding, MetadataItem, MetadataTypecode, ParseError, Revision, Uitem},
+        unified::{
+            self, Encoding, MetadataItem, MetadataTypecode, ParseError, Revision, Uitem,
+            testing::arb_pq_p2sh_receiver,
+        },
     };
     use zcash_protocol::{
         PoolType,
         consensus::{
             BlockHeight, MAIN_NETWORK, NetworkType, TEST_NETWORK, testing::arb_network_type,
         },
+        testing::arb_pool_type,
     };
 
     use super::{Address, PruneError, Receiver, TransparentReceiver, UnifiedAddress};
@@ -1196,6 +1211,46 @@ mod tests {
 
     #[cfg(any(feature = "orchard", feature = "sapling"))]
     use zip32::AccountId;
+
+    #[cfg(any(
+        feature = "orchard",
+        feature = "sapling",
+        feature = "transparent-inputs"
+    ))]
+    use {super::testing::arb_addr, crate::keys::UnifiedAddressRequest};
+
+    /// A strategy for a unified address that holds only a post-quantum P2SH receiver.
+    fn arb_pq_p2sh_address() -> impl Strategy<Value = Address> {
+        arb_pq_p2sh_receiver().prop_map(|receiver| {
+            let container = unified::Address::try_from_items(
+                Revision::R2,
+                vec![Uitem::Data(unified::Receiver::PqP2sh(receiver))],
+            )
+            .expect("a post-quantum P2SH receiver alone is a valid Revision 2 address");
+            Address::from(UnifiedAddress::try_from(container).expect("the receiver is valid"))
+        })
+    }
+
+    #[cfg(any(
+        feature = "orchard",
+        feature = "sapling",
+        feature = "transparent-inputs"
+    ))]
+    proptest! {
+        #[test]
+        fn zcash_keys_and_zcash_address_agree_on_the_pools_that_an_address_can_receive(
+            address in prop_oneof![
+                arb_addr(UnifiedAddressRequest::ALLOW_ALL),
+                arb_pq_p2sh_address(),
+            ],
+            pool in arb_pool_type(),
+        ) {
+            let can_receive = address.can_receive_as(pool);
+
+            let exp_can_receive = address.to_zcash_address(&TEST_NETWORK).can_receive_as(pool);
+            prop_assert_eq!(can_receive, exp_can_receive);
+        }
+    }
 
     #[test]
     #[cfg(any(feature = "orchard", feature = "sapling"))]
@@ -1431,15 +1486,15 @@ mod tests {
         );
         assert_eq!(ua.receiver_types(), vec![Typecode::PQ_P2SH]);
 
-        // `zcash_keys` and `zcash_address` agree that the address can receive transparent
-        // funds. The receiver has no P2PKH or P2SH address.
+        // `zcash_keys` and `zcash_address` agree that the address can receive post-quantum
+        // transparent value, and no legacy transparent value. The receiver has no P2PKH or
+        // P2SH address.
         let address = Address::from(ua);
-        assert!(address.can_receive_as(PoolType::LEGACY_TRANSPARENT));
-        assert!(
-            address
-                .to_zcash_address(&MAIN_NETWORK)
-                .can_receive_as(PoolType::LEGACY_TRANSPARENT)
-        );
+        let zcash_address = address.to_zcash_address(&MAIN_NETWORK);
+        assert!(address.can_receive_as(PoolType::ZIP273_TRANSPARENT));
+        assert!(zcash_address.can_receive_as(PoolType::ZIP273_TRANSPARENT));
+        assert!(!address.can_receive_as(PoolType::LEGACY_TRANSPARENT));
+        assert!(!zcash_address.can_receive_as(PoolType::LEGACY_TRANSPARENT));
         assert_eq!(address.to_transparent_address(), None);
     }
 

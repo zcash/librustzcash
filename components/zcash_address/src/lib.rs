@@ -330,14 +330,20 @@ impl ZcashAddress {
         }
     }
 
-    /// Returns whether this address has the ability to receive transfers of the given pool type.
+    /// Returns whether this address can receive value in the given pool.
+    ///
+    /// A Sprout address can receive value in no pool. A Sapling address can receive value in
+    /// [`PoolType::SAPLING`]. A P2PKH, P2SH or TEX address can receive value in
+    /// [`PoolType::LEGACY_TRANSPARENT`]. A unified address can receive value in a pool if one of
+    /// its receivers can receive value in that pool; [`unified::Address::has_receiver_of_type`]
+    /// lists the pools of each receiver.
     pub fn can_receive_as(&self, pool_type: PoolType) -> bool {
         use AddressKind::*;
         match &self.kind {
             Sprout(_) => false,
             Sapling(_) => pool_type == PoolType::SAPLING,
             Unified(addr) => addr.has_receiver_of_type(pool_type),
-            P2pkh(_) | P2sh(_) | Tex(_) => matches!(pool_type, PoolType::Transparent(_)),
+            P2pkh(_) | P2sh(_) | Tex(_) => pool_type == PoolType::LEGACY_TRANSPARENT,
         }
     }
 
@@ -354,20 +360,17 @@ impl ZcashAddress {
     /// Returns whether the only recognized receivers of this address are transparent protocol
     /// receivers.
     ///
-    /// A unified address with unknown receivers may be considered transparent-only if it does not
-    /// also contain a Sapling or Orchard receiver, i.e. if ordinary transaction construction
-    /// methods would produce a transaction sending to a transparent address.
+    /// The result is `true` if and only if [`Self::can_receive_as`] returns `true` for
+    /// [`PoolType::LEGACY_TRANSPARENT`] or [`PoolType::ZIP273_TRANSPARENT`], and `false` for every
+    /// shielded pool. A unified address that holds unknown receivers can therefore be
+    /// transparent-only.
     pub fn is_transparent_only(&self) -> bool {
-        use AddressKind::*;
-        match &self.kind {
-            Sprout(_) | Sapling(_) => false,
-            Unified(addr) => {
-                addr.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT)
-                    && !(addr.has_receiver_of_type(PoolType::SAPLING)
-                        || addr.has_receiver_of_type(PoolType::ORCHARD))
-            }
-            P2pkh(_) | P2sh(_) | Tex(_) => true,
-        }
+        let can_receive_transparent = self.can_receive_as(PoolType::LEGACY_TRANSPARENT)
+            || self.can_receive_as(PoolType::ZIP273_TRANSPARENT);
+        let can_receive_shielded = self.can_receive_as(PoolType::SAPLING)
+            || self.can_receive_as(PoolType::ORCHARD)
+            || self.can_receive_as(PoolType::IRONWOOD);
+        can_receive_transparent && !can_receive_shielded
     }
 
     /// Returns whether this address is a Sprout address.
@@ -489,10 +492,31 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use proptest::{array::uniform20, collection::vec, prelude::*};
-    use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
+    use alloc::vec::Vec;
 
-    use crate::{ToAddress, ZcashAddress, unified::Receiver};
+    use proptest::{
+        array::uniform20,
+        collection::{btree_set, vec},
+        prelude::*,
+        sample::select,
+    };
+    use zcash_protocol::{
+        PoolType, ShieldedPool, TransparentPool,
+        consensus::{NetworkType, testing::arb_network_type},
+        testing::arb_pool_type,
+    };
+
+    use crate::{
+        AddressKind, ToAddress, ZcashAddress,
+        kind::unified::{
+            DataTypecode,
+            address::{
+                Address as UnifiedAddress, AddressHrp,
+                testing::{arb_unified_address_for_typecodes, arb_unknown_typecode},
+            },
+        },
+        unified::{Receiver, Uitem},
+    };
 
     /// The length of a raw Sapling payment address.
     const SAPLING_ADDRESS_BYTES: usize = 43;
@@ -502,6 +526,129 @@ mod tests {
     fn shares_transparent_encoding(address_net: NetworkType, net: NetworkType) -> bool {
         let is_test = |n| matches!(n, NetworkType::Test | NetworkType::Regtest);
         address_net == net || (is_test(address_net) && is_test(net))
+    }
+
+    /// Returns the kinds of receiver that can receive value in `pool`.
+    fn receiver_kinds_of_pool(pool: PoolType) -> &'static [DataTypecode] {
+        match pool {
+            PoolType::Transparent(TransparentPool::Legacy) => {
+                &[DataTypecode::P2pkh, DataTypecode::P2sh]
+            }
+            PoolType::Transparent(TransparentPool::Zip273) => &[DataTypecode::PqP2sh],
+            PoolType::Shielded(ShieldedPool::Sapling) => &[DataTypecode::Sapling],
+            PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => {
+                &[DataTypecode::Orchard]
+            }
+        }
+    }
+
+    /// Returns the kind of each receiver that `address` holds.
+    fn receiver_kinds_of_address(address: &ZcashAddress) -> Vec<DataTypecode> {
+        match &address.kind {
+            AddressKind::Sprout(_) => vec![],
+            AddressKind::Sapling(_) => vec![DataTypecode::Sapling],
+            AddressKind::P2pkh(_) | AddressKind::Tex(_) => vec![DataTypecode::P2pkh],
+            AddressKind::P2sh(_) => vec![DataTypecode::P2sh],
+            AddressKind::Unified(ua) => ua
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Uitem::Data(Receiver::P2pkh(_)) => Some(DataTypecode::P2pkh),
+                    Uitem::Data(Receiver::P2sh(_)) => Some(DataTypecode::P2sh),
+                    Uitem::Data(Receiver::Sapling(_)) => Some(DataTypecode::Sapling),
+                    Uitem::Data(Receiver::Orchard(_)) => Some(DataTypecode::Orchard),
+                    Uitem::Data(Receiver::PqP2sh(_)) => Some(DataTypecode::PqP2sh),
+                    Uitem::Data(Receiver::Unknown { typecode, .. }) => {
+                        Some(DataTypecode::Unknown(*typecode))
+                    }
+                    Uitem::Metadata(_) => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// A strategy for an address of any kind. A unified address holds receivers of an
+    /// arbitrary set of kinds, which can include a post-quantum P2SH receiver; the set need
+    /// not satisfy the rules that ZIP 316 sets for the receivers of a unified address.
+    fn arb_address_with_any_receivers() -> impl Strategy<Value = ZcashAddress> {
+        let arb_typecode = prop_oneof![
+            4 => select(vec![
+                DataTypecode::P2pkh,
+                DataTypecode::P2sh,
+                DataTypecode::Sapling,
+                DataTypecode::Orchard,
+                DataTypecode::PqP2sh,
+            ]),
+            1 => arb_unknown_typecode(),
+        ];
+        let arb_unified = btree_set(arb_typecode, 0..=6)
+            .prop_flat_map(arb_unified_address_for_typecodes)
+            .prop_map(|items| {
+                AddressKind::Unified(UnifiedAddress {
+                    hrp: AddressHrp::R2TransparentIncluding,
+                    items,
+                })
+            });
+        // Unified addresses get half of the weight, because they hold the receivers whose
+        // pools differ from the address kind.
+        let arb_kind = prop_oneof![
+            1 => vec(any::<u8>(), 64).prop_map(|data| AddressKind::Sprout(data.try_into().unwrap())),
+            1 => vec(any::<u8>(), SAPLING_ADDRESS_BYTES)
+                .prop_map(|data| AddressKind::Sapling(data.try_into().unwrap())),
+            1 => uniform20(any::<u8>()).prop_map(AddressKind::P2pkh),
+            1 => uniform20(any::<u8>()).prop_map(AddressKind::P2sh),
+            1 => uniform20(any::<u8>()).prop_map(AddressKind::Tex),
+            5 => arb_unified,
+        ];
+        (arb_network_type(), arb_kind).prop_map(|(net, kind)| ZcashAddress { net, kind })
+    }
+
+    proptest! {
+        #[test]
+        fn an_address_can_receive_in_a_pool_iff_it_holds_a_receiver_for_the_pool(
+            address in arb_address_with_any_receivers(),
+            pool in arb_pool_type(),
+        ) {
+            let can_receive = address.can_receive_as(pool);
+
+            let held = receiver_kinds_of_address(&address);
+            let exp_can_receive = receiver_kinds_of_pool(pool)
+                .iter()
+                .any(|kind| held.contains(kind));
+            prop_assert_eq!(can_receive, exp_can_receive);
+        }
+
+        #[test]
+        fn an_address_is_transparent_only_iff_it_holds_only_transparent_known_receivers(
+            address in arb_address_with_any_receivers(),
+        ) {
+            let transparent_only = address.is_transparent_only();
+
+            let held = receiver_kinds_of_address(&address);
+            let holds_transparent = held.iter().any(|kind| {
+                matches!(kind, DataTypecode::P2pkh | DataTypecode::P2sh | DataTypecode::PqP2sh)
+            });
+            let holds_shielded = held
+                .iter()
+                .any(|kind| matches!(kind, DataTypecode::Sapling | DataTypecode::Orchard));
+            let exp_transparent_only = holds_transparent && !holds_shielded;
+            prop_assert_eq!(transparent_only, exp_transparent_only);
+        }
+    }
+
+    #[test]
+    fn an_address_with_an_orchard_receiver_can_receive_ironwood_value() {
+        let address = ZcashAddress {
+            net: NetworkType::Main,
+            kind: AddressKind::Unified(UnifiedAddress {
+                hrp: AddressHrp::R2ShieldedOnly,
+                items: vec![Uitem::Data(Receiver::Orchard([1; 43]))],
+            }),
+        };
+
+        let can_receive_ironwood = address.can_receive_as(PoolType::IRONWOOD);
+
+        assert!(can_receive_ironwood);
     }
 
     proptest! {

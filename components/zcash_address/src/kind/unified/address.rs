@@ -216,18 +216,26 @@ fn r2_hrp_for_items(items: &[Uitem<Receiver>]) -> AddressHrp {
 }
 
 impl Address {
-    /// Returns whether this address has the ability to receive transfers of the given pool type.
-    ///
-    /// This method counts a post-quantum P2SH receiver as a receiver of the transparent
+    /// Returns whether this address holds a receiver that can receive value in the given
     /// pool.
+    ///
+    /// - A P2PKH or P2SH receiver can receive value in [`PoolType::LEGACY_TRANSPARENT`].
+    /// - A post-quantum P2SH receiver can receive value in [`PoolType::ZIP273_TRANSPARENT`].
+    /// - A Sapling receiver can receive value in [`PoolType::SAPLING`].
+    /// - An Orchard receiver can receive value in [`PoolType::ORCHARD`] and in
+    ///   [`PoolType::IRONWOOD`].
+    ///
+    /// An unknown receiver can receive value in no pool.
     pub fn has_receiver_of_type(&self, pool_type: PoolType) -> bool {
         self.items.iter().any(|item| match item {
-            Uitem::Data(Receiver::Orchard(_)) => pool_type == PoolType::ORCHARD,
+            Uitem::Data(Receiver::Orchard(_)) => {
+                pool_type == PoolType::ORCHARD || pool_type == PoolType::IRONWOOD
+            }
             Uitem::Data(Receiver::Sapling(_)) => pool_type == PoolType::SAPLING,
             Uitem::Data(Receiver::P2pkh(_) | Receiver::P2sh(_)) => {
-                matches!(pool_type, PoolType::Transparent(_))
+                pool_type == PoolType::LEGACY_TRANSPARENT
             }
-            Uitem::Data(Receiver::PqP2sh(_)) => matches!(pool_type, PoolType::Transparent(_)),
+            Uitem::Data(Receiver::PqP2sh(_)) => pool_type == PoolType::ZIP273_TRANSPARENT,
             Uitem::Data(Receiver::Unknown { .. }) => false,
             Uitem::Metadata(_) => false,
         })
@@ -1617,7 +1625,8 @@ mod tests {
                     Address::decode(&encoded),
                     Ok((NetworkType::Main, Revision::R0, ua.clone()))
                 );
-                assert!(ua.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
+                assert!(ua.has_receiver_of_type(PoolType::ZIP273_TRANSPARENT));
+                assert!(!ua.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
             }
 
             // A producer that puts these two receivers in an address must use Revision 2.
@@ -1740,11 +1749,12 @@ mod tests {
         }
 
         #[test]
-        fn address_with_only_pq_p2sh_receiver_receives_into_transparent_pool_without_memo() {
+        fn address_with_only_pq_p2sh_receiver_receives_into_pq_transparent_pool_without_memo() {
             let ua =
                 Address::try_from_items(Revision::R2, vec![Uitem::Data(spec_example_receiver())])
                     .unwrap();
-            assert!(ua.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
+            assert!(ua.has_receiver_of_type(PoolType::ZIP273_TRANSPARENT));
+            assert!(!ua.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
             assert!(!ua.has_receiver_of_type(PoolType::ORCHARD));
             assert!(!ua.has_receiver_of_type(PoolType::SAPLING));
             assert!(!ua.can_receive_memo());
