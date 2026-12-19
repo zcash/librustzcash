@@ -168,6 +168,79 @@ CREATE TABLE zip48_account_descriptors (
             )))
 )"#;
 
+/// Stores the threshold of the policy of each policy account.
+///
+/// A policy is a `PqWalletPolicy`: the network, the threshold and the ordered cosigners of a
+/// threshold wallet of the draft Revision 1 of [ZIP 48], with the public keys known for each
+/// cosigner. A policy account is the account that stores one policy. The network of the policy
+/// is the network of the wallet. [`TABLE_PQ_POLICY_COSIGNERS`] and [`TABLE_PQ_POLICY_KEYS`] hold
+/// the cosigners and the public keys.
+///
+/// ### Columns
+///
+/// - `account_id`: the policy account.
+/// - `required`: the number of signatures that a spend from an address of the policy requires.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+pub(super) const TABLE_PQ_POLICY_ACCOUNTS: &str = r#"
+CREATE TABLE pq_policy_accounts (
+    account_id INTEGER NOT NULL PRIMARY KEY
+        REFERENCES accounts(id) ON DELETE CASCADE,
+    required INTEGER NOT NULL
+)"#;
+
+/// Stores the cosigners of the policy of each policy account.
+///
+/// ### Columns
+///
+/// - `account_id`: the policy account.
+/// - `position`: the place of the cosigner in the ordered list of cosigners of the policy,
+///   counted from 0.
+/// - `seed_fingerprint`: the ZIP 32 fingerprint of the seed of the cosigner.
+/// - `hd_account_index`: the ZIP 32 account index that the cosigner chose for the policy.
+/// - `key_mode`: the Bonsai key mode of the keys of the cosigner: 0 for regular keys, 1 for
+///   high-volume keys.
+pub(super) const TABLE_PQ_POLICY_COSIGNERS: &str = r#"
+CREATE TABLE pq_policy_cosigners (
+    account_id INTEGER NOT NULL
+        REFERENCES pq_policy_accounts(account_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    seed_fingerprint BLOB NOT NULL CHECK (
+        typeof(seed_fingerprint) = 'blob'
+        AND length(seed_fingerprint) = 32
+    ),
+    hd_account_index INTEGER NOT NULL,
+    key_mode INTEGER NOT NULL CHECK (key_mode IN (0, 1)),
+    PRIMARY KEY (account_id, position)
+)"#;
+
+/// Stores the contributions of the policy of each policy account. A contribution is one public
+/// key at one position and one child.
+///
+/// A policy has an address at each child at which every position has a contribution. The
+/// `addresses` table holds the post-quantum P2SH receiver of that address in the external
+/// post-quantum key scope (`key_scope = -2`), with `pq_key_index` equal to the child.
+///
+/// ### Columns
+///
+/// - `account_id`: the policy account.
+/// - `position`: the position of the cosigner of the key, as in [`TABLE_PQ_POLICY_COSIGNERS`].
+/// - `key_index`: the child: the child index of the key in the key tree of the cosigner.
+/// - `public_key`: the Bonsai public key.
+pub(super) const TABLE_PQ_POLICY_KEYS: &str = r#"
+CREATE TABLE pq_policy_keys (
+    account_id INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    key_index INTEGER NOT NULL,
+    public_key BLOB NOT NULL CHECK (
+        typeof(public_key) = 'blob'
+        AND length(public_key) = 40
+    ),
+    PRIMARY KEY (account_id, position, key_index),
+    FOREIGN KEY (account_id, position)
+        REFERENCES pq_policy_cosigners(account_id, position) ON DELETE CASCADE
+)"#;
+
 /// Stores addresses that have been generated from accounts in the wallet.
 ///
 /// ### Columns
@@ -227,8 +300,9 @@ CREATE TABLE zip48_account_descriptors (
 ///   NULL means that the reservation is never released. The wallet ignores this column on
 ///   other rows.
 /// - `pq_key_index`: for a row in the external post-quantum key scope (`key_scope = -2`), the
-///   [ZIP 333] key index of its receiver, which equals its diversifier index. NULL on every
-///   other row.
+///   [ZIP 333] key index of its receiver, which equals its diversifier index. For a row of an
+///   account in [`TABLE_PQ_POLICY_ACCOUNTS`], the child of the policy that has the receiver.
+///   NULL on every other row.
 /// - `cached_pq_p2sh_receiver`: for a row with `key_scope = -2`, the post-quantum P2SH receiver
 ///   of `address`: the scheme byte followed by the 32-byte commitment. NULL on every other row.
 /// - `pq_history_end`: for a row with `key_scope = -2`, the exclusive end height of the

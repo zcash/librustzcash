@@ -154,6 +154,7 @@ migration_modules!(
     orchard_shardtree,
     pq_address_history,
     pq_external_addresses,
+    pq_policy_accounts,
     pq_spending_keys,
     pq_transparent_coins,
     received_notes_nullable_nf,
@@ -354,8 +355,10 @@ pub(super) fn all_migrations<
     //                                                                                                                               |
     //                                                                                                                             /   \
     //                                                                                                          v_transactions_pq        pq_address_history
-    //                                                                                                                             \   /
-    //                                                                                                           orchard_ironwood_migration_minted_outputs
+    //                                                                                                                             \   /                  \
+    //                                                                                                           orchard_ironwood_migration_minted_outputs    pq_spending_keys
+    //                                                                                                                                                                |
+    //                                                                                                                                                       pq_policy_accounts
     //
     // zip48_cosigners (<- zip48_account_descriptors)
     //
@@ -507,6 +510,7 @@ pub(super) fn all_migrations<
         Box::new(pq_address_history::Migration),
         Box::new(orchard_ironwood_migration_minted_outputs::Migration),
         Box::new(pq_spending_keys::Migration),
+        Box::new(pq_policy_accounts::Migration),
     ]
 }
 

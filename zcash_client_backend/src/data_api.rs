@@ -119,7 +119,7 @@ use {
         address::TransparentReceiver,
         keys::transparent::{
             TransparentKeyScope,
-            pq::{PqKeyIndex, PqKeyOrigin},
+            pq::{PqKeyIndex, PqKeyOrigin, zip48::PqWalletPolicy},
         },
     },
     zcash_primitives::transaction::fees::transparent::OutputView as _,
@@ -2570,6 +2570,26 @@ pub trait WalletRead {
         account: Self::AccountId,
     ) -> Result<Option<Zip48Cosigner>, Self::Error>;
 
+    /// Returns the policy that the given account stores.
+    ///
+    /// [`WalletWrite::import_account_pq_policy`] defines a policy, a contribution and a
+    /// policy account.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs: `account`: the account.
+    ///
+    /// Outputs: the policy, with every contribution that the wallet stores for the account,
+    /// or `None` if the account is not a policy account. Returns an error if the account is
+    /// unknown.
+    ///
+    /// Side effects: None.
+    #[cfg(feature = "transparent-inputs")]
+    fn get_account_pq_policy(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Option<PqWalletPolicy>, Self::Error>;
+
     /// Returns information about every address tracked for this account.
     ///
     /// An exposed unified address can omit the transparent receiver that the wallet tracks
@@ -3117,7 +3137,9 @@ pub trait WalletRead {
     /// Outputs: `Some(request)` if the wallet lacks the receiver of a key index at or below the
     /// last index of the account's watch window; the request covers every such index. A request
     /// starting at [`PqKeyIndex::ZERO`] means no receivers are provisioned. Returns `None` if the
-    /// wallet holds every receiver up to that index, or an error if the account is unknown. The
+    /// wallet holds every receiver up to that index, and for a policy account as
+    /// [`WalletWrite::import_account_pq_policy`] defines it, whose receivers come from its
+    /// policy. Returns an error if the account is unknown. The
     /// watch window is the [ZIP 333] window computed over every key index with a mined payment,
     /// settled or not.
     ///
@@ -4464,6 +4486,95 @@ pub trait WalletWrite:
         cosigner: Option<&Zip48Cosigner>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error>;
 
+    /// Tells the wallet to store the policy of a threshold wallet of the draft Revision 1 of
+    /// [ZIP 48], and to track the addresses of that policy.
+    ///
+    /// This documentation uses these terms:
+    /// - A policy is a [`PqWalletPolicy`].
+    /// - A position is the place of a cosigner in the ordered list of cosigners of a policy.
+    /// - A child is the child index ([`PqKeyIndex`]) of a key.
+    /// - A contribution is one public key at one position and one child.
+    /// - A defined child is a child at which every position has a contribution. A policy
+    ///   has an address at each defined child, and at no other child.
+    /// - A policy account is the wallet account that stores one policy.
+    ///
+    /// The policy account represents the threshold wallet as a whole, and is shared by all
+    /// of its cosigners. It is a view-only account without a [`UnifiedFullViewingKey`]. Its
+    /// [`UnifiedIncomingViewingKey`] has, as its only item, the list of post-quantum P2SH
+    /// receivers that holds the receiver of child 0. The wallet registers no spending key
+    /// for the receivers of a policy account.
+    ///
+    /// The [`WalletWrite`] trait documentation has more details about account creation and
+    /// import.
+    ///
+    /// Preconditions: the caller authenticated every contribution of `policy`, and
+    /// [`PqWalletPolicy::check_own_keys`] returned `Ok` for `policy`. The wallet can check
+    /// neither.
+    ///
+    /// Inputs:
+    /// - `account_name`: a human-readable name for the account.
+    /// - `policy`: the policy. Its defined children can have gaps, and it can hold
+    ///   contributions at children that are not defined.
+    /// - `birthday`: the first block to scan for the account, and the preceding chain state.
+    /// - `key_source`: a string identifier or other metadata that describes the source of
+    ///   the keys. The wallet treats it as opaque metadata.
+    ///
+    /// Outputs: the policy account, or an error in these cases:
+    /// - the coin type of the network of `policy` is not the coin type of the network of the
+    ///   wallet. Testnet and Regtest have the same coin type;
+    /// - child 0 is not a defined child of `policy`;
+    /// - an account of the wallet stores the receiver of child 0 at key index 0. The wallet
+    ///   never extends an existing account with `policy`;
+    /// - an account of the wallet stores the receiver of another defined child.
+    ///
+    /// Side effects: adds the policy account, stores every contribution of `policy`, and
+    /// stores the receiver of each defined child in the external key scope, at the key index
+    /// equal to the child. Implementations must apply the import atomically: after an error,
+    /// the wallet is unchanged.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    #[cfg(feature = "transparent-inputs")]
+    fn import_account_pq_policy(
+        &mut self,
+        account_name: &str,
+        policy: &PqWalletPolicy,
+        birthday: &AccountBirthday,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error>;
+
+    /// Adds the contributions that a policy account lacks to the policy that it stores.
+    ///
+    /// [`Self::import_account_pq_policy`] defines a policy, a contribution, a defined child
+    /// and a policy account.
+    ///
+    /// Preconditions: the caller authenticated every contribution of `policy` that the
+    /// account lacks, and [`PqWalletPolicy::check_own_keys`] returned `Ok` for `policy` with
+    /// the stored policy as `previous`. The wallet can check neither.
+    ///
+    /// Inputs:
+    /// - `account`: the policy account.
+    /// - `policy`: the stored policy of the account, with zero or more further
+    ///   contributions.
+    ///
+    /// Outputs: `Ok(())`, or an error in these cases:
+    /// - the account is unknown, or is not a policy account;
+    /// - `policy` does not [extend](PqWalletPolicy::extends) the stored policy;
+    /// - an account of the wallet stores the receiver of a child that `policy` defines and
+    ///   the stored policy does not, or the account stores another receiver at the key index
+    ///   equal to that child.
+    ///
+    /// Side effects: stores each contribution of `policy` that the account lacks, and stores
+    /// the receiver of each child that `policy` defines and the stored policy does not, as
+    /// [`Self::import_account_pq_policy`] stores it. A `policy` equal to the stored policy
+    /// changes nothing. Implementations must apply the update atomically: after an error,
+    /// the wallet is unchanged.
+    #[cfg(feature = "transparent-inputs")]
+    fn extend_account_pq_policy(
+        &mut self,
+        account: <Self as WalletRead>::AccountId,
+        policy: &PqWalletPolicy,
+    ) -> Result<(), <Self as WalletRead>::Error>;
+
     /// Deletes the specified account, and all transactions that exclusively involve it, from the
     /// wallet database.
     ///
@@ -5057,7 +5168,8 @@ pub trait WalletWrite:
     /// - `start`: the key index of the first receiver in `receivers`.
     /// - `receivers`: the receivers at consecutive key indices from `start`.
     ///
-    /// Outputs: `Ok(())`, or an error if the account is unknown, if `start` lies after the
+    /// Outputs: `Ok(())`, or an error if the account is unknown, if the account is a policy
+    /// account as [`Self::import_account_pq_policy`] defines it, if `start` lies after the
     /// first key index without a stored receiver, if a receiver differs from the one stored at
     /// the same key index, if a receiver is already stored at another key index or for another
     /// account, or if the key indices of `receivers` run past [`PqKeyIndex::MAX`].

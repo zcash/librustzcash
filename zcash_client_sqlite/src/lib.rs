@@ -162,7 +162,7 @@ use {
         keys::transparent::{
             NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::{AddressStore, GapLimits, ReconcileOutcome},
-            pq::{PqKeyIndex, PqKeyOrigin},
+            pq::{PqKeyIndex, PqKeyOrigin, zip48::PqWalletPolicy},
             window::Window,
         },
     },
@@ -1509,6 +1509,14 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         wallet::zip48::get_cosigner(self.conn.borrow(), &self.params, account)
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn get_account_pq_policy(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Option<PqWalletPolicy>, Self::Error> {
+        wallet::transparent::pq_policy::get_policy(self.conn.borrow(), &self.params, account)
+    }
+
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         wallet::list_addresses(self.conn.borrow(), &self.params, account)
     }
@@ -2204,6 +2212,28 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         })
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn import_account_pq_policy(
+        &mut self,
+        account_name: &str,
+        policy: &PqWalletPolicy,
+        birthday: &AccountBirthday,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| {
+            wdb.import_account_pq_policy(account_name, policy, birthday, key_source)
+        })
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn extend_account_pq_policy(
+        &mut self,
+        account: <Self as WalletRead>::AccountId,
+        policy: &PqWalletPolicy,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        self.transactionally(|wdb| wdb.extend_account_pq_policy(account, policy))
+    }
+
     fn delete_account(
         &mut self,
         account_uuid: <Self as WalletRead>::AccountId,
@@ -2680,6 +2710,41 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         )
     }
 
+    /// When importing inside [`WalletDb::transactionally`], propagate an import error to roll
+    /// back the enclosing transaction. If the import fails partway through and the closure
+    /// handles the error and returns `Ok`, the rows written before the failure can be
+    /// committed.
+    #[cfg(feature = "transparent-inputs")]
+    fn import_account_pq_policy(
+        &mut self,
+        account_name: &str,
+        policy: &PqWalletPolicy,
+        birthday: &AccountBirthday,
+        key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        wallet::transparent::pq_policy::import_account(
+            self.conn.0,
+            &self.params,
+            account_name,
+            policy,
+            birthday,
+            key_source,
+            &self.gap_limits,
+        )
+    }
+
+    /// When extending inside [`WalletDb::transactionally`], propagate an error to roll back
+    /// the enclosing transaction. If the update fails partway through and the closure handles
+    /// the error and returns `Ok`, the rows written before the failure can be committed.
+    #[cfg(feature = "transparent-inputs")]
+    fn extend_account_pq_policy(
+        &mut self,
+        account: <Self as WalletRead>::AccountId,
+        policy: &PqWalletPolicy,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        wallet::transparent::pq_policy::extend_account(self.conn.0, &self.params, account, policy)
+    }
+
     fn delete_account(
         &mut self,
         account_uuid: <Self as WalletRead>::AccountId,
@@ -3099,6 +3164,9 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         receivers: &[PqP2shReceiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         let account_ref = wallet::get_account_ref(self.conn.0, account_id)?;
+        if wallet::transparent::pq_policy::is_policy_account(self.conn.0, account_ref)? {
+            return Err(SqliteClientError::PqReceiversOfPolicyAccount(account_id));
+        }
         wallet::transparent::pq::store_receivers(
             self.conn.0,
             &self.params,

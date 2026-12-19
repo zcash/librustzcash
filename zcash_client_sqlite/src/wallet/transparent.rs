@@ -709,6 +709,7 @@ macro_rules! used_key_indices_query {
 
 // Declared after the SQL macros above, so that its queries can use them.
 pub(crate) mod pq;
+pub(crate) mod pq_policy;
 
 /// A key index type whose values a column of the `addresses` table holds.
 ///

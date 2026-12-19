@@ -46,6 +46,7 @@ use {
             window::SETTLEMENT_DEPTH,
         },
     },
+    zcash_protocol::consensus::NetworkType,
 };
 
 /// The primary error type for the SQLite wallet backend.
@@ -383,6 +384,50 @@ pub enum SqliteClientError {
     /// [`SETTLEMENT_DEPTH`] confirmations. The value holds the key indices of the window.
     #[cfg(feature = "transparent-inputs")]
     PqWindowFull(RangeInclusive<PqKeyIndex>),
+
+    /// The policy given to [`WalletWrite::import_account_pq_policy`] is for a network whose
+    /// coin type is not the coin type of the network of the wallet.
+    ///
+    /// [`WalletWrite::import_account_pq_policy`]: zcash_client_backend::data_api::WalletWrite::import_account_pq_policy
+    #[cfg(feature = "transparent-inputs")]
+    PqPolicyNetworkMismatch {
+        /// The network of the wallet.
+        expected: NetworkType,
+        /// The network of the policy.
+        actual: NetworkType,
+    },
+
+    /// Child 0 is not a defined child of the policy given to
+    /// [`WalletWrite::import_account_pq_policy`]: a position has no contribution at child 0.
+    /// The receiver of child 0 identifies the policy account.
+    ///
+    /// [`WalletWrite::import_account_pq_policy`]: zcash_client_backend::data_api::WalletWrite::import_account_pq_policy
+    #[cfg(feature = "transparent-inputs")]
+    PqPolicyChildZeroUndefined,
+
+    /// The policy given to [`WalletWrite::extend_account_pq_policy`] does not
+    /// [extend] the policy that this account stores.
+    ///
+    /// [`WalletWrite::extend_account_pq_policy`]: zcash_client_backend::data_api::WalletWrite::extend_account_pq_policy
+    /// [extend]: zcash_keys::keys::transparent::pq::zip48::PqWalletPolicy::extends
+    #[cfg(feature = "transparent-inputs")]
+    PqPolicyNotAnExtension(AccountUuid),
+
+    /// This account, given to [`WalletWrite::extend_account_pq_policy`], is not a policy
+    /// account: the wallet stores no policy for it.
+    ///
+    /// [`WalletWrite::extend_account_pq_policy`]: zcash_client_backend::data_api::WalletWrite::extend_account_pq_policy
+    #[cfg(feature = "transparent-inputs")]
+    NotAPqPolicyAccount(AccountUuid),
+
+    /// This account, given to [`WalletWrite::store_pq_p2sh_receivers`], is a policy account.
+    /// The receivers of a policy account are the receivers of its policy, which
+    /// [`WalletWrite::extend_account_pq_policy`] stores.
+    ///
+    /// [`WalletWrite::store_pq_p2sh_receivers`]: zcash_client_backend::data_api::WalletWrite::store_pq_p2sh_receivers
+    /// [`WalletWrite::extend_account_pq_policy`]: zcash_client_backend::data_api::WalletWrite::extend_account_pq_policy
+    #[cfg(feature = "transparent-inputs")]
+    PqReceiversOfPolicyAccount(AccountUuid),
 
     /// A `zcash_client_backend` error value carried a variant that this crate has no
     /// translation for; the wrapped value carries the error itself.
@@ -850,6 +895,35 @@ impl fmt::Display for SqliteClientError {
                  receiver is settled (has {SETTLEMENT_DEPTH} confirmations).",
                 indices.start().to_u32(),
                 indices.end().to_u32()
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqPolicyNetworkMismatch { expected, actual } => write!(
+                f,
+                "The policy is for the network {actual:?}, whose coin type is not the coin type \
+                 of the network {expected:?} of the wallet"
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqPolicyChildZeroUndefined => write!(
+                f,
+                "The policy has no contribution of every cosigner at child 0, so child 0 is \
+                 not a defined child"
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqPolicyNotAnExtension(account_uuid) => write!(
+                f,
+                "The policy does not extend the policy that account {account_uuid:?} stores"
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::NotAPqPolicyAccount(account_uuid) => write!(
+                f,
+                "Account {account_uuid:?} is not a policy account: the wallet stores no policy \
+                 for it"
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqReceiversOfPolicyAccount(account_uuid) => write!(
+                f,
+                "Account {account_uuid:?} is a policy account: the wallet stores only the \
+                 receivers of its policy for it"
             ),
             SqliteClientError::BackendError(e) => write!(
                 f,
