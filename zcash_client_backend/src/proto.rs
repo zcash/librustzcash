@@ -653,7 +653,7 @@ impl<E: std::error::Error + 'static> std::error::Error for ProposalDecodingError
 
 fn pool_type<T>(pool_id: i32) -> Result<PoolType, ProposalDecodingError<T>> {
     match proposal::ValuePool::try_from(pool_id) {
-        Ok(proposal::ValuePool::Transparent) => Ok(PoolType::TRANSPARENT),
+        Ok(proposal::ValuePool::Transparent) => Ok(PoolType::LEGACY_TRANSPARENT),
         Ok(proposal::ValuePool::Sapling) => Ok(PoolType::SAPLING),
         Ok(proposal::ValuePool::Orchard) => Ok(PoolType::ORCHARD),
         Ok(proposal::ValuePool::Ironwood) => Ok(PoolType::IRONWOOD),
@@ -680,7 +680,7 @@ impl proposal::ChangeValue {
 impl From<PoolType> for proposal::ValuePool {
     fn from(value: PoolType) -> Self {
         match value {
-            PoolType::Transparent => proposal::ValuePool::Transparent,
+            PoolType::Transparent(_) => proposal::ValuePool::Transparent,
             PoolType::Shielded(p) => p.into(),
         }
     }
@@ -928,7 +928,7 @@ impl proposal::Proposal {
                                     .map_err(ProposalDecodingError::TxIdInvalid)?;
 
                                 match out.pool_type()? {
-                                    PoolType::Transparent => {
+                                    PoolType::Transparent(_) => {
                                         #[cfg(not(feature = "transparent-inputs"))]
                                         return Err(ProposalDecodingError::ValuePoolNotSupported(
                                             out.value_pool,
@@ -947,7 +947,7 @@ impl proposal::Proposal {
                                                     .ok_or({
                                                         ProposalDecodingError::InputNotFound(
                                                             txid,
-                                                            PoolType::TRANSPARENT,
+                                                            PoolType::LEGACY_TRANSPARENT,
                                                             out.index,
                                                         )
                                                     })?
@@ -1042,15 +1042,15 @@ impl proposal::Proposal {
                                     (PoolType::Shielded(ShieldedPool::Ironwood), false) => Ok(
                                         ChangeValue::shielded(ShieldedPool::Ironwood, value, memo),
                                     ),
-                                    (PoolType::Transparent, _) if memo.is_some() => {
+                                    (PoolType::Transparent(_), _) if memo.is_some() => {
                                         Err(ProposalDecodingError::TransparentMemo)
                                     }
                                     #[cfg(feature = "transparent-inputs")]
-                                    (PoolType::Transparent, true) => {
+                                    (PoolType::Transparent(_), true) => {
                                         Ok(ChangeValue::ephemeral_transparent(value))
                                     }
                                     #[cfg(feature = "transparent-inputs")]
-                                    (PoolType::Transparent, false) => {
+                                    (PoolType::Transparent(_), false) => {
                                         Ok(ChangeValue::transparent(value))
                                     }
                                     // When all pool features are enabled, the explicit arms above

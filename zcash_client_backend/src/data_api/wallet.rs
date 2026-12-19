@@ -731,7 +731,7 @@ impl ConfirmationsPolicy {
         let confs_for_untrusted =
             mined_height.map_or(u32::from(self.untrusted), |h| h - untrusted_height);
         match pool_type {
-            PoolType::Transparent => {
+            PoolType::Transparent(_) => {
                 #[cfg(feature = "transparent-inputs")]
                 let zc_shielding = self.allow_zero_conf_shielding;
                 #[cfg(not(feature = "transparent-inputs"))]
@@ -2531,7 +2531,7 @@ where
 {
     match source {
         TransparentAddressSource::PqP2sh { .. } => {
-            return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            return Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT));
         }
         TransparentAddressSource::Derived {
             scope,
@@ -2539,7 +2539,7 @@ where
         } => {
             let pubkey = ufvk
                 .p2pkh()
-                .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                .ok_or(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))?
                 .derive_address_pubkey(*scope, *address_index)
                 .expect("spending key derivation should not fail");
             builder.add_transparent_p2pkh_input(pubkey, outpoint, txout)?;
@@ -2559,7 +2559,7 @@ where
         // wallet holds neither the pubkey nor the redeem script for the input.
         #[cfg(feature = "transparent-key-import")]
         TransparentAddressSource::StandaloneAddress => {
-            return Err(Error::KeyNotAvailable(PoolType::Transparent));
+            return Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT));
         }
         TransparentAddressSource::Zip48 {
             scope,
@@ -2567,7 +2567,7 @@ where
         } => {
             let redeem_script = ufvk
                 .p2sh()
-                .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                .ok_or(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))?
                 .derive_address(*scope, *address_index)
                 .1
                 .weaken();
@@ -2640,7 +2640,7 @@ where
 
         // Return an error on trying to spend a prior output that is not supported.
         #[cfg(feature = "transparent-inputs")]
-        if output_pool != PoolType::TRANSPARENT {
+        if !matches!(output_pool, PoolType::Transparent(_)) {
             return Err(Error::ProposalNotSupported);
         }
         #[cfg(not(feature = "transparent-inputs"))]
@@ -2888,7 +2888,7 @@ where
         if !(proposal_step.transparent_inputs().is_empty()
             && proposal_step.prior_step_inputs().is_empty())
         {
-            sources.push(PoolType::Transparent);
+            sources.push(PoolType::LEGACY_TRANSPARENT);
         }
         sources
     })
@@ -3093,7 +3093,7 @@ where
                 transparent_output_meta.push((
                     TransparentBuildRecipient::External {
                         recipient_address: recipient_address.clone(),
-                        output_pool: PoolType::TRANSPARENT,
+                        output_pool: PoolType::LEGACY_TRANSPARENT,
                     },
                     to,
                     payment_amount,
@@ -3136,7 +3136,7 @@ where
                     let to = *ua.sapling().ok_or(ProposalError::PaymentPoolsMismatch)?;
                     add_sapling_output(&mut builder, &mut sapling_output_meta, to)?;
                 }
-                PoolType::Transparent => {
+                PoolType::Transparent(_) => {
                     match ua
                         .transparent()
                         .ok_or(ProposalError::PaymentPoolsMismatch)?
@@ -3159,7 +3159,7 @@ where
                             pq_output_meta.push((
                                 TransparentBuildRecipient::External {
                                     recipient_address: recipient_address.clone(),
-                                    output_pool: PoolType::TRANSPARENT,
+                                    output_pool: PoolType::LEGACY_TRANSPARENT,
                                 },
                                 payment_amount,
                             ));
@@ -3276,7 +3276,7 @@ where
                     }
                 }
             }
-            PoolType::Transparent => {
+            PoolType::Transparent(_) => {
                 // Transparent change outputs (both ephemeral outputs used in multi-step
                 // proposals and non-ephemeral change sent to internal-scope addresses)
                 // are added to the transaction below, after address reservation.
@@ -3326,7 +3326,8 @@ where
             .iter()
             .enumerate()
             .filter(|(_, change_value)| {
-                change_value.is_ephemeral() && change_value.output_pool() == PoolType::Transparent
+                change_value.is_ephemeral()
+                    && matches!(change_value.output_pool(), PoolType::Transparent(_))
             })
             .collect();
 
@@ -3370,7 +3371,8 @@ where
             .iter()
             .enumerate()
             .filter(|(_, change_value)| {
-                !change_value.is_ephemeral() && change_value.output_pool() == PoolType::Transparent
+                !change_value.is_ephemeral()
+                    && matches!(change_value.output_pool(), PoolType::Transparent(_))
             })
             .collect();
 
@@ -3415,7 +3417,7 @@ where
                 {
                     let (_, redeem_script) = ufvk
                         .p2sh()
-                        .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                        .ok_or(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))?
                         .derive_address(*scope, *address_index);
                     transparent_output_redeem_scripts
                         .insert(transparent_output_meta.len(), redeem_script);
@@ -3469,7 +3471,7 @@ fn transparent_signing_set<DE, TE, SE, FE, CE, N>(
     for (_address, source) in input_sources {
         match source {
             TransparentAddressSource::PqP2sh { .. } => {
-                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+                return Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT));
             }
             TransparentAddressSource::Derived {
                 scope,
@@ -3478,7 +3480,7 @@ fn transparent_signing_set<DE, TE, SE, FE, CE, N>(
                 let secret_key = spending_keys
                     .usk
                     .transparent()
-                    .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?
+                    .ok_or(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))?
                     .derive_secret_key(*scope, *address_index)
                     .expect("spending key derivation should not fail");
                 signing_set.add_key(secret_key);
@@ -3503,7 +3505,7 @@ fn transparent_signing_set<DE, TE, SE, FE, CE, N>(
             // Unreachable in practice: a unified spending key has no P2SH item, so building a
             // transaction that spends from a ZIP 48 multisig address fails before this point.
             TransparentAddressSource::Zip48 { .. } => {
-                return Err(Error::KeyNotAvailable(PoolType::Transparent));
+                return Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT));
             }
         }
     }
@@ -4502,7 +4504,7 @@ where
     let fvk = wallet_db
         .get_zip48_full_viewing_key(account_id)
         .map_err(Error::DataSource)?
-        .ok_or(Error::KeyNotAvailable(PoolType::Transparent))?;
+        .ok_or(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))?;
 
     let transparent = pczt.transparent();
     if !transparent.pq_inputs().is_empty() || !transparent.pq_outputs().is_empty() {
@@ -5395,7 +5397,7 @@ where
                             (PcztRecipient::External, Some(addr)) => {
                                 Ok(Recipient::External {
                                     recipient_address: addr,
-                                    output_pool: PoolType::Transparent,
+                                    output_pool: PoolType::LEGACY_TRANSPARENT,
                                 })
                             }
                             (PcztRecipient::External, None) => Err(PcztError::Invalid(
@@ -5462,7 +5464,7 @@ where
             let recipient = match (recipient, user_address) {
                 (PcztRecipient::External, Some(address)) => Recipient::External {
                     recipient_address: address,
-                    output_pool: PoolType::TRANSPARENT,
+                    output_pool: PoolType::LEGACY_TRANSPARENT,
                 },
                 (PcztRecipient::InternalTransparent { receiving_account }, None) => {
                     let receiver = output_receiver(coin);
@@ -5690,7 +5692,7 @@ mod pq_input_tests {
             let result: Result<_, TestError> =
                 add_transparent_input(&mut builder, &ufvk, &source, outpoint, txout);
 
-            assert_matches!(result, Err(Error::KeyNotAvailable(PoolType::Transparent)));
+            assert_matches!(result, Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT)));
             prop_assert!(builder.transparent_inputs().is_empty());
         }
 
@@ -5710,7 +5712,7 @@ mod pq_input_tests {
                 transparent_signing_set(&spending_keys, &input_addresses);
             let error = result.err();
 
-            assert_matches!(error, Some(Error::KeyNotAvailable(PoolType::Transparent)));
+            assert_matches!(error, Some(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT)));
         }
     }
 }
@@ -5888,7 +5890,7 @@ mod tests {
             let balance = TransactionBalance::new(vec![], fee).unwrap();
             let proposal = Proposal::<_, u32>::single_step(
                 request.clone(),
-                BTreeMap::from([(0, PoolType::Transparent)]),
+                BTreeMap::from([(0, PoolType::LEGACY_TRANSPARENT)]),
                 vec![input],
                 None,
                 nu8 - 1,
@@ -5929,7 +5931,7 @@ mod tests {
                 ),
                 None => assert!(matches!(
                     result,
-                    Err(Error::KeyNotAvailable(PoolType::Transparent))
+                    Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))
                 )),
             }
 
@@ -5953,7 +5955,7 @@ mod tests {
                     ),
                     None => assert!(matches!(
                         result,
-                        Err(Error::KeyNotAvailable(PoolType::Transparent))
+                        Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))
                     )),
                 }
             }
@@ -6120,7 +6122,7 @@ mod tests {
         policy.confirmations_until_spendable(
             target_height,
             spend_purpose,
-            PoolType::Transparent,
+            PoolType::LEGACY_TRANSPARENT,
             Some(if trust == TrustSource::InternalScope {
                 Scope::Internal
             } else {

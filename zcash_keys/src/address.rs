@@ -1032,10 +1032,10 @@ impl Address {
                 matches!(pool_type, PoolType::Shielded(ShieldedPool::Sapling))
             }
             Address::Transparent(_) | Address::Tex(_) => {
-                matches!(pool_type, PoolType::Transparent)
+                matches!(pool_type, PoolType::Transparent(_))
             }
             Address::Unified(ua) => match pool_type {
-                PoolType::Transparent => ua.has_transparent(),
+                PoolType::Transparent(_) => ua.has_transparent(),
                 PoolType::Shielded(ShieldedPool::Sapling) => ua.has_sapling(),
                 // Ironwood shares the Orchard receiver.
                 PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => {
@@ -1434,11 +1434,11 @@ mod tests {
         // `zcash_keys` and `zcash_address` agree that the address can receive transparent
         // funds. The receiver has no P2PKH or P2SH address.
         let address = Address::from(ua);
-        assert!(address.can_receive_as(PoolType::TRANSPARENT));
+        assert!(address.can_receive_as(PoolType::LEGACY_TRANSPARENT));
         assert!(
             address
                 .to_zcash_address(&MAIN_NETWORK)
-                .can_receive_as(PoolType::TRANSPARENT)
+                .can_receive_as(PoolType::LEGACY_TRANSPARENT)
         );
         assert_eq!(address.to_transparent_address(), None);
     }

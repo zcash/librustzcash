@@ -180,9 +180,9 @@ impl ChangeValue {
         match &self.0 {
             ChangeValueInner::Shielded { protocol, .. } => PoolType::Shielded(*protocol),
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::EphemeralTransparent { .. } => PoolType::Transparent,
+            ChangeValueInner::EphemeralTransparent { .. } => PoolType::LEGACY_TRANSPARENT,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::Transparent { .. } => PoolType::Transparent,
+            ChangeValueInner::Transparent { .. } => PoolType::LEGACY_TRANSPARENT,
         }
     }
 

@@ -225,9 +225,9 @@ impl Address {
             Uitem::Data(Receiver::Orchard(_)) => pool_type == PoolType::ORCHARD,
             Uitem::Data(Receiver::Sapling(_)) => pool_type == PoolType::SAPLING,
             Uitem::Data(Receiver::P2pkh(_) | Receiver::P2sh(_)) => {
-                pool_type == PoolType::TRANSPARENT
+                matches!(pool_type, PoolType::Transparent(_))
             }
-            Uitem::Data(Receiver::PqP2sh(_)) => pool_type == PoolType::TRANSPARENT,
+            Uitem::Data(Receiver::PqP2sh(_)) => matches!(pool_type, PoolType::Transparent(_)),
             Uitem::Data(Receiver::Unknown { .. }) => false,
             Uitem::Metadata(_) => false,
         })
@@ -862,7 +862,7 @@ mod tests {
         // has_receiver_of_type
         assert!(ua.has_receiver_of_type(PoolType::ORCHARD));
         assert!(ua.has_receiver_of_type(PoolType::SAPLING));
-        assert!(ua.has_receiver_of_type(PoolType::TRANSPARENT));
+        assert!(ua.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
 
         // can_receive_memo: true only when Sapling or Orchard is present
         assert!(ua.can_receive_memo());
@@ -879,7 +879,7 @@ mod tests {
         assert!(!transparent_only.can_receive_memo());
         assert!(!transparent_only.has_receiver_of_type(PoolType::ORCHARD));
         assert!(!transparent_only.has_receiver_of_type(PoolType::SAPLING));
-        assert!(transparent_only.has_receiver_of_type(PoolType::TRANSPARENT));
+        assert!(transparent_only.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
 
         // Unknown receiver does not count for any pool type
         let with_unknown = Address {
@@ -894,7 +894,7 @@ mod tests {
         };
         assert!(!with_unknown.has_receiver_of_type(PoolType::SAPLING));
         // Unknown receiver is NOT counted as transparent
-        assert!(!with_unknown.has_receiver_of_type(PoolType::TRANSPARENT));
+        assert!(!with_unknown.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
     }
 
     #[test]
@@ -1617,7 +1617,7 @@ mod tests {
                     Address::decode(&encoded),
                     Ok((NetworkType::Main, Revision::R0, ua.clone()))
                 );
-                assert!(ua.has_receiver_of_type(PoolType::TRANSPARENT));
+                assert!(ua.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
             }
 
             // A producer that puts these two receivers in an address must use Revision 2.
@@ -1744,7 +1744,7 @@ mod tests {
             let ua =
                 Address::try_from_items(Revision::R2, vec![Uitem::Data(spec_example_receiver())])
                     .unwrap();
-            assert!(ua.has_receiver_of_type(PoolType::TRANSPARENT));
+            assert!(ua.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT));
             assert!(!ua.has_receiver_of_type(PoolType::ORCHARD));
             assert!(!ua.has_receiver_of_type(PoolType::SAPLING));
             assert!(!ua.can_receive_memo());

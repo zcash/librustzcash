@@ -2609,7 +2609,7 @@ mod tests {
 
         assert_matches!(
             result,
-            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::TRANSPARENT
+            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::LEGACY_TRANSPARENT
         );
     }
 
@@ -2819,7 +2819,7 @@ mod tests {
 
         assert_matches!(
             balance(TransparentChangeKind::P2sh),
-            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::TRANSPARENT
+            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::LEGACY_TRANSPARENT
         );
         assert_matches!(
             balance(TransparentChangeKind::P2pkh),

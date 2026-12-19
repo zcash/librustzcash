@@ -2177,7 +2177,7 @@ impl RequiredConfirmations {
             confirmations_policy.confirmations_until_spendable(
                 target_height,
                 spend_purpose,
-                PoolType::Transparent,
+                PoolType::LEGACY_TRANSPARENT,
                 None,
                 None,
                 trusted,
@@ -8077,7 +8077,7 @@ mod confirmations_condition_tests {
                         let rule_admits = policy.confirmations_until_spendable(
                             target_height,
                             spend_purpose,
-                            PoolType::Transparent,
+                            PoolType::LEGACY_TRANSPARENT,
                             Some(if trust == TrustSource::InternalScope {
                                 Scope::Internal
                             } else {
