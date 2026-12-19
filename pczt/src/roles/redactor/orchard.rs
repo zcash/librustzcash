@@ -242,6 +242,9 @@ impl ActionRedactor<'_> {
     }
 
     /// Removes the output's recipient.
+    ///
+    /// The Signer refuses an output that has a `user_address` but no recipient. Remove the
+    /// `user_address` as well, with [`Self::clear_output_user_address`].
     pub fn clear_output_recipient(&mut self) {
         self.redact(|action| {
             action.output.recipient = None;
@@ -249,6 +252,9 @@ impl ActionRedactor<'_> {
     }
 
     /// Removes the output's value.
+    ///
+    /// The Signer refuses an output that has a `user_address` but no value. Remove the
+    /// `user_address` as well, with [`Self::clear_output_user_address`].
     pub fn clear_output_value(&mut self) {
         self.redact(|action| {
             action.output.value = None;
@@ -256,6 +262,9 @@ impl ActionRedactor<'_> {
     }
 
     /// Removes the seed randomness for the note being created.
+    ///
+    /// The Signer refuses an output that has a `user_address` but no `rseed`. Remove the
+    /// `user_address` as well, with [`Self::clear_output_user_address`].
     pub fn clear_output_rseed(&mut self) {
         self.redact(|action| {
             action.output.rseed = None;
