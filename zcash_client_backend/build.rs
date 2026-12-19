@@ -17,7 +17,14 @@ const PROPOSAL_PROTO: &str = "proto/proposal.proto";
 #[cfg(not(windows))]
 const SERVICE_PROTO: &str = "proto/service.proto";
 
+/// Set this environment variable to regenerate the committed protobuf bindings.
+#[cfg(not(windows))]
+const REGENERATE_ENV: &str = "ZCASH_REGENERATE_PROTOS";
+
 fn main() -> io::Result<()> {
+    // - The committed bindings are only regenerated when `ZCASH_REGENERATE_PROTOS` is set.
+    //   The generated text depends on the resolved `tonic` and `prost` versions, so tools that
+    //   use their own lockfile (such as `cargo semver-checks`) would otherwise rewrite them.
     // - We don't include the proto files in releases so that downstreams do not need to
     //  regenerate the bindings even if protoc is present.
     // - We check for the existence of protoc in the same way as prost_build, so that
@@ -28,7 +35,11 @@ fn main() -> io::Result<()> {
     //   be worked around with `git config core.symlinks true` but that's additional
     //   hassle, and it's easier to just make any protobuf updates on *nix dev machines.
     #[cfg(not(windows))]
-    if Path::new(COMPACT_FORMATS_PROTO).exists()
+    println!("cargo:rerun-if-env-changed={REGENERATE_ENV}");
+
+    #[cfg(not(windows))]
+    if env::var_os(REGENERATE_ENV).is_some()
+        && Path::new(COMPACT_FORMATS_PROTO).exists()
         && env::var_os("PROTOC")
             .map(PathBuf::from)
             .or_else(|| which::which("protoc").ok())
