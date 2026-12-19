@@ -204,6 +204,20 @@ class DraftTest(unittest.TestCase):
         self.assertNotIn("0.1.0.md", result.stderr)
 
 
+    def test_lists_fragments_that_share_a_file_name_across_sections(self) -> None:
+        repo = self.repo
+        repo.write(".changes/log/demo/Added/20260101-000000-same.md", "`added`\n")
+        repo.commit("Add a fragment")
+        repo.git("tag", "demo-0.1.0")
+        repo.write(".changes/log/demo/Changed/20260101-000000-same.md", "`changed`\n")
+        repo.commit("Add a fragment with the same file name")
+        self.assertEqual(repo.draft_entries("0.1.0", "--rev", "demo-0.1.0~0"), ["added"])
+        self.assertEqual(repo.draft_entries("0.2.0"), ["changed"])
+        self.assertEqual(repo.draft_entries("0.2.0", "--since", "demo-0.1.0"), ["changed"])
+        repo.git("tag", "-d", "demo-0.1.0")
+        self.assertEqual(repo.draft_entries("0.2.0"), ["added", "changed"])
+
+
 class CheckTest(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -227,6 +241,21 @@ class CheckTest(unittest.TestCase):
     def test_rejects_a_stale_changelog(self) -> None:
         self.repo.write(".changes/releases/demo/0.1.0.md", "## [0.1.0] - 2026-01-01\n")
         self.assertIn("differs from its sources", self.repo.tool("check", expect=1).stderr)
+
+    def test_rejects_fragments_that_share_a_file_name(self) -> None:
+        self.repo.write(".changes/log/demo/Added/20260101-000000-x.md", "text\n")
+        self.assertIn("share a file name", self.repo.tool("check", expect=1).stderr)
+
+    def test_accepts_the_shared_file_names_that_already_merged(self) -> None:
+        self.repo.write(
+            ".changes/projects.toml",
+            '[zcash_transparent]\nchangelog = "demo/CHANGELOG.md"\ntag_prefix = "demo-"\n',
+        )
+        shutil.rmtree(self.repo.root / ".changes/log/demo")
+        shutil.move(self.repo.root / ".changes/releases/demo", self.repo.root / ".changes/releases/zcash_transparent")
+        for kind in ("Added", "Changed"):
+            self.repo.write(f".changes/log/zcash_transparent/{kind}/20261212-170000-pqms.md", "text\n")
+        self.repo.tool("check")
 
     def test_rejects_malformed_fragments(self) -> None:
         cases = {
