@@ -398,14 +398,20 @@ mod tests {
         crate::{
             data_api::TransparentChangeKind,
             fees::{EphemeralBalance, TransparentChangePolicy},
+            wallet::testing::{arb_p2pkh_wallet_output, arb_p2sh_wallet_output},
         },
         ::transparent::{
-            address::TransparentAddress,
+            address::{TransparentAddress, testing::arb_transparent_addr},
             builder::PqInputInfo,
             bundle::{OutPoint, pq},
         },
-        zcash_primitives::transaction::fees::zip317::MINIMUM_FEE,
-        zcash_protocol::memo::MemoBytes,
+        proptest::{array::uniform3, collection::vec, prelude::*},
+        secp256k1::{SecretKey, constants::SECRET_KEY_SIZE},
+        zcash_primitives::transaction::fees::{
+            transparent::p2sh_input_serialized_len, zip317::MINIMUM_FEE,
+        },
+        zcash_protocol::{memo::MemoBytes, value::COIN},
+        zcash_script::{pattern::check_multisig, script},
     };
 
     #[cfg(feature = "orchard")]
@@ -578,6 +584,178 @@ mod tests {
                 .unwrap();
             assert!(result.proposed_change().is_empty());
             assert_eq!(result.fee_required(), expected_fee);
+        }
+    }
+
+    /// Generates the value of an input of the P2SH tests below: enough to pay any payment from
+    /// [`arb_payment`] and the fee of each test, with change left over.
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_input_value() -> impl Strategy<Value = Zatoshis> {
+        (COIN..=2 * COIN).prop_map(Zatoshis::const_from_u64)
+    }
+
+    /// Generates a payment to a P2PKH address, of at most half the smallest value from
+    /// [`arb_input_value`].
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_payment() -> impl Strategy<Value = TxOut<Zatoshis>> {
+        (1..=COIN / 2, arb_transparent_addr()).prop_map(|(value, address)| {
+            TxOut::new(Zatoshis::const_from_u64(value), address.script().into())
+        })
+    }
+
+    /// Generates a redeem script that requires signatures from two of three compressed public
+    /// keys.
+    ///
+    /// An input that spends it is 299 bytes in a transaction of version 6 or earlier, as
+    /// `p2sh_2_of_3_input_len` in `zcash_primitives` derives.
+    #[cfg(feature = "transparent-inputs")]
+    fn arb_2_of_3_redeem_script() -> impl Strategy<Value = script::FromChain> {
+        let arb_key = any::<[u8; SECRET_KEY_SIZE]>()
+            .prop_filter_map("a secp256k1 secret key", |bytes| {
+                SecretKey::from_secret_bytes(bytes).ok()
+            })
+            .prop_map(|key| key.public_key().serialize());
+        uniform3(arb_key).prop_map(|keys| {
+            let keys = keys.each_ref().map(|key| &key[..]);
+            script::Component(check_multisig(2, &keys, false).unwrap()).weaken()
+        })
+    }
+
+    /// The number of 2-of-3 P2SH inputs in [`change_with_p2sh_inputs_counts_v7_sighash_info`]:
+    /// the fewest whose v7 sighash information takes them across a ZIP 317 Revision 3 action
+    /// boundary. Eight inputs of 299 bytes total 2392 bytes, which fit in 15 actions of 160 bytes;
+    /// with 2 bytes of sighash information each, they total 2408 bytes, which need 16.
+    #[cfg(feature = "transparent-inputs")]
+    const NU8_P2SH_INPUTS: usize = 8;
+
+    /// Returns the balance that a [`SingleOutputChangeStrategy`] that allows transparent change
+    /// computes for a transaction of `version` that pays `payment` from `inputs`, and that is
+    /// expected to be mined at `height` on Testnet.
+    #[cfg(feature = "transparent-inputs")]
+    fn transparent_balance(
+        height: BlockHeight,
+        version: TxVersion,
+        inputs: &[WalletTransparentOutput<()>],
+        payment: &TxOut<Zatoshis>,
+    ) -> TransactionBalance {
+        SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+            Zip317FeeRule::standard(),
+            None,
+            ShieldedPool::Sapling,
+            DustOutputPolicy::default(),
+        )
+        .with_transparent_change_policy(TransparentChangePolicy::TransparentChangeAllowed)
+        .compute_balance::<_, Infallible>(
+            &Network::TestNetwork,
+            height.into(),
+            version,
+            BlockHeight::from_u32(1),
+            &PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            ),
+            inputs,
+            std::slice::from_ref(payment),
+            &sapling_fees::EmptyBundleView,
+            #[cfg(feature = "orchard")]
+            &orchard_fees::EmptyBundleView,
+            #[cfg(feature = "orchard")]
+            &orchard_fees::EmptyBundleView,
+            None,
+            &all_change_receivers(),
+        )
+        .unwrap()
+    }
+
+    /// Returns what remains of the value of `inputs` after `payment` and `fee`.
+    #[cfg(feature = "transparent-inputs")]
+    fn change_after(
+        inputs: &[WalletTransparentOutput<()>],
+        payment: &TxOut<Zatoshis>,
+        fee: Zatoshis,
+    ) -> Zatoshis {
+        let total = inputs
+            .iter()
+            .map(|input| input.value())
+            .sum::<Option<Zatoshis>>()
+            .unwrap();
+        ((total - payment.value()).unwrap() - fee).unwrap()
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    proptest! {
+        #[test]
+        fn change_with_p2sh_input_at_an_action_boundary(
+            redeem_script in arb_2_of_3_redeem_script(),
+            output in arb_p2sh_wallet_output::<()>(arb_input_value()),
+            payment in arb_payment(),
+        ) {
+            /// The ZIP 317 logical actions of a payment from one 2-of-3 P2SH input before NU8:
+            /// ceiling(299 / 150) = 2 for the input, the same as for the payment and change
+            /// outputs. An input 2 bytes larger would need 3.
+            const ACTIONS: usize = 2;
+
+            let height = Network::TestNetwork.activation_height(NetworkUpgrade::Nu5).unwrap();
+            let input_bytes = p2sh_input_serialized_len(&redeem_script).unwrap();
+            let inputs = [output.with_known_input_size(input_bytes)];
+            let exp_fee = (marginal_fee(&Network::TestNetwork, height) * ACTIONS).unwrap();
+            let exp_change = change_after(&inputs, &payment, exp_fee);
+
+            let balance = transparent_balance(height, TxVersion::V5, &inputs, &payment);
+
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            prop_assert_eq!(balance.proposed_change(), [ChangeValue::transparent(exp_change)]);
+        }
+
+        #[test]
+        fn change_with_p2sh_and_p2pkh_inputs_at_an_action_boundary(
+            redeem_script in arb_2_of_3_redeem_script(),
+            p2sh in arb_p2sh_wallet_output::<()>(arb_input_value()),
+            p2pkh in arb_p2pkh_wallet_output::<()>(arb_input_value()),
+            payment in arb_payment(),
+        ) {
+            /// The ZIP 317 logical actions of a payment from a 2-of-3 P2SH input and a P2PKH
+            /// input before NU8: ceiling((299 + 150) / 150) = 3 for the inputs, more than the 2
+            /// for the payment and change outputs. Inputs 2 bytes larger would need 4.
+            const ACTIONS: usize = 3;
+
+            let height = Network::TestNetwork.activation_height(NetworkUpgrade::Nu5).unwrap();
+            let input_bytes = p2sh_input_serialized_len(&redeem_script).unwrap();
+            let inputs = [p2sh.with_known_input_size(input_bytes), p2pkh];
+            let exp_fee = (marginal_fee(&Network::TestNetwork, height) * ACTIONS).unwrap();
+            let exp_change = change_after(&inputs, &payment, exp_fee);
+
+            let balance = transparent_balance(height, TxVersion::V5, &inputs, &payment);
+
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            prop_assert_eq!(balance.proposed_change(), [ChangeValue::transparent(exp_change)]);
+        }
+
+        #[test]
+        fn change_with_p2sh_inputs_counts_v7_sighash_info(
+            redeem_script in arb_2_of_3_redeem_script(),
+            outputs in vec(arb_p2sh_wallet_output::<()>(arb_input_value()), NU8_P2SH_INPUTS),
+            payment in arb_payment(),
+        ) {
+            /// The ZIP 317 Revision 3 logical actions of a payment from [`NU8_P2SH_INPUTS`]
+            /// 2-of-3 P2SH inputs in a v7 transaction at NU8: ceiling(5 × 2408 / 800) = 16 for
+            /// the inputs, more than the 2 for the payment and change outputs. Without the v7
+            /// sighash information, the inputs would need 15.
+            const ACTIONS: usize = 16;
+
+            let height = Network::TestNetwork.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let input_bytes = p2sh_input_serialized_len(&redeem_script).unwrap();
+            let inputs = outputs
+                .into_iter()
+                .map(|output| output.with_known_input_size(input_bytes))
+                .collect::<Vec<_>>();
+            let exp_fee = (marginal_fee(&Network::TestNetwork, height) * ACTIONS).unwrap();
+            let exp_change = change_after(&inputs, &payment, exp_fee);
+
+            let balance = transparent_balance(height, TxVersion::V7, &inputs, &payment);
+
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            prop_assert_eq!(balance.proposed_change(), [ChangeValue::transparent(exp_change)]);
         }
     }
 
