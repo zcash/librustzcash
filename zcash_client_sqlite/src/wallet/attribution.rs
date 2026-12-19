@@ -599,11 +599,16 @@ pub(crate) mod tests {
                 "SELECT t.txid, ro.output_index
                  FROM v_received_outputs ro
                  JOIN transactions t ON t.id_tx = ro.transaction_id
-                 WHERE ro.pool != 0 AND ro.sent_note_id IS NULL AND ro.is_change = 0
+                 WHERE ro.pool NOT IN (:legacy_transparent, :pq_transparent)
+                 AND ro.sent_note_id IS NULL AND ro.is_change = 0
                  ORDER BY t.txid, ro.output_index",
             )
             .unwrap();
-        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        let params = named_params! {
+            ":legacy_transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
+            ":pq_transparent": pool_code(PoolType::PQ_TRANSPARENT),
+        };
+        stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap()

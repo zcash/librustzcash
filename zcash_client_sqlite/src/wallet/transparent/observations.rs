@@ -1076,16 +1076,20 @@ pub(crate) mod tests {
             .prepare(
                 "SELECT output_index, from_account_uuid, to_account_uuid
                  FROM v_tx_outputs
-                 WHERE txid = :txid AND output_pool = 0
+                 WHERE txid = :txid
+                 AND output_pool IN (:legacy_transparent, :pq_transparent)
                  ORDER BY output_index",
             )
             .unwrap();
-        stmt.query_map(named_params! { ":txid": txid.as_ref() }, |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap()
+        let params = named_params! {
+            ":txid": txid.as_ref(),
+            ":legacy_transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
+            ":pq_transparent": pool_code(PoolType::PQ_TRANSPARENT),
+        };
+        stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
     }
 
     /// The transparent outputs an external-receipt consumer selects: those the wallet received
@@ -1096,11 +1100,16 @@ pub(crate) mod tests {
                 "SELECT t.txid, ro.output_index
                  FROM v_received_outputs ro
                  JOIN transactions t ON t.id_tx = ro.transaction_id
-                 WHERE ro.pool = 0 AND ro.sent_note_id IS NULL AND ro.is_change = 0
+                 WHERE ro.pool IN (:legacy_transparent, :pq_transparent)
+                 AND ro.sent_note_id IS NULL AND ro.is_change = 0
                  ORDER BY t.txid, ro.output_index",
             )
             .unwrap();
-        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        let params = named_params! {
+            ":legacy_transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
+            ":pq_transparent": pool_code(PoolType::PQ_TRANSPARENT),
+        };
+        stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
@@ -3644,11 +3653,16 @@ pub(crate) mod tests {
                 "SELECT t.txid, ro.output_index
                  FROM v_received_outputs ro
                  JOIN transactions t ON t.id_tx = ro.transaction_id
-                 WHERE ro.pool != 0 AND ro.sent_note_id IS NULL AND ro.is_change = 0
+                 WHERE ro.pool NOT IN (:legacy_transparent, :pq_transparent)
+                 AND ro.sent_note_id IS NULL AND ro.is_change = 0
                  ORDER BY t.txid, ro.output_index",
             )
             .unwrap();
-        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        let params = named_params! {
+            ":legacy_transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
+            ":pq_transparent": pool_code(PoolType::PQ_TRANSPARENT),
+        };
+        stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
@@ -3908,10 +3922,11 @@ pub(crate) mod tests {
             let conn = st.wallet().db().conn.unchecked_transaction().unwrap();
             conn.execute(
                 "DELETE FROM sent_notes
-                 WHERE output_pool != :transparent
+                 WHERE output_pool NOT IN (:legacy_transparent, :pq_transparent)
                  AND transaction_id = (SELECT id_tx FROM transactions WHERE txid = :txid)",
                 named_params! {
-                    ":transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
+                    ":legacy_transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
+                    ":pq_transparent": pool_code(PoolType::PQ_TRANSPARENT),
                     ":txid": spend_txid.as_ref(),
                 },
             )

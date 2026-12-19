@@ -1558,10 +1558,12 @@ UNION
     ON (sent_notes.transaction_id, sent_notes.output_pool, sent_notes.output_index) =
        (ironwood_received_notes.transaction_id, 4, ironwood_received_notes.action_index)
 UNION
+    -- A coin of coin kind 1 is a post-quantum coin, of pool 5. Any other coin is a legacy
+    -- coin, of pool 0.
     SELECT
         u.id AS id_within_pool_table,
         u.transaction_id,
-        0 AS pool,
+        CASE u.coin_kind WHEN 1 THEN 5 ELSE 0 END AS pool,
         u.output_index,
         u.account_id,
         u.value_zat AS value,
@@ -1572,7 +1574,7 @@ UNION
     FROM transparent_received_outputs u
     LEFT JOIN sent_notes
     ON (sent_notes.transaction_id, sent_notes.output_pool, sent_notes.output_index) =
-       (u.transaction_id, 0, u.output_index)";
+       (u.transaction_id, CASE u.coin_kind WHEN 1 THEN 5 ELSE 0 END, u.output_index)";
 
 pub(super) const VIEW_RECEIVED_OUTPUT_SPENDS: &str = "
 CREATE VIEW v_received_output_spends AS
@@ -1600,8 +1602,10 @@ SELECT
 FROM ironwood_received_note_spends s
 JOIN ironwood_received_notes rn ON rn.id = s.ironwood_received_note_id
 UNION
+-- A coin of coin kind 1 is a post-quantum coin, of pool 5. Any other coin is a legacy coin, of
+-- pool 0.
 SELECT
-    0 AS pool,
+    CASE rn.coin_kind WHEN 1 THEN 5 ELSE 0 END AS pool,
     s.transparent_received_output_id AS received_output_id,
     s.transaction_id,
     rn.account_id
@@ -1715,7 +1719,7 @@ notes AS (
            END AS memo_present,
            -- The wallet cannot receive transparent outputs in shielding transactions.
            CASE
-             WHEN ro.pool = 0
+             WHEN ro.pool IN (0, 5)
                THEN 1
              ELSE 0
            END AS does_not_match_shielding
@@ -1735,7 +1739,7 @@ notes AS (
            0                          AS memo_present,
            -- The wallet cannot spend shielded outputs in shielding transactions.
            CASE
-             WHEN ro.pool != 0
+             WHEN ro.pool NOT IN (0, 5)
                THEN 1
              ELSE 0
            END AS does_not_match_shielding
@@ -1787,7 +1791,7 @@ pool_crossings AS (
            notes_by_pool.transaction_id AS transaction_id,
            CASE WHEN (
                 -- Every note spent and every output received by the wallet is shielded.
-                SUM(CASE WHEN notes_by_pool.pool = 0 THEN notes_by_pool.spent_note_count + notes_by_pool.received_note_count ELSE 0 END) = 0
+                SUM(CASE WHEN notes_by_pool.pool IN (0, 5) THEN notes_by_pool.spent_note_count + notes_by_pool.received_note_count ELSE 0 END) = 0
                 -- The transaction spends at least one of the account's notes.
                 AND SUM(notes_by_pool.spent_note_count) > 0
                 -- At least one output was received in a pool the account spent nothing
@@ -1891,13 +1895,16 @@ GROUP BY notes.account_id, notes.transaction_id
 ///   produced thid outout. This byte vector must be reversed and hex-encoded for display to
 ///   users.
 /// - `output_pool`: The value pool for the transaction; valid values for this are:
-///   - 0: Transparent
+///   - 0: Legacy transparent
 ///   - 2: Sapling
 ///   - 3: Orchard
 ///   - 4: Ironwood
-/// - `output_index`: The index of the output within the transaction bundle associated with
-///   the `output_pool` value; that is, within `vout` for transparent, the vector of
-///   Sapling `OutputDescription` values, or the vector of Orchard or Ironwood actions.
+///   - 5: Post-quantum transparent
+/// - `output_index`: The index of the output within the transaction. For a transparent
+///   output, the index is the outpoint index, which counts the legacy transparent outputs
+///   first and then the post-quantum outputs. For a Sapling output, the index is into the
+///   vector of `OutputDescription` values. For an Orchard or Ironwood output, the index is
+///   into the vector of actions.
 /// - `tx_mined_height`: An optional value identifying the block height at which the transaction that
 ///   produced this output was mined, or NULL if the transaction is unmined.
 /// - `tx_trust_status`: A flag indicating whether the transaction that produced this output
