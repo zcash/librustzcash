@@ -1635,18 +1635,8 @@ where
     F::Error: From<BalanceError>,
     AccountId: std::fmt::Debug,
 {
-    let height = BlockHeight::from(target_height);
-    let marginal_fee = Zip317FeeRule::marginal_fee(fee_rule, params, target_height);
-    let grace_actions = Zip317FeeRule::grace_actions(fee_rule);
-    let input_fee = standalone_transparent_input_fee(
-        params,
-        fee_rule,
-        height,
-        marginal_fee,
-        grace_actions,
-        tx_version,
-        utxo,
-    )?;
+    let input_fee =
+        standalone_transparent_input_fee(params, fee_rule, target_height, tx_version, utxo)?;
     Ok(input_fee.is_none_or(|fee| utxo.value() > fee))
 }
 

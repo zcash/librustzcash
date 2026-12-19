@@ -32,7 +32,7 @@ use crate::{
 use super::{
     ChangeError, ChangeStrategy, DustOutputPolicy, EphemeralBalance, MetaSource, SplitPolicy,
     TransactionBalance,
-    common::{SinglePoolBalanceConfig, single_pool_output_balance},
+    common::{SinglePoolBalanceConfig, zip317_single_pool_output_balance},
     sapling as sapling_fees,
 };
 
@@ -54,6 +54,24 @@ pub trait Zip317FeeRule: FeeRule {
 
     /// Returns the ZIP 317 number of grace actions
     fn grace_actions(&self) -> usize;
+
+    /// Returns the number of ZIP 317 logical actions that this rule counts for transparent
+    /// inputs and outputs of the given serialized sizes, in a transaction expected to be mined
+    /// at `target_height`.
+    ///
+    /// The count leaves out the shielded components of the transaction, and the grace actions
+    /// do not apply to it. The fee that [`FeeRule::fee_required`] returns charges this count.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any input has an unknown size, or if the count overflows.
+    fn transparent_logical_actions<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        target_height: TargetHeight,
+        transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
+        transparent_output_sizes: impl IntoIterator<Item = usize>,
+    ) -> Result<usize, Self::Error>;
 }
 
 impl Zip317FeeRule for prim_zip317::FeeRule {
@@ -68,6 +86,22 @@ impl Zip317FeeRule for prim_zip317::FeeRule {
     fn grace_actions(&self) -> usize {
         self.grace_actions()
     }
+
+    fn transparent_logical_actions<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        target_height: TargetHeight,
+        transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
+        transparent_output_sizes: impl IntoIterator<Item = usize>,
+    ) -> Result<usize, Self::Error> {
+        prim_zip317::FeeRule::transparent_logical_actions(
+            self,
+            params,
+            target_height.into(),
+            transparent_input_sizes,
+            transparent_output_sizes,
+        )
+    }
 }
 
 impl Zip317FeeRule for StandardFeeRule {
@@ -81,6 +115,23 @@ impl Zip317FeeRule for StandardFeeRule {
 
     fn grace_actions(&self) -> usize {
         prim_zip317::FeeRule::standard().grace_actions()
+    }
+
+    fn transparent_logical_actions<P: consensus::Parameters>(
+        &self,
+        params: &P,
+        target_height: TargetHeight,
+        transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
+        transparent_output_sizes: impl IntoIterator<Item = usize>,
+    ) -> Result<usize, Self::Error> {
+        match self {
+            Self::Zip317 => prim_zip317::FeeRule::standard().transparent_logical_actions(
+                params,
+                target_height.into(),
+                transparent_input_sizes,
+                transparent_output_sizes,
+            ),
+        }
     }
 }
 
@@ -192,11 +243,9 @@ where
             self.fallback_change_pool,
             #[cfg(feature = "transparent-inputs")]
             self.transparent_change_policy,
-            marginal_fee,
-            self.fee_rule.grace_actions(),
         );
 
-        single_pool_output_balance(
+        zip317_single_pool_output_balance(
             cfg,
             None,
             wallet_meta,
@@ -353,11 +402,9 @@ where
             self.fallback_change_pool,
             #[cfg(feature = "transparent-inputs")]
             self.transparent_change_policy,
-            marginal_fee,
-            self.fee_rule.grace_actions(),
         );
 
-        single_pool_output_balance(
+        zip317_single_pool_output_balance(
             cfg,
             Some(wallet_meta),
             wallet_meta.change_receivers(),
