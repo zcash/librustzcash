@@ -1335,7 +1335,10 @@ fn v7_pq_policy_spend_checked_and_signed_by_each_cosigner_finalizes() {
         .iter()
         .map(|(_, key, id)| key_batch(*id, 0, &[*key]))
         .collect::<Vec<_>>();
-    let policy = PqWalletPolicy::new(2, &batches).unwrap();
+    let policy = PqWalletPolicy::new(network, 2, &[cosigners[0].2, cosigners[1].2])
+        .unwrap()
+        .extend(&batches)
+        .unwrap();
     let body = policy.threshold_body(PqKeyIndex::ZERO).unwrap();
     let coin = pq::Output::new(
         Zatoshis::const_from_u64(800_000),
