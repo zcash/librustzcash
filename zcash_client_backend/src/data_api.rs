@@ -3121,8 +3121,11 @@ from its account's birthday; no compact-block rescan is needed to check it."
     /// [`ConfirmationsPolicy::confirmations_until_spendable`] computes it from the facts of that
     /// output. The wallet treats a transparent output that it sent to one of its own receivers as
     /// trusted, and applies the zero-confirmation shielding allowance of `confirmations_policy`
-    /// only to [`SpendPurpose::Shielding`]. `spend_purpose` has no effect on the confirmations of
-    /// shielded outputs.
+    /// only to [`SpendPurpose::Shielding`]. With the allowance, a transparent output therefore
+    /// requires no confirmations for shielding; without it, an output that the wallet sent to
+    /// itself, including change sent to an external receiver, requires the trusted confirmations
+    /// for shielding as for payment. `spend_purpose` has no effect on the confirmations of shielded
+    /// outputs.
     fn get_received_outputs(
         &self,
         txid: TxId,
