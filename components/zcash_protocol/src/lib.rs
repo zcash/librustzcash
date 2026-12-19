@@ -157,6 +157,11 @@ pub mod testing {
         prop_oneof![Just(ShieldedPool::Sapling), Just(ShieldedPool::Orchard),]
     }
 
+    /// A [`proptest`] strategy that yields every [`TransparentPool`] value.
+    pub fn arb_transparent_pool() -> impl Strategy<Value = TransparentPool> {
+        prop_oneof![Just(TransparentPool::Legacy), Just(TransparentPool::Zip273),]
+    }
+
     /// A [`proptest`] strategy that yields every [`PoolType`] value.
     pub fn arb_pool_type() -> impl Strategy<Value = PoolType> {
         prop_oneof![
