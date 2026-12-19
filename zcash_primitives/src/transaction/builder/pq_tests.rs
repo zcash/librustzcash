@@ -59,7 +59,7 @@ fn pq_output_requires_explicit_v7_and_nu8() {
         Err(Error::TargetIncompatible(
             BranchId::Nu8,
             TxVersion::V6,
-            Some(zcash_protocol::PoolType::LEGACY_TRANSPARENT),
+            Some(zcash_protocol::PoolType::ZIP273_TRANSPARENT),
         ))
     ));
     assert!(matches!(
