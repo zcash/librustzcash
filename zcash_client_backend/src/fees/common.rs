@@ -1624,33 +1624,43 @@ mod transparent_dust_tests {
         )
     }
 
-    /// A ZIP 317 fee rule with the given marginal fee, which counts the same number of logical
-    /// actions for every set of transparent inputs and outputs.
-    struct ConstantActionsFeeRule {
+    /// A ZIP 317 fee rule that counts logical actions as the standard rule does, and charges
+    /// the given marginal fee for each. It returns `failure` instead, if there is one.
+    struct CustomFeeRule {
         marginal_fee: Zatoshis,
-        transparent_actions: Result<usize, FeeError>,
+        failure: Option<FeeError>,
     }
 
-    impl fees::FeeRule for ConstantActionsFeeRule {
+    impl fees::FeeRule for CustomFeeRule {
         type Error = FeeError;
 
         fn fee_required<P: Parameters>(
             &self,
-            _params: &P,
-            _target_height: BlockHeight,
-            _transparent_input_sizes: impl IntoIterator<Item = InputSize>,
-            _transparent_output_sizes: impl IntoIterator<Item = usize>,
-            _sapling_input_count: usize,
-            _sapling_output_count: usize,
-            _orchard_action_count: usize,
-            _ironwood_action_count: usize,
+            params: &P,
+            target_height: BlockHeight,
+            transparent_input_sizes: impl IntoIterator<Item = InputSize>,
+            transparent_output_sizes: impl IntoIterator<Item = usize>,
+            sapling_input_count: usize,
+            sapling_output_count: usize,
+            orchard_action_count: usize,
+            ironwood_action_count: usize,
         ) -> Result<Zatoshis, Self::Error> {
-            let actions = self.transparent_actions.clone()?.max(GRACE_ACTIONS);
-            (self.marginal_fee * actions).ok_or(FeeError::Balance(BalanceError::Overflow))
+            let transparent_actions = self.transparent_logical_actions(
+                params,
+                target_height.into(),
+                transparent_input_sizes,
+                transparent_output_sizes,
+            )?;
+            let actions = transparent_actions
+                + sapling_input_count.max(sapling_output_count)
+                + orchard_action_count
+                + ironwood_action_count;
+            (self.marginal_fee * actions.max(GRACE_ACTIONS))
+                .ok_or(FeeError::Balance(BalanceError::Overflow))
         }
     }
 
-    impl Zip317FeeRule for ConstantActionsFeeRule {
+    impl Zip317FeeRule for CustomFeeRule {
         fn marginal_fee<P: Parameters>(
             &self,
             _params: &P,
@@ -1665,13 +1675,40 @@ mod transparent_dust_tests {
 
         fn transparent_logical_actions<P: Parameters>(
             &self,
-            _params: &P,
-            _target_height: TargetHeight,
-            _transparent_input_sizes: impl IntoIterator<Item = InputSize>,
-            _transparent_output_sizes: impl IntoIterator<Item = usize>,
+            params: &P,
+            target_height: TargetHeight,
+            transparent_input_sizes: impl IntoIterator<Item = InputSize>,
+            transparent_output_sizes: impl IntoIterator<Item = usize>,
         ) -> Result<usize, Self::Error> {
-            self.transparent_actions.clone()
+            match &self.failure {
+                Some(failure) => Err(failure.clone()),
+                None => FeeRule::standard().transparent_logical_actions(
+                    params,
+                    target_height.into(),
+                    transparent_input_sizes,
+                    transparent_output_sizes,
+                ),
+            }
         }
+    }
+
+    /// A marginal fee that [`MAX_MONEY`] covers twice and not three times: the fee of one action
+    /// is a valid amount, and the fee of one action next to the grace actions is not.
+    const HALF_MAX_MONEY_MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(MAX_MONEY / 2);
+
+    /// Generates a target height, a transaction version for that height, and P2PKH inputs with
+    /// values from `arb_value`, under a rule that charges [`HALF_MAX_MONEY_MARGINAL_FEE`].
+    fn arb_p2pkh_spend_at_half_max_money(
+        arb_value: fn(Zatoshis) -> BoxedStrategy<Zatoshis>,
+        input_count: RangeInclusive<usize>,
+    ) -> impl Strategy<Value = (BlockHeight, TxVersion, Vec<WalletTransparentOutput<()>>)> {
+        arb_target_height().prop_flat_map(move |target_height| {
+            let branch_id = BranchId::for_height(&TEST_NETWORK, target_height);
+            let tx_version = arb_tx_version(branch_id);
+            let input = arb_p2pkh_wallet_output(arb_value(HALF_MAX_MONEY_MARGINAL_FEE));
+            let inputs = vec(input, input_count.clone());
+            (Just(target_height), tx_version, inputs)
+        })
     }
 
     /// Generates a target height, often one of the two on either side of NU8 activation, where
@@ -1934,9 +1971,9 @@ mod transparent_dust_tests {
         fn an_error_of_the_fee_rule_is_returned(
             (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_above, 1..=MAX_INPUTS),
         ) {
-            let fee_rule = ConstantActionsFeeRule {
+            let fee_rule = CustomFeeRule {
                 marginal_fee: marginal_fee(&TEST_NETWORK, target_height),
-                transparent_actions: Err(FeeError::SizeOverflow),
+                failure: Some(FeeError::SizeOverflow),
             };
             let no_outputs: [TxOut<Zatoshis>; 0] = [];
             let no_change = OutputManifest::ZERO;
@@ -1951,17 +1988,12 @@ mod transparent_dust_tests {
             );
         }
 
-        /// A rule with a marginal fee of zero charges nothing for an input, whatever the number
-        /// of actions that the input adds.
+        /// A rule with a marginal fee of zero charges nothing for an input.
         #[test]
         fn no_input_is_dust_without_a_marginal_fee(
             (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_up_to, 1..=MAX_INPUTS),
-            transparent_actions in 0..=MAX_INPUTS,
         ) {
-            let fee_rule = ConstantActionsFeeRule {
-                marginal_fee: Zatoshis::ZERO,
-                transparent_actions: Ok(transparent_actions),
-            };
+            let fee_rule = CustomFeeRule { marginal_fee: Zatoshis::ZERO, failure: None };
             let no_outputs: [TxOut<Zatoshis>; 0] = [];
             let no_change = OutputManifest::ZERO;
 
@@ -1970,6 +2002,40 @@ mod transparent_dust_tests {
             );
 
             prop_assert!(result.is_ok(), "{:?}", result);
+        }
+
+        /// The fee of an input is the marginal fee times the actions of the input alone. The
+        /// check does not need the fee of those actions next to the grace actions, which is not
+        /// a valid amount here.
+        #[test]
+        fn an_input_is_priced_without_the_grace_actions(
+            (target_height, tx_version, economic) in
+                arb_p2pkh_spend_at_half_max_money(arb_value_above, 1..=MAX_INPUTS),
+            (_, _, uneconomic) in
+                arb_p2pkh_spend_at_half_max_money(arb_value_up_to, MAX_INPUTS..=MAX_INPUTS),
+        ) {
+            let fee_rule = CustomFeeRule {
+                marginal_fee: HALF_MAX_MONEY_MARGINAL_FEE,
+                failure: None,
+            };
+            let no_outputs: [TxOut<Zatoshis>; 0] = [];
+            let no_change = OutputManifest::ZERO;
+
+            let economic_result = check_with_fee_rule(
+                &fee_rule, target_height, tx_version, &economic, &no_outputs, no_change, None,
+            );
+            let uneconomic_result = check_with_fee_rule(
+                &fee_rule, target_height, tx_version, &uneconomic, &no_outputs, no_change, None,
+            );
+
+            prop_assert!(economic_result.is_ok(), "{:?}", economic_result);
+            prop_assert!(
+                matches!(
+                    &uneconomic_result,
+                    Err(ChangeError::DustInputs { transparent, .. }) if !transparent.is_empty()
+                ),
+                "{:?}", uneconomic_result
+            );
         }
 
         /// The outputs cover a PQ input and one P2PKH input. The second P2PKH input is dust if

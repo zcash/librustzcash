@@ -7070,6 +7070,38 @@ mod greedy_selection_tests {
             );
         }
 
+        /// Under a fee rule with a marginal fee of zero, an input costs nothing, so that an
+        /// output of any positive value is economic.
+        #[cfg(feature = "non-standard-fees")]
+        #[test]
+        fn positive_outputs_are_economic_without_a_marginal_fee() {
+            /// The least positive value.
+            const ONE_ZATOSHI: Zatoshis = Zatoshis::const_from_u64(1);
+            let fee_rule = Zip317FeeRule::non_standard(
+                Zatoshis::ZERO,
+                GRACE_ACTIONS,
+                REVISION_3_INPUT_BYTES_PER_ACTION,
+                P2PKH_STANDARD_OUTPUT_SIZE,
+            )
+            .unwrap();
+            let params = Network::TestNetwork;
+            let target_height = nu8_target_height(&params);
+
+            for (value, exp_economic) in [(ONE_ZATOSHI, true), (Zatoshis::ZERO, false)] {
+                let outputs = [
+                    legacy_output(outpoint(3, 0), value),
+                    pq_output(outpoint(4, 0), value),
+                ];
+                for output in &outputs {
+                    assert_eq!(
+                        is_economic(&params, &fee_rule, target_height, output),
+                        exp_economic,
+                        "{output:?}"
+                    );
+                }
+            }
+        }
+
         /// The selection that the completeness check of `MaxSpendMode::Everything` relies on:
         /// with the outputs that the fee rule rejects excluded, every other output is selectable,
         /// and nothing economic is left behind.
