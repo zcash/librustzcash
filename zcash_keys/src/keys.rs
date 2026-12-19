@@ -2017,6 +2017,43 @@ impl UnifiedIncomingViewingKey {
         }
     }
 
+    /// Constructs the unified incoming viewing key whose only item is the given list of
+    /// post-quantum P2SH receivers, as specified in [ZIP 273].
+    ///
+    /// No key derives a list of post-quantum P2SH receivers, so a key that holds only the
+    /// list is constructed from the receivers.
+    ///
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `receivers`: the receivers, in the order of the diversifier indices that they
+    ///   serve.
+    ///
+    /// Outputs: the key. It holds no other data item and no metadata item, and its
+    /// encoding is a [ZIP 316] Revision 2 encoding.
+    ///
+    /// Side effects: None.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    pub fn from_pq_p2sh_receivers(receivers: unified::PqP2shReceivers) -> Self {
+        UnifiedIncomingViewingKey {
+            #[cfg(feature = "transparent-inputs")]
+            transparent: None,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            #[cfg(feature = "orchard")]
+            orchard: None,
+            pq_p2sh: Some(receivers),
+            unknown: vec![],
+            unconverted_typecodes: vec![],
+            birthday_height: None,
+            expiry_height: None,
+            expiry_time: None,
+            unknown_metadata: vec![],
+        }
+    }
+
     /// Returns this key with the given list of post-quantum P2SH receivers, as specified in
     /// [ZIP 273].
     ///
@@ -4300,9 +4337,10 @@ mod tests {
     mod pq_p2sh {
         use alloc::vec::Vec;
 
+        use proptest::prelude::*;
         use zcash_address::unified::{
             self, Container, Encoding, Ivk, ParseError, PqP2shReceiver, PqP2shReceivers, PqScheme,
-            Revision, Typecode, Uitem,
+            Revision, Typecode, Uitem, testing::arb_pq_p2sh_receivers,
         };
         use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType};
         use zip32::{AccountId, DiversifierIndex, Scope};
@@ -4446,6 +4484,21 @@ mod tests {
                 UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded),
                 Ok(uivk)
             );
+        }
+
+        proptest! {
+            #[test]
+            fn key_from_pq_p2sh_receivers_holds_only_the_list(
+                exp_list in arb_pq_p2sh_receivers(),
+            ) {
+                let exp_uivk = uivk_from_items(vec![Ivk::PqP2sh(exp_list.clone())]);
+
+                let uivk = UnifiedIncomingViewingKey::from_pq_p2sh_receivers(exp_list.clone());
+
+                prop_assert_eq!(uivk.pq_p2sh(), Some(&exp_list));
+                prop_assert_eq!(uivk.encode(&MAIN_NETWORK), exp_uivk.encode(&MAIN_NETWORK));
+                prop_assert_eq!(uivk, exp_uivk);
+            }
         }
 
         #[cfg(feature = "orchard")]
