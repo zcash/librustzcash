@@ -1329,6 +1329,15 @@ pub(crate) fn metadata_queries_exclude_unwanted_notes<T: ShieldedPoolTester>() {
     )
 }
 
+pub(crate) fn metadata_queries_exclude_notes_mined_at_or_above_target_height<
+    T: ShieldedPoolTester,
+>() {
+    zcash_client_backend::data_api::testing::pool::metadata_queries_exclude_notes_mined_at_or_above_target_height::<T, _, _>(
+        TestDbFactory::default(),
+        BlockCache::new(),
+    )
+}
+
 #[cfg(feature = "pczt-tests")]
 pub(crate) fn pczt_single_step<P0: ShieldedPoolTester, P1: ShieldedPoolTester>(
     pin_expiry_above_target: Option<u32>,
