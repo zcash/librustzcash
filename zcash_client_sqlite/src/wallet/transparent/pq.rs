@@ -3356,9 +3356,13 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(index, receiver)| {
+                    let output_pool = match receiver {
+                        TransparentReceiver::Legacy(_) => PoolType::LEGACY_TRANSPARENT,
+                        TransparentReceiver::PqP2sh(_) => PoolType::ZIP273_TRANSPARENT,
+                    };
                     let recipient = Recipient::External {
                         recipient_address: Address::from(receiver).to_zcash_address(st.network()),
-                        output_pool: PoolType::LEGACY_TRANSPARENT,
+                        output_pool,
                     };
                     SentTransactionOutput::from_parts(index, recipient, output_value, None)
                 })

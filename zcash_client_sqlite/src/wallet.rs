@@ -6252,7 +6252,7 @@ fn recipient_params<P: consensus::Parameters>(
                 from_account_id,
                 Some(address),
                 Some(to_account),
-                PoolType::LEGACY_TRANSPARENT,
+                PoolType::ZIP273_TRANSPARENT,
             ))
         }
         Recipient::InternalShielded {
