@@ -337,7 +337,7 @@ impl ZcashAddress {
             Sprout(_) => false,
             Sapling(_) => pool_type == PoolType::SAPLING,
             Unified(addr) => addr.has_receiver_of_type(pool_type),
-            P2pkh(_) | P2sh(_) | Tex(_) => pool_type == PoolType::TRANSPARENT,
+            P2pkh(_) | P2sh(_) | Tex(_) => matches!(pool_type, PoolType::Transparent(_)),
         }
     }
 
@@ -362,7 +362,7 @@ impl ZcashAddress {
         match &self.kind {
             Sprout(_) | Sapling(_) => false,
             Unified(addr) => {
-                addr.has_receiver_of_type(PoolType::Transparent)
+                addr.has_receiver_of_type(PoolType::LEGACY_TRANSPARENT)
                     && !(addr.has_receiver_of_type(PoolType::SAPLING)
                         || addr.has_receiver_of_type(PoolType::ORCHARD))
             }

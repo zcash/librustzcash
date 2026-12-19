@@ -1074,7 +1074,7 @@ pub(crate) mod tests {
         conn: &rusqlite::Connection,
         txid: TxId,
     ) -> Vec<(u32, Option<uuid::Uuid>, Option<uuid::Uuid>)> {
-        pool_output_accounts(conn, txid, PoolType::Transparent)
+        pool_output_accounts(conn, txid, PoolType::LEGACY_TRANSPARENT)
     }
 
     /// The transparent outputs an external-receipt consumer selects: those the wallet received
@@ -3842,7 +3842,7 @@ pub(crate) mod tests {
                  WHERE output_pool != :transparent
                  AND transaction_id = (SELECT id_tx FROM transactions WHERE txid = :txid)",
                 named_params! {
-                    ":transparent": pool_code(PoolType::TRANSPARENT),
+                    ":transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
                     ":txid": spend_txid.as_ref(),
                 },
             )

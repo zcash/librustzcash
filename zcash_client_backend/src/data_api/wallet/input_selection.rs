@@ -1140,14 +1140,14 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
 
             match recipient_address {
                 Address::Transparent(addr) => {
-                    payment_pools.insert(*idx, PoolType::TRANSPARENT);
+                    payment_pools.insert(*idx, PoolType::LEGACY_TRANSPARENT);
                     transparent_outputs.push(TransparentPayment::legacy(payment_amount, &addr));
                 }
                 #[cfg(feature = "transparent-inputs")]
                 Address::Tex(data) => {
                     let p2pkh_addr = TransparentAddress::PublicKeyHash(data);
 
-                    tr1_payment_pools.insert(*idx, PoolType::TRANSPARENT);
+                    tr1_payment_pools.insert(*idx, PoolType::LEGACY_TRANSPARENT);
                     tr1_transparent_outputs
                         .push(TxOut::new(payment_amount, p2pkh_addr.script().into()));
                     tr1_payments.push(
@@ -1211,7 +1211,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
 
                     match addr.transparent() {
                         Some(TransparentReceiver::Legacy(taddr)) => {
-                            payment_pools.insert(*idx, PoolType::TRANSPARENT);
+                            payment_pools.insert(*idx, PoolType::LEGACY_TRANSPARENT);
                             transparent_outputs
                                 .push(TransparentPayment::legacy(payment_amount, taddr));
                             continue;
@@ -1227,7 +1227,7 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             if change_strategy.dust_output_policy().action() == DustAction::Reject {
                                 check_pq_payment_dust(*idx, payment_amount)?;
                             }
-                            payment_pools.insert(*idx, PoolType::TRANSPARENT);
+                            payment_pools.insert(*idx, PoolType::LEGACY_TRANSPARENT);
                             transparent_outputs.push(TransparentPayment::pq(payment_amount));
                             pays_pq_receiver = true;
                             continue;
@@ -1761,8 +1761,9 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                                 limited.change_outputs = Some(SHIELDED_POOLS.map(|pool| {
                                     step.change_count_in_pool(PoolType::Shielded(pool))
                                 }));
-                                limited.transparent_change_outputs =
-                                    step.change_count_in_pool(PoolType::Transparent);
+                                limited.transparent_change_outputs = step
+                                    .change_count_in_pool(PoolType::LEGACY_TRANSPARENT)
+                                    + step.change_count_in_pool(PoolType::ZIP273_TRANSPARENT);
                             } else if limited.scope + 1 < limited.scopes.len() {
                                 limited.advance_scope();
                             } else {
@@ -2908,7 +2909,7 @@ where
         _ => (false, false),
     };
     if pays_transparent_directly {
-        payment_pools.insert(0, PoolType::Transparent);
+        payment_pools.insert(0, PoolType::LEGACY_TRANSPARENT);
     }
 
     // A unified address that has been assigned no payment pool by this point contains
@@ -3105,7 +3106,7 @@ where
                 tr1_balance: TransactionBalance::new(vec![], tr1_fee)
                     .expect("the sum of an empty vector of fee values cannot overflow"),
                 tr1_payments: vec![payment],
-                tr1_payment_pools: BTreeMap::from_iter([(0, PoolType::Transparent)]),
+                tr1_payment_pools: BTreeMap::from_iter([(0, PoolType::LEGACY_TRANSPARENT)]),
             }),
     )
     .map(|proposal| proposal.with_proposed_version(pays_pq_receiver.then_some(TxVersion::V7)))
@@ -6440,7 +6441,7 @@ mod greedy_selection_tests {
             assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
             assert_eq!(
                 proposal.steps().head.payment_pools().get(&0),
-                Some(&PoolType::TRANSPARENT)
+                Some(&PoolType::LEGACY_TRANSPARENT)
             );
         }
 
@@ -6486,7 +6487,7 @@ mod greedy_selection_tests {
 
             assert_ne!(
                 proposal.steps().head.payment_pools().get(&0),
-                Some(&PoolType::TRANSPARENT)
+                Some(&PoolType::LEGACY_TRANSPARENT)
             );
             assert_eq!(proposal.proposed_version(), None);
         }
@@ -6530,7 +6531,7 @@ mod greedy_selection_tests {
                 crate::proposal::Step::<u32>::from_parts(
                     &[],
                     request,
-                    BTreeMap::from([(7, PoolType::TRANSPARENT)]),
+                    BTreeMap::from([(7, PoolType::LEGACY_TRANSPARENT)]),
                     vec![],
                     None,
                     None,

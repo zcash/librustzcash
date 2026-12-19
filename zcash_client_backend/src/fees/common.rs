@@ -930,7 +930,7 @@ where
     let final_change = OutputManifest {
         transparent: change
             .iter()
-            .filter(|c| c.output_pool() == PoolType::TRANSPARENT)
+            .filter(|c| matches!(c.output_pool(), PoolType::Transparent(_)))
             .count(),
         sapling: change
             .iter()
@@ -986,7 +986,7 @@ fn can_receive_change(
         );
     }
     match change.output_pool() {
-        PoolType::Transparent => transparent_change_size.is_some(),
+        PoolType::Transparent(_) => transparent_change_size.is_some(),
         pool @ PoolType::Shielded(_) => change_receivers.can_receive(pool),
     }
 }

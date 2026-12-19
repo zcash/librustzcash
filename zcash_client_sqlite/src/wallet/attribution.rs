@@ -252,7 +252,7 @@ fn attribute_transparent_outputs<P: consensus::Parameters>(
     )?;
 
     for output in &outputs {
-        if has_recorded_recipient(conn, tx_ref, PoolType::TRANSPARENT, output.index())? {
+        if has_recorded_recipient(conn, tx_ref, PoolType::LEGACY_TRANSPARENT, output.index())? {
             continue;
         }
 

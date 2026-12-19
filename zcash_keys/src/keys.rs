@@ -1896,7 +1896,8 @@ impl UnifiedFullViewingKey {
 
         #[cfg(feature = "transparent-inputs")]
         if let Some(ovk) = input_sources
-            .contains(&PoolType::Transparent)
+            .iter()
+            .any(|pool| matches!(pool, PoolType::Transparent(_)))
             .then(|| {
                 self.p2pkh().map(|k| {
                     OutgoingViewingKey(match scope {

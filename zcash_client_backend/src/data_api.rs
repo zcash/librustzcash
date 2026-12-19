@@ -1759,9 +1759,9 @@ impl ChangeReceivers {
             PoolType::Shielded(ShieldedPool::Sapling) => self.sapling,
             PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => self.orchard,
             #[cfg(feature = "transparent-inputs")]
-            PoolType::Transparent => self.transparent.is_some(),
+            PoolType::Transparent(_) => self.transparent.is_some(),
             #[cfg(not(feature = "transparent-inputs"))]
-            PoolType::Transparent => false,
+            PoolType::Transparent(_) => false,
         }
     }
 
@@ -5784,7 +5784,7 @@ mod tests {
         assert!(receivers.can_receive(PoolType::SAPLING));
         assert!(!receivers.can_receive(PoolType::ORCHARD));
         assert!(!receivers.can_receive(PoolType::IRONWOOD));
-        assert!(!receivers.can_receive(PoolType::Transparent));
+        assert!(!receivers.can_receive(PoolType::LEGACY_TRANSPARENT));
 
         let receivers = ChangeReceivers::new(
             false,
@@ -5797,7 +5797,7 @@ mod tests {
         assert!(receivers.can_receive(PoolType::IRONWOOD));
         #[cfg(feature = "transparent-inputs")]
         {
-            assert!(receivers.can_receive(PoolType::Transparent));
+            assert!(receivers.can_receive(PoolType::LEGACY_TRANSPARENT));
             assert_eq!(receivers.transparent(), Some(TransparentChangeKind::P2sh));
         }
 
@@ -5811,7 +5811,7 @@ mod tests {
             PoolType::SAPLING,
             PoolType::ORCHARD,
             PoolType::IRONWOOD,
-            PoolType::Transparent,
+            PoolType::LEGACY_TRANSPARENT,
         ] {
             assert!(!nothing.can_receive(pool), "{pool:?} should not receive");
         }

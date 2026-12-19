@@ -42,7 +42,7 @@ pub(crate) fn get_locked_outputs(
         PoolType::SAPLING,
         PoolType::ORCHARD,
         PoolType::IRONWOOD,
-        PoolType::TRANSPARENT,
+        PoolType::LEGACY_TRANSPARENT,
     ] {
         let (table, index_col) = received_outputs_table(pool);
         let mut stmt = conn.prepare_cached(&format!(
@@ -126,7 +126,7 @@ fn received_outputs_table(pool: PoolType) -> (&'static str, &'static str) {
         PoolType::Shielded(ShieldedPool::Sapling) => ("sapling_received_notes", "output_index"),
         PoolType::Shielded(ShieldedPool::Orchard) => ("orchard_received_notes", "action_index"),
         PoolType::Shielded(ShieldedPool::Ironwood) => ("ironwood_received_notes", "action_index"),
-        PoolType::Transparent => ("transparent_received_outputs", "output_index"),
+        PoolType::Transparent(_) => ("transparent_received_outputs", "output_index"),
     }
 }
 

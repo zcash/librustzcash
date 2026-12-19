@@ -35,7 +35,7 @@ pub(crate) fn pool_code(pool_type: PoolType) -> i64 {
     // for unified addresses, but this is exclusively an internal
     // implementation detail.
     match pool_type {
-        PoolType::Transparent => 0i64,
+        PoolType::Transparent(_) => 0i64,
         PoolType::Shielded(ShieldedPool::Sapling) => 2i64,
         PoolType::Shielded(ShieldedPool::Orchard) => 3i64,
         PoolType::Shielded(ShieldedPool::Ironwood) => 4i64,
@@ -44,7 +44,7 @@ pub(crate) fn pool_code(pool_type: PoolType) -> i64 {
 
 pub(crate) fn parse_pool_code(code: i64) -> Result<PoolType, SqliteClientError> {
     match code {
-        0i64 => Ok(PoolType::Transparent),
+        0i64 => Ok(PoolType::LEGACY_TRANSPARENT),
         2i64 => Ok(PoolType::SAPLING),
         3i64 => Ok(PoolType::ORCHARD),
         4i64 => Ok(PoolType::IRONWOOD),
@@ -561,7 +561,7 @@ mod tests {
     #[test]
     fn pool_code_round_trips() {
         for pool in [
-            PoolType::Transparent,
+            PoolType::LEGACY_TRANSPARENT,
             PoolType::Shielded(ShieldedPool::Sapling),
             PoolType::Shielded(ShieldedPool::Orchard),
             PoolType::Shielded(ShieldedPool::Ironwood),
@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn ironwood_pool_code_is_distinct() {
         let codes = [
-            pool_code(PoolType::Transparent),
+            pool_code(PoolType::LEGACY_TRANSPARENT),
             pool_code(PoolType::Shielded(ShieldedPool::Sapling)),
             pool_code(PoolType::Shielded(ShieldedPool::Orchard)),
             pool_code(PoolType::Shielded(ShieldedPool::Ironwood)),

@@ -1293,7 +1293,7 @@ pub(crate) fn unspent_notes_meta<P: consensus::Parameters>(
                     ),
                     named_params![
                         ":account_uuid": account.0,
-                        ":transparent_pool": pool_code(PoolType::Transparent),
+                        ":transparent_pool": pool_code(PoolType::LEGACY_TRANSPARENT),
                         ":target_height": u32::from(target_height),
                     ],
                     |row| row.get::<_, Option<i64>>(0)?.map(zatoshis).transpose(),

@@ -845,7 +845,7 @@ pub(crate) mod tests {
             transfer::transfer_to_account_pq(
                 TestDbFactory::default(),
                 BlockCache::new(),
-                &[PoolType::TRANSPARENT],
+                &[PoolType::LEGACY_TRANSPARENT],
                 false,
             );
         }
@@ -886,7 +886,7 @@ pub(crate) mod tests {
                 TestDbFactory::default(),
                 BlockCache::new(),
                 &[
-                    PoolType::TRANSPARENT,
+                    PoolType::LEGACY_TRANSPARENT,
                     PoolType::SAPLING,
                     PoolType::ORCHARD,
                     PoolType::IRONWOOD,

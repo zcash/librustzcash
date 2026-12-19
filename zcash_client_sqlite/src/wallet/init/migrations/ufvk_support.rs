@@ -267,7 +267,7 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                 let output_pool = match decoded_address {
                     Address::Sapling(_) => Ok(pool_code(PoolType::SAPLING)),
                     Address::Transparent(_) | Address::Tex(_) => {
-                        Ok(pool_code(PoolType::TRANSPARENT))
+                        Ok(pool_code(PoolType::LEGACY_TRANSPARENT))
                     }
                     Address::Unified(_) => Err(WalletMigrationError::CorruptedData(
                         "Unified addresses should not yet appear in the sent_notes table."

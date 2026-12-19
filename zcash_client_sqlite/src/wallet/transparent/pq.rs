@@ -3358,7 +3358,7 @@ mod tests {
                 .map(|(index, receiver)| {
                     let recipient = Recipient::External {
                         recipient_address: Address::from(receiver).to_zcash_address(st.network()),
-                        output_pool: PoolType::Transparent,
+                        output_pool: PoolType::LEGACY_TRANSPARENT,
                     };
                     SentTransactionOutput::from_parts(index, recipient, output_value, None)
                 })
@@ -5444,7 +5444,7 @@ mod tests {
         let paid_pq_receiver = pq_receiver(&fixture.paid_key);
         let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
         let txid = TxId::from_bytes(*fixture.outpoint.hash());
-        let output = OutputRef::new(txid, PoolType::TRANSPARENT, fixture.outpoint.n());
+        let output = OutputRef::new(txid, PoolType::LEGACY_TRANSPARENT, fixture.outpoint.n());
         let owner = LockOwner::random(&mut test_rng());
         let lock_expiry = BlockHeight::from(target_height);
         fixture
@@ -5925,7 +5925,7 @@ mod tests {
 
         let output = OutputRef::new(
             TxId::from_bytes(*fixture.outpoint.hash()),
-            PoolType::TRANSPARENT,
+            PoolType::LEGACY_TRANSPARENT,
             fixture.outpoint.n(),
         );
         let owner = LockOwner::random(&mut test_rng());
@@ -6309,7 +6309,7 @@ mod tests {
                 .unwrap()
                 .into_iter()
                 .find(|output| {
-                    output.pool_type() == PoolType::Transparent
+                    matches!(output.pool_type(), PoolType::Transparent(_))
                         && output.output_index() == output_index
                 })
                 .expect("the wallet received the output")
