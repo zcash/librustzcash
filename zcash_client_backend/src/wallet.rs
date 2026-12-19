@@ -19,7 +19,7 @@ use zcash_keys::{
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::transaction::{TxId, fees::transparent as transparent_fees};
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{BlockHeight, TxIndex},
     value::{BalanceError, Zatoshis},
 };
@@ -343,6 +343,14 @@ pub enum WalletTransparentCoin {
 }
 
 impl WalletTransparentCoin {
+    /// Returns the kind of transparent value that the coin holds.
+    pub fn pool(&self) -> TransparentPool {
+        match self {
+            Self::Legacy(_) => TransparentPool::Legacy,
+            Self::Pq(_) => TransparentPool::PostQuantum,
+        }
+    }
+
     /// Returns the coin's value.
     pub fn value(&self) -> Zatoshis {
         match self {

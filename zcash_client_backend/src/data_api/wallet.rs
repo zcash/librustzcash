@@ -75,7 +75,7 @@ use zcash_primitives::transaction::{
 };
 pub use zcash_protocol::zip315::TargetHeight;
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{self, BlockHeight},
     memo::MemoBytes,
     value::Zatoshis,
@@ -2531,7 +2531,7 @@ where
 {
     match source {
         TransparentAddressSource::PqP2sh { .. } => {
-            return Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT));
+            return Err(Error::KeyNotAvailable(PoolType::PQ_TRANSPARENT));
         }
         TransparentAddressSource::Derived {
             scope,
@@ -3136,35 +3136,26 @@ where
                     let to = *ua.sapling().ok_or(ProposalError::PaymentPoolsMismatch)?;
                     add_sapling_output(&mut builder, &mut sapling_output_meta, to)?;
                 }
-                PoolType::Transparent(_) => {
-                    match ua
+                PoolType::Transparent(TransparentPool::Legacy) => {
+                    let to = *ua
                         .transparent()
-                        .ok_or(ProposalError::PaymentPoolsMismatch)?
-                    {
-                        TransparentReceiver::Legacy(to) => {
-                            add_transparent_output(
-                                &mut builder,
-                                &mut transparent_output_meta,
-                                *to,
-                            )?;
-                        }
-                        TransparentReceiver::PqP2sh(receiver) => {
-                            if payment.memo().is_some() {
-                                return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
-                            }
-                            builder.add_transparent_pq_output(receiver_output(
-                                receiver,
-                                payment_amount,
-                            ));
-                            pq_output_meta.push((
-                                TransparentBuildRecipient::External {
-                                    recipient_address: recipient_address.clone(),
-                                    output_pool: PoolType::LEGACY_TRANSPARENT,
-                                },
-                                payment_amount,
-                            ));
-                        }
+                        .and_then(TransparentReceiver::legacy)
+                        .ok_or(ProposalError::PaymentPoolsMismatch)?;
+                    add_transparent_output(&mut builder, &mut transparent_output_meta, to)?;
+                }
+                PoolType::Transparent(TransparentPool::PostQuantum) => {
+                    let receiver = ua.pq_p2sh().ok_or(ProposalError::PaymentPoolsMismatch)?;
+                    if payment.memo().is_some() {
+                        return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
                     }
+                    builder.add_transparent_pq_output(receiver_output(receiver, payment_amount));
+                    pq_output_meta.push((
+                        TransparentBuildRecipient::External {
+                            recipient_address: recipient_address.clone(),
+                            output_pool: PoolType::PQ_TRANSPARENT,
+                        },
+                        payment_amount,
+                    ));
                 }
                 #[cfg(feature = "orchard")]
                 PoolType::Shielded(ShieldedPool::Ironwood) => {
@@ -3360,28 +3351,24 @@ where
     #[cfg(feature = "pczt")]
     let mut transparent_output_redeem_scripts = HashMap::new();
 
-    // Add any transparent change outputs, sending them to the next available internal-scope
+    // Add any transparent change outputs. Post-quantum change goes to the first post-quantum
+    // P2SH receiver of the account. Legacy change goes to the next available internal-scope
     // (change) transparent addresses of the account. As with ephemeral addresses above, this
     // reserves the internal addresses even if transaction construction subsequently fails.
     #[cfg(feature = "transparent-inputs")]
     {
-        let transparent_change_outputs: Vec<(usize, &ChangeValue)> = proposal_step
+        let pq_change_outputs: Vec<&ChangeValue> = proposal_step
             .balance()
             .proposed_change()
             .iter()
-            .enumerate()
-            .filter(|(_, change_value)| {
-                !change_value.is_ephemeral()
-                    && matches!(change_value.output_pool(), PoolType::Transparent(_))
-            })
+            .filter(|change_value| change_value.output_pool() == PoolType::PQ_TRANSPARENT)
             .collect();
-
-        if !transparent_change_outputs.is_empty() && !builder.transparent_pq_inputs().is_empty() {
+        if !pq_change_outputs.is_empty() {
             let receiver = wallet_db
                 .get_pq_receiver_for_index(account_id, PqKeyIndex::ZERO)
                 .map_err(Error::DataSource)?
                 .ok_or(Error::PqChangeReceiverUnavailable)?;
-            for (_, change) in transparent_change_outputs {
+            for change in pq_change_outputs {
                 builder.add_transparent_pq_output(receiver_output(&receiver, change.value()));
                 let recipient = TransparentBuildRecipient::InternalPq {
                     receiving_account: account_id,
@@ -3389,7 +3376,20 @@ where
                 };
                 pq_output_meta.push((recipient, change.value()));
             }
-        } else if !transparent_change_outputs.is_empty() {
+        }
+
+        let transparent_change_outputs: Vec<(usize, &ChangeValue)> = proposal_step
+            .balance()
+            .proposed_change()
+            .iter()
+            .enumerate()
+            .filter(|(_, change_value)| {
+                !change_value.is_ephemeral()
+                    && change_value.output_pool() == PoolType::LEGACY_TRANSPARENT
+            })
+            .collect();
+
+        if !transparent_change_outputs.is_empty() {
             let addresses_and_metadata = wallet_db
                 .reserve_next_n_internal_addresses(
                     account_id,
@@ -3471,7 +3471,7 @@ fn transparent_signing_set<DE, TE, SE, FE, CE, N>(
     for (_address, source) in input_sources {
         match source {
             TransparentAddressSource::PqP2sh { .. } => {
-                return Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT));
+                return Err(Error::KeyNotAvailable(PoolType::PQ_TRANSPARENT));
             }
             TransparentAddressSource::Derived {
                 scope,
@@ -5692,7 +5692,7 @@ mod pq_input_tests {
             let result: Result<_, TestError> =
                 add_transparent_input(&mut builder, &ufvk, &source, outpoint, txout);
 
-            assert_matches!(result, Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT)));
+            assert_matches!(result, Err(Error::KeyNotAvailable(PoolType::PQ_TRANSPARENT)));
             prop_assert!(builder.transparent_inputs().is_empty());
         }
 
@@ -5712,7 +5712,7 @@ mod pq_input_tests {
                 transparent_signing_set(&spending_keys, &input_addresses);
             let error = result.err();
 
-            assert_matches!(error, Some(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT)));
+            assert_matches!(error, Some(Error::KeyNotAvailable(PoolType::PQ_TRANSPARENT)));
         }
     }
 }
@@ -5931,7 +5931,7 @@ mod tests {
                 ),
                 None => assert!(matches!(
                     result,
-                    Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))
+                    Err(Error::KeyNotAvailable(PoolType::PQ_TRANSPARENT))
                 )),
             }
 
@@ -5955,7 +5955,7 @@ mod tests {
                     ),
                     None => assert!(matches!(
                         result,
-                        Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))
+                        Err(Error::KeyNotAvailable(PoolType::PQ_TRANSPARENT))
                     )),
                 }
             }

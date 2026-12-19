@@ -1107,7 +1107,6 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         let _ = orchard_supported;
 
         let pq_supported = pq_receivers_supported(params, target_height);
-        let mut pays_pq_receiver = false;
         let mut transparent_outputs = vec![];
         let mut sapling_outputs = vec![];
         #[cfg(feature = "orchard")]
@@ -1227,9 +1226,8 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
                             if change_strategy.dust_output_policy().action() == DustAction::Reject {
                                 check_pq_payment_dust(*idx, payment_amount)?;
                             }
-                            payment_pools.insert(*idx, PoolType::LEGACY_TRANSPARENT);
+                            payment_pools.insert(*idx, PoolType::PQ_TRANSPARENT);
                             transparent_outputs.push(TransparentPayment::pq(payment_amount));
-                            pays_pq_receiver = true;
                             continue;
                         }
                         _ => {}
@@ -1242,6 +1240,9 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             }
         }
 
+        let pays_pq_receiver = payment_pools
+            .values()
+            .any(|pool| *pool == PoolType::PQ_TRANSPARENT);
         let base_tx_version = proposed_version
             .or(pays_pq_receiver.then_some(TxVersion::V7))
             .unwrap_or_else(|| {
@@ -2896,21 +2897,21 @@ where
     // transparent receiver, if available. TEX recipients are excluded: their payment is
     // delivered by the ephemeral second step. A post-quantum P2SH receiver requires a
     // version 7 transaction; before that version is valid, the receiver is unusable.
-    let (pays_transparent_directly, pays_pq_receiver) = match &recipient_address {
-        Address::Transparent(_) => (true, false),
+    let direct_transparent_pool = match &recipient_address {
+        Address::Transparent(_) => Some(PoolType::LEGACY_TRANSPARENT),
         Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
-            Some(TransparentReceiver::Legacy(_)) => (true, false),
+            Some(TransparentReceiver::Legacy(_)) => Some(PoolType::LEGACY_TRANSPARENT),
             Some(TransparentReceiver::PqP2sh(_)) => {
-                let supported = pq_receivers_supported(params, target_height);
-                (supported, supported)
+                pq_receivers_supported(params, target_height).then_some(PoolType::PQ_TRANSPARENT)
             }
-            None => (false, false),
+            None => None,
         },
-        _ => (false, false),
+        _ => None,
     };
-    if pays_transparent_directly {
-        payment_pools.insert(0, PoolType::LEGACY_TRANSPARENT);
+    if let Some(pool) = direct_transparent_pool {
+        payment_pools.insert(0, pool);
     }
+    let pays_pq_receiver = direct_transparent_pool == Some(PoolType::PQ_TRANSPARENT);
 
     // A unified address that has been assigned no payment pool by this point contains
     // no receiver that this build is able to pay (for example, an address containing
@@ -2955,10 +2956,12 @@ where
                 params,
                 BlockHeight::from(target_height),
                 [],
-                pays_transparent_directly.then_some(if pays_pq_receiver {
-                    pq::OUTPUT_BYTES
-                } else {
-                    P2PKH_STANDARD_OUTPUT_SIZE
+                direct_transparent_pool.map(|pool| {
+                    if pool == PoolType::PQ_TRANSPARENT {
+                        pq::OUTPUT_BYTES
+                    } else {
+                        P2PKH_STANDARD_OUTPUT_SIZE
+                    }
                 }),
                 spendable_notes.sapling().len(),
                 sapling_output_count,
@@ -6441,7 +6444,7 @@ mod greedy_selection_tests {
             assert_eq!(proposal.proposed_version(), Some(TxVersion::V7));
             assert_eq!(
                 proposal.steps().head.payment_pools().get(&0),
-                Some(&PoolType::LEGACY_TRANSPARENT)
+                Some(&PoolType::PQ_TRANSPARENT)
             );
         }
 
@@ -6531,7 +6534,7 @@ mod greedy_selection_tests {
                 crate::proposal::Step::<u32>::from_parts(
                     &[],
                     request,
-                    BTreeMap::from([(7, PoolType::LEGACY_TRANSPARENT)]),
+                    BTreeMap::from([(7, PoolType::PQ_TRANSPARENT)]),
                     vec![],
                     None,
                     None,
