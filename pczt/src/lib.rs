@@ -104,7 +104,7 @@ use alloc::vec::Vec;
 
 use getset::Getters;
 
-use zcash_protocol::PoolType;
+use zcash_protocol::{PoolType, TransparentPool};
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
     common::{Global, determine_lock_time},
@@ -722,13 +722,16 @@ impl Pczt {
     /// Whether this PCZT carries any inputs or outputs in the given pool.
     ///
     /// Every bundle is always present as a value, so its existence says nothing; this asks whether
-    /// it holds anything.
+    /// it holds anything. The legacy transparent inputs and outputs are in
+    /// [`PoolType::LEGACY_TRANSPARENT`], and the post-quantum inputs and outputs are in
+    /// [`PoolType::PQ_TRANSPARENT`].
     pub fn has_data_in_pool(&self, pool: PoolType) -> bool {
         match pool {
-            PoolType::Transparent(_) => {
-                !self.transparent.inputs().is_empty()
-                    || !self.transparent.outputs().is_empty()
-                    || !self.transparent.pq_inputs().is_empty()
+            PoolType::Transparent(TransparentPool::Legacy) => {
+                !self.transparent.inputs().is_empty() || !self.transparent.outputs().is_empty()
+            }
+            PoolType::Transparent(TransparentPool::PostQuantum) => {
+                !self.transparent.pq_inputs().is_empty()
                     || !self.transparent.pq_outputs().is_empty()
             }
             PoolType::SAPLING => {
@@ -2059,9 +2062,12 @@ mod extraction_tests {
         fn pq_pool_presence_and_mixed_value_delta() {
             let mut pczt = empty();
             assert!(!pczt.has_data_in_pool(PoolType::LEGACY_TRANSPARENT));
+            assert!(!pczt.has_data_in_pool(PoolType::PQ_TRANSPARENT));
             pczt.transparent
                 .pq_inputs
                 .push(pq_input(Zatoshis::const_from_u64(11), 0));
+            assert!(pczt.has_data_in_pool(PoolType::PQ_TRANSPARENT));
+            assert!(!pczt.has_data_in_pool(PoolType::LEGACY_TRANSPARENT));
             pczt.transparent
                 .inputs
                 .push(input(Zatoshis::const_from_u64(7)));

@@ -522,7 +522,7 @@ mod tests {
             user_address: Some("recipient".into()),
             proprietary: BTreeMap::from([("output".into(), vec![4])]),
         });
-        assert!(pczt.has_data_in_pool(PoolType::LEGACY_TRANSPARENT));
+        assert!(pczt.has_data_in_pool(PoolType::PQ_TRANSPARENT));
         let (version, bytes) = pczt.clone().serialize_with_version().unwrap();
         assert_eq!(version, EncodingVersion::V3);
         // ZIP 374's field sequence encoded directly as Postcard varints,
