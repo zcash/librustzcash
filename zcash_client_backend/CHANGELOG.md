@@ -10,6 +10,9 @@ workspace.
 
 ## [Unreleased]
 
+### Added
+- `zcash_client_backend::proposal::Proposal::transparent_input_total`
+
 ## [0.26.0] - 2026-12-16
 
 ### Added
