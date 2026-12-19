@@ -430,15 +430,20 @@ where
     // account receives it at. An account with no transparent receiver has no size here. Any
     // transparent change proposed for such an account is rejected below, when the change is
     // known. An earlier rejection would hide insufficient funds and changeless transactions.
+    //
+    // A transaction that spends a post-quantum coin sends its transparent change to a
+    // post-quantum output.
+    #[cfg(feature = "transparent-inputs")]
+    let spends_pq_coin = transparent_inputs.iter().any(|input| {
+        matches!(
+            input.serialized_size(tx_version),
+            transparent::InputSize::Pq(_)
+        )
+    });
     #[cfg(feature = "transparent-inputs")]
     let transparent_change_size = wants_transparent_change
         .then(|| {
-            if transparent_inputs.iter().any(|input| {
-                matches!(
-                    input.serialized_size(tx_version),
-                    transparent::InputSize::Pq(_)
-                )
-            }) {
+            if spends_pq_coin {
                 Some(::transparent::bundle::pq::OUTPUT_BYTES)
             } else {
                 change_receivers
@@ -819,6 +824,8 @@ where
                             // reveal additional information, because transparent output values
                             // are already publicly visible.
                             vec![]
+                        } else if spends_pq_coin {
+                            vec![ChangeValue::pq_transparent(total_change)]
                         } else {
                             vec![ChangeValue::transparent(total_change)]
                         },
