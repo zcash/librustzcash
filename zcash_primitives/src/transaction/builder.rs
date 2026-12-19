@@ -1327,7 +1327,7 @@ impl<P, U> Builder<P, U> {
             return Err(Error::TargetIncompatible(
                 self.consensus_branch_id,
                 version,
-                Some(PoolType::LEGACY_TRANSPARENT),
+                Some(PoolType::ZIP273_TRANSPARENT),
             ));
         }
 
