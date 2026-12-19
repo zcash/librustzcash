@@ -453,22 +453,16 @@ pub(crate) fn complete_history_request<P: consensus::Parameters>(
 /// - `receivers`: the receivers at consecutive key indices from `start`.
 ///
 /// Outputs: `Ok(())`, or one of these errors:
-/// - [`SqliteClientError::PqReceiverGap`], if `start` lies after the first key index of the
-///   account without a stored receiver.
-/// - [`SqliteClientError::PqReceiverMismatch`], if a receiver differs from the one stored at its
-///   key index.
-/// - [`SqliteClientError::PqReceiverConflict`], if a receiver is already stored at another key
-///   index or for another account, including a receiver that `receivers` holds twice.
+/// - [`SqliteClientError::PqReceiverGap`], if `start` lies after the [`provisioned_len`] of the
+///   account, the first key index from 0 without a stored receiver.
 /// - [`SqliteClientError::AddressGeneration`] with
 ///   [`AddressGenerationError::DiversifierSpaceExhausted`], if the key indices of `receivers` run
 ///   past [`PqKeyIndex::MAX`].
-/// - The errors of [`provisioned_len`], and [`SqliteClientError::DbError`] if a statement fails.
+/// - The errors of [`provisioned_len`] and of [`store_receiver`]. A receiver that `receivers`
+///   holds twice is a [`SqliteClientError::PqReceiverConflict`].
 ///
-/// Side effects: inserts an unexposed row in [`KeyScope::PqExternal`] for each receiver at a
-/// key index without a stored receiver. After an error, some rows may remain in `conn`; the
-/// caller must roll the transaction back.
-///
-/// [ZIP 333]: https://zips.z.cash/zip-0333
+/// Side effects: those of [`store_receiver`] for each receiver. After an error, some rows may
+/// remain in `conn`; the caller must roll the transaction back.
 ///
 /// [`WalletWrite::store_pq_p2sh_receivers`]: zcash_client_backend::data_api::WalletWrite::store_pq_p2sh_receivers
 pub(crate) fn store_receivers<P: consensus::Parameters>(
@@ -491,22 +485,6 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
         });
     }
 
-    let mut stmt_stored = conn.prepare_cached(
-        "SELECT cached_pq_p2sh_receiver FROM addresses
-         WHERE account_id = :account_id AND key_scope = :key_scope AND pq_key_index = :key_index",
-    )?;
-    let mut stmt_conflict =
-        conn.prepare_cached("SELECT 1 FROM addresses WHERE cached_pq_p2sh_receiver = :receiver")?;
-    let mut stmt_insert = conn.prepare_cached(
-        "INSERT INTO addresses (
-            account_id, key_scope, diversifier_index_be, address, receiver_flags,
-            pq_key_index, cached_pq_p2sh_receiver
-         ) VALUES (
-            :account_id, :key_scope, :diversifier_index_be, :address, :receiver_flags,
-            :key_index, :receiver
-         )",
-    )?;
-
     for (offset, receiver) in receivers.iter().enumerate() {
         let key_index = u32::try_from(offset)
             .ok()
@@ -515,48 +493,101 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
             .ok_or(SqliteClientError::AddressGeneration(
                 AddressGenerationError::DiversifierSpaceExhausted,
             ))?;
-        let receiver_bytes = receiver.to_bytes();
-
-        let stored: Option<Vec<u8>> = stmt_stored
-            .query_row(
-                named_params![
-                    ":account_id": account_id.0,
-                    ":key_scope": KeyScope::PqExternal.encode(),
-                    ":key_index": key_index.to_u32(),
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match stored {
-            Some(stored) if stored == receiver_bytes => continue,
-            Some(_) => return Err(SqliteClientError::PqReceiverMismatch(key_index)),
-            None => {}
-        }
-
-        let conflict = stmt_conflict
-            .query_row(named_params![":receiver": &receiver_bytes[..]], |_| Ok(()))
-            .optional()?;
-        if conflict.is_some() {
-            return Err(SqliteClientError::PqReceiverConflict(key_index));
-        }
-
-        let address = UnifiedAddress::from_pq_p2sh_receiver(
-            #[cfg(feature = "orchard")]
-            None,
-            *receiver,
-            None,
-            None,
-        );
-        stmt_insert.execute(named_params![
-            ":account_id": account_id.0,
-            ":key_scope": KeyScope::PqExternal.encode(),
-            ":diversifier_index_be": encode_diversifier_index_be(DiversifierIndex::from(key_index.to_u32())),
-            ":address": address.encode(params),
-            ":receiver_flags": ReceiverFlags::from(&address).bits(),
-            ":key_index": key_index.to_u32(),
-            ":receiver": &receiver_bytes[..],
-        ])?;
+        store_receiver(conn, params, account_id, key_index, receiver)?;
     }
+    Ok(())
+}
+
+/// Stores a post-quantum P2SH receiver of an account at a key index.
+///
+/// The function does not require that the stored key indices of the account form a prefix.
+/// [`store_receivers`] adds that rule for the receivers of [ZIP 333].
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `conn`: the transaction that holds the write, so that a caller can make this operation
+///   atomic with others.
+/// - `params`: the network parameters used to encode the address of the receiver.
+/// - `account_id`: the account.
+/// - `key_index`: the key index of `receiver`.
+/// - `receiver`: the receiver.
+///
+/// Outputs: `Ok(())`, or one of these errors:
+/// - [`SqliteClientError::PqReceiverMismatch`], if `receiver` differs from the receiver that
+///   the account stores at `key_index`.
+/// - [`SqliteClientError::PqReceiverConflict`], if the wallet stores `receiver` at another key
+///   index or for another account.
+/// - [`SqliteClientError::DbError`], if a statement fails.
+///
+/// Side effects: inserts an unexposed row in [`KeyScope::PqExternal`] for `receiver`, unless
+/// the account stores `receiver` at `key_index` already. The function writes nothing when it
+/// returns an error.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+pub(crate) fn store_receiver<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    account_id: AccountRef,
+    key_index: PqKeyIndex,
+    receiver: &PqP2shReceiver,
+) -> Result<(), SqliteClientError> {
+    let receiver_bytes = receiver.to_bytes();
+
+    let stored: Option<Vec<u8>> = conn
+        .prepare_cached(
+            "SELECT cached_pq_p2sh_receiver FROM addresses
+             WHERE account_id = :account_id AND key_scope = :key_scope
+             AND pq_key_index = :key_index",
+        )?
+        .query_row(
+            named_params![
+                ":account_id": account_id.0,
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":key_index": key_index.to_u32(),
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match stored {
+        Some(stored) if stored == receiver_bytes => return Ok(()),
+        Some(_) => return Err(SqliteClientError::PqReceiverMismatch(key_index)),
+        None => {}
+    }
+
+    let conflict = conn
+        .prepare_cached("SELECT 1 FROM addresses WHERE cached_pq_p2sh_receiver = :receiver")?
+        .query_row(named_params![":receiver": &receiver_bytes[..]], |_| Ok(()))
+        .optional()?;
+    if conflict.is_some() {
+        return Err(SqliteClientError::PqReceiverConflict(key_index));
+    }
+
+    let address = UnifiedAddress::from_pq_p2sh_receiver(
+        #[cfg(feature = "orchard")]
+        None,
+        *receiver,
+        None,
+        None,
+    );
+    conn.prepare_cached(
+        "INSERT INTO addresses (
+            account_id, key_scope, diversifier_index_be, address, receiver_flags,
+            pq_key_index, cached_pq_p2sh_receiver
+         ) VALUES (
+            :account_id, :key_scope, :diversifier_index_be, :address, :receiver_flags,
+            :key_index, :receiver
+         )",
+    )?
+    .execute(named_params![
+        ":account_id": account_id.0,
+        ":key_scope": KeyScope::PqExternal.encode(),
+        ":diversifier_index_be": encode_diversifier_index_be(DiversifierIndex::from(key_index.to_u32())),
+        ":address": address.encode(params),
+        ":receiver_flags": ReceiverFlags::from(&address).bits(),
+        ":key_index": key_index.to_u32(),
+        ":receiver": &receiver_bytes[..],
+    ])?;
     Ok(())
 }
 
