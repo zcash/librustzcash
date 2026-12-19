@@ -344,6 +344,15 @@ impl SigningKey {
         PublicKey(self.0.public_key())
     }
 
+    /// Returns the mode that this key was generated in.
+    #[must_use]
+    pub fn mode(&self) -> KeyMode {
+        match self.0.mode() {
+            zpq_blake2_160::KeyMode::Regular => KeyMode::Regular,
+            zpq_blake2_160::KeyMode::Custody => KeyMode::HighVolume,
+        }
+    }
+
     /// Signs `signature_digest`, the signature digest of a PQ input, with
     /// [`SIGNING_CONTEXT`] as the context, as specified in [ZIP 273].
     ///
@@ -621,6 +630,7 @@ mod tests {
                     &SigningSecret::from_bytes(decode(vector.secret).try_into().unwrap()),
                     &decode(vector.pk_seed).try_into().unwrap(),
                 );
+                assert_eq!(key.mode(), vector.mode, "{}", vector.name);
                 assert_eq!(
                     key.public_key(),
                     PublicKey::from_bytes(&decode(vector.public_key)).unwrap(),
