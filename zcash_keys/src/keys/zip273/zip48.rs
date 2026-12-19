@@ -17,14 +17,15 @@ use core::fmt;
 use blake2b_simd::Params;
 use nonempty::NonEmpty;
 use transparent::bundle::pq::{
-    Commitment, Format, PqKeyIndex, Scheme,
+    Commitment, Format, PqKeyIndex, Scheme, SpendBody,
     bonsai::{KeyMode, PublicKey},
     threshold::{MAX_KEYS, MIN_KEYS, ThresholdBody},
 };
+use zcash_address::unified::Zip273Receiver;
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zip32::{AccountId, fingerprint::SeedFingerprint};
 
-use super::KeyOrigin;
+use super::{KeyOrigin, spend_body_receiver};
 
 mod encoding;
 pub use encoding::{BatchExport, ExportError, PolicyExport, PolicyMismatch};
@@ -375,6 +376,15 @@ impl WalletPolicy {
     /// defines no address there.
     pub fn commitment(&self, index: PqKeyIndex) -> Option<Commitment> {
         self.threshold_body(index).map(|body| body.commitment())
+    }
+
+    /// Returns the post-quantum P2SH receiver of the address at key index `index`, or `None`
+    /// if the policy defines no address there. The receiver is [`spend_body_receiver`] of
+    /// the [threshold body](Self::threshold_body) at `index`.
+    pub fn receiver(&self, index: PqKeyIndex) -> Option<Zip273Receiver> {
+        let threshold_body = self.threshold_body(index)?;
+        let body = SpendBody::Threshold(threshold_body);
+        Some(spend_body_receiver(&body))
     }
 
     /// Returns whether this policy has identical parameters and preserves every
@@ -730,7 +740,7 @@ mod tests {
     use nonempty::NonEmpty;
     use proptest::{collection, prelude::*};
     use transparent::bundle::pq::{
-        PqKeyIndex,
+        PqKeyIndex, SpendBody,
         bonsai::{KeyMode, PUBLIC_KEY_BYTES, PublicKey},
     };
 
@@ -739,7 +749,7 @@ mod tests {
 
     use super::{
         CosignerId, KeyBatch, KeyBatchError, MAX_COSIGNERS, MIN_COSIGNERS, PolicyError,
-        WalletPolicy,
+        WalletPolicy, spend_body_receiver,
         testing::{
             KeyLists, MAX_GENERATED_KEYS, arb_cosigner_id, arb_key_lists, arb_wallet_policy,
             key_batch,
@@ -1006,9 +1016,12 @@ mod tests {
             prop_assert_eq!(usize::try_from(count).unwrap(), exp_count);
             prop_assert_eq!(policy.threshold_body(key_index(count)), None);
             prop_assert_eq!(policy.commitment(key_index(count)), None);
+            prop_assert_eq!(policy.receiver(key_index(count)), None);
             for index in 0..count {
                 let body = policy.threshold_body(key_index(index)).unwrap();
                 prop_assert_eq!(policy.commitment(key_index(index)), Some(body.commitment()));
+                let exp_receiver = spend_body_receiver(&SpendBody::Threshold(body.clone()));
+                prop_assert_eq!(policy.receiver(key_index(index)), Some(exp_receiver));
                 prop_assert_eq!(body.required(), policy.required());
                 prop_assert!(body.has_sorted_keys());
                 let mut exp_keys = policy
