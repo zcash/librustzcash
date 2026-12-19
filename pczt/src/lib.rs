@@ -725,7 +725,7 @@ impl Pczt {
     /// it holds anything.
     pub fn has_data_in_pool(&self, pool: PoolType) -> bool {
         match pool {
-            PoolType::TRANSPARENT => {
+            PoolType::Transparent(_) => {
                 !self.transparent.inputs().is_empty()
                     || !self.transparent.outputs().is_empty()
                     || !self.transparent.pq_inputs().is_empty()
@@ -928,7 +928,7 @@ impl Pczt {
             transparent.value_balance().map_err(|error| match error {
                 // The values of the spent coins are metadata of the PCZT.
                 crate::transparent::ValueBalanceError::Input => ExtractError::InvalidPczt(
-                    ValidationError::ValueOutOfRange(PoolType::TRANSPARENT),
+                    ValidationError::ValueOutOfRange(PoolType::LEGACY_TRANSPARENT),
                 ),
                 // The output values are part of the transaction.
                 crate::transparent::ValueBalanceError::Output => {
@@ -2058,7 +2058,7 @@ mod extraction_tests {
         #[test]
         fn pq_pool_presence_and_mixed_value_delta() {
             let mut pczt = empty();
-            assert!(!pczt.has_data_in_pool(PoolType::TRANSPARENT));
+            assert!(!pczt.has_data_in_pool(PoolType::LEGACY_TRANSPARENT));
             pczt.transparent
                 .pq_inputs
                 .push(pq_input(Zatoshis::const_from_u64(11), 0));
@@ -2071,7 +2071,7 @@ mod extraction_tests {
             pczt.transparent
                 .outputs
                 .push(output(Zatoshis::const_from_u64(3)));
-            assert!(pczt.has_data_in_pool(PoolType::TRANSPARENT));
+            assert!(pczt.has_data_in_pool(PoolType::LEGACY_TRANSPARENT));
             pczt.global.fee = Some(Zatoshis::const_from_u64(2));
             let effects = pczt.into_effects().unwrap();
             let bundle = effects.transparent_bundle().unwrap();
@@ -2410,7 +2410,7 @@ mod extraction_tests {
         #[test]
         fn v7_signature_count_boundary_covers_every_pool() {
             let pools = [
-                PoolType::TRANSPARENT,
+                PoolType::LEGACY_TRANSPARENT,
                 PoolType::SAPLING,
                 PoolType::ORCHARD,
                 PoolType::IRONWOOD,
@@ -2481,7 +2481,7 @@ mod extraction_tests {
             assert!(matches!(
                 pczt.clone().into_effects(),
                 Err(ExtractError::TooManySignatureIndices {
-                    pool: PoolType::TRANSPARENT,
+                    pool: PoolType::LEGACY_TRANSPARENT,
                     ..
                 })
             ));
@@ -2619,7 +2619,7 @@ mod extraction_tests {
             assert!(matches!(
                 pczt.clone().into_effects(),
                 Err(ExtractError::InvalidPczt(
-                    crate::ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
+                    crate::ValidationError::ValueOutOfRange(PoolType::LEGACY_TRANSPARENT)
                 ))
             ));
             // These intermediate v5/v6 effects need not have a valid aggregate balance.
@@ -2722,7 +2722,7 @@ mod extraction_tests {
                     matches!(
                         error,
                         crate::roles::tx_extractor::Error::Extract(ExtractError::InvalidPczt(
-                            crate::ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
+                            crate::ValidationError::ValueOutOfRange(PoolType::LEGACY_TRANSPARENT)
                         ))
                     ),
                     "{error:?}"
@@ -2746,7 +2746,7 @@ mod extraction_tests {
                     matches!(
                         error,
                         crate::roles::tx_extractor::Error::Extract(ExtractError::InvalidPczt(
-                            crate::ValidationError::ValueOutOfRange(PoolType::TRANSPARENT)
+                            crate::ValidationError::ValueOutOfRange(PoolType::LEGACY_TRANSPARENT)
                         ))
                     ),
                     "{error:?}"

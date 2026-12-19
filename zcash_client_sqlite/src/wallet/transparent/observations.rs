@@ -3911,7 +3911,7 @@ pub(crate) mod tests {
                  WHERE output_pool != :transparent
                  AND transaction_id = (SELECT id_tx FROM transactions WHERE txid = :txid)",
                 named_params! {
-                    ":transparent": pool_code(PoolType::TRANSPARENT),
+                    ":transparent": pool_code(PoolType::LEGACY_TRANSPARENT),
                     ":txid": spend_txid.as_ref(),
                 },
             )

@@ -1780,7 +1780,7 @@ pub fn send_max_spendable_to_transparent<T: ShieldedPoolTester>(
     assert_eq!(steps[0].balance().proposed_change(), []);
     assert_eq!(
         steps[0].payment_pools(),
-        &std::collections::BTreeMap::from([(0, PoolType::TRANSPARENT)])
+        &std::collections::BTreeMap::from([(0, PoolType::LEGACY_TRANSPARENT)])
     );
     assert_matches!(
         steps[0].transaction_request().payments().get(&0),
@@ -6477,7 +6477,7 @@ pub fn shield_transparent_to_pool_checks_everything_against_spent_inputs<
             .outpoint();
         let locked = crate::wallet::OutputRef::new(
             TxId::from_bytes(*outpoint_b.hash()),
-            PoolType::TRANSPARENT,
+            PoolType::LEGACY_TRANSPARENT,
             outpoint_b.n(),
         );
         crate::data_api::OutputLockStore::lock_outputs(

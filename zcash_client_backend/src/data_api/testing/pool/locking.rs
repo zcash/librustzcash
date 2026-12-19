@@ -1148,7 +1148,7 @@ where
     let target_height = TargetHeight::from(height + 1);
     let output_ref = OutputRef::new(
         TxId::from_bytes(*outpoint.hash()),
-        PoolType::TRANSPARENT,
+        PoolType::LEGACY_TRANSPARENT,
         outpoint.n(),
     );
 

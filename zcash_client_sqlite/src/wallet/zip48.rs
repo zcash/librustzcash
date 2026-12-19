@@ -1638,7 +1638,7 @@ pub(crate) mod tests {
                 TransparentChangePolicy::TransparentChangeAllowed
             ),
             Err(Error::Change(ChangeError::UnsupportedChangePool(
-                PoolType::TRANSPARENT
+                PoolType::LEGACY_TRANSPARENT
             )))
         );
     }
@@ -1682,7 +1682,7 @@ pub(crate) mod tests {
         assert_eq!(step.payment_pools().len(), 2);
         assert_matches!(
             step.balance().proposed_change(),
-            [change] if change.output_pool() == PoolType::TRANSPARENT && !change.is_ephemeral()
+            [change] if change.output_pool() == PoolType::LEGACY_TRANSPARENT && !change.is_ephemeral()
         );
     }
 
@@ -1956,7 +1956,7 @@ pub(crate) mod tests {
     fn change_value(proposal: &Proposal<StandardFeeRule, ReceivedNoteId>) -> Zatoshis {
         assert_matches!(
             proposal.steps().first().balance().proposed_change(),
-            [change] if change.output_pool() == PoolType::TRANSPARENT => change.value()
+            [change] if change.output_pool() == PoolType::LEGACY_TRANSPARENT => change.value()
         )
     }
 
@@ -2721,7 +2721,7 @@ pub(crate) mod tests {
                 &proposal,
                 None,
             ),
-            Err(Error::KeyNotAvailable(PoolType::TRANSPARENT))
+            Err(Error::KeyNotAvailable(PoolType::LEGACY_TRANSPARENT))
         );
     }
 
