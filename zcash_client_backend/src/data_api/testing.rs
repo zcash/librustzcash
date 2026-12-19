@@ -1981,6 +1981,36 @@ pub trait DataStoreFactory {
     ) -> Result<Self::DataStore, Self::Error>;
 }
 
+/// [`TestBuilder::DEFAULT_NETWORK`] with every upgrade from NU6 through NU6.3 (Ironwood) also
+/// activated at its Sapling activation height.
+pub fn ironwood_active_network() -> LocalNetwork {
+    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, activation)
+        .expect("the activation heights are in activation order")
+}
+
+/// A network with the Overwinter and Sapling heights of [`TestBuilder::DEFAULT_NETWORK`], on
+/// which every later upgrade through NU8 activates the block after Sapling, so that a wallet
+/// with a Sapling note can pay a post-quantum P2SH receiver in a version 7 transaction.
+pub fn nu8_after_sapling_network() -> LocalNetwork {
+    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let overwinter = default_network
+        .activation_height(NetworkUpgrade::Overwinter)
+        .expect("the default test network activates Overwinter");
+    let sapling = default_network
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, overwinter),
+        (NetworkUpgrade::Sapling, sapling),
+        (NetworkUpgrade::Nu8, sapling + 1),
+    ])
+    .expect("the activation heights are in activation order")
+}
+
 /// A [`TestState`] builder, that configures the environment for a test.
 pub struct TestBuilder<Cache, DataStoreFactory> {
     rng: ChaChaRng,

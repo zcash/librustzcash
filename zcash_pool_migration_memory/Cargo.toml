@@ -31,7 +31,7 @@ rand_chacha = { workspace = true, optional = true }
 rand_core = { workspace = true, optional = true }
 incrementalmerkletree = { workspace = true, optional = true }
 # `local-consensus` exposes `LocalNetwork`, used to build regtest params with NU6.3 active.
-zcash_protocol = { workspace = true, optional = true, features = ["local-consensus"] }
+zcash_protocol = { workspace = true, optional = true, features = ["local-consensus", "test-dependencies"] }
 
 [features]
 default = ["orchard"]

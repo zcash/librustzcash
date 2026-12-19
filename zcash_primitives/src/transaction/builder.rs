@@ -2995,7 +2995,7 @@ mod nutachyon_tests {
         value::Zatoshis,
     };
 
-    use super::{TxVersion, tests::nu8_test_network};
+    use super::{TxVersion, tests::nu7_and_nu8_at_11_network};
 
     #[cfg(feature = "circuits")]
     use {
@@ -3011,7 +3011,7 @@ mod nutachyon_tests {
     };
 
     fn nutachyon_test_network() -> (LocalNetwork, BlockHeight) {
-        let nu8_network = nu8_test_network();
+        let nu8_network = nu7_and_nu8_at_11_network();
         let activation = nu8_network
             .activation_height(NetworkUpgrade::Nu8)
             .expect("the NU8 test network activates NU8")
@@ -3095,6 +3095,7 @@ mod tests {
     // Fixtures are pre-Revision-2 (no NU7 activation), where the fee is the 5000-zatoshi constant.
     #![allow(deprecated)]
 
+    use zcash_protocol::local_consensus::testing::one_per_height_through_nu6_3;
     use {
         super::{BuildConfig, BundlePadding},
         zcash_protocol::consensus::{BlockHeight, NetworkUpgrade},
@@ -3113,7 +3114,7 @@ mod tests {
     #[cfg(all(not(feature = "circuits"), feature = "non-standard-fees"))]
     #[test]
     fn pczt_construction_without_circuits() {
-        let params = nu6_3_test_network();
+        let params = one_per_height_through_nu6_3();
         let target_height = params.activation_height(NetworkUpgrade::Nu6_3).unwrap();
         let fee_rule = fixed::FeeRule::non_standard(Zatoshis::ZERO);
         let ordinary = Builder::new(params, target_height, standard_build_config())
@@ -3136,7 +3137,7 @@ mod tests {
     #[cfg(all(not(feature = "circuits"), feature = "non-standard-fees"))]
     #[test]
     fn v7_pczt_expiry_height_without_circuits() {
-        let params = nu8_test_network();
+        let params = nu7_and_nu8_at_11_network();
         let target_height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         let invalid = BlockHeight::from_u32(crate::transaction::zip248::MAX_EXPIRY_HEIGHT + 1);
         let mut builder = Builder::new(params, target_height, standard_build_config());
@@ -3195,7 +3196,7 @@ mod tests {
     #[test]
     #[cfg(all(feature = "transparent-inputs", feature = "circuits"))]
     fn builder_fees_account_for_v7_legacy_authorizations_at_nu8() {
-        let params = nu8_test_network();
+        let params = nu7_and_nu8_at_11_network();
         let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         let mut builder = Builder::new(params, height, standard_build_config());
         let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
@@ -3246,38 +3247,11 @@ mod tests {
         zcash_protocol::constants::MAX_BLOCK_BYTES,
     };
 
-    pub(super) fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        zcash_protocol::local_consensus::LocalNetwork::new(&[
-            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-            (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-            (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-            (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-            (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-            (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-            (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
-        ])
-        .expect("the activation heights are in activation order")
-    }
-
     #[cfg(feature = "circuits")]
-    fn nu7_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        zcash_protocol::local_consensus::LocalNetwork::new(&[
-            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-            (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-            (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-            (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-            (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-            (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-            (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
-            (NetworkUpgrade::Nu7, BlockHeight::from_u32(11)),
-        ])
-        .expect("the activation heights are in activation order")
+    fn nu7_at_11_network() -> zcash_protocol::local_consensus::LocalNetwork {
+        one_per_height_through_nu6_3()
+            .activating_through(NetworkUpgrade::Nu7, BlockHeight::from_u32(11))
+            .expect("NU7 activates after NU6.3")
     }
 
     pub(super) fn standard_build_config() -> BuildConfig {
@@ -3293,7 +3267,7 @@ mod tests {
     #[test]
     #[cfg(feature = "circuits")]
     fn default_expiry_delta_increases_at_nu7_activation() {
-        let params = nu7_test_network();
+        let params = nu7_at_11_network();
         let nu7_activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
         let last_pre_nu7_height = nu7_activation - 1;
 
@@ -3313,7 +3287,7 @@ mod tests {
     #[test]
     #[cfg(feature = "circuits")]
     fn deferred_pczt_builder_default_expiry_delta_increases_at_nu7_activation() {
-        let params = nu7_test_network();
+        let params = nu7_at_11_network();
         let nu7_activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
         let last_pre_nu7_height = nu7_activation - 1;
 
@@ -3345,7 +3319,7 @@ mod tests {
     #[test]
     #[cfg(feature = "circuits")]
     fn coinbase_expiry_height_ignores_nu7_default_expiry_delta() {
-        let params = nu7_test_network();
+        let params = nu7_at_11_network();
         let nu7_activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
 
         let builder = Builder::new(
@@ -3371,7 +3345,7 @@ mod tests {
     /// Returns a standard builder at NU7 activation with no shielded components.
     #[cfg(feature = "circuits")]
     fn unshielded_test_builder() -> Builder<zcash_protocol::local_consensus::LocalNetwork, ()> {
-        let params = nu7_test_network();
+        let params = nu7_at_11_network();
         let nu7_activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
         Builder::new(params, nu7_activation, standard_build_config())
     }
@@ -3430,7 +3404,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn nu6_3_standard_builder_uses_v6_orchard_protocol() {
         let builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             zcash_protocol::consensus::BlockHeight::from_u32(10),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -3452,7 +3426,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn nu6_3_standard_builder_preserves_branch_orchard_protocol_for_explicit_v5() {
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             zcash_protocol::consensus::BlockHeight::from_u32(10),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -3477,7 +3451,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn nu6_3_coinbase_builder_does_not_expose_orchard() {
         let builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             zcash_protocol::consensus::BlockHeight::from_u32(10),
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3489,7 +3463,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn nu7_coinbase_builder_does_not_expose_orchard() {
         let builder = Builder::new(
-            nu7_test_network(),
+            nu7_at_11_network(),
             zcash_protocol::consensus::BlockHeight::from_u32(11),
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3502,7 +3476,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn legacy_coinbase_config_rejects_v7_at_propose_version() {
         let mut builder = Builder::new(
-            nu8_test_network(),
+            nu7_and_nu8_at_11_network(),
             BlockHeight::from_u32(11),
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3521,7 +3495,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn legacy_coinbase_config_rejects_v7_at_build() {
         let mut builder = Builder::new(
-            nu8_test_network(),
+            nu7_and_nu8_at_11_network(),
             BlockHeight::from_u32(11),
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3554,7 +3528,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn legacy_coinbase_config_rejects_v7_at_build_for_pczt() {
         let mut builder = Builder::new(
-            nu8_test_network(),
+            nu7_and_nu8_at_11_network(),
             BlockHeight::from_u32(11),
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3580,7 +3554,7 @@ mod tests {
     fn v6_coinbase_still_builds() {
         let target_height = BlockHeight::from_u32(10);
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             target_height,
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3604,7 +3578,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn nu6_3_coinbase_builder_uses_ironwood_not_orchard() {
         let builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             zcash_protocol::consensus::BlockHeight::from_u32(10),
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3627,7 +3601,7 @@ mod tests {
         )
         .address_at(0u32, orchard::keys::Scope::External);
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             10u32.into(),
             BuildConfig::Coinbase { miner_data: None },
         );
@@ -3669,7 +3643,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn build_for_pczt_rejects_nonzero_zip233_amount() {
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             10u32.into(),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -3708,7 +3682,7 @@ mod tests {
     #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]
     fn build_for_pczt_preserves_explicit_v6_without_ironwood() {
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             10u32.into(),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -3757,7 +3731,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn build_for_pczt_accepts_v6_when_ironwood_is_used() {
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             10u32.into(),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -3793,7 +3767,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn build_for_pczt_rejects_explicit_v5_when_ironwood_is_used() {
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             10u32.into(),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -3884,7 +3858,7 @@ mod tests {
     #[cfg(feature = "circuits")]
     fn add_ironwood_spend_rejects_v2_note_version() {
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             10u32.into(),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -4022,7 +3996,7 @@ mod tests {
     fn orchard_protocol_padding_is_per_pool() {
         let bundle_types = |orchard_padding, ironwood_padding| {
             let builder = Builder::new(
-                nu6_3_test_network(),
+                one_per_height_through_nu6_3(),
                 zcash_protocol::consensus::BlockHeight::from_u32(10),
                 BuildConfig::Standard {
                     sapling_anchor: None,
@@ -4056,19 +4030,19 @@ mod tests {
 
     /// A network on which NU7 and NU8 both activate at height 11, so that no height is in the
     /// NU7 consensus branch.
-    pub(super) fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        nu6_3_test_network()
+    pub(super) fn nu7_and_nu8_at_11_network() -> zcash_protocol::local_consensus::LocalNetwork {
+        one_per_height_through_nu6_3()
             .activating_through(NetworkUpgrade::Nu8, BlockHeight::from_u32(11))
             .expect("NU8 activates after NU6.3")
     }
 
     /// The ZIP 317 fee of a transaction of `logical_actions` logical actions that targets a
-    /// height from NU8 activation on [`nu8_test_network`]. NU7 is active at those heights, so
+    /// height from NU8 activation on [`nu7_and_nu8_at_11_network`]. NU7 is active at those heights, so
     /// the Revision 2 marginal fee applies. `logical_actions` must be at least
     /// [`GRACE_ACTIONS`](crate::transaction::fees::zip317::GRACE_ACTIONS).
     #[cfg(feature = "circuits")]
     fn nu8_fee(logical_actions: usize) -> Zatoshis {
-        let params = nu8_test_network();
+        let params = nu7_and_nu8_at_11_network();
         let nu8 = params
             .activation_height(NetworkUpgrade::Nu8)
             .expect("the NU8 test network activates NU8");
@@ -4079,7 +4053,7 @@ mod tests {
     #[test]
     #[cfg(feature = "circuits")]
     fn v7_builder_availability_uses_target_height_not_expiry() {
-        let params = nu8_test_network();
+        let params = nu7_and_nu8_at_11_network();
         let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         for expiry in [0, 10_000].map(BlockHeight::from_u32) {
             let mut before = Builder::new(params, activation - 1, standard_build_config())
@@ -4109,7 +4083,7 @@ mod tests {
     #[test]
     #[cfg(feature = "circuits")]
     fn sapling_pool_deposit_is_refused_from_nu8() {
-        let params = nu8_test_network();
+        let params = nu7_and_nu8_at_11_network();
         let activation = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         let recipient = ExtendedSpendingKey::master(&[1; 32])
             .unwrap()
@@ -4189,7 +4163,7 @@ mod tests {
             );
 
             let mut builder = Builder::new(
-                nu8_test_network(),
+                nu7_and_nu8_at_11_network(),
                 BlockHeight::from_u32(11),
                 BuildConfig::Standard {
                     sapling_anchor: None,
@@ -4236,7 +4210,7 @@ mod tests {
             .add_key(secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap());
         let recipient = TransparentAddress::from_pubkey(&pubkey);
         let fixture = |expiry_height| {
-            let params = nu8_test_network();
+            let params = nu7_and_nu8_at_11_network();
             let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
             let mut builder = Builder::new(params, height, standard_build_config());
             builder
@@ -4304,7 +4278,7 @@ mod tests {
         let pubkey = keys
             .add_key(secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap());
         let recipient = TransparentAddress::from_pubkey(&pubkey);
-        let params = nu8_test_network();
+        let params = nu7_and_nu8_at_11_network();
         let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         let mut builder = Builder::new(params, height, standard_build_config());
         builder
@@ -4351,7 +4325,7 @@ mod tests {
         let key = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
         let pubkey = key.public_key();
         let recipient = TransparentAddress::from_pubkey(&pubkey);
-        let params = nu8_test_network();
+        let params = nu7_and_nu8_at_11_network();
         let height = params.activation_height(NetworkUpgrade::Nu8).unwrap();
         let mut builder = Builder::new(params, height, standard_build_config());
         builder
@@ -4404,7 +4378,7 @@ mod tests {
         );
 
         let mut builder = Builder::new(
-            nu8_test_network(),
+            nu7_and_nu8_at_11_network(),
             BlockHeight::from_u32(11),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -4469,7 +4443,7 @@ mod tests {
         let orchard_anchor = merkle_path.root(note.commitment().into());
 
         let mut builder = Builder::new(
-            nu8_test_network(),
+            nu7_and_nu8_at_11_network(),
             BlockHeight::from_u32(11),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -4622,7 +4596,7 @@ mod tests {
             .collect::<Vec<_>>();
 
         let mut builder = Builder::new(
-            nu8_test_network(),
+            nu7_and_nu8_at_11_network(),
             tx_height,
             BuildConfig::Standard {
                 sapling_anchor: Some(witness1.root().into()),
@@ -4790,7 +4764,7 @@ mod tests {
         let orchard_anchor = merkle_path.root(note.commitment().into());
 
         let mut builder = Builder::new(
-            nu6_3_test_network(),
+            one_per_height_through_nu6_3(),
             zcash_protocol::consensus::BlockHeight::from_u32(10),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -5214,7 +5188,7 @@ mod tests {
                 ironwood_padding: BundlePadding::DEFAULT,
             };
             let mut builder =
-                Builder::new(nu7_test_network(), BlockHeight::from_u32(11), build_config);
+                Builder::new(nu7_at_11_network(), BlockHeight::from_u32(11), build_config);
             builder.set_zip233_amount(Zatoshis::const_from_u64(50000));
 
             assert_matches!(
@@ -5286,7 +5260,7 @@ mod tests {
                 ironwood_padding: BundlePadding::DEFAULT,
             };
             let mut builder =
-                Builder::new(nu7_test_network(), BlockHeight::from_u32(11), build_config);
+                Builder::new(nu7_at_11_network(), BlockHeight::from_u32(11), build_config);
             builder
                 .add_sapling_spend::<Infallible>(
                     dfvk.fvk().clone(),
@@ -5394,7 +5368,7 @@ mod tests {
                 ironwood_padding: BundlePadding::DEFAULT,
             };
             let mut builder =
-                Builder::new(nu7_test_network(), BlockHeight::from_u32(11), build_config);
+                Builder::new(nu7_at_11_network(), BlockHeight::from_u32(11), build_config);
             builder
                 .add_sapling_spend::<Infallible>(
                     dfvk.fvk().clone(),

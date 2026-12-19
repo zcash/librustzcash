@@ -605,7 +605,7 @@ mod tests {
         const TEST_OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
 
         /// A regtest network with NU8 active from height 1 and no later upgrades.
-        fn nu8_test_network() -> LocalNetwork {
+        fn nu8_from_height_1_network() -> LocalNetwork {
             let network = LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
                 .expect("a single step is in activation order");
             assert_eq!(BranchId::for_height(&network, TEST_HEIGHT), BranchId::Nu8);
@@ -763,7 +763,7 @@ mod tests {
             let height = TEST_HEIGHT;
             let bytes = block_bytes(&[v7_coinbase(height)]);
 
-            let block = Block::read(&bytes[..], &nu8_test_network()).unwrap();
+            let block = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap();
             assert_eq!(block.claimed_height(), height);
             assert!(block.vtx().first().coinbase_bundle().is_some());
 
@@ -779,7 +779,7 @@ mod tests {
             let tx = transparent_transaction(TxVersion::V7, vec![spending_input(OutPoint::fake())]);
             let bytes = block_bytes(&[tx]);
 
-            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
             assert!(alloc::format!("{error}").contains("not coinbase"));
         }
 
@@ -787,7 +787,7 @@ mod tests {
         fn later_v7_coinbase_is_rejected() {
             for first in [v7_coinbase(TEST_HEIGHT), legacy_coinbase()] {
                 let bytes = block_bytes(&[first, v7_coinbase(TEST_HEIGHT)]);
-                let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+                let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
                 assert!(
                     alloc::format!("{error}").contains("non-first tx of block has coinbase bundle")
                 );
@@ -809,7 +809,7 @@ mod tests {
                 ),
             ] {
                 let bytes = block_bytes(&[v7_coinbase(TEST_HEIGHT), later]);
-                let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+                let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
                 assert!(
                     alloc::format!("{error}")
                         .contains("non-coinbase tx has null transparent input")
@@ -823,7 +823,7 @@ mod tests {
                 TEST_HEIGHT,
                 vec![spending_input(OutPoint::NULL)],
             )]);
-            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
             assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
         }
 
@@ -839,7 +839,7 @@ mod tests {
                     ],
                 ),
             ]);
-            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
             assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
         }
 
@@ -851,7 +851,7 @@ mod tests {
                     transparent_transaction(TxVersion::V5, vec![spending_input(OutPoint::fake())]),
                     transparent_transaction(TxVersion::V7, vec![spending_input(OutPoint::fake())]),
                 ]);
-                let block = Block::read(&bytes[..], &nu8_test_network()).unwrap();
+                let block = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap();
                 assert_eq!(block.claimed_height(), TEST_HEIGHT);
                 assert_eq!(block.vtx().len(), 3);
                 let mut reencoded = Vec::new();
@@ -867,7 +867,7 @@ mod tests {
                     version,
                     vec![spending_input(OutPoint::fake())],
                 )]);
-                let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+                let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
                 assert!(alloc::format!("{error}").contains("first tx of block is not coinbase"));
             }
 
@@ -876,14 +876,14 @@ mod tests {
                 TxVersion::V7,
                 vec![spending_input(OutPoint::NULL)],
             )]);
-            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
             assert!(alloc::format!("{error}").contains("first tx of block is not coinbase"));
         }
 
         #[test]
         fn empty_block_is_rejected() {
             let bytes = block_bytes(&[]);
-            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            let error = Block::read(&bytes[..], &nu8_from_height_1_network()).unwrap_err();
             assert!(alloc::format!("{error}").contains("block has no coinbase tx"));
         }
     }

@@ -19,12 +19,12 @@ use zcash_primitives::{block::BlockHash, transaction::TxVersion};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
-    local_consensus::LocalNetwork,
     value::Zatoshis,
 };
 use zip321::{Payment, TransactionRequest};
 
 use super::{
+    super::nu8_after_sapling_network,
     ShieldedPoolTester,
     dsl::{TestDsl, TestScenario},
 };
@@ -74,25 +74,6 @@ fn pq_only_address_for<P: Parameters>(params: &P, receiver: PqP2shReceiver) -> Z
     ZcashAddress::try_from_encoded(&recipient.encode(&params.network_type())).unwrap()
 }
 
-/// A network on which every network upgrade through NU8 activates the block after Sapling,
-/// so that a wallet with a Sapling note can pay a post-quantum P2SH receiver in a version 7
-/// transaction.
-fn nu8_network() -> LocalNetwork {
-    let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
-    let overwinter = default_network
-        .activation_height(NetworkUpgrade::Overwinter)
-        .expect("the default test network activates Overwinter");
-    let sapling = default_network
-        .activation_height(NetworkUpgrade::Sapling)
-        .expect("the default test network activates Sapling");
-    LocalNetwork::new(&[
-        (NetworkUpgrade::Overwinter, overwinter),
-        (NetworkUpgrade::Sapling, sapling),
-        (NetworkUpgrade::Nu8, sapling + 1),
-    ])
-    .expect("the activation heights are in activation order")
-}
-
 type PqTestState<Dsf, C> = TestDsl<TestScenario<SaplingPoolTester, C, Dsf>>;
 type PqProposal<Dsf> =
     Proposal<StandardFeeRule, <<Dsf as DataStoreFactory>::DataStore as InputSource>::NoteRef>;
@@ -100,13 +81,13 @@ type PqProposal<Dsf> =
 /// The value of the Sapling note that funds the wallets of these tests.
 const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(60000);
 
-/// Returns a wallet on [`nu8_network`] with a Sapling note of [`NOTE_VALUE`].
+/// Returns a wallet on [`nu8_after_sapling_network`] with a Sapling note of [`NOTE_VALUE`].
 fn nu8_wallet<Dsf: DataStoreFactory, C: TestCache>(dsf: Dsf, cache: C) -> PqTestState<Dsf, C> {
     let mut st = TestDsl::from(
         TestBuilder::new()
             .with_data_store_factory(dsf)
             .with_block_cache(cache)
-            .with_network(nu8_network())
+            .with_network(nu8_after_sapling_network())
             .with_initial_chain_state(|_, network| {
                 // Sapling PCZTs require ZIP 212 to be enforced.
                 let canopy = network.activation_height(NetworkUpgrade::Canopy).unwrap();

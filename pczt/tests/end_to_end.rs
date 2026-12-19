@@ -1,4 +1,6 @@
 use std::{convert::Infallible, num::NonZeroU8, sync::OnceLock};
+use zcash_protocol::local_consensus::testing::one_per_height_through_nu6_2;
+use zcash_protocol::local_consensus::testing::one_per_height_through_nu6_3;
 
 use ::transparent::{
     address::{Script, TransparentAddress},
@@ -159,7 +161,7 @@ fn assert_external_orchard_signature_round_trip(
 
 #[test]
 fn transparent_to_orchard() {
-    let params = pre_nu6_3_test_network();
+    let params = one_per_height_through_nu6_2();
     let rng = UnwrapErr(SysRng);
 
     // Create a transparent account to send funds from.
@@ -354,7 +356,7 @@ fn transparent_to_orchard() {
 
 #[test]
 fn transparent_p2sh_multisig_to_orchard() {
-    let params = pre_nu6_3_test_network();
+    let params = one_per_height_through_nu6_2();
     let rng = UnwrapErr(SysRng);
 
     // Construct a 2-of-3 ZIP 48 P2SH account.
@@ -587,7 +589,7 @@ fn v7_extractor_rejects_oversized_import() {
         .collect();
     let pczt = Creator::build_from_parts(
         zcash_primitives::transaction::builder::PcztParts::from_parts(
-            nu8_test_network(),
+            nu7_at_11_nu8_at_12_network(),
             zcash_primitives::transaction::TxVersion::V7,
             zcash_protocol::consensus::BranchId::Nu8,
             0,
@@ -630,7 +632,7 @@ fn v7_extractor_rejects_oversized_import() {
 
 #[test]
 fn v7_transparent_p2sh_multisig_to_ironwood() {
-    let params = nu8_test_network();
+    let params = nu7_at_11_nu8_at_12_network();
     let rng = UnwrapErr(SysRng);
 
     // Construct a 2-of-3 ZIP 48 P2SH account.
@@ -886,7 +888,7 @@ fn v7_mixed_input_lock_time_uses_both_lists() {
 
 #[test]
 fn v7_pq_spend_to_pq_output_verifies_after_extraction() {
-    let params = nu8_test_network();
+    let params = nu7_at_11_nu8_at_12_network();
     let account_sk =
         |i| zip48::AccountPrivKey::from_seed(&params, &[i; 32], zip32::AccountId::ZERO).unwrap();
     let account_sks = [account_sk(1), account_sk(2), account_sk(3)];
@@ -1159,7 +1161,7 @@ impl PqSigner for OneKeyPqSigner {
 /// copies of the PCZT, and the combined PCZT finalizes into a spend that verifies.
 #[test]
 fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
-    let params = nu8_test_network();
+    let params = nu7_at_11_nu8_at_12_network();
     let member = |id: u8| {
         let key = SigningKey::from_seed(
             KeyMode::Regular,
@@ -1314,7 +1316,7 @@ fn v7_threshold_pq_spend_signed_by_two_members_verifies_after_extraction() {
 #[test]
 #[cfg(feature = "zip-48")]
 fn v7_pq_policy_spend_checked_and_signed_by_each_cosigner_finalizes() {
-    let params = nu8_test_network();
+    let params = nu7_at_11_nu8_at_12_network();
     let network = params.network_type();
     let cosigner = |id: u8| {
         let key = SigningKey::from_seed(
@@ -1498,7 +1500,7 @@ fn sapling_to_orchard() {
 
     // Build the Orchard bundle we'll be using.
     let mut builder = Builder::new(
-        pre_nu6_3_test_network(),
+        one_per_height_through_nu6_2(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: Some(anchor),
@@ -1668,7 +1670,7 @@ fn orchard_to_orchard() {
 
     // Build the Orchard bundle we'll be using.
     let mut builder = Builder::new(
-        pre_nu6_3_test_network(),
+        one_per_height_through_nu6_2(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -1891,7 +1893,7 @@ fn orchard_low_level_signer_uses_preverified_signing_parse() {
 
     // Build the Orchard bundle we'll be using.
     let mut builder = Builder::new(
-        pre_nu6_3_test_network(),
+        one_per_height_through_nu6_2(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -2078,8 +2080,12 @@ fn pczt_with_anchor(pool: ShieldedPool) -> Pczt {
         .unwrap();
     }
 
-    let transparent_account_sk =
-        AccountPrivKey::from_seed(&nu6_3_test_network(), &[1; 32], zip32::AccountId::ZERO).unwrap();
+    let transparent_account_sk = AccountPrivKey::from_seed(
+        &one_per_height_through_nu6_3(),
+        &[1; 32],
+        zip32::AccountId::ZERO,
+    )
+    .unwrap();
     let (transparent_addr, address_index) = transparent_account_sk
         .to_account_pubkey()
         .derive_external_ivk()
@@ -2096,7 +2102,7 @@ fn pczt_with_anchor(pool: ShieldedPool) -> Pczt {
     let recipient = orchard_fvk.address_at(0u32, orchard::keys::Scope::External);
 
     let mut builder = Builder::new(
-        nu6_3_test_network(),
+        one_per_height_through_nu6_3(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -2302,7 +2308,7 @@ fn redacted_sapling_anchor_can_be_restored_after_signing() {
     };
 
     let mut builder = Builder::new(
-        nu6_3_test_network(),
+        one_per_height_through_nu6_3(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: Some(anchor),
@@ -2554,7 +2560,7 @@ fn wallet_can_set_sapling_witness_after_signing() {
 
     // Build the Sapling transaction that a wallet will sign before proof creation.
     let mut builder = Builder::new(
-        pre_nu6_3_test_network(),
+        one_per_height_through_nu6_2(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: Some(anchor),
@@ -2667,45 +2673,10 @@ fn wallet_can_set_sapling_witness_after_signing() {
     check_round_trip(&proved);
 }
 
-/// A regtest network on which NU6.2 is the most recent network upgrade, for exercising
-/// pre-Ironwood (V5 transaction) flows independently of the mainnet NU6.3 activation
-/// height.
-fn pre_nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    zcash_protocol::local_consensus::LocalNetwork::new(&[
-        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-    ])
-    .expect("the activation heights are in activation order")
-}
-
-/// A regtest network with NU6.3 activated, for exercising the Ironwood pool.
-fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    zcash_protocol::local_consensus::LocalNetwork::new(&[
-        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-        (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
-    ])
-    .expect("the activation heights are in activation order")
-}
-
 /// A regtest network with NU7 activated at height 11 and NU8 at height 12,
 /// for exercising v7 transactions.
-fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    nu6_3_test_network()
+fn nu7_at_11_nu8_at_12_network() -> zcash_protocol::local_consensus::LocalNetwork {
+    one_per_height_through_nu6_3()
         .activating_through(NetworkUpgrade::Nu7, BlockHeight::from_u32(11))
         .and_then(|network| {
             network.activating_through(NetworkUpgrade::Nu8, BlockHeight::from_u32(12))
@@ -2719,7 +2690,7 @@ fn v7_zip233_only_output_can_be_finalized_signed_and_extracted() {
     let address = TransparentAddress::from_pubkey(&sk.public_key());
     let value = Zatoshis::const_from_u64(1_000_000);
     let mut builder = Builder::new(
-        nu8_test_network(),
+        nu7_at_11_nu8_at_12_network(),
         BlockHeight::from_u32(100),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -2862,7 +2833,7 @@ fn assert_shielded_sighash_is_txid(pczt: Pczt) {
 #[test]
 fn v6_ironwood_pczt_signs_over_its_txid() {
     assert_shielded_sighash_is_txid(orchard_to_ironwood_pczt(
-        nu6_3_test_network(),
+        one_per_height_through_nu6_3(),
         BlockHeight::from_u32(10),
     ));
 }
@@ -2921,7 +2892,7 @@ fn v7_pczt_signs_each_action_and_binding_over_its_own_digest() {
     };
 
     let mut builder = Builder::new(
-        nu8_test_network(),
+        nu7_at_11_nu8_at_12_network(),
         BlockHeight::from_u32(12),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -3157,7 +3128,7 @@ fn redacted_orchard_anchor_can_be_restored_after_signing() {
     };
 
     let mut builder = Builder::new(
-        nu6_3_test_network(),
+        one_per_height_through_nu6_3(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -3346,7 +3317,7 @@ fn wallet_can_set_orchard_witness_after_signing() {
 
     // Build the Orchard transaction that a wallet will sign before proof creation.
     let mut builder = Builder::new(
-        pre_nu6_3_test_network(),
+        one_per_height_through_nu6_2(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -3535,7 +3506,7 @@ fn wallet_can_set_ironwood_witness_after_signing() {
 
     // Build the Ironwood transaction that a wallet will sign before proof creation.
     let mut builder = Builder::new(
-        nu6_3_test_network(),
+        one_per_height_through_nu6_3(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -3728,7 +3699,7 @@ fn ironwood_low_level_signer_uses_preverified_signing_parse() {
 
     // Build the Ironwood bundle we'll be using.
     let mut builder = Builder::new(
-        nu6_3_test_network(),
+        one_per_height_through_nu6_3(),
         10_000_000.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
@@ -3977,14 +3948,14 @@ fn redacted_anchor_is_not_resolved() {
 
 #[test]
 fn builder_can_defer_anchors_until_proving() {
-    check_deferred_anchor_workflow(nu6_3_test_network());
+    check_deferred_anchor_workflow(one_per_height_through_nu6_3());
 }
 
 #[test]
 #[cfg(zcash_unstable = "nutachyon")]
 fn v7_builder_preserves_explicit_fee_with_deferred_anchors() {
     let tx = check_deferred_anchor_workflow(
-        nu8_test_network()
+        nu7_at_11_nu8_at_12_network()
             .activating_through(NetworkUpgrade::NuTachyon, BlockHeight::from_u32(13))
             .expect("NuTachyon activates after NU8"),
     );
@@ -4198,7 +4169,7 @@ fn deferred_anchors_require_v6() {
     // shielded anchors, so anchor deferral is refused at construction.
     assert!(matches!(
         DeferredPcztBuilder::new::<zip317::FeeRule>(
-            pre_nu6_3_test_network(),
+            one_per_height_through_nu6_2(),
             10_000_000.into(),
             BundlePadding::DEFAULT,
             BundlePadding::DEFAULT,
@@ -4290,7 +4261,7 @@ fn v7_sapling_spends_use_per_index_sighashes() {
     };
 
     let mut builder = Builder::new(
-        nu8_test_network(),
+        nu7_at_11_nu8_at_12_network(),
         BlockHeight::from_u32(1_000_000),
         BuildConfig::Standard {
             sapling_anchor: Some(anchor),
@@ -4444,7 +4415,7 @@ fn v7_sapling_spends_use_per_index_sighashes() {
 /// identical between the two fixtures.
 #[test]
 fn v7_transparent_and_shielded_sighashes_commit_to_the_whole_transaction() {
-    let params = nu8_test_network();
+    let params = nu7_at_11_nu8_at_12_network();
 
     // Two transparent keys: only the input's key, and so its `scriptPubKey`,
     // differs between the fixtures. Outputs always pay the first one.

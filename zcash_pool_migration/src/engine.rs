@@ -4958,7 +4958,8 @@ pub(crate) mod tests {
     use proptest::proptest;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
-    use zcash_protocol::{consensus::NetworkUpgrade, local_consensus::LocalNetwork, value::COIN};
+    use zcash_protocol::local_consensus::testing::one_per_height_through_nu6_3;
+    use zcash_protocol::value::COIN;
 
     /// Every `MigrationStatus` variant's wire name is pinned to its literal string, and
     /// `TryFrom<&str>` recovers the variant from the name `AsRef<str>` produces for it. Pinning the
@@ -5351,24 +5352,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A local network with NU6.3 active at a low height, matching the build test network, so the
-    /// canonical fees and activation checks compute in planning tests.
-    pub(crate) fn test_net() -> LocalNetwork {
-        LocalNetwork::new(&[
-            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-            (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-            (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-            (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-            (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-            (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-            (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
-        ])
-        .expect("the activation heights are in activation order")
-    }
-
     /// A minimal in-memory backend: a fixed set of note values and a chain tip.
     pub(crate) struct MockBackend {
         notes: Vec<Zatoshis>,
@@ -5472,8 +5455,8 @@ pub(crate) mod tests {
     fn plans_a_migration_from_a_balance() {
         let backend = MockBackend::new(vec![100 * COIN, 40 * COIN], 2_000_000);
         let mut rng = ChaCha8Rng::seed_from_u64(1);
-        let plan =
-            plan_migration(&test_net(), &backend, &mut rng).expect("a fundable balance plans");
+        let plan = plan_migration(&one_per_height_through_nu6_3(), &backend, &mut rng)
+            .expect("a fundable balance plans");
 
         // Something is migrated; the schedule has one entry per funding note; the preparation mints
         // exactly the (reconciled) funding notes; and reconciliation only ever drops, never adds.
@@ -5534,8 +5517,8 @@ pub(crate) mod tests {
         // A balance that splits into several denominations, so the order is observable.
         let backend = MockBackend::new(vec![78 * COIN], 2_000_000);
         let mut rng = ChaCha8Rng::seed_from_u64(3);
-        let plan =
-            plan_migration(&test_net(), &backend, &mut rng).expect("a fundable balance plans");
+        let plan = plan_migration(&one_per_height_through_nu6_3(), &backend, &mut rng)
+            .expect("a fundable balance plans");
         assert!(
             plan.funding_notes().len() >= 4,
             "the balance splits into several transfers: {}",
@@ -5557,7 +5540,7 @@ pub(crate) mod tests {
         let backend = MockBackend::new(Vec::new(), 2_000_000);
         let mut rng = ChaCha8Rng::seed_from_u64(1);
         assert!(matches!(
-            plan_migration(&test_net(), &backend, &mut rng),
+            plan_migration(&one_per_height_through_nu6_3(), &backend, &mut rng),
             Err(MigrationError::NothingToMigrate)
         ));
     }
@@ -5575,7 +5558,7 @@ pub(crate) mod tests {
         let backend = MockBackend::new(vec![10_000; 120], 2_000_000);
         let mut rng = ChaCha8Rng::seed_from_u64(1);
         assert!(matches!(
-            plan_migration(&test_net(), &backend, &mut rng),
+            plan_migration(&one_per_height_through_nu6_3(), &backend, &mut rng),
             Err(MigrationError::UnfundableSplit)
         ));
     }
@@ -5587,7 +5570,7 @@ pub(crate) mod tests {
     fn estimates_a_single_run_with_both_sides() {
         let mut rng = ChaCha8Rng::seed_from_u64(1);
         let backend = MockBackend::new(vec![142 * COIN], 2_000_000);
-        let est = estimate_migration_runs(&test_net(), &backend, &mut rng)
+        let est = estimate_migration_runs(&one_per_height_through_nu6_3(), &backend, &mut rng)
             .expect("a valid balance estimates");
 
         assert_eq!(est.run_count(), 1);
@@ -5610,7 +5593,7 @@ pub(crate) mod tests {
     fn empty_balance_estimates_zero_runs() {
         let mut rng = ChaCha8Rng::seed_from_u64(1);
         let empty = MockBackend::new(Vec::new(), 2_000_000);
-        let est = estimate_migration_runs(&test_net(), &empty, &mut rng)
+        let est = estimate_migration_runs(&one_per_height_through_nu6_3(), &empty, &mut rng)
             .expect("an empty balance estimates");
         assert_eq!(est.run_count(), 0);
         assert!(est.runs().is_empty());
@@ -5624,7 +5607,7 @@ pub(crate) mod tests {
     fn whale_migrates_over_several_runs() {
         let mut rng = ChaCha8Rng::seed_from_u64(1);
         let whale = MockBackend::new(vec![1_200_000 * COIN], 2_000_000);
-        let est = estimate_migration_runs(&test_net(), &whale, &mut rng)
+        let est = estimate_migration_runs(&one_per_height_through_nu6_3(), &whale, &mut rng)
             .expect("a whale balance estimates");
 
         assert!(
@@ -5653,9 +5636,11 @@ pub(crate) mod tests {
         let one_note = MockBackend::new(vec![200 * COIN], 2_000_000);
         let fragmented = MockBackend::new(vec![COIN; 200], 2_000_000); // 200 ZEC as 200 x 1 ZEC
 
-        let est_one = estimate_migration_runs(&test_net(), &one_note, &mut rng).expect("estimates");
+        let est_one = estimate_migration_runs(&one_per_height_through_nu6_3(), &one_note, &mut rng)
+            .expect("estimates");
         let est_frag =
-            estimate_migration_runs(&test_net(), &fragmented, &mut rng).expect("estimates");
+            estimate_migration_runs(&one_per_height_through_nu6_3(), &fragmented, &mut rng)
+                .expect("estimates");
 
         assert_eq!(est_one.run_count(), 1);
         // The fragmented wallet's true consolidation fees exceed the optimistic reserve, so the
@@ -5680,7 +5665,8 @@ pub(crate) mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(1);
         // A whale, so there are several runs, each with several transactions.
         let whale = MockBackend::new(vec![1_200_000 * COIN], 2_000_000);
-        let est = estimate_migration_runs(&test_net(), &whale, &mut rng).expect("estimates");
+        let est = estimate_migration_runs(&one_per_height_through_nu6_3(), &whale, &mut rng)
+            .expect("estimates");
 
         // Total transactions reconcile with the per-side aggregates.
         assert_eq!(

@@ -11,7 +11,7 @@ use zcash_protocol::{
 
 use super::{
     Builder, Error,
-    tests::{nu8_test_network, standard_build_config},
+    tests::{nu7_and_nu8_at_11_network, standard_build_config},
 };
 use crate::transaction::{TxVersion, fees::zip317};
 
@@ -30,7 +30,11 @@ use {
 const NU8_HEIGHT: BlockHeight = BlockHeight::from_u32(11);
 
 fn builder() -> Builder<LocalNetwork, ()> {
-    Builder::new(nu8_test_network(), NU8_HEIGHT, standard_build_config())
+    Builder::new(
+        nu7_and_nu8_at_11_network(),
+        NU8_HEIGHT,
+        standard_build_config(),
+    )
 }
 
 fn output(value: Zatoshis, key: pq::bonsai::PublicKey) -> pq::Output<Zatoshis> {
@@ -67,7 +71,11 @@ fn pq_output_requires_explicit_v7_and_nu8() {
         Err(Error::TargetIncompatible(..))
     ));
 
-    let mut before = Builder::new(nu8_test_network(), NU8_HEIGHT - 1, standard_build_config());
+    let mut before = Builder::new(
+        nu7_and_nu8_at_11_network(),
+        NU8_HEIGHT - 1,
+        standard_build_config(),
+    );
     before.add_transparent_pq_output(coin);
     for version in [TxVersion::V6, TxVersion::V7] {
         assert!(matches!(
@@ -404,7 +412,7 @@ mod signing {
         let transparent = decoded.transparent_bundle().unwrap();
         let fee = fee_rule()
             .fee_required(
-                &nu8_test_network(),
+                &nu7_and_nu8_at_11_network(),
                 NU8_HEIGHT,
                 transparent
                     .vin()
@@ -553,7 +561,8 @@ mod signing {
             (NU8_HEIGHT - 1, TxVersion::V6),
             (NU8_HEIGHT - 1, TxVersion::V7),
         ] {
-            let mut builder = Builder::new(nu8_test_network(), height, standard_build_config());
+            let mut builder =
+                Builder::new(nu7_and_nu8_at_11_network(), height, standard_build_config());
             builder.add_transparent_pq_input(record(OutPoint::fake(), coin.clone(), &signer));
             builder.tx_version = version;
             assert!(matches!(
@@ -576,7 +585,7 @@ mod signing {
         tree.append(Node::from_cmu(&note.cmu())).unwrap();
         let witness = IncrementalWitness::from_tree(tree).unwrap();
         let mut builder = Builder::new(
-            nu8_test_network(),
+            nu7_and_nu8_at_11_network(),
             NU8_HEIGHT,
             BuildConfig::Standard {
                 sapling_anchor: Some(witness.root().into()),

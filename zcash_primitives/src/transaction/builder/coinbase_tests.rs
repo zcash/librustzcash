@@ -8,7 +8,7 @@ use zcash_protocol::{
     value::{ZatBalance, Zatoshis},
 };
 
-use super::{BuildConfig, Builder, Error, V7CoinbaseConfig, tests::nu8_test_network};
+use super::{BuildConfig, Builder, Error, V7CoinbaseConfig, tests::nu7_and_nu8_at_11_network};
 use crate::transaction::{
     Transaction, TransactionBytes, TxVersion,
     fees::zip317,
@@ -59,7 +59,7 @@ fn builder(
     payout: u64,
 ) -> Builder<impl zcash_protocol::consensus::Parameters, ()> {
     let mut builder = Builder::new(
-        nu8_test_network(),
+        nu7_and_nu8_at_11_network(),
         config.bundle().block_height(),
         BuildConfig::V7Coinbase(config),
     );
@@ -343,7 +343,7 @@ fn v7_coinbase_builder_rejects_sapling_outputs() {
 
 #[test]
 fn legacy_coinbase_builder_offers_sapling_outputs_only_before_nu8() {
-    let params = nu8_test_network();
+    let params = nu7_and_nu8_at_11_network();
     let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32]).unwrap();
     let coinbase = BuildConfig::Coinbase { miner_data: None };
     for (height, sapling_available) in [(HEIGHT - 1, true), (HEIGHT, false)] {
@@ -400,7 +400,7 @@ fn v7_coinbase_builder_splits_payout_between_transparent_and_ironwood() {
 #[test]
 fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
     let mut builder = Builder::new(
-        nu8_test_network(),
+        nu7_and_nu8_at_11_network(),
         HEIGHT.into(),
         BuildConfig::V7Coinbase(config(HEIGHT, 100, 20, 10)),
     );

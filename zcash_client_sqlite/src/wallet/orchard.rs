@@ -747,6 +747,7 @@ fn mark_note_spent(
 #[cfg(test)]
 pub(crate) mod tests {
 
+    use zcash_client_backend::data_api::testing::ironwood_active_network;
     use zcash_client_backend::{
         DecryptedOutput, TransferType,
         data_api::testing::{TestBuilder, orchard::OrchardPoolTester, sapling::SaplingPoolTester},
@@ -785,10 +786,7 @@ pub(crate) mod tests {
             wallet::OvkPolicy,
         },
         zcash_keys::address::Address,
-        zcash_protocol::{
-            consensus::{BlockHeight, NetworkUpgrade},
-            value::Zatoshis,
-        },
+        zcash_protocol::{consensus::BlockHeight, value::Zatoshis},
         zip321::{Payment, TransactionRequest},
     };
 
@@ -1783,10 +1781,7 @@ pub(crate) mod tests {
         // A network on which Ironwood (NU6.3) is active from the same height as Sapling, so
         // received Ironwood notes are offered by input selection (which gates on NU6.3 activation)
         // and can be spent.
-        let activation = BlockHeight::from_u32(100_000);
-        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order");
+        let network = ironwood_active_network();
 
         let mut st = TestBuilder::new()
             .with_network(network)
@@ -1918,10 +1913,7 @@ pub(crate) mod tests {
     #[test]
     #[cfg(feature = "orchard")]
     fn decrypt_transaction_detects_ironwood_output() {
-        let activation = BlockHeight::from_u32(100_000);
-        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order");
+        let network = ironwood_active_network();
 
         let mut st = TestBuilder::new()
             .with_network(network)
@@ -2081,9 +2073,7 @@ pub(crate) mod tests {
     #[cfg(feature = "orchard")]
     fn get_unspent_ironwood_notes_at_historical_height_boundary_heights() {
         let activation = BlockHeight::from_u32(100_000);
-        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order");
+        let network = ironwood_active_network();
 
         let mut st = TestBuilder::new()
             .with_network(network)
@@ -2173,6 +2163,7 @@ pub(crate) mod tests {
     #[cfg(feature = "orchard")]
     mod ironwood_privacy_invariants {
         use std::{collections::HashMap, convert::Infallible, num::NonZeroU32};
+        use zcash_client_backend::data_api::testing::ironwood_active_network;
 
         use proptest::prelude::*;
 
@@ -2207,7 +2198,7 @@ pub(crate) mod tests {
         };
         use zcash_protocol::{
             PoolType, ShieldedPool,
-            consensus::{BlockHeight, NetworkUpgrade},
+            consensus::BlockHeight,
             local_consensus::LocalNetwork,
             memo::MemoBytes,
             value::{ZatBalance, Zatoshis},
@@ -2229,13 +2220,6 @@ pub(crate) mod tests {
 
         // A network on which Ironwood (NU6.3) is active from the Sapling activation height, so
         // received Ironwood notes are offered by input selection (which gates on NU6.3 activation).
-        fn ironwood_active_network() -> LocalNetwork {
-            let activation = BlockHeight::from_u32(100_000);
-            TestBuilder::<(), ()>::DEFAULT_NETWORK
-                .activating_through(NetworkUpgrade::Nu6_3, activation)
-                .expect("the activation heights are in activation order")
-        }
-
         // A single-output ZIP 317 change strategy. Its nominal change pool is Orchard, but once
         // Ironwood is active the change strategy observes the Orchard turnstile: change goes to
         // Orchard only when Orchard notes are spent and strictly less value returns to the pool

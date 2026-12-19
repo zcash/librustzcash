@@ -5970,17 +5970,9 @@ mod zip248_tests {
             }
         }
 
-        fn activation_network() -> LocalNetwork {
-            LocalNetwork::new(&[
-                (NetworkUpgrade::Nu7, BlockHeight::from_u32(1)),
-                (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
-            ])
-            .expect("the activation heights are in activation order")
-        }
-
         #[test]
         fn v7_and_zip233_availability_uses_inclusion_height_not_expiry() {
-            let params = activation_network();
+            let params = crate::transaction::nu7_at_1_nu8_at_100_network();
             let wire = wire_tx(
                 BranchId::Nu8,
                 &[vp_entry(0, 0, 1000), vp_entry(6, 0, -1000)],
@@ -6039,7 +6031,7 @@ mod zip248_tests {
                     wrong_branch_bytes.validate_v7_at(&params, height),
                     Err(V7ValidationError::Consensus(actual)) if actual == mismatch
                 ));
-                // The network of `activation_network` without its NU8 activation.
+                // The network of `nu7_at_1_nu8_at_100_network` without its NU8 activation.
                 let undeployed =
                     LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))])
                         .expect("a single step is in activation order");

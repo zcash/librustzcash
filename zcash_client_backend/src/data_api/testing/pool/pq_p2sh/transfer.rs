@@ -586,7 +586,7 @@ pub fn transfer_to_account_pq_without_ironwood(dsf: impl DataStoreFactory, cache
     let mut st = TestBuilder::new()
         .with_data_store_factory(dsf)
         .with_block_cache(cache)
-        .with_network(super::nu8_network())
+        .with_network(super::nu8_after_sapling_network())
         .build();
     let chain = *st.network();
     let birthday = AccountBirthday::from_parts(
