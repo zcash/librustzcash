@@ -4,11 +4,8 @@
 
 use core::num::NonZeroU32;
 
-use crate::{
-    SAPLING_TABLES_PREFIX,
-    error::SqliteClientError,
-    testing::{BlockCache, db::TestDbFactory},
-};
+use proptest::{proptest, test_runner::Config as ProptestConfig};
+use transparent::address::testing::arb_transparent_addr;
 use zcash_client_backend::data_api::{
     WalletRead, WalletWrite,
     anchor_retention::AnchorRetentionInterval,
@@ -19,19 +16,25 @@ use zcash_client_backend::data_api::{
         sapling::SaplingPoolTester,
     },
 };
-
 use zcash_protocol::{
     consensus::{NetworkUpgrade, Parameters},
-    value::Zatoshis,
+    value::{COIN, Zatoshis},
 };
+
+use crate::{
+    SAPLING_TABLES_PREFIX,
+    error::SqliteClientError,
+    testing::{BlockCache, db::TestDbFactory},
+};
+
+#[cfg(feature = "transparent-inputs")]
+use rusqlite::named_params;
 #[cfg(feature = "orchard")]
 use {
     crate::ORCHARD_TABLES_PREFIX,
     zcash_client_backend::data_api::testing::orchard::OrchardPoolTester,
     zcash_protocol::ShieldedPool,
 };
-#[cfg(feature = "transparent-inputs")]
-use {proptest::test_runner::Config as ProptestConfig, rusqlite::named_params};
 
 pub(crate) trait ShieldedPoolPersistence {
     const TABLES_PREFIX: &'static str;
@@ -411,6 +414,22 @@ pub(crate) fn spend_succeeds_to_t_addr_zero_change<T: ShieldedPoolTester>() {
         TestDbFactory::default(),
         BlockCache::new(),
     )
+}
+
+pub(crate) fn z_to_t_account_detection<T: ShieldedPoolTester>() {
+    // Each case builds two wallet databases and creates a shielded spend.
+    proptest! {
+        ProptestConfig::with_cases(2),
+        |(recipient in arb_transparent_addr(), amount in COIN..2 * COIN)| {
+            let amount = Zatoshis::from_u64(amount).unwrap();
+            zcash_client_backend::data_api::testing::pool::z_to_t_account_detection::<T, _>(
+                TestDbFactory::default(),
+                BlockCache::new(),
+                recipient,
+                amount,
+            );
+        }
+    }
 }
 
 pub(crate) fn change_note_spends_succeed<T: ShieldedPoolTester>() {
