@@ -1431,7 +1431,7 @@ mod tests {
         transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
     };
     use zcash_protocol::{
-        PoolType, TxId,
+        PoolType, TransparentPool, TxId,
         consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters as _},
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
@@ -1448,7 +1448,7 @@ mod tests {
         },
         wallet::{
             KeyScope, ViewingKey, add_account,
-            encoding::{TransparentCoinKind, encode_diversifier_index_be},
+            encoding::{coin_kind_code, encode_diversifier_index_be},
             transparent::get_wallet_transparent_output,
         },
     };
@@ -1903,7 +1903,7 @@ mod tests {
             named_params![
                 ":tx_id": tx_id,
                 ":account_id": account_ref,
-                ":coin_kind": TransparentCoinKind::PqP2sh.encode(),
+                ":coin_kind": coin_kind_code(TransparentPool::PostQuantum),
                 ":receiver": receiver,
                 ":address_id": row_id,
             ],
@@ -4520,7 +4520,7 @@ mod tests {
                 .execute(
                     "UPDATE transparent_received_outputs
                      SET coin_kind = :legacy_coin_kind, script = zeroblob(25)",
-                    named_params![":legacy_coin_kind": TransparentCoinKind::Legacy.encode()],
+                    named_params![":legacy_coin_kind": coin_kind_code(TransparentPool::Legacy)],
                 )
                 .unwrap();
 
@@ -4534,7 +4534,7 @@ mod tests {
                     row.get(0)
                 })
                 .unwrap();
-            prop_assert_eq!(kind, TransparentCoinKind::PqP2sh.encode());
+            prop_assert_eq!(kind, coin_kind_code(TransparentPool::PostQuantum));
             let balances = st.wallet().get_transparent_balances(
                 account,
                 next_height(&st),
