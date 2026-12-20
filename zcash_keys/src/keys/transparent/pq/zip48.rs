@@ -21,7 +21,7 @@ use transparent::bundle::pq::{
     bonsai::{KeyMode, PublicKey},
     threshold::{MAX_KEYS, MIN_KEYS, ThresholdBody},
 };
-use zcash_protocol::consensus::NetworkType;
+use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zip32::{AccountId, fingerprint::SeedFingerprint};
 
 use super::PqKeyOrigin;
@@ -412,6 +412,8 @@ impl PqWalletPolicy {
     ///     of `previous` again, so a `previous` that the wallet did not check lets wrong
     ///     keys pass.
     /// - Inputs: `seed_fingerprint` is the fingerprint of the wallet's seed.
+    ///   `network` is the wallet's network. Origins passed to `derive_key` retain this
+    ///   network even when a Regtest wallet checks a Testnet policy.
     ///   `previous` is the previously accepted policy for an update, or `None`
     ///   for initial validation. `derive_key`
     ///   derives a public key of the seed: a wallet with a [`SeedPqSigner`] passes a call
@@ -420,6 +422,8 @@ impl PqWalletPolicy {
     /// - Outputs: the identities of the cosigners of the seed, in the order of the policy,
     ///   if each new contribution for this seed matches the derived key. This includes
     ///   children that still lack other cosigners' contributions. The errors are:
+    ///   - [`OwnKeyError::WrongPolicyNetwork`] if the wallet and policy have different
+    ///     coin types;
     ///   - [`OwnKeyError::NotAnUpdate`] if `previous` is given and this policy does not
     ///     [extend](Self::extends) it;
     ///   - [`OwnKeyError::NotACosigner`] if no cosigner of this policy has the fingerprint
@@ -443,9 +447,13 @@ impl PqWalletPolicy {
     pub fn check_own_keys<E>(
         &self,
         seed_fingerprint: &SeedFingerprint,
+        network: NetworkType,
         previous: Option<&PqWalletPolicy>,
         mut derive_key: impl FnMut(&PqKeyOrigin) -> Result<PublicKey, E>,
     ) -> Result<Vec<CosignerId>, OwnKeyError<E>> {
+        if network.coin_type() != self.network.coin_type() {
+            return Err(OwnKeyError::WrongPolicyNetwork);
+        }
         if previous.is_some_and(|previous| !self.extends(previous)) {
             return Err(OwnKeyError::NotAnUpdate);
         }
@@ -463,7 +471,7 @@ impl PqWalletPolicy {
                 if earlier.is_some_and(|c| c.key(key_index).is_some()) {
                     continue;
                 }
-                let origin = cosigner.id.origin(self.network, key_index);
+                let origin = cosigner.id.origin(network, key_index);
                 let derived = derive_key(&origin).map_err(OwnKeyError::Derivation)?;
                 if *key != derived {
                     return Err(OwnKeyError::KeyMismatch {
@@ -557,6 +565,8 @@ impl core::error::Error for PolicyError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OwnKeyError<E> {
+    /// The policy and the wallet use different ZIP 48 networks.
+    WrongPolicyNetwork,
     /// The policy is not an update of the policy that the wallet accepted before.
     NotAnUpdate,
     /// No cosigner of the policy has the fingerprint of the wallet's seed.
@@ -575,6 +585,7 @@ pub enum OwnKeyError<E> {
 impl<E: fmt::Display> fmt::Display for OwnKeyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::WrongPolicyNetwork => f.write_str("the policy belongs to another network"),
             Self::NotAnUpdate => {
                 f.write_str("the policy is not an update of the policy accepted before")
             }
@@ -593,7 +604,10 @@ impl<E: core::error::Error + 'static> core::error::Error for OwnKeyError<E> {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Derivation(e) => Some(e),
-            Self::NotAnUpdate | Self::NotACosigner | Self::KeyMismatch { .. } => None,
+            Self::WrongPolicyNetwork
+            | Self::NotAnUpdate
+            | Self::NotACosigner
+            | Self::KeyMismatch { .. } => None,
         }
     }
 }
@@ -844,15 +858,23 @@ mod tests {
         assert_eq!(complete.extend(&update).unwrap(), complete);
         let mut checked = Vec::new();
         complete
-            .check_own_keys(ids[0].seed_fingerprint(), Some(&partial), |origin| {
-                checked.push(origin.index());
-                Ok::<_, ()>(key(3))
-            })
+            .check_own_keys(
+                ids[0].seed_fingerprint(),
+                NetworkType::Test,
+                Some(&partial),
+                |origin| {
+                    checked.push(origin.index());
+                    Ok::<_, ()>(key(3))
+                },
+            )
             .unwrap();
         assert_eq!(checked, [key_index(8)]);
-        let wrong = complete.check_own_keys(ids[0].seed_fingerprint(), Some(&partial), |_| {
-            Ok::<_, ()>(key(7))
-        });
+        let wrong = complete.check_own_keys(
+            ids[0].seed_fingerprint(),
+            NetworkType::Test,
+            Some(&partial),
+            |_| Ok::<_, ()>(key(7)),
+        );
         assert_eq!(
             wrong,
             Err(super::OwnKeyError::KeyMismatch {
@@ -917,6 +939,33 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn own_keys_reject_the_wrong_network_before_derivation(policy in arb_pq_wallet_policy()) {
+            let fingerprint = policy.cosigners()[0].id().seed_fingerprint();
+            let result = policy.check_own_keys::<()>(fingerprint, NetworkType::Main, None, |_| {
+                panic!("a network mismatch must not invoke the signer")
+            });
+
+            prop_assert_eq!(result, Err(super::OwnKeyError::WrongPolicyNetwork));
+        }
+
+        #[test]
+        fn regtest_signer_can_look_up_keys_by_origin(policy in arb_pq_wallet_policy()) {
+            let fingerprint = policy.cosigners()[0].id().seed_fingerprint();
+            let network = NetworkType::Regtest;
+            let mut records = policy.cosigners().iter()
+                .filter(|c| c.id().seed_fingerprint() == fingerprint)
+                .flat_map(|c| c.keys().map(move |(index, key)| (c.id().origin(network, index), key)));
+
+            let result = policy.check_own_keys(fingerprint, network, None, |origin| {
+                records.next().filter(|(expected, _)| expected == origin)
+                    .map(|(_, key)| *key).ok_or(())
+            });
+
+            prop_assert!(result.is_ok());
+            prop_assert!(records.next().is_none());
+        }
+
         #[test]
         fn an_update_keeps_every_address_that_the_policy_defines(
             (lists, cuts, required) in arb_policy_and_update(),
@@ -1261,9 +1310,12 @@ mod tests {
             previous: Option<&PqWalletPolicy>,
         ) -> Result<Vec<CosignerId>, OwnKeyError<PqDerivationError>> {
             let signer = signer(seed);
-            policy.check_own_keys(&signer.seed_fingerprint(), previous, |origin| {
-                signer.public_key(origin)
-            })
+            policy.check_own_keys(
+                &signer.seed_fingerprint(),
+                NetworkType::Test,
+                previous,
+                |origin| signer.public_key(origin),
+            )
         }
 
         /// The policy of the own and the other cosigner with the keys `own` and `other`.
