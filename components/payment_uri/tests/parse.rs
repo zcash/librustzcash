@@ -298,6 +298,51 @@ fn rejects_amount_that_overflows_atomic_value() {
 }
 
 #[test]
+fn bounds_spl_token_amounts_to_the_u64_transfer_range() {
+    let base = "solana:mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN?spl-token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    // An SPL transfer amount is a `u64` in the mint's base units. A 29-digit amount needs
+    // more base units than a `u64` holds at any precision.
+    assert!(matches!(
+        err(&format!("{base}&amount=99999999999999999999999999999")),
+        Error::InvalidAmount(value) if value == "99999999999999999999999999999"
+    ));
+    // 20 fractional digits scale the amount to 10^20 base units, which also overflows.
+    assert!(matches!(
+        err(&format!("{base}&amount=1.00000000000000000001")),
+        Error::InvalidAmount(value) if value == "1.00000000000000000001"
+    ));
+    // u64::MAX base units is the largest amount one transfer can carry; one more is not.
+    assert!(PaymentRequest::parse(&format!("{base}&amount=18446744073709551615")).is_ok());
+    assert!(matches!(
+        err(&format!("{base}&amount=18446744073709551616")),
+        Error::InvalidAmount(_)
+    ));
+    // Precision itself is not capped: a token's decimals are unknown to the crate, so any
+    // amount that fits in `u64` base units at its own precision is accepted.
+    assert!(PaymentRequest::parse(&format!("{base}&amount=1.1234567890123456789")).is_ok());
+    assert!(PaymentRequest::parse(&format!("{base}&amount=0.000000000000000000001")).is_ok());
+    // Trailing fractional zeros do not add precision, so they must not shrink the range:
+    // both of these are u64::MAX base units at one decimal place.
+    assert!(PaymentRequest::parse(&format!("{base}&amount=1844674407370955161.5")).is_ok());
+    assert!(PaymentRequest::parse(&format!("{base}&amount=1844674407370955161.50")).is_ok());
+    assert!(matches!(
+        err(&format!("{base}&amount=1844674407370955161.60")),
+        Error::InvalidAmount(_)
+    ));
+}
+
+#[test]
+fn native_sol_amounts_stay_bounded_by_lamport_precision() {
+    let base = "solana:mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN";
+    // Nine decimal places are representable in lamports, ten are not.
+    assert!(PaymentRequest::parse(&format!("{base}?amount=1.123456789")).is_ok());
+    assert!(matches!(
+        err(&format!("{base}?amount=1.1234567891")),
+        Error::InvalidAmount(value) if value == "1.1234567891"
+    ));
+}
+
+#[test]
 fn litecoin_parameter_matching_is_case_sensitive_per_bip21() {
     // Unlike Bitcoin (BIP-321, case-insensitive keys), Litecoin follows the original
     // case-sensitive BIP-21. "AMOUNT" is therefore a distinct, unrecognised key: it neither
