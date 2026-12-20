@@ -4499,48 +4499,245 @@ mod tests {
         }
 
         #[test]
-        fn put_received_pq_coin_over_a_legacy_row_stores_a_pq_coin(
+        fn put_received_transparent_utxo_rejects_cross_kind_conflicts(
             generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+            legacy_first in any::<bool>(),
+            other_value in arb_zatoshis(),
         ) {
             let mut st = setup();
             let account = st.test_account().unwrap().id();
             let generated = paying_key_index_zero_receiver(&st, account, &generated);
-            let receiver = paid_receiver(&generated);
+            let pq_receiver = paid_receiver(&generated);
             st.wallet_mut()
-                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[receiver])
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[pq_receiver])
                 .unwrap();
-            let output = received_at_tip(&st, &generated);
-            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
 
-            // Give the stored row the kind and the script length of a legacy P2PKH coin at
-            // the same outpoint.
-            st.wallet()
-                .db()
-                .conn
-                .execute(
-                    "UPDATE transparent_received_outputs
-                     SET coin_kind = :legacy_coin_kind, script = zeroblob(25)",
-                    named_params![":legacy_coin_kind": TransparentCoinKind::Legacy.encode()],
+            let legacy_address = st
+                .wallet()
+                .get_transparent_receivers(account, false, false)
+                .unwrap()
+                .keys()
+                .find_map(|r| r.legacy().copied())
+                .unwrap();
+
+            let tip = st.wallet().chain_height().unwrap().unwrap();
+            let pq_output = received_at_tip(&st, &generated);
+            let outpoint = pq_output.outpoint().clone();
+            let legacy_txout = TxOut::new(other_value, legacy_address.script().into());
+            let legacy_script = legacy_txout.script_pubkey().0.0.clone();
+            let legacy_output = WalletTransparentOutput::from_parts(
+                outpoint.clone(),
+                legacy_txout.clone(),
+                Some(tip),
+                Some(account),
+                None,
+                None,
+            )
+            .unwrap();
+
+            // Give the second (conflicting) write a higher mined height so we also verify that
+            // `extend_chain_tip_to` and transaction metadata changes roll back on conflict.
+            let conflicting_tip = tip + 5;
+            let (first, second, expected_kind, expected_script, expected_value) = if legacy_first {
+                let conflicting_pq = WalletTransparentOutput::from_pq_coin(
+                    outpoint.clone(),
+                    receiver_output(&pq_receiver, pq_output.value()),
+                    Some(conflicting_tip),
+                    Some(account),
+                    None,
+                    None,
+                );
+                (
+                    legacy_output,
+                    conflicting_pq,
+                    TransparentCoinKind::Legacy.encode(),
+                    legacy_script,
+                    i64::from(ZatBalance::from(other_value)),
+                )
+            } else {
+                let conflicting_legacy = WalletTransparentOutput::from_parts(
+                    outpoint.clone(),
+                    legacy_txout,
+                    Some(conflicting_tip),
+                    Some(account),
+                    None,
+                    None,
                 )
                 .unwrap();
+                (
+                    pq_output.clone(),
+                    conflicting_legacy,
+                    TransparentCoinKind::PqP2sh.encode(),
+                    pq_receiver.to_bytes().to_vec(),
+                    i64::from(ZatBalance::from(pq_output.value())),
+                )
+            };
 
-            st.wallet_mut().put_received_transparent_utxo(&output).unwrap();
+            let first_id = st
+                .wallet_mut()
+                .put_received_transparent_utxo(&first)
+                .unwrap();
+            let requests_before = st.wallet().transaction_data_requests().unwrap();
 
-            let kind: i64 = st
+            let err = st
+                .wallet_mut()
+                .put_received_transparent_utxo(&second)
+                .unwrap_err();
+            prop_assert!(matches!(
+                err,
+                SqliteClientError::TransparentOutputConflict(ref op) if *op == outpoint
+            ));
+
+            // Original receipt, chain tip, transaction metadata, and requests must be preserved.
+            prop_assert_eq!(coin_count(&st), 1);
+            prop_assert_eq!(st.wallet().chain_height().unwrap(), Some(tip));
+            prop_assert_eq!(
+                st.wallet().transaction_data_requests().unwrap(),
+                requests_before
+            );
+            let row: (i64, i64, Vec<u8>, i64, Option<u32>, Option<u32>) = st
                 .wallet()
                 .db()
                 .conn
-                .query_row("SELECT coin_kind FROM transparent_received_outputs", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT tro.id, tro.coin_kind, tro.script, tro.value_zat,
+                            tro.max_observed_unspent_height, t.mined_height
+                     FROM transparent_received_outputs tro
+                     JOIN transactions t ON t.id_tx = tro.transaction_id",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )
                 .unwrap();
-            prop_assert_eq!(kind, TransparentCoinKind::PqP2sh.encode());
+            prop_assert_eq!(row.0, first_id.0);
+            prop_assert_eq!(row.1, expected_kind);
+            prop_assert_eq!(row.2, expected_script);
+            prop_assert_eq!(row.3, expected_value);
+            prop_assert_eq!(row.4, Some(u32::from(tip)));
+            prop_assert_eq!(row.5, Some(u32::from(tip)));
             let balances = st.wallet().get_transparent_balances(
                 account,
                 next_height(&st),
                 ConfirmationsPolicy::MIN,
             );
             prop_assert!(balances.is_ok());
+        }
+
+        #[test]
+        fn put_received_pq_coin_rejects_same_kind_conflicts_and_updates_metadata(
+            generated in arb_pq_wallet_output::<u32>(arb_zatoshis()),
+            second_receiver in arb_pq_p2sh_receiver(),
+            other_value in arb_zatoshis(),
+        ) {
+            let mut st = setup();
+            let account = st.test_account().unwrap().id();
+            let generated = paying_key_index_zero_receiver(&st, account, &generated);
+            let first_receiver = paid_receiver(&generated);
+            prop_assume!(second_receiver != first_receiver);
+            prop_assume!(other_value != generated.value());
+
+            st.wallet_mut()
+                .store_pq_p2sh_receivers(account, PqKeyIndex::ZERO, &[first_receiver, second_receiver])
+                .unwrap();
+
+            let tip = st.wallet().chain_height().unwrap().unwrap();
+            let outpoint = generated.outpoint().clone();
+            let unmined = WalletTransparentOutput::from_pq_coin(
+                outpoint.clone(),
+                receiver_output(&first_receiver, generated.value()),
+                None,
+                Some(account),
+                None,
+                None,
+            );
+            let first_id = st
+                .wallet_mut()
+                .put_received_transparent_utxo(&unmined)
+                .unwrap();
+
+            // Replaying the same coin after the chain advances updates observation metadata
+            // (`mined_height` and `max_observed_unspent_height`) idempotently.
+            let later_tip = tip + 3;
+            st.wallet_mut().update_chain_tip(later_tip).unwrap();
+            let mined = WalletTransparentOutput::from_pq_coin(
+                outpoint.clone(),
+                receiver_output(&first_receiver, generated.value()),
+                Some(tip + 1),
+                Some(account),
+                None,
+                None,
+            );
+            let replay_id = st
+                .wallet_mut()
+                .put_received_transparent_utxo(&mined)
+                .unwrap();
+            prop_assert_eq!(replay_id, first_id);
+            prop_assert_eq!(coin_count(&st), 1);
+
+            // Different PQ receiver at the same outpoint is rejected.
+            let diff_receiver = WalletTransparentOutput::from_pq_coin(
+                outpoint.clone(),
+                receiver_output(&second_receiver, generated.value()),
+                Some(later_tip + 2),
+                Some(account),
+                None,
+                None,
+            );
+            let err = st
+                .wallet_mut()
+                .put_received_transparent_utxo(&diff_receiver)
+                .unwrap_err();
+            prop_assert!(matches!(
+                err,
+                SqliteClientError::TransparentOutputConflict(ref op) if *op == outpoint
+            ));
+
+            // Different value at the same outpoint is rejected.
+            let diff_value = WalletTransparentOutput::from_pq_coin(
+                outpoint.clone(),
+                receiver_output(&first_receiver, other_value),
+                Some(later_tip + 2),
+                Some(account),
+                None,
+                None,
+            );
+            let err = st
+                .wallet_mut()
+                .put_received_transparent_utxo(&diff_value)
+                .unwrap_err();
+            prop_assert!(matches!(
+                err,
+                SqliteClientError::TransparentOutputConflict(ref op) if *op == outpoint
+            ));
+
+            // Verify rollback preserved the legitimate replay metadata and coin data.
+            prop_assert_eq!(st.wallet().chain_height().unwrap(), Some(later_tip));
+            let row: (i64, Vec<u8>, i64, Option<u32>, Option<u32>) = st
+                .wallet()
+                .db()
+                .conn
+                .query_row(
+                    "SELECT tro.coin_kind, tro.script, tro.value_zat,
+                            tro.max_observed_unspent_height, t.mined_height
+                     FROM transparent_received_outputs tro
+                     JOIN transactions t ON t.id_tx = tro.transaction_id",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                )
+                .unwrap();
+            prop_assert_eq!(row.0, TransparentCoinKind::PqP2sh.encode());
+            prop_assert_eq!(row.1, first_receiver.to_bytes().to_vec());
+            prop_assert_eq!(row.2, i64::from(ZatBalance::from(generated.value())));
+            prop_assert_eq!(row.3, Some(u32::from(later_tip)));
+            prop_assert_eq!(row.4, Some(u32::from(tip + 1)));
         }
     }
 

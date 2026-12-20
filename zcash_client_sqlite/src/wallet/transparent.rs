@@ -4449,7 +4449,9 @@ pub(crate) enum GapAdvance {
 /// transaction we created, that we do not yet know to have been mined.
 ///
 /// Returns [`SqliteClientError::AddressNotRecognized`] if the wallet does not store the receiver
-/// of the output, which may be a legacy transparent or a post-quantum P2SH receiver.
+/// of the output, which may be a legacy transparent or a post-quantum P2SH receiver, or
+/// [`SqliteClientError::TransparentOutputConflict`] if the wallet already stores contradictory
+/// coin data for the same outpoint.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_transparent_output<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
@@ -4527,6 +4529,96 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
     };
 
     let key_scope = KeyScope::decode(key_scope_code)?;
+    let value = ZatBalance::from(output.value());
+    let value_zat = i64::from(value);
+
+    // Migrations that precede `pq_transparent_coins` call this function for legacy outputs before
+    // `transparent_received_outputs.coin_kind` exists.
+    let has_coin_kind: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM pragma_table_info('transparent_received_outputs')
+                WHERE name = 'coin_kind'
+             )",
+        )?
+        .query_row([], |row| row.get(0))?;
+
+    // Legacy and post-quantum outputs share a single output index space; once an outpoint is
+    // recorded, its kind, recipient/script, and value are immutable. Check before writing to
+    // `transactions` or `transparent_received_outputs` so a conflicting observation leaves all
+    // existing state untouched even inside a caller-managed transaction.
+    let existing = if has_coin_kind {
+        conn.prepare_cached(
+            "SELECT tro.coin_kind, tro.account_id, tro.address_id, tro.address, tro.script, tro.value_zat
+             FROM transparent_received_outputs tro
+             JOIN transactions t ON t.id_tx = tro.transaction_id
+             WHERE t.txid = :txid AND tro.output_index = :output_index",
+        )?
+        .query_row(
+            named_params![
+                ":txid": output.outpoint().hash().as_slice(),
+                ":output_index": output.outpoint().n(),
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()?
+    } else {
+        conn.prepare_cached(
+            "SELECT tro.account_id, tro.address_id, tro.address, tro.script, tro.value_zat
+             FROM transparent_received_outputs tro
+             JOIN transactions t ON t.id_tx = tro.transaction_id
+             WHERE t.txid = :txid AND tro.output_index = :output_index",
+        )?
+        .query_row(
+            named_params![
+                ":txid": output.outpoint().hash().as_slice(),
+                ":output_index": output.outpoint().n(),
+            ],
+            |row| {
+                Ok((
+                    TransparentCoinKind::Legacy.encode(),
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .optional()?
+    };
+
+    if let Some((
+        existing_kind_code,
+        existing_account_id,
+        existing_address_id,
+        existing_address,
+        existing_script,
+        existing_value_zat,
+    )) = existing
+    {
+        let existing_kind = TransparentCoinKind::decode(existing_kind_code)?;
+        if existing_kind != coin_kind
+            || existing_account_id != account_id.0
+            || existing_address_id != address_id.0
+            || existing_address != addr_str
+            || existing_script != script
+            || existing_value_zat != value_zat
+        {
+            return Err(SqliteClientError::TransparentOutputConflict(
+                output.outpoint().clone(),
+            ));
+        }
+    }
 
     let output_height = output.mined_height().map(u32::from);
 
@@ -4607,17 +4699,12 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
     };
 
     // Migrations that precede the `coin_kind` column store legacy outputs through this function,
-    // so the statement names that column only for a post-quantum output. An update of an existing
-    // row also sets the kind of a post-quantum output, so that the `CHECK` constraint of the table
-    // applies to the new script. A legacy output never has a 33-byte script, so that constraint
-    // rejects a legacy update of a post-quantum row.
-    let (kind_column, kind_value, kind_update) = match coin_kind {
-        TransparentCoinKind::Legacy => ("", String::new(), String::new()),
-        TransparentCoinKind::PqP2sh => (
-            ", coin_kind",
-            format!(", {}", coin_kind.encode()),
-            format!(",\n            coin_kind = {}", coin_kind.encode()),
-        ),
+    // so the statement names that column only for a post-quantum output. Immutable coin fields
+    // were verified against any existing row above; on conflict, only observation metadata may
+    // change.
+    let (kind_column, kind_value) = match coin_kind {
+        TransparentCoinKind::Legacy => ("", String::new()),
+        TransparentCoinKind::PqP2sh => (", coin_kind", format!(", {}", coin_kind.encode())),
     };
     let mut stmt_upsert_transparent_output = conn.prepare_cached(&format!(
         "INSERT INTO transparent_received_outputs (
@@ -4631,16 +4718,10 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
             :value_zat, :max_observed_unspent_height{kind_value}
         )
         ON CONFLICT (transaction_id, output_index) DO UPDATE
-        SET account_id = :account_id,
-            address_id = :address_id,
-            address = :address,
-            script = :script,
-            value_zat = :value_zat,
-            max_observed_unspent_height = IFNULL(:max_observed_unspent_height, max_observed_unspent_height){kind_update}
+        SET max_observed_unspent_height = IFNULL(:max_observed_unspent_height, max_observed_unspent_height)
         RETURNING id",
     ))?;
 
-    let value = ZatBalance::from(output.value());
     let sql_args = named_params![
         ":transaction_id": id_tx,
         ":output_index": output.outpoint().n(),
@@ -4648,7 +4729,7 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
         ":address_id": address_id.0,
         ":address": &addr_str,
         ":script": &script,
-        ":value_zat": i64::from(value),
+        ":value_zat": value_zat,
         ":max_observed_unspent_height": max_observed_unspent.map(u32::from),
     ];
 
@@ -5123,6 +5204,167 @@ mod tests {
             )
             .unwrap();
         assert_eq!(mined_height, Some(u32::from(mined_at)));
+    }
+
+    #[test]
+    fn put_received_transparent_utxo_rejects_same_kind_legacy_conflicts_and_updates_metadata() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+
+        let account_id = st.test_account().unwrap().id();
+        let birthday = st.test_account().unwrap().birthday().height();
+        let receivers: Vec<TransparentAddress> = st
+            .wallet()
+            .get_transparent_receivers(account_id, false, false)
+            .unwrap()
+            .keys()
+            .filter_map(|r| r.legacy().copied())
+            .collect();
+        assert!(receivers.len() >= 2);
+        let taddr0 = receivers[0];
+        let taddr1 = receivers[1];
+
+        let tip1 = birthday + 100;
+        st.wallet_mut().update_chain_tip(tip1).unwrap();
+
+        let outpoint = OutPoint::fake();
+        let value1 = Zatoshis::const_from_u64(100_000);
+        let value2 = Zatoshis::const_from_u64(200_000);
+
+        // Initial unmined receipt at tip1.
+        let unmined = WalletTransparentOutput::from_parts(
+            outpoint.clone(),
+            TxOut::new(value1, taddr0.script().into()),
+            None,
+            Some(account_id),
+            Some(TransparentKeyScope::EXTERNAL),
+            None,
+        )
+        .unwrap();
+        let first_id = st
+            .wallet_mut()
+            .put_received_transparent_utxo(&unmined)
+            .unwrap();
+
+        // Identical replay with mined height and higher chain tip updates observation metadata.
+        let mined_at = tip1 + 2;
+        let tip2 = tip1 + 10;
+        st.wallet_mut().update_chain_tip(tip2).unwrap();
+        let mined = WalletTransparentOutput::from_parts(
+            outpoint.clone(),
+            TxOut::new(value1, taddr0.script().into()),
+            Some(mined_at),
+            Some(account_id),
+            Some(TransparentKeyScope::EXTERNAL),
+            None,
+        )
+        .unwrap();
+        let replay_id = st
+            .wallet_mut()
+            .put_received_transparent_utxo(&mined)
+            .unwrap();
+        assert_eq!(replay_id, first_id);
+
+        // Conflicting legacy recipient at the same outpoint must fail and roll back.
+        let diff_recipient = WalletTransparentOutput::from_parts(
+            outpoint.clone(),
+            TxOut::new(value1, taddr1.script().into()),
+            Some(tip2 + 5),
+            Some(account_id),
+            Some(TransparentKeyScope::EXTERNAL),
+            None,
+        )
+        .unwrap();
+        let err = st
+            .wallet_mut()
+            .put_received_transparent_utxo(&diff_recipient)
+            .unwrap_err();
+        assert_matches!(
+            err,
+            SqliteClientError::TransparentOutputConflict(ref op) if *op == outpoint
+        );
+
+        // Conflicting value at the same outpoint must fail and roll back.
+        let diff_value = WalletTransparentOutput::from_parts(
+            outpoint.clone(),
+            TxOut::new(value2, taddr0.script().into()),
+            Some(tip2 + 5),
+            Some(account_id),
+            Some(TransparentKeyScope::EXTERNAL),
+            None,
+        )
+        .unwrap();
+        let err = st
+            .wallet_mut()
+            .put_received_transparent_utxo(&diff_value)
+            .unwrap_err();
+        assert_matches!(
+            err,
+            SqliteClientError::TransparentOutputConflict(ref op) if *op == outpoint
+        );
+
+        // Direct shared-path write inside a caller-managed transaction must also reject without
+        // mutating `transactions` or `transparent_received_outputs`.
+        let params = *st.network();
+        {
+            let tx = st.wallet_mut().db_mut().conn.transaction().unwrap();
+            let err = super::put_transparent_output(
+                &tx,
+                &params,
+                &GapLimits::default(),
+                &diff_value,
+                birthday + 1,
+                true,
+                super::GapAdvance::Immediate,
+            )
+            .unwrap_err();
+            assert_matches!(
+                err,
+                SqliteClientError::TransparentOutputConflict(ref op) if *op == outpoint
+            );
+            tx.commit().unwrap();
+        }
+
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(tip2));
+        let row: (i64, String, Vec<u8>, i64, Option<u32>, Option<u32>, u32) = st
+            .wallet()
+            .db()
+            .conn
+            .query_row(
+                "SELECT tro.id, tro.address, tro.script, tro.value_zat,
+                        tro.max_observed_unspent_height, t.mined_height, t.min_observed_height
+                 FROM transparent_received_outputs tro
+                 JOIN transactions t ON t.id_tx = tro.transaction_id
+                 WHERE t.txid = :txid AND tro.output_index = :output_index",
+                rusqlite::named_params! {
+                    ":txid": outpoint.hash().as_slice(),
+                    ":output_index": outpoint.n(),
+                },
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row.0, first_id.0);
+        assert_eq!(row.1, taddr0.encode(&params));
+        assert_eq!(row.2, unmined.txout().script_pubkey().0.0);
+        assert_eq!(
+            row.3,
+            i64::from(zcash_protocol::value::ZatBalance::from(value1))
+        );
+        assert_eq!(row.4, Some(u32::from(tip2)));
+        assert_eq!(row.5, Some(u32::from(mined_at)));
+        assert_eq!(row.6, u32::from(tip1 + 1));
     }
 
     /// An output that a UTXO query returns has its creating transaction queued for

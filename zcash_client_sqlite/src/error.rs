@@ -36,7 +36,7 @@ use crate::{
 #[cfg(feature = "transparent-inputs")]
 use {
     crate::wallet::transparent::SchedulingError,
-    ::transparent::address::TransparentAddress,
+    ::transparent::{address::TransparentAddress, bundle::OutPoint},
     std::ops::RangeInclusive,
     zcash_keys::{
         address::TransparentReceiver,
@@ -159,6 +159,11 @@ pub enum SqliteClientError {
     /// belonging to the wallet.
     #[cfg(feature = "transparent-inputs")]
     AddressNotRecognized(TransparentReceiver),
+
+    /// An attempt to store a transparent received output conflicted with different coin data
+    /// (coin kind, recipient or script, or value) already recorded for the same outpoint.
+    #[cfg(feature = "transparent-inputs")]
+    TransparentOutputConflict(OutPoint),
 
     /// An error occurred in inserting data into or accessing data from one of the wallet's note
     /// commitment trees.
@@ -673,6 +678,13 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::AddressNotRecognized(_) => write!(
                 f,
                 "The address associated with a received txo is not identifiable as belonging to the wallet."
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::TransparentOutputConflict(outpoint) => write!(
+                f,
+                "Conflicting transparent output data for outpoint {}:{}",
+                TxId::from_bytes(*outpoint.hash()),
+                outpoint.n()
             ),
             SqliteClientError::CommitmentTree(err) => write!(
                 f,

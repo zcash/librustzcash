@@ -317,7 +317,8 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
             unreachable!("we don't use fee rules in migrations")
         }
         #[cfg(feature = "transparent-inputs")]
-        e @ (SqliteClientError::PqReceiverGap { .. }
+        e @ (SqliteClientError::TransparentOutputConflict(_)
+        | SqliteClientError::PqReceiverGap { .. }
         | SqliteClientError::PqReceiverMismatch(_)
         | SqliteClientError::PqSpendingKeyMismatch(_)
         | SqliteClientError::PqSpendingKeyModeMismatch(_)
