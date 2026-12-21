@@ -249,7 +249,7 @@ impl Wallet {
     }
 
     /// A wallet with funds in all five pools.
-    fn with_every_pool_funded() -> Self {
+    pub(crate) fn with_every_pool_funded() -> Self {
         let mut wallet = Self::new();
         wallet.move_and_check(&[Pool::Transparent]);
         wallet.receive_transparent(TRANSPARENT_FUNDS);

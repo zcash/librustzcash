@@ -15,5 +15,6 @@
     feature = "test-dependencies"
 ))]
 
+mod send_max_to_address;
 mod send_max_to_pq;
 mod support;
