@@ -71,6 +71,10 @@ use crate::pools::crossing::OrchardToIronwood;
 use crate::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use crate::scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParams};
 
+/// A target height above every expiry height. At this target, a wallet counts a note as spent only
+/// if the transaction that spends it is mined, or never expires.
+const AFTER_ANY_EXPIRY: u32 = u32::MAX;
+
 /// A failure of the wallet-backed migration adapter. Parameterized by the error types of the two
 /// wallet traits and the store, which for `zcash_client_sqlite`'s `WalletDb` are all one type but in
 /// general need not be.
@@ -353,31 +357,47 @@ where
     }
 
     /// The wallet's Orchard note at action `position` of `txid`. The fully-scanned height is read
-    /// BEFORE the lookup, so it can only understate the scan an absence rests on. Nothing is
-    /// concluded about a note that this account's Orchard key does not receive.
+    /// BEFORE the lookup, so it can only understate the scan an absence rests on.
+    ///
+    /// Nothing is concluded about a note that a pending transaction spends, because that
+    /// transaction may expire without being mined, nor about a note that this account's Orchard
+    /// key does not receive.
     fn resolve_minted_note(
         &self,
         txid: TxId,
         position: u32,
     ) -> Result<MintedNoteObservation<OrchardNote>, Self::Error> {
-        let as_of = self
+        const INCONCLUSIVE: MintedNoteObservation<OrchardNote> =
+            MintedNoteObservation::NotUnspent { as_of: None };
+
+        let scanned = self
             .wallet
             .block_fully_scanned()
-            .map_err(Error::WalletRead)?
-            .map(|meta| meta.block_height());
+            .map_err(Error::WalletRead)?;
+        let Some(scanned) = scanned else {
+            return Ok(INCONCLUSIVE);
+        };
+        let as_of = Some(scanned.block_height());
+        let note_at = |target| {
+            self.wallet
+                .get_spendable_note(
+                    &txid,
+                    ShieldedPool::Orchard,
+                    position,
+                    target,
+                    LockFilter::Unfiltered,
+                )
+                .map_err(Error::InputSource)
+        };
         let target = self.selection_target()?;
-        let received = self
-            .wallet
-            .get_spendable_note(
-                &txid,
-                ShieldedPool::Orchard,
-                position,
-                target,
-                LockFilter::Unfiltered,
-            )
-            .map_err(Error::InputSource)?;
-        let Some(received) = received else {
-            return Ok(MintedNoteObservation::NotUnspent { as_of });
+        let Some(received) = note_at(target)? else {
+            let after_expiry = TargetHeight::from(AFTER_ANY_EXPIRY);
+            let spend_is_pending = note_at(after_expiry)?.is_some();
+            return Ok(if spend_is_pending {
+                INCONCLUSIVE
+            } else {
+                MintedNoteObservation::NotUnspent { as_of }
+            });
         };
         let note = match received.note() {
             Note::Orchard {
@@ -388,7 +408,7 @@ where
                 pool: ValuePool::Ironwood,
                 ..
             }
-            | Note::Sapling(_) => return Ok(MintedNoteObservation::NotUnspent { as_of: None }),
+            | Note::Sapling(_) => return Ok(INCONCLUSIVE),
         };
         let pays_account = self
             .ufvk
@@ -397,7 +417,7 @@ where
         Ok(if pays_account {
             MintedNoteObservation::Unspent(note)
         } else {
-            MintedNoteObservation::NotUnspent { as_of: None }
+            INCONCLUSIVE
         })
     }
 }

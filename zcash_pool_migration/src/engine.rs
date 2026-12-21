@@ -2691,7 +2691,8 @@ pub enum MintedNoteObservation<N> {
     /// The note is not among the account's unspent notes.
     NotUnspent {
         /// The fully-scanned height the absence rests on, read before the lookup. `None` when the
-        /// wallet cannot back the observation, in which case nothing is concluded from it.
+        /// absence may not be final, in which case nothing is concluded from it: the wallet has
+        /// scanned nothing, or the note is spent only by a pending transaction, which may expire.
         as_of: Option<BlockHeight>,
     },
 }

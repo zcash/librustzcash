@@ -843,22 +843,22 @@ mod check_step_satisfiability {
     }
 
     /// A wallet with one scanned Orchard note, assembled by [`scanned_note_fixture`].
-    struct ScannedNoteFixture {
+    pub(super) struct ScannedNoteFixture {
         /// The test state holding the wallet.
-        st: TestState<BlockCache, TestDb, LocalNetwork>,
+        pub(super) st: TestState<BlockCache, TestDb, LocalNetwork>,
         /// The account that received the note.
-        account: AccountUuid,
+        pub(super) account: AccountUuid,
         /// A SECOND account's UUID when requested (same seed, next ZIP 32 index — created
         /// BEFORE anything is scanned, since account creation adjusts the scan queue and would
         /// clear the fully-scanned height afterwards).
-        second_account: Option<AccountUuid>,
+        pub(super) second_account: Option<AccountUuid>,
         /// The note's nullifier, exactly as the scanner recorded it.
-        nf: Nullifier,
+        pub(super) nf: Nullifier,
         /// The wallet's fully-scanned height: the observation basis every answer must carry.
-        as_of_height: BlockHeight,
+        pub(super) as_of_height: BlockHeight,
     }
 
-    fn scanned_note_fixture(with_second_account: bool) -> ScannedNoteFixture {
+    pub(super) fn scanned_note_fixture(with_second_account: bool) -> ScannedNoteFixture {
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
             .with_block_cache(BlockCache::new())
@@ -1106,7 +1106,7 @@ mod check_step_satisfiability {
 
     /// Record a spend of the note with nullifier `nf` by a transaction MINED at `height`, directly
     /// in the wallet tables. This is the definitive on-chain fact the oracle marks on.
-    fn record_mined_spend(
+    pub(super) fn record_mined_spend(
         st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
         nf: Nullifier,
         height: BlockHeight,
@@ -1117,7 +1117,10 @@ mod check_step_satisfiability {
     /// Record a spend of the note with nullifier `nf` by a transaction the wallet knows of but has
     /// not seen mined, directly in the wallet tables. The pre-signed transaction and this spender
     /// are then merely competing for the note, so the oracle must not mark on it.
-    fn record_unmined_spend(st: &mut TestState<BlockCache, TestDb, LocalNetwork>, nf: Nullifier) {
+    pub(super) fn record_unmined_spend(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        nf: Nullifier,
+    ) {
         record_spend(st, nf, None);
     }
 
@@ -1824,7 +1827,7 @@ mod mined_height {
     /// from the WALLET. That is what makes [`store_and_adapter_agree`] a real comparison: an
     /// adapter that delegated its mining lookup to its store would panic here rather than
     /// trivially agreeing with the store it delegated to.
-    struct NoStore;
+    pub(super) struct NoStore;
 
     impl PoolMigrationRead for NoStore {
         type Error = Infallible;
@@ -3939,5 +3942,195 @@ mod tests {
                 "account B's migration must be unaffected by account A's update_transaction",
             );
         }
+    }
+}
+
+/// `zcash_pool_migration`'s [`WalletMigration`] adapter answers
+/// [`MigrationCrypto::resolve_minted_note`] from a real wallet database. The engine marks a
+/// transaction unsatisfiable on [`MintedNoteObservation::NotUnspent`] with a backing height, so
+/// that answer must be given only for a note that can never be spent again.
+///
+/// [`WalletMigration`]: zcash_pool_migration::wallet::WalletMigration
+/// [`MigrationCrypto::resolve_minted_note`]: zcash_pool_migration::engine::MigrationCrypto::resolve_minted_note
+/// [`MintedNoteObservation::NotUnspent`]: zcash_pool_migration::engine::MintedNoteObservation::NotUnspent
+#[cfg(all(test, feature = "orchard"))]
+mod resolve_minted_note {
+    use ::orchard::note::{Note, Nullifier};
+    use zcash_client_backend::{
+        data_api::{
+            Account as _, WalletRead as _,
+            locking::{LockOwner, OutputLockStore as _},
+            testing::TestState,
+        },
+        wallet::OutputRef,
+    };
+    use zcash_pool_migration::{
+        engine::{MigrationCrypto as _, MintedNoteObservation},
+        wallet::WalletMigration,
+    };
+    use zcash_protocol::{PoolType, TxId, consensus::BlockHeight, local_consensus::LocalNetwork};
+
+    use super::check_step_satisfiability::{
+        ScannedNoteFixture, record_mined_spend, record_unmined_spend, scanned_note_fixture,
+        unscanned_wallet, wallet_with_scanned_note,
+    };
+    use super::mined_height::NoStore;
+    use crate::{
+        AccountUuid,
+        testing::{BlockCache, db::TestDb},
+    };
+
+    type State = TestState<BlockCache, TestDb, LocalNetwork>;
+
+    /// How long, in blocks, a lock or a pending spend lasts in these tests.
+    const LIFETIME: u32 = 5;
+
+    /// The transaction and output position of the wallet's only Orchard note.
+    fn only_note(st: &mut State) -> (TxId, u32) {
+        st.wallet_mut()
+            .conn_mut()
+            .query_row(
+                "SELECT t.txid, rn.action_index
+                 FROM orchard_received_notes rn
+                 JOIN transactions t ON t.id_tx = rn.transaction_id",
+                [],
+                |row| Ok((TxId::from_bytes(row.get(0)?), row.get(1)?)),
+            )
+            .expect("the wallet holds one note")
+    }
+
+    /// What the adapter, viewing with the key of `viewer`, observes about `note`.
+    fn observe(
+        st: &State,
+        viewer: AccountUuid,
+        (txid, position): (TxId, u32),
+    ) -> MintedNoteObservation<Note> {
+        let wallet = st.wallet().db();
+        let ufvk = wallet
+            .get_account(viewer)
+            .expect("the account reads")
+            .expect("the account exists")
+            .ufvk()
+            .expect("the account has a unified full viewing key")
+            .clone();
+        WalletMigration::new(wallet, viewer, ufvk, NoStore)
+            .resolve_minted_note(txid, position)
+            .expect("the adapter answers")
+    }
+
+    /// Asserts that `observation` is the unspent note whose nullifier is `exp_nf`.
+    fn assert_unspent(st: &State, observation: MintedNoteObservation<Note>, exp_nf: Nullifier) {
+        let fvk = st.test_account_orchard().expect("the account has a key");
+        match observation {
+            MintedNoteObservation::Unspent(note) => assert_eq!(note.nullifier(fvk), exp_nf),
+            MintedNoteObservation::NotUnspent { as_of } => {
+                panic!("the note is unspent, got an absence as of {as_of:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn an_unspent_note_is_returned() {
+        let (mut st, account, nf, _) = wallet_with_scanned_note();
+        let note = only_note(&mut st);
+        assert_unspent(&st, observe(&st, account, note), nf);
+    }
+
+    /// The note is reserved when the transaction that spends it is proved, so another flow's lock
+    /// does not hide it from the build.
+    #[test]
+    fn a_locked_note_is_returned() {
+        let (mut st, account, nf, as_of_height) = wallet_with_scanned_note();
+        let (txid, position) = only_note(&mut st);
+        let output = OutputRef::new(txid, PoolType::ORCHARD, position);
+        let owner = LockOwner::new([1; 32]);
+        let locked = st
+            .wallet_mut()
+            .db_mut()
+            .lock_outputs(&[output], owner, as_of_height + LIFETIME)
+            .expect("the note is locked");
+        assert_eq!(locked, 1);
+        assert_unspent(&st, observe(&st, account, (txid, position)), nf);
+    }
+
+    #[test]
+    fn a_note_spent_in_a_mined_transaction_is_absent_as_of_the_scanned_height() {
+        let (mut st, account, nf, as_of_height) = wallet_with_scanned_note();
+        let note = only_note(&mut st);
+        record_mined_spend(&mut st, nf, as_of_height);
+        assert_eq!(
+            observe(&st, account, note),
+            MintedNoteObservation::NotUnspent {
+                as_of: Some(as_of_height)
+            }
+        );
+    }
+
+    /// A pending spend may expire without being mined, so it proves nothing, and the note is
+    /// returned again once it has expired.
+    #[test]
+    fn a_pending_spend_concludes_nothing() {
+        let (mut st, account, nf, as_of_height) = wallet_with_scanned_note();
+        let note = only_note(&mut st);
+        let expiry_height = as_of_height + LIFETIME;
+        record_unmined_spend(&mut st, nf);
+        st.wallet_mut()
+            .conn_mut()
+            .execute(
+                "UPDATE transactions SET expiry_height = ?1 WHERE mined_height IS NULL",
+                [u32::from(expiry_height)],
+            )
+            .expect("sets the spender's expiry height");
+        assert_eq!(
+            observe(&st, account, note),
+            MintedNoteObservation::NotUnspent { as_of: None }
+        );
+
+        let scanned = st.generate_and_scan_empty_blocks(LIFETIME as usize + 1);
+        assert!(scanned > expiry_height);
+        assert_unspent(&st, observe(&st, account, note), nf);
+    }
+
+    #[test]
+    fn an_unknown_note_is_absent_as_of_the_scanned_height() {
+        let (st, account, _, as_of_height) = wallet_with_scanned_note();
+        let unknown = (TxId::from_bytes([2; 32]), 0);
+        assert_eq!(
+            observe(&st, account, unknown),
+            MintedNoteObservation::NotUnspent {
+                as_of: Some(as_of_height)
+            }
+        );
+    }
+
+    #[test]
+    fn a_wallet_that_scanned_nothing_concludes_nothing() {
+        let (st, account) = unscanned_wallet();
+        let exp_scanned: Option<BlockHeight> = st
+            .wallet()
+            .block_fully_scanned()
+            .expect("reads the fully-scanned block")
+            .map(|meta| meta.block_height());
+        assert_eq!(exp_scanned, None);
+        assert_eq!(
+            observe(&st, account, (TxId::from_bytes([2; 32]), 0)),
+            MintedNoteObservation::NotUnspent { as_of: None }
+        );
+    }
+
+    /// A note of another account is not evidence that this account's note was spent.
+    #[test]
+    fn a_note_of_another_account_concludes_nothing() {
+        let ScannedNoteFixture {
+            mut st,
+            second_account,
+            ..
+        } = scanned_note_fixture(true);
+        let viewer = second_account.expect("the fixture has a second account");
+        let note = only_note(&mut st);
+        assert_eq!(
+            observe(&st, viewer, note),
+            MintedNoteObservation::NotUnspent { as_of: None }
+        );
     }
 }
