@@ -8,6 +8,7 @@ use orchard::{
 };
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
+use sapling::zip32::ExtendedSpendingKey;
 use transparent::address::TransparentAddress;
 use zcash_protocol::{
     consensus::{
@@ -148,6 +149,72 @@ fn deferred_v7_selection_accepts_nutachyon() {
     builder
         .propose_version::<Infallible>(TxVersion::V7)
         .unwrap();
+    assert_eq!(builder.tx_version, TxVersion::V7);
+}
+
+/// From NU8, the deferred builder refuses Sapling outputs worth more than the Sapling spends in
+/// every transaction version it supports. Just before NU8 it reaches the balance check instead.
+#[test]
+fn deferred_sapling_pool_deposit_is_refused_from_nu8() {
+    let (params, nu8) = network();
+    let recipient = ExtendedSpendingKey::master(&[1; 32])
+        .expect("the seed yields a valid key")
+        .default_address()
+        .1;
+    let build = |target_height, version| {
+        let mut builder = DeferredPcztBuilder::new::<Infallible>(
+            params,
+            target_height,
+            BundlePadding::DEFAULT,
+            BundlePadding::DEFAULT,
+        )
+        .unwrap();
+        builder.propose_version::<Infallible>(version).unwrap();
+        builder
+            .add_sapling_output::<Infallible>(None, recipient, NOTE_VALUE, MemoBytes::empty())
+            .unwrap();
+        builder.build_for_pczt(UnwrapErr(SysRng), &fee_rule())
+    };
+    for version in [TxVersion::V6, TxVersion::V7] {
+        assert!(matches!(
+            build(nu8, version),
+            Err(Error::SaplingPoolDeposit { value_balance })
+                if value_balance == -ZatBalance::from(NOTE_VALUE)
+        ));
+    }
+    assert!(matches!(
+        build(nu8 - 1, TxVersion::V6),
+        Err(Error::InsufficientFunds(missing)) if missing == ZatBalance::from(NOTE_VALUE)
+    ));
+}
+
+/// A Sapling spend without its witness needs V7, whichever of the two is chosen first.
+#[test]
+fn deferred_sapling_spend_requires_v7() {
+    let extsk = ExtendedSpendingKey::master(&[1; 32]).expect("the seed yields a valid key");
+    let fvk = extsk.to_diversifiable_full_viewing_key().fvk().clone();
+    let note = sapling::Note::from_parts(
+        extsk.default_address().1,
+        sapling::value::NoteValue::from_raw(NOTE_VALUE.into_u64()),
+        sapling::Rseed::AfterZip212([2; 32]),
+    );
+    let mut builder = deferred(TxVersion::V6);
+    let result = builder.add_sapling_spend::<Infallible>(fvk.clone(), note.clone(), 0.into());
+    assert!(matches!(
+        result,
+        Err(Error::SaplingWitnessDeferralUnsupported(TxVersion::V6))
+    ));
+
+    builder
+        .propose_version::<Infallible>(TxVersion::V7)
+        .unwrap();
+    builder
+        .add_sapling_spend::<Infallible>(fvk, note, 0.into())
+        .unwrap();
+    assert!(matches!(
+        builder.propose_version::<Infallible>(TxVersion::V6),
+        Err(Error::SaplingWitnessDeferralUnsupported(TxVersion::V6))
+    ));
     assert_eq!(builder.tx_version, TxVersion::V7);
 }
 
