@@ -1,9 +1,11 @@
 use alloc::vec::Vec;
 use core::{convert::TryInto, fmt};
 
+use zcash_protocol::consensus::NetworkType;
+
 use super::{
     Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem,
-    private::{SealedContainer, SealedItem, validate_p2sh_item},
+    private::{ContainerKind, SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
 
@@ -81,6 +83,11 @@ impl SealedItem for Fvk {
             DataTypecode::P2sh => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),
+            // No ZIP defines a full viewing key item with the post-quantum P2SH typecode.
+            DataTypecode::PqP2sh => Ok(Fvk::Unknown {
+                typecode: u32::from(typecode),
+                data,
+            }),
             DataTypecode::Unknown(tc) => Ok(Fvk::Unknown { typecode: tc, data }),
         }
         .map_err(|e| {
@@ -179,10 +186,24 @@ impl SealedContainer for Ufvk {
     const TESTNET_R2_TI: &'static str = constants::testnet::HRP_UNIFIED_FVK_R2;
     const REGTEST_R2_TI: &'static str = constants::regtest::HRP_UNIFIED_FVK_R2;
 
-    const IS_ADDRESS: bool = false;
+    const KIND: ContainerKind = ContainerKind::FullViewingKey;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Fvk>>) -> Self {
         Self { revision, items }
+    }
+
+    fn encoding_hrp(&self, network: &NetworkType) -> &'static str {
+        match self.revision {
+            Revision::R0 => constants::hrp_unified_fvk(*network),
+            Revision::R2 => constants::hrp_unified_fvk_r2(*network),
+        }
+    }
+
+    fn with_decoded_hrp(self, _hrp: &str) -> Result<Self, ParseError> {
+        // A UFVK has one HRP per network and revision. The decoder found the network and
+        // revision of this UFVK from `hrp`, so there is nothing further to check or
+        // record.
+        Ok(self)
     }
 }
 
@@ -255,11 +276,14 @@ mod tests {
         fn arb_unified_fvk()(
             shielded in arb_shielded_fvk(),
             transparent in prop::option::of(arb_transparent_fvk()),
+            birthday_height in prop::option::of(any::<u32>()),
         ) -> Ufvk {
+            // Revision 0 permits a birthday height, because it is not MUST-understand.
             let mut items: Vec<Uitem<Fvk>> = transparent
                 .into_iter()
                 .chain(shielded)
                 .map(Uitem::Data)
+                .chain(birthday_height.map(|h| Uitem::Metadata(MetadataItem::BirthdayHeight(h))))
                 .collect();
             items.sort_unstable_by(Uitem::encoding_order);
             Ufvk {
@@ -269,16 +293,27 @@ mod tests {
         }
     }
 
+    /// Generates metadata items in which a birthday height, if present together with an
+    /// expiry height, is not greater than that expiry height.
     fn arb_metadata_items() -> impl Strategy<Value = Vec<Uitem<Fvk>>> {
         (
-            prop::option::of(
-                any::<u32>().prop_map(|h| Uitem::Metadata(MetadataItem::ExpiryHeight(h))),
-            ),
-            prop::option::of(
-                any::<u64>().prop_map(|t| Uitem::Metadata(MetadataItem::ExpiryTime(t))),
-            ),
+            prop::option::of(any::<u32>()),
+            prop::option::of(any::<u32>()),
+            prop::option::of(any::<u64>()),
         )
-            .prop_map(|(h, t)| h.into_iter().chain(t).collect())
+            .prop_map(|(birthday, expiry, time)| {
+                let (birthday, expiry) = match (birthday, expiry) {
+                    (Some(b), Some(e)) => (Some(b.min(e)), Some(b.max(e))),
+                    other => other,
+                };
+                birthday
+                    .map(MetadataItem::BirthdayHeight)
+                    .into_iter()
+                    .chain(expiry.map(MetadataItem::ExpiryHeight))
+                    .chain(time.map(MetadataItem::ExpiryTime))
+                    .map(Uitem::Metadata)
+                    .collect()
+            })
     }
 
     prop_compose! {
@@ -480,6 +515,26 @@ mod tests {
     }
 
     #[test]
+    fn r0_ufvk_with_only_transparent_and_unknown_items_is_rejected() {
+        // ZIP 316 requires a Revision 0 UFVK to contain a Sapling or Orchard item, and
+        // an unrecognised item does not satisfy that requirement.
+        // A data typecode from the range ZIP 316 reserves for experiments.
+        const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
+
+        let items = vec![
+            Uitem::Data(Fvk::P2pkh([0; 65])),
+            Uitem::Data(Fvk::Unknown {
+                typecode: EXPERIMENTAL_TYPECODE,
+                data: vec![0; 32],
+            }),
+        ];
+        assert_eq!(
+            Ufvk::try_from_items(Revision::R0, items),
+            Err(ParseError::OnlyTransparent)
+        );
+    }
+
+    #[test]
     fn fvks_are_sorted() {
         let ufvk = Ufvk {
             revision: Revision::R0,
@@ -619,6 +674,20 @@ mod tests {
     }
 
     #[test]
+    fn r2_construction_rejects_typed_p2sh_item_with_malformed_payload() {
+        // The decoder rejects the encoding of an empty P2SH payload, so construction
+        // rejects the typed item too.
+        let items = vec![
+            Uitem::Data(Fvk::Orchard([0; 96])),
+            Uitem::Data(Fvk::P2sh(vec![])),
+        ];
+        assert_matches!(
+            Ufvk::try_from_items(Revision::R2, items),
+            Err(ParseError::InvalidP2shItem(_))
+        );
+    }
+
+    #[test]
     fn p2sh_fvk_item_parsing() {
         use crate::kind::unified::{P2shItemError, ParseError, private::SealedItem};
 
@@ -715,5 +784,122 @@ mod tests {
                     .any(|fvk| matches!(fvk, Fvk::P2sh(_)))
             );
         }
+    }
+
+    #[test]
+    fn ufvk_with_pq_p2sh_typecode_item_decodes_with_the_item_as_unknown() {
+        // ZIP 273 assigns this typecode to a post-quantum P2SH receiver. No ZIP defines a
+        // full viewing key item with this typecode.
+        let pq_p2sh_typecode = u32::from(DataTypecode::PqP2sh);
+        let unknown_item = Fvk::Unknown {
+            typecode: pq_p2sh_typecode,
+            data: vec![0; 33],
+        };
+
+        for revision in [Revision::R0, Revision::R2] {
+            let encoded = Ufvk {
+                revision,
+                items: vec![
+                    Uitem::Data(Fvk::Orchard([0; 96])),
+                    Uitem::Data(unknown_item.clone()),
+                ],
+            }
+            .encode(&NetworkType::Main);
+
+            let (network, decoded_revision, decoded) = Ufvk::decode(&encoded).unwrap();
+            assert_eq!(network, NetworkType::Main);
+            assert_eq!(decoded_revision, revision);
+            assert_eq!(
+                decoded.items_as_parsed(),
+                &[
+                    Uitem::Data(Fvk::Orchard([0; 96])),
+                    Uitem::Data(unknown_item.clone()),
+                ]
+            );
+            assert_eq!(decoded.encode(&NetworkType::Main), encoded);
+            assert_eq!(
+                Ufvk::try_from_items(revision, decoded.items_as_parsed().to_vec()),
+                Ok(decoded)
+            );
+        }
+    }
+
+    /// A Revision 0 UFVK can hold a birthday height, because the item is not
+    /// MUST-understand.
+    #[test]
+    fn r0_ufvk_birthday_height_roundtrip() {
+        let items = vec![
+            Uitem::Data(Fvk::Orchard([1; 96])),
+            Uitem::Metadata(MetadataItem::BirthdayHeight(419_200)),
+        ];
+        let ufvk = Ufvk::try_from_items(Revision::R0, items).unwrap();
+        assert_eq!(
+            Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
+            Ok((NetworkType::Main, Revision::R0, ufvk))
+        );
+    }
+
+    #[test]
+    fn decode_rejects_birthday_height_of_wrong_length() {
+        use crate::unified::MetadataTypecode;
+
+        /// A data length that a valid birthday height item cannot have.
+        const INVALID_BIRTHDAY_LEN: usize = 3;
+
+        let typecode = u32::from(MetadataTypecode::BirthdayHeight);
+        // Construct directly to bypass validation of the malformed birthday height.
+        let ufvk = Ufvk {
+            revision: Revision::R0,
+            items: vec![
+                Uitem::Data(Fvk::Orchard([1; 96])),
+                Uitem::Metadata(MetadataItem::Unknown {
+                    typecode,
+                    data: vec![0; INVALID_BIRTHDAY_LEN],
+                }),
+            ],
+        };
+        assert_eq!(
+            Ufvk::decode(&ufvk.encode(&NetworkType::Main)),
+            Err(ParseError::InvalidMetadataLength {
+                typecode,
+                expected: 4,
+                actual: INVALID_BIRTHDAY_LEN,
+            })
+        );
+    }
+
+    /// A birthday height can equal the expiry height, but cannot be greater than it.
+    #[test]
+    fn birthday_height_not_after_expiry_height() {
+        const EXPIRY_HEIGHT: u32 = 2_000_000;
+
+        let items = |birthday_height| {
+            vec![
+                Uitem::Data(Fvk::Orchard([1; 96])),
+                Uitem::Metadata(MetadataItem::BirthdayHeight(birthday_height)),
+                Uitem::Metadata(MetadataItem::ExpiryHeight(EXPIRY_HEIGHT)),
+            ]
+        };
+
+        assert!(Ufvk::try_from_items(Revision::R2, items(EXPIRY_HEIGHT)).is_ok());
+
+        let expected = Err(ParseError::BirthdayAfterExpiry {
+            birthday_height: EXPIRY_HEIGHT + 1,
+            expiry_height: EXPIRY_HEIGHT,
+        });
+        assert_eq!(
+            Ufvk::try_from_items(Revision::R2, items(EXPIRY_HEIGHT + 1)),
+            expected
+        );
+
+        // A decoder also rejects such a key.
+        let invalid = Ufvk {
+            revision: Revision::R2,
+            items: items(EXPIRY_HEIGHT + 1),
+        };
+        assert_eq!(
+            Ufvk::decode(&invalid.encode(&NetworkType::Main)).map(|(_, _, ufvk)| ufvk),
+            expected
+        );
     }
 }

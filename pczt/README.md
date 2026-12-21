@@ -9,6 +9,11 @@ with additional Zcash-specific roles.
 [BIP 174: Partially Signed Bitcoin Transaction Format]: https://github.com/bitcoin/bips/blob/master/bip-0174.mediawiki
 [BIP 370: PSBT Version 2]: https://github.com/bitcoin/bips/blob/master/bip-0370.mediawiki
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

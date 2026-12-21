@@ -7,6 +7,24 @@
 //! 2. **Low-level parsing API** ([`parse`] module): Direct access to the full EIP-681 grammar
 //!    via [`parse::RawTransactionRequest`].
 //!
+//! ## Scope
+//!
+//! This crate provides, for the transaction requests that [EIP-681] specifies:
+//!
+//! - the parsing of a request from a URI, for the full EIP-681 grammar;
+//! - typed requests for native token transfers and for ERC-20 token transfers;
+//! - the rendering of a request to a URI.
+//!
+//! The following belong in other crates:
+//!
+//! - payment request URIs for other chains, such as Bitcoin and Solana: `payment_uri`.
+//!   The `payment_uri` crate uses this crate for Ethereum-compatible chains;
+//! - Zcash payment request URIs: `zip321`.
+//!
+//! This crate depends on no other crate in this workspace, and uses no Zcash type.
+//!
+//! [EIP-681]: https://eips.ethereum.org/EIPS/eip-681
+//!
 //! ## Quick Start
 //!
 //! ```rust

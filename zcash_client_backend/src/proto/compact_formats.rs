@@ -54,6 +54,7 @@ pub struct CompactBlock {
 /// is relevant to it (either pays to it or spends from it) via shielded elements. Additionally,
 /// it can optionally include the minimum necessary data to detect payments to transparent addresses
 /// related to your wallet.
+/// It can also include post-quantum (PQ) transparent inputs and outputs.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CompactTx {
     /// The index of the transaction within the block.
@@ -66,10 +67,19 @@ pub struct CompactTx {
     /// exclusively a textual representation of a txid.
     #[prost(bytes = "vec", tag = "2")]
     pub txid: ::prost::alloc::vec::Vec<u8>,
-    /// The transaction fee: present if server can provide. In the case of a
-    /// stateless server and a transaction with transparent inputs, this will be
-    /// unset because the calculation requires reference to prior transactions.
-    /// If there are no transparent inputs, the fee will be calculable as:
+    /// The transaction fee, if the server can provide it.
+    ///
+    /// For a non-coinbase v7 transaction, the fee is the negated ZIP 248 fee
+    /// bundle delta (bundle type 5). If the fee-bundle entry is absent, the
+    /// fee is zero. If the fee exceeds uint32's maximum, leave this field at
+    /// zero (unreported); do not truncate or wrap it. A coinbase transaction
+    /// pays no fee, so its fee is zero even if its fee-bundle delta records
+    /// fees collected by the block. Zero also represents an unreported fee;
+    /// clients requiring an exact fee can decode the full transaction.
+    ///
+    /// For earlier versions, a stateless server leaves this unset when the
+    /// transaction has transparent inputs. If there are no transparent inputs,
+    /// the fee is:
     ///     valueBalanceSapling + valueBalanceOrchard + valueBalanceIronwood
     ///     + sum(vPubNew) - sum(vPubOld) - sum(tOut)
     #[prost(uint32, tag = "3")]
@@ -90,9 +100,24 @@ pub struct CompactTx {
     /// first transaction in any block.
     #[prost(message, repeated, tag = "7")]
     pub vin: ::prost::alloc::vec::Vec<CompactTxIn>,
-    /// A sequence of transparent outputs being created by the transaction.
+    /// Legacy transparent outputs (outpoint indices 0 to n - 1).
+    /// PQ outputs appear in `pqVout`.
     #[prost(message, repeated, tag = "8")]
     pub vout: ::prost::alloc::vec::Vec<TxOut>,
+    /// PQ transparent inputs of a v7 transaction, in list order.
+    /// Included when the request selects `PoolType.PQ_TRANSPARENT` and
+    /// `LightdInfo.pqCompactSupport` is true, or in `GetBlock` when that flag
+    /// is true. Clients MUST check the flag before treating an empty list as
+    /// evidence that the transaction has no PQ inputs.
+    #[prost(message, repeated, tag = "10")]
+    pub pq_vin: ::prost::alloc::vec::Vec<CompactTxIn>,
+    /// PQ transparent outputs of a v7 transaction, in list order.
+    /// Included when the request selects `PoolType.PQ_TRANSPARENT` and
+    /// `LightdInfo.pqCompactSupport` is true, or in `GetBlock` when that flag
+    /// is true. Clients MUST check the flag before treating an empty list as
+    /// evidence that the transaction has no PQ outputs.
+    #[prost(message, repeated, tag = "11")]
+    pub pq_vout: ::prost::alloc::vec::Vec<CompactPqTxOut>,
 }
 /// A compact representation of a transparent transaction input.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -102,8 +127,8 @@ pub struct CompactTxIn {
     /// hex-encoded.
     #[prost(bytes = "vec", tag = "1")]
     pub prevout_txid: ::prost::alloc::vec::Vec<u8>,
-    /// The index of the output being spent in the `vout` array of the
-    /// transaction referred to by `prevoutTxid`.
+    /// Output index in `prevoutTxid`: `vout` index for `vin`, or
+    /// `CompactPqTxOut.index` for `pqVin`.
     #[prost(uint32, tag = "2")]
     pub prevout_index: u32,
 }
@@ -119,6 +144,27 @@ pub struct TxOut {
     /// The script pubkey that must be satisfied in order to spend this output.
     #[prost(bytes = "vec", tag = "2")]
     pub script_pub_key: ::prost::alloc::vec::Vec<u8>,
+}
+/// A v7 post-quantum (PQ) transparent output (ZIP 273).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CompactPqTxOut {
+    /// Output value in zatoshis.
+    #[prost(uint64, tag = "1")]
+    pub value: u64,
+    /// Output format byte (0 for ZIP 273 format 0).
+    #[prost(uint32, tag = "2")]
+    pub format: u32,
+    /// Signature scheme byte within `format` (1 for Bonsai).
+    #[prost(uint32, tag = "3")]
+    pub scheme: u32,
+    /// Script body commitment bytes (32 bytes for format 0).
+    #[prost(bytes = "vec", tag = "4")]
+    pub commitment: ::prost::alloc::vec::Vec<u8>,
+    /// Shared outpoint index n + j: n is the count of legacy outputs in the
+    /// full creating transaction, even when `CompactTx.vout` is filtered out;
+    /// j is this output's zero-based position in `CompactTx.pqVout`.
+    #[prost(uint32, tag = "5")]
+    pub index: u32,
 }
 /// A compact representation of a [Sapling Spend](<https://zips.z.cash/protocol/protocol.pdf#spendencodingandconsensus>).
 ///

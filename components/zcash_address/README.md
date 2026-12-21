@@ -3,6 +3,11 @@
 Zcash address parsing and serialization. This library allows its users to easily
 recognize and give good error messages for new Zcash address types.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

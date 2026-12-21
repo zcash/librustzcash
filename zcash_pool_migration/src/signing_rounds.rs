@@ -35,20 +35,25 @@
 use alloc::vec::Vec;
 use core::num::{NonZeroU32, NonZeroUsize};
 
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::zip315::TargetHeight;
 
 use crate::{
     denomination::MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
     engine::{MigrationTransferId, MigrationTxKind},
+    pools::{
+        crossing::{Crossing, OrchardToIronwood},
+        shape::const_total,
+    },
 };
 
-/// The Orchard-family actions a padded preparation transaction carries.
-pub const PREPARATION_ACTIONS: u32 = crate::preparation::PREP_TX_ACTIONS as u32;
+/// The Orchard-family actions a padded Orchard preparation transaction carries.
+pub const PREPARATION_ACTIONS: u32 =
+    const_total(OrchardToIronwood::PREPARATION_SHAPE.orchard_family_actions());
 
-/// The Orchard-family actions a canonical migration transfer carries (2 source + 1 destination).
-pub const TRANSFER_ACTIONS: u32 = (zcash_protocol::zip318::CROSSING_SOURCE_ACTIONS
-    + zcash_protocol::zip318::CROSSING_DESTINATION_ACTIONS)
-    as u32;
+/// The Orchard-family actions a canonical Orchard -> Ironwood transfer carries (2 source + 1
+/// destination).
+pub const TRANSFER_ACTIONS: u32 =
+    const_total(OrchardToIronwood::TRANSFER_SHAPE.orchard_family_actions());
 
 /// The number of Orchard-family actions a signer processes for a migration transaction of `kind`.
 #[must_use]
@@ -129,7 +134,7 @@ pub struct PlannedTx {
     kind: MigrationTxKind,
     actions: u32,
     depends_on: Vec<MigrationTransferId>,
-    scheduled_height: Option<BlockHeight>,
+    scheduled_height: Option<TargetHeight>,
 }
 
 impl PlannedTx {
@@ -140,7 +145,7 @@ impl PlannedTx {
         id: MigrationTransferId,
         kind: MigrationTxKind,
         depends_on: Vec<MigrationTransferId>,
-        scheduled_height: Option<BlockHeight>,
+        scheduled_height: Option<TargetHeight>,
     ) -> Self {
         Self {
             id,
@@ -183,8 +188,8 @@ impl PlannedTx {
         &self.depends_on
     }
 
-    /// The height at which this transaction is scheduled to broadcast — the value the commit
-    /// stores as
+    /// The target height at which this transaction is scheduled: the first height at which it is
+    /// to be mined, broadcast once the chain tip is one below it — the value the commit stores as
     /// [`MigrationTransaction::scheduled_height`](crate::engine::MigrationTransaction::scheduled_height).
     ///
     /// Not a promise of when it WILL broadcast: a dependency that mines late holds a transaction
@@ -196,7 +201,7 @@ impl PlannedTx {
     /// which `commit_preparation` refuses to build. The row is still reported, so that no id is
     /// renumbered by the absence.
     #[must_use]
-    pub const fn scheduled_height(&self) -> Option<BlockHeight> {
+    pub const fn scheduled_height(&self) -> Option<TargetHeight> {
         self.scheduled_height
     }
 
@@ -867,7 +872,7 @@ mod tests {
             "one note more needs a second round"
         );
         assert!(
-            probes.len() <= usize::BITS as usize - ceiling.get().leading_zeros() as usize + 1,
+            probes.len() <= usize::BITS as usize - ceiling.leading_zeros() as usize + 1,
             "the search probes logarithmically, not linearly: {probes:?}"
         );
     }

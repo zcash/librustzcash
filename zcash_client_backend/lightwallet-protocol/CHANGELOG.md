@@ -7,6 +7,72 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-14
+
+The PQ transaction layout (PQ input and output lists in the v7 transparent
+bundle) is specified in [ZIP 248](https://zips.z.cash/zip-0248) and
+[ZIP 273](https://zips.z.cash/zip-0273).
+
+### Added
+- `compact_formats.CompactPqTxOut`, which represents an output of the
+  post-quantum (PQ) output list of a v7 transaction's transparent bundle. Its
+  `index` is the output's index `n + j` in its transaction's outpoint space.
+  Its fields are `value` (1), `format` (2), `scheme` (3), `commitment` (4) and
+  `index` (5).
+- `compact_formats.CompactTx` has added fields `pqVin` and `pqVout`, which
+  represent the PQ inputs and outputs of the transparent bundle.
+- `service.PoolType` has added value `PQ_TRANSPARENT`, which selects `pqVin`
+  and `pqVout`. A server that does not serve PQ transparent data must reject a
+  `GetBlockRange` or `GetMempoolTx` request that names it.
+- `service.LightdInfo` has added field `pqTransparentSupport` (19). It is true
+  when the transparent address methods accept PQ addresses.
+- `service.LightdInfo` has added field `pqCompactSupport` (20). It is true
+  when compact RPCs serve `CompactTx.pqVin` and `CompactTx.pqVout` for v7
+  transactions. Clients must check it before trusting a PQ compact scan.
+- `service.PqOutputData`, which holds the `format`, `scheme` and `commitment`
+  of a PQ transparent output.
+- `service.GetAddressUtxosReply` has added field `pq` (7), which is present
+  only for a PQ coin.
+
+### Changed
+- `GetBlock` returns `pqVin` and `pqVout` when `pqCompactSupport` is true.
+  `GetBlockRangeNullifiers` ignores `PQ_TRANSPARENT`.
+- PQ receivers have a 33-byte `scheme || commitment` payload under typecode
+  `0x04`. ZIP 273 format 0 commits to the body using
+  `BLAKE2b-256("ZcashIP273Script", body)`. When `pqCompactSupport` is false,
+  `GetBlockRange` and `GetMempoolTx` return `UNIMPLEMENTED` for requests
+  naming `PQ_TRANSPARENT`.
+- `CompactTxIn.prevoutIndex` is documented as an index in the outpoint space,
+  which PQ outputs share with transparent outputs.
+- `CompactTx.fee` documents the explicit fee of a v7 transaction: the negated
+  fee-bundle delta, available to stateless servers too. A coinbase
+  transaction pays no fee.
+- The address arguments of `GetTaddressTxids`, `GetTaddressTransactions`,
+  `GetTaddressBalance`, `GetTaddressBalanceStream`, `GetAddressUtxos` and
+  `GetAddressUtxosStream` may be PQ addresses when
+  `LightdInfo.pqTransparentSupport` is true. A PQ lookup address is a ZIP 316
+  Revision 2 Unified Address (`tu`, `tutest` or `turegtest`) whose only
+  receiver is one PQ receiver, typecode 0x04 (provisional); valid metadata
+  items may also be present. Address Expiry items are accepted and ignored;
+  strings over 256 characters are rejected. A
+  `GetAddressUtxosReply` for a PQ coin names the key by its canonical address
+  (lowercase, without metadata), has an empty `script`, sets `pq`, and its
+  `index` is the outpoint index `n + j`. A server without PQ address support
+  returns `UNIMPLEMENTED` for a valid PQ lookup address. Clients must check
+  `pqTransparentSupport` before they send one.
+- PQ address history includes both funding and spending transactions in the
+  requested range, even if a spent output was created before the range.
+  Servers fail rather than return partial PQ history.
+
+## [v0.6.0] - 2026-10-19
+
+### Added
+- `service.CompactTxStreamer` has added rpc `GetStandardFee`, returning the
+  new `service.StandardFee` message (`feeZat`, `estimatorVersion`): the ZIP
+  317 marginal fee in zatoshis per logical action and the backend
+  fee-estimator version. Servers whose backend lacks the `getstandardfee`
+  JSON-RPC return `Unimplemented`.
+
 ## [v0.5.0] - 2026-06-30
 
 ### Added

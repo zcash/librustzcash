@@ -39,8 +39,8 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use zcash_client_backend::wallet::LockOwner;
 use zcash_pool_migration::denomination::DenominationPlan;
 use zcash_pool_migration::engine::{
-    MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
-    MigrationTxKind, MigrationTxState,
+    BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
+    MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
 use zcash_pool_migration::preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan};
 use zcash_pool_migration::satisfiability::{
@@ -51,6 +51,7 @@ use zcash_pool_migration::scheduling::AnchorBucketInterval;
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
+use zcash_protocol::zip315::TargetHeight;
 
 use crate::AccountRef;
 
@@ -78,6 +79,7 @@ pub(crate) struct Tables {
     /// The cached real-spend nullifiers of each migration transaction (an ordered list per
     /// transaction, one nullifier per row).
     pub spend_nullifiers: &'static str,
+    pub minted_outputs: &'static str,
     /// The index over `(state, scheduled_height)` on the transactions table.
     pub tx_due_index: &'static str,
     /// The unique index over `account_id` on the migrations table, enforcing at most one
@@ -238,7 +240,7 @@ fn create_prep_direct_funding_sql(t: &Tables) -> String {
     )
 }
 
-pub(crate) fn create_transactions_sql(t: &Tables) -> String {
+fn create_transactions_sql(t: &Tables) -> String {
     // `unsatisfiable_at` and `unsatisfiable_kind` are one value in two columns — the height an
     // unsatisfiability observation rests on, and which observation it was — so they are `NULL`
     // together or non-`NULL` together, and the read path rejects a row where they disagree.
@@ -247,6 +249,12 @@ pub(crate) fn create_transactions_sql(t: &Tables) -> String {
     // that REJECTED a broadcast, standing until the engine adjudicates the rejection against the
     // wallet's own view. The three columns that migration adds are listed here in the order it adds
     // them, so the created and repaired schemas stay comparable.
+    //
+    // `orchard_change` is the value the transaction returns to the source pool as change, `NULL`
+    // when it produces none; listed last, where its migration adds it, for the same reason.
+    //
+    // `pczt` is `NULL` exactly while the transaction is `planned` (not yet built), and a planned
+    // row has no `txid` either; the `CHECK`s state both.
     format!(
         "CREATE TABLE IF NOT EXISTS {} (
             migration_id INTEGER NOT NULL REFERENCES {}(id) ON DELETE CASCADE,
@@ -255,7 +263,7 @@ pub(crate) fn create_transactions_sql(t: &Tables) -> String {
             kind_layer INTEGER,
             kind_index INTEGER,
             kind_crossing INTEGER,
-            pczt BLOB NOT NULL,
+            pczt BLOB,
             scheduled_height INTEGER NOT NULL,
             expiry_height INTEGER NOT NULL,
             anchor_boundary INTEGER,
@@ -266,7 +274,10 @@ pub(crate) fn create_transactions_sql(t: &Tables) -> String {
             unsatisfiable_at INTEGER,
             unsatisfiable_kind TEXT,
             broadcast_failure_at INTEGER,
-            PRIMARY KEY (migration_id, transfer_id)
+            orchard_change INTEGER,
+            PRIMARY KEY (migration_id, transfer_id),
+            CHECK ((state = 'planned') = (pczt IS NULL)),
+            CHECK (state <> 'planned' OR txid IS NULL)
         )",
         t.transactions, t.migrations
     )
@@ -311,6 +322,24 @@ fn create_spend_nullifiers_sql(t: &Tables) -> String {
     )
 }
 
+fn create_minted_outputs_sql(t: &Tables) -> String {
+    // Where a built preparation transaction placed each note it mints for a later transaction of
+    // the migration, in the order the preparation plan lists those notes: `ordinal` is the
+    // position in that list, `position` the note's output position in the built transaction.
+    format!(
+        "CREATE TABLE IF NOT EXISTS {} (
+            migration_id INTEGER NOT NULL,
+            transfer_id INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (migration_id, transfer_id, ordinal),
+            FOREIGN KEY (migration_id, transfer_id)
+                REFERENCES {}(migration_id, transfer_id) ON DELETE CASCADE
+        )",
+        t.minted_outputs, t.transactions
+    )
+}
+
 pub(crate) fn create_tx_due_index_sql(t: &Tables) -> String {
     format!(
         "CREATE INDEX IF NOT EXISTS {} ON {} (state, scheduled_height)",
@@ -321,10 +350,11 @@ pub(crate) fn create_tx_due_index_sql(t: &Tables) -> String {
 /// The `v_migration_transactions` view DDL: one row per SCHEDULED migration transaction — a
 /// transaction of a non-terminal migration that has not yet been broadcast (and so has no row in
 /// the wallet's `transactions` table). Values are projected from the migration store's typed
-/// columns: a transfer spends its funding note (crossing value plus the per-note fee buffer,
-/// which IS the canonical transfer's ZIP-317 fee) and receives the crossing; a preparation's
-/// values are the sums of its input and output rows. Every wire name, classification code, and
-/// the terminal-status list are generated from their defining types.
+/// columns: a transfer spends its funding note (crossing value plus the per-note fee buffer) and
+/// receives the crossing plus whatever of that buffer it returns as Orchard change, so its fee is
+/// the buffer net of that change; a preparation's values are the sums of its input and output
+/// rows. Every wire name, classification code, and the terminal-status list are generated from
+/// their defining types.
 pub(crate) fn create_migration_tx_view_sql(t: &Tables) -> String {
     use zcash_pool_migration::engine::{MigrationTxKind, MigrationTxState};
     use zcash_protocol::zip318::{Zip318Classification, Zip318TxKind};
@@ -350,15 +380,15 @@ pub(crate) fn create_migration_tx_view_sql(t: &Tables) -> String {
                mt.expiry_height AS expiry_height,
                CASE mt.kind WHEN '{transfer}' THEN cv.value + m.note_split_fee_buffer
                     ELSE pin.value_in END AS value_spent,
-               CASE mt.kind WHEN '{transfer}' THEN cv.value
+               CASE mt.kind WHEN '{transfer}' THEN cv.value + COALESCE(mt.orchard_change, 0)
                     ELSE pout.value_out END AS value_received,
-               CASE mt.kind WHEN '{transfer}' THEN m.note_split_fee_buffer
+               CASE mt.kind WHEN '{transfer}' THEN m.note_split_fee_buffer - COALESCE(mt.orchard_change, 0)
                     ELSE pin.value_in - pout.value_out END AS fee,
                CASE mt.kind WHEN '{transfer}' THEN cv.value END AS pool_crossing_value,
                CASE mt.kind WHEN '{transfer}' THEN 1 ELSE pin.input_count END AS spent_note_count,
                CASE mt.kind WHEN '{transfer}' THEN 1
                     ELSE pout.output_count - pout.change_count END AS received_note_count,
-               CASE mt.kind WHEN '{transfer}' THEN 0
+               CASE mt.kind WHEN '{transfer}' THEN mt.orchard_change IS NOT NULL
                     ELSE pout.change_count > 0 END AS has_change,
                CASE mt.kind WHEN '{transfer}' THEN {transfer_code}
                     ELSE {prep_code} END AS zip318_kind
@@ -429,7 +459,7 @@ pub(crate) fn create_account_index_sql(t: &Tables) -> String {
 /// creating migration yet can be created from this directly.
 pub(crate) fn init(conn: &Connection, t: &Tables) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
-        "{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};",
+        "{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};",
         create_migrations_sql(t),
         create_crossing_values_sql(t),
         create_prep_inputs_sql(t),
@@ -438,6 +468,7 @@ pub(crate) fn init(conn: &Connection, t: &Tables) -> rusqlite::Result<()> {
         create_transactions_sql(t),
         create_transaction_deps_sql(t),
         create_spend_nullifiers_sql(t),
+        create_minted_outputs_sql(t),
         create_tx_due_index_sql(t),
         create_account_index_sql(t),
     ))
@@ -1244,7 +1275,8 @@ fn read_transactions(
         let mut stmt = conn.prepare(&format!(
             "SELECT transfer_id, kind, kind_layer, kind_index, kind_crossing, pczt,
                     scheduled_height, expiry_height, anchor_boundary, state, txid, mined_height,
-                    lock_owner, unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at
+                    lock_owner, unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at,
+                    orchard_change
                FROM {}
               WHERE migration_id = ?
               ORDER BY transfer_id",
@@ -1268,6 +1300,7 @@ fn read_transactions(
                 unsatisfiable_at: row.get(13)?,
                 unsatisfiable_kind: row.get(14)?,
                 broadcast_failure_at: row.get(15)?,
+                orchard_change: row.get(16)?,
             })
         })?;
         mapped.collect::<Result<_, _>>()?
@@ -1283,17 +1316,26 @@ fn read_transactions(
             r.kind_crossing.map(|x| x as usize),
         )
         .map_err(|_| Error::Corrupt("kind"))?;
-        // Every row carries its transaction's id, derived when the transaction was built, so this
-        // is required rather than optional — and it is the SAME value the lifecycle state carries
-        // once broadcast, which is why the state is reassembled from it below rather than from a
-        // separately stored copy that could disagree.
-        let txid = r.txid.map(TxId::from_bytes).ok_or(Error::Corrupt("txid"))?;
+        // A built row carries its transaction's id, derived when the transaction was built, and
+        // it is the SAME value the lifecycle state carries once broadcast, which is why the state
+        // is reassembled from it rather than from a separately stored copy that could disagree.
         let state = MigrationTxState::from_stored(
             &r.state,
-            Some(<[u8; 32]>::from(txid)),
+            r.txid,
             r.mined_height.map(BlockHeight::from_u32),
         )
         .map_err(|_| Error::Corrupt("state"))?;
+        // The PCZT and the id are present exactly when the row is built: a planned row has
+        // neither, and a built row missing either was not written by this store.
+        let minted_outputs = read_minted_outputs(conn, t, migration_id, r.transfer_id)?;
+        let built = match (state.is_built(), r.pczt, r.txid) {
+            (true, Some(pczt), Some(txid)) => {
+                let txid = TxId::from_bytes(txid);
+                Some(BuiltTransaction::from_parts(pczt, txid, minted_outputs))
+            }
+            (false, None, None) => None,
+            _ => return Err(Error::Corrupt("pczt / txid disagree with state")),
+        };
         let depends_on = read_deps(conn, t, migration_id, r.transfer_id)?;
         let spend_nullifiers = read_spend_nullifiers(conn, t, migration_id, r.transfer_id)?;
 
@@ -1322,22 +1364,32 @@ fn read_transactions(
                 ));
             }
         };
+        // `NULL` (every row written before the column existed) is a transaction that produces no
+        // change; an out-of-range stored amount is corruption, like any other amount column's.
+        let orchard_change = r
+            .orchard_change
+            .map(Zatoshis::from_u64)
+            .transpose()
+            .map_err(|_| Error::Corrupt("orchard_change"))?;
 
-        out.push(MigrationTransaction::from_parts(
-            id,
-            kind,
-            r.pczt,
-            depends_on,
-            BlockHeight::from_u32(r.scheduled_height),
-            BlockHeight::from_u32(r.expiry_height),
-            r.anchor_boundary.map(BlockHeight::from_u32),
-            txid,
-            state,
-            r.lock_owner.map(MigrationLockOwner::from_bytes),
-            unsatisfiable,
-            spend_nullifiers,
-            r.broadcast_failure_at.map(BlockHeight::from_u32),
-        ));
+        out.push(
+            MigrationTransaction::from_parts(
+                id,
+                kind,
+                built,
+                depends_on,
+                TargetHeight::from(r.scheduled_height),
+                BlockHeight::from_u32(r.expiry_height),
+                r.anchor_boundary.map(BlockHeight::from_u32),
+                state,
+                r.lock_owner.map(MigrationLockOwner::from_bytes),
+                unsatisfiable,
+                spend_nullifiers,
+                r.broadcast_failure_at.map(BlockHeight::from_u32),
+                orchard_change,
+            )
+            .map_err(|_| Error::Corrupt("pczt / txid disagree with state"))?,
+        );
     }
     Ok(out)
 }
@@ -1379,7 +1431,7 @@ struct TxRow {
     kind_layer: Option<u64>,
     kind_index: Option<u64>,
     kind_crossing: Option<u64>,
-    pczt: Vec<u8>,
+    pczt: Option<Vec<u8>>,
     scheduled_height: u32,
     expiry_height: u32,
     anchor_boundary: Option<u32>,
@@ -1403,6 +1455,9 @@ struct TxRow {
     /// transaction, while that rejection stands unadjudicated; `NULL` otherwise. Independent of
     /// the mark columns above in both directions.
     broadcast_failure_at: Option<u32>,
+    /// The zatoshi value the transaction returns to the source pool as change; `NULL` for a
+    /// transaction that produces none.
+    orchard_change: Option<u64>,
 }
 
 fn read_deps(
@@ -1452,6 +1507,30 @@ fn read_spend_nullifiers(
     ))?;
     let rows = stmt.query_map(params![migration_id, transfer_id], |row| {
         row.get::<_, [u8; 32]>(0)
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// The output positions of the notes migration transaction `transfer_id` mints for later
+/// transactions, in plan order; empty for a transaction with none recorded.
+fn read_minted_outputs(
+    conn: &Connection,
+    t: &Tables,
+    migration_id: i64,
+    transfer_id: u32,
+) -> Result<Vec<u32>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT position FROM {}
+          WHERE migration_id = ? AND transfer_id = ?
+          ORDER BY ordinal",
+        t.minted_outputs
+    ))?;
+    let rows = stmt.query_map(params![migration_id, transfer_id], |row| {
+        row.get::<_, u32>(0)
     })?;
     let mut out = Vec::new();
     for r in rows {
@@ -1705,7 +1784,10 @@ fn anchor_displaced(
     // The anchor the PROVER installed, read back from the stored proven PCZT — the only record of
     // it, since neither the engine's transaction type nor this schema stores anchor bytes. It is
     // absent on a PCZT that was never proven, which a broadcast transaction's cannot be.
-    let Some(installed) = installed_source_anchor(tx.pczt())? else {
+    let Some(pczt) = tx.pczt() else {
+        return Ok(false);
+    };
+    let Some(installed) = installed_source_anchor(pczt)? else {
         return Ok(false);
     };
     let Some(at_boundary) = root_at(view, boundary)? else {
@@ -1864,6 +1946,7 @@ fn replace_migration_row(
             for table in [
                 t.transaction_deps,
                 t.spend_nullifiers,
+                t.minted_outputs,
                 t.transactions,
                 t.prep_inputs,
                 t.prep_outputs,
@@ -2031,11 +2114,13 @@ fn replace_migration_row(
                 "INSERT INTO {} (migration_id, transfer_id, kind, kind_layer, kind_index,
                                  kind_crossing, pczt, scheduled_height, expiry_height,
                                  anchor_boundary, state, txid, mined_height, lock_owner,
-                                 unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at)
+                                 unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at,
+                                 orchard_change)
                  VALUES (:migration_id, :transfer_id, :kind, :kind_layer, :kind_index,
                          :kind_crossing, :pczt, :scheduled_height, :expiry_height,
                          :anchor_boundary, :state, :txid, :mined_height, :lock_owner,
-                         :unsatisfiable_at, :unsatisfiable_kind, :broadcast_failure_at)",
+                         :unsatisfiable_at, :unsatisfiable_kind, :broadcast_failure_at,
+                         :orchard_change)",
                 t.transactions
             ),
             named_params! {
@@ -2045,17 +2130,18 @@ fn replace_migration_row(
                 ":kind_layer": kind_layer,
                 ":kind_index": kind_index,
                 ":kind_crossing": kind_crossing,
-                ":pczt": mtx.pczt().as_slice(),
+                ":pczt": mtx.pczt(),
                 ":scheduled_height": u32::from(mtx.scheduled_height()),
                 ":expiry_height": u32::from(mtx.expiry_height()),
                 ":anchor_boundary": mtx.anchor_boundary().map(u32::from),
                 ":state": tx_state.as_ref(),
-                ":txid": mtx.txid().as_ref(),
+                ":txid": mtx.txid().map(|txid| *txid.as_ref()),
                 ":mined_height": tx_state.mined_height().map(u32::from),
                 ":lock_owner": mtx.lock_owner().map(|o| *o.as_bytes()),
                 ":unsatisfiable_at": unsatisfiable_at.map(u32::from),
                 ":unsatisfiable_kind": unsatisfiable_kind.as_ref().map(|k| k.as_ref()),
                 ":broadcast_failure_at": mtx.broadcast_failure_at().map(u32::from),
+                ":orchard_change": mtx.orchard_change().map(Zatoshis::into_u64),
             },
         )?;
         for (ordinal, dep) in mtx.depends_on().iter().enumerate() {
@@ -2087,6 +2173,21 @@ fn replace_migration_row(
                     ":transfer_id": u32::from(mtx.id()),
                     ":ordinal": ordinal as u64,
                     ":nullifier": nf,
+                },
+            )?;
+        }
+        for (ordinal, position) in mtx.minted_outputs().iter().enumerate() {
+            tx.execute(
+                &format!(
+                    "INSERT INTO {} (migration_id, transfer_id, ordinal, position)
+                     VALUES (:migration_id, :transfer_id, :ordinal, :position)",
+                    t.minted_outputs
+                ),
+                named_params! {
+                    ":migration_id": migration_id,
+                    ":transfer_id": u32::from(mtx.id()),
+                    ":ordinal": ordinal as u64,
+                    ":position": position,
                 },
             )?;
         }

@@ -30,11 +30,7 @@ impl super::Prover {
             .into_parsed(AnchorRequirement::Required)
             .map_err(SaplingError::Parser)?;
 
-        crate::sapling::verify_witnesses_root_to_anchor(&parsed.bundle, *parsed.bundle.anchor())
-            .map_err(SaplingError::InconsistentWitness)?;
-
         parsed
-            .bundle
             .create_proofs(spend_prover, output_prover, rng)
             .map_err(SaplingError::Prover)?;
 
@@ -42,7 +38,7 @@ impl super::Prover {
             pczt: Pczt {
                 global,
                 transparent,
-                sapling: parsed.reserialize(),
+                sapling: crate::sapling::Bundle::serialize_from(parsed),
                 orchard,
                 ironwood,
             },
@@ -53,8 +49,6 @@ impl super::Prover {
 /// Errors that can occur while creating Sapling proofs for a PCZT.
 #[derive(Debug)]
 pub enum SaplingError {
-    /// A non-zero-valued spend's `witness` does not root to the bundle's anchor.
-    InconsistentWitness(crate::sapling::AnchorConsistencyError),
     Parser(crate::sapling::ParseError),
     Prover(sapling::pczt::ProverError),
 }
@@ -90,6 +84,7 @@ mod tests {
             rseed: None,
             rcv: None,
             proof_generation_key: None,
+            position: None,
             witness: None,
             alpha: None,
             zip32_derivation: None,
@@ -99,18 +94,18 @@ mod tests {
 
         let prover = LocalTxProver::bundled();
         assert!(matches!(
-            Prover::new(pczt).create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover),
+            Prover::new(pczt)
+                .expect("valid PCZT")
+                .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover),
             Err(SaplingError::Parser(
                 crate::sapling::ParseError::MissingAnchor
             ))
         ));
     }
 
-    /// An untouched, empty Sapling bundle has no spends or outputs, so `into_parsed`
-    /// substitutes a placeholder anchor for its absent one even though the Prover
-    /// requires the anchor to be set. Proving such a bundle is a no-op, but the wire
-    /// anchor MUST stay absent afterwards rather than picking up the placeholder, so
-    /// that the bundle remains canonically empty.
+    /// An untouched, empty Sapling bundle has no spends or outputs, so the Prover can
+    /// parse it with its anchor absent. Proving such a bundle does nothing, and the wire
+    /// anchor stays absent afterwards, so the bundle remains the canonical empty bundle.
     #[test]
     fn create_sapling_proofs_preserves_absent_anchor_for_untouched_bundle() {
         let pczt = Creator::new(BranchId::Nu6_3.into(), 100, 133, None, None)
@@ -120,6 +115,7 @@ mod tests {
 
         let prover = LocalTxProver::bundled();
         let pczt = Prover::new(pczt)
+            .expect("valid PCZT")
             .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover)
             .unwrap()
             .finish();

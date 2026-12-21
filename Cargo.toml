@@ -24,7 +24,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 repository = "https://github.com/zcash/librustzcash"
 license = "MIT OR Apache-2.0"
 categories = ["cryptography::cryptocurrencies"]
@@ -39,19 +39,19 @@ categories = ["cryptography::cryptocurrencies"]
 eip681 = { version = "0.1.0", path = "components/eip681" }
 equihash = { version = "0.3", path = "components/equihash", default-features = false }
 f4jumble = { version = "0.1.2", path = "components/f4jumble", default-features = false }
-zcash_address = { version = "0.14", path = "components/zcash_address", default-features = false }
-zcash_client_backend = { version = "0.25", path = "zcash_client_backend", default-features = false }
-zcash_encoding = { version = "0.5", path = "components/zcash_encoding", default-features = false }
-zcash_keys = { version = "0.17", path = "zcash_keys", default-features = false  }
-zcash_pool_migration = { version = "0.2", path = "zcash_pool_migration" }
-zcash_protocol = { version = "0.11", path = "components/zcash_protocol", default-features = false }
-zip321 = { version = "0.10", path = "components/zip321" }
+zcash_address = { version = "0.15.1", path = "components/zcash_address", default-features = false }
+zcash_client_backend = { version = "0.26.0", path = "zcash_client_backend", default-features = false }
+zcash_encoding = { version = "0.6.0", path = "components/zcash_encoding", default-features = false }
+zcash_keys = { version = "0.18.1", path = "zcash_keys", default-features = false  }
+zcash_pool_migration = { version = "0.3.0", path = "zcash_pool_migration" }
+zcash_protocol = { version = "0.12.1", path = "components/zcash_protocol", default-features = false }
+zip321 = { version = "0.11", path = "components/zip321" }
 
 zcash_note_encryption = "0.5.1"
-zcash_primitives = { version = "0.31", path = "zcash_primitives", default-features = false }
-zcash_proofs = { version = "0.31", path = "zcash_proofs", default-features = false }
+zcash_primitives = { version = "0.32.1", path = "zcash_primitives", default-features = false }
+zcash_proofs = { version = "0.32", path = "zcash_proofs", default-features = false }
 
-pczt = { version = "0.10", path = "pczt", default-features = false }
+pczt = { version = "0.11.0", path = "pczt", default-features = false }
 
 # Shielded protocols
 bellman = { version = "0.15", default-features = false }
@@ -59,7 +59,7 @@ groth16 = { version = "0.2", default-features = false }
 ff = { version = "0.14", default-features = false }
 group = "0.14"
 incrementalmerkletree = { version = "0.9", default-features = false }
-shardtree = "0.8"
+shardtree = "0.8.2"
 tempfile = "3.5.0"
 zcash_spec = "0.2"
 
@@ -70,18 +70,18 @@ blake2s_simd = { version = "1", default-features = false }
 bls12_381 = "0.9"
 jubjub = "0.11"
 redjubjub = { version = "0.9", default-features = false }
-sapling = { package = "sapling-crypto", version = "0.9", default-features = false }
+sapling = { package = "sapling-crypto", version = "0.10", default-features = false }
 
 # - Orchard
-orchard = { version = "0.16", default-features = false }
+orchard = { version = "0.17", default-features = false }
 pasta_curves = "0.6"
 
 # - Transparent
 bip32 = { version = "0.6", default-features = false, features = ["alloc"] }
 ripemd = { version = "0.1", default-features = false }
 secp256k1 = { version = "0.33", default-features = false, features = ["alloc"] }
-transparent = { package = "zcash_transparent", version = "0.11", path = "zcash_transparent", default-features = false }
-zcash_script = { version = "0.6", default-features = false }
+transparent = { package = "zcash_transparent", version = "0.13.1", path = "zcash_transparent", default-features = false }
+zcash_script = { version = "0.7.1", default-features = false }
 zeroize = { version = "1.7", default-features = false }
 
 # Boilerplate & missing stdlib
@@ -175,11 +175,11 @@ incrementalmerkletree-testing = "0.4"
 # Tor
 # - `arti-client` depends on `rusqlite`, and a version mismatch there causes a compilation
 #   failure due to incompatible `libsqlite3-sys` versions.
-arti-client = { version = "0.43", default-features = false, features = ["compression", "rustls", "tokio"] }
+arti-client = { version = "0.44", default-features = false, features = ["compression", "rustls", "tokio"] }
 dynosaur = "0.3"
-fs-mistrust = "0.14"
+fs-mistrust = "0.15"
 tokio = "1"
-tor-rtcompat = "0.43"
+tor-rtcompat = "0.44"
 tower = "0.5"
 trait-variant = "0.1"
 
@@ -229,6 +229,6 @@ debug = true
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(tokio_unstable)',
-  'cfg(zcash_unstable, values("nutachyon", "zip233"))',
+  'cfg(zcash_unstable, values("nutachyon"))',
   'cfg(live_network_tests)',
 ] }

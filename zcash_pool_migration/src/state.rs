@@ -25,8 +25,7 @@ use alloc::vec::Vec;
 
 use getset::{CopyGetters, Getters};
 use rand_core::{CryptoRng, Rng};
-use zcash_protocol::TxId;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::{TxId, consensus::BlockHeight, value::Zatoshis, zip315::TargetHeight};
 
 use crate::engine::{
     MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId, MigrationTxKind,
@@ -75,14 +74,39 @@ pub enum AdvanceStep {
     /// committed transfers anchor to (they are exempt from ordinary checkpoint pruning; see
     /// [`MigrationBackend::scheduling_params`](crate::engine::MigrationBackend::scheduling_params)),
     /// so a transfer remains provable from the moment its boundary settles until it is broadcast.
-    /// Proving EARLY — at a sync wake-up well before the broadcast height — is what keeps the
+    /// Proving EARLY — at a sync wake-up well before the scheduled height — is what keeps the
     /// sync-heavy work out of the broadcast session.
     Prove {
         /// The transactions to prove, earliest-ready first; never empty, and each id distinct.
         transactions: Vec<ProveTarget>,
     },
+    /// Build and sign EVERY one of these [`Planned`](MigrationTxState::Planned) transactions:
+    /// the notes they spend are mined, so the nullifiers their signatures commit to are now fixed.
+    /// Each is built against the note assignment the commit made, one call per id, signed in
+    /// process ([`build_planned_transaction`]) or handed to an external signer
+    /// ([`build_planned_transaction_unsigned`]), and the state is persisted after each call. Like
+    /// [`Rebuild`](Self::Rebuild), acting on this step needs the account's SPEND AUTHORITY.
+    ///
+    /// Building emits nothing a network observer can see, so the step carries the whole buildable
+    /// set at once.
+    #[cfg_attr(
+        feature = "orchard",
+        doc = "",
+        doc = "[`build_planned_transaction`]: crate::engine::build_planned_transaction",
+        doc = "[`build_planned_transaction_unsigned`]: crate::engine::build_planned_transaction_unsigned"
+    )]
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`build_planned_transaction`]: crate::engine",
+        doc = "[`build_planned_transaction_unsigned`]: crate::engine"
+    )]
+    Build {
+        /// The transactions to build, in id order; never empty.
+        ids: Vec<MigrationTransferId>,
+    },
     /// Broadcast this already-proven transaction: it is `Proved`, its dependencies are mined, and its
-    /// scheduled broadcast height has arrived.
+    /// scheduled height has arrived.
     Broadcast {
         /// The transaction to broadcast.
         id: MigrationTransferId,
@@ -141,11 +165,23 @@ pub enum AdvanceStep {
 /// One transaction of a [`Prove`](AdvanceStep::Prove) batch: the transaction to prove, with the
 /// [`kind`](Self::kind) that decides how the consumer acts on it. The kind rides along so no
 /// lookup stands between the step and that decision: it selects the engine call
-/// ([`prove_preparation`](crate::engine::prove_preparation) against a fresh checkpoint at the
-/// tip, or [`prove_transfer`](crate::engine::prove_transfer) against the drawn boundary), and it
+/// ([`prove_preparation`] against a fresh checkpoint at the
+/// tip, or [`prove_transfer`] against the drawn boundary), and it
 /// carries the session handling — a PREPARATION is provable only once its broadcast schedule is
 /// due, so it is by construction ready to broadcast the moment it is proved, while a TRANSFER's
 /// broadcast waits for its own later session.
+#[cfg_attr(
+    feature = "orchard",
+    doc = "",
+    doc = "[`prove_preparation`]: crate::engine::prove_preparation",
+    doc = "[`prove_transfer`]: crate::engine::prove_transfer"
+)]
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`prove_preparation`]: crate::engine",
+    doc = "[`prove_transfer`]: crate::engine"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CopyGetters)]
 pub struct ProveTarget {
     /// The transaction to prove.
@@ -164,6 +200,8 @@ pub struct ProveTarget {
 /// [`advance_migration`](crate::satisfiability::advance_migration) call that actually serves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepKind {
+    /// An [`AdvanceStep::Build`].
+    Build,
     /// An [`AdvanceStep::Prove`].
     Prove,
     /// An [`AdvanceStep::Broadcast`].
@@ -184,6 +222,7 @@ impl AdvanceStep {
     /// This step's [`StepKind`]: the variant without its payload.
     pub const fn kind(&self) -> StepKind {
         match self {
+            AdvanceStep::Build { .. } => StepKind::Build,
             AdvanceStep::Prove { .. } => StepKind::Prove,
             AdvanceStep::Broadcast { .. } => StepKind::Broadcast,
             AdvanceStep::Rebuild { .. } => StepKind::Rebuild,
@@ -198,6 +237,9 @@ impl AdvanceStep {
 /// The action a wallet takes next on a ready migration transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NextAction {
+    /// Build and sign this transaction now: it is [`Planned`](MigrationTxState::Planned) and the
+    /// transactions minting the notes it spends are mined.
+    Build,
     /// Prove this pre-signed transaction now (install its deferred anchor and witnesses and store the
     /// proven PCZT): its dependencies are mined and, for a transfer, its anchor boundary has
     /// settled. It is not broadcast yet.
@@ -300,9 +342,10 @@ pub struct TransactionStatus {
     /// The transactions that must be mined before this one can be built or broadcast.
     #[getset(get = "pub")]
     pub(crate) depends_on: Vec<MigrationTransferId>,
-    /// The height at or after which it is due to broadcast.
+    /// The target height at which it is scheduled: it is due once the target height (`chain_tip +
+    /// 1`) reaches it.
     #[getset(get_copy = "pub")]
-    pub(crate) scheduled_height: BlockHeight,
+    pub(crate) scheduled_height: TargetHeight,
     /// The height after which the transaction can no longer be mined (ZIP 203); `0` means it never
     /// expires. Surfaced so a wallet can show how close a transaction is to expiring, and recognize
     /// the [`Blocker::Expired`] state.
@@ -340,6 +383,10 @@ pub struct TransactionStatus {
     /// The height it was mined at, once mined.
     #[getset(get_copy = "pub")]
     pub(crate) mined_height: Option<BlockHeight>,
+    /// The value it returns to the Orchard pool as change, if any
+    /// ([`MigrationTransaction::orchard_change`]).
+    #[getset(get_copy = "pub")]
+    pub(crate) orchard_change: Option<Zatoshis>,
     /// The transaction id (raw internal bytes), from broadcast onward: a transaction keeps the
     /// txid it was broadcast under when it mines, so this stays populated through mining rather
     /// than lapsing at it.
@@ -371,7 +418,7 @@ impl MigrationState {
     /// [`DuenessTargets`]: which of the two targets expiry is judged at is precisely what
     /// distinguishes a determination from a protective withhold, so that choice belongs to each
     /// call site (where it is stated) and never to this predicate.
-    fn is_expired(t: &MigrationTransaction, target_height: BlockHeight) -> bool {
+    pub(crate) fn is_expired(t: &MigrationTransaction, target_height: TargetHeight) -> bool {
         if matches!(t.state, MigrationTxState::Mined { .. }) {
             return false;
         }
@@ -446,6 +493,27 @@ impl MigrationState {
         dead
     }
 
+    /// The [`Planned`](MigrationTxState::Planned) transactions that can be built at
+    /// `target_height`, in id order: not determined unsatisfiable, not withheld on a reported
+    /// broadcast rejection, every transaction minting a note they spend is mined, and not expired
+    /// at `target_height`.
+    pub(crate) fn buildable(&self, target_height: TargetHeight) -> Vec<MigrationTransferId> {
+        let mut ids: Vec<MigrationTransferId> = self
+            .transactions
+            .iter()
+            .filter(|t| {
+                matches!(t.state, MigrationTxState::Planned)
+                    && t.unsatisfiable.is_none()
+                    && t.broadcast_failure_at.is_none()
+                    && self.deps_mined(&t.depends_on)
+                    && !Self::is_expired(t, target_height)
+            })
+            .map(|t| t.id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// The id of the next TRANSFER that must be rebuilt because it has expired (see
     /// [`Self::is_expired`]). Only a transfer is surfaced: it is a leaf of the dependency graph, so
     /// it can be reconstructed and signed anew on its own. An expired PREPARATION has no
@@ -483,7 +551,9 @@ impl MigrationState {
     ) -> Option<MigrationTransferId> {
         self.transactions
             .iter()
-            .filter(|t| matches!(t.kind, MigrationTxKind::Transfer { .. }))
+            // Only a built transfer is rebuilt: rebuilding re-spends the note its nullifier cache
+            // names, and a planned one has none.
+            .filter(|t| matches!(t.kind, MigrationTxKind::Transfer { .. }) && t.state.is_built())
             .filter(|t| {
                 Self::is_expired(t, targets.scanned())
                     && t.unsatisfiable.is_none()
@@ -546,7 +616,7 @@ impl MigrationState {
 
     /// EVERY pre-signed transaction ready to PROVE (move `Signed -> Proved`): each one's anchor
     /// is resolvable now. Proving is decoupled from broadcasting so a transfer can be proved at a
-    /// sync wake-up well before its scheduled broadcast height, keeping the sync work and the
+    /// sync wake-up well before its scheduled height, keeping the sync work and the
     /// broadcast in separate waking sessions — and the whole ready set is surfaced as ONE
     /// [`AdvanceStep::Prove`], because proving emits nothing a network observer can see, so
     /// nothing about it wants the one-at-a-time spacing the broadcast queue exists to provide.
@@ -577,7 +647,13 @@ impl MigrationState {
             .collect();
         // The height each became provable at: a transfer's drawn boundary, a preparation's
         // schedule.
-        ready.sort_by_key(|t| (t.anchor_boundary.unwrap_or(t.scheduled_height), t.id));
+        ready.sort_by_key(|t| {
+            (
+                t.anchor_boundary
+                    .unwrap_or(BlockHeight::from(t.scheduled_height)),
+                t.id,
+            )
+        });
         ready
             .into_iter()
             .map(|t| ProveTarget {
@@ -646,7 +722,7 @@ impl MigrationState {
     /// prove (see [`crate::scheduling::schedule_sync_wakeups`], which defines the windows, the
     /// minimality guarantee, the jitter, and the immediate wake-up that collects overdue
     /// transfers). This is the schedule a background-constrained wallet registers with its OS,
-    /// alongside the (independent) broadcast heights the transfers themselves carry.
+    /// alongside the (independent) scheduled heights the transfers themselves carry.
     ///
     /// Unlike the sibling query methods, which take a [`DuenessTargets`] pair, this method takes a
     /// single observed tip: wake-up heights are floored at the tip (a wake-up at exactly
@@ -655,9 +731,11 @@ impl MigrationState {
     /// between what the chain data supports and what the clock suggests. Expiry is judged at
     /// `current_tip + 1`, consistent with [`Self::expired_transactions`].
     ///
-    /// Covered are transfers in the `Signed` or `AwaitingSignature` state — proving and signature
-    /// application are independent operations, so a transfer whose signed PCZT has not yet been
-    /// returned by the external signer still needs its proof on the same schedule — while `Proved`,
+    /// Covered are transfers in the `Planned`, `Signed` or `AwaitingSignature` state. A `Planned`
+    /// one is built and then proved in the same wake-up, once the transactions minting its inputs
+    /// are mined. Proving and signature application are independent operations, so a transfer whose
+    /// signed PCZT has not yet been returned by the external signer still needs its proof on the
+    /// same schedule. `Proved`,
     /// `Broadcast`, and `Mined` transfers, dead transfers (the expired ones, whose rebuild
     /// reschedules them, and those marked unsatisfiable or dependent on a transaction that can
     /// never mine, whose remedy is the migration-level replan — see [`AdvanceStep::Replan`]), and
@@ -678,19 +756,21 @@ impl MigrationState {
         // Expiry semantics are defined against the next block a transaction could mine in. The
         // caller's tip is an observation, so the pair is degenerate: there is no estimate here to
         // separate from.
-        let targets = DuenessTargets::at(current_tip + 1);
+        let targets = DuenessTargets::at(TargetHeight::from(current_tip + 1));
         // The dead set subsumes expiry (an expired unmined transfer is a dead-set seed), so this
         // one exclusion covers both a transfer past its own window and one whose inputs can never
         // exist: neither will ever need the proof a wake-up exists to produce.
         let dead = self.dead_set(targets);
-        let transfers: Vec<(MigrationTransferId, BlockHeight, BlockHeight)> = self
+        let transfers: Vec<(MigrationTransferId, BlockHeight, TargetHeight)> = self
             .transactions
             .iter()
             .filter(|t| {
                 matches!(t.kind, MigrationTxKind::Transfer { .. })
                     && matches!(
                         t.state,
-                        MigrationTxState::Signed | MigrationTxState::AwaitingSignature
+                        MigrationTxState::Planned
+                            | MigrationTxState::Signed
+                            | MigrationTxState::AwaitingSignature
                     )
                     && !dead.contains(&t.id)
             })
@@ -807,13 +887,18 @@ impl MigrationState {
     /// ([`MigrationTransaction::txid`]) and cannot have changed since — signing and proving add
     /// only authorizing data — so a consumer broadcasting a stored transaction has nothing to tell
     /// the engine that the engine does not already know better.
+    ///
+    /// Has no effect on the transaction when it is [`Planned`](MigrationTxState::Planned): an
+    /// unbuilt transaction has no id and cannot have been broadcast.
     pub fn mark_broadcast(&mut self, id: MigrationTransferId) {
-        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id) {
+        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id)
+            && let Some(txid) = tx.txid()
+        {
             // The id is the one derived when the transaction was built, not one the caller
             // supplies: a consumer broadcasting a stored transaction cannot produce a different
             // one, and being able to pass a mismatched id was a way to lose track of a
             // transaction that is on chain.
-            tx.state = MigrationTxState::Broadcast { txid: tx.txid };
+            tx.state = MigrationTxState::Broadcast { txid };
         }
         self.recompute_status();
     }
@@ -833,7 +918,8 @@ impl MigrationState {
     /// exponential delays exist to shape — survive the wallet's absence unchanged, instead of the
     /// missed steps piling up and broadcasting as a cluster.
     ///
-    /// Only PENDING transactions shift ([`AwaitingSignature`](MigrationTxState::AwaitingSignature),
+    /// Only PENDING transactions shift ([`Planned`](MigrationTxState::Planned),
+    /// [`AwaitingSignature`](MigrationTxState::AwaitingSignature),
     /// [`Signed`](MigrationTxState::Signed), [`Proved`](MigrationTxState::Proved)): an in-flight
     /// or mined transaction's schedule has already been served, and moving it would only distort
     /// the record of when it was due. Expiry heights are untouched — a pre-signed transaction's
@@ -842,8 +928,9 @@ impl MigrationState {
     /// expiry path (its rebuild redraws both schedule and expiry). Heights saturate rather than
     /// overflow.
     ///
-    /// A shifted TRANSFER whose proof is still to come ([`AwaitingSignature`](MigrationTxState::AwaitingSignature)
-    /// or [`Signed`](MigrationTxState::Signed)) also gets its anchor boundary REDRAWN against the
+    /// A shifted TRANSFER whose proof is still to come ([`Planned`](MigrationTxState::Planned),
+    /// [`AwaitingSignature`](MigrationTxState::AwaitingSignature) or
+    /// [`Signed`](MigrationTxState::Signed)) also gets its anchor boundary REDRAWN against the
     /// shifted schedule ([`redraw_anchor_boundary`](crate::scheduling::redraw_anchor_boundary)):
     /// the stored boundary was drawn to be in-distribution relative to the ORIGINAL broadcast
     /// height, so keeping it would broadcast an anchor older by the shift than any honest draw —
@@ -858,16 +945,19 @@ impl MigrationState {
     pub(crate) fn shift_schedule<R: Rng + CryptoRng>(
         &mut self,
         spacing: &crate::scheduling::BlockSpacing,
-        from: BlockHeight,
-        to: BlockHeight,
+        from: TargetHeight,
+        to: TargetHeight,
         rng: &mut R,
     ) {
         let grid = crate::scheduling::AnchorGrid::new(self.anchor_bucket_interval, *spacing);
         for tx in &mut self.transactions {
             match tx.state {
                 MigrationTxState::Broadcast { .. } | MigrationTxState::Mined { .. } => continue,
-                MigrationTxState::AwaitingSignature | MigrationTxState::Signed => {
-                    tx.scheduled_height = spacing.shift(tx.scheduled_height, from, to);
+                MigrationTxState::Planned
+                | MigrationTxState::AwaitingSignature
+                | MigrationTxState::Signed => {
+                    tx.scheduled_height =
+                        scheduling::shift_target(spacing, tx.scheduled_height, from, to);
                     if matches!(tx.kind, MigrationTxKind::Transfer { .. })
                         && let Some(prior) = tx.anchor_boundary
                         && let Some(fresh) = crate::scheduling::redraw_anchor_boundary(
@@ -881,7 +971,8 @@ impl MigrationState {
                     }
                 }
                 MigrationTxState::Proved => {
-                    tx.scheduled_height = spacing.shift(tx.scheduled_height, from, to);
+                    tx.scheduled_height =
+                        scheduling::shift_target(spacing, tx.scheduled_height, from, to);
                 }
             }
         }
@@ -915,15 +1006,17 @@ impl MigrationState {
     /// clearing them here costs no information, and a reorg that demotes the row leaves the
     /// oracle to re-derive against the new chain, exactly as
     /// [`Self::truncate_to_height`] leaves a cleared mark to be re-derived.
+    ///
+    /// Has no effect on the transaction when it is [`Planned`](MigrationTxState::Planned): an
+    /// unbuilt transaction has no id and cannot be on chain.
     pub fn mark_mined(&mut self, id: MigrationTransferId, height: BlockHeight) {
-        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id) {
+        if let Some(tx) = self.transactions.iter_mut().find(|t| t.id == id)
+            && let Some(txid) = tx.txid()
+        {
             // Like `mark_broadcast`, the id comes from the row rather than the caller: the
             // transaction that mined is the one this row describes, and the two could only
             // disagree by mistake.
-            tx.state = MigrationTxState::Mined {
-                txid: tx.txid,
-                height,
-            };
+            tx.state = MigrationTxState::Mined { txid, height };
             tx.unsatisfiable = None;
             tx.broadcast_failure_at = None;
         }
@@ -1184,13 +1277,23 @@ impl MigrationState {
     /// [`AwaitingSignature`](MigrationTxState::AwaitingSignature) to [`Signed`](MigrationTxState::Signed)
     /// so the normal state machine can prove and broadcast it. This is the second half of the
     /// external-signing seam: after
-    /// [`build_preparation_unsigned`](crate::engine::build_preparation_unsigned) exports the unsigned PCZT,
+    /// [`build_preparation_unsigned`] exports the unsigned PCZT,
     /// the caller has it signed out of band and returns the signed PCZT here, matched by `id`. Persist
     /// the state afterwards (`replace_migration`).
     ///
     /// Returns `true` if the signature was applied. Returns `false`, leaving the state unchanged, if no
     /// transaction has that `id` or it is not awaiting a signature (already signed, still an unbuilt
     /// placeholder, or already broadcast or mined), so a caller can detect a stale or misrouted signature.
+    #[cfg_attr(
+        feature = "orchard",
+        doc = "",
+        doc = "[`build_preparation_unsigned`]: crate::engine::build_preparation_unsigned"
+    )]
+    #[cfg_attr(
+        not(feature = "orchard"),
+        doc = "",
+        doc = "[`build_preparation_unsigned`]: crate::engine"
+    )]
     #[must_use]
     pub fn apply_signature(&mut self, id: MigrationTransferId, signed_pczt: Vec<u8>) -> bool {
         let Some(tx) = self
@@ -1200,7 +1303,10 @@ impl MigrationState {
         else {
             return false;
         };
-        tx.pczt = signed_pczt;
+        let Some(built) = tx.built.as_mut() else {
+            return false;
+        };
+        built.pczt = signed_pczt;
         tx.state = MigrationTxState::Signed;
         true
     }
@@ -1303,7 +1409,7 @@ impl MigrationState {
     ///
     /// Proving is in turn DECOUPLED from the broadcast schedule: a transfer is provable as soon
     /// as its drawn anchor boundary settles (strictly below the chain tip), typically long before
-    /// its scheduled broadcast height. There is no deadline pressure — the wallet durably retains
+    /// its scheduled height. There is no deadline pressure — the wallet durably retains
     /// the boundary checkpoints its committed transfers anchor to (see
     /// [`MigrationBackend::scheduling_params`](crate::engine::MigrationBackend::scheduling_params)),
     /// so a transfer remains provable until it is broadcast — but proving at an early sync
@@ -1321,7 +1427,7 @@ impl MigrationState {
     /// late `Replan` slot once no live work remains.
     ///
     /// A missed schedule degrades gracefully rather than requiring reconciliation: a wallet that
-    /// slept through a transfer's proving wake-ups and its broadcast height is simply offered
+    /// slept through a transfer's proving wake-ups and its scheduled height is simply offered
     /// `Prove` and then `Broadcast` for it as soon as it wakes — or `Rebuild`, once the transfer
     /// has expired. The drive layer adds the RE-SPREAD on top:
     /// [`advance_migration`](crate::satisfiability::advance_migration) shifts the whole pending
@@ -1354,6 +1460,18 @@ impl MigrationState {
         // still-satisfiable transaction that mines is migrated value the replan need not carry.
         if self.replan_required() {
             return AdvanceStep::Replan;
+        }
+        // Building comes before proving: what it builds becomes provable, and like proving it
+        // emits nothing observable, so the whole buildable set is served as one step. Its
+        // candidates are never put to the satisfiability oracle (see `advance_migration`), so a
+        // set-aside id is one this call already declined.
+        let buildable: Vec<MigrationTransferId> = self
+            .buildable(targets.effective())
+            .into_iter()
+            .filter(|id| !dead.contains(id) && !set_aside.contains(id))
+            .collect();
+        if !buildable.is_empty() {
+            return AdvanceStep::Build { ids: buildable };
         }
         // A wallet should not broadcast and sync in the same waking session unless necessary.
         // At this point we know we're not broadcasting, so we can sync and prove — and prove
@@ -1417,6 +1535,7 @@ impl MigrationState {
     /// upward-closed in the target height, so the least target satisfying it is well-defined —
     /// but chain-driven guards (dependencies mining, the doomed-window withhold resolving) are
     /// the caller's to judge. Per step, the floor is the least target at which the guard holds: a
+    /// planned transaction's build at the first target above its producers' mining heights, a
     /// transfer's proof once its drawn boundary sits at least
     /// [`PROVABLE_ANCHOR_DEPTH`](crate::scheduling::PROVABLE_ANCHOR_DEPTH) blocks below the
     /// scanned tip (`boundary + PROVABLE_ANCHOR_DEPTH + 1`), a preparation's proof and any
@@ -1433,7 +1552,7 @@ impl MigrationState {
         t: &MigrationTransaction,
         targets: DuenessTargets,
         dead: &BTreeSet<MigrationTransferId>,
-    ) -> Option<(StepKind, BlockHeight)> {
+    ) -> Option<(StepKind, TargetHeight)> {
         // Mined is final: nothing is ever asked of the transaction again.
         if matches!(t.state, MigrationTxState::Mined { .. }) {
             return None;
@@ -1450,25 +1569,46 @@ impl MigrationState {
         // expiry, as in the status view: being actively withheld on another observer's testimony
         // is the more specific thing to report.
         if let Some(reported) = t.broadcast_failure_at {
-            return Some((StepKind::Reevaluate, reported + 1));
+            return Some((StepKind::Reevaluate, TargetHeight::from(reported + 1)));
         }
         // A lapse the wallet's own scan supports: a transfer's remedy is its rebuild; an expired
         // preparation has no single-transaction step (see `Blocker::Expired`).
         if Self::is_expired(t, targets.scanned()) {
             return match t.kind {
-                MigrationTxKind::Transfer { .. } => Some((StepKind::Rebuild, t.expiry_height + 1)),
-                MigrationTxKind::Preparation { .. } => None,
+                MigrationTxKind::Transfer { .. } if t.state.is_built() => {
+                    Some((StepKind::Rebuild, TargetHeight::from(t.expiry_height + 1)))
+                }
+                MigrationTxKind::Transfer { .. } | MigrationTxKind::Preparation { .. } => None,
             };
         }
         match t.state {
             MigrationTxState::Signed | MigrationTxState::AwaitingSignature => Some((
                 StepKind::Prove,
                 match t.anchor_boundary {
-                    Some(boundary) => boundary + (scheduling::PROVABLE_ANCHOR_DEPTH + 1),
+                    Some(boundary) => {
+                        TargetHeight::from(boundary + (scheduling::PROVABLE_ANCHOR_DEPTH + 1))
+                    }
                     None => t.scheduled_height,
                 },
             )),
             MigrationTxState::Proved => Some((StepKind::Broadcast, t.scheduled_height)),
+            // Buildable at the first target above the last of its producers' mining heights; while
+            // one is unmined no height makes it buildable.
+            MigrationTxState::Planned => {
+                let mut latest = None;
+                for dep in &t.depends_on {
+                    let mined = self
+                        .transactions
+                        .iter()
+                        .find(|p| p.id == *dep)
+                        .and_then(|p| p.state.mined_height())?;
+                    latest = latest.max(Some(mined));
+                }
+                Some((
+                    StepKind::Build,
+                    latest.map_or(t.scheduled_height, |h| TargetHeight::from(h + 1)),
+                ))
+            }
             MigrationTxState::Broadcast { .. } | MigrationTxState::Mined { .. } => None,
         }
     }
@@ -1487,8 +1627,8 @@ impl MigrationState {
     /// current targets: the earliest per-transaction floor among the transactions whose
     /// serviceability is HEIGHT-gated — live, dependencies mined, and not withheld in the doomed
     /// window — with ties broken by the queue order the kernel would serve them in (broadcast,
-    /// prove, rebuild) and then by id. A transaction gated on chain events (dependencies still
-    /// mining, a doomed-window withhold the scan must resolve) contributes nothing: no height
+    /// build, prove, rebuild) and then by id. A transaction gated on chain events (dependencies
+    /// still mining, a doomed-window withhold the scan must resolve) contributes nothing: no height
     /// makes it serviceable, and the consumer's ordinary sync-and-drive loop is what discovers
     /// it. `None` therefore means nothing is height-schedulable: what follows is chain-driven or
     /// user-driven, or the migration is terminal.
@@ -1496,7 +1636,7 @@ impl MigrationState {
         &self,
         targets: DuenessTargets,
         set_aside: &[MigrationTransferId],
-    ) -> Option<(BlockHeight, StepKind)> {
+    ) -> Option<(TargetHeight, StepKind)> {
         match self.next_step(targets, set_aside) {
             AdvanceStep::Complete => None,
             // The kernel never returns `Reevaluate` (the drive API owns that slot), but it is a
@@ -1505,10 +1645,12 @@ impl MigrationState {
             AdvanceStep::Reevaluate => None,
             // No height gates a replan: it is serviceable the moment it is decided.
             AdvanceStep::Replan => Some((targets.effective(), StepKind::Replan)),
-            step @ (AdvanceStep::Prove { .. }
+            step @ (AdvanceStep::Build { .. }
+            | AdvanceStep::Prove { .. }
             | AdvanceStep::Broadcast { .. }
             | AdvanceStep::Rebuild { .. }) => {
                 let id = match &step {
+                    AdvanceStep::Build { ids } => *ids.first()?,
                     // The set orders earliest-ready first, and readiness order is floor order,
                     // so the first member carries the step's own floor.
                     AdvanceStep::Prove { transactions } => transactions.first()?.id,
@@ -1535,14 +1677,18 @@ impl MigrationState {
                     .filter(|t| !Self::is_expired(t, targets.effective()))
                     .filter_map(|t| self.step_floor(t, targets, &dead).map(|f| (t.id, f)))
                     // The earliest floor; at equal heights, the queue order the kernel serves
-                    // (broadcast, then prove, then rebuild), then id, so the outlook is
+                    // (broadcast, then build, then prove, then rebuild), then id, so the outlook is
                     // deterministic and agrees with what the wake-up's own call will name.
                     .min_by_key(|(id, (kind, height))| {
                         let rank = match kind {
                             StepKind::Broadcast => 0u8,
-                            StepKind::Prove => 1,
-                            StepKind::Rebuild => 2,
-                            _ => 3,
+                            StepKind::Build => 1,
+                            StepKind::Prove => 2,
+                            StepKind::Rebuild => 3,
+                            StepKind::Replan
+                            | StepKind::Reevaluate
+                            | StepKind::Waiting
+                            | StepKind::Complete => 4,
                         };
                         (*height, rank, *id)
                     })
@@ -1638,6 +1784,15 @@ impl MigrationState {
                     // `Signed`/`Proved` transactions are actionable only once their dependencies (the
                     // preparation layers that mint their inputs) are mined and they are due.
                     match t.state {
+                        // Not yet built: it waits on the transactions that produce its inputs, and is
+                        // built as soon as they are mined.
+                        MigrationTxState::Planned => {
+                            if deps_ok {
+                                (true, Some(NextAction::Build), None)
+                            } else {
+                                (false, None, Some(Blocker::Dependencies))
+                            }
+                        }
                         // Built for an external signer and waiting for its signed PCZT; the wallet's
                         // automatic driver takes no action (the external-signing caller drives it via
                         // `apply_signature`), so it is neither ready nor blocked on the chain.
@@ -1699,6 +1854,7 @@ impl MigrationState {
                     blocked_on,
                     unsatisfiable_kind,
                     mined_height,
+                    orchard_change: t.orchard_change,
                     txid,
                 }
             })
@@ -1709,15 +1865,16 @@ impl MigrationState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::MigrationTransaction;
+    use crate::engine::{BuiltTransaction, MigrationTransaction};
     use crate::satisfiability::UnsatisfiableCause;
-    use zcash_protocol::value::Zatoshis;
+    use zcash_protocol::{testing::arb_txid, value::Zatoshis};
 
     use crate::denomination::DenominationPlan;
     use crate::preparation::PreparationPlan;
     use alloc::vec;
 
     use crate::scheduling::WakeupParams;
+    use proptest::prelude::*;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
 
@@ -1745,17 +1902,21 @@ mod tests {
         MigrationTransaction {
             id: MigrationTransferId(id),
             kind,
-            pczt: Vec::new(),
+            built: state.is_built().then(|| BuiltTransaction {
+                pczt: Vec::new(),
+                txid,
+                minted_outputs: Vec::new(),
+            }),
             depends_on: Vec::new(),
-            scheduled_height: BlockHeight::from_u32(0),
+            scheduled_height: TargetHeight::from(0),
             expiry_height: BlockHeight::from_u32(0),
             anchor_boundary: None,
-            txid,
             state,
             lock_owner: None,
             unsatisfiable: None,
             spend_nullifiers: Vec::new(),
             broadcast_failure_at: None,
+            orchard_change: None,
         }
     }
 
@@ -1962,7 +2123,30 @@ mod tests {
         let mut state = state_with(vec![tx(0, prep(0, 0), MigrationTxState::AwaitingSignature)]);
         assert!(state.apply_signature(MigrationTransferId(0), vec![1u8, 2, 3]));
         assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
-        assert_eq!(state.transactions[0].pczt, vec![1u8, 2, 3]);
+        assert_eq!(
+            state.transactions[0]
+                .pczt()
+                .expect("the transaction is built"),
+            vec![1u8, 2, 3]
+        );
+    }
+
+    /// A planned transaction has no PCZT and no id, so none of the transitions that act on a
+    /// built artifact apply to it: it cannot be marked broadcast or mined, signed, or proved,
+    /// and each attempt leaves it planned and unbuilt.
+    #[test]
+    fn a_planned_transaction_admits_no_built_transition() {
+        let mut state = state_with(vec![tx(0, transfer(0), MigrationTxState::Planned)]);
+        let id = MigrationTransferId(0);
+        let planned = state.transactions[0].clone();
+        assert_eq!(planned.built(), None);
+
+        state.mark_broadcast(id);
+        state.mark_mined(id, BlockHeight::from_u32(10));
+        assert!(!state.apply_signature(id, vec![1u8]));
+        state.set_transaction_proved(id, vec![2u8], None);
+
+        assert_eq!(state.transactions[0], planned);
     }
 
     #[test]
@@ -1983,13 +2167,18 @@ mod tests {
         // misrouted signature cannot overwrite the stored one).
         assert!(state.apply_signature(MigrationTransferId(0), vec![1u8]));
         assert!(!state.apply_signature(MigrationTransferId(0), vec![2u8]));
-        assert_eq!(state.transactions[0].pczt, vec![1u8]);
+        assert_eq!(
+            state.transactions[0]
+                .pczt()
+                .expect("the transaction is built"),
+            vec![1u8]
+        );
     }
 
     #[test]
     fn awaiting_signature_is_blocked_on_signature() {
         let state = state_with(vec![tx(0, prep(0, 0), MigrationTxState::AwaitingSignature)]);
-        let views = state.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(100)));
+        let views = state.transaction_statuses(DuenessTargets::at(TargetHeight::from(100)));
         assert!(!views[0].ready);
         assert_eq!(views[0].action, None);
         assert_eq!(views[0].blocked_on, Some(Blocker::Signature));
@@ -2011,13 +2200,13 @@ mod tests {
         // Only a PROVED transaction is broadcastable (proving is a separate earlier step).
         let mut proved = tx(1, transfer(0), MigrationTxState::Proved);
         proved.depends_on = vec![MigrationTransferId(0)];
-        proved.scheduled_height = BlockHeight::from_u32(5);
+        proved.scheduled_height = TargetHeight::from(5);
         let mut s = state_with(vec![tx(0, prep(0, 0), mined(10)), proved]);
 
         // Not due yet (target below scheduled height).
         assert_eq!(
             s.next_broadcastable(
-                DuenessTargets::at(BlockHeight::from_u32(4)),
+                DuenessTargets::at(TargetHeight::from(4)),
                 &BTreeSet::new(),
                 &[]
             ),
@@ -2026,7 +2215,7 @@ mod tests {
         // Due and deps mined.
         assert_eq!(
             s.next_broadcastable(
-                DuenessTargets::at(BlockHeight::from_u32(5)),
+                DuenessTargets::at(TargetHeight::from(5)),
                 &BTreeSet::new(),
                 &[]
             ),
@@ -2037,7 +2226,7 @@ mod tests {
         s.transactions[1].state = MigrationTxState::Signed;
         assert_eq!(
             s.next_broadcastable(
-                DuenessTargets::at(BlockHeight::from_u32(5)),
+                DuenessTargets::at(TargetHeight::from(5)),
                 &BTreeSet::new(),
                 &[]
             ),
@@ -2051,7 +2240,7 @@ mod tests {
         };
         assert_eq!(
             s.next_broadcastable(
-                DuenessTargets::at(BlockHeight::from_u32(5)),
+                DuenessTargets::at(TargetHeight::from(5)),
                 &BTreeSet::new(),
                 &[]
             ),
@@ -2069,7 +2258,7 @@ mod tests {
             scheduled_transfer(0, 0, 100, 500, MigrationTxState::Proved),
             scheduled_transfer(1, 1, 150, 200, MigrationTxState::Proved),
         ]);
-        let due = DuenessTargets::at(BlockHeight::from_u32(600));
+        let due = DuenessTargets::at(TargetHeight::from(600));
 
         // Broadcast: due longest, so by schedule (transfer 1), though it is stored second.
         assert_eq!(
@@ -2104,7 +2293,7 @@ mod tests {
         );
         // Rebuilding transfer 1 reschedules it past transfer 0 while keeping its slot, so the
         // stored-order candidate and the schedule-order candidate now differ.
-        s.transactions[1].scheduled_height = BlockHeight::from_u32(900);
+        s.transactions[1].scheduled_height = TargetHeight::from(900);
         s.transactions[1].expiry_height = BlockHeight::from_u32(950);
         assert_eq!(
             s.next_rebuildable(due, &BTreeSet::new(), &[]),
@@ -2122,7 +2311,7 @@ mod tests {
         ]);
         assert_eq!(
             s.next_broadcastable(
-                DuenessTargets::at(BlockHeight::from_u32(600)),
+                DuenessTargets::at(TargetHeight::from(600)),
                 &BTreeSet::new(),
                 &[]
             ),
@@ -2130,7 +2319,7 @@ mod tests {
         );
     }
 
-    /// A transfer with the given anchor boundary and scheduled broadcast height, in the given
+    /// A transfer with the given anchor boundary and scheduled height, in the given
     /// lifecycle state (never expiring, like `tx`).
     fn scheduled_transfer(
         id: u32,
@@ -2141,13 +2330,13 @@ mod tests {
     ) -> MigrationTransaction {
         let mut t = tx(id, transfer(crossing), state);
         t.anchor_boundary = Some(BlockHeight::from_u32(anchor));
-        t.scheduled_height = BlockHeight::from_u32(broadcast);
+        t.scheduled_height = TargetHeight::from(broadcast);
         t
     }
 
     /// Only transfers still needing a proof are scheduled: preparations and already-proved,
-    /// broadcast, or mined transfers contribute no wake-ups; a not-yet-signed transfer still needs
-    /// its wake-up once its signature arrives.
+    /// broadcast, or mined transfers contribute no wake-ups; a transfer not yet built or not yet
+    /// signed still needs its wake-up.
     #[test]
     fn sync_wakeup_schedule_filters_lifecycle_states() {
         let state = state_with(vec![
@@ -2165,6 +2354,7 @@ mod tests {
                 },
             ),
             scheduled_transfer(5, 4, 2880, 3100, mined(3000)),
+            scheduled_transfer(6, 5, 1584, 1900, MigrationTxState::Planned),
         ]);
         let mut r = ChaCha8Rng::seed_from_u64(1);
         let wakeups = state
@@ -2174,14 +2364,48 @@ mod tests {
                 &mut r,
             )
             .expect("feasible");
-        // Windows [1450, 1699] and [1594, 1799] overlap: one wake-up covers both pending
-        // transfers; everything else is filtered out.
+        // Windows [1450, 1699], [1594, 1799] and [1594, 1899] overlap: one wake-up covers the
+        // pending transfers; everything else is filtered out.
         assert_eq!(wakeups.len(), 1);
         assert_eq!(u32::from(wakeups[0].height()), 1594);
         assert_eq!(
             wakeups[0].covers(),
-            &[MigrationTransferId(1), MigrationTransferId(2)]
+            &[
+                MigrationTransferId(1),
+                MigrationTransferId(2),
+                MigrationTransferId(6)
+            ]
         );
+    }
+
+    /// A planned transfer's wake-up serves both steps it needs: with its producer mined, the
+    /// kernel offers its build there, and its proof as soon as it is signed.
+    #[test]
+    fn a_planned_transfer_is_built_and_proved_at_its_wakeup() {
+        let mut transfer = scheduled_transfer(1, 0, 1440, 1700, MigrationTxState::Planned);
+        transfer.depends_on = vec![MigrationTransferId(0)];
+        let mut state = state_with(vec![tx(0, prep(0, 0), mined(1400)), transfer]);
+        let settle_margin = scheduling::PROVABLE_ANCHOR_DEPTH;
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let wakeups = state
+            .sync_wakeup_schedule(
+                BlockHeight::from_u32(1400),
+                &WakeupParams::new(settle_margin, 0),
+                &mut rng,
+            )
+            .expect("feasible");
+        assert_eq!(wakeups.len(), 1);
+        assert_eq!(wakeups[0].covers(), &[MigrationTransferId(1)]);
+
+        let targets = DuenessTargets::at(TargetHeight::from(wakeups[0].height() + 1));
+        assert_eq!(
+            state.next_step(targets, &[]),
+            AdvanceStep::Build {
+                ids: vec![MigrationTransferId(1)]
+            }
+        );
+        state.transactions[1].state = MigrationTxState::Signed;
+        assert_eq!(state.next_step(targets, &[]).kind(), StepKind::Prove);
     }
 
     /// An expired transfer is excluded (its rebuild reschedules it and the schedule is recomputed);
@@ -2224,14 +2448,14 @@ mod tests {
 
         // 1) Layer 0 is signed and due -> prove it first, then broadcast it once proved.
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Prove {
                 transactions: vec![pt(0, prep(0, 0))],
             }
         );
         s.transactions[0].state = MigrationTxState::Proved;
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(0)
             }
@@ -2242,21 +2466,21 @@ mod tests {
             txid: TxId::from_bytes([1; 32]),
         };
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Waiting
         );
 
         // 3) Layer 0 mined -> layer 1 becomes provable, then broadcastable.
         s.transactions[0].state = mined(10);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Prove {
                 transactions: vec![pt(1, prep(1, 0))],
             }
         );
         s.transactions[1].state = MigrationTxState::Proved;
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(1)
             }
@@ -2265,14 +2489,14 @@ mod tests {
         // 4) Layer 1 mined -> the transfer becomes provable, then broadcastable.
         s.transactions[1].state = mined(11);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Prove {
                 transactions: vec![pt(2, transfer(0))],
             }
         );
         s.transactions[2].state = MigrationTxState::Proved;
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(2)
             }
@@ -2281,7 +2505,7 @@ mod tests {
         // 5) Everything mined -> complete.
         s.transactions[2].state = mined(12);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Complete
         );
     }
@@ -2289,17 +2513,17 @@ mod tests {
     #[test]
     fn next_step_waiting_when_schedule_not_reached() {
         let mut xfer = tx(1, transfer(0), MigrationTxState::Signed);
-        xfer.scheduled_height = BlockHeight::from_u32(50);
+        xfer.scheduled_height = TargetHeight::from(50);
         let s = state_with(vec![tx(0, prep(0, 0), mined(10)), xfer]);
         // The transfer is signed with deps mined but not due yet -> nothing else to do, waiting.
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(20)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(20)), &[]),
             AdvanceStep::Waiting
         );
         // Once due, the first step on a still-`Signed` transaction is to PROVE it (broadcasting is a
         // separate later step, once proved).
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(50)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(50)), &[]),
             AdvanceStep::Prove {
                 transactions: vec![pt(1, transfer(0))],
             }
@@ -2337,7 +2561,7 @@ mod tests {
             (5, 600),
             (6, 700),
         ] {
-            s.transactions[i].scheduled_height = BlockHeight::from_u32(h);
+            s.transactions[i].scheduled_height = TargetHeight::from(h);
             s.transactions[i].expiry_height = BlockHeight::from_u32(h + 140_000);
         }
         // The transfers carry drawn boundaries on the ZIP 318 grid (the state's interval);
@@ -2348,8 +2572,8 @@ mod tests {
 
         s.shift_schedule(
             &crate::scheduling::BlockSpacing::UNIFORM,
-            BlockHeight::from_u32(0),
-            BlockHeight::from_u32(100_000),
+            TargetHeight::from(0),
+            TargetHeight::from(100_000),
             &mut ChaCha8Rng::seed_from_u64(7),
         );
 
@@ -2450,7 +2674,7 @@ mod tests {
         // The next step for a terminal migration is Complete (no action), so a driver never
         // broadcasts or builds for it; a Signed transaction is NOT offered for broadcast.
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Complete
         );
 
@@ -2546,10 +2770,10 @@ mod tests {
         l1.depends_on = vec![MigrationTransferId(0)];
         let mut xfer = tx(2, transfer(0), MigrationTxState::Signed);
         xfer.depends_on = vec![MigrationTransferId(1)];
-        xfer.scheduled_height = BlockHeight::from_u32(30);
+        xfer.scheduled_height = TargetHeight::from(30);
         let s = state_with(vec![tx(0, prep(0, 0), mined(10)), l1, xfer]);
 
-        let views = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(100)));
+        let views = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(100)));
         assert_eq!(views.len(), 3);
 
         // tx 0: mined -> done, not ready, no blocker.
@@ -2570,13 +2794,13 @@ mod tests {
     #[test]
     fn transaction_statuses_block_on_schedule() {
         let mut xfer = tx(1, transfer(0), MigrationTxState::Signed);
-        xfer.scheduled_height = BlockHeight::from_u32(30);
+        xfer.scheduled_height = TargetHeight::from(30);
         let s = state_with(vec![tx(0, prep(0, 0), mined(10)), xfer]);
         // Deps mined but not due at target 20 -> blocked on schedule; ready at target 30.
-        let blocked = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(20)));
+        let blocked = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(20)));
         assert!(!blocked[1].ready);
         assert_eq!(blocked[1].blocked_on, Some(Blocker::Schedule));
-        let ready = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(30)));
+        let ready = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(30)));
         assert!(ready[1].ready);
         assert_eq!(ready[1].action, Some(NextAction::Prove));
     }
@@ -2589,16 +2813,16 @@ mod tests {
         let mut xfer = tx(1, transfer(0), MigrationTxState::Signed);
         xfer.depends_on = vec![MigrationTransferId(0)];
         xfer.anchor_boundary = Some(BlockHeight::from_u32(40));
-        xfer.scheduled_height = BlockHeight::from_u32(60);
+        xfer.scheduled_height = TargetHeight::from(60);
         let mut s = state_with(vec![tx(0, prep(0, 0), mined(10)), xfer]);
 
         // `target_height` is `tip + 1`. At tip 49 (target 50) the boundary is only 9 blocks
         // below the tip -> not yet provable, blocked on the anchor boundary.
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(50)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(50)), &[]),
             AdvanceStep::Waiting
         );
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(50)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(50)));
         assert!(!v[1].ready);
         assert_eq!(v[1].blocked_on, Some(Blocker::AnchorBoundary));
 
@@ -2610,7 +2834,7 @@ mod tests {
             "the settling target below tracks the constant"
         );
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Prove {
                 transactions: vec![pt(1, transfer(0))],
             }
@@ -2619,16 +2843,16 @@ mod tests {
         // Once proved, it is NOT broadcast until its scheduled height arrives.
         s.transactions[1].state = MigrationTxState::Proved;
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(42)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(42)), &[]),
             AdvanceStep::Waiting
         );
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(42)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(42)));
         assert!(!v[1].ready);
         assert_eq!(v[1].blocked_on, Some(Blocker::Schedule));
 
         // At the scheduled height it becomes broadcastable.
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(60)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(60)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(1)
             }
@@ -2654,7 +2878,7 @@ mod tests {
         // preserving the pre-expiry behaviour of every other test in this module.
         let s = state_with(vec![tx(0, transfer(0), MigrationTxState::Proved)]);
         assert!(
-            s.expired_transactions(DuenessTargets::at(BlockHeight::from_u32(1_000_000)))
+            s.expired_transactions(DuenessTargets::at(TargetHeight::from(1_000_000)))
                 .is_empty()
         );
     }
@@ -2664,13 +2888,13 @@ mod tests {
         // A proved transfer valid only up to height 50. `target_height` is `tip + 1`, i.e. the height
         // of the next block it could be mined into.
         let mut xfer = tx_expiring(1, transfer(0), MigrationTxState::Proved, 50);
-        xfer.scheduled_height = BlockHeight::from_u32(40);
+        xfer.scheduled_height = TargetHeight::from(40);
         let mut s = state_with(vec![tx(0, prep(0, 0), mined(10)), xfer]);
 
         // At target 50 (tip 49) it can still be mined -> broadcastable.
         assert_eq!(
             s.next_broadcastable(
-                DuenessTargets::at(BlockHeight::from_u32(50)),
+                DuenessTargets::at(TargetHeight::from(50)),
                 &BTreeSet::new(),
                 &[]
             ),
@@ -2679,14 +2903,14 @@ mod tests {
         // At target 51 (tip 50) expiry has passed (51 > 50) -> not broadcastable, must be rebuilt.
         assert_eq!(
             s.next_broadcastable(
-                DuenessTargets::at(BlockHeight::from_u32(51)),
+                DuenessTargets::at(TargetHeight::from(51)),
                 &BTreeSet::new(),
                 &[]
             ),
             None
         );
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(1)
             }
@@ -2696,14 +2920,14 @@ mod tests {
         s.transactions[1].state = MigrationTxState::Signed;
         assert_eq!(
             s.provable_targets(
-                DuenessTargets::at(BlockHeight::from_u32(51)),
+                DuenessTargets::at(TargetHeight::from(51)),
                 &BTreeSet::new(),
                 &[],
             ),
             Vec::new()
         );
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(1)
             }
@@ -2715,13 +2939,13 @@ mod tests {
         let xfer = tx_expiring(1, transfer(0), MigrationTxState::Proved, 50);
         let s = state_with(vec![tx(0, prep(0, 0), mined(10)), xfer]);
 
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(51)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(51)));
         assert!(!v[1].ready);
         assert_eq!(v[1].action, None);
         assert_eq!(v[1].blocked_on, Some(Blocker::Expired));
         assert_eq!(v[1].expiry_height, BlockHeight::from_u32(50));
         assert_eq!(
-            s.expired_transactions(DuenessTargets::at(BlockHeight::from_u32(51))),
+            s.expired_transactions(DuenessTargets::at(TargetHeight::from(51))),
             vec![MigrationTransferId(1)]
         );
     }
@@ -2732,10 +2956,10 @@ mod tests {
         // was included in time and must never be reported as expired or offered for rebuild.
         let s = state_with(vec![tx_expiring(0, transfer(0), mined(40), 50)]);
         assert!(
-            s.expired_transactions(DuenessTargets::at(BlockHeight::from_u32(1_000)))
+            s.expired_transactions(DuenessTargets::at(TargetHeight::from(1_000)))
                 .is_empty()
         );
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(1_000)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(1_000)));
         assert_eq!(v[0].blocked_on, None);
     }
 
@@ -2751,7 +2975,7 @@ mod tests {
 
         // Target 51: transfer 1 is provable (no boundary, deps mined, due), transfer 2 is expired.
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Prove {
                 transactions: vec![pt(1, transfer(0))],
             }
@@ -2761,7 +2985,7 @@ mod tests {
             txid: TxId::from_bytes([3; 32]),
         };
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(2)
             }
@@ -2789,13 +3013,13 @@ mod tests {
         let s = state_with(vec![expired_prep, dependent]);
 
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Replan
         );
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(51)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(51)));
         assert_eq!(v[0].blocked_on, Some(Blocker::Expired));
         assert_eq!(
-            s.expired_transactions(DuenessTargets::at(BlockHeight::from_u32(51))),
+            s.expired_transactions(DuenessTargets::at(TargetHeight::from(51))),
             vec![MigrationTransferId(0)]
         );
     }
@@ -2816,7 +3040,7 @@ mod tests {
         let s = state_with(vec![expired_prep, expired_xfer]);
 
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(1)
             }
@@ -2835,7 +3059,7 @@ mod tests {
         )]);
         s.status = MigrationStatus::Failed;
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(1_000)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(1_000)), &[]),
             AdvanceStep::Complete
         );
     }
@@ -2875,7 +3099,7 @@ mod tests {
 
         // At target 51 the preparation is expired: all four are dead.
         let dead: alloc::vec::Vec<_> = s
-            .dead_set(DuenessTargets::at(BlockHeight::from_u32(51)))
+            .dead_set(DuenessTargets::at(TargetHeight::from(51)))
             .into_iter()
             .collect();
         assert_eq!(
@@ -2889,7 +3113,7 @@ mod tests {
         );
         // At target 50 the preparation is still live: only the marked transfer and its dependent.
         let dead: alloc::vec::Vec<_> = s
-            .dead_set(DuenessTargets::at(BlockHeight::from_u32(50)))
+            .dead_set(DuenessTargets::at(TargetHeight::from(50)))
             .into_iter()
             .collect();
         assert_eq!(dead, vec![MigrationTransferId(2), MigrationTransferId(3)]);
@@ -2912,7 +3136,7 @@ mod tests {
         s.transactions[1].unsatisfiable = marked(40);
         assert!(s.replan_required());
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(2)
             }
@@ -2921,7 +3145,7 @@ mod tests {
             txid: TxId::from_bytes([9; 32]),
         };
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Replan
         );
     }
@@ -2944,14 +3168,14 @@ mod tests {
         s.transactions[2].unsatisfiable = marked(40);
         assert!(!s.replan_required());
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(1)
             }
         );
         s.transactions[1].state = mined(60);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Replan
         );
     }
@@ -2965,14 +3189,14 @@ mod tests {
             tx_expiring(1, transfer(0), MigrationTxState::Proved, 50),
         ]);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(1)
             }
         );
         s.transactions[1].unsatisfiable = marked(45);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Replan
         );
     }
@@ -2997,7 +3221,7 @@ mod tests {
         s.transactions[1].unsatisfiable = marked(40);
         assert!(s.replan_required());
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Replan
         );
     }
@@ -3016,14 +3240,14 @@ mod tests {
             tx_expiring(2, transfer(1), MigrationTxState::Proved, 50),
         ]);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(1)
             }
         );
         assert_eq!(
             s.next_step(
-                DuenessTargets::at(BlockHeight::from_u32(51)),
+                DuenessTargets::at(TargetHeight::from(51)),
                 &[MigrationTransferId(1)]
             ),
             AdvanceStep::Rebuild {
@@ -3032,7 +3256,7 @@ mod tests {
         );
         assert_eq!(
             s.next_step(
-                DuenessTargets::at(BlockHeight::from_u32(51)),
+                DuenessTargets::at(TargetHeight::from(51)),
                 &[MigrationTransferId(1), MigrationTransferId(2)]
             ),
             AdvanceStep::Waiting
@@ -3047,7 +3271,7 @@ mod tests {
         // undue transfer, once mined, is value the replan need not carry. Only when it mines is
         // dead value all that remains.
         let mut live = tx(1, transfer(0), MigrationTxState::Proved);
-        live.scheduled_height = BlockHeight::from_u32(10_000);
+        live.scheduled_height = TargetHeight::from(10_000);
         let mut s = state_with_crossings(
             &[90_000_000, 10_000_000],
             15_000,
@@ -3060,12 +3284,12 @@ mod tests {
         s.transactions[2].unsatisfiable = marked(40);
         assert!(!s.replan_required());
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Waiting
         );
         s.transactions[1].state = mined(60);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Replan
         );
     }
@@ -3094,12 +3318,12 @@ mod tests {
         s.transactions[2].unsatisfiable = marked(40);
         assert!(!s.replan_required());
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Waiting
         );
         s.transactions[1].state = mined(60);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Replan
         );
     }
@@ -3124,7 +3348,7 @@ mod tests {
         let s = state_with(vec![expired_prep, expired_xfer]);
 
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(51)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(51)), &[]),
             AdvanceStep::Replan
         );
     }
@@ -3169,7 +3393,7 @@ mod tests {
         assert!(s.replan_required());
         assert_eq!(
             s.next_step(
-                DuenessTargets::at(BlockHeight::from_u32(100)),
+                DuenessTargets::at(TargetHeight::from(100)),
                 &[MigrationTransferId(2)]
             ),
             AdvanceStep::Replan
@@ -3198,7 +3422,7 @@ mod tests {
             awaiting,
         ]);
 
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(100)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(100)));
         assert_eq!(v[1].blocked_on, Some(Blocker::Unsatisfiable));
         assert!(!v[1].ready);
         assert_eq!(v[2].blocked_on, Some(Blocker::Unsatisfiable));
@@ -3212,14 +3436,14 @@ mod tests {
             tx(1, prep(0, 1), MigrationTxState::Signed),
         ]);
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(100)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(100)), &[]),
             AdvanceStep::Prove {
                 transactions: vec![pt(0, prep(0, 0)), pt(1, prep(0, 1))],
             }
         );
         assert_eq!(
             s.next_step(
-                DuenessTargets::at(BlockHeight::from_u32(100)),
+                DuenessTargets::at(TargetHeight::from(100)),
                 &[MigrationTransferId(0)]
             ),
             AdvanceStep::Prove {
@@ -3228,7 +3452,7 @@ mod tests {
         );
         assert_eq!(
             s.next_step(
-                DuenessTargets::at(BlockHeight::from_u32(100)),
+                DuenessTargets::at(TargetHeight::from(100)),
                 &[MigrationTransferId(0), MigrationTransferId(1)]
             ),
             AdvanceStep::Waiting
@@ -3246,7 +3470,7 @@ mod tests {
         dep.depends_on = vec![MigrationTransferId(1)];
         let s = state_with(vec![tx(0, prep(0, 0), mined(10)), xfer, dep]);
 
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(100)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(100)));
         assert_eq!(v[1].blocked_on, Some(Blocker::Unsatisfiable));
         assert_eq!(v[2].blocked_on, Some(Blocker::Unsatisfiable));
 
@@ -3273,7 +3497,7 @@ mod tests {
         ]);
         let h = BlockHeight::from_u32(500);
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(600)),
+            DuenessTargets::at(TargetHeight::from(600)),
             &[
                 (
                     MigrationTransferId(1),
@@ -3316,7 +3540,7 @@ mod tests {
         ]);
         let h = BlockHeight::from_u32(500);
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(600)),
+            DuenessTargets::at(TargetHeight::from(600)),
             &[(
                 MigrationTransferId(0),
                 StepSatisfiability::Unsatisfiable {
@@ -3331,7 +3555,7 @@ mod tests {
             "Expired never marks"
         );
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(600)),
+            DuenessTargets::at(TargetHeight::from(600)),
             &[
                 (
                     MigrationTransferId(1),
@@ -3368,7 +3592,7 @@ mod tests {
         // Re-recording at a different height leaves the original stamp (first observation wins;
         // clearing is truncation's job alone).
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(700)),
+            DuenessTargets::at(TargetHeight::from(700)),
             &[(
                 MigrationTransferId(1),
                 StepSatisfiability::Unsatisfiable {
@@ -3399,7 +3623,7 @@ mod tests {
         let mut grandchild = tx(2, prep(2, 0), MigrationTxState::Signed);
         grandchild.depends_on = vec![MigrationTransferId(1)];
         let mut s = state_with(vec![prep0, dep, grandchild]);
-        s.record_satisfiability(DuenessTargets::at(BlockHeight::from_u32(60)), &[]);
+        s.record_satisfiability(DuenessTargets::at(TargetHeight::from(60)), &[]);
         assert_eq!(s.transactions[0].unsatisfiable_at(), None);
         assert_eq!(
             s.transactions[1].unsatisfiable_at(),
@@ -3419,7 +3643,7 @@ mod tests {
             },
             50,
         )]);
-        s2.record_satisfiability(DuenessTargets::at(BlockHeight::from_u32(50)), &[]);
+        s2.record_satisfiability(DuenessTargets::at(TargetHeight::from(50)), &[]);
         assert!(s2.transactions.iter().all(|t| t.unsatisfiable.is_none()));
     }
 
@@ -3439,7 +3663,7 @@ mod tests {
         let mut dep = tx(2, prep(1, 0), MigrationTxState::Signed);
         dep.depends_on = vec![MigrationTransferId(0), MigrationTransferId(1)];
         let mut s = state_with(vec![a, b, dep]);
-        s.record_satisfiability(DuenessTargets::at(BlockHeight::from_u32(600)), &[]);
+        s.record_satisfiability(DuenessTargets::at(TargetHeight::from(600)), &[]);
         assert_eq!(
             s.transactions[2].unsatisfiable_at(),
             Some(BlockHeight::from_u32(50))
@@ -3551,7 +3775,7 @@ mod tests {
         ]);
         let h = BlockHeight::from_u32(500);
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(600)),
+            DuenessTargets::at(TargetHeight::from(600)),
             &[
                 (
                     MigrationTransferId(0),
@@ -3642,7 +3866,7 @@ mod tests {
         s.transactions[1].unsatisfiable =
             Some((BlockHeight::from_u32(500), UnsatisfiableKind::Inherited));
 
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(600)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(600)));
         assert_eq!(v[0].blocked_on, Some(Blocker::Unsatisfiable));
         assert_eq!(
             v[0].unsatisfiable_kind,
@@ -3673,7 +3897,7 @@ mod tests {
         // re-marks it — first-observation-wins applies only to LIVE marks.
         let mut s = state_with(vec![tx(0, transfer(0), MigrationTxState::Signed)]);
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(600)),
+            DuenessTargets::at(TargetHeight::from(600)),
             &[(
                 MigrationTransferId(0),
                 StepSatisfiability::Unsatisfiable {
@@ -3687,7 +3911,7 @@ mod tests {
         s.truncate_to_height(BlockHeight::from_u32(400));
         assert_eq!(s.transactions[0].unsatisfiable_at(), None);
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(600)),
+            DuenessTargets::at(TargetHeight::from(600)),
             &[(
                 MigrationTransferId(0),
                 StepSatisfiability::Unsatisfiable {
@@ -3730,9 +3954,9 @@ mod tests {
         s.report_broadcast_failure(MigrationTransferId(99), tip);
 
         assert_eq!(s.transactions[0].broadcast_failure_at, Some(tip));
-        for i in 1..4 {
+        for t in &s.transactions[1..4] {
             assert_eq!(
-                s.transactions[i].broadcast_failure_at, None,
+                t.broadcast_failure_at, None,
                 "only a Proved transaction records a rejection",
             );
         }
@@ -3757,7 +3981,7 @@ mod tests {
             tx(0, transfer(0), MigrationTxState::Proved),
             tx(1, transfer(1), MigrationTxState::Proved),
         ]);
-        let target = BlockHeight::from_u32(50);
+        let target = TargetHeight::from(50);
         assert_eq!(
             s.next_step(DuenessTargets::at(target), &[]),
             AdvanceStep::Broadcast {
@@ -3800,7 +4024,7 @@ mod tests {
     /// outranks expiry and the state-derived blockers.
     #[test]
     fn statuses_rank_awaiting_reevaluation_below_unsatisfiable_and_above_expired() {
-        let target = BlockHeight::from_u32(100);
+        let target = TargetHeight::from(100);
         let mut s = state_with(vec![
             tx(0, transfer(0), MigrationTxState::Proved),
             tx(1, transfer(1), MigrationTxState::Proved),
@@ -3867,7 +4091,7 @@ mod tests {
             "a report above it named a chain the wallet no longer holds",
         );
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(50)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(50)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(1)
             },
@@ -3936,7 +4160,7 @@ mod tests {
 
         assert_eq!(s.transactions[0].unsatisfiable, None);
         assert_eq!(s.transactions[1].broadcast_failure_at, None);
-        let v = s.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(102)));
+        let v = s.transaction_statuses(DuenessTargets::at(TargetHeight::from(102)));
         assert_eq!(v[0].blocked_on, None, "a mined row carries no blocker");
         assert_eq!(v[0].unsatisfiable_kind, None);
         assert_eq!(v[1].blocked_on, None);
@@ -3953,7 +4177,7 @@ mod tests {
         let mut s = state_with(vec![tx(0, transfer(0), MigrationTxState::Proved)]);
         s.mark_mined(MigrationTransferId(0), BlockHeight::from_u32(100));
         s.record_satisfiability(
-            DuenessTargets::at(BlockHeight::from_u32(120)),
+            DuenessTargets::at(TargetHeight::from(120)),
             &[(
                 MigrationTransferId(0),
                 StepSatisfiability::Unsatisfiable {
@@ -3982,21 +4206,21 @@ mod tests {
     /// and a transposed pair (estimate first) must not be able to lower the served target.
     #[test]
     fn dueness_targets_clamps_an_estimate_below_the_scanned_frontier() {
-        let behind = DuenessTargets::new(BlockHeight::from_u32(100), BlockHeight::from_u32(60));
-        assert_eq!(behind.scanned(), BlockHeight::from_u32(100));
+        let behind = DuenessTargets::new(TargetHeight::from(100), TargetHeight::from(60));
+        assert_eq!(behind.scanned(), TargetHeight::from(100));
         assert_eq!(
             behind.effective(),
-            BlockHeight::from_u32(100),
+            TargetHeight::from(100),
             "an estimate behind the scan is clamped up to it"
         );
-        let ahead = DuenessTargets::new(BlockHeight::from_u32(100), BlockHeight::from_u32(160));
-        assert_eq!(ahead.scanned(), BlockHeight::from_u32(100));
-        assert_eq!(ahead.effective(), BlockHeight::from_u32(160));
-        let degenerate = DuenessTargets::at(BlockHeight::from_u32(100));
+        let ahead = DuenessTargets::new(TargetHeight::from(100), TargetHeight::from(160));
+        assert_eq!(ahead.scanned(), TargetHeight::from(100));
+        assert_eq!(ahead.effective(), TargetHeight::from(160));
+        let degenerate = DuenessTargets::at(TargetHeight::from(100));
         assert_eq!(degenerate.scanned(), degenerate.effective());
         assert_eq!(
             degenerate,
-            DuenessTargets::new(BlockHeight::from_u32(100), BlockHeight::from_u32(100)),
+            DuenessTargets::new(TargetHeight::from(100), TargetHeight::from(100)),
             "`at` is the equal pair `new` builds from two equal heights"
         );
     }
@@ -4012,13 +4236,13 @@ mod tests {
         ]);
 
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(500)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(500)), &[]),
             AdvanceStep::Waiting,
             "the scanned frontier alone considers nothing due"
         );
         assert_eq!(
             s.next_step(
-                DuenessTargets::new(BlockHeight::from_u32(500), BlockHeight::from_u32(1_501)),
+                DuenessTargets::new(TargetHeight::from(500), TargetHeight::from(1_501)),
                 &[],
             ),
             AdvanceStep::Broadcast {
@@ -4027,8 +4251,8 @@ mod tests {
             "the estimate serves the schedule"
         );
         let v = s.transaction_statuses(DuenessTargets::new(
-            BlockHeight::from_u32(500),
-            BlockHeight::from_u32(1_501),
+            TargetHeight::from(500),
+            TargetHeight::from(1_501),
         ));
         assert!(v[1].ready);
         assert_eq!(v[1].action, Some(NextAction::Broadcast));
@@ -4050,8 +4274,7 @@ mod tests {
             scheduled_transfer(2, 1, 40, 1_500, MigrationTxState::Proved),
         ]);
         // Scanned 1_501 (the wallet cannot see the expiry at 1_600 either way), estimate 1_700.
-        let targets =
-            DuenessTargets::new(BlockHeight::from_u32(1_501), BlockHeight::from_u32(1_700));
+        let targets = DuenessTargets::new(TargetHeight::from(1_501), TargetHeight::from(1_700));
 
         assert_eq!(
             s.next_step(targets, &[]),
@@ -4083,7 +4306,7 @@ mod tests {
         // And the withhold is exactly the estimate's doing: read at the scanned frontier alone,
         // the doomed transfer is the first one offered.
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(1_501)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(1_501)), &[]),
             AdvanceStep::Broadcast {
                 id: MigrationTransferId(1)
             }
@@ -4104,13 +4327,13 @@ mod tests {
             },
             1_600,
         );
-        source.scheduled_height = BlockHeight::from_u32(1_000);
+        source.scheduled_height = TargetHeight::from(1_000);
         let mut dependent = scheduled_transfer(1, 0, 40, 1_500, MigrationTxState::Signed);
         dependent.depends_on = vec![MigrationTransferId(0)];
         let s = state_with(vec![source, dependent]);
 
         let overshooting =
-            DuenessTargets::new(BlockHeight::from_u32(1_501), BlockHeight::from_u32(1_700));
+            DuenessTargets::new(TargetHeight::from(1_501), TargetHeight::from(1_700));
         assert!(
             s.dead_set(overshooting).is_empty(),
             "an estimated expiry is not a dead-set seed"
@@ -4130,7 +4353,7 @@ mod tests {
 
         // Once the wallet has actually scanned past the expiry, every one of those becomes the
         // determination it always would have been.
-        let scanned = DuenessTargets::at(BlockHeight::from_u32(1_700));
+        let scanned = DuenessTargets::at(TargetHeight::from(1_700));
         assert_eq!(s.dead_set(scanned).len(), 2, "source and dependent alike");
         assert_eq!(
             s.expired_transactions(scanned),
@@ -4152,14 +4375,14 @@ mod tests {
 
         assert_eq!(
             s.next_step(
-                DuenessTargets::new(BlockHeight::from_u32(1_501), BlockHeight::from_u32(1_700)),
+                DuenessTargets::new(TargetHeight::from(1_501), TargetHeight::from(1_700)),
                 &[],
             ),
             AdvanceStep::Waiting,
             "the transfer is withheld, not condemned to a re-signing"
         );
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(1_700)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(1_700)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(1)
             },
@@ -4180,14 +4403,14 @@ mod tests {
 
         assert_eq!(
             s.next_step(
-                DuenessTargets::new(BlockHeight::from_u32(1_501), BlockHeight::from_u32(1_700)),
+                DuenessTargets::new(TargetHeight::from(1_501), TargetHeight::from(1_700)),
                 &[],
             ),
             AdvanceStep::Waiting,
             "no live work, but no determination either: the honest answer is to wait"
         );
         assert_eq!(
-            s.next_step(DuenessTargets::at(BlockHeight::from_u32(1_700)), &[]),
+            s.next_step(DuenessTargets::at(TargetHeight::from(1_700)), &[]),
             AdvanceStep::Rebuild {
                 id: MigrationTransferId(1)
             },
@@ -4217,7 +4440,7 @@ mod tests {
 
         let mut overshot = build();
         overshot.record_satisfiability(
-            DuenessTargets::new(BlockHeight::from_u32(1_501), BlockHeight::from_u32(1_700)),
+            DuenessTargets::new(TargetHeight::from(1_501), TargetHeight::from(1_700)),
             &[],
         );
         assert_eq!(
@@ -4226,7 +4449,7 @@ mod tests {
         );
 
         let mut scanned = build();
-        scanned.record_satisfiability(DuenessTargets::at(BlockHeight::from_u32(1_700)), &[]);
+        scanned.record_satisfiability(DuenessTargets::at(TargetHeight::from(1_700)), &[]);
         assert_eq!(
             scanned.transactions[1].unsatisfiable,
             Some((BlockHeight::from_u32(1_600), UnsatisfiableKind::Inherited)),
@@ -4242,8 +4465,7 @@ mod tests {
         let mut doomed = scheduled_transfer(1, 0, 40, 1_500, MigrationTxState::Signed);
         doomed.expiry_height = BlockHeight::from_u32(1_600);
         let s = state_with(vec![tx(0, prep(0, 0), mined(10)), doomed]);
-        let targets =
-            DuenessTargets::new(BlockHeight::from_u32(1_501), BlockHeight::from_u32(1_700));
+        let targets = DuenessTargets::new(TargetHeight::from(1_501), TargetHeight::from(1_700));
 
         assert!(!s.prove_ready(&s.transactions[1], targets));
         assert_eq!(s.next_step(targets, &[]), AdvanceStep::Waiting);
@@ -4274,8 +4496,7 @@ mod tests {
             tx(0, prep(0, 0), mined(10)),
             scheduled_transfer(1, 0, 1_500, 1_400, MigrationTxState::Signed),
         ]);
-        let targets =
-            DuenessTargets::new(BlockHeight::from_u32(1_510), BlockHeight::from_u32(1_700));
+        let targets = DuenessTargets::new(TargetHeight::from(1_510), TargetHeight::from(1_700));
 
         assert!(
             !s.prove_ready(&s.transactions[1], targets),
@@ -4289,12 +4510,221 @@ mod tests {
         // One more scanned block and the boundary is deep enough, whatever the estimate says.
         assert_eq!(
             s.next_step(
-                DuenessTargets::new(BlockHeight::from_u32(1_511), BlockHeight::from_u32(1_700)),
+                DuenessTargets::new(TargetHeight::from(1_511), TargetHeight::from(1_700)),
                 &[],
             ),
             AdvanceStep::Prove {
                 transactions: vec![pt(1, transfer(0))],
             }
         );
+    }
+
+    /// A planned transaction whose producer is mined is offered for building, ahead of proving,
+    /// and the status view reports it ready to build; while its producer is unmined it waits on
+    /// its dependencies.
+    #[test]
+    fn a_planned_transaction_is_built_once_its_producer_mines() {
+        let mut planned = tx(1, transfer(0), MigrationTxState::Planned);
+        planned.depends_on = vec![MigrationTransferId(0)];
+        planned.expiry_height = BlockHeight::from_u32(1_000);
+        let mut provable = tx(2, prep(0, 1), MigrationTxState::Signed);
+        provable.expiry_height = BlockHeight::from_u32(1_000);
+        let mut state = state_with(vec![
+            tx(0, prep(0, 0), MigrationTxState::Proved),
+            planned,
+            provable,
+        ]);
+        state.transactions[0].scheduled_height = TargetHeight::from(500);
+        let targets = DuenessTargets::at(TargetHeight::from(100));
+
+        assert_eq!(
+            state.next_step(targets, &[]),
+            AdvanceStep::Prove {
+                transactions: vec![pt(2, prep(0, 1))]
+            },
+            "nothing is buildable while the producer is unmined"
+        );
+        let status = &state.transaction_statuses(targets)[1];
+        assert_eq!(
+            (status.ready, status.action, status.blocked_on),
+            (false, None, Some(Blocker::Dependencies))
+        );
+
+        state.transactions[0].state = mined(50);
+        assert_eq!(
+            state.next_step(targets, &[]),
+            AdvanceStep::Build {
+                ids: vec![MigrationTransferId(1)]
+            },
+            "building comes before proving"
+        );
+        assert_eq!(state.next_step(targets, &[]).kind(), StepKind::Build);
+        let status = &state.transaction_statuses(targets)[1];
+        assert_eq!(
+            (status.ready, status.action, status.blocked_on),
+            (true, Some(NextAction::Build), None)
+        );
+        assert_eq!(
+            state.upcoming_step(targets, &[]),
+            Some((TargetHeight::from(51), StepKind::Build)),
+            "buildable from the first target above the producer's mining height"
+        );
+    }
+
+    /// A due broadcast outranks building, which emits nothing observable.
+    #[test]
+    fn a_due_broadcast_outranks_building() {
+        let mut planned = tx(1, transfer(0), MigrationTxState::Planned);
+        planned.depends_on = vec![MigrationTransferId(0)];
+        let state = state_with(vec![
+            tx(0, prep(0, 0), mined(10)),
+            planned,
+            tx(2, prep(0, 1), MigrationTxState::Proved),
+        ]);
+        assert_eq!(
+            state.next_step(DuenessTargets::at(TargetHeight::from(20)), &[]),
+            AdvanceStep::Broadcast {
+                id: MigrationTransferId(2)
+            }
+        );
+    }
+
+    /// A planned transaction is never built once it can no longer mine: determined unsatisfiable,
+    /// withheld on a rejected broadcast, set aside by the drive loop, or expired. An expired planned
+    /// transfer is not offered for rebuilding either, since nothing of it was ever signed.
+    #[test]
+    fn a_planned_transaction_that_cannot_mine_is_not_built() {
+        let base = || {
+            let mut planned = tx(1, transfer(0), MigrationTxState::Planned);
+            planned.depends_on = vec![MigrationTransferId(0)];
+            planned.expiry_height = BlockHeight::from_u32(1_000);
+            state_with(vec![tx(0, prep(0, 0), mined(10)), planned])
+        };
+        let targets = DuenessTargets::at(TargetHeight::from(100));
+        assert_eq!(
+            base().next_step(targets, &[]),
+            AdvanceStep::Build {
+                ids: vec![MigrationTransferId(1)]
+            }
+        );
+
+        let mut marked_state = base();
+        marked_state.transactions[1].unsatisfiable = marked(90);
+        assert_ne!(marked_state.next_step(targets, &[]).kind(), StepKind::Build);
+
+        let mut reported = base();
+        reported.transactions[1].broadcast_failure_at = Some(BlockHeight::from_u32(90));
+        assert_eq!(reported.buildable(targets.effective()), vec![]);
+
+        assert_eq!(
+            base().next_step(targets, &[MigrationTransferId(1)]),
+            AdvanceStep::Waiting
+        );
+
+        let mut expired = base();
+        expired.transactions[1].expiry_height = BlockHeight::from_u32(50);
+        assert_eq!(
+            expired.next_step(targets, &[]),
+            AdvanceStep::Replan,
+            "an expired planned transfer is neither built nor rebuilt: its value is replanned"
+        );
+    }
+
+    /// A random migration graph for the kernel properties: each transaction depends on a subset of
+    /// the earlier ones, in any lifecycle state, with or without an expiry, a mark, or a report.
+    fn arb_kernel_state() -> impl Strategy<Value = (MigrationState, BlockHeight)> {
+        let arb_state = prop_oneof![
+            Just(MigrationTxState::Planned),
+            Just(MigrationTxState::AwaitingSignature),
+            Just(MigrationTxState::Signed),
+            Just(MigrationTxState::Proved),
+            arb_txid().prop_map(|txid| MigrationTxState::Broadcast { txid }),
+            (1u32..200).prop_map(mined),
+        ];
+        let arb_tx = (
+            arb_state,
+            any::<bool>(),
+            prop::collection::vec(any::<bool>(), 8),
+            prop_oneof![Just(0u32), 1u32..300],
+            1u32..300,
+            prop::option::weighted(0.1, 1u32..200),
+            prop::option::weighted(0.1, 1u32..200),
+        );
+        (prop::collection::vec(arb_tx, 1..8), 1u32..300).prop_map(|(rows, target)| {
+            let transactions = rows
+                .into_iter()
+                .enumerate()
+                .map(
+                    |(i, (st, is_transfer, deps, expiry, scheduled, mark, report))| {
+                        let kind = if is_transfer { transfer(i) } else { prep(0, i) };
+                        let mut t = tx(i as u32, kind, st);
+                        t.depends_on = (0..i)
+                            .filter(|d| deps[*d])
+                            .map(|d| MigrationTransferId(d as u32))
+                            .collect();
+                        t.expiry_height = BlockHeight::from_u32(expiry);
+                        t.scheduled_height = TargetHeight::from(scheduled);
+                        t.unsatisfiable = mark.and_then(marked);
+                        t.broadcast_failure_at = report.map(BlockHeight::from_u32);
+                        t
+                    },
+                )
+                .collect();
+            (state_with(transactions), BlockHeight::from_u32(target))
+        })
+    }
+
+    proptest! {
+        /// The kernel builds exactly what can be built: a `Build` step names only planned
+        /// transactions whose producers are mined and that are live, it names every one the status
+        /// view reports ready to build, and a step below `Build` in the priority is offered only
+        /// when nothing is buildable.
+        #[test]
+        fn the_kernel_builds_exactly_the_buildable_planned_transactions(
+            (state, target) in arb_kernel_state()
+        ) {
+            let targets = DuenessTargets::at(TargetHeight::from(target));
+            let dead = state.dead_set(targets);
+            let live_buildable: Vec<MigrationTransferId> = state
+                .buildable(targets.effective())
+                .into_iter()
+                .filter(|id| !dead.contains(id))
+                .collect();
+            let ready_to_build: Vec<MigrationTransferId> = state
+                .transaction_statuses(targets)
+                .into_iter()
+                .filter(|status| status.action == Some(NextAction::Build))
+                .map(|status| status.id)
+                .collect();
+            prop_assert_eq!(&ready_to_build, &live_buildable);
+            match state.next_step(targets, &[]) {
+                AdvanceStep::Build { ids } => {
+                    prop_assert!(!ids.is_empty());
+                    prop_assert_eq!(&ids, &live_buildable);
+                    for id in &ids {
+                        let t = state
+                            .transactions
+                            .iter()
+                            .find(|t| t.id == *id)
+                            .expect("the kernel names its own transactions");
+                        prop_assert_eq!(t.state, MigrationTxState::Planned);
+                        prop_assert!(state.deps_mined(&t.depends_on));
+                        prop_assert!(t.unsatisfiable.is_none());
+                        prop_assert!(!MigrationState::is_expired(t, targets.effective()));
+                    }
+                }
+                AdvanceStep::Broadcast { .. } | AdvanceStep::Replan => {}
+                step @ (AdvanceStep::Prove { .. }
+                | AdvanceStep::Rebuild { .. }
+                | AdvanceStep::Reevaluate
+                | AdvanceStep::Waiting
+                | AdvanceStep::Complete) => prop_assert!(
+                    live_buildable.is_empty(),
+                    "{:?} offered while {:?} is buildable",
+                    step,
+                    live_buildable
+                ),
+            }
+        }
     }
 }

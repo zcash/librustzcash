@@ -58,7 +58,7 @@ use zcash_keys::keys::UnifiedSpendingKey;
 
 use zcash_primitives::block::BlockHash;
 use zcash_primitives::transaction::Transaction;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::testing::zats;
 use zcash_protocol::value::{COIN, ZatBalance, Zatoshis};
@@ -68,6 +68,7 @@ use zcash_pool_migration::engine::{
     self, MigrationState, MigrationStatus, MigrationTransferId, MigrationTxKind, MigrationTxState,
     PoolMigrationRead, PoolMigrationWrite,
 };
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{
     self, AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold,
 };
@@ -97,13 +98,9 @@ const SHARD_COMPLETION_BLOCKS: usize = 5;
 /// A network with every upgrade through NU6.3 active at [`ACTIVATION`].
 fn nu63_network() -> LocalNetwork {
     let h = BlockHeight::from_u32(ACTIVATION);
-    LocalNetwork {
-        nu6: Some(h),
-        nu6_1: Some(h),
-        nu6_2: Some(h),
-        nu6_3: Some(h),
-        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
-    }
+    TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, h)
+        .expect("the activation heights are in activation order")
 }
 
 /// The store the [`WalletMigration`] adapter is handed for PLANNING and COMMITTING, holding one
@@ -131,6 +128,8 @@ impl MigrationTestStore {
 
 impl PoolMigrationRead for MigrationTestStore {
     type Error = Infallible;
+
+    type Crossing = OrchardToIronwood;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         Ok(self.state.clone())
@@ -344,13 +343,15 @@ impl Run {
 
     /// The height of the next block a transaction could be mined in, which is what
     /// `advance_migration` plans against.
-    fn target_height(&self) -> BlockHeight {
-        self.st
-            .wallet()
-            .chain_height()
-            .expect("reads the chain height")
-            .expect("the wallet has a chain tip")
-            + 1
+    fn target_height(&self) -> TargetHeight {
+        TargetHeight::from(
+            self.st
+                .wallet()
+                .chain_height()
+                .expect("reads the chain height")
+                .expect("the wallet has a chain tip")
+                + 1,
+        )
     }
 
     /// The dueness targets the simulation drives at. The simulated wallet scans every block it
@@ -470,7 +471,8 @@ impl Run {
             .iter()
             .find(|t| t.id() == id)
             .expect("the broadcast candidate is present")
-            .txid();
+            .txid()
+            .expect("the broadcast candidate is built");
         let tx = self
             .store()
             .take_transaction_for_broadcast(UnwrapErr(SysRng), state, id)
@@ -780,10 +782,10 @@ impl Run {
             let mut adapter = adapter;
             // The adapter holds viewing authority only; the spending key is the commit's own
             // argument, live for that call (and checked against the account's viewing key there).
-            let sk = self.usk.orchard();
+            let sk = self.usk.orchard().unwrap();
             let (state, _) = engine::commit_preparation_with_funding(
                 &self.network,
-                tip,
+                TargetHeight::from(tip + 1),
                 &mut adapter,
                 sk,
                 &plan,
@@ -1124,7 +1126,6 @@ fn migration_proves_end_to_end_against_a_funded_wallet() {
 )]
 fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
     use zcash_client_backend::data_api::InputSource;
-    use zcash_client_backend::data_api::wallet::TargetHeight;
     use zcash_client_backend::data_api::wallet::input_selection::LockFilter;
     use zcash_protocol::ShieldedPool;
 
@@ -1141,7 +1142,7 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
     let transfer_id = run.drive_to_first_transfer_step(&mut committed);
 
     let spendable_values = |run: &mut Run| -> Vec<Zatoshis> {
-        let target = TargetHeight::from(u32::from(run.target_height()));
+        let target = run.target_height();
         run.st
             .wallet()
             .select_unspent_notes(
@@ -1196,7 +1197,8 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
         .iter()
         .find(|t| t.id() == transfer_id)
         .expect("the transfer is present")
-        .txid();
+        .txid()
+        .expect("the transfer is built");
 
     // PROVE persists the migration store's half ONLY: the transfer is durably `Proved`, and the
     // wallet's transaction tables know nothing — the user's balance is untouched by a
@@ -1276,6 +1278,31 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
     assert!(
         tx.ironwood_bundle().is_some(),
         "the crossing carries an Ironwood bundle",
+    );
+
+    // The wallet records the transaction with the target height it was scheduled for: the first
+    // height at which it can be mined.
+    let scheduled_height = committed
+        .state
+        .transactions()
+        .iter()
+        .find(|t| t.id() == transfer_id)
+        .expect("the transfer is present")
+        .scheduled_height();
+    let stored_target_height: u32 = run
+        .st
+        .wallet_mut()
+        .conn_mut()
+        .query_row(
+            "SELECT target_height FROM transactions WHERE txid = :txid",
+            rusqlite::named_params![":txid": txid.as_ref()],
+            |row| row.get(0),
+        )
+        .expect("reads the recorded target height");
+    assert_eq!(
+        stored_target_height,
+        u32::from(scheduled_height),
+        "the transaction is recorded with its scheduled target height",
     );
 
     // Its sent-output record is exactly the transfer's REAL outputs: the Ironwood crossing
@@ -1360,7 +1387,7 @@ fn broadcast_persists_the_finalized_transaction_to_the_wallet() {
     // The stored row carries its ZIP 318 classification from this same atomic write — while the
     // transaction is still UNMINED. The enhance path only stamps classifications for transactions
     // the wallet learns about by scanning, i.e. after they mine; a scheduled transfer sits stored
-    // and unmined until its broadcast height, and a wallet labeling (or holding back) its own
+    // and unmined until its scheduled height, and a wallet labeling (or holding back) its own
     // migration traffic during that window must not read "not classified" there.
     let (zip318_kind, mined_height): (i64, Option<i64>) = run
         .st
@@ -1458,7 +1485,8 @@ fn broadcast_persists_a_preparations_zip318_classification() {
         .iter()
         .find(|t| t.id() == prep_id)
         .expect("the preparation is present")
-        .txid();
+        .txid()
+        .expect("the preparation is built");
     let stored_classification = |run: &mut Run| -> (i64, Option<i64>) {
         run.st
             .wallet_mut()
@@ -1591,10 +1619,10 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
     );
 
     let plan = engine::plan_migration(&network, &adapter, &mut rng).expect("plans the migration");
-    let sk = usk.orchard();
+    let sk = usk.orchard().unwrap();
     let (state, _) = engine::commit_preparation_with_funding(
         &network,
-        tip,
+        TargetHeight::from(tip + 1),
         &mut adapter,
         sk,
         &plan,
@@ -1670,7 +1698,8 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
             .find(|t| t.id() == prep_id)
             .expect("the preparation is present");
         let tx = TransactionExtractor::new(
-            pczt::Pczt::parse(proven.pczt()).expect("parses the proven preparation PCZT"),
+            pczt::Pczt::parse(proven.pczt().expect("the transaction is built"))
+                .expect("parses the proven preparation PCZT"),
         )
         .extract(UnwrapErr(SysRng))
         .expect("extracts the preparation transaction");
@@ -2325,12 +2354,12 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
         );
         let plan = engine::plan_migration(&run.network, &adapter, &mut rng)
             .expect("plans the fresh balance");
-        let sk = run.usk.orchard();
+        let sk = run.usk.orchard().unwrap();
         assert!(
             matches!(
                 engine::commit_preparation_with_funding(
                     &run.network,
-                    tip,
+                    TargetHeight::from(tip + 1),
                     &mut adapter,
                     sk,
                     &plan,
@@ -2367,10 +2396,10 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
     );
     let plan =
         engine::plan_migration(&run.network, &adapter, &mut rng).expect("plans the fresh balance");
-    let sk = run.usk.orchard();
+    let sk = run.usk.orchard().unwrap();
     let (replanned, _) = engine::commit_preparation_with_funding(
         &run.network,
-        tip,
+        TargetHeight::from(tip + 1),
         &mut adapter,
         sk,
         &plan,
@@ -2505,7 +2534,11 @@ fn a_rejected_broadcast_is_withheld_until_the_wallet_can_adjudicate_it() {
     // this wallet's proved-but-unbroadcast crossing, so its selection is free to take the funding
     // note this wallet's own selection would refuse; lifting the pending spend marks is what
     // lets this wallet's machinery enact the sibling's sweep.
-    run.forget_pending_spend_marks(transfer(&committed.state).txid());
+    run.forget_pending_spend_marks(
+        transfer(&committed.state)
+            .txid()
+            .expect("the transaction is built"),
+    );
     let sweep_tip = run.sweep_to_external_unscanned();
     assert!(run.fully_scanned_height() < sweep_tip);
     committed
@@ -2566,9 +2599,12 @@ fn extract_proven(state: &MigrationState, id: MigrationTransferId) -> Transactio
         .iter()
         .find(|t| t.id() == id)
         .expect("the transaction is present");
-    TransactionExtractor::new(pczt::Pczt::parse(proven.pczt()).expect("parses the proven PCZT"))
-        .extract(UnwrapErr(SysRng))
-        .expect("extracts and verifies the transaction's proofs")
+    TransactionExtractor::new(
+        pczt::Pczt::parse(proven.pczt().expect("the transaction is built"))
+            .expect("parses the proven PCZT"),
+    )
+    .extract(UnwrapErr(SysRng))
+    .expect("extracts and verifies the transaction's proofs")
 }
 
 /// A settled reorg that reaches BELOW a broadcast crossing's anchor boundary: the chain state its
@@ -2678,7 +2714,8 @@ fn a_settled_reorg_below_a_broadcast_crossings_anchor_marks_it() {
             .iter()
             .find(|t| t.id() == transfer_id)
             .expect("the transfer is stored")
-            .txid(),
+            .txid()
+            .expect("the transaction is built"),
         "the stored id must be the extracted transaction's own",
     );
     committed.state.mark_broadcast(transfer_id);

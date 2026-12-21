@@ -1,12 +1,11 @@
 [package]
 name = "zcash_client_sqlite"
 description = "An SQLite-based Zcash light client"
-version = "0.23.0"
+version = "0.24.0"
 authors = [
     "Jack Grigg <jack@z.cash>",
     "Kris Nuttycombe <kris@electriccoin.co>"
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true
@@ -94,7 +93,7 @@ maybe-rayon.workspace = true
 pastey = { workspace = true, optional = true }
 pczt.workspace = true
 rand_core.workspace = true
-rand_distr.workspace = true
+rand_distr = { workspace = true, optional = true }
 rand.workspace = true
 
 ambassador = { workspace = true, optional = true }
@@ -115,15 +114,18 @@ proptest.workspace = true
 rand = { workspace = true, features = ["sys_rng"] }
 rand_chacha.workspace = true
 rand_core.workspace = true
+# The test data store copies a migrated database image instead of migrating each wallet.
+rusqlite = { workspace = true, features = ["serialize"] }
 secp256k1.workspace = true
 tempfile = "3.5.0"
 zcash_keys = { workspace = true, features = ["test-dependencies"] }
 zcash_note_encryption.workspace = true
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
 zcash_primitives = { workspace = true, features = ["test-dependencies", "non-standard-fees"] }
-zcash_protocol = { workspace = true, features = ["local-consensus"] }
-zcash_client_backend = { workspace = true, features = ["test-dependencies", "unstable-serialization", "unstable-spanning-tree"] }
+zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
+zcash_client_backend = { workspace = true, features = ["non-standard-fees", "test-dependencies", "unstable-serialization", "unstable-spanning-tree"] }
 zcash_address = { workspace = true, features = ["test-dependencies"] }
+zcash_script = { workspace = true, features = ["signature-validation"] }
 # The backend's shared conformance suite and proptest strategies, so the pool-migration store is
 # exercised by the ONE per-store framework instead of hand-rolled fixtures. The `WalletMigration`
 # adapter that the end-to-end proving simulation drives comes from `wallet`, which the `orchard`
@@ -133,7 +135,6 @@ zip321 = { workspace = true }
 
 [features]
 default = ["multicore", "orchard"]
-zip-233 = ["zcash_primitives/zip-233", "zcash_client_backend/zip-233"]
 
 ## Enables multithreading support for creating proofs and building subtrees.
 multicore = ["maybe-rayon/threads", "zcash_primitives/multicore"]
@@ -166,6 +167,7 @@ test-dependencies = [
     "dep:rand_chacha",
     "dep:tempfile",
     "incrementalmerkletree/test-dependencies",
+    "rusqlite/serialize",
     "zcash_primitives/test-dependencies",
     "zcash_client_backend/test-dependencies",
 ]
@@ -173,10 +175,22 @@ test-dependencies = [
 ## Enables receiving transparent funds and sending to transparent recipients
 transparent-inputs = [
   "dep:bip32",
+  "dep:rand_distr",
   "dep:secp256k1",
   "transparent/transparent-inputs",
   "zcash_keys/transparent-inputs",
   "zcash_client_backend/transparent-inputs"
+]
+
+## When `init_wallet_db` or `WalletMigrator` receives the wallet seed, answers the
+## post-quantum receiver request of each account that the seed derives: stores each requested
+## post-quantum P2SH receiver, and records its public key. Under the initial restrictions of
+## ZIP 333, the request of an account without receivers is key index 0.
+## `WalletWrite::create_account` and `WalletWrite::import_account_hd` do the same for the
+## account that they add.
+pq-transparent = [
+  "transparent-inputs",
+  "zcash_keys/pq-transparent",
 ]
 
 ## Emits per-outpoint `TransactionDataRequest::SpendsOfTransparentOutput` requests
@@ -193,7 +207,15 @@ spend-index = [
 # from which it permits spending.
 transparent-key-import = [
   "transparent-inputs",
+  "bip32/secp256k1-ffi",
+  "zcash_script/descriptor",
   "zcash_client_backend/transparent-key-import"
+]
+
+## Enables tracking of ZIP 48 transparent multisig wallets.
+zip-48 = [
+  "transparent-inputs",
+  "zcash_client_backend/zip-48"
 ]
 
 ## Enables import from legacy zcashd wallet.dat wallets.
@@ -214,6 +236,7 @@ zewif = [
   "transparent-inputs",
   "transparent-key-import",
   "zcashd-compat",
+  "zcash_keys/transparent-key-encoding",
   "zcash_keys/unstable",
 ]
 
@@ -230,6 +253,9 @@ expensive-tests = []
 
 ## Marks expensive tests as ignored without removing them from compilation. Test-only.
 ignore-expensive-tests = []
+
+## Enables tests that derive post-quantum transparent keys from a seed. Test-only.
+pq-transparent-tests = ["pq-transparent"]
 
 ## A feature used to enable PCZT-specific tests. Test-only.
 ##

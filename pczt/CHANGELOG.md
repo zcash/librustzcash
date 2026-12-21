@@ -10,6 +10,221 @@ workspace.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-16
+
+### Added
+- `zip-48` feature flag, which enables the `pczt::zip48` module and its `pq` submodule.
+- `pq-key-request` feature flag, which enables the `pczt::pq_key_request` module and the
+  role methods that use it.
+- `pczt`:
+  - `v3` module
+  - `EncodingVersion::V3`
+  - `PqSignatureStatusError`, `TransparentSignatureStatusError`, `ValidationError`
+  - `Pczt::transparent_signing_context`
+  - `Pczt::{pq_signature_status, transparent_signature_status, txid}`, with the
+    `io-finalizer` or `signer` feature
+  - `EncodingError::{InvalidPczt, InvalidV3Global, RequiresV3, UnresolvedOrchardFields}`
+  - `ExtractError::{Digest, InvalidExpiryHeight, InvalidPczt, InvalidV7Flags,
+    MissingExplicitFee, Sighash, TooManyPqSignatureIndices, TooManySignatureIndices,
+    TransactionBalance, TransparentValueBalance, V7NotActivated}`
+  - `ParseError::{InvalidPczt, InvalidV3Global, NonCanonical, TrailingData, UnsupportedTxVersion}`
+- `pczt::common`:
+  - `Global::{fee, zip233_amount}`
+  - `impl LockTimeInput` for `pczt::transparent::PqInput` and for
+    `zcash_transparent::pczt::PqInput<Zatoshis>`
+- `pczt::sapling::Spend::{position, spend_auth_sig}`
+- `impl core::fmt::Display` and `impl core::error::Error` for `pczt::sapling::ParseError`,
+  `pczt::orchard::ParseError` and `pczt::roles::low_level_signer::OrchardParseError`
+- `pczt::transparent`:
+  - `PqInput`, `PqOutput`, `PqKeyOrigin`
+  - `Bundle::{pq_inputs, pq_outputs}`
+  - `impl From<zcash_transparent::pczt::PqKeyOrigin> for PqKeyOrigin`
+- `pczt::roles::combiner::Error::{IncompatibleLockTimes, InvalidPczt}`
+- `pczt::roles::creator`:
+  - `Creator::{new_v7, new_v7_at, with_orchard_anchor, with_sapling_anchor, with_v7_amounts}`
+  - `Error::{InvalidExpiryHeight, InvalidPczt, PqRequiresV7, UnrepresentableAmounts,
+    UnsupportedSighashType, UnsupportedTxVersion, V7NotActivated, V7Required}`
+  - `Error::{UnsupportedPqFormat, UnsupportedPqScheme}`, with the `zcp-builder` feature
+- `pczt::roles::low_level_signer`:
+  - `Error`
+  - `Signer::answer_pq_key_requests`, with the `pq-key-request` feature
+- `pczt::roles::redactor`:
+  - `Redactor::{redact_pq_key_request, redact_pq_key_responses}`, with the
+    `pq-key-request` feature
+  - `sapling::SpendRedactor::clear_position`
+  - `transparent::{PqInputRedactor, PqOutputRedactor}`
+  - `transparent::TransparentRedactor::{redact_pq_input, redact_pq_inputs,
+    redact_pq_output, redact_pq_outputs}`
+- `pczt::roles::signer`:
+  - `OutputIndex`, `PqSigningError`, `UserAddressError`
+  - `Signer::{append_pq_signature, append_pq_signature_by, ironwood_sighash,
+    orchard_sighash, pq_sighash, sapling_sighash, sign_pq, sign_pq_indices, sign_pq_keys}`
+  - `Signer::answer_pq_key_requests`, with the `pq-key-request` feature
+  - `Error::{NoSharedShieldedSighash, PqVerify, UnsupportedPqTransaction, UserAddress,
+    WrongNetwork}`
+- `pczt::roles::spend_finalizer::Error::{Extract, InvalidPczt, UnsupportedPqTransaction}`
+- `pczt::roles::tx_extractor`:
+  - `Error::{InvalidPczt, PqContextMismatch, PqSpend, Transaction, V7Consensus}`
+  - `Error::is_v7_consensus_violation`
+- `pczt::roles::updater`:
+  - `WitnessUpdateError`
+  - `Updater::request_pq_keys`, with the `pq-key-request` feature
+  - `AnchorUpdateError::Witness`
+  - `OrchardError::{AnchorUpdate, Witness}`
+  - `SaplingError::{AnchorUpdate, Witness}`
+  - `SpendWitnessUpdateError::{MismatchedPosition, Witness}`
+  - `TransparentError::InvalidPczt`
+
+### Changed
+- Migrated to `orchard 0.17.0`, `sapling-crypto 0.10.0`, `zcash_primitives 0.32.1`,
+  `zcash_protocol 0.12.1`, `zcash_script 0.7.1`, and `zcash_transparent 0.13.1`.
+- MSRV is now 1.91.
+- Feature flags:
+  - The `signer` feature now enables the `zcash_address` and `zcash_keys` dependencies.
+  - The `io-finalizer`, `signer` and `tx-extractor` features now enable
+    `zcash_transparent/pq-verification`, which adds a dependency on `zpq-blake2-160`.
+    The `transparent` feature does not enable it: a consumer that uses
+    `zcash_transparent::pczt::{PqInputUpdater, PqOutputUpdater}` without one of those
+    features enables `zcash_transparent/pq-verification` itself.
+  - The `spend-finalizer` feature now enables the `io-finalizer` feature.
+- These enums are now non-exhaustive; add fallback arms to exhaustive matches:
+  - `pczt::{EncodingVersion, ParseError}`
+  - `pczt::roles::{combiner::Error, creator::Error, low_level_signer::OrchardParseError,
+    signer::Error, spend_finalizer::Error, tx_extractor::Error}`
+  - `pczt::roles::updater::{OrchardError, SaplingError, TransparentError}`
+- `pczt::roles::tx_extractor::Error` no longer implements `UnwindSafe` or
+  `RefUnwindSafe`.
+- `pczt::roles::{updater::Updater, verifier::Verifier, redactor::Redactor,
+  prover::Prover, low_level_signer::Signer}::new` now return
+  `Result<Self, ValidationError>`, and reject a PCZT that violates a transaction-wide
+  invariant. `pczt::roles::creator::Creator::build_from_parts` returns
+  `Result<Pczt, roles::creator::Error>` instead of `Option<Pczt>`. Converting a
+  `v1::Pczt` to a `Pczt` uses `TryFrom` instead of `From`.
+- The `sign_*_with` methods of `pczt::roles::low_level_signer::Signer` return
+  `roles::low_level_signer::Error<E>`, which holds the error of the closure in `Custom`
+  and exposes the underlying errors through `core::error::Error::source`.
+- `pczt::roles::signer::Signer::new` takes the network of the signer, after the PCZT. It
+  returns `Error::WrongNetwork` for a PCZT whose `Global.coin_type` is not the coin type
+  of that network, and `Error::UserAddress` for an output whose `user_address` is not an
+  address of that network that holds the receiver of the output, as ZIP 374 requires of
+  a Signer. For a Sapling, Orchard or Ironwood output, it also returns
+  `Error::UserAddress` if the output lacks its `value` or `rseed`, or if its note
+  commitment is not the commitment to a note with the `recipient`, `value` and `rseed`
+  of the output.
+- `pczt::roles::signer::Signer::shielded_sighash` returns `Result<[u8; 32], Error>`.
+  For V7 it returns `Error::NoSharedShieldedSighash`; use `sapling_sighash`,
+  `orchard_sighash`, or `ironwood_sighash` instead.
+- `pczt::common::determine_lock_time` takes a third argument, `pq_inputs`: the PQ
+  transparent inputs of the PCZT. For a PCZT that has no PQ inputs, pass an empty
+  slice. For a V7 transaction without transparent inputs it returns zero, ignoring
+  `Global::fallback_lock_time`.
+- `pczt::EffectsOnly` is now a re-export of `zcash_primitives::transaction::EffectsOnly`;
+  pass the previous outputs separately using `Pczt::transparent_signing_context` when
+  computing signature hashes from PCZT effects. `Pczt::into_effects` discards V6
+  shielded authorizing anchors and retains V5 shielded effecting anchors.
+- The transparent types in the following items are now written with the value
+  parameter of `zcash_transparent` set to `Zatoshis` (for example
+  `transparent::pczt::Bundle<Zatoshis>`), and denote the same values as before:
+  - `pczt::common::LockTimeInput`
+  - `pczt::roles::low_level_signer::Signer::sign_transparent_with`
+  - `pczt::roles::updater::Updater::update_transparent_with`
+  - `pczt::roles::verifier::Verifier::with_transparent`
+- `pczt::roles::creator::Creator::new` creates a V6 PCZT for the NU8 consensus branch.
+- V7 PCZTs:
+  - `Pczt::serialize` writes a V7 PCZT in the v3 encoding. The v1 encoding accepts only
+    V5 transactions, and the v2 encoding accepts only V5 and V6 transactions. The `serde`
+    encoding of `common::Global` rejects V7 amounts.
+  - Signing and extraction use the per-signature digests specified by
+    [ZIP 248](https://zips.z.cash/zip-0248), and
+    `pczt::roles::tx_extractor::TransactionExtractor::extract` supports V7 per-spend,
+    per-action, and binding signature digests.
+  - IO finalization, signing and extraction check the explicit fee and the ZIP 233
+    balance. IO finalization disables all input and output modification.
+  - Transparent signing and spend finalization accept only `SIGHASH_ALL`, even when the
+    configured `SighashPolicy` permits other sighash types, and
+    `roles::creator::Creator::build_from_parts` rejects V7 transparent inputs that
+    request another sighash type.
+  - Extracting a V7 PCZT whose consensus branch does not permit V7 transactions fails
+    with `ExtractError::V7NotActivated` instead of
+    `ExtractError::UnsupportedConsensusBranchId`. This includes signing with
+    `pczt::roles::signer::Signer`, which reports the error as `signer::Error::Extract`.
+- `pczt::roles::creator::Creator::build_from_parts` now preserves PQ transparent inputs
+  and outputs; PQ data in pre-V7 parts returns `Error::PqRequiresV7`.
+- `pczt::roles::updater::Updater`:
+  - It allows replacing V6 and V7 shielded anchors, and clears proofs when it replaces
+    an anchor. Anchor and witness updates reject present witnesses that cannot be
+    verified against the selected anchor.
+  - `update_sapling_with`, `update_orchard_with` and `update_ironwood_with` keep an
+    anchor that the closure installs with `set_anchor`, and check the present spend
+    witnesses against it.
+  - `update_transparent_with` validates the PCZT after the closure returns, and returns
+    `TransparentError::InvalidPczt` if the PCZT is invalid.
+- `pczt::roles`: when the anchor of a Sapling, Orchard or Ironwood bundle is absent, the
+  `sapling::pczt::Bundle` or `orchard::pczt::Bundle` that these methods pass to their
+  closure has a deferred anchor (`sapling::pczt::Bundle::anchor_deferred` returns
+  `true`; `orchard::pczt::Bundle::anchor` returns `None`):
+  - `low_level_signer::Signer::{sign_sapling_with, sign_orchard_with, sign_ironwood_with}`
+  - `updater::Updater::{update_sapling_with, update_orchard_with, update_ironwood_with}`
+  - `verifier::Verifier::{with_sapling, with_orchard, with_ironwood}`
+- `pczt::sapling::Spend` has a `position` field (ZIP 374), which changes its `serde`
+  encoding. The v1 and v2 encodings do not carry the field: an encoder omits it, and a
+  parser takes the position from the spend's `witness`. In
+  `pczt::roles::updater::Updater`, a Sapling spend's note position is its `position`,
+  or else the position in its present witness:
+  - `set_sapling_spend_witnesses` sets the `position` of each Sapling spend that it
+    gives a witness, and returns `SpendWitnessUpdateError::MismatchedPosition` for a
+    witness at a note position other than the spend's.
+  - `update_sapling_with` returns
+    `SaplingError::Updater(sapling::pczt::UpdaterError::MismatchedWitnessPosition)` if
+    the closure gives a spend a witness at a note position other than the spend's.
+- `pczt::roles::combiner::Combiner::combine` merges the PCZTs in decreasing order of
+  their number of entries. When one PCZT has at least as many entries as every other
+  PCZT in each list, the result no longer depends on the order of the PCZTs; before,
+  some orders of the same PCZTs failed to combine.
+
+### Removed
+- The `zip-233` feature flag. The ZIP 233 APIs of `zcash_primitives` no longer require it.
+- `pczt::orchard::AnchorConsistencyError` and `pczt::sapling::AnchorConsistencyError`.
+- `pczt::roles::prover::orchard::{OrchardError, IronwoodError}::InconsistentWitness`.
+  `Prover::{create_orchard_proof, create_ironwood_proof}` now return
+  `orchard::pczt::ProverError::WitnessAnchorMismatch` in the `Prover` variant of each
+  error instead.
+- `pczt::roles::prover::sapling::SaplingError::InconsistentWitness`.
+  `Prover::create_sapling_proofs` now returns
+  `sapling::pczt::ProverError::WitnessAnchorMismatch` in the `Prover` variant of
+  `SaplingError` instead.
+- `pczt::roles::updater::AnchorUpdateError::{ProofAlreadyPresent, ConflictingAnchor}`.
+
+### Fixed
+- `pczt::roles::tx_extractor::TransactionExtractor::extract` now rejects V7 transactions
+  that violate transaction-local consensus rules, including imported PCZTs.
+- `pczt::roles::updater::Updater::{set_sapling_anchor, set_orchard_anchor,
+  set_ironwood_anchor}` reject V7 PCZTs on branches before NU8; V6 branch support is
+  unchanged.
+- PCZT parsing, construction, and roles reject repeated transparent outpoints and invalid
+  transaction-modification flags. V7 authorization rejects nonzero value sums on empty
+  shielded bundles; low-level signing checks stored accounting and clears modification
+  flags. V7 extraction rejects non-ALL transparent sighash metadata.
+- `pczt::common::determine_lock_time` accepts inputs that support both height-based and
+  time-based lock times, selecting a type supported by every input and preferring height
+  when both types are possible.
+- `pczt::roles::io_finalizer::IoFinalizer::finalize_io` accepts V7 transactions with a
+  positive ZIP 233 amount and no ordinary outputs.
+- Parsing reads an Orchard or Ironwood `value_sum` of `(0, true)` as `(0, false)`, so a
+  PCZT whose value sum is written as a negative zero combines with copies that write
+  zero as `(0, false)`.
+- `pczt::roles::combiner::Combiner::combine`:
+  - It compares transparent sequences and lock-time fields by their transaction meaning,
+    rejecting conflicting requirements and retaining explicitly supplied default values.
+  - It returns `Error::DataMismatch` for two PCZTs whose Sapling, Orchard or Ironwood
+    bundles have as many entries as each other and different value sums, before the IO
+    Finalizer has run. It kept the value sum of the first PCZT.
+  - It drops the proof of a Sapling spend, or of an Orchard or Ironwood bundle, from a
+    PCZT whose bundle has no anchor, when the other PCZT has one. It combined that proof
+    with the other anchor, against which the proof was not made.
+  - It keeps the `bsk` of a Sapling, Orchard or Ironwood bundle that only the later PCZT
+    has, and keeps no dummy spend key in a bundle that has `bsk`. It dropped such a
+    `bsk`, and kept the dummy spend keys of a PCZT from before IO finalization.
 ## [0.10.0] - 2026-10-21
 
 ### Added
@@ -59,6 +274,20 @@ workspace.
   and `pczt::roles::tx_extractor::TransactionExtractor::extract` extract it as a
   v6 transaction without a ZIP 233 amount. None of these needs the
   `--cfg zcash_unstable="nu7"` configuration flag any more.
+
+## [0.10.0-keystone.0] - 2026-11-10
+
+This is a backport release to enable downstream users that cannot yet
+upgrade from `secp256k1 0.29` to adapt to NU7 and otherwise take advantage of
+features supported by `pczt 0.10.0`.
+
+### Changed
+- This release has the following differences from `pczt 0.10.0`:
+  - It depends on `secp256k1 0.29`, `zcash_script 0.4`,
+    `zcash_primitives 0.31.0-keystone.0`, and
+    `zcash_transparent 0.11.0-keystone.0`, in place of `secp256k1 0.33`,
+    `zcash_script 0.6`, `zcash_primitives 0.31.0`, and
+    `zcash_transparent 0.11.0`.
 
 ## [0.9.3] - 2026-08-07
 

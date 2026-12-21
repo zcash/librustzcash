@@ -23,6 +23,100 @@ pub(super) const DEPENDENCIES: &[Uuid] = &[
     v_transactions_zip318_kind::MIGRATION_ID,
 ];
 
+/// `v_migration_transactions` as this migration created it, frozen because what a migration does
+/// to a database must not follow an evolving definition; `orchard_ironwood_migration_transfer_change`
+/// recreates the view from the store's current builder.
+pub(super) const CREATE_VIEW_SQL: &str = "CREATE VIEW v_migration_transactions AS
+SELECT accounts.uuid AS account_uuid,
+       m.uuid AS migration_uuid,
+       mt.txid AS txid,
+       mt.kind AS kind,
+       mt.state AS state,
+       mt.scheduled_height AS scheduled_height,
+       mt.expiry_height AS expiry_height,
+       CASE mt.kind WHEN 'transfer' THEN cv.value + m.note_split_fee_buffer
+            ELSE pin.value_in END AS value_spent,
+       CASE mt.kind WHEN 'transfer' THEN cv.value
+            ELSE pout.value_out END AS value_received,
+       CASE mt.kind WHEN 'transfer' THEN m.note_split_fee_buffer
+            ELSE pin.value_in - pout.value_out END AS fee,
+       CASE mt.kind WHEN 'transfer' THEN cv.value END AS pool_crossing_value,
+       CASE mt.kind WHEN 'transfer' THEN 1 ELSE pin.input_count END AS spent_note_count,
+       CASE mt.kind WHEN 'transfer' THEN 1
+            ELSE pout.output_count - pout.change_count END AS received_note_count,
+       CASE mt.kind WHEN 'transfer' THEN 0
+            ELSE pout.change_count > 0 END AS has_change,
+       CASE mt.kind WHEN 'transfer' THEN 3
+            ELSE 2 END AS zip318_kind
+FROM orchard_ironwood_migration_transactions mt
+JOIN orchard_ironwood_migrations m ON m.id = mt.migration_id
+JOIN accounts ON accounts.id = m.account_id
+LEFT JOIN orchard_ironwood_migration_crossing_values cv
+       ON cv.migration_id = mt.migration_id AND cv.ordinal = mt.kind_crossing
+LEFT JOIN (SELECT migration_id, layer, tx_index,
+                  SUM(value) AS value_in, COUNT(*) AS input_count
+             FROM orchard_ironwood_migration_prep_inputs GROUP BY migration_id, layer, tx_index) pin
+       ON pin.migration_id = mt.migration_id
+      AND pin.layer = mt.kind_layer AND pin.tx_index = mt.kind_index
+LEFT JOIN (SELECT migration_id, layer, tx_index,
+                  SUM(value) AS value_out, COUNT(*) AS output_count,
+                  SUM(role = 'change') AS change_count
+             FROM orchard_ironwood_migration_prep_outputs GROUP BY migration_id, layer, tx_index) pout
+       ON pout.migration_id = mt.migration_id
+      AND pout.layer = mt.kind_layer AND pout.tx_index = mt.kind_index
+WHERE m.status NOT IN ('complete', 'failed', 'superseded', 'cancelled')
+  AND mt.state IN ('awaiting_signature', 'signed', 'proved')
+  AND NOT EXISTS (SELECT 1 FROM transactions tt WHERE tt.txid = mt.txid)";
+
+/// The merged history view at this schema version.
+const CREATE_PENDING_VIEW_SQL: &str = "CREATE VIEW v_transactions_with_pending_migrations AS
+SELECT v_transactions.account_uuid           AS account_uuid,
+       v_transactions.mined_height           AS mined_height,
+       v_transactions.txid                   AS txid,
+       v_transactions.tx_index               AS tx_index,
+       v_transactions.expiry_height          AS expiry_height,
+       v_transactions.raw                    AS raw,
+       v_transactions.account_balance_delta  AS account_balance_delta,
+       v_transactions.total_spent            AS total_spent,
+       v_transactions.total_received         AS total_received,
+       v_transactions.fee_paid               AS fee_paid,
+       v_transactions.has_change             AS has_change,
+       v_transactions.sent_note_count        AS sent_note_count,
+       v_transactions.received_note_count    AS received_note_count,
+       v_transactions.memo_count             AS memo_count,
+       v_transactions.block_time             AS block_time,
+       v_transactions.expired_unmined        AS expired_unmined,
+       v_transactions.spent_note_count       AS spent_note_count,
+       v_transactions.is_shielding           AS is_shielding,
+       v_transactions.pool_crossing_value    AS pool_crossing_value,
+       v_transactions.trust_status           AS trust_status,
+       v_transactions.zip318_kind            AS zip318_kind
+FROM v_transactions
+UNION ALL
+SELECT vmt.account_uuid          AS account_uuid,
+       NULL                      AS mined_height,
+       vmt.txid                  AS txid,
+       NULL                      AS tx_index,
+       vmt.expiry_height         AS expiry_height,
+       NULL                      AS raw,
+       -vmt.fee                  AS account_balance_delta,
+       vmt.value_spent           AS total_spent,
+       vmt.value_received        AS total_received,
+       vmt.fee                   AS fee_paid,
+       vmt.has_change            AS has_change,
+       0                         AS sent_note_count,
+       vmt.received_note_count   AS received_note_count,
+       0                         AS memo_count,
+       NULL                      AS block_time,
+       (vmt.expiry_height BETWEEN 1 AND (SELECT MAX(blocks.height) FROM blocks))
+                                 AS expired_unmined,
+       vmt.spent_note_count      AS spent_note_count,
+       0                         AS is_shielding,
+       vmt.pool_crossing_value   AS pool_crossing_value,
+       NULL                      AS trust_status,
+       vmt.zip318_kind           AS zip318_kind
+FROM v_migration_transactions vmt";
+
 pub(super) struct Migration;
 
 impl schemerz::Migration<Uuid> for Migration {
@@ -43,11 +137,7 @@ impl RusqliteMigration for Migration {
     type Error = WalletMigrationError;
 
     fn up(&self, transaction: &rusqlite::Transaction) -> Result<(), Self::Error> {
-        transaction.execute_batch(&format!(
-            "{};\n{};",
-            crate::pool_migration::orchard_ironwood::migration_tx_view_sql(),
-            crate::wallet::db::VIEW_TRANSACTIONS_WITH_PENDING_MIGRATIONS,
-        ))?;
+        transaction.execute_batch(&format!("{CREATE_VIEW_SQL};\n{CREATE_PENDING_VIEW_SQL};"))?;
         Ok(())
     }
 

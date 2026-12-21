@@ -1,28 +1,25 @@
-//! Structs and methods for handling Zcash block headers.
+//! Structs and methods for handling Zcash blocks and block headers.
 
 // MSRV lints do not recognize the `clippy::io_other_error` lint
 #![allow(unknown_lints)]
 // beta lints attempt to rewrite `corez::io::Error::new` calls to `std::io::Error::other`
 #![allow(clippy::io_other_error)]
 
-use alloc::string::ToString;
-use alloc::vec::Vec;
-use core::fmt;
-use core::ops::Deref;
-use corez::io::{self, ErrorKind, Read, Write};
-use transparent::bundle::OutPoint;
-use zcash_script::{Opcode, opcode::PossiblyBad};
+use alloc::{string::ToString, vec::Vec};
+use core::{fmt, ops::Deref};
 
+use corez::io::{self, ErrorKind, Read, Write};
 use memuse::DynamicUsage;
 use nonempty::NonEmpty;
 use sha2::{Digest, Sha256};
-
-use zcash_encoding::{Array, CompactSize, Vector};
+use transparent::bundle::OutPoint;
+use zcash_encoding::{Array, CompactSize, ReverseHex, ReverseHexError, Vector};
 use zcash_protocol::consensus::{self, BlockHeight};
+use zcash_script::{Opcode, opcode::PossiblyBad};
 
 use crate::{
     encoding::{ReadBytesExt, WriteBytesExt},
-    transaction::{Transaction, TxVersion},
+    transaction::{Transaction, TxVersion, coinbase::is_coinbase},
 };
 
 pub use equihash;
@@ -46,13 +43,21 @@ impl fmt::Debug for BlockHash {
 
 impl fmt::Display for BlockHash {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut data = self.0;
-        data.reverse();
-        formatter.write_str(&hex::encode(data))
+        formatter.write_str(&ReverseHex::encode(&self.0))
     }
 }
 
 impl BlockHash {
+    /// Parses a block hash from its byte-reversed hexadecimal representation, as produced by
+    /// this type's [`Display`](fmt::Display) impl and by node RPCs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ReverseHexError`] if the input is not exactly 64 hexadecimal digits.
+    pub fn from_hex(s: &str) -> Result<Self, ReverseHexError> {
+        ReverseHex::decode(s).map(BlockHash)
+    }
+
     /// Constructs a [`BlockHash`] from the given slice.
     ///
     /// # Panics
@@ -148,7 +153,7 @@ impl BlockHeader {
         let mut nonce = [0; 32];
         reader.read_exact(&mut nonce)?;
 
-        let solution = Vector::read(&mut reader, |r| r.read_u8())?;
+        let solution = Vector::read_bytes(&mut reader)?;
 
         BlockHeader::from_data(BlockHeaderData {
             version,
@@ -170,7 +175,7 @@ impl BlockHeader {
         writer.write_u32_le(self.time)?;
         writer.write_u32_le(self.bits)?;
         writer.write_all(&self.nonce)?;
-        Vector::write(&mut writer, &self.solution, |w, b| w.write_u8(*b))?;
+        Vector::write_bytes(&mut writer, &self.solution)?;
 
         Ok(())
     }
@@ -186,6 +191,9 @@ pub struct Block {
 
 impl Block {
     /// Parses a block from bytes.
+    ///
+    /// A null transparent input is accepted only in the first transaction of
+    /// a block when that transaction uses the pre-v7 coinbase format.
     ///
     /// Limitation: currently this method returns an error if given a genesis block.
     pub fn read<R: Read, P: consensus::Parameters>(mut reader: R, params: &P) -> io::Result<Self> {
@@ -204,49 +212,60 @@ impl Block {
         // Parse with an arbitrary consensus branch ID initially; we will fix it later.
         let coinbase = Transaction::read(&mut reader, consensus::BranchId::Sprout)?;
 
-        // Extract the claimed block height from the coinbase transaction.
-        let claimed_height = {
-            let coinbase_transparent = coinbase
-                .transparent_bundle()
-                .filter(|b| b.is_coinbase())
-                .ok_or_else(|| {
-                    corez::io::Error::new(ErrorKind::Other, "first tx of block is not coinbase")
+        // Verify some simple structural consensus rules on the coinbase transaction.
+        if coinbase.sprout_bundle().is_some() {
+            return Err(corez::io::Error::new(
+                ErrorKind::Other,
+                "coinbase tx has sprout data",
+            ));
+        }
+
+        // Extract the claimed block height from the coinbase transaction. A v7
+        // coinbase carries it in its coinbase bundle; earlier versions carry it
+        // in the scriptSig of an otherwise unspendable input, so a v7 coinbase
+        // need not have a transparent bundle at all.
+        let claimed_height = match coinbase.coinbase_bundle() {
+            Some(coinbase_bundle) => coinbase_bundle.block_height(),
+            None => {
+                let coinbase_transparent = coinbase
+                    .transparent_bundle()
+                    .filter(|_| is_coinbase(&coinbase))
+                    .ok_or_else(|| {
+                        corez::io::Error::new(ErrorKind::Other, "first tx of block is not coinbase")
+                    })?;
+
+                let coinbase_txin = coinbase_transparent.vin().first().ok_or_else(|| {
+                    corez::io::Error::new(
+                        ErrorKind::Other,
+                        "coinbase tx has no transparent input to carry its height",
+                    )
                 })?;
 
-            // Verify some simple structural consensus rules on the coinbase transaction.
-            if coinbase.sprout_bundle().is_some() {
-                return Err(corez::io::Error::new(
-                    ErrorKind::Other,
-                    "coinbase tx has sprout data",
-                ));
-            }
-
-            let coinbase_txin = coinbase_transparent.vin.first().expect("checked above");
-
-            match coinbase_txin.script_sig().0.parse().next() {
-                Some(Ok(PossiblyBad::Good(Opcode::PushValue(height)))) => height
-                    .to_num()
-                    .map_err(|_| {
-                        corez::io::Error::new(
-                            ErrorKind::Other,
-                            "coinbase input specifies an invalid block height",
-                        )
-                    })
-                    .and_then(|h| {
-                        BlockHeight::try_from(h).map_err(|_| {
+                match coinbase_txin.script_sig().0.parse().next() {
+                    Some(Ok(PossiblyBad::Good(Opcode::PushValue(height)))) => height
+                        .to_num()
+                        .map_err(|_| {
                             corez::io::Error::new(
                                 ErrorKind::Other,
                                 "coinbase input specifies an invalid block height",
                             )
                         })
-                    }),
-                // TODO: Permit missing height in genesis blocks by matching their block
-                // hash against the provided params.
-                _ => Err(corez::io::Error::new(
-                    ErrorKind::Other,
-                    "coinbase scriptSig missing height",
-                )),
-            }?
+                        .and_then(|h| {
+                            BlockHeight::try_from(h).map_err(|_| {
+                                corez::io::Error::new(
+                                    ErrorKind::Other,
+                                    "coinbase input specifies an invalid block height",
+                                )
+                            })
+                        }),
+                    // TODO: Permit missing height in genesis blocks by matching their block
+                    // hash against the provided params.
+                    _ => Err(corez::io::Error::new(
+                        ErrorKind::Other,
+                        "coinbase scriptSig missing height",
+                    )),
+                }?
+            }
         };
 
         // Fix the coinbase tx's consensus branch ID if necessary.
@@ -274,17 +293,30 @@ impl Block {
             Transaction::read(r, consensus_branch_id)
         })?;
 
-        // Verify some simple structural consensus rules on the non-coinbase transactions.
-        if non_coinbase
-            .iter()
-            .flat_map(|tx| tx.transparent_bundle())
-            .flat_map(|b| &b.vin)
-            .any(|txin| txin.prevout() == &OutPoint::NULL)
-        {
-            return Err(corez::io::Error::new(
-                ErrorKind::Other,
-                "non-coinbase tx has null transparent input",
-            ));
+        // Only a pre-v7 coinbase uses a null transparent input to mark coinbase
+        // status. A v7 coinbase is marked by its coinbase bundle instead.
+        for (index, tx) in core::iter::once(&coinbase).chain(&non_coinbase).enumerate() {
+            let is_v7 = tx.version() == TxVersion::V7;
+            if index != 0 && is_v7 && is_coinbase(tx) {
+                return Err(corez::io::Error::new(
+                    ErrorKind::Other,
+                    "non-first tx of block has coinbase bundle",
+                ));
+            }
+            if (is_v7 || index != 0)
+                && tx
+                    .transparent_bundle()
+                    .is_some_and(|b| b.vin().iter().any(|txin| txin.prevout() == &OutPoint::NULL))
+            {
+                return Err(corez::io::Error::new(
+                    ErrorKind::Other,
+                    if is_v7 {
+                        "v7 tx has null transparent input"
+                    } else {
+                        "non-coinbase tx has null transparent input"
+                    },
+                ));
+            }
         }
 
         let mut vtx = NonEmpty::singleton(coinbase);
@@ -343,9 +375,10 @@ impl Block {
     /// Returns the claimed height of this block.
     ///
     /// This is a "claimed height" for two reasons:
-    /// - It is the value recorded in the `scriptSig` of the coinbase transaction's null
-    ///   transparent input, and thus can only be trusted if the block has been fully
-    ///   validated in the context of a chain.
+    /// - It is the value recorded in the coinbase transaction, either in its
+    ///   coinbase bundle (v7) or in the `scriptSig` of its null transparent
+    ///   input (earlier versions), and thus can only be trusted if the block has
+    ///   been fully validated in the context of a chain.
     /// - Blocks not in the main chain **do not have heights** (because heights are by
     ///   definition measured with respect to the longest chain). This value can only be
     ///   used as a "height" if the block is verified to be currently in the main chain.
@@ -354,11 +387,28 @@ impl Block {
     }
 }
 
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing {
+    use proptest::prelude::*;
+
+    use super::BlockHash;
+
+    /// Generates arbitrary block hashes.
+    pub fn arb_block_hash() -> impl Strategy<Value = BlockHash> {
+        any::<[u8; 32]>().prop_map(BlockHash)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Block, BlockHeader};
+    use alloc::string::ToString;
     use alloc::vec::Vec;
-    use zcash_protocol::consensus::MAIN_NETWORK;
+
+    use proptest::prelude::*;
+
+    use super::{BlockHash, BlockHeader, testing::arb_block_hash};
+
+    use {super::Block, zcash_protocol::consensus::MAIN_NETWORK};
 
     const BLOCK_MAINNET_415000: [u8; 1640] = [
         0x04, 0x00, 0x00, 0x00, 0x52, 0x74, 0xb4, 0x3b, 0x9e, 0x4a, 0xd8, 0xf4, 0x3e, 0x93, 0xf7,
@@ -500,5 +550,341 @@ mod tests {
         let mut encoded = Vec::with_capacity(BLOCK_MAINNET_415000.len());
         block.write(&mut encoded).unwrap();
         assert_eq!(&BLOCK_MAINNET_415000[..], &encoded[..]);
+    }
+
+    #[test]
+    fn block_hash_from_hex() {
+        /// The byte-reversed hex hash of [`BLOCK_MAINNET_415000`], as reported by node RPCs.
+        const BLOCK_MAINNET_415000_HASH_HEX: &str =
+            "0000000001ab37793ce771262b2ffa082519aa3fe891250a1adb43baaf856168";
+
+        let header = BlockHeader::read(&BLOCK_MAINNET_415000[..]).unwrap();
+        assert_eq!(
+            BlockHash::from_hex(BLOCK_MAINNET_415000_HASH_HEX),
+            Ok(header.hash())
+        );
+        assert_eq!(
+            BlockHash::from_hex(&BLOCK_MAINNET_415000_HASH_HEX.to_uppercase()),
+            Ok(header.hash())
+        );
+        assert!(BlockHash::from_hex(&BLOCK_MAINNET_415000_HASH_HEX[1..]).is_err());
+        assert!(BlockHash::from_hex(&"zz".repeat(32)).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn block_hash_from_hex_inverts_display(hash in arb_block_hash()) {
+            prop_assert_eq!(BlockHash::from_hex(&hash.to_string()), Ok(hash));
+        }
+    }
+
+    mod nu8 {
+        use alloc::vec::Vec;
+
+        use ::transparent::{
+            address::Script,
+            bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
+        };
+        use zcash_encoding::CompactSize;
+        use zcash_protocol::{
+            consensus::{BlockHeight, BranchId, NetworkUpgrade},
+            local_consensus::LocalNetwork,
+            value::{ZatBalance, Zatoshis},
+        };
+
+        use super::super::{Block, BlockHash, BlockHeaderData};
+        use crate::transaction::{
+            Authorized, Transaction, TransactionData, TxVersion,
+            coinbase::coinbase_input,
+            zip248::{self, ValuePoolDeltasBuilder},
+        };
+
+        /// A height in the test network's NU8 epoch.
+        const TEST_HEIGHT: BlockHeight = BlockHeight::from_u32(500_000);
+        /// The transparent output value used by the test transactions.
+        const TEST_OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
+
+        /// A regtest network with NU8 active from height 1 and no later upgrades.
+        fn nu8_test_network() -> LocalNetwork {
+            let network = LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
+                .expect("a single step is in activation order");
+            assert_eq!(BranchId::for_height(&network, TEST_HEIGHT), BranchId::Nu8);
+            network
+        }
+
+        fn block_bytes(txs: &[Transaction]) -> Vec<u8> {
+            let header = BlockHeaderData {
+                version: 4,
+                prev_block: BlockHash([0; 32]),
+                merkle_root: [0; 32],
+                final_sapling_root: [0; 32],
+                time: 0,
+                bits: 0,
+                nonce: [0; 32],
+                solution: vec![],
+            }
+            .freeze()
+            .unwrap();
+
+            let mut buf = Vec::new();
+            header.write(&mut buf).unwrap();
+            CompactSize::write(&mut buf, txs.len()).unwrap();
+            for tx in txs {
+                tx.write(&mut buf).unwrap();
+            }
+            buf
+        }
+
+        /// A v7 coinbase transaction with transparent outputs, no transparent inputs, and
+        /// balanced value pool deltas.
+        fn v7_coinbase(height: BlockHeight) -> Transaction {
+            v7_coinbase_with_inputs(height, vec![])
+        }
+
+        fn v7_coinbase_with_inputs(
+            height: BlockHeight,
+            vin: Vec<TxIn<TransparentAuthorized>>,
+        ) -> Transaction {
+            let coinbase =
+                zip248::CoinbaseBundle::from_parts(height, TEST_OUTPUT_VALUE, vec![], vec![], None)
+                    .unwrap();
+
+            let mut vp = ValuePoolDeltasBuilder::new();
+            vp.set(
+                zip248::BundleId::new(zip248::BundleType::COINBASE, zip248::BundleVariant::DEFAULT),
+                coinbase.value_pool_delta(Zatoshis::ZERO),
+            )
+            .unwrap();
+            vp.set(
+                zip248::BundleId::new(
+                    zip248::BundleType::TRANSPARENT,
+                    zip248::BundleVariant::DEFAULT,
+                ),
+                -ZatBalance::from(TEST_OUTPUT_VALUE),
+            )
+            .unwrap();
+
+            TransactionData::<Authorized>::from_parts_with_value_pool_deltas(
+                TxVersion::V7,
+                BranchId::Nu8,
+                0,
+                height,
+                vp.build(),
+                Some(Bundle::from_legacy_parts(
+                    vin,
+                    transparent_outputs_only().vout().to_vec(),
+                    TransparentAuthorized,
+                )),
+                None,
+                None,
+                None,
+                None,
+                Some(coinbase),
+                Default::default(),
+            )
+            .unwrap()
+            .freeze()
+            .unwrap()
+        }
+
+        fn transparent_outputs_only() -> Bundle<TransparentAuthorized, Zatoshis> {
+            Bundle::from_legacy_parts(
+                vec![],
+                vec![TxOut::new(TEST_OUTPUT_VALUE, Script::default())],
+                TransparentAuthorized,
+            )
+        }
+
+        fn transparent_transaction(
+            version: TxVersion,
+            vin: Vec<TxIn<TransparentAuthorized>>,
+        ) -> Transaction {
+            let funded_prevout = vin.first().map(|input| input.prevout().clone());
+            let transparent_bundle = Some(Bundle::from_legacy_parts(
+                vin,
+                transparent_outputs_only().vout().to_vec(),
+                TransparentAuthorized,
+            ));
+            let data = if version == TxVersion::V7 {
+                TransactionData::<Authorized>::from_parts_v7(
+                    BranchId::Nu8,
+                    0,
+                    TEST_HEIGHT,
+                    ZatBalance::zero(),
+                    |prevout| {
+                        Some(if Some(prevout) == funded_prevout.as_ref() {
+                            TEST_OUTPUT_VALUE
+                        } else {
+                            Zatoshis::ZERO
+                        })
+                    },
+                    Zatoshis::ZERO,
+                    Zatoshis::ZERO,
+                    transparent_bundle,
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                TransactionData::<Authorized>::from_parts(
+                    version,
+                    BranchId::Nu8,
+                    0,
+                    TEST_HEIGHT,
+                    transparent_bundle,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            data.unwrap().freeze().unwrap()
+        }
+
+        fn spending_input(prevout: OutPoint) -> TxIn<TransparentAuthorized> {
+            TxIn::from_parts(prevout, Script::default(), u32::MAX)
+        }
+
+        fn legacy_coinbase() -> Transaction {
+            let input = coinbase_input(TEST_HEIGHT, None).unwrap();
+            transparent_transaction(
+                TxVersion::V5,
+                vec![TxIn::from_parts(
+                    input.prevout().clone(),
+                    input.script_sig().into(),
+                    input.sequence(),
+                )],
+            )
+        }
+
+        /// A v7 coinbase carries its height in the coinbase bundle and has no transparent
+        /// inputs, so the block parser must not read its height from a `scriptSig`.
+        #[test]
+        fn v7_coinbase_without_transparent_inputs_round_trips() {
+            let height = TEST_HEIGHT;
+            let bytes = block_bytes(&[v7_coinbase(height)]);
+
+            let block = Block::read(&bytes[..], &nu8_test_network()).unwrap();
+            assert_eq!(block.claimed_height(), height);
+            assert!(block.vtx().first().coinbase_bundle().is_some());
+
+            let mut reencoded = Vec::new();
+            block.write(&mut reencoded).unwrap();
+            assert_eq!(reencoded, bytes);
+        }
+
+        /// The first transaction of a block must be a coinbase transaction, which for v7
+        /// means it must have a coinbase bundle.
+        #[test]
+        fn v7_non_coinbase_first_transaction_is_rejected() {
+            let tx = transparent_transaction(TxVersion::V7, vec![spending_input(OutPoint::fake())]);
+            let bytes = block_bytes(&[tx]);
+
+            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("not coinbase"));
+        }
+
+        #[test]
+        fn later_v7_coinbase_is_rejected() {
+            for first in [v7_coinbase(TEST_HEIGHT), legacy_coinbase()] {
+                let bytes = block_bytes(&[first, v7_coinbase(TEST_HEIGHT)]);
+                let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+                assert!(
+                    alloc::format!("{error}").contains("non-first tx of block has coinbase bundle")
+                );
+            }
+        }
+
+        #[test]
+        fn later_legacy_null_input_is_rejected() {
+            // Reject both a legacy coinbase and a non-coinbase with a null input
+            // alongside an ordinary input.
+            for later in [
+                legacy_coinbase(),
+                transparent_transaction(
+                    TxVersion::V5,
+                    vec![
+                        spending_input(OutPoint::fake()),
+                        spending_input(OutPoint::NULL),
+                    ],
+                ),
+            ] {
+                let bytes = block_bytes(&[v7_coinbase(TEST_HEIGHT), later]);
+                let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+                assert!(
+                    alloc::format!("{error}")
+                        .contains("non-coinbase tx has null transparent input")
+                );
+            }
+        }
+
+        #[test]
+        fn first_v7_null_input_is_rejected() {
+            let bytes = block_bytes(&[v7_coinbase_with_inputs(
+                TEST_HEIGHT,
+                vec![spending_input(OutPoint::NULL)],
+            )]);
+            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
+        }
+
+        #[test]
+        fn later_v7_null_input_is_rejected() {
+            let bytes = block_bytes(&[
+                legacy_coinbase(),
+                transparent_transaction(
+                    TxVersion::V7,
+                    vec![
+                        spending_input(OutPoint::fake()),
+                        spending_input(OutPoint::NULL),
+                    ],
+                ),
+            ]);
+            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("v7 tx has null transparent input"));
+        }
+
+        #[test]
+        fn mixed_block_round_trips() {
+            for first in [v7_coinbase(TEST_HEIGHT), legacy_coinbase()] {
+                let bytes = block_bytes(&[
+                    first,
+                    transparent_transaction(TxVersion::V5, vec![spending_input(OutPoint::fake())]),
+                    transparent_transaction(TxVersion::V7, vec![spending_input(OutPoint::fake())]),
+                ]);
+                let block = Block::read(&bytes[..], &nu8_test_network()).unwrap();
+                assert_eq!(block.claimed_height(), TEST_HEIGHT);
+                assert_eq!(block.vtx().len(), 3);
+                let mut reencoded = Vec::new();
+                block.write(&mut reencoded).unwrap();
+                assert_eq!(reencoded, bytes);
+            }
+        }
+
+        #[test]
+        fn non_coinbase_first_transaction_is_rejected() {
+            for version in [TxVersion::V5, TxVersion::V7] {
+                let bytes = block_bytes(&[transparent_transaction(
+                    version,
+                    vec![spending_input(OutPoint::fake())],
+                )]);
+                let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+                assert!(alloc::format!("{error}").contains("first tx of block is not coinbase"));
+            }
+
+            // A null outpoint does not identify a v7 transaction as a coinbase.
+            let bytes = block_bytes(&[transparent_transaction(
+                TxVersion::V7,
+                vec![spending_input(OutPoint::NULL)],
+            )]);
+            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("first tx of block is not coinbase"));
+        }
+
+        #[test]
+        fn empty_block_is_rejected() {
+            let bytes = block_bytes(&[]);
+            let error = Block::read(&bytes[..], &nu8_test_network()).unwrap_err();
+            assert!(alloc::format!("{error}").contains("block has no coinbase tx"));
+        }
     }
 }

@@ -1,11 +1,10 @@
 [package]
 name = "zcash_address"
 description = "Zcash address parsing and serialization"
-version = "0.14.0"
+version = "0.15.1"
 authors = [
     "Jack Grigg <jack@electriccoin.co>",
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true
@@ -30,6 +29,7 @@ proptest = { workspace = true, optional = true }
 [dev-dependencies]
 assert_matches.workspace = true
 proptest.workspace = true
+zcash_protocol = { workspace = true, features = ["test-dependencies"] }
 
 [features]
 default = ["std"]

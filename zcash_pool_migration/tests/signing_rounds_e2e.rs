@@ -23,7 +23,11 @@ use core::num::NonZeroU32;
 
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
-use zcash_protocol::{consensus::BlockHeight, value::COIN};
+use zcash_protocol::{
+    consensus::{NetworkType, Parameters as _},
+    value::COIN,
+    zip315::TargetHeight,
+};
 
 use orchard::keys::SpendAuthorizingKey;
 use zcash_pool_migration::build::sign_pczt;
@@ -68,6 +72,7 @@ fn plan_for(seed: u64, values_zec: &[u64]) -> (CommitMock, MigrationPlan) {
 /// test holds — returns each signed. Nothing about the migration backend is involved, which is why
 /// this takes a key rather than a signing trait.
 fn sign_round_and_apply(
+    network: NetworkType,
     ask: &SpendAuthorizingKey,
     state: &mut MigrationState,
     round: Vec<UnsignedMigrationTx>,
@@ -76,7 +81,7 @@ fn sign_round_and_apply(
         // The wallet keeps the id to match the signed PCZT back; the bytes go to the signer.
         let (id, bytes) = unsigned_tx.into_parts();
         let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
-        let signed = sign_pczt(ChaCha8Rng::seed_from_u64(0), unsigned, ask)
+        let signed = sign_pczt(ChaCha8Rng::seed_from_u64(0), unsigned, network, ask)
             .expect("the signer authorizes the transaction");
         assert!(state.apply_signature(id, signed.serialize().expect("serializes the signed PCZT")));
     }
@@ -92,6 +97,7 @@ fn keystone_external_signing_end_to_end() {
     let seed = 101;
     let (mut backend, plan) = plan_for(seed, &[250_000]);
     let params = regtest_network(true);
+    let network = params.network_type();
 
     // The wallet's signer is a Keystone: 96 total Orchard actions per interaction.
     let budget = SigningRoundBudget::KEYSTONE;
@@ -124,7 +130,7 @@ fn keystone_external_signing_end_to_end() {
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let (mut state, unsigned) = build_preparation_unsigned(
         &params,
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         &mut backend,
         &plan,
         &mut rng,
@@ -146,7 +152,7 @@ fn keystone_external_signing_end_to_end() {
     for round in rounds {
         // Each round honours the signer's 96-action budget.
         assert!(round.iter().map(|u| u.actions()).sum::<usize>() <= budget.max_actions() as usize);
-        sign_round_and_apply(&backend.ask, &mut state, round);
+        sign_round_and_apply(network, &backend.ask, &mut state, round);
     }
 
     // The whole migration is signed, without anything having been broadcast or mined.

@@ -35,6 +35,7 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use ::orchard::Anchor;
+use ::orchard::ValuePool;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
 use ::orchard::note::{Note as OrchardNote, Nullifier};
@@ -53,7 +54,7 @@ use zcash_client_backend::data_api::{
         input_selection::{LockFilter, LockedInputPolicy},
     },
 };
-use zcash_client_backend::wallet::OutputRef;
+use zcash_client_backend::wallet::{Note, OutputRef};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::builder::cached_orchard_proving_key;
@@ -62,12 +63,17 @@ use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight, value::Zato
 use crate::build::AccountDerivation;
 use crate::engine::{
     MigrationBackend, MigrationCrypto, MigrationLockOwner, MigrationProver, MigrationState,
-    MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
-    PoolMigrationWrite, ProveFailure,
+    MigrationTransaction, MigrationTransferId, MigrationTxState, MintedNoteObservation,
+    PoolMigrationRead, PoolMigrationWrite, ProveFailure,
 };
 use crate::pczt_spends::RealSpendError;
+use crate::pools::crossing::OrchardToIronwood;
 use crate::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use crate::scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParams};
+
+/// A target height above every expiry height. At this target, a wallet counts a note as spent only
+/// if the transaction that spends it is mined, or never expires.
+const AFTER_ANY_EXPIRY: u32 = u32::MAX;
 
 /// A failure of the wallet-backed migration adapter. Parameterized by the error types of the two
 /// wallet traits and the store, which for `zcash_client_sqlite`'s `WalletDb` are all one type but in
@@ -141,7 +147,7 @@ where
     /// constructing an adapter asks nothing of the key: an account whose unified key has no
     /// Orchard component is a real account, and the fact that this crate cannot serve it is
     /// reported by the operation that needs the Orchard key, not by the act of naming the account
-    /// (see [`MigrationCrypto::orchard_fvk`]).
+    /// (see [`MigrationCrypto::ufvk`]).
     ufvk: UnifiedFullViewingKey,
     store: St,
     /// The inter-arrival delays to schedule under, or `None` to derive them from the wallet's own
@@ -281,7 +287,9 @@ where
 {
     type Error = AdapterError<W, St>;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
+    type Crossing = OrchardToIronwood;
+
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
         self.spendable_orchard()?
             .iter()
             .enumerate()
@@ -321,15 +329,10 @@ where
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationRead,
 {
-    type Error = AdapterError<W, St>;
-
-    /// The Orchard component of the key the adapter was constructed with — never re-read from the
-    /// account record, so a migration is built against exactly the key its caller named.
-    ///
-    /// `None` for a unified key that carries no Orchard component: such an account holds no notes
-    /// this crate can migrate, which each engine entry point reports for itself.
-    fn orchard_fvk(&self) -> Option<&FullViewingKey> {
-        self.ufvk.orchard()
+    /// The key the adapter was constructed with. It is never re-read from the account record, so
+    /// a migration is built against exactly the key its caller named.
+    fn ufvk(&self) -> &UnifiedFullViewingKey {
+        &self.ufvk
     }
 
     /// The account's derivation as the wallet records it, or `None` for an account the wallet
@@ -352,6 +355,71 @@ where
         let &(note, _, _) = notes.get(index).ok_or(Error::NoteNotFound(index))?;
         Ok(note)
     }
+
+    /// The wallet's Orchard note at action `position` of `txid`. The fully-scanned height is read
+    /// BEFORE the lookup, so it can only understate the scan an absence rests on.
+    ///
+    /// Nothing is concluded about a note that a pending transaction spends, because that
+    /// transaction may expire without being mined, nor about a note that this account's Orchard
+    /// key does not receive.
+    fn resolve_minted_note(
+        &self,
+        txid: TxId,
+        position: u32,
+    ) -> Result<MintedNoteObservation<OrchardNote>, Self::Error> {
+        const INCONCLUSIVE: MintedNoteObservation<OrchardNote> =
+            MintedNoteObservation::NotUnspent { as_of: None };
+
+        let scanned = self
+            .wallet
+            .block_fully_scanned()
+            .map_err(Error::WalletRead)?;
+        let Some(scanned) = scanned else {
+            return Ok(INCONCLUSIVE);
+        };
+        let as_of = Some(scanned.block_height());
+        let note_at = |target| {
+            self.wallet
+                .get_spendable_note(
+                    &txid,
+                    ShieldedPool::Orchard,
+                    position,
+                    target,
+                    LockFilter::Unfiltered,
+                )
+                .map_err(Error::InputSource)
+        };
+        let target = self.selection_target()?;
+        let Some(received) = note_at(target)? else {
+            let after_expiry = TargetHeight::from(AFTER_ANY_EXPIRY);
+            let spend_is_pending = note_at(after_expiry)?.is_some();
+            return Ok(if spend_is_pending {
+                INCONCLUSIVE
+            } else {
+                MintedNoteObservation::NotUnspent { as_of }
+            });
+        };
+        let note = match received.note() {
+            Note::Orchard {
+                note,
+                pool: ValuePool::Orchard,
+            } => *note,
+            Note::Orchard {
+                pool: ValuePool::Ironwood,
+                ..
+            }
+            | Note::Sapling(_) => return Ok(INCONCLUSIVE),
+        };
+        let pays_account = self
+            .ufvk
+            .orchard()
+            .is_some_and(|fvk| fvk.scope_for_address(&note.recipient()).is_some());
+        Ok(if pays_account {
+            MintedNoteObservation::Unspent(note)
+        } else {
+            INCONCLUSIVE
+        })
+    }
 }
 
 impl<'a, W, St> PoolMigrationRead for WalletMigration<'a, W, St>
@@ -361,6 +429,8 @@ where
     St: PoolMigrationRead,
 {
     type Error = AdapterError<W, St>;
+
+    type Crossing = St::Crossing;
 
     fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
         self.store.get_migration().map_err(Error::Store)
@@ -831,6 +901,7 @@ where
         // Install the deferred data through the Updater role: the Orchard source anchor and every
         // spend's witness, plus (for a transfer) the Ironwood destination anchor.
         let mut updater = Updater::new(pczt)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
             .set_orchard_anchor(anchor)
             .map_err(WalletProveError::Anchor)?
             .set_orchard_spend_witnesses(witnesses)
@@ -846,6 +917,7 @@ where
         // post-NU6.3 Orchard proving key.
         let pk = cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3);
         let orchard_proven = Prover::new(updated)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
             .create_orchard_proof(&mut self.rng, pk)
             .map_err(|e| WalletProveError::Prove(alloc::format!("orchard proof: {e:?}")))?;
         let proven = if has_ironwood {
@@ -914,6 +986,8 @@ where
     R: Rng + CryptoRng,
 {
     type Error = ProverError<W>;
+
+    type Crossing = OrchardToIronwood;
 
     fn prove_transfer(
         &mut self,
@@ -992,6 +1066,8 @@ mod tests {
     impl PoolMigrationRead for NoStore {
         type Error = core::convert::Infallible;
 
+        type Crossing = OrchardToIronwood;
+
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(None)
         }
@@ -1030,14 +1106,14 @@ mod tests {
     fn the_adapter_serves_the_viewing_key_it_was_built_with() {
         let wallet = MockWalletDb::new(Network::TestNetwork);
         let usk = account_usk(3);
-        let expected = FullViewingKey::from(usk.orchard());
+        let expected = FullViewingKey::from(usk.orchard().unwrap());
 
         let adapter = WalletMigration::new(&wallet, 0, usk.to_unified_full_viewing_key(), NoStore);
 
         assert_eq!(
-            adapter.orchard_fvk(),
+            adapter.ufvk().orchard(),
             Some(&expected),
-            "the adapter extracts the Orchard component of the key it was given",
+            "the adapter serves the key it was given",
         );
     }
 
@@ -1055,7 +1131,7 @@ mod tests {
         P: Parameters + Clone,
         W: WalletRead<AccountId = <W as InputSource>::AccountId> + InputSource + 'a,
         <W as InputSource>::AccountId: Copy,
-        St: PoolMigrationWrite,
+        St: PoolMigrationWrite<Crossing = OrchardToIronwood>,
         R: Rng + CryptoRng,
     {
         let _ = commit_preparation::<P, WalletMigration<'a, W, St>, R>;

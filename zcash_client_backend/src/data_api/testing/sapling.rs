@@ -50,6 +50,7 @@ impl ShieldedPoolTester for SaplingPoolTester {
 
     fn usk_to_sk(usk: &UnifiedSpendingKey) -> &Self::Sk {
         usk.sapling()
+            .expect("test accounts derive their keys from a seed")
     }
 
     fn sk(seed: &[u8]) -> Self::Sk {
@@ -199,6 +200,7 @@ impl ShieldedPoolTester for SaplingPoolTester {
         let extsk = Self::usk_to_sk(usk);
 
         Ok(pczt::roles::updater::Updater::new(pczt)
+            .expect("valid PCZT")
             .update_sapling_with(|mut updater| {
                 let non_dummy_spends = updater
                     .bundle()

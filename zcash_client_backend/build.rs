@@ -83,6 +83,10 @@ fn build() -> io::Result<()> {
             "crate::proto::compact_formats::TxOut",
         )
         .extern_path(
+            ".cash.z.wallet.sdk.rpc.CompactPqTxOut",
+            "crate::proto::compact_formats::CompactPqTxOut",
+        )
+        .extern_path(
             ".cash.z.wallet.sdk.rpc.CompactSaplingSpend",
             "crate::proto::compact_formats::CompactSaplingSpend",
         )

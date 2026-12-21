@@ -13,8 +13,9 @@ use orchard::keys::SpendAuthorizingKey;
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use zcash_protocol::TxId;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, Parameters as _};
 use zcash_protocol::value::COIN;
+use zcash_protocol::zip315::TargetHeight;
 
 use zcash_pool_migration::build::sign_pczt;
 #[cfg(feature = "test-dependencies")]
@@ -30,7 +31,9 @@ use zcash_pool_migration::satisfiability::{
     AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold, advance_migration,
 };
 use zcash_pool_migration::signing_rounds::SigningRoundBudget;
-use zcash_pool_migration::state::AdvanceStep;
+use zcash_pool_migration::state::{AdvanceStep, NextAction};
+#[cfg(feature = "test-dependencies")]
+use zcash_pool_migration::testing::MIGRATION_SCENARIOS;
 use zcash_pool_migration_memory::{CommitMock, TARGET_HEIGHT, regtest_network, spending_key};
 
 /// The account's Orchard SPENDING key, as a caller now hands it to the entry points that sign
@@ -86,7 +89,7 @@ fn assert_preview_matches_commit(
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let state = commit_preparation(
         &regtest_network(true),
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         backend,
         &sk(seed),
         plan,
@@ -158,7 +161,7 @@ fn assert_transfers_spend_their_producers_notes(
     // Every action nullifier of each committed preparation transaction: the set of rhos its
     // outputs can carry.
     let mint_actions = |tx: &zcash_pool_migration::engine::MigrationTransaction| -> Vec<[u8; 32]> {
-        pczt::Pczt::parse(tx.pczt())
+        pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
             .expect("the stored PCZT parses")
             .orchard()
             .actions()
@@ -231,7 +234,7 @@ fn every_transfer_spends_the_note_its_producer_mints() {
         let (state, transfer_funding) =
             zcash_pool_migration::engine::commit_preparation_with_funding(
                 &regtest_network(true),
-                BlockHeight::from_u32(TARGET_HEIGHT),
+                TargetHeight::from(TARGET_HEIGHT),
                 &mut backend,
                 &sk(seed),
                 &plan,
@@ -409,7 +412,7 @@ fn commits_the_whole_migration_in_one_pass() {
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let state = commit_preparation(
         &params,
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         &mut backend,
         &sk(seed),
         &plan,
@@ -423,8 +426,9 @@ fn commits_the_whole_migration_in_one_pass() {
     for tx in state.transactions() {
         // ONE signing phase: everything is signed at commit, before anything mines.
         assert_eq!(tx.state(), MigrationTxState::Signed, "signed at commit");
-        assert!(!tx.pczt().is_empty());
-        let parsed = pczt::Pczt::parse(tx.pczt()).expect("the stored PCZT parses");
+        assert!(!tx.pczt().expect("the transaction is built").is_empty());
+        let parsed = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+            .expect("the stored PCZT parses");
         // Anchors are deferred (ZIP 374): every stored PCZT carries ABSENT anchors, and the
         // pre-signature commits to the stored canonical expiry for the drawn schedule.
         assert!(parsed.orchard().anchor().is_none());
@@ -480,7 +484,7 @@ fn commits_a_multi_layer_migration_in_one_pass() {
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let state = commit_preparation(
         &params,
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         &mut backend,
         &sk(seed),
         &plan,
@@ -491,7 +495,7 @@ fn commits_a_multi_layer_migration_in_one_pass() {
     assert_eq!(state.transactions().len(), prep_count + transfer_count);
     for tx in state.transactions() {
         assert_eq!(tx.state(), MigrationTxState::Signed, "signed at commit");
-        assert!(!tx.pczt().is_empty());
+        assert!(!tx.pczt().expect("the transaction is built").is_empty());
     }
     let layer0_ids: Vec<_> = state
         .transactions()
@@ -618,11 +622,12 @@ fn external_signing_batches_by_action_budget() {
     let seed = 19u64;
     let (mut backend, plan) = single_note_setup(seed, 78 * COIN);
     let params = regtest_network(true);
+    let network = params.network_type();
 
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let (mut state, unsigned) = build_preparation_unsigned(
         &params,
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         &mut backend,
         &plan,
         &mut rng,
@@ -658,12 +663,9 @@ fn external_signing_batches_by_action_budget() {
     for session in sessions {
         for unsigned_tx in session {
             let (id, bytes) = unsigned_tx.into_parts();
-            let signed = sign_pczt(
-                &mut rng,
-                pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses"),
-                &ask,
-            )
-            .expect("the device signs the transaction");
+            let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
+            let signed = sign_pczt(&mut rng, unsigned, network, &ask)
+                .expect("the device signs the transaction");
             assert!(state.apply_signature(id, signed.serialize().expect("serializes")));
         }
     }
@@ -691,7 +693,7 @@ fn every_committed_transaction_has_a_derivable_txid() {
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let state = commit_preparation(
         &regtest_network(true),
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         &mut backend,
         &sk(seed),
         &plan,
@@ -703,14 +705,16 @@ fn every_committed_transaction_has_a_derivable_txid() {
     let mut seen: Vec<TxId> = Vec::new();
     for tx in state.transactions() {
         assert_eq!(tx.state(), MigrationTxState::Signed, "signed, not proved");
-        let parsed = pczt::Pczt::parse(tx.pczt()).expect("the stored PCZT parses");
+        let parsed = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+            .expect("the stored PCZT parses");
         assert!(
             parsed.orchard().anchor().is_none(),
             "the anchor is still deferred, which is the point",
         );
         let txid = pczt_txid(&parsed).expect("a signed migration PCZT yields its txid");
         assert_eq!(
-            stored_pczt_txid(tx.pczt()).expect("and so do the stored bytes"),
+            stored_pczt_txid(tx.pczt().expect("the transaction is built"))
+                .expect("and so do the stored bytes"),
             txid,
             "the bytes-level helper agrees with the parsed one",
         );
@@ -736,7 +740,7 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
     let mut state = commit_preparation(
         &regtest_network(true),
-        BlockHeight::from_u32(TARGET_HEIGHT),
+        TargetHeight::from(TARGET_HEIGHT),
         &mut backend,
         &sk(seed),
         &plan,
@@ -754,10 +758,18 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
             .iter()
             .find(|t| t.id() == victim)
             .expect("the row is stored")
-            .pczt(),
+            .pczt()
+            .expect("the transaction is built"),
     )
     .expect("the stored PCZT yields its txid");
-    state.set_transaction_proved(victim, state.transactions()[0].pczt().to_vec(), None);
+    state.set_transaction_proved(
+        victim,
+        state.transactions()[0]
+            .pczt()
+            .expect("the transaction is built")
+            .to_vec(),
+        None,
+    );
     assert_eq!(
         state
             .transactions()
@@ -776,7 +788,7 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
     advance_migration(
         &mut backend,
         &mut state,
-        DuenessTargets::at(BlockHeight::from_u32(TARGET_HEIGHT + 10)),
+        DuenessTargets::at(TargetHeight::from(TARGET_HEIGHT + 10)),
         &AdvanceConfig::new(
             ReorgSettleDepth::new(10),
             zcash_pool_migration::scheduling::BlockSpacing::UNIFORM,
@@ -798,4 +810,66 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
         },
         "the lost broadcast is recovered from the stored PCZT alone",
     );
+}
+
+/// The Orchard -> Ironwood migration fixes every nullifier at plan time, so nothing is ever left
+/// to build: over every scenario, the commit builds every transaction, and while the migration is
+/// mined layer by layer no transaction is reported ready to build.
+#[cfg(feature = "test-dependencies")]
+#[test]
+fn orchard_migrations_never_leave_a_transaction_to_build() {
+    let seed = 7;
+    let params = regtest_network(true);
+    for scenario in MIGRATION_SCENARIOS {
+        let (mut backend, plan) = notes_setup(seed, scenario.source_notes);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
+        let mut state = commit_preparation(
+            &params,
+            TargetHeight::from(TARGET_HEIGHT),
+            &mut backend,
+            &sk(seed),
+            &plan,
+            &mut rng,
+            ReplanThreshold::DEFAULT,
+        )
+        .expect("commits the migration");
+        assert!(
+            state.transactions().iter().all(|t| t.state().is_built()),
+            "{}: every transaction is built at commit",
+            scenario.label
+        );
+
+        let height = BlockHeight::from_u32(TARGET_HEIGHT);
+        loop {
+            let targets = DuenessTargets::at(TargetHeight::from(height + 1));
+            assert!(
+                state
+                    .transaction_statuses(targets)
+                    .iter()
+                    .all(|status| status.action() != Some(NextAction::Build)),
+                "{}: nothing is ready to build",
+                scenario.label
+            );
+            let wave: Vec<_> = state
+                .transactions()
+                .iter()
+                .filter(|t| t.state().mined_height().is_none() && state.deps_mined(t.depends_on()))
+                .map(|t| t.id())
+                .collect();
+            if wave.is_empty() {
+                break;
+            }
+            for id in wave {
+                state.mark_mined(id, height);
+            }
+        }
+        assert!(
+            state
+                .transactions()
+                .iter()
+                .all(|t| t.state().mined_height().is_some()),
+            "{}: the whole migration mines",
+            scenario.label
+        );
+    }
 }

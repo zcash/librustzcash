@@ -10,6 +10,475 @@ workspace.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-16
+
+### Added
+- `zip-48` feature flag, which adds:
+  - `zcash_client_backend::data_api::wallet::{add_zip48_cosigner_derivations,
+    expose_pczt_change, PcztWalletErrT, Zip48AccountAddress, Zip48CosignedPczt,
+    Zip48OutputRecipient}`, with the `pczt` feature
+  - `zcash_client_backend::data_api::error::PcztError::{ForeignOutputDerivation,
+    NoTransparentInputs, UnrecognizedTransparentInput, Zip48CosignerDerivation}`
+  - the `WalletRead` and `WalletWrite` methods listed under Changed
+- `zcash_client_backend::data_api`:
+  - `PqReceiverRequest`, `PutBlocksError`, `TransactionExpiry`
+  - `AccountBalance::{pq_balance, with_pq_balance_mut}`
+  - `TransactionsInvolvingAddress::lookup_address`
+  - `InputSource::{get_immature_coinbase_outputs_for_addresses, select_spendable_pq_outputs}`,
+    with the `transparent-inputs` feature
+  - `WalletRead::get_transparent_addresses_metadata`, with the `transparent-inputs`
+    feature
+  - `chain::error::Error` implements `From<PutBlocksError<WE>>`
+  - `error::Error::{PqChangeReceiverUnavailable, PqSigner, PqSignerNotConfigured,
+    PqSigningKeyUnavailable, PqSpendingDataUnavailable}`
+  - `error::PcztError::PqReceiverNotSupported`
+  - `ll::PutBlockMetaError`
+  - `ll::wallet::{PRUNING_DEPTH, assign_block_end_retention, batch_checkpoints,
+    checkpoint_floor, keeps_checkpoint, BatchCheckpoints}`
+  - `ll::wallet::{detect_wallet_transparent_outputs, shielded_sent_output_recipient,
+    transparent_sent_output_recipient, SentOutput}`
+  - `ll::wallet::PutBlocksError::Continuity`
+  - `wallet::{propose_shielding_to_pool, SpendPurpose}`
+  - `wallet::SpendingKeys::with_pq_signer`
+  - `wallet::pq_transfer`, with `propose_move_to_pq_receiver`,
+    `quote_move_to_pq_receiver`, `PqTransferAmount`, `PqTransferError` and
+    `PqTransferSources`
+  - `wallet::input_selection::TransparentSpendPolicy::{any_account_pq_receiver,
+    any_account_receiver, from_receivers}`
+- `zcash_client_backend::proposal`:
+  - `MaxTransactionSize`
+  - `Proposal::check_shielded_action_limits`
+  - `Step::shielded_counts`
+  - `ProposalError::{PqPaymentBelowDustThreshold, PqReceiverRequiresV7,
+    PqTransferExactLegacyUnsupported, PqTransferInsufficientSource,
+    PqTransferNoIronwoodReceiver, PqTransferNoReceiver, PqTransferSourceUnsupported,
+    ShieldedActionLimitExceeded, ShieldingIncomplete, ShieldingPoolUnavailable,
+    ShieldingSourceNotOwned}`
+- `zcash_client_backend::scanning::ScanError::{BlockHashMismatch, CommitmentTreeConflict}`
+- `zcash_client_backend::wallet`:
+  - `WalletTransparentCoin`
+  - `WalletTransparentOutput::{coin, from_pq_coin, from_pq_parts, recipient,
+    with_pq_spending_key}`
+  - `TransparentAddressMetadata::{pq_key_index, pq_p2sh, zip48}`
+  - `TransparentAddressObservation`, `TransparentInvolvement`,
+    `transparent_address_observations` and
+    `WalletTx::transparent_address_observations`, with the `transparent-inputs` feature
+- Behind the `test-dependencies` feature flag:
+  - `zcash_client_backend::data_api::testing::{arb_expiry_height_field,
+    transparent::arb_transaction_expiry}`
+  - `zcash_client_backend::data_api::testing::TestState::{propose_shielding_to_pool,
+    truncate_cache_to_height}`
+  - `zcash_client_backend::data_api::testing::TransactionSummary::{pq_received, pq_spent,
+    with_pq_amounts}`
+  - `zcash_client_backend::data_api::testing::pool::{anchor_is_policy_depth_state_or_absent,
+    b_note_stable_across_rewind_below_birthday, BoundaryScanOrder,
+    canonical_crossing_fee_follows_marginal_fee_at_target_height,
+    completed_shard_note_spendable_across_older_birthday_import,
+    completed_shard_note_spendable_after_rewind_once_window_rescanned,
+    completed_shard_note_spendable_after_scanning_anchor_window,
+    completed_shard_note_spendable_with_unscanned_gap_below_it,
+    dust_threshold_follows_marginal_fee_at_target_height,
+    note_in_recently_completed_shard_spendable_once_confirmed,
+    open_shard_note_spendable_across_commitment_free_stretch,
+    open_shard_note_spendable_across_older_birthday_import,
+    proposal_fee_is_fixed_at_its_target_height_across_fee_reduction,
+    reorg_below_scanned_height_is_a_continuity_error,
+    retained_boundaries_below_window_are_usable_anchors,
+    shard_completeness_derives_from_scan_queue,
+    spendable_balance_agrees_with_note_selection,
+    stabilized_note_rewind_above_shard_end,
+    stabilized_note_rewind_un_mines_shard_completion,
+    stabilized_note_settled_height_invalidated_by_reorg,
+    stabilized_note_spendable_across_small_tip_advance}`
+  - `zcash_client_backend::data_api::testing::pool::{shield_transparent_to_pool,
+    shield_transparent_to_pool_checks_everything_against_spent_inputs,
+    shield_transparent_to_pool_checks_inputs_selected_after_read,
+    shield_transparent_to_pool_consolidates_source_addresses,
+    shield_transparent_to_pool_counts_immature_coinbase,
+    shield_transparent_to_pool_counts_locked_and_unconfirmed,
+    shield_transparent_to_pool_drains_input_cap_across_addresses,
+    shield_transparent_to_pool_everything_reports_unselectable_funds,
+    shield_transparent_to_pool_follows_ironwood_activation,
+    shield_transparent_to_pool_from_internal_and_ephemeral_addresses,
+    shield_transparent_to_pool_ignores_fee_rule_dust,
+    shield_transparent_to_pool_input_cap,
+    shield_transparent_to_pool_matches_model,
+    shield_transparent_to_pool_one_address_per_transaction,
+    shield_transparent_to_pool_reads_source_list_as_set,
+    shield_transparent_to_pool_refuses_uneconomic_note,
+    shield_transparent_to_pool_rejects_foreign_source,
+    shield_transparent_to_pool_sums_funds_left_across_addresses,
+    shield_transparent_to_pool_threshold_and_dust,
+    shield_transparent_to_pool_via_pczt,
+    shield_transparent_to_pool_with_custom_fee_rule,
+    shield_transparent_to_pool_without_receiver_fails}`
+  - `zcash_client_backend::data_api::testing::pool::pq_p2sh::{pay_p2pkh_and_pq_p2sh_together,
+    pay_pq_p2sh_only_address, proposal_to_pq_p2sh_receiver_survives_encoding,
+    send_max_to_pq_p2sh_only_address}`
+  - `zcash_client_backend::data_api::testing::transparent::transparent_dust_threshold_follows_marginal_fee_at_target_height`
+  - `zcash_client_backend::wallet::testing::{arb_exposure, arb_p2pkh_wallet_output,
+    arb_p2sh_wallet_output, arb_pq_wallet_output}`
+
+### Changed
+- Migrated to `arti-client 0.44`, `fs-mistrust 0.15`, `orchard 0.17.0`, `pczt 0.11.0`,
+  `sapling-crypto 0.10.0`, `tor-rtcompat 0.44`, `zcash_address 0.15.1`,
+  `zcash_encoding 0.6.0`, `zcash_keys 0.18.1`, `zcash_primitives 0.32.1`,
+  `zcash_proofs 0.32.0`, `zcash_protocol 0.12.1`, `zcash_script 0.7.1`,
+  `zcash_transparent 0.13.1`, and `zip321 0.11.0`.
+- MSRV is now 1.91.
+- The `transparent-key-import` feature now enables `zcash_script/descriptor`.
+- These traits have new required methods:
+  - `zcash_client_backend::data_api::WalletRead`: `get_pq_receiver_for_index`, which looks
+    up a provisioned ZIP 333 external receiver, `get_pq_spending_key_origins` and
+    `pq_p2sh_receiver_request`, with the `transparent-inputs` feature;
+    `get_zip48_full_viewing_key` and `recognize_internal_addresses`, with the `zip-48`
+    feature.
+  - `zcash_client_backend::data_api::WalletWrite`: `register_pq_spending_key`, which
+    stores the public key and derivation mode for a provisioned receiver, validates the
+    receiver commitment and rejects conflicting registrations, and
+    `store_pq_p2sh_receivers`, with the `transparent-inputs` feature;
+    `expose_internal_addresses` and `import_account_zip48`, with the `zip-48` feature.
+  - `zcash_client_backend::data_api::ll::LowLevelWalletRead::find_account_for_pq_p2sh_receiver`
+    and `zcash_client_backend::data_api::ll::LowLevelWalletWrite::put_transparent_address_observations`,
+    which stores the transparent addresses that a transaction pays or spends from, with
+    the `transparent-inputs` feature.
+  - `zcash_client_backend::fees::ChangeStrategy::dust_output_policy`.
+- These enums have new variants; an exhaustive `match` must handle them:
+  - `zcash_client_backend::data_api::TransparentKeyOrigin::Pq`
+  - `zcash_client_backend::data_api::scanning::ScanPriority::Anchor`, ordered between
+    `ChainTip` and `Verify`
+  - `zcash_client_backend::data_api::wallet::input_selection::TransparentSource::{AnyAccountPqReceiver,
+    AnyAccountReceiver}`. `AnyAccountPqReceiver` selects ZIP 333 receivers only, and
+    `AnyAccountReceiver` selects both kinds; `AnyAccountAddr` remains legacy-only.
+  - `zcash_client_backend::fees::TransparentChangePolicy::TransparentChangeFromTransparentInputs`
+  - `zcash_client_backend::wallet::GapMetadata::BeyondGap`
+  - `zcash_client_backend::wallet::Recipient::InternalPq`, for ZIP 333 change
+  - `zcash_client_backend::wallet::TransparentAddressSource::PqP2sh`, and
+    `TransparentAddressSource::Zip48` for the addresses that the P2SH viewing key item of
+    an account derives
+- `zcash_client_backend::data_api::wallet::SpendingKeys` and
+  `zcash_client_backend::data_api::error::PcztError` no longer implement `UnwindSafe` or
+  `RefUnwindSafe`.
+- Updated `zcash_client_backend::proto` to lightwallet-protocol v0.7.0. Struct literals for
+  `compact_formats::CompactTx`, `service::LightdInfo`, and `service::GetAddressUtxosReply`
+  must initialize the new fields or use `..Default::default()`. Exhaustive matches on
+  `service::PoolType` must handle `PqTransparent`.
+- Public items of `zcash_client_backend` that take or return
+  `TransparentKeyScope`, `NonHardenedChildIndex` or other transparent key
+  types now use the types in `zcash_keys::keys::transparent` instead of the
+  types of the same names in `zcash_transparent::keys`. Update imports from
+  `zcash_transparent::keys::X` to `zcash_keys::keys::transparent::X`.
+- `zcash_client_backend::wallet::WalletTransparentOutput::{from_parts, txout}`
+  and `zcash_client_backend::proto::compact_formats::TxOut::to_txout` now
+  write the transparent output type as `TxOut<Zatoshis>`, and denote the same
+  values as before.
+- Transparent receivers:
+  - `zcash_client_backend::{data_api::{InputSource, WalletRead, TransparentBalances,
+    TransactionsInvolvingAddress}, wallet::{WalletTransparentOutput,
+    TransparentAddressMetadata, TransparentAddressSource}, proposal::ProposalError}`:
+    wallet receiver APIs now use `zcash_keys::address::TransparentReceiver`. The
+    legacy-only `WalletTransparentOutput::{txout, recipient_address}` panic for PQ coins;
+    use `coin` and `recipient` to handle both kinds.
+  - `zcash_client_backend::data_api::wallet::input_selection::TransparentSource::FromAddresses`
+    takes a `NonEmptyBTreeSet<TransparentReceiver>`. Use
+    `TransparentSpendPolicy::from_receivers` for PQ or mixed lists; the legacy address
+    constructors still accept `TransparentAddress`.
+  - With `transparent-inputs`, the transparent sources of shielding are
+    `&[zcash_keys::address::TransparentReceiver]` instead of `&[TransparentAddress]`, in
+    `data_api::wallet::{propose_shielding, shield_transparent_funds}`,
+    `data_api::wallet::input_selection::ShieldingSelector::propose_shielding`, and the
+    `data_api::testing::TestState` methods of the same names. Convert an address with
+    `TransparentReceiver::from`. A source can now be a ZIP 333 post-quantum P2SH
+    receiver; a proposal that spends a coin at such a receiver sets
+    `Proposal::proposed_version` to `TxVersion::V7`.
+    `TestState::shield_transparent_funds` also takes `&SpendingKeys` instead of
+    `&UnifiedSpendingKey`; wrap a key with `SpendingKeys::from_unified_spending_key`.
+  - `zcash_client_backend::data_api::ll::LowLevelWalletWrite::queue_transparent_spend_detection`
+    takes the `TransparentReceiver` that received the output instead of a
+    `TransparentAddress`, so that spends of post-quantum outputs are also detected. Wrap a
+    legacy address with `TransparentReceiver::from`.
+  - `zcash_client_backend::wallet::WalletTransparentOutput` implements
+    `InputView::value()` instead of `InputView::coin()`. The size set by
+    `with_known_input_size` excludes the sighash information of a v7 input, and no
+    longer applies to a P2PKH output, which is sized at the ZIP 317 standard P2PKH input
+    size.
+- Block scanning and the note commitment trees:
+  - `zcash_client_backend::data_api::WalletWrite::put_blocks` now returns
+    `Result<(), PutBlocksError<Self::Error>>`. Implementations report a note
+    commitment tree conflict, or a block at an already-scanned height whose hash differs
+    from the hash that the wallet recorded there, as `PutBlocksError::Continuity`, and
+    any other failure as `PutBlocksError::Wallet`; callers that matched on `Self::Error`
+    match on `PutBlocksError::Wallet` instead.
+  - `zcash_client_backend::data_api::chain::scan_cached_blocks` reports a note
+    commitment tree conflict as `Error::Scan(ScanError::CommitmentTreeConflict)`, a
+    continuity error at the first block of the batch, and a block hash conflict as
+    `Error::Scan(ScanError::BlockHashMismatch)`, a continuity error at that height,
+    instead of as `Error::Wallet`.
+  - `zcash_client_backend::data_api::ll::LowLevelWalletWrite::put_block_meta` now
+    returns `Result<(), PutBlockMetaError<Self::Error>>`. An implementation that
+    already holds a block at the given height with a different hash returns
+    `PutBlockMetaError::HashMismatch`, carrying the stored hash, and stores
+    nothing; any other failure is `PutBlockMetaError::Storage`.
+  - `zcash_client_backend::data_api::WalletWrite::{put_received_transparent_utxo,
+    store_decrypted_tx, set_transaction_status}` and
+    `zcash_client_backend::data_api::ll::LowLevelWalletWrite::set_transaction_status`
+    now require a mined height to be the height of a block on the main chain. An
+    implementation must advance its chain tip to a mined height above it, and
+    treat the blocks above the previous chain tip as not yet scanned.
+  - `zcash_client_backend::data_api::WalletWrite::prune_scan_queue_below` requires
+    `height` to be at or below the wallet birthday. An implementation returns an
+    error, and leaves the scan queue unchanged, for a `height` above the wallet
+    birthday.
+  - `zcash_client_backend::data_api::WalletRead::get_target_and_anchor_heights` is
+    now documented to return an anchor whose tree state is exactly the state at
+    `min_confirmations` below the target, and `None` when the backend cannot
+    identify such a state, for example because blocks between its latest
+    checkpoint and that depth are unscanned. An implementation that returned the
+    most recent checkpoint at or below that depth without this condition must be
+    updated. `WalletRead::get_wallet_summary` is now documented to report no
+    shielded value as spendable while `get_target_and_anchor_heights` returns
+    `None`.
+  - `zcash_client_backend::data_api::ll::wallet::{put_blocks, put_blocks_rows}` take
+    the consensus parameters as a new argument, and `put_blocks` takes the wallet's view
+    of the chain tip as a new `chain_tip: Option<BlockHeight>` argument.
+    `zcash_client_backend::data_api::ll::wallet::update_tree` takes a
+    `checkpoint_floor: BlockHeight` argument and its `missing_checkpoints`
+    argument unconditionally. `Checkpoint` retention is now used only within
+    `PRUNING_DEPTH` blocks of the chain tip: every scanned height in that window
+    receives a checkpoint in every tree, whether or not a block there carries a
+    commitment, and a block-end checkpoint below the window is not created; such
+    a commitment keeps only the marking that protects a wallet note.
+    `update_tree` adds every entry of `missing_checkpoints`, including one below
+    the tree's oldest checkpoint, which it previously skipped. If an entry lies at
+    the position of the frontier and the frontier is not checkpointed at its own
+    height, the frontier carries that entry's checkpoint.
+    `zcash_client_backend::data_api::ll::wallet::batch_ensure_heights` takes the
+    window's heights as a new argument, and
+    `zcash_client_backend::data_api::ll::wallet::ensure_checkpoints` takes the set
+    of checkpoints the batch creates and the block-end tree positions as separate
+    arguments. `batch_ensure_heights`, `ensure_checkpoints`,
+    `checkpoint_positions`, and `cross_pool_ensure_heights` in
+    `zcash_client_backend::data_api::ll::wallet` are available without the
+    `orchard` feature.
+  - In `zcash_client_backend::data_api::ll::wallet`, each entry of
+    `PutBlocksRows::{sapling_commitments, orchard_commitments, ironwood_commitments}`
+    is now a `(node, Retention<BlockHeight>)` pair. It was previously that pair wrapped
+    in `Option`. `build_subtrees` now takes `commitments` as
+    `&[(H, Retention<BlockHeight>)]` and does not modify it. It previously took
+    `&mut [Option<(H, Retention<BlockHeight>)>]` and replaced each entry with `None`.
+- Transaction storage:
+  - `zcash_client_backend::wallet::WalletTx::new` takes a new
+    `transparent_address_observations` argument behind `transparent-inputs`.
+  - Without the `transparent-inputs` feature,
+    `zcash_client_backend::data_api::ll::wallet::store_decrypted_tx` now resolves
+    the recipient of a sent transparent output with
+    `LowLevelWalletRead::select_receiving_address`, as it does with the feature
+    enabled. `LowLevelWalletWrite::put_sent_output` may therefore receive a
+    unified address where it previously received a transparent address.
+  - `zcash_client_backend::data_api::WalletWrite::store_transactions_to_be_sent`
+    requires atomic storage, including received outputs paying known wallet
+    post-quantum receivers.
+  - `zcash_client_backend::data_api::wallet::decrypt_and_store_transaction` now
+    records each output of the transaction that pays a post-quantum transparent receiver
+    stored by the wallet. It previously ignored such outputs, unless the wallet already
+    held the coin.
+- Addresses:
+  - `zcash_client_backend::data_api::WalletWrite::{reserve_next_n_ephemeral_addresses,
+    reserve_next_n_internal_addresses}` take a new `expiry: TransactionExpiry` argument:
+    the expiry of the transaction that will pay the addresses. Build it with
+    `TransactionExpiry::from_expiry_height` from the transaction's expiry height field,
+    or use `TransactionExpiry::NEVER` for a transaction that never expires. An
+    implementation releases a reservation once it has evidence that no transaction
+    that pays the address can be mined, and never releases the reservation of an
+    address passed to `mark_transparent_addresses_exposed`; see the method
+    documentation.
+  - `zcash_client_backend::data_api::WalletWrite::get_next_available_address`: for an
+    account whose viewing key has a P2SH viewing key item, the returned address is at
+    the index of the next unexposed external ZIP 48 address within the transparent gap
+    limit. With the `transparent-inputs` feature, for a request that requires a
+    post-quantum P2SH receiver, an implementation returns the address of the first
+    unissued key index in the account's ZIP 333 issue window among the receivers
+    stored with `WalletWrite::store_pq_p2sh_receivers`, records that key index as
+    issued before returning, and returns it as the diversifier index.
+  - `zcash_client_backend::data_api::WalletWrite::get_address_for_index`, with the
+    `transparent-inputs` feature: for a request that requires a post-quantum P2SH
+    receiver that the account's UIVK lacks, an implementation now gives out the
+    receiver stored with `store_pq_p2sh_receivers` at the key index equal to the
+    diversifier index, at any stored key index.
+  - `zcash_client_backend::data_api::WalletRead::get_transparent_receivers` also
+    returns each post-quantum P2SH receiver of the account that the wallet watches for
+    transaction history, as a `TransparentReceiver::PqP2sh` key, whatever the values of
+    `include_change` and `include_standalone`.
+- Fees:
+  - `zcash_client_backend::fees::StandardFeeRule::Zip317` charges the ZIP 317 marginal
+    fee in effect at the target height per logical action (1000 zatoshis once the ZIP
+    2009 fee reduction is in effect). Previously it always charged 5000 zatoshis.
+  - `zcash_client_backend::fees::zip317::Zip317FeeRule::marginal_fee` takes
+    `params: &impl Parameters` and `target_height: TargetHeight` and returns the
+    marginal fee in effect at that height.
+  - `zcash_client_backend::fees::zip317::{SingleOutputChangeStrategy,
+    MultiOutputChangeStrategy}` use the marginal fee in effect at the target height as
+    the default dust threshold and the uneconomic-input boundary, and cap dust added to
+    the fee under `DustAction::AddDustToFee` at ten times the minimum fee in effect at
+    that height. Previously the threshold and boundary were fixed at 5000 zatoshis and
+    the cap at 100000.
+  - `zcash_client_backend::fees::zip317::MultiOutputChangeStrategy`, when its
+    `SplitPolicy` sets no minimum split output value, counts notes worth more than 100
+    times the ZIP 317 marginal fee in effect at the target height as usable when
+    deciding how to split change (100000 zatoshis once the ZIP 2009 fee reduction is in
+    effect). Previously the threshold was always 500000 zatoshis.
+  - `zcash_client_backend::fees::canonical_crossing_fee` returns the canonical ZIP 318
+    crossing's fee under the ZIP 317 marginal fee in effect at `target_height` (3000
+    zatoshis once the ZIP 2009 fee reduction is in effect). Previously it always
+    returned 15000 zatoshis.
+  - `zcash_client_backend::fees::ChangeStrategy::fetch_wallet_meta` takes a new first
+    argument, `params: &P` where `P: zcash_protocol::consensus::Parameters`, and
+    `ChangeStrategy::compute_balance` takes a `tx_version: TxVersion` argument after
+    `target_height`: the version of the transaction being balanced.
+  - Transparent dust checks use serialized input and output sizes when counting logical
+    actions.
+- Confirmations:
+  - `zcash_client_backend::data_api::wallet::ConfirmationsPolicy::confirmations_until_spendable`
+    takes two additional arguments: `spend_purpose: SpendPurpose`, and
+    `sent_by_wallet_to_self: bool`, which says whether the wallet sent the output to one
+    of its own receivers.
+  - With `transparent-inputs`,
+    `zcash_client_backend::data_api::InputSource::{get_spendable_transparent_outputs,
+    get_spendable_transparent_outputs_for_addresses}` take an additional
+    `spend_purpose: SpendPurpose` argument, and return only outputs that have the
+    confirmations that `ConfirmationsPolicy::confirmations_until_spendable` requires of
+    each for that purpose.
+  - `zcash_client_backend::data_api::InputSource::select_spendable_transparent_outputs`
+    takes a `tx_version: TxVersion` argument after `target_height`: the version of the
+    transaction that spends the selected outputs. With `transparent-inputs`, an
+    implementation of it or of `InputSource::select_spendable_pq_outputs` must return
+    only outputs that have the confirmations that
+    `ConfirmationsPolicy::confirmations_until_spendable` requires of each for
+    `SpendPurpose::Payment`, and must exclude the other outputs before it accumulates
+    value or counts inputs.
+  - `zcash_client_backend::data_api::WalletRead::get_received_outputs` takes an
+    additional `spend_purpose: SpendPurpose` argument, and reports for each output the
+    confirmations that `ConfirmationsPolicy::confirmations_until_spendable` requires of
+    it for that purpose.
+  - `zcash_client_backend::data_api::WalletRead::{get_wallet_summary,
+    get_transparent_balances}` and `AccountBalance::{unshielded_balance, pq_balance}`
+    document that a transparent or post-quantum output is spendable once a payment may
+    spend it, under the confirmations that `ConfirmationsPolicy` requires of that output
+    for `SpendPurpose::Payment`, and that `Balance::change_pending_confirmation`
+    includes transparent change that awaits those confirmations.
+- Proposals and transaction size:
+  - `zcash_client_backend::data_api::wallet::{propose_transfer,
+    propose_standard_transfer_to_address, propose_send_max_transfer,
+    propose_shielding, propose_shielding_coinbase, shield_transparent_funds}` take a
+    `max_transaction_size: MaxTransactionSize` argument, and return
+    `ProposalError::TransactionTooLarge` for a transaction larger than it instead of for
+    one larger than a block. Pass `MaxTransactionSize::default()` for the default relay
+    limit of ZIP 273.
+  - `zcash_client_backend::data_api::wallet::input_selection::{InputSelector::propose_transaction,
+    ShieldingSelector::propose_shielding, ShieldingSelector::propose_shielding_coinbase}`
+    take a `max_transaction_size: MaxTransactionSize` argument, the bound on the
+    serialized size of each proposed transaction.
+  - `zcash_client_backend::proposal::Proposal::estimated_serialized_size` takes the
+    consensus parameters of the network, which give the transaction version when the
+    proposal records none. `Proposal::check_transaction_size` takes the consensus
+    parameters and a `max_size: MaxTransactionSize` argument, and compares each
+    transaction against it in place of the block size.
+    `ProposalError::TransactionTooLarge::limit` reports the bound that was applied.
+  - `zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelector`
+    selects notes within `max_transaction_size` at every target height and, at a
+    target height where NU7 is active, within the ZIP 218 shielded action limits. When a
+    selection would exceed either bound, the selector retries with the most valuable
+    notes, and returns `ProposalError::TransactionTooLarge` or
+    `ProposalError::ShieldedActionLimitExceeded` if no selection within the bound pays
+    the request. The exact-payment search is best effort and may miss a valid
+    selection. The transparent inputs of a transaction occupy at most the share of a
+    block set by `with_shielding_block_space_percent`, and leave room within
+    `max_transaction_size` for the outputs of a shielding transaction.
+  - At a target height where NU7 is active, `data_api::wallet::{propose_transfer,
+    propose_send_max_transfer, propose_shielding, propose_shielding_to_pool,
+    create_proposed_transactions, create_pczt_from_proposal}` and
+    `data_api::wallet::pq_transfer::{propose_move_to_pq_receiver,
+    quote_move_to_pq_receiver}` return `ProposalError::ShieldedActionLimitExceeded` for
+    a transaction that exceeds a ZIP 218 shielded action limit.
+  - `zcash_client_backend::data_api::wallet::propose_transfer` with
+    `proposed_version: None` now keeps a transaction version that input selection
+    recorded on the proposal.
+- Post-quantum transparent payments and spends:
+  - `zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelector` and
+    `zcash_client_backend::data_api::wallet::propose_send_max_transfer` previously
+    returned `GreedyInputSelectorError::UnsupportedAddress` for a unified address whose
+    only usable receiver is a post-quantum P2SH receiver. When a version 7 transaction
+    is valid at the target height, they now propose a payment through that receiver,
+    and record `TxVersion::V7` on the proposal when no version was requested;
+    requesting any other version returns `ProposalError::PqReceiverRequiresV7`. A
+    payment to a post-quantum P2SH receiver below the ZIP 273 relay dust threshold is
+    rejected with `ProposalError::PqPaymentBelowDustThreshold` when the change
+    strategy's `DustOutputPolicy` action is `DustAction::Reject`, and always by
+    `propose_send_max_transfer`.
+  - `zcash_client_backend::data_api::wallet::create_proposed_transactions` previously
+    returned `Error::ProposalNotSupported` for a proposal that pays a post-quantum P2SH
+    receiver; it now builds the payment as a PQ output, and records it as a sent output
+    whose `output_index` is its index in the transaction's transparent outpoint
+    numbering, after the legacy transparent outputs. It can spend ZIP 333 coins instead
+    of returning `Error::KeyNotAvailable`. Supply a signer with
+    `SpendingKeys::with_pq_signer`; a missing signer returns
+    `Error::PqSignerNotConfigured`, and a signer missing a key returns
+    `Error::PqSigningKeyUnavailable` with the outpoint.
+  - `zcash_client_backend::data_api::wallet::create_pczt_from_proposal` creates a V7
+    transaction encoded as PCZT v3 for ZIP 333 inputs or payments to post-quantum
+    receivers.
+  - `zcash_client_backend::sync::run` refreshes unspent coins for watched post-quantum
+    P2SH receivers from the account birthday when the lightwallet server advertises PQ
+    address support. The refresh includes receivers added to the watch window as
+    payments are discovered, and rejects UTXOs below the requested start height. Legacy
+    UTXO refresh and shielded scanning continue on servers without PQ support.
+- Spending keys and ZIP 48 accounts:
+  - `zcash_client_backend::data_api::wallet::{create_proposed_transactions,
+    shield_transparent_funds}` accept a `SpendingKeys` whose `UnifiedSpendingKey` holds
+    keys for only some protocols. They return `Error::KeyNotAvailable` if the proposal
+    spends from, or sends change to, a pool for which the spending key holds no key.
+  - Under `zcash_client_backend::wallet::OvkPolicy::Sender`,
+    `zcash_client_backend::data_api::wallet::{create_proposed_transactions,
+    create_pczt_from_proposal}` create a transaction step that has no shielded outputs
+    without an outgoing viewing key. Before, they returned `Error::KeyNotAvailable` for
+    such a step when the viewing key of the account could not produce an outgoing
+    viewing key.
+  - For a proposal that spends an output received at an address with
+    `TransparentAddressSource::Zip48` metadata:
+    - `zcash_client_backend::data_api::wallet::create_pczt_from_proposal` adds the
+      output as a P2SH input that carries the redeem script that the P2SH viewing key
+      item of the account derives for the address. It sets the redeem script of each
+      transparent change output that pays a ZIP 48 address of the account. It adds no
+      BIP 32 derivations to such inputs and outputs.
+    - `zcash_client_backend::data_api::wallet::create_proposed_transactions` returns
+      `Error::KeyNotRecognized` if the spending key is not the key of an account of the
+      wallet, and `Error::AddressNotRecognized` otherwise, as no unified spending key is
+      the key of a ZIP 48 account.
+- With the `test-dependencies` feature,
+  `zcash_client_backend::data_api::testing::transparent::reserve_next_n_internal_addresses_gap_limit`
+  takes a `first_batch: usize` argument.
+
+### Removed
+- The `zip-233` feature flag. The ZIP 233 APIs of `zcash_primitives` no longer require it.
+- `zcash_client_backend::data_api::testing::pool::{stabilized_note_spendable_after_deep_rewind,
+  newly_discovered_notes_become_stabilized}`.
+
+### Fixed
+- `zcash_client_backend::data_api::defaults::find_account_for_address` now
+  returns the account that tracks the P2PKH address with the same public key
+  hash as a given TEX address. Previously it found a TEX address only if a
+  tracked unified address contained that P2PKH address as a receiver.
+- `zcash_client_backend::proto::proposal::Proposal::try_into_standard_proposal` now
+  decodes a proposal whose requested transaction version is `TxVersion::V7`, instead of
+  returning `ProposalDecodingError::ProposedVersionInvalid`.
+- `zcash_client_backend::proposal::Proposal::{estimated_serialized_size,
+  check_transaction_size}` no longer count an Orchard or Ironwood bundle for a step that
+  has none, and count the ZIP 248 framing of a v7 transaction, which the estimate
+  previously could undercount.
+- `zcash_client_backend::data_api::wallet::ConfirmationsPolicy::confirmations_until_spendable`
+  applies `allow_zero_conf_shielding` only to `SpendPurpose::Shielding`; it previously
+  returned zero for every transparent output whenever the allowance was set, including
+  outputs spent in payments.
 ## [0.25.0] - 2026-10-21
 
 ### Added

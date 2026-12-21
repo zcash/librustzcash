@@ -25,12 +25,16 @@
 
 mod conformance;
 mod generators;
+#[cfg(feature = "orchard")]
+mod minted;
 mod preparation_vectors;
 mod scenarios;
 mod wallets;
 
 pub use conformance::*;
 pub use generators::*;
+#[cfg(feature = "orchard")]
+pub use minted::*;
 pub use preparation_vectors::*;
 pub use scenarios::*;
 pub use wallets::*;

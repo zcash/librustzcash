@@ -1,12 +1,11 @@
 [package]
 name = "zcash_keys"
 description = "Zcash key and address management"
-version = "0.17.0"
+version = "0.18.1"
 authors = [
     "Jack Grigg <jack@z.cash>",
     "Kris Nuttycombe <kris@electriccoin.co>"
 ]
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 readme = "README.md"
 license.workspace = true
@@ -37,9 +36,11 @@ corez.workspace = true
 regex = { workspace = true, optional = true }
 
 # - Transparent protocols
-bip32 = { workspace = true, optional = true }
+bip32.workspace = true
 secp256k1 = { workspace = true, optional = true, default-features = false }
 transparent.workspace = true
+zcash_script = { workspace = true, features = ["descriptor"], optional = true }
+zcash_spec = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
 # - Logging and metrics
@@ -87,6 +88,7 @@ secp256k1.workspace = true
 transparent = { workspace = true, features = ["test-dependencies"] }
 zeroize.workspace = true
 zcash_address = { workspace = true, features = ["test-dependencies"] }
+zcash_protocol = { workspace = true, features = ["test-dependencies"] }
 zcash_script.workspace = true
 
 [features]
@@ -95,19 +97,29 @@ std = [
     "dep:document-features",
     "orchard?/std",
     "sapling?/std",
+    "secp256k1?/std",
     "transparent/std",
     "zcash_address/std",
+    "zcash_script?/std",
 ]
 
 ## Enables use of transparent key parts and addresses
 transparent-inputs = [
-    "dep:bip32",
+    "bip32/secp256k1-ffi",
+    "dep:secp256k1",
+    "dep:zcash_script",
+    "dep:zcash_spec",
     "transparent/transparent-inputs",
 ]
 
+## Enables the derivation of post-quantum transparent keys from a wallet seed,
+## as specified in ZIP 333, and a signer for post-quantum transparent inputs.
+# `transparent-inputs` makes the `keys` module available, which holds the PQ keys.
+pq-transparent = ["transparent-inputs", "transparent/pq-signing", "zeroize"]
+
 ## Enables use of zcashd-derived secp256k1 secret key encodings.
 transparent-key-encoding = [
-    "dep:bip32",
+    "bip32/secp256k1-ffi",
     "dep:secp256k1",
     "dep:zeroize",
 ]

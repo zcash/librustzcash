@@ -172,13 +172,16 @@ mod tests {
     use schemerz::MigratorError;
     use secrecy::Secret;
     use tempfile::NamedTempFile;
-    use transparent::{address::TransparentAddress, keys::NonHardenedChildIndex};
+    use transparent::address::TransparentAddress;
     use uuid::Uuid;
     use zcash_address::{
         ToAddress, ZcashAddress, test_vectors,
         unified::{self, Encoding, Revision, Uitem},
     };
-    use zcash_keys::{encoding::AddressCodec, keys::UnifiedSpendingKey};
+    use zcash_keys::{
+        encoding::AddressCodec,
+        keys::{UnifiedSpendingKey, transparent::NonHardenedChildIndex},
+    };
     use zcash_protocol::consensus::{Network, NetworkType};
     use zip32::DiversifierIndex;
 
@@ -199,7 +202,7 @@ mod tests {
         assert_matches::assert_matches,
         zcash_address::unified::Typecode,
         zcash_keys::{
-            address::UnifiedAddress,
+            address::{TransparentReceiver, UnifiedAddress},
             keys::{ReceiverRequirement::*, UnifiedAddressRequest, UnifiedFullViewingKey},
         },
         zcash_protocol::consensus::Parameters,
@@ -339,7 +342,7 @@ mod tests {
         #[cfg(feature = "transparent-inputs")]
         fn gap_taddr(&self, child_index: u32) -> String {
             self.gap_address(child_index)
-                .transparent()
+                .transparent().and_then(TransparentReceiver::legacy)
                 .unwrap()
                 .encode(&NETWORK)
         }

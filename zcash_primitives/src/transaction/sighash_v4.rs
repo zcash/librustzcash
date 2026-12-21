@@ -7,11 +7,15 @@ use ::transparent::{
     bundle::{self as transparent, TxIn, TxOut},
     sighash::{SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE},
 };
-use zcash_protocol::consensus::BranchId;
+use zcash_protocol::{consensus::BranchId, value::Zatoshis};
 
+use super::components::sapling as sapling_serialization;
 use super::{
     Authorization, TransactionData, TransparentDigests, Zip143Digests,
-    components::{sapling as sapling_serialization, sprout::JsDescription},
+    components::{
+        sprout::JsDescription,
+        transparent::{write_outpoint, write_script, write_txout},
+    },
     sighash::SignableInput,
 };
 
@@ -36,7 +40,7 @@ macro_rules! update_hash {
 fn prevout_hash<TA: transparent::Authorization>(vin: &[TxIn<TA>]) -> Blake2bHash {
     let mut data = Vec::with_capacity(vin.len() * 36);
     for t_in in vin {
-        t_in.prevout().write(&mut data).unwrap();
+        write_outpoint(&mut data, t_in.prevout()).unwrap();
     }
     Blake2bParams::new()
         .hash_length(32)
@@ -55,10 +59,10 @@ fn sequence_hash<TA: transparent::Authorization>(vin: &[TxIn<TA>]) -> Blake2bHas
         .hash(&data)
 }
 
-fn outputs_hash(vout: &[TxOut]) -> Blake2bHash {
+fn outputs_hash(vout: &[TxOut<Zatoshis>]) -> Blake2bHash {
     let mut data = Vec::with_capacity(vout.len() * (4 + 1));
     for t_out in vout {
-        t_out.write(&mut data).unwrap();
+        write_txout(&mut data, t_out).unwrap();
     }
     Blake2bParams::new()
         .hash_length(32)
@@ -66,9 +70,9 @@ fn outputs_hash(vout: &[TxOut]) -> Blake2bHash {
         .hash(&data)
 }
 
-fn single_output_hash(tx_out: &TxOut) -> Blake2bHash {
+fn single_output_hash(tx_out: &TxOut<Zatoshis>) -> Blake2bHash {
     let mut data = vec![];
-    tx_out.write(&mut data).unwrap();
+    write_txout(&mut data, tx_out).unwrap();
     Blake2bParams::new()
         .hash_length(32)
         .personal(ZCASH_OUTPUTS_HASH_PERSONALIZATION)
@@ -99,7 +103,11 @@ fn joinsplits_hash(
 }
 
 fn sapling_spends_hash<
-    A: sapling::bundle::Authorization<SpendProof = GrothProofBytes, OutputProof = GrothProofBytes>,
+    A: sapling::bundle::Authorization<
+            Anchor = jubjub::Base,
+            SpendProof = GrothProofBytes,
+            OutputProof = GrothProofBytes,
+        >,
 >(
     spends: &[SpendDescription<A>],
 ) -> Blake2bHash {
@@ -134,39 +142,34 @@ fn sapling_outputs_hash(outputs: &[OutputDescription<GrothProofBytes>]) -> Blake
 /// [ZIP 143]: https://zips.z.cash/zip-0143
 /// [ZIP 243]: https://zips.z.cash/zip-0243
 pub(crate) fn zip143_digests<
-    SA: sapling::bundle::Authorization<SpendProof = GrothProofBytes, OutputProof = GrothProofBytes>,
+    SA: sapling::bundle::Authorization<
+            Anchor = jubjub::Base,
+            SpendProof = GrothProofBytes,
+            OutputProof = GrothProofBytes,
+        >,
     A: Authorization<SaplingAuth = SA>,
 >(
     tx: &TransactionData<A>,
 ) -> Zip143Digests<Blake2bHash> {
-    let vin = tx
-        .transparent_bundle
-        .as_ref()
-        .map_or(&[][..], |b| b.vin.as_slice());
-    let vout = tx
-        .transparent_bundle
-        .as_ref()
-        .map_or(&[][..], |b| b.vout.as_slice());
+    let vin = tx.transparent_bundle().map_or(&[][..], |b| b.vin());
+    let vout = tx.transparent_bundle().map_or(&[][..], |b| b.vout());
 
     Zip143Digests {
-        transparent: TransparentDigests {
-            prevouts_digest: prevout_hash(vin),
-            sequence_digest: sequence_hash(vin),
-            outputs_digest: outputs_hash(vout),
-        },
+        transparent: TransparentDigests::from_parts(
+            prevout_hash(vin),
+            sequence_hash(vin),
+            outputs_hash(vout),
+        ),
         joinsplits: tx
-            .sprout_bundle
-            .as_ref()
+            .sprout_bundle()
             .filter(|b| !b.joinsplits.is_empty())
             .map(|b| joinsplits_hash(tx.consensus_branch_id, &b.joinsplits, &b.joinsplit_pubkey)),
         sapling_spends: tx
-            .sapling_bundle
-            .as_ref()
+            .sapling_bundle()
             .filter(|b| !b.shielded_spends().is_empty())
             .map(|b| sapling_spends_hash(b.shielded_spends())),
         sapling_outputs: tx
-            .sapling_bundle
-            .as_ref()
+            .sapling_bundle()
             .filter(|b| !b.shielded_outputs().is_empty())
             .map(|b| sapling_outputs_hash(b.shielded_outputs())),
     }
@@ -217,9 +220,9 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
         {
             h.update(digests.transparent.outputs_digest.as_bytes());
         } else if (hash_type & SIGHASH_MASK) == SIGHASH_SINGLE {
-            match (tx.transparent_bundle.as_ref(), signable_input) {
-                (Some(b), SignableInput::Transparent(input)) if input.index() < &b.vout.len() => {
-                    h.update(single_output_hash(&b.vout[*input.index()]).as_bytes())
+            match (tx.transparent_bundle(), signable_input) {
+                (Some(b), SignableInput::Transparent(input)) if *input.index() < b.vout().len() => {
+                    h.update(single_output_hash(&b.vout()[*input.index()]).as_bytes())
                 }
                 _ => h.update(&[0; 32]),
             };
@@ -257,16 +260,15 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
 
         match signable_input {
             SignableInput::Shielded => (),
+            // A v4 transaction is never v7, so a v7 context signs as a shielded input
+            // here; its transparent variant is unreachable through this path.
             SignableInput::Transparent(input) => {
-                if let Some(bundle) = tx.transparent_bundle.as_ref() {
+                if let Some(bundle) = tx.transparent_bundle() {
                     let mut data = vec![];
-                    bundle.vin[*input.index()]
-                        .prevout()
-                        .write(&mut data)
-                        .unwrap();
-                    input.script_code().write(&mut data).unwrap();
+                    write_outpoint(&mut data, bundle.vin()[*input.index()].prevout()).unwrap();
+                    write_script(&mut data, input.script_code()).unwrap();
                     data.extend_from_slice(&input.value().to_i64_le_bytes());
-                    data.extend_from_slice(&bundle.vin[*input.index()].sequence().to_le_bytes());
+                    data.extend_from_slice(&bundle.vin()[*input.index()].sequence().to_le_bytes());
                     h.update(&data);
                 } else {
                     panic!(

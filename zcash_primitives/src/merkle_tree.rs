@@ -1,9 +1,8 @@
 //! Parsers and serializers for Zcash Merkle trees.
 
 use alloc::vec::Vec;
-use corez::io::{self, Read, Write};
 
-use crate::encoding::{ReadBytesExt, WriteBytesExt};
+use corez::io::{self, Read, Write};
 use incrementalmerkletree::{
     Address, Hashable, Level, MerklePath, Position,
     frontier::{CommitmentTree, Frontier, NonEmptyFrontier},
@@ -11,6 +10,8 @@ use incrementalmerkletree::{
 };
 use orchard::tree::MerkleHashOrchard;
 use zcash_encoding::{Optional, Vector};
+
+use crate::encoding::{ReadBytesExt, WriteBytesExt};
 
 /// A hashable node within a Merkle tree.
 pub trait HashSer {
@@ -322,7 +323,7 @@ pub mod testing {
 
     impl HashSer for String {
         fn read<R: Read>(reader: R) -> io::Result<String> {
-            Vector::read(reader, |r| r.read_u8()).and_then(|xs| {
+            Vector::read_bytes(reader).and_then(|xs| {
                 String::from_utf8(xs).map_err(|_e| {
                     io::Error::new(io::ErrorKind::InvalidData, "not a valid utf8 string")
                 })
@@ -330,7 +331,7 @@ pub mod testing {
         }
 
         fn write<W: Write>(&self, writer: W) -> io::Result<()> {
-            Vector::write(writer, self.as_bytes(), |w, b| w.write_all(&[*b]))
+            Vector::write_bytes(writer, self.as_bytes())
         }
     }
 }

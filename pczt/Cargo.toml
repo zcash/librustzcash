@@ -1,11 +1,10 @@
 [package]
 name = "pczt"
-version = "0.10.0"
+version = "0.11.0"
 authors = ["Jack Grigg <jack@electriccoin.co>"]
 edition.workspace = true
 rust-version.workspace = true
 description = "Tools for working with partially-created Zcash transactions"
-homepage = "https://github.com/zcash/librustzcash"
 repository.workspace = true
 license.workspace = true
 categories.workspace = true
@@ -18,6 +17,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 zcash_note_encryption = { workspace = true, optional = true }
 zcash_primitives = { workspace = true, optional = true }
 zcash_protocol = { workspace = true, default-features = false }
+corez = { workspace = true, optional = true }
 
 blake2b_simd = { workspace = true, optional = true }
 rand_core = { workspace = true, optional = true }
@@ -31,6 +31,7 @@ serde_with = { version = "3", default-features = false, features = ["alloc", "ma
 # - Transparent
 secp256k1 = { workspace = true, optional = true }
 transparent = { workspace = true, optional = true }
+zip32 = { workspace = true, optional = true }
 zcash_script = { workspace = true, optional = true }
 
 # - Sapling
@@ -57,28 +58,45 @@ getset.workspace = true
 # - Documentation
 document-features = { workspace = true, optional = true }
 
+# - ZIP 48 multisig, the key trees of the PQ key request, and the receivers that the Signer
+#   compares with the `user_address` of each output
+#   - Also enabled by the `internal-tests` feature, for the tests that derive keys. This
+#     must not be a dev-dependency, and the dependency enables no feature of `zcash_keys`
+#     by itself: `zcash_keys/transparent-inputs` changes the signatures of `zcash_keys`
+#     functions, so it would break every crate in the build that depends on `zcash_keys`
+#     without enabling `transparent-inputs`. Only the features that need it enable it.
+zcash_keys = { workspace = true, optional = true }
+
+# - The parsing of the `user_address` of each output by the Signer
+zcash_address = { workspace = true, optional = true }
+
 [dev-dependencies]
 hex.workspace = true
 incrementalmerkletree.workspace = true
+orchard = { workspace = true, features = ["test-dependencies"] }
 proptest.workspace = true
 rand = { workspace = true, features = ["sys_rng"] }
 rand_chacha.workspace = true
+redjubjub.workspace = true
 ripemd.workspace = true
+sapling = { workspace = true, features = ["test-dependencies"] }
 secp256k1.workspace = true
 sha2.workspace = true
 shardtree.workspace = true
+transparent = { workspace = true, features = ["test-dependencies"] }
+zcash_address = { workspace = true, features = ["test-dependencies"] }
 zcash_primitives = { workspace = true, features = [
     "test-dependencies",
     "transparent-inputs",
 ] }
 zcash_proofs = { workspace = true, features = ["bundled-prover"] }
-zcash_protocol = { workspace = true, features = ["local-consensus"] }
+zcash_protocol = { workspace = true, features = ["local-consensus", "test-dependencies"] }
 zip32.workspace = true
+zpq-blake2-160 = { version = "0.4", default-features = false, features = ["sign"] }
 
 [features]
 default = ["std", "orchard", "sapling"]
 std = ["document-features"]
-zip-233 = ["zcash_primitives/zip-233"]
 
 ## Enables functionality that requires Orchard protocol types.
 orchard = [
@@ -88,6 +106,7 @@ orchard = [
     "dep:pasta_curves",
     "orchard/zeroize",
     "dep:zcash_note_encryption",
+    "zcash_keys?/orchard",
 ]
 
 ## Enables functionality that requires Sapling protocol types.
@@ -99,6 +118,7 @@ sapling = [
     "dep:sapling",
     "dep:zcash_note_encryption",
     "sapling/zeroize",
+    "zcash_keys?/sapling",
 ]
 
 ## Enables functionality that requires Zcash transparent protocol types.
@@ -106,11 +126,37 @@ transparent = [
   "dep:secp256k1",
   "dep:transparent",
   "dep:zcash_script",
-  "transparent/transparent-inputs"
+  "transparent/transparent-inputs",
+]
+
+## Enables the `zip48` module, which carries the policy of a ZIP 48 multisig account in a
+## PCZT.
+zip-48 = [
+  "transparent",
+  "dep:zcash_keys",
+  "dep:zip32",
+  "zcash_keys/transparent-inputs",
+]
+
+## Enables the `pq_key_request` module and the role methods that use it. With them, a
+## wallet asks its signer for post-quantum public keys in `Global.proprietary`, and the
+## signer answers there. The keys are those of the key trees of `zcash_keys`. This
+## exchange is a proprietary extension: no PCZT version specifies it.
+pq-key-request = [
+  "transparent",
+  "dep:zcash_keys",
+  "dep:zip32",
+  "zcash_keys/transparent-inputs",
 ]
 
 ## Enables building a PCZT from the output of `zcash_primitives`'s `Builder::build_for_pczt`.
-zcp-builder = ["dep:zcash_primitives", "orchard", "sapling", "transparent"]
+## This does not enable proof creation.
+zcp-builder = [
+    "dep:zcash_primitives",
+    "orchard",
+    "sapling",
+    "transparent",
+]
 
 #! ### PCZT roles behind feature flags
 #!
@@ -125,6 +171,7 @@ io-finalizer = [
     "orchard",
     "sapling",
     "transparent",
+    "transparent/pq-verification",
 ]
 
 ## Enables the Prover role.
@@ -139,18 +186,24 @@ prover = [
 signer = [
     "dep:blake2b_simd",
     "dep:rand_core",
+    "dep:zcash_address",
+    "dep:zcash_keys",
     "dep:zcash_primitives",
     "orchard",
     "sapling",
     "transparent",
+    "transparent/pq-verification",
 ]
 
-## Enables the Spend Finalizer role.
-spend-finalizer = ["transparent"]
+## Enables the Spend Finalizer role. PQ spend finalization verifies Bonsai signatures
+## using V7 digests over all transaction bundles, so this also enables `io-finalizer`
+## and its shielded-protocol dependencies.
+spend-finalizer = ["transparent", "io-finalizer"]
 
 ## Enables the Transaction Extractor role.
 tx-extractor = [
     "dep:blake2b_simd",
+    "dep:corez",
     "dep:rand_core",
     "dep:zcash_primitives",
     "orchard",
@@ -158,10 +211,13 @@ tx-extractor = [
     "sapling",
     "sapling/circuit",
     "transparent",
+    "transparent/pq-verification",
 ]
 
 # Undocumented internal feature flag for enabling features needed for tests.
 internal-tests = [
+    "dep:zcash_keys",
+    "zcash_keys/transparent-inputs",
     "io-finalizer",
     "orchard",
     "prover",
@@ -170,6 +226,8 @@ internal-tests = [
     "spend-finalizer",
     "transparent",
     "tx-extractor",
+    "zcash_keys?/pq-transparent",
+    "zcash_keys?/test-dependencies",
     "zcash_script/signature-validation",
     "zcp-builder",
 ]

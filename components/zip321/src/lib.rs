@@ -4,6 +4,26 @@
 //! for interpreting and producing valid ZIP 321 URIs.
 //!
 //! The specification for ZIP 321 URIs may be found at <https://zips.z.cash/zip-0321>
+//!
+//! ## Scope
+//!
+//! This crate provides the payment request that [ZIP 321] specifies:
+//!
+//! - the types [`TransactionRequest`] and [`Payment`];
+//! - the parsing of a request from a URI;
+//! - the rendering of a request to a URI.
+//!
+//! The following belong in other crates:
+//!
+//! - the creation of transactions from a request: `zcash_client_backend`;
+//! - payment request URIs for other chains: `payment_uri` and `eip681`.
+//!
+//! Among the crates of this workspace, this crate depends on `zcash_address` and
+//! `zcash_protocol`. This crate depends on no payment protocol crate
+//! (`zcash_transparent`, `sapling-crypto`, or `orchard`). A request holds each recipient
+//! as a `zcash_address::ZcashAddress`.
+//!
+//! [ZIP 321]: https://zips.z.cash/zip-0321
 use core::fmt::Debug;
 use std::{
     collections::BTreeMap,
@@ -1162,6 +1182,27 @@ mod tests {
             v1r.payments.get(&0).and_then(|p| p.amount),
             Some(Zatoshis::const_from_u64(100000000))
         );
+    }
+
+    #[test]
+    fn test_zip321_uppercase_bech32_recipients() {
+        let sapling = "ztestsapling10yy2ex5dcqkclhc7z7yrnjq2z6feyjad56ptwlfgmy77dmaqqrl9gyhprdx59qgmsnyfska2kez";
+        let tex = "tex1s2rt77ggv6q989lr49rkgzmh5slsksa9khdgte";
+
+        let lower_uri = format!("zcash:{sapling}?amount=1&address.1={tex}&amount.1=2");
+        let upper_uri = format!(
+            "zcash:{}?amount=1&address.1={}&amount.1=2",
+            sapling.to_ascii_uppercase(),
+            tex.to_ascii_uppercase()
+        );
+        assert_eq!(
+            TransactionRequest::from_uri(&upper_uri),
+            TransactionRequest::from_uri(&lower_uri)
+        );
+
+        let mut mixed = sapling.to_string();
+        mixed[..1].make_ascii_uppercase();
+        assert!(TransactionRequest::from_uri(&format!("zcash:{mixed}?amount=1")).is_err());
     }
 
     #[test]

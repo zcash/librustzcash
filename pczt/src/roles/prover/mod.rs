@@ -23,8 +23,11 @@ pub struct Prover {
 
 impl Prover {
     /// Instantiates the Prover role with the given PCZT.
-    pub fn new(pczt: Pczt) -> Self {
-        Self { pczt }
+    ///
+    /// Returns an error for repeated transparent outpoints or invalid modification flags.
+    pub fn new(pczt: Pczt) -> Result<Self, crate::ValidationError> {
+        pczt.validate()?;
+        Ok(Self { pczt })
     }
 
     /// Returns `true` if this PCZT contains Sapling Spends or Outputs that are missing

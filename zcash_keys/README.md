@@ -3,6 +3,11 @@
 This library contains Rust structs and traits for Zcash key and address parsing
 and encoding.
 
+## Scope
+
+The "Scope" section of the crate documentation, in [`src/lib.rs`](src/lib.rs), lists
+what this crate provides and what belongs in other crates.
+
 ## License
 
 Licensed under either of

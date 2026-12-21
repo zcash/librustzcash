@@ -21,6 +21,7 @@ use core::fmt;
 
 use rand_core::{CryptoRng, Rng};
 use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::zip315::TargetHeight;
 
 use crate::engine::{
     MigrationState, MigrationTransferId, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
@@ -434,8 +435,8 @@ impl AdvanceConfig {
 /// than by call-site discipline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DuenessTargets {
-    scanned: BlockHeight,
-    effective: BlockHeight,
+    scanned: TargetHeight,
+    effective: TargetHeight,
 }
 
 impl DuenessTargets {
@@ -446,7 +447,7 @@ impl DuenessTargets {
     /// `estimated` is clamped up to `scanned`: an estimate that lags the wallet's own observations
     /// is simply less informed than they are, and letting it lower the effective target would
     /// withhold work the chain data already justifies.
-    pub fn new(scanned: BlockHeight, estimated: BlockHeight) -> Self {
+    pub fn new(scanned: TargetHeight, estimated: TargetHeight) -> Self {
         Self {
             scanned,
             effective: core::cmp::max(scanned, estimated),
@@ -458,7 +459,7 @@ impl DuenessTargets {
     ///
     /// Every judgment is then made at the same height, which is exactly the single-target behavior
     /// that preceded this type.
-    pub const fn at(target: BlockHeight) -> Self {
+    pub const fn at(target: TargetHeight) -> Self {
         Self {
             scanned: target,
             effective: target,
@@ -467,14 +468,14 @@ impl DuenessTargets {
 
     /// The target backed by CHAIN DATA (the wallet's fully-scanned frontier, plus one): the height
     /// every persisted verdict and every destructive judgment is made at.
-    pub const fn scanned(&self) -> BlockHeight {
+    pub const fn scanned(&self) -> TargetHeight {
         self.scanned
     }
 
     /// The target the SCHEDULE is served at (the estimated chain tip, plus one; never below
     /// [`scanned`](Self::scanned)): the height dueness is judged at, and the height a doomed
     /// broadcast is withheld from.
-    pub const fn effective(&self) -> BlockHeight {
+    pub const fn effective(&self) -> TargetHeight {
         self.effective
     }
 }
@@ -485,7 +486,7 @@ impl DuenessTargets {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Advance {
     step: AdvanceStep,
-    next: Option<(BlockHeight, StepKind)>,
+    next: Option<(TargetHeight, StepKind)>,
 }
 
 impl Advance {
@@ -512,11 +513,13 @@ impl Advance {
     /// in-flight transaction mining, a dependency the scan must observe) or user-driven (a
     /// signature, a replan, the sync a [`Reevaluate`](AdvanceStep::Reevaluate) asks for), or the
     /// migration is terminal. In particular, a step whose own execution decides what comes next
-    /// — a [`Rebuild`](AdvanceStep::Rebuild), whose fresh schedule is drawn at rebuild time; a
+    /// — a [`Build`](AdvanceStep::Build), which leaves its transactions signed or awaiting an
+    /// external signature depending on the signer; a [`Rebuild`](AdvanceStep::Rebuild), whose
+    /// fresh schedule is drawn at rebuild time; a
     /// [`Replan`](AdvanceStep::Replan) or [`Reevaluate`](AdvanceStep::Reevaluate), whose outcome
     /// supersedes or re-decides the plan — carries `None`, and the call that follows the
     /// execution reports the fresh outlook.
-    pub const fn next(&self) -> Option<(BlockHeight, StepKind)> {
+    pub const fn next(&self) -> Option<(TargetHeight, StepKind)> {
         self.next
     }
 }
@@ -554,7 +557,7 @@ impl Advance {
 ///    instead of the missed steps broadcasting as a cluster. A shifted transfer whose PROOF is
 ///    still to come also has its anchor boundary redrawn against the shifted schedule
 ///    ([`redraw_anchor_boundary`](crate::scheduling::redraw_anchor_boundary)): its stored
-///    boundary was in-distribution for the original broadcast height, and broadcasting it
+///    boundary was in-distribution for the original scheduled height, and broadcasting it
 ///    `delta` blocks late — with every deferred sibling late by the SAME `delta` — would carry
 ///    an anchor age no honest draw produces, a linkable fingerprint. (A `Proved` transfer's
 ///    proof pins its anchor, so its boundary is kept; a preparation draws none.) The anchor
@@ -585,6 +588,9 @@ impl Advance {
 /// state, persists it, and calls this again; until the state records the step's completion, the
 /// same step is offered again. The steps map onto the crate's operations as follows:
 ///
+/// - [`AdvanceStep::Build`]: for EACH named planned transaction, build and sign it —
+///   [`build_planned_transaction`] or its unsigned (external-signer) variant — then persist the
+///   state. Needs the account's SPEND AUTHORITY.
 /// - [`AdvanceStep::Prove`]: for EACH named transaction in order, install its deferred anchor
 ///   and witnesses — [`prove_transfer`] / [`prove_preparation`], chosen by the
 ///   [`kind`](crate::state::ProveTarget::kind) each batch entry carries — and hand the returned
@@ -603,8 +609,8 @@ impl Advance {
 ///   consumer's own chain view and recorded with [`MigrationState::mark_mined`], which is what
 ///   unblocks the transactions depending on it.
 /// - [`AdvanceStep::Rebuild`]: construct and sign a replacement for an expired transfer —
-///   [`rebuild_expired_transfer`] or its unsigned (external-signer) variant. The only step that
-///   needs the account's SPEND AUTHORITY.
+///   [`rebuild_expired_transfer`] or its unsigned (external-signer) variant. Needs the account's
+///   SPEND AUTHORITY.
 /// - [`AdvanceStep::Replan`]: the migration itself needs replacing — mark it superseded
 ///   ([`MigrationState::mark_superseded`]), persist, and re-plan the remaining balance through the
 ///   ordinary planning flow. Surfaced when the unsatisfiable share of planned transfer value
@@ -676,7 +682,7 @@ impl Advance {
 ///   none to two transactions sit between broadcast and mining), and it is the only check for
 ///   transactions the kernel will never name as a step;
 /// - per PROVED transaction, one PCZT parse and txid derivation
-///   ([`pczt_txid`](crate::pczt_txid::pczt_txid)) plus the same indexed lookup, catching a
+///   ([`pczt_txid`]) plus the same indexed lookup, catching a
 ///   broadcast the consumer failed to record. This is the sweep's only per-row cost that is not a
 ///   database query, and it is paid on a set that empties as transactions are broadcast. A store
 ///   that persists each transaction's derived id could answer from there instead; nothing here
@@ -723,10 +729,24 @@ impl Advance {
 /// dispatched it offers proving work in the same loop — so a wallet honoring the separation stops
 /// driving the migration after broadcasting and leaves the offered proving work to its next sync
 /// wake-up.
-///
-/// [`prove_transfer`]: crate::engine::prove_transfer
-/// [`prove_preparation`]: crate::engine::prove_preparation
-/// [`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer
+#[cfg_attr(
+    feature = "orchard",
+    doc = "",
+    doc = "[`pczt_txid`]: crate::pczt_txid::pczt_txid",
+    doc = "[`prove_preparation`]: crate::engine::prove_preparation",
+    doc = "[`prove_transfer`]: crate::engine::prove_transfer",
+    doc = "[`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer",
+    doc = "[`build_planned_transaction`]: crate::engine::build_planned_transaction"
+)]
+#[cfg_attr(
+    not(feature = "orchard"),
+    doc = "",
+    doc = "[`pczt_txid`]: crate",
+    doc = "[`prove_preparation`]: crate::engine",
+    doc = "[`prove_transfer`]: crate::engine",
+    doc = "[`rebuild_expired_transfer`]: crate::engine",
+    doc = "[`build_planned_transaction`]: crate::engine"
+)]
 pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
     store: &mut St,
     state: &mut MigrationState,
@@ -790,7 +810,9 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
             // A row that was never proved was never broadcast — it carries no proofs, so no node
             // would have accepted it — and cannot be on chain. Nothing to ask.
             MigrationTxState::Proved => {
-                if let Some(height) = store.mined_height(tx.txid())? {
+                if let Some(txid) = tx.txid()
+                    && let Some(height) = store.mined_height(txid)?
+                {
                     unrecorded.push((tx.id(), height));
                 }
                 // A `Proved` row has no other question: the anchor judgment applies to a
@@ -947,6 +969,10 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
         let candidates: Vec<MigrationTransferId> = match &step {
             AdvanceStep::Prove { transactions } => transactions.iter().map(|t| t.id()).collect(),
             AdvanceStep::Broadcast { id } | AdvanceStep::Rebuild { id } => vec![*id],
+            // A planned transaction caches no nullifier, so the oracle has nothing to observe;
+            // building it resolves each note it spends, and marks it when one was spent
+            // elsewhere. Nor is building ever overdue: it emits nothing a schedule spaces out.
+            AdvanceStep::Build { .. } => break step,
             // These name no transaction, so there is nothing to verify. `Reevaluate` is decided
             // above, by this function, and the kernel never returns it — but it is a step like
             // any other here, and matching it explicitly keeps that fact from resting on the
@@ -1027,10 +1053,10 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
                 let spacing = config.block_spacing();
                 if spacing.exceeds(
                     BlockHeight::from_u32(overdue_from),
-                    served,
+                    BlockHeight::from(served),
                     overdue_tolerance,
                 ) {
-                    state.shift_schedule(&spacing, BlockHeight::from_u32(scheduled), served, rng);
+                    state.shift_schedule(&spacing, TargetHeight::from(scheduled), served, rng);
                     dirty = true;
                     continue;
                 }
@@ -1118,7 +1144,8 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
 /// `set_aside` carried through so a candidate deferred as "not yet satisfiable" (chain-gated, not
 /// height-gated) cannot resurface as a schedulable outlook the drive loop just declined to
 /// serve. The steps whose execution DECIDES what comes next carry no outlook at all, per
-/// [`Advance::next`]: a `Rebuild` draws its transfer's fresh schedule at rebuild time, a
+/// [`Advance::next`]: a `Build` leaves its transactions signed or awaiting a signature depending on
+/// the signer, a `Rebuild` draws its transfer's fresh schedule at rebuild time, a
 /// `Replan` supersedes the plan, a `Reevaluate` re-decides it, and after `Complete` nothing
 /// follows. The clone is the cost of asking "and then?" without disturbing the state the caller
 /// holds; it is paid only when a step is actually surfaced, never per transaction.
@@ -1127,11 +1154,12 @@ fn upcoming_after(
     step: &AdvanceStep,
     targets: DuenessTargets,
     set_aside: &[MigrationTransferId],
-) -> Option<(BlockHeight, StepKind)> {
+) -> Option<(TargetHeight, StepKind)> {
     match step {
         AdvanceStep::Complete
         | AdvanceStep::Replan
         | AdvanceStep::Reevaluate
+        | AdvanceStep::Build { .. }
         | AdvanceStep::Rebuild { .. } => None,
         AdvanceStep::Waiting => state.upcoming_step(targets, set_aside),
         AdvanceStep::Prove { transactions } => {
@@ -1216,12 +1244,13 @@ fn broaden_after_discovery<St: PoolMigrationRead>(
 #[cfg(test)]
 mod advance_tests {
     use super::*;
+    use crate::pools::crossing::OrchardToIronwood;
     use alloc::collections::BTreeMap;
     use core::cell::Cell;
     use zcash_protocol::{TxId, value::Zatoshis};
 
     use crate::denomination::DenominationPlan;
-    use crate::engine::{MigrationStatus, MigrationTransaction, MigrationTxKind};
+    use crate::engine::{BuiltTransaction, MigrationStatus, MigrationTransaction, MigrationTxKind};
     use crate::preparation::PreparationPlan;
     use crate::state::ProveTarget;
 
@@ -1272,6 +1301,8 @@ mod advance_tests {
 
     impl PoolMigrationRead for TestStore {
         type Error = core::convert::Infallible;
+
+        type Crossing = OrchardToIronwood;
 
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(self.stored.clone())
@@ -1343,17 +1374,21 @@ mod advance_tests {
         MigrationTransaction {
             id: MigrationTransferId(id),
             kind,
-            pczt: Vec::new(),
+            built: state.is_built().then(|| BuiltTransaction {
+                pczt: Vec::new(),
+                txid,
+                minted_outputs: Vec::new(),
+            }),
             depends_on: Vec::new(),
-            scheduled_height: BlockHeight::from_u32(0),
+            scheduled_height: TargetHeight::from(0),
             expiry_height: BlockHeight::from_u32(0),
             anchor_boundary: None,
-            txid,
             state,
             lock_owner: None,
             unsatisfiable: None,
             spend_nullifiers: Vec::new(),
             broadcast_failure_at: None,
+            orchard_change: None,
         }
     }
 
@@ -1388,7 +1423,7 @@ mod advance_tests {
         }
     }
 
-    /// A transfer with the given anchor boundary and scheduled broadcast height, in the given
+    /// A transfer with the given anchor boundary and scheduled height, in the given
     /// lifecycle state (never expiring, like `tx`).
     fn scheduled_transfer(
         id: u32,
@@ -1399,7 +1434,7 @@ mod advance_tests {
     ) -> MigrationTransaction {
         let mut t = tx(id, transfer(crossing), state);
         t.anchor_boundary = Some(BlockHeight::from_u32(anchor));
-        t.scheduled_height = BlockHeight::from_u32(broadcast);
+        t.scheduled_height = TargetHeight::from(broadcast);
         t
     }
 
@@ -1492,6 +1527,8 @@ mod advance_tests {
     impl PoolMigrationRead for FailingStore {
         type Error = StoreFailed;
 
+        type Crossing = OrchardToIronwood;
+
         fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
             Ok(self.stored.clone())
         }
@@ -1583,7 +1620,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1648,7 +1685,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1699,7 +1736,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1738,7 +1775,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1773,7 +1810,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1803,7 +1840,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut waiting,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1855,7 +1892,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1919,7 +1956,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -1978,7 +2015,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -2016,7 +2053,7 @@ mod advance_tests {
         advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -2058,7 +2095,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -2107,7 +2144,7 @@ mod advance_tests {
                 // A second preparation layer, not yet due, so not itself actionable.
                 {
                     let mut t = tx(2, prep(1, 0), MigrationTxState::Signed);
-                    t.scheduled_height = BlockHeight::from_u32(90_000);
+                    t.scheduled_height = TargetHeight::from(90_000);
                     t
                 },
                 behind_unmined_dep,
@@ -2127,7 +2164,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1601)),
+            DuenessTargets::at(TargetHeight::from(1601)),
             &config(),
             &mut rng(),
         )
@@ -2181,7 +2218,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1601)),
+                DuenessTargets::at(TargetHeight::from(1601)),
                 &config(),
                 &mut rng()
             ),
@@ -2212,7 +2249,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1601)),
+                DuenessTargets::at(TargetHeight::from(1601)),
                 &config(),
                 &mut rng()
             ),
@@ -2257,7 +2294,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1601)),
+                DuenessTargets::at(TargetHeight::from(1601)),
                 &config(),
                 &mut rng()
             )
@@ -2282,7 +2319,7 @@ mod advance_tests {
             "testimony never marks",
         );
         assert_eq!(
-            state.transaction_statuses(DuenessTargets::at(BlockHeight::from_u32(1601)))[1]
+            state.transaction_statuses(DuenessTargets::at(TargetHeight::from(1601)))[1]
                 .blocked_on(),
             Some(crate::state::Blocker::AwaitingReevaluation),
         );
@@ -2295,7 +2332,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1701)),
+                DuenessTargets::at(TargetHeight::from(1701)),
                 &config(),
                 &mut rng()
             )
@@ -2327,7 +2364,7 @@ mod advance_tests {
     fn advance_adjudicates_a_reported_broadcast_into_marks_and_a_replan() {
         let mut prep_layer_1 = tx(1, prep(1, 0), MigrationTxState::Proved);
         prep_layer_1.depends_on = vec![MigrationTransferId(0)];
-        prep_layer_1.scheduled_height = BlockHeight::from_u32(1500);
+        prep_layer_1.scheduled_height = TargetHeight::from(1500);
         let mut first = scheduled_transfer(2, 0, 1440, 90_000, MigrationTxState::Signed);
         first.depends_on = vec![MigrationTransferId(1)];
         let mut second = scheduled_transfer(3, 1, 1440, 90_000, MigrationTxState::Signed);
@@ -2346,7 +2383,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1701)),
+                DuenessTargets::at(TargetHeight::from(1701)),
                 &config(),
                 &mut rng()
             )
@@ -2407,7 +2444,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1601)),
+                DuenessTargets::at(TargetHeight::from(1601)),
                 &config(),
                 &mut rng()
             )
@@ -2462,7 +2499,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1601)),
+                DuenessTargets::at(TargetHeight::from(1601)),
                 &config(),
                 &mut rng()
             )
@@ -2517,7 +2554,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1601)),
+                DuenessTargets::at(TargetHeight::from(1601)),
                 &config(),
                 &mut rng()
             )
@@ -2574,7 +2611,7 @@ mod advance_tests {
         // by the estimate — within the overdue-shift tolerance, so the schedule holds — and
         // neither is due by the scan, and the first one's expiry lies in the doomed window
         // `1501 <= 1695 < 1701`.
-        let targets = DuenessTargets::new(BlockHeight::from_u32(1501), BlockHeight::from_u32(1701));
+        let targets = DuenessTargets::new(TargetHeight::from(1501), TargetHeight::from(1701));
 
         assert_eq!(
             advance_migration(&mut store, &mut state, targets, &config(), &mut rng())
@@ -2604,7 +2641,7 @@ mod advance_tests {
             advance_migration(
                 &mut store,
                 &mut state,
-                DuenessTargets::at(BlockHeight::from_u32(1691)),
+                DuenessTargets::at(TargetHeight::from(1691)),
                 &config(),
                 &mut rng(),
             )
@@ -2642,7 +2679,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::new(BlockHeight::from_u32(1_011), BlockHeight::from_u32(2_001)),
+            DuenessTargets::new(TargetHeight::from(1_011), TargetHeight::from(2_001)),
             &config(),
             &mut rng(),
         )
@@ -2733,7 +2770,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1_000 + tolerance)),
+            DuenessTargets::at(TargetHeight::from(1_000 + tolerance)),
             &config(),
             &mut rng(),
         )
@@ -2759,7 +2796,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1_000 + tolerance + 1)),
+            DuenessTargets::at(TargetHeight::from(1_000 + tolerance + 1)),
             &config(),
             &mut rng(),
         )
@@ -2812,7 +2849,7 @@ mod advance_tests {
         advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1_000 + tolerance)),
+            DuenessTargets::at(TargetHeight::from(1_000 + tolerance)),
             &nu7_config,
             &mut rng(),
         )
@@ -2826,7 +2863,7 @@ mod advance_tests {
         advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(1_000 + tolerance + 1)),
+            DuenessTargets::at(TargetHeight::from(1_000 + tolerance + 1)),
             &nu7_config,
             &mut rng(),
         )
@@ -2885,7 +2922,7 @@ mod advance_tests {
         let step = advance_migration(
             &mut store,
             &mut state,
-            DuenessTargets::at(BlockHeight::from_u32(2_001)),
+            DuenessTargets::at(TargetHeight::from(2_001)),
             &config(),
             &mut rng(),
         )
@@ -2912,10 +2949,10 @@ mod advance_tests {
     #[test]
     fn outlook_after_a_prove_is_the_broadcast_that_follows() {
         let mut prep_tx = tx(1, prep(0, 0), MigrationTxState::Signed);
-        prep_tx.scheduled_height = BlockHeight::from_u32(1_000);
+        prep_tx.scheduled_height = TargetHeight::from(1_000);
         let mut state = state_with_crossings(&[100_000_000], vec![prep_tx]);
         let mut store = TestStore::new(1_000, []);
-        let targets = DuenessTargets::at(BlockHeight::from_u32(1_001));
+        let targets = DuenessTargets::at(TargetHeight::from(1_001));
 
         let advance = advance_migration(&mut store, &mut state, targets, &config(), &mut rng())
             .expect("the store never fails");
@@ -2926,7 +2963,7 @@ mod advance_tests {
         );
         assert_eq!(
             advance.next(),
-            Some((BlockHeight::from_u32(1_000), StepKind::Broadcast)),
+            Some((TargetHeight::from(1_000), StepKind::Broadcast)),
             "once proved, its broadcast is servable at its own (already-due) schedule"
         );
 
@@ -2946,7 +2983,7 @@ mod advance_tests {
         );
         assert_eq!(
             advance.next(),
-            Some((BlockHeight::from_u32(1_200), StepKind::Broadcast)),
+            Some((TargetHeight::from(1_200), StepKind::Broadcast)),
             "the proof leaves nothing until the transfer's own broadcast window"
         );
     }
@@ -2968,14 +3005,14 @@ mod advance_tests {
             ],
         );
         let mut store = TestStore::new(1_000, []);
-        let targets = DuenessTargets::at(BlockHeight::from_u32(1_001));
+        let targets = DuenessTargets::at(TargetHeight::from(1_001));
 
         let advance = advance_migration(&mut store, &mut state, targets, &config(), &mut rng())
             .expect("the store never fails");
         assert_eq!(advance.step(), &AdvanceStep::Waiting);
         assert_eq!(
             advance.next(),
-            Some((BlockHeight::from_u32(1_200), StepKind::Broadcast)),
+            Some((TargetHeight::from(1_200), StepKind::Broadcast)),
             "the earliest floor wins: the broadcast window, not the later prove"
         );
 
@@ -2999,7 +3036,7 @@ mod advance_tests {
         );
         assert_eq!(
             advance.next(),
-            Some((BlockHeight::from_u32(1_000), StepKind::Broadcast)),
+            Some((TargetHeight::from(1_000), StepKind::Broadcast)),
             "the other due broadcast follows in the same session (its floor is already reached)"
         );
     }
@@ -3030,7 +3067,7 @@ mod advance_tests {
                 },
             )],
         );
-        let targets = DuenessTargets::at(BlockHeight::from_u32(1_001));
+        let targets = DuenessTargets::at(TargetHeight::from(1_001));
         let advance = advance_migration(&mut store, &mut state, targets, &config(), &mut rng())
             .expect("the store never fails");
         assert_eq!(advance.step(), &AdvanceStep::Waiting);
@@ -3102,7 +3139,7 @@ mod advance_tests {
                 },
             )],
         );
-        let targets = DuenessTargets::at(BlockHeight::from_u32(1_001));
+        let targets = DuenessTargets::at(TargetHeight::from(1_001));
 
         let advance = advance_migration(&mut store, &mut state, targets, &config(), &mut rng())
             .expect("the store never fails");
@@ -3121,7 +3158,7 @@ mod advance_tests {
         assert_eq!(store.replaced.get(), 0, "a deferral records nothing");
         assert_eq!(
             advance.next(),
-            Some((BlockHeight::from_u32(1_500), StepKind::Broadcast)),
+            Some((TargetHeight::from(1_500), StepKind::Broadcast)),
             "the outlook assumes the survivor proved and skips the set-aside member"
         );
     }

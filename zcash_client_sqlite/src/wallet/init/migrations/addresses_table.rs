@@ -5,7 +5,7 @@ use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
 
 use zcash_keys::{
-    address::{Address, UnifiedAddress},
+    address::{Address, TransparentReceiver, UnifiedAddress},
     encoding::AddressCodec,
     keys::{ReceiverRequirement::*, UnifiedAddressRequest, UnifiedFullViewingKey},
 };
@@ -15,7 +15,7 @@ use zip32::{AccountId, DiversifierIndex};
 use crate::{UA_TRANSPARENT, wallet::init::WalletMigrationError};
 
 #[cfg(feature = "transparent-inputs")]
-use ::transparent::keys::IncomingViewingKey;
+use zcash_keys::keys::transparent::IncomingViewingKey;
 
 use super::ufvk_support;
 
@@ -210,7 +210,7 @@ fn insert_address<P: consensus::Parameters>(
         ":account": u32::from(account),
         ":diversifier_index_be": &di_be[..],
         ":address": &address.encode(params),
-        ":cached_transparent_receiver_address": &address.transparent().map(|r| r.encode(params)),
+        ":cached_transparent_receiver_address": &address.transparent().and_then(TransparentReceiver::legacy).map(|r| r.encode(params)),
     ])?;
 
     Ok(())

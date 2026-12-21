@@ -75,8 +75,10 @@ impl OrchardRedactor<'_> {
 
     /// Removes the bundle anchor.
     ///
-    /// Parsed roles require the real anchor, so a receiver must restore it before
-    /// parsing this bundle.
+    /// For a V5 transaction, every role that parses a bundle with actions needs the
+    /// anchor, so a receiver must restore it first. For a V6 or V7 transaction, only
+    /// the Prover and the Transaction Extractor need it, and an Updater can restore it
+    /// with `Updater::set_orchard_anchor` or `Updater::set_ironwood_anchor`.
     pub fn clear_anchor(&mut self) {
         self.0.anchor = None;
     }
@@ -240,6 +242,9 @@ impl ActionRedactor<'_> {
     }
 
     /// Removes the output's recipient.
+    ///
+    /// The Signer refuses an output that has a `user_address` but no recipient. Remove the
+    /// `user_address` as well, with [`Self::clear_output_user_address`].
     pub fn clear_output_recipient(&mut self) {
         self.redact(|action| {
             action.output.recipient = None;
@@ -247,6 +252,9 @@ impl ActionRedactor<'_> {
     }
 
     /// Removes the output's value.
+    ///
+    /// The Signer refuses an output that has a `user_address` but no value. Remove the
+    /// `user_address` as well, with [`Self::clear_output_user_address`].
     pub fn clear_output_value(&mut self) {
         self.redact(|action| {
             action.output.value = None;
@@ -254,6 +262,9 @@ impl ActionRedactor<'_> {
     }
 
     /// Removes the seed randomness for the note being created.
+    ///
+    /// The Signer refuses an output that has a `user_address` but no `rseed`. Remove the
+    /// `user_address` as well, with [`Self::clear_output_user_address`].
     pub fn clear_output_rseed(&mut self) {
         self.redact(|action| {
             action.output.rseed = None;

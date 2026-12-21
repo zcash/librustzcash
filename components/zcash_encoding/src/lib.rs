@@ -2,6 +2,23 @@
 //!
 //! `zcash_encoding` is a library that provides common encoding and decoding operations
 //! for stable binary encodings used throughout the Zcash ecosystem.
+//!
+//! ## Scope
+//!
+//! This crate provides functions that read and write encodings common to several Zcash
+//! formats:
+//!
+//! - [`CompactSize`] integers;
+//! - sequences with a [`CompactSize`] length prefix ([`Vector`]);
+//! - sequences without a length prefix ([`Array`]);
+//! - optional values ([`Optional`]);
+//! - 32-byte values as byte-reversed hex ([`ReverseHex`]).
+//!
+//! This crate does not provide the encoding of any Zcash type, such as a transaction or a
+//! note commitment tree. Other crates build those encodings from the functions in this
+//! crate.
+//!
+//! This crate depends on no other crate in this workspace, and is `no_std`.
 
 #![no_std]
 // Catch documentation errors caused by code changes.
@@ -22,8 +39,17 @@ use nonempty::NonEmpty;
 #[cfg(feature = "test-dependencies")]
 pub mod testing;
 
+#[cfg(test)]
+mod byte_vector_tests;
+
 /// The maximum allowed value representable as a `[CompactSize]`
 pub const MAX_COMPACT_SIZE: u32 = 0x02000000;
+
+/// The largest number of bytes that [`Vector::read_bytes`] requests from its reader at once.
+///
+/// This bounds the memory allocated ahead of the bytes actually read, because the
+/// declared length of a vector comes from untrusted input.
+const BYTE_VECTOR_READ_CHUNK_LEN: usize = 4096;
 
 /// Namespace for functions for compact encoding of integers.
 ///
@@ -171,6 +197,26 @@ impl Vector {
         Self::read_collected(reader, func)
     }
 
+    /// Reads a byte vector encoded as a [`CompactSize`] length followed by that many bytes.
+    ///
+    /// The allocation grows with the bytes actually read rather than the declared length, allowing
+    /// for spare capacity from amortized growth and a fixed-size read-ahead chunk.
+    ///
+    /// Returns an error if the length is non-canonical, exceeds [`MAX_COMPACT_SIZE`], or cannot
+    /// fit in a `usize`, or if the reader fails. A truncated prefix or payload returns
+    /// [`io::ErrorKind::UnexpectedEof`]. Interrupted reads are retried.
+    pub fn read_bytes<R: Read>(mut reader: R) -> io::Result<Vec<u8>> {
+        let count: usize = CompactSize::read_t(&mut reader)?;
+        let mut bytes = Vec::with_capacity(count.min(BYTE_VECTOR_READ_CHUNK_LEN));
+        while bytes.len() < count {
+            let filled = bytes.len();
+            let chunk_len = (count - filled).min(BYTE_VECTOR_READ_CHUNK_LEN);
+            bytes.resize(filled + chunk_len, 0);
+            reader.read_exact(&mut bytes[filled..])?;
+        }
+        Ok(bytes)
+    }
+
     /// Reads a CompactSize-prefixed series of elements into a collection, assuming the encoding
     /// written by [`Vector::write`], using the provided function to decode each element.
     pub fn read_collected<R: Read, E, F, O: FromIterator<E>>(reader: R, func: F) -> io::Result<O>
@@ -230,6 +276,16 @@ impl Vector {
     {
         CompactSize::write(&mut writer, items.len())?;
         items.try_for_each(|e| func(&mut writer, e))
+    }
+
+    /// Writes a byte vector as a [`CompactSize`] length followed by the bytes.
+    ///
+    /// Returns an error without writing anything if the length exceeds
+    /// [`MAX_COMPACT_SIZE`]. Returns the writer's error if the writer fails; the bytes
+    /// written before the failure are unspecified.
+    pub fn write_bytes<W: Write>(mut writer: W, bytes: &[u8]) -> io::Result<()> {
+        CompactSize::write(&mut writer, bytes.len())?;
+        writer.write_all(bytes)
     }
 
     /// Returns the serialized size of a vector of `u8` as written by `[Vector::write]`.
@@ -350,25 +406,76 @@ impl ReverseHex {
     }
 
     /// Decodes a reversed-hex string into a byte array by decoding the hex and
-    /// reversing the order of the bytes.
+    /// reversing the order of the bytes. Upper- and lower-case digits are both accepted.
     ///
-    /// Returns `None` if the hex decoding fails or if the output is the wrong
-    /// size.
-    pub fn decode(hex_str: &str) -> Option<[u8; 32]> {
+    /// # Errors
+    ///
+    /// - [`ReverseHexError::InvalidLength`] if the input is not exactly 64 bytes long.
+    /// - [`ReverseHexError::InvalidCharacter`] if the input contains a character that is
+    ///   not a hexadecimal digit.
+    pub fn decode(hex_str: &str) -> Result<[u8; 32], ReverseHexError> {
         let mut bytes = [0; 32];
-        let res = hex::decode_to_slice(hex_str, &mut bytes);
-        if res.is_err() {
-            return None;
+        if hex_str.len() != bytes.len() * HEX_DIGITS_PER_BYTE {
+            return Err(ReverseHexError::InvalidLength(hex_str.len()));
         }
+        hex::decode_to_slice(hex_str, &mut bytes).map_err(|e| match e {
+            hex::FromHexError::InvalidHexCharacter { c, index } => {
+                ReverseHexError::InvalidCharacter {
+                    character: c,
+                    index,
+                }
+            }
+            // The length was checked above, so `decode_to_slice` reports only invalid
+            // characters; map any other error to a length error rather than panicking.
+            hex::FromHexError::OddLength | hex::FromHexError::InvalidStringLength => {
+                ReverseHexError::InvalidLength(hex_str.len())
+            }
+        })?;
 
         bytes.reverse();
-        Some(bytes)
+        Ok(bytes)
     }
 }
+
+/// The number of hexadecimal digits that encode one byte.
+const HEX_DIGITS_PER_BYTE: usize = 2;
+
+/// Errors that can occur when decoding a [`ReverseHex`] string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReverseHexError {
+    /// The input is not exactly 64 bytes long. Carries the length of the input in bytes.
+    InvalidLength(usize),
+    /// The input contains a character that is not a hexadecimal digit.
+    InvalidCharacter {
+        /// The offending character.
+        character: char,
+        /// The byte offset of the offending character in the input.
+        index: usize,
+    },
+}
+
+impl core::fmt::Display for ReverseHexError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ReverseHexError::InvalidLength(len) => write!(
+                f,
+                "Expected 64 hexadecimal digits, but the input is {len} bytes long."
+            ),
+            ReverseHexError::InvalidCharacter { character, index } => write!(
+                f,
+                "Invalid hexadecimal character {character:?} at byte offset {index}."
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ReverseHexError {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::String;
     use core::fmt::Debug;
     use proptest::prelude::*;
 
@@ -377,8 +484,38 @@ mod tests {
         fn reverse_hex_roundtrip(bytes in prop::array::uniform32(any::<u8>())) {
             let encoded = ReverseHex::encode(&bytes);
             let decoded = ReverseHex::decode(&encoded);
-            prop_assert_eq!(decoded, Some(bytes));
+            prop_assert_eq!(decoded, Ok(bytes));
         }
+    }
+
+    #[test]
+    fn reverse_hex_decode() {
+        let ascending: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let ascending_hex = "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100";
+        assert_eq!(ReverseHex::decode(ascending_hex), Ok(ascending));
+        assert_eq!(
+            ReverseHex::decode(&ascending_hex.to_uppercase()),
+            Ok(ascending)
+        );
+
+        assert_eq!(
+            ReverseHex::decode(&ascending_hex[1..]),
+            Err(ReverseHexError::InvalidLength(63))
+        );
+        assert_eq!(
+            ReverseHex::decode(""),
+            Err(ReverseHexError::InvalidLength(0))
+        );
+
+        let mut corrupted = String::from(ascending_hex);
+        corrupted.replace_range(17..18, "g");
+        assert_eq!(
+            ReverseHex::decode(&corrupted),
+            Err(ReverseHexError::InvalidCharacter {
+                character: 'g',
+                index: 17
+            })
+        );
     }
 
     #[test]
