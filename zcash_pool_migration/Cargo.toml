@@ -31,6 +31,7 @@ proptest = { workspace = true, optional = true }
 
 # Enabled by the `orchard` feature.
 orchard = { workspace = true, optional = true }
+sapling = { workspace = true, optional = true }
 zip32 = { workspace = true, optional = true }
 pczt = { workspace = true, optional = true, features = [
     "io-finalizer",
@@ -39,9 +40,6 @@ pczt = { workspace = true, optional = true, features = [
     "signer",
     "zcp-builder",
 ] }
-
-# Enabled by the `sapling` feature.
-sapling = { workspace = true, optional = true }
 
 # Enabled by the `orchard` feature: `MigrationCrypto` hands the engine the account's unified full
 # viewing key, from which the crossing takes its key in each pool.
@@ -85,15 +83,15 @@ zcash_pool_migration_memory = { path = "../zcash_pool_migration_memory" }
 [features]
 ## Builds the pure PCZT transaction builder (the `build` module), which turns a note-split plan and
 ## the cryptographic ingredients a wallet supplies into an unproven migration PCZT. Requires the
-## Orchard pool; pulls in `orchard` and `pczt`. The caller supplies the RNG, so no `rand` dependency
-## is added.
-orchard = ["dep:orchard", "dep:pczt", "dep:zip32", "dep:zcash_keys"]
-## Adds the Sapling pool as the source of a migration. Implies `orchard`, because the destination
-## of a migration is the Ironwood pool, which uses Orchard keys.
-sapling = [
-    "orchard",
+## Orchard pool; pulls in `orchard`, `sapling-crypto` and `pczt`. The caller supplies the RNG, so no
+## `rand` dependency is added.
+orchard = [
     "dep:incrementalmerkletree",
+    "dep:orchard",
+    "dep:pczt",
     "dep:sapling",
+    "dep:zcash_keys",
+    "dep:zip32",
     "pczt/sapling",
     "zcash_keys/sapling",
 ]

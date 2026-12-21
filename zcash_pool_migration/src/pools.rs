@@ -11,7 +11,7 @@ pub mod crossing;
 pub(crate) mod late_bound;
 #[cfg(feature = "orchard")]
 pub mod orchard_family;
-#[cfg(feature = "sapling")]
+#[cfg(feature = "orchard")]
 pub mod sapling;
 pub mod shape;
 
