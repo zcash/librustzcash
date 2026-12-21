@@ -68,7 +68,7 @@ use zcash_pool_migration::engine::{
     self, MigrationState, MigrationStatus, MigrationTransferId, MigrationTxKind, MigrationTxState,
     PoolMigrationRead, PoolMigrationWrite,
 };
-use zcash_pool_migration::pools::crossing::OrchardToIronwood;
+use zcash_pool_migration::pools::{binding::BindingTime, crossing::OrchardToIronwood};
 use zcash_pool_migration::satisfiability::{
     self, AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold,
 };
@@ -2726,7 +2726,8 @@ fn a_settled_reorg_below_a_broadcast_crossings_anchor_marks_it() {
     // back with it (nothing to roll back yet: the crossing is in flight and unmarked).
     let fork = note_height - 1;
     run.st.truncate_to_height(fork);
-    committed.state.truncate_to_height(fork);
+    let released = committed.state.truncate_to_height(fork, BindingTime::Plan);
+    assert_eq!(released, vec![]);
     run.persist(&committed.state);
 
     // Rebuild the chain past the boundary, and then past it by the settle depth: only then is the
@@ -2789,7 +2790,10 @@ fn a_settled_reorg_below_a_broadcast_crossings_anchor_marks_it() {
 
     // And it is exactly as revocable as the chain it rests on: a rewind below the mark's stamp
     // clears it, because the state that displaced the anchor no longer exists either.
-    committed.state.truncate_to_height(as_of_height - 1);
+    let released = committed
+        .state
+        .truncate_to_height(as_of_height - 1, BindingTime::Plan);
+    assert_eq!(released, vec![]);
     assert!(
         committed
             .state

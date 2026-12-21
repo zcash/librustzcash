@@ -711,6 +711,24 @@ pub struct MigrationTransaction {
 }
 
 impl MigrationTransaction {
+    /// Return this transaction to [`Planned`](MigrationTxState::Planned), discarding everything
+    /// its build, signature and proof added, and yield the owner of the note locks it held. The
+    /// plan's part (its dependencies, heights and anchor boundary) and any unsatisfiability mark
+    /// are kept.
+    ///
+    /// This changes the state in memory only. The caller persists the migration, and releases the
+    /// locks of the returned owner in the same database transaction.
+    pub(crate) fn discard_build(&mut self) -> Option<MigrationLockOwner> {
+        self.built = None;
+        self.state = MigrationTxState::Planned;
+        self.spend_nullifiers = Vec::new();
+        self.orchard_change = None;
+        self.broadcast_failure_at = None;
+        self.lock_owner.take()
+    }
+}
+
+impl MigrationTransaction {
     /// The standing unsatisfiability mark: the height of the chain state the observation rests on
     /// paired with what was observed, or `None` while this transaction is not determined
     /// unsatisfiable. [`unsatisfiable_at`](Self::unsatisfiable_at) and
@@ -1216,15 +1234,45 @@ struct PlannedNote {
 ///
 /// Transaction ids follow the plan's order: the preparation transactions layer by layer, then one
 /// transfer per funding note.
-struct NoteAssignment {
+pub(crate) struct NoteAssignment {
     minted: Vec<PlannedNote>,
     prep_feeders: Vec<Vec<Option<MintedOrdinal>>>,
     transfer_funding: Vec<Option<MintedOrdinal>>,
 }
 
+impl NoteAssignment {
+    /// The transactions that mint the notes the transaction `id` of kind `kind` spends. Empty for
+    /// one that spends only wallet notes, even if it waits on an earlier preparation layer.
+    pub(crate) fn producers(
+        &self,
+        id: MigrationTransferId,
+        kind: MigrationTxKind,
+    ) -> Vec<MigrationTransferId> {
+        let spent: &[Option<MintedOrdinal>] = match kind {
+            // A preparation transaction's id is its index into the feeder lists.
+            MigrationTxKind::Preparation { .. } => usize::try_from(u32::from(id))
+                .ok()
+                .and_then(|row| self.prep_feeders.get(row))
+                .map_or(&[], Vec::as_slice),
+            MigrationTxKind::Transfer { crossing } => self
+                .transfer_funding
+                .get(crossing)
+                .map_or(&[], core::slice::from_ref),
+        };
+        spent
+            .iter()
+            .flatten()
+            .filter_map(|ordinal| self.minted.get(ordinal.0)?.producer)
+            .collect()
+    }
+}
+
 /// The note assignment of a migration whose preparation phase is `preparation` and whose crossings
 /// spend `funding_notes`; see [`NoteAssignment`].
-fn assign_notes(preparation: &PreparationPlan, funding_notes: &[Zatoshis]) -> NoteAssignment {
+pub(crate) fn assign_notes(
+    preparation: &PreparationPlan,
+    funding_notes: &[Zatoshis],
+) -> NoteAssignment {
     // The notes the preparation phase mints, in the order the commit pushes them, so an ordinal
     // into this sequence names the same note in the commit's own sequence.
     let mut minted: Vec<PlannedNote> = Vec::new();
@@ -7420,10 +7468,7 @@ mod commit_tests {
         /// a deferred producer's minted notes and a direct note share the minted pool.
         #[test]
         fn a_late_bound_fanout_defers_exactly_the_spends_of_minted_notes(
-            crossings in proptest::collection::vec(
-                prop_oneof![Just(COIN), Just(2 * COIN), Just(5 * COIN)],
-                1..=MAX_FANOUT_CROSSINGS,
-            ),
+            crossings in arb_fanout_crossings(),
             direct in any::<bool>(),
             seed in 0u64..1_000,
         ) {
@@ -7431,6 +7476,14 @@ mod commit_tests {
             let (late_backend, _) = fanout_setup(seed, &crossings, direct);
             check_late_bound_commit(seed, orchard_backend, late_backend, &plan)?;
         }
+    }
+
+    /// The crossing values of a fan-out of up to [`MAX_FANOUT_CROSSINGS`] crossings.
+    fn arb_fanout_crossings() -> impl Strategy<Value = Vec<u64>> {
+        proptest::collection::vec(
+            prop_oneof![Just(COIN), Just(2 * COIN), Just(5 * COIN)],
+            1..=MAX_FANOUT_CROSSINGS,
+        )
     }
 
     /// Build, in process along [`LateBoundCrossing`], the planned transaction `id` of `state`.
@@ -7468,8 +7521,8 @@ mod commit_tests {
         }
     }
 
-    /// Mark every built, unmined transaction of `state` mined, persist it through `backend` as a
-    /// driver does, and return the ids mined.
+    /// Mark every built, unmined transaction of `state` mined in the next block, persist it through
+    /// `backend` as a driver does, and return the ids mined.
     fn mine_built(
         backend: &mut LateBoundMock,
         state: &mut MigrationState,
@@ -7480,7 +7533,9 @@ mod commit_tests {
             .filter(|t| t.state.is_built() && t.state.mined_height().is_none())
             .map(|t| t.id)
             .collect();
-        let height = backend.0.tip;
+        let height = backend.0.tip + 1;
+        backend.0.tip = height;
+        backend.0.scanned = Some(height);
         for id in &ids {
             state.mark_mined(*id, height);
         }
@@ -7769,6 +7824,177 @@ mod commit_tests {
         assert_eq!(state, exp_state);
     }
 
+    /// A late-bound migration before and after its `transfers` are built, for the tests that roll
+    /// back the preparation that mints their notes, mined at `mined_at`.
+    struct BuiltLateBound {
+        backend: LateBoundMock,
+        planned_state: MigrationState,
+        built_state: MigrationState,
+        transfers: Vec<MigrationTransferId>,
+        mined_at: BlockHeight,
+    }
+
+    fn built_late_bound_setup(seed: u64) -> BuiltLateBound {
+        let (backend, planned_state, transfers) = mined_single_note_setup(seed);
+        let mut built_state = planned_state.clone();
+        for id in &transfers {
+            let outcome = build_late_bound(&backend, &mut built_state, *id, seed);
+            assert!(matches!(outcome, Ok(BuildOutcome::Built(_))));
+        }
+        let mined_at = backend.0.tip;
+        BuiltLateBound {
+            backend,
+            planned_state,
+            built_state,
+            transfers,
+            mined_at,
+        }
+    }
+
+    impl MigrationState {
+        /// This migration with its transaction `id` in lifecycle state `tx_state`, holding note
+        /// locks as `owner`.
+        fn with_locked_transaction(
+            &self,
+            id: MigrationTransferId,
+            tx_state: MigrationTxState,
+            owner: MigrationLockOwner,
+        ) -> MigrationState {
+            let mut state = self.clone();
+            let tx = state
+                .transactions
+                .iter_mut()
+                .find(|tx| tx.id == id)
+                .expect("the transaction exists");
+            tx.state = tx_state;
+            tx.lock_owner = Some(owner);
+            state
+        }
+
+        /// The transactions that mint the notes `tx` spends, read from the plan's own coordinates,
+        /// so that a test can compare them with what the engine derives.
+        fn plan_producers(&self, tx: &MigrationTransaction) -> Vec<MigrationTransferId> {
+            let MigrationTxKind::Preparation { layer, index } = tx.kind else {
+                return tx.depends_on.clone();
+            };
+            self.preparation.layers()[layer][index]
+                .inputs()
+                .iter()
+                .filter_map(|input| match input {
+                    PrepInput::Prior {
+                        layer, transaction, ..
+                    } => {
+                        let kind = MigrationTxKind::Preparation {
+                            layer: *layer,
+                            index: *transaction,
+                        };
+                        self.transactions.iter().find(|t| t.kind == kind)
+                    }
+                    PrepInput::Wallet { .. } => None,
+                })
+                .map(|t| t.id)
+                .collect()
+        }
+    }
+
+    /// The lifecycle states of a transaction that is built and not yet sent.
+    const UNSENT_STATES: [MigrationTxState; 3] = [
+        MigrationTxState::AwaitingSignature,
+        MigrationTxState::Signed,
+        MigrationTxState::Proved,
+    ];
+
+    /// The owner of the note locks in the rollback tests.
+    const LOCK_OWNER: MigrationLockOwner = MigrationLockOwner::from_bytes([7; 32]);
+
+    /// Rolling back the transaction that minted a late-bound transfer's note voids the transfer's
+    /// signature: an unsent transfer is exactly as commit left it, and its locks are handed back.
+    #[test]
+    fn rolling_back_a_producer_returns_unsent_transfers_to_planned() {
+        let setup = built_late_bound_setup(31);
+        let id = setup.transfers[0];
+        let exp_transfer = setup.planned_state.transaction(id);
+
+        for tx_state in UNSENT_STATES {
+            let mut state = setup
+                .built_state
+                .with_locked_transaction(id, tx_state, LOCK_OWNER);
+
+            let released = state.truncate_to_height(setup.mined_at - 1, BindingTime::InputsMined);
+
+            assert_eq!(released, vec![LOCK_OWNER]);
+            assert_eq!(state.transaction(id), exp_transfer);
+        }
+    }
+
+    /// A submitted transfer stays in flight under its txid when its producer is rolled back,
+    /// because the network may still mine it.
+    #[test]
+    fn rolling_back_a_producer_keeps_submitted_transfers_in_flight() {
+        let setup = built_late_bound_setup(31);
+        let id = setup.transfers[0];
+        let built = setup.built_state.transaction(id).expect("it exists");
+        let txid = built.txid().expect("it is built");
+        let height = setup.mined_at;
+        let exp_state = MigrationTxState::Broadcast { txid };
+
+        for tx_state in [exp_state, MigrationTxState::Mined { txid, height }] {
+            let mut state = setup
+                .built_state
+                .with_locked_transaction(id, tx_state, LOCK_OWNER);
+
+            let released = state.truncate_to_height(setup.mined_at - 1, BindingTime::InputsMined);
+
+            let transfer = state.transaction(id).expect("it exists");
+            assert_eq!(released, vec![]);
+            assert_eq!(transfer.state(), exp_state);
+            assert_eq!(transfer.built(), built.built());
+        }
+    }
+
+    /// A signature is kept when the transaction that minted its note is still mined, and when the
+    /// plan fixes the nullifiers.
+    #[test]
+    fn truncation_keeps_the_signatures_it_does_not_void() {
+        let setup = built_late_bound_setup(31);
+        let id = setup.transfers[0];
+
+        for tx_state in UNSENT_STATES {
+            let exp_state = setup
+                .built_state
+                .with_locked_transaction(id, tx_state, LOCK_OWNER);
+
+            let mut still_mined = exp_state.clone();
+            let released = still_mined.truncate_to_height(setup.mined_at, BindingTime::InputsMined);
+            assert_eq!(released, vec![]);
+            assert_eq!(still_mined, exp_state);
+
+            let mut plan_bound = exp_state.clone();
+            let released = plan_bound.truncate_to_height(setup.mined_at - 1, BindingTime::Plan);
+            assert_eq!(released, vec![]);
+            assert_eq!(plan_bound.transaction(id), exp_state.transaction(id));
+        }
+    }
+
+    /// Transfers returned to `Planned` are offered for building again once their producer is
+    /// mined again, and not before.
+    #[test]
+    fn voided_transfers_are_built_again_once_their_producer_is_mined() {
+        let mut setup = built_late_bound_setup(31);
+        let mut state = setup.built_state;
+
+        let released = state.truncate_to_height(setup.mined_at - 1, BindingTime::InputsMined);
+        assert_eq!(
+            released,
+            vec![],
+            "nothing was proved, so nothing was locked"
+        );
+        assert_eq!(offered_builds(&setup.backend, &state), vec![]);
+
+        mine_built(&mut setup.backend, &mut state);
+        assert_eq!(offered_builds(&setup.backend, &state), setup.transfers);
+    }
+
     /// Only a live, planned transaction is built.
     #[test]
     fn building_refuses_a_transaction_that_is_not_buildable() {
@@ -7892,10 +8118,7 @@ mod commit_tests {
         /// the plan assigned it.
         #[test]
         fn a_late_bound_fanout_builds_to_its_assignment(
-            crossings in proptest::collection::vec(
-                prop_oneof![Just(COIN), Just(2 * COIN), Just(5 * COIN)],
-                1..=MAX_FANOUT_CROSSINGS,
-            ),
+            crossings in arb_fanout_crossings(),
             direct in any::<bool>(),
             seed in 0u64..1_000,
         ) {
@@ -7932,6 +8155,53 @@ mod commit_tests {
                     prop_assert_eq!(round, exp_round);
                 }
             }
+            assert_spends_follow_the_assignment(&state, &backend.0.fvk);
+        }
+
+        /// Wherever a reorg cuts a late-bound migration, the transactions it returns to `Planned`
+        /// are exactly the unsent ones that spend a note whose producer is no longer mined, and
+        /// the migration then builds to its assignment again.
+        #[test]
+        fn a_late_bound_fanout_recovers_from_a_reorg(
+            crossings in arb_fanout_crossings(),
+            direct in any::<bool>(),
+            seed in 0u64..1_000,
+            cut in any::<proptest::sample::Index>(),
+        ) {
+            let (late_backend, plan) = fanout_setup(seed, &crossings, direct);
+            let mut backend = LateBoundMock(late_backend);
+            let start = backend.0.tip;
+            let committed = commit_late_bound(&mut backend, &plan, seed)
+                .expect("the migration commits")
+                .state;
+            let mut state = committed.clone();
+            build_to_completion(&mut backend, &mut state, seed);
+            let before = state.clone();
+
+            let blocks = usize::try_from(backend.0.tip - start).expect("a few blocks");
+            let height = start + u32::try_from(cut.index(blocks + 1)).expect("a few blocks");
+            let is_mined = |id: &MigrationTransferId| {
+                before.transactions[u32::from(*id) as usize]
+                    .state
+                    .mined_height()
+                    .is_some_and(|mined| mined <= height)
+            };
+            let released = state.truncate_to_height(height, BindingTime::InputsMined);
+            prop_assert_eq!(released, vec![]);
+            for (row, tx) in state.transactions.iter().enumerate() {
+                let was = &before.transactions[row];
+                let is_void = was.state == MigrationTxState::Signed
+                    && !before.plan_producers(was).iter().all(is_mined);
+                if is_void {
+                    prop_assert_eq!(tx, &committed.transactions[row]);
+                } else {
+                    prop_assert_eq!(tx.built(), was.built());
+                    prop_assert_eq!(tx.state.mined_height().is_some(), is_mined(&was.id));
+                }
+            }
+
+            build_to_completion(&mut backend, &mut state, seed);
+            prop_assert_eq!(skeleton(&state), skeleton(&committed));
             assert_spends_follow_the_assignment(&state, &backend.0.fvk);
         }
     }
