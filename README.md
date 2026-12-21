@@ -135,6 +135,7 @@ graph TB
     zcash_proofs --> sapling-crypto
     zcash_primitives --> sapling-crypto
     %% pczt --> sapling-crypto
+    %% zcash_pool_migration --> sapling-crypto
 
     orchard --> zcash_note_encryption
     sapling-crypto --> zcash_note_encryption

@@ -328,7 +328,7 @@ mod tests {
     use rand_core::SeedableRng;
     use zcash_primitives::transaction::{builder::BundlePadding, fees::zip317};
     use zcash_protocol::{
-        consensus::{BlockHeight, NetworkUpgrade, Parameters as _, ZIP212_GRACE_PERIOD},
+        consensus::{BlockHeight, NetworkUpgrade, ZIP212_GRACE_PERIOD},
         local_consensus::LocalNetwork,
         value::COIN,
     };
