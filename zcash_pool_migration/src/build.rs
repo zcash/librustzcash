@@ -57,11 +57,14 @@ impl fmt::Display for BuildError {
 
 impl core::error::Error for BuildError {}
 
-/// The ZIP 32 account whose spending key authorizes a migration's Orchard spends.
+/// The ZIP 32 purpose, the first level of the derivation path of a shielded account.
+const ZIP32_PURPOSE: u32 = 32;
+
+/// The ZIP 32 account whose spending key authorizes a migration's spends.
 ///
 /// This is what an external Signer matches on to recognize a spend as the account's, so a wallet
 /// that delegates signing must supply it to the builders. Only the network-independent part of the
-/// derivation is held: the builders compose the full Orchard path `m/32'/coin_type'/account'` from
+/// derivation is held: the builders compose the full path `m/32'/coin_type'/account'` from
 /// their own consensus parameters, so a caller cannot address a migration to the wrong coin type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountDerivation {
@@ -89,18 +92,28 @@ impl AccountDerivation {
         self.account_index
     }
 
-    /// This account's Orchard PCZT derivation metadata on the network `params` describes: the ZIP
-    /// 32 path `m/32'/coin_type'/account'`.
-    fn to_pczt_derivation<P: Parameters>(&self, params: &P) -> orchard::pczt::Zip32Derivation {
-        orchard::pczt::Zip32Derivation::parse(
-            self.seed_fingerprint.to_bytes(),
-            vec![
-                zip32::ChildIndex::hardened(32).index(),
-                zip32::ChildIndex::hardened(params.network_type().coin_type()).index(),
-                zip32::ChildIndex::hardened(u32::from(self.account_index)).index(),
-            ],
-        )
-        .expect("the standard Orchard account path is a valid derivation")
+    /// This account's ZIP 32 path on the network `params` describes: `m/32'/coin_type'/account'`,
+    /// which Sapling and Orchard share.
+    fn path<P: Parameters>(&self, params: &P) -> Vec<u32> {
+        vec![
+            zip32::ChildIndex::hardened(ZIP32_PURPOSE).index(),
+            zip32::ChildIndex::hardened(params.network_type().coin_type()).index(),
+            zip32::ChildIndex::hardened(u32::from(self.account_index)).index(),
+        ]
+    }
+
+    /// This account's Orchard PCZT derivation metadata on the network `params` describes.
+    fn to_orchard_derivation<P: Parameters>(&self, params: &P) -> orchard::pczt::Zip32Derivation {
+        let path = self.path(params);
+        orchard::pczt::Zip32Derivation::parse(self.seed_fingerprint.to_bytes(), path)
+            .expect("the standard Orchard account path is a valid derivation")
+    }
+
+    /// This account's Sapling PCZT derivation metadata on the network `params` describes.
+    fn to_sapling_derivation<P: Parameters>(&self, params: &P) -> sapling::pczt::Zip32Derivation {
+        let path = self.path(params);
+        sapling::pczt::Zip32Derivation::parse(self.seed_fingerprint.to_bytes(), path)
+            .expect("the standard Sapling account path is a valid derivation")
     }
 }
 
@@ -144,10 +157,10 @@ pub(crate) fn finalize_pczt<P: Parameters, R: Rng + CryptoRng>(
         return Ok(finalized);
     };
 
-    /// Stamps the account's derivation on every action of one bundle whose spend still needs a
-    /// signature. The `spend_auth_sig` state is read before entering the action updater, which
-    /// borrows the bundle mutably.
-    fn stamp<P: Parameters>(
+    /// Stamps the account's derivation on every action of an Orchard or Ironwood bundle whose spend
+    /// still needs a signature. The `spend_auth_sig` state is read before entering the action
+    /// updater, which borrows the bundle mutably.
+    fn stamp_orchard<P: Parameters>(
         mut updater: orchard::pczt::Updater<'_>,
         params: &P,
         derivation: &AccountDerivation,
@@ -164,7 +177,7 @@ pub(crate) fn finalize_pczt<P: Parameters, R: Rng + CryptoRng>(
                 updater.update_action_with(index, |mut action| {
                     // Every spend a migration transaction needs authorized belongs to the one
                     // account it migrates.
-                    action.set_spend_zip32_derivation(derivation.to_pczt_derivation(params));
+                    action.set_spend_zip32_derivation(derivation.to_orchard_derivation(params));
                     Ok(())
                 })?;
             }
@@ -172,11 +185,37 @@ pub(crate) fn finalize_pczt<P: Parameters, R: Rng + CryptoRng>(
         Ok(())
     }
 
+    /// Stamps the account's derivation on every Sapling spend that still needs a signature. The
+    /// IO Finalizer has already signed the padding spends.
+    fn stamp_sapling<P: Parameters>(
+        mut updater: sapling::pczt::Updater<'_>,
+        params: &P,
+        derivation: &AccountDerivation,
+    ) -> Result<(), sapling::pczt::UpdaterError> {
+        let unsigned = updater
+            .bundle()
+            .spends()
+            .iter()
+            .enumerate()
+            .filter(|(_, spend)| spend.spend_auth_sig().is_none())
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        for index in unsigned {
+            updater.update_spend_with(index, |mut spend| {
+                spend.set_zip32_derivation(derivation.to_sapling_derivation(params));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     Updater::new(finalized)
         .expect("PCZT was IO-finalized")
-        .update_orchard_with(|updater| stamp(updater, params, derivation))
+        .update_sapling_with(|updater| stamp_sapling(updater, params, derivation))
+        .map_err(|e| BuildError::Build(format!("stamp sapling derivation: {e:?}")))?
+        .update_orchard_with(|updater| stamp_orchard(updater, params, derivation))
         .map_err(|e| BuildError::Build(format!("stamp orchard derivation: {e:?}")))?
-        .update_ironwood_with(|updater| stamp(updater, params, derivation))
+        .update_ironwood_with(|updater| stamp_orchard(updater, params, derivation))
         .map_err(|e| BuildError::Build(format!("stamp ironwood derivation: {e:?}")))
         .map(|updater| updater.finish())
 }
@@ -223,7 +262,7 @@ pub(crate) mod test_util {
         )
     }
 
-    /// How signable a built migration PCZT is, across both its Orchard and Ironwood bundles, as
+    /// How signable a built migration PCZT is, across its shielded bundles, as
     /// `(needing a signature, of those, unidentifiable)`.
     ///
     /// An action needs a signature unless it is ALREADY SIGNED (a protocol padding dummy, which
@@ -251,6 +290,18 @@ pub(crate) mod test_util {
         let (mut unsigned, mut unidentifiable) = (0, 0);
         pczt::roles::verifier::Verifier::new(pczt.clone())
             .expect("PCZT was constructed by the builder")
+            .with_sapling::<core::convert::Infallible, _>(|bundle| {
+                let awaiting = |spend: &&sapling::pczt::Spend| spend.spend_auth_sig().is_none();
+                unsigned += bundle.spends().iter().filter(awaiting).count();
+                unidentifiable += bundle
+                    .spends()
+                    .iter()
+                    .filter(awaiting)
+                    .filter(|spend| spend.zip32_derivation().is_none())
+                    .count();
+                Ok(())
+            })
+            .expect("the Sapling bundle parses")
             .with_orchard::<core::convert::Infallible, _>(|bundle| {
                 count(bundle, &mut unsigned, &mut unidentifiable);
                 Ok(())

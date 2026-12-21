@@ -322,11 +322,9 @@ impl SpendableOps for Sapling {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
+    use ::sapling::zip32::testing::arb_extended_spending_key;
     use proptest::prelude::*;
-    use rand_chacha::ChaCha8Rng;
-    use rand_core::SeedableRng;
-    use zcash_primitives::transaction::{builder::BundlePadding, fees::zip317};
     use zcash_protocol::{
         consensus::{BlockHeight, NetworkUpgrade, ZIP212_GRACE_PERIOD},
         local_consensus::LocalNetwork,
@@ -334,33 +332,19 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        build::{
-            finalize_pczt,
-            test_util::{TARGET_HEIGHT, regtest_network},
-        },
-        pools::sealed::INTERNAL,
-    };
+    use crate::build::test_util::{TARGET_HEIGHT, regtest_network};
 
     /// A height past the ZIP 212 grace period, within which a PCZT cannot hold Sapling outputs.
-    const TARGET: BlockHeight = BlockHeight::from_u32(TARGET_HEIGHT + ZIP212_GRACE_PERIOD);
+    pub(crate) const TARGET: BlockHeight =
+        BlockHeight::from_u32(TARGET_HEIGHT + ZIP212_GRACE_PERIOD);
     /// The largest note value the tests draw: well above any fee, well below the money supply.
     const MAX_NOTE_VALUE: u64 = 10_000 * COIN;
-    /// One spend, and the change output with one dummy.
-    const SPENDS: u32 = 1;
-    const OUTPUTS: u32 = 2;
 
     /// A regtest network on which NU8, and with it V7, is active at [`TARGET`].
-    fn network() -> LocalNetwork {
+    pub(crate) fn network() -> LocalNetwork {
         regtest_network(true)
             .activating_through(NetworkUpgrade::Nu8, TARGET)
             .expect("NU8 activates after NU6.3")
-    }
-
-    fn arb_account() -> impl Strategy<Value = ExtendedSpendingKey> {
-        any::<[u8; 32]>().prop_filter_map("the seed yields a valid key", |seed| {
-            ExtendedSpendingKey::master(&seed)
-        })
     }
 
     /// A mined note of `account`, received at its external or its internal address.
@@ -381,9 +365,31 @@ mod tests {
             })
     }
 
-    fn arb_account_and_note() -> impl Strategy<Value = (ExtendedSpendingKey, SaplingNote)> {
-        arb_account().prop_flat_map(|account| (Just(account.clone()), arb_note(account)))
+    /// An account and one of its notes.
+    pub(crate) fn arb_account_and_note() -> impl Strategy<Value = (ExtendedSpendingKey, SaplingNote)>
+    {
+        arb_extended_spending_key()
+            .prop_flat_map(|account| (Just(account.clone()), arb_note(account)))
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::sapling::zip32::testing::arb_extended_spending_key;
+    use proptest::prelude::*;
+    use rand_chacha::ChaCha8Rng;
+    use rand_core::SeedableRng;
+    use zcash_primitives::transaction::{builder::BundlePadding, fees::zip317};
+
+    use super::{
+        testing::{TARGET, arb_account_and_note, network},
+        *,
+    };
+    use crate::{build::finalize_pczt, pools::sealed::INTERNAL};
+
+    /// One spend, and the change output with one dummy.
+    const SPENDS: u32 = 1;
+    const OUTPUTS: u32 = 2;
 
     /// Spends `note` and returns its whole value, less the fee, as change.
     fn build_self_send(
@@ -457,7 +463,7 @@ mod tests {
         #[test]
         fn a_sapling_nullifier_is_the_one_its_spend_reveals(
             (account, note) in arb_account_and_note(),
-            other in arb_account(),
+            other in arb_extended_spending_key(),
             seed in any::<u64>(),
         ) {
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -482,7 +488,7 @@ mod tests {
         #[test]
         fn signing_authorizes_only_the_accounts_own_spend(
             (account, note) in arb_account_and_note(),
-            other in arb_account(),
+            other in arb_extended_spending_key(),
             seed in any::<u64>(),
         ) {
             let network = network().network_type();
@@ -504,7 +510,7 @@ mod tests {
         #[test]
         fn only_a_mined_note_of_the_account_is_spent(
             (account, note) in arb_account_and_note(),
-            other in arb_account(),
+            other in arb_extended_spending_key(),
         ) {
             let mut builder = DeferredPcztBuilder::new::<Zip317FeeError>(
                 network(),

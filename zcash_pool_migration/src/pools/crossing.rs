@@ -14,6 +14,7 @@ use {
     super::{
         Pool, Receivable, Spendable,
         orchard_family::{Ironwood, Orchard},
+        sapling::Sapling,
         sealed::Internal,
     },
     zcash_primitives::transaction::{
@@ -127,6 +128,56 @@ impl PreparableOps for OrchardToIronwood {
     }
 }
 
+/// The spends of a Sapling -> Ironwood transfer: the note it migrates.
+const SAPLING_TRANSFER_SPENDS: u32 = 1;
+
+/// The outputs of a Sapling -> Ironwood transfer. The Sapling builder pads a bundle to two outputs,
+/// so a transfer looks the same whether or not it returns change.
+const SAPLING_TRANSFER_OUTPUTS: u32 = 2;
+
+/// The Sapling -> Ironwood crossing, in which each transfer spends one existing note.
+///
+/// It is not [`Preparable`]: a transfer moves the whole value of its note, less the fee, so its
+/// amount is not a [ZIP 318] denomination.
+///
+/// [ZIP 318]: https://zips.z.cash/zip-0318
+#[derive(Clone, Copy, Debug)]
+pub struct SaplingToIronwood;
+
+impl Sealed for SaplingToIronwood {}
+
+impl Crossing for SaplingToIronwood {
+    const TRANSFER_SHAPE: BundleShape =
+        BundleShape::sapling(SAPLING_TRANSFER_SPENDS, SAPLING_TRANSFER_OUTPUTS).plus(
+            BundleShape::ironwood(const_count(CROSSING_DESTINATION_ACTIONS)),
+        );
+
+    #[cfg(feature = "orchard")]
+    type Source = Sapling;
+
+    #[cfg(feature = "orchard")]
+    type Destination = Ironwood;
+}
+
+impl CrossingOps for SaplingToIronwood {
+    #[cfg(feature = "orchard")]
+    fn transfer_builder<P>(
+        _: Internal,
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
+        DeferredPcztBuilder::new(
+            params,
+            target_height,
+            BundlePadding::DEFAULT,
+            IRONWOOD_TRANSFER_PADDING,
+        )
+    }
+}
+
 /// The Orchard -> Ironwood preparation transaction's Orchard bundle padding: exactly the
 /// actions of [`OrchardToIronwood::PREPARATION_SHAPE`].
 #[cfg(feature = "orchard")]
@@ -145,10 +196,9 @@ const fn const_padding(actions: u32) -> u8 {
     actions as u8
 }
 
-/// The Orchard -> Ironwood transfer's Ironwood bundle padding: a SINGLE unpadded action. Every
-/// migration transfer carries exactly one Ironwood output, so the one-action bundle reveals
-/// nothing extra, while saving proving bandwidth on hardware signers. The Orchard side uses the
-/// default padding, to the two-action minimum.
+/// The Ironwood bundle padding of a transfer: a SINGLE unpadded action. Every migration transfer
+/// carries exactly one Ironwood output, so the one-action bundle reveals nothing extra, while
+/// saving proving bandwidth on hardware signers. The source side uses the default padding.
 #[cfg(feature = "orchard")]
 const IRONWOOD_TRANSFER_PADDING: BundlePadding = BundlePadding {
     bundle_required: false,
@@ -179,5 +229,14 @@ mod tests {
         assert_eq!(preparation, BundleShape::orchard(16));
         assert_eq!(preparation.logical_actions(), PREP_TX_ACTIONS as u64);
         assert_eq!(preparation.orchard_family_actions(), PREP_TX_ACTIONS as u64);
+    }
+
+    /// A Sapling transfer costs the same as an Orchard one, so both use one fee buffer.
+    #[test]
+    fn both_crossings_have_transfers_of_equal_cost() {
+        assert_eq!(
+            SaplingToIronwood::TRANSFER_SHAPE.logical_actions(),
+            OrchardToIronwood::TRANSFER_SHAPE.logical_actions()
+        );
     }
 }

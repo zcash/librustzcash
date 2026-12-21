@@ -61,6 +61,7 @@ pczt = { workspace = true, features = [
 ] }
 proptest.workspace = true
 rand_chacha.workspace = true
+sapling = { workspace = true, features = ["test-dependencies"] }
 shardtree.workspace = true
 # For `test-dependencies`, which exposes the `AnchorRetentionInterval::custom` constructor that the
 # `wallet`-gated conversion test uses; the crate itself reaches this dependency through the `wallet`

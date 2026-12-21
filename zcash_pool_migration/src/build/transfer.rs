@@ -115,8 +115,8 @@ where
 /// Builds a migration transfer as [`build_transfer_pczt`] does, except that `change` selects
 /// what happens to any value of `note` beyond `crossing_value` plus the fee.
 ///
-/// Returns the PCZT and the value of its Orchard change output, or `None` if it has no change
-/// output.
+/// Returns the PCZT and the value of its change output in the source pool, or `None` if it has no
+/// change output.
 ///
 /// # Errors
 ///
@@ -217,6 +217,13 @@ mod tests {
     };
     use crate::denomination::{MAX_RESIDUAL_VALUE, zat};
     use crate::engine::canonical_transfer_fee;
+    use crate::pools::{
+        crossing::SaplingToIronwood,
+        sapling::{
+            Sapling, SaplingNote,
+            testing::{TARGET as SAPLING_TARGET, arb_account_and_note, network as nu8_network},
+        },
+    };
     use crate::testing::assert_transfer_laws;
 
     /// The regtest height from which ZIP 317 Revision 2 applies (the NU7 activation height).
@@ -372,5 +379,120 @@ mod tests {
 
         // Exactly the one real Orchard spend still needs a signature.
         assert_eq!(assert_every_spend_is_identifiable(&pczt), 1);
+    }
+
+    /// The largest surplus the Sapling tests leave in a note: every note they draw is worth more
+    /// than this plus the fee.
+    const MAX_SURPLUS: u64 = COIN / 2;
+
+    /// Builds a Sapling transfer of `crossing_value` from `note` at `target_height`.
+    fn build_sapling(
+        params: &LocalNetwork,
+        target_height: BlockHeight,
+        account_key: &sapling::zip32::ExtendedSpendingKey,
+        note: &SaplingNote,
+        crossing_value: Zatoshis,
+        seed: u64,
+        change: TransferChange,
+    ) -> Result<(pczt::Pczt, Option<Zatoshis>), BuildError> {
+        let source_key = Sapling::derive_viewing_key(INTERNAL, account_key);
+        let destination_key = account(seed);
+        let derivation = account_derivation(seed);
+        build_transfer_pczt_with_change::<SaplingToIronwood, _, _>(
+            ChaCha8Rng::seed_from_u64(seed),
+            params,
+            TargetHeight::from(target_height),
+            target_height + EXPIRY_WINDOW,
+            &source_key,
+            &destination_key,
+            note.clone(),
+            crossing_value,
+            Some(&derivation),
+            change,
+        )
+    }
+
+    /// The fee of a Sapling transfer at [`SAPLING_TARGET`].
+    fn sapling_fee() -> Zatoshis {
+        SaplingToIronwood::TRANSFER_SHAPE
+            .zip317_fee(&nu8_network(), SAPLING_TARGET)
+            .expect("the fee computes")
+    }
+
+    proptest! {
+        /// A Sapling note crosses to Ironwood in a transfer of the canonical shape, with or without
+        /// change, whichever address of the account received it. The transfer has deferred anchors
+        /// and one spend to sign, which carries the account's derivation and which the account can
+        /// sign.
+        #[test]
+        fn sapling_notes_build_balanced_transfers(
+            (account_key, note) in arb_account_and_note(),
+            surplus in prop_oneof![Just(0), 1..=MAX_SURPLUS],
+            seed in any::<u64>(),
+        ) {
+            let params = nu8_network();
+            let surplus = zat(surplus);
+            let value = Sapling::note_value(INTERNAL, &note).expect("the value is valid");
+            let crossing = (value - sapling_fee())
+                .and_then(|v| v - surplus)
+                .expect("the note covers the fee and the surplus");
+
+            let (pczt, change) = build_sapling(
+                &params, SAPLING_TARGET, &account_key, &note, crossing, seed,
+                TransferChange::ReturnToSource,
+            ).expect("the transfer builds");
+
+            let exp_change = (surplus != Zatoshis::ZERO).then_some(surplus);
+            prop_assert_eq!(change, exp_change);
+            assert_transfer_laws::<SaplingToIronwood, _>(&params, SAPLING_TARGET, &pczt, crossing);
+            prop_assert!(pczt.orchard().actions().is_empty());
+            prop_assert!(pczt.sapling().anchor().is_none());
+            prop_assert!(pczt.ironwood().anchor().is_none());
+            prop_assert_eq!(assert_every_spend_is_identifiable(&pczt), 1);
+
+            let rng = ChaCha8Rng::seed_from_u64(seed);
+            let signed = Sapling::sign(INTERNAL, rng, pczt, params.network_type(), &account_key)
+                .expect("the account signs");
+            prop_assert!(signed.sapling().spends()[0].spend_auth_sig().is_some());
+
+            let without_change = build_sapling(
+                &params, SAPLING_TARGET, &account_key, &note, crossing, seed,
+                TransferChange::Forbid,
+            );
+            prop_assert_eq!(without_change.is_ok(), surplus == Zatoshis::ZERO);
+        }
+
+        /// A Sapling note that does not cover the fee on top of the crossing value is refused.
+        #[test]
+        fn a_sapling_note_must_cover_the_fee(
+            (account_key, note) in arb_account_and_note(),
+            seed in any::<u64>(),
+        ) {
+            let value = Sapling::note_value(INTERNAL, &note).expect("the value is valid");
+            let crossing = (value - sapling_fee())
+                .and_then(|v| v + Zatoshis::const_from_u64(1))
+                .expect("the value is valid");
+            let result = build_sapling(
+                &nu8_network(), SAPLING_TARGET, &account_key, &note, crossing, seed,
+                TransferChange::ReturnToSource,
+            );
+            prop_assert!(matches!(result, Err(BuildError::Balance(_))));
+        }
+
+        /// Before V7 is available, the witness of a Sapling spend cannot be deferred, so a Sapling
+        /// transfer is refused.
+        #[test]
+        fn a_sapling_transfer_needs_v7(
+            (account_key, note) in arb_account_and_note(),
+            seed in any::<u64>(),
+        ) {
+            let value = Sapling::note_value(INTERNAL, &note).expect("the value is valid");
+            let crossing = (value - sapling_fee()).expect("the note covers the fee");
+            let result = build_sapling(
+                &nu8_network(), SAPLING_TARGET - 1, &account_key, &note, crossing, seed,
+                TransferChange::ReturnToSource,
+            );
+            prop_assert!(matches!(result, Err(BuildError::Build(_))));
+        }
     }
 }
