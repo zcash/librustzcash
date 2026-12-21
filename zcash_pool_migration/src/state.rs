@@ -35,6 +35,9 @@ use crate::engine::{
 use crate::satisfiability::{DuenessTargets, StepSatisfiability, UnsatisfiableKind};
 use crate::scheduling::{self, SyncWakeup, WakeupParams, WakeupScheduleError};
 
+#[cfg(feature = "orchard")]
+use crate::pczt_txid::stored_pczt_txid;
+
 /// The next thing to do to advance a committed migration, decided purely from its state. The consumer
 /// performs the corresponding I/O and updates the state (via the commit functions and
 /// [`MigrationState::mark_broadcast`] / [`MigrationState::mark_mined`]), then calls
@@ -1189,8 +1192,10 @@ impl MigrationState {
     /// the state afterwards (`replace_migration`).
     ///
     /// Returns `true` if the signature was applied. Returns `false`, leaving the state unchanged, if no
-    /// transaction has that `id` or it is not awaiting a signature (already signed, still an unbuilt
-    /// placeholder, or already broadcast or mined), so a caller can detect a stale or misrouted signature.
+    /// transaction has that `id`, if it is not awaiting a signature (already signed, still an unbuilt
+    /// placeholder, or already broadcast or mined), or if `signed_pczt` is not a PCZT of the transaction
+    /// as it was last built, so a caller can detect a stale or misrouted signature. The last case arises
+    /// when an expired transfer is rebuilt under its `id` before the signature of the expired one arrives.
     #[must_use]
     pub fn apply_signature(&mut self, id: MigrationTransferId, signed_pczt: Vec<u8>) -> bool {
         let Some(tx) = self
@@ -1200,6 +1205,12 @@ impl MigrationState {
         else {
             return false;
         };
+        // Signing does not change the transaction id, so another id is another transaction. Without
+        // the `orchard` feature this crate can neither build a PCZT nor read one.
+        #[cfg(feature = "orchard")]
+        if stored_pczt_txid(&signed_pczt) != Ok(tx.txid) {
+            return false;
+        }
         tx.pczt = signed_pczt;
         tx.state = MigrationTxState::Signed;
         true
@@ -1721,6 +1732,12 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
 
+    #[cfg(feature = "orchard")]
+    use {
+        pczt::roles::creator::Creator,
+        zcash_protocol::consensus::{BranchId, NetworkConstants, NetworkType},
+    };
+
     // A DIRECT unsatisfiability mark resting on the chain state at `height`, in the shape
     // `record_satisfiability` writes for an observed spend. Wherever only the stamp is under test,
     // which observation it records is immaterial — but a mark always has one.
@@ -1957,12 +1974,38 @@ mod tests {
         );
     }
 
+    /// The bytes and transaction id of an empty PCZT, which `expiry_height` tells from another.
+    #[cfg(feature = "orchard")]
+    fn empty_pczt(expiry_height: u32) -> (Vec<u8>, TxId) {
+        let branch_id = u32::from(BranchId::Nu6_3);
+        let coin_type = NetworkType::Regtest.coin_type();
+        let pczt = Creator::new(branch_id, expiry_height, coin_type, None, None)
+            .expect("the branch supports PCZTs")
+            .build()
+            .expect("an empty PCZT builds");
+        let bytes = pczt.serialize().expect("the PCZT serializes");
+        let txid = stored_pczt_txid(&bytes).expect("the PCZT has a transaction id");
+        (bytes, txid)
+    }
+
+    #[cfg(feature = "orchard")]
     #[test]
-    fn apply_signature_moves_awaiting_to_signed() {
-        let mut state = state_with(vec![tx(0, prep(0, 0), MigrationTxState::AwaitingSignature)]);
-        assert!(state.apply_signature(MigrationTransferId(0), vec![1u8, 2, 3]));
+    fn apply_signature_accepts_only_the_transaction_as_built() {
+        let (signed, txid) = empty_pczt(100);
+        let (stale, stale_txid) = empty_pczt(50);
+        assert_ne!(txid, stale_txid);
+        let mut awaiting = tx(0, prep(0, 0), MigrationTxState::AwaitingSignature);
+        awaiting.txid = txid;
+        let mut state = state_with(vec![awaiting]);
+        let exp_state = state.clone();
+
+        assert!(!state.apply_signature(MigrationTransferId(0), stale));
+        assert!(!state.apply_signature(MigrationTransferId(0), vec![1u8, 2, 3]));
+        assert_eq!(state, exp_state);
+
+        assert!(state.apply_signature(MigrationTransferId(0), signed.clone()));
         assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
-        assert_eq!(state.transactions[0].pczt, vec![1u8, 2, 3]);
+        assert_eq!(state.transactions[0].pczt, signed);
     }
 
     #[test]
@@ -1979,11 +2022,6 @@ mod tests {
             state.transactions[0].state,
             MigrationTxState::AwaitingSignature
         );
-        // The first signature applies; a second, after it is already Signed, is rejected (a stale or
-        // misrouted signature cannot overwrite the stored one).
-        assert!(state.apply_signature(MigrationTransferId(0), vec![1u8]));
-        assert!(!state.apply_signature(MigrationTransferId(0), vec![2u8]));
-        assert_eq!(state.transactions[0].pczt, vec![1u8]);
     }
 
     #[test]

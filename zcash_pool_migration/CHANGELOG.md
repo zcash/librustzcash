@@ -7,6 +7,12 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+### Fixed
+- `zcash_pool_migration::engine::MigrationState::apply_signature` returns `false`
+  for a PCZT that is not the transaction as it was last built, such as the signed
+  copy of an expired transfer that has since been rebuilt. It previously stored
+  that PCZT and reported the transfer as signed.
+
 ## [0.2.0] - 2026-10-21
 
 ### Added
