@@ -868,6 +868,21 @@ CREATE TABLE orchard_ironwood_migration_spend_nullifiers (
     FOREIGN KEY (migration_id, transfer_id)
         REFERENCES orchard_ironwood_migration_transactions(migration_id, transfer_id) ON DELETE CASCADE
 )";
+/// Where each built preparation transaction placed the notes it mints for later transactions of
+/// the migration: `transfer_id` names the transaction, `ordinal` the note's position in the
+/// preparation plan's list of the transaction's funding and intermediate outputs, and `position`
+/// its output position in the built transaction. A transaction with no rows here records none
+/// (a transfer, a transaction not yet built, or one committed before this table existed).
+pub(super) const TABLE_ORCHARD_IRONWOOD_MIGRATION_MINTED_OUTPUTS: &str = "
+CREATE TABLE orchard_ironwood_migration_minted_outputs (
+    migration_id INTEGER NOT NULL,
+    transfer_id INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (migration_id, transfer_id, ordinal),
+    FOREIGN KEY (migration_id, transfer_id)
+        REFERENCES orchard_ironwood_migration_transactions(migration_id, transfer_id) ON DELETE CASCADE
+)";
 pub(super) const INDEX_ORCHARD_IRONWOOD_MIGRATION_TX_DUE: &str = "
 CREATE INDEX idx_orchard_ironwood_migration_tx_due ON orchard_ironwood_migration_transactions (
     state, scheduled_height

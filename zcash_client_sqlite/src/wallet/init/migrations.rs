@@ -143,6 +143,7 @@ migration_modules!(
     orchard_ironwood_broadcast_binding,
     orchard_ironwood_migration_anchor_interval,
     orchard_ironwood_migration_history,
+    orchard_ironwood_migration_minted_outputs,
     orchard_ironwood_migration_planned_state,
     orchard_ironwood_migration_txid_blob,
     orchard_ironwood_migration_tables,
@@ -352,6 +353,8 @@ pub(super) fn all_migrations<
     //                                                                                                                               |
     //                                                                                                                             /   \
     //                                                                                                          v_transactions_pq        pq_address_history
+    //                                                                                                                             \   /
+    //                                                                                                           orchard_ironwood_migration_minted_outputs
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -498,6 +501,7 @@ pub(super) fn all_migrations<
         Box::new(pq_transparent_coins::Migration),
         Box::new(v_transactions_pq::Migration),
         Box::new(pq_address_history::Migration),
+        Box::new(orchard_ironwood_migration_minted_outputs::Migration),
         Box::new(pq_spending_keys::Migration),
     ]
 }

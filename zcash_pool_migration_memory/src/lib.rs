@@ -54,11 +54,13 @@ use zcash_protocol::value::Zatoshis;
 use zcash_pool_migration::build::AccountDerivation;
 use zcash_pool_migration::engine::{
     MigrationBackend, MigrationCrypto, MigrationState, MigrationTransaction, MigrationTransferId,
-    MigrationTxState, PoolMigrationRead, PoolMigrationWrite, ProvedTransaction,
+    MigrationTxState, MintedNoteObservation, PoolMigrationRead, PoolMigrationWrite,
+    ProvedTransaction,
 };
 use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_pool_migration::scheduling::SchedulingParams;
+use zcash_pool_migration::testing::minted_orchard_note;
 
 /// A post-NU6.3 height (past the regtest NU6.3 activation) at which the migration transactions are
 /// built and their fees computed.
@@ -614,5 +616,22 @@ impl MigrationCrypto for CommitMock {
 
     fn resolve_wallet_note(&self, index: usize) -> Result<Note, Self::Error> {
         Ok(self.wallet_notes[index])
+    }
+
+    /// The note as the stored migration's producer built it: this wallet scans every transaction
+    /// of the migration once its state records it mined.
+    fn resolve_minted_note(
+        &self,
+        txid: TxId,
+        position: u32,
+    ) -> Result<MintedNoteObservation<Note>, Self::Error> {
+        let note = self
+            .stored
+            .as_ref()
+            .and_then(|state| minted_orchard_note(state, txid, position));
+        Ok(match note {
+            Some(note) => MintedNoteObservation::Unspent(note),
+            None => MintedNoteObservation::NotUnspent { as_of: None },
+        })
     }
 }

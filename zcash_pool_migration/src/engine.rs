@@ -55,7 +55,8 @@
 
 #[cfg(feature = "orchard")]
 use crate::build::{
-    AccountDerivation, TransferChange, build_prep_tx_for, build_transfer_pczt_with_change,
+    AccountDerivation, BuildError, TransferChange, build_prep_tx_for,
+    build_transfer_pczt_with_change,
 };
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -93,6 +94,8 @@ use crate::{
 };
 #[cfg(feature = "orchard")]
 use crate::{
+    pczt_spends::RealSpendError,
+    pczt_txid::TxIdError,
     pools::{
         Spendable,
         binding::BindingTime,
@@ -100,11 +103,16 @@ use crate::{
         sealed::{INTERNAL, PoolOps, SpendableOps},
         shape::to_usize,
     },
+    preparation::PrepTransaction,
     satisfiability::{DuenessTargets, UnsatisfiableCause},
     signing_rounds::TRANSFER_ACTIONS,
 };
 #[cfg(feature = "orchard")]
-use {zcash_keys::keys::UnifiedFullViewingKey, zcash_protocol::consensus::NetworkType};
+use {
+    orchard::keys::SpendingKey,
+    zcash_keys::keys::UnifiedFullViewingKey,
+    zcash_protocol::consensus::{NetworkType, Parameters},
+};
 
 /// The estimated number of blocks for a preparation layer's LAST scheduled transaction to mine and
 /// become spendable: mining latency plus the wallet's witness-sync and next-broadcast turnaround, a
@@ -488,13 +496,23 @@ pub struct BuiltTransaction {
     /// The id of the transaction the PCZT describes.
     #[getset(get_copy = "pub")]
     pub(crate) txid: TxId,
+    /// The output position of each note that a preparation transaction mints for a later
+    /// transaction of the migration to spend (its funding and intermediate outputs, not its
+    /// change), in the order the preparation plan lists them. Empty for a transfer.
+    #[getset(get = "pub")]
+    pub(crate) minted_outputs: Vec<u32>,
 }
 
 impl BuiltTransaction {
-    /// Pair a serialized PCZT with the id of the transaction it describes, as a store reads them
-    /// back. The caller is responsible for `txid` being the PCZT's own id.
-    pub fn from_parts(pczt: Vec<u8>, txid: TxId) -> Self {
-        Self { pczt, txid }
+    /// Assemble a built artifact from its stored parts. The caller is responsible for `txid`
+    /// being the PCZT's own id, and for `minted_outputs` being the positions recorded when the
+    /// transaction was built.
+    pub fn from_parts(pczt: Vec<u8>, txid: TxId, minted_outputs: Vec<u32>) -> Self {
+        Self {
+            pczt,
+            txid,
+            minted_outputs,
+        }
     }
 }
 
@@ -737,6 +755,15 @@ impl MigrationTransaction {
     )]
     pub fn txid(&self) -> Option<TxId> {
         self.built.as_ref().map(|b| b.txid)
+    }
+
+    /// The positions of the notes this transaction mints for later transactions of the migration
+    /// ([`BuiltTransaction::minted_outputs`]), empty while it is
+    /// [`Planned`](MigrationTxState::Planned).
+    pub fn minted_outputs(&self) -> &[u32] {
+        self.built
+            .as_ref()
+            .map_or(&[], |built| built.minted_outputs.as_slice())
     }
 
     /// Reassemble a stored migration transaction from its persisted parts, exactly as a store read
@@ -1158,9 +1185,11 @@ pub struct MigrationPlan {
 }
 
 /// A note a plan's preparation phase mints (or a wallet note it funds a crossing with directly),
-/// as [`MigrationPlan::planned_run`] tracks it while working out which transaction spends which
-/// note: what the note is worth, which transaction mints it (`None` for a wallet note that needs
-/// no preparation), and whether a later transaction has already claimed it.
+/// as [`assign_notes`] tracks it while working out which transaction spends which note: what the
+/// note is worth, which transaction mints it (`None` for a wallet note that needs no preparation),
+/// which of that transaction's minted notes it is (counting its non-change outputs in plan order,
+/// the order of [`MigrationTransaction::minted_outputs`]), and whether a later transaction has
+/// already claimed it.
 ///
 /// The commit holds the same sequence with the note PLAINTEXTS it recovers from the built bundles
 /// ([`MintedNote`]), grown in the same order, and spends by [`MintedOrdinal`] into it — so the note
@@ -1169,7 +1198,109 @@ pub struct MigrationPlan {
 struct PlannedNote {
     value: Zatoshis,
     producer: Option<MigrationTransferId>,
+    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
+    output: usize,
     claimed: bool,
+}
+
+/// Which note every transaction of a migration spends, decided by one walk over its preparation
+/// plan and its funding notes: the minted sequence itself, and the [`MintedOrdinal`]s each
+/// transaction claims in it. A function of what a [`MigrationState`] persists, so a transaction
+/// left [`Planned`](MigrationTxState::Planned) at commit is built later against the same
+/// assignment the commit used.
+///
+/// Transaction ids follow the plan's order: the preparation transactions layer by layer, then one
+/// transfer per funding note.
+struct NoteAssignment {
+    minted: Vec<PlannedNote>,
+    prep_feeders: Vec<Vec<Option<MintedOrdinal>>>,
+    transfer_funding: Vec<Option<MintedOrdinal>>,
+}
+
+/// The note assignment of a migration whose preparation phase is `preparation` and whose crossings
+/// spend `funding_notes`; see [`NoteAssignment`].
+fn assign_notes(preparation: &PreparationPlan, funding_notes: &[Zatoshis]) -> NoteAssignment {
+    // The notes the preparation phase mints, in the order the commit pushes them, so an ordinal
+    // into this sequence names the same note in the commit's own sequence.
+    let mut minted: Vec<PlannedNote> = Vec::new();
+    // Where each minted note came from, so a `Prior` input is resolved by the coordinate it NAMES
+    // rather than by a second search for something of the right value.
+    let mut minted_at: BTreeMap<MintedAt, MintedOrdinal> = BTreeMap::new();
+    let mut prep_feeders: Vec<Vec<Option<MintedOrdinal>>> = Vec::new();
+    let mut next = 0u32;
+    for (layer, layer_txs) in preparation.layers().iter().enumerate() {
+        for (index, prep_tx) in layer_txs.iter().enumerate() {
+            let id = MigrationTransferId::new(next);
+            next += 1;
+
+            // Claim this transaction's feeder notes before recording its own outputs, exactly as
+            // the commit resolves a transaction's spends before growing its pool with what that
+            // transaction produces. (That order is also why a `Prior` naming this transaction's
+            // own output, or a later one, resolves to nothing.) A claim that resolves to nothing
+            // is RECORDED as the absence it is: the commit refuses such a plan (see
+            // `PlannedRun`), rather than either side quietly spending some other note.
+            let feeders = prep_tx
+                .inputs()
+                .iter()
+                .filter_map(|input| match input {
+                    PrepInput::Prior {
+                        layer,
+                        transaction,
+                        output,
+                        ..
+                    } => Some(claim_planned_note_at(
+                        &mut minted,
+                        &minted_at,
+                        (*layer, *transaction, *output),
+                    )),
+                    PrepInput::Wallet { .. } => None,
+                })
+                .collect();
+            prep_feeders.push(feeders);
+
+            let mut produced = 0;
+            for (output_index, output) in prep_tx.outputs().iter().enumerate() {
+                match output {
+                    PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => {
+                        minted_at.insert((layer, index, output_index), MintedOrdinal(minted.len()));
+                        minted.push(PlannedNote {
+                            value: *value,
+                            producer: Some(id),
+                            output: produced,
+                            claimed: false,
+                        });
+                        produced += 1;
+                    }
+                    // Change stays in the source pool: it funds no later transaction, so it gets
+                    // no coordinate, and a `Prior` that names one is refused rather than silently
+                    // served some other note.
+                    PrepOutput::Change(_) => {}
+                }
+            }
+        }
+    }
+
+    // A direct-funding wallet note already exists on chain, so the crossing it funds waits on no
+    // producer. Appended after the minted notes, as the commit appends them.
+    for &(_wallet_index, value) in preparation.direct_funding_notes() {
+        minted.push(PlannedNote {
+            value,
+            producer: None,
+            output: 0,
+            claimed: false,
+        });
+    }
+
+    let transfer_funding = funding_notes
+        .iter()
+        .map(|value| claim_planned_note(&mut minted, *value))
+        .collect();
+
+    NoteAssignment {
+        minted,
+        prep_feeders,
+        transfer_funding,
+    }
 }
 
 /// A note the preparation phase mints, addressed by its POSITION in the sequence of them.
@@ -1432,67 +1563,16 @@ impl MigrationPlan {
     /// took the rows but re-searched for the notes could spend a different note than the row's
     /// dependency names; it takes both, and indexes.
     fn planned_run(&self) -> PlannedRun {
+        let assignment = assign_notes(&self.preparation, &self.funding_notes());
         let mut rows = Vec::with_capacity(self.total_transactions());
-        // The notes the preparation phase mints, in the order the commit pushes them, so an
-        // ordinal into this sequence names the same note in the commit's own sequence.
-        let mut minted: Vec<PlannedNote> = Vec::new();
-        // Where each minted note came from, so a `Prior` input is resolved by the coordinate it
-        // NAMES rather than by a second search for something of the right value.
-        let mut minted_at: BTreeMap<MintedAt, MintedOrdinal> = BTreeMap::new();
-        let mut prep_feeders: Vec<Vec<Option<MintedOrdinal>>> = Vec::new();
         let mut next = 0u32;
         let mut previous_layer: Vec<MigrationTransferId> = Vec::new();
         for (layer, layer_txs) in self.preparation.layers().iter().enumerate() {
             let mut this_layer: Vec<MigrationTransferId> = Vec::with_capacity(layer_txs.len());
-            for (index, prep_tx) in layer_txs.iter().enumerate() {
+            for index in 0..layer_txs.len() {
                 let id = MigrationTransferId::new(next);
                 next += 1;
                 this_layer.push(id);
-
-                // Claim this transaction's feeder notes before recording its own outputs, exactly
-                // as the commit resolves a transaction's spends before growing its pool with what
-                // that transaction produces. (That order is also why a `Prior` naming this
-                // transaction's own output, or a later one, resolves to nothing.) A claim that
-                // resolves to nothing is RECORDED as the absence it is: the commit refuses such a
-                // plan (see `PlannedRun`), rather than either side quietly spending some other
-                // note.
-                let feeders = prep_tx
-                    .inputs()
-                    .iter()
-                    .filter_map(|input| match input {
-                        PrepInput::Prior {
-                            layer,
-                            transaction,
-                            output,
-                            ..
-                        } => Some(claim_planned_note_at(
-                            &mut minted,
-                            &minted_at,
-                            (*layer, *transaction, *output),
-                        )),
-                        PrepInput::Wallet { .. } => None,
-                    })
-                    .collect();
-                prep_feeders.push(feeders);
-
-                for (output_index, output) in prep_tx.outputs().iter().enumerate() {
-                    match output {
-                        PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => {
-                            minted_at
-                                .insert((layer, index, output_index), MintedOrdinal(minted.len()));
-                            minted.push(PlannedNote {
-                                value: *value,
-                                producer: Some(id),
-                                claimed: false,
-                            });
-                        }
-                        // Change stays in the source pool: it funds no later transaction, so it
-                        // gets no coordinate, and a `Prior` that names one is refused rather than
-                        // silently served some other note.
-                        PrepOutput::Change(_) => {}
-                    }
-                }
-
                 rows.push(PlannedTx::new(
                     id,
                     MigrationTxKind::Preparation { layer, index },
@@ -1507,30 +1587,14 @@ impl MigrationPlan {
             previous_layer = this_layer;
         }
 
-        // A direct-funding wallet note already exists on chain, so the crossing it funds waits on
-        // no producer. Appended after the minted notes, as the commit appends them.
-        for &(_wallet_index, value) in self.preparation.direct_funding_notes() {
-            minted.push(PlannedNote {
-                value,
-                producer: None,
-                claimed: false,
-            });
-        }
-
-        let funding_notes = self.funding_notes();
-        let mut transfer_funding = Vec::with_capacity(self.transfer_tx_count());
-        for crossing in 0..self.transfer_tx_count() {
+        for (crossing, claim) in assignment.transfer_funding.iter().enumerate() {
             let id = MigrationTransferId::new(next);
             next += 1;
-            let claim = funding_notes
-                .get(crossing)
-                .and_then(|value| claim_planned_note(&mut minted, *value));
-            transfer_funding.push(claim);
-            // The crossing waits on whatever mints the note it just claimed — nothing, for a
-            // wallet note the plan spends directly. A crossing that claimed NO note waits on
-            // nothing either, but only because such a plan cannot be committed at all; the commit
-            // refuses it before building rather than treating it as independent.
-            let producer = claim.and_then(|ordinal| minted[ordinal.0].producer);
+            // The crossing waits on whatever mints the note it claimed — nothing, for a wallet
+            // note the plan spends directly. A crossing that claimed NO note waits on nothing
+            // either, but only because such a plan cannot be committed at all; the commit refuses
+            // it before building rather than treating it as independent.
+            let producer = claim.and_then(|ordinal| assignment.minted[ordinal.0].producer);
             rows.push(PlannedTx::new(
                 id,
                 MigrationTxKind::Transfer { crossing },
@@ -1541,8 +1605,8 @@ impl MigrationPlan {
 
         PlannedRun {
             rows,
-            prep_feeders,
-            transfer_funding,
+            prep_feeders: assignment.prep_feeders,
+            transfer_funding: assignment.transfer_funding,
         }
     }
 
@@ -2599,6 +2663,38 @@ pub trait MigrationCrypto: MigrationBackend {
     /// The plaintext of the spendable source-pool note at `index` (into
     /// [`MigrationBackend::spendable_source_note_values`]).
     fn resolve_wallet_note(&self, index: usize) -> Result<SourceNote<Self::Crossing>, Self::Error>;
+
+    /// Whether the source-pool note that output `position` of the transaction `txid` pays to the
+    /// account is among the account's unspent notes, with its plaintext if it is.
+    ///
+    /// `position` counts the outputs of the source pool's bundle, as
+    /// [`BuiltTransaction::minted_outputs`] records them. A lock on the note is ignored: as for
+    /// every migration transaction, the note is reserved when the transaction is proved.
+    fn resolve_minted_note(
+        &self,
+        txid: TxId,
+        position: u32,
+    ) -> Result<MintedNoteObservation<SourceNote<Self::Crossing>>, Self::Error>;
+}
+
+/// What a wallet observes about a note that a migration transaction minted
+/// ([`MigrationCrypto::resolve_minted_note`]).
+///
+/// The observation is of MEMBERSHIP in the account's unspent notes, as
+/// [`ProveFailure::InputNotAvailable`] is: it does not separate a spent note from one the wallet
+/// has not scanned yet. [`build_planned_transaction`] does, from the height it rests on.
+#[cfg(feature = "orchard")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MintedNoteObservation<N> {
+    /// The note is unspent.
+    Unspent(N),
+    /// The note is not among the account's unspent notes.
+    NotUnspent {
+        /// The fully-scanned height the absence rests on, read before the lookup. `None` when the
+        /// absence may not be final, in which case nothing is concluded from it: the wallet has
+        /// scanned nothing, or the note is spent only by a pending transaction, which may expire.
+        as_of: Option<BlockHeight>,
+    },
 }
 
 /// A prover's typed failure: the one condition the engine handles — an input not among the
@@ -2874,11 +2970,6 @@ pub enum CommitError<E> {
     /// Checking the key against the account's viewing key up front is what makes that
     /// unreachable.
     WrongSpendAuthority,
-    /// The transaction with this id spends a note an earlier migration transaction mints, in a
-    /// source pool whose nullifiers are fixed only once that note is mined
-    /// ([`Spendable::NULLIFIER_BINDING`]), so it
-    /// cannot be built and signed when the migration is committed.
-    UnboundSpend(MigrationTransferId),
     /// Building a migration transaction failed, INCLUDING signing it with the authority the caller
     /// passed. Carries the structured builder error.
     Build(crate::build::BuildError),
@@ -2930,12 +3021,6 @@ impl<E: fmt::Display> fmt::Display for CommitError<E> {
             CommitError::WrongSpendAuthority => {
                 f.write_str("the spending key is not the account's")
             }
-            CommitError::UnboundSpend(id) => write!(
-                f,
-                "migration transaction {} spends a note whose nullifier is fixed only once it is \
-                 mined, so it cannot be built at commit",
-                u32::from(*id)
-            ),
             CommitError::Build(e) => write!(f, "building the migration failed: {e}"),
             CommitError::RealSpends(e) => {
                 write!(f, "a built migration transaction has no real spends: {e}")
@@ -3255,7 +3340,25 @@ where
 }
 
 /// Decide what a prover's membership-only "input not among the unspent set" observation means for
-/// the transaction `id`, and record it when it is conclusive.
+/// the transaction `id`, and record it when it is conclusive ([`mark_inputs_spent`]).
+#[cfg(feature = "orchard")]
+fn interpret_input_not_available(
+    state: &mut MigrationState,
+    id: MigrationTransferId,
+    nullifier: [u8; 32],
+    as_of: BlockHeight,
+) -> ProveOutcome {
+    match mark_inputs_spent(state, id, vec![nullifier], as_of) {
+        Some(replan_required) => ProveOutcome::MarkedUnsatisfiable { replan_required },
+        None => ProveOutcome::NotYetProvable,
+    }
+}
+
+/// Mark the transaction `id` unsatisfiable if the absence of one of its inputs from the account's
+/// unspent notes, observed as of `as_of`, proves that the input was spent. Returns
+/// [`MigrationState::replan_required`] after the mark, or `None` when nothing can be concluded, in
+/// which case `state` is unchanged. `nullifiers` holds the absent inputs' nullifiers, and is empty
+/// when they are not known.
 ///
 /// The observation alone cannot distinguish a SPENT input from one whose creating transaction the
 /// wallet has not yet scanned. What separates the two is DEPENDENCY COVERAGE: if every transaction
@@ -3271,23 +3374,23 @@ where
 /// A conclusive observation is recorded through the ordinary satisfiability mutator
 /// ([`MigrationState::record_satisfiability`]), so it marks and closes over the dependency graph
 /// exactly as an oracle-driven one does. Its [`DuenessTargets`] argument judges expiry for the
-/// closure's expired sources, and the pair is degenerate here — the prover's `as_of` IS a scanned
-/// frontier, so `at(as_of + 1)` is the honest next-block judgment at the height this observation
-/// rests on, with no estimate to accelerate anything by.
+/// closure's expired sources, and the pair is degenerate here — `as_of` IS a scanned frontier, so
+/// `at(as_of + 1)` is the honest next-block judgment at the height this observation rests on, with
+/// no estimate to accelerate anything by.
 #[cfg(feature = "orchard")]
-fn interpret_input_not_available(
+fn mark_inputs_spent(
     state: &mut MigrationState,
     id: MigrationTransferId,
-    nullifier: [u8; 32],
+    nullifiers: Vec<[u8; 32]>,
     as_of: BlockHeight,
-) -> ProveOutcome {
+) -> Option<bool> {
     let txs = state.transactions();
     let deps_covered = txs
         .iter()
         .find(|t| t.id() == id)
         // A transaction the state does not hold is unreachable here — every caller locates it
-        // before proving — and reads as uncovered rather than panicking, the same conservative
-        // reading a dangling dependency gets below.
+        // first — and reads as uncovered rather than panicking, the same conservative reading a
+        // dangling dependency gets below.
         .is_some_and(|tx| {
             tx.depends_on().iter().all(|dep| {
                 txs.iter()
@@ -3297,24 +3400,16 @@ fn interpret_input_not_available(
             })
         });
     if !deps_covered {
-        return ProveOutcome::NotYetProvable;
+        return None;
     }
 
-    state.record_satisfiability(
-        DuenessTargets::at(TargetHeight::from(as_of + 1)),
-        &[(
-            id,
-            StepSatisfiability::Unsatisfiable {
-                cause: UnsatisfiableCause::InputsSpent {
-                    nullifiers: vec![nullifier],
-                },
-                as_of_height: as_of,
-            },
-        )],
-    );
-    ProveOutcome::MarkedUnsatisfiable {
-        replan_required: state.replan_required(),
-    }
+    let targets = DuenessTargets::at(TargetHeight::from(as_of + 1));
+    let spent = StepSatisfiability::Unsatisfiable {
+        cause: UnsatisfiableCause::InputsSpent { nullifiers },
+        as_of_height: as_of,
+    };
+    state.record_satisfiability(targets, &[(id, spent)]);
+    Some(state.replan_required())
 }
 
 /// Prove a pre-signed migration PREPARATION transaction against a checkpoint at which its spent
@@ -3457,7 +3552,7 @@ pub enum RebuildError<E> {
     },
     /// Building the fresh transfer PCZT failed, INCLUDING signing it anew with the authority the
     /// caller passed (an expired transfer's signature hash covers its expiry, so the rebuild must
-    /// re-sign). [`BuildError::Balance`](crate::build::BuildError::Balance) when the funding note
+    /// re-sign). [`BuildError::Balance`] when the funding note
     /// does not cover the crossing plus the fee in effect at the replacement's scheduled height;
     /// the remedy is to re-plan the migration.
     Build(crate::build::BuildError),
@@ -3582,7 +3677,7 @@ impl<E: core::error::Error> core::error::Error for RebuildError<E> {}
 /// pays the ZIP 317 fee in effect at its new scheduled height and returns the funding note's
 /// surplus over the crossing plus that fee as one Orchard change output, recorded in
 /// [`MigrationTransaction::orchard_change`]; a note that does not cover them is
-/// [`RebuildError::Build`] with [`BuildError::Balance`](crate::build::BuildError::Balance).
+/// [`RebuildError::Build`] with [`BuildError::Balance`].
 ///
 /// Signing anew is what distinguishes this step from the other steps of driving a migration: of
 /// proving, broadcasting and advancing, none needs the account's SPEND AUTHORITY, and this one
@@ -3910,7 +4005,11 @@ where
     tx.anchor_boundary = Some(anchor_boundary);
     // A rebuild is a genuinely DIFFERENT transaction — fresh anchor, fresh expiry, signed anew —
     // so the stored id is replaced rather than carried over. This is the only place it changes.
-    tx.built = Some(BuiltTransaction { pczt: bytes, txid });
+    tx.built = Some(BuiltTransaction {
+        pczt: bytes,
+        txid,
+        minted_outputs: Vec::new(),
+    });
     tx.state = new_state;
     tx.spend_nullifiers = spend_nullifiers;
     tx.orchard_change = orchard_change;
@@ -4055,6 +4154,39 @@ impl MigrationPlan {
     }
 }
 
+/// Why finishing a freshly built PCZT ([`finish_built_pczt`]) failed.
+#[cfg(feature = "orchard")]
+enum FinishError {
+    /// Signing failed.
+    Build(BuildError),
+    /// The transaction id could not be derived.
+    TxId(TxIdError),
+    /// Serializing the PCZT failed.
+    Serialize(pczt::EncodingError),
+}
+
+#[cfg(feature = "orchard")]
+impl<E> From<FinishError> for CommitError<E> {
+    fn from(error: FinishError) -> Self {
+        match error {
+            FinishError::Build(e) => CommitError::Build(e),
+            FinishError::TxId(e) => CommitError::TxId(e),
+            FinishError::Serialize(e) => CommitError::Serialize(e),
+        }
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl<E> From<FinishError> for BuildPlannedError<E> {
+    fn from(error: FinishError) -> Self {
+        match error {
+            FinishError::Build(e) => BuildPlannedError::Build(e),
+            FinishError::TxId(e) => BuildPlannedError::TxId(e),
+            FinishError::Serialize(e) => BuildPlannedError::Serialize(e),
+        }
+    }
+}
+
 /// Serialize a freshly built PCZT for storage. For [`Signing::InProcess`], sign it with the
 /// authority that variant carries and return the signed bytes as
 /// [`Signed`](MigrationTxState::Signed); for [`Signing::External`], return the unsigned bytes as
@@ -4064,12 +4196,12 @@ impl MigrationPlan {
 /// Takes no backend: signing an already-built PCZT needs nothing from the wallet but the key and
 /// its network, and both arrive with the request.
 #[cfg(feature = "orchard")]
-fn finish_built_pczt<C, E, R>(
+fn finish_built_pczt<C, R>(
     rng: &mut R,
     pczt: ::pczt::Pczt,
     network: NetworkType,
     signing: Signing<'_, SourceSpendingKey<C>>,
-) -> Result<(Vec<u8>, TxId, MigrationTxState), CommitError<E>>
+) -> Result<(Vec<u8>, TxId, MigrationTxState), FinishError>
 where
     C: Crossing,
     R: Rng + rand_core::CryptoRng,
@@ -4078,16 +4210,16 @@ where
     // build its signature hash, so the id exists ahead of either arm below and neither can change
     // it. A migration built for an external signer is therefore as identifiable as one signed in
     // process, and stays so once the returned signature is applied.
-    let txid = crate::pczt_txid::pczt_txid(&pczt).map_err(CommitError::TxId)?;
+    let txid = crate::pczt_txid::pczt_txid(&pczt).map_err(FinishError::TxId)?;
     match signing {
         Signing::InProcess(sk) => {
             let signed =
-                C::Source::sign(INTERNAL, rng, pczt, network, sk).map_err(CommitError::Build)?;
-            let bytes = signed.serialize().map_err(CommitError::Serialize)?;
+                C::Source::sign(INTERNAL, rng, pczt, network, sk).map_err(FinishError::Build)?;
+            let bytes = signed.serialize().map_err(FinishError::Serialize)?;
             Ok((bytes, txid, MigrationTxState::Signed))
         }
         Signing::External => {
-            let bytes = pczt.serialize().map_err(CommitError::Serialize)?;
+            let bytes = pczt.serialize().map_err(FinishError::Serialize)?;
             Ok((bytes, txid, MigrationTxState::AwaitingSignature))
         }
     }
@@ -4128,9 +4260,103 @@ where
         .fold(BindingTime::Plan, BindingTime::join)
 }
 
-/// A source-pool note a transaction spends, with where it comes from.
+/// What one input of a preparation transaction spends, under the plan's note assignment: a wallet
+/// note by its index into the spendable set, or a minted note by its ordinal.
 #[cfg(feature = "orchard")]
-type ResolvedSpend<C> = (SourceNote<C>, SpendOrigin);
+#[derive(Clone, Copy)]
+enum AssignedInput {
+    Wallet {
+        index: usize,
+        value: Zatoshis,
+    },
+    Minted {
+        ordinal: MintedOrdinal,
+        value: Zatoshis,
+    },
+}
+
+/// The inputs of `prep_tx`, in order, each `Prior` one paired with the ordinal `feeders` assigns
+/// it. `feeders` holds one ordinal per `Prior` input, in input order.
+///
+/// # Errors
+///
+/// [`CommitError::InconsistentPlan`] when `feeders` holds fewer or more ordinals than `prep_tx`
+/// has `Prior` inputs: the assignment then describes some other transaction.
+#[cfg(feature = "orchard")]
+fn assigned_inputs<E>(
+    prep_tx: &PrepTransaction,
+    feeders: &[MintedOrdinal],
+) -> Result<Vec<AssignedInput>, CommitError<E>> {
+    let mut feeders = feeders.iter().copied();
+    let mut inputs = Vec::with_capacity(prep_tx.inputs().len());
+    for input in prep_tx.inputs() {
+        let assigned = match *input {
+            PrepInput::Wallet { index, value } => AssignedInput::Wallet { index, value },
+            PrepInput::Prior { value, .. } => {
+                let ordinal = feeders.next().ok_or_else(|| {
+                    CommitError::InconsistentPlan(
+                        "the plan assigned fewer feeder notes than this transaction spends".into(),
+                    )
+                })?;
+                AssignedInput::Minted { ordinal, value }
+            }
+        };
+        inputs.push(assigned);
+    }
+    if feeders.next().is_some() {
+        return Err(CommitError::InconsistentPlan(
+            "the plan assigned more feeder notes than this transaction spends".into(),
+        ));
+    }
+    Ok(inputs)
+}
+
+/// A minted-pool note as a spend claims it: its plaintext (`None` while its producer is deferred)
+/// and where it comes from.
+#[cfg(feature = "orchard")]
+type ClaimedNote<C> = (Option<SourceNote<C>>, SpendOrigin);
+
+/// The error for a transaction that commit is building but whose spend names a note minted by a
+/// deferred producer: only a transaction whose spends bind late spends such a note, and those are
+/// never built at commit.
+#[cfg(feature = "orchard")]
+fn unbuilt_producer<E>() -> CommitError<E> {
+    CommitError::InconsistentPlan(
+        "a transaction built at commit spends a note whose producer is deferred".into(),
+    )
+}
+
+#[cfg(feature = "orchard")]
+impl MigrationTransaction {
+    /// A committed transaction that is not built yet: the plan's row, with the heights and (for a
+    /// transfer) the anchor boundary commit drew for it.
+    fn planned(
+        row: &PlannedTx,
+        scheduled_height: TargetHeight,
+        expiry_height: BlockHeight,
+        anchor_boundary: Option<BlockHeight>,
+    ) -> Self {
+        let id = row.id();
+        let kind = row.kind();
+        let depends_on = row.depends_on().to_vec();
+        Self {
+            id,
+            kind,
+            built: None,
+            depends_on,
+            scheduled_height,
+            expiry_height,
+            anchor_boundary,
+            state: MigrationTxState::Planned,
+            lock_owner: None,
+            unsatisfiable: None,
+            spend_nullifiers: Vec::new(),
+            broadcast_failure_at: None,
+            // Known only once built, at the fee in effect at its build height.
+            orchard_change: None,
+        }
+    }
+}
 
 /// A spendable note recovered from an already-built preparation transaction, or a direct-funding
 /// wallet note, tracked by the commit so a later transaction can spend it before it is mined. Its
@@ -4146,10 +4372,13 @@ type ResolvedSpend<C> = (SourceNote<C>, SpendOrigin);
 /// dependency was derived from. `value` is checked against the plan's expectation and `consumed`
 /// against a second claim, but only to catch the two sequences having diverged, which is a defect
 /// in the plan rather than something to resolve.
+///
+/// A note minted by a transaction the commit defers (see [`signing_time`]) has no plaintext yet:
+/// its entry holds the slot, so later ordinals still name the notes the plan assigned them.
 #[cfg(feature = "orchard")]
 struct MintedNote<N> {
     value: Zatoshis,
-    note: N,
+    note: Option<N>,
     origin: SpendOrigin,
     consumed: bool,
 }
@@ -4271,6 +4500,12 @@ where
 /// Shared body of [`commit_preparation`] (with [`Signing::InProcess`]) and
 /// [`build_preparation_unsigned`] (with [`Signing::External`]). Layer-0 transactions are finished via
 /// [`finish_built_pczt`]; the returned `Vec<UnsignedMigrationTx>` is empty for the in-process path.
+///
+/// A transaction is built and signed here only when its spends bind at
+/// [`BindingTime::Plan`] ([`signing_time`]); one spending a note that a migration transaction
+/// mints, along a crossing whose source fixes such a nullifier only once the note is mined, is
+/// committed [`Planned`](MigrationTxState::Planned) instead, with no artifact. For the Orchard
+/// source every spend binds at plan, so everything is built here.
 #[cfg(feature = "orchard")]
 fn commit_preparation_inner<C, P, B, R>(
     params: &P,
@@ -4465,28 +4700,24 @@ where
         })
     }
 
-    /// Resolve the Orchard notes a preparation transaction spends: wallet notes from the backend
-    /// (checking each against its planned value), and feeder notes by the ORDINAL the plan
-    /// assigned each `Prior` input (marking each consumed).
+    /// Resolve the notes a preparation transaction spends: wallet notes from the backend (checking
+    /// each against its planned value), and minted notes by the ORDINAL the plan assigned (marking
+    /// each consumed).
     ///
-    /// `feeders` holds one ordinal per `Prior` input, in input order, from
-    /// [`MigrationPlan::planned_run`]. Indexing rather than searching by value is what makes the
-    /// note spent here the note the plan assigned: a search could land on a different note of the
-    /// same value than the plan's walk did, and the transaction's recorded dependency comes from
-    /// the plan's walk.
+    /// Indexing rather than searching by value is what makes the note spent here the note the plan
+    /// assigned: a search could land on a different note of the same value than the plan's walk
+    /// did, and the transaction's recorded dependency comes from the plan's walk.
     fn resolve_prep_spends(
         &mut self,
-        prep_tx: &crate::preparation::PrepTransaction,
-        feeders: &[MintedOrdinal],
-    ) -> Result<Vec<ResolvedSpend<C>>, CommitError<<B as MigrationBackend>::Error>> {
-        let mut spends = Vec::with_capacity(prep_tx.inputs().len());
-        let mut feeders = feeders.iter();
-        for input in prep_tx.inputs() {
-            match input {
-                PrepInput::Wallet { index, value } => {
+        inputs: &[AssignedInput],
+    ) -> Result<Vec<SourceNote<C>>, CommitError<<B as MigrationBackend>::Error>> {
+        let mut spends = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            match *input {
+                AssignedInput::Wallet { index, value } => {
                     let note = self
                         .backend
-                        .resolve_wallet_note(*index)
+                        .resolve_wallet_note(index)
                         .map_err(CommitError::Backend)?;
                     // The plan captured this note by its index into the spendable set at
                     // PLANNING time; any receipt or spend since then shifts the indices,
@@ -4494,36 +4725,57 @@ where
                     // the plan is stale — caught here as a typed error rather than as an
                     // opaque balance failure (or, for an equal-valued interloper, a
                     // silently signed spend of a note the plan reserved elsewhere).
-                    if C::Source::note_value(INTERNAL, &note).ok() != Some(*value) {
+                    if C::Source::note_value(INTERNAL, &note).ok() != Some(value) {
                         return Err(CommitError::StalePlan);
                     }
-                    spends.push((note, SpendOrigin::Wallet));
+                    spends.push(note);
                 }
-                PrepInput::Prior { value, .. } => {
+                AssignedInput::Minted { ordinal, value } => {
                     // A feeder minted by an earlier layer, recovered when that layer was
                     // built above (the plan's layers are in topological order).
-                    let ordinal = feeders.next().ok_or_else(|| {
-                        CommitError::InconsistentPlan(
-                            "the plan assigned fewer feeder notes than this transaction spends"
-                                .into(),
-                        )
-                    })?;
-                    spends.push(self.claim_minted(*ordinal, *value)?);
+                    let (note, _) = self.claim_minted(ordinal, value)?;
+                    let note = note.ok_or_else(unbuilt_producer)?;
+                    spends.push(note);
                 }
             }
-        }
-        // Both directions of the same disagreement: the plan assigned feeders this transaction
-        // does not spend, so the assignment describes some other transaction than the one being
-        // built, and the ordinals used above cannot be trusted to be its.
-        if feeders.next().is_some() {
-            return Err(CommitError::InconsistentPlan(
-                "the plan assigned more feeder notes than this transaction spends".into(),
-            ));
         }
         Ok(spends)
     }
 
-    /// The recovered plaintext of the minted note at `ordinal`, marked consumed.
+    /// Where the minted note at `ordinal` comes from, read without claiming it.
+    fn minted_origin(
+        &self,
+        ordinal: MintedOrdinal,
+    ) -> Result<SpendOrigin, CommitError<<B as MigrationBackend>::Error>> {
+        self.minted
+            .get(ordinal.0)
+            .map(|minted| minted.origin)
+            .ok_or_else(|| {
+                CommitError::InconsistentPlan(format!(
+                    "the plan claims minted note {} but only {} have been minted",
+                    ordinal.0,
+                    self.minted.len(),
+                ))
+            })
+    }
+
+    /// The origin of every note `inputs` spends, in order. Reads the assignment and the minted pool
+    /// only, so the commit can decide when the transaction can be signed before resolving any note.
+    fn prep_spend_origins(
+        &self,
+        inputs: &[AssignedInput],
+    ) -> Result<Vec<SpendOrigin>, CommitError<<B as MigrationBackend>::Error>> {
+        inputs
+            .iter()
+            .map(|input| match *input {
+                AssignedInput::Wallet { .. } => Ok(SpendOrigin::Wallet),
+                AssignedInput::Minted { ordinal, .. } => self.minted_origin(ordinal),
+            })
+            .collect()
+    }
+
+    /// The recovered plaintext of the minted note at `ordinal` (`None` while its producer is
+    /// deferred), with its origin, marked consumed.
     ///
     /// The plan assigned this ordinal to this spend, so the checks are on the POOL agreeing with
     /// the plan, not on finding a note: an out-of-range ordinal, a note of the wrong value, or one
@@ -4533,7 +4785,7 @@ where
         &mut self,
         ordinal: MintedOrdinal,
         value: Zatoshis,
-    ) -> Result<(SourceNote<C>, SpendOrigin), CommitError<<B as MigrationBackend>::Error>> {
+    ) -> Result<ClaimedNote<C>, CommitError<<B as MigrationBackend>::Error>> {
         let so_far = self.minted.len();
         let minted = self.minted.get_mut(ordinal.0).ok_or_else(|| {
             CommitError::InconsistentPlan(format!(
@@ -4600,13 +4852,10 @@ where
                 ))
             })?;
 
-            let (spends, origins): (Vec<_>, Vec<_>) = self
-                .resolve_prep_spends(prep_tx, feeders)?
-                .into_iter()
-                .unzip();
-            if signing_time::<C, _>(origins) != BindingTime::Plan {
-                return Err(CommitError::UnboundSpend(id));
-            }
+            // When this transaction can be signed is a property of what it spends, known from the
+            // plan alone: decided before any note is resolved.
+            let inputs = assigned_inputs(prep_tx, feeders)?;
+            let origins = self.prep_spend_origins(&inputs)?;
 
             // The drawn preparation schedule temporally decouples the transactions of a layer
             // from one another (see `MigrationPlan::prep_schedule`). The expiry the
@@ -4623,6 +4872,19 @@ where
                 &crate::scheduling::BlockSpacing::for_network(self.params),
                 scheduled_height,
             );
+
+            if signing_time::<C, _>(origins) != BindingTime::Plan {
+                self.defer_preparation(
+                    planned_tx,
+                    prep_tx,
+                    &inputs,
+                    scheduled_height,
+                    expiry_height,
+                )?;
+                continue;
+            }
+            let spends = self.resolve_prep_spends(&inputs)?;
+
             // The field accesses `self.params`/`self.fvk`/`self.account_derivation`/`self.rng`
             // are DISJOINT, so the borrow checker accepts them together here — as long as no
             // whole-`self` method call (like `resolve_prep_spends` above) is interleaved.
@@ -4643,12 +4905,14 @@ where
             // which crossing each note funds. Change outputs are excluded: they stay in the source
             // pool and must never be matched to a feeder or funding request of a coincidentally
             // equal value.
-            for (_action_index, output, note) in placed {
+            let mut minted_outputs = Vec::new();
+            for (position, output, note) in placed {
                 match output {
                     PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => {
+                        minted_outputs.push(position);
                         self.minted.push(MintedNote {
                             value,
-                            note,
+                            note: Some(note),
                             origin: SpendOrigin::Minted,
                             consumed: false,
                         });
@@ -4664,7 +4928,7 @@ where
                 .map_err(CommitError::RealSpends)?;
             let network = self.params.network_type();
             let (bytes, txid, tx_state) =
-                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, network, self.signing)?;
+                finish_built_pczt::<C, _>(&mut *self.rng, pczt, network, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
@@ -4675,7 +4939,11 @@ where
             self.transactions.push(MigrationTransaction {
                 id,
                 kind: planned_tx.kind(),
-                built: Some(BuiltTransaction { pczt: bytes, txid }),
+                built: Some(BuiltTransaction {
+                    pczt: bytes,
+                    txid,
+                    minted_outputs,
+                }),
                 depends_on,
                 scheduled_height,
                 expiry_height,
@@ -4693,6 +4961,54 @@ where
                 orchard_change: None,
             });
         }
+        Ok(())
+    }
+
+    /// Record preparation transaction `prep_tx` as [`Planned`](MigrationTxState::Planned): its
+    /// spends bind only once the notes they spend are mined, so it is built later. Its feeders are
+    /// claimed, so no other transaction can be assigned them, and each note it will mint for a
+    /// later transaction takes its slot in the minted pool without a plaintext, so the ordinals the
+    /// plan assigned after it still name their notes.
+    ///
+    /// A deferred transaction that also spends a WALLET note is refused: a wallet note is named by
+    /// its index into the spendable set at planning time, which does not survive until the
+    /// transaction is built.
+    fn defer_preparation(
+        &mut self,
+        planned_tx: &PlannedTx,
+        prep_tx: &PrepTransaction,
+        inputs: &[AssignedInput],
+        scheduled_height: TargetHeight,
+        expiry_height: BlockHeight,
+    ) -> Result<(), CommitError<<B as MigrationBackend>::Error>> {
+        for input in inputs {
+            match *input {
+                AssignedInput::Wallet { .. } => {
+                    return Err(CommitError::InconsistentPlan(
+                        "a transaction whose spends bind late also spends a wallet note".into(),
+                    ));
+                }
+                AssignedInput::Minted { ordinal, value } => {
+                    self.claim_minted(ordinal, value)?;
+                }
+            }
+        }
+        for output in prep_tx.outputs() {
+            match output {
+                PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => {
+                    self.minted.push(MintedNote {
+                        value: *value,
+                        note: None,
+                        origin: SpendOrigin::Minted,
+                        consumed: false,
+                    });
+                }
+                PrepOutput::Change(_) => {}
+            }
+        }
+        let transaction =
+            MigrationTransaction::planned(planned_tx, scheduled_height, expiry_height, None);
+        self.transactions.push(transaction);
         Ok(())
     }
 
@@ -4715,7 +5031,7 @@ where
             // exists on chain, so the crossing that claims it waits on nothing.
             self.minted.push(MintedNote {
                 value,
-                note,
+                note: Some(note),
                 origin: SpendOrigin::Wallet,
                 consumed: false,
             });
@@ -4822,8 +5138,26 @@ where
             // disjoint-field build call below.
             let (note, origin) = self.claim_minted(ordinal, funding_value)?;
             if signing_time::<C, _>([origin]) != BindingTime::Plan {
-                return Err(CommitError::UnboundSpend(id));
+                // Built once its funding note is mined. The boundary is drawn now, at scheduling
+                // time, exactly as for a transfer built here.
+                let anchor_boundary = scheduling::draw_anchor_boundary(
+                    anchor_grid,
+                    nu63_activation,
+                    est_last_prep_height,
+                    scheduled_height,
+                    self.rng,
+                )
+                .ok_or(CommitError::StalePlan)?;
+                let transaction = MigrationTransaction::planned(
+                    planned_tx,
+                    scheduled_height,
+                    expiry_height,
+                    Some(anchor_boundary),
+                );
+                self.transactions.push(transaction);
+                continue;
             }
+            let note = note.ok_or_else(unbuilt_producer)?;
             let funding_note = note.clone();
             let crossing_value = *plan
                 .denominations()
@@ -4867,7 +5201,7 @@ where
                 .map_err(CommitError::RealSpends)?;
             let network = self.params.network_type();
             let (bytes, txid, tx_state) =
-                finish_built_pczt::<C, _, _>(&mut *self.rng, pczt, network, self.signing)?;
+                finish_built_pczt::<C, _>(&mut *self.rng, pczt, network, self.signing)?;
             if matches!(self.signing, Signing::External) {
                 self.unsigned.push(UnsignedMigrationTx {
                     id,
@@ -4878,7 +5212,11 @@ where
             self.transactions.push(MigrationTransaction {
                 id,
                 kind: planned_tx.kind(),
-                built: Some(BuiltTransaction { pczt: bytes, txid }),
+                built: Some(BuiltTransaction {
+                    pczt: bytes,
+                    txid,
+                    minted_outputs: Vec::new(),
+                }),
                 depends_on,
                 scheduled_height,
                 expiry_height,
@@ -4941,6 +5279,465 @@ struct CommitOutput<N> {
     unsigned: Vec<UnsignedMigrationTx>,
     #[cfg_attr(not(any(test, feature = "test-dependencies")), allow(dead_code))]
     transfer_funding: Vec<(MigrationTransferId, N)>,
+}
+
+/// The outcome of a [`Planned`](MigrationTxState::Planned) transaction's build attempt that the
+/// engine HANDLED, as [`ProveOutcome`] is for a proof. `T` is what a successful build hands to the
+/// caller: nothing when it was signed in process, the [`UnsignedMigrationTx`] when it was not.
+#[cfg(feature = "orchard")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildOutcome<T> {
+    /// The transaction was built and recorded in the state.
+    Built(T),
+    /// A transaction minting one of its inputs is not mined, or the wallet has not yet scanned
+    /// past the height where it was mined: nothing can be concluded. No state change; retry after
+    /// further sync.
+    NotYetBuildable,
+    /// One of its inputs was spent outside the migration. The transaction was marked unsatisfiable
+    /// (with the dependency closure recorded), so it is not offered again. Other transactions are
+    /// unaffected.
+    MarkedUnsatisfiable {
+        /// [`MigrationState::replan_required`] as it stands after the mark.
+        replan_required: bool,
+    },
+}
+
+#[cfg(feature = "orchard")]
+impl<T> BuildOutcome<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> BuildOutcome<U> {
+        match self {
+            BuildOutcome::Built(built) => BuildOutcome::Built(f(built)),
+            BuildOutcome::NotYetBuildable => BuildOutcome::NotYetBuildable,
+            BuildOutcome::MarkedUnsatisfiable { replan_required } => {
+                BuildOutcome::MarkedUnsatisfiable { replan_required }
+            }
+        }
+    }
+}
+
+/// Why building a [`Planned`](MigrationTxState::Planned) transaction failed.
+#[cfg(feature = "orchard")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum BuildPlannedError<E> {
+    /// No transaction with the given id belongs to the migration.
+    UnknownTransaction(MigrationTransferId),
+    /// The transaction is already built.
+    NotPlanned(MigrationTransferId),
+    /// The transaction can no longer be mined at `chain_tip_height() + 1`, so building it is
+    /// useless. Its value is migrated by a re-plan.
+    Expired(MigrationTransferId),
+    /// The transaction is marked [`unsatisfiable_at`](MigrationTransaction::unsatisfiable_at).
+    Unsatisfiable(MigrationTransferId),
+    /// The account's unified key ([`MigrationCrypto::ufvk`]) has no component in the crossing's
+    /// source pool.
+    NoSourceViewingKey,
+    /// The account's unified key ([`MigrationCrypto::ufvk`]) has no component in the crossing's
+    /// destination pool.
+    NoDestinationViewingKey,
+    /// The spending key passed to this call is not the account's; see
+    /// [`CommitError::WrongSpendAuthority`].
+    WrongSpendAuthority,
+    /// The state does not describe the migration its commit built; the string names what
+    /// disagreed.
+    InconsistentPlan(alloc::string::String),
+    /// Building the transaction failed, INCLUDING signing it with the authority the caller passed.
+    Build(BuildError),
+    /// The built PCZT presents no well-formed set of real spends.
+    RealSpends(RealSpendError),
+    /// The built PCZT's transaction id could not be derived.
+    TxId(TxIdError),
+    /// Serializing the built PCZT failed.
+    Serialize(pczt::EncodingError),
+    /// A wallet backend operation failed.
+    Backend(E),
+}
+
+#[cfg(feature = "orchard")]
+impl<E: fmt::Display> fmt::Display for BuildPlannedError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BuildPlannedError::UnknownTransaction(id) => {
+                write!(f, "no migration transaction with id {}", u32::from(*id))
+            }
+            BuildPlannedError::NotPlanned(id) => {
+                write!(f, "transaction {} is already built", u32::from(*id))
+            }
+            BuildPlannedError::Expired(id) => write!(
+                f,
+                "transaction {} has expired; its value must be re-planned",
+                u32::from(*id)
+            ),
+            BuildPlannedError::Unsatisfiable(id) => write!(
+                f,
+                "transaction {}'s inputs can never again all exist unspent; its value must be \
+                 re-planned",
+                u32::from(*id)
+            ),
+            BuildPlannedError::NoSourceViewingKey => {
+                f.write_str("the account's unified viewing key has no source-pool component")
+            }
+            BuildPlannedError::NoDestinationViewingKey => {
+                f.write_str("the account's unified viewing key has no destination-pool component")
+            }
+            BuildPlannedError::WrongSpendAuthority => {
+                f.write_str("the spending key is not the account's")
+            }
+            BuildPlannedError::InconsistentPlan(m) => {
+                write!(f, "the migration plan is internally inconsistent: {m}")
+            }
+            BuildPlannedError::Build(e) => write!(f, "building the transaction failed: {e}"),
+            BuildPlannedError::RealSpends(e) => {
+                write!(f, "the built transaction has no real spends: {e}")
+            }
+            BuildPlannedError::TxId(e) => {
+                write!(f, "deriving the built transaction's id failed: {e}")
+            }
+            BuildPlannedError::Serialize(e) => {
+                write!(f, "serializing the built transaction failed: {e:?}")
+            }
+            BuildPlannedError::Backend(e) => write!(f, "a wallet backend operation failed: {e}"),
+        }
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl<E: core::error::Error> core::error::Error for BuildPlannedError<E> {}
+
+/// Build the transaction `id`, which commit left [`Planned`](MigrationTxState::Planned), and sign
+/// it with the spend authority of `sk`. This is how a migration acts on each id of
+/// [`AdvanceStep::Build`](crate::state::AdvanceStep::Build).
+///
+/// The transaction spends the notes the commit assigned it, found by the output position its
+/// producers recorded ([`BuiltTransaction::minted_outputs`]) through
+/// [`MigrationCrypto::resolve_minted_note`], and keeps the schedule, expiry and anchor boundary
+/// the commit drew. A preparation transaction is priced at `chain_tip_height() + 1`, and a
+/// transfer at the later of that and its scheduled height, returning its funding note's surplus
+/// as one change output, as at commit.
+///
+/// On [`BuildOutcome::Built`] the transaction is [`Signed`](MigrationTxState::Signed). The caller
+/// persists `state` after every outcome that changed it, which includes
+/// [`BuildOutcome::MarkedUnsatisfiable`].
+///
+/// # Errors
+///
+/// See [`BuildPlannedError`]. Nothing in `state` changes on an error.
+#[cfg(feature = "orchard")]
+pub fn build_planned_transaction<P, B, R>(
+    params: &P,
+    backend: &B,
+    sk: &SpendingKey,
+    state: &mut MigrationState,
+    id: MigrationTransferId,
+    rng: &mut R,
+) -> Result<BuildOutcome<()>, BuildPlannedError<<B as MigrationBackend>::Error>>
+where
+    P: Parameters,
+    B: MigrationCrypto<Crossing = OrchardToIronwood>,
+    R: Rng + rand_core::CryptoRng,
+{
+    let signing = Signing::InProcess(sk);
+    build_planned_inner::<OrchardToIronwood, _, _, _>(params, backend, state, id, rng, signing)
+        .map(|outcome| outcome.map(|_| ()))
+}
+
+/// Build the transaction `id` as [`build_planned_transaction`] does, but leave it UNSIGNED in the
+/// [`AwaitingSignature`](MigrationTxState::AwaitingSignature) state and return it for an external
+/// signer. Persist `state` before handing it out, then apply the returned signature with
+/// [`MigrationState::apply_signature`].
+///
+/// # Errors
+///
+/// As [`build_planned_transaction`], except that no spend authority is checked.
+#[cfg(feature = "orchard")]
+pub fn build_planned_transaction_unsigned<P, B, R>(
+    params: &P,
+    backend: &B,
+    state: &mut MigrationState,
+    id: MigrationTransferId,
+    rng: &mut R,
+) -> Result<BuildOutcome<UnsignedMigrationTx>, BuildPlannedError<<B as MigrationBackend>::Error>>
+where
+    P: Parameters,
+    B: MigrationCrypto<Crossing = OrchardToIronwood>,
+    R: Rng + rand_core::CryptoRng,
+{
+    let signing = Signing::External;
+    build_planned_inner::<OrchardToIronwood, _, _, _>(params, backend, state, id, rng, signing).map(
+        |outcome| {
+            outcome.map(|BuiltPlanned { pczt, actions }| UnsignedMigrationTx { id, pczt, actions })
+        },
+    )
+}
+
+/// The stored PCZT of a planned transaction once built, and its weight for a signer.
+#[cfg(feature = "orchard")]
+#[derive(Debug)]
+struct BuiltPlanned {
+    pczt: Vec<u8>,
+    actions: usize,
+}
+
+/// Where a planned spend's note was minted: the mined transaction and the output position, for the
+/// note `ordinal` names in `assignment`, which must be worth `value`.
+#[cfg(feature = "orchard")]
+fn locate_minted_note<E>(
+    state: &MigrationState,
+    assignment: &NoteAssignment,
+    ordinal: Option<MintedOrdinal>,
+    value: Zatoshis,
+) -> Result<(TxId, u32), BuildPlannedError<E>> {
+    let inconsistent = BuildPlannedError::InconsistentPlan;
+    let ordinal = ordinal
+        .ok_or_else(|| inconsistent("a planned spend names no note the plan mints".into()))?;
+    let planned = assignment
+        .minted
+        .get(ordinal.0)
+        .ok_or_else(|| inconsistent(format!("the plan mints no note {}", ordinal.0)))?;
+    if planned.value != value {
+        return Err(inconsistent(format!(
+            "minted note {} holds {} zatoshis, not the {} its spend expects",
+            ordinal.0,
+            u64::from(planned.value),
+            u64::from(value),
+        )));
+    }
+    // A planned transaction never spends a wallet note (commit refuses one that would), so every
+    // note it spends has a producer.
+    let producer_id = planned
+        .producer
+        .ok_or_else(|| inconsistent("a planned transaction spends a wallet note".into()))?;
+    let producer = state
+        .transactions
+        .iter()
+        .find(|t| t.id == producer_id)
+        .ok_or_else(|| inconsistent(format!("no transaction {}", u32::from(producer_id))))?;
+    let MigrationTxState::Mined { txid, .. } = producer.state else {
+        return Err(inconsistent(format!(
+            "a planned spend's producer {} is not among its dependencies",
+            u32::from(producer_id)
+        )));
+    };
+    let position = *producer
+        .minted_outputs()
+        .get(planned.output)
+        .ok_or_else(|| {
+            inconsistent(format!(
+                "transaction {} records no position for its minted note {}",
+                u32::from(producer_id),
+                planned.output,
+            ))
+        })?;
+    Ok((txid, position))
+}
+
+/// Shared body of [`build_planned_transaction`] and [`build_planned_transaction_unsigned`], generic
+/// over the crossing.
+#[cfg(feature = "orchard")]
+fn build_planned_inner<C, P, B, R>(
+    params: &P,
+    backend: &B,
+    state: &mut MigrationState,
+    id: MigrationTransferId,
+    rng: &mut R,
+    signing: Signing<'_, SourceSpendingKey<C>>,
+) -> Result<BuildOutcome<BuiltPlanned>, BuildPlannedError<<B as MigrationBackend>::Error>>
+where
+    C: Crossing,
+    P: Parameters,
+    B: MigrationCrypto<Crossing = C>,
+    R: Rng + rand_core::CryptoRng,
+{
+    let row = state
+        .transactions
+        .iter()
+        .position(|t| t.id == id)
+        .ok_or(BuildPlannedError::UnknownTransaction(id))?;
+    let tx = &state.transactions[row];
+    if tx.state != MigrationTxState::Planned {
+        return Err(BuildPlannedError::NotPlanned(id));
+    }
+    if tx.unsatisfiable.is_some() {
+        return Err(BuildPlannedError::Unsatisfiable(id));
+    }
+    let chain_tip = backend
+        .chain_tip_height()
+        .map_err(BuildPlannedError::Backend)?;
+    let target_height = TargetHeight::from(chain_tip + 1);
+    if MigrationState::is_expired(tx, target_height) {
+        return Err(BuildPlannedError::Expired(id));
+    }
+    if !state.deps_mined(&tx.depends_on) {
+        return Ok(BuildOutcome::NotYetBuildable);
+    }
+    let kind = tx.kind;
+    let expiry_height = tx.expiry_height;
+    let scheduled_height = tx.scheduled_height;
+
+    let fvk = C::Source::viewing_key(INTERNAL, backend.ufvk())
+        .cloned()
+        .ok_or(BuildPlannedError::NoSourceViewingKey)?;
+    let destination_fvk = C::Destination::viewing_key(INTERNAL, backend.ufvk())
+        .cloned()
+        .ok_or(BuildPlannedError::NoDestinationViewingKey)?;
+    if let Signing::InProcess(sk) = signing
+        && C::Source::derive_viewing_key(INTERNAL, sk) != fvk
+    {
+        return Err(BuildPlannedError::WrongSpendAuthority);
+    }
+    let account_derivation = backend
+        .account_derivation()
+        .map_err(BuildPlannedError::Backend)?;
+    let account_derivation = account_derivation.as_ref();
+    let network = params.network_type();
+
+    let inconsistent = BuildPlannedError::InconsistentPlan;
+    let funding_notes = state.funding_notes();
+    let assignment = assign_notes(&state.preparation, &funding_notes);
+    let planned_spends: Vec<(Option<MintedOrdinal>, Zatoshis)> = match kind {
+        MigrationTxKind::Preparation { layer, index } => {
+            // A preparation transaction's id is its index into the assignment's feeder lists.
+            let feeders = usize::try_from(u32::from(id))
+                .ok()
+                .and_then(|row| assignment.prep_feeders.get(row))
+                .ok_or_else(|| inconsistent(format!("no feeder notes for {}", u32::from(id))))?;
+            let prep_tx = planned_preparation(state, layer, index)?;
+            let mut feeders = feeders.iter().copied();
+            prep_tx
+                .inputs()
+                .iter()
+                .map(|input| match input {
+                    PrepInput::Prior { value, .. } => Ok((feeders.next().flatten(), *value)),
+                    PrepInput::Wallet { .. } => Err(inconsistent(
+                        "a planned transaction spends a wallet note".into(),
+                    )),
+                })
+                .collect::<Result<_, _>>()?
+        }
+        MigrationTxKind::Transfer { crossing } => {
+            let value = *funding_notes.get(crossing).ok_or_else(|| {
+                inconsistent(format!("no funding note value for crossing {crossing}"))
+            })?;
+            let ordinal = assignment.transfer_funding.get(crossing).copied().flatten();
+            vec![(ordinal, value)]
+        }
+    };
+
+    let mut notes = Vec::with_capacity(planned_spends.len());
+    for (ordinal, value) in planned_spends {
+        let (producer, position) = locate_minted_note(state, &assignment, ordinal, value)?;
+        let observation = backend
+            .resolve_minted_note(producer, position)
+            .map_err(BuildPlannedError::Backend)?;
+        let note = match observation {
+            MintedNoteObservation::Unspent(note) => note,
+            MintedNoteObservation::NotUnspent { as_of } => {
+                // The note was never resolved, so its nullifier is not known.
+                let marked =
+                    as_of.and_then(|as_of| mark_inputs_spent(state, id, Vec::new(), as_of));
+                return Ok(match marked {
+                    Some(replan_required) => BuildOutcome::MarkedUnsatisfiable { replan_required },
+                    None => BuildOutcome::NotYetBuildable,
+                });
+            }
+        };
+        if C::Source::note_value(INTERNAL, &note).ok() != Some(value) {
+            return Err(inconsistent(format!(
+                "the note at output {position} of transaction {producer} is not worth {} zatoshis",
+                u64::from(value)
+            )));
+        }
+        notes.push(note);
+    }
+
+    let (pczt, minted_outputs, orchard_change, actions) = match kind {
+        MigrationTxKind::Preparation { layer, index } => {
+            let prep_tx = planned_preparation(state, layer, index)?;
+            let (pczt, placed) = build_prep_tx_for::<C, _, _>(
+                params,
+                target_height,
+                expiry_height,
+                &fvk,
+                notes,
+                prep_tx.outputs(),
+                account_derivation,
+                &mut *rng,
+            )
+            .map_err(BuildPlannedError::Build)?;
+            let minted_outputs = placed
+                .into_iter()
+                .filter_map(|(position, output, _)| match output {
+                    PrepOutput::Funding(_) | PrepOutput::Intermediate(_) => Some(position),
+                    PrepOutput::Change(_) => None,
+                })
+                .collect();
+            let actions = signer_actions(C::PREPARATION_SHAPE);
+            (pczt, minted_outputs, None, actions)
+        }
+        MigrationTxKind::Transfer { crossing } => {
+            let crossing_value = *state
+                .denominations
+                .crossing_values()
+                .get(crossing)
+                .ok_or_else(|| {
+                    inconsistent(format!("no crossing value for transfer {crossing}"))
+                })?;
+            let note = notes
+                .pop()
+                .ok_or_else(|| inconsistent(format!("transfer {crossing} spends no note")))?;
+            let build_height = scheduled_height.max(target_height);
+            let (pczt, orchard_change) = build_transfer_pczt_with_change::<C, _, _>(
+                &mut *rng,
+                params,
+                build_height,
+                expiry_height,
+                &fvk,
+                &destination_fvk,
+                note,
+                crossing_value,
+                account_derivation,
+                TransferChange::ReturnToSource,
+            )
+            .map_err(BuildPlannedError::Build)?;
+            let actions = signer_actions(C::TRANSFER_SHAPE);
+            (pczt, Vec::new(), orchard_change, actions)
+        }
+    };
+    let spend_nullifiers =
+        C::Source::real_spend_nullifiers(INTERNAL, &pczt).map_err(BuildPlannedError::RealSpends)?;
+    let (pczt, txid, built_state) = finish_built_pczt::<C, _>(&mut *rng, pczt, network, signing)?;
+
+    let stored_pczt = pczt.clone();
+    let tx = &mut state.transactions[row];
+    tx.built = Some(BuiltTransaction {
+        pczt: stored_pczt,
+        txid,
+        minted_outputs,
+    });
+    tx.state = built_state;
+    tx.spend_nullifiers = spend_nullifiers;
+    tx.orchard_change = orchard_change;
+    let built = BuiltPlanned { pczt, actions };
+    Ok(BuildOutcome::Built(built))
+}
+
+/// The preparation plan's transaction `index` of `layer`.
+#[cfg(feature = "orchard")]
+fn planned_preparation<E>(
+    state: &MigrationState,
+    layer: usize,
+    index: usize,
+) -> Result<&PrepTransaction, BuildPlannedError<E>> {
+    state
+        .preparation
+        .layers()
+        .get(layer)
+        .and_then(|txs| txs.get(index))
+        .ok_or_else(|| {
+            BuildPlannedError::InconsistentPlan(format!(
+                "the plan has no preparation transaction {layer}/{index}"
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -5154,6 +5951,7 @@ pub(crate) mod tests {
             Some(BuiltTransaction::from_parts(
                 vec![1],
                 TxId::from_bytes([7; 32]),
+                Vec::new(),
             ))
         };
         let parts = |built: Option<BuiltTransaction>, state: MigrationTxState| {
@@ -5908,21 +6706,24 @@ mod commit_tests {
             },
         },
         denomination::DenominationPlan,
-        preparation::{PREP_TX_ACTIONS, plan_preparation},
+        preparation::{FUNDING_OUTPUTS_PER_TX, PREP_TX_ACTIONS, plan_preparation},
         scheduling::{AnchorBucketInterval, SchedulingParams},
     };
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
     use zcash_protocol::{
-        consensus::{NetworkUpgrade, Parameters as _},
+        consensus::NetworkUpgrade,
         local_consensus::LocalNetwork,
         value::COIN,
         zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
     };
 
     use orchard::keys::{FullViewingKey, SpendAuthorizingKey};
+    use proptest::prelude::*;
 
-    use crate::pools::late_bound::LateBoundCrossing;
+    use crate::{
+        pools::late_bound::LateBoundCrossing, state::AdvanceStep, testing::minted_orchard_note,
+    };
 
     /// The canonical fees on the regtest network at the build height, computed exactly as
     /// `plan_migration` computes them.
@@ -5951,6 +6752,9 @@ mod commit_tests {
         /// Every anchor boundary handed to [`MigrationProver::prove_transfer`], in call order —
         /// what the proving-time re-draw tests assert against.
         prove_anchors: Vec<BlockHeight>,
+        /// Minted notes, by producer and output position, absent from the wallet's unspent notes.
+        spent_minted: Vec<(TxId, u32)>,
+        scanned: Option<BlockHeight>,
     }
 
     impl CommitMock {
@@ -5973,6 +6777,8 @@ mod commit_tests {
                 tip: BlockHeight::from_u32(2_000_000),
                 sched_params: crate::scheduling::SchedulingParams::ZIP_318,
                 prove_anchors: Vec::new(),
+                spent_minted: Vec::new(),
+                scanned: Some(BlockHeight::from_u32(2_000_000)),
             }
         }
     }
@@ -6070,6 +6876,26 @@ mod commit_tests {
         fn resolve_wallet_note(&self, index: usize) -> Result<orchard::note::Note, Self::Error> {
             Ok(self.wallet_notes[index])
         }
+
+        /// The note as the stored migration's producer built it: the wallet modelled here has
+        /// scanned every block up to `scanned`, and holds every note it was not told is spent.
+        fn resolve_minted_note(
+            &self,
+            txid: TxId,
+            position: u32,
+        ) -> Result<MintedNoteObservation<orchard::note::Note>, Self::Error> {
+            let note = self
+                .stored
+                .as_ref()
+                .filter(|_| !self.spent_minted.contains(&(txid, position)))
+                .and_then(|state| minted_orchard_note(state, txid, position));
+            Ok(match note {
+                Some(note) => MintedNoteObservation::Unspent(note),
+                None => MintedNoteObservation::NotUnspent {
+                    as_of: self.scanned,
+                },
+            })
+        }
     }
 
     /// Install a stand-in witness on every still-deferred spend of `pczt`, mimicking the one
@@ -6158,6 +6984,16 @@ mod commit_tests {
         spending_key(seed)
     }
 
+    /// A wallet note value that one preparation transaction splits into several funding notes.
+    const SINGLE_NOTE_VALUE: u64 = 78 * COIN;
+
+    /// The fewest crossings whose funding notes one preparation transaction cannot mint, so that
+    /// their fan-out takes two layers.
+    const TWO_LAYER_CROSSINGS: usize = FUNDING_OUTPUTS_PER_TX + 1;
+
+    /// The most crossings a generated fan-out has: enough to span several preparation layers.
+    const MAX_FANOUT_CROSSINGS: usize = 2 * TWO_LAYER_CROSSINGS;
+
     /// A planned single-note migration and the mock wallet that holds the note.
     fn single_note_setup(seed: u64, balance: u64) -> (CommitMock, MigrationPlan) {
         let backend = CommitMock::new(seed, &[balance]);
@@ -6245,6 +7081,14 @@ mod commit_tests {
         fn resolve_wallet_note(&self, index: usize) -> Result<orchard::note::Note, Self::Error> {
             self.0.resolve_wallet_note(index)
         }
+
+        fn resolve_minted_note(
+            &self,
+            txid: TxId,
+            position: u32,
+        ) -> Result<MintedNoteObservation<orchard::note::Note>, Self::Error> {
+            self.0.resolve_minted_note(txid, position)
+        }
     }
 
     /// Commit `plan` in process through `backend`'s crossing.
@@ -6286,27 +7130,235 @@ mod commit_tests {
         );
     }
 
-    /// With a source pool whose nullifiers are fixed only once the spent notes are mined, a
-    /// transfer spending a note the migration's own preparation mints cannot be built at commit:
-    /// the commit refuses at the first such transfer and persists nothing. The preparation layer,
-    /// spending wallet notes only, is not what stops it.
-    #[test]
-    fn a_late_bound_source_cannot_commit_a_spend_of_a_minted_note() {
-        let seed = 31u64;
-        let (backend, plan) = single_note_setup(seed, 78 * COIN);
-        assert_eq!(plan.preparation().layers().len(), 1);
-        let first_transfer = plan
-            .planned_transactions()
+    /// The planned-run facts a commit must preserve for every transaction, whether it builds the
+    /// transaction or defers it: identity, kind, dependencies and heights.
+    fn skeleton(
+        state: &MigrationState,
+    ) -> Vec<(
+        MigrationTransferId,
+        MigrationTxKind,
+        Vec<MigrationTransferId>,
+        TargetHeight,
+        BlockHeight,
+    )> {
+        state
+            .transactions
             .iter()
-            .find(|row| matches!(row.kind(), MigrationTxKind::Transfer { .. }))
-            .map(|row| row.id())
-            .expect("the plan has a transfer");
+            .map(|t| {
+                (
+                    t.id,
+                    t.kind,
+                    t.depends_on.clone(),
+                    t.scheduled_height,
+                    t.expiry_height,
+                )
+            })
+            .collect()
+    }
+
+    /// Everything a deferred transaction must carry, and nothing it must not: it is `Planned`,
+    /// holds no artifact, caches no nullifier, records no minted output and no change, and a
+    /// transfer still has the anchor boundary drawn at scheduling time.
+    fn assert_planned_row(tx: &MigrationTransaction) {
+        assert_eq!(tx.state, MigrationTxState::Planned);
+        assert_eq!(tx.built, None);
+        assert!(tx.spend_nullifiers.is_empty());
+        assert_eq!(tx.orchard_change, None);
+        assert_eq!(tx.lock_owner, None);
+        assert_eq!(tx.unsatisfiable, None);
+        assert_eq!(tx.broadcast_failure_at, None);
+        assert_eq!(
+            tx.anchor_boundary.is_some(),
+            matches!(tx.kind, MigrationTxKind::Transfer { .. }),
+            "only a transfer anchors to a drawn boundary"
+        );
+    }
+
+    /// With a source pool whose nullifiers are fixed only once the spent notes are mined, every
+    /// transfer spending a note the migration's own preparation mints is committed `Planned`,
+    /// while the preparation, spending the wallet's note, is built and signed. The whole
+    /// migration is persisted.
+    #[test]
+    fn a_late_bound_source_defers_spends_of_minted_notes() {
+        let seed = 31u64;
+        let (backend, plan) = single_note_setup(seed, SINGLE_NOTE_VALUE);
+        assert_eq!(plan.preparation().layers().len(), 1);
+
+        let mut backend = LateBoundMock(backend);
+        let output = commit_late_bound(&mut backend, &plan, seed).expect("the migration commits");
+        let state = &output.state;
+        assert_eq!(
+            backend.0.stored.as_ref(),
+            Some(state),
+            "the whole migration is persisted"
+        );
+        for tx in &state.transactions {
+            match tx.kind {
+                MigrationTxKind::Preparation { .. } => {
+                    assert_eq!(tx.state, MigrationTxState::Signed);
+                    assert!(!tx.minted_outputs().is_empty());
+                }
+                MigrationTxKind::Transfer { .. } => {
+                    assert!(!tx.depends_on.is_empty(), "funded by the preparation");
+                    assert_planned_row(tx);
+                }
+            }
+        }
+        assert!(
+            output.transfer_funding.is_empty(),
+            "a deferred transfer has no funding note yet"
+        );
+    }
+
+    /// Deferring a layer keeps the plan's note numbering: a two-layer fan-out commits layer 0
+    /// built and everything after it `Planned`, with the same identities, dependencies and
+    /// heights the Orchard commit of the same plan records.
+    #[test]
+    fn a_late_bound_source_defers_every_layer_after_the_first() {
+        let seed = 41u64;
+        let (orchard_backend, plan, _) = two_layer_whale_setup(seed);
+        let (late_backend, _, _) = two_layer_whale_setup(seed);
+
+        let mut orchard_backend = orchard_backend;
+        let orchard = commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+            &regtest_network(true),
+            TargetHeight::from(TARGET_HEIGHT),
+            &mut orchard_backend,
+            &plan,
+            &mut ChaCha8Rng::seed_from_u64(seed + 1),
+            Signing::InProcess(&sk(seed)),
+            ReplanThreshold::DEFAULT,
+        )
+        .expect("the Orchard migration commits");
+        let mut late_backend = LateBoundMock(late_backend);
+        let late =
+            commit_late_bound(&mut late_backend, &plan, seed).expect("the migration commits");
+
+        assert_eq!(skeleton(&late.state), skeleton(&orchard.state));
+        for tx in &late.state.transactions {
+            let first_layer = matches!(tx.kind, MigrationTxKind::Preparation { layer: 0, .. });
+            if first_layer {
+                assert_eq!(tx.state, MigrationTxState::Signed);
+            } else {
+                assert_planned_row(tx);
+            }
+        }
+        assert!(
+            orchard
+                .state
+                .transactions
+                .iter()
+                .all(|t| t.state == MigrationTxState::Signed),
+            "an Orchard source binds at plan, so it defers nothing"
+        );
+    }
+
+    /// The direct-funding slots follow every minted slot, so a deferred producer must still hold
+    /// its slots: with a two-layer fan-out deferred, the directly funded transfer is built at
+    /// commit and spends exactly the direct wallet note.
+    #[test]
+    fn a_late_bound_commit_builds_a_direct_transfer_beside_a_deferred_fanout() {
+        let seed = 53u64;
+        let (backend, plan) = fanout_setup(seed, &[COIN; TWO_LAYER_CROSSINGS + 1], true);
+        assert_eq!(plan.preparation().layers().len(), 2);
+        assert_eq!(plan.preparation().direct_funding_notes().len(), 1);
+        let direct_note = backend.wallet_notes[1];
+
+        let mut backend = LateBoundMock(backend);
+        let output = commit_late_bound(&mut backend, &plan, seed).expect("the migration commits");
+        let built_transfers: Vec<&MigrationTransaction> = output
+            .state
+            .transactions
+            .iter()
+            .filter(|t| t.state.is_built() && matches!(t.kind, MigrationTxKind::Transfer { .. }))
+            .collect();
+        assert_eq!(
+            built_transfers.len(),
+            1,
+            "only the direct transfer is built"
+        );
+        let transfer = built_transfers[0];
+        assert!(transfer.depends_on.is_empty());
+        assert_eq!(
+            transfer.spend_nullifiers,
+            vec![
+                direct_note
+                    .nullifier(&FullViewingKey::from(&sk(seed)))
+                    .to_bytes()
+            ],
+            "it spends the direct note"
+        );
+        assert_eq!(output.transfer_funding, vec![(transfer.id, direct_note)]);
+    }
+
+    /// For an external signer, only the transactions built at commit are handed out to sign: a
+    /// deferred one has nothing to sign yet.
+    #[test]
+    fn a_late_bound_external_commit_hands_out_only_built_transactions() {
+        let seed = 43u64;
+        let (backend, plan, _) = two_layer_whale_setup(seed);
+        let mut backend = LateBoundMock(backend);
+        let output = commit_preparation_inner::<LateBoundCrossing, _, _, _>(
+            &regtest_network(true),
+            TargetHeight::from(TARGET_HEIGHT),
+            &mut backend,
+            &plan,
+            &mut ChaCha8Rng::seed_from_u64(seed + 1),
+            Signing::External,
+            ReplanThreshold::DEFAULT,
+        )
+        .expect("the migration commits");
+        let built: Vec<MigrationTransferId> = output
+            .state
+            .transactions
+            .iter()
+            .filter(|t| t.state.is_built())
+            .map(|t| t.id)
+            .collect();
+        let handed_out: Vec<MigrationTransferId> = output.unsigned.iter().map(|u| u.id).collect();
+        assert_eq!(handed_out, built);
+        for tx in output
+            .state
+            .transactions
+            .iter()
+            .filter(|t| t.state.is_built())
+        {
+            assert_eq!(tx.state, MigrationTxState::AwaitingSignature);
+        }
+    }
+
+    /// A deferred transaction cannot also spend a wallet note: its wallet input would be named by
+    /// an index into the spendable set as it was at planning time. The commit refuses such a plan
+    /// whole and persists nothing.
+    #[test]
+    fn a_late_bound_commit_refuses_a_deferred_spend_of_a_wallet_note() {
+        let seed = 47u64;
+        let (backend, plan, _) = two_layer_whale_setup(seed);
+        let mut layers = plan.preparation().layers().to_vec();
+        let mixed = layers[1]
+            .first_mut()
+            .expect("the second layer has a transaction");
+        let mut inputs = mixed.inputs().to_vec();
+        inputs.push(PrepInput::Wallet {
+            index: 0,
+            value: Zatoshis::const_from_u64(COIN),
+        });
+        let outputs = mixed.outputs().to_vec();
+        *mixed = PrepTransaction::from_parts(inputs, outputs);
+        let plan = MigrationPlan {
+            preparation: PreparationPlan::from_parts(
+                layers,
+                plan.preparation().direct_funding_notes().to_vec(),
+            ),
+            ..plan
+        };
 
         let mut backend = LateBoundMock(backend);
         let result = commit_late_bound(&mut backend, &plan, seed);
         assert!(
-            matches!(result, Err(CommitError::UnboundSpend(id)) if id == first_transfer),
-            "the first transfer spends a minted note"
+            matches!(&result, Err(CommitError::InconsistentPlan(_))),
+            "a deferred transaction spending a wallet note is refused: {:?}",
+            result.as_ref().err()
         );
         assert!(backend.0.stored.is_none(), "nothing is persisted");
     }
@@ -6328,6 +7380,642 @@ mod commit_tests {
         let output = commit_late_bound(&mut backend, &plan, seed).expect("the migration commits");
         assert_eq!(output.state.transactions.len(), 1);
         assert!(backend.0.stored.is_some(), "the migration is persisted");
+    }
+
+    /// A wallet note value: whole ZEC with a sub-ZEC remainder; exactly one funding value (a
+    /// crossing plus the transfer fee), which the plan spends directly without preparation; or a
+    /// note too small to fund a crossing, which preparation consolidates into a feeder that a
+    /// later layer spends.
+    fn arb_wallet_note() -> impl Strategy<Value = u64> {
+        let (_, transfer_fee) = commit_test_fees();
+        prop_oneof![
+            (1u64..=12, 0..COIN).prop_map(|(whole, part)| whole * COIN + part),
+            (COIN / 10)..COIN,
+            (1u64..=5).prop_map(move |crossing| crossing * COIN + u64::from(transfer_fee)),
+        ]
+    }
+
+    proptest! {
+        // Each case plans and commits two whole migrations, building every transaction.
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        /// Committing the same plan along a crossing whose source binds late builds exactly the
+        /// transactions that spend no minted note and defers the rest, and changes nothing else:
+        /// every transaction keeps the identity, kind, dependencies and heights the Orchard
+        /// commit records, a deferred one carries no built data, a built one carries its
+        /// nullifiers and (for a preparation) its minted-output positions, and the persisted
+        /// state is the returned one. An Orchard source defers nothing.
+        #[test]
+        fn a_late_bound_commit_defers_exactly_the_spends_of_minted_notes(
+            notes in proptest::collection::vec(arb_wallet_note(), 1..=6),
+            seed in 0u64..1_000,
+        ) {
+            let orchard_backend = CommitMock::new(seed, &notes);
+            let plan = plan_migration(
+                &regtest_network(true),
+                &orchard_backend,
+                &mut ChaCha8Rng::seed_from_u64(seed),
+            );
+            prop_assume!(plan.is_ok());
+            let plan = plan.expect("checked above");
+
+            check_late_bound_commit(seed, orchard_backend, CommitMock::new(seed, &notes), &plan)?;
+        }
+
+        /// The same property over fan-outs of up to [`MAX_FANOUT_CROSSINGS`] crossings, which span several preparation
+        /// layers, with and without a crossing funded directly by a wallet note: the plans where
+        /// a deferred producer's minted notes and a direct note share the minted pool.
+        #[test]
+        fn a_late_bound_fanout_defers_exactly_the_spends_of_minted_notes(
+            crossings in proptest::collection::vec(
+                prop_oneof![Just(COIN), Just(2 * COIN), Just(5 * COIN)],
+                1..=MAX_FANOUT_CROSSINGS,
+            ),
+            direct in any::<bool>(),
+            seed in 0u64..1_000,
+        ) {
+            let (orchard_backend, plan) = fanout_setup(seed, &crossings, direct);
+            let (late_backend, _) = fanout_setup(seed, &crossings, direct);
+            check_late_bound_commit(seed, orchard_backend, late_backend, &plan)?;
+        }
+    }
+
+    /// Build, in process along [`LateBoundCrossing`], the planned transaction `id` of `state`.
+    fn build_late_bound(
+        backend: &LateBoundMock,
+        state: &mut MigrationState,
+        id: MigrationTransferId,
+        seed: u64,
+    ) -> Result<BuildOutcome<BuiltPlanned>, BuildPlannedError<core::convert::Infallible>> {
+        let key = sk(seed);
+        let mut rng =
+            ChaCha8Rng::seed_from_u64(seed.wrapping_mul(1_000) + u64::from(u32::from(id)));
+        build_planned_inner::<LateBoundCrossing, _, _, _>(
+            &regtest_network(true),
+            backend,
+            state,
+            id,
+            &mut rng,
+            Signing::InProcess(&key),
+        )
+    }
+
+    /// The ids the kernel offers to build at the tip of `backend`.
+    fn offered_builds(backend: &LateBoundMock, state: &MigrationState) -> Vec<MigrationTransferId> {
+        let targets = DuenessTargets::at(TargetHeight::from(backend.0.tip + 1));
+        match state.next_step(targets, &[]) {
+            AdvanceStep::Build { ids } => ids,
+            AdvanceStep::Prove { .. }
+            | AdvanceStep::Broadcast { .. }
+            | AdvanceStep::Rebuild { .. }
+            | AdvanceStep::Replan
+            | AdvanceStep::Reevaluate
+            | AdvanceStep::Waiting
+            | AdvanceStep::Complete => Vec::new(),
+        }
+    }
+
+    /// Mark every built, unmined transaction of `state` mined, persist it through `backend` as a
+    /// driver does, and return the ids mined.
+    fn mine_built(
+        backend: &mut LateBoundMock,
+        state: &mut MigrationState,
+    ) -> Vec<MigrationTransferId> {
+        let ids: Vec<MigrationTransferId> = state
+            .transactions
+            .iter()
+            .filter(|t| t.state.is_built() && t.state.mined_height().is_none())
+            .map(|t| t.id)
+            .collect();
+        let height = backend.0.tip;
+        for id in &ids {
+            state.mark_mined(*id, height);
+        }
+        backend
+            .replace_migration(state)
+            .expect("the mock store is infallible");
+        ids
+    }
+
+    /// Drive a committed late-bound migration until nothing is planned: mine what is built, build
+    /// what that makes buildable, and persist each step. Returns the ids each round built.
+    fn build_to_completion(
+        backend: &mut LateBoundMock,
+        state: &mut MigrationState,
+        seed: u64,
+    ) -> Vec<Vec<MigrationTransferId>> {
+        let mut rounds = Vec::new();
+        while state
+            .transactions
+            .iter()
+            .any(|t| t.state == MigrationTxState::Planned)
+        {
+            mine_built(backend, state);
+            let ids = offered_builds(backend, state);
+            assert!(
+                !ids.is_empty(),
+                "a round with planned work builds something"
+            );
+            for id in &ids {
+                let outcome = build_late_bound(backend, state, *id, seed)
+                    .expect("a planned transaction builds once its producers mine");
+                assert!(matches!(outcome, BuildOutcome::Built(_)));
+            }
+            backend
+                .replace_migration(state)
+                .expect("the mock store is infallible");
+            rounds.push(ids);
+        }
+        rounds
+    }
+
+    /// The nullifier of the note the plan assigned `ordinal`, read from the output its producer
+    /// minted it at in `state`.
+    fn assigned_nullifier(
+        state: &MigrationState,
+        assignment: &NoteAssignment,
+        ordinal: Option<MintedOrdinal>,
+        fvk: &FullViewingKey,
+    ) -> [u8; 32] {
+        let planned = &assignment.minted[ordinal.expect("the plan assigns every spend").0];
+        let producer = state
+            .transactions
+            .iter()
+            .find(|t| Some(t.id) == planned.producer)
+            .expect("a deferred spend names a minted note");
+        let position = producer.minted_outputs()[planned.output];
+        let note = minted_orchard_note(
+            state,
+            producer.txid().expect("the producer is built"),
+            position,
+        )
+        .expect("the producer mints the note at the recorded position");
+        assert_eq!(note.value().inner(), u64::from(planned.value));
+        note.nullifier(fvk).to_bytes()
+    }
+
+    /// Every transaction that spends a minted note spends exactly the notes the plan assigned it,
+    /// as its producers minted them, and no note is spent twice across the migration.
+    fn assert_spends_follow_the_assignment(state: &MigrationState, fvk: &FullViewingKey) {
+        let assignment = assign_notes(&state.preparation, &state.funding_notes());
+        let mut all = Vec::new();
+        for tx in &state.transactions {
+            assert!(tx.state.is_built(), "transaction {:?} is built", tx.id);
+            let mut spent = tx.spend_nullifiers.clone();
+            all.extend(spent.iter().copied());
+            if tx.depends_on.is_empty() {
+                continue;
+            }
+            let mut exp_spent: Vec<[u8; 32]> = match tx.kind {
+                MigrationTxKind::Preparation { .. } => assignment.prep_feeders
+                    [u32::from(tx.id) as usize]
+                    .iter()
+                    .map(|ordinal| assigned_nullifier(state, &assignment, *ordinal, fvk))
+                    .collect(),
+                MigrationTxKind::Transfer { crossing } => vec![assigned_nullifier(
+                    state,
+                    &assignment,
+                    assignment.transfer_funding[crossing],
+                    fvk,
+                )],
+            };
+            spent.sort();
+            exp_spent.sort();
+            assert_eq!(
+                spent, exp_spent,
+                "transaction {:?} spends its assigned notes",
+                tx.id
+            );
+        }
+        let count = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), count, "no note is spent twice");
+    }
+
+    /// A transfer deferred at commit is built once the preparation minting its funding note is
+    /// mined, and not before: it then spends exactly that note, keeps every height and the anchor
+    /// boundary commit drew, and is signed as the Orchard commit signs it.
+    #[test]
+    fn a_late_bound_transfer_is_built_once_its_funding_note_mines() {
+        let seed = 31u64;
+        let (orchard_backend, plan) = single_note_setup(seed, SINGLE_NOTE_VALUE);
+        let mut orchard_backend = orchard_backend;
+        let orchard = commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+            &regtest_network(true),
+            TargetHeight::from(TARGET_HEIGHT),
+            &mut orchard_backend,
+            &plan,
+            &mut ChaCha8Rng::seed_from_u64(seed + 1),
+            Signing::InProcess(&sk(seed)),
+            ReplanThreshold::DEFAULT,
+        )
+        .expect("the Orchard migration commits");
+        let (late_backend, _) = single_note_setup(seed, SINGLE_NOTE_VALUE);
+        let mut backend = LateBoundMock(late_backend);
+        let mut state = commit_late_bound(&mut backend, &plan, seed)
+            .expect("the migration commits")
+            .state;
+        let committed = state.clone();
+
+        let exp_built: Vec<MigrationTransferId> = state
+            .transactions
+            .iter()
+            .filter(|t| matches!(t.kind, MigrationTxKind::Transfer { .. }))
+            .map(|t| t.id)
+            .collect();
+        for id in &exp_built {
+            let outcome = build_late_bound(&backend, &mut state, *id, seed);
+            assert!(matches!(outcome, Ok(BuildOutcome::NotYetBuildable)));
+        }
+        assert_eq!(
+            state, committed,
+            "nothing is built while the producer is unmined"
+        );
+
+        let rounds = build_to_completion(&mut backend, &mut state, seed);
+        assert_eq!(rounds, vec![exp_built]);
+        assert_eq!(skeleton(&state), skeleton(&committed));
+        for (tx, before) in state.transactions.iter().zip(&committed.transactions) {
+            assert_eq!(tx.anchor_boundary, before.anchor_boundary);
+            if matches!(tx.kind, MigrationTxKind::Transfer { .. }) {
+                assert_eq!(tx.state, MigrationTxState::Signed);
+                assert_eq!(tx.spend_nullifiers.len(), 1);
+                assert!(tx.minted_outputs().is_empty());
+            }
+        }
+        assert_spends_follow_the_assignment(&state, &backend.0.fvk);
+        // The preparation is built from the same randomness in both commits, so it mints the same
+        // notes, and each transfer spends the same one the Orchard commit's transfer spends.
+        for (late_tx, orchard_tx) in state.transactions.iter().zip(&orchard.state.transactions) {
+            assert_eq!(late_tx.spend_nullifiers, orchard_tx.spend_nullifiers);
+            assert_eq!(late_tx.orchard_change, orchard_tx.orchard_change);
+        }
+    }
+
+    /// A two-layer fan-out is built layer by layer: each round builds exactly the transactions
+    /// whose producers the previous round mined, and the finished migration spends every minted
+    /// note where the plan assigned it.
+    #[test]
+    fn a_late_bound_fanout_is_built_layer_by_layer() {
+        let seed = 41u64;
+        let (late_backend, plan, _) = two_layer_whale_setup(seed);
+        let mut backend = LateBoundMock(late_backend);
+        let mut state = commit_late_bound(&mut backend, &plan, seed)
+            .expect("the migration commits")
+            .state;
+        let committed = state.clone();
+
+        let rounds = build_to_completion(&mut backend, &mut state, seed);
+        assert_eq!(rounds.len(), plan.preparation_layer_count());
+        for round in &rounds {
+            for id in round {
+                let before = &committed.transactions[u32::from(*id) as usize];
+                assert_eq!(before.state, MigrationTxState::Planned);
+            }
+        }
+        assert_eq!(skeleton(&state), skeleton(&committed));
+        assert_spends_follow_the_assignment(&state, &backend.0.fvk);
+        for tx in &state.transactions {
+            assert!(tx.state.is_built());
+            if let MigrationTxKind::Preparation { layer, index } = tx.kind {
+                let outputs = &plan.preparation().layers()[layer][index].outputs();
+                let exp_minted = outputs
+                    .iter()
+                    .filter(|o| !matches!(o, PrepOutput::Change(_)))
+                    .count();
+                assert_eq!(tx.minted_outputs().len(), exp_minted);
+            }
+        }
+    }
+
+    /// A committed late-bound migration of one note, with its preparation mined, and the ids of
+    /// its planned transfers.
+    fn mined_single_note_setup(
+        seed: u64,
+    ) -> (LateBoundMock, MigrationState, Vec<MigrationTransferId>) {
+        let (late_backend, plan) = single_note_setup(seed, SINGLE_NOTE_VALUE);
+        let mut backend = LateBoundMock(late_backend);
+        let mut state = commit_late_bound(&mut backend, &plan, seed)
+            .expect("the migration commits")
+            .state;
+        mine_built(&mut backend, &mut state);
+        let planned = offered_builds(&backend, &state);
+        assert!(planned.len() > 1, "the note splits into several transfers");
+        (backend, state, planned)
+    }
+
+    /// The first note the first transaction of `state` minted, as the mock wallet names it.
+    fn first_minted(state: &MigrationState) -> (TxId, u32) {
+        let producer = &state.transactions[0];
+        let txid = producer.txid().expect("the preparation is built");
+        (txid, producer.minted_outputs()[0])
+    }
+
+    /// A planned transfer whose funding note was spent elsewhere is marked and never offered
+    /// again, and every other transfer is still built.
+    #[test]
+    fn a_spent_minted_note_stops_only_its_own_transfer() {
+        let seed = 31u64;
+        let (mut backend, mut state, planned) = mined_single_note_setup(seed);
+        backend.0.spent_minted.push(first_minted(&state));
+
+        let mut marked = Vec::new();
+        for id in &planned {
+            match build_late_bound(&backend, &mut state, *id, seed).expect("the build is handled") {
+                BuildOutcome::Built(_) => {}
+                BuildOutcome::MarkedUnsatisfiable { replan_required } => {
+                    assert_eq!(replan_required, state.replan_required());
+                    marked.push(*id);
+                }
+                BuildOutcome::NotYetBuildable => panic!("the producer is mined and scanned"),
+            }
+        }
+
+        assert_eq!(marked.len(), 1, "one transfer spends the note");
+        for id in &planned {
+            let tx = &state.transactions[u32::from(*id) as usize];
+            assert_eq!(tx.state.is_built(), !marked.contains(id));
+            let exp_kind = marked
+                .contains(id)
+                .then_some(UnsatisfiableKind::InputsSpent);
+            assert_eq!(tx.unsatisfiable_kind(), exp_kind);
+        }
+        assert_eq!(offered_builds(&backend, &state), vec![]);
+        assert!(matches!(
+            build_late_bound(&backend, &mut state, marked[0], seed),
+            Err(BuildPlannedError::Unsatisfiable(id)) if id == marked[0]
+        ));
+    }
+
+    /// An absent note proves nothing until the wallet has scanned past its producer: the build is
+    /// not possible yet, and the state does not change.
+    #[test]
+    fn an_absent_minted_note_concludes_nothing_before_its_producer_is_scanned() {
+        let seed = 31u64;
+        let (mut backend, state, planned) = mined_single_note_setup(seed);
+        backend.0.spent_minted.push(first_minted(&state));
+        let exp_state = state.clone();
+        for scanned in [None, Some(backend.0.tip - 1)] {
+            backend.0.scanned = scanned;
+            let outcomes: Vec<bool> = planned
+                .iter()
+                .map(|id| {
+                    let mut attempt = state.clone();
+                    let outcome = build_late_bound(&backend, &mut attempt, *id, seed)
+                        .expect("the build is handled");
+                    let waits = matches!(outcome, BuildOutcome::NotYetBuildable);
+                    if waits {
+                        assert_eq!(attempt, exp_state, "waiting changes nothing");
+                    }
+                    waits
+                })
+                .collect();
+            assert_eq!(outcomes.iter().filter(|waits| **waits).count(), 1);
+        }
+        assert_eq!(state, exp_state);
+    }
+
+    /// Only a live, planned transaction is built.
+    #[test]
+    fn building_refuses_a_transaction_that_is_not_buildable() {
+        let seed = 31u64;
+        let (backend, mut state, planned) = mined_single_note_setup(seed);
+        let exp_state = state.clone();
+        let unknown = MigrationTransferId::new(u32::MAX);
+        assert!(matches!(
+            build_late_bound(&backend, &mut state, unknown, seed),
+            Err(BuildPlannedError::UnknownTransaction(id)) if id == unknown
+        ));
+        let built = state.transactions[0].id;
+        assert!(matches!(
+            build_late_bound(&backend, &mut state, built, seed),
+            Err(BuildPlannedError::NotPlanned(id)) if id == built
+        ));
+        assert_eq!(state, exp_state);
+
+        let expired = planned[0];
+        state.transactions[u32::from(expired) as usize].expiry_height = backend.0.tip;
+        assert!(matches!(
+            build_late_bound(&backend, &mut state, expired, seed),
+            Err(BuildPlannedError::Expired(id)) if id == expired
+        ));
+    }
+
+    /// For an external signer, the planned transactions are built unsigned and handed out, and the
+    /// device's signatures move them to `Signed`.
+    #[test]
+    fn planned_transactions_build_unsigned_for_an_external_signer() {
+        let seed = 31u64;
+        let (backend, mut state, planned) = mined_single_note_setup(seed);
+        let network = regtest_network(true);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        for id in planned {
+            let outcome = build_planned_inner::<LateBoundCrossing, _, _, _>(
+                &network,
+                &backend,
+                &mut state,
+                id,
+                &mut rng,
+                Signing::External,
+            )
+            .expect("the transfer builds");
+            let BuildOutcome::Built(built) = outcome else {
+                panic!("the transfer builds, got {outcome:?}");
+            };
+            let row = u32::from(id) as usize;
+            let tx = &state.transactions[row];
+            assert_eq!(tx.state, MigrationTxState::AwaitingSignature);
+            assert_eq!(tx.pczt(), Some(built.pczt.as_slice()));
+            assert_eq!(
+                built.actions,
+                signer_actions(LateBoundCrossing::TRANSFER_SHAPE)
+            );
+            let pczt = pczt::Pczt::parse(&built.pczt).expect("the PCZT parses");
+            let signed = sign_pczt(&mut rng, pczt, network.network_type(), &backend.0.ask)
+                .expect("the account signs")
+                .serialize()
+                .expect("the PCZT serializes");
+            assert!(state.apply_signature(id, signed));
+            assert_eq!(state.transactions[row].state, MigrationTxState::Signed);
+        }
+    }
+
+    /// Building signs with the caller's key only if it is the account's.
+    #[test]
+    fn building_refuses_a_foreign_spend_authority() {
+        let seed = 31u64;
+        let (backend, mut state, planned) = mined_single_note_setup(seed);
+        let exp_state = state.clone();
+        let result = build_late_bound(&backend, &mut state, planned[0], seed + 1);
+        assert!(matches!(
+            result,
+            Err(BuildPlannedError::WrongSpendAuthority)
+        ));
+        assert_eq!(state, exp_state);
+    }
+
+    /// An Orchard migration has nothing planned, so there is nothing to build.
+    #[test]
+    fn building_an_orchard_migration_changes_nothing() {
+        let seed = 31u64;
+        let (mut backend, plan) = single_note_setup(seed, SINGLE_NOTE_VALUE);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
+        let mut state = commit_preparation(
+            &regtest_network(true),
+            TargetHeight::from(TARGET_HEIGHT),
+            &mut backend,
+            &sk(seed),
+            &plan,
+            &mut rng,
+            ReplanThreshold::DEFAULT,
+        )
+        .expect("the migration commits");
+        let exp_state = state.clone();
+        for tx in &exp_state.transactions {
+            let result = build_planned_transaction(
+                &regtest_network(true),
+                &backend,
+                &sk(seed),
+                &mut state,
+                tx.id,
+                &mut rng,
+            );
+            assert!(matches!(
+                result,
+                Err(BuildPlannedError::NotPlanned(id)) if id == tx.id
+            ));
+        }
+        assert_eq!(state, exp_state);
+    }
+
+    proptest! {
+        // Each case plans, commits and builds a whole migration.
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        /// Over fan-outs of up to [`MAX_FANOUT_CROSSINGS`] crossings, with and without a directly funded crossing, a
+        /// late-bound migration built to completion keeps its committed skeleton, builds a
+        /// transaction only once its producers mine, and spends every minted note exactly where
+        /// the plan assigned it.
+        #[test]
+        fn a_late_bound_fanout_builds_to_its_assignment(
+            crossings in proptest::collection::vec(
+                prop_oneof![Just(COIN), Just(2 * COIN), Just(5 * COIN)],
+                1..=MAX_FANOUT_CROSSINGS,
+            ),
+            direct in any::<bool>(),
+            seed in 0u64..1_000,
+        ) {
+            let (late_backend, plan) = fanout_setup(seed, &crossings, direct);
+            let mut backend = LateBoundMock(late_backend);
+            let mut state = commit_late_bound(&mut backend, &plan, seed)
+                .expect("the migration commits")
+                .state;
+            let committed = state.clone();
+            let exp_deferred = committed
+                .transactions
+                .iter()
+                .filter(|t| t.state == MigrationTxState::Planned)
+                .count();
+
+            let rounds = build_to_completion(&mut backend, &mut state, seed);
+            prop_assert_eq!(rounds.iter().map(Vec::len).sum::<usize>(), exp_deferred);
+            prop_assert_eq!(skeleton(&state), skeleton(&committed));
+            for (round, ids) in rounds.iter().enumerate() {
+                for id in ids {
+                    let tx = &state.transactions[u32::from(*id) as usize];
+                    // Built in the round after its last producer was built.
+                    let exp_round = tx
+                        .depends_on
+                        .iter()
+                        .map(|dep| {
+                            rounds
+                                .iter()
+                                .position(|r| r.contains(dep))
+                                .map_or(0, |r| r + 1)
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    prop_assert_eq!(round, exp_round);
+                }
+            }
+            assert_spends_follow_the_assignment(&state, &backend.0.fvk);
+        }
+    }
+
+    /// The property both late-bound commit tests assert: commit `plan` along the Orchard crossing
+    /// and along [`LateBoundCrossing`] from identical wallets, and compare.
+    fn check_late_bound_commit(
+        seed: u64,
+        mut orchard_backend: CommitMock,
+        late_backend: CommitMock,
+        plan: &MigrationPlan,
+    ) -> Result<(), TestCaseError> {
+        {
+            let orchard = commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+                &regtest_network(true),
+                TargetHeight::from(TARGET_HEIGHT),
+                &mut orchard_backend,
+                plan,
+                &mut ChaCha8Rng::seed_from_u64(seed + 1),
+                Signing::InProcess(&sk(seed)),
+                ReplanThreshold::DEFAULT,
+            )
+            .expect("the Orchard migration commits");
+            let mut late_backend = LateBoundMock(late_backend);
+            let late = commit_late_bound(&mut late_backend, plan, seed)
+                .expect("the late-bound migration commits");
+
+            prop_assert_eq!(skeleton(&late.state), skeleton(&orchard.state));
+            prop_assert_eq!(late_backend.0.stored.as_ref(), Some(&late.state));
+            prop_assert!(
+                orchard
+                    .state
+                    .transactions
+                    .iter()
+                    .all(|t| t.state == MigrationTxState::Signed)
+            );
+
+            for (late_tx, orchard_tx) in late
+                .state
+                .transactions
+                .iter()
+                .zip(&orchard.state.transactions)
+            {
+                // A transaction waits on producers exactly when it spends a minted note.
+                if late_tx.depends_on.is_empty() {
+                    prop_assert_eq!(late_tx.state, MigrationTxState::Signed);
+                    prop_assert!(!late_tx.spend_nullifiers.is_empty());
+                    prop_assert_eq!(
+                        late_tx.minted_outputs().len(),
+                        orchard_tx.minted_outputs().len()
+                    );
+                } else {
+                    assert_planned_row(late_tx);
+                }
+                if let MigrationTxKind::Transfer { .. } = late_tx.kind {
+                    prop_assert!(late_tx.minted_outputs().is_empty());
+                    prop_assert!(late_tx.anchor_boundary.is_some());
+                }
+            }
+            let built_transfers = late
+                .state
+                .transactions
+                .iter()
+                .filter(|t| {
+                    t.state.is_built() && matches!(t.kind, MigrationTxKind::Transfer { .. })
+                })
+                .map(|t| t.id)
+                .collect::<Vec<_>>();
+            prop_assert_eq!(
+                late.transfer_funding
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .collect::<Vec<_>>(),
+                built_transfers
+            );
+        }
+        Ok(())
     }
 
     /// The WHOLE migration — every preparation transaction and every transfer — is built and
@@ -7533,6 +9221,7 @@ mod commit_tests {
                 Some(BuiltTransaction::from_parts(
                     Vec::new(),
                     TxId::from_bytes([7; 32]),
+                    Vec::new(),
                 )),
                 Vec::new(),
                 TargetHeight::from(0),
@@ -7555,44 +9244,47 @@ mod commit_tests {
         ));
     }
 
-    /// A lone whale fanning out into more funding notes than one transaction holds needs a
-    /// MULTI-LAYER preparation — and it still signs in the SAME single pass: the later layer's
-    /// feeder spends and the transfers' funding notes are recovered from the earlier layers'
-    /// built (unmined) bundles. Mining then gates only the broadcast order, which the state
-    /// machine walks layer by layer.
-    #[test]
-    fn commits_a_multi_layer_migration_in_one_pass() {
-        let seed = 11u64;
-        let sk = spending_key(seed);
-        let fvk = FullViewingKey::from(&sk);
+    /// A two-layer migration of 15 one-ZEC crossings funded by a single whale note, fanned out
+    /// through a balanced tree, and the mock wallet holding the whale. Returns the number of
+    /// crossings alongside.
+    fn two_layer_whale_setup(seed: u64) -> (CommitMock, MigrationPlan, usize) {
+        let crossings = [COIN; TWO_LAYER_CROSSINGS];
+        let (backend, plan) = fanout_setup(seed, &crossings, false);
+        assert_eq!(
+            plan.preparation().layers().len(),
+            2,
+            "the funding notes fan out across two layers"
+        );
+        (backend, plan, crossings.len())
+    }
 
-        // 15 funding notes (one more than a single transaction's FUNDING_OUTPUTS_PER_TX) force a
-        // two-layer balanced fan-out. Each is a valid self-funding note (a crossing value plus
-        // the transfer fee buffer), so its transfer balances.
+    /// A migration of `crossings` (one transfer each), planned the way `plan_migration` plans it
+    /// but from these exact crossing values, and the mock wallet funding it: a whale note
+    /// generously larger than the balanced fan-out needs, and, with `direct`, a second note of
+    /// exactly the first crossing's funding value, which the plan spends directly.
+    fn fanout_setup(seed: u64, crossings: &[u64], direct: bool) -> (CommitMock, MigrationPlan) {
+        // Each funding note is self-funding (a crossing value plus the transfer fee buffer), so
+        // its transfer balances.
         let buffer = u64::from(commit_test_fees().1);
-        let crossing = COIN; // 1 ZEC crossing per note
-        let funding_note = crossing + buffer;
-        let funding: Vec<u64> = core::iter::repeat_n(funding_note, 15).collect();
-
-        // A whale generously larger than the balanced-tree cost, so the fan-out fast path
-        // triggers.
-        let whale = funding.iter().sum::<u64>() + 16 * u64::from(prep_fee());
-        let whale_zats = [Zatoshis::from_u64(whale).expect("test whale is valid")];
+        let funding: Vec<u64> = crossings.iter().map(|&c| c + buffer).collect();
+        let fanned_out = if direct { &funding[1..] } else { &funding[..] };
+        let whale =
+            fanned_out.iter().sum::<u64>() + (fanned_out.len() as u64 + 2) * u64::from(prep_fee());
+        let mut wallet = vec![whale];
+        if direct {
+            wallet.push(funding[0]);
+        }
+        let wallet_zats: Vec<Zatoshis> = wallet
+            .iter()
+            .map(|&v| Zatoshis::from_u64(v).expect("test wallet values are valid"))
+            .collect();
         let funding_zats: Vec<Zatoshis> = funding
             .iter()
             .map(|&v| Zatoshis::from_u64(v).expect("test funding values are valid"))
             .collect();
-        let preparation = plan_preparation(&whale_zats, &funding_zats, prep_fee())
-            .expect("a fundable whale plans");
-        assert_eq!(
-            preparation.layers().len(),
-            2,
-            "15 funding notes fan out across two layers"
-        );
+        let preparation = plan_preparation(&wallet_zats, &funding_zats, prep_fee())
+            .expect("a fundable wallet plans");
 
-        // A denomination plan whose outputs are the funding notes and whose crossings are those less
-        // the buffer, so each transfer crosses one ZEC.
-        let crossings: Vec<u64> = funding.iter().map(|&f| f - buffer).collect();
         let denominations = DenominationPlan::from_stored_parts(
             crossings
                 .iter()
@@ -7602,7 +9294,7 @@ mod commit_tests {
             None,
             Zatoshis::from_u64(preparation.transaction_count() as u64 * u64::from(prep_fee()))
                 .expect("the reserved fees are valid"),
-            whale_zats[0],
+            Zatoshis::from_u64(wallet.iter().sum()).expect("the wallet total is valid"),
             Zatoshis::from_u64(crossings.iter().sum()).expect("the crossing total is valid"),
         )
         .expect("a consistent stored plan reconstructs");
@@ -7653,20 +9345,22 @@ mod commit_tests {
             schedule,
         };
 
-        let mut backend = CommitMock {
-            wallet_notes: vec![single_note_witness(&fvk, whale, seed).0],
-            ufvk: orchard_ufvk(&fvk),
-            fvk,
-            ask: SpendAuthorizingKey::from(&sk),
-            account_derivation: Some(account_derivation(seed)),
-            stored: None,
-            tip: BlockHeight::from_u32(2_000_000),
-            sched_params: crate::scheduling::SchedulingParams::ZIP_318,
-            prove_anchors: Vec::new(),
-        };
+        let backend = CommitMock::new(seed, &wallet);
+        (backend, plan)
+    }
+
+    /// A lone whale fanning out into more funding notes than one transaction holds needs a
+    /// MULTI-LAYER preparation — and it still signs in the SAME single pass: the later layer's
+    /// feeder spends and the transfers' funding notes are recovered from the earlier layers'
+    /// built (unmined) bundles. Mining then gates only the broadcast order, which the state
+    /// machine walks layer by layer.
+    #[test]
+    fn commits_a_multi_layer_migration_in_one_pass() {
+        let seed = 11u64;
+        let sk = spending_key(seed);
+        let (mut backend, plan, transfer_count) = two_layer_whale_setup(seed);
         let params = regtest_network(true);
         let prep_count = plan.preparation().transaction_count();
-        let transfer_count = funding.len();
 
         // ONE pass builds and signs both layers and every transfer.
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
@@ -7684,6 +9378,30 @@ mod commit_tests {
         for tx in &state.transactions {
             assert_eq!(tx.state, MigrationTxState::Signed, "signed at commit");
             assert!(!tx.pczt().expect("the transaction is built").is_empty());
+        }
+        // Each preparation transaction records where it placed every note it mints for a later
+        // transaction: one position per planned funding or intermediate output, in plan order,
+        // and the output at that position carries the planned value.
+        for tx in &state.transactions {
+            let MigrationTxKind::Preparation { layer, index } = tx.kind else {
+                assert!(tx.minted_outputs().is_empty(), "a transfer mints nothing");
+                continue;
+            };
+            let planned: Vec<Zatoshis> = plan.preparation().layers()[layer][index]
+                .outputs()
+                .iter()
+                .filter_map(|output| match output {
+                    PrepOutput::Funding(value) | PrepOutput::Intermediate(value) => Some(*value),
+                    PrepOutput::Change(_) => None,
+                })
+                .collect();
+            assert_eq!(tx.minted_outputs().len(), planned.len());
+            let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
+                .expect("the stored PCZT parses");
+            for (position, value) in tx.minted_outputs().iter().zip(&planned) {
+                let action = &pczt.orchard().actions()[*position as usize];
+                assert_eq!(action.output().value(), &Some(u64::from(*value)));
+            }
         }
         let layer0_ids: Vec<MigrationTransferId> = state
             .transactions

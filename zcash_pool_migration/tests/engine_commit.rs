@@ -31,7 +31,9 @@ use zcash_pool_migration::satisfiability::{
     AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold, advance_migration,
 };
 use zcash_pool_migration::signing_rounds::SigningRoundBudget;
-use zcash_pool_migration::state::AdvanceStep;
+use zcash_pool_migration::state::{AdvanceStep, NextAction};
+#[cfg(feature = "test-dependencies")]
+use zcash_pool_migration::testing::MIGRATION_SCENARIOS;
 use zcash_pool_migration_memory::{CommitMock, TARGET_HEIGHT, regtest_network, spending_key};
 
 /// The account's Orchard SPENDING key, as a caller now hands it to the entry points that sign
@@ -808,4 +810,66 @@ fn advance_promotes_a_proved_transaction_whose_broadcast_was_never_recorded() {
         },
         "the lost broadcast is recovered from the stored PCZT alone",
     );
+}
+
+/// The Orchard -> Ironwood migration fixes every nullifier at plan time, so nothing is ever left
+/// to build: over every scenario, the commit builds every transaction, and while the migration is
+/// mined layer by layer no transaction is reported ready to build.
+#[cfg(feature = "test-dependencies")]
+#[test]
+fn orchard_migrations_never_leave_a_transaction_to_build() {
+    let seed = 7;
+    let params = regtest_network(true);
+    for scenario in MIGRATION_SCENARIOS {
+        let (mut backend, plan) = notes_setup(seed, scenario.source_notes);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
+        let mut state = commit_preparation(
+            &params,
+            TargetHeight::from(TARGET_HEIGHT),
+            &mut backend,
+            &sk(seed),
+            &plan,
+            &mut rng,
+            ReplanThreshold::DEFAULT,
+        )
+        .expect("commits the migration");
+        assert!(
+            state.transactions().iter().all(|t| t.state().is_built()),
+            "{}: every transaction is built at commit",
+            scenario.label
+        );
+
+        let height = BlockHeight::from_u32(TARGET_HEIGHT);
+        loop {
+            let targets = DuenessTargets::at(TargetHeight::from(height + 1));
+            assert!(
+                state
+                    .transaction_statuses(targets)
+                    .iter()
+                    .all(|status| status.action() != Some(NextAction::Build)),
+                "{}: nothing is ready to build",
+                scenario.label
+            );
+            let wave: Vec<_> = state
+                .transactions()
+                .iter()
+                .filter(|t| t.state().mined_height().is_none() && state.deps_mined(t.depends_on()))
+                .map(|t| t.id())
+                .collect();
+            if wave.is_empty() {
+                break;
+            }
+            for id in wave {
+                state.mark_mined(id, height);
+            }
+        }
+        assert!(
+            state
+                .transactions()
+                .iter()
+                .all(|t| t.state().mined_height().is_some()),
+            "{}: the whole migration mines",
+            scenario.label
+        );
+    }
 }

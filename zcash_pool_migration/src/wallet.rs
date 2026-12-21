@@ -35,6 +35,7 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use ::orchard::Anchor;
+use ::orchard::ValuePool;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
 use ::orchard::note::{Note as OrchardNote, Nullifier};
@@ -53,7 +54,7 @@ use zcash_client_backend::data_api::{
         input_selection::{LockFilter, LockedInputPolicy},
     },
 };
-use zcash_client_backend::wallet::OutputRef;
+use zcash_client_backend::wallet::{Note, OutputRef};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::builder::cached_orchard_proving_key;
@@ -62,13 +63,17 @@ use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight, value::Zato
 use crate::build::AccountDerivation;
 use crate::engine::{
     MigrationBackend, MigrationCrypto, MigrationLockOwner, MigrationProver, MigrationState,
-    MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
-    PoolMigrationWrite, ProveFailure,
+    MigrationTransaction, MigrationTransferId, MigrationTxState, MintedNoteObservation,
+    PoolMigrationRead, PoolMigrationWrite, ProveFailure,
 };
 use crate::pczt_spends::RealSpendError;
 use crate::pools::crossing::OrchardToIronwood;
 use crate::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use crate::scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParams};
+
+/// A target height above every expiry height. At this target, a wallet counts a note as spent only
+/// if the transaction that spends it is mined, or never expires.
+const AFTER_ANY_EXPIRY: u32 = u32::MAX;
 
 /// A failure of the wallet-backed migration adapter. Parameterized by the error types of the two
 /// wallet traits and the store, which for `zcash_client_sqlite`'s `WalletDb` are all one type but in
@@ -349,6 +354,71 @@ where
         let notes = self.spendable_orchard()?;
         let &(note, _, _) = notes.get(index).ok_or(Error::NoteNotFound(index))?;
         Ok(note)
+    }
+
+    /// The wallet's Orchard note at action `position` of `txid`. The fully-scanned height is read
+    /// BEFORE the lookup, so it can only understate the scan an absence rests on.
+    ///
+    /// Nothing is concluded about a note that a pending transaction spends, because that
+    /// transaction may expire without being mined, nor about a note that this account's Orchard
+    /// key does not receive.
+    fn resolve_minted_note(
+        &self,
+        txid: TxId,
+        position: u32,
+    ) -> Result<MintedNoteObservation<OrchardNote>, Self::Error> {
+        const INCONCLUSIVE: MintedNoteObservation<OrchardNote> =
+            MintedNoteObservation::NotUnspent { as_of: None };
+
+        let scanned = self
+            .wallet
+            .block_fully_scanned()
+            .map_err(Error::WalletRead)?;
+        let Some(scanned) = scanned else {
+            return Ok(INCONCLUSIVE);
+        };
+        let as_of = Some(scanned.block_height());
+        let note_at = |target| {
+            self.wallet
+                .get_spendable_note(
+                    &txid,
+                    ShieldedPool::Orchard,
+                    position,
+                    target,
+                    LockFilter::Unfiltered,
+                )
+                .map_err(Error::InputSource)
+        };
+        let target = self.selection_target()?;
+        let Some(received) = note_at(target)? else {
+            let after_expiry = TargetHeight::from(AFTER_ANY_EXPIRY);
+            let spend_is_pending = note_at(after_expiry)?.is_some();
+            return Ok(if spend_is_pending {
+                INCONCLUSIVE
+            } else {
+                MintedNoteObservation::NotUnspent { as_of }
+            });
+        };
+        let note = match received.note() {
+            Note::Orchard {
+                note,
+                pool: ValuePool::Orchard,
+            } => *note,
+            Note::Orchard {
+                pool: ValuePool::Ironwood,
+                ..
+            }
+            | Note::Sapling(_) => return Ok(INCONCLUSIVE),
+        };
+        let pays_account = self
+            .ufvk
+            .orchard()
+            .is_some_and(|fvk| fvk.scope_for_address(&note.recipient()).is_some());
+        Ok(if pays_account {
+            MintedNoteObservation::Unspent(note)
+        } else {
+            INCONCLUSIVE
+        })
     }
 }
 

@@ -952,6 +952,15 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
+        // And the minted-output positions the reader loads per transaction, a table the
+        // unconditional descendant `..._minted_outputs` creates.
+        let tx = conn.transaction().unwrap();
+        RusqliteMigration::up(
+            &super::super::orchard_ironwood_migration_minted_outputs::Migration,
+            &tx,
+        )
+        .unwrap();
+        tx.commit().unwrap();
 
         let store = PoolMigrations::for_account((), (), &conn, AccountUuid::from_uuid(account))
             .expect("the account exists");
