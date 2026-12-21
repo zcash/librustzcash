@@ -181,6 +181,15 @@ pub(crate) mod sealed {
             Self: Spendable,
             P: Parameters;
 
+        /// The nullifier of `note`, held by the account of `key`.
+        fn nullifier(
+            _: Internal,
+            key: &<Self as Pool>::ViewingKey,
+            note: &<Self as Spendable>::Note,
+        ) -> [u8; 32]
+        where
+            Self: Spendable;
+
         /// The nullifiers of `pczt`'s real spends in this pool, the ones whose witness is
         /// deferred, in bundle order.
         ///

@@ -125,6 +125,10 @@ impl SpendableOps for LateBoundOrchard {
         Orchard::recover_change_outputs(token, built, values)
     }
 
+    fn nullifier(token: Internal, key: &FullViewingKey, note: &orchard::Note) -> [u8; 32] {
+        Orchard::nullifier(token, key, note)
+    }
+
     fn real_spend_nullifiers(
         token: Internal,
         pczt: &pczt::Pczt,

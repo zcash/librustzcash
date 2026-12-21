@@ -116,10 +116,11 @@ pub enum AdvanceStep {
     /// without it mining, so it can no longer be included in a block (ZIP 203). The pre-signed
     /// artifact is dead — the signature hash covers the expiry height, so no part of it can be
     /// reused — and an entirely new transaction must be constructed and SIGNED ANEW with a fresh
-    /// anchor and expiry, its denomination unchanged. Unlike proving and broadcasting (which need
-    /// only the viewing key, the commitment tree, and the network), acting on this step needs the
-    /// account's SPEND AUTHORITY: in-process where the wallet holds it, or a new external signing
-    /// session for a hardware or offline signer.
+    /// anchor and expiry, its denomination unchanged. A transfer that lapsed while still
+    /// [`Planned`](MigrationTxState::Planned) is offered the same way, once its producer is mined.
+    /// Unlike proving and broadcasting (which need only the viewing key, the commitment tree, and
+    /// the network), acting on this step needs the account's SPEND AUTHORITY: in-process where the
+    /// wallet holds it, or a new external signing session for a hardware or offline signer.
     ///
     /// Only a transfer is surfaced: it is a leaf of the dependency graph, so it can be rebuilt on
     /// its own. An expired PREPARATION is reported via [`Blocker::Expired`] but never as this step
@@ -550,9 +551,9 @@ impl MigrationState {
     ) -> Option<MigrationTransferId> {
         self.transactions
             .iter()
-            // Only a built transfer is rebuilt: rebuilding re-spends the note its nullifier cache
-            // names, and a planned one has none.
-            .filter(|t| matches!(t.kind, MigrationTxKind::Transfer { .. }) && t.state.is_built())
+            .filter(|t| matches!(t.kind, MigrationTxKind::Transfer { .. }))
+            // A planned transfer is built from the note its producer mints, so it waits for it.
+            .filter(|t| t.state.is_built() || self.deps_mined(&t.depends_on))
             .filter(|t| {
                 Self::is_expired(t, targets.scanned())
                     && t.unsatisfiable.is_none()
@@ -1631,10 +1632,16 @@ impl MigrationState {
         // preparation has no single-transaction step (see `Blocker::Expired`).
         if Self::is_expired(t, targets.scanned()) {
             return match t.kind {
-                MigrationTxKind::Transfer { .. } if t.state.is_built() => {
-                    Some((StepKind::Rebuild, TargetHeight::from(t.expiry_height + 1)))
+                MigrationTxKind::Transfer { .. } => {
+                    let lapsed = TargetHeight::from(t.expiry_height + 1);
+                    let floor = if t.state.is_built() {
+                        lapsed
+                    } else {
+                        lapsed.max(self.inputs_mined_floor(t)?)
+                    };
+                    Some((StepKind::Rebuild, floor))
                 }
-                MigrationTxKind::Transfer { .. } | MigrationTxKind::Preparation { .. } => None,
+                MigrationTxKind::Preparation { .. } => None,
             };
         }
         match t.state {
@@ -1648,23 +1655,23 @@ impl MigrationState {
                 },
             )),
             MigrationTxState::Proved => Some((StepKind::Broadcast, t.scheduled_height)),
-            // Buildable at the first target above the last of its producers' mining heights; while
-            // one is unmined no height makes it buildable.
-            MigrationTxState::Planned => {
-                let mut latest = None;
-                for dep in &t.depends_on {
-                    let mined = self
-                        .transaction(*dep)
-                        .and_then(|p| p.state.mined_height())?;
-                    latest = latest.max(Some(mined));
-                }
-                Some((
-                    StepKind::Build,
-                    latest.map_or(t.scheduled_height, |h| TargetHeight::from(h + 1)),
-                ))
-            }
+            MigrationTxState::Planned => Some((StepKind::Build, self.inputs_mined_floor(t)?)),
             MigrationTxState::Broadcast { .. } | MigrationTxState::Mined { .. } => None,
         }
+    }
+
+    /// The first target height at which the planned transaction `t` can be built: just above the
+    /// last of its producers' mining heights. `None` while one is unmined, when no height makes it
+    /// buildable.
+    fn inputs_mined_floor(&self, t: &MigrationTransaction) -> Option<TargetHeight> {
+        let mut latest = None;
+        for dep in &t.depends_on {
+            let mined = self
+                .transaction(*dep)
+                .and_then(|p| p.state.mined_height())?;
+            latest = latest.max(Some(mined));
+        }
+        Some(latest.map_or(t.scheduled_height, |h| TargetHeight::from(h + 1)))
     }
 
     /// The step that will next become serviceable, as the kind of work it is and the earliest
@@ -4723,11 +4730,25 @@ mod tests {
 
         let mut expired = base();
         expired.transactions[1].expiry_height = BlockHeight::from_u32(50);
+        let id = MigrationTransferId(1);
         assert_eq!(
             expired.next_step(targets, &[]),
-            AdvanceStep::Replan,
-            "an expired planned transfer is neither built nor rebuilt: its value is replanned"
+            AdvanceStep::Rebuild { id },
+            "an expired planned transfer is rebuilt on a new schedule"
         );
+        let floor = expired.step_floor(&expired.transactions[1], targets, &BTreeSet::new());
+        let exp_floor = TargetHeight::from(51);
+        assert_eq!(floor, Some((StepKind::Rebuild, exp_floor)));
+
+        let txid = TxId::from_bytes([3; 32]);
+        expired.transactions[0].state = MigrationTxState::Broadcast { txid };
+        assert_eq!(
+            expired.next_step(targets, &[]),
+            AdvanceStep::Waiting,
+            "its producer may still be mined"
+        );
+        let floor = expired.step_floor(&expired.transactions[1], targets, &BTreeSet::new());
+        assert_eq!(floor, None);
     }
 
     /// A random migration graph for the kernel properties: each transaction depends on a subset of

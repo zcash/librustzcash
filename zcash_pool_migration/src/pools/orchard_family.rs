@@ -227,6 +227,10 @@ impl SpendableOps for Orchard {
             .collect()
     }
 
+    fn nullifier(_: Internal, key: &FullViewingKey, note: &orchard::Note) -> [u8; 32] {
+        note.nullifier(key).to_bytes()
+    }
+
     fn real_spend_nullifiers(
         _: Internal,
         pczt: &pczt::Pczt,
