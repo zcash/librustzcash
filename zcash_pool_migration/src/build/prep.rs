@@ -69,7 +69,7 @@ use super::{AccountDerivation, BuildError, finalize_pczt};
 use crate::{
     pools::{
         Pool, Spendable,
-        crossing::{Crossing, OrchardToIronwood},
+        crossing::{Crossing, OrchardToIronwood, Preparable},
         sealed::{INTERNAL, SpendableOps},
     },
     preparation::PrepOutput,
@@ -166,7 +166,7 @@ pub(crate) type PlacedOutput<C> = (
 );
 
 /// Builds a preparation transaction of the crossing `C` as an unproven PCZT: spend `spends` and
-/// pay each of `outputs` as change in the source pool, padded to [`Crossing::PREPARATION_SHAPE`],
+/// pay each of `outputs` as change in the source pool, padded to [`Preparable::PREPARATION_SHAPE`],
 /// returning each output's index in the built bundle and its recovered note. See
 /// [`build_prep_tx`], its Orchard -> Ironwood instance.
 #[allow(clippy::too_many_arguments)]
@@ -181,7 +181,7 @@ pub(crate) fn build_prep_tx_for<C, P, R>(
     mut rng: R,
 ) -> Result<(pczt::Pczt, Vec<PlacedOutput<C>>), BuildError>
 where
-    C: Crossing,
+    C: Preparable,
     P: Parameters + Clone,
     R: Rng + CryptoRng,
 {

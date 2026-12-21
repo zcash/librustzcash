@@ -41,7 +41,7 @@ use crate::{
     denomination::MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
     engine::{MigrationTransferId, MigrationTxKind},
     pools::{
-        crossing::{Crossing, OrchardToIronwood},
+        crossing::{Crossing, OrchardToIronwood, Preparable},
         shape::const_total,
     },
 };

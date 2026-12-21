@@ -4,7 +4,7 @@
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
 use super::{
-    sealed::{CrossingOps, Sealed},
+    sealed::{CrossingOps, PreparableOps, Sealed},
     shape::{BundleShape, const_count},
 };
 use crate::preparation::PREP_TX_ACTIONS;
@@ -30,10 +30,6 @@ pub trait Crossing: Sealed + CrossingOps {
     /// denomination output in the destination pool, padding included.
     const TRANSFER_SHAPE: BundleShape;
 
-    /// The shape of a canonical preparation transaction, which restructures source-pool notes
-    /// into funding notes without leaving the source pool, padding included.
-    const PREPARATION_SHAPE: BundleShape;
-
     /// The pool value moves out of.
     #[cfg(feature = "orchard")]
     type Source: Spendable;
@@ -41,6 +37,13 @@ pub trait Crossing: Sealed + CrossingOps {
     /// The pool value moves into.
     #[cfg(feature = "orchard")]
     type Destination: Receivable;
+}
+
+/// A crossing whose migrations can prepare: transactions that stay in the source pool restructure
+/// its notes into funding notes, which the transfers then spend.
+pub trait Preparable: Crossing + PreparableOps {
+    /// The shape of a canonical preparation transaction, padding included.
+    const PREPARATION_SHAPE: BundleShape;
 }
 
 /// A note of the source pool of the crossing `C`.
@@ -73,13 +76,15 @@ impl Crossing for OrchardToIronwood {
             CROSSING_DESTINATION_ACTIONS,
         )));
 
-    const PREPARATION_SHAPE: BundleShape = BundleShape::orchard(const_count(PREP_TX_ACTIONS));
-
     #[cfg(feature = "orchard")]
     type Source = Orchard;
 
     #[cfg(feature = "orchard")]
     type Destination = Ironwood;
+}
+
+impl Preparable for OrchardToIronwood {
+    const PREPARATION_SHAPE: BundleShape = BundleShape::orchard(const_count(PREP_TX_ACTIONS));
 }
 
 impl CrossingOps for OrchardToIronwood {
@@ -99,7 +104,9 @@ impl CrossingOps for OrchardToIronwood {
             IRONWOOD_TRANSFER_PADDING,
         )
     }
+}
 
+impl PreparableOps for OrchardToIronwood {
     /// An Orchard-only send-to-self padded with fabricated dummies; nothing is added to the
     /// Ironwood pool, so no Ironwood bundle is emitted.
     #[cfg(feature = "orchard")]

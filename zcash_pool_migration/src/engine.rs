@@ -83,7 +83,7 @@ use crate::{
         DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, balance_has_canonical_split,
         plan_denominations,
     },
-    pools::crossing::{Crossing, OrchardToIronwood},
+    pools::crossing::{Crossing, OrchardToIronwood, Preparable},
     preparation::{PrepError, PrepInput, PrepOutput, PreparationPlan, plan_preparation_with},
     satisfiability::{ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableKind},
     scheduling::{self, Schedule},
@@ -4623,7 +4623,7 @@ fn commit_preparation_inner<C, P, B, R>(
     replan_threshold: ReplanThreshold,
 ) -> Result<CommitOutput<SourceNote<C>>, CommitError<<B as MigrationBackend>::Error>>
 where
-    C: Crossing,
+    C: Preparable,
     P: zcash_protocol::consensus::Parameters + Clone,
     B: MigrationCrypto<Crossing = C>
         + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = C>
@@ -4748,7 +4748,7 @@ where
 #[cfg(feature = "orchard")]
 impl<'a, C, P, B, R> Committer<'a, C, P, B, R>
 where
-    C: Crossing,
+    C: Preparable,
     P: zcash_protocol::consensus::Parameters + Clone,
     B: MigrationCrypto<Crossing = C>
         + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = C>
@@ -5720,7 +5720,7 @@ fn build_planned_inner<C, P, B, R>(
     signing: Signing<'_, SourceSpendingKey<C>>,
 ) -> Result<BuildOutcome<BuiltPlanned>, BuildPlannedError<<B as MigrationBackend>::Error>>
 where
-    C: Crossing,
+    C: Preparable,
     P: Parameters,
     B: MigrationCrypto<Crossing = C>,
     R: Rng + rand_core::CryptoRng,

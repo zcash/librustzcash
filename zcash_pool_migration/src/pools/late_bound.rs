@@ -22,9 +22,9 @@ use zcash_protocol::{
 use super::{
     Pool, Spendable,
     binding::BindingTime,
-    crossing::{Crossing, OrchardToIronwood},
+    crossing::{Crossing, OrchardToIronwood, Preparable},
     orchard_family::{Ironwood, Orchard},
-    sealed::{CrossingOps, Internal, PoolOps, Sealed, SpendableOps},
+    sealed::{CrossingOps, Internal, PoolOps, PreparableOps, Sealed, SpendableOps},
     shape::BundleShape,
 };
 use crate::{build::BuildError, pczt_spends::RealSpendError};
@@ -153,11 +153,13 @@ impl SpendableOps for LateBoundOrchard {
 impl Crossing for LateBoundCrossing {
     const TRANSFER_SHAPE: BundleShape = OrchardToIronwood::TRANSFER_SHAPE;
 
-    const PREPARATION_SHAPE: BundleShape = OrchardToIronwood::PREPARATION_SHAPE;
-
     type Source = LateBoundOrchard;
 
     type Destination = Ironwood;
+}
+
+impl Preparable for LateBoundCrossing {
+    const PREPARATION_SHAPE: BundleShape = OrchardToIronwood::PREPARATION_SHAPE;
 }
 
 impl CrossingOps for LateBoundCrossing {
@@ -171,7 +173,9 @@ impl CrossingOps for LateBoundCrossing {
     {
         OrchardToIronwood::transfer_builder(token, params, target_height)
     }
+}
 
+impl PreparableOps for LateBoundCrossing {
     fn preparation_builder<P>(
         token: Internal,
         params: P,

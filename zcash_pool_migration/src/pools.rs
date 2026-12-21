@@ -256,7 +256,10 @@ pub(crate) mod sealed {
         ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
         where
             P: Parameters;
+    }
 
+    /// The operations of a [`Preparable`](super::crossing::Preparable) crossing.
+    pub trait PreparableOps {
         /// An empty builder for a preparation transaction expected to be mined at
         /// `target_height`, with its source-pool bundle padded to the crossing's preparation
         /// shape.
