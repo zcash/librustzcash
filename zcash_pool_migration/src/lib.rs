@@ -23,6 +23,7 @@
 //!   wallet backend implements;
 //! - behind the `orchard` feature flag: functions that build and sign the migration
 //!   transactions as PCZTs;
+//! - behind the `sapling` feature flag: the Sapling pool as the source of a migration;
 //! - behind the `wallet` feature flag: an implementation of the engine traits for any
 //!   wallet backend that implements the `zcash_client_backend` storage traits.
 //!

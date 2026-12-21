@@ -45,6 +45,11 @@ runs:
       run: echo "features=orchard" >> $GITHUB_OUTPUT
       if: inputs.orchard-pool == 'true' || inputs.all-pools == 'true'
 
+    - id: sapling-pool
+      shell: bash
+      run: echo "features=sapling" >> $GITHUB_OUTPUT
+      if: inputs.all-pools == 'true'
+
     - id: test
       shell: bash
       run: echo "feature=test-dependencies" >> $GITHUB_OUTPUT
@@ -57,6 +62,7 @@ runs:
         read -ra extra_features <<< "$EXTRA_FEATURES"
         read -ra transparent_features <<< "$TRANSPARENT_FEATURES"
         read -ra orchard_features <<< "$ORCHARD_FEATURES"
+        read -ra sapling_features <<< "$SAPLING_FEATURES"
         read -ra test_features <<< "$TEST_FEATURES"
         features=(
           bundled-prover
@@ -70,12 +76,14 @@ runs:
           "${extra_features[@]}"
           "${transparent_features[@]}"
           "${orchard_features[@]}"
+          "${sapling_features[@]}"
           "${test_features[@]}"
         )
         echo "features=${features[*]}" >> "$GITHUB_OUTPUT"
       env:
         EXTRA_FEATURES: ${{ inputs.extra-features }}
         ORCHARD_FEATURES: ${{ steps.orchard-pool.outputs.features }}
+        SAPLING_FEATURES: ${{ steps.sapling-pool.outputs.features }}
         TEST_FEATURES: ${{ steps.test.outputs.feature }}
         TRANSPARENT_FEATURES: ${{ steps.transparent-pool.outputs.features }}
       if: inputs.all-features == 'false'

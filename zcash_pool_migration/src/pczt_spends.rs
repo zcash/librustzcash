@@ -29,7 +29,7 @@ pub enum RealSpendError {
         /// The bytes that are not a nullifier.
         bytes: [u8; 32],
     },
-    /// The Orchard bundle carries no deferred-witness spend at all.
+    /// The source pool's bundle carries no deferred-witness spend at all.
     ///
     /// Every migration transaction spends at least one real note — a transfer its one funding
     /// note, a preparation transaction one or more — so an UNPROVEN migration PCZT always has
@@ -50,7 +50,7 @@ impl fmt::Display for RealSpendError {
                  nullifier: {bytes:?}"
             ),
             RealSpendError::NoRealSpends => {
-                f.write_str("the PCZT has no deferred-witness Orchard spend")
+                f.write_str("the PCZT has no deferred-witness spend in the source pool")
             }
         }
     }
