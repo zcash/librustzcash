@@ -6,8 +6,7 @@ import InputSelection.Examples.Fixtures
 
 The styles of the bundles from NU5 until NU6.3 and from NU6.3, the layout of bundles of
 each style, the layout of a transaction that crosses value pools, layouts that break one
-limit each, the caps with the default limits, and the two properties of the partial size
-estimate of `InputSelection.Examples.Fixtures`. The root module `InputSelection` and the
+limit each, and the caps with the default limits. The root module `InputSelection` and the
 model modules import no example module. `lake build` checks every example module.
 -/
 
@@ -16,8 +15,7 @@ namespace InputSelection.Examples.LayoutCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU6_3 saplingSecondStage rejectSettings allPools ironwoodOne orchardOne
-    saplingOne countsOf stylesFromNU6_3 spendBytes estimatedActions partialEstimate walletSpendSize
-    partialContext)
+    saplingOne countsOf stylesFromNU6_3 partialContext)
 
 /-! ## Bundle styles -/
 
@@ -123,74 +121,6 @@ example :
     (BundleLayout.ofCounts .spendsAndOutputs .secondStage 1 0).logicalActions = 1 ∧
       (BundleLayout.ofCounts .spendsAndOutputs .secondStage 1 0).zip218Count = 1 := by
   decide
-
-/-! ## The properties of the partial size estimate -/
-
-/-- If the numbers of `b'` are at least those of `b`, then `spendBytes b ≤ spendBytes b'`. -/
-theorem spendBytes_le {b b' : BundleLayout} (h : BundleLayout.NumbersLe b b') :
-    spendBytes b ≤ spendBytes b' := by
-  have hs := h.spends_le
-  have hr := h.realOutputs_le
-  have ho := h.outputs_le
-  unfold spendBytes
-  split <;> split <;> omega
-
-/-- If the numbers of `b'` are at least those of `b`, then
-`estimatedActions b ≤ estimatedActions b'`. -/
-theorem estimatedActions_le {b b' : BundleLayout} (h : BundleLayout.NumbersLe b b') :
-    estimatedActions b ≤ estimatedActions b' := by
-  have hs := h.spends_le
-  have hr := h.realOutputs_le
-  have ho := h.outputs_le
-  unfold estimatedActions
-  split <;> split <;> omega
-
-/-- `spendBytes b` is at least 384 bytes for each spend of `b`. -/
-theorem spends_mul_le_spendBytes (b : BundleLayout) : b.spends * 384 ≤ spendBytes b := by
-  unfold spendBytes
-  split <;> omega
-
-/-- `estimatedActions b` is at least the spends of `b`. -/
-theorem spends_le_estimatedActions (b : BundleLayout) : b.spends ≤ estimatedActions b := by
-  unfold estimatedActions
-  split <;> omega
-
-/-- The partial estimate `partialEstimate` has the properties of
-`LayoutContext.ValidEstimate` for all styles `style`. -/
-theorem partialContext_validEstimate (style : Pool → BundleStyle) :
-    (partialContext style).ValidEstimate where
-  monotone := by
-    intro L L' h
-    change partialEstimate L ≤ partialEstimate L'
-    have hsap := spendBytes_le (h.shielded .sapling)
-    have horc := estimatedActions_le (h.shielded .orchard)
-    have hiro := estimatedActions_le (h.shielded .ironwood)
-    unfold partialEstimate
-    omega
-  coversSpends := by
-    intro closures spends outputs x
-    change spends x * walletSpendSize x ≤
-      partialEstimate (TransactionLayout.ofCounts style closures spends outputs 0)
-    unfold partialEstimate
-    cases x
-    · have hsap := spends_mul_le_spendBytes
-        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .sapling)
-      rw [TransactionLayout.spends_ofCounts] at hsap
-      rw [show walletSpendSize .sapling = 384 from rfl]
-      omega
-    · have horc := spends_le_estimatedActions
-        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .orchard)
-      rw [TransactionLayout.spends_ofCounts] at horc
-      rw [show walletSpendSize .orchard = 3_156 from rfl]
-      omega
-    · have hiro := spends_le_estimatedActions
-        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .ironwood)
-      rw [TransactionLayout.spends_ofCounts] at hiro
-      rw [show walletSpendSize .ironwood = 3_156 from rfl]
-      omega
-  spendSize_pos := by
-    intro x
-    cases x <;> exact Nat.zero_lt_succ _
 
 /-! ## A context of the rules from NU6.3 -/
 

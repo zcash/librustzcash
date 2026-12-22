@@ -28,12 +28,9 @@ namespace InputSelection.Examples.NoteCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fee5000Context nu8Context orchardChangeContext ironwoodOne orchardOne nu8Layout countsOf)
+  (fee5000Context nu8Context orchardChangeContext ironwoodOne orchardOne nu8Layout countsOf note)
 
 /-! ## Eligible notes in two value pools -/
-
-/-- The note worth `value` zatoshis at the position `position`. -/
-def note (value position : Nat) : Note := { value := value, position := position }
 
 /-- Eligible notes over the floor 5,000 of an attempt with the source value pools Sapling
 and Ironwood. Sapling has the notes 8,000 at the position 0, 25,000 at 1 and 25,000 at 2.

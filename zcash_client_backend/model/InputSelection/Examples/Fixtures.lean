@@ -1,5 +1,7 @@
 import InputSelection.ModeFee
 import InputSelection.Balance
+import InputSelection.Limits
+import InputSelection.Notes
 
 /-!
 # Values that several example modules use
@@ -7,10 +9,10 @@ import InputSelection.Balance
 The closure states under the consensus rules; payouts, settings of rule V1 and sets of
 value pools; change modes; candidates; contexts of the rules with the closure states from
 NU8; the styles of the bundles from NU6.3 with a partial size estimate after the formula of
-the wallet, and a layout context with it; amounts of type `Zatoshis`; and inputs of
-`balanceInMode`. A change to one of these values changes the examples of every module that
-uses it. The root module `InputSelection` and the model modules import no example module.
-`lake build` checks every example module.
+the wallet, its two properties, and a layout context with it; amounts of type `Zatoshis`;
+inputs of `balanceInMode`; and notes. A change to one of these values changes the examples of
+every module that uses it. The root module `InputSelection` and the model modules import no
+example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.Fixtures
@@ -196,6 +198,74 @@ def partialContext (style : Pool → BundleStyle) : LayoutContext :=
   { style := style, spendSize := walletSpendSize, sizeEstimate := partialEstimate,
     transparentActions := 0 }
 
+/-! ### The properties of the partial size estimate -/
+
+/-- If the numbers of `b'` are at least those of `b`, then `spendBytes b ≤ spendBytes b'`. -/
+theorem spendBytes_le {b b' : BundleLayout} (h : BundleLayout.NumbersLe b b') :
+    spendBytes b ≤ spendBytes b' := by
+  have hs := h.spends_le
+  have hr := h.realOutputs_le
+  have ho := h.outputs_le
+  unfold spendBytes
+  split <;> split <;> omega
+
+/-- If the numbers of `b'` are at least those of `b`, then
+`estimatedActions b ≤ estimatedActions b'`. -/
+theorem estimatedActions_le {b b' : BundleLayout} (h : BundleLayout.NumbersLe b b') :
+    estimatedActions b ≤ estimatedActions b' := by
+  have hs := h.spends_le
+  have hr := h.realOutputs_le
+  have ho := h.outputs_le
+  unfold estimatedActions
+  split <;> split <;> omega
+
+/-- `spendBytes b` is at least 384 bytes for each spend of `b`. -/
+theorem spends_mul_le_spendBytes (b : BundleLayout) : b.spends * 384 ≤ spendBytes b := by
+  unfold spendBytes
+  split <;> omega
+
+/-- `estimatedActions b` is at least the spends of `b`. -/
+theorem spends_le_estimatedActions (b : BundleLayout) : b.spends ≤ estimatedActions b := by
+  unfold estimatedActions
+  split <;> omega
+
+/-- The partial estimate `partialEstimate` has the properties of
+`LayoutContext.ValidEstimate` for all styles `style`. -/
+theorem partialContext_validEstimate (style : Pool → BundleStyle) :
+    (partialContext style).ValidEstimate where
+  monotone := by
+    intro L L' h
+    change partialEstimate L ≤ partialEstimate L'
+    have hsap := spendBytes_le (h.shielded .sapling)
+    have horc := estimatedActions_le (h.shielded .orchard)
+    have hiro := estimatedActions_le (h.shielded .ironwood)
+    unfold partialEstimate
+    omega
+  coversSpends := by
+    intro closures spends outputs x
+    change spends x * walletSpendSize x ≤
+      partialEstimate (TransactionLayout.ofCounts style closures spends outputs 0)
+    unfold partialEstimate
+    cases x
+    · have hsap := spends_mul_le_spendBytes
+        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .sapling)
+      rw [TransactionLayout.spends_ofCounts] at hsap
+      rw [show walletSpendSize .sapling = 384 from rfl]
+      omega
+    · have horc := spends_le_estimatedActions
+        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .orchard)
+      rw [TransactionLayout.spends_ofCounts] at horc
+      rw [show walletSpendSize .orchard = 3_156 from rfl]
+      omega
+    · have hiro := spends_le_estimatedActions
+        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .ironwood)
+      rw [TransactionLayout.spends_ofCounts] at hiro
+      rw [show walletSpendSize .ironwood = 3_156 from rfl]
+      omega
+  spendSize_pos := by
+    intro x
+    cases x <;> exact Nat.zero_lt_succ _
+
 /-- The layout context with the styles of the bundles from NU6.3, which also hold from NU8:
 Sapling has separate spends and outputs, Orchard has separate actions, and Ironwood has
 shared actions. The size estimate is `partialEstimate`, and no transaction has a logical
@@ -218,5 +288,10 @@ def zat (n : Nat) (h : n ≤ MAX_MONEY := by decide) : Zatoshis := ⟨n, h⟩
 def oneNoteInputs (x : Pool) (v : Zatoshis) : BalanceInputs :=
   { counts := fun p => if p = x then 1 else 0
     totals := fun p => if p = x then v else zat 0 }
+
+/-! ## Notes -/
+
+/-- The note worth `value` zatoshis at the position `position`. -/
+def note (value position : Nat) : Note := { value := value, position := position }
 
 end InputSelection.Examples.Fixtures
