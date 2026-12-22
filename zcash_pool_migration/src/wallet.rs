@@ -35,10 +35,9 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use ::orchard::Anchor;
-use ::orchard::ValuePool;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
-use ::orchard::note::{Note as OrchardNote, Nullifier};
+use ::orchard::note::Nullifier;
 use ::orchard::tree::MerklePath;
 use incrementalmerkletree::Position;
 use rand_core::{CryptoRng, Rng};
@@ -54,7 +53,7 @@ use zcash_client_backend::data_api::{
         input_selection::{LockFilter, LockedInputPolicy},
     },
 };
-use zcash_client_backend::wallet::{Note, OutputRef};
+use zcash_client_backend::wallet::OutputRef;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::builder::cached_orchard_proving_key;
@@ -67,9 +66,17 @@ use crate::engine::{
     PoolMigrationRead, PoolMigrationWrite, ProveFailure,
 };
 use crate::pczt_spends::RealSpendError;
-use crate::pools::crossing::OrchardToIronwood;
+use crate::pools::{
+    Spendable,
+    crossing::{Crossing, OrchardToIronwood},
+    sealed::{INTERNAL, PoolOps, SpendableOps},
+};
 use crate::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use crate::scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParams};
+
+pub mod source;
+
+use source::{WalletSource, sealed::WalletSourceOps};
 
 /// A target height above every expiry height. At this target, a wallet counts a note as spent only
 /// if the transaction that spends it is mined, or never expires.
@@ -122,12 +129,16 @@ where
 type AdapterError<W, St> =
     Error<<W as WalletRead>::Error, <W as InputSource>::Error, <St as PoolMigrationRead>::Error>;
 
-/// A spendable Orchard note as the adapter tracks it: the note, its note-commitment-tree position,
-/// and its value in zatoshi.
-type SpendableNote = (OrchardNote, Position, u64);
+/// The source pool of the crossing that the store `St` holds migrations of.
+type StoreSource<St> = <<St as PoolMigrationRead>::Crossing as Crossing>::Source;
+
+/// A note of the source pool of the crossing that the store `St` holds migrations of.
+type StoreNote<St> = <StoreSource<St> as Spendable>::Note;
 
 /// A migration wallet built over a `zcash_client_backend` wallet `W`, an account, that account's
-/// Orchard VIEWING key, and a migration store `St`.
+/// VIEWING key, and a migration store `St`.
+///
+/// The crossing is the store's: the adapter reads the notes of that crossing's source pool.
 ///
 /// The wallet is held by a shared borrow: the migration never touches the note commitment tree
 /// (anchors and witnesses are deferred to proving time), so nothing here needs `&mut W`.
@@ -138,15 +149,16 @@ type SpendableNote = (OrchardNote, Position, u64);
 pub struct WalletMigration<'a, W, St>
 where
     W: WalletRead + InputSource,
+    St: PoolMigrationRead,
 {
     wallet: &'a W,
     account: <W as InputSource>::AccountId,
     /// The account's unified full viewing key, as the caller supplied it.
     ///
-    /// Stored whole rather than reduced to its Orchard component at construction, so that
+    /// Stored whole rather than reduced to its source-pool component at construction, so that
     /// constructing an adapter asks nothing of the key: an account whose unified key has no
-    /// Orchard component is a real account, and the fact that this crate cannot serve it is
-    /// reported by the operation that needs the Orchard key, not by the act of naming the account
+    /// such component is a real account, and the fact that this crate cannot serve it is
+    /// reported by the operation that needs the pool's key, not by the act of naming the account
     /// (see [`MigrationCrypto::ufvk`]).
     ufvk: UnifiedFullViewingKey,
     store: St,
@@ -154,8 +166,8 @@ where
     /// anchor bucket interval by the ZIP 318 ratios.
     scheduling_delays: Option<(DelayDistribution, DelayDistribution)>,
     /// The spendable-note snapshot every read is served from, filled on first use — see
-    /// [`Self::spendable_orchard`].
-    spendable: RefCell<Option<Vec<SpendableNote>>>,
+    /// [`Self::spendable_notes`].
+    spendable: RefCell<Option<Vec<StoreNote<St>>>>,
 }
 
 impl<'a, W, St> WalletMigration<'a, W, St>
@@ -191,10 +203,10 @@ where
     /// that match no note and every spend resolution fails, and the same one whose spend authority
     /// the signing calls are given.
     ///
-    /// A key with no Orchard component is accepted here and refused where it is USED: an
+    /// A key with no component in the source pool is accepted here and refused where it is USED: an
     /// account this crate cannot migrate is still an account, and the engine's build, commit and
-    /// prove paths are already fallible, so they are where "this account has no Orchard key" is
-    /// worth saying. Construction asks nothing of the key at all.
+    /// prove paths are already fallible, so they are where "this account has no key in that pool"
+    /// is worth saying. Construction asks nothing of the key at all.
     pub fn new(
         wallet: &'a W,
         account: <W as InputSource>::AccountId,
@@ -239,38 +251,39 @@ where
             .ok_or(Error::ChainTipUnknown)?;
         Ok(TargetHeight::from(u32::from(tip) + 1))
     }
+}
 
-    /// The account's spendable Orchard notes as `(note, tree position, value)`, sorted by tree
-    /// position and SNAPSHOTTED on the first read: the engine addresses a note by its index into
-    /// this sequence (a plan's `PrepInput::Wallet { index, .. }` names the selection its planning
-    /// call observed), so every read through one adapter must see the same set. The snapshot also
-    /// keeps a commit linear in the plan's inputs — resolving each spent note through a fresh
-    /// selection made signing a large plan quadratic in the wallet's note count.
+impl<'a, W, St> WalletMigration<'a, W, St>
+where
+    W: WalletRead + InputSource,
+    <W as InputSource>::AccountId: Copy,
+    St: PoolMigrationRead,
+    StoreSource<St>: WalletSource,
+{
+    /// The account's spendable notes in the source pool, sorted by their position in the note
+    /// commitment tree and SNAPSHOTTED on the first read: the engine addresses a note by its
+    /// index into this sequence (a plan's `PrepInput::Wallet { index, .. }` names the selection its
+    /// planning call observed), so every read through one adapter must see the same set. The
+    /// snapshot also keeps a commit linear in the plan's inputs — resolving each spent note through
+    /// a fresh selection made signing a large plan quadratic in the wallet's note count.
     ///
     /// Wallet changes are observed by constructing a fresh adapter; this one's selection is fixed.
-    fn spendable_orchard(&self) -> Result<Ref<'_, [SpendableNote]>, AdapterError<W, St>> {
+    fn spendable_notes(&self) -> Result<Ref<'_, [StoreNote<St>]>, AdapterError<W, St>> {
         if self.spendable.borrow().is_none() {
             let target = self.selection_target()?;
             let received = self
                 .wallet
                 .select_unspent_notes(
                     self.account,
-                    &[ShieldedPool::Orchard],
+                    &[StoreSource::<St>::POOL],
                     target,
                     &[],
                     LockFilter::Policy(&LockedInputPolicy::Exclude),
                 )
                 .map_err(Error::InputSource)?;
-            let mut notes: Vec<SpendableNote> = received
-                .orchard()
-                .iter()
-                .map(|rn| {
-                    let note = *rn.note();
-                    let value = note.value().inner();
-                    (note, rn.note_commitment_tree_position(), value)
-                })
-                .collect();
-            notes.sort_by_key(|(_, pos, _)| *pos);
+            let mut notes = StoreSource::<St>::received_notes(INTERNAL, &received);
+            notes.sort_by_key(|(_, position)| *position);
+            let notes = notes.into_iter().map(|(note, _)| note).collect();
             *self.spendable.borrow_mut() = Some(notes);
         }
         Ok(Ref::map(self.spendable.borrow(), |cached| {
@@ -284,17 +297,19 @@ where
     W: WalletRead + InputSource,
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationRead,
+    StoreSource<St>: WalletSource,
 {
     type Error = AdapterError<W, St>;
 
-    type Crossing = OrchardToIronwood;
+    type Crossing = St::Crossing;
 
     fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
-        self.spendable_orchard()?
+        self.spendable_notes()?
             .iter()
             .enumerate()
-            .map(|(i, &(_, _, value))| {
-                Zatoshis::from_u64(value).map_err(|_| Error::InvalidNoteValue(i))
+            .map(|(i, note)| {
+                StoreSource::<St>::note_value(INTERNAL, note)
+                    .map_err(|_| Error::InvalidNoteValue(i))
             })
             .collect()
     }
@@ -328,6 +343,7 @@ where
     W: WalletRead<AccountId = <W as InputSource>::AccountId> + InputSource,
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationRead,
+    StoreSource<St>: WalletSource,
 {
     /// The key the adapter was constructed with. It is never re-read from the account record, so
     /// a migration is built against exactly the key its caller named.
@@ -350,39 +366,37 @@ where
             }))
     }
 
-    fn resolve_wallet_note(&self, index: usize) -> Result<OrchardNote, Self::Error> {
-        let notes = self.spendable_orchard()?;
-        let &(note, _, _) = notes.get(index).ok_or(Error::NoteNotFound(index))?;
-        Ok(note)
+    fn resolve_wallet_note(&self, index: usize) -> Result<StoreNote<St>, Self::Error> {
+        let notes = self.spendable_notes()?;
+        notes.get(index).cloned().ok_or(Error::NoteNotFound(index))
     }
 
-    /// The wallet's Orchard note at action `position` of `txid`. The fully-scanned height is read
-    /// BEFORE the lookup, so it can only understate the scan an absence rests on.
+    /// The wallet's source-pool note at output `position` of `txid`. The fully-scanned height is
+    /// read BEFORE the lookup, so it can only understate the scan an absence rests on.
     ///
     /// Nothing is concluded about a note that a pending transaction spends, because that
-    /// transaction may expire without being mined, nor about a note that this account's Orchard
-    /// key does not receive.
+    /// transaction may expire without being mined, nor about a note that this account's key in
+    /// the source pool does not receive.
     fn resolve_minted_note(
         &self,
         txid: TxId,
         position: u32,
-    ) -> Result<MintedNoteObservation<OrchardNote>, Self::Error> {
-        const INCONCLUSIVE: MintedNoteObservation<OrchardNote> =
-            MintedNoteObservation::NotUnspent { as_of: None };
+    ) -> Result<MintedNoteObservation<StoreNote<St>>, Self::Error> {
+        let inconclusive = MintedNoteObservation::NotUnspent { as_of: None };
 
         let scanned = self
             .wallet
             .block_fully_scanned()
             .map_err(Error::WalletRead)?;
         let Some(scanned) = scanned else {
-            return Ok(INCONCLUSIVE);
+            return Ok(inconclusive);
         };
         let as_of = Some(scanned.block_height());
         let note_at = |target| {
             self.wallet
                 .get_spendable_note(
                     &txid,
-                    ShieldedPool::Orchard,
+                    StoreSource::<St>::POOL,
                     position,
                     target,
                     LockFilter::Unfiltered,
@@ -394,31 +408,14 @@ where
             let after_expiry = TargetHeight::from(AFTER_ANY_EXPIRY);
             let spend_is_pending = note_at(after_expiry)?.is_some();
             return Ok(if spend_is_pending {
-                INCONCLUSIVE
+                inconclusive
             } else {
                 MintedNoteObservation::NotUnspent { as_of }
             });
         };
-        let note = match received.note() {
-            Note::Orchard {
-                note,
-                pool: ValuePool::Orchard,
-            } => *note,
-            Note::Orchard {
-                pool: ValuePool::Ironwood,
-                ..
-            }
-            | Note::Sapling(_) => return Ok(INCONCLUSIVE),
-        };
-        let pays_account = self
-            .ufvk
-            .orchard()
-            .is_some_and(|fvk| fvk.scope_for_address(&note.recipient()).is_some());
-        Ok(if pays_account {
-            MintedNoteObservation::Unspent(note)
-        } else {
-            INCONCLUSIVE
-        })
+        let account_note = StoreSource::<St>::viewing_key(INTERNAL, &self.ufvk)
+            .and_then(|key| StoreSource::<St>::account_note(INTERNAL, key, &received));
+        Ok(account_note.map_or(inconclusive, MintedNoteObservation::Unspent))
     }
 }
 
