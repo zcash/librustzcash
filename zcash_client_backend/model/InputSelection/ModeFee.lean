@@ -1,5 +1,5 @@
 import InputSelection.FeeRule
-import InputSelection.Layout
+import InputSelection.LayoutSpend
 
 /-!
 # The mode fee under a fee rule
