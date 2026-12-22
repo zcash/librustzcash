@@ -12,10 +12,13 @@ This module holds the theorems about a result and an error of the function for a
   pool, the rule of its closure state holds for the spends of the candidate and the outputs of the
   transaction; no value pool in the second stage of closure has an output; no value pool that is not
   active has a spend or an output; and every value pool in the first stage of closure satisfies its
-  form of rule V2 (`SearchContext.runRequest_result_closureRules`). Under the guarantees, the
-  layout of a result has no bundle in a value pool that is not usable
-  (`SearchContext.runRequest_result_noBundle_of_notUsable`), and so none in a value pool that is
-  not active (`SearchContext.runRequest_result_noBundle_of_notActive`).
+  form of rule V2 (`SearchContext.runRequest_result_closureRules`), as for every sound proposal
+  (`SearchContext.ClosureRuleFacts`, `SearchContext.ProposalSound.closureRules`). Under the
+  guarantees, the layout of a result has no bundle in a value pool that is not usable
+  (`SearchContext.runRequest_result_noBundle_of_notUsable`), as for every sound proposal when the
+  required bundles are usable
+  (`SearchContext.ProposalSound.noBundle_of_notUsable`), and so none in a value pool that is not
+  active (`SearchContext.runRequest_result_noBundle_of_notActive`).
 * The candidates of the search within an attempt of the list are selections of the eligible notes
   of the attempt with its source value pools, and their input totals sum to at most `MAX_MONEY`
   when the lists pass the test of the range (`SearchContext.selection_of_mem_attemptCandidates`,
@@ -63,6 +66,81 @@ theorem runRequest_result_sound {r : SearchRun} {a : Attempt} {notes : Pool → 
   have ha : a ∈ sc.attempts lists := by rw [hl]; exact List.mem_append_cons_self
   exact ⟨hc, hpass, ha, attemptSearch_result_sound hagree ha ho⟩
 
+/-- The facts of the closure states for a transaction. The argument `sc` is the fixed context, `a`
+is the attempt, `c` is the candidate, `m` is the change mode, and `b` is the balance. The structure
+holds four facts, for the change destination of `m` and the change that `b` returns:
+
+* for every value pool `x`, the rule of the closure state of `x` holds for the spends of `c` in `x`
+  and the outputs of the transaction in `x`: the payments in `x`, and the change outputs, worth the
+  change of `b`, when the change goes to `x`;
+* in every value pool in the second stage of closure, the request has no payment and the change
+  does not go there;
+* in every value pool that is not active, `c` spends no note, the request has no payment, and the
+  change does not go there;
+* the forms of rule V2 hold, for the mode fee of `c` in `m` in the rule context of `a`. -/
+structure ClosureRuleFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode)
+    (b : TransactionBalance) : Prop where
+  /-- The rule of the closure state of every value pool holds. -/
+  rules : ∀ x, (sc.closures x).Rule
+    { spendCount := c.counts x
+      spendValue := c.totals x
+      outputCount := sc.payouts.outputCountIn m.destination x
+      outputValue :=
+        sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }
+  /-- No payment and no change in a value pool in the second stage of closure. -/
+  secondStage : ∀ x, sc.closures x = .secondStage →
+    sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x
+  /-- No spend, no payment and no change in a value pool that is not active. -/
+  notActive : ∀ x, sc.closures x = .notActive →
+    c.counts x = 0 ∧ sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x
+  /-- The forms of rule V2 hold. -/
+  forms : RuleV2Forms sc.closures c.totals sc.payouts m.destination
+    ((sc.attemptContext a).modeFee m c.counts)
+
+/-- The closure rules for a sound proposal. Let the fixed context have the guarantees, let `a` be an
+attempt of the list, and let `sc.ProposalSound v a modes notes m b` hold. Then the facts of the
+closure states `sc.ClosureRuleFacts a (Candidate.ofNotes notes) m b` hold. -/
+theorem ProposalSound.closureRules {a : Attempt} {modes : List ChangeMode}
+    {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
+    (ha : a ∈ sc.attempts lists) (hs : sc.ProposalSound v a modes notes m b) :
+    sc.ClosureRuleFacts a (Candidate.ofNotes notes) m b := by
+  have hrules := hg.rules a.kind
+  have husable := sourcesUsable_of_mem_attempts ha hs.sources
+  have hv3 := hs.admissible.v3
+  have hcounts : (Candidate.ofNotes notes).CountsAgree := by
+    obtain ⟨s, hsel⟩ := hs.selection
+    rw [← hsel]
+    exact s.countsAgree_candidate
+  exact
+    { rules := hs.ruleV2
+      secondStage := ruleV3_secondStage hrules.noSecondStagePayment hrules.receiveChangeUsable
+        hrules.listedCanReceiveChange hv3
+      notActive := ruleV3_notActive hrules.usableActive hrules.paymentsUsable
+        hrules.receiveChangeUsable hrules.listedCanReceiveChange husable hv3
+      forms := (ruleV2_iff_forms_of_ruleV3 hrules hcounts husable hv3 hs.admissible.v0).mp
+        hs.admissible.v2 }
+
+/-- No bundle in a value pool that is not usable, for a sound proposal. Let the fixed context have
+the guarantees, let every value pool whose bundle the padding of the caller requires be usable, let
+`a` be an attempt of the list, and let `sc.ProposalSound v a modes notes m b` hold. Then for every
+value pool `x` that is not usable, the bundle of `x` in the layout
+`sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts` is
+`BundleLayout.empty`. -/
+theorem ProposalSound.noBundle_of_notUsable {a : Attempt} {modes : List ChangeMode}
+    {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
+    (hreq : sc.RequiredBundlesUsable) (ha : a ∈ sc.attempts lists)
+    (hs : sc.ProposalSound v a modes notes m b) :
+    ∀ x, sc.usable x = false →
+      (sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts).shielded x =
+        BundleLayout.empty := by
+  intro x hx
+  have hnreq : (sc.layout.style x).requiresBundle (sc.layout.padding x) = false :=
+    Bool.eq_false_iff.mpr fun ht => by
+      rw [hreq x ht] at hx
+      nomatch hx
+  exact LayoutContext.layout_notUsable (hg.rules a.kind)
+    (sourcesUsable_of_mem_attempts ha hs.sources) hs.admissible.v3 hx hnreq
+
 /-- Soundness in the terms of the closure states.
 
 Hypotheses: the fixed context has the guarantees; the lists agree with the view; the function for a
@@ -97,20 +175,8 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
     RuleV2Forms sc.closures (Candidate.ofNotes notes).totals sc.payouts m.destination
       ((sc.attemptContext a).modeFee m (Candidate.ofNotes notes).counts) := by
   obtain ⟨_, _, ha, hsound, _⟩ := runRequest_result_sound hagree h hr
-  have hrules := hg.rules a.kind
-  have husable := sourcesUsable_of_mem_attempts ha hsound.sources
-  have hv3 := hsound.admissible.v3
-  have hcounts : (Candidate.ofNotes notes).CountsAgree := by
-    obtain ⟨s, hs⟩ := hsound.selection
-    rw [← hs]
-    exact s.countsAgree_candidate
-  exact ⟨hsound.ruleV2,
-    ruleV3_secondStage hrules.noSecondStagePayment hrules.receiveChangeUsable
-      hrules.listedCanReceiveChange hv3,
-    ruleV3_notActive hrules.usableActive hrules.paymentsUsable hrules.receiveChangeUsable
-      hrules.listedCanReceiveChange husable hv3,
-    (ruleV2_iff_forms_of_ruleV3 hrules hcounts husable hv3 hsound.admissible.v0).mp
-      hsound.admissible.v2⟩
+  have hf := ProposalSound.closureRules hg ha hsound
+  exact ⟨hf.rules, hf.secondStage, hf.notActive, hf.forms⟩
 
 /-- No bundle in a value pool that is not usable.
 
@@ -129,14 +195,8 @@ theorem runRequest_result_noBundle_of_notUsable {r : SearchRun} {a : Attempt}
     ∀ x, sc.usable x = false →
       (sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts).shielded x =
         BundleLayout.empty := by
-  intro x hx
   obtain ⟨hc, _, ha, hsound, _⟩ := runRequest_result_sound hagree h hr
-  have hreq : (sc.layout.style x).requiresBundle (sc.layout.padding x) = false :=
-    Bool.eq_false_iff.mpr fun ht => by
-      rw [hc.requiredBundlesUsable x ht] at hx
-      nomatch hx
-  exact LayoutContext.layout_notUsable (hg.rules a.kind)
-    (sourcesUsable_of_mem_attempts ha hsound.sources) hsound.admissible.v3 hx hreq
+  exact ProposalSound.noBundle_of_notUsable hg hc.requiredBundlesUsable ha hsound
 
 /-- No bundle in a value pool that is not active. Under the hypotheses of
 `SearchContext.runRequest_result_noBundle_of_notUsable`, for every value pool `x` that is not

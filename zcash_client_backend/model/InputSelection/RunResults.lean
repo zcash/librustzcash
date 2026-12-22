@@ -4,8 +4,10 @@ import InputSelection.CandidateRun
 # The record after a run over candidates, and a sound result
 
 This module holds the theorems about the record after the run over a list of candidates
-(`SearchContext.runCandidates`), and defines a sound result of a search within an attempt
-(`SearchContext.ResultSound`).
+(`SearchContext.runCandidates`), and defines a sound proposal for a list of change modes
+(`SearchContext.ProposalSound`) and a sound result of a search within an attempt
+(`SearchContext.ResultSound`): a sound proposal for the list of change modes that the change
+strategy lists for the attempt.
 
 * The record after the run that starts with a record is that record, and otherwise the record of
   the first evaluated candidate whose evaluation sets one (`SearchContext.runCandidates_record`).
@@ -81,23 +83,25 @@ theorem runCandidates_outcome_eq (sc : SearchContext) (a : Attempt) (l : List (P
   · rw [hrun, (runCandidates_outcome_eq_result_iff sc a l r' n m b).mpr ⟨pre, post, hl, hpre, hn⟩]
   · rw [hrun, (runCandidates_outcome_eq_error_iff sc a l r' e).mpr ⟨pre, n, post, hl, hpre, hn⟩]
 
-/-! ## A sound result of a search within an attempt -/
+/-! ## A sound proposal and a sound result of a search within an attempt -/
 
-/-- A sound result of a search within an attempt. The argument `sc` is the fixed context, `v` is the
-view, `a` is the attempt, `notes` holds the notes of the candidate in each value pool, `m` is the
-change mode, and `b` is the balance. The structure holds eight facts: a selection of the eligible
-notes of `a` in the view holds `notes`; the candidate `Candidate.ofNotes notes` has the source value
-pools of `a`; the change strategy lists `m` for `a`; the candidate passes the limit test in `m`; the
-candidate is admissible in `m` in the rule context of `a`; the call of the balance function returns
-`b`; the value is conserved; and rule V2 holds for the change of `b`. -/
-structure ResultSound (sc : SearchContext) (v : WalletView) (a : Attempt) (notes : Pool → List Note)
-    (m : ChangeMode) (b : TransactionBalance) : Prop where
+/-- A sound proposal for a list of change modes. The argument `sc` is the fixed context, `v` is the
+view, `a` is the attempt, `modes` is a list of change modes, `notes` holds the notes of the
+candidate in each value pool, `m` is the change mode, and `b` is the balance. The structure holds
+eight facts: a selection of the eligible notes of `a` in the view holds `notes`; the candidate
+`Candidate.ofNotes notes` has the source value pools of `a`; `m` is a change mode of `modes`; the
+candidate passes the limit test in `m`; the candidate is admissible in `m` in the rule context of
+`a`; the call of the balance function returns `b`; the value is conserved; and rule V2 holds for the
+change of `b`. -/
+structure ProposalSound (sc : SearchContext) (v : WalletView) (a : Attempt)
+    (modes : List ChangeMode) (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
+    Prop where
   /-- A selection of the eligible notes of the attempt in the view holds the notes. -/
   selection : ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks), s.notes = notes
   /-- The candidate has the source value pools of the attempt. -/
   sources : (Candidate.ofNotes notes).sources = a.sources
-  /-- The change strategy lists the change mode for the attempt. -/
-  listed : m ∈ sc.changeModes a.kind a.sources
+  /-- The change mode is a change mode of the list. -/
+  listed : m ∈ modes
   /-- The candidate passes the limit test in the change mode. -/
   limitTest : sc.PassesLimitTest a (Candidate.ofNotes notes) m
   /-- The candidate is admissible in the change mode, in the rule context of the attempt. -/
@@ -111,6 +115,19 @@ structure ResultSound (sc : SearchContext) (v : WalletView) (a : Attempt) (notes
   /-- Rule V2 holds for the change of the balance. -/
   ruleV2 : RuleV2 sc.closures (Candidate.ofNotes notes).counts (Candidate.ofNotes notes).totals
     sc.payouts m.destination (b.changeValues.map Zatoshis.val).sum
+
+/-- A sound result of a search within an attempt. The argument `sc` is the fixed context, `v` is the
+view, `a` is the attempt, `notes` holds the notes of the candidate in each value pool, `m` is the
+change mode, and `b` is the balance. The proposition is
+`sc.ProposalSound v a (sc.changeModes a.kind a.sources) notes m b`: the eight facts of a sound
+proposal for the list of change modes that the change strategy lists for `a`. So a selection of the
+eligible notes of `a` in the view holds `notes`; the candidate `Candidate.ofNotes notes` has the
+source value pools of `a`; the change strategy lists `m` for `a`; the candidate passes the limit
+test in `m`; the candidate is admissible in `m` in the rule context of `a`; the call of the balance
+function returns `b`; the value is conserved; and rule V2 holds for the change of `b`. -/
+abbrev ResultSound (sc : SearchContext) (v : WalletView) (a : Attempt) (notes : Pool → List Note)
+    (m : ChangeMode) (b : TransactionBalance) : Prop :=
+  sc.ProposalSound v a (sc.changeModes a.kind a.sources) notes m b
 
 /-- A result of a run is sound. Let every candidate of the list be the notes of a selection of the
 eligible notes of the attempt `a` in the view `v`, with the source value pools of `a`. If the run
