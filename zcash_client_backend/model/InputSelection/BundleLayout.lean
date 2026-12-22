@@ -563,6 +563,27 @@ theorem logicalActions_ofCounts_succ_le_padding (style : BundleStyle) (closure :
     have hp : 1 ≤ defaultPaddingMinimum := by decide
     omega
 
+/-- A non-empty bundle outside the second stage of closure has at least
+`defaultPaddingMinimum` logical actions. For every style, if `0 < s + o` and the closure
+state is not the second stage of closure, then the bundle with `s` spends and `o` real
+outputs has at least `defaultPaddingMinimum` logical actions. -/
+theorem padding_le_logicalActions_ofCounts {closure : Closure} {s o : Nat}
+    (hne : 0 < s + o) (hclosure : closure ≠ .secondStage) (style : BundleStyle) :
+    defaultPaddingMinimum ≤ (ofCounts style closure s o).logicalActions := by
+  cases style with
+  | spendsAndOutputs =>
+    rw [ofCounts_spendsAndOutputs hne hclosure]
+    dsimp only
+    omega
+  | sharedActions =>
+    rw [ofCounts_sharedActions _ hne]
+    simp only [ofActions]
+    omega
+  | separateActions =>
+    rw [ofCounts_separateActions _ hne]
+    simp only [ofActions]
+    omega
+
 /-- The first spend of an empty bundle adds at most `1 + defaultPaddingMinimum` to the
 ZIP 218 number. For every style and closure state, a bundle with 1 spend and no real output
 has a ZIP 218 number of at most `1 + defaultPaddingMinimum`. -/

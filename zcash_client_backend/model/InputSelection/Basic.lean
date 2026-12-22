@@ -166,6 +166,14 @@ theorem sumExcept_congr {f g : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → 
     · rw [ite_eq_right hp, ite_eq_right hp, h p hp]
   rw [hfun]
 
+/-- If `g` equals `f` at every value pool other than `x`, and `g x = f x + v`, then the sum
+of `g` over all value pools is the sum of `f` over all value pools plus `v`. -/
+theorem sumPools_eq_add_of_eq_add {f g : Pool → Nat} {x : Pool} {v : Nat}
+    (hx : g x = f x + v) (hother : ∀ y, y ≠ x → g y = f y) :
+    sumPools g = sumPools f + v := by
+  rw [sumPools_eq_add_sumExcept g x, sumPools_eq_add_sumExcept f x, sumExcept_congr hother, hx]
+  omega
+
 /-! ## Spend counts and input totals -/
 
 /-- The spend counts of a set of notes: for each value pool, the number of notes of the

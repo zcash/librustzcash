@@ -32,8 +32,10 @@ the model, the size estimate is a given function of the layout
 (`LayoutContext.sizeEstimate`). The theorems of this module have three properties of that
 function and of the layout context as hypotheses, each where it is needed:
 
-* the estimate does not fall when the spends or the real outputs of a bundle grow
-  (`LayoutContext.EstimateMonotone`);
+* the estimate does not fall when the numbers of a layout grow: for two layouts `L` and
+  `L'` with `TransactionLayout.NumbersLe L L'`, the estimate of `L` is at most that of
+  `L'` (`LayoutContext.EstimateMonotone`). The dummy outputs alone are not among the
+  numbers that `TransactionLayout.NumbersLe` compares;
 * the estimate covers the spends: for each value pool, the estimate is at least the spends
   from the value pool times the number of bytes for each spend of that value pool
   (`LayoutContext.EstimateCoversSpends`);
@@ -69,32 +71,52 @@ namespace InputSelection
 
 namespace LayoutContext
 
-/-- The size estimate of `lctx` does not fall when the counts of a transaction grow. For
-all closure states `closures`, and for all spends and real outputs with
-`spends x ≤ spends' x` and `outputs x ≤ outputs' x` in every value pool `x`, the size
-estimate of the layout with `spends` and `outputs` is at most the size estimate of the
-layout with `spends'` and `outputs'`. Both layouts have the styles of `lctx`. -/
+/-- The size estimate of `lctx` does not fall when the numbers of a layout grow. For all
+layouts `L` and `L'` with `TransactionLayout.NumbersLe L L'`, the size estimate of `L` is
+at most the size estimate of `L'`. `TransactionLayout.NumbersLe` compares, in each bundle,
+the spends, the real outputs, the real outputs plus the dummy outputs, the logical actions
+and the ZIP 218 number, and also the logical actions outside the shielded bundles. It
+does not compare the dummy outputs alone, which can fall when a real output is added. -/
 def EstimateMonotone (lctx : LayoutContext) : Prop :=
-  ∀ (closures : PoolClosures) (spends spends' outputs outputs' : Pool → Nat),
-    (∀ x, spends x ≤ spends' x) → (∀ x, outputs x ≤ outputs' x) →
-      lctx.sizeEstimate (TransactionLayout.ofCounts lctx.style closures spends outputs) ≤
-        lctx.sizeEstimate (TransactionLayout.ofCounts lctx.style closures spends' outputs')
+  ∀ L L' : TransactionLayout, TransactionLayout.NumbersLe L L' →
+    lctx.sizeEstimate L ≤ lctx.sizeEstimate L'
+
+/-- The size estimate does not fall when the counts of a transaction grow. Let the size
+estimate of `lctx` satisfy `EstimateMonotone`. For all closure states `closures`, and for
+all spends and real outputs with `spends x ≤ spends' x` and `outputs x ≤ outputs' x` in
+every value pool `x`, the size estimate of the layout with `spends` and `outputs` is at
+most the size estimate of the layout with `spends'` and `outputs'`. Both layouts have the
+styles of `lctx` and the logical actions `lctx.transparentActions` outside the shielded
+bundles. -/
+theorem EstimateMonotone.ofCounts {lctx : LayoutContext} (hmono : lctx.EstimateMonotone)
+    (closures : PoolClosures) {spends spends' outputs outputs' : Pool → Nat}
+    (hs : ∀ x, spends x ≤ spends' x) (ho : ∀ x, outputs x ≤ outputs' x) :
+    lctx.sizeEstimate
+        (TransactionLayout.ofCounts lctx.style closures spends outputs
+          lctx.transparentActions) ≤
+      lctx.sizeEstimate
+        (TransactionLayout.ofCounts lctx.style closures spends' outputs'
+          lctx.transparentActions) :=
+  hmono _ _ (TransactionLayout.numbersLe_ofCounts lctx.style closures hs ho (Nat.le_refl _))
 
 /-- The size estimate of `lctx` has at least `lctx.spendSize x` bytes for each spend from
 the value pool `x`. For all closure states `closures`, spends `spends`, real outputs
 `outputs` and value pools `x`, `spends x * lctx.spendSize x` is at most the size estimate
-of the layout with `spends` and `outputs`. The layout has the styles of `lctx`. -/
+of the layout with `spends` and `outputs`. The layout has the styles of `lctx` and the
+logical actions `lctx.transparentActions` outside the shielded bundles. -/
 def EstimateCoversSpends (lctx : LayoutContext) : Prop :=
   ∀ (closures : PoolClosures) (spends outputs : Pool → Nat) (x : Pool),
     spends x * lctx.spendSize x ≤
-      lctx.sizeEstimate (TransactionLayout.ofCounts lctx.style closures spends outputs)
+      lctx.sizeEstimate
+        (TransactionLayout.ofCounts lctx.style closures spends outputs lctx.transparentActions)
 
 /-- The properties of the size estimate of `lctx` that the theorems about the limits have
-as hypotheses: the estimate does not fall when the counts grow (`EstimateMonotone`), the
+as hypotheses: the estimate does not fall when the numbers of a layout grow
+(`EstimateMonotone`), the
 estimate has at least `lctx.spendSize x` bytes for each spend from each value pool `x`
 (`EstimateCoversSpends`), and each `lctx.spendSize x` is positive. -/
 structure ValidEstimate (lctx : LayoutContext) : Prop where
-  /-- The size estimate does not fall when the counts grow. -/
+  /-- The size estimate does not fall when the numbers of a layout grow. -/
   monotone : lctx.EstimateMonotone
   /-- The size estimate has at least `lctx.spendSize x` bytes for each spend from `x`. -/
   coversSpends : lctx.EstimateCoversSpends
@@ -122,8 +144,7 @@ theorem sizeEstimate_layout_le {lctx : LayoutContext} {counts counts' : SpendCou
     (y : Pool) :
     lctx.sizeEstimate (lctx.layout ctx (.shielded y a) counts) ≤
       lctx.sizeEstimate (lctx.layout ctx (.shielded y b) counts') :=
-  hmono ctx.closures counts counts' _ _ hcounts
-    (ChangeOutputs.outputCountIn_toShieldedChange_le ctx.payouts hab y)
+  hmono _ _ (layout_numbersLe hcounts hab lctx ctx y)
 
 /-- In a fixed change mode, the size estimate does not fall when the spend counts grow. Let
 the size estimate satisfy `EstimateMonotone`. If `counts x ≤ counts' x` for every value
@@ -134,7 +155,7 @@ theorem sizeEstimate_layout_le_of_counts_le {lctx : LayoutContext}
     (hcounts : ∀ x, counts x ≤ counts' x) (ctx : RuleContext) (m : ChangeMode) :
     lctx.sizeEstimate (lctx.layout ctx m counts) ≤
       lctx.sizeEstimate (lctx.layout ctx m counts') :=
-  hmono ctx.closures counts counts' _ _ hcounts (fun _ => Nat.le_refl _)
+  hmono _ _ (layout_numbersLe_of_counts_le hcounts lctx ctx m)
 
 /-- For fixed spend counts and a fixed value pool of the change, the size estimate does not
 fall when the number of change outputs grows. Let the size estimate satisfy
@@ -294,11 +315,11 @@ theorem respects_of_precedes_of_firstBreak?_eq_some {limits : Limits} {lctx : La
 /-! ## Breaking a limit in a fixed change mode -/
 
 /-- If a layout `L'` respects a limit `k` other than the size bound, then every layout `L`
-whose numbers are at most those of `L'` respects `k`. The numbers are those that
-`TransactionLayout.NumbersLe` compares. -/
-theorem respects_of_numbersLe_of_ne_size {limits : Limits} {lctx : LayoutContext}
+whose shielded bundles have numbers at most those of `L'` respects `k`. The numbers are
+those that `TransactionLayout.ShieldedNumbersLe` compares. -/
+theorem respects_of_shieldedNumbersLe_of_ne_size {limits : Limits} {lctx : LayoutContext}
     {L L' : TransactionLayout} {k : Limit} (hk : k ≠ .size)
-    (hle : TransactionLayout.NumbersLe L L') (h : limits.Respects lctx L' k) :
+    (hle : TransactionLayout.ShieldedNumbersLe L L') (h : limits.Respects lctx L' k) :
     limits.Respects lctx L k := by
   cases k with
   | bundle x =>
@@ -306,10 +327,34 @@ theorem respects_of_numbersLe_of_ne_size {limits : Limits} {lctx : LayoutContext
     simp only [Respects] at h ⊢
     omega
   | global =>
-    have ht := TransactionLayout.zip218Total_le hle
+    have ht := TransactionLayout.zip218Total_le_of_shieldedNumbersLe hle
     simp only [Respects] at h ⊢
     omega
   | size => exact absurd rfl hk
+
+/-- If a layout `L'` respects a limit `k` other than the size bound, then every layout `L`
+whose numbers are at most those of `L'` respects `k`. The numbers are those that
+`TransactionLayout.NumbersLe` compares. -/
+theorem respects_of_numbersLe_of_ne_size {limits : Limits} {lctx : LayoutContext}
+    {L L' : TransactionLayout} {k : Limit} (hk : k ≠ .size)
+    (hle : TransactionLayout.NumbersLe L L') (h : limits.Respects lctx L' k) :
+    limits.Respects lctx L k :=
+  respects_of_shieldedNumbersLe_of_ne_size hk hle.shieldedNumbersLe h
+
+/-- If a layout `L'` respects a limit `k`, then every layout `L` whose shielded bundles
+have numbers at most those of `L'`, and whose size estimate is at most that of `L'`,
+respects `k`. The numbers are those that `TransactionLayout.ShieldedNumbersLe`
+compares. -/
+theorem respects_of_shieldedNumbersLe {limits : Limits} {lctx : LayoutContext}
+    {L L' : TransactionLayout} {k : Limit} (hle : TransactionLayout.ShieldedNumbersLe L L')
+    (hsize : lctx.sizeEstimate L ≤ lctx.sizeEstimate L') (h : limits.Respects lctx L' k) :
+    limits.Respects lctx L k := by
+  cases k with
+  | size =>
+    simp only [Respects] at h ⊢
+    omega
+  | bundle x => exact respects_of_shieldedNumbersLe_of_ne_size (by simp) hle h
+  | global => exact respects_of_shieldedNumbersLe_of_ne_size (by simp) hle h
 
 /-- If a layout `L'` respects a limit `k`, then every layout `L` whose numbers are at most
 those of `L'` respects `k`. The numbers are those that `TransactionLayout.NumbersLe`
@@ -317,13 +362,8 @@ compares, and the size estimate. -/
 theorem respects_of_numbersLe {limits : Limits} {lctx : LayoutContext}
     {L L' : TransactionLayout} {k : Limit} (hle : TransactionLayout.NumbersLe L L')
     (hsize : lctx.sizeEstimate L ≤ lctx.sizeEstimate L') (h : limits.Respects lctx L' k) :
-    limits.Respects lctx L k := by
-  cases k with
-  | size =>
-    simp only [Respects] at h ⊢
-    omega
-  | bundle x => exact respects_of_numbersLe_of_ne_size (by simp) hle h
-  | global => exact respects_of_numbersLe_of_ne_size (by simp) hle h
+    limits.Respects lctx L k :=
+  respects_of_shieldedNumbersLe hle.shieldedNumbersLe hsize h
 
 /-- In a fixed change mode `m`, if the spend counts `counts` break the limit `k`, then all
 spend counts `counts'` with `counts x ≤ counts' x` in every value pool `x` break `k` too.

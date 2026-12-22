@@ -213,6 +213,29 @@ theorem ruleV0_modeFee_add_surplus_le_maxMoney {ctx : RuleContext} {c : Candidat
     ctx.modeFee m c.counts + ctx.surplus c m ≤ MAX_MONEY :=
   Payouts.fee_add_surplus_le_maxMoney hmax (ruleV0_balance hv0)
 
+/-- Larger input totals with the same spend counts do not lower the surplus. Let `c` and
+`c'` have the same spend counts, and let `c.totals x ≤ c'.totals x` for every value pool
+`x`. Then the surplus of `c` is at most the surplus of `c'`, in every context and every
+change mode. -/
+theorem RuleContext.surplus_le_of_totals_le {c c' : Candidate} (hc : c.counts = c'.counts)
+    (ht : ∀ x, c.totals x ≤ c'.totals x) (ctx : RuleContext) (m : ChangeMode) :
+    ctx.surplus c m ≤ ctx.surplus c' m := by
+  have hsum := sumPools_le_sumPools ht
+  unfold RuleContext.surplus
+  rw [hc]
+  omega
+
+/-- Larger input totals with the same spend counts keep rule V0. Let `c` and `c'` have the
+same spend counts, and let `c.totals x ≤ c'.totals x` for every value pool `x`. If rule V0
+holds for `c` in the change mode `m`, then rule V0 holds for `c'` in `m`. -/
+theorem ruleV0_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
+    (hc : c.counts = c'.counts) (ht : ∀ x, c.totals x ≤ c'.totals x) (hv0 : RuleV0 ctx c m) :
+    RuleV0 ctx c' m := by
+  have hsum := sumPools_le_sumPools ht
+  unfold RuleV0 at hv0 ⊢
+  rw [← hc]
+  omega
+
 /-! ## Rule V2 at the surplus -/
 
 /-- Rule V2 at the surplus, for a candidate in a change mode. The argument `ctx` is the

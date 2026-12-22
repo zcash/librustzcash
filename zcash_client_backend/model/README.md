@@ -10,7 +10,21 @@ values of the change outputs and the fee that the transaction pays, or the first
 that fails. The files also cover the layout of the shielded bundles of a transaction, the
 limits that the wallet applies to the layout, the cap of a value pool, and the facts that
 the layout is a function of the change mode and the spend counts and that its numbers do
-not fall when the counts grow.
+not fall when the counts grow. Last, the files cover the ZIP 317 rule and the fixed rule
+of the fee, the floor, the mode fee under a fee rule for the layout of a transaction, the
+mode fee as an amount of type `Zatoshis`, the function `balanceInModeUnder` with that
+amount as the fee argument of `balanceInMode`, and the laws of the mode fee: the mode fee
+does not fall when the counts grow, and one more spend in a source value pool costs at
+most the floor.
+
+The fee rules of the model correspond to the released fee rules of `zcash_primitives`
+within limits. In the model, the fee is a function of a number of logical actions that the
+caller supplies. Under the released ZIP 317 rule, the logical actions of the transparent
+part are a function of the sizes of the inputs and outputs and of the parameters of the
+rule, and `fee_required` can return an error for an input of unknown size or for an
+overflow. In the model, a rule can have any natural numbers as its parameters, also
+numbers with which the released code cannot construct a rule. For every rule, the checked
+mode fee is absent exactly when the mode fee as a natural number exceeds `MAX_MONEY`.
 
 The model consists of executable definitions and theorems about them. The example
 modules hold examples that Lean checks during the build. The root module
@@ -28,7 +42,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundleLayout`, `Layout` and `Limits`. |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundleLayout`, `Layout`, `Limits`, `FeeRule`, `ModeFee` and `ModeFeeBalance`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), and amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), and assignments of closure states (`PoolClosures`). |
 | `InputSelection/Payouts.lean` | Payouts (`Payouts`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
@@ -38,13 +52,16 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), rule V1 (`ruleV1`, `RuleV1Result`, `RuleV1Admits`), and the theorems about rule V1. |
 | `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems, among them `ruleV1Admits_iff_changeThreshold`. |
 | `InputSelection/Mode.lean` | Sets of value pools (`PoolSet`), candidates (`Candidate`, `Candidate.sources`, `Candidate.CountsAgree`), change targets (`ChangeTarget`), change modes (`ChangeMode`) with their change target, change destination, rule V1 (`ChangeMode.RuleV1Admits`, `ChangeMode.applyRuleV1`) with the sums, ranges and number of its values, change threshold (`ChangeMode.changeThreshold`) and its form as an amount (`ChangeMode.changeThreshold?`), the context of rules V0 to V3 (`RuleContext`), and the facts about the context that the wallet guarantees (`RuleContext.Guarantees`). |
-| `InputSelection/Admissible.lean` | Rule V3 (`RuleV3`), rule V0 (`RuleV0`), the surplus of a candidate and its checked form (`RuleContext.surplus`, `RuleContext.surplus?`), the surplus for a given fee (`RuleContext.surplusWith`), rule V2 at the surplus (`RuleContext.RuleV2Holds`), the first value pool at which rule V2 fails (`RuleContext.firstRuleV2Failure?`), admissible and sufficient candidates (`Admissible`, `Sufficient`), and their theorems. |
+| `InputSelection/Admissible.lean` | Rule V3 (`RuleV3`), rule V0 (`RuleV0`), the surplus of a candidate and its checked form (`RuleContext.surplus`, `RuleContext.surplus?`), the surplus for a given fee (`RuleContext.surplusWith`), rule V2 at the surplus (`RuleContext.RuleV2Holds`), the first value pool at which rule V2 fails (`RuleContext.firstRuleV2Failure?`), admissible and sufficient candidates (`Admissible`, `Sufficient`), and their theorems, among them the surplus and rule V0 for larger input totals with the same spend counts (`RuleContext.surplus_le_of_totals_le`, `ruleV0_of_totals_le`). |
 | `InputSelection/Balance.lean` | Decidable equality of `Except`, scoped to the namespace `InputSelection`; the inputs, the errors and the result of the function (`BalanceInputs`, `ModeError`, `TransactionBalance`); the conversion of a result of rule V1 to amounts (`RuleV1Result.toBalance`); the conversion of a result of rule V1 for a change mode (`ChangeMode.applyRuleV1_toBalance`); the required amount of a closed pool deposit (`RuleContext.depositRequired?`); the agreement of the fee argument (`RuleContext.FeeAgrees`); the function `balanceInMode`, and its value in each case. |
 | `InputSelection/BalanceTheorems.lean` | The theorems about the results of `balanceInMode`: under the agreement of the fee argument, the function returns a result exactly when the fee argument holds a fee and the candidate is admissible (`balanceInMode_isOk_iff`); the values of the result, conservation, rule V2 for the change, the number of change values, and the change threshold. |
 | `InputSelection/BalanceErrors.lean` | The theorems about the errors of `balanceInMode`: each error exactly in its case, the amounts that the errors carry, and the consequences of the order of the tests. |
-| `InputSelection/BundleLayout.lean` | The default padding minimum (`defaultPaddingMinimum`), the styles of a bundle (`BundleStyle`, `BundleStyle.padsOutputs`), whether a builder must build a bundle with its outputs enabled (`outputsEnabled`), the layout of one bundle (`BundleLayout`) as a function of its counts (`BundleLayout.ofCounts`), the numbers of each style, the logical actions as the larger of the spends and the outputs with padding (`BundleLayout.logicalActions_ofCounts`), the comparison of the numbers of two bundle layouts (`BundleLayout.NumbersLe`), and the change of the numbers with one more spend (`BundleLayout.logicalActions_ofCounts_succ_le` and the lemmas after it). |
-| `InputSelection/Layout.lean` | The layout of a transaction (`TransactionLayout`, `TransactionLayout.ofCounts`) with its shielded logical actions and the sum of its ZIP 218 numbers, the comparison of the numbers of two layouts (`TransactionLayout.NumbersLe`), the layout context (`LayoutContext`) and the layout function (`LayoutContext.layout`), the theorems that the layout is a function of the change mode and the spend counts and that its numbers do not fall when the counts grow, the change of the numbers with one more spend in one value pool (`LayoutContext.logicalActions_layout_addOne` and the lemmas after it), the condition that no bundle with separate actions holds a payment (`LayoutContext.NoPaymentInSeparateActions`), and the layout of value pools in the second stage of closure and not active. |
-| `InputSelection/Limits.lean` | The properties of the size estimate (`LayoutContext.EstimateMonotone`, `LayoutContext.EstimateCoversSpends`, `LayoutContext.ValidEstimate`), the size estimate as the counts grow, the limits (`Limits`, `Limit`) and the order in which the wallet tests them (`Limit.order`), the test of one limit and of all limits (`Limits.Respects`, `Limits.WithinLimits`), the first limit that a layout breaks (`Limits.firstBreak?`), the breach of a limit as the spend counts grow (`Limits.not_respects_of_counts_le`), and the cap (`Limits.bundleCap`, `Limits.sizeCap`, `Limits.cap`) with the theorem that the cap bounds the spend count (`Limits.counts_le_cap`). |
+| `InputSelection/BundleLayout.lean` | The default padding minimum (`defaultPaddingMinimum`), the styles of a bundle (`BundleStyle`, `BundleStyle.padsOutputs`), whether a builder must build a bundle with its outputs enabled (`outputsEnabled`), the layout of one bundle (`BundleLayout`) as a function of its counts (`BundleLayout.ofCounts`), the numbers of each style, the logical actions as the larger of the spends and the outputs with padding (`BundleLayout.logicalActions_ofCounts`), the comparison of the numbers of two bundle layouts (`BundleLayout.NumbersLe`), the change of the numbers with one more spend (`BundleLayout.logicalActions_ofCounts_succ_le` and the lemmas after it), and the least logical actions of a non-empty bundle outside the second stage of closure (`BundleLayout.padding_le_logicalActions_ofCounts`). |
+| `InputSelection/Layout.lean` | The layout of a transaction (`TransactionLayout`, `TransactionLayout.ofCounts`) with its shielded logical actions, its logical actions outside the shielded bundles (`TransactionLayout.transparentActions`), its total logical actions (`TransactionLayout.totalLogicalActions`) and the sum of its ZIP 218 numbers, the comparison of the numbers of two layouts (`TransactionLayout.NumbersLe`) and of their shielded bundles alone (`TransactionLayout.ShieldedNumbersLe`), the layout context (`LayoutContext`) and the layout function (`LayoutContext.layout`), the theorems that the layout is a function of the change mode and the spend counts and that its numbers do not fall when the counts grow, the change of the numbers with one more spend in one value pool (`LayoutContext.logicalActions_layout_addOne` and the lemmas after it), the least shielded logical actions of a transaction with shielded change outside the second stage of closure (`LayoutContext.padding_le_logicalActions_layout`), the change of the total logical actions with one more spend (`LayoutContext.totalLogicalActions_layout_addOne_le`, `LayoutContext.totalLogicalActions_layout_addOne_le_padding`), the condition that no bundle with separate actions holds a payment (`LayoutContext.NoPaymentInSeparateActions`), and the layout of value pools in the second stage of closure and not active. |
+| `InputSelection/Limits.lean` | The properties of the size estimate (`LayoutContext.EstimateMonotone`, `LayoutContext.EstimateCoversSpends`, `LayoutContext.ValidEstimate`), the size estimate as the counts grow, the limits (`Limits`, `Limit`) and the order in which the wallet tests them (`Limit.order`), the test of one limit and of all limits (`Limits.Respects`, `Limits.WithinLimits`), the first limit that a layout breaks (`Limits.firstBreak?`), a limit that a layout with smaller numbers respects (`Limits.respects_of_shieldedNumbersLe`, `Limits.respects_of_numbersLe`), the breach of a limit as the spend counts grow (`Limits.not_respects_of_counts_le`), and the cap (`Limits.bundleCap`, `Limits.sizeCap`, `Limits.cap`) with the theorem that the cap bounds the spend count (`Limits.counts_le_cap`). |
+| `InputSelection/FeeRule.lean` | The fee rules (`FeeRule`: the ZIP 317 rule and the fixed rule), the standard ZIP 317 rule (`FeeRule.standard`), the fee for a number of logical actions (`FeeRule.fee`), the floor (`FeeRule.floor`), the minimum fee (`FeeRule.minimumFee`), the cap on a surplus that the wallet adds to the fee (`FeeRule.maxSurplusToFee`), and their theorems: the fee does not fall when the logical actions grow (`FeeRule.fee_le_fee`), the fee for one more logical action is at most the fee before plus the floor (`FeeRule.fee_succ_le`), and no smaller number bounds that difference (`FeeRule.floor_le_of_fee_succ_le`). |
+| `InputSelection/ModeFee.lean` | The mode fee under a fee rule (`LayoutContext.modeFeeUnder`) and its checked form (`LayoutContext.modeFeeUnder?`), the condition that a context of the rules has the mode fee under a fee rule (`RuleContext.HasModeFee`), the context with that mode fee (`RuleContext.withModeFee`) and its lemmas, the condition that the cap of rule V1 comes from the standard rule (`RuleContext.MaxSurplusToFeeStandard`), and the laws of the mode fee: it does not depend on the input totals (`LayoutContext.modeFeeUnder_eq_of_counts_eq`), it does not fall when a spend count or the number of change outputs grows (`LayoutContext.modeFeeUnder_le_of_counts_le`, `LayoutContext.modeFeeUnder_le_of_count_le`), and one more spend in a source value pool costs at most the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). It also holds the surplus and the checked mode fee after one more note in a source value pool (`sumPools_add_modeFeeUnder_add_le_of_addNote`, `surplus_lt_of_addNote`, `modeFeeUnder?_isSome_of_addNote`), the grace actions and the padding (`LayoutContext.modeFeeUnder_zip317_of_graceActions_le`), and the fixed rule. |
+| `InputSelection/ModeFeeBalance.lean` | The agreement of the checked mode fee with a context that has the mode fee under the rule (`RuleContext.feeAgrees_of_hasModeFee`), the balance of a candidate under a fee rule (`balanceInModeUnder`: `balanceInMode` with the checked mode fee as its fee argument), and its two equivalences (`balanceInModeUnder_isOk_iff`, `balanceInModeUnder_eq_feeUnavailable_iff`). |
 | `InputSelection/Examples/Amounts.lean` | Examples of `Zatoshis` at the boundary of the range. |
 | `InputSelection/Examples/ClosureStates.lean` | The closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and examples of the rule of each closure state. |
 | `InputSelection/Examples/RuleV2Cases.lean` | Examples of transactions for which rule V2 holds or does not hold. |
@@ -52,6 +69,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/AdmissibleCases.lean` | Candidates on both sides of rules V3, V0, V2 and V1, admissible and sufficient candidates, a context with change only in a value pool in the first stage of closure, and contexts that each break one guarantee. |
 | `InputSelection/Examples/BalanceCases.lean` | Calls of `balanceInMode` that return each error, calls in which two tests fail, the amounts that the errors carry at the boundary of the range, and results for one change output under each dust action, for a split and with a ZIP 233 amount. |
 | `InputSelection/Examples/LayoutCases.lean` | The styles of the bundles from NU5 until NU6.3 and from NU6.3, the layout of bundles of each style, the layout of a transaction that crosses value pools, the change of the logical actions with one more spend, payments in a bundle with separate actions, layouts that break one limit each and a layout within all limits, the first limit that a layout breaks, a split that breaks the Sapling limit, the caps with the default limits, the empty bundle of a value pool that is not active, and a partial size estimate after the formula of the wallet with its two properties. |
+| `InputSelection/Examples/FeeCases.lean` | The fees of the ZIP 317 rule with the marginal fees 5,000 and 1,000 and of a fixed rule, the minimum fee and the cap `maxSurplusToFee`, the cap of the standard rule against the cap of a fixed rule, logical actions outside the shielded bundles, the mode fee for Ironwood spends with one and with two change outputs, the first spend of an empty bundle next to one more spend in a source value pool, a rule with more grace actions than the padding of a bundle, the checked mode fee at the boundary of the range with `balanceInModeUnder`, an admissible candidate with `balanceInModeUnder`, and one more note in a source value pool. |
 
 ## Glossary
 
@@ -200,8 +218,12 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`RuleContext.canReceiveChange`).
 - **Mode fee.** For a change mode and spend counts, the fee under the fee rule of the
   wallet for the layout of a transaction with that change mode and those spend counts
-  (`RuleContext.modeFee`). In the model, the mode fee is a given function. The mode fee
-  is the argument `fee` of rule V1, and the fee of the balance equation.
+  (`RuleContext.modeFee`). In the context of the rules, the mode fee is a given function.
+  The mode fee is the argument `fee` of rule V1, and the fee of the balance equation. The
+  mode fee under a fee rule is `LayoutContext.modeFeeUnder`: the fee under the rule for the
+  total logical actions of the layout. A context of the rules has the mode fee under a
+  fee rule when its field `modeFee` is that function (`RuleContext.HasModeFee`).
+  `RuleContext.withModeFee` is the context with the field replaced by that function.
 - **Change modes that the change strategy lists.** For a set of source value pools, the
   list of change modes that the change strategy of the wallet lists, most preferred
   first (`RuleContext.changeModes`). The change strategy has other inputs besides the
@@ -344,7 +366,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   bundle.
 - **Layout.** For each shielded bundle of a transaction: the spends, the real outputs, the
   dummy outputs, the logical actions and the ZIP 218 number (`BundleLayout`,
-  `TransactionLayout`). The layout of a transaction is the value of
+  `TransactionLayout`). For the transaction, also its logical actions outside the shielded
+  bundles (`TransactionLayout.transparentActions`). The layout of a transaction is the value of
   `LayoutContext.layout` for the layout context, the context of the rules, the change mode
   and the spend counts. The field `TransactionLayout.shielded` holds the layout of the
   shielded bundle of each value pool. The
@@ -352,12 +375,16 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   change mode when its change goes to that value pool.
 - **Layout context.** The values that the wallet uses to compute the layout and its size
   estimate (`LayoutContext`): the style of each bundle, the number of bytes for each
-  spend of each value pool, and the size estimate.
+  spend of each value pool, the size estimate, and the logical actions of every
+  transaction outside its shielded bundles (`LayoutContext.transparentActions`).
 - **Size estimate.** An upper bound in bytes on the serialized size of a transaction, as
   a function of its layout. In the model, the size estimate is a given function of the
   layout (`LayoutContext.sizeEstimate`). The theorems have three separate properties as
-  hypotheses. First, the estimate does not fall when the spends or the real outputs of a
-  bundle grow (`LayoutContext.EstimateMonotone`). Second, the estimate covers the spends:
+  hypotheses. First, the estimate does not fall when the numbers of a layout grow: for
+  two layouts with `TransactionLayout.NumbersLe`, the estimate of the first is at most
+  that of the second (`LayoutContext.EstimateMonotone`). For layouts built from counts,
+  the estimate then does not fall when the spends or the real outputs of a bundle grow
+  (`LayoutContext.EstimateMonotone.ofCounts`). Second, the estimate covers the spends:
   it is at least the spends of each value pool times the number of bytes for each spend
   of that value pool (`LayoutContext.EstimateCoversSpends`). Third, that number of bytes
   is positive (`LayoutContext.ValidEstimate.spendSize_pos`). The theorem about the cap has
@@ -403,3 +430,60 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   outputs alone can fall when a real output is added. The consequence: in a fixed change
   mode, if spend counts break a limit, then all spend counts at least as large in each
   value pool break that limit too (`Limits.not_respects_of_counts_le`).
+- **Logical action.** The unit of the ZIP 317 fee. The logical actions of a transaction
+  are the shielded logical actions plus the logical actions of the transparent part. Under
+  ZIP 317, the logical actions of the transparent part are the larger of its input actions
+  and its output actions. In the model, the logical actions outside the shielded bundles
+  are one number of the layout context (`LayoutContext.transparentActions`), which does
+  not depend on the change mode or on the spend counts. The total logical actions of a
+  layout are its shielded logical actions plus that number
+  (`TransactionLayout.totalLogicalActions`).
+- **Marginal fee.** The fee in zatoshis for each logical action under ZIP 317. Under the
+  standard ZIP 317 rule, the marginal fee depends on the target height: 5,000 zatoshis
+  before the fee reduction of ZIP 2009, and 1,000 zatoshis from it
+  (`zip317::marginal_fee`). A non-standard ZIP 317 rule has its own marginal fee at every
+  height. In the model, the marginal fee is a parameter of the ZIP 317 rule.
+- **Grace actions.** A number of logical actions under ZIP 317. A transaction with fewer
+  logical actions pays the fee of the grace actions. The standard number is 2
+  (`GRACE_ACTIONS`, `zip317GraceActions`).
+- **Fee rule.** The rule under which the wallet computes the fee of a transaction from its
+  logical actions (`FeeRule`). Under the ZIP 317 rule with the marginal fee `f` and `g`
+  grace actions, the fee for `n` logical actions is `f * max g n`. Under the fixed rule,
+  the fee is the same for every transaction. The standard ZIP 317 rule has 2 grace
+  actions (`FeeRule.standard`).
+- **Floor.** The greatest difference between the fee for `n + 1` logical actions and the
+  fee for `n` logical actions under a fee rule, over all `n` (`FeeRule.floor`): the
+  marginal fee for the ZIP 317 rule, and 0 for the fixed rule. The fees are natural
+  numbers, and the difference is taken before any test of the range of `Zatoshis`. The
+  difference is at most the floor for every `n`, also below the grace actions, and equals
+  the floor for some `n`.
+- **Minimum fee.** The least fee under a fee rule for any number of logical actions
+  (`FeeRule.minimumFee`): the marginal fee times the grace actions for the ZIP 317 rule
+  (`zip317::minimum_fee` for the standard rule), and the fixed fee for the fixed rule. The
+  wallet sets `maxSurplusToFee` to ten times the minimum fee of the standard ZIP 317 rule
+  at the target height (`FeeRule.maxSurplusToFee`), whatever the fee rule of its change
+  strategy, also for a fixed fee (`RuleContext.MaxSurplusToFeeStandard`).
+- **Checked mode fee.** The mode fee under a fee rule as an amount of type `Zatoshis`, and
+  `none` when the mode fee exceeds `MAX_MONEY` (`LayoutContext.modeFeeUnder?`). The wallet
+  passes the checked mode fee to `balanceInMode` as the fee argument in every call
+  (`balanceInModeUnder`). For a context that has the mode fee under the rule, the checked
+  mode fee agrees with the mode fee of the context (`RuleContext.feeAgrees_of_hasModeFee`).
+- **The laws of the mode fee.** The mode fee does not depend on the input totals. In a
+  fixed change mode, the mode fee does not fall when a spend count grows. For fixed spend
+  counts and a fixed value pool of the change, the mode fee does not fall when the number
+  of change outputs grows. With one more spend in a value pool that is already a source,
+  the mode fee is at most the mode fee before plus the floor
+  (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). With the first spend of an empty
+  bundle, the mode fee is at most the mode fee before plus `defaultPaddingMinimum` times
+  the floor (`LayoutContext.modeFeeUnder_addOne_le_padding`).
+- **The surplus after one more note.** Let one more note worth `v` be added in a source
+  value pool. Write `S` and `F` for the sum of the input totals and the mode fee before,
+  and `S'` and `F'` after. Without any further hypothesis, `S + F' + v ≤ S' + F + floor`
+  (`sumPools_add_modeFeeUnder_add_le_of_addNote`): the difference `S' - F'` as an
+  integer exceeds `S - F` when `v` exceeds the floor. The surplus of the model is a natural
+  number. Its strict growth needs rule V0 for the smaller candidate
+  (`surplus_lt_of_addNote`). For a note worth at least the floor, the surplus does not
+  fall, with no condition on rule V0 (`surplus_le_of_addNote`). Under rule V0 for the
+  smaller candidate, and with the sum of the input totals of the larger candidate at most
+  `MAX_MONEY`, the larger candidate has a checked mode fee
+  (`modeFeeUnder?_isSome_of_addNote`).

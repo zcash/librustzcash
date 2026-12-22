@@ -14,3 +14,6 @@ import InputSelection.BalanceErrors
 import InputSelection.BundleLayout
 import InputSelection.Layout
 import InputSelection.Limits
+import InputSelection.FeeRule
+import InputSelection.ModeFee
+import InputSelection.ModeFeeBalance
