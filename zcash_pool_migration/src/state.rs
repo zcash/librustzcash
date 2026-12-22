@@ -35,6 +35,9 @@ use crate::pools::binding::BindingTime;
 use crate::satisfiability::{DuenessTargets, StepSatisfiability, UnsatisfiableKind};
 use crate::scheduling::{self, SyncWakeup, WakeupParams, WakeupScheduleError};
 
+#[cfg(feature = "orchard")]
+use crate::pczt_txid::stored_pczt_txid;
+
 /// The next thing to do to advance a committed migration, decided purely from its state. The consumer
 /// performs the corresponding I/O and updates the state (via the commit functions and
 /// [`MigrationState::mark_broadcast`] / [`MigrationState::mark_mined`]), then calls
@@ -1338,8 +1341,16 @@ impl MigrationState {
     /// the state afterwards (`replace_migration`).
     ///
     /// Returns `true` if the signature was applied. Returns `false`, leaving the state unchanged, if no
-    /// transaction has that `id` or it is not awaiting a signature (already signed, still an unbuilt
-    /// placeholder, or already broadcast or mined), so a caller can detect a stale or misrouted signature.
+    /// transaction has that `id`, if it is not awaiting a signature (already signed, still an unbuilt
+    /// placeholder, or already broadcast or mined), or if `signed_pczt` is not a PCZT of the transaction
+    /// as it was last built, so a caller can detect a stale or misrouted signature. The last case arises
+    /// when an expired transfer is rebuilt under its `id` before the signature of the expired one arrives.
+    ///
+    /// The signatures themselves are not checked: a PCZT of the right transaction is accepted even if
+    /// some of its spends have no signature or an invalid one.
+    ///
+    /// The check that `signed_pczt` is a PCZT of the transaction as it was last built requires the
+    /// `orchard` feature. Without it, any bytes are accepted for a transaction awaiting a signature.
     #[cfg_attr(
         feature = "orchard",
         doc = "",
@@ -1362,6 +1373,12 @@ impl MigrationState {
         let Some(built) = tx.built.as_mut() else {
             return false;
         };
+        // Signing does not change the transaction id, so another id is another transaction. Without
+        // the `orchard` feature this crate can neither build a PCZT nor read one.
+        #[cfg(feature = "orchard")]
+        if stored_pczt_txid(&signed_pczt) != Ok(built.txid) {
+            return false;
+        }
         built.pczt = signed_pczt;
         tx.state = MigrationTxState::Signed;
         true
@@ -1930,6 +1947,9 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
 
+    #[cfg(feature = "orchard")]
+    use {crate::pczt_txid::pczt_txid, pczt::testing::arb_empty_pczt};
+
     // A DIRECT unsatisfiability mark resting on the chain state at `height`, in the shape
     // `record_satisfiability` writes for an observed spend. Wherever only the stamp is under test,
     // which observation it records is immaterial — but a mark always has one.
@@ -2170,17 +2190,43 @@ mod tests {
         );
     }
 
-    #[test]
-    fn apply_signature_moves_awaiting_to_signed() {
-        let mut state = state_with(vec![tx(0, prep(0, 0), MigrationTxState::AwaitingSignature)]);
-        assert!(state.apply_signature(MigrationTransferId(0), vec![1u8, 2, 3]));
-        assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
-        assert_eq!(
-            state.transactions[0]
-                .pczt()
-                .expect("the transaction is built"),
-            vec![1u8, 2, 3]
-        );
+    #[cfg(feature = "orchard")]
+    proptest! {
+        /// Only the PCZT of the transaction as built is accepted as its signature, and only once.
+        #[test]
+        fn apply_signature_accepts_only_the_transaction_as_built(
+            built_pczt in arb_empty_pczt(),
+            other_pczt in arb_empty_pczt(),
+        ) {
+            // Setup: a transaction that awaits its signature, and the PCZT of another one.
+            let id = MigrationTransferId(0);
+            let txid = pczt_txid(&built_pczt).expect("the PCZT has a transaction id");
+            let other_txid = pczt_txid(&other_pczt).expect("the PCZT has a transaction id");
+            prop_assume!(txid != other_txid);
+            let signed = built_pczt.serialize().expect("the PCZT serializes");
+            let other = other_pczt.serialize().expect("the PCZT serializes");
+            let not_a_pczt = b"not a PCZT".to_vec();
+            let mut awaiting = tx(0, prep(0, 0), MigrationTxState::AwaitingSignature);
+            let built = awaiting.built.as_mut().expect("the transaction is built");
+            built.txid = txid;
+            let mut state = state_with(vec![awaiting]);
+
+            // Check: anything but the transaction as built is refused, and changes nothing.
+            let exp_awaiting = state.clone();
+            prop_assert!(!state.apply_signature(id, other));
+            prop_assert!(!state.apply_signature(id, not_a_pczt));
+            prop_assert_eq!(&state, &exp_awaiting);
+
+            // Check: the transaction as built is accepted.
+            prop_assert!(state.apply_signature(id, signed.clone()));
+            prop_assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
+            prop_assert_eq!(state.transactions[0].pczt(), Some(signed.as_slice()));
+
+            // Check: it is accepted only once, although the id still matches.
+            let exp_signed = state.clone();
+            prop_assert!(!state.apply_signature(id, signed));
+            prop_assert_eq!(state, exp_signed);
+        }
     }
 
     /// A planned transaction has no PCZT and no id, so none of the transitions that act on a
@@ -2214,16 +2260,6 @@ mod tests {
         assert_eq!(
             state.transactions[0].state,
             MigrationTxState::AwaitingSignature
-        );
-        // The first signature applies; a second, after it is already Signed, is rejected (a stale or
-        // misrouted signature cannot overwrite the stored one).
-        assert!(state.apply_signature(MigrationTransferId(0), vec![1u8]));
-        assert!(!state.apply_signature(MigrationTransferId(0), vec![2u8]));
-        assert_eq!(
-            state.transactions[0]
-                .pczt()
-                .expect("the transaction is built"),
-            vec![1u8]
         );
     }
 

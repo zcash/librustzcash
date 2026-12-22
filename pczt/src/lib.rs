@@ -161,7 +161,10 @@ pub use pq_signature_status::PqSignatureStatusError;
 mod validation;
 pub use validation::ValidationError;
 
-/// Fixtures and proptest strategies shared by the tests of several roles.
+#[cfg(any(test, feature = "test-dependencies"))]
+pub mod testing;
+
+/// Funded V7 transactions, and proptest strategies for them, shared by the tests of several roles.
 #[cfg(all(
     test,
     feature = "zcp-builder",
@@ -170,7 +173,7 @@ pub use validation::ValidationError;
     feature = "spend-finalizer",
     feature = "tx-extractor"
 ))]
-pub(crate) mod testing {
+pub(crate) mod funding {
     use core::convert::Infallible;
 
     use ::transparent::{

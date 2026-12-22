@@ -1141,6 +1141,7 @@ mod role_tests {
     use crate::{
         EncodingVersion, ExtractError, ParseError, Pczt, ValidationError,
         common::{DEFAULT_LOCK_TIME, LOCK_TIME_THRESHOLD, MAX_V7_EXPIRY_HEIGHT, MODIFIABLE_FLAGS},
+        funding::{Funding, arb_funding, fee},
         orchard::testing::dummy_action,
         roles::{
             combiner::Combiner,
@@ -1155,7 +1156,6 @@ mod role_tests {
             verifier::Verifier,
         },
         sapling,
-        testing::{Funding, arb_funding, fee},
         transparent::FINAL_SEQUENCE,
     };
 

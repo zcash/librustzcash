@@ -55,6 +55,7 @@ incrementalmerkletree.workspace = true
 pczt = { workspace = true, features = [
     "orchard",
     "spend-finalizer",
+    "test-dependencies",
     "tx-extractor",
 ] }
 proptest.workspace = true
