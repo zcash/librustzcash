@@ -8,6 +8,10 @@ use ::orchard::{
 use ::pczt::roles::{prover::Prover, updater::Updater};
 use incrementalmerkletree::{Hashable, MerklePath, Position};
 use rand_core::{CryptoRng, Rng};
+use sapling::{
+    Anchor as SaplingAnchor,
+    prover::{OutputProver, SpendProver},
+};
 use shardtree::{ShardTree, store::ShardStore};
 use zcash_client_backend::data_api::{
     InputSource, WalletCommitmentTrees, WalletRead, locking::OutputLockStore,
@@ -18,8 +22,9 @@ use zcash_protocol::consensus::BlockHeight;
 
 use super::{ProverError, WalletProveError, source::WalletSource};
 use crate::pools::{
-    crossing::{Crossing, OrchardToIronwood},
+    crossing::{Crossing, OrchardToIronwood, SaplingToIronwood},
     orchard_family::Orchard,
+    sapling::Sapling,
     sealed::Internal,
 };
 
@@ -156,5 +161,72 @@ impl sealed::SourceProverOps for OrchardProver {
         prover
             .create_orchard_proof(rng, key)
             .map_err(|e| format!("orchard proof: {e:?}"))
+    }
+}
+
+/// Proves the Sapling bundles of a [`SaplingToIronwood`] migration, with the Sapling proving
+/// parameters that `S` and `O` hold.
+#[derive(Clone, Copy, Debug)]
+pub struct SaplingProver<'p, S, O> {
+    spend_prover: &'p S,
+    output_prover: &'p O,
+}
+
+impl<'p, S, O> SaplingProver<'p, S, O> {
+    /// A prover of Sapling bundles that creates spend proofs with `spend_prover`, and output
+    /// proofs with `output_prover`.
+    pub fn new(spend_prover: &'p S, output_prover: &'p O) -> Self {
+        Self {
+            spend_prover,
+            output_prover,
+        }
+    }
+}
+
+impl<S, O> SourceProver for SaplingProver<'_, S, O>
+where
+    S: SpendProver,
+    O: OutputProver,
+{
+    type Source = Sapling;
+
+    type Crossing = SaplingToIronwood;
+}
+
+impl<S, O> sealed::SourceProverOps for SaplingProver<'_, S, O>
+where
+    S: SpendProver,
+    O: OutputProver,
+{
+    fn install_witnesses<W>(
+        &self,
+        _: Internal,
+        wallet: &mut W,
+        updater: Updater,
+        anchor_height: BlockHeight,
+        spends: &[ResolvedSpend],
+    ) -> Result<Updater, ProverError<W>>
+    where
+        W: WalletCommitmentTrees + InputSource + WalletRead + OutputLockStore,
+    {
+        let (root, witnesses) = wallet.with_sapling_tree_mut::<_, _, ProverError<W>>(|tree| {
+            anchor_and_witnesses(tree, anchor_height, spends)
+        })?;
+        let anchor = SaplingAnchor::from(root);
+        updater
+            .set_sapling_anchor(anchor)
+            .map_err(WalletProveError::Anchor)?
+            .set_sapling_spend_witnesses(witnesses)
+            .map_err(WalletProveError::Witness)
+    }
+
+    /// Fails if a spend has no proof generation key. Signing sets it.
+    fn create_proofs<R>(&self, _: Internal, rng: R, prover: Prover) -> Result<Prover, String>
+    where
+        R: Rng + CryptoRng,
+    {
+        prover
+            .create_sapling_proofs(rng, self.spend_prover, self.output_prover)
+            .map_err(|e| format!("sapling proofs: {e:?}"))
     }
 }

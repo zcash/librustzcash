@@ -38,6 +38,10 @@ use ::orchard::Anchor;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
 use rand_core::{CryptoRng, Rng};
+use sapling::{
+    prover::{OutputProver, SpendProver},
+    zip32::DiversifiableFullViewingKey,
+};
 use shardtree::error::ShardTreeError;
 
 use ::pczt::roles::prover::Prover;
@@ -74,7 +78,7 @@ use crate::scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParam
 pub mod prover;
 pub mod source;
 
-use prover::{OrchardProver, SourceProver, sealed::ResolvedSpend};
+use prover::{OrchardProver, SaplingProver, SourceProver, sealed::ResolvedSpend};
 use source::{
     WalletSource,
     sealed::{HeldNote, WalletSourceOps},
@@ -760,6 +764,35 @@ where
             key: fvk,
             rng,
             source: OrchardProver,
+        }
+    }
+}
+
+impl<'a, 'p, W, R, SP, OP> WalletMigrationProver<'a, W, R, SaplingProver<'p, SP, OP>>
+where
+    W: InputSource,
+    SP: SpendProver,
+    OP: OutputProver,
+{
+    /// The counterpart of [`WalletMigrationProver::new`] for a Sapling to Ironwood migration:
+    /// `key` is the account's Sapling viewing key, and `source` holds the Sapling proving
+    /// parameters.
+    ///
+    /// Each spend of a transaction to prove must have its proof generation key, which signing the
+    /// transaction with the account's Sapling spending key sets.
+    pub fn new_sapling(
+        wallet: &'a mut W,
+        rng: R,
+        account: <W as InputSource>::AccountId,
+        key: DiversifiableFullViewingKey,
+        source: SaplingProver<'p, SP, OP>,
+    ) -> Self {
+        Self {
+            wallet,
+            account,
+            key,
+            rng,
+            source,
         }
     }
 }

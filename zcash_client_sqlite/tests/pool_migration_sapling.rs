@@ -9,16 +9,21 @@
 use std::{collections::BTreeSet, convert::Infallible};
 
 use incrementalmerkletree::{Position, frontier::Frontier};
+use pczt::roles::tx_extractor::TransactionExtractor;
 use proptest::prelude::*;
+use rand_chacha::ChaCha8Rng;
+use rand_core::SeedableRng;
 use zcash_client_backend::data_api::{
     Account, InputSource, NullifierQuery, WalletRead,
     chain::ChainState,
+    locking::OutputLockStore,
     testing::{
         AddressType, InitialChainState, TestBuilder, TestState, pool::ShieldedPoolTester,
         sapling::SaplingPoolTester,
     },
     wallet::{TargetHeight, input_selection::LockFilter},
 };
+use zcash_client_backend::wallet::OutputRef;
 use zcash_client_sqlite::testing::{
     BlockCache,
     db::{TestDb, TestDbFactory},
@@ -26,23 +31,30 @@ use zcash_client_sqlite::testing::{
 use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
 use zcash_pool_migration::{
     engine::{
-        MigrationBackend, MigrationCrypto, MigrationState, MigrationTransaction,
-        MintedNoteObservation, PoolMigrationRead,
+        MigrationBackend, MigrationCrypto, MigrationProver, MigrationState, MigrationTransaction,
+        MintedNoteObservation, PoolMigrationRead, ProveFailure,
     },
     pools::{crossing::SaplingToIronwood, sapling::SaplingNote},
     satisfiability::{ReorgSettleDepth, StepSatisfiability},
-    wallet::WalletMigration,
+    testing::build_signed_transfer,
+    wallet::{WalletMigration, WalletMigrationProver, WalletProveError, prover::SaplingProver},
 };
 use zcash_primitives::block::{BlockHash, testing::arb_block_hash};
+use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
-    ShieldedPool, TxId,
-    consensus::{BlockHeight, NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
+    PoolType, ShieldedPool, TxId,
+    consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
     local_consensus::LocalNetwork,
-    value::{COIN, Zatoshis, testing::arb_zatoshis},
+    value::{COIN, ZatBalance, Zatoshis, testing::arb_zatoshis},
+    zip315::default_tx_expiry_delta,
 };
 
 /// The number of cases of each property: a case builds a wallet database.
 const CASES: u32 = 8;
+/// The number of cases of the properties that create proofs.
+const PROVING_CASES: u32 = 2;
+/// The value that the transfers move to Ironwood: with the fee, less than any generated note.
+const CROSSING_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN / 2);
 /// The most notes a generated wallet holds.
 const MAX_NOTES: usize = 4;
 /// The smallest generated note, which covers the fee of a transfer.
@@ -179,6 +191,38 @@ fn note_outputs(st: &State) -> Vec<(TxId, u32)> {
         .collect()
 }
 
+/// The default expiry height of a transfer built at the wallet's chain tip, and of its locks.
+fn expiry_height(st: &State) -> BlockHeight {
+    let target_height = chain_tip(st) + 1;
+    let branch_id = BranchId::for_height(st.network(), target_height);
+    target_height + default_tx_expiry_delta(branch_id)
+}
+
+/// A signed transfer to Ironwood that spends the first Sapling note of the test account.
+fn signed_transfer(st: &State, rng: &mut ChaCha8Rng) -> pczt::Pczt {
+    let account = st.test_account().expect("the test account exists");
+    let ufvk = account_ufvk(st);
+    let note = adapter(st, ufvk.clone())
+        .resolve_wallet_note(0)
+        .expect("the wallet holds a note");
+    let target_height = TargetHeight::from(chain_tip(st) + 1);
+    let sk = account
+        .usk()
+        .sapling()
+        .expect("the account has a Sapling key");
+    build_signed_transfer::<SaplingToIronwood, _, _>(
+        rng,
+        st.network(),
+        target_height,
+        expiry_height(st),
+        &ufvk,
+        sk,
+        note,
+        CROSSING_VALUE,
+    )
+    .expect("the transfer builds")
+}
+
 /// An address of the account and a value for a note sent to it.
 fn arb_note() -> impl Strategy<Value = (AddressType, Zatoshis)> {
     let address_type = prop_oneof![
@@ -260,5 +304,101 @@ proptest! {
         let is_inconclusive =
             matches!(foreign, MintedNoteObservation::NotUnspent { as_of: None });
         prop_assert!(is_inconclusive);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(PROVING_CASES))]
+
+    /// The prover completes a Sapling transfer from the wallet's own commitment trees: the
+    /// transaction extracts, which verifies its proofs and signatures, spends the note, and moves
+    /// the crossing value to Ironwood. The prover then locks that note and no other.
+    #[test]
+    fn a_sapling_transfer_is_proved_from_the_wallet(
+        prior_hash in arb_block_hash(),
+        notes in prop::collection::vec(arb_note(), 1..=MAX_NOTES),
+        seed in any::<u64>(),
+    ) {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut st = wallet_with_notes(prior_hash, &notes);
+        let account = st.test_account().expect("the test account exists").id();
+        let fvk = SaplingPoolTester::test_account_fvk(&st);
+        let exp_note = adapter(&st, account_ufvk(&st))
+            .resolve_wallet_note(0)
+            .expect("the note resolves");
+        let exp_nullifier = nullifier(&fvk, &exp_note);
+        let (exp_txid, exp_index) = note_outputs(&st)[0];
+        let exp_locked = vec![OutputRef::new(exp_txid, PoolType::SAPLING, exp_index)];
+        let anchor_height = chain_tip(&st);
+        let expiry_height = expiry_height(&st);
+        let pczt = signed_transfer(&st, &mut rng);
+        let parameters = LocalTxProver::bundled();
+        let (spend_vk, output_vk) = parameters.verifying_keys();
+
+        let source = SaplingProver::new(&parameters, &parameters);
+        let mut prover =
+            WalletMigrationProver::new_sapling(st.wallet_mut(), &mut rng, account, fvk, source);
+        let proved = prover
+            .prove_transfer(pczt.clone(), anchor_height)
+            .expect("the transfer is proved");
+        prover
+            .lock_spent_notes(&pczt, expiry_height)
+            .expect("the note is locked");
+        let tx = TransactionExtractor::new(proved)
+            .with_sapling(&spend_vk, &output_vk)
+            .extract(&mut rng)
+            .expect("the transaction is valid");
+        let locked = st
+            .wallet()
+            .get_locked_outputs(account)
+            .expect("the locks read");
+
+        let sapling_bundle = tx.sapling_bundle().expect("the transfer spends from Sapling");
+        let nullifiers: Vec<[u8; 32]> = sapling_bundle
+            .shielded_spends()
+            .iter()
+            .map(|spend| spend.nullifier().0)
+            .collect();
+        let ironwood_bundle = tx.ironwood_bundle().expect("the transfer pays Ironwood");
+        let exp_balance = -ZatBalance::from(CROSSING_VALUE);
+        prop_assert_eq!(nullifiers, vec![exp_nullifier]);
+        prop_assert_eq!(*ironwood_bundle.value_balance(), exp_balance);
+        prop_assert_eq!(locked, exp_locked);
+    }
+
+    /// A prover that views with the key of another account reports the note that its key does not
+    /// recognize. It does not report the input as not available, which the engine can record as
+    /// spent.
+    #[test]
+    fn a_prover_of_another_account_reports_the_key_mismatch(
+        prior_hash in arb_block_hash(),
+        note in arb_note(),
+        seed in any::<u64>(),
+    ) {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut st = wallet_with_notes(prior_hash, &[note]);
+        let account = st.test_account().expect("the test account exists").id();
+        let (exp_txid, exp_index) = note_outputs(&st)[0];
+        let exp_note = OutputRef::new(exp_txid, PoolType::SAPLING, exp_index);
+        let anchor_height = chain_tip(&st);
+        let pczt = signed_transfer(&st, &mut rng);
+        let other_ufvk = other_account().to_unified_full_viewing_key();
+        let other_fvk = other_ufvk.sapling().expect("the account has a Sapling key").clone();
+        let parameters = LocalTxProver::bundled();
+
+        let source = SaplingProver::new(&parameters, &parameters);
+        let result = WalletMigrationProver::new_sapling(
+            st.wallet_mut(),
+            &mut rng,
+            account,
+            other_fvk,
+            source,
+        )
+        .prove_transfer(pczt, anchor_height);
+
+        let Err(ProveFailure::Other(WalletProveError::ViewingKeyMismatch(note))) = result else {
+            panic!("the key does not match, got {result:?}");
+        };
+        prop_assert_eq!(note, exp_note);
     }
 }
