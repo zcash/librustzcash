@@ -13,11 +13,12 @@ unavailable fee exactly when rule V3 holds and the mode fee exceeds `MAX_MONEY`.
 
 The module also holds the surplus for the mode fee under a fee rule
 (`RuleContext.surplusWith_modeFeeUnder`), and defines the evaluation of a candidate that the wallet
-runs in a binary search: the inputs of `balanceInMode` for a candidate (`Candidate.inputs?`), the
-evaluation with `balanceInModeUnder` (`Candidate.evaluate`), the test of the change threshold
-(`Candidate.meetsThreshold`), and the probe as their composition (`Candidate.probe`). Under a fee
-rule that the context has as its mode fee, the probe returns `true` exactly when the candidate is
-sufficient (`Candidate.probe_eq_true_iff`).
+runs in a binary search: the inputs of `balanceInMode` for a candidate (`Candidate.inputs?`, with
+`Candidate.inputs?_eq_none_iff`), the evaluation with `balanceInModeUnder` (`Candidate.evaluate`,
+with `Candidate.evaluate_eq_none_iff` and `Candidate.evaluate_eq_some_iff`), the test of the
+change threshold (`Candidate.meetsThreshold`), and the probe as their composition
+(`Candidate.probe`). Under a fee rule that the context has as its mode fee, the probe returns `true`
+exactly when the candidate is sufficient (`Candidate.probe_eq_true_iff`).
 -/
 
 namespace InputSelection
@@ -116,6 +117,24 @@ theorem exists_inputs?_eq_some_of_le {c : Candidate} (h : ∀ x, c.totals x ≤ 
     ∃ inputs, c.inputs? = some inputs :=
   ⟨_, dite_eq_left h⟩
 
+/-- `c.inputs?` returns `none` exactly when some input total of `c` exceeds `MAX_MONEY`. -/
+theorem inputs?_eq_none_iff (c : Candidate) :
+    c.inputs? = none ↔ ∃ x, MAX_MONEY < c.totals x := by
+  unfold inputs?
+  by_cases hle : ∀ x, c.totals x ≤ MAX_MONEY
+  · rw [dite_eq_left hle]
+    constructor
+    · intro h
+      nomatch h
+    · intro ⟨x, hx⟩
+      have := hle x
+      omega
+  · rw [dite_eq_right hle]
+    refine ⟨fun _ => ?_, fun _ => rfl⟩
+    apply Decidable.byContradiction
+    intro hnone
+    exact hle fun x => Nat.le_of_not_lt fun hx => hnone ⟨x, hx⟩
+
 /-- The evaluation of a candidate. The argument `c` is the candidate, `lctx` is the layout
 context, `rule` is the fee rule, `ctx` is the context of the rules, and `m` is the change mode.
 The result is `c.inputs?.map (balanceInModeUnder lctx rule ctx m)`, with three kinds of value:
@@ -128,6 +147,19 @@ The result is `c.inputs?.map (balanceInModeUnder lctx rule ctx m)`, with three k
 def evaluate (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) : Option (Except ModeError TransactionBalance) :=
   c.inputs?.map (balanceInModeUnder lctx rule ctx m)
+
+/-- The evaluation of a candidate returns `none` exactly when `c.inputs?` returns `none`. -/
+theorem evaluate_eq_none_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeRule)
+    (ctx : RuleContext) (m : ChangeMode) : c.evaluate lctx rule ctx m = none ↔ c.inputs? = none :=
+  Option.map_eq_none_iff
+
+/-- The evaluation of a candidate returns `some r` exactly when `c.inputs?` returns inputs for
+which `balanceInModeUnder` returns `r`. -/
+theorem evaluate_eq_some_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeRule)
+    (ctx : RuleContext) (m : ChangeMode) (r : Except ModeError TransactionBalance) :
+    c.evaluate lctx rule ctx m = some r ↔
+      ∃ inputs, c.inputs? = some inputs ∧ balanceInModeUnder lctx rule ctx m inputs = r :=
+  Option.map_eq_some_iff
 
 /-- The test of the change threshold for a candidate. The arguments are those of
 `Candidate.evaluate`. The result is `true` exactly when the surplus of `c` for the mode fee under

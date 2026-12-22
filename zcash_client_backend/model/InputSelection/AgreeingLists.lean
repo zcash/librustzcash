@@ -202,14 +202,7 @@ theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks} {ctx : R
     ∃ a, lists.valueLeastCount params U L n x lctx rule ctx m = some a ∧ a ≤ b ∧
       Sufficient ctx (lists.valueMember params U L n x a) m ∧
       limits.WithinLimits lctx (lctx.layout ctx m (lists.valueMember params U L n x a).counts) := by
-  have hx : U x = true := by
-    cases hUx : U x with
-    | true => rfl
-    | false =>
-      have hle := s.counts_le x
-      rw [hcounts, Pool.update_self, attemptEligible_notes, attemptNotes_of_not_source hUx,
-        List.length_nil] at hle
-      omega
+  have hx : U x = true := source_of_counts_eq_update hcounts hb
   have hLc := LockedInputPolicy.classes_subset_largestLocks hL
   rw [SearchLists.valueLeastCount_congr hagree hU (hU x hx) hLc,
     SearchLists.valueMember_congr hagree hU (hU x hx) hLc]

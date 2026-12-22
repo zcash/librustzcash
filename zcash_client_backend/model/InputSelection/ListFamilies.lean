@@ -33,6 +33,8 @@ The module holds these theorems:
   evaluations (`WalletView.leastCount_valueListFamily`, `WalletView.probes_valueListFamily`,
   `WalletView.valueLeastCount_searchLists`); the same holds for the family from the merged list
   by age and the family of all eligible notes by age;
+* the last value pool of a selection with a positive count there is a source value pool of the
+  attempt (`WalletView.source_of_counts_eq_update`);
 * the least sufficient count that the wallet computes from the lists, over the range of the length
   of the merged list by value, is within the limits whenever a selection of eligible notes of the
   attempt with the same earlier counts is sufficient and within the limits
@@ -370,6 +372,20 @@ theorem probes_ageListFamily {params : SearchParams} {U : PoolSet} {n : SpendCou
 
 /-! ## The least sufficient count that the wallet computes from the lists -/
 
+/-- The last value pool of a selection is a source value pool of the attempt. Let the selection `s`
+of the eligible notes of an attempt with the source value pools `U` have the spend counts
+`Pool.update n x b`, with `1 ≤ b`. Then `x` is in `U`. -/
+theorem source_of_counts_eq_update {v : WalletView} {floor : Nat} {U : PoolSet}
+    {L : AttemptLocks} {s : Selection (v.attemptEligible floor U L)} {n : SpendCounts} {x : Pool}
+    {b : Nat} (hcounts : s.candidate.counts = Pool.update n x b) (hb : 1 ≤ b) : U x = true := by
+  cases hU : U x with
+  | true => rfl
+  | false =>
+    have hle := s.counts_le x
+    rw [hcounts, Pool.update_self, attemptEligible_notes, attemptNotes_of_not_source hU,
+      List.length_nil] at hle
+    omega
+
 /-- The least count that the wallet computes from the lists is within the limits.
 
 Hypotheses: those of `MostValuableArrangement.leastCount_family_cap` for the eligible notes of the
@@ -392,14 +408,7 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
       Sufficient ctx ((v.searchLists params).valueMember params U L n x a) m ∧
       limits.WithinLimits lctx
         (lctx.layout ctx m ((v.searchLists params).valueMember params U L n x a).counts) := by
-  have hx : U x = true := by
-    cases hU : U x with
-    | true => rfl
-    | false =>
-      have hle := s.counts_le x
-      rw [hcounts, Pool.update_self, attemptEligible_notes, attemptNotes_of_not_source hU,
-        List.length_nil] at hle
-      omega
+  have hx : U x = true := source_of_counts_eq_update hcounts hb
   obtain ⟨floor, cap, queried, policy⟩ := params
   dsimp only at hfloor hcap
   subst hfloor hcap

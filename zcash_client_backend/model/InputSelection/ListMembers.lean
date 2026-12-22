@@ -19,8 +19,11 @@ The module holds the theorems that these functions depend only on the lists of t
 pools, of the last value pool and of the lock classes of the attempt
 (`SearchLists.earlierNotes_congr`, `SearchLists.valueMember_congr`, `SearchLists.ageMember_congr`,
 `SearchLists.valueProbe_congr`, `SearchLists.ageProbe_congr`, `SearchLists.valueLeastCount_congr`,
-`SearchLists.ageLeastCount_congr`). The theorems that relate them to the families of the eligible
-notes of the attempt are in the module `ListFamilies`.
+`SearchLists.ageLeastCount_congr`), the bound on the spend counts of a member by value
+(`SearchLists.valueMember_counts_le`), and the source value pools of a member with a note in each
+source value pool of the attempt (`SearchLists.valueMember_sources_eq`,
+`SearchLists.ageMember_sources_eq`). The theorems that relate them to the families of the
+eligible notes of the attempt are in the module `ListFamilies`.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -105,6 +108,83 @@ theorem earlierNotes_of_not_source {U : PoolSet} {y : Pool} (hy : U y = false)
     (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) (n : SpendCounts) :
     lists.earlierNotes params U L n y = [] :=
   ite_eq_right (by rw [hy]; exact Bool.false_ne_true)
+
+/-- The spend counts of the member by value are at most `Pool.update n x a`: the member spends at
+most `n y` notes of each value pool `y` other than `x`, and at most `a` notes of `x`. -/
+theorem valueMember_counts_le (lists : SearchLists) (params : SearchParams) (U : PoolSet)
+    (L : AttemptLocks) (n : SpendCounts) (x : Pool) (a : Nat) (y : Pool) :
+    (lists.valueMember params U L n x a).counts y ≤ Pool.update n x a y := by
+  unfold valueMember
+  rw [Candidate.ofNotes_counts]
+  by_cases hy : y = x
+  · rw [hy, Pool.update_self, Pool.update_self]
+    exact List.length_take_le a _
+  · rw [Pool.update_of_ne hy, Pool.update_of_ne hy]
+    cases hU : U y with
+    | false =>
+      rw [earlierNotes_of_not_source hU]
+      exact Nat.zero_le _
+    | true =>
+      rw [earlierNotes_of_source hU]
+      exact List.length_take_le _ _
+
+/-- The source value pools of the member by value are the source value pools of the attempt `U`,
+when the member has a note in each of them. Let `x` be in `U`, let `1 ≤ n y` for every value pool
+`y` of `U` other than `x`, let `1 ≤ a`, and let the merged list by value of every value pool of
+`U` hold a note. Then `(lists.valueMember params U L n x a).sources = U`. -/
+theorem valueMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : PoolSet}
+    {L : AttemptLocks} {n : SpendCounts} {x : Pool} {a : Nat} (hx : U x = true)
+    (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
+    (hne : ∀ y, U y = true → lists.mergedByValue params L y ≠ []) :
+    (lists.valueMember params U L n x a).sources = U := by
+  funext y
+  rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff]
+  unfold valueMember
+  rw [Candidate.ofNotes_counts]
+  by_cases hy : y = x
+  · rw [hy, Pool.update_self, List.length_take, hx]
+    have hpos := List.length_pos_iff.mpr (hne x hx)
+    exact ⟨fun _ => rfl, fun _ => by omega⟩
+  · rw [Pool.update_of_ne hy]
+    cases hU : U y with
+    | false =>
+      rw [earlierNotes_of_not_source hU, List.length_nil]
+      exact ⟨fun h => absurd h (Nat.lt_irrefl 0), fun h => (nomatch h)⟩
+    | true =>
+      rw [earlierNotes_of_source hU, List.length_take]
+      have hny := hn y hy hU
+      have hpos := List.length_pos_iff.mpr (hne y hU)
+      exact ⟨fun _ => rfl, fun _ => by omega⟩
+
+/-- The source value pools of the member by age are the source value pools of the attempt `U`,
+when the member has a note in each of them. Let `x` be in `U`, let `1 ≤ n y` for every value pool
+`y` of `U` other than `x`, let `1 ≤ a`, let the merged list by value of every value pool of `U` hold
+a note, and let the merged list by age of `x` hold a note. Then
+`(lists.ageMember params U L n x a).sources = U`. -/
+theorem ageMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : PoolSet}
+    {L : AttemptLocks} {n : SpendCounts} {x : Pool} {a : Nat} (hx : U x = true)
+    (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
+    (hne : ∀ y, U y = true → lists.mergedByValue params L y ≠ [])
+    (hneAge : lists.mergedByAge params L x ≠ []) :
+    (lists.ageMember params U L n x a).sources = U := by
+  funext y
+  rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff]
+  unfold ageMember
+  rw [Candidate.ofNotes_counts]
+  by_cases hy : y = x
+  · rw [hy, Pool.update_self, List.length_take, hx]
+    have hpos := List.length_pos_iff.mpr hneAge
+    exact ⟨fun _ => rfl, fun _ => by omega⟩
+  · rw [Pool.update_of_ne hy]
+    cases hU : U y with
+    | false =>
+      rw [earlierNotes_of_not_source hU, List.length_nil]
+      exact ⟨fun h => absurd h (Nat.lt_irrefl 0), fun h => (nomatch h)⟩
+    | true =>
+      rw [earlierNotes_of_source hU, List.length_take]
+      have hny := hn y hy hU
+      have hpos := List.length_pos_iff.mpr (hne y hU)
+      exact ⟨fun _ => rfl, fun _ => by omega⟩
 
 /-! ### The functions of the families depend only on the lists of the attempt -/
 

@@ -36,3 +36,9 @@ import InputSelection.AgreeingLists
 import InputSelection.SearchContext
 import InputSelection.Attempts
 import InputSelection.AttemptFacts
+import InputSelection.LeastCountErr
+import InputSelection.BalanceCall
+import InputSelection.SearchStep
+import InputSelection.ListLeastCountErr
+import InputSelection.Evaluation
+import InputSelection.EvaluationTheorems

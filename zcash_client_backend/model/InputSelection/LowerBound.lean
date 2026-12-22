@@ -25,7 +25,9 @@ The module holds these theorems:
 * a sufficient candidate stays sufficient with one more note in a source value pool, in a
   lower-bound mode and under a fee rule (`sufficient_of_addNote`);
 * an admissible candidate stays admissible with more value when every admissible
-  candidate in the change mode is sufficient (`admissible_of_totals_le`).
+  candidate in the change mode is sufficient (`admissible_of_totals_le`);
+* a lower-bound mode stays a lower-bound mode for a candidate with spend counts that are no
+  greater (`LowerBoundMode.of_counts_le`).
 
 In this module, a candidate `c'` with more value than a candidate `c` satisfies
 `c.TotalsLe c'`: the two candidates have the same spend counts, and each input total of
@@ -127,6 +129,17 @@ theorem lowerBoundMode_iff_of_counts_eq {c c' : Candidate} (h : c.counts = c'.co
     LowerBoundMode ctx c m ↔ LowerBoundMode ctx c' m := by
   unfold LowerBoundMode
   rw [h]
+
+/-- With spend counts that are no greater, `m` stays a lower-bound mode. Let `m` be a lower-bound
+mode for `c`, and let `c'.counts y ≤ c.counts y` for every value pool `y`. Then `m` is a
+lower-bound mode for `c'`. -/
+theorem LowerBoundMode.of_counts_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
+    (h : LowerBoundMode ctx c m) (hle : ∀ y, c'.counts y ≤ c.counts y) :
+    LowerBoundMode ctx c' m := by
+  intro x hdest hx y hy
+  have hzero := h x hdest hx y hy
+  have hley := hle y
+  omega
 
 /-- With one more spend in a source value pool, `m` stays a lower-bound mode. Let `x` be a
 source value pool of `c` (`0 < c.counts x`), and let `c'.counts = c.counts.addOne x`. Then
