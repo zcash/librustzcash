@@ -17,7 +17,9 @@ The module holds these theorems:
   natural number is greater when rule V0 holds for the smaller candidate
   (`surplus_lt_of_addNote`). Without rule V0, the claim holds in the form with sums: the
   sum of the input totals minus the mode fee, as an integer, is greater
-  (`sumPools_add_modeFeeUnder_add_le_of_addNote`).
+  (`sumPools_add_modeFeeUnder_add_le_of_addNote`);
+* if rule V0 holds in a change mode with more change outputs in one value pool, then rule V0
+  holds in the change mode with one change output in that value pool (`ruleV0_of_target_eq`).
 -/
 
 namespace InputSelection
@@ -211,6 +213,31 @@ theorem ruleV0_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
   unfold RuleV0 at hv0 ⊢
   rw [hF] at hv0 ⊢
   omega
+
+/-- Rule V0 with fewer change outputs to the same value pool. Let `ctx` have the mode fee
+under `rule`, let the change mode `m` have one change output, and let the change mode `m'`
+have the change target of `m`. If rule V0 holds for `c` in `m'`, then rule V0 holds for `c`
+in `m`. -/
+theorem ruleV0_of_target_eq {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
+    {c : Candidate} {m m' : ChangeMode} (hfee : ctx.HasModeFee lctx rule)
+    (hone : m.IsOneOutput) (htarget : m'.target = m.target) (hv0 : RuleV0 ctx c m') :
+    RuleV0 ctx c m := by
+  cases m with
+  | shielded x outputs =>
+    cases m' with
+    | shielded y outputs' =>
+      have hxy : y = x := ChangeTarget.shielded.inj htarget
+      have ho : outputs = .one := hone
+      rw [hxy] at hv0
+      rw [ho]
+      have hcount : ChangeOutputs.one.count ≤ outputs'.count := by
+        rw [ChangeOutputs.count_one]
+        exact ChangeOutputs.count_pos outputs'
+      have hle := LayoutContext.modeFeeUnder_le_of_count_le hcount lctx rule ctx x c.counts
+      have hF : ctx.modeFee = lctx.modeFeeUnder rule ctx := hfee
+      unfold RuleV0 at hv0 ⊢
+      rw [hF] at hv0 ⊢
+      omega
 
 /-- With one more note worth at least the floor, in a source value pool, the surplus does
 not fall. Let `ctx` have the mode fee under `rule`. Let `c.AddsNote c' x v` hold, and let

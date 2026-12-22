@@ -7,6 +7,7 @@ import InputSelection.ListSum
 import InputSelection.ListPrefix
 import InputSelection.ListExcept
 import InputSelection.ListMinOn
+import InputSelection.ListPerm
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.ChangeThreshold
@@ -74,3 +75,9 @@ import InputSelection.ReportCalls
 import InputSelection.FailureReasons
 import InputSelection.ReasonChoice
 import InputSelection.FailureReport
+import InputSelection.ReportEntries
+import InputSelection.ReportLimit
+import InputSelection.ReportReasons
+import InputSelection.ReportFunds
+import InputSelection.ReportClosed
+import InputSelection.ReportDust

@@ -14,10 +14,14 @@ of the candidate:
   exceeds `MAX_MONEY` (`Candidate.balanceCall_ends_iff`, `Candidate.balanceCall_ne_ends`); when
   the sum of the input totals is at most `MAX_MONEY`, only the error of the fee rule ends the
   search (`Candidate.eq_feeUnavailable_of_balanceCall_eq_ends`);
+* a failed test of a call as an error of `balanceInMode` for inputs with the candidate
+  (`Candidate.exists_balanceInMode_of_balanceCall_eq_fails`);
 * a call returns a balance exactly when the candidate is admissible
   (`Candidate.balanceCall_isOk_iff`); a failed test means that the candidate is not admissible
-  (`Candidate.not_admissible_of_balanceCall_eq_fails`); and the facts of the failed test
-  `.changeBelowThreshold s` (`Candidate.balanceCall_eq_fails_changeBelowThreshold`).
+  (`Candidate.not_admissible_of_balanceCall_eq_fails`); and the facts of the failed tests
+  `.changeBelowThreshold s`, `.valueTooLow required` and `.closedPoolDeposit x required`
+  (`Candidate.balanceCall_eq_fails_changeBelowThreshold`,
+  `Candidate.balanceCall_eq_fails_valueTooLow`, `Candidate.balanceCall_eq_fails_closedPoolDeposit`).
 -/
 
 namespace InputSelection
@@ -227,6 +231,21 @@ theorem not_admissible_of_balanceCall_eq_fails {err : ModeError} (hfee : ctx.Has
   rw [hb] at h
   nomatch h
 
+/-- A failed test of the balance function. Let `ctx` have the mode fee under `rule`. If a call
+returns `.fails err`, then for some inputs `inputs` with the candidate `c`, `balanceInMode` with the
+checked mode fee under `rule` as its fee argument returns `.error err`, and that fee argument agrees
+with the mode fee of `ctx`. -/
+theorem exists_balanceInMode_of_balanceCall_eq_fails {err : ModeError}
+    (hfee : ctx.HasModeFee lctx rule) (h : c.balanceCall lctx rule ctx m = .fails err) :
+    ∃ inputs : BalanceInputs, inputs.toCandidate = c ∧
+      ctx.FeeAgrees m inputs.counts (lctx.modeFeeUnder? rule ctx m inputs.counts) ∧
+      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts) = .error err := by
+  obtain ⟨hev, _⟩ := (balanceCall_eq_fails_iff ..).mp h
+  obtain ⟨inputs, hin, hb⟩ := (evaluate_eq_some_iff ..).mp hev
+  rw [balanceInModeUnder_eq] at hb
+  exact ⟨inputs, toCandidate_of_inputs?_eq_some hin,
+    ctx.feeAgrees_of_hasModeFee hfee m inputs.counts, hb⟩
+
 /-- Let `ctx` have the mode fee under `rule`. If a call returns `.fails (.changeBelowThreshold s)`,
 then rule V3 holds, the sum of the input totals is at most `MAX_MONEY`, rules V0 and V2 hold, rule
 V1 does not admit the surplus of `c` in `m`, and the value of `s` is that surplus. -/
@@ -235,13 +254,46 @@ theorem balanceCall_eq_fails_changeBelowThreshold {s : Zatoshis}
     (h : c.balanceCall lctx rule ctx m = .fails (.changeBelowThreshold s)) :
     RuleV3 ctx c m ∧ sumPools c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧ ctx.RuleV2Holds c m ∧
       ¬ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m) ∧ s.val = ctx.surplus c m := by
-  obtain ⟨hev, _⟩ := (balanceCall_eq_fails_iff ..).mp h
-  obtain ⟨inputs, hin, hb⟩ := (evaluate_eq_some_iff ..).mp hev
-  have hcand := toCandidate_of_inputs?_eq_some hin
-  rw [balanceInModeUnder_eq, balanceInMode_eq_changeBelowThreshold_iff
-    (ctx.feeAgrees_of_hasModeFee hfee m inputs.counts), hcand] at hb
+  obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
+  rw [balanceInMode_eq_changeBelowThreshold_iff hagree, hcand] at hb
   obtain ⟨hv3, _, hmax, hv0, hv2, hv1, hs⟩ := hb
   exact ⟨hv3, hmax, hv0, hv2, hv1, hs⟩
+
+/-- Let `ctx` have the mode fee under `rule`. If a call returns `.fails (.valueTooLow required)`,
+then rule V3 holds, the mode fee under `rule` is at most `MAX_MONEY`, the sum of the input totals
+is at most `MAX_MONEY`, rule V0 fails, and `required` is the payouts with the ZIP 233 amount plus
+the mode fee, as an amount:
+`Zatoshis.ofNat? (ctx.payouts.total + lctx.modeFeeUnder rule ctx m c.counts)`. -/
+theorem balanceCall_eq_fails_valueTooLow {required : Option Zatoshis}
+    (hfee : ctx.HasModeFee lctx rule)
+    (h : c.balanceCall lctx rule ctx m = .fails (.valueTooLow required)) :
+    RuleV3 ctx c m ∧ lctx.modeFeeUnder rule ctx m c.counts ≤ MAX_MONEY ∧
+      sumPools c.totals ≤ MAX_MONEY ∧ ¬ RuleV0 ctx c m ∧
+      required = Zatoshis.ofNat? (ctx.payouts.total + lctx.modeFeeUnder rule ctx m c.counts) := by
+  obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
+  rw [balanceInMode_eq_valueTooLow_iff hagree] at hb
+  obtain ⟨hv3, hsome, hmax, hv0, hreq⟩ := hb
+  rw [← hcand]
+  rw [LayoutContext.modeFeeUnder?_isSome_iff] at hsome
+  rw [hfee.modeFee_eq] at hreq
+  exact ⟨hv3, hsome, hmax, hv0, hreq⟩
+
+/-- Let `ctx` have the mode fee under `rule`. If a call returns
+`.fails (.closedPoolDeposit x required)`, then rule V3 holds, the sum of the input totals is at
+most `MAX_MONEY`, rule V0 holds, rule V2 at the surplus of `c` in `m` fails at `x` and holds at
+every value pool before `x` in the pool order, and `required` is `ctx.depositRequired? m x`. -/
+theorem balanceCall_eq_fails_closedPoolDeposit {x : Pool} {required : Option Zatoshis}
+    (hfee : ctx.HasModeFee lctx rule)
+    (h : c.balanceCall lctx rule ctx m = .fails (.closedPoolDeposit x required)) :
+    RuleV3 ctx c m ∧ sumPools c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧
+      ¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m) x ∧
+      (∀ y, y.index < x.index →
+        RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m) y) ∧
+      required = ctx.depositRequired? m x := by
+  obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
+  rw [balanceInMode_eq_closedPoolDeposit_iff hagree, hcand] at hb
+  obtain ⟨hv3, _, hmax, hv0, hfail, hbefore, hreq⟩ := hb
+  exact ⟨hv3, hmax, hv0, hfail, hbefore, hreq⟩
 
 end Candidate
 

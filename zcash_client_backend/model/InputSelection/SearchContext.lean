@@ -26,7 +26,11 @@ The module holds these theorems:
   (`SearchContext.params_cap`), the value pools with queries and the policy for locked notes of
   the fixed context (`SearchContext.params_queried`, `SearchContext.params_policy`);
 * a value pool has queries exactly when it is usable, permitted and has a cap of at least 1
-  (`SearchContext.queried_eq_true_iff`).
+  (`SearchContext.queried_eq_true_iff`);
+* the fixed context with another dust action (`SearchContext.withDustAction`) has the rule
+  contexts of the fixed context with that dust action (`SearchContext.ruleContext_withDustAction`),
+  the same parameters of the call (`SearchContext.params_withDustAction`), and the guarantees when
+  the fixed context has them (`SearchContext.Guarantees.withDustAction`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -165,6 +169,22 @@ theorem ruleContext_hasModeFee (sc : SearchContext) (k : AttemptKind) :
     (sc.ruleContext k).HasModeFee sc.layout sc.feeRule :=
   RuleContext.withModeFee_hasModeFee _ _ _
 
+/-! ## The fixed context with another dust action -/
+
+/-- The fixed context with another dust action. The argument `sc` is the fixed context, and
+`action` is the dust action. The result has the dust action `action`, and every other value of
+`sc`. -/
+def withDustAction (sc : SearchContext) (action : DustAction) : SearchContext :=
+  { sc with settings := sc.settings.withDustAction action }
+
+/-- The rule context of each kind of attempt for `sc.withDustAction action` is the rule context of
+`sc` with the dust action `action`. -/
+theorem ruleContext_withDustAction (sc : SearchContext) (action : DustAction)
+    (k : AttemptKind) :
+    (sc.withDustAction action).ruleContext k = (sc.ruleContext k).withDustAction action := by
+  rw [ruleContext, ruleContext, RuleContext.withModeFee_withDustAction]
+  rfl
+
 /-! ## The value pools with queries and the parameters of the call -/
 
 /-- The cap of each value pool. The argument `sc` is the fixed context. The result is
@@ -211,6 +231,11 @@ theorem params_queried (sc : SearchContext) : sc.params.queried = sc.queried :=
 theorem params_policy (sc : SearchContext) : sc.params.policy = sc.policy :=
   rfl
 
+/-- The parameters of the call for `sc.withDustAction action` are those of `sc`. -/
+theorem params_withDustAction (sc : SearchContext) (action : DustAction) :
+    (sc.withDustAction action).params = sc.params :=
+  rfl
+
 /-! ## What the wallet guarantees about the fixed context -/
 
 /-- The facts about the fixed context `sc` that the wallet guarantees before a search:
@@ -245,6 +270,18 @@ structure Guarantees (sc : SearchContext) : Prop where
   attempt of the kind `general` with the only source value pool `x`. -/
   paymentPoolFallback : ∀ x, sc.payouts.InOnePool x → sc.canReceiveChange x = false →
     sc.changeModes .paymentPool (PoolSet.single x) = sc.changeModes .general (PoolSet.single x)
+
+
+/-- The guarantees do not depend on the dust action: if `sc` has the guarantees, then so does
+`sc.withDustAction action`. -/
+theorem Guarantees.withDustAction {sc : SearchContext} (h : sc.Guarantees)
+    (action : DustAction) : (sc.withDustAction action).Guarantees where
+  rules := fun k => by
+    rw [ruleContext_withDustAction]
+    exact (h.rules k).withDustAction action
+  oneOutput := h.oneOutput
+  paymentPoolChange := h.paymentPoolChange
+  paymentPoolFallback := h.paymentPoolFallback
 
 end SearchContext
 

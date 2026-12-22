@@ -8,7 +8,8 @@ same spend counts (`Candidate.TotalsLe`), a candidate with one more note
 (`Candidate.AddsNote`), change targets (`ChangeTarget`), change modes (`ChangeMode`), and
 the fixed values that the wallet uses when it applies rules V0, V1, V2 and V3 to a
 candidate in a change mode (`RuleContext`). The module also defines the facts about these
-values that the wallet guarantees before it applies the rules (`RuleContext.Guarantees`).
+values that the wallet guarantees before it applies the rules (`RuleContext.Guarantees`), which
+do not depend on the dust action (`RuleContext.Guarantees.withDustAction`).
 For a change mode, the module also holds the sums, the ranges and the number of the values
 of a result of rule V1, and the change threshold as an amount of type `Zatoshis`.
 
@@ -448,9 +449,7 @@ namespace RuleContext
 /-- The context `ctx` with the dust action `action`. Every other value of the result is
 the value of `ctx`. -/
 def withDustAction (ctx : RuleContext) (action : DustAction) : RuleContext :=
-  { ctx with
-    settings :=
-      { ctx.settings with dustPolicy := { ctx.settings.dustPolicy with action := action } } }
+  { ctx with settings := ctx.settings.withDustAction action }
 
 /-- The closure states of `ctx.withDustAction action` are those of `ctx`. -/
 @[simp]
@@ -614,6 +613,17 @@ theorem guarantees_iff (ctx : RuleContext) :
 /-- `ctx.Guarantees` is decidable. -/
 instance (ctx : RuleContext) : Decidable ctx.Guarantees :=
   decidable_of_iff _ (guarantees_iff ctx).symm
+
+/-- The guarantees do not depend on the dust action: if `ctx` has the guarantees, then so does
+`ctx.withDustAction action`. -/
+theorem Guarantees.withDustAction {ctx : RuleContext} (h : ctx.Guarantees)
+    (action : DustAction) : (ctx.withDustAction action).Guarantees where
+  usableActive := h.usableActive
+  paymentsUsable := h.paymentsUsable
+  noSecondStagePayment := h.noSecondStagePayment
+  receiveChangeUsable := h.receiveChangeUsable
+  listedCanReceiveChange := h.listedCanReceiveChange
+  listedFirstStageSource := h.listedFirstStageSource
 
 /-- Every source value pool of the candidate `c` is usable in the context `ctx`: for
 every value pool `x`, if `0 < c.counts x`, then `ctx.usable x = true`. -/

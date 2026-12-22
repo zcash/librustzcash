@@ -18,11 +18,11 @@ satisfies the balance equation `sumPools c.totals = po.total + fee + r` of the m
 `InputSelection.Payouts`, with `po` the payouts and `fee` the mode fee. The checked
 surplus `ctx.surplus? c m` is `none` exactly when rule V0 fails.
 
-The module holds the theorems about rule V0 and the surplus: the balance equation under
-rule V0 (`ruleV0_balance`, `ruleV0_of_balance`), the range of the mode fee plus the surplus
-(`ruleV0_modeFee_add_surplus_le_maxMoney`), and the surplus and rule V0 for larger input
-totals with the same spend counts (`RuleContext.surplus_le_of_totals_le`,
-`ruleV0_of_totals_le`).
+The module holds the theorems about rule V0 and the surplus: rule V0 as an inequality
+(`ruleV0_iff`), the balance equation under rule V0 (`ruleV0_balance`, `ruleV0_of_balance`), the
+range of the mode fee plus the surplus (`ruleV0_modeFee_add_surplus_le_maxMoney`), and the surplus
+and rule V0 for larger input totals with the same spend counts
+(`RuleContext.surplus_le_of_totals_le`, `ruleV0_of_totals_le`).
 -/
 
 namespace InputSelection
@@ -68,6 +68,12 @@ def RuleV0 (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
 /-- Rule V0 is decidable. -/
 instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Decidable (RuleV0 ctx c m) :=
   inferInstanceAs (Decidable (ctx.payouts.total + ctx.modeFee m c.counts ≤ sumPools c.totals))
+
+/-- Rule V0 holds exactly when the payouts with the ZIP 233 amount plus the mode fee are worth at
+most the sum of the input totals. -/
+theorem ruleV0_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
+    RuleV0 ctx c m ↔ ctx.payouts.total + ctx.modeFee m c.counts ≤ sumPools c.totals :=
+  Iff.rfl
 
 namespace RuleContext
 
@@ -214,7 +220,7 @@ theorem RuleContext.surplus_le_of_totals_le {c c' : Candidate} (hc : c.counts = 
   rw [hc]
   omega
 
-/-- Larger input totals with the same spend counts keep rule V0. Let `c` and `c'` have the
+/-- Rule V0 holds with larger input totals and the same spend counts. Let `c` and `c'` have the
 same spend counts, and let `c.totals x ≤ c'.totals x` for every value pool `x`. If rule V0
 holds for `c` in the change mode `m`, then rule V0 holds for `c'` in `m`. -/
 theorem ruleV0_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}

@@ -21,6 +21,8 @@ The settings of rule V1 (`ChangeSettings`) are these:
 * the way in which the wallet divides an amount among the outputs of a split
   (`splitDivision`).
 
+The settings with another dust action are `ChangeSettings.withDustAction`.
+
 The fee `fee` is the fee under the fee rule of the wallet for the layout of the
 transaction, before the wallet adds any part of the surplus to the fee. The surplus
 `surplus` is the sum of the input totals, minus the sum of the payouts and the ZIP 233
@@ -96,6 +98,13 @@ structure ChangeSettings where
   /-- The way in which the wallet divides an amount among the outputs of a split. -/
   splitDivision : SplitDivision
   deriving DecidableEq, Repr
+
+/-- The settings with another dust action. The argument `settings` is the settings of rule V1, and
+`action` is the dust action. The result has the dust action `action`, and every other value of
+`settings`. -/
+def ChangeSettings.withDustAction (settings : ChangeSettings) (action : DustAction) :
+    ChangeSettings :=
+  { settings with dustPolicy := { settings.dustPolicy with action := action } }
 
 /-! ## Rule V1 -/
 

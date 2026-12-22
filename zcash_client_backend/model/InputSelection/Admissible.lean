@@ -24,7 +24,9 @@ usable. Second, the spend counts and the input totals agree. Neither property is
 any of the rules. The theorems that need them take them as hypotheses.
 
 The module also holds rule V2 by its forms under the guarantees of the context
-(`ruleV2_iff_forms_of_ruleV3` and the lemmas before it).
+(`ruleV2_iff_forms_of_ruleV3` and the lemmas before it). Under the guarantees of the context, rule
+V2 for a candidate that passes rule V3 fails only at a value pool in the first stage of closure
+(`closures_eq_firstStage_of_not_ruleV2At`).
 -/
 
 namespace InputSelection
@@ -238,5 +240,29 @@ theorem ruleV2_iff_forms_of_ruleV3 {ctx : RuleContext} {c : Candidate} {m : Chan
     (ruleV3_notActive hguar.usableActive hguar.paymentsUsable hguar.receiveChangeUsable
       hguar.listedCanReceiveChange husable hv3)
     (ruleV3_firstStage_source hguar.listedFirstStageSource hagree hv3)
+
+/-- Rule V2 fails only in the first stage of closure. Let `ctx.Guarantees` hold, let every source
+value pool of `c` be usable, and let rule V3 hold. If rule V2 fails at the value pool `x` for the
+surplus `r`, then `x` is in the first stage of closure. -/
+theorem closures_eq_firstStage_of_not_ruleV2At {ctx : RuleContext} {c : Candidate}
+    {m : ChangeMode} {r : Nat} {x : Pool} (hguar : ctx.Guarantees)
+    (husable : ctx.SourcesUsable c) (hv3 : RuleV3 ctx c m)
+    (h : ¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r x) :
+    ctx.closures x = .firstStage := by
+  cases hx : ctx.closures x with
+  | notClosed =>
+    apply absurd _ h
+    unfold RuleV2At
+    rw [hx]
+    trivial
+  | firstStage => rfl
+  | secondStage =>
+    obtain ⟨hq, hdest⟩ := ruleV3_secondStage hguar.noSecondStagePayment
+      hguar.receiveChangeUsable hguar.listedCanReceiveChange hv3 x hx
+    exact absurd (ruleV2At_secondStage hx hq hdest) h
+  | notActive =>
+    exact absurd ((ruleV2At_notActive_iff hx).mpr (ruleV3_notActive hguar.usableActive
+      hguar.paymentsUsable hguar.receiveChangeUsable hguar.listedCanReceiveChange husable hv3
+      x hx)) h
 
 end InputSelection

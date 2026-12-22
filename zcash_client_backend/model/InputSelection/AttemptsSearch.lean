@@ -21,6 +21,8 @@ attempts with the record carried through (`SearchContext.seq_map_attemptSearch` 
 
 The module holds these theorems:
 
+* the search over the attempts of a request and the attempts that the wallet searches, as those of
+  the search over the list of the attempts (`SearchContext.search_eq`, `SearchContext.searched_eq`);
 * the value for each first attempt of the list (`SearchContext.searchFrom_nil` and the lemmas after
   it), and the search over a list whose first attempts have no result
   (`SearchContext.searchFrom_append_of_noResult`);
@@ -210,6 +212,17 @@ def search (sc : SearchContext) (lists : SearchLists) : SearchRun :=
 `sc.searchedFrom lists (sc.attempts lists)`. The arguments are those of `SearchContext.search`. -/
 def searched (sc : SearchContext) (lists : SearchLists) : List Attempt :=
   sc.searchedFrom lists (sc.attempts lists)
+
+/-- The search over the attempts of a request is the search over the list of its attempts. -/
+theorem search_eq (sc : SearchContext) (lists : SearchLists) :
+    sc.search lists = sc.searchFrom lists (sc.attempts lists) :=
+  rfl
+
+/-- The attempts that the wallet searches for a request are those of the search over the list of
+its attempts. -/
+theorem searched_eq (sc : SearchContext) (lists : SearchLists) :
+    sc.searched lists = sc.searchedFrom lists (sc.attempts lists) :=
+  rfl
 
 variable {sc : SearchContext} {lists : SearchLists}
 

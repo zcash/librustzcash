@@ -27,7 +27,10 @@ The module holds these theorems:
   value pool of the payments comes first (`SearchContext.attempts_pairwise_paymentPool`), and the
   other attempts come in the increasing order of the number of their source value pools
   (`SearchContext.attempts_pairwise_card`);
-* the list has no two equal attempts (`SearchContext.attempts_nodup`).
+* the list has no two equal attempts (`SearchContext.attempts_nodup`);
+* the rule context of an attempt is the rule context of its kind
+  (`SearchContext.attemptContext_eq`), and the list does not depend on the dust action
+  (`SearchContext.attempts_withDustAction`).
 
 The facts about each attempt of the list, and the value pools of each group from the view of the
 wallet, are in the module `AttemptFacts`. No definition or theorem of this module names a
@@ -151,6 +154,11 @@ is the attempt. The result is the rule context for the kind of `a`:
 `sc.ruleContext a.kind`. -/
 abbrev attemptContext (sc : SearchContext) (a : Attempt) : RuleContext :=
   sc.ruleContext a.kind
+
+/-- The rule context of an attempt is the rule context of its kind. -/
+theorem attemptContext_eq (sc : SearchContext) (a : Attempt) :
+    sc.attemptContext a = sc.ruleContext a.kind :=
+  rfl
 
 /-- The change strategy lists a change mode for an attempt. The argument `sc` is the fixed
 context, and `a` is the attempt. The result is `true` when the list
@@ -373,6 +381,12 @@ theorem attempts_pairwise_card (sc : SearchContext) (lists : SearchLists) :
 theorem attempts_nodup (sc : SearchContext) (lists : SearchLists) : (sc.attempts lists).Nodup :=
   sc.attemptsFrom_nodup _
 
+
+/-- The attempts do not depend on the dust action: the list of the attempts for
+`sc.withDustAction action` is the list for `sc`, for the same note lists. -/
+theorem attempts_withDustAction (sc : SearchContext) (action : DustAction)
+    (lists : SearchLists) : (sc.withDustAction action).attempts lists = sc.attempts lists :=
+  rfl
 end SearchContext
 
 end InputSelection

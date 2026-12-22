@@ -1,0 +1,210 @@
+import InputSelection.ReportEntries
+import InputSelection.ListPerm
+
+/-!
+# The reason "limit exceeded"
+
+This module holds the theorems about a report with the reason "limit exceeded". The wallet reads
+the reason from the first entry of the all-notes calls that covers the payouts and whose layout
+breaks a limit.
+
+* The all-notes candidate within the limits: let the search within an attempt of the list return no
+  result, and let the candidate of all eligible notes of the attempt be within the limits in a
+  change mode that the change strategy lists for the attempt. Then the wallet evaluated a candidate
+  with the spend counts and the input totals of that candidate, and no change mode passes for it
+  (`SearchContext.allNotes_mem_runEvaluated_of_withinLimits`). The spend counts are then at most the
+  caps, under a size estimate with the properties of `LayoutContext.ValidEstimate`. For each
+  value pool, the notes that the wallet evaluated are a permutation of the eligible notes of the
+  attempt (`SearchContext.allNotes_perm_of_withinLimits`).
+* Every entry that covers the payouts breaks a limit, when the search has no result and no record
+  (`SearchContext.entryLayout_not_withinLimits`).
+* The report: when the function for a request with its report returns "limit exceeded" with the
+  limit `k`, the entry that the wallet reads is the first entry that covers the payouts, and `k` is
+  the first limit that its layout breaks (`SearchContext.LimitReportFacts`,
+  `SearchContext.runRequestReport_limitExceeded_facts`).
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+namespace SearchContext
+
+variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
+  {entries : List AllNotesEntry}
+
+/-- The all-notes candidate within the limits after no result. Let the lists agree with the view,
+let the size estimate satisfy `LayoutContext.ValidEstimate`, and let `a` be an attempt of the list
+whose search returns no result. Let the candidate of all eligible notes of `a` in the view pass the
+limit test in a change mode `m` that the change strategy lists for `a`. Then the wallet evaluated,
+in the search within `a`, the candidate of notes `notes` whose candidate is that all-notes
+candidate, and no change mode passes for it. -/
+theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v sc.params)
+    (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hno : sc.attemptOutcome lists a = .noResult) {m : ChangeMode}
+    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hwithin : sc.PassesLimitTest a
+      (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate m) :
+    ∃ notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a),
+      Candidate.ofNotes notes =
+          (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate ∧
+        sc.candidateOutcome a notes = .noChangeMode := by
+  rcases sc.attemptSearch_cases lists a none with ⟨hmembers, _, _⟩ |
+    ⟨x, hsrc, hsearch, hsteps⟩ | ⟨x, hlast, _, hsearch, hsteps⟩
+  · obtain ⟨y, hy⟩ := exists_source_of_mem_attempts ha
+    have hy' := (PoolSet.mem_members_iff a.sources y).mpr hy
+    rw [hmembers] at hy'
+    exact absurd hy' List.not_mem_nil
+  · have h : (sc.oneSourceSearch lists a x none).outcome = .noResult := by
+      rw [← hsearch]
+      exact hno
+    have hcands : sc.attemptCandidates lists a = sc.oneSourceCandidates lists a x := by
+      rw [attemptCandidates, hsteps, AttemptStep.candidatesOf, AttemptStep.candidatesOf,
+        List.append_nil]
+    obtain ⟨notes, hmem, hcand, hnc, _⟩ :=
+      oneSourceSearch_noResult_allNotes_of_withinLimits hagree ha hvalid hsrc h hm hwithin
+    rw [hcands]
+    exact ⟨notes, hmem, hcand, hnc⟩
+  · have h : (sc.severalSourceSearch lists a x none).outcome = .noResult := by
+      rw [← hsearch]
+      exact hno
+    have hcands : sc.attemptCandidates lists a = sc.severalSourceCandidates lists a x := by
+      rw [attemptCandidates, hsteps]
+      rfl
+    have hfit : ∀ y, a.sources y = true →
+        ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length ≤ sc.cap y :=
+      fun y _ => Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hwithin
+    rw [hcands]
+    exact severalSourceSearch_noResult_allNotes hagree ha h hfit
+
+/-- The notes that the wallet evaluated are the eligible notes. Under the hypotheses of
+`SearchContext.allNotes_mem_runEvaluated_of_withinLimits`, the wallet evaluated, in the search
+within `a`, notes `notes` with no passing change mode, such that `notes y` is a permutation of the
+eligible notes of `a` in the view in each value pool `y`. -/
+theorem allNotes_perm_of_withinLimits (hagree : lists.AgreesWith v sc.params)
+    (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hno : sc.attemptOutcome lists a = .noResult) {m : ChangeMode}
+    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hwithin : sc.PassesLimitTest a
+      (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate m) :
+    ∃ notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a),
+      (∀ y, (notes y).Perm ((v.attemptEligible sc.params.floor a.sources a.locks).notes y)) ∧
+        sc.candidateOutcome a notes = .noChangeMode := by
+  obtain ⟨notes, hmem, hcand, hnc⟩ :=
+    allNotes_mem_runEvaluated_of_withinLimits hagree hvalid ha hno hm hwithin
+  obtain ⟨s, hs, _⟩ := selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
+  refine ⟨notes, hmem, fun y => ?_, hnc⟩
+  have hlen : (notes y).length =
+      ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length :=
+    congrFun (congrArg Candidate.counts hcand) y
+  rw [← hs] at hlen ⊢
+  exact ListPerm.perm_of_subset_of_length_eq (s.distinctPositions y).nodup
+    ((v.attemptEligible sc.params.floor a.sources a.locks).distinctPositions y).nodup
+    (s.mem_eligible y) hlen
+
+/-- Every entry that covers the payouts breaks a limit.
+
+Hypotheses: the lists agree with the view; the size estimate satisfies
+`LayoutContext.ValidEstimate`; the function for a request returns the value `run` of a search with
+no result and no record; and the all-notes calls return the entries `entries`.
+
+Conclusion: the layout of every entry of `entries` that covers the payouts breaks a limit. -/
+theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
+    (hvalid : sc.layout.ValidEstimate) {run : SearchRun} (hrun : sc.runRequest lists = .ok run)
+    (hno : run.outcome = .noResult) (hrec : run.record = none)
+    (h : sc.allNotesCalls lists = .ok entries) {e : AllNotesEntry} (he : e ∈ entries)
+    (hcov : e.CoversPayouts) : ¬ sc.limits.WithinLimits sc.layout (sc.entryLayout e) := by
+  obtain ⟨_, hpass, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+  rw [← hsearch] at hno hrec
+  obtain ⟨ha, hm, _⟩ := entry_pair_of_mem_allNotesCalls h he
+  have hcand := candidate_eq_of_mem_allNotesCalls hagree hpass h he
+  intro hwithin
+  have hlim : sc.PassesLimitTest e.attempt
+      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks).allNotes.candidate
+      e.changeMode := by
+    rw [← hcand]
+    exact hwithin
+  obtain ⟨hall, _⟩ := search_noResult hno
+  obtain ⟨notes, hmem, hnotes, hnc⟩ :=
+    allNotes_mem_runEvaluated_of_withinLimits hagree hvalid ha (hall _ ha) hm hlim
+  obtain ⟨hfailsAll, _⟩ := evaluate_noChangeMode hnc
+  obtain ⟨hfails, _⟩ := hfailsAll e.changeMode hm
+  rw [hnotes, ← hcand] at hfails
+  rcases hcov with ⟨b, hb⟩ | ⟨s, hs⟩
+  · rcases hfails with hn | ⟨_, hf⟩
+    · exact hn hwithin
+    · rw [balanceCall_eq_ok_of_mem_allNotesCalls h he hb] at hf
+      nomatch hf
+  · have hcbt := balanceCall_eq_fails_of_mem_allNotesCalls h he hs
+    have hset : sc.SetsRecord e.attempt (Candidate.ofNotes notes) e.changeMode := by
+      rw [hnotes, ← hcand]
+      exact ⟨hwithin, s, hcbt⟩
+    have hsome := search_record_isSome_of_setsRecord hno ha hmem hnc hm hset
+    rw [hrec] at hsome
+    nomatch hsome
+
+/-- The facts of a report "limit exceeded" with the limit `k`. The arguments are the fixed context
+`sc`, the note lists `lists`, the limit `k`, the entries `entries` of the all-notes calls, and the
+decomposition `pre ++ e :: post` of `entries` at the entry `e` that the wallet reads. -/
+structure LimitReportFacts (sc : SearchContext) (lists : SearchLists) (k : Limit)
+    (entries pre : List AllNotesEntry) (e : AllNotesEntry) (post : List AllNotesEntry) :
+    Prop where
+  /-- The all-notes calls return the entries `entries`. -/
+  calls : sc.allNotesCalls lists = .ok entries
+  /-- The layout of every entry that covers the payouts breaks a limit. -/
+  breaks : ∀ e' ∈ entries, e'.CoversPayouts →
+    ¬ sc.limits.WithinLimits sc.layout (sc.entryLayout e')
+  /-- The entries are `pre ++ e :: post`. -/
+  entriesEq : entries = pre ++ e :: post
+  /-- No entry before `e` covers the payouts. -/
+  before : ∀ e' ∈ pre, ¬ e'.CoversPayouts
+  /-- The entry `e` covers the payouts, so it is the first entry that covers them. -/
+  covers : e.CoversPayouts
+  /-- The limit `k` is the first limit that the layout of `e` breaks. -/
+  firstBreak : sc.limits.firstBreak? sc.layout (sc.entryLayout e) = some k
+  /-- The layout of `e` breaks `k`. -/
+  breaksLimit : ¬ sc.limits.Respects sc.layout (sc.entryLayout e) k
+  /-- The layout of `e` respects every limit that precedes `k` in `Limit.order`. -/
+  respectsBefore : ∀ k', Limit.Precedes k' k → sc.limits.Respects sc.layout (sc.entryLayout e) k'
+
+/-- The reason "limit exceeded".
+
+Hypotheses: the lists agree with the view; the size estimate satisfies
+`LayoutContext.ValidEstimate`; and the function for a request with its report returns a failure
+with the reason "limit exceeded" and the limit `k`.
+
+Conclusion: the all-notes calls return entries `entries`, and `entries` is `pre ++ e :: post` with
+the facts of `SearchContext.LimitReportFacts`: every entry that covers the payouts breaks a limit,
+`e` is the first entry that covers the payouts, and `k` is the first limit that the layout of `e`
+breaks. -/
+theorem runRequestReport_limitExceeded_facts (hagree : lists.AgreesWith v sc.params)
+    (hvalid : sc.layout.ValidEstimate) {k : Limit}
+    (h : sc.runRequestReport lists = .ok (.failure (some (.limitExceeded k)))) :
+    ∃ entries pre e post, sc.LimitReportFacts lists k entries pre e post := by
+  obtain ⟨run, entries, hrun, hno, hrec, _, hcalls, hchoice⟩ :=
+    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h') h
+  have hbreak : ∀ e ∈ entries, e.CoversPayouts →
+      ¬ sc.limits.WithinLimits sc.layout (sc.entryLayout e) :=
+    fun _ he hcov => entryLayout_not_withinLimits hagree hvalid hrun hno hrec hcalls he hcov
+  obtain ⟨pre, e, post, hl, hpre, hcov, hk⟩ :=
+    (sc.chooseReason_eq_limitExceeded_iff entries k).mp hchoice
+  have hpre' : ∀ e' ∈ pre, ¬ e'.CoversPayouts := by
+    intro e' he' hcov'
+    have hmem : e' ∈ entries := by
+      rw [hl]
+      exact List.mem_append_left _ he'
+    exact hbreak e' hmem hcov' (hpre e' he' hcov')
+  exact ⟨entries, pre, e, post,
+    { calls := hcalls
+      breaks := hbreak
+      entriesEq := hl
+      before := hpre'
+      covers := hcov
+      firstBreak := hk
+      breaksLimit := Limits.not_respects_of_firstBreak?_eq_some hk
+      respectsBefore := fun _ hprec =>
+        Limits.respects_of_precedes_of_firstBreak?_eq_some hk hprec }⟩
+
+end SearchContext
+
+end InputSelection

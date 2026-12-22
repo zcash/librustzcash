@@ -9,7 +9,9 @@ This module holds the theorems about the record of the search over the attempts
 * The record of the search over a list of attempts is the record of the first attempt that the
   wallet searches, in the order of the list, whose search sets one, with that attempt
   (`SearchContext.searchFrom_record`, `SearchContext.searchFrom_record_eq_some_iff`,
-  `SearchContext.attemptRecord_eq_some_iff`).
+  `SearchContext.attemptRecord_eq_some_iff`). When the search over the attempts of a request has no
+  result, and a listed change mode sets a record for a candidate that the wallet evaluated, the
+  search ends with a record (`SearchContext.search_record_isSome_of_setsRecord`).
 * The search over the attempts is the sequence of the searches within the attempts with the record
   carried through, without the attempt of the result and of the record
   (`SearchContext.seq_map_attemptSearch`). The wallet runs the search within each attempt with no
@@ -148,15 +150,38 @@ theorem search_record_facts {rec : AttemptRecord} (h : (sc.search lists).record 
         rec.record.surplus.val =
           (sc.attemptContext rec.attempt).surplus (Candidate.ofNotes notes)
             rec.record.changeMode := by
+  rw [search_eq] at h
   obtain ⟨pre, post, hsearched, _, hd⟩ := (searchFrom_record_eq_some_iff ..).mp h
   have hmem : rec.attempt ∈ sc.searched lists := by
-    show rec.attempt ∈ sc.searchedFrom lists (sc.attempts lists)
-    rw [hsearched]
+    rw [searched_eq, hsearched]
     exact List.mem_append_cons_self
   refine ⟨hmem, mem_of_mem_searchedFrom hmem, hd, ?_⟩
   rw [attemptSearch_record, Option.none_or] at hd
   obtain ⟨notes, hnotes, hrec⟩ := List.exists_of_findSome?_eq_some hd
   exact ⟨notes, hnotes, hrec, evaluate_record_facts hrec⟩
+
+/-- The search over the attempts ends with a record when a change mode sets a record for an
+evaluated candidate. Let the search over the attempts of a request return no result, and let `a` be
+an attempt of the list. Let the wallet evaluate the candidate of `notes` in the search within `a`,
+with no change mode that passes. If a change mode that the change strategy lists for `a` sets a
+record for that candidate (`SearchContext.SetsRecord`), then the search over the attempts ends with
+a record. -/
+theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .noResult)
+    {a : Attempt} (ha : a ∈ sc.attempts lists) {notes : Pool → List Note}
+    (hmem : notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a))
+    (hnc : sc.candidateOutcome a notes = .noChangeMode) {m : ChangeMode}
+    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hs : sc.SetsRecord a (Candidate.ofNotes notes) m) :
+    (sc.search lists).record.isSome = true := by
+  have hcand : (sc.candidateRecord a notes).isSome = true :=
+    evaluate_record_isSome_of_setsRecord hnc hm hs
+  have hatt : (sc.attemptRecord lists a).isSome = true := by
+    rw [attemptRecord, Option.isSome_map, attemptSearch_record, Option.none_or]
+    exact List.findSome?_isSome_iff.mpr ⟨notes, hmem, hcand⟩
+  obtain ⟨_, hsearched⟩ := search_noResult hno
+  rw [searched_eq] at hsearched
+  rw [search_eq, searchFrom_record, hsearched]
+  exact List.findSome?_isSome_iff.mpr ⟨a, ha, hatt⟩
 
 end SearchContext
 

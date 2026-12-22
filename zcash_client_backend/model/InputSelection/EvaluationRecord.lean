@@ -16,7 +16,10 @@ candidate of an attempt: the record of a candidate whose change would be dust.
   `SearchContext.evaluate_record_facts`), and the outcome, which does not depend on the record
   before the evaluation (`SearchContext.evaluateFrom_outcome_eq`,
   `SearchContext.evaluate_outcome_eq`). A second evaluation of a candidate, with the record that
-  the first returns, has the value of the first (`SearchContext.evaluate_evaluate_record`).
+  the first returns, has the value of the first (`SearchContext.evaluate_evaluate_record`). When no
+  change mode passes, the evaluation ends with a record when a listed change mode sets a record
+  (`SearchContext.evaluateFrom_record_isSome_of_setsRecord`,
+  `SearchContext.evaluate_record_isSome_of_setsRecord`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -236,6 +239,46 @@ theorem evaluate_record_facts {d : DustRecord} (h : (sc.evaluate a c none).recor
     exact List.mem_append_right pre List.mem_cons_self
   rw [hd]
   exact ⟨rfl, hm, hlim, hv3, hmax, hv0, hv2, hv1, hs⟩
+
+/-- The evaluation ends with a record when a change mode sets a record. Let every change mode of
+the list `l` fail a test without an error that ends the search, and let `m` be a change mode of `l`
+that sets a record (`SearchContext.SetsRecord`). Then the evaluation of `c` over `l` ends with a
+record, whatever the record before it. -/
+theorem evaluateFrom_record_isSome_of_setsRecord (hs : sc.SetsRecord a c m) :
+    ∀ {l : List ChangeMode} (record : Option DustRecord), (∀ m' ∈ l, sc.FailsTests a c m') →
+      m ∈ l → (sc.evaluateFrom a c l record).record.isSome = true
+  | [], _, _, hm => absurd hm List.not_mem_nil
+  | m0 :: rest, record, hall, hm => by
+    have hrest : ∀ m' ∈ rest, sc.FailsTests a c m' :=
+      fun m' hm' => hall m' (List.mem_cons_of_mem m0 hm')
+    cases List.mem_cons.mp hm with
+    | inl heq =>
+      obtain ⟨hlim, s, hc⟩ := hs
+      rw [heq] at hlim hc
+      rw [evaluateFrom_cons_of_fails hlim hc]
+      cases record with
+      | none => exact congrArg Option.isSome (evaluateFrom_record_of_some sc a c _ rest)
+      | some d => exact congrArg Option.isSome (evaluateFrom_record_of_some sc a c d rest)
+    | inr hmem =>
+      cases hall m0 List.mem_cons_self with
+      | inl hn =>
+        rw [evaluateFrom_cons_of_not_passesLimitTest hn]
+        exact evaluateFrom_record_isSome_of_setsRecord hs record hrest hmem
+      | inr hr =>
+        obtain ⟨hlim, hf⟩ := hr
+        obtain ⟨err, herr⟩ := (BalanceCall.isFails_eq_true_iff _).mp hf
+        rw [evaluateFrom_cons_of_fails hlim herr]
+        exact evaluateFrom_record_isSome_of_setsRecord hs _ hrest hmem
+
+/-- No change mode passes, and a listed change mode sets a record. If the evaluation of `c` returns
+`.noChangeMode`, and a change mode `m` that the change strategy lists for the attempt sets a record
+(`SearchContext.SetsRecord`), then the evaluation of `c` with no record ends with a record. -/
+theorem evaluate_record_isSome_of_setsRecord {record : Option DustRecord}
+    (h : (sc.evaluate a c record).outcome = .noChangeMode)
+    (hm : m ∈ sc.changeModes a.kind a.sources) (hs : sc.SetsRecord a c m) :
+    (sc.evaluate a c none).record.isSome = true := by
+  obtain ⟨hall, _⟩ := evaluate_noChangeMode h
+  exact evaluateFrom_record_isSome_of_setsRecord hs none (fun m' hm' => (hall m' hm').1) hm
 
 end SearchContext
 
