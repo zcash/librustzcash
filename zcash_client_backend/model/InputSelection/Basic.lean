@@ -1,0 +1,242 @@
+/-!
+# Value pools, sums, spend counts, input totals and amounts
+
+This module defines the shielded value pools, sums over the value pools, spend counts,
+input totals, and amounts in zatoshis with the range of `Zatoshis`.
+
+## Natural numbers and amounts
+
+Each rule of the model is a predicate over natural numbers (`Nat`). A sum of natural
+numbers has no overflow.
+
+An amount that a wallet stores has the type `Zatoshis`, with the range from 0 to
+`MAX_MONEY`. For a sum outside that range, the functions `Zatoshis.ofNat?`,
+`Zatoshis.add?` and `Zatoshis.sum?` return `none`.
+-/
+
+namespace InputSelection
+
+/-! ## Value pools -/
+
+/-- A value pool: one of the shielded value pools Sapling, Orchard and Ironwood. The
+constructors are listed in the pool order: the order in which the network upgrades
+introduced the value pools. -/
+inductive Pool where
+  /-- The Sapling value pool. -/
+  | sapling
+  /-- The Orchard value pool. -/
+  | orchard
+  /-- The Ironwood value pool. -/
+  | ironwood
+  deriving DecidableEq, Repr
+
+namespace Pool
+
+/-- The list of all value pools, in the pool order: Sapling, Orchard, Ironwood. -/
+def all : List Pool := [sapling, orchard, ironwood]
+
+/-- Every value pool occurs in `Pool.all`. -/
+theorem mem_all (p : Pool) : p ∈ all := by
+  cases p <;> simp [all]
+
+/-- `Pool.all` lists each value pool once. -/
+theorem all_nodup : all.Nodup := by
+  simp [all]
+
+/-- A predicate holds for every value pool exactly when the predicate holds for Sapling,
+for Orchard and for Ironwood. -/
+theorem forall_iff (P : Pool → Prop) :
+    (∀ p, P p) ↔ (P sapling ∧ P orchard ∧ P ironwood) := by
+  constructor
+  · intro h
+    exact ⟨h sapling, h orchard, h ironwood⟩
+  · intro ⟨hs, ho, hi⟩ p
+    cases p
+    · exact hs
+    · exact ho
+    · exact hi
+
+/-- A predicate holds for some value pool exactly when the predicate holds for Sapling,
+for Orchard or for Ironwood. -/
+theorem exists_iff (P : Pool → Prop) :
+    (∃ p, P p) ↔ (P sapling ∨ P orchard ∨ P ironwood) := by
+  constructor
+  · intro ⟨p, hp⟩
+    cases p
+    · exact Or.inl hp
+    · exact Or.inr (Or.inl hp)
+    · exact Or.inr (Or.inr hp)
+  · intro h
+    match h with
+    | .inl hs => exact ⟨sapling, hs⟩
+    | .inr (.inl ho) => exact ⟨orchard, ho⟩
+    | .inr (.inr hi) => exact ⟨ironwood, hi⟩
+
+/-- For a decidable predicate `P` on value pools, the statement "`P` holds for every value
+pool" is decidable. The instance is the conjunction of `P` at each of the three value
+pools. -/
+instance decForall (P : Pool → Prop) [DecidablePred P] : Decidable (∀ p, P p) :=
+  decidable_of_iff _ (forall_iff P).symm
+
+/-- For a decidable predicate `P` on value pools, the statement "`P` holds for some value
+pool" is decidable. The instance is the disjunction of `P` at each of the three value
+pools. -/
+instance decExists (P : Pool → Prop) [DecidablePred P] : Decidable (∃ p, P p) :=
+  decidable_of_iff _ (exists_iff P).symm
+
+end Pool
+
+/-! ## Sums over the value pools -/
+
+/-- The sum over all value pools. The argument `f` gives a natural number for each value
+pool. The result is the sum of `f p` over every value pool `p`. -/
+def sumPools (f : Pool → Nat) : Nat :=
+  (Pool.all.map f).sum
+
+/-- The sum over all value pools except one. The argument `f` gives a natural number for
+each value pool, and `x` is the value pool to leave out. The result is the sum of `f p`
+over every value pool `p` other than `x`. -/
+def sumExcept (f : Pool → Nat) (x : Pool) : Nat :=
+  sumPools (fun p => if p = x then 0 else f p)
+
+/-- The sum of `f` over all value pools equals `f x` plus the sum of `f` over the value
+pools other than `x`. -/
+theorem sumPools_eq_add_sumExcept (f : Pool → Nat) (x : Pool) :
+    sumPools f = f x + sumExcept f x := by
+  cases x <;>
+    simp only [sumPools, sumExcept, Pool.all, List.map_cons, List.map_nil, List.sum_cons,
+      List.sum_nil, reduceCtorEq, ↓reduceIte] <;>
+    omega
+
+/-- The value of `f` at one value pool is at most the sum of `f` over all value pools. -/
+theorem le_sumPools (f : Pool → Nat) (x : Pool) : f x ≤ sumPools f := by
+  rw [sumPools_eq_add_sumExcept f x]
+  omega
+
+/-! ## Spend counts and input totals -/
+
+/-- The spend counts of a set of notes: for each value pool, the number of notes of the
+set in that value pool. -/
+abbrev SpendCounts := Pool → Nat
+
+/-- The input totals of a set of notes: for each value pool, the total value in zatoshis
+of the notes of the set in that value pool. -/
+abbrev InputTotals := Pool → Nat
+
+/-! ## Amounts -/
+
+/-- `MAX_MONEY`: 21 million ZEC in zatoshis, which is 2,100,000,000,000,000. No amount of
+type `Zatoshis` exceeds `MAX_MONEY`. -/
+def MAX_MONEY : Nat := 2_100_000_000_000_000
+
+/-- An amount in zatoshis from 0 to `MAX_MONEY` inclusive. This range is the range of
+the type `Zatoshis` of the crate `zcash_protocol`. -/
+@[ext]
+structure Zatoshis where
+  /-- The amount in zatoshis. -/
+  val : Nat
+  /-- Proof that the amount is at most `MAX_MONEY`. -/
+  le_max : val ≤ MAX_MONEY
+  deriving DecidableEq, Repr
+
+/-- If the sum of `f` over all value pools is at most `MAX_MONEY`, then the value of `f`
+at each value pool `x` is at most `MAX_MONEY`. For `f` equal to the input totals, the
+conclusion is a bound on each input total. -/
+theorem le_maxMoney_of_sumPools_le {f : Pool → Nat} (hmax : sumPools f ≤ MAX_MONEY)
+    (x : Pool) : f x ≤ MAX_MONEY :=
+  Nat.le_trans (le_sumPools f x) hmax
+
+namespace Zatoshis
+
+/-- Checked construction of an amount. The argument `n` is a number of zatoshis. The
+result is the amount `n` when `n` is at most `MAX_MONEY`, and `none` otherwise. -/
+def ofNat? (n : Nat) : Option Zatoshis :=
+  if h : n ≤ MAX_MONEY then some ⟨n, h⟩ else none
+
+/-- Checked sum of two amounts. The arguments `a` and `b` are the two amounts. The result
+is their sum when the sum is at most `MAX_MONEY`, and `none` otherwise. -/
+def add? (a b : Zatoshis) : Option Zatoshis :=
+  ofNat? (a.val + b.val)
+
+/-- Checked sum of a list of amounts. The argument `xs` is the list. The result is the sum
+of the amounts in `xs` when the sum is at most `MAX_MONEY`, and `none` otherwise. -/
+def sum? (xs : List Zatoshis) : Option Zatoshis :=
+  ofNat? (xs.map val).sum
+
+/-- If `n` is at most `MAX_MONEY`, then `ofNat? n` returns the amount `n`. -/
+theorem ofNat?_of_le {n : Nat} (h : n ≤ MAX_MONEY) : ofNat? n = some ⟨n, h⟩ := by
+  simp [ofNat?, h]
+
+/-- `ofNat? n` returns an amount exactly when `n` is at most `MAX_MONEY`. -/
+theorem ofNat?_isSome_iff (n : Nat) : (ofNat? n).isSome ↔ n ≤ MAX_MONEY := by
+  simp [ofNat?]
+
+/-- `ofNat? n` returns `none` exactly when `n` exceeds `MAX_MONEY`. -/
+theorem ofNat?_eq_none_iff (n : Nat) : ofNat? n = none ↔ MAX_MONEY < n := by
+  simp [ofNat?]
+
+/-- An amount that `ofNat? n` returns has the value `n`. -/
+theorem val_of_ofNat?_eq_some {n : Nat} {z : Zatoshis} (h : ofNat? n = some z) :
+    z.val = n := by
+  unfold ofNat? at h
+  split at h
+  · cases h
+    rfl
+  · cases h
+
+/-- `ofNat? n` returns the amount `z` exactly when the value of `z` is `n`. -/
+theorem ofNat?_eq_some_iff {n : Nat} {z : Zatoshis} : ofNat? n = some z ↔ z.val = n := by
+  constructor
+  · exact val_of_ofNat?_eq_some
+  · intro h
+    subst h
+    rw [ofNat?_of_le z.le_max]
+
+/-- `ofNat? n` returns an amount with the value `n` exactly when `n` is at most
+`MAX_MONEY`. -/
+theorem exists_ofNat?_eq_some_iff (n : Nat) :
+    (∃ z, ofNat? n = some z ∧ z.val = n) ↔ n ≤ MAX_MONEY := by
+  constructor
+  · intro ⟨z, _, hz⟩
+    rw [← hz]
+    exact z.le_max
+  · intro h
+    exact ⟨⟨n, h⟩, ofNat?_of_le h, rfl⟩
+
+/-- `add? a b` returns an amount exactly when the sum of the values of `a` and `b` is at
+most `MAX_MONEY`. -/
+theorem add?_isSome_iff (a b : Zatoshis) :
+    (add? a b).isSome ↔ a.val + b.val ≤ MAX_MONEY :=
+  ofNat?_isSome_iff _
+
+/-- If the sum of the values of `a` and `b` is at most `MAX_MONEY`, then `add? a b`
+returns the amount with that sum as its value. -/
+theorem add?_of_le {a b : Zatoshis} (h : a.val + b.val ≤ MAX_MONEY) :
+    add? a b = some ⟨a.val + b.val, h⟩ :=
+  ofNat?_of_le h
+
+/-- An amount that `add? a b` returns has the value `a.val + b.val`. -/
+theorem val_of_add?_eq_some {a b z : Zatoshis} (h : add? a b = some z) :
+    z.val = a.val + b.val :=
+  val_of_ofNat?_eq_some h
+
+/-- `sum? xs` returns an amount exactly when the sum of the values in `xs` is at most
+`MAX_MONEY`. -/
+theorem sum?_isSome_iff (xs : List Zatoshis) :
+    (sum? xs).isSome ↔ (xs.map val).sum ≤ MAX_MONEY :=
+  ofNat?_isSome_iff _
+
+/-- If the sum of the values in `xs` is at most `MAX_MONEY`, then `sum? xs` returns the
+amount with that sum as its value. -/
+theorem sum?_of_le {xs : List Zatoshis} (h : (xs.map val).sum ≤ MAX_MONEY) :
+    sum? xs = some ⟨(xs.map val).sum, h⟩ :=
+  ofNat?_of_le h
+
+/-- An amount that `sum? xs` returns has the sum of the values in `xs` as its value. -/
+theorem val_of_sum?_eq_some {xs : List Zatoshis} {z : Zatoshis} (h : sum? xs = some z) :
+    z.val = (xs.map val).sum :=
+  val_of_ofNat?_eq_some h
+
+end Zatoshis
+
+end InputSelection

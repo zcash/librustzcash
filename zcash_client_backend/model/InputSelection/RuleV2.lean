@@ -1,0 +1,367 @@
+import InputSelection.Closure
+import InputSelection.Payouts
+
+/-!
+# Rule V2
+
+Rule V2 is the condition that, for every value pool, the rule of its closure state holds
+for the spends and the outputs of the transaction in that value pool. When the
+transaction has a shielded change output, the outputs in the value pool of the shielded
+change are the payments there and the shielded change outputs, worth the payments plus
+the whole surplus. In every other value pool, the outputs are the payments there. When
+the transaction has no shielded change output, the outputs in every value pool are the
+payments there, whatever the surplus is.
+
+For a value pool `x` in the first stage of closure, rule V2 has three equivalent forms:
+
+* form 1: the change does not go to `x`;
+* form 2: the change goes to `x`, and the input totals of the other value pools sum to 0;
+* form 3: the change goes to `x`, and the input totals of the other value pools sum to
+  more than 0.
+
+A source value pool of a transaction is a value pool from which the transaction spends
+at least one note of positive value. The input total of a source value pool is positive.
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+/-! ## Rule V2 -/
+
+/-- What a transaction does in one value pool, under rule V2. The argument `n` is the
+spend counts, `t` is the input totals, `po` is the payouts of the request, `dest` is the
+change destination, `r` is the surplus, and `x` is the value pool. The result has these
+fields:
+
+* the number of spends is `n x`, and the value of the spends is `t x`;
+* the number of outputs is `po.outputCountIn dest x`: the number of payments in `x`,
+  plus the number of shielded change outputs when the change goes to `x`;
+* the value of the outputs is `po.outputValueIn dest r x`: the value of the payments in
+  `x`, plus the whole surplus `r` when the change goes to `x`. -/
+def RuleV2.usageIn (n : SpendCounts) (t : InputTotals) (po : Payouts)
+    (dest : ChangeDestination) (r : Nat) (x : Pool) : PoolUsage :=
+  { spendCount := n x
+    spendValue := t x
+    outputCount := po.outputCountIn dest x
+    outputValue := po.outputValueIn dest r x }
+
+namespace RuleV2
+
+variable (n : SpendCounts) (t : InputTotals) (po : Payouts) (dest : ChangeDestination)
+  (r : Nat) (x : Pool)
+
+/-- The number of spends of `usageIn n t po dest r x` is `n x`. -/
+@[simp]
+theorem usageIn_spendCount : (usageIn n t po dest r x).spendCount = n x :=
+  rfl
+
+/-- The value of the spends of `usageIn n t po dest r x` is `t x`. -/
+@[simp]
+theorem usageIn_spendValue : (usageIn n t po dest r x).spendValue = t x :=
+  rfl
+
+/-- The number of outputs of `usageIn n t po dest r x` is `po.outputCountIn dest x`. -/
+@[simp]
+theorem usageIn_outputCount :
+    (usageIn n t po dest r x).outputCount = po.outputCountIn dest x :=
+  rfl
+
+/-- The value of the outputs of `usageIn n t po dest r x` is
+`po.outputValueIn dest r x`. -/
+@[simp]
+theorem usageIn_outputValue :
+    (usageIn n t po dest r x).outputValue = po.outputValueIn dest r x :=
+  rfl
+
+/-- `usageIn n t po dest r x` is consistent: with no output in the value pool `x`, the
+outputs in `x` are worth zero. -/
+theorem usageIn_consistent : (usageIn n t po dest r x).Consistent :=
+  fun h => Payouts.outputValueIn_eq_zero_of_outputCountIn_eq_zero h
+
+end RuleV2
+
+/-- Rule V2 for one value pool. The argument `closures` is the assignment of closure
+states, `n` is the spend counts, `t` is the input totals, `po` is the payouts of the
+request, `dest` is the change destination, `r` is the surplus, and `x` is the value pool.
+The proposition is that the rule of the closure state `closures x` holds for
+`RuleV2.usageIn n t po dest r x`. -/
+def RuleV2At (closures : PoolClosures) (n : SpendCounts) (t : InputTotals) (po : Payouts)
+    (dest : ChangeDestination) (r : Nat) (x : Pool) : Prop :=
+  (closures x).Rule (RuleV2.usageIn n t po dest r x)
+
+/-- Rule V2 for one value pool is decidable. -/
+instance (closures : PoolClosures) (n : SpendCounts) (t : InputTotals) (po : Payouts)
+    (dest : ChangeDestination) (r : Nat) (x : Pool) :
+    Decidable (RuleV2At closures n t po dest r x) :=
+  inferInstanceAs (Decidable ((closures x).Rule (RuleV2.usageIn n t po dest r x)))
+
+/-- Rule V2: for every value pool `x`, the rule of the closure state `closures x` holds
+for `RuleV2.usageIn n t po dest r x`. In the value pool of the shielded change, the
+outputs are the payments there and the shielded change outputs, worth the payments plus
+the whole surplus `r`. In every other value pool, the outputs are the payments there.
+When `dest` is `none`, the outputs in every value pool are the payments there, whatever
+`r` is.
+
+The argument `closures` is the assignment of closure states, `n` is the spend counts, `t`
+is the input totals, `po` is the payouts of the request, `dest` is the change
+destination, and `r` is the surplus. -/
+def RuleV2 (closures : PoolClosures) (n : SpendCounts) (t : InputTotals) (po : Payouts)
+    (dest : ChangeDestination) (r : Nat) : Prop :=
+  ∀ x, RuleV2At closures n t po dest r x
+
+/-- Rule V2 is decidable. -/
+instance (closures : PoolClosures) (n : SpendCounts) (t : InputTotals) (po : Payouts)
+    (dest : ChangeDestination) (r : Nat) : Decidable (RuleV2 closures n t po dest r) :=
+  inferInstanceAs (Decidable (∀ x, RuleV2At closures n t po dest r x))
+
+/-! ## The forms of rule V2 for a value pool in the first stage of closure -/
+
+/-- Form 1. Let `x` be a value pool in the first stage of closure, and let the change
+not go to `x`. Then rule V2 holds for `x` exactly when `po.paymentValue x = 0` or
+`po.paymentValue x < t x`. -/
+theorem ruleV2At_form1_iff {closures : PoolClosures} {n : SpendCounts} {t : InputTotals}
+    {po : Payouts} {dest : ChangeDestination} {r : Nat} {x : Pool}
+    (hx : closures x = .firstStage) (hdest : changePool dest ≠ some x) :
+    RuleV2At closures n t po dest r x ↔
+      (po.paymentValue x = 0 ∨ po.paymentValue x < t x) := by
+  unfold RuleV2At
+  rw [hx]
+  simp only [Closure.Rule, RuleV2.usageIn_outputValue, RuleV2.usageIn_spendValue,
+    Payouts.outputValueIn_of_ne hdest]
+
+/-- Form 1 for a value pool that is not a source. Let `x` be a value pool in the first
+stage of closure with `t x = 0`, and let the change not go to `x`. Then rule V2 holds
+for `x` exactly when `po.paymentValue x = 0`. -/
+theorem ruleV2At_form1_not_source_iff {closures : PoolClosures} {n : SpendCounts}
+    {t : InputTotals} {po : Payouts} {dest : ChangeDestination} {r : Nat} {x : Pool}
+    (hx : closures x = .firstStage) (hdest : changePool dest ≠ some x) (hnot : t x = 0) :
+    RuleV2At closures n t po dest r x ↔ po.paymentValue x = 0 := by
+  rw [ruleV2At_form1_iff hx hdest, hnot]
+  omega
+
+/-- Forms 2 and 3. Let `x` be a value pool in the first stage of closure with `0 < t x`,
+and let the change go to `x`. Let the balance equation `sumPools t = po.total + fee + r`
+hold. Then rule V2 holds for `x` exactly when `sumExcept t x < po.outflowExcept fee x`:
+the input totals of the other value pools sum to less than the value that leaves the
+transaction apart from the payments in `x`. -/
+theorem ruleV2At_forms2and3_iff {closures : PoolClosures} {n : SpendCounts}
+    {t : InputTotals} {po : Payouts} {dest : ChangeDestination} {fee r : Nat} {x : Pool}
+    (hx : closures x = .firstStage) (hdest : changePool dest = some x) (hsource : 0 < t x)
+    (hbalance : sumPools t = po.total + fee + r) :
+    RuleV2At closures n t po dest r x ↔ sumExcept t x < po.outflowExcept fee x := by
+  have hid := Payouts.outputValueIn_add_outflowExcept hbalance hdest
+  unfold RuleV2At
+  rw [hx]
+  simp only [Closure.Rule, RuleV2.usageIn_outputValue, RuleV2.usageIn_spendValue]
+  omega
+
+/-- Form 2. Let `x` be a value pool in the first stage of closure with `0 < t x`, let
+`sumExcept t x = 0`, and let the change go to `x`. Let the balance equation
+`sumPools t = po.total + fee + r` hold. Then rule V2 holds for `x` exactly when
+`0 < po.outflowExcept fee x`. -/
+theorem ruleV2At_form2_iff {closures : PoolClosures} {n : SpendCounts} {t : InputTotals}
+    {po : Payouts} {dest : ChangeDestination} {fee r : Nat} {x : Pool}
+    (hx : closures x = .firstStage) (hdest : changePool dest = some x) (hsource : 0 < t x)
+    (honly : sumExcept t x = 0) (hbalance : sumPools t = po.total + fee + r) :
+    RuleV2At closures n t po dest r x ↔ 0 < po.outflowExcept fee x := by
+  rw [ruleV2At_forms2and3_iff (n := n) hx hdest hsource hbalance, honly]
+
+/-! ## A value pool in the second stage of closure, and a value pool that is not active -/
+
+/-- Let `x` be a value pool in the second stage of closure. Rule V2 holds for `x` exactly
+when `po.paymentCount x = 0` and the change does not go to `x`. -/
+theorem ruleV2At_secondStage_iff {closures : PoolClosures} {n : SpendCounts}
+    {t : InputTotals} {po : Payouts} {dest : ChangeDestination} {r : Nat} {x : Pool}
+    (hx : closures x = .secondStage) :
+    RuleV2At closures n t po dest r x ↔
+      (po.paymentCount x = 0 ∧ changePool dest ≠ some x) := by
+  unfold RuleV2At
+  rw [hx]
+  exact po.outputCountIn_eq_zero_iff dest x
+
+/-- Let `x` be a value pool in the second stage of closure, let `po.paymentCount x = 0`,
+and let the change not go to `x`. Then rule V2 holds for `x` for all spend counts `n`,
+all input totals `t` and every surplus `r`. -/
+theorem ruleV2At_secondStage {closures : PoolClosures} {n : SpendCounts}
+    {t : InputTotals} {po : Payouts} {dest : ChangeDestination} {r : Nat} {x : Pool}
+    (hx : closures x = .secondStage) (hq : po.paymentCount x = 0)
+    (hdest : changePool dest ≠ some x) : RuleV2At closures n t po dest r x :=
+  (ruleV2At_secondStage_iff hx).mpr ⟨hq, hdest⟩
+
+/-- Let `x` be a value pool that is not active. Rule V2 holds for `x` exactly when
+`n x = 0`, `po.paymentCount x = 0`, and the change does not go to `x`. -/
+theorem ruleV2At_notActive_iff {closures : PoolClosures} {n : SpendCounts}
+    {t : InputTotals} {po : Payouts} {dest : ChangeDestination} {r : Nat} {x : Pool}
+    (hx : closures x = .notActive) :
+    RuleV2At closures n t po dest r x ↔
+      (n x = 0 ∧ po.paymentCount x = 0 ∧ changePool dest ≠ some x) := by
+  unfold RuleV2At
+  rw [hx]
+  simp only [Closure.Rule, RuleV2.usageIn_spendCount, RuleV2.usageIn_outputCount]
+  rw [po.outputCountIn_eq_zero_iff]
+
+/-! ## A transaction without a shielded change output -/
+
+/-- Without a shielded change output, rule V2 for a value pool `x` holds exactly when the
+rule of `closures x` holds for `n x` spends worth `t x` and for the payments in `x`, in
+number and in value. -/
+theorem ruleV2At_none_iff (closures : PoolClosures) (n : SpendCounts) (t : InputTotals)
+    (po : Payouts) (r : Nat) (x : Pool) :
+    RuleV2At closures n t po none r x ↔
+      (closures x).Rule
+        { spendCount := n x, spendValue := t x
+          outputCount := po.paymentCount x, outputValue := po.paymentValue x } := by
+  unfold RuleV2At RuleV2.usageIn
+  rw [po.outputValueIn_none, po.outputCountIn_none]
+
+/-- Without a shielded change output, rule V2 holds exactly when, in every value pool
+`x`, the rule of `closures x` holds for `n x` spends worth `t x` and for the payments in
+`x`, in number and in value. -/
+theorem ruleV2_none_iff_payments (closures : PoolClosures) (n : SpendCounts)
+    (t : InputTotals) (po : Payouts) (r : Nat) :
+    RuleV2 closures n t po none r ↔
+      ∀ x, (closures x).Rule
+        { spendCount := n x, spendValue := t x
+          outputCount := po.paymentCount x, outputValue := po.paymentValue x } := by
+  unfold RuleV2
+  constructor
+  · intro h x
+    exact (ruleV2At_none_iff closures n t po r x).mp (h x)
+  · intro h x
+    exact (ruleV2At_none_iff closures n t po r x).mpr (h x)
+
+/-- Without a shielded change output, rule V2 does not depend on the surplus: rule V2
+holds for the surplus `r` exactly when rule V2 holds for the surplus `r'`. -/
+theorem ruleV2_none_iff (closures : PoolClosures) (n : SpendCounts) (t : InputTotals)
+    (po : Payouts) (r r' : Nat) :
+    RuleV2 closures n t po none r ↔ RuleV2 closures n t po none r' := by
+  rw [ruleV2_none_iff_payments, ruleV2_none_iff_payments]
+
+/-! ## Rule V2 by the forms -/
+
+/-- Rule V2 by the forms, for every assignment of closure states `closures`.
+
+Hypotheses:
+
+* the balance equation `sumPools t = po.total + fee + r`;
+* for every value pool `x` in the second stage of closure, `po.paymentCount x = 0`, and
+  the change does not go to `x`;
+* for every value pool `x` that is not active, `n x = 0`, `po.paymentCount x = 0`, and
+  the change does not go to `x`;
+* for every value pool `x` in the first stage of closure that the change goes to,
+  `0 < t x`.
+
+Conclusion: rule V2 holds exactly when, for every value pool `x` in the first stage of
+closure, the condition of form 1 holds if the change does not go to `x`, and the
+inequality of forms 2 and 3 holds if the change goes to `x`. The condition of form 1 is
+`po.paymentValue x = 0 ∨ po.paymentValue x < t x`. The inequality of forms 2 and 3 is
+`sumExcept t x < po.outflowExcept fee x`.
+
+The hypotheses other than the balance equation are properties that the wallet
+guarantees independently of rule V2. A request has no payment at all, also none of the value
+zero, in a value pool in the second stage of closure. The change never goes to a value
+pool in the second stage of closure. A value pool that is not active is not a source,
+holds no payment and receives no change. The change goes to a value pool in the first
+stage of closure only if that value pool is a source value pool. `ruleV2_iff_forms`
+takes these properties as hypotheses. -/
+theorem ruleV2_iff_forms {closures : PoolClosures} {n : SpendCounts} {t : InputTotals}
+    {po : Payouts} {dest : ChangeDestination} {fee r : Nat}
+    (hbalance : sumPools t = po.total + fee + r)
+    (hsecond : ∀ x, closures x = .secondStage →
+      po.paymentCount x = 0 ∧ changePool dest ≠ some x)
+    (hinactive : ∀ x, closures x = .notActive →
+      n x = 0 ∧ po.paymentCount x = 0 ∧ changePool dest ≠ some x)
+    (hsource : ∀ x, closures x = .firstStage → changePool dest = some x → 0 < t x) :
+    RuleV2 closures n t po dest r ↔
+      ∀ x, closures x = .firstStage →
+        (changePool dest ≠ some x →
+          (po.paymentValue x = 0 ∨ po.paymentValue x < t x)) ∧
+        (changePool dest = some x → sumExcept t x < po.outflowExcept fee x) := by
+  constructor
+  · intro h x hx
+    exact ⟨fun hd => (ruleV2At_form1_iff hx hd).mp (h x),
+      fun hd => (ruleV2At_forms2and3_iff hx hd (hsource x hx hd) hbalance).mp (h x)⟩
+  · intro h x
+    cases hstate : closures x with
+    | notClosed =>
+      unfold RuleV2At
+      rw [hstate]
+      trivial
+    | firstStage =>
+      by_cases hd : changePool dest = some x
+      · exact (ruleV2At_forms2and3_iff hstate hd (hsource x hstate hd) hbalance).mpr
+          ((h x hstate).2 hd)
+      · exact (ruleV2At_form1_iff hstate hd).mpr ((h x hstate).1 hd)
+    | secondStage =>
+      exact (ruleV2At_secondStage_iff hstate).mpr (hsecond x hstate)
+    | notActive =>
+      exact (ruleV2At_notActive_iff hstate).mpr (hinactive x hstate)
+
+/-! ## Rule V2 and change outputs worth less than the surplus -/
+
+/-- Let rule V2 hold for the surplus `r`. Let `outputs` give, for each value pool, a
+value that is at most `po.outputValueIn dest r x`. Then, for each value pool `x`, the
+rule of `closures x` holds for `RuleV2.usageIn n t po dest r x` with the value of the
+outputs replaced by `outputs x`. -/
+theorem rule_of_ruleV2_of_outputValue_le {closures : PoolClosures} {n : SpendCounts}
+    {t : InputTotals} {po : Payouts} {dest : ChangeDestination} {r : Nat}
+    (h : RuleV2 closures n t po dest r) (outputs : Pool → Nat)
+    (hle : ∀ x, outputs x ≤ po.outputValueIn dest r x) (x : Pool) :
+    (closures x).Rule { RuleV2.usageIn n t po dest r x with outputValue := outputs x } :=
+  Closure.rule_of_outputValue_le (h x) (hle x)
+
+/-- Let rule V2 hold for the surplus `r`, and let `c` be at most `r`. Then rule V2 holds
+when the shielded change outputs together are worth `c`. The numbers of outputs are the
+same for `c` as for `r`. -/
+theorem ruleV2_of_change_le {closures : PoolClosures} {n : SpendCounts} {t : InputTotals}
+    {po : Payouts} {dest : ChangeDestination} {c r : Nat}
+    (h : RuleV2 closures n t po dest r) (hcr : c ≤ r) : RuleV2 closures n t po dest c :=
+  fun x => Closure.rule_of_outputValue_le (h x) (po.outputValueIn_le_of_change_le dest hcr x)
+
+/-! ## Rule V2 under a stricter assignment -/
+
+/-- Rule V2 under an assignment implies rule V2 under every less strict assignment. Let
+every value pool be at least as strict under the assignment `strict` as under the
+assignment `lax`. If rule V2 holds for a transaction under `strict`, then rule V2 holds
+for the same transaction under `lax`. -/
+theorem ruleV2_of_le {lax strict : PoolClosures} {n : SpendCounts} {t : InputTotals}
+    {po : Payouts} {dest : ChangeDestination} {r : Nat}
+    (hle : lax ≤ strict) (h : RuleV2 strict n t po dest r) : RuleV2 lax n t po dest r :=
+  fun x => Closure.rule_of_le (hle x) (RuleV2.usageIn_consistent n t po dest r x) (h x)
+
+/-- If rule V2 holds for a transaction under the pointwise stricter of the assignments
+`a` and `b`, then rule V2 holds for the same transaction under `a` and under `b`. -/
+theorem ruleV2_of_stricter {a b : PoolClosures} {n : SpendCounts} {t : InputTotals}
+    {po : Payouts} {dest : ChangeDestination} {r : Nat}
+    (h : RuleV2 (PoolClosures.stricter a b) n t po dest r) :
+    RuleV2 a n t po dest r ∧ RuleV2 b n t po dest r :=
+  ⟨ruleV2_of_le (PoolClosures.le_stricter_left a b) h,
+    ruleV2_of_le (PoolClosures.le_stricter_right a b) h⟩
+
+/-! ## A value pool in the first stage of closure with no payments -/
+
+/-- Let `x` be a value pool in the first stage of closure with `po.paymentValue x = 0`,
+and let the change not go to `x`. Then rule V2 holds for `x`. -/
+theorem ruleV2At_form1_of_paymentValue_eq_zero {closures : PoolClosures}
+    {n : SpendCounts} {t : InputTotals} {po : Payouts} {dest : ChangeDestination}
+    {r : Nat} {x : Pool}
+    (hx : closures x = .firstStage) (hdest : changePool dest ≠ some x)
+    (hq : po.paymentValue x = 0) : RuleV2At closures n t po dest r x :=
+  (ruleV2At_form1_iff hx hdest).mpr (Or.inl hq)
+
+/-- Let `x` be a value pool in the first stage of closure with `po.paymentValue x = 0`
+and `0 < t x`, let `sumExcept t x = 0`, and let the change go to `x`. Let the balance
+equation `sumPools t = po.total + fee + r` hold. Then rule V2 holds for `x` exactly when
+`0 < po.total + fee`. -/
+theorem ruleV2At_form2_of_paymentValue_eq_zero_iff {closures : PoolClosures}
+    {n : SpendCounts} {t : InputTotals} {po : Payouts} {dest : ChangeDestination}
+    {fee r : Nat} {x : Pool}
+    (hx : closures x = .firstStage) (hdest : changePool dest = some x) (hsource : 0 < t x)
+    (honly : sumExcept t x = 0) (hbalance : sumPools t = po.total + fee + r)
+    (hq : po.paymentValue x = 0) :
+    RuleV2At closures n t po dest r x ↔ 0 < po.total + fee := by
+  rw [ruleV2At_form2_iff hx hdest hsource honly hbalance,
+    Payouts.outflowExcept_of_paymentValue_eq_zero hq]
+
+end InputSelection
