@@ -24,6 +24,7 @@ import InputSelection.BundleLayout
 import InputSelection.BundleGrowth
 import InputSelection.Layout
 import InputSelection.LayoutSpend
+import InputSelection.PaddingFacts
 import InputSelection.Limits
 import InputSelection.FeeRule
 import InputSelection.ModeFee

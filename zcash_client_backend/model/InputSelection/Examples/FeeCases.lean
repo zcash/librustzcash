@@ -163,8 +163,8 @@ marginal fee times its total logical actions. -/
 example (counts : SpendCounts) :
     nu8Layout.modeFeeUnder (.standard 1_000) nu8Context ironwoodOne counts =
       1_000 * (nu8Layout.layout nu8Context ironwoodOne counts).totalLogicalActions :=
-  LayoutContext.modeFeeUnder_zip317_of_graceActions_le (by decide) (by decide) nu8Layout
-    .one counts
+  LayoutContext.modeFeeUnder_zip317_of_graceActions_le (lctx := nu8Layout) (y := .ironwood)
+    (fun _ => Nat.le_refl _) (fun _ => Nat.le_refl _) (by decide) .one counts
 
 /-- A fixed rule with the fee 7,000: one more spend never changes the mode fee, also the
 first Sapling spend. -/

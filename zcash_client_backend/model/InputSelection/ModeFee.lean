@@ -18,8 +18,8 @@ The module holds the laws of the mode fee:
   counts and a fixed value pool of the change;
 * one more spend costs at most the floor, in a value pool that is already a source.
 
-It also holds the mode fee with the grace actions and the padding, and under the fixed
-rule.
+It also holds the mode fee with the grace actions and the padding, the mode fee with the
+first spend of an empty bundle for every padding, and the mode fee under the fixed rule.
 
 The total logical actions of a transaction are its shielded logical actions plus its
 logical actions outside the shielded bundles (`TransactionLayout.totalLogicalActions`).
@@ -191,13 +191,24 @@ theorem modeFeeUnder_addOne_le_of_pos {counts : SpendCounts} {x : Pool} (hpos : 
       lctx.modeFeeUnder rule ctx m counts + rule.floor :=
   modeFeeUnder_addOne_le (by omega) lctx rule
 
-/-- With one more spend in any value pool, also the first spend of an empty bundle, the
-mode fee is at most the mode fee before plus `defaultPaddingMinimum` times the floor. -/
-theorem modeFeeUnder_addOne_le_padding (lctx : LayoutContext) (rule : FeeRule)
+/-- With one more spend in the value pool `x`, also the first spend of an empty bundle, the
+mode fee is at most the mode fee before plus `max 1 (lctx.firstSpendActions ctx x)` times the
+floor. The bound holds for every padding. -/
+theorem modeFeeUnder_addOne_le_firstSpend (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
     lctx.modeFeeUnder rule ctx m (counts.addOne x) ≤
+      lctx.modeFeeUnder rule ctx m counts + max 1 (lctx.firstSpendActions ctx x) * rule.floor :=
+  rule.fee_le_add_floor (totalLogicalActions_layout_addOne_le_firstSpend lctx ctx m counts x)
+
+/-- With one more spend in the value pool `x`, also the first spend of an empty bundle, the
+mode fee is at most the mode fee before plus `defaultPaddingMinimum` times the floor, when the
+first spend of the bundle of `x` adds at most `defaultPaddingMinimum` logical actions. -/
+theorem modeFeeUnder_addOne_le_padding {lctx : LayoutContext} {ctx : RuleContext} {x : Pool}
+    (hfirst : lctx.firstSpendActions ctx x ≤ defaultPaddingMinimum)
+    (rule : FeeRule) (m : ChangeMode) (counts : SpendCounts) :
+    lctx.modeFeeUnder rule ctx m (counts.addOne x) ≤
       lctx.modeFeeUnder rule ctx m counts + defaultPaddingMinimum * rule.floor :=
-  rule.fee_le_add_floor (totalLogicalActions_layout_addOne_le_padding lctx ctx m counts x)
+  rule.fee_le_add_floor (totalLogicalActions_layout_addOne_le_padding hfirst m counts)
 
 /-- The checked mode fee and one more spend. Let the value pool `x` be a source
 (`0 < counts x`). If the checked mode fee for `counts.addOne x` is `none`, then the mode
@@ -223,19 +234,31 @@ theorem modeFeeUnder?_addOne_isSome {lctx : LayoutContext} {rule : FeeRule}
 
 /-! ## The grace actions and the padding -/
 
-/-- With at most `defaultPaddingMinimum` grace actions, the grace actions do not change
-the mode fee of shielded change outside the second stage of closure. Let the rule be the
-ZIP 317 rule with the marginal fee `marginalFee` and the grace actions `graceActions`, with
-`graceActions ≤ defaultPaddingMinimum`. Let the value pool `y` not be in the second stage
-of closure. Then, for the change outputs `outputs` in `y`, the mode fee is `marginalFee`
-times the total logical actions of the transaction. -/
+/-- With at most as many grace actions as the least logical actions of the bundle of the change, the
+mode fee of shielded change outside the second stage of closure is the marginal fee times the total
+logical actions. Let the rule be the ZIP 317 rule with the marginal fee `marginalFee` and the grace
+actions `graceActions`. Let `graceActions ≤ max 1 (lctx.padding y).minimum` when a builder takes a
+padding argument for the style of the bundle of `y`, and `graceActions ≤ defaultPaddingMinimum`
+otherwise. Let the value pool `y` not be in the second stage of closure. Then, for the change
+outputs `outputs` in `y`, the mode fee is `marginalFee` times the total logical actions of the
+transaction. -/
 theorem modeFeeUnder_zip317_of_graceActions_le {marginalFee graceActions : Nat}
-    {ctx : RuleContext} {y : Pool} (hgrace : graceActions ≤ defaultPaddingMinimum)
-    (hclosure : ctx.closures y ≠ .secondStage) (lctx : LayoutContext)
-    (outputs : ChangeOutputs) (counts : SpendCounts) :
+    {ctx : RuleContext} {lctx : LayoutContext} {y : Pool}
+    (hgrace : (lctx.style y).takesPadding = true →
+      graceActions ≤ max 1 (lctx.padding y).minimum)
+    (hgraceDefault : (lctx.style y).takesPadding = false → graceActions ≤ defaultPaddingMinimum)
+    (hclosure : ctx.closures y ≠ .secondStage) (outputs : ChangeOutputs) (counts : SpendCounts) :
     lctx.modeFeeUnder (.zip317 marginalFee graceActions) ctx (.shielded y outputs) counts =
       marginalFee * (lctx.layout ctx (.shielded y outputs) counts).totalLogicalActions := by
   have hpad := padding_le_logicalActions_layout hclosure lctx outputs counts
+  have hle : graceActions ≤ max 1 ((lctx.style y).paddingMinimum (lctx.padding y)) := by
+    cases htakes : (lctx.style y).takesPadding
+    · have hg := hgraceDefault htakes
+      have hm := BundleStyle.paddingMinimum_of_not_takesPadding htakes (lctx.padding y)
+      omega
+    · have hg := hgrace htakes
+      have hm := BundleStyle.paddingMinimum_of_takesPadding htakes (lctx.padding y)
+      omega
   have htotal : graceActions ≤
       (lctx.layout ctx (.shielded y outputs) counts).totalLogicalActions := by
     unfold TransactionLayout.totalLogicalActions

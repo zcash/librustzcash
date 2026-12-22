@@ -208,12 +208,12 @@ def walletSpendSize : Pool → Nat
   | .orchard => 3_156
   | .ironwood => 3_156
 
-/-- The layout context with the styles `style`, the bytes for each spend
-`walletSpendSize`, the partial estimate `partialEstimate`, and no logical action outside
-the shielded bundles. -/
+/-- The layout context with the styles `style`, the default padding for every value pool, the
+bytes for each spend `walletSpendSize`, the partial estimate `partialEstimate`, and no logical
+action outside the shielded bundles. -/
 def partialContext (style : Pool → BundleStyle) : LayoutContext :=
-  { style := style, spendSize := walletSpendSize, sizeEstimate := partialEstimate,
-    transparentActions := 0 }
+  { style := style, padding := fun _ => BundlePadding.default, spendSize := walletSpendSize,
+    sizeEstimate := partialEstimate, transparentActions := 0 }
 
 /-! ### The properties of the partial size estimate -/
 
@@ -261,21 +261,25 @@ theorem partialContext_validEstimate (style : Pool → BundleStyle) :
   coversSpends := by
     intro closures spends outputs x
     change spends x * walletSpendSize x ≤
-      partialEstimate (TransactionLayout.ofCounts style closures spends outputs 0)
+      partialEstimate
+        (TransactionLayout.ofCounts style closures (partialContext style).padding spends outputs 0)
     unfold partialEstimate
     cases x
     · have hsap := spends_mul_le_spendBytes
-        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .sapling)
+        ((TransactionLayout.ofCounts style closures (partialContext style).padding spends
+          outputs 0).shielded .sapling)
       rw [TransactionLayout.spends_ofCounts] at hsap
       rw [show walletSpendSize .sapling = 384 from rfl]
       omega
     · have horc := spends_le_estimatedActions
-        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .orchard)
+        ((TransactionLayout.ofCounts style closures (partialContext style).padding spends
+          outputs 0).shielded .orchard)
       rw [TransactionLayout.spends_ofCounts] at horc
       rw [show walletSpendSize .orchard = 3_156 from rfl]
       omega
     · have hiro := spends_le_estimatedActions
-        ((TransactionLayout.ofCounts style closures spends outputs 0).shielded .ironwood)
+        ((TransactionLayout.ofCounts style closures (partialContext style).padding spends
+          outputs 0).shielded .ironwood)
       rw [TransactionLayout.spends_ofCounts] at hiro
       rw [show walletSpendSize .ironwood = 3_156 from rfl]
       omega

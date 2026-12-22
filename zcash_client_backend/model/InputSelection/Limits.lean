@@ -52,9 +52,9 @@ value pool is then 0. So positivity is a separate property.
 
 The cap of a value pool is an upper bound on the spend count of that value pool in every
 layout within the limits (`Limits.counts_le_cap`). The wallet passes the cap to its
-storage as the greatest length of a list of notes. The cap does not depend on the outputs
-or on the other bundles. A layout whose spend counts are at most the caps can still
-break a limit.
+storage as the greatest length of a list of notes. The cap does not depend on the outputs,
+on the other bundles, or on the paddings of the layout context (`Limits.cap_withPadding`). A
+layout whose spend counts are at most the caps can still break a limit.
 
 ## The numbers with a limit do not fall when the counts grow
 
@@ -86,29 +86,31 @@ estimate of `lctx` satisfy `EstimateMonotone`. For all closure states `closures`
 all spends and real outputs with `spends x ≤ spends' x` and `outputs x ≤ outputs' x` in
 every value pool `x`, the size estimate of the layout with `spends` and `outputs` is at
 most the size estimate of the layout with `spends'` and `outputs'`. Both layouts have the
-styles of `lctx` and the logical actions `lctx.transparentActions` outside the shielded
-bundles. -/
+styles and the paddings of `lctx` and the logical actions `lctx.transparentActions` outside
+the shielded bundles. -/
 theorem EstimateMonotone.ofCounts {lctx : LayoutContext} (hmono : lctx.EstimateMonotone)
     (closures : PoolClosures) {spends spends' outputs outputs' : Pool → Nat}
     (hs : ∀ x, spends x ≤ spends' x) (ho : ∀ x, outputs x ≤ outputs' x) :
     lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures spends outputs
+        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs
           lctx.transparentActions) ≤
       lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures spends' outputs'
+        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends' outputs'
           lctx.transparentActions) :=
-  hmono _ _ (TransactionLayout.numbersLe_ofCounts lctx.style closures hs ho (Nat.le_refl _))
+  hmono _ _ (TransactionLayout.numbersLe_ofCounts lctx.style closures lctx.padding hs ho
+    (Nat.le_refl _))
 
 /-- The size estimate of `lctx` has at least `lctx.spendSize x` bytes for each spend from
 the value pool `x`. For all closure states `closures`, spends `spends`, real outputs
 `outputs` and value pools `x`, `spends x * lctx.spendSize x` is at most the size estimate
-of the layout with `spends` and `outputs`. The layout has the styles of `lctx` and the
-logical actions `lctx.transparentActions` outside the shielded bundles. -/
+of the layout with `spends` and `outputs`. The layout has the styles and the paddings of `lctx`
+and the logical actions `lctx.transparentActions` outside the shielded bundles. -/
 def EstimateCoversSpends (lctx : LayoutContext) : Prop :=
   ∀ (closures : PoolClosures) (spends outputs : Pool → Nat) (x : Pool),
     spends x * lctx.spendSize x ≤
       lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures spends outputs lctx.transparentActions)
+        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs
+          lctx.transparentActions)
 
 /-- The properties of the size estimate of `lctx` that the theorems about the limits have
 as hypotheses: the estimate does not fall when the numbers of a layout grow
@@ -433,6 +435,14 @@ def cap (limits : Limits) (lctx : LayoutContext) (closures : PoolClosures) (x : 
     Nat :=
   min (limits.bundleCap lctx closures x) (limits.sizeCap lctx x)
 
+/-- The cap does not depend on the paddings of the layout context. For every padding
+`padding` of each value pool, the cap of `x` with the layout context
+`{ lctx with padding := padding }` equals the cap of `x` with `lctx`. -/
+theorem cap_withPadding (limits : Limits) (lctx : LayoutContext) (padding : Pool → BundlePadding)
+    (closures : PoolClosures) (x : Pool) :
+    limits.cap { lctx with padding := padding } closures x = limits.cap lctx closures x :=
+  rfl
+
 /-- If the bundle of the value pool `x` respects its limit, then the spend count of `x`
 is at most `limits.bundleCap lctx ctx.closures x`. -/
 theorem counts_le_bundleCap {limits : Limits} {lctx : LayoutContext} {ctx : RuleContext}
@@ -443,12 +453,12 @@ theorem counts_le_bundleCap {limits : Limits} {lctx : LayoutContext} {ctx : Rule
   unfold bundleCap
   by_cases hpads : (lctx.style x).padsOutputs (ctx.closures x) = true
   · rw [ite_eq_left hpads]
-    have hle := BundleLayout.spends_le_zip218Count_sub_ofCounts hpads (counts x)
-      (ctx.payouts.outputCountIn m.destination x)
+    have hle := BundleLayout.spends_le_zip218Count_sub_ofCounts hpads (lctx.padding x)
+      (counts x) (ctx.payouts.outputCountIn m.destination x)
     omega
   · rw [ite_eq_right hpads]
     have hle := BundleLayout.spends_le_zip218Count_ofCounts (lctx.style x) (ctx.closures x)
-      (counts x) (ctx.payouts.outputCountIn m.destination x)
+      (lctx.padding x) (counts x) (ctx.payouts.outputCountIn m.destination x)
     omega
 
 /-- If the size estimate respects the size bound, then the spend count of the value pool
