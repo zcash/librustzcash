@@ -50,6 +50,7 @@ use zcash_primitives::transaction::{
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
     consensus::{BlockHeight, NetworkType, NetworkUpgrade},
+    local_consensus::{LocalNetwork, testing::one_upgrade_per_height},
     memo::{Memo, MemoBytes},
     value::Zatoshis,
 };
@@ -2819,36 +2820,13 @@ fn wallet_can_set_sapling_witness_after_signing() {
 /// A regtest network on which NU6.2 is the most recent network upgrade, for exercising
 /// pre-Ironwood (V5 transaction) flows independently of the mainnet NU6.3 activation
 /// height.
-fn pre_nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    zcash_protocol::local_consensus::LocalNetwork::new(&[
-        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-    ])
-    .expect("the activation heights are in activation order")
+fn pre_nu6_3_test_network() -> LocalNetwork {
+    one_upgrade_per_height(NetworkUpgrade::Nu6_2)
 }
 
 /// A regtest network with NU6.3 activated, for exercising the Ironwood pool.
-fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-    zcash_protocol::local_consensus::LocalNetwork::new(&[
-        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-        (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
-    ])
-    .expect("the activation heights are in activation order")
+fn nu6_3_test_network() -> LocalNetwork {
+    one_upgrade_per_height(NetworkUpgrade::Nu6_3)
 }
 
 /// A regtest network with NU7 activated at height 11 and NU8 at height 12,
