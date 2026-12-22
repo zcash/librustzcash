@@ -665,6 +665,7 @@ fn recompute_dependent_fees(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeSet;
+    use zcash_client_backend::data_api::testing::ironwood_active_network;
 
     use ::transparent::{
         address::{Script, TransparentAddress},
@@ -1395,10 +1396,7 @@ pub(crate) mod tests {
     #[test]
     #[cfg(feature = "orchard")]
     fn ironwood_address_discovery_recognizes_stored_involvement() {
-        let activation = BlockHeight::from(100_000);
-        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order");
+        let network = ironwood_active_network();
         check_address_discovery(network, |st, ufvk, index| {
             let (height, _, _) = st.generate_next_block(
                 &zcash_client_backend::data_api::testing::IronwoodFvk(
@@ -3997,10 +3995,7 @@ pub(crate) mod tests {
     #[test]
     #[cfg(feature = "orchard")]
     fn shielding_transfer_is_attributed_in_the_ironwood_pool() {
-        let activation = BlockHeight::from_u32(100_000);
-        let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order");
+        let ironwood_active_network = ironwood_active_network();
 
         let mut st = TestBuilder::new()
             .with_network(ironwood_active_network)

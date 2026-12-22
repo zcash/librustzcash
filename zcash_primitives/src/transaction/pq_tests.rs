@@ -14,7 +14,6 @@ use transparent::{
 };
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters as _, TEST_NETWORK},
-    local_consensus::LocalNetwork,
     value::{BalanceError, MAX_MONEY, Zatoshis, testing::arb_zatoshis},
 };
 use zcash_script::script;
@@ -76,11 +75,7 @@ fn pq_coinbase_outputs_are_counted_and_activation_is_contextual() {
         decoded.check_v7_consensus_rules(),
         Err(super::V7ConsensusError::CoinbaseTransparentInputs { .. })
     ));
-    let network = LocalNetwork::new(&[
-        (NetworkUpgrade::Nu7, BlockHeight::from_u32(1)),
-        (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
-    ])
-    .expect("the activation heights are in activation order");
+    let network = crate::transaction::nu7_at_1_nu8_at_100_network();
     assert!(
         bytes
             .validate_v7_at(&network, BlockHeight::from_u32(99))

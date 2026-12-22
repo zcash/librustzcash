@@ -1487,7 +1487,6 @@ pub(crate) fn consume_v7_sighash_v0_info<R: Read>(
 
 #[cfg(test)]
 mod tests {
-    use zcash_protocol::consensus::NetworkUpgrade;
 
     use super::*;
 
@@ -1532,11 +1531,7 @@ mod tests {
 
     #[test]
     fn registered_bundle_availability_uses_network_height() {
-        let params = zcash_protocol::local_consensus::LocalNetwork::new(&[
-            (NetworkUpgrade::Nu7, BlockHeight::from_u32(1)),
-            (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
-        ])
-        .expect("the activation heights are in activation order");
+        let params = crate::transaction::nu7_at_1_nu8_at_100_network();
         for bundle_type in [
             BundleType::TRANSPARENT,
             BundleType::COINBASE,

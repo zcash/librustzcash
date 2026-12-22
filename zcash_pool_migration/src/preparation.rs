@@ -651,16 +651,14 @@ pub(crate) mod tests {
     #![allow(deprecated)]
 
     use super::*;
+    use zcash_protocol::local_consensus::testing::one_per_height_through_nu6_3;
 
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
     use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 
     use crate::denomination::MIGRATION_MAX_PREPARED_NOTES_PER_RUN;
-    use crate::engine::{
-        plan_migration_with,
-        tests::{MockBackend, test_net},
-    };
+    use crate::engine::{plan_migration_with, tests::MockBackend};
     use crate::signing_rounds::SigningRoundBudget;
     use crate::testing::{MIGRATION_SCENARIOS, PREPARATION_VECTORS, preparation_fee_per_tx};
 
@@ -690,7 +688,7 @@ pub(crate) mod tests {
             let plan = plan_migration_with(
                 portfolio,
                 MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
-                &test_net(),
+                &one_per_height_through_nu6_3(),
                 &backend,
                 &mut rng,
             )

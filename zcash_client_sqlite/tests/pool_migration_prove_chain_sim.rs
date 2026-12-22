@@ -31,6 +31,7 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use zcash_client_backend::data_api::testing::ironwood_active_network;
 
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use rand_chacha::ChaCha8Rng;
@@ -58,7 +59,7 @@ use zcash_keys::keys::UnifiedSpendingKey;
 
 use zcash_primitives::block::BlockHash;
 use zcash_primitives::transaction::Transaction;
-use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::testing::zats;
 use zcash_protocol::value::{COIN, ZatBalance, Zatoshis};
@@ -88,20 +89,9 @@ const ADVANCE: AdvanceConfig = AdvanceConfig::new(
 /// schedule spreads a migration's broadcasts over a few hundred blocks at the ZIP 318 grid.
 const MAX_WAITING_BLOCKS: u32 = 5_000;
 
-/// Every network upgrade (through NU6.3, which activates the Ironwood pool) is active from this
-/// height, so a migration built at or above it is post-NU6.3 and its transfers cross into Ironwood.
-const ACTIVATION: u32 = 100_000;
 /// Empty blocks scanned after a note is received so its commitment-tree shard completes and an
 /// anchor at that height is available.
 const SHARD_COMPLETION_BLOCKS: usize = 5;
-
-/// A network with every upgrade through NU6.3 active at [`ACTIVATION`].
-fn nu63_network() -> LocalNetwork {
-    let h = BlockHeight::from_u32(ACTIVATION);
-    TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, h)
-        .expect("the activation heights are in activation order")
-}
 
 /// The store the [`WalletMigration`] adapter is handed for PLANNING and COMMITTING, holding one
 /// migration state in memory.
@@ -271,7 +261,7 @@ impl Run {
     /// Phase 1 (setup): builds an NU6.3 wallet, funds the account with the scenario's source Orchard
     /// notes (one per block), and completes their shards so an anchor is available at the tip.
     fn setup(scenario: &Scenario) -> Self {
-        let network = nu63_network();
+        let network = ironwood_active_network();
 
         let mut st = TestBuilder::new()
             .with_network(network)
@@ -1571,7 +1561,7 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
 
     // A short grid, so a migration reaches anchor viability without waiting out 144-block buckets.
     let retention = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
-    let network = nu63_network();
+    let network = ironwood_active_network();
 
     let mut st = TestBuilder::new()
         .with_network(network)

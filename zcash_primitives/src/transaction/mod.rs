@@ -26,6 +26,19 @@ pub mod tests;
 #[cfg(test)]
 mod pq_tests;
 
+/// The regtest network on which every upgrade through NU7 activates at height 1, and NU8 at
+/// height 100.
+#[cfg(test)]
+pub(crate) fn nu7_at_1_nu8_at_100_network() -> zcash_protocol::local_consensus::LocalNetwork {
+    use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+
+    zcash_protocol::local_consensus::LocalNetwork::new(&[
+        (NetworkUpgrade::Nu7, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
+    ])
+    .expect("the activation heights are in activation order")
+}
+
 #[cfg(test)]
 mod zip248_pq_vectors;
 

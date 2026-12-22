@@ -20,9 +20,10 @@ use zcash_protocol::{
 
 use super::{
     BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, Error, PcztParts,
-    tests::{nu6_3_test_network, nu8_test_network, orchard_note_with_version},
+    tests::{nu7_and_nu8_at_11_network, orchard_note_with_version},
 };
 use crate::transaction::{TxVersion, V7ConsensusError, fees::fixed};
+use zcash_protocol::local_consensus::testing::one_per_height_through_nu6_3;
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -37,14 +38,14 @@ fn fee_rule() -> fixed::FeeRule {
     fixed::FeeRule::non_standard(Zatoshis::ZERO)
 }
 
-/// A network on which NU7 activates at the NU8 activation height of [`nu8_test_network`], and
+/// A network on which NU7 activates at the NU8 activation height of [`nu7_and_nu8_at_11_network`], and
 /// NU8 activates [`ZIP212_GRACE_PERIOD`] blocks later, together with its NU8 activation height.
 fn network() -> (LocalNetwork, BlockHeight) {
-    let nu7 = nu8_test_network()
+    let nu7 = nu7_and_nu8_at_11_network()
         .activation_height(NetworkUpgrade::Nu8)
         .expect("the NU8 test network activates NU8");
     let nu8 = nu7 + ZIP212_GRACE_PERIOD;
-    let params = nu6_3_test_network()
+    let params = one_per_height_through_nu6_3()
         .activating_through(NetworkUpgrade::Nu7, nu7)
         .and_then(|network| network.activating_through(NetworkUpgrade::Nu8, nu8))
         .expect("the activation heights are in activation order");

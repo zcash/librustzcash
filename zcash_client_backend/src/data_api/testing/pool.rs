@@ -1,3 +1,4 @@
+use crate::data_api::testing::ironwood_active_network;
 use std::{
     cmp::Eq,
     collections::HashSet,
@@ -5273,17 +5274,6 @@ const SHIELD_TO_POOL_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(50_000);
 #[cfg(feature = "transparent-inputs")]
 const SHIELD_TO_POOL_LOCK_BLOCKS: u32 = 10;
 
-/// The test network with NU6.3 (Ironwood) active from the Sapling activation height.
-#[cfg(feature = "transparent-inputs")]
-fn ironwood_active_network() -> LocalNetwork {
-    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activation_height(NetworkUpgrade::Sapling)
-        .expect("the default test network activates Sapling");
-    TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order")
-}
-
 /// Builds a wallet on `network` whose account holds one mined shielded note of
 /// [`SHIELD_TO_POOL_NOTE_VALUE`] in `T`'s pool and one transparent UTXO of
 /// [`SHIELD_TO_POOL_UTXO_VALUE`] at its default transparent address, as the output
@@ -8646,9 +8636,7 @@ pub fn anchor_checkpoints_retained_across_deep_scan<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -8787,9 +8775,7 @@ pub fn empty_boundary_blocks_are_checkpointed_and_retained<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -9011,9 +8997,7 @@ pub fn retained_boundaries_below_window_are_usable_anchors<
     // A network on which NU6.3 (Ironwood) is active from the Sapling activation height, so anchor
     // retention is live with its floor at the account birthday.
     let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -13626,12 +13610,7 @@ pub fn shielding_coinbase_to_orchard_receiver_delivers_via_ironwood<Dsf>(
     <<Dsf as DataStoreFactory>::DataStore as WalletWrite>::UtxoRef: std::fmt::Debug,
 {
     // A network on which Ironwood (NU6.3) is active from the Sapling activation height.
-    let ironwood_active_network = {
-        let activation = BlockHeight::from_u32(100_000);
-        TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order")
-    };
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -13767,12 +13746,7 @@ pub fn propose_v5_payment_to_orchard_receiver_is_rejected<Dsf>(
     Dsf: DataStoreFactory,
 {
     // A network on which Ironwood (NU6.3) is active from the Sapling activation height.
-    let ironwood_active_network = {
-        let activation = BlockHeight::from_u32(100_000);
-        TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order")
-    };
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -13834,12 +13808,7 @@ where
     <Dsf as DataStoreFactory>::AccountId: serde::Serialize + serde::de::DeserializeOwned,
 {
     // A network on which NU6.3 — the version 6 transaction format — is active from height 100_000.
-    let ironwood_active_network = {
-        let activation = BlockHeight::from_u32(100_000);
-        TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order")
-    };
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14348,12 +14317,7 @@ pub fn orchard_to_ironwood_payment_reports_net_value_delta<Dsf>(
     Dsf: DataStoreFactory,
 {
     // A network on which NU6.3, the version 6 transaction format, is active from height 100_000.
-    let ironwood_active_network = {
-        let activation = BlockHeight::from_u32(100_000);
-        TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order")
-    };
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14488,12 +14452,7 @@ pub fn orchard_to_ironwood_self_migration_reports_fee_only_delta<Dsf>(
     Dsf: DataStoreFactory,
 {
     // A network on which NU6.3, the version 6 transaction format, is active from height 100_000.
-    let ironwood_active_network = {
-        let activation = BlockHeight::from_u32(100_000);
-        TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, activation)
-            .expect("the activation heights are in activation order")
-    };
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14703,10 +14662,7 @@ pub fn canonical_crossing_is_bucketed_and_unpadded<Dsf: DataStoreFactory>(
 ) {
     // A short grid, so the test need not mine 144 blocks to cross a boundary.
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
-    let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -14924,10 +14880,7 @@ pub fn canonical_crossing_builds_at_empty_boundary_block<Dsf: DataStoreFactory>(
 ) {
     // A short grid, so the test need not mine 144 blocks to cross a boundary.
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
-    let activation = BlockHeight::from_u32(100_000);
-    let ironwood_active_network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let ironwood_active_network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -15046,10 +14999,7 @@ pub fn multi_note_crossing_is_not_bucketed<Dsf: DataStoreFactory>(
     cache: impl TestCache,
 ) {
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
-    let activation = BlockHeight::from_u32(100_000);
-    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -15147,10 +15097,7 @@ pub fn canonical_crossing_prefers_single_note<Dsf: DataStoreFactory>(
     cache: impl TestCache,
 ) {
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
-    let activation = BlockHeight::from_u32(100_000);
-    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -15272,10 +15219,7 @@ pub fn canonical_crossing_abandoned_without_anchor_checkpoint<Dsf, TC>(
     TC: TestCache,
 {
     let interval = AnchorRetentionInterval::custom(NonZeroU32::new(12).expect("nonzero"));
-    let activation = BlockHeight::from_u32(100_000);
-    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()
@@ -15393,10 +15337,7 @@ pub fn self_migration_keeps_spending_orchard<Dsf: DataStoreFactory>(
     cache: impl TestCache,
 ) {
     let interval = AnchorBucketInterval::custom(NonZeroU32::new(12).expect("nonzero"));
-    let activation = BlockHeight::from_u32(100_000);
-    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order");
+    let network = ironwood_active_network();
 
     let mut st = TestDsl::from(
         TestBuilder::new()

@@ -123,6 +123,8 @@ pub(crate) mod tests {
         convert::Infallible,
         num::NonZeroU8,
     };
+    use zcash_client_backend::data_api::testing::ironwood_active_network;
+    use zcash_client_backend::data_api::testing::nu8_after_sapling_network;
 
     use ::transparent::{
         address::{Script, TransparentAddress},
@@ -1400,7 +1402,7 @@ pub(crate) mod tests {
     #[cfg(feature = "transparent-key-import")]
     fn zip48_gather_preserves_legacy_size_and_applies_v7_overhead() {
         let fvk = testnet_2_of_3_fvk();
-        let (st, account) = funded_zip48_account_on(&fvk, nu8_network());
+        let (st, account) = funded_zip48_account_on(&fvk, nu8_after_sapling_network());
         let target_height = TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1);
         let outputs = st
             .wallet()
@@ -1450,7 +1452,7 @@ pub(crate) mod tests {
         let funded_inputs = usize::try_from(SPENT_INPUTS).unwrap() + 1;
 
         let fvk = testnet_2_of_3_fvk();
-        let (mut st, account) = funded_zip48_account_on(&fvk, nu8_network());
+        let (mut st, account) = funded_zip48_account_on(&fvk, nu8_after_sapling_network());
         let address = fvk.derive_address(zip32::Scope::External, child_index(0));
         for n in FUNDING_OUTPOINTS.len()..funded_inputs {
             receive(
@@ -2526,12 +2528,7 @@ pub(crate) mod tests {
     #[cfg(feature = "pczt-tests")]
     fn zip48_signature_status_and_txid_on_v6_transactions() {
         // A network on which NU6.3, and so the v6 transaction format, is active from NU5.
-        let nu5 = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activation_height(NetworkUpgrade::Nu5)
-            .expect("the default test network activates NU5");
-        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, nu5)
-            .expect("the activation heights are in activation order");
+        let network = ironwood_active_network();
         let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
         let (mut st, account) = funded_zip48_account_on(&fvk, network);
         let request = transparent_and_shielded_request(&st);
@@ -2753,28 +2750,11 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(any(feature = "pczt-tests", feature = "transparent-key-import"))]
-    fn nu8_network() -> LocalNetwork {
-        let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
-        let overwinter = default_network
-            .activation_height(NetworkUpgrade::Overwinter)
-            .expect("the default test network activates Overwinter");
-        let sapling = default_network
-            .activation_height(NetworkUpgrade::Sapling)
-            .expect("the default test network activates Sapling");
-        LocalNetwork::new(&[
-            (NetworkUpgrade::Overwinter, overwinter),
-            (NetworkUpgrade::Sapling, sapling),
-            (NetworkUpgrade::Nu8, sapling + 1),
-        ])
-        .expect("the activation heights are in activation order")
-    }
-
     #[test]
     #[cfg(feature = "pczt-tests")]
     fn pq_pczt_reserves_zip48_transparent_change() {
         let fvk = testnet_2_of_3_fvk();
-        let (mut st, account) = funded_zip48_account_on(&fvk, nu8_network());
+        let (mut st, account) = funded_zip48_account_on(&fvk, nu8_after_sapling_network());
         let recipient = EncodedUa::try_from_items(
             Revision::R2,
             vec![Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
@@ -2842,7 +2822,7 @@ pub(crate) mod tests {
     #[cfg(feature = "pczt-tests")]
     fn zip48_cosigner_derivations_reject_pq_outputs() {
         let (keys, fvk) = signing_multisig(THRESHOLD, &COSIGNER_SEEDS);
-        let (st, account) = funded_zip48_account_on(&fvk, nu8_network());
+        let (st, account) = funded_zip48_account_on(&fvk, nu8_after_sapling_network());
         let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5a; 32]);
         let output = PqOutput::parse(
             u64::from(TRANSPARENT_PAYMENT_VALUE),
@@ -2879,7 +2859,8 @@ pub(crate) mod tests {
     #[test]
     #[cfg(feature = "pczt-tests")]
     fn orchard_payment_with_pq_receiver_can_create_pczt() {
-        let (mut st, zip48_account) = funded_zip48_account_on(&testnet_2_of_3_fvk(), nu8_network());
+        let (mut st, zip48_account) =
+            funded_zip48_account_on(&testnet_2_of_3_fvk(), nu8_after_sapling_network());
         let birthday_height = st.wallet().get_account_birthday(zip48_account).unwrap();
         let birthday = AccountBirthday::from_parts(
             ChainState::empty(birthday_height - 1, BlockHash([0; 32])),

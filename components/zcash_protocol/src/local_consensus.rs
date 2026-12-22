@@ -339,6 +339,26 @@ pub mod testing {
 
     use super::LocalNetwork;
 
+    /// The network on which each upgrade through NU6.2 activates one block after the upgrade
+    /// before it, at heights 1 to 9, and no later upgrade activates.
+    pub fn one_per_height_through_nu6_2() -> LocalNetwork {
+        let steps: Vec<_> = UPGRADES_IN_ORDER
+            .iter()
+            .copied()
+            .take_while(|upgrade| *upgrade != NetworkUpgrade::Nu6_3)
+            .zip((1u32..).map(BlockHeight::from_u32))
+            .collect();
+        LocalNetwork::new(&steps).expect("the heights increase with the upgrades")
+    }
+
+    /// The network on which each upgrade through NU6.3 activates one block after the upgrade
+    /// before it, at heights 1 to 10, and no later upgrade activates.
+    pub fn one_per_height_through_nu6_3() -> LocalNetwork {
+        one_per_height_through_nu6_2()
+            .activating_through(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10))
+            .expect("NU6.3 activates after NU6.2")
+    }
+
     /// An arbitrary activation height. Small heights are frequent, so that several network
     /// upgrades often share one.
     fn arb_activation_height() -> impl Strategy<Value = BlockHeight> {
