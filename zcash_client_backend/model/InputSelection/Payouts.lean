@@ -36,12 +36,24 @@ structure Payouts where
   /-- For each value pool, the list of the values of the payments in that value pool. A
   payment of the value zero is an element 0 of the list. -/
   payments : Pool → List Nat
-  /-- The total value of everything else that leaves the transaction for the request:
-  the transparent payments, the ephemeral transparent output of ZIP 320, and the amount
-  that the transaction removes from circulation under ZIP 233. -/
-  outsideValuePools : Nat
+  /-- The values of the transparent payments, one element for each payment. A transparent
+  payment of the value zero is an element 0 of the list. -/
+  transparentPayments : List Nat
+  /-- The value of the ephemeral transparent output of a ZIP 320 payment, and `none` when the
+  request is not a ZIP 320 payment. -/
+  ephemeralOutput : Option Nat
+  /-- The amount that the transaction removes from circulation under ZIP 233, and 0 when the
+  request has none. -/
+  zip233Amount : Nat
 
 namespace Payouts
+
+/-- The total value of everything else that leaves the transaction for the request. The
+argument `po` is the payouts. The result is the sum of the values of the transparent
+payments, the value of the ephemeral transparent output of ZIP 320 (0 when the request has
+none), and the ZIP 233 amount. -/
+def outsideValuePools (po : Payouts) : Nat :=
+  po.transparentPayments.sum + po.ephemeralOutput.getD 0 + po.zip233Amount
 
 /-- The number of payments in one value pool. The argument `po` is the payouts, and `x`
 is the value pool. The result is the length of the list `po.payments x`. -/

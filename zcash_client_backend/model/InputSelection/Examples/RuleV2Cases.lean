@@ -22,21 +22,26 @@ open InputSelection.Examples.Fixtures
 
 /-- Payouts with no payment and nothing outside the value pools. -/
 def noPayouts : Payouts :=
-  { payments := fun _ => [], outsideValuePools := 0 }
+  { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none,
+    zip233Amount := 0 }
 
 /-- Payouts: one payment of 40,000 in Ironwood, and nothing outside the value pools. -/
 def ironwoodPayment : Payouts :=
   { payments := fun
       | .ironwood => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- Payouts: one payment of 40,000 in Sapling, and nothing outside the value pools. -/
 def saplingPayment40k : Payouts :=
   { payments := fun
       | .sapling => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- Spend counts: one note of Sapling. -/
 def oneSaplingNote : SpendCounts
@@ -67,7 +72,9 @@ def zeroPaymentInOrchard : Payouts :=
       | .orchard => [0]
       | .ironwood => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- With the fee 10,000, the surplus is 0 for both payouts. -/
 example : sumPools ironwoodTotals = zeroPaymentInSapling.total + 10_000 + 0 ∧
@@ -151,7 +158,9 @@ def saplingPayment30k : Payouts :=
   { payments := fun
       | .sapling => [30_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- Form 1 holds with a positive payment. From NU8, Sapling is in the first stage of
 closure. The transaction spends one note of 50,000 from Sapling, pays 30,000 in Sapling
@@ -192,7 +201,9 @@ def saplingPayment : Payouts :=
   { payments := fun
       | .sapling => [100_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- With the fee 10,000, the surplus is 10,000. -/
 example : sumPools saplingPaymentTotals = saplingPayment.total + 10_000 + 10_000 := by

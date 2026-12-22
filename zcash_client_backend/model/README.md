@@ -96,7 +96,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundleLayout`, `Layout`, `Limits`, `FeeRule`, `ModeFee`, `ModeFeeBalance`, `LowerBound`, `Notes`, `MostValuable`, `LeastCount`, `Family`, `NoteLists`, `NoteListRelations`, `SearchLists`, `AttemptNotes`, `AttemptLists`, `MergedListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies` and `AgreeingLists`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), sets of value pools (`PoolSet`) with their enumeration (`PoolSet.ofBools`, `PoolSet.forall_iff`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`), and a function on the value pools with one value replaced (`Pool.update`, with `Pool.update_self` and `Pool.update_of_ne`), with one more spend as such a replacement (`SpendCounts.addOne_eq_update`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), and assignments of closure states (`PoolClosures`). |
-| `InputSelection/Payouts.lean` | Payouts (`Payouts`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
+| `InputSelection/Payouts.lean` | Payouts (`Payouts`) with the total value outside the payments in the value pools (`Payouts.outsideValuePools`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
 | `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`), the forms of rule V2 (`RuleV2Forms`), and the theorems about rule V2. |
 | `InputSelection/Lists.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`; and a lemma about `List.find?` (namespace `InputSelection.ListFind`): the elements before its result do not satisfy the predicate; and lemmas about the sum of a function over a list (namespace `InputSelection.ListSum`): the sum over a list without duplicates is at most the sum over a list that holds its elements, the first elements of a list ordered by the function from the greatest value have the greatest sum among as many distinct elements of the list, and two such lists that are permutations of each other have the same values in the same order; and lemmas about the first elements of a list (namespaces `InputSelection.ListTake`, `InputSelection.ListMerge`, `InputSelection.ListFilter`): the first elements of the first elements of a list, of a concatenation of first elements, of a merge of first elements, and of a filtered list whose elements before an element that passes the filter also pass it. |
 | `InputSelection/ChangeOutputs.lean` | Splits with their checked construction (`Split`, `Split.ofList?`), the shielded change outputs of a change mode (`ChangeOutputs`), their number (`ChangeOutputs.count`) and their shielded change (`ChangeOutputs.toShieldedChange`), and the division of an amount among the outputs of a split (`SplitDivision`, `SplitDivision.divide`). |
@@ -179,14 +179,20 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Payouts.** The outputs that a transaction must have to pay a payment request: the
   payments in each value pool, the transparent payments, and the ephemeral transparent
   output of ZIP 320. The structure `Payouts` holds, for each value pool, the list of the
-  values of the payments there (`Payouts.payments`), and one total for everything else
-  that leaves the transaction for the request (`Payouts.outsideValuePools`). The number
-  of payments in a value pool is `Payouts.paymentCount`, and their value is
-  `Payouts.paymentValue`. A payment of the value zero counts as a payment.
+  values of the payments there (`Payouts.payments`), the list of the values of the
+  transparent payments (`Payouts.transparentPayments`), the value of the ephemeral output
+  of ZIP 320 when the request has one (`Payouts.ephemeralOutput`), and the ZIP 233 amount
+  (`Payouts.zip233Amount`). The total value of everything that leaves the transaction for
+  the request outside the payments in the value pools is `Payouts.outsideValuePools`: the
+  transparent payments, the ephemeral output and the ZIP 233 amount. The number of
+  payments in a value pool is `Payouts.paymentCount`, and their value is
+  `Payouts.paymentValue`. A payment of the value zero counts as a payment, in a value pool
+  and among the transparent payments.
 - **ZIP 233 amount.** The value that a transaction removes from circulation under
-  ZIP 233. The ZIP 233 amount is not an output. The model counts the ZIP 233 amount in
-  `Payouts.outsideValuePools`, together with the transparent payments and the ZIP 320
-  output, as part of the value that leaves the transaction.
+  ZIP 233 (`Payouts.zip233Amount`). The ZIP 233 amount is not an output.
+  `Payouts.outsideValuePools` is the sum of the transparent payments, the ZIP 320 output and
+  the ZIP 233 amount: the ZIP 233 amount is part of the value that leaves the
+  transaction.
 - **Fee.** The fee `fee` is the fee under the fee rule of the wallet for the layout of
   the transaction, before the wallet adds any part of the surplus to the fee that the
   transaction pays. The balance equation uses that fee. The layout is, for each shielded

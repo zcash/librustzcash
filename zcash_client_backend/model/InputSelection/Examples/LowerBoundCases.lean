@@ -178,7 +178,9 @@ example :
 and all spend counts, and the dust action `allowDustChange`. -/
 def emptyOrchardContext : RuleContext :=
   ({ orchardChangeContext with
-      payouts := { payments := fun _ => [], outsideValuePools := 0 }
+      payouts :=
+        { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none,
+          zip233Amount := 0 }
       modeFee := fun _ _ => 0 }).withDustAction .allowDustChange
 
 /-- One spend in Orchard with the input total 0: a note of the value 0 in Orchard. -/

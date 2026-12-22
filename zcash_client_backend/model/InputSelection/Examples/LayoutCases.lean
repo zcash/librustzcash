@@ -131,14 +131,18 @@ def ironwoodPayment : Payouts :=
   { payments := fun
       | .ironwood => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- Payouts: one payment of 40,000 in Sapling. -/
 def saplingPayment : Payouts :=
   { payments := fun
       | .sapling => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- The layout context from NU6.3: the styles `stylesFromNU6_3` and the partial estimate
 `partialEstimate`. -/
@@ -183,7 +187,9 @@ def orchardPayment : Payouts :=
   { payments := fun
       | .orchard => [1]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- With the styles from NU6.3, a payment in Ironwood is in a bundle with shared actions,
 and a payment in Orchard is in a bundle with separate actions, which a builder refuses. -/
@@ -366,7 +372,9 @@ example :
 /-- Payouts with no payment. -/
 def noPayment : Payouts :=
   { payments := fun _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- A context of the rules with the closure states from NU5 until NU6.3 and no payment.
 Sapling and Orchard are usable, and the account can receive change in them. Ironwood is

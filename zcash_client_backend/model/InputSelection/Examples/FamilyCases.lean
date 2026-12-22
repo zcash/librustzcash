@@ -159,7 +159,8 @@ def valuableFamily : Family ageNotes := ageByValue.family earlierCounts .ironwoo
 
 /-- Payouts: a transparent payment of 50,000, and no payment in a value pool. -/
 def transparentPayment : Payouts :=
-  { payments := fun _ => [], outsideValuePools := 50_000 }
+  { payments := fun _ => [], transparentPayments := [50_000], ephemeralOutput := none,
+    zip233Amount := 0 }
 
 /-- The size estimate of `nu8Layout` does not fall when the numbers of a layout grow, by
 `partialContext_validEstimate`. -/
@@ -441,7 +442,9 @@ def saplingPayment : Payouts :=
   { payments := fun
       | .sapling => [1_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- The context `nu8Context` with the closure states from NU6.3 (Sapling and Ironwood open), the
 payouts `saplingPayment`, and the mode fee under `thirdRule`. -/

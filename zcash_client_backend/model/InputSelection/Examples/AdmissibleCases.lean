@@ -40,7 +40,9 @@ def saplingPayment : Payouts :=
   { payments := fun
       | .sapling => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- Rule V1 at the surplus, for the candidate `c` in the change mode `m` under the context
 `ctx`. -/
@@ -130,7 +132,9 @@ def saplingAndIronwoodPayments : Payouts :=
       | .sapling => [20_000]
       | .ironwood => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- The context `nu8Context` with the payouts `saplingAndIronwoodPayments`. -/
 def nu8SaplingPaymentContext : RuleContext :=

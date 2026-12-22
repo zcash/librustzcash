@@ -547,7 +547,10 @@ def fixedRule : FeeRule := .fixed 10_000
 the dust action `allowDustChange`, and the mode fee under `fixedRule`. The change strategy lists
 one change output in Ironwood. -/
 def familyContext : RuleContext :=
-  ({ nu8Context with payouts := { payments := fun _ => [], outsideValuePools := 15_000 } }
+  ({ nu8Context with
+      payouts :=
+        { payments := fun _ => [], transparentPayments := [15_000], ephemeralOutput := none,
+          zip233Amount := 0 } }
     |>.withDustAction .allowDustChange).withModeFee nu8Layout fixedRule
 
 /-- The family from the merged list by value of Ironwood with the cap 4, with one Sapling note as

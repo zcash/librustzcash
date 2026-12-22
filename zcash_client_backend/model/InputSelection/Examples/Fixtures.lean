@@ -59,14 +59,18 @@ def zeroPaymentInSapling : Payouts :=
       | .sapling => [0]
       | .ironwood => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- Payouts: one payment of 40,000 in Ironwood, and nothing outside the value pools. -/
 def ironwoodPayment : Payouts :=
   { payments := fun
       | .ironwood => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- The settings of rule V1 with the dust action `reject`, the policy dust threshold
 5,000, the cap `maxSurplusToFee` 100,000 and the division in equal parts. -/

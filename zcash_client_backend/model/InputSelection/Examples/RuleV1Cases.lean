@@ -341,7 +341,9 @@ def ironwoodPayment : Payouts :=
   { payments := fun
       | .ironwood => [40_000]
       | _ => []
-    outsideValuePools := 0 }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 /-- Spend counts: one note of Orchard. -/
 def oneOrchardNote : SpendCounts

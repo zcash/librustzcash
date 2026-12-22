@@ -92,11 +92,11 @@ example :
     ironwoodModeFees (.standard 5_000) ironwoodSplit = [15_000, 15_000, 15_000] := by
   decide
 
-/-- The mode fee does not depend on the ZIP 233 amount. A context with an amount of
-1,000,000 outside the value pools has the same mode fee as `nu8Context`. -/
+/-- The mode fee does not depend on the ZIP 233 amount. A context with the ZIP 233 amount
+1,000,000 has the same mode fee as `nu8Context`. -/
 example :
     nu8Layout.modeFeeUnder (.standard 5_000)
-        { nu8Context with payouts := { nu8Context.payouts with outsideValuePools := 1_000_000 } }
+        { nu8Context with payouts := { nu8Context.payouts with zip233Amount := 1_000_000 } }
         ironwoodOne (ironwoodCounts 3) =
       nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (ironwoodCounts 3) := by
   decide

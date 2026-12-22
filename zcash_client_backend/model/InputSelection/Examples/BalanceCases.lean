@@ -45,14 +45,16 @@ def threeNotes (s o i : Zatoshis) : BalanceInputs :=
       | .orchard => o
       | .ironwood => i }
 
-/-- The payouts with the payments `s` in Sapling, `o` in Orchard and `i` in Ironwood, and
-the value `outside` outside the value pools. -/
+/-- The payouts with the payments `s` in Sapling, `o` in Orchard and `i` in Ironwood, no
+transparent payment, no ephemeral output, and the ZIP 233 amount `outside`. -/
 def payouts (s o i : List Nat) (outside : Nat) : Payouts :=
   { payments := fun
       | .sapling => s
       | .orchard => o
       | .ironwood => i
-    outsideValuePools := outside }
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := outside }
 
 /-- One change output in Ironwood. -/
 def ironwoodOne : ChangeMode := .shielded .ironwood .one
