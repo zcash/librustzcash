@@ -1531,3 +1531,10 @@ pub(crate) fn reorg_below_scanned_height_is_a_continuity_error<T: ShieldedPoolTe
         _,
     >(TestDbFactory::default(), BlockCache::new())
 }
+
+pub(crate) fn generated_notes_are_spent_by_their_nullifiers<T: ShieldedPoolTester>() {
+    zcash_client_backend::data_api::testing::pool::generated_notes_are_spent_by_their_nullifiers::<
+        T,
+        _,
+    >(TestDbFactory::default(), BlockCache::new())
+}
