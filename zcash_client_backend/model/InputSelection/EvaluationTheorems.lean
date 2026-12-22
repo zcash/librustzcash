@@ -22,6 +22,8 @@ the attempt.
   (`SearchContext.evaluate_passes_or_error_of_sufficient`,
   `SearchContext.evaluate_passes_of_sufficient`).
 * An error (`SearchContext.evaluate_error`): the change mode of the error passes the limit test.
+  A called change mode whose call ends the search ends the evaluation with that error
+  (`SearchContext.evaluate_outcome_of_mem_calls`).
 * The record (`SearchContext.evaluate_record_of_some`, `SearchContext.evaluate_record_eq_or`,
   `SearchContext.evaluate_record_eq_some_iff`, `SearchContext.evaluate_record_facts`), and the
   outcome, which does not depend on the record before the evaluation
@@ -305,6 +307,40 @@ theorem evaluate_error {record : Option DustRecord} {e : SearchError}
     exact calledModes_of_not_failsTests hpre hnot post
   · unfold evaluate
     rw [hl, evaluateFrom_append hpre, evaluateFrom_cons_of_ends hlim he]
+
+/-- A call that ends the search ends the evaluation. If the wallet calls the balance function for
+`m` in the evaluation of `c` (`m ∈ sc.calls a c`), and that call ends the search with `e`, then the
+evaluation returns `.error e`, for every record before it. -/
+theorem evaluate_outcome_of_mem_calls {record : Option DustRecord} {e : SearchError}
+    (hm : m ∈ sc.calls a c) (he : sc.balanceCall a c m = .ends e) :
+    (sc.evaluate a c record).outcome = .error e := by
+  have hnot : sc.PassesLimitTest a c m → ¬ sc.FailsTests a c m := fun hlim =>
+    (not_failsTests_iff ..).mpr ⟨hlim, Or.inr ⟨e, he⟩⟩
+  have hfilter : ∀ {pre : List ChangeMode}, (∀ m' ∈ pre, sc.FailsTests a c m') →
+      m ∉ pre.filter (fun m' => decide (sc.PassesLimitTest a c m')) := fun hpre hmem => by
+    obtain ⟨hmpre, hlim⟩ := List.mem_filter.mp hmem
+    exact hnot (of_decide_eq_true hlim) (hpre m hmpre)
+  cases hout : (sc.evaluate a c record).outcome with
+  | passes m' b =>
+    obtain ⟨pre, _, _, hpre, _, hb, hcalls, _⟩ := evaluate_passes hout
+    rw [hcalls, List.mem_append, List.mem_singleton] at hm
+    rcases hm with hmem | heq
+    · exact absurd hmem (hfilter hpre)
+    · rw [heq, hb] at he
+      nomatch he
+  | noChangeMode =>
+    obtain ⟨hall, hcalls⟩ := evaluate_noChangeMode hout
+    rw [hcalls] at hm
+    obtain ⟨hlisted, hlim⟩ := List.mem_filter.mp hm
+    obtain ⟨hfails, _⟩ := hall m hlisted
+    exact absurd hfails (hnot (of_decide_eq_true hlim))
+  | error e' =>
+    obtain ⟨pre, m', _, _, hpre, _, he', hcalls, _⟩ := evaluate_error hout
+    rw [hcalls, List.mem_append, List.mem_singleton] at hm
+    rcases hm with hmem | heq
+    · exact absurd hmem (hfilter hpre)
+    · rw [heq, he'] at he
+      rw [BalanceCall.ends.inj he]
 
 /-! ## Exactness without an error of the fee rule -/
 

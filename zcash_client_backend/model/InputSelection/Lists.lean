@@ -501,4 +501,21 @@ theorem exists_of_mapM_eq_error {f : α → Except ε β} :
           rfl
         | inr hcpre => exact hpre c hcpre
 
+/-- The converse of `ListExcept.exists_of_mapM_eq_error`. When `f` returns no error at any element
+of `pre` and `f a` returns `.error e`, mapping `f` over `pre ++ a :: post` returns `.error e`. -/
+theorem mapM_append_cons_of_error {f : α → Except ε β} {a : α} {e : ε} (he : f a = .error e) :
+    ∀ {pre : List α}, (∀ b ∈ pre, (f b).isOk = true) → ∀ post : List α,
+      (pre ++ a :: post).mapM f = .error e
+  | [], _, post => mapM_cons_of_error he post
+  | x :: pre, hpre, post => by
+    cases hx : f x with
+    | error e' =>
+      have hok := hpre x List.mem_cons_self
+      rw [hx] at hok
+      nomatch hok
+    | ok b =>
+      rw [List.cons_append, mapM_cons_of_ok hx,
+        mapM_append_cons_of_error he (fun y hy => hpre y (List.mem_cons_of_mem x hy)) post]
+      rfl
+
 end InputSelection.ListExcept

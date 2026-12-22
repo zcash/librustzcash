@@ -25,7 +25,8 @@ The module holds these theorems:
 * if the search returns an error, that error is the result of the step at the first count of
   `LeastCount.probes` at which the step returns an error, and the search evaluates the step at the
   counts of `LeastCount.probes` up to that count and at no other count
-  (`LeastCount.leastErr_eq_error`);
+  (`LeastCount.leastErr_eq_error`), and the search returns an error exactly in that case
+  (`LeastCount.leastErr_eq_error_iff`);
 * the search returns `.ok` exactly when the step returns no error at the counts of
   `LeastCount.probes` (`LeastCount.leastErr_isOk_iff`);
 * the search evaluates the step only at counts of the range (`LeastCount.mem_probesErr`);
@@ -421,6 +422,41 @@ theorem leastErr_sound {step : Nat → Except ε Bool} {lo hi a : Nat}
     rfl
   rw [leastErr_eq_ok_of_isOk ((leastErr_isOk_iff step lo hi).mp hok)] at h
   exact least_sound (Except.ok.inj h)
+
+/-- An error exactly at the first evaluation with an error. `LeastCount.leastErr step lo hi`
+returns `.error e` exactly when the counts of `LeastCount.probes` for the predicate
+`fun k => LeastCount.okTrue (step k)` are `pre ++ k :: post`, the step returns no error at the
+counts of `pre`, and the step returns `.error e` at `k`. -/
+theorem leastErr_eq_error_iff (step : Nat → Except ε Bool) (lo hi : Nat) (e : ε) :
+    leastErr step lo hi = .error e ↔
+      ∃ pre k post, probes (fun j => okTrue (step j)) lo hi = pre ++ k :: post ∧
+        (∀ j ∈ pre, (step j).isOk = true) ∧ step k = .error e := by
+  constructor
+  · intro h
+    obtain ⟨pre, k, post, hp, hpre, hk, _⟩ := leastErr_eq_error h
+    exact ⟨pre, k, post, hp, hpre, hk⟩
+  · intro ⟨pre, k, post, hp, hpre, hk⟩
+    have hfind : (probes (fun j => okTrue (step j)) lo hi).find? (fun j => !(step j).isOk) =
+        some k := List.find?_eq_some_iff_append.mpr
+      ⟨by rw [hk]; rfl, pre, post, hp, fun j hj => by rw [Bool.not_not]; exact hpre j hj⟩
+    rw [leastErr_eq_runErr_result]
+    cases runErr_cases step (hi + 1 - lo) lo (hi + 1) none with
+    | inl hok =>
+      obtain ⟨hall, _⟩ := hok
+      have hmem : k ∈ probes (fun j => okTrue (step j)) lo hi := by
+        rw [hp]
+        exact List.mem_append_cons_self
+      have hk' := hall k hmem
+      rw [hk] at hk'
+      nomatch hk'
+    | inr herr =>
+      obtain ⟨pre', k', post', e', hp', hpre', hk', heq⟩ := herr
+      have hfind' : (probes (fun j => okTrue (step j)) lo hi).find? (fun j => !(step j).isOk) =
+          some k' := List.find?_eq_some_iff_append.mpr
+        ⟨by rw [hk']; rfl, pre', post', hp', fun j hj => by rw [Bool.not_not]; exact hpre' j hj⟩
+      have hkk : k = k' := Option.some.inj (hfind.symm.trans hfind')
+      rw [← hkk, hk] at hk'
+      rw [heq, Except.error.inj hk']
 
 end LeastCount
 

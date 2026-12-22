@@ -54,3 +54,9 @@ import InputSelection.FamilySearch
 import InputSelection.SeveralSourceAttempt
 import InputSelection.SeveralSourceSound
 import InputSelection.SeveralSourceComplete
+import InputSelection.RequestChecks
+import InputSelection.AttemptsSearch
+import InputSelection.SearchRecord
+import InputSelection.Request
+import InputSelection.RequestSound
+import InputSelection.RequestComplete

@@ -25,7 +25,9 @@ The module holds these theorems:
   `Candidate.balanceCall_eq_ends_feeUnavailable_iff`,
   `Candidate.balanceCall_eq_ends_inputTotalOutOfRange_iff`): a call ends the search exactly when an
   input total exceeds `MAX_MONEY`, or rule V3 holds and the mode fee or the sum of the input totals
-  exceeds `MAX_MONEY` (`Candidate.balanceCall_ends_iff`, `Candidate.balanceCall_ne_ends`);
+  exceeds `MAX_MONEY` (`Candidate.balanceCall_ends_iff`, `Candidate.balanceCall_ne_ends`); when
+  the sum of the input totals is at most `MAX_MONEY`, only the error of the fee rule ends the
+  search (`Candidate.eq_feeUnavailable_of_balanceCall_eq_ends`);
 * a call returns a balance exactly when the candidate is admissible
   (`Candidate.balanceCall_isOk_iff`); a failed test means that the candidate is not admissible
   (`Candidate.not_admissible_of_balanceCall_eq_fails`); and the facts of the failed test
@@ -412,6 +414,24 @@ theorem balanceCall_ne_ends (e : SearchError) (hsum : sumPools c.totals ≤ MAX_
     have := le_maxMoney_of_sumPools_le hsum x
     omega
   · omega
+
+/-- Only the error of the fee rule. If the sum of the input totals of `c` is at most `MAX_MONEY`,
+and a call ends the search with `e`, then `e` is `.feeUnavailable`, and the mode fee under `rule`
+exceeds `MAX_MONEY`. -/
+theorem eq_feeUnavailable_of_balanceCall_eq_ends {e : SearchError}
+    (hsum : sumPools c.totals ≤ MAX_MONEY) (h : c.balanceCall lctx rule ctx m = .ends e) :
+    e = .feeUnavailable ∧ MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts := by
+  cases e with
+  | feeUnavailable =>
+    obtain ⟨_, _, hgt⟩ := (balanceCall_eq_ends_feeUnavailable_iff ..).mp h
+    exact ⟨rfl, hgt⟩
+  | inputTotalOutOfRange =>
+    obtain ⟨_, _, _, hgt⟩ := (balanceCall_eq_ends_inputTotalOutOfRange_iff ..).mp h
+    omega
+  | poolTotalOutOfRange =>
+    obtain ⟨x, hx⟩ := (balanceCall_eq_ends_poolTotalOutOfRange_iff ..).mp h
+    have hle := le_maxMoney_of_sumPools_le hsum x
+    omega
 
 /-! ### Results and failed tests -/
 

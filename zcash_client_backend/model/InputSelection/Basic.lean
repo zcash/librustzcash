@@ -184,6 +184,15 @@ the eight sets of value pools. -/
 instance decForall (P : PoolSet → Prop) [DecidablePred P] : Decidable (∀ s, P s) :=
   decidable_of_iff _ (forall_iff P).symm
 
+/-- The list of the eight sets of value pools: `ofBools a b c` for all Booleans `a`, `b` and
+`c`. -/
+def all : List PoolSet :=
+  [false, true].flatMap fun a => [false, true].flatMap fun b => [false, true].map (ofBools a b)
+
+/-- Every set of value pools is an element of `PoolSet.all`. -/
+theorem mem_all (s : PoolSet) : s ∈ all := by
+  rw [eq_ofBools s]
+  cases s .sapling <;> cases s .orchard <;> cases s .ironwood <;> decide
 
 /-! ### Sets of value pools in the pool order -/
 

@@ -29,7 +29,9 @@ The module holds these theorems:
 * an error: the error of the first evaluation that ends with one
   (`SearchContext.runCandidates_outcome_eq_error_iff`, `SearchContext.runCandidates_error`);
 * no result: every candidate of the list has the outcome "no change mode passes"
-  (`SearchContext.runCandidates_outcome_eq_noResult_iff`, `SearchContext.runCandidates_noResult`).
+  (`SearchContext.runCandidates_outcome_eq_noResult_iff`, `SearchContext.runCandidates_noResult`);
+* an evaluated candidate whose evaluation ends with an error ends the run with that error
+  (`SearchContext.runCandidates_outcome_of_mem_runEvaluated`).
 
 The record after a run, and a sound result of a search within an attempt, are in the module
 `RunResults`.
@@ -481,6 +483,32 @@ theorem runCandidates_noResult {l : List (Pool → List Note)} {record : Option 
   have hall := (runCandidates_outcome_eq_noResult_iff ..).mp h
   refine ⟨hall, ?_⟩
   rw [← List.append_nil l, runEvaluated_append hall, runEvaluated_nil]
+
+/-- An evaluated candidate whose evaluation ends with an error ends the run with that error. If the
+wallet evaluates the candidate of `notes` in the run over `l` (`notes ∈ sc.runEvaluated a l`), and
+that evaluation ends with `e`, then the run returns `.error e`, for every record before it. -/
+theorem runCandidates_outcome_of_mem_runEvaluated {l : List (Pool → List Note)}
+    {notes : Pool → List Note} {e : SearchError} (hmem : notes ∈ sc.runEvaluated a l)
+    (herr : sc.candidateOutcome a notes = .error e) (record : Option DustRecord) :
+    (sc.runCandidates a l record).outcome = .error e := by
+  rcases runCandidates_outcome_cases sc a l record with ⟨hall, _⟩ |
+    ⟨_, _, _, _, _, _, _, _, hrun⟩ | ⟨_, _, _, _, _, _, _, hrun⟩
+  · rw [hall notes (mem_of_mem_runEvaluated hmem)] at herr
+    nomatch herr
+  · obtain ⟨pre, _, _, hpre, hpass, hev⟩ := runCandidates_result hrun
+    rw [hev, List.mem_append, List.mem_singleton] at hmem
+    rcases hmem with hp | heq
+    · rw [hpre notes hp] at herr
+      nomatch herr
+    · rw [heq, hpass] at herr
+      nomatch herr
+  · obtain ⟨pre, _, _, _, hpre, herr', hev⟩ := runCandidates_error hrun
+    rw [hev, List.mem_append, List.mem_singleton] at hmem
+    rcases hmem with hp | heq
+    · rw [hpre notes hp] at herr
+      nomatch herr
+    · rw [heq, herr'] at herr
+      rw [hrun, EvaluationOutcome.error.inj herr]
 
 end SearchContext
 
