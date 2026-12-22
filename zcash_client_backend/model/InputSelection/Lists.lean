@@ -4,7 +4,9 @@
 This module defines functions, predicates and lemmas about lists of natural numbers
 that the model of change outputs uses, a lemma about `List.find?` that the model of
 the limits uses, and lemmas about the sum of a function over a list that the model of
-notes uses. Core Lean has no equivalent of these items.
+notes uses. It also holds lemmas about the first elements of a list, of a concatenation, of a
+merge and of a filtered list, which the model of the note lists of an attempt uses. Core Lean
+has no equivalent of these items.
 -/
 
 namespace InputSelection.ListNat
@@ -281,3 +283,93 @@ theorem map_eq_of_perm_of_pairwise {α : Type} {f : α → Nat} {a b : List α} 
     (List.pairwise_map.mpr hb) (hperm.map f)
 
 end InputSelection.ListSum
+
+/-! ## The first elements of a list -/
+
+namespace InputSelection.ListTake
+
+/-- Let `min i l.length ≤ k`. Then the first `i` elements of the first `k` elements of `l` are
+the first `i` elements of `l`. -/
+theorem take_take_of_min_length_le {α : Type} {l : List α} {i k : Nat}
+    (h : min i l.length ≤ k) : (l.take k).take i = l.take i := by
+  rw [List.take_take, List.take_eq_take_iff]
+  omega
+
+/-- The first `k` elements of the first `k` elements of `l₁` followed by the first `k` elements
+of `l₂` are the first `k` elements of `l₁ ++ l₂`. -/
+theorem take_append_take_take {α : Type} (l₁ l₂ : List α) (k : Nat) :
+    (l₁.take k ++ l₂.take k).take k = (l₁ ++ l₂).take k := by
+  rw [List.take_append, List.take_append, List.length_take, List.take_take, List.take_take,
+    Nat.min_self]
+  have hk : min (k - min k l₁.length) k = k - l₁.length := by omega
+  rw [hk]
+
+end InputSelection.ListTake
+
+/-! ## Merging two lists -/
+
+namespace InputSelection.ListMerge
+
+/-- The first `k` elements of a merge depend only on the first `k` elements of each list. For
+every comparison `le`, and for `k ≤ i` and `k ≤ j`, the first `k` elements of the merge of the
+first `i` elements of `l₁` and the first `j` elements of `l₂` are the first `k` elements of the
+merge of `l₁` and `l₂`. -/
+theorem take_merge_take_take {α : Type} (le : α → α → Bool) :
+    ∀ (k i j : Nat) (l₁ l₂ : List α), k ≤ i → k ≤ j →
+      ((l₁.take i).merge (l₂.take j) le).take k = (l₁.merge l₂ le).take k := by
+  intro k
+  induction k with
+  | zero =>
+    intro i j l₁ l₂ _ _
+    rw [List.take_zero, List.take_zero]
+  | succ k ih =>
+    intro i j l₁ l₂ hi hj
+    obtain ⟨i, rfl⟩ : ∃ i', i = i' + 1 := ⟨i - 1, by omega⟩
+    obtain ⟨j, rfl⟩ : ∃ j', j = j' + 1 := ⟨j - 1, by omega⟩
+    cases l₁ with
+    | nil =>
+      rw [List.take_nil, List.nil_merge, List.nil_merge, List.take_take, Nat.min_eq_left hj]
+    | cons a t₁ =>
+      cases l₂ with
+      | nil =>
+        rw [List.take_nil, List.merge_right, List.merge_right, List.take_take,
+          Nat.min_eq_left hi]
+      | cons b t₂ =>
+        rw [List.take_succ_cons, List.take_succ_cons]
+        by_cases hab : le a b = true
+        · have h := ih i (j + 1) t₁ (b :: t₂) (by omega) (by omega)
+          rw [List.take_succ_cons] at h
+          rw [List.cons_merge_cons_pos _ _ _ hab, List.cons_merge_cons_pos _ _ _ hab,
+            List.take_succ_cons, List.take_succ_cons, h]
+        · have h := ih (i + 1) j (a :: t₁) t₂ (by omega) (by omega)
+          rw [List.take_succ_cons] at h
+          rw [List.cons_merge_cons_neg _ _ _ hab, List.cons_merge_cons_neg _ _ _ hab,
+            List.take_succ_cons, List.take_succ_cons, h]
+
+end InputSelection.ListMerge
+
+/-! ## Filtering the first elements of a list -/
+
+namespace InputSelection.ListFilter
+
+/-- Let every element of `l` satisfy `p` whenever some element after it satisfies `p`. Then the
+elements of the first `k` elements of `l` that satisfy `p` are the first `k` elements of `l` that
+satisfy `p`. -/
+theorem filter_take_of_pairwise {α : Type} {p : α → Bool} :
+    ∀ {l : List α}, l.Pairwise (fun a b => p b = true → p a = true) → ∀ k : Nat,
+      (l.take k).filter p = (l.filter p).take k
+  | [], _, k => by rw [List.take_nil, List.filter_nil, List.take_nil]
+  | _ :: _, _, 0 => by rw [List.take_zero, List.filter_nil, List.take_zero]
+  | a :: t, h, k + 1 => by
+    obtain ⟨ha, ht⟩ := List.pairwise_cons.mp h
+    rw [List.take_succ_cons]
+    by_cases hpa : p a = true
+    · rw [List.filter_cons_of_pos hpa, List.filter_cons_of_pos hpa, List.take_succ_cons,
+        filter_take_of_pairwise ht k]
+    · have hnil : t.filter p = [] :=
+        List.filter_eq_nil_iff.mpr fun b hb hpb => hpa (ha b hb hpb)
+      have hnil' : (t.take k).filter p = [] :=
+        List.filter_eq_nil_iff.mpr fun b hb hpb => hpa (ha b (List.mem_of_mem_take hb) hpb)
+      rw [List.filter_cons_of_neg hpa, List.filter_cons_of_neg hpa, hnil, hnil', List.take_nil]
+
+end InputSelection.ListFilter

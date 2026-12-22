@@ -87,8 +87,8 @@ theorem position_ne_of_lockClass_ne {s : SpendableNotes} {q q' : NoteListQuery}
 /-- The spendable notes of a view without the notes at given positions. The argument `s` is the
 spendable notes of the value pool, and `positions` is the list of the excluded positions. The
 result holds, for each lock class, the notes of `s` of that lock class whose position is not in
-`positions`, in the order of `s`. A position identifies a note within one value pool and one
-view of the wallet. -/
+`positions`, in the order of `s`. Within one value pool and one view, no two notes have the same
+position. -/
 def excluding (s : SpendableNotes) (positions : List Nat) : SpendableNotes :=
   { notes := fun c => (s.notes c).filter fun note => !positions.contains note.position
     distinctPositions :=

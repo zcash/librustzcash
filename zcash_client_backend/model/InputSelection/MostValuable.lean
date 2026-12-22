@@ -124,6 +124,12 @@ def mostValuable (a : MostValuableArrangement e) (n : SpendCounts) : Selection e
         (Note.DistinctPositions.perm (a.perm x).symm (e.distinctPositions x))
     mem_eligible := fun x _ h => (a.perm x).mem_iff.mp (List.mem_of_mem_take h) }
 
+/-- The most valuable notes for `n` in the value pool `x` are the first `n x` notes of
+`a.notes x`. -/
+theorem mostValuable_notes (a : MostValuableArrangement e) (n : SpendCounts) (x : Pool) :
+    (a.mostValuable n).notes x = (a.notes x).take (n x) :=
+  rfl
+
 /-- The spend count of the candidate of the most valuable notes for `n` in the value pool
 `x` is the lesser of `n x` and the number of eligible notes of `x`. -/
 theorem counts_mostValuable (a : MostValuableArrangement e) (n : SpendCounts) (x : Pool) :
@@ -329,6 +335,12 @@ def byValue (e : EligibleNotes floor) : MostValuableArrangement e :=
       (List.pairwise_mergeSort (le := Note.mostValuableBefore)
         (fun _ _ _ => Note.mostValuableBefore_trans) Note.mostValuableBefore_total
         (e.notes x)).imp Note.value_le_of_mostValuableBefore }
+
+/-- The list of `e.byValue` for the value pool `x` is the list of the eligible notes of `x`
+sorted by `Note.mostValuableBefore`. -/
+theorem byValue_notes (e : EligibleNotes floor) (x : Pool) :
+    e.byValue.notes x = (e.notes x).mergeSort Note.mostValuableBefore :=
+  rfl
 
 /-- A selection with the spend counts `n` exists exactly when `n x` is at most the number
 of eligible notes of each value pool `x`. -/

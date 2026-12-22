@@ -3,8 +3,9 @@ import InputSelection.MostValuable
 /-!
 # The note lists that storage returns for one value pool
 
-This module covers one value pool. It defines the lock classes of a note (`LockClass`), the
-spendable notes of the value pool in one view of the wallet (`SpendableNotes`), the orders of a
+This module covers one value pool. It defines the lock classes of a note (`LockClass`) and the
+other lock class (`LockClass.other`), the spendable notes of the value pool in one view of the
+wallet (`SpendableNotes`), the orders of a
 note list (`NoteOrder`), a query for a note list (`NoteListQuery`), the qualifying set of a query
 (`SpendableNotes.qualifying`), the qualifying set in the order of the query
 (`SpendableNotes.sorted`), and the note list that storage returns for a query
@@ -28,6 +29,12 @@ The module holds these theorems:
   `SpendableNotes.sorted_eq_of_perm_of_ordered`); the qualifying set and the order determine the
   sorted qualifying set, and with the bound `maxNotes` they determine the result
   (`SpendableNotes.answer_eq_of_ordered`);
+* a list sorted by `List.mergeSort` in an order is the only list in that order with its notes
+  (`NoteOrder.ordered_mergeSort`, `NoteOrder.mergeSort_eq_of_perm_of_ordered`), and the merge of
+  two sorted lists whose notes have distinct positions is their concatenation sorted
+  (`NoteOrder.merge_mergeSort`);
+* the spendable notes of a lock class and of the other lock class together have distinct
+  positions (`SpendableNotes.distinctPositions_notes_append_other`);
 * the result of a query does not depend on the order of the list of a lock class
   (`SpendableNotes.answer_eq_of_perm`);
 * the result holds qualifying notes only, at most `maxNotes` of them, exactly `maxNotes` when
@@ -43,9 +50,10 @@ The module holds these theorems:
   remainder exceeds `MAX_MONEY`, and otherwise has that total as its value
   (`SpendableNotes.totalValue_eq_none_iff`, `SpendableNotes.val_of_totalValue_eq_some`,
   `SpendableNotes.valueSum_answer_add_val_of_totalValue_eq_some`);
-* the checked total of a note list (`NoteList.qualifyingTotal?`) of a result is the total value
-  of the qualifying set when the total value of the remainder is present, and is absent exactly
-  when that total value is absent
+* the checked total of a note list (`NoteList.qualifyingTotal?`) is absent exactly when the total
+  value of its remainder is absent (`NoteList.qualifyingTotal?_eq_none_iff`); the checked total
+  of a result is the total value of the qualifying set when the total value of the remainder is
+  present, and is absent exactly when that total value is absent
   (`SpendableNotes.qualifyingTotal?_answer_of_totalValue_eq_some`,
   `SpendableNotes.qualifyingTotal?_answer_eq_none_iff`,
   `SpendableNotes.eq_of_qualifyingTotal?_answer_eq_some`);
@@ -75,6 +83,12 @@ inductive LockClass where
   lock under its policy for locked notes. -/
   | admittedLocked
   deriving DecidableEq, Repr
+
+/-- The other lock class. The argument is a lock class. The result is `admittedLocked` for
+`unlocked`, and `unlocked` for `admittedLocked`. -/
+def LockClass.other : LockClass → LockClass
+  | .unlocked => .admittedLocked
+  | .admittedLocked => .unlocked
 
 /-! ## The spendable notes of a value pool in one view -/
 
@@ -124,6 +138,14 @@ theorem position_ne_of_mem_of_ne {s : SpendableNotes} {c c' : LockClass} (hne : 
     | unlocked =>
       exact fun h => hdisj _ (List.mem_map_of_mem hb) _ (List.mem_map_of_mem ha) h.symm
     | admittedLocked => exact absurd rfl hne
+
+/-- The spendable notes of a lock class and of the other lock class together have distinct
+positions. -/
+theorem distinctPositions_notes_append_other (s : SpendableNotes) (c : LockClass) :
+    Note.DistinctPositions (s.notes c ++ s.notes c.other) := by
+  cases c with
+  | unlocked => exact s.distinctPositions
+  | admittedLocked => exact Note.DistinctPositions.perm List.perm_append_comm s.distinctPositions
 
 end SpendableNotes
 
@@ -221,6 +243,32 @@ theorem Ordered.mostValuableFirst {notes : List Note}
     MostValuableFirst notes :=
   List.Pairwise.imp Note.value_le_of_mostValuableBefore h
 
+/-- A list sorted by `List.mergeSort` in an order is in that order. -/
+theorem ordered_mergeSort (o : NoteOrder) (l : List Note) : o.Ordered (l.mergeSort o.before) :=
+  List.pairwise_mergeSort (le := o.before) (fun _ _ _ => before_trans) o.before_total l
+
+/-- The sorted list of notes with distinct positions. Let the list `l` have distinct positions,
+let `l'` be a permutation of `l`, and let `l'` be in the order `o`. Then `l` sorted by
+`o.before` with `List.mergeSort` is `l'`. -/
+theorem mergeSort_eq_of_perm_of_ordered {o : NoteOrder} {l l' : List Note}
+    (hdistinct : Note.DistinctPositions l) (hperm : l'.Perm l) (hord : o.Ordered l') :
+    l.mergeSort o.before = l' :=
+  eq_of_perm_of_ordered
+    (Note.DistinctPositions.perm (List.mergeSort_perm l o.before).symm hdistinct)
+    ((List.mergeSort_perm l o.before).trans hperm.symm) (ordered_mergeSort o l) hord
+
+/-- The merge of two sorted lists. Let `l ++ l'` have distinct positions. Then the merge by
+`o.before` of `l` sorted by `o.before` and `l'` sorted by `o.before` is `l ++ l'` sorted by
+`o.before`. -/
+theorem merge_mergeSort {l l' : List Note} (hdistinct : Note.DistinctPositions (l ++ l'))
+    (o : NoteOrder) :
+    (l.mergeSort o.before).merge (l'.mergeSort o.before) o.before = (l ++ l').mergeSort o.before :=
+  (mergeSort_eq_of_perm_of_ordered hdistinct
+    ((List.merge_perm_append o.before).trans
+      ((List.mergeSort_perm l o.before).append (List.mergeSort_perm l' o.before)))
+    (List.pairwise_merge (le := o.before) (fun _ _ _ => before_trans) o.before_total _ _
+      (ordered_mergeSort o l) (ordered_mergeSort o l'))).symm
+
 end NoteOrder
 
 /-! ## Queries -/
@@ -313,6 +361,12 @@ exceed `MAX_MONEY`. The wallet computes this value for each list in its test of 
 compares the sum over the lists with `MAX_MONEY`. -/
 def NoteList.qualifyingTotal? (l : NoteList) : Option Nat :=
   l.remainder.totalValue.map fun z => Note.valueSum l.notes + z.val
+
+/-- The checked total of a note list is absent exactly when the total value of its remainder is
+absent. -/
+theorem NoteList.qualifyingTotal?_eq_none_iff (l : NoteList) :
+    l.qualifyingTotal? = none ↔ l.remainder.totalValue = none :=
+  Option.map_eq_none_iff
 
 namespace SpendableNotes
 

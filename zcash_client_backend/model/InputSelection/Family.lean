@@ -45,6 +45,8 @@ The module holds these theorems:
   member of the range is sufficient (`Family.leastCount_eq_none_iff`), and a returned count is
   sufficient and no smaller count of the range is (`Family.leastCount_sound`,
   `Family.not_sufficient_of_lt_leastCount`);
+* two families with the same members on a range have the same least sufficient count and the
+  same evaluations there (`Family.leastCount_eq_of_member_eq`, `Family.probes_eq_of_member_eq`);
 * the least sufficient count is within the limits whenever some member of the range is
   sufficient and within the limits (`Family.leastCount_of_sufficient_withinLimits`), and no
   member is both when the member with the least sufficient count is not within the limits
@@ -78,7 +80,8 @@ For each choice of the earlier counts, the wallet uses up to two families, as it
 the selection of notes says. In both, the selection holds the most valuable notes of each
 earlier value pool. In the family of the most valuable notes (`MostValuableArrangement.family`),
 the list holds every eligible note of the last value pool, most valuable first. In the other
-family, the list holds them in the oldest-first order. The structure also permits any list of
+family, the list holds them in the order by age: by position within each lock class, the
+eligible notes of the preferred lock class first. The structure also permits any list of
 distinct eligible notes of the last value pool, such as the first notes of a longer list, and a
 selection with notes that are not the most valuable ones. The statements within a family hold
 for every such family, and for every value pool as the last value pool; no theorem uses the
@@ -434,6 +437,26 @@ the value `false`. -/
 def leastCount (F : Family e) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) (hi : Nat) : Option Nat :=
   LeastCount.least (F.probe lctx rule ctx m) 1 hi
+
+/-- Two families with the same members on a range have the same least sufficient count there.
+Let the families `F` and `G` have the same member for every count `a` with `1 ≤ a ≤ hi`. Then
+`G.leastCount lctx rule ctx m hi = F.leastCount lctx rule ctx m hi`. -/
+theorem leastCount_eq_of_member_eq {F G : Family e} {hi : Nat}
+    (h : ∀ a, 1 ≤ a → a ≤ hi → G.member a = F.member a) (lctx : LayoutContext) (rule : FeeRule)
+    (ctx : RuleContext) (m : ChangeMode) :
+    G.leastCount lctx rule ctx m hi = F.leastCount lctx rule ctx m hi :=
+  LeastCount.least_congr fun a ha hahi => probe_eq_of_member_eq (h a ha hahi) lctx rule ctx m
+
+/-- Two families with the same members on a range have the same evaluations there. Let the
+families `F` and `G` have the same member for every count `a` with `1 ≤ a ≤ hi`. Then the binary
+searches of `G.leastCount lctx rule ctx m hi` and `F.leastCount lctx rule ctx m hi` evaluate the
+probe at the same counts, in the same order. -/
+theorem probes_eq_of_member_eq {F G : Family e} {hi : Nat}
+    (h : ∀ a, 1 ≤ a → a ≤ hi → G.member a = F.member a) (lctx : LayoutContext) (rule : FeeRule)
+    (ctx : RuleContext) (m : ChangeMode) :
+    LeastCount.probes (G.probe lctx rule ctx m) 1 hi =
+      LeastCount.probes (F.probe lctx rule ctx m) 1 hi :=
+  LeastCount.probes_congr fun a ha hahi => probe_eq_of_member_eq (h a ha hahi) lctx rule ctx m
 
 /-- The probe is kept upward on every range from 1, in a lower-bound mode. Let `ctx` have the
 mode fee under `rule`, let the eligible notes be over the floor of `rule` and worth at most
