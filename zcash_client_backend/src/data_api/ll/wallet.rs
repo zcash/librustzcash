@@ -1802,7 +1802,7 @@ where
         #[cfg(not(feature = "transparent-inputs"))]
         (Some(_), TransparentReceiver::Legacy(_)) => Recipient::External {
             recipient_address: receiver.to_zcash_address(params.network_type()),
-            output_pool: PoolType::TRANSPARENT,
+            output_pool: PoolType::LEGACY_TRANSPARENT,
         },
         (None, _) | (Some(_), TransparentReceiver::PqP2sh(_)) => {
             let lookup_account = output.recipient_account().copied().unwrap_or(from_account);
@@ -1811,7 +1811,7 @@ where
 
             Recipient::External {
                 recipient_address,
-                output_pool: PoolType::TRANSPARENT,
+                output_pool: PoolType::LEGACY_TRANSPARENT,
             }
         }
     };
@@ -1861,7 +1861,7 @@ mod sent_output_tests {
                     panic!("a PQ output has an external recipient");
                 };
                 prop_assert_eq!(recipient_address, exp_address);
-                prop_assert_eq!(output_pool, PoolType::TRANSPARENT);
+                prop_assert_eq!(output_pool, PoolType::LEGACY_TRANSPARENT);
             }
         }
 
@@ -1884,7 +1884,7 @@ mod sent_output_tests {
             items.push(Uitem::Data(Receiver::PqP2sh(receiver)));
             let address = UnifiedAddress::try_from_items(Revision::R2, items).unwrap();
             let exp_address = ZcashAddress::from_unified(MAIN_NETWORK.network_type(), address);
-            let exp_output_pool = PoolType::TRANSPARENT;
+            let exp_output_pool = PoolType::LEGACY_TRANSPARENT;
 
             let (funding_account, recipient) =
                 transparent_sent_output_recipient(&MAIN_NETWORK, &output, |account, _| {

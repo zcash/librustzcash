@@ -58,7 +58,7 @@ use zcash_primitives::transaction::{
     },
 };
 use zcash_protocol::{
-    PoolType, TxId,
+    PoolType, TransparentPool, TxId,
     consensus::{self, BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade},
     value::{BalanceError, ZatBalance, Zatoshis},
 };
@@ -76,8 +76,8 @@ use {
 use super::{
     KeyScope, account_birthday_internal, chain_tip_height,
     encoding::{
-        ReceiverFlags, TransparentCoinKind, decode_diversifier_index_be, decode_epoch_seconds,
-        encode_diversifier_index_be, epoch_seconds,
+        ReceiverFlags, coin_kind_code, decode_diversifier_index_be, decode_epoch_seconds,
+        encode_diversifier_index_be, epoch_seconds, parse_coin_kind_code,
     },
     get_account_ids, get_account_internal,
 };
@@ -2020,7 +2020,7 @@ fn to_unspent_transparent_output(
 
     let index: u32 = row.get("output_index")?;
     let script: Vec<u8> = row.get("script")?;
-    let coin_kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
+    let coin_kind = parse_coin_kind_code(row.get("coin_kind")?)?;
     let raw_value: i64 = row.get("value_zat")?;
     let value = Zatoshis::from_nonnegative_i64(raw_value).map_err(|_| {
         SqliteClientError::CorruptedData(format!("Invalid UTXO value: {raw_value}"))
@@ -2041,7 +2041,7 @@ fn to_unspent_transparent_output(
     let outpoint = OutPoint::new(txid_bytes, index);
     let mined_height = height.map(BlockHeight::from);
     match coin_kind {
-        TransparentCoinKind::Legacy => {
+        TransparentPool::Legacy => {
             let txout = TxOut::new(value, Script(script::Code(script)));
             WalletTransparentOutput::from_parts(
                 outpoint,
@@ -2058,7 +2058,7 @@ fn to_unspent_transparent_output(
                 )
             })
         }
-        TransparentCoinKind::PqP2sh => {
+        TransparentPool::PostQuantum => {
             let receiver = pq::decode_receiver(&script)?;
             let coin = receiver_output(&receiver, value);
             let output = WalletTransparentOutput::from_pq_coin(
@@ -2094,12 +2094,12 @@ fn decode_coin_receiver<P: consensus::Parameters>(
     params: &P,
     row: &Row,
 ) -> Result<TransparentReceiver, SqliteClientError> {
-    match TransparentCoinKind::decode(row.get("coin_kind")?)? {
-        TransparentCoinKind::Legacy => {
+    match parse_coin_kind_code(row.get("coin_kind")?)? {
+        TransparentPool::Legacy => {
             let address = TransparentAddress::decode(params, &row.get::<_, String>("address")?)?;
             Ok(TransparentReceiver::Legacy(address))
         }
-        TransparentCoinKind::PqP2sh => {
+        TransparentPool::PostQuantum => {
             let receiver = pq::decode_receiver(&row.get::<_, Vec<u8>>("script")?)?;
             Ok(TransparentReceiver::PqP2sh(receiver))
         }
@@ -2177,7 +2177,7 @@ impl RequiredConfirmations {
             confirmations_policy.confirmations_until_spendable(
                 target_height,
                 spend_purpose,
-                PoolType::Transparent,
+                PoolType::LEGACY_TRANSPARENT,
                 None,
                 None,
                 trusted,
@@ -2395,8 +2395,8 @@ fn pq_origin_allows_spend(
     row: &Row,
     target_height: TargetHeight,
 ) -> Result<bool, SqliteClientError> {
-    let kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
-    if kind == TransparentCoinKind::Legacy || row.get::<_, Option<u32>>("tx_index")?.is_some() {
+    let kind = parse_coin_kind_code(row.get("coin_kind")?)?;
+    if kind == TransparentPool::Legacy || row.get::<_, Option<u32>>("tx_index")?.is_some() {
         // The query already checks maturity for known coinbase transactions.
         return Ok(true);
     }
@@ -2498,8 +2498,8 @@ pub(crate) fn get_wallet_transparent_output<P: consensus::Parameters>(
     let output_index = outpoint.n();
     let target_height_arg = target_height.map(u32::from);
     let allow_unspendable = target_height.is_none();
-    let legacy_coin_kind = TransparentCoinKind::Legacy.encode();
-    let pq_coin_kind = TransparentCoinKind::PqP2sh.encode();
+    let legacy_coin_kind = coin_kind_code(TransparentPool::Legacy);
+    let pq_coin_kind = coin_kind_code(TransparentPool::PostQuantum);
     let pq_allowed = target_height.is_some_and(|height| pq_spends_supported(params, height));
     let sql_params: Vec<(&str, &dyn ToSql)> = vec![
         (":txid", &txid_bytes),
@@ -2589,8 +2589,8 @@ fn spendable_transparent_outputs_query<P: consensus::Parameters>(
         spent_utxos_clause(params),
         excluding_wallet_internal_ephemeral_outputs("u", "addresses", "t", "accounts"),
         foreign_scope = KeyScope::Foreign.encode(),
-        legacy_coin_kind = TransparentCoinKind::Legacy.encode(),
-        pq_coin_kind = TransparentCoinKind::PqP2sh.encode(),
+        legacy_coin_kind = coin_kind_code(TransparentPool::Legacy),
+        pq_coin_kind = coin_kind_code(TransparentPool::PostQuantum),
     )
 }
 
@@ -3235,7 +3235,7 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
         target_height,
     );
     let uneconomic_threshold = zip317::marginal_fee(params, target_height.into());
-    let pq_coin_kind = TransparentCoinKind::PqP2sh.encode();
+    let pq_coin_kind = coin_kind_code(TransparentPool::PostQuantum);
     let threshold_zat = i64::from(ZatBalance::from(uneconomic_threshold));
 
     // Group PQ coins by their individual fee status, as in the receiver balances.
@@ -3281,8 +3281,8 @@ pub(crate) fn add_transparent_account_balances<P: consensus::Parameters>(
             SqliteClientError::CorruptedData(format!("Negative UTXO value {raw_value:?}"))
         })?;
         let is_coinbase: bool = row.get("is_coinbase")?;
-        let kind = TransparentCoinKind::decode(row.get("coin_kind")?)?;
-        let is_pq = kind == TransparentCoinKind::PqP2sh;
+        let kind = parse_coin_kind_code(row.get("coin_kind")?)?;
+        let is_pq = kind == TransparentPool::PostQuantum;
         let facts = TransparentBalanceFacts {
             uneconomic: if is_pq {
                 row.get("pq_dust")?
@@ -3793,7 +3793,7 @@ pub(crate) fn transaction_data_requests<P: consensus::Parameters>(
             .query_and_then(
                 named_params! {
                     ":ephemeral_key_scope": KeyScope::Ephemeral.encode(),
-                    ":legacy_coin_kind": TransparentCoinKind::Legacy.encode(),
+                    ":legacy_coin_kind": coin_kind_code(TransparentPool::Legacy),
                     ":chain_tip_height": u32::from(chain_tip_height)
                 },
                 |row| {
@@ -4486,22 +4486,22 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
     let addr_str = Address::from(receiver).encode(params);
     let (coin_kind, script) = match receiver {
         TransparentReceiver::Legacy(_) => (
-            TransparentCoinKind::Legacy,
+            TransparentPool::Legacy,
             output.txout().script_pubkey().0.0.clone(),
         ),
         TransparentReceiver::PqP2sh(receiver) => {
-            (TransparentCoinKind::PqP2sh, receiver.to_bytes().to_vec())
+            (TransparentPool::PostQuantum, receiver.to_bytes().to_vec())
         }
     };
 
     // Unlike the shielded pools, we only can receive transparent outputs on addresses for which we
     // have an `addresses` table entry, so we can just query for that here.
     let (receiver_column, receiver_value) = match coin_kind {
-        TransparentCoinKind::Legacy => (
+        TransparentPool::Legacy => (
             "cached_transparent_receiver_address",
             Value::Text(addr_str.clone()),
         ),
-        TransparentCoinKind::PqP2sh => ("cached_pq_p2sh_receiver", Value::Blob(script.clone())),
+        TransparentPool::PostQuantum => ("cached_pq_p2sh_receiver", Value::Blob(script.clone())),
     };
     let Some((address_id, account_id, account_uuid, key_scope_code)) = conn
         .query_row(
@@ -4612,11 +4612,11 @@ pub(super) fn put_transparent_output_if_known<P: consensus::Parameters>(
     // applies to the new script. A legacy output never has a 33-byte script, so that constraint
     // rejects a legacy update of a post-quantum row.
     let (kind_column, kind_value, kind_update) = match coin_kind {
-        TransparentCoinKind::Legacy => ("", String::new(), String::new()),
-        TransparentCoinKind::PqP2sh => (
+        TransparentPool::Legacy => ("", String::new(), String::new()),
+        TransparentPool::PostQuantum => (
             ", coin_kind",
-            format!(", {}", coin_kind.encode()),
-            format!(",\n            coin_kind = {}", coin_kind.encode()),
+            format!(", {}", coin_kind_code(coin_kind)),
+            format!(",\n            coin_kind = {}", coin_kind_code(coin_kind)),
         ),
     };
     let mut stmt_upsert_transparent_output = conn.prepare_cached(&format!(
@@ -8077,7 +8077,7 @@ mod confirmations_condition_tests {
                         let rule_admits = policy.confirmations_until_spendable(
                             target_height,
                             spend_purpose,
-                            PoolType::Transparent,
+                            PoolType::LEGACY_TRANSPARENT,
                             Some(if trust == TrustSource::InternalScope {
                                 Scope::Internal
                             } else {

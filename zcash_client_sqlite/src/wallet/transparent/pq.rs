@@ -1431,7 +1431,7 @@ mod tests {
         transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
     };
     use zcash_protocol::{
-        PoolType, TxId,
+        PoolType, TransparentPool, TxId,
         consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters as _},
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
@@ -1448,7 +1448,7 @@ mod tests {
         },
         wallet::{
             KeyScope, ViewingKey, add_account,
-            encoding::{TransparentCoinKind, encode_diversifier_index_be},
+            encoding::{coin_kind_code, encode_diversifier_index_be},
             transparent::get_wallet_transparent_output,
         },
     };
@@ -1903,7 +1903,7 @@ mod tests {
             named_params![
                 ":tx_id": tx_id,
                 ":account_id": account_ref,
-                ":coin_kind": TransparentCoinKind::PqP2sh.encode(),
+                ":coin_kind": coin_kind_code(TransparentPool::PostQuantum),
                 ":receiver": receiver,
                 ":address_id": row_id,
             ],
@@ -3356,9 +3356,13 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(index, receiver)| {
+                    let output_pool = match receiver {
+                        TransparentReceiver::Legacy(_) => PoolType::LEGACY_TRANSPARENT,
+                        TransparentReceiver::PqP2sh(_) => PoolType::PQ_TRANSPARENT,
+                    };
                     let recipient = Recipient::External {
                         recipient_address: Address::from(receiver).to_zcash_address(st.network()),
-                        output_pool: PoolType::Transparent,
+                        output_pool,
                     };
                     SentTransactionOutput::from_parts(index, recipient, output_value, None)
                 })
@@ -4520,7 +4524,7 @@ mod tests {
                 .execute(
                     "UPDATE transparent_received_outputs
                      SET coin_kind = :legacy_coin_kind, script = zeroblob(25)",
-                    named_params![":legacy_coin_kind": TransparentCoinKind::Legacy.encode()],
+                    named_params![":legacy_coin_kind": coin_kind_code(TransparentPool::Legacy)],
                 )
                 .unwrap();
 
@@ -4534,7 +4538,7 @@ mod tests {
                     row.get(0)
                 })
                 .unwrap();
-            prop_assert_eq!(kind, TransparentCoinKind::PqP2sh.encode());
+            prop_assert_eq!(kind, coin_kind_code(TransparentPool::PostQuantum));
             let balances = st.wallet().get_transparent_balances(
                 account,
                 next_height(&st),
@@ -5444,7 +5448,7 @@ mod tests {
         let paid_pq_receiver = pq_receiver(&fixture.paid_key);
         let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
         let txid = TxId::from_bytes(*fixture.outpoint.hash());
-        let output = OutputRef::new(txid, PoolType::TRANSPARENT, fixture.outpoint.n());
+        let output = OutputRef::new(txid, PoolType::LEGACY_TRANSPARENT, fixture.outpoint.n());
         let owner = LockOwner::random(&mut test_rng());
         let lock_expiry = BlockHeight::from(target_height);
         fixture
@@ -5925,7 +5929,7 @@ mod tests {
 
         let output = OutputRef::new(
             TxId::from_bytes(*fixture.outpoint.hash()),
-            PoolType::TRANSPARENT,
+            PoolType::LEGACY_TRANSPARENT,
             fixture.outpoint.n(),
         );
         let owner = LockOwner::random(&mut test_rng());
@@ -6309,7 +6313,7 @@ mod tests {
                 .unwrap()
                 .into_iter()
                 .find(|output| {
-                    output.pool_type() == PoolType::Transparent
+                    matches!(output.pool_type(), PoolType::Transparent(_))
                         && output.output_index() == output_index
                 })
                 .expect("the wallet received the output")

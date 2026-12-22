@@ -19,7 +19,7 @@ use zcash_keys::{
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::transaction::{TxId, fees::transparent as transparent_fees};
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{BlockHeight, TxIndex},
     value::{BalanceError, Zatoshis},
 };
@@ -343,6 +343,14 @@ pub enum WalletTransparentCoin {
 }
 
 impl WalletTransparentCoin {
+    /// Returns the kind of transparent value that the coin holds.
+    pub fn pool(&self) -> TransparentPool {
+        match self {
+            Self::Legacy(_) => TransparentPool::Legacy,
+            Self::Pq(_) => TransparentPool::PostQuantum,
+        }
+    }
+
     /// Returns the coin's value.
     pub fn value(&self) -> Zatoshis {
         match self {
@@ -2001,7 +2009,7 @@ impl TransparentAddressSource {
 #[cfg(test)]
 mod output_ref_tests {
     use proptest::prelude::*;
-    use zcash_protocol::{PoolType, ShieldedPool, TxId};
+    use zcash_protocol::{PoolType, ShieldedPool, TxId, testing::arb_pool_type};
 
     use super::{NoteId, OutputRef};
 
@@ -2010,13 +2018,6 @@ mod output_ref_tests {
             Just(ShieldedPool::Sapling),
             Just(ShieldedPool::Orchard),
             Just(ShieldedPool::Ironwood),
-        ]
-    }
-
-    fn arb_pool_type() -> impl Strategy<Value = PoolType> {
-        prop_oneof![
-            Just(PoolType::Transparent),
-            arb_shielded_pool().prop_map(PoolType::Shielded),
         ]
     }
 
@@ -2064,8 +2065,8 @@ mod output_ref_tests {
             let other_pool = OutputRef::new(
                 *a.txid(),
                 match a.pool() {
-                    PoolType::Transparent => PoolType::SAPLING,
-                    PoolType::Shielded(_) => PoolType::Transparent,
+                    PoolType::Transparent(_) => PoolType::SAPLING,
+                    PoolType::Shielded(_) => PoolType::LEGACY_TRANSPARENT,
                 },
                 a.output_index(),
             );

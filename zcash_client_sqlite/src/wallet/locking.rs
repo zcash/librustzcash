@@ -24,7 +24,11 @@ use zcash_client_backend::{
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight};
 
-use crate::{AccountUuid, TxRef, error::SqliteClientError, wallet::chain_tip_height};
+use crate::{
+    AccountUuid, TxRef,
+    error::SqliteClientError,
+    wallet::{chain_tip_height, encoding::coin_kind_code},
+};
 
 pub(crate) fn get_locked_outputs(
     conn: &rusqlite::Connection,
@@ -42,16 +46,19 @@ pub(crate) fn get_locked_outputs(
         PoolType::SAPLING,
         PoolType::ORCHARD,
         PoolType::IRONWOOD,
-        PoolType::TRANSPARENT,
+        PoolType::LEGACY_TRANSPARENT,
+        PoolType::PQ_TRANSPARENT,
     ] {
         let (table, index_col) = received_outputs_table(pool);
+        let pool_condition = coin_kind_condition(pool);
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT t.txid, rn.{index_col}
              FROM {table} rn
              JOIN transactions t ON t.id_tx = rn.transaction_id
              JOIN accounts a ON a.id = rn.account_id
              WHERE rn.lock_expiry_height > :chain_tip
-             AND a.uuid = :account_uuid"
+             AND a.uuid = :account_uuid
+             {pool_condition}"
         ))?;
         let rows = stmt.query_map(
             named_params![
@@ -120,13 +127,22 @@ pub(crate) fn lock_outputs(
     Ok(rows_updated)
 }
 
+/// Returns an SQL condition that selects the coins of the given pool from
+/// `transparent_received_outputs`, aliased as `rn`, or an empty string for a shielded pool.
+fn coin_kind_condition(pool: PoolType) -> String {
+    match pool {
+        PoolType::Shielded(_) => String::new(),
+        PoolType::Transparent(pool) => format!("AND rn.coin_kind = {}", coin_kind_code(pool)),
+    }
+}
+
 /// Returns the received notes/outputs table and its output-index column for the given pool.
 fn received_outputs_table(pool: PoolType) -> (&'static str, &'static str) {
     match pool {
         PoolType::Shielded(ShieldedPool::Sapling) => ("sapling_received_notes", "output_index"),
         PoolType::Shielded(ShieldedPool::Orchard) => ("orchard_received_notes", "action_index"),
         PoolType::Shielded(ShieldedPool::Ironwood) => ("ironwood_received_notes", "action_index"),
-        PoolType::Transparent => ("transparent_received_outputs", "output_index"),
+        PoolType::Transparent(_) => ("transparent_received_outputs", "output_index"),
     }
 }
 

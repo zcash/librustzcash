@@ -1282,7 +1282,7 @@ pub(crate) fn unspent_notes_meta<P: consensus::Parameters>(
                          WHERE a.uuid = :account_uuid
                          AND a.ufvk IS NOT NULL
                          AND transactions.mined_height IS NOT NULL
-                         AND rn.pool != :transparent_pool
+                         AND rn.pool NOT IN (:legacy_transparent_pool, :pq_transparent_pool)
                          AND (rn.pool, rn.id_within_pool_table) NOT IN (
                             SELECT rns.pool, rns.received_output_id
                             FROM v_received_output_spends rns
@@ -1293,7 +1293,8 @@ pub(crate) fn unspent_notes_meta<P: consensus::Parameters>(
                     ),
                     named_params![
                         ":account_uuid": account.0,
-                        ":transparent_pool": pool_code(PoolType::Transparent),
+                        ":legacy_transparent_pool": pool_code(PoolType::LEGACY_TRANSPARENT),
+                        ":pq_transparent_pool": pool_code(PoolType::PQ_TRANSPARENT),
                         ":target_height": u32::from(target_height),
                     ],
                     |row| row.get::<_, Option<i64>>(0)?.map(zatoshis).transpose(),

@@ -343,7 +343,7 @@ fn proposal_input_refs<FeeRuleT, NoteRef>(
                     let outpoint = utxo.outpoint();
                     OutputRef::new(
                         TxId::from_bytes(*outpoint.hash()),
-                        PoolType::TRANSPARENT,
+                        PoolType::LEGACY_TRANSPARENT,
                         outpoint.n(),
                     )
                 }))

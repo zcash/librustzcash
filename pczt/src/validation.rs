@@ -208,10 +208,10 @@ impl Pczt {
         self.validate_v7_shielded_deltas()?;
         let transparent =
             i128::from(i64::from(self.transparent.value_balance().map_err(
-                |_| ValidationError::ValueOutOfRange(PoolType::TRANSPARENT),
+                |_| ValidationError::ValueOutOfRange(PoolType::LEGACY_TRANSPARENT),
             )?));
         let deltas = [
-            (PoolType::TRANSPARENT, transparent),
+            (PoolType::LEGACY_TRANSPARENT, transparent),
             (PoolType::SAPLING, self.sapling.value_sum),
             (PoolType::ORCHARD, signed_delta(self.orchard.value_sum)),
             (PoolType::IRONWOOD, signed_delta(self.ironwood.value_sum)),
@@ -344,7 +344,7 @@ impl Pczt {
             return Err(V7HeaderError::InvalidExpiryHeight);
         }
         check_v7_signature_counts([
-            (PoolType::TRANSPARENT, self.transparent.inputs.len()),
+            (PoolType::LEGACY_TRANSPARENT, self.transparent.inputs.len()),
             (PoolType::SAPLING, self.sapling.spends.len()),
             (PoolType::ORCHARD, self.orchard.actions.len()),
             (PoolType::IRONWOOD, self.ironwood.actions.len()),

@@ -156,6 +156,7 @@ migration_modules!(
     pq_external_addresses,
     pq_spending_keys,
     pq_transparent_coins,
+    pq_transparent_pool_code,
     received_notes_nullable_nf,
     receiving_key_scopes,
     repair_funding_attribution,
@@ -503,6 +504,7 @@ pub(super) fn all_migrations<
         Box::new(pq_address_history::Migration),
         Box::new(orchard_ironwood_migration_minted_outputs::Migration),
         Box::new(pq_spending_keys::Migration),
+        Box::new(pq_transparent_pool_code::Migration),
     ]
 }
 

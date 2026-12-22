@@ -14,7 +14,7 @@
 //! - the amount types [`value::Zatoshis`] and [`value::ZatBalance`], with their bounds;
 //! - the memo types ([`memo`]);
 //! - the transaction identifier [`TxId`];
-//! - the value pool identifiers [`PoolType`] and [`ShieldedPool`];
+//! - the value pool identifiers [`PoolType`], [`TransparentPool`] and [`ShieldedPool`];
 //! - transaction version constants and SLIP 44 coin types ([`constants`]);
 //! - the shielded action limits of [ZIP 218] ([`zip218`]);
 //! - the parameters for [ZIP 318] pool migrations ([`zip318`]).
@@ -82,17 +82,43 @@ pub enum ShieldedPool {
 #[deprecated(note = "Use `ShieldedPool` instead.")]
 pub type ShieldedProtocol = ShieldedPool;
 
+/// A kind of transparent value: the value of legacy transparent outputs, or the value of
+/// post-quantum transparent outputs.
+///
+/// [ZIP 273] puts both kinds of transparent coin in one transparent chain value pool.
+/// Wallets distinguish the two kinds, because only a v7 transaction can create or spend
+/// a post-quantum transparent coin.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TransparentPool {
+    /// The value of legacy transparent outputs, which pay P2PKH and P2SH scripts.
+    Legacy,
+    /// The value of post-quantum transparent outputs, as specified in [ZIP 273].
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
+    PostQuantum,
+}
+
 /// A value pool in the Zcash protocol.
+///
+/// The two [`TransparentPool`] kinds are distinct values of this type, although
+/// [ZIP 273] counts both in one transparent chain value pool.
+///
+/// [ZIP 273]: https://zips.z.cash/zip-0273
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PoolType {
-    /// The transparent value pool
-    Transparent,
+    /// A kind of transparent value.
+    Transparent(TransparentPool),
     /// A shielded value pool.
     Shielded(ShieldedPool),
 }
 
 impl PoolType {
-    pub const TRANSPARENT: PoolType = PoolType::Transparent;
+    /// The value of legacy transparent outputs.
+    pub const LEGACY_TRANSPARENT: PoolType = PoolType::Transparent(TransparentPool::Legacy);
+    /// The value of post-quantum transparent outputs.
+    pub const PQ_TRANSPARENT: PoolType = PoolType::Transparent(TransparentPool::PostQuantum);
     pub const SAPLING: PoolType = PoolType::Shielded(ShieldedPool::Sapling);
     pub const ORCHARD: PoolType = PoolType::Shielded(ShieldedPool::Orchard);
     pub const IRONWOOD: PoolType = PoolType::Shielded(ShieldedPool::Ironwood);
@@ -101,7 +127,8 @@ impl PoolType {
 impl fmt::Display for PoolType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PoolType::Transparent => f.write_str("Transparent"),
+            PoolType::Transparent(TransparentPool::Legacy) => f.write_str("Transparent"),
+            PoolType::Transparent(TransparentPool::PostQuantum) => f.write_str("PQ transparent"),
             PoolType::Shielded(ShieldedPool::Sapling) => f.write_str("Sapling"),
             PoolType::Shielded(ShieldedPool::Orchard) => f.write_str("Orchard"),
             PoolType::Shielded(ShieldedPool::Ironwood) => f.write_str("Ironwood"),
@@ -113,7 +140,7 @@ impl fmt::Display for PoolType {
 pub mod testing {
     use proptest::prelude::{Just, Strategy, prop_oneof};
 
-    use super::ShieldedPool;
+    use super::{PoolType, ShieldedPool, TransparentPool};
 
     pub use crate::txid::testing::arb_txid;
 
@@ -124,5 +151,24 @@ pub mod testing {
     /// the protocol does not have to be hard-coded in each test.
     pub fn arb_protocol() -> impl Strategy<Value = ShieldedPool> {
         prop_oneof![Just(ShieldedPool::Sapling), Just(ShieldedPool::Orchard),]
+    }
+
+    /// A [`proptest`] strategy that yields every [`TransparentPool`] value.
+    pub fn arb_transparent_pool() -> impl Strategy<Value = TransparentPool> {
+        prop_oneof![
+            Just(TransparentPool::Legacy),
+            Just(TransparentPool::PostQuantum),
+        ]
+    }
+
+    /// A [`proptest`] strategy that yields every [`PoolType`] value.
+    pub fn arb_pool_type() -> impl Strategy<Value = PoolType> {
+        prop_oneof![
+            Just(PoolType::Transparent(TransparentPool::Legacy)),
+            Just(PoolType::Transparent(TransparentPool::PostQuantum)),
+            Just(PoolType::Shielded(ShieldedPool::Sapling)),
+            Just(PoolType::Shielded(ShieldedPool::Orchard)),
+            Just(PoolType::Shielded(ShieldedPool::Ironwood)),
+        ]
     }
 }

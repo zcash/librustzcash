@@ -135,7 +135,7 @@ impl RusqliteMigration for Migration {
         transaction.execute_batch(&stmt_create_v_received_note_spends)?;
 
         let stmt_update_v_transactions = {
-            let transparent_pool_code = pool_code(PoolType::TRANSPARENT);
+            let transparent_pool_code = pool_code(PoolType::LEGACY_TRANSPARENT);
             format!(
                 "DROP VIEW v_transactions;
                 CREATE VIEW v_transactions AS
@@ -265,7 +265,7 @@ impl RusqliteMigration for Migration {
         transaction.execute_batch(&stmt_update_v_transactions)?;
 
         let stmt_update_v_tx_outputs = {
-            let transparent_pool_code = pool_code(PoolType::TRANSPARENT);
+            let transparent_pool_code = pool_code(PoolType::LEGACY_TRANSPARENT);
             format!(
                 "DROP VIEW v_tx_outputs;
                 CREATE VIEW v_tx_outputs AS

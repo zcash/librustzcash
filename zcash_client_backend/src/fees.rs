@@ -133,6 +133,8 @@ enum ChangeValueInner {
     EphemeralTransparent { value: Zatoshis },
     #[cfg(feature = "transparent-inputs")]
     Transparent { value: Zatoshis },
+    #[cfg(feature = "transparent-inputs")]
+    PqTransparent { value: Zatoshis },
 }
 
 impl ChangeValue {
@@ -147,6 +149,13 @@ impl ChangeValue {
     #[cfg(feature = "transparent-inputs")]
     pub fn transparent(value: Zatoshis) -> Self {
         Self(ChangeValueInner::Transparent { value })
+    }
+
+    /// Constructs a new change value that will be created as a post-quantum transparent output,
+    /// paid to the first post-quantum P2SH receiver of the account.
+    #[cfg(feature = "transparent-inputs")]
+    pub fn pq_transparent(value: Zatoshis) -> Self {
+        Self(ChangeValueInner::PqTransparent { value })
     }
 
     /// Constructs a new change value that will be created as a shielded output.
@@ -180,9 +189,11 @@ impl ChangeValue {
         match &self.0 {
             ChangeValueInner::Shielded { protocol, .. } => PoolType::Shielded(*protocol),
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::EphemeralTransparent { .. } => PoolType::Transparent,
+            ChangeValueInner::EphemeralTransparent { .. } => PoolType::LEGACY_TRANSPARENT,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::Transparent { .. } => PoolType::Transparent,
+            ChangeValueInner::Transparent { .. } => PoolType::LEGACY_TRANSPARENT,
+            #[cfg(feature = "transparent-inputs")]
+            ChangeValueInner::PqTransparent { .. } => PoolType::PQ_TRANSPARENT,
         }
     }
 
@@ -194,6 +205,8 @@ impl ChangeValue {
             ChangeValueInner::EphemeralTransparent { value } => *value,
             #[cfg(feature = "transparent-inputs")]
             ChangeValueInner::Transparent { value } => *value,
+            #[cfg(feature = "transparent-inputs")]
+            ChangeValueInner::PqTransparent { value } => *value,
         }
     }
 
@@ -205,6 +218,8 @@ impl ChangeValue {
             ChangeValueInner::EphemeralTransparent { .. } => None,
             #[cfg(feature = "transparent-inputs")]
             ChangeValueInner::Transparent { .. } => None,
+            #[cfg(feature = "transparent-inputs")]
+            ChangeValueInner::PqTransparent { .. } => None,
         }
     }
 
@@ -220,7 +235,7 @@ impl ChangeValue {
             #[cfg(feature = "transparent-inputs")]
             ChangeValueInner::EphemeralTransparent { .. } => true,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::Transparent { .. } => false,
+            ChangeValueInner::Transparent { .. } | ChangeValueInner::PqTransparent { .. } => false,
         }
     }
 }

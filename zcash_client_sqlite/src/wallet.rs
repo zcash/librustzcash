@@ -4142,7 +4142,7 @@ pub(crate) fn store_transaction_to_be_sent<P: consensus::Parameters>(
                 // it's not necessary to add them here, and we don't have the note information
                 // needed to do so.
                 #[cfg(feature = "transparent-inputs")]
-                if _pool == &PoolType::Transparent {
+                if matches!(_pool, PoolType::Transparent(_)) {
                     let address = Address::try_from_zcash_address(params, _zaddr.clone())
                         .expect("recipient is an understood Zcash address.");
                     if let Some(taddr) = address.to_transparent_address()
@@ -6126,7 +6126,7 @@ fn recipient_params<P: consensus::Parameters>(
                 from_account_id,
                 Some(ephemeral_address.encode(_params)),
                 Some(to_account),
-                PoolType::TRANSPARENT,
+                PoolType::LEGACY_TRANSPARENT,
             ))
         }
         #[cfg(feature = "transparent-inputs")]
@@ -6139,7 +6139,7 @@ fn recipient_params<P: consensus::Parameters>(
                 from_account_id,
                 Some(recipient_address.encode(_params)),
                 Some(to_account),
-                PoolType::TRANSPARENT,
+                PoolType::LEGACY_TRANSPARENT,
             ))
         }
         #[cfg(feature = "transparent-inputs")]
@@ -6153,7 +6153,7 @@ fn recipient_params<P: consensus::Parameters>(
                 from_account_id,
                 Some(address),
                 Some(to_account),
-                PoolType::TRANSPARENT,
+                PoolType::PQ_TRANSPARENT,
             ))
         }
         Recipient::InternalShielded {
@@ -6712,7 +6712,7 @@ pub(crate) fn get_received_outputs(
                     .transpose()?;
                 let tx_trusted = row.get::<_, bool>("tx_trust_status")?;
                 // `confirmations_until_spendable` reads this fact only for transparent outputs.
-                let sent_by_wallet_to_self = pool_type == PoolType::Transparent
+                let sent_by_wallet_to_self = matches!(pool_type, PoolType::Transparent(_))
                     && row.get::<_, bool>("sent_by_wallet_to_self")?;
 
                 let confirmations_until_spendable = confirmations_policy
