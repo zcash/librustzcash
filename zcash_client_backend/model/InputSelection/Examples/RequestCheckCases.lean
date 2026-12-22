@@ -1,0 +1,192 @@
+import InputSelection.FailureReport
+import InputSelection.RequestSound
+import InputSelection.Examples.Fixtures
+
+/-!
+# Examples for the check of the required bundles
+
+The check of a request that every value pool whose bundle the padding of the caller requires is
+usable (`SearchContext.RequiredBundlesUsable`), and its error
+(`RequestError.requiredBundleNotUsable`). The examples use the fixed context `requestSearch` of the
+module `Fixtures`, with other paddings, payouts and usable value pools:
+
+* two value pools fail the check, and the error holds the first in the pool order;
+* the check and the check of the change modes both fail, and the error of the check of the required
+  bundles is the result;
+* a payment is in a value pool that is not usable, and a required bundle is in another, and the
+  error of the payment is the result;
+* the padding requires the bundle of a value pool whose bundle has separate spends and outputs, and
+  the check passes;
+* the padding requires the bundle of a usable value pool that the transaction does not otherwise
+  use, and the search has a result whose fee and layout include the bundle;
+* the layout of every result has an empty bundle in a value pool that is not usable, for the lists
+  of a view.
+
+The root module `InputSelection` and the model modules import no example module. `lake build`
+checks every example module.
+-/
+
+namespace InputSelection.Examples.RequestCheckCases
+
+open InputSelection
+open InputSelection.Examples.Fixtures
+  (ironwoodOne saplingOne countsOf nu8Layout zat note unlockedLists notesOf requestSearch
+    payIronwood)
+
+/-! ## Fixed contexts -/
+
+/-- The padding that requires the bundle, with the minimum 2. -/
+def requiredTwo : BundlePadding := { bundleRequired := true, minimum := 2 }
+
+/-- The layout context `nu8Layout` with the padding `requiredTwo` for the value pools for which
+`required` is `true`, and the default padding for the others. -/
+def requiredLayout (required : PoolSet) : LayoutContext :=
+  { nu8Layout with padding := fun x => if required x then requiredTwo else .default }
+
+/-- The value pools Orchard and Ironwood. -/
+def orchardAndIronwood : PoolSet := PoolSet.ofBools false true true
+
+/-- Payouts: one payment of 40,000 in Sapling. -/
+def saplingPayment : Payouts :=
+  { payments := fun
+      | .sapling => [40_000]
+      | _ => []
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
+
+/-- The fixed context `requestSearch` with one payment of 40,000 in Sapling, Sapling the only usable
+and permitted value pool and the only value pool in which the account can receive change, one
+change output in Sapling for every attempt, and a padding that requires the bundles of Orchard and
+of Ironwood. -/
+def twoFailSearch : SearchContext :=
+  { requestSearch with
+    payouts := saplingPayment
+    usable := PoolSet.single .sapling
+    canReceiveChange := PoolSet.single .sapling
+    permitted := PoolSet.single .sapling
+    layout := requiredLayout orchardAndIronwood
+    changeModes := fun _ _ => [saplingOne] }
+
+/-! ## The check and its error -/
+
+/-- Two value pools fail the check. The padding requires the bundles of Orchard and of Ironwood, and
+neither is usable. The first value pool in the pool order that fails is Orchard, and the error of
+the request holds Orchard. -/
+example :
+    twoFailSearch.requiredNotUsable .orchard = true ∧
+      twoFailSearch.requiredNotUsable .ironwood = true ∧
+      twoFailSearch.firstRequiredNotUsable? = some .orchard ∧
+      twoFailSearch.checkError? = some (.requiredBundleNotUsable .orchard) ∧
+      twoFailSearch.runRequestReport (unlockedLists (fun _ => []) (fun _ => [])) =
+        .error (.requiredBundleNotUsable .orchard) := by
+  decide
+
+/-- The check of the required bundles comes before the check of the change modes. With a change
+strategy that lists no change mode, both checks fail, and the error of the request is the error of
+the required bundles. -/
+example :
+    let sc : SearchContext := { twoFailSearch with changeModes := fun _ _ => [] }
+    ¬ sc.HasPotentialChangeMode ∧ ¬ sc.RequiredBundlesUsable ∧
+      sc.checkError? = some (.requiredBundleNotUsable .orchard) := by
+  decide
+
+/-- The check that every value pool that holds a payment is usable comes before the check of the
+required bundles. With the payment of 40,000 in Ironwood, which is not usable, both checks fail,
+and the error of the request is the error of the payment. -/
+example :
+    let sc : SearchContext := { twoFailSearch with payouts := requestSearch.payouts }
+    ¬ sc.PaymentPoolsUsable ∧ ¬ sc.RequiredBundlesUsable ∧
+      sc.checkError? = some .paymentPoolNotUsable := by
+  decide
+
+/-- A builder takes no padding argument for a bundle with separate spends and outputs. A padding
+that requires the Sapling bundle, where Sapling is not usable, does not fail the check: every check
+of the request passes. -/
+example :
+    let sc : SearchContext :=
+      { requestSearch with
+        usable := orchardAndIronwood
+        canReceiveChange := orchardAndIronwood
+        permitted := orchardAndIronwood
+        layout := requiredLayout (PoolSet.single .sapling) }
+    sc.layout.padding .sapling = requiredTwo ∧ sc.usable .sapling = false ∧
+      sc.RequiredBundlesUsable ∧ sc.checkError? = none := by
+  decide
+
+/-! ## A required bundle in a usable value pool -/
+
+/-- The fixed context `requestSearch` with the standard ZIP 317 rule with the marginal fee 5,000. -/
+def zip317Search : SearchContext :=
+  { requestSearch with feeRule := .standard 5_000 }
+
+/-- The fixed context `zip317Search` with a padding that requires the Orchard bundle, Orchard and
+Ironwood the usable value pools and the value pools in which the account can receive change, and
+Ironwood the only permitted value pool. Sapling is not usable. -/
+def orchardRequiredSearch : SearchContext :=
+  { zip317Search with
+    layout := requiredLayout (PoolSet.single .orchard)
+    usable := orchardAndIronwood
+    canReceiveChange := orchardAndIronwood
+    permitted := PoolSet.single .ironwood }
+
+/-- The fixed context `orchardRequiredSearch` has the guarantees, by `decide`. -/
+theorem orchardRequiredSearch_guarantees : orchardRequiredSearch.Guarantees where
+  rules := fun k => by cases k <;> decide
+  oneOutput := fun k => by cases k <;> decide
+  paymentPoolChange := by decide
+  paymentPoolFallback := by decide
+
+/-- One unlocked Ironwood note of 70,000. -/
+def ironwoodLists : SearchLists :=
+  unlockedLists (notesOf [] [] [note 70_000 0]) (notesOf [] [] [note 70_000 0])
+
+/-- A required bundle in a usable value pool that the transaction does not otherwise use. Orchard
+is usable, so the check passes, although Orchard is not permitted and has no note. Under the
+default padding, the note of 70,000 covers the payment of 40,000, the fee 10,000 for 2 Ironwood
+actions, and the change 20,000. With the padding that requires the Orchard bundle, the layout of
+the result has an Orchard bundle of 2 dummy actions without a spend and without a real output, and
+the fee is 20,000 for 4 logical actions. -/
+example :
+    orchardRequiredSearch.RequiredBundlesUsable ∧
+      zip317Search.runRequestReport ironwoodLists =
+        .ok (.result payIronwood (notesOf [] [] [note 70_000 0]) ironwoodOne
+          { changeValues := [zat 20_000], feePaid := zat 10_000 }) ∧
+      orchardRequiredSearch.runRequestReport ironwoodLists =
+        .ok (.result payIronwood (notesOf [] [] [note 70_000 0]) ironwoodOne
+          { changeValues := [zat 10_000], feePaid := zat 20_000 }) ∧
+      (orchardRequiredSearch.layout.layout (orchardRequiredSearch.attemptContext payIronwood)
+        ironwoodOne (countsOf 0 0 1)).shielded .orchard = BundleLayout.ofActions 0 0 2 := by
+  decide
+
+/-- The view: one unlocked Ironwood note of 70,000, and no note in Sapling and Orchard. -/
+def ironwoodView : WalletView
+  | .ironwood =>
+    { notes := fun
+        | .unlocked => [note 70_000 0]
+        | .admittedLocked => []
+      distinctPositions := by decide }
+  | _ => { notes := fun _ => [], distinctPositions := by decide }
+
+/-- The lists of the view agree with the view. -/
+theorem ironwoodView_agreesWith :
+    (ironwoodView.searchLists orchardRequiredSearch.params).AgreesWith ironwoodView
+      orchardRequiredSearch.params :=
+  fun _ _ _ _ => ⟨rfl, rfl⟩
+
+/-- No bundle in a value pool that is not usable, by
+`SearchContext.runRequest_result_noBundle_of_notUsable` with the guarantees of
+`orchardRequiredSearch` and the lists of `ironwoodView`. Sapling is not usable. For every result of
+the function for a request, the Sapling bundle of the layout of the result is
+`BundleLayout.empty`. -/
+example (r : SearchRun) (a : Attempt) (notes : Pool → List Note) (m : ChangeMode)
+    (b : TransactionBalance)
+    (h : orchardRequiredSearch.runRequest (ironwoodView.searchLists orchardRequiredSearch.params) =
+      .ok r)
+    (hr : r.outcome = .result a notes m b) :
+    (orchardRequiredSearch.layout.layout (orchardRequiredSearch.attemptContext a) m
+      (Candidate.ofNotes notes).counts).shielded .sapling = BundleLayout.empty :=
+  SearchContext.runRequest_result_noBundle_of_notUsable orchardRequiredSearch_guarantees
+    ironwoodView_agreesWith h hr .sapling rfl
+
+end InputSelection.Examples.RequestCheckCases

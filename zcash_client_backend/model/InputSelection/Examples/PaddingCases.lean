@@ -11,10 +11,10 @@ the logical actions that the first spend adds for each padding; an action bundle
 the second stage of closure; the cap of a value pool under two paddings with the same limits; one
 counterexample for each theorem whose statement has a hypothesis on the padding; the grace theorem
 with the minimum 0 and 1 grace action; the first spend of a bundle that the padding requires, under
-every fee rule; a search of a request whose result differs with another padding; and a search whose
-result has a bundle of dummy actions in a value pool that is not active. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every example
-module.
+every fee rule; a search of a request whose result differs with another padding; and a request with
+a bundle of dummy actions in a value pool that is not active, which fails the check of the required
+bundles. The root module `InputSelection` and the model modules import no example module.
+`lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.PaddingCases
@@ -466,21 +466,22 @@ def payOrchard : Attempt := { payIronwood with sources := PoolSet.single .orchar
 def orchardLists : SearchLists :=
   unlockedLists (notesOf [] [note 70_000 0] []) (notesOf [] [note 70_000 0] [])
 
-/-- A result with a bundle of dummy actions in a value pool that is not active. Under the
-default padding, the note of 70,000 covers the payment of 40,000, the fee 10,000 for the 2
-Orchard actions, and the change 20,000. With the padding that requires the Ironwood bundle, the
-layout of the result has 2 Ironwood actions, although Ironwood is not active and not usable.
-The fee is 20,000 for 4 logical actions, and the change is 10,000. -/
+/-- A required bundle in a value pool that is not active. Under the default padding, the note of
+70,000 covers the payment of 40,000, the fee 10,000 for the 2 Orchard actions, and the change
+20,000. With the padding that requires the Ironwood bundle, the layout of the transaction would have
+2 Ironwood actions, although Ironwood is not active and not usable. The check of the required
+bundles fails for Ironwood, and the function for a request returns the error
+`.requiredBundleNotUsable .ironwood`. -/
 example :
     notActiveSearch.runRequestReport orchardLists =
         .ok (.result payOrchard (notesOf [] [note 70_000 0] []) orchardOne
           { changeValues := [zat 20_000], feePaid := zat 10_000 }) ∧
-      requiredNotActiveSearch.runRequestReport orchardLists =
-        .ok (.result payOrchard (notesOf [] [note 70_000 0] []) orchardOne
-          { changeValues := [zat 10_000], feePaid := zat 20_000 }) ∧
       numbers ((requiredNotActiveSearch.layout.layout
         (requiredNotActiveSearch.ruleContext .paymentPool) orchardOne (countsOf 0 1 0)).shielded
-          .ironwood) = [0, 0, 2, 2, 2] := by
+          .ironwood) = [0, 0, 2, 2, 2] ∧
+      ¬ requiredNotActiveSearch.RequiredBundlesUsable ∧
+      requiredNotActiveSearch.runRequestReport orchardLists =
+        .error (.requiredBundleNotUsable .ironwood) := by
   decide
 
 end InputSelection.Examples.PaddingCases

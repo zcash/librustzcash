@@ -423,6 +423,22 @@ theorem layout_secondStage_action {lctx : LayoutContext} {ctx : RuleContext}
   rw [layout_apply, BundleLayout.realOutputs_ofCounts] at ho
   rw [layout_apply, ho, BundleLayout.ofCounts_action_noOutputs hstyle _ _ hpos]
 
+/-- The bundle of a value pool that is not usable is empty when the padding of the value pool does
+not require the bundle. Let the context `ctx` satisfy its guarantees, let every source value pool of
+the candidate `c` be usable, and let rule V3 hold for `c` in the change mode `m`. Let the padding of
+the bundle of the value pool `x` not require the bundle (`BundleStyle.requiresBundle`). If `x` is
+not usable, then the layout of its bundle is `BundleLayout.empty`. -/
+theorem layout_notUsable {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {x : Pool}
+    {lctx : LayoutContext} (hguar : ctx.Guarantees) (husable : ctx.SourcesUsable c)
+    (hv3 : RuleV3 ctx c m) (hx : ctx.usable x = false)
+    (hreq : (lctx.style x).requiresBundle (lctx.padding x) = false) :
+    (lctx.layout ctx m c.counts).shielded x = BundleLayout.empty := by
+  obtain ⟨hs, hq, hne⟩ := ruleV3_notUsable hguar.paymentsUsable hguar.receiveChangeUsable
+    hguar.listedCanReceiveChange husable hv3 x hx
+  have ho : ctx.payouts.outputCountIn m.destination x = 0 :=
+    (ctx.payouts.outputCountIn_eq_zero_iff m.destination x).mpr ⟨hq, hne⟩
+  rw [layout_apply, hs, ho, BundleLayout.ofCounts_empty hreq]
+
 /-- The bundle of a value pool that is not active is empty when the padding of the value pool does
 not require the bundle. Let the context `ctx` satisfy its guarantees, let every source value pool of
 the candidate `c` be usable, and let rule V3 hold for `c` in the change mode `m`. Let the padding of
@@ -432,12 +448,9 @@ theorem layout_notActive {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {x
     {lctx : LayoutContext} (hguar : ctx.Guarantees) (husable : ctx.SourcesUsable c)
     (hv3 : RuleV3 ctx c m) (hx : ctx.closures x = .notActive)
     (hreq : (lctx.style x).requiresBundle (lctx.padding x) = false) :
-    (lctx.layout ctx m c.counts).shielded x = BundleLayout.empty := by
-  obtain ⟨hs, hq, hne⟩ := ruleV3_notActive hguar.usableActive hguar.paymentsUsable
-    hguar.receiveChangeUsable hguar.listedCanReceiveChange husable hv3 x hx
-  have ho : ctx.payouts.outputCountIn m.destination x = 0 :=
-    (ctx.payouts.outputCountIn_eq_zero_iff m.destination x).mpr ⟨hq, hne⟩
-  rw [layout_apply, hs, ho, BundleLayout.ofCounts_empty hreq]
+    (lctx.layout ctx m c.counts).shielded x = BundleLayout.empty :=
+  layout_notUsable hguar husable hv3
+    (Bool.eq_false_iff.mpr fun hu => hguar.usableActive x hu hx) hreq
 
 end LayoutContext
 

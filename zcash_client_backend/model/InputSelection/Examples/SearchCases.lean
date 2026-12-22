@@ -437,7 +437,7 @@ example :
       ∃ a notes m b, r.outcome = .result a notes m b :=
   SearchContext.runRequest_result (m := ironwoodOne)
     (s := (view.attemptEligible requestSearch.params.floor payIronwood.sources
-      payIronwood.locks).allNotes) requestSearch_guarantees view_agreesWith
+      payIronwood.locks).allNotes) requestSearch_guarantees (by decide) view_agreesWith
     ((WalletView.passesRange_iff_of_agreeOn view_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
     (.paymentPool (by decide) (by decide) (by decide) (by decide)) (by decide) (by decide)

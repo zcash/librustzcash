@@ -12,7 +12,10 @@ This module holds the theorems about a result and an error of the function for a
   pool, the rule of its closure state holds for the spends of the candidate and the outputs of the
   transaction; no value pool in the second stage of closure has an output; no value pool that is not
   active has a spend or an output; and every value pool in the first stage of closure satisfies its
-  form of rule V2 (`SearchContext.runRequest_result_closureRules`).
+  form of rule V2 (`SearchContext.runRequest_result_closureRules`). Under the guarantees, the
+  layout of a result has no bundle in a value pool that is not usable
+  (`SearchContext.runRequest_result_noBundle_of_notUsable`), and so none in a value pool that is
+  not active (`SearchContext.runRequest_result_noBundle_of_notActive`).
 * The candidates of the search within an attempt of the list are selections of the eligible notes
   of the attempt with its source value pools, and their input totals sum to at most `MAX_MONEY`
   when the lists pass the test of the range (`SearchContext.selection_of_mem_attemptCandidates`,
@@ -108,6 +111,47 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
       hrules.listedCanReceiveChange husable hv3,
     (ruleV2_iff_forms_of_ruleV3 hrules hcounts husable hv3 hsound.admissible.v0).mp
       hsound.admissible.v2⟩
+
+/-- No bundle in a value pool that is not usable.
+
+Hypotheses: the fixed context has the guarantees; the lists agree with the view; the function for a
+request returns the value `r` of a search; and the outcome of `r` is `.result a notes m b`.
+
+Conclusion: for every value pool `x` that is not usable, the bundle of `x` in the layout of the
+result, `sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts`, is
+`BundleLayout.empty`. The candidate spends no note of `x`, the transaction has no real output in
+`x`, and the padding of the caller does not require the bundle of `x`, because the checks of the
+request passed. -/
+theorem runRequest_result_noBundle_of_notUsable {r : SearchRun} {a : Attempt}
+    {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
+    (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
+    (hr : r.outcome = .result a notes m b) :
+    ∀ x, sc.usable x = false →
+      (sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts).shielded x =
+        BundleLayout.empty := by
+  intro x hx
+  obtain ⟨hc, _, ha, hsound, _⟩ := runRequest_result_sound hagree h hr
+  have hreq : (sc.layout.style x).requiresBundle (sc.layout.padding x) = false :=
+    Bool.eq_false_iff.mpr fun ht => by
+      rw [hc.requiredBundlesUsable x ht] at hx
+      nomatch hx
+  exact LayoutContext.layout_notUsable (hg.rules a.kind)
+    (sourcesUsable_of_mem_attempts ha hsound.sources) hsound.admissible.v3 hx hreq
+
+/-- No bundle in a value pool that is not active. Under the hypotheses of
+`SearchContext.runRequest_result_noBundle_of_notUsable`, for every value pool `x` that is not
+active, the bundle of `x` in the layout of the result is `BundleLayout.empty`. Under the guarantees
+of the fixed context, every usable value pool is active, so a value pool that is not active is not
+usable. -/
+theorem runRequest_result_noBundle_of_notActive {r : SearchRun} {a : Attempt}
+    {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
+    (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
+    (hr : r.outcome = .result a notes m b) :
+    ∀ x, sc.closures x = .notActive →
+      (sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts).shielded x =
+        BundleLayout.empty :=
+  fun x hx => runRequest_result_noBundle_of_notUsable hg hagree h hr x
+    (Bool.eq_false_iff.mpr fun hu => (hg.rules .general).usableActive x hu hx)
 
 /-! ## The candidates of the search within an attempt -/
 

@@ -37,19 +37,20 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-- A request with the dust action "allow dust change".
 
-Hypotheses: the fixed context `sc` has the guarantees; the lists agree with the view and pass the
-test of the range; the size estimate satisfies `LayoutContext.ValidEstimate`; `a` is an attempt of
-the list; the selection `s` of the eligible notes of `a` holds a note in each source value pool of
-`a`; the change mode `m` has one change output; in the rule context of `a`, the candidate of `s`
-passes the limit test in `m`, rule V3 holds, the sum of the input totals is at most `MAX_MONEY`, and
-rules V0 and V2 hold; and `m` is a lower-bound mode for `a` when `a` has two or more source value
-pools.
+Hypotheses: the fixed context `sc` has the guarantees; every value pool whose bundle the padding of
+the caller requires is usable; the lists agree with the view and pass the test of the range; the
+size estimate satisfies `LayoutContext.ValidEstimate`; `a` is an attempt of the list; the selection
+`s` of the eligible notes of `a` holds a note in each source value pool of `a`; the change mode `m`
+has one change output; in the rule context of `a`, the candidate of `s` passes the limit test in
+`m`, rule V3 holds, the sum of the input totals is at most `MAX_MONEY`, and rules V0 and V2 hold;
+and `m` is a lower-bound mode for `a` when `a` has two or more source value pools.
 
 Conclusion: the function for a request for the fixed context `sc.withDustAction .allowDustChange`
 returns the value `r` of a search, and the outcome of `r` is not `.noResult`. If no call of the
 wallet in the search within an attempt that the wallet searches for that fixed context returns the
 error of the fee rule, the outcome is a result. -/
-theorem runRequest_allowDustChange (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
+theorem runRequest_allowDustChange (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUsable)
+    (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : a ∈ sc.attempts lists)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)}
@@ -66,6 +67,7 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hagree : lists.AgreesWi
         ∃ r, (sc.withDustAction .allowDustChange).runRequest lists = .ok r ∧
           ∃ a' notes m' b, r.outcome = .result a' notes m' b) := by
   have hg' := hg.withDustAction .allowDustChange
+  have hreq' := (sc.requiredBundlesUsable_withDustAction .allowDustChange).mpr hreq
   have hagree' : lists.AgreesWith v (sc.withDustAction .allowDustChange).params := by
     rw [params_withDustAction]
     exact hagree
@@ -90,8 +92,9 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hagree : lists.AgreesWi
       have houtputs : outputs = .one := hone
       subst houtputs
       exact sufficient_withDustAction_allowDustChange hv3 hmax hv0 hv2
-  exact ⟨runRequest_ne_noResult hg' hagree' hpass' hvalid ha' hnote hone hlb hsuff hwithin,
-    runRequest_result_of_searched hg' hagree' hpass' hvalid ha' hnote hone hlb hsuff hwithin⟩
+  exact ⟨runRequest_ne_noResult hg' hreq' hagree' hpass' hvalid ha' hnote hone hlb hsuff hwithin,
+    runRequest_result_of_searched hg' hreq' hagree' hpass' hvalid ha' hnote hone hlb hsuff
+      hwithin⟩
 
 /-! ## The record -/
 
@@ -245,7 +248,7 @@ theorem runRequestReport_changeWouldBeDust_facts (hg : sc.Guarantees)
     (h : sc.runRequestReport lists = .ok (.failure (some (.changeWouldBeDust surplus threshold)))) :
     ∃ run rec, sc.DustReportFacts lists v run rec surplus threshold := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
-  obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+  obtain ⟨hc, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
   cases hrec : run.record with
   | none =>
     rw [hrec, failureReport_none_eq_ok_iff] at hrep
@@ -273,8 +276,8 @@ theorem runRequestReport_changeWouldBeDust_facts (hg : sc.Guarantees)
     have hv0 := hfacts.ruleV0
     have hv2 := hfacts.ruleV2
     rw [hcand] at hlim hv3 hmax hv0 hv2
-    exact runRequest_allowDustChange hg hagree hpass hvalid hfacts.attemptMem hnote
-      hfacts.oneOutput hlim hv3 hmax hv0 hv2 hlb
+    exact runRequest_allowDustChange hg hc.requiredBundlesUsable hagree hpass hvalid
+      hfacts.attemptMem hnote hfacts.oneOutput hlim hv3 hmax hv0 hv2 hlb
 
 end SearchContext
 

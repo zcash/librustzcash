@@ -178,6 +178,31 @@ theorem ruleV3_secondStage {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
   obtain ⟨_, hnotSecond⟩ := hrecv x (hlisted c.sources m' hmem x hdest')
   exact hnotSecond hx
 
+/-- A value pool that is not usable. Let the facts `PaymentsUsable`, `ReceiveChangeUsable` and
+`ListedCanReceiveChange` hold for the context `ctx`. Let every source value pool of `c` be usable,
+and let rule V3 hold. Then, for every value pool `x` that is not usable, `c.counts x = 0`,
+`ctx.payouts.paymentCount x = 0`, and the change of `m` does not go to `x`. -/
+theorem ruleV3_notUsable {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
+    (hpay : ctx.PaymentsUsable) (hrecv : ctx.ReceiveChangeUsable)
+    (hlisted : ctx.ListedCanReceiveChange) (husable : ctx.SourcesUsable c)
+    (hv3 : RuleV3 ctx c m) :
+    ∀ x, ctx.usable x = false →
+      c.counts x = 0 ∧ ctx.payouts.paymentCount x = 0 ∧
+        changePool m.destination ≠ some x := by
+  intro x hx
+  have hnotUsable : ctx.usable x ≠ true := by rw [hx]; exact Bool.false_ne_true
+  refine ⟨?_, ?_, ?_⟩
+  · by_cases hpos : 0 < c.counts x
+    · exact absurd (husable x hpos) hnotUsable
+    · omega
+  · by_cases hpos : 0 < ctx.payouts.paymentCount x
+    · exact absurd (hpay x hpos) hnotUsable
+    · omega
+  · intro hdest
+    obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
+    obtain ⟨hu, _⟩ := hrecv x (hlisted c.sources m' hmem x hdest')
+    exact hnotUsable hu
+
 /-- The state "not active". Let the facts `UsableActive`, `PaymentsUsable`,
 `ReceiveChangeUsable` and `ListedCanReceiveChange` hold for the context `ctx`. Let every
 source value pool of `c` be usable, and let rule V3 hold. Then, for every value pool `x`
@@ -191,18 +216,9 @@ theorem ruleV3_notActive {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
       c.counts x = 0 ∧ ctx.payouts.paymentCount x = 0 ∧
         changePool m.destination ≠ some x := by
   intro x hx
-  have hnotUsable : ctx.usable x ≠ true := fun hu => hactive x hu hx
-  refine ⟨?_, ?_, ?_⟩
-  · by_cases hpos : 0 < c.counts x
-    · exact absurd (husable x hpos) hnotUsable
-    · omega
-  · by_cases hpos : 0 < ctx.payouts.paymentCount x
-    · exact absurd (hpay x hpos) hnotUsable
-    · omega
-  · intro hdest
-    obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
-    obtain ⟨hu, _⟩ := hrecv x (hlisted c.sources m' hmem x hdest')
-    exact hnotUsable hu
+  have hnotUsable : ctx.usable x = false :=
+    Bool.eq_false_iff.mpr fun hu => hactive x hu hx
+  exact ruleV3_notUsable hpay hrecv hlisted husable hv3 x hnotUsable
 
 /-- First stage of closure. Let the fact `ListedFirstStageSource` hold for the context
 `ctx`, let the spend counts and the input totals of `c` agree, and let rule V3 hold. Then,
