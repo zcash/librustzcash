@@ -2,9 +2,10 @@
 # A function with errors mapped over a list
 
 This module holds lemmas about a function with errors mapped over a list (`List.mapM` for
-`Except`), which the model of the search within a family uses: the result for a first element with a
-result or an error, every element with a result among the results, every result as the result of an
-element, and the first element with an error, with its converse. Core Lean has no equivalent of
+`Except`), which the model of the search within a family and the model of the reports use: the
+result for a first element with a result or an error, every element with a result among the results,
+every result as the result of an element, and the first element with an error, with its converse;
+and the results of a function whose result determines its argument. Core Lean has no equivalent of
 these items.
 -/
 
@@ -126,5 +127,39 @@ theorem mapM_append_cons_of_error {f : α → Except ε β} {a : α} {e : ε} (h
       rw [List.cons_append, mapM_cons_of_ok hx,
         mapM_append_cons_of_error he (fun y hy => hpre y (List.mem_cons_of_mem x hy)) post]
       rfl
+
+/-- The results of a function with errors mapped over a list. Let `f a` return `.ok b` exactly when
+`g b = a` and `P b` hold, for all `a` and `b`. Then mapping `f` over `l` returns `.ok rs` exactly
+when `rs.map g = l` and `P b` holds for every element `b` of `rs`. -/
+theorem mapM_eq_ok_iff {f : α → Except ε β} {g : β → α} {P : β → Prop}
+    (hf : ∀ a b, f a = .ok b ↔ g b = a ∧ P b) :
+    ∀ (l : List α) (rs : List β), l.mapM f = .ok rs ↔ rs.map g = l ∧ ∀ b ∈ rs, P b
+  | [], rs => by
+    rw [List.mapM_nil]
+    constructor
+    · intro h
+      have hrs : [] = rs := Except.ok.inj h
+      rw [← hrs]
+      exact ⟨rfl, fun _ hb => absurd hb List.not_mem_nil⟩
+    · intro ⟨hmap, _⟩
+      rw [List.map_eq_nil_iff.mp hmap]
+      rfl
+  | a :: l, rs => by
+    constructor
+    · intro h
+      obtain ⟨b, bs, ha, hl, hrs⟩ := exists_of_mapM_cons_eq_ok h
+      obtain ⟨hg, hP⟩ := (hf a b).mp ha
+      obtain ⟨hmap, hall⟩ := (mapM_eq_ok_iff hf l bs).mp hl
+      rw [← hrs, List.map_cons, hg, hmap]
+      exact ⟨rfl, List.forall_mem_cons.mpr ⟨hP, hall⟩⟩
+    · intro ⟨hmap, hall⟩
+      cases rs with
+      | nil => nomatch hmap
+      | cons b bs =>
+        rw [List.map_cons, List.cons.injEq] at hmap
+        obtain ⟨hga, hmapl⟩ := hmap
+        obtain ⟨hb, hbs⟩ := List.forall_mem_cons.mp hall
+        rw [mapM_cons_of_ok ((hf a b).mpr ⟨hga, hb⟩), (mapM_eq_ok_iff hf l bs).mpr ⟨hmapl, hbs⟩]
+        rfl
 
 end InputSelection.ListExcept

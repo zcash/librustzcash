@@ -6,6 +6,7 @@ import InputSelection.ListNat
 import InputSelection.ListSum
 import InputSelection.ListPrefix
 import InputSelection.ListExcept
+import InputSelection.ListMinOn
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.ChangeThreshold
@@ -63,3 +64,8 @@ import InputSelection.SearchRecord
 import InputSelection.Request
 import InputSelection.RequestSound
 import InputSelection.RequestComplete
+import InputSelection.ReportPairs
+import InputSelection.ReportCalls
+import InputSelection.FailureReasons
+import InputSelection.ReasonChoice
+import InputSelection.FailureReport

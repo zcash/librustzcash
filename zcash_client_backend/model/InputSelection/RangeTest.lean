@@ -21,6 +21,9 @@ The module holds these theorems:
   (`SearchLists.rangeTotal?_congr_oldestFirst`, `SearchLists.passesRange_congr_oldestFirst`, and
   the forms `SearchLists.rangeTotal?_congr`, `SearchLists.passesRange_congr` for
   `SearchLists.AgreeOn`);
+* for lists that pass the test, `SearchLists.allNotesCandidate?` returns a candidate for every
+  attempt of the policy whose source value pools have queries
+  (`SearchLists.allNotesCandidate?_isSome_of_passesRange`);
 * the test passes exactly when the eligible notes of the value pools with queries, in the lock
   classes of the policy, are worth at most `MAX_MONEY` in all (`WalletView.passesRange_iff`,
   `WalletView.passesRange_eq_false_iff`); a remainder without a total value is a case of a failed
@@ -103,6 +106,25 @@ theorem passesRange_congr {params : SearchParams} {lists lists' : SearchLists}
     (h : lists.AgreeOn params.queried params.policy.largestLocks.classes lists') :
     lists.passesRange params = lists'.passesRange params :=
   passesRange_congr_oldestFirst h.oldestFirstAgreeOn
+
+/-- The numbers of the all-notes candidate for lists that pass the test of the range. Let the lists
+pass the test of the range, let every value pool of `U` have queries, and let `L` be the lock
+classes of an attempt of the policy. Then `lists.allNotesCandidate? U L` returns a candidate. -/
+theorem allNotesCandidate?_isSome_of_passesRange {lists : SearchLists} {params : SearchParams}
+    {U : PoolSet} {L : AttemptLocks} (h : lists.passesRange params = true)
+    (hU : ∀ x, U x = true → params.queried x = true) (hL : L ∈ params.policy.attemptLocks) :
+    (lists.allNotesCandidate? U L).isSome = true := by
+  cases hc : lists.allNotesCandidate? U L with
+  | some c => rfl
+  | none =>
+    obtain ⟨x, hx, hnone⟩ := (allNotesCandidate?_eq_none_iff lists U L).mp hc
+    obtain ⟨c, hcl, htv⟩ := (eligibleTotal?_eq_none_iff lists L x).mp hnone
+    have hr : lists.rangeTotal? params params.policy.largestLocks = none :=
+      (rangeTotal?_eq_none_iff lists params _).mpr
+        ⟨x, hU x hx, c, LockedInputPolicy.classes_subset_largestLocks hL hcl, htv⟩
+    unfold passesRange at h
+    rw [hr] at h
+    nomatch h
 
 end SearchLists
 
