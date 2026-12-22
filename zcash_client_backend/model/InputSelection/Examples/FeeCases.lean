@@ -1,6 +1,5 @@
 import InputSelection.ModeFeeBalance
-import InputSelection.Examples.LayoutCases
-import InputSelection.Examples.BalanceCases
+import InputSelection.Examples.Fixtures
 
 /-!
 # Examples for the fee rules and the mode fee
@@ -19,9 +18,9 @@ module. `lake build` checks every example module.
 namespace InputSelection.Examples.FeeCases
 
 open InputSelection
-open InputSelection.Examples.LayoutCases (partialContext stylesFromNU6_3 countsOf)
-open InputSelection.Examples.AdmissibleCases (nu8Context ironwoodOne ironwoodSplit)
-open InputSelection.Examples.BalanceCases (zat oneNote)
+open InputSelection.Examples.Fixtures
+  (ironwoodOne ironwoodSplit countsOf ironwoodCounts ironwoodCandidate nu8Context stylesFromNU6_3
+    partialContext nu8Layout fee5000Context zat oneNoteInputs)
 
 /-! ## The fee of a rule -/
 
@@ -70,18 +69,9 @@ example :
 
 /-! ## A context with the closure states from NU8 -/
 
-/-- The layout context with the styles of the bundles from NU6.3, which also hold from NU8:
-Sapling has separate spends and outputs, Orchard has separate actions, and Ironwood has
-shared actions. The size estimate is `partialEstimate`, and no transaction has a logical
-action outside the shielded bundles. -/
-def nu8Layout : LayoutContext := partialContext stylesFromNU6_3
-
 /-- The layout context `nu8Layout` with `t` logical actions outside the shielded
 bundles. -/
 def nu8LayoutWith (t : Nat) : LayoutContext := { nu8Layout with transparentActions := t }
-
-/-- The spend counts with `n` spends in Ironwood and none elsewhere. -/
-def ironwoodCounts (n : Nat) : SpendCounts := countsOf 0 0 n
 
 /-- The mode fees under the fee rule `rule` in the change mode `m`, for one, two and three
 Ironwood spends. The context of the rules is `nu8Context`: the closure states from NU8 and
@@ -222,10 +212,10 @@ the payment of 40,000 and the mode fee of 2,000. The change output is worth 18,0
 example :
     balanceInModeUnder nu8Layout (.standard 1_000)
         (nu8Context.withModeFee nu8Layout (.standard 1_000)) ironwoodOne
-        (oneNote .ironwood (zat 60_000)) =
+        (oneNoteInputs .ironwood (zat 60_000)) =
       .ok { changeValues := [zat 18_000], feePaid := zat 2_000 } ∧
       Admissible (nu8Context.withModeFee nu8Layout (.standard 1_000))
-        (oneNote .ironwood (zat 60_000)).toCandidate ironwoodOne := by
+        (oneNoteInputs .ironwood (zat 60_000)).toCandidate ironwoodOne := by
   decide
 
 /-! ## The cap of rule V1 for a fixed fee -/
@@ -249,25 +239,17 @@ example :
     (fixedFeeContext (FeeRule.standard 1_000).maxSurplusToFee).MaxSurplusToFeeStandard 1_000 ∧
       balanceInModeUnder nu8Layout (.fixed 7_000)
           (fixedFeeContext (FeeRule.standard 1_000).maxSurplusToFee) ironwoodOne
-          (oneNote .ironwood (zat 72_000)) =
+          (oneNoteInputs .ironwood (zat 72_000)) =
         .ok { changeValues := [zat 25_000], feePaid := zat 7_000 } ∧
       ¬ (fixedFeeContext (FeeRule.fixed 7_000).maxSurplusToFee).MaxSurplusToFeeStandard
           1_000 ∧
       balanceInModeUnder nu8Layout (.fixed 7_000)
           (fixedFeeContext (FeeRule.fixed 7_000).maxSurplusToFee) ironwoodOne
-          (oneNote .ironwood (zat 72_000)) =
+          (oneNoteInputs .ironwood (zat 72_000)) =
         .ok { changeValues := [zat 0], feePaid := zat 32_000 } := by
   decide
 
 /-! ## One more note in a source value pool -/
-
-/-- A candidate with `n` Ironwood notes worth `total` in all. -/
-def ironwoodCandidate (n total : Nat) : Candidate :=
-  { counts := ironwoodCounts n, totals := countsOf 0 0 total }
-
-/-- The context `nu8Context` with the mode fee under the standard rule with the marginal
-fee 5,000. -/
-def fee5000Context : RuleContext := nu8Context.withModeFee nu8Layout (.standard 5_000)
 
 /-- The surplus grows. Two Ironwood notes worth 50,000 pay the payment of 40,000 and the
 mode fee of 10,000, with the surplus 0. With a third note worth 6,000, more than the floor

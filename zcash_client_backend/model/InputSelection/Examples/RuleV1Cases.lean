@@ -1,5 +1,5 @@
 import InputSelection.ChangeThreshold
-import InputSelection.Examples.ClosureStates
+import InputSelection.Examples.Fixtures
 
 /-!
 # Examples for rule V1
@@ -19,7 +19,7 @@ In every example, the fee under the fee rule is `fee = 10_000`, and the cap
 namespace InputSelection.Examples.RuleV1Cases
 
 open InputSelection
-open InputSelection.Examples.ClosureStates (fromNU6_3)
+open InputSelection.Examples.Fixtures (fromNU6_3)
 
 /-- The dust output policy with the dust action `action` and the policy dust threshold
 `threshold`. -/

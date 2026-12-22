@@ -1,11 +1,11 @@
 import InputSelection.RuleV2
-import InputSelection.Examples.ClosureStates
+import InputSelection.Examples.Fixtures
 
 /-!
 # Examples for rule V2
 
 Transactions for which rule V2 holds or does not hold, under the assignments of closure
-states of `InputSelection.Examples.ClosureStates` and under one assignment with a value
+states of `InputSelection.Examples.Fixtures` and under one assignment with a value
 pool in the second stage of closure. In each example, the surplus `r` is the number for
 which the balance equation `sumPools t = po.total + fee + r` holds. The root module
 `InputSelection` and the model modules import no example module. `lake build`
@@ -15,7 +15,8 @@ checks every example module.
 namespace InputSelection.Examples.RuleV2Cases
 
 open InputSelection
-open InputSelection.Examples.ClosureStates (fromNU5UntilNU6_3 fromNU6_3 fromNU8)
+open InputSelection.Examples.Fixtures
+  (fromNU5UntilNU6_3 fromNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling)
 
 /-! ## Payouts and spends used by several examples -/
 
@@ -58,22 +59,6 @@ def ironwoodTotals : InputTotals
   | _ => 0
 
 /-! ## Payments of the value zero and the second stage of closure -/
-
-/-- Closure states with Sapling in the second stage of closure, Orchard in the first
-stage of closure, and Ironwood open. -/
-def saplingSecondStage : PoolClosures
-  | .sapling => .secondStage
-  | .orchard => .firstStage
-  | .ironwood => .notClosed
-
-/-- Payouts: a payment of the value zero in Sapling, and a payment of 40,000 in
-Ironwood. -/
-def zeroPaymentInSapling : Payouts :=
-  { payments := fun
-      | .sapling => [0]
-      | .ironwood => [40_000]
-      | _ => []
-    outsideValuePools := 0 }
 
 /-- Payouts: a payment of the value zero in Orchard, and a payment of 40,000 in
 Ironwood. -/

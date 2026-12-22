@@ -1,10 +1,12 @@
 import InputSelection.Closure
+import InputSelection.Examples.Fixtures
 
 /-!
 # Examples for closure states
 
-The assignments of closure states under the consensus rules at three ranges of heights,
-the order between them, and examples of the rule of each closure state. The root module
+The order between the assignments of closure states under the consensus rules at three
+ranges of heights, which `InputSelection.Examples.Fixtures` defines, and examples of the
+rule of each closure state. The root module
 `InputSelection` and the model modules import no example module. `lake build`
 checks every example module.
 -/
@@ -12,27 +14,7 @@ checks every example module.
 namespace InputSelection.Examples.ClosureStates
 
 open InputSelection
-
-/-- The closure states under the consensus rules from NU5 until NU6.3: Sapling and
-Orchard are open, and Ironwood is not active. -/
-def fromNU5UntilNU6_3 : PoolClosures
-  | .sapling => .notClosed
-  | .orchard => .notClosed
-  | .ironwood => .notActive
-
-/-- The closure states under the consensus rules from NU6.3: Sapling is open, Orchard is
-in the first stage of closure, and Ironwood is open. -/
-def fromNU6_3 : PoolClosures
-  | .sapling => .notClosed
-  | .orchard => .firstStage
-  | .ironwood => .notClosed
-
-/-- The closure states under the consensus rules from NU8: Sapling and Orchard are in the
-first stage of closure, and Ironwood is open. -/
-def fromNU8 : PoolClosures
-  | .sapling => .firstStage
-  | .orchard => .firstStage
-  | .ironwood => .notClosed
+open InputSelection.Examples.Fixtures (fromNU5UntilNU6_3 fromNU6_3 fromNU8)
 
 /-- The states from NU8 are at least as strict as the states from NU6.3, and the
 converse does not hold. -/

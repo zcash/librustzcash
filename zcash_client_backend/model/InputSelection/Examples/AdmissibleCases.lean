@@ -1,6 +1,5 @@
 import InputSelection.Admissible
-import InputSelection.Examples.ClosureStates
-import InputSelection.Examples.RuleV2Cases
+import InputSelection.Examples.Fixtures
 
 /-!
 # Examples for rules V3 and V0, admissible and sufficient candidates
@@ -29,38 +28,12 @@ checks every example module.
 namespace InputSelection.Examples.AdmissibleCases
 
 open InputSelection
-open InputSelection.Examples.ClosureStates (fromNU5UntilNU6_3 fromNU8)
-open InputSelection.Examples.RuleV2Cases (saplingSecondStage zeroPaymentInSapling)
+open InputSelection.Examples.Fixtures
+  (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling ironwoodPayment rejectSettings
+    allPools onlyPool ironwoodOne orchardOne saplingOne ironwoodSplit oneNote twoNotes nu8Context
+    orchardChangeContext)
 
 /-! ## Values used by several examples -/
-
-/-- The set of all value pools. -/
-def allPools : PoolSet := fun _ => true
-
-/-- The set whose only value pool is `x`. -/
-def onlyPool (x : Pool) : PoolSet := fun p => decide (p = x)
-
-/-- One change output in Ironwood. -/
-def ironwoodOne : ChangeMode := .shielded .ironwood .one
-
-/-- One change output in Orchard. -/
-def orchardOne : ChangeMode := .shielded .orchard .one
-
-/-- One change output in Sapling. -/
-def saplingOne : ChangeMode := .shielded .sapling .one
-
-/-- Two change outputs in Ironwood, with the least values 5,000 and 5,000. -/
-def ironwoodSplit : ChangeMode :=
-  .shielded .ironwood
-    (.split { leastValues := [5_000, 5_000], two_le_length := by decide
-              largestFirst := by decide })
-
-/-- Payouts: one payment of 40,000 in Ironwood, and nothing outside the value pools. -/
-def ironwoodPayment : Payouts :=
-  { payments := fun
-      | .ironwood => [40_000]
-      | _ => []
-    outsideValuePools := 0 }
 
 /-- Payouts: one payment of 40,000 in Sapling, and nothing outside the value pools. -/
 def saplingPayment : Payouts :=
@@ -68,24 +41,6 @@ def saplingPayment : Payouts :=
       | .sapling => [40_000]
       | _ => []
     outsideValuePools := 0 }
-
-/-- The settings of rule V1 with the dust action `reject`, the policy dust threshold
-5,000, the cap `maxSurplusToFee` 100,000 and the division in equal parts. -/
-def rejectSettings : ChangeSettings :=
-  { dustPolicy := { action := .reject, dustThreshold := 5_000 }
-    maxSurplusToFee := 100_000
-    splitDivision := .equalParts }
-
-/-- A candidate with one note worth `v` in the value pool `x`. -/
-def oneNote (x : Pool) (v : Nat) : Candidate :=
-  { counts := fun p => if p = x then 1 else 0
-    totals := fun p => if p = x then v else 0 }
-
-/-- A candidate with one note worth `v` in the value pool `x` and one note worth `w` in
-the value pool `y`. The value pools `x` and `y` are different in every use. -/
-def twoNotes (x : Pool) (v : Nat) (y : Pool) (w : Nat) : Candidate :=
-  { counts := fun p => if p = x ∨ p = y then 1 else 0
-    totals := fun p => if p = x then v else if p = y then w else 0 }
 
 /-- Rule V1 at the surplus, for the candidate `c` in the change mode `m` under the context
 `ctx`. -/
@@ -107,19 +62,6 @@ def guaranteeFacts (ctx : RuleContext) : List Bool :=
     decide ctx.ListedFirstStageSource]
 
 /-! ## A context with the closure states from NU8 -/
-
-/-- The closure states from NU8, one payment of 40,000 in Ironwood, the settings
-`rejectSettings`, every value pool usable, the account able to receive change in every
-value pool, the mode fee 10,000, and a change strategy that lists one change output in
-Ironwood for every set of source value pools. -/
-def nu8Context : RuleContext :=
-  { closures := fromNU8
-    payouts := ironwoodPayment
-    settings := rejectSettings
-    usable := allPools
-    canReceiveChange := allPools
-    modeFee := fun _ _ => 10_000
-    changeModes := fun _ => [ironwoodOne] }
 
 /-- `nu8Context.Guarantees` holds. -/
 example : nu8Context.Guarantees := by decide
@@ -317,14 +259,6 @@ example :
   decide
 
 /-! ## Change only in a value pool in the first stage of closure -/
-
-/-- The context `nu8Context`, with the account able to receive change only in Orchard,
-and a change strategy that lists one change output in Orchard when Orchard is a source
-value pool, and no change mode otherwise. -/
-def orchardChangeContext : RuleContext :=
-  { nu8Context with
-    canReceiveChange := onlyPool .orchard
-    changeModes := fun sources => if sources .orchard then [orchardOne] else [] }
 
 /-- `orchardChangeContext.Guarantees` holds. -/
 example : orchardChangeContext.Guarantees := by decide

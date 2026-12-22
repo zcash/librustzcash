@@ -3,13 +3,13 @@ import InputSelection.ChangeThreshold
 /-!
 # Candidates, change modes, and the context of rules V0 to V3
 
-This module defines sets of value pools (`PoolSet`), candidates (`Candidate`), change
-targets (`ChangeTarget`), change modes (`ChangeMode`), and the fixed values that the
-wallet uses when it applies rules V0, V1, V2 and V3 to a candidate in a change mode
-(`RuleContext`). The module also defines the facts about these values that the wallet
-guarantees before it applies the rules (`RuleContext.Guarantees`). For a change mode, the
-module also holds the sums, the ranges and the number of the values of a result of rule
-V1, and the change threshold as an amount of type `Zatoshis`.
+This module defines candidates (`Candidate`), change targets (`ChangeTarget`), change
+modes (`ChangeMode`), and the fixed values that the wallet uses when it applies rules V0,
+V1, V2 and V3 to a candidate in a change mode (`RuleContext`). The module also defines the
+facts about these values that the wallet guarantees before it applies the rules
+(`RuleContext.Guarantees`). For a change mode, the module also holds the sums, the ranges
+and the number of the values of a result of rule V1, and the change threshold as an amount
+of type `Zatoshis`.
 
 A candidate is a set of notes that the wallet evaluates during input selection. The model
 represents a candidate by its spend counts and its input totals. A value pool is a source
@@ -18,45 +18,6 @@ positive.
 -/
 
 namespace InputSelection
-
-/-! ## Sets of value pools -/
-
-/-- A set of value pools. The value pool `x` is in the set `s` when `s x = true`. -/
-abbrev PoolSet := Pool → Bool
-
-namespace PoolSet
-
-/-- The set of value pools with the given membership of each value pool. The argument `s`
-is the membership of Sapling, `o` is the membership of Orchard, and `i` is the membership
-of Ironwood. -/
-def ofBools (s o i : Bool) : PoolSet
-  | .sapling => s
-  | .orchard => o
-  | .ironwood => i
-
-/-- Every set of value pools `s` is `ofBools (s .sapling) (s .orchard) (s .ironwood)`. -/
-theorem eq_ofBools (s : PoolSet) : s = ofBools (s .sapling) (s .orchard) (s .ironwood) := by
-  funext p
-  cases p <;> rfl
-
-/-- A predicate holds for every set of value pools exactly when the predicate holds for
-`ofBools a b c` for all Booleans `a`, `b` and `c`. -/
-theorem forall_iff (P : PoolSet → Prop) :
-    (∀ s, P s) ↔ ∀ a b c : Bool, P (ofBools a b c) := by
-  constructor
-  · intro h a b c
-    exact h (ofBools a b c)
-  · intro h s
-    rw [eq_ofBools s]
-    exact h (s .sapling) (s .orchard) (s .ironwood)
-
-/-- For a decidable predicate `P` on sets of value pools, the statement "`P` holds for
-every set of value pools" is decidable. The instance is the conjunction of `P` at each of
-the eight sets of value pools. -/
-instance decForall (P : PoolSet → Prop) [DecidablePred P] : Decidable (∀ s, P s) :=
-  decidable_of_iff _ (forall_iff P).symm
-
-end PoolSet
 
 /-! ## Candidates -/
 

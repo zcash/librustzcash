@@ -1,23 +1,23 @@
 import InputSelection.Limits
-import InputSelection.Examples.AdmissibleCases
+import InputSelection.Examples.Fixtures
 
 /-!
 # Examples for the layout, the limits and the cap
 
 The styles of the bundles from NU5 until NU6.3 and from NU6.3, the layout of bundles of
 each style, the layout of a transaction that crosses value pools, layouts that break one
-limit each, the caps with the default limits, and a partial size estimate after the
-formula of the wallet with its two properties. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module.
+limit each, the caps with the default limits, and the two properties of the partial size
+estimate of `InputSelection.Examples.Fixtures`. The root module `InputSelection` and the
+model modules import no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.LayoutCases
 
 open InputSelection
-open InputSelection.Examples.ClosureStates (fromNU5UntilNU6_3 fromNU6_3)
-open InputSelection.Examples.RuleV2Cases (saplingSecondStage)
-open InputSelection.Examples.AdmissibleCases
-  (allPools ironwoodOne orchardOne saplingOne rejectSettings)
+open InputSelection.Examples.Fixtures
+  (fromNU5UntilNU6_3 fromNU6_3 saplingSecondStage rejectSettings allPools ironwoodOne orchardOne
+    saplingOne countsOf stylesFromNU6_3 spendBytes estimatedActions partialEstimate walletSpendSize
+    partialContext)
 
 /-! ## Bundle styles -/
 
@@ -27,13 +27,6 @@ range of heights. -/
 def stylesUntilNU6_3 : Pool → BundleStyle
   | .sapling => .spendsAndOutputs
   | .orchard => .sharedActions
-  | .ironwood => .sharedActions
-
-/-- The styles of the bundles from NU6.3: Sapling has separate spends and outputs, Orchard
-has separate actions, and Ironwood has shared actions. -/
-def stylesFromNU6_3 : Pool → BundleStyle
-  | .sapling => .spendsAndOutputs
-  | .orchard => .separateActions
   | .ironwood => .sharedActions
 
 /-! ## The layout of one bundle -/
@@ -131,50 +124,7 @@ example :
       (BundleLayout.ofCounts .spendsAndOutputs .secondStage 1 0).zip218Count = 1 := by
   decide
 
-/-! ## A partial size estimate after the formula of the wallet -/
-
-/-- The bytes of a bundle with separate spends and outputs for its spends, after the
-formula of the wallet. The argument `b` is the layout of the bundle. The result is 0 for a
-bundle with no spend, no real output and no dummy output, and `(b.spends + 2) * 384`
-otherwise. The formula has two more spends than the bundle. -/
-def spendBytes (b : BundleLayout) : Nat :=
-  if b.spends = 0 ∧ b.realOutputs = 0 ∧ b.dummyOutputs = 0 then 0
-  else (b.spends + 2) * 384
-
-/-- The actions of an action bundle after the formula of the wallet. The argument `b` is
-the layout of the bundle. The result is 0 for a bundle with no spend, no real output and
-no dummy output, and `max (b.spends + b.realOutputs + 2) (b.realOutputs + b.dummyOutputs)`
-otherwise. -/
-def estimatedActions (b : BundleLayout) : Nat :=
-  if b.spends = 0 ∧ b.realOutputs = 0 ∧ b.dummyOutputs = 0 then 0
-  else max (b.spends + b.realOutputs + 2) (b.realOutputs + b.dummyOutputs)
-
-/-- A partial size estimate of the shielded bundles of a transaction, after the formula of
-the wallet. The argument `L` is the layout of the transaction. The result is
-`spendBytes (L.shielded .sapling)`, plus 3,156 bytes for each action of
-`estimatedActions (L.shielded .orchard)` and of `estimatedActions (L.shielded .ironwood)`.
-The estimate holds only the spend term of the Sapling bundle and the action term of each
-action bundle. It omits the header of the transaction, the overhead of each bundle, the
-Sapling outputs, the fixed part of each proof of an action bundle, the transparent part,
-and the framing of version 7. Its totals are less than the size estimate of the wallet,
-and are not that estimate. -/
-def partialEstimate (L : TransactionLayout) : Nat :=
-  spendBytes (L.shielded .sapling) + estimatedActions (L.shielded .orchard) * 3_156 +
-    estimatedActions (L.shielded .ironwood) * 3_156
-
-/-- The number of bytes for each spend in `partialEstimate`, at transaction versions 5 and
-6: 384 for Sapling, and 3,156 for Orchard and for Ironwood. -/
-def walletSpendSize : Pool → Nat
-  | .sapling => 384
-  | .orchard => 3_156
-  | .ironwood => 3_156
-
-/-- The layout context with the styles `style`, the bytes for each spend
-`walletSpendSize`, the partial estimate `partialEstimate`, and no logical action outside
-the shielded bundles. -/
-def partialContext (style : Pool → BundleStyle) : LayoutContext :=
-  { style := style, spendSize := walletSpendSize, sizeEstimate := partialEstimate,
-    transparentActions := 0 }
+/-! ## The properties of the partial size estimate -/
 
 /-- If the numbers of `b'` are at least those of `b`, then `spendBytes b ≤ spendBytes b'`. -/
 theorem spendBytes_le {b b' : BundleLayout} (h : BundleLayout.NumbersLe b b') :
@@ -269,12 +219,6 @@ def saplingPayment : Payouts :=
       | .sapling => [40_000]
       | _ => []
     outsideValuePools := 0 }
-
-/-- The spend counts `s` in Sapling, `o` in Orchard and `i` in Ironwood. -/
-def countsOf (s o i : Nat) : SpendCounts
-  | .sapling => s
-  | .orchard => o
-  | .ironwood => i
 
 /-- The layout context from NU6.3: the styles `stylesFromNU6_3` and the partial estimate
 `partialEstimate`. -/

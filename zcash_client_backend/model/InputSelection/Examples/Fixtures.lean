@@ -1,0 +1,222 @@
+import InputSelection.ModeFee
+import InputSelection.Balance
+
+/-!
+# Values that several example modules use
+
+The closure states under the consensus rules; payouts, settings of rule V1 and sets of
+value pools; change modes; candidates; contexts of the rules with the closure states from
+NU8; the styles of the bundles from NU6.3 with a partial size estimate after the formula of
+the wallet, and a layout context with it; amounts of type `Zatoshis`; and inputs of
+`balanceInMode`. A change to one of these values changes the examples of every module that
+uses it. The root module `InputSelection` and the model modules import no example module.
+`lake build` checks every example module.
+-/
+
+namespace InputSelection.Examples.Fixtures
+
+open InputSelection
+
+/-! ## Closure states -/
+
+/-- The closure states under the consensus rules from NU5 until NU6.3: Sapling and
+Orchard are open, and Ironwood is not active. -/
+def fromNU5UntilNU6_3 : PoolClosures
+  | .sapling => .notClosed
+  | .orchard => .notClosed
+  | .ironwood => .notActive
+
+/-- The closure states under the consensus rules from NU6.3: Sapling is open, Orchard is
+in the first stage of closure, and Ironwood is open. -/
+def fromNU6_3 : PoolClosures
+  | .sapling => .notClosed
+  | .orchard => .firstStage
+  | .ironwood => .notClosed
+
+/-- The closure states under the consensus rules from NU8: Sapling and Orchard are in the
+first stage of closure, and Ironwood is open. -/
+def fromNU8 : PoolClosures
+  | .sapling => .firstStage
+  | .orchard => .firstStage
+  | .ironwood => .notClosed
+
+/-- Closure states with Sapling in the second stage of closure, Orchard in the first
+stage of closure, and Ironwood open. -/
+def saplingSecondStage : PoolClosures
+  | .sapling => .secondStage
+  | .orchard => .firstStage
+  | .ironwood => .notClosed
+
+/-! ## Payouts, settings of rule V1 and sets of value pools -/
+
+/-- Payouts: a payment of the value zero in Sapling, and a payment of 40,000 in
+Ironwood. -/
+def zeroPaymentInSapling : Payouts :=
+  { payments := fun
+      | .sapling => [0]
+      | .ironwood => [40_000]
+      | _ => []
+    outsideValuePools := 0 }
+
+/-- Payouts: one payment of 40,000 in Ironwood, and nothing outside the value pools. -/
+def ironwoodPayment : Payouts :=
+  { payments := fun
+      | .ironwood => [40_000]
+      | _ => []
+    outsideValuePools := 0 }
+
+/-- The settings of rule V1 with the dust action `reject`, the policy dust threshold
+5,000, the cap `maxSurplusToFee` 100,000 and the division in equal parts. -/
+def rejectSettings : ChangeSettings :=
+  { dustPolicy := { action := .reject, dustThreshold := 5_000 }
+    maxSurplusToFee := 100_000
+    splitDivision := .equalParts }
+
+/-- The set of all value pools. -/
+def allPools : PoolSet := fun _ => true
+
+/-- The set whose only value pool is `x`. -/
+def onlyPool (x : Pool) : PoolSet := fun p => decide (p = x)
+
+/-! ## Change modes -/
+
+/-- One change output in Ironwood. -/
+def ironwoodOne : ChangeMode := .shielded .ironwood .one
+
+/-- One change output in Orchard. -/
+def orchardOne : ChangeMode := .shielded .orchard .one
+
+/-- One change output in Sapling. -/
+def saplingOne : ChangeMode := .shielded .sapling .one
+
+/-- Two change outputs in Ironwood, with the least values 5,000 and 5,000. -/
+def ironwoodSplit : ChangeMode :=
+  .shielded .ironwood
+    (.split { leastValues := [5_000, 5_000], two_le_length := by decide
+              largestFirst := by decide })
+
+/-! ## Spend counts and candidates -/
+
+/-- The spend counts `s` in Sapling, `o` in Orchard and `i` in Ironwood. -/
+def countsOf (s o i : Nat) : SpendCounts
+  | .sapling => s
+  | .orchard => o
+  | .ironwood => i
+
+/-- The spend counts with `n` spends in Ironwood and none elsewhere. -/
+def ironwoodCounts (n : Nat) : SpendCounts := countsOf 0 0 n
+
+/-- A candidate with one note worth `v` in the value pool `x`. -/
+def oneNote (x : Pool) (v : Nat) : Candidate :=
+  { counts := fun p => if p = x then 1 else 0
+    totals := fun p => if p = x then v else 0 }
+
+/-- A candidate with one note worth `v` in the value pool `x` and one note worth `w` in
+the value pool `y`. The value pools `x` and `y` are different in every use. -/
+def twoNotes (x : Pool) (v : Nat) (y : Pool) (w : Nat) : Candidate :=
+  { counts := fun p => if p = x ∨ p = y then 1 else 0
+    totals := fun p => if p = x then v else if p = y then w else 0 }
+
+/-- A candidate with `n` Ironwood notes worth `total` in all. -/
+def ironwoodCandidate (n total : Nat) : Candidate :=
+  { counts := ironwoodCounts n, totals := countsOf 0 0 total }
+
+/-! ## Contexts of the rules -/
+
+/-- The closure states from NU8, one payment of 40,000 in Ironwood, the settings
+`rejectSettings`, every value pool usable, the account able to receive change in every
+value pool, the mode fee 10,000, and a change strategy that lists one change output in
+Ironwood for every set of source value pools. -/
+def nu8Context : RuleContext :=
+  { closures := fromNU8
+    payouts := ironwoodPayment
+    settings := rejectSettings
+    usable := allPools
+    canReceiveChange := allPools
+    modeFee := fun _ _ => 10_000
+    changeModes := fun _ => [ironwoodOne] }
+
+/-- The context `nu8Context`, with the account able to receive change only in Orchard,
+and a change strategy that lists one change output in Orchard when Orchard is a source
+value pool, and no change mode otherwise. -/
+def orchardChangeContext : RuleContext :=
+  { nu8Context with
+    canReceiveChange := onlyPool .orchard
+    changeModes := fun sources => if sources .orchard then [orchardOne] else [] }
+
+/-! ## Bundle styles, a partial size estimate and a layout context -/
+
+/-- The styles of the bundles from NU6.3: Sapling has separate spends and outputs, Orchard
+has separate actions, and Ironwood has shared actions. -/
+def stylesFromNU6_3 : Pool → BundleStyle
+  | .sapling => .spendsAndOutputs
+  | .orchard => .separateActions
+  | .ironwood => .sharedActions
+
+/-- The bytes of a bundle with separate spends and outputs for its spends, after the
+formula of the wallet. The argument `b` is the layout of the bundle. The result is 0 for a
+bundle with no spend, no real output and no dummy output, and `(b.spends + 2) * 384`
+otherwise. The formula has two more spends than the bundle. -/
+def spendBytes (b : BundleLayout) : Nat :=
+  if b.spends = 0 ∧ b.realOutputs = 0 ∧ b.dummyOutputs = 0 then 0
+  else (b.spends + 2) * 384
+
+/-- The actions of an action bundle after the formula of the wallet. The argument `b` is
+the layout of the bundle. The result is 0 for a bundle with no spend, no real output and
+no dummy output, and `max (b.spends + b.realOutputs + 2) (b.realOutputs + b.dummyOutputs)`
+otherwise. -/
+def estimatedActions (b : BundleLayout) : Nat :=
+  if b.spends = 0 ∧ b.realOutputs = 0 ∧ b.dummyOutputs = 0 then 0
+  else max (b.spends + b.realOutputs + 2) (b.realOutputs + b.dummyOutputs)
+
+/-- A partial size estimate of the shielded bundles of a transaction, after the formula of
+the wallet. The argument `L` is the layout of the transaction. The result is
+`spendBytes (L.shielded .sapling)`, plus 3,156 bytes for each action of
+`estimatedActions (L.shielded .orchard)` and of `estimatedActions (L.shielded .ironwood)`.
+The estimate holds only the spend term of the Sapling bundle and the action term of each
+action bundle. It omits the header of the transaction, the overhead of each bundle, the
+Sapling outputs, the fixed part of each proof of an action bundle, the transparent part,
+and the framing of version 7. Its totals are less than the size estimate of the wallet,
+and are not that estimate. -/
+def partialEstimate (L : TransactionLayout) : Nat :=
+  spendBytes (L.shielded .sapling) + estimatedActions (L.shielded .orchard) * 3_156 +
+    estimatedActions (L.shielded .ironwood) * 3_156
+
+/-- The number of bytes for each spend in `partialEstimate`, at transaction versions 5 and
+6: 384 for Sapling, and 3,156 for Orchard and for Ironwood. -/
+def walletSpendSize : Pool → Nat
+  | .sapling => 384
+  | .orchard => 3_156
+  | .ironwood => 3_156
+
+/-- The layout context with the styles `style`, the bytes for each spend
+`walletSpendSize`, the partial estimate `partialEstimate`, and no logical action outside
+the shielded bundles. -/
+def partialContext (style : Pool → BundleStyle) : LayoutContext :=
+  { style := style, spendSize := walletSpendSize, sizeEstimate := partialEstimate,
+    transparentActions := 0 }
+
+/-- The layout context with the styles of the bundles from NU6.3, which also hold from NU8:
+Sapling has separate spends and outputs, Orchard has separate actions, and Ironwood has
+shared actions. The size estimate is `partialEstimate`, and no transaction has a logical
+action outside the shielded bundles. -/
+def nu8Layout : LayoutContext := partialContext stylesFromNU6_3
+
+/-- The context `nu8Context` with the mode fee under the standard rule with the marginal
+fee 5,000. -/
+def fee5000Context : RuleContext := nu8Context.withModeFee nu8Layout (.standard 5_000)
+
+/-! ## Amounts -/
+
+/-- The amount `n`. The argument `h` is a proof that `n` is at most `MAX_MONEY`, which
+`decide` supplies for a literal `n`. -/
+def zat (n : Nat) (h : n ≤ MAX_MONEY := by decide) : Zatoshis := ⟨n, h⟩
+
+/-! ## Inputs of `balanceInMode` -/
+
+/-- The inputs of a candidate with one note worth `v` in the value pool `x`. -/
+def oneNoteInputs (x : Pool) (v : Zatoshis) : BalanceInputs :=
+  { counts := fun p => if p = x then 1 else 0
+    totals := fun p => if p = x then v else zat 0 }
+
+end InputSelection.Examples.Fixtures
