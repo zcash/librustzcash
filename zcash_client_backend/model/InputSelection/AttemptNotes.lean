@@ -23,7 +23,10 @@ The module holds these theorems:
 * the lock classes of an attempt under a policy have the preferred lock class of the policy, and
   both lock classes only under a policy that admits locked notes
   (`LockedInputPolicy.mem_attemptLocks_iff`); the lock classes of every attempt of a policy are
-  among those of the policy (`LockedInputPolicy.classes_subset_largestLocks`);
+  among those of the policy (`LockedInputPolicy.classes_subset_largestLocks`); the lock classes
+  of the attempts of a policy are distinct, and the preferred lock class alone comes before both
+  lock classes (`LockedInputPolicy.nodup_attemptLocks`,
+  `LockedInputPolicy.pairwise_both_attemptLocks`);
 * the eligible notes of the lock classes of an attempt in one value pool have distinct positions
   across both lock classes and are worth more than the floor
   (`SpendableNotes.distinctPositions_eligibleFor`,
@@ -62,6 +65,8 @@ structure AttemptLocks where
   /-- `true` when the attempt also has the other lock class. -/
   both : Bool
   deriving DecidableEq, Repr
+
+attribute [ext] AttemptLocks
 
 namespace AttemptLocks
 
@@ -173,6 +178,18 @@ theorem classes_subset_largestLocks {p : LockedInputPolicy} {L : AttemptLocks}
     rw [AttemptLocks.classes_of_both h, hp] at hc
     rw [AttemptLocks.classes_of_both (hb h)]
     exact hc
+
+/-- The lock classes of the attempts under a policy are distinct: `p.attemptLocks` has no
+duplicates. -/
+theorem nodup_attemptLocks (p : LockedInputPolicy) : p.attemptLocks.Nodup := by
+  cases p <;> decide
+
+/-- In `p.attemptLocks`, the lock classes with both lock classes come after the preferred lock
+class alone: for each two elements of the list, if the earlier has both lock classes, the later
+has both lock classes. -/
+theorem pairwise_both_attemptLocks (p : LockedInputPolicy) :
+    p.attemptLocks.Pairwise (fun L L' => L.both = true → L'.both = true) := by
+  cases p <;> decide
 
 end LockedInputPolicy
 

@@ -3,7 +3,8 @@ import InputSelection.Basic
 /-!
 # Payouts, the shielded change, and the outputs in a value pool
 
-This module defines the payouts of a payment request (`Payouts`), the shielded change of
+This module defines the payouts of a payment request (`Payouts`), the payouts that are all
+payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of
 a transaction (`ShieldedChange`, `ChangeDestination`), and the number and the value of
 the outputs of a transaction in one value pool (`Payouts.outputCountIn`,
 `Payouts.outputValueIn`).
@@ -101,6 +102,65 @@ theorem outflowExcept_of_paymentValue_eq_zero {po : Payouts} {fee : Nat} {x : Po
     (hq : po.paymentValue x = 0) : po.outflowExcept fee x = po.total + fee := by
   have h := po.outflowExcept_add_paymentValue fee x
   omega
+
+/-! ## Payouts in one value pool -/
+
+/-- Every payout of a request is a payment in one value pool. The argument `po` is the payouts,
+and `x` is the value pool. The proposition holds when four conditions hold: the request has a
+payment in `x`, no payment in any other value pool, no transparent payment, and no ephemeral
+transparent output of ZIP 320. A payment of the value zero counts as a payment, in `x` and among
+the transparent payments. The ZIP 233 amount is not a payout, and does not enter the
+proposition. -/
+structure InOnePool (po : Payouts) (x : Pool) : Prop where
+  /-- The request has a payment in `x`. -/
+  paymentCount_pos : 0 < po.paymentCount x
+  /-- The request has no payment in a value pool other than `x`. -/
+  paymentCount_of_ne : ∀ y, y ≠ x → po.paymentCount y = 0
+  /-- The request has no transparent payment. -/
+  transparentPayments_eq_nil : po.transparentPayments = []
+  /-- The request has no ephemeral transparent output of ZIP 320. -/
+  ephemeralOutput_eq_none : po.ephemeralOutput = none
+
+/-- `InOnePool` holds exactly when its four conditions hold. -/
+theorem inOnePool_iff (po : Payouts) (x : Pool) :
+    po.InOnePool x ↔
+      (0 < po.paymentCount x ∧ (∀ y, y ≠ x → po.paymentCount y = 0) ∧
+        po.transparentPayments = [] ∧ po.ephemeralOutput = none) :=
+  ⟨fun h => ⟨h.paymentCount_pos, h.paymentCount_of_ne, h.transparentPayments_eq_nil,
+      h.ephemeralOutput_eq_none⟩,
+    fun ⟨h1, h2, h3, h4⟩ => ⟨h1, h2, h3, h4⟩⟩
+
+/-- `InOnePool` is decidable. -/
+instance (po : Payouts) (x : Pool) : Decidable (po.InOnePool x) :=
+  decidable_of_iff _ (po.inOnePool_iff x).symm
+
+/-- At most one value pool holds every payout of a request: if `po.InOnePool x` and
+`po.InOnePool y`, then `x = y`. -/
+theorem InOnePool.eq {po : Payouts} {x y : Pool} (hx : po.InOnePool x) (hy : po.InOnePool y) :
+    x = y := by
+  by_cases hne : x = y
+  · exact hne
+  · have h0 := hy.paymentCount_of_ne x hne
+    have hpos := hx.paymentCount_pos
+    omega
+
+/-- The value pool of a request whose payouts are all payments in one value pool. The argument
+`po` is the payouts. The result is `some x` when `po.InOnePool x` holds, and `none` when no
+value pool satisfies `InOnePool`: the first value pool `x` of the pool order with
+`po.InOnePool x`. -/
+def onePool? (po : Payouts) : Option Pool :=
+  Pool.first? fun x => decide (po.InOnePool x)
+
+/-- `po.onePool?` is `some x` exactly when every payout of the request is a payment in `x`. -/
+theorem onePool?_eq_some_iff (po : Payouts) (x : Pool) : po.onePool? = some x ↔ po.InOnePool x := by
+  rw [onePool?, Pool.first?_eq_some_iff, decide_eq_true_iff]
+  constructor
+  · intro ⟨hx, _⟩
+    exact hx
+  · intro hx
+    refine ⟨hx, fun y hy => decide_eq_false fun hy' => ?_⟩
+    rw [hy'.eq hx] at hy
+    exact Nat.lt_irrefl _ hy
 
 end Payouts
 

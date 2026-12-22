@@ -1,0 +1,229 @@
+import InputSelection.AgreeingLists
+
+/-!
+# The fixed context of a search and the rule context of an attempt
+
+This module defines the kind of an attempt (`AttemptKind`), the fixed context of a search
+(`SearchContext`), the context of rules V0 to V3 for the attempts of each kind
+(`SearchContext.ruleContext`), the cap of each value pool (`SearchContext.cap`), the value pools
+for which the wallet makes queries (`SearchContext.queried`), the parameters of the call of a
+search (`SearchContext.params`), and the facts about the fixed context that the wallet guarantees
+(`SearchContext.Guarantees`).
+
+A search is the work of the wallet for one request: one call to storage, and the attempts that
+the wallet makes with the note lists of that call. The fixed context holds the inputs of a search
+that the search does not change. Every attempt of a search shares them.
+
+The module holds these theorems:
+
+* the rule context of an attempt has the fixed context as its closure states, payouts, settings
+  of rule V1, usable value pools, value pools in which the account can receive change, and change
+  modes for the kind of the attempt (`SearchContext.ruleContext_closures` and the lemmas after
+  it), and it has the mode fee under the fee rule of the fixed context
+  (`SearchContext.ruleContext_hasModeFee`);
+* the parameters of the call hold the floor of the fee rule (`SearchContext.params_floor`), the
+  cap of each value pool for the closure states of every rule context of the search
+  (`SearchContext.params_cap`), the value pools with queries and the policy for locked notes of
+  the fixed context (`SearchContext.params_queried`, `SearchContext.params_policy`);
+* a value pool has queries exactly when it is usable, permitted and has a cap of at least 1
+  (`SearchContext.queried_eq_true_iff`).
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+/-! ## The kind of an attempt -/
+
+/-- The kind of an attempt. The value `paymentPool` is the attempt in the value pool of the
+payments: its only source value pool is the value pool that holds every payment of the request.
+The value `general` is every other attempt. The change modes that the change strategy lists
+depend on the kind (`SearchContext.changeModes`). -/
+inductive AttemptKind where
+  /-- The attempt in the value pool of the payments. -/
+  | paymentPool
+  /-- Every other attempt. -/
+  | general
+  deriving DecidableEq, Repr
+
+/-! ## The fixed context of a search -/
+
+/-- The fixed context of a search: the inputs of a search that the search does not change, for
+all its attempts. The structure holds the closure states, the payouts, the settings of rule V1,
+the usable value pools, the value pools in which the account can receive change, the value pools
+that the spend policy of the caller permits as sources, the policy for locked notes, the layout
+context, the fee rule, the limits, and the change modes that the change strategy lists. -/
+structure SearchContext where
+  /-- For each value pool, the closure state at the target height: the stricter of the state
+  that the caller supplies and the state under the consensus rules. -/
+  closures : PoolClosures
+  /-- The payouts of the request, with the ZIP 233 amount. -/
+  payouts : Payouts
+  /-- The settings of rule V1. -/
+  settings : ChangeSettings
+  /-- The usable value pools: the value pools whose closure state is not "not active", whose
+  bundle a transaction of the version that the wallet creates can have, for which storage can
+  compute an anchor at the anchor height, and for which the wallet can build a bundle in the form
+  that applies under its closure state. -/
+  usable : PoolSet
+  /-- The value pools in which the account can receive change: the usable value pools for which
+  the account has a receiver, and that are not in the second stage of closure. -/
+  canReceiveChange : PoolSet
+  /-- The permitted value pools: the value pools that the spend policy of the caller permits as
+  sources. -/
+  permitted : PoolSet
+  /-- The policy of the caller for locked notes. -/
+  policy : LockedInputPolicy
+  /-- The layout context. -/
+  layout : LayoutContext
+  /-- The fee rule of the change strategy. -/
+  feeRule : FeeRule
+  /-- The limits that the wallet applies. -/
+  limits : Limits
+  /-- For the kind of an attempt and a set of source value pools, the change modes that the
+  change strategy lists when it is asked for one change output (the split policy
+  `SplitPolicy::single_output()` of `zcash_client_backend::fees`), most preferred first. -/
+  changeModes : AttemptKind → PoolSet → List ChangeMode
+
+namespace SearchContext
+
+/-! ## The rule context of an attempt -/
+
+/-- The context of rules V0 to V3 for the attempts of one kind. The argument `sc` is the fixed
+context, and `k` is the kind of the attempt. The result has the closure states, the payouts, the
+settings of rule V1, the usable value pools and the value pools in which the account can receive
+change of `sc`, the change modes `sc.changeModes k`, and the mode fee under the fee rule
+`sc.feeRule` for the layout context `sc.layout` (`RuleContext.withModeFee`). The mode fee 0 of
+the context before `withModeFee` does not enter the result. -/
+def ruleContext (sc : SearchContext) (k : AttemptKind) : RuleContext :=
+  RuleContext.withModeFee
+    { closures := sc.closures
+      payouts := sc.payouts
+      settings := sc.settings
+      usable := sc.usable
+      canReceiveChange := sc.canReceiveChange
+      modeFee := fun _ _ => 0
+      changeModes := sc.changeModes k }
+    sc.layout sc.feeRule
+
+/-- The closure states of the rule context of an attempt are those of the fixed context. -/
+theorem ruleContext_closures (sc : SearchContext) (k : AttemptKind) :
+    (sc.ruleContext k).closures = sc.closures :=
+  rfl
+
+/-- The payouts of the rule context of an attempt are those of the fixed context. -/
+theorem ruleContext_payouts (sc : SearchContext) (k : AttemptKind) :
+    (sc.ruleContext k).payouts = sc.payouts :=
+  rfl
+
+/-- The settings of rule V1 of the rule context of an attempt are those of the fixed context. -/
+theorem ruleContext_settings (sc : SearchContext) (k : AttemptKind) :
+    (sc.ruleContext k).settings = sc.settings :=
+  rfl
+
+/-- The usable value pools of the rule context of an attempt are those of the fixed context. -/
+theorem ruleContext_usable (sc : SearchContext) (k : AttemptKind) :
+    (sc.ruleContext k).usable = sc.usable :=
+  rfl
+
+/-- The value pools in which the account can receive change are the same in the rule context of
+an attempt as in the fixed context. -/
+theorem ruleContext_canReceiveChange (sc : SearchContext) (k : AttemptKind) :
+    (sc.ruleContext k).canReceiveChange = sc.canReceiveChange :=
+  rfl
+
+/-- The change modes of the rule context of an attempt of the kind `k` are `sc.changeModes k`. -/
+theorem ruleContext_changeModes (sc : SearchContext) (k : AttemptKind) :
+    (sc.ruleContext k).changeModes = sc.changeModes k :=
+  rfl
+
+/-- The rule context of an attempt has the mode fee under the fee rule of the fixed context, for
+the layout context of the fixed context. -/
+theorem ruleContext_hasModeFee (sc : SearchContext) (k : AttemptKind) :
+    (sc.ruleContext k).HasModeFee sc.layout sc.feeRule :=
+  RuleContext.withModeFee_hasModeFee _ _ _
+
+/-! ## The value pools with queries and the parameters of the call -/
+
+/-- The cap of each value pool. The argument `sc` is the fixed context. The result is
+`sc.limits.cap sc.layout sc.closures`. -/
+def cap (sc : SearchContext) : Pool → Nat :=
+  sc.limits.cap sc.layout sc.closures
+
+/-- The value pools with queries: the value pools for which the wallet makes queries in the call
+of a search. The argument `sc` is the fixed context. The value pool `x` is in the result when `x`
+is usable, `x` is permitted, and the cap of `x` is at least 1. -/
+def queried (sc : SearchContext) : PoolSet :=
+  fun x => sc.usable x && sc.permitted x && decide (1 ≤ sc.cap x)
+
+/-- A value pool has queries exactly when it is usable, it is permitted, and its cap is at
+least 1. -/
+theorem queried_eq_true_iff (sc : SearchContext) (x : Pool) :
+    sc.queried x = true ↔ sc.usable x = true ∧ sc.permitted x = true ∧ 1 ≤ sc.cap x := by
+  rw [queried, Bool.and_eq_true, Bool.and_eq_true, decide_eq_true_iff, and_assoc]
+
+/-- The parameters of the call of a search. The argument `sc` is the fixed context. The result
+holds the floor of the fee rule `sc.feeRule.floor`, the cap `sc.cap`, the value pools with
+queries `sc.queried`, and the policy for locked notes `sc.policy`. -/
+def params (sc : SearchContext) : SearchParams :=
+  { floor := sc.feeRule.floor
+    cap := sc.cap
+    queried := sc.queried
+    policy := sc.policy }
+
+/-- The floor of the parameters of the call is the floor of the fee rule. -/
+theorem params_floor (sc : SearchContext) : sc.params.floor = sc.feeRule.floor :=
+  rfl
+
+/-- The cap of the parameters of the call is `Limits.cap` for the limits, the layout context and
+the closure states of the rule context of every attempt. -/
+theorem params_cap (sc : SearchContext) (k : AttemptKind) :
+    sc.params.cap = sc.limits.cap sc.layout (sc.ruleContext k).closures :=
+  rfl
+
+/-- The value pools with queries of the parameters of the call are `sc.queried`. -/
+theorem params_queried (sc : SearchContext) : sc.params.queried = sc.queried :=
+  rfl
+
+/-- The policy for locked notes of the parameters of the call is that of the fixed context. -/
+theorem params_policy (sc : SearchContext) : sc.params.policy = sc.policy :=
+  rfl
+
+/-! ## What the wallet guarantees about the fixed context -/
+
+/-- The facts about the fixed context `sc` that the wallet guarantees before a search:
+
+* the rule context of each kind of attempt has the guarantees of a context of the rules
+  (`RuleContext.Guarantees`);
+* every change mode that the change strategy lists when it is asked for one change output has
+  one change output;
+* for a request whose payments are all in the value pool `x`, when the account can receive
+  change in `x`, every change mode that the change strategy lists for the attempt in `x` has its
+  change in `x`;
+* for such a request, when the account cannot receive change in `x`, the change strategy lists
+  for the attempt in `x` the change modes of the attempt of the kind `general` with the only
+  source value pool `x`.
+
+The change strategies of `zcash_client_backend` have the last two properties. In the model, they
+are fields of the guarantees. In the wallet, the list of an attempt of the kind `general` can hold
+a transparent change output. The model has no transparent change output. -/
+structure Guarantees (sc : SearchContext) : Prop where
+  /-- The rule context of each kind of attempt has the guarantees of a context of the rules. -/
+  rules : ∀ k, (sc.ruleContext k).Guarantees
+  /-- Every change mode that the change strategy lists when it is asked for one change output
+  has one change output. -/
+  oneOutput : ∀ k U, ∀ m ∈ sc.changeModes k U, m.IsOneOutput
+  /-- For a request whose payments are all in the value pool `x`, and an account that can
+  receive change in `x`, every change mode that the change strategy lists for the attempt in `x`
+  has its change in `x`. -/
+  paymentPoolChange : ∀ x, sc.payouts.InOnePool x → sc.canReceiveChange x = true →
+    ∀ m ∈ sc.changeModes .paymentPool (PoolSet.single x), changePool m.destination = some x
+  /-- For a request whose payments are all in the value pool `x`, and an account that cannot
+  receive change in `x`, the change strategy lists for the attempt in `x` the change modes of the
+  attempt of the kind `general` with the only source value pool `x`. -/
+  paymentPoolFallback : ∀ x, sc.payouts.InOnePool x → sc.canReceiveChange x = false →
+    sc.changeModes .paymentPool (PoolSet.single x) = sc.changeModes .general (PoolSet.single x)
+
+end SearchContext
+
+end InputSelection

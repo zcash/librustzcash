@@ -1,9 +1,12 @@
+import InputSelection.Lists
+
 /-!
 # Value pools, sums, spend counts, input totals and amounts
 
-This module defines the shielded value pools with their pool order, sets of value pools,
-sums over the value pools, spend counts, input totals, and amounts in zatoshis with the
-range of `Zatoshis`. No other model module names a particular value pool in code.
+This module defines the shielded value pools with their pool order, sets of value pools with
+their value pools in the pool order and their first value pools in that order, sums over the
+value pools, spend counts, input totals, and amounts in zatoshis with the range of `Zatoshis`.
+No other model module names a particular value pool in code.
 
 ## Natural numbers and amounts
 
@@ -171,6 +174,93 @@ every set of value pools" is decidable. The instance is the conjunction of `P` a
 the eight sets of value pools. -/
 instance decForall (P : PoolSet → Prop) [DecidablePred P] : Decidable (∀ s, P s) :=
   decidable_of_iff _ (forall_iff P).symm
+
+/-- Equality of sets of value pools is decidable. Two sets are equal exactly when each value
+pool is in both sets or in neither. -/
+instance : DecidableEq PoolSet := fun a b =>
+  decidable_of_iff (∀ p, a p = b p) ⟨funext, fun h _ => h ▸ rfl⟩
+
+/-! ### Sets of value pools in the pool order -/
+
+/-- The set of the value pools of a list. The argument `l` is the list. The value pool `x` is
+in the result when `x` is an element of `l`. -/
+def ofList (l : List Pool) : PoolSet := fun x => decide (x ∈ l)
+
+/-- The set whose only value pool is `x`. The argument `x` is the value pool. The result is
+`ofList [x]`. -/
+def single (x : Pool) : PoolSet := ofList [x]
+
+/-- The value pools of a set in the pool order. The argument `s` is the set. The result is the
+list of the value pools `x` of `Pool.all` with `s x = true`, in the order of `Pool.all`. -/
+def members (s : PoolSet) : List Pool := Pool.all.filter s
+
+/-- The number of value pools of a set. The argument `s` is the set. The result is the length
+of `s.members`. -/
+def card (s : PoolSet) : Nat := s.members.length
+
+/-- The first value pools of a set in the pool order. The argument `s` is the set, and `k` is a
+number. The result is the set of the first `k` value pools of `s.members`: the set
+`ofList (s.members.take k)`. When `s` has at most `k` value pools, the result has the value
+pools of `s`. -/
+def firstPools (s : PoolSet) (k : Nat) : PoolSet := ofList (s.members.take k)
+
+/-- The value pool `x` is in `ofList l` exactly when `x` is an element of `l`. -/
+theorem ofList_eq_true_iff (l : List Pool) (x : Pool) : ofList l x = true ↔ x ∈ l :=
+  decide_eq_true_iff
+
+/-- The value pool `y` is in `single x` exactly when `y = x`. -/
+theorem single_eq_true_iff (x y : Pool) : single x y = true ↔ y = x := by
+  rw [single, ofList_eq_true_iff, List.mem_singleton]
+
+/-- The value pool `x` is in `single x`. -/
+theorem single_self (x : Pool) : single x x = true :=
+  (single_eq_true_iff x x).mpr rfl
+
+/-- The value pool `x` is an element of `s.members` exactly when `x` is in `s`. -/
+theorem mem_members_iff (s : PoolSet) (x : Pool) : x ∈ s.members ↔ s x = true := by
+  rw [members, List.mem_filter]
+  exact ⟨fun h => h.2, fun h => ⟨Pool.mem_all x, h⟩⟩
+
+/-- For a sublist `l` of `Pool.all`, the value pools of `ofList l` in the pool order are `l`. -/
+theorem members_ofList_of_sublist {l : List Pool} (h : l.Sublist Pool.all) :
+    (ofList l).members = l :=
+  ListFilter.filter_mem_eq_of_sublist h Pool.all_nodup
+
+/-- The value pools of `s.firstPools k` in the pool order are the first `k` value pools of
+`s.members`. -/
+theorem members_firstPools (s : PoolSet) (k : Nat) :
+    (s.firstPools k).members = s.members.take k :=
+  members_ofList_of_sublist ((List.take_sublist k _).trans List.filter_sublist)
+
+/-- The set `s.firstPools k` has the lesser of `k` and the number of value pools of `s` as its
+number of value pools. -/
+theorem card_firstPools (s : PoolSet) (k : Nat) : (s.firstPools k).card = min k s.card := by
+  rw [card, members_firstPools, List.length_take]
+  rfl
+
+/-- Every value pool of `s.firstPools k` is in `s`. -/
+theorem eq_true_of_firstPools {s : PoolSet} {k : Nat} {x : Pool} (h : s.firstPools k x = true) :
+    s x = true := by
+  rw [firstPools, ofList_eq_true_iff] at h
+  exact (mem_members_iff s x).mp (List.mem_of_mem_take h)
+
+/-- The value pools of `single x` in the pool order are `[x]`. -/
+theorem members_single (x : Pool) : (single x).members = [x] :=
+  members_ofList_of_sublist (List.singleton_sublist.mpr (Pool.mem_all x))
+
+/-- The set `single x` has one value pool. -/
+theorem card_single (x : Pool) : (single x).card = 1 := by
+  rw [card, members_single]
+  rfl
+
+/-- A set with a positive number of value pools has a value pool. -/
+theorem exists_of_card_pos {s : PoolSet} (h : 0 < s.card) : ∃ x, s x = true := by
+  cases hm : s.members with
+  | nil =>
+    rw [card, hm] at h
+    exact absurd h (Nat.lt_irrefl 0)
+  | cons x _ =>
+    exact ⟨x, (mem_members_iff s x).mp (by rw [hm]; exact List.mem_cons_self)⟩
 
 end PoolSet
 

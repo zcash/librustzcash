@@ -33,3 +33,6 @@ import InputSelection.RangeTest
 import InputSelection.ListMembers
 import InputSelection.ListFamilies
 import InputSelection.AgreeingLists
+import InputSelection.SearchContext
+import InputSelection.Attempts
+import InputSelection.AttemptFacts

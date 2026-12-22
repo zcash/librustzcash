@@ -271,6 +271,19 @@ def IsOneOutput (m : ChangeMode) : Prop :=
 instance instDecidableIsOneOutput : (m : ChangeMode) → Decidable m.IsOneOutput
   | shielded _ outputs => inferInstanceAs (Decidable (outputs = .one))
 
+/-- Two change modes with the same change target and one change output each are equal: if
+`m'.target = m.target`, `m.IsOneOutput` and `m'.IsOneOutput`, then `m' = m`. -/
+theorem eq_of_target_eq_of_isOneOutput {m m' : ChangeMode} (htarget : m'.target = m.target)
+    (hm : m.IsOneOutput) (hm' : m'.IsOneOutput) : m' = m := by
+  cases m with
+  | shielded x outputs =>
+    cases m' with
+    | shielded y outputs' =>
+      have hxy : y = x := ChangeTarget.shielded.inj htarget
+      have ho : outputs = .one := hm
+      have ho' : outputs' = .one := hm'
+      rw [hxy, ho, ho']
+
 /-- Rule V1 for a change mode. The argument `policy` is the dust output policy, `m` is
 the change mode, and `surplus` is the surplus. For the change outputs `outputs` in a value
 pool, the proposition is `RuleV1Admits policy outputs surplus`. -/
@@ -408,10 +421,11 @@ structure RuleContext where
   payouts : Payouts
   /-- The settings of rule V1. -/
   settings : ChangeSettings
-  /-- The usable value pools. A value pool is usable when three conditions hold: its
+  /-- The usable value pools. A value pool is usable when four conditions hold: its
   closure state is not "not active", a transaction of the version that the wallet
-  creates can have a bundle of the value pool, and the wallet can compute an anchor of the
-  value pool at the anchor height. -/
+  creates can have a bundle of the value pool, the wallet can compute an anchor of the
+  value pool at the anchor height, and the wallet can build a bundle of the value pool in the
+  form that applies under its closure state. -/
   usable : PoolSet
   /-- The value pools in which the account can receive change: the usable value pools
   for which the account has a receiver, and that are not in the second stage of

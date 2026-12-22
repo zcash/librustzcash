@@ -5,8 +5,9 @@ This module defines functions, predicates and lemmas about lists of natural numb
 that the model of change outputs uses, a lemma about `List.find?` that the model of
 the limits uses, and lemmas about the sum of a function over a list that the model of
 notes uses. It also holds lemmas about the first elements of a list, of a concatenation, of a
-merge and of a filtered list, which the model of the note lists of an attempt uses. Core Lean
-has no equivalent of these items.
+merge and of a filtered list, which the model of the note lists of an attempt uses, and the
+elements of a list without duplicates that are elements of a sublist, which the model of the
+sets of value pools uses. Core Lean has no equivalent of these items.
 -/
 
 namespace InputSelection.ListNat
@@ -371,5 +372,27 @@ theorem filter_take_of_pairwise {α : Type} {p : α → Bool} :
       have hnil' : (t.take k).filter p = [] :=
         List.filter_eq_nil_iff.mpr fun b hb hpb => hpa (ha b (List.mem_of_mem_take hb) hpb)
       rw [List.filter_cons_of_neg hpa, List.filter_cons_of_neg hpa, hnil, hnil', List.take_nil]
+
+/-- Let `l` be a sublist of a list `xs` without duplicates. Then the elements of `xs` that are
+elements of `l`, in the order of `xs`, are the list `l`. -/
+theorem filter_mem_eq_of_sublist {α : Type} [DecidableEq α] {l xs : List α}
+    (hsub : l.Sublist xs) (hnodup : xs.Nodup) : xs.filter (fun y => decide (y ∈ l)) = l := by
+  induction hsub with
+  | slnil => rfl
+  | @cons l₁ l₂ a hsub ih =>
+    obtain ⟨ha, ht⟩ := List.nodup_cons.mp hnodup
+    have hna : decide (a ∈ l₁) = false := decide_eq_false fun h => ha (hsub.subset h)
+    rw [List.filter_cons_of_neg (by rw [hna]; exact Bool.false_ne_true)]
+    exact ih ht
+  | @cons_cons l₁ l₂ a hsub ih =>
+    obtain ⟨ha, ht⟩ := List.nodup_cons.mp hnodup
+    have hpa : decide (a ∈ a :: l₁) = true := decide_eq_true List.mem_cons_self
+    rw [List.filter_cons_of_pos (p := fun y => decide (y ∈ a :: l₁)) hpa]
+    have hcongr :
+        l₂.filter (fun y => decide (y ∈ a :: l₁)) = l₂.filter (fun y => decide (y ∈ l₁)) :=
+      List.filter_congr fun y hy => by
+        have hne : y ≠ a := fun h => ha (h ▸ hy)
+        rw [decide_eq_decide, List.mem_cons, or_iff_right hne]
+    rw [hcongr, ih ht]
 
 end InputSelection.ListFilter
