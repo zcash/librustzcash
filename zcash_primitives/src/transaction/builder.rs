@@ -24,12 +24,13 @@ use zcash_protocol::{
 use zcash_script::{op, opcode::PushValue, script};
 
 use crate::transaction::{
-    EffectsOnly, Transaction, TransactionData, TxVersion, coinbase,
+    AllNativeTransaction, EffectsOnly, TransactionData, TxVersion, coinbase,
     components::orchard::bundle_version_for_branch,
     fees::{
         FeeRule,
         transparent::{InputView, OutputView},
     },
+    parts::NativeBundles,
     zip248::{self, BundleType},
 };
 
@@ -39,7 +40,7 @@ use std::sync::mpsc::Sender;
 #[cfg(feature = "circuits")]
 use {
     crate::transaction::{
-        Authorization, Coinbase, Unauthorized,
+        Authorization, Authorized, Coinbase, Unauthorized,
         sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
     },
     ::sapling::prover::{OutputProver, SpendProver},
@@ -85,7 +86,7 @@ impl<FE: fmt::Display> fmt::Display for FeeError<FE> {
 /// Errors that can occur during transaction construction.
 ///
 /// `FE` is the error type of the fee rule. `SE` is the error type of the PQ signer
-/// passed to [`Builder::build`]; operations that sign no PQ input use [`Infallible`].
+/// passed to `Builder::build`; operations that sign no PQ input use [`Infallible`].
 ///
 /// Match with a fallback arm to handle additional errors:
 ///
@@ -1127,7 +1128,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
 /// shielded bundles.
 #[derive(Debug)]
 pub struct BuildResult {
-    transaction: Transaction,
+    transaction: AllNativeTransaction,
     sapling_meta: SaplingMetadata,
     orchard_meta: orchard::builder::BundleMetadata,
     ironwood_meta: orchard::builder::BundleMetadata,
@@ -1135,7 +1136,7 @@ pub struct BuildResult {
 
 impl BuildResult {
     /// Returns the transaction that was constructed by the builder.
-    pub fn transaction(&self) -> &Transaction {
+    pub fn transaction(&self) -> &AllNativeTransaction {
         &self.transaction
     }
 
@@ -1292,7 +1293,7 @@ impl<P: Parameters> PcztParts<P> {
                         .map(|output| *output.value()),
                 ),
         )?;
-        let tx = TransactionData::<EffectsOnly>::from_parts_v7(
+        let tx = TransactionData::<NativeBundles<EffectsOnly>>::from_parts_v7(
             self.consensus_branch_id,
             self.lock_time,
             self.expiry_height,
@@ -1325,13 +1326,13 @@ impl<P: Parameters> PcztParts<P> {
                 .flatten(),
         )
         .map_err(Error::PcztBalance)?;
-        check_v7_signature_counts(&tx)?;
-        tx.check_v7_contextual_rules(&self.params, target_height)
+        check_v7_signature_counts::<EffectsOnly, _, _>(&tx)?;
+        tx.check_v7_builder_rules(&self.params, target_height)
             .map_err(Error::V7Consensus)
     }
 }
 
-/// Generates a [`Transaction`] from its inputs and outputs.
+/// Generates an [`AllNativeTransaction`] from its inputs and outputs.
 pub struct Builder<P, U> {
     params: P,
     tx_version: TxVersion,
@@ -2145,7 +2146,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
-    /// [final transaction]: Transaction
+    /// [final transaction]: AllNativeTransaction
     #[allow(clippy::too_many_arguments)]
     #[cfg(feature = "circuits")]
     pub fn build<
@@ -2429,7 +2430,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // > A coinbase transaction MUST NOT have any Spend descriptions.
         //
         // <https://zips.z.cash/protocol/protocol.pdf#txnconsensus>
-        let unauthed_tx: TransactionData<A> = TransactionData::from_parts_with_value_pool_deltas(
+        let unauthed_tx = TransactionData::<NativeBundles<A>>::from_parts_with_value_pool_deltas(
             self.tx_version,
             self.consensus_branch_id,
             0,
@@ -2445,9 +2446,9 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         )
         .expect("builder constructs only recognized bundles with empty unrecognized maps");
         if is_v7 {
-            check_v7_signature_counts::<_, FE, SE>(&unauthed_tx)?;
+            check_v7_signature_counts::<A, FE, SE>(&unauthed_tx)?;
             unauthed_tx
-                .check_v7_contextual_rules(&self.params, self.target_height)
+                .check_v7_builder_rules(&self.params, self.target_height)
                 .map_err(Error::V7Consensus)?;
         }
 
@@ -2652,21 +2653,22 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         // computed for the unauthorized transaction (they commit to the fee and
         // the shielded value balances, which authorization does not change).
         // We don't support constructing Sprout bundles.
-        let authorized_tx = TransactionData::from_parts_with_value_pool_deltas(
-            unauthed_tx.version(),
-            unauthed_tx.consensus_branch_id(),
-            unauthed_tx.lock_time(),
-            unauthed_tx.expiry_height(),
-            unauthed_tx.value_pool_deltas().clone(),
-            transparent_bundle,
-            None,
-            sapling_bundle,
-            orchard_bundle,
-            ironwood_bundle,
-            unauthed_tx.coinbase_bundle().cloned(),
-            Default::default(),
-        )
-        .expect("builder constructs only recognized bundles with empty unrecognized maps");
+        let authorized_tx =
+            TransactionData::<NativeBundles<Authorized>>::from_parts_with_value_pool_deltas(
+                unauthed_tx.version(),
+                unauthed_tx.consensus_branch_id(),
+                unauthed_tx.lock_time(),
+                unauthed_tx.expiry_height(),
+                unauthed_tx.value_pool_deltas().clone(),
+                transparent_bundle,
+                None,
+                sapling_bundle,
+                orchard_bundle,
+                ironwood_bundle,
+                unauthed_tx.coinbase_bundle().cloned(),
+                Default::default(),
+            )
+            .expect("builder constructs only recognized bundles with empty unrecognized maps");
 
         // V7 freezing also validates the serialized bundle payload sizes.
         Ok(BuildResult {
@@ -2688,8 +2690,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Nonzero ZIP 233 amounts require V7, which preserves both the amount and the
     /// explicit fee through PCZT extraction.
     /// V7 additionally rejects expiry heights above 499,999,999, unaddressable
-    /// signature indices, and violations of
-    /// [`TransactionData::check_v7_contextual_rules`] at the target height.
+    /// signature indices, and violations of transaction-local and bundle-activation rules
+    /// at the target height.
     /// These checks include input/output-side conditions and Orchard balance
     /// restrictions, and do not require proofs or signatures.
     ///
@@ -2858,7 +2860,7 @@ pub fn cached_orchard_proving_key(
 
 #[cfg(feature = "circuits")]
 enum BuilderSighashData<'a, A: Authorization> {
-    PreV7(&'a PrecomputedSighashData<A>),
+    PreV7(&'a PrecomputedSighashData<NativeBundles<A>>),
     V7(&'a V7SighashData),
 }
 
@@ -2949,7 +2951,7 @@ impl<S: PqSigner> PqSigner for TaggedPqSigner<'_, S> {
 const MAX_V7_SIGNATURE_COUNT: usize = u16::MAX as usize + 1;
 
 fn check_v7_signature_counts<A: super::Authorization, FE, SE>(
-    tx: &TransactionData<A>,
+    tx: &TransactionData<NativeBundles<A>>,
 ) -> Result<(), Error<FE, SE>> {
     for (bundle_type, count) in [
         (
@@ -4623,7 +4625,8 @@ mod tests {
         // same identifier and wire encoding.
         let mut encoded = Vec::new();
         tx.write(&mut encoded).unwrap();
-        let parsed = crate::transaction::Transaction::read(&encoded[..], BranchId::Nu8).unwrap();
+        let parsed =
+            crate::transaction::AllNativeTransaction::read(&encoded[..], BranchId::Nu8).unwrap();
         assert_eq!(parsed.txid(), txid);
         let mut reserialized = Vec::new();
         parsed.write(&mut reserialized).unwrap();

@@ -17,7 +17,7 @@ use transparent::{
     },
 };
 use zcash_primitives::transaction::{
-    Transaction, TransactionData, TxVersion,
+    AllNativeTransaction, TransactionData, TxVersion,
     bytes::TransactionBytes,
     components::{
         orchard::testing::arb_bundle, sapling::testing::arb_bundle as arb_sapling_bundle,
@@ -56,7 +56,7 @@ const SCRIPT_SIG: [u8; 107] = [0x48; 107];
 
 struct Fixture {
     name: String,
-    tx: Transaction,
+    tx: AllNativeTransaction,
     wire: Vec<u8>,
     bytes: TransactionBytes,
 }
@@ -166,7 +166,7 @@ fn fixture(version: TxVersion, input_count: usize) -> Fixture {
     bytes.write(&mut encoded).unwrap();
     assert_eq!(encoded, wire);
     let mut reader = wire.as_slice();
-    let roundtrip = Transaction::read(&mut reader, branch).unwrap();
+    let roundtrip = AllNativeTransaction::read(&mut reader, branch).unwrap();
     assert!(reader.is_empty());
     encoded.clear();
     roundtrip.write(&mut encoded).unwrap();
@@ -226,7 +226,7 @@ fn bench_codec(c: &mut Criterion, fixture: &Fixture) {
     });
     group.bench_function("typed_read", |b| {
         b.iter(|| {
-            Transaction::read(
+            AllNativeTransaction::read(
                 black_box(fixture.wire.as_slice()),
                 black_box(fixture.tx.consensus_branch_id()),
             )
@@ -284,7 +284,7 @@ mod v7 {
     use criterion::{BenchmarkId, Criterion, Throughput};
     use transparent::{bundle::TxOut, sighash::TransparentSigningContext};
     use zcash_primitives::transaction::{
-        Authorized, Transaction, TransactionData,
+        AllNativeTransaction, Authorized, TransactionData,
         sighash::{V7SighashData, V7SignatureContext},
     };
 
@@ -293,7 +293,9 @@ mod v7 {
     /// One signature and a batch large enough to expose repeated transaction-wide work.
     const CONTEXT_COUNTS: [usize; 2] = [1, 16];
 
-    fn precompute(tx: &TransactionData<Authorized>) -> V7SighashData {
+    fn precompute(
+        tx: &TransactionData<zcash_primitives::transaction::parts::NativeBundles<Authorized>>,
+    ) -> V7SighashData {
         let inputs = tx
             .transparent_bundle()
             .unwrap()
@@ -313,7 +315,8 @@ mod v7 {
     pub(super) fn bench(c: &mut Criterion, fixture: &Fixture) {
         let precomputed = precompute(&fixture.tx);
         let roundtrip = precompute(
-            &Transaction::read(fixture.wire.as_slice(), fixture.tx.consensus_branch_id()).unwrap(),
+            &AllNativeTransaction::read(fixture.wire.as_slice(), fixture.tx.consensus_branch_id())
+                .unwrap(),
         );
         let bundle = fixture.tx.transparent_bundle().unwrap();
         let contexts: Vec<_> = (0..bundle.vin().len())

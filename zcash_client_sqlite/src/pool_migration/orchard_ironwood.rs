@@ -37,6 +37,7 @@ use {
         wallet::{Note, Recipient},
     },
     zcash_pool_migration::pools::{Spendable, orchard_family::Orchard},
+    zcash_primitives::transaction::AllNativeTransaction,
     zcash_protocol::value::Zatoshis,
 };
 
@@ -485,7 +486,7 @@ where
         rng: R,
         state: &MigrationState,
         proved: MigrationTransferId,
-    ) -> Result<zcash_primitives::transaction::Transaction, Error> {
+    ) -> Result<AllNativeTransaction, Error> {
         let row = state
             .transactions()
             .iter()

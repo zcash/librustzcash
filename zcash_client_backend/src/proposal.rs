@@ -3556,7 +3556,9 @@ mod v7_size_tests {
         address::{Script, TransparentAddress},
         bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
     };
-    use zcash_primitives::transaction::{TransactionData, TxVersion};
+    use zcash_primitives::transaction::{
+        Authorized as TxAuthorized, TransactionData, TxVersion, parts::NativeBundles,
+    };
     use zcash_protocol::{
         PoolType,
         consensus::{BlockHeight, BranchId},
@@ -3624,7 +3626,7 @@ mod v7_size_tests {
                 vec![TxOut::new(change, address.script().into())],
                 Authorized,
             );
-            let tx = TransactionData::from_parts_v7(
+            let tx = TransactionData::<NativeBundles<TxAuthorized>>::from_parts_v7(
                 BranchId::Nu8,
                 0,
                 BlockHeight::from_u32(1_000_000),

@@ -29,6 +29,9 @@ use ::transparent::{
 };
 
 use super::read_vector;
+use crate::transaction::parts::{
+    Transparent, TransparentEffects, TransparentInputEffects, TransparentPqOutput,
+};
 
 use {
     super::read_array,
@@ -118,6 +121,19 @@ impl From<&pq::Output<Zatoshis>> for PqOutputBytes {
                 output.value().to_i64_le_bytes(),
             )),
             pq::Format::V0,
+            output.scheme(),
+            *output.commitment(),
+        )
+    }
+}
+
+impl From<TransparentPqOutput<'_>> for PqOutputBytes {
+    fn from(output: TransparentPqOutput<'_>) -> Self {
+        Self::from_parts(
+            TransparentOutputValueBytes::from_i64(i64::from_le_bytes(
+                output.value().to_i64_le_bytes(),
+            )),
+            output.format(),
             output.scheme(),
             *output.commitment(),
         )
@@ -556,7 +572,28 @@ impl TryFrom<&Bundle<Authorized, Zatoshis>> for LegacyTransparentBundleBytes {
     }
 }
 
-/// A transparent input's effecting data in a v7 transaction.
+/// Writes a native transparent bundle without copying its scripts.
+pub(super) fn write_legacy_bundle<W: Write>(
+    mut writer: W,
+    bundle: Option<&Bundle<Authorized, Zatoshis>>,
+) -> io::Result<()> {
+    if bundle.is_some_and(Bundle::has_pq) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PQ data has no legacy transparent encoding",
+        ));
+    }
+    let (inputs, outputs) =
+        bundle.map_or((&[][..], &[][..]), |bundle| (bundle.vin(), bundle.vout()));
+    Vector::write(&mut writer, inputs, |writer, input| {
+        crate::transaction::components::transparent::write_txin(writer, input)
+    })?;
+    Vector::write(writer, outputs, |writer, output| {
+        crate::transaction::components::transparent::write_txout(writer, output)
+    })
+}
+
+/// A transparent input's outpoint and sequence, independent of transaction version.
 ///
 /// [ZIP 248 §TransparentInputEffecting](https://zips.z.cash/zip-0248#transparentinputeffecting)
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -858,23 +895,17 @@ impl TransparentEffectsBytes {
     ) -> io::Result<()> {
         Self::write_fields(
             writer,
-            bundle
-                .vin()
-                .iter()
-                .map(TransparentInputEffectingBytes::from),
-            bundle.vout().iter().map(|output| {
+            Transparent::<A>::legacy_input_effects(bundle),
+            Transparent::<A>::legacy_outputs(bundle).map(|(value, script)| {
                 (
                     TransparentOutputValueBytes::from_i64(i64::from_le_bytes(
-                        output.value().to_i64_le_bytes(),
+                        value.to_i64_le_bytes(),
                     )),
-                    &output.script_pubkey().0.0[..],
+                    script,
                 )
             }),
-            bundle
-                .pq_inputs()
-                .iter()
-                .map(TransparentInputEffectingBytes::from),
-            bundle.pq_outputs().iter().map(PqOutputBytes::from),
+            Transparent::<A>::pq_input_effects(bundle),
+            Transparent::<A>::pq_outputs(bundle).map(PqOutputBytes::from),
             lock_time,
         )
     }
@@ -966,7 +997,10 @@ impl TransparentAuthBytes {
         Ok(())
     }
 
-    pub(super) fn validate_for(&self, effects: &TransparentEffectsBytes) -> io::Result<()> {
+    pub(in crate::transaction) fn validate_for(
+        &self,
+        effects: &TransparentEffectsBytes,
+    ) -> io::Result<()> {
         self.validate()?;
         if self.inputs.len() != effects.inputs.len()
             || self.pq_inputs.len() != effects.pq_inputs.len()
@@ -1055,6 +1089,22 @@ impl TransparentBundleBytes {
         self.auth.as_ref()
     }
 
+    pub(super) fn check_complete_authorization(&self) -> io::Result<()> {
+        match self.auth() {
+            Some(auth) => auth.validate_for(self.effects()),
+            None if !self.effects.has_inputs() => Ok(()),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "transparent effecting data has inputs but no authorizing data",
+            )),
+        }
+    }
+
+    /// Separates the effecting and authorizing data without copying them.
+    pub fn into_parts(self) -> (TransparentEffectsBytes, Option<TransparentAuthBytes>) {
+        (self.effects, self.auth)
+    }
+
     /// Returns `true` if the effecting data has neither inputs nor outputs.
     pub fn is_empty(&self) -> bool {
         self.effects.is_empty()
@@ -1127,33 +1177,11 @@ impl TransparentBundleBytes {
                 "an empty transparent bundle has no typed representation",
             ));
         }
-        if !self.effects.has_inputs() && self.auth.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a transparent authorizing entry with no inputs has no typed representation",
-            ));
-        }
-
-        let (auth_inputs, pq_auth_inputs) = match self.auth {
-            Some(auth) => {
-                if auth.inputs.len() != self.effects.inputs.len()
-                    || auth.pq_inputs.len() != self.effects.pq_inputs.len()
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "transparent authorizing data does not have one entry per input",
-                    ));
-                }
-                (auth.inputs, auth.pq_inputs)
-            }
-            None if !self.effects.has_inputs() => (Vec::new(), Vec::new()),
-            None => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "transparent effecting data has inputs but no authorizing data",
-                ));
-            }
-        };
+        self.check_complete_authorization()?;
+        let (auth_inputs, pq_auth_inputs) = self.auth.map_or_else(
+            || (Vec::new(), Vec::new()),
+            |auth| (auth.inputs, auth.pq_inputs),
+        );
 
         let vin = self
             .effects
@@ -1220,24 +1248,19 @@ impl TransparentBundleBytes {
     /// The lock time is omitted when the bundle has no inputs.
     pub fn from_bundle(bundle: &Bundle<Authorized, Zatoshis>, lock_time: u32) -> Self {
         let effects = TransparentEffectsBytes::from_parts(
-            bundle
-                .vin()
-                .iter()
-                .map(TransparentInputEffectingBytes::from)
+            Transparent::<Authorized>::legacy_input_effects(bundle).collect(),
+            Transparent::<Authorized>::legacy_outputs(bundle)
+                .map(|(value, script)| {
+                    TransparentOutputBytes::from_parts(
+                        TransparentOutputValueBytes::from_i64(i64::from_le_bytes(
+                            value.to_i64_le_bytes(),
+                        )),
+                        TransparentScriptBytes::from_bytes(script.to_vec()),
+                    )
+                })
                 .collect(),
-            bundle
-                .vout()
-                .iter()
-                .map(TransparentOutputBytes::from)
-                .collect(),
-            bundle
-                .pq_inputs()
-                .iter()
-                .map(TransparentInputEffectingBytes::from)
-                .collect(),
-            bundle
-                .pq_outputs()
-                .iter()
+            Transparent::<Authorized>::pq_input_effects(bundle).collect(),
+            Transparent::<Authorized>::pq_outputs(bundle)
                 .map(PqOutputBytes::from)
                 .collect(),
             lock_time,
@@ -1266,7 +1289,7 @@ impl TransparentBundleBytes {
 
 /// Converts a raw output value to the domain type, applying the monetary range
 /// check that the byte layer deliberately does not enforce.
-fn output_value_from_bytes(value: TransparentOutputValueBytes) -> io::Result<Zatoshis> {
+pub(super) fn output_value_from_bytes(value: TransparentOutputValueBytes) -> io::Result<Zatoshis> {
     Zatoshis::from_nonnegative_i64_le_bytes(value.to_i64().to_le_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "output value out of range"))
 }

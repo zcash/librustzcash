@@ -14,7 +14,7 @@ use zcash_keys::{
     address::TransparentReceiver,
     keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
 };
-use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
+use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion, parts::NativeBundles};
 use zcash_protocol::{TxId, consensus::BranchId, local_consensus::LocalNetwork, value::Zatoshis};
 
 use crate::{
@@ -169,7 +169,7 @@ fn utxo_queue_backfill_preserves_requests_and_skips_known_data_and_spends() {
     let params = *st.network();
     let observation_height = st.wallet().chain_height().unwrap().unwrap() + 1;
     let spending_outpoint = OutPoint::new(*output.outpoint().hash(), 2);
-    let spending_tx = TransactionData::<Authorized>::from_parts(
+    let spending_tx = TransactionData::<NativeBundles<Authorized>>::from_parts(
         TxVersion::V5,
         BranchId::Nu5,
         0,

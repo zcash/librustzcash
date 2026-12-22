@@ -18,7 +18,7 @@ use zcash_keys::{
         transparent::{TransparentKeyScope, pq::PqKeyIndex},
     },
 };
-use zcash_primitives::{block::BlockHash, transaction::Transaction};
+use zcash_primitives::block::BlockHash;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight, memo::Memo};
 use zip32::DiversifierIndex;
 

@@ -110,6 +110,7 @@ orchard = [
     "orchard/zeroize",
     "dep:zcash_note_encryption",
     "zcash_keys?/orchard",
+    "zcash_primitives?/orchard",
 ]
 
 ## Enables functionality that requires Sapling protocol types.
@@ -122,6 +123,7 @@ sapling = [
     "dep:zcash_note_encryption",
     "sapling/zeroize",
     "zcash_keys?/sapling",
+    "zcash_primitives?/sapling",
 ]
 
 ## Enables functionality that requires Zcash transparent protocol types.

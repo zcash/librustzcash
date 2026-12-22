@@ -1,139 +1,34 @@
-use alloc::vec::Vec;
-use blake2b_simd::{Hash as Blake2bHash, Params as Blake2bParams};
-use ff::PrimeField;
+use blake2b_simd::Hash as Blake2bHash;
+use corez::io::Write;
 
-use ::sapling::bundle::{GrothProofBytes, OutputDescription, SpendDescription};
-use ::transparent::{
-    bundle::{self as transparent, TxIn, TxOut},
-    sighash::{SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE},
-};
-use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+use ::transparent::sighash::{SIGHASH_ANYONECANPAY, SIGHASH_MASK, SIGHASH_NONE, SIGHASH_SINGLE};
+use zcash_protocol::value::ZatBalance;
 
-use super::components::sapling as sapling_serialization;
 use super::{
-    Authorization, TransactionData, TransparentDigests, Zip143Digests,
-    components::{
-        sprout::JsDescription,
-        transparent::{write_outpoint, write_script, write_txout},
-    },
-    sighash::SignableInput,
+    TransactionData, TransparentDigests, Zip143Digests,
+    components::transparent::{write_outpoint, write_script},
+    parts::{Bundles, SaplingV4SigningPart},
+    sighash::{SignableInput, SproutV3SigningPart, TransparentSigningData},
+    txid::hasher,
+    zip248::V7DigestError,
 };
 
 const ZCASH_SIGHASH_PERSONALIZATION_PREFIX: &[u8; 12] = b"ZcashSigHash";
 const ZCASH_PREVOUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashPrevoutHash";
 const ZCASH_SEQUENCE_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashSequencHash";
-const ZCASH_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashOutputsHash";
-const ZCASH_JOINSPLITS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashJSplitsHash";
-const ZCASH_SHIELDED_SPENDS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashSSpendsHash";
-const ZCASH_SHIELDED_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZcashSOutputHash";
+pub(super) const V4_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZcashOutputsHash";
+pub(super) const V4_JOINSPLITS_PERSONALIZATION: &[u8; 16] = b"ZcashJSplitsHash";
+pub(super) const V4_SHIELDED_SPENDS_PERSONALIZATION: &[u8; 16] = b"ZcashSSpendsHash";
+pub(super) const V4_SHIELDED_OUTPUTS_PERSONALIZATION: &[u8; 16] = b"ZcashSOutputHash";
 
 macro_rules! update_hash {
     ($h:expr, $cond:expr, $value:expr) => {
         if $cond {
-            $h.update(&$value.as_ref());
+            $h.0.update($value.as_ref());
         } else {
-            $h.update(&[0; 32]);
+            $h.0.update(&[0; 32]);
         }
     };
-}
-
-fn prevout_hash<TA: transparent::Authorization>(vin: &[TxIn<TA>]) -> Blake2bHash {
-    let mut data = Vec::with_capacity(vin.len() * 36);
-    for t_in in vin {
-        write_outpoint(&mut data, t_in.prevout()).unwrap();
-    }
-    Blake2bParams::new()
-        .hash_length(32)
-        .personal(ZCASH_PREVOUTS_HASH_PERSONALIZATION)
-        .hash(&data)
-}
-
-fn sequence_hash<TA: transparent::Authorization>(vin: &[TxIn<TA>]) -> Blake2bHash {
-    let mut data = Vec::with_capacity(vin.len() * 4);
-    for t_in in vin {
-        data.extend_from_slice(&t_in.sequence().to_le_bytes());
-    }
-    Blake2bParams::new()
-        .hash_length(32)
-        .personal(ZCASH_SEQUENCE_HASH_PERSONALIZATION)
-        .hash(&data)
-}
-
-fn outputs_hash(vout: &[TxOut<Zatoshis>]) -> Blake2bHash {
-    let mut data = Vec::with_capacity(vout.len() * (4 + 1));
-    for t_out in vout {
-        write_txout(&mut data, t_out).unwrap();
-    }
-    Blake2bParams::new()
-        .hash_length(32)
-        .personal(ZCASH_OUTPUTS_HASH_PERSONALIZATION)
-        .hash(&data)
-}
-
-fn single_output_hash(tx_out: &TxOut<Zatoshis>) -> Blake2bHash {
-    let mut data = vec![];
-    write_txout(&mut data, tx_out).unwrap();
-    Blake2bParams::new()
-        .hash_length(32)
-        .personal(ZCASH_OUTPUTS_HASH_PERSONALIZATION)
-        .hash(&data)
-}
-
-fn joinsplits_hash(
-    consensus_branch_id: BranchId,
-    joinsplits: &[JsDescription],
-    joinsplit_pubkey: &[u8; 32],
-) -> Blake2bHash {
-    let mut data = Vec::with_capacity(
-        joinsplits.len()
-            * if consensus_branch_id.sprout_uses_groth_proofs() {
-                1698 // JSDescription with Groth16 proof
-            } else {
-                1802 // JsDescription with PHGR13 proof
-            },
-    );
-    for js in joinsplits {
-        js.write(&mut data).unwrap();
-    }
-    data.extend_from_slice(joinsplit_pubkey);
-    Blake2bParams::new()
-        .hash_length(32)
-        .personal(ZCASH_JOINSPLITS_HASH_PERSONALIZATION)
-        .hash(&data)
-}
-
-fn sapling_spends_hash<
-    A: sapling::bundle::Authorization<
-            Anchor = jubjub::Base,
-            SpendProof = GrothProofBytes,
-            OutputProof = GrothProofBytes,
-        >,
->(
-    spends: &[SpendDescription<A>],
-) -> Blake2bHash {
-    let mut data = Vec::with_capacity(spends.len() * 384);
-    for s_spend in spends {
-        data.extend_from_slice(&s_spend.cv().to_bytes());
-        data.extend_from_slice(s_spend.anchor().to_repr().as_ref());
-        data.extend_from_slice(s_spend.nullifier().as_ref());
-        data.extend_from_slice(&<[u8; 32]>::from(*s_spend.rk()));
-        data.extend_from_slice(s_spend.zkproof());
-    }
-    Blake2bParams::new()
-        .hash_length(32)
-        .personal(ZCASH_SHIELDED_SPENDS_HASH_PERSONALIZATION)
-        .hash(&data)
-}
-
-fn sapling_outputs_hash(outputs: &[OutputDescription<GrothProofBytes>]) -> Blake2bHash {
-    let mut data = Vec::with_capacity(outputs.len() * 948);
-    for s_out in outputs {
-        sapling_serialization::write_output_v4(&mut data, s_out).unwrap();
-    }
-    Blake2bParams::new()
-        .hash_length(32)
-        .personal(ZCASH_SHIELDED_OUTPUTS_HASH_PERSONALIZATION)
-        .hash(&data)
 }
 
 /// Computes the digests of `tx` that [ZIP 143] and [ZIP 243] signature hashes commit to,
@@ -141,53 +36,59 @@ fn sapling_outputs_hash(outputs: &[OutputDescription<GrothProofBytes>]) -> Blake
 ///
 /// [ZIP 143]: https://zips.z.cash/zip-0143
 /// [ZIP 243]: https://zips.z.cash/zip-0243
-pub(crate) fn zip143_digests<
-    SA: sapling::bundle::Authorization<
-            Anchor = jubjub::Base,
-            SpendProof = GrothProofBytes,
-            OutputProof = GrothProofBytes,
-        >,
-    A: Authorization<SaplingAuth = SA>,
->(
-    tx: &TransactionData<A>,
-) -> Zip143Digests<Blake2bHash> {
-    let vin = tx.transparent_bundle().map_or(&[][..], |b| b.vin());
-    let vout = tx.transparent_bundle().map_or(&[][..], |b| b.vout());
-
-    Zip143Digests {
+pub(crate) fn zip143_digests_precomputed<B: Bundles>(
+    tx: &TransactionData<B>,
+    transparent: Option<&TransparentSigningData>,
+) -> Result<Zip143Digests<Blake2bHash>, V7DigestError>
+where
+    B::Sprout: SproutV3SigningPart,
+    B::Sapling: SaplingV4SigningPart,
+{
+    let mut prevouts = hasher(ZCASH_PREVOUTS_HASH_PERSONALIZATION);
+    let mut sequences = hasher(ZCASH_SEQUENCE_HASH_PERSONALIZATION);
+    for input in transparent.map_or(&[][..], TransparentSigningData::inputs) {
+        write_outpoint(&mut prevouts, input.prevout()).unwrap();
+        sequences
+            .write_all(&input.sequence().to_le_bytes())
+            .unwrap();
+    }
+    let (sapling_spends, sapling_outputs) = tx
+        .sapling_bundle()
+        .map(B::Sapling::v4_sighash_digests)
+        .transpose()?
+        .unwrap_or((None, None));
+    Ok(Zip143Digests {
         transparent: TransparentDigests::from_parts(
-            prevout_hash(vin),
-            sequence_hash(vin),
-            outputs_hash(vout),
+            prevouts.finalize(),
+            sequences.finalize(),
+            transparent
+                .and_then(TransparentSigningData::legacy_outputs)
+                .unwrap_or_else(|| hasher(V4_OUTPUTS_PERSONALIZATION).finalize()),
         ),
         joinsplits: tx
             .sprout_bundle()
-            .filter(|b| !b.joinsplits.is_empty())
-            .map(|b| joinsplits_hash(tx.consensus_branch_id, &b.joinsplits, &b.joinsplit_pubkey)),
-        sapling_spends: tx
-            .sapling_bundle()
-            .filter(|b| !b.shielded_spends().is_empty())
-            .map(|b| sapling_spends_hash(b.shielded_spends())),
-        sapling_outputs: tx
-            .sapling_bundle()
-            .filter(|b| !b.shielded_outputs().is_empty())
-            .map(|b| sapling_outputs_hash(b.shielded_outputs())),
-    }
+            .map(|b| B::Sprout::joinsplit_sighash_digest(b, tx.consensus_branch_id()))
+            .transpose()?
+            .flatten(),
+        sapling_spends,
+        sapling_outputs,
+    })
 }
 
 /// Implements the [ZIP 143] and [ZIP 243] signature hash, using the `digests` of `tx`.
 ///
 /// # Panics
 ///
-/// Panics if `tx` is a pre-Overwinter transaction, or if `signable_input` is a transparent
-/// input and `tx` has no transparent bundle.
+/// The public boundary checks that `tx` and `signable_input` are compatible.
 ///
 /// [ZIP 143]: https://zips.z.cash/zip-0143
 /// [ZIP 243]: https://zips.z.cash/zip-0243
-pub(crate) fn v4_signature_hash<A: Authorization>(
-    tx: &TransactionData<A>,
+pub(crate) fn v4_signature_hash_precomputed<B: Bundles>(
+    tx: &TransactionData<B>,
     signable_input: &SignableInput<'_>,
     digests: &Zip143Digests<Blake2bHash>,
+    transparent: Option<&TransparentSigningData>,
+    sapling_balance: ZatBalance,
 ) -> Blake2bHash {
     let hash_type = signable_input.hash_type();
     if tx.version.has_overwinter() {
@@ -195,13 +96,10 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
         personal[..12].copy_from_slice(ZCASH_SIGHASH_PERSONALIZATION_PREFIX);
         personal[12..].copy_from_slice(&u32::from(tx.consensus_branch_id).to_le_bytes());
 
-        let mut h = Blake2bParams::new()
-            .hash_length(32)
-            .personal(&personal)
-            .to_state();
+        let mut h = hasher(&personal);
 
-        h.update(&tx.version.header().to_le_bytes());
-        h.update(&tx.version.version_group_id().to_le_bytes());
+        h.0.update(&tx.version.header().to_le_bytes());
+        h.0.update(&tx.version.version_group_id().to_le_bytes());
         update_hash!(
             h,
             hash_type & SIGHASH_ANYONECANPAY == 0,
@@ -218,19 +116,20 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
         if (hash_type & SIGHASH_MASK) != SIGHASH_SINGLE
             && (hash_type & SIGHASH_MASK) != SIGHASH_NONE
         {
-            h.update(digests.transparent.outputs_digest.as_bytes());
+            h.0.update(digests.transparent.outputs_digest.as_bytes());
         } else if (hash_type & SIGHASH_MASK) == SIGHASH_SINGLE {
-            match (tx.transparent_bundle(), signable_input) {
-                (Some(b), SignableInput::Transparent(input)) if *input.index() < b.vout().len() => {
-                    h.update(single_output_hash(&b.vout()[*input.index()]).as_bytes())
+            let output = match signable_input {
+                SignableInput::Transparent(input) => {
+                    transparent.and_then(|b| b.single_output(*input.index()))
                 }
-                _ => h.update(&[0; 32]),
+                _ => None,
             };
+            h.0.update(output.as_ref().map_or(&[0; 32], |hash| hash.as_bytes()));
         } else {
-            h.update(&[0; 32]);
+            h.0.update(&[0; 32]);
         };
 
-        h.update(
+        h.0.update(
             digests
                 .joinsplits
                 .as_ref()
@@ -238,43 +137,33 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
         );
 
         if tx.version.has_sapling() {
-            h.update(
+            h.0.update(
                 digests
                     .sapling_spends
                     .as_ref()
                     .map_or(&[0; 32][..], |d| d.as_bytes()),
             );
-            h.update(
+            h.0.update(
                 digests
                     .sapling_outputs
                     .as_ref()
                     .map_or(&[0; 32][..], |d| d.as_bytes()),
             );
         }
-        h.update(&tx.lock_time.to_le_bytes());
-        h.update(&u32::from(tx.expiry_height).to_le_bytes());
+        h.0.update(&tx.lock_time.to_le_bytes());
+        h.0.update(&u32::from(tx.expiry_height).to_le_bytes());
         if tx.version.has_sapling() {
-            h.update(&tx.sapling_value_balance().to_i64_le_bytes());
+            h.0.update(&sapling_balance.to_i64_le_bytes());
         }
-        h.update(&u32::from(hash_type).to_le_bytes());
+        h.0.update(&u32::from(hash_type).to_le_bytes());
 
         match signable_input {
             SignableInput::Shielded => (),
-            // A v4 transaction is never v7, so a v7 context signs as a shielded input
-            // here; its transparent variant is unreachable through this path.
             SignableInput::Transparent(input) => {
-                if let Some(bundle) = tx.transparent_bundle() {
-                    let mut data = vec![];
-                    write_outpoint(&mut data, bundle.vin()[*input.index()].prevout()).unwrap();
-                    write_script(&mut data, input.script_code()).unwrap();
-                    data.extend_from_slice(&input.value().to_i64_le_bytes());
-                    data.extend_from_slice(&bundle.vin()[*input.index()].sequence().to_le_bytes());
-                    h.update(&data);
-                } else {
-                    panic!(
-                        "A request has been made to sign a transparent input, but none are present."
-                    );
-                }
+                write_outpoint(&mut h, input.prevout()).unwrap();
+                write_script(&mut h, input.script_code()).unwrap();
+                h.write_all(&input.value().to_i64_le_bytes()).unwrap();
+                h.write_all(&input.sequence().to_le_bytes()).unwrap();
             }
         }
 
@@ -282,4 +171,42 @@ pub(crate) fn v4_signature_hash<A: Authorization>(
     } else {
         panic!("Signature hashing for pre-overwinter transactions is not supported.")
     }
+}
+
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+pub(crate) fn zip143_digests<B: Bundles>(tx: &TransactionData<B>) -> Zip143Digests<Blake2bHash>
+where
+    B::Transparent: super::parts::TransparentSigningPart,
+    B::Sprout: SproutV3SigningPart,
+    B::Sapling: SaplingV4SigningPart,
+{
+    let transparent = tx
+        .transparent_bundle()
+        .map(|b| TransparentSigningData::new::<B::Transparent>(b, tx.version()).unwrap());
+    zip143_digests_precomputed(tx, transparent.as_ref()).unwrap()
+}
+
+#[cfg(all(test, feature = "sapling", feature = "orchard"))]
+pub(crate) fn v4_signature_hash<B: Bundles>(
+    tx: &TransactionData<B>,
+    signable_input: &SignableInput<'_>,
+    digests: &Zip143Digests<Blake2bHash>,
+) -> Blake2bHash
+where
+    B::Transparent: super::parts::TransparentSigningPart,
+    B::Sapling: super::parts::ShieldedBalance<super::SaplingBundle<B>>,
+{
+    let transparent = tx
+        .transparent_bundle()
+        .map(|b| TransparentSigningData::new::<B::Transparent>(b, tx.version()).unwrap());
+    v4_signature_hash_precomputed(
+        tx,
+        signable_input,
+        digests,
+        transparent.as_ref(),
+        tx.sapling_bundle().map_or_else(
+            ZatBalance::zero,
+            <B::Sapling as super::parts::ShieldedBalance<_>>::value_balance,
+        ),
+    )
 }

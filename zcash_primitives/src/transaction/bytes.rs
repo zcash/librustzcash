@@ -25,11 +25,11 @@
 //! on which bundle types are permitted in which map (for example, that the fee
 //! and ZIP 233 NSM bundles are value-only, or that the coinbase bundle has no
 //! authorizing data). Such entries are retained as opaque effecting or
-//! authorizing entries so that they round-trip; `TransactionBytes::validate_v7`
-//! enforces the registry and consensus rules.
+//! authorizing entries so that they round-trip; [`TransactionBytes::check_v7_rules`]
+//! enforces the registry and transaction-local rules without native interpretation.
 //! Cryptographic field validity (curve points, proof sizes, sighash variants)
 //! is likewise not checked here; typed conversion and
-//! `TransactionBytes::validate_v7` check it.
+//! [`TransactionBytes::validate_v7_as`] check it. Neither verifies proofs or signatures.
 //!
 //! The version 7 types also expose the [ZIP 248] digest tree, computed from the
 //! byte-layer fields. A bundle whose type or variant this layer does not
@@ -59,15 +59,18 @@ use super::{
     zip248::{BundleDigestProvider, BundleId, V7DigestError},
 };
 
+mod codec;
 mod coinbase;
+mod commitments;
 mod orchard;
+mod parts;
 mod sapling;
 mod sprout;
 pub mod transparent;
 mod v7;
 mod validate;
 
-pub(super) use self::v7::{check_v7_typed_effect_payload_sizes, has_recognized_effect_codec};
+pub(super) use self::v7::{check_v7_coinbase_effect_payload_size, has_recognized_effect_codec};
 
 #[cfg(test)]
 pub(crate) use self::v7::{
@@ -76,6 +79,7 @@ pub(crate) use self::v7::{
 pub use self::{
     coinbase::CoinbaseBundleBytes,
     orchard::{OrchardSignatureBytes, V7OrchardAuthBytes, V7OrchardBundleBytes},
+    parts::{CheckedShieldedBundle, CheckedTransparentBundle},
     sapling::{SaplingSignatureBytes, SighashInfo, V7SaplingAuthBytes, V7SaplingBundleBytes},
     transparent::{
         TransparentAuthBytes, TransparentBundleBytes, TransparentEffectsBytes,
@@ -791,6 +795,25 @@ pub struct LegacyTransactionBodyBytes {
 }
 
 impl LegacyTransactionBodyBytes {
+    fn write_components<W: Write>(
+        writer: &mut W,
+        lock_time: u32,
+        expiry_height: Option<BlockHeight>,
+        transparent: impl FnOnce(&mut W) -> io::Result<()>,
+        sapling: impl FnOnce(&mut W) -> io::Result<()>,
+        sprout: impl FnOnce(&mut W) -> io::Result<()>,
+        binding_sig: impl FnOnce(&mut W) -> io::Result<()>,
+    ) -> io::Result<()> {
+        transparent(writer)?;
+        writer.write_u32_le(lock_time)?;
+        if let Some(expiry_height) = expiry_height {
+            writer.write_u32_le(expiry_height.into())?;
+        }
+        sapling(writer)?;
+        sprout(writer)?;
+        binding_sig(writer)
+    }
+
     /// Consumes the body, returning its component fields in wire order.
     pub(crate) fn into_parts(
         self,

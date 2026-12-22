@@ -62,11 +62,6 @@ impl SproutProofBytes {
             Ok(Self::Phgr(read_fixed::<PHGR_PROOF_SIZE, _>(&mut reader)?))
         }
     }
-
-    /// Writes this proof.
-    fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        writer.write_all(self.as_bytes())
-    }
 }
 
 /// A Sprout JoinSplit description in its wire representation.
@@ -224,21 +219,56 @@ impl SproutJoinSplitBytes {
     }
 
     /// Writes this JoinSplit description.
-    pub fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
-        writer.write_all(&self.vpub_old.to_le_bytes())?;
-        writer.write_all(&self.vpub_new.to_le_bytes())?;
-        writer.write_all(&self.anchor)?;
-        writer.write_all(&self.nullifiers[0])?;
-        writer.write_all(&self.nullifiers[1])?;
-        writer.write_all(&self.commitments[0])?;
-        writer.write_all(&self.commitments[1])?;
-        writer.write_all(&self.ephemeral_key)?;
-        writer.write_all(&self.random_seed)?;
-        writer.write_all(&self.macs[0])?;
-        writer.write_all(&self.macs[1])?;
-        self.proof.write(&mut writer)?;
-        writer.write_all(&self.ciphertexts[0])?;
-        writer.write_all(&self.ciphertexts[1])
+    pub fn write<W: Write>(&self, writer: W) -> io::Result<()> {
+        Self::write_fields(
+            writer,
+            self.vpub_old,
+            self.vpub_new,
+            &self.anchor,
+            &self.nullifiers,
+            &self.commitments,
+            &self.ephemeral_key,
+            &self.random_seed,
+            &self.macs,
+            self.proof.as_bytes(),
+            &self.ciphertexts,
+        )
+    }
+
+    /// Encodes borrowed JoinSplit fields without copying the proof or ciphertexts.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_fields<W: Write>(
+        mut writer: W,
+        vpub_old: u64,
+        vpub_new: u64,
+        anchor: &[u8; ANCHOR_SIZE],
+        nullifiers: &[[u8; NULLIFIER_SIZE]; ZC_NUM_JS_INPUTS],
+        commitments: &[[u8; COMMITMENT_SIZE]; ZC_NUM_JS_OUTPUTS],
+        ephemeral_key: &[u8; EPHEMERAL_KEY_SIZE],
+        random_seed: &[u8; RANDOM_SEED_SIZE],
+        macs: &[[u8; MAC_SIZE]; ZC_NUM_JS_INPUTS],
+        proof: &[u8],
+        ciphertexts: &[[u8; CIPHERTEXT_SIZE]; ZC_NUM_JS_OUTPUTS],
+    ) -> io::Result<()> {
+        writer.write_all(&vpub_old.to_le_bytes())?;
+        writer.write_all(&vpub_new.to_le_bytes())?;
+        writer.write_all(anchor)?;
+        for nullifier in nullifiers {
+            writer.write_all(nullifier)?;
+        }
+        for commitment in commitments {
+            writer.write_all(commitment)?;
+        }
+        writer.write_all(ephemeral_key)?;
+        writer.write_all(random_seed)?;
+        for mac in macs {
+            writer.write_all(mac)?;
+        }
+        writer.write_all(proof)?;
+        for ciphertext in ciphertexts {
+            writer.write_all(ciphertext)?;
+        }
+        Ok(())
     }
 }
 
@@ -324,15 +354,31 @@ impl SproutBundleBytes {
     }
 
     /// Writes a Sprout bundle, or an empty vector if `bundle` is `None`.
-    pub fn write_opt<W: Write>(mut writer: W, bundle: Option<&Self>) -> io::Result<()> {
+    pub fn write_opt<W: Write>(writer: W, bundle: Option<&Self>) -> io::Result<()> {
         match bundle {
-            Some(bundle) => {
-                Vector::write(&mut writer, &bundle.joinsplits, |w, js| js.write(w))?;
-                writer.write_all(&bundle.joinsplit_pubkey)?;
-                writer.write_all(&bundle.joinsplit_sig)
-            }
-            None => CompactSize::write(&mut writer, 0),
+            Some(bundle) => Self::write_components(
+                writer,
+                &bundle.joinsplits,
+                &bundle.joinsplit_pubkey,
+                &bundle.joinsplit_sig,
+                |writer, js| js.write(writer),
+            ),
+            None => CompactSize::write(writer, 0),
         }
+    }
+
+    pub(super) fn write_components<W: Write, J>(
+        mut writer: W,
+        joinsplits: &[J],
+        pubkey: &[u8; JOINSPLIT_PUBKEY_SIZE],
+        signature: &[u8; JOINSPLIT_SIG_SIZE],
+        write_joinsplit: impl Fn(&mut W, &J) -> io::Result<()>,
+    ) -> io::Result<()> {
+        Vector::write(&mut writer, joinsplits, |writer, js| {
+            write_joinsplit(writer, js)
+        })?;
+        writer.write_all(pubkey)?;
+        writer.write_all(signature)
     }
 
     /// Interprets this bundle as a Sprout bundle.

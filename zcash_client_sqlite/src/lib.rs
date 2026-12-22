@@ -109,7 +109,7 @@ use zcash_keys::{
 };
 use zcash_primitives::{
     block::BlockHash,
-    transaction::{Transaction, TxId},
+    transaction::{AllNativeTransaction, TxId},
 };
 use zcash_protocol::{
     ShieldedPool,
@@ -1616,7 +1616,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         }
     }
 
-    fn get_transaction(&self, txid: TxId) -> Result<Option<Transaction>, Self::Error> {
+    fn get_transaction(&self, txid: TxId) -> Result<Option<AllNativeTransaction>, Self::Error> {
         wallet::get_transaction(self.conn.borrow(), &self.params, txid)
             .map(|res| res.map(|(_, tx)| tx))
     }
@@ -2314,7 +2314,7 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
 
     fn store_decrypted_tx(
         &mut self,
-        d_tx: DecryptedTransaction<Transaction, <Self as WalletRead>::AccountId>,
+        d_tx: DecryptedTransaction<AllNativeTransaction, <Self as WalletRead>::AccountId>,
     ) -> Result<(), <Self as WalletRead>::Error> {
         self.transactionally(|wdb| wdb.store_decrypted_tx(d_tx))
     }
@@ -2901,7 +2901,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
 
     fn store_decrypted_tx(
         &mut self,
-        d_tx: DecryptedTransaction<Transaction, <Self as WalletRead>::AccountId>,
+        d_tx: DecryptedTransaction<AllNativeTransaction, <Self as WalletRead>::AccountId>,
     ) -> Result<(), <Self as WalletRead>::Error> {
         if let Some(mined_height) = d_tx.mined_height() {
             wallet::scanning::extend_chain_tip_to(self.conn.0, &self.params, mined_height)?;
@@ -3321,7 +3321,7 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     fn get_unknown_fee_spenders_of(
         &self,
         tx_ref: Self::TxRef,
-    ) -> Result<Vec<(Self::TxRef, Transaction)>, Self::Error> {
+    ) -> Result<Vec<(Self::TxRef, AllNativeTransaction)>, Self::Error> {
         wallet::get_unknown_fee_spenders_of(self.conn.borrow(), &self.params, tx_ref)
     }
 
@@ -3447,7 +3447,7 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
 
     fn put_tx_data(
         &mut self,
-        tx: &Transaction,
+        tx: &AllNativeTransaction,
         fee: Option<zcash_protocol::value::Zatoshis>,
         created_at: Option<time::OffsetDateTime>,
         target_height: Option<TargetHeight>,
@@ -3772,7 +3772,7 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     fn queue_transparent_input_retrieval(
         &mut self,
         tx_ref: Self::TxRef,
-        d_tx: &DecryptedTransaction<Transaction, Self::AccountId>,
+        d_tx: &DecryptedTransaction<AllNativeTransaction, Self::AccountId>,
     ) -> Result<(), Self::Error> {
         wallet::queue_transparent_input_retrieval(self.conn.borrow(), tx_ref, d_tx)
     }

@@ -1,0 +1,19 @@
+[package]
+name = "protocol-sibling"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+zcash_primitives.workspace = true
+
+[features]
+default-primitives = ["zcash_primitives/default"]
+sapling = ["zcash_primitives/sapling"]
+orchard = ["zcash_primitives/orchard"]
+circuits = ["zcash_primitives/circuits"]
+support = [
+    "zcash_primitives/std",
+    "zcash_primitives/multicore",
+    "zcash_primitives/test-dependencies",
+]

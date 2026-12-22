@@ -18,7 +18,7 @@ use zcash_client_backend::{
     data_api::ll::{ReceivedShieldedOutput, wallet::shielded_sent_output_recipient},
     decrypt_transaction,
 };
-use zcash_primitives::transaction::Transaction;
+use zcash_primitives::transaction::{Authorized, Transaction, parts::NativeBundles};
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight},
@@ -234,7 +234,7 @@ fn attribute_transparent_outputs<P: consensus::Parameters>(
     conn: &rusqlite::Transaction<'_>,
     params: &P,
     tx_ref: TxRef,
-    tx: &Transaction,
+    tx: &Transaction<NativeBundles<Authorized>>,
     mined_height: Option<BlockHeight>,
     funding_account: AccountUuid,
 ) -> Result<(), SqliteClientError> {
@@ -280,7 +280,7 @@ fn attribute_transparent_outputs<P: consensus::Parameters>(
 }
 
 /// Returns how many outputs the transaction produces in each shielded pool this build stores.
-fn shielded_output_counts(tx: &Transaction) -> Vec<(PoolType, usize)> {
+fn shielded_output_counts(tx: &Transaction<NativeBundles<Authorized>>) -> Vec<(PoolType, usize)> {
     #[allow(unused_mut)]
     let mut counts = vec![(
         PoolType::Shielded(ShieldedPool::Sapling),
@@ -319,7 +319,7 @@ fn shielded_output_counts(tx: &Transaction) -> Vec<(PoolType, usize)> {
 fn has_unrecorded_shielded_recipient(
     conn: &rusqlite::Connection,
     tx_ref: TxRef,
-    tx: &Transaction,
+    tx: &Transaction<NativeBundles<Authorized>>,
 ) -> Result<bool, SqliteClientError> {
     let mut stmt = conn.prepare_cached(
         "SELECT COUNT(*) FROM sent_notes
@@ -355,7 +355,7 @@ fn attribute_shielded_outputs<P: consensus::Parameters>(
     conn: &rusqlite::Transaction<'_>,
     params: &P,
     tx_ref: TxRef,
-    tx: &Transaction,
+    tx: &Transaction<NativeBundles<Authorized>>,
     mined_height: Option<BlockHeight>,
     funding_account: AccountUuid,
 ) -> Result<(), SqliteClientError> {
@@ -526,9 +526,10 @@ pub(crate) mod tests {
     use zcash_primitives::{
         block::BlockHash,
         transaction::{
-            Transaction,
+            Authorized, Transaction,
             builder::{BuildConfig, Builder, BundlePadding},
             fees::zip317,
+            parts::NativeBundles,
         },
     };
     use zcash_protocol::{
@@ -621,7 +622,7 @@ pub(crate) mod tests {
         recipient: ::sapling::PaymentAddress,
         recipient_value: u64,
         anchor_height: BlockHeight,
-    ) -> Transaction {
+    ) -> Transaction<NativeBundles<Authorized>> {
         let network = *st.network();
         let target_height = TargetHeight::from(anchor_height + 1);
 
@@ -738,7 +739,11 @@ pub(crate) mod tests {
         st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
         host: AccountUuid,
         recipient: ::sapling::PaymentAddress,
-    ) -> (Transaction, BlockHeight, uuid::Uuid) {
+    ) -> (
+        Transaction<NativeBundles<Authorized>>,
+        BlockHeight,
+        uuid::Uuid,
+    ) {
         let network = *st.network();
         let birthday = st.test_account().unwrap().birthday().clone();
 
