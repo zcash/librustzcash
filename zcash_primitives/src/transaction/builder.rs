@@ -6,6 +6,7 @@
 use core::{cmp::Ordering, convert::Infallible, fmt};
 
 use corez::io;
+use incrementalmerkletree::Position;
 use rand_core::{CryptoRng, Rng};
 
 use ::sapling::{Note, PaymentAddress, builder::SaplingMetadata};
@@ -191,6 +192,12 @@ pub enum Error<FE, SE = Infallible> {
     /// its signatures to the anchors, so they must be supplied at build time (use
     /// [`Builder`]).
     AnchorDeferralUnsupported(TxVersion),
+    /// The witness of a Sapling spend can be deferred to proving time only in a V7 transaction. The
+    /// PCZT format of an earlier version records the position of the spent note only in its witness,
+    /// and a signer needs the position to check the nullifier ([ZIP 374]).
+    ///
+    /// [ZIP 374]: https://zips.z.cash/zip-0374
+    SaplingWitnessDeferralUnsupported(TxVersion),
     /// An error occurred in constructing a coinbase transaction.
     Coinbase(coinbase::Error),
     /// A coinbase transaction's expiry height does not match its target block height.
@@ -292,6 +299,10 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             Error::AnchorDeferralUnsupported(version) => write!(
                 f,
                 "Transaction version {version:?} commits its signatures to shielded anchors, so anchors cannot be deferred to proving time"
+            ),
+            Error::SaplingWitnessDeferralUnsupported(version) => write!(
+                f,
+                "The PCZT format for transaction version {version:?} requires the witness of each Sapling spend at build time"
             ),
             Error::Coinbase(err) => write!(
                 f,
@@ -679,15 +690,46 @@ fn check_non_coinbase_expiry_height<FE, SE>(
     }
 }
 
+/// Refuses a Sapling value balance, the Sapling spends minus outputs, that is negative when NU8
+/// is active at `target_height`.
+///
+/// [ZIP 219] requires a nonnegative balance from NU8 activation onward, in every transaction
+/// version.
+///
+/// [ZIP 219]: https://zips.z.cash/zip-0219
+fn check_sapling_pool_deposit<P: consensus::Parameters, FE, SE>(
+    params: &P,
+    target_height: BlockHeight,
+    value_balance: ZatBalance,
+) -> Result<(), Error<FE, SE>> {
+    if value_balance < ZatBalance::zero()
+        && params.is_nu_active(consensus::NetworkUpgrade::Nu8, target_height)
+    {
+        Err(Error::SaplingPoolDeposit { value_balance })
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses to defer the witness of a Sapling spend in a transaction of a version other than V7.
+fn check_sapling_witness_deferral<FE, SE>(version: TxVersion) -> Result<(), Error<FE, SE>> {
+    if version == TxVersion::V7 {
+        Ok(())
+    } else {
+        Err(Error::SaplingWitnessDeferralUnsupported(version))
+    }
+}
+
 /// A builder for V6 and later transactions constructed as PCZTs with their
-/// Orchard-family anchors DEFERRED to proving time, per [ZIP 374].
+/// shielded anchors DEFERRED to proving time, per [ZIP 374].
 ///
 /// [`Builder`] requires each shielded pool's anchor in its [`BuildConfig`] and a Merkle
 /// witness rooting to it for every spend it adds. This builder takes no anchors at all:
-/// spends are added as bare `(fvk, note)` pairs through the `orchard` crate's own
-/// deferred-anchor support ([`orchard::builder::Builder::new_with_anchor_deferred`]), and the
+/// spends are added without a witness through the deferred-anchor support of the `orchard` and
+/// `sapling-crypto` crates ([`orchard::builder::Builder::new_with_anchor_deferred`],
+/// [`sapling::builder::Builder::new_with_anchor_deferred`]), and the
 /// emitted PCZT carries ABSENT anchor and witness fields, which the PCZT Updater role
-/// (`set_{orchard,ironwood}_anchor` / `set_*_spend_witnesses`) fills in at proving time,
+/// (`set_{sapling,orchard,ironwood}_anchor` / `set_*_spend_witnesses`) fills in at proving time,
 /// after the transaction has been finalized and SIGNED. This is sound exactly for V6 and later
 /// transaction formats, whose txid and sighash exclude Sapling and Orchard-family anchors (they are
 /// committed only by the authorizing-data digest), so neither the transaction id nor any
@@ -696,11 +738,12 @@ fn check_non_coinbase_expiry_height<FE, SE>(
 /// add-spend time is performed instead by the PCZT Prover role, once the real anchor and
 /// witnesses are present.
 ///
-/// The builder is deliberately restricted to the two Orchard-family pools (Orchard and
-/// Ironwood): their nullifiers are derived from the note alone, so a spend can be signed
-/// before its witness is known. A Sapling nullifier commits to the note's tree position,
-/// so Sapling spends can never defer their witnesses, and transparent inputs are out of
-/// scope for the pre-signing flows this builder serves; use [`Builder`] for those.
+/// An Orchard or Ironwood nullifier is derived from the note alone, so a spend of a note that is
+/// not mined yet can be built and signed. A Sapling nullifier also commits to the note's position
+/// in the commitment tree, so a Sapling spend can be built only once its note is mined, and only in
+/// a V7 transaction, whose PCZT format records the position apart from the witness. Transparent
+/// inputs are out of scope for the pre-signing flows this builder serves; use [`Builder`] for
+/// those.
 ///
 /// [ZIP 374]: https://zips.z.cash/zip-0374
 pub struct DeferredPcztBuilder<P> {
@@ -709,14 +752,19 @@ pub struct DeferredPcztBuilder<P> {
     consensus_branch_id: BranchId,
     target_height: BlockHeight,
     expiry_height: BlockHeight,
+    sapling_builder: sapling::builder::Builder,
     orchard_builder: orchard::builder::Builder,
     orchard_bundle_version: orchard::bundle::BundleVersion,
     ironwood_builder: orchard::builder::Builder,
 }
 
 impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
+    /// The padding of the Sapling bundle, if there is one.
+    const SAPLING_BUNDLE_TYPE: sapling::builder::BundleType = sapling::builder::BundleType::DEFAULT;
+
     /// Creates a builder targeting the block at `target_height`, with the given
-    /// transactional bundle padding for each Orchard-family pool.
+    /// transactional bundle padding for each Orchard-family pool. A Sapling bundle is padded as
+    /// [`sapling::builder::BundleType::DEFAULT`] prescribes.
     ///
     /// Uses the branch's suggested transaction version (V6 at NU8); override it
     /// with [`Self::propose_version`].
@@ -758,12 +806,17 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             orchard::bundle::TxVersion::V6,
         )
         .map_err(Error::IronwoodBuild)?;
+        let sapling_builder = sapling::builder::Builder::new_with_anchor_deferred(
+            zip212_enforcement(&params, target_height),
+            Self::SAPLING_BUNDLE_TYPE,
+        );
         Ok(DeferredPcztBuilder {
             params,
             tx_version,
             consensus_branch_id,
             target_height,
             expiry_height: target_height + default_tx_expiry_delta(consensus_branch_id),
+            sapling_builder,
             orchard_builder,
             orchard_bundle_version,
             ironwood_builder,
@@ -784,11 +837,15 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     ///
     /// Returns [`Error::AnchorDeferralUnsupported`] for earlier formats,
     /// [`Error::TargetIncompatible`] if the version is unavailable at the target
-    /// height, or [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds
+    /// height, [`Error::SaplingWitnessDeferralUnsupported`] if the version is not V7 and a
+    /// Sapling spend was added, or [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds
     /// the ZIP 248 limit. On error, the selected version is unchanged.
     pub fn propose_version<FE>(&mut self, version: TxVersion) -> Result<(), Error<FE>> {
         if !version.has_ironwood() {
             return Err(Error::AnchorDeferralUnsupported(version));
+        }
+        if !self.sapling_builder.inputs().is_empty() {
+            check_sapling_witness_deferral(version)?;
         }
         if !version.valid_in_branch(self.consensus_branch_id) {
             return Err(Error::TargetIncompatible(
@@ -800,6 +857,47 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         check_non_coinbase_expiry_height(version, self.expiry_height)?;
         self.tx_version = version;
         Ok(())
+    }
+
+    /// Adds a Sapling note to be spent in this bundle, WITHOUT a witness: the witness,
+    /// like the bundle's anchor, is installed at proving time through the PCZT Updater
+    /// role.
+    ///
+    /// `position` is the note's position in the note commitment tree, which its nullifier
+    /// commits to. The note must therefore be mined. If a reorg moves it to another position,
+    /// the spend and its signature are void, and the transaction must be built again.
+    ///
+    /// Returns [`Error::SaplingWitnessDeferralUnsupported`] unless V7 is selected (see
+    /// [`Self::propose_version`]), and [`Error::SaplingBuild`] if the position lies beyond the
+    /// note commitment tree or the value balance overflows.
+    pub fn add_sapling_spend<FE>(
+        &mut self,
+        fvk: sapling::keys::FullViewingKey,
+        note: Note,
+        position: Position,
+    ) -> Result<(), Error<FE>> {
+        check_sapling_witness_deferral(self.tx_version)?;
+        self.sapling_builder
+            .add_spend_unwitnessed(fvk, note, position)
+            .map_err(Error::SaplingBuild)
+    }
+
+    /// Adds a Sapling address to send funds to.
+    pub fn add_sapling_output<FE>(
+        &mut self,
+        ovk: Option<sapling::keys::OutgoingViewingKey>,
+        to: PaymentAddress,
+        value: Zatoshis,
+        memo: MemoBytes,
+    ) -> Result<(), Error<FE>> {
+        self.sapling_builder
+            .add_output(
+                ovk,
+                to,
+                sapling::value::NoteValue::from_raw(value.into()),
+                memo.into_bytes(),
+            )
+            .map_err(Error::SaplingBuild)
     }
 
     /// Adds an Orchard note to be spent in this bundle, WITHOUT a witness: the witness,
@@ -894,14 +992,18 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// spends and outputs added so far (each pool's action count includes the padding its
     /// bundle type prescribes).
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
+        let sapling_spends = self.sapling_builder.inputs().len();
+        let sapling_outputs = Self::SAPLING_BUNDLE_TYPE
+            .num_outputs(sapling_spends, self.sapling_builder.outputs().len())
+            .map_err(FeeError::Bundle)?;
         fee_rule
             .fee_required(
                 &self.params,
                 self.target_height,
                 core::iter::empty::<crate::transaction::fees::transparent::InputSize>(),
                 core::iter::empty::<usize>(),
-                0,
-                0,
+                sapling_spends,
+                sapling_outputs,
                 orchard_action_count(&self.orchard_builder, false, self.orchard_bundle_version)
                     .map_err(FeeError::Bundle)?,
                 orchard_action_count(
@@ -920,7 +1022,9 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// proving time — install the real anchor and witnesses through the PCZT Updater
     /// role before proving.
     ///
-    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit.
+    /// Returns [`Error::InvalidExpiryHeight`] if a V7 expiry height exceeds the ZIP 248 limit, and
+    /// [`Error::SaplingPoolDeposit`] if NU8 is active at the target height and the Sapling outputs
+    /// are worth more than the Sapling spends.
     /// V7 parts satisfy the validation contract of [`Builder::build_for_pczt`],
     /// without requiring the deferred anchors, witnesses, proofs, or signatures.
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
@@ -935,10 +1039,13 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         }
 
         check_non_coinbase_expiry_height(self.tx_version, self.expiry_height)?;
+        let sapling_balance = self.sapling_builder.value_balance::<ZatBalance>();
+        check_sapling_pool_deposit(&self.params, self.target_height, sapling_balance)?;
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
 
         // After fees are accounted for, the value balance of the transaction must be zero.
         let value_balance = [
+            sapling_balance,
             self.orchard_builder
                 .value_balance::<ZatBalance>()
                 .map_err(|_| BalanceError::Overflow)?,
@@ -960,6 +1067,17 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             Ordering::Equal => (),
         };
 
+        let sapling_in_use =
+            !self.sapling_builder.inputs().is_empty() || !self.sapling_builder.outputs().is_empty();
+        let (sapling_bundle, sapling_meta) = if sapling_in_use {
+            let (bundle, meta) = self
+                .sapling_builder
+                .build_for_pczt(&mut rng)
+                .map_err(Error::SaplingBuild)?;
+            (Some(bundle), meta)
+        } else {
+            (None, SaplingMetadata::empty())
+        };
         let (orchard_bundle, orchard_meta) = if in_use(&self.orchard_builder) {
             let (bundle, meta) = self
                 .orchard_builder
@@ -986,7 +1104,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             0,
             self.expiry_height,
             None,
-            None,
+            sapling_bundle,
             orchard_bundle,
             ironwood_bundle,
         );
@@ -997,7 +1115,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
 
         Ok(PcztResult {
             pczt_parts,
-            sapling_meta: SaplingMetadata::empty(),
+            sapling_meta,
             orchard_meta,
             ironwood_meta,
         })
@@ -1575,11 +1693,6 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
     /// the target height.
-    ///
-    /// [ZIP 219] requires `vSaplingPoolBalance`, the Sapling spends minus outputs, to be
-    /// nonnegative from NU8 activation onward, in every transaction version.
-    ///
-    /// [ZIP 219]: https://zips.z.cash/zip-0219
     fn check_sapling_pool_deposit<FE, SE>(&self) -> Result<(), Error<FE, SE>>
     where
         P: consensus::Parameters,
@@ -1590,15 +1703,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_or_else(ZatBalance::zero, |builder| {
                 builder.value_balance::<ZatBalance>()
             });
-        if value_balance < ZatBalance::zero()
-            && self
-                .params
-                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
-        {
-            Err(Error::SaplingPoolDeposit { value_balance })
-        } else {
-            Ok(())
-        }
+        check_sapling_pool_deposit(&self.params, self.target_height, value_balance)
     }
 
     /// Adds an Orchard note to be spent in this bundle.
