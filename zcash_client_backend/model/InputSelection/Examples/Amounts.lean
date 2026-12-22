@@ -4,7 +4,7 @@ import InputSelection.Basic
 # Examples for amounts
 
 Examples of the checked construction and the checked sums of `Zatoshis` at the boundary
-of the range. The root module `InputSelection` and the four model modules import no
+of the range. The root module `InputSelection` and the model modules import no
 example module. `lake build` checks every example module.
 -/
 

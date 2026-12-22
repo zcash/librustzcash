@@ -2,3 +2,7 @@ import InputSelection.Basic
 import InputSelection.Closure
 import InputSelection.Payouts
 import InputSelection.RuleV2
+import InputSelection.Lists
+import InputSelection.ChangeOutputs
+import InputSelection.RuleV1
+import InputSelection.ChangeThreshold

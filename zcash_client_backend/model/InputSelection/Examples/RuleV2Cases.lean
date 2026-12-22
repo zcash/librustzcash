@@ -8,7 +8,7 @@ Transactions for which rule V2 holds or does not hold, under the assignments of 
 states of `InputSelection.Examples.ClosureStates` and under one assignment with a value
 pool in the second stage of closure. In each example, the surplus `r` is the number for
 which the balance equation `sumPools t = po.total + fee + r` holds. The root module
-`InputSelection` and the four model modules import no example module. `lake build`
+`InputSelection` and the model modules import no example module. `lake build`
 checks every example module.
 -/
 

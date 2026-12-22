@@ -322,6 +322,13 @@ theorem surplus_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
     r ≤ MAX_MONEY :=
   Nat.le_trans (surplus_le_sumPools hbalance) hmax
 
+/-- Range lemma for the fee plus the surplus. If `sumPools t` is at most `MAX_MONEY` and
+`sumPools t = po.total + fee + r`, then `fee + r` is at most `MAX_MONEY`. -/
+theorem fee_add_surplus_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
+    (hmax : sumPools t ≤ MAX_MONEY) (hbalance : sumPools t = po.total + fee + r) :
+    fee + r ≤ MAX_MONEY := by
+  omega
+
 /-- Range lemma for the payments. If `sumPools t` is at most `MAX_MONEY` and
 `sumPools t = po.total + fee + r`, then `po.paymentValue x` is at most `MAX_MONEY` for
 every value pool `x`. -/

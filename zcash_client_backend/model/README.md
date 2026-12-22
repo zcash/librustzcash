@@ -1,12 +1,12 @@
 # Lean model of input selection
 
 This directory holds a Lean 4 model of the rules that wallet input selection in
-`zcash_client_backend` follows. The files cover the closure states of the value pools
-and rule V2.
+`zcash_client_backend` follows. The files cover the closure states of the value pools,
+rule V2, the shielded change outputs of a change mode, and rule V1.
 
 The model consists of executable definitions and theorems about them. The example
 modules hold examples that Lean checks during the build. The root module
-`InputSelection` and the four model modules import no example module. `lake build`
+`InputSelection` and the model modules import no example module. `lake build`
 checks every example module, because the glob `InputSelection.*` of `lakefile.toml`
 includes every module under `InputSelection/`.
 
@@ -20,14 +20,19 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the four model modules `Basic`, `Closure`, `Payouts` and `RuleV2`. |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1` and `ChangeThreshold`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), and amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), and assignments of closure states (`PoolClosures`). |
 | `InputSelection/Payouts.lean` | Payouts (`Payouts`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
 | `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`) and the theorems about rule V2. |
+| `InputSelection/Lists.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`. |
+| `InputSelection/ChangeOutputs.lean` | Splits with their checked construction (`Split`, `Split.ofList?`), the shielded change outputs of a change mode (`ChangeOutputs`), their number (`ChangeOutputs.count`) and their shielded change (`ChangeOutputs.toShieldedChange`), and the division of an amount among the outputs of a split (`SplitDivision`, `SplitDivision.divide`). |
+| `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), rule V1 (`ruleV1`, `RuleV1Result`, `RuleV1Admits`), and the theorems about rule V1. |
+| `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems. |
 | `InputSelection/Examples/Amounts.lean` | Examples of `Zatoshis` at the boundary of the range. |
 | `InputSelection/Examples/ClosureStates.lean` | The closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and examples of the rule of each closure state. |
 | `InputSelection/Examples/RuleV2Cases.lean` | Examples of transactions for which rule V2 holds or does not hold. |
+| `InputSelection/Examples/RuleV1Cases.lean` | Results of rule V1 for one change output under each dust action, results for splits, and an example of rule V1 after rule V2. |
 
 ## Glossary
 
@@ -81,9 +86,10 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **`Payouts.outflowExcept`.** For a value pool `x`, the value that leaves the
   transaction apart from the payments in `x`: the payments in the other value pools,
   plus everything else that leaves the transaction for the request, plus the fee.
-- **Surplus.** The sum of the input totals, minus the payouts plus the ZIP 233 amount
-  (`Payouts.total`), minus the fee. The model represents the surplus as a natural number
-  `r` with `sumPools t = po.total + fee + r`. This equation is the balance equation.
+- **Surplus.** The sum of the input totals, minus the sum of the payouts and the ZIP 233
+  amount (`Payouts.total`), minus the fee. The model represents the surplus as a natural
+  number `r` with `sumPools t = po.total + fee + r`. This equation is the balance
+  equation.
 - **Shielded change.** The value pool of the shielded change outputs of a transaction,
   and their number, which is at least 1, also when the surplus is 0
   (`ShieldedChange`).
@@ -100,3 +106,55 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   In every other value pool, the outputs are the payments in it. For a transaction
   without a shielded change output, the outputs in every value pool are the payments in
   it, whatever the surplus is.
+- **Change mode.** Where the change of a transaction goes, and in how many outputs. In
+  this model a change mode has shielded change outputs in one value pool: one change
+  output, or a split into two or more change outputs (`ChangeOutputs`). A change output
+  can have the value zero.
+- **Split.** A change mode with two or more change outputs (`Split`,
+  `ChangeOutputs.split`). A split has a least value for each of its outputs, in the order
+  of the outputs, largest first. `Split.ofList?` builds a split from a list, and returns
+  `none` for a list with fewer than two elements or not in that order. The wallet gives
+  each output of a split at least its least value. The wallet divides the rest of the
+  surplus in equal parts, or adds all of the rest to the first output (`SplitDivision`).
+  With equal parts, the first output also receives the remainder of the integer
+  division.
+- **Dust action.** What the wallet does with a surplus that is positive and less than
+  the policy dust threshold, when the change mode has one shielded change output
+  (`DustAction`): `reject`, `allowDustChange` or `addDustToFee`. The three actions are
+  those of `DustAction` in `zcash_client_backend`. The result for a split does not
+  depend on the dust action.
+- **Policy dust threshold.** A setting of the wallet in zatoshis, which can be zero
+  (`DustOutputPolicy.dustThreshold`). The structure `DustOutputPolicy` holds the dust
+  action and the policy dust threshold.
+- **`maxSurplusToFee`.** A cap in zatoshis. The wallet adds a surplus to the fee only if
+  the surplus is at most `maxSurplusToFee`. The surplus that the wallet adds to the fee
+  is also less than the policy dust threshold. The wallet sets `maxSurplusToFee` to ten
+  times the least ZIP 317 fee of any transaction at the target height.
+- **Settings of rule V1.** The dust output policy, `maxSurplusToFee`, and the way in
+  which the wallet divides an amount among the outputs of a split (`ChangeSettings`).
+- **Rule V1.** The rule by which the wallet decides what to do with the surplus
+  (`ruleV1`). For one change output, the wallet admits every surplus, except a surplus
+  that is positive and less than the policy dust threshold under `reject`. The change
+  output is worth the surplus, and the transaction pays the fee. Under `addDustToFee`,
+  the wallet adds to the fee a surplus that is less than the policy dust threshold and
+  at most `maxSurplusToFee`, and the change output is worth zero. For a split, the
+  wallet admits a surplus of at least the sum of the least values, and the transaction
+  pays the fee. `RuleV1Admits` is the condition under which the wallet admits a surplus.
+  The function `ruleV1` computes with natural numbers. A caller that stores its result
+  as amounts of type `Zatoshis` must check the range.
+- **Change threshold.** A value of a change mode (`changeThreshold`). For one change
+  output, the change threshold is the policy dust threshold under `reject`, and zero
+  under the other two dust actions. For a split, the change threshold is the sum of the
+  least values. The wallet admits every surplus of at least the change threshold. Below
+  the change threshold, the wallet admits only the surplus 0, and only for one change
+  output. When the change threshold exceeds `MAX_MONEY`, the change threshold has no
+  value of type `Zatoshis` (`changeThreshold?`).
+- **List a change mode.** The change strategy of the wallet is its implementation of
+  `ChangeStrategy` of the crate `zcash_client_backend`. The change strategy of the
+  wallet lists a change mode when the change strategy includes the change mode among the
+  change modes that the wallet may use for a transaction.
+- **Condition for listing a change mode.** The change strategy of the wallet lists a
+  split only if the dust action is `allowDustChange`, or each least value is at least
+  the policy dust threshold (`ChangeOutputs.Listable`). The change strategy can list one
+  change output under every dust action. The wallet does not test this condition when
+  it applies rule V1.

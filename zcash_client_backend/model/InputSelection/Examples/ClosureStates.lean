@@ -5,7 +5,7 @@ import InputSelection.Closure
 
 The assignments of closure states under the consensus rules at three ranges of heights,
 the order between them, and examples of the rule of each closure state. The root module
-`InputSelection` and the four model modules import no example module. `lake build`
+`InputSelection` and the model modules import no example module. `lake build`
 checks every example module.
 -/
 
