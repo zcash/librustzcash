@@ -647,14 +647,10 @@ fn validate_instance(available: &[Zatoshis], funding: &[Zatoshis]) -> Result<(),
 
 #[cfg(test)]
 pub(crate) mod tests {
-    // Network-less planner arithmetic at the pre-Revision-2 marginal fee.
-    #![allow(deprecated)]
-
     use super::*;
 
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
-    use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 
     use crate::denomination::MIGRATION_MAX_PREPARED_NOTES_PER_RUN;
     use crate::engine::{
@@ -662,7 +658,7 @@ pub(crate) mod tests {
         tests::{MockBackend, test_net},
     };
     use crate::signing_rounds::SigningRoundBudget;
-    use crate::testing::{MIGRATION_SCENARIOS, PREPARATION_VECTORS, preparation_fee_per_tx};
+    use crate::testing::{MIGRATION_SCENARIOS, PREPARATION_VECTORS, preparation_fee_per_tx, zats};
 
     /// Replay a strategy module's scenario table through a whole migration planned under
     /// `portfolio` alone: for each row, plan the named `MIGRATION_SCENARIOS` wallet with
@@ -718,13 +714,7 @@ pub(crate) mod tests {
     /// A representative padded [`PREP_TX_ACTIONS`]-action ZIP-317 fee reserve for the tests (each
     /// action costs one ZIP-317 marginal fee). The planner treats it opaquely.
     fn fee_per_tx() -> u64 {
-        PREP_TX_ACTIONS as u64 * MARGINAL_FEE.into_u64()
-    }
-
-    /// Wrap test values as [`Zatoshis`] at the public boundary; the arithmetic in these tests stays
-    /// in the readable u64 domain.
-    fn zats(values: &[u64]) -> Vec<Zatoshis> {
-        values.iter().map(|&v| zat(v)).collect()
+        preparation_fee_per_tx().into_u64()
     }
 
     // --- the strategy seam: the certificate, the order, and the portfolio ---

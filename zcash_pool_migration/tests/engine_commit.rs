@@ -23,7 +23,7 @@ use zcash_pool_migration::engine::MigrationTransferId;
 use zcash_pool_migration::engine::{
     MigrationPlan, MigrationState, MigrationStatus, MigrationTxKind, MigrationTxState,
     PoolMigrationRead, PoolMigrationWrite, batch_unsigned_by_action_budget,
-    build_preparation_unsigned, commit_preparation, plan_migration,
+    build_preparation_unsigned, commit_preparation,
 };
 use zcash_pool_migration::pczt_txid::{pczt_txid, stored_pczt_txid};
 use zcash_pool_migration::preparation::PREP_TX_ACTIONS;
@@ -34,7 +34,9 @@ use zcash_pool_migration::signing_rounds::SigningRoundBudget;
 use zcash_pool_migration::state::{AdvanceStep, NextAction};
 #[cfg(feature = "test-dependencies")]
 use zcash_pool_migration::testing::MIGRATION_SCENARIOS;
-use zcash_pool_migration_memory::{CommitMock, TARGET_HEIGHT, regtest_network, spending_key};
+use zcash_pool_migration_memory::{
+    CommitMock, TARGET_HEIGHT, plan_notes, regtest_network, spending_key,
+};
 
 /// The account's Orchard SPENDING key, as a caller now hands it to the entry points that sign
 /// (`commit_preparation`, `rebuild_expired_transfer`). Derived from the same `seed` the mock
@@ -45,16 +47,7 @@ fn sk(seed: u64) -> orchard::keys::SpendingKey {
 
 /// A planned single-note migration and the mock wallet that holds the note.
 fn single_note_setup(seed: u64, balance: u64) -> (CommitMock, MigrationPlan) {
-    notes_setup(seed, &[balance])
-}
-
-/// A planned migration and the mock wallet holding the notes it is planned over.
-fn notes_setup(seed: u64, balances: &[u64]) -> (CommitMock, MigrationPlan) {
-    let backend = CommitMock::new(seed, balances);
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let plan = plan_migration(&regtest_network(true), &backend, &mut rng)
-        .expect("a fundable balance plans");
-    (backend, plan)
+    plan_notes(seed, &[balance])
 }
 
 /// Commit `plan` and assert that the run it committed is the run
@@ -229,7 +222,7 @@ fn every_transfer_spends_the_note_its_producer_mints() {
         ("two layers", 11, alloc_balances(&[1_000])),
         ("a directly-funded crossing", 29, direct_funding_balances()),
     ] {
-        let (mut backend, plan) = notes_setup(seed, &balances);
+        let (mut backend, plan) = plan_notes(seed, &balances);
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
         let (state, transfer_funding) =
             zcash_pool_migration::engine::commit_preparation_with_funding(
@@ -370,7 +363,7 @@ fn plan_previews_a_directly_funded_crossing() {
     let buffer = u64::from(probe.denominations().note_fee_buffer());
 
     let seed = 29u64;
-    let (mut backend, plan) = notes_setup(seed, &[COIN + buffer, 78 * COIN]);
+    let (mut backend, plan) = plan_notes(seed, &[COIN + buffer, 78 * COIN]);
     assert_eq!(
         plan.preparation().direct_funding_notes().len(),
         1,
@@ -821,7 +814,7 @@ fn orchard_migrations_never_leave_a_transaction_to_build() {
     let seed = 7;
     let params = regtest_network(true);
     for scenario in MIGRATION_SCENARIOS {
-        let (mut backend, plan) = notes_setup(seed, scenario.source_notes);
+        let (mut backend, plan) = plan_notes(seed, scenario.source_notes);
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
         let mut state = commit_preparation(
             &params,

@@ -514,27 +514,16 @@ fn build_split(
 
 #[cfg(test)]
 mod tests {
-    // Network-less planner arithmetic at the pre-Revision-2 marginal fee.
-    #![allow(deprecated)]
-
     use super::*;
     use proptest::prelude::*;
 
-    use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
-
     use crate::preparation::{PREP_TX_ACTIONS, Portfolio};
-    use crate::testing::{Fundability, PREPARATION_VECTORS, preparation_fee_per_tx};
+    use crate::testing::{Fundability, PREPARATION_VECTORS, preparation_fee_per_tx, zats};
 
     /// A representative padded [`PREP_TX_ACTIONS`]-action ZIP-317 fee reserve for the tests (each
     /// action costs one ZIP-317 marginal fee). The planner treats it opaquely.
     fn fee_per_tx() -> u64 {
-        PREP_TX_ACTIONS as u64 * MARGINAL_FEE.into_u64()
-    }
-
-    /// Wrap test values as [`Zatoshis`] at the public boundary; the tables and arithmetic in these
-    /// tests stay in the readable u64 domain.
-    fn zats(values: &[u64]) -> Vec<Zatoshis> {
-        values.iter().map(|&v| zat(v)).collect()
+        preparation_fee_per_tx().into_u64()
     }
 
     /// This strategy's plan over the tests' u64 values.
