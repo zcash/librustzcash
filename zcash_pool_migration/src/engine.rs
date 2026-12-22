@@ -9096,6 +9096,14 @@ mod commit_tests {
             "the same funding note funds the rebuilt transfer"
         );
 
+        // A signature over the expired build arrives late, under the same id: it is refused, as are
+        // bytes that are not a PCZT, and the rebuilt transfer keeps waiting for its own.
+        assert_eq!(old.id, rebuilt.id);
+        let expired = old.pczt().expect("the transaction is built").to_vec();
+        assert!(!state.apply_signature(old.id, expired));
+        assert!(!state.apply_signature(old.id, Vec::new()));
+        assert_eq!(state.transactions[0], rebuilt);
+
         // The externally produced signature completes it back to Signed.
         let signed =
             sign_pczt(&mut rng, parsed, network, &backend.ask).expect("the external signer signs");
