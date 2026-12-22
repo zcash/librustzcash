@@ -113,12 +113,22 @@ RUSTFLAGS='--cfg zcash_unstable="nutachyon"' cargo test --workspace --all-featur
 ### Run only the tests your change affects
 
 Because the suite is this expensive, **do not run the whole test suite** while iterating.
-Run only the tests the change adds or touches, and name them explicitly:
+Run only the tests the change adds or touches, and name both the target and the tests:
 
 ```sh
-# Only the tests this patch adds or affects
-cargo test --release -p <crate_name> --all-features -- <test_name> <other_test_name>
+# Unit tests, in src/
+cargo test --release -p <crate_name> --all-features --lib -- <test_name> <other_test_name>
+
+# Integration tests, in tests/<file>.rs
+cargo test --release -p <crate_name> --all-features --test <file> -- <test_name>
 ```
+
+A test name only filters what runs: without `--lib` or `--test`, cargo still compiles and
+links every test target of the crate.
+
+While iterating, run only these tests and `cargo fmt --all`. Before each push, also lint
+what the change touches, as [Lint only what your change affects](#lint-only-what-your-change-affects)
+says.
 
 CI runs the full workspace across the feature matrix; that is what a green PR rests on, so
 reproducing it locally buys little and costs a great deal of wall-clock time. Reach for a
@@ -172,6 +182,9 @@ proptest! {
 
 ## Lint & Format
 
+CI runs all of these, for the whole workspace. To check a change locally, use the narrower
+commands in [Lint only what your change affects](#lint-only-what-your-change-affects).
+
 ```sh
 # Format (CI runs this with --check)
 cargo fmt --all
@@ -186,6 +199,38 @@ cargo doc --no-deps --workspace --all-features --document-private-items
 cargo doc --no-deps --workspace --document-private-items
 cargo doc --no-deps --workspace --no-default-features --document-private-items
 ```
+
+### Lint only what your change affects
+
+Before each push, run clippy on each target that the change touches, and on nothing else.
+Name the crate and the target:
+
+```sh
+# The change touches src/
+cargo clippy --release -p <crate_name> --all-features --lib -- --no-deps -D warnings
+
+# The change touches unit tests in src/ (cargo rejects --release with --profile)
+cargo clippy -p <crate_name> --all-features --lib --profile test -- --no-deps -D warnings
+
+# The change touches tests/<file>.rs
+cargo clippy --release -p <crate_name> --all-features --test <file> -- --no-deps -D warnings
+```
+
+`-p` alone is not enough: without `--no-deps` after the `--`, clippy also lints the
+workspace crates that the named crate depends on.
+
+Run the doc check only when the change touches a doc comment, or renames, moves, or removes
+an item that a doc comment can link to. Name the crate:
+
+```sh
+cargo doc --no-deps -p <crate_name> --all-features --document-private-items
+```
+
+If the change adds a `cfg` gate, or a link to a feature-gated item, also run the check that
+the gate affects without the feature: replace `--all-features` with `--no-default-features`.
+
+Leave the whole workspace and the other feature combinations to CI. Report which checks were
+run.
 
 ## Feature Flags
 
