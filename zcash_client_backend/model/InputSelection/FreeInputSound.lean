@@ -12,7 +12,7 @@ inputs (`SearchContext.FreeInputsSound`) in two parts:
   each value pool are first notes of the list of the free inputs of that value pool
   (`SearchContext.freeInputLists`);
 * the facts of the free inputs (`SearchContext.FreeInputsKept`): the change mode and the mode fee of
-  the result, and the fee that the unswept proposal pays.
+  the unswept proposal, and a fee that is at most the fee of the unswept proposal.
 
 The facts that every sound proposal with further notes has are in the module `FurtherSound`. A
 proof uses them through the first part.
@@ -51,15 +51,16 @@ of the unswept proposal, and `P` is the proposal. The structure holds two parts:
 * `P` is a sound proposal with further notes (`SearchContext.FurtherNotesSound`), whose further
   notes in each value pool `x` are first notes of `sc.freeInputLists lists a m x`: the dust notes of
   `x` when the wallet looks for free inputs in `x`, and no note otherwise;
-* the change mode, the mode fee and the fee that the transaction pays are those of the unswept
-  proposal (`SearchContext.FreeInputsKept`). -/
+* the change mode and the mode fee are those of the unswept proposal, and the transaction pays at
+  most the fee of the unswept proposal (`SearchContext.FreeInputsKept`). -/
 structure FreeInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchLists)
     (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) (P : Proposal) :
     Prop where
   /-- The proposal is a sound proposal with further notes from the lists of free inputs. -/
   further : sc.FurtherNotesSound v lists splits? a notes m b (sc.freeInputLists lists a m) P
-  /-- The change mode, the mode fee and the fee are those of the unswept proposal. -/
+  /-- The change mode and the mode fee are those of the unswept proposal, and the fee is at most
+  the fee of the unswept proposal. -/
   kept : sc.FreeInputsKept a notes m b P
 
 namespace FreeInputsSound

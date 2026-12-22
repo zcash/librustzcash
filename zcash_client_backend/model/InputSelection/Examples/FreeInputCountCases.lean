@@ -191,7 +191,7 @@ example :
 
 /-- The mode fee with the free input, by `LayoutContext.modeFeeUnder_zip317_eq_iff`: the transaction
 with the free input has four logical actions, at most the five grace actions, so the mode fee is the
-mode fee of the result. -/
+mode fee of the unswept proposal. -/
 example :
     orchardGraceSearch.layout.modeFeeUnder orchardGraceSearch.feeRule
         (orchardGraceSearch.attemptContext generalOrchard) orchardOne

@@ -15,13 +15,15 @@ The module holds these theorems, for every unswept proposal:
 
 * the facts of the free inputs of every proposal that the wallet keeps
   (`SearchContext.FreeInputsKept`): its change mode is the change mode `m` of the unswept proposal,
-  the mode fee of `m` for its spend counts is the mode fee of the result, and its transaction pays
-  the fee of the unswept proposal;
+  the mode fee of `m` for its spend counts is the mode fee of the unswept proposal, and its
+  transaction pays at most the fee of the unswept proposal;
 * with them, the facts of the procedure (`SearchContext.FreeInputsFold`,
   `SearchContext.addFreeInputs_fold`): the notes of each value pool are the notes of the result
   followed by first notes of the list of the free inputs of that value pool, and the proposal is
   the unswept proposal, or has other notes than the result and passes the tests of a candidate
-  with further notes;
+  with further notes; in the step of a value pool, the notes of each count from 1 to `k` extend the
+  notes of the result, differ from them and have the mode fee of the unswept proposal
+  (`SearchContext.FreeInputsFold.trial`);
 * the proposal with free inputs is the unswept proposal or has more notes than the result in some
   value pool (`SearchContext.addFreeInputs_eq_or_lt`).
 
@@ -41,7 +43,8 @@ Write `F` for the mode fee of `m` for the spend counts of `Candidate.ofNotes not
 context of `a`. The wallet starts with the unswept proposal: the attempt `a`, the notes `notes`, the
 change mode `m` and the balance `b`. It makes the step
 `sc.freeInputStep lists splits? a m F b.feePaid` for each value pool in which it looks for free
-inputs, in the pool order. -/
+inputs, in the pool order. The bound on the fee is the fee of the unswept proposal for every step,
+also after the wallet has kept a candidate that pays less. -/
 def addFreeInputs (sc : SearchContext) (lists : SearchLists)
     (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) : Proposal :=
@@ -58,18 +61,18 @@ context, `a` and `notes` are the attempt and the notes of the result, `m` and `b
 mode and the balance of the unswept proposal, and `P` is the kept proposal. The structure holds
 three facts: the change mode of `P` is `m`; the mode fee of `m` for the spend counts of the
 candidate of `P` is the mode fee of `m` for the spend counts of `Candidate.ofNotes notes`, in the
-rule context of `a`; and the transaction of `P` pays the fee of `b` (`TransactionBalance.PaysFee`).
--/
+rule context of `a`; and the transaction of `P` pays at most the fee of `b`
+(`TransactionBalance.PaysAtMost`). -/
 structure FreeInputsKept (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) (P : Proposal) : Prop where
   /-- The change mode is the change mode of the unswept proposal. -/
   changeMode_eq : P.changeMode = m
-  /-- The mode fee is the mode fee of the result. -/
+  /-- The mode fee is the mode fee of the unswept proposal. -/
   modeFee_eq : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
       (Candidate.ofNotes P.notes).counts =
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts
-  /-- The transaction pays the fee of the unswept proposal. -/
-  paysFee : P.balance.PaysFee b.feePaid
+  /-- The transaction pays at most the fee of the unswept proposal. -/
+  paysAtMost : P.balance.PaysAtMost b.feePaid
 
 /-- The facts of a proposal in the procedure. The argument `sc` is the fixed context, `lists` is the
 note lists of the search, `splits?` is the optional lists with splits, `a` and `notes` are the
@@ -101,9 +104,53 @@ theorem freeInputsFold_init (sc : SearchContext) (lists : SearchLists)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
     sc.FreeInputsFold lists splits? a notes m b
       { attempt := a, notes := notes, changeMode := m, balance := b } where
-  kept := { changeMode_eq := rfl, modeFee_eq := rfl, paysFee := rfl }
+  kept := { changeMode_eq := rfl, modeFee_eq := rfl, paysAtMost := Nat.le_refl _ }
   extendsNotes := fun _ => ⟨0, by rw [List.take_zero, List.append_nil]⟩
   unswept_or_tested := Or.inl rfl
+
+/-- The notes of a count in the step of a value pool. Let `P` have the facts of a proposal in the
+procedure and the notes of the result in the value pool `p`, and let `j` be a count from 1 to `k`.
+Write `notes'` for the notes of `P` with the first `j` notes of the list of the free inputs of `p`
+after the notes of `p`. Then `notes'` are the notes of the result followed by first notes of the
+lists of free inputs, for every proposal with the notes `notes'`; `notes'` are not the notes of the
+result; and the mode fee of `m` for the spend counts of the candidate of `notes'` is the mode fee of
+the unswept proposal. -/
+theorem FreeInputsFold.trial {P : Proposal} (hk : sc.FreeInputsFold lists splits? a notes m b P)
+    {p : Pool} (hfresh : P.notes p = notes p) {j : Nat} (hj1 : 1 ≤ j)
+    (hjk : j ≤ sc.freeCount a m
+      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
+      (Candidate.ofNotes P.notes).counts p (sc.freeInputLists lists a m p).length) :
+    (∀ Q : Proposal, Q.notes = Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j) →
+      Q.ExtendsNotes notes (sc.freeInputLists lists a m)) ∧
+    Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j) ≠ notes ∧
+    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes (Note.appendIn P.notes p
+          ((sc.freeInputLists lists a m p).take j))).counts =
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes).counts := by
+  have hkn := sc.freeCount_le a m
+    (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
+    (Candidate.ofNotes P.notes).counts p (sc.freeInputLists lists a m p).length
+  have hjn : j ≤ (sc.freeInputLists lists a m p).length := by omega
+  have hlen : ((sc.freeInputLists lists a m p).take j).length = j := List.length_take_of_le hjn
+  refine ⟨fun Q hQ x => ?_, fun heq => ?_, ?_⟩
+  · rw [hQ]
+    by_cases hx : x = p
+    · rw [hx, Note.appendIn_self, hfresh]
+      exact ⟨j, rfl⟩
+    · rw [Note.appendIn_of_ne hx]
+      exact hk.extendsNotes x
+  · have hlen' := congrArg List.length (congrFun heq p)
+    rw [Note.appendIn_self, hfresh, List.length_append, hlen] at hlen'
+    omega
+  · have hkF := sameModeFee_freeCount_of_pos (Nat.lt_of_lt_of_le hj1 hjk)
+    obtain ⟨_, hFle⟩ := (sc.sameModeFee_eq_true_iff ..).mp hkF
+    have h0 := (sc.sameModeFee_zero_iff a m _ (Candidate.ofNotes P.notes).counts p).mpr
+      ⟨hk.kept.modeFee_eq, hFle⟩
+    obtain ⟨hfeeEq, _⟩ := (sc.sameModeFee_eq_true_iff ..).mp
+      ((sameModeFee_iff_le_freeCount h0 hjn).mpr hjk)
+    rw [Candidate.counts_ofNotes_appendIn, hlen]
+    exact hfeeEq
 
 /-- The facts of a proposal in the procedure hold after the step of a value pool. Let `P` have the
 facts, and let `P` have the notes of the result in the value pool `p`. Then the proposal after the
@@ -126,41 +173,11 @@ theorem FreeInputsFold.freeInputStep {P : Proposal}
     obtain ⟨hj1, hjk, ⟨htests, hfee⟩, _⟩ :=
       (keptSearch_eq_some_iff _ _ _ _ _ _ _ _ _ j b').mp hs
     rw [freeInputStep_of_some hs]
-    have hkn := sc.freeCount_le a m
-      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
-      (Candidate.ofNotes P.notes).counts p (sc.freeInputLists lists a m p).length
-    have hjn : j ≤ (sc.freeInputLists lists a m p).length := by omega
-    have hlen : ((sc.freeInputLists lists a m p).take j).length = j := List.length_take_of_le hjn
-    have hnotes : Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j) ≠ notes :=
-      fun heq => by
-        have hlen' := congrArg List.length (congrFun heq p)
-        rw [Note.appendIn_self, hfresh, List.length_append, hlen] at hlen'
-        omega
-    have hmodeFee : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes (Note.appendIn P.notes p
-          ((sc.freeInputLists lists a m p).take j))).counts =
-        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts := by
-      have hkF := sameModeFee_freeCount_of_pos (Nat.lt_of_lt_of_le hj1 hjk)
-      obtain ⟨_, hFle⟩ := (sc.sameModeFee_eq_true_iff ..).mp hkF
-      have h0 := (sc.sameModeFee_zero_iff a m _ (Candidate.ofNotes P.notes).counts p).mpr
-        ⟨hk.kept.modeFee_eq, hFle⟩
-      obtain ⟨hfeeEq, _⟩ := (sc.sameModeFee_eq_true_iff ..).mp
-        ((sameModeFee_iff_le_freeCount h0 hjn).mpr hjk)
-      rw [Candidate.counts_ofNotes_appendIn, hlen]
-      exact hfeeEq
-    refine
-      { kept := { changeMode_eq := rfl, modeFee_eq := hmodeFee, paysFee := hfee }
-        extendsNotes := fun x => ?_
+    obtain ⟨hext, hnotes, hmodeFee⟩ := hk.trial hfresh hj1 hjk
+    exact
+      { kept := { changeMode_eq := rfl, modeFee_eq := hmodeFee, paysAtMost := hfee }
+        extendsNotes := hext _ rfl
         unswept_or_tested := Or.inr ⟨hnotes, { attempt_eq := rfl, tests := htests }⟩ }
-    by_cases hx : x = p
-    · rw [hx]
-      refine ⟨j, ?_⟩
-      show Note.appendIn P.notes p _ p = _
-      rw [Note.appendIn_self, hfresh]
-    · show ∃ j, Note.appendIn P.notes p _ x = _
-      rw [Note.appendIn_of_ne hx]
-      exact hk.extendsNotes x
 
 /-- The facts of a proposal in the procedure hold after the steps of a list of value pools. Let the
 list `ps` have no duplicates, let `P` have the facts, and let `P` have the notes of the result in

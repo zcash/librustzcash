@@ -213,9 +213,9 @@ def requiredNotes : Pool → List Note := notesOf [note 52_000 0] [] []
 /-- A value pool whose bundle only the padding requires. The required Orchard bundle has two dummy
 actions, so the transaction has six logical actions and pays the fee 6,000. With one Orchard spend,
 the Orchard bundle would still have two actions, and the mode fee with it is the mode fee of the
-result. But Orchard is no source, holds no payment and receives no change, so the wallet does not
-look for free inputs in Orchard, and its list of free inputs is empty. The wallet adds the Ironwood
-free input alone. -/
+unswept proposal. But Orchard is no source and holds no payment, and the change does not go to
+Orchard, so the wallet does not look for free inputs in Orchard, and its list of free inputs is
+empty. The wallet adds the Ironwood free input alone. -/
 example :
     (requiredSearch.runRequest requiredLists).map SearchRun.outcome =
         .ok (.result generalSapling requiredNotes saplingOne

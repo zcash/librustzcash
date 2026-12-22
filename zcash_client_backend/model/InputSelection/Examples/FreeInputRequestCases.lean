@@ -11,14 +11,24 @@ evaluates the function for a request, the procedure with free inputs and its par
 The examples of the module:
 
 * under `reject`, one free input is not kept and two are (`rejectSearch`);
-* under `addDustToFee`, no free input is kept, because the fee would differ from the fee of the
-  unswept proposal (`addDustSearch`);
+* under `addDustToFee`, an unswept proposal that adds its surplus to the fee: with one free input,
+  the fee would be higher, and the wallet does not keep it; with two free inputs, the surplus is at
+  least the policy dust threshold, so the transaction pays the mode fee and the fee saved goes to
+  the change (`addDustSearch`); the same on the lists of a view, with
+  `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt` (`dustToFeeView`); and the
+  same with a limit that the two free inputs break, so the wallet keeps neither (`limitDustSearch`);
+* the same with a cap below the policy dust threshold: with a free input of 1, the surplus is above
+  the cap (`capSearch`);
+* two value pools, each with a dust note with which alone the surplus stays below the policy dust
+  threshold: the wallet adds neither, and does not combine them (`twoPoolDustSearch`); and the
+  same fixed context where, with the dust note of one value pool alone, the surplus is at least the
+  threshold, so that which dust notes the wallet spends depends on the order of the value pools;
 * a free input whose input total would exceed `MAX_MONEY`, which the wallet does not keep, without
   an error;
 * a full request whose unswept proposal has a split in Orchard, a value pool in the first stage of
   closure (`closedSourcesSearch` of the module `Fixtures`): the mode fee with a free input in
-  Ironwood is the mode fee of the result, and the candidate with it passes the test of the list, but
-  rule V2 refuses that candidate.
+  Ironwood is the mode fee of the unswept proposal, and the candidate with it passes the test of the
+  list, but rule V2 does not hold for that candidate.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -29,7 +39,8 @@ namespace InputSelection.Examples.FreeInputRequestCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
-    rejectSettings closedSourcesSearch saplingOrchardAttempt orchardSplitEleven)
+    rejectSettings closedSourcesSearch saplingOrchardAttempt orchardSplitEleven generalSapling
+    paySearch defaultLimits)
 
 /-! ## One free input fails and two pass under `reject` -/
 
@@ -102,30 +113,277 @@ def dustToFeeLists : SearchLists :=
 /-- The notes of the result: the Ironwood note of 50,300. -/
 def dustToFeeNotes : Pool → List Note := notesOf [] [] [note 50_300 0]
 
-/-- The fee of the unswept proposal. The surplus 300 is above 0, below the policy dust threshold and
-at most the cap, so the change output is worth 0 and the transaction pays 10,300, more than the mode
-fee 10,000. With both free inputs, the surplus 1,400 is a change output and the transaction pays
-10,000; with the first, the surplus 900 goes to the fee, 10,900. Both fees differ from 10,300, so
-the wallet keeps no free input, and the value of the free inputs does not go to the fee. The theorem
-`SearchContext.FreeInputsSound.eq_unswept_of_modeFee_lt` shows that this holds for every unswept
-proposal that pays more than its mode fee. -/
+/-- The fee of the unswept proposal and the fee saved. The surplus 300 is above 0, below the policy
+dust threshold 1,000 and at most the cap 100,000, so the change output is worth 0 and the
+transaction pays 10,300, more than the mode fee 10,000. `k` is 2, and the wallet tries the count 2
+first. With both free inputs, the surplus 1,400 is at least the policy dust threshold: it is a
+change output, and the transaction pays the mode fee 10,000, at most 10,300, so the wallet keeps the
+candidate. The change 1,400 is the value 1,100 of the free inputs plus the fee saved, 300. With the
+first free input alone, the surplus 900 would go to the fee, and the transaction would pay 10,900,
+more than 10,300: the count 1 does not pass. -/
 example :
     (addDustSearch.runRequest dustToFeeLists).map SearchRun.outcome =
         .ok (.result payIronwood dustToFeeNotes ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_300 }) ∧
       addDustSearch.layout.modeFeeUnder addDustSearch.feeRule
           (addDustSearch.attemptContext payIronwood) ironwoodOne
-          (Candidate.ofNotes dustToFeeNotes).counts < 10_300 ∧
+          (Candidate.ofNotes dustToFeeNotes).counts = 10_000 ∧
+      addDustSearch.freeCount payIronwood ironwoodOne 10_000
+        (Candidate.ofNotes dustToFeeNotes).counts .ironwood 2 = 2 ∧
       addDustSearch.balanceCall payIronwood
           (Candidate.ofNotes (notesOf [] [] [note 50_300 0, note 600 1])) ironwoodOne =
         .ok { changeValues := [zat 0], feePaid := zat 10_900 } ∧
-      addDustSearch.balanceCall payIronwood
-          (Candidate.ofNotes (notesOf [] [] [note 50_300 0, note 600 1, note 500 2])) ironwoodOne =
-        .ok { changeValues := [zat 1_400], feePaid := zat 10_000 } ∧
+      addDustSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_300) dustToFeeNotes
+        .ironwood [note 600 1, note 500 2] 1 = none ∧
       addDustSearch.addFreeInputs dustToFeeLists none payIronwood dustToFeeNotes ironwoodOne
+          { changeValues := [zat 0], feePaid := zat 10_300 } =
+        { attempt := payIronwood, notes := notesOf [] [] [note 50_300 0, note 600 1, note 500 2],
+          changeMode := ironwoodOne,
+          balance := { changeValues := [zat 1_400], feePaid := zat 10_000 } } := by
+  decide
+
+/-- One unlocked Ironwood note of 50,300, and one unlocked Ironwood dust note of 600. -/
+def oneDustLists : SearchLists :=
+  unlockedLists (notesOf [] [] [note 50_300 0]) (notesOf [] [] [note 50_300 0, note 600 1])
+
+/-- One dust note of 600 alone. The surplus 900 is still below the policy dust threshold, so the
+transaction with the free input would pay 10,900, more than the fee 10,300 of the unswept proposal.
+The wallet keeps no free input. -/
+example :
+    (addDustSearch.runRequest oneDustLists).map SearchRun.outcome =
+        .ok (.result payIronwood dustToFeeNotes ironwoodOne
+          { changeValues := [zat 0], feePaid := zat 10_300 }) ∧
+      addDustSearch.addFreeInputs oneDustLists none payIronwood dustToFeeNotes ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_300 } =
         { attempt := payIronwood, notes := dustToFeeNotes, changeMode := ironwoodOne,
           balance := { changeValues := [zat 0], feePaid := zat 10_300 } } := by
+  decide
+
+/-- The view: unlocked Ironwood notes of 50,300, 600 and 500, and no note in Sapling and Orchard. -/
+def dustToFeeView : WalletView
+  | .ironwood =>
+    { notes := fun
+        | .unlocked => [note 50_300 0, note 600 1, note 500 2]
+        | .admittedLocked => []
+      distinctPositions := by decide }
+  | _ => { notes := fun _ => [], distinctPositions := by decide }
+
+/-- The lists of the view agree with the view. -/
+theorem dustToFeeView_agreesWith :
+    (dustToFeeView.searchLists addDustSearch.params).AgreesWith dustToFeeView
+      addDustSearch.params :=
+  fun _ _ _ _ => ⟨rfl, rfl⟩
+
+/-! The values of the procedure on the lists of the view, by `#guard`, because `decide` cannot
+reduce the sorting of the lists of a view: the result, the unswept proposal, and the proposal with
+free inputs, which pays 10,000, less than the 10,300 of the unswept proposal. -/
+#guard decide ((addDustSearch.runRequest (dustToFeeView.searchLists addDustSearch.params)).map
+    SearchRun.outcome =
+  .ok (.result payIronwood dustToFeeNotes ironwoodOne
+    { changeValues := [zat 0], feePaid := zat 10_300 }))
+
+#guard decide (addDustSearch.unsweptProposal payIronwood dustToFeeNotes ironwoodOne
+    { changeValues := [zat 0], feePaid := zat 10_300 } none =
+  .passes ironwoodOne { changeValues := [zat 0], feePaid := zat 10_300 })
+
+#guard decide (addDustSearch.addFreeInputs (dustToFeeView.searchLists addDustSearch.params) none
+    payIronwood dustToFeeNotes ironwoodOne { changeValues := [zat 0], feePaid := zat 10_300 } =
+  { attempt := payIronwood, notes := notesOf [] [] [note 50_300 0, note 600 1, note 500 2],
+    changeMode := ironwoodOne,
+    balance := { changeValues := [zat 1_400], feePaid := zat 10_000 } })
+
+/-- The surplus when the fee falls, on the lists of the view, by
+`SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt` with the guarantees of
+`addDustSearch`. For every result of the function for a request on these lists and its unswept
+proposal, when the proposal with free inputs pays less than the unswept proposal, the surplus of the
+unswept proposal plus the total value of the free inputs is at least the policy dust threshold
+1,000 or above the cap 100,000. The checks above show that the hypothesis holds for this view: the
+fee falls from 10,300 to 10,000, and the surplus is 1,400. -/
+example (r : SearchRun) (a : Attempt) (notes : Pool → List Note) (m₀ m : ChangeMode)
+    (b₀ b : TransactionBalance)
+    (h : addDustSearch.runRequest (dustToFeeView.searchLists addDustSearch.params) = .ok r)
+    (hr : r.outcome = .result a notes m₀ b₀)
+    (hp : addDustSearch.unsweptProposal a notes m₀ b₀ none = .passes m b)
+    (hlt : (addDustSearch.addFreeInputs (dustToFeeView.searchLists addDustSearch.params) none a
+      notes m b).balance.feePaid.val < b.feePaid.val) :
+    1_000 ≤ (addDustSearch.attemptContext a).surplus (Candidate.ofNotes notes) m +
+        (addDustSearch.addFreeInputs (dustToFeeView.searchLists addDustSearch.params) none a
+          notes m b).freeValue notes ∨
+      100_000 < (addDustSearch.attemptContext a).surplus (Candidate.ofNotes notes) m +
+        (addDustSearch.addFreeInputs (dustToFeeView.searchLists addDustSearch.params) none a
+          notes m b).freeValue notes :=
+  (SearchContext.runRequest_addFreeInputs_sound (splits? := none) addDustSearch_guarantees
+    dustToFeeView_agreesWith h hr hp).threshold_le_or_cap_lt_of_feePaid_lt hlt
+
+/-! ## A limit that the free inputs break -/
+
+/-- The fixed context `addDustSearch` with the limit 2 on the sum of the ZIP 218 numbers. The limit
+does not bound the cap, so the lists hold both dust notes. -/
+def limitDustSearch : SearchContext :=
+  { addDustSearch with limits := { defaultLimits with globalLimit := 2 } }
+
+/-- The fixed context `limitDustSearch` has the guarantees, by `decide`. -/
+theorem limitDustSearch_guarantees : limitDustSearch.Guarantees where
+  rules := fun k => by cases k <;> decide
+  oneOutput := fun k => by cases k <;> decide
+  paymentPoolChange := by decide
+  paymentPoolFallback := by decide
+
+/-- Free inputs with which the surplus would no longer go to the fee and the layout would break a
+limit. The result and the unswept proposal are those of `addDustSearch`: the Ironwood bundle has one
+spend and two outputs, two actions, and the transaction pays 10,300. `k` is 2. With both dust notes,
+the surplus 1,400 is at least the policy dust threshold, so the transaction would pay the mode fee
+10,000, which passes the condition on the fee. But the bundle has three spends and three actions,
+more than the limit 2, so the candidate fails the limit test. With the first dust note alone, the
+transaction would pay 10,900. The wallet keeps no free input. -/
+example :
+    (limitDustSearch.runRequest dustToFeeLists).map SearchRun.outcome =
+        .ok (.result payIronwood dustToFeeNotes ironwoodOne
+          { changeValues := [zat 0], feePaid := zat 10_300 }) ∧
+      limitDustSearch.freeCount payIronwood ironwoodOne 10_000
+        (Candidate.ofNotes dustToFeeNotes).counts .ironwood 2 = 2 ∧
+      limitDustSearch.balanceCall payIronwood
+          (Candidate.ofNotes (notesOf [] [] [note 50_300 0, note 600 1, note 500 2])) ironwoodOne =
+        .ok { changeValues := [zat 1_400], feePaid := zat 10_000 } ∧
+      ¬ limitDustSearch.PassesLimitTest payIronwood
+        (Candidate.ofNotes (notesOf [] [] [note 50_300 0, note 600 1, note 500 2])) ironwoodOne ∧
+      limitDustSearch.addFreeInputs dustToFeeLists none payIronwood dustToFeeNotes ironwoodOne
+          { changeValues := [zat 0], feePaid := zat 10_300 } =
+        { attempt := payIronwood, notes := dustToFeeNotes, changeMode := ironwoodOne,
+          balance := { changeValues := [zat 0], feePaid := zat 10_300 } } := by
+  decide
+
+/-! ## A cap below the policy dust threshold -/
+
+/-- The fixed context `rejectSearch` with the dust action `addDustToFee` with the policy dust
+threshold 1,100, and the cap 1,000 on a surplus that the wallet adds to the fee. -/
+def capSearch : SearchContext :=
+  { rejectSearch with
+    settings := { rejectSettings with
+      dustPolicy := { action := .addDustToFee, dustThreshold := 1_100 }
+      maxSurplusToFee := 1_000 } }
+
+/-- The fixed context `capSearch` has the guarantees, by `decide`. -/
+theorem capSearch_guarantees : capSearch.Guarantees where
+  rules := fun k => by cases k <;> decide
+  oneOutput := fun k => by cases k <;> decide
+  paymentPoolChange := by decide
+  paymentPoolFallback := by decide
+
+/-- One unlocked Ironwood note of 51,000, and one unlocked Ironwood dust note of 1. -/
+def capLists : SearchLists :=
+  unlockedLists (notesOf [] [] [note 51_000 0]) (notesOf [] [] [note 51_000 0, note 1 1])
+
+/-- The notes of the result: the Ironwood note of 51,000. -/
+def capNotes : Pool → List Note := notesOf [] [] [note 51_000 0]
+
+/-- A free input with which the surplus is above the cap. The surplus 1,000 of the unswept proposal
+is at most
+the cap 1,000 and below the policy dust threshold 1,100, so the transaction of the unswept proposal
+pays 11,000 and has a change output worth 0. With the dust note of 1, the surplus 1,001 is above the
+cap and still below the policy dust threshold. Under rule V1 it is change: the transaction pays the
+mode fee 10,000, and the change is 1,001, the value 1 of the free input plus the fee saved, 1,000.
+-/
+example :
+    (capSearch.runRequest capLists).map SearchRun.outcome =
+        .ok (.result payIronwood capNotes ironwoodOne
+          { changeValues := [zat 0], feePaid := zat 11_000 }) ∧
+      capSearch.addFreeInputs capLists none payIronwood capNotes ironwoodOne
+          { changeValues := [zat 0], feePaid := zat 11_000 } =
+        { attempt := payIronwood, notes := notesOf [] [] [note 51_000 0, note 1 1],
+          changeMode := ironwoodOne,
+          balance := { changeValues := [zat 1_001], feePaid := zat 10_000 } } := by
+  decide
+
+/-! ## Dust notes of two value pools are not combined -/
+
+/-- The fixed context `paySearch` with the ZIP 317 rule with the marginal fee 1,000 and 5 grace
+actions, and the dust action `addDustToFee` with the policy dust threshold 1,000. -/
+def twoPoolDustSearch : SearchContext :=
+  { paySearch with
+    feeRule := .zip317 1_000 5
+    settings := { rejectSettings with
+      dustPolicy := { action := .addDustToFee, dustThreshold := 1_000 } } }
+
+/-- The fixed context `twoPoolDustSearch` has the guarantees, by `decide`. -/
+theorem twoPoolDustSearch_guarantees : twoPoolDustSearch.Guarantees where
+  rules := fun k => by cases k <;> decide
+  oneOutput := fun k => by cases k <;> decide
+  paymentPoolChange := by decide
+  paymentPoolFallback := by decide
+
+/-- One unlocked Sapling note of 45,300 with one Sapling dust note of 500, and one Ironwood dust
+note of 600. -/
+def twoPoolDustLists : SearchLists :=
+  unlockedLists (notesOf [note 45_300 0] [] [])
+    (notesOf [note 45_300 0, note 500 1] [] [note 600 0])
+
+/-- The notes of the result: the Sapling note of 45,300. -/
+def twoPoolDustNotes : Pool → List Note := notesOf [note 45_300 0] [] []
+
+/-- Dust notes of two value pools. The transaction of the result has four logical actions and the
+mode fee 5,000, and the surplus 300 goes to the fee: it pays 5,300. In each value pool, `k` is 1.
+With the Sapling dust note alone, the surplus is 800, and with the Ironwood dust note alone, 900:
+both below the policy dust threshold, so either transaction would pay more than 5,300. The wallet
+looks at one value pool at a time and adds neither. With both dust notes, the surplus would be
+1,400, a change output, and the transaction would pay 5,000; the wallet does not try that candidate.
+-/
+example :
+    (twoPoolDustSearch.runRequest twoPoolDustLists).map SearchRun.outcome =
+        .ok (.result generalSapling twoPoolDustNotes saplingOne
+          { changeValues := [zat 0], feePaid := zat 5_300 }) ∧
+      twoPoolDustSearch.freeCount generalSapling saplingOne 5_000
+        (Candidate.ofNotes twoPoolDustNotes).counts .sapling 1 = 1 ∧
+      twoPoolDustSearch.freeCount generalSapling saplingOne 5_000
+        (Candidate.ofNotes twoPoolDustNotes).counts .ironwood 1 = 1 ∧
+      twoPoolDustSearch.balanceCall
+          (generalSapling.withSources (PoolSet.ofBools true false true))
+          (Candidate.ofNotes (notesOf [note 45_300 0, note 500 1] [] [note 600 0])) saplingOne =
+        .ok { changeValues := [zat 1_400], feePaid := zat 5_000 } ∧
+      twoPoolDustSearch.addFreeInputs twoPoolDustLists none generalSapling twoPoolDustNotes
+          saplingOne { changeValues := [zat 0], feePaid := zat 5_300 } =
+        { attempt := generalSapling, notes := twoPoolDustNotes, changeMode := saplingOne,
+          balance := { changeValues := [zat 0], feePaid := zat 5_300 } } := by
+  decide
+
+/-- One unlocked Sapling note of 45,300 with one Sapling dust note of 500, and one Ironwood dust
+note of 900. -/
+def orderDustLists : SearchLists :=
+  unlockedLists (notesOf [note 45_300 0] [] [])
+    (notesOf [note 45_300 0, note 500 1] [] [note 900 0])
+
+/-- Which dust notes the wallet spends depends on the order of the value pools. With the Sapling
+dust note alone, the surplus is 800, below the policy dust threshold, so the wallet does not keep
+it. With the Ironwood dust note alone, the surplus is 1,200, a change output, and the transaction
+pays 5,000: the wallet keeps it. In the pool order, Sapling comes first and fails, and the proposal
+spends the Ironwood dust note alone, with the change 1,200. In the other order, the steps of the
+procedure keep the Ironwood dust note first, and then the Sapling dust note, whose surplus 1,700 is
+now change: the proposal spends both, with the change 1,700. -/
+example :
+    (twoPoolDustSearch.runRequest orderDustLists).map SearchRun.outcome =
+        .ok (.result generalSapling twoPoolDustNotes saplingOne
+          { changeValues := [zat 0], feePaid := zat 5_300 }) ∧
+      twoPoolDustSearch.addFreeInputs orderDustLists none generalSapling twoPoolDustNotes
+          saplingOne { changeValues := [zat 0], feePaid := zat 5_300 } =
+        { attempt :=
+            { sources := PoolSet.ofBools true false true
+              locks := { preferred := .unlocked, both := false }
+              kind := .general }
+          notes := notesOf [note 45_300 0] [] [note 900 0]
+          changeMode := saplingOne
+          balance := { changeValues := [zat 1_200], feePaid := zat 5_000 } } ∧
+      [Pool.ironwood, .sapling].foldl
+          (twoPoolDustSearch.freeInputStep orderDustLists none generalSapling saplingOne 5_000
+            (zat 5_300))
+          { attempt := generalSapling, notes := twoPoolDustNotes, changeMode := saplingOne,
+            balance := { changeValues := [zat 0], feePaid := zat 5_300 } } =
+        { attempt :=
+            { sources := PoolSet.ofBools true false true
+              locks := { preferred := .unlocked, both := false }
+              kind := .general }
+          notes := notesOf [note 45_300 0, note 500 1] [] [note 900 0]
+          changeMode := saplingOne
+          balance := { changeValues := [zat 1_700], feePaid := zat 5_000 } } := by
   decide
 
 /-! ## A free input beyond the range -/
@@ -155,7 +413,7 @@ example :
           balance := { changeValues := [zat (MAX_MONEY - 50_200)], feePaid := zat 10_000 } } := by
   decide
 
-/-! ## Rule V2 refuses a free input -/
+/-! ## A free input for which rule V2 does not hold -/
 
 /-- One unlocked Sapling note of 70,000 and one unlocked Orchard note of 30,000, and one unlocked
 Ironwood note of 5,000 in the most-valuable list alone. -/
@@ -176,16 +434,16 @@ def closedSourcesSplits : AttemptKind → PoolSet → List ChangeMode := fun _ U
 /-- The attempt of a proposal with the source value pools Sapling, Orchard and Ironwood. -/
 def threePoolAttempt : Attempt := saplingOrchardAttempt.withSources (PoolSet.ofBools true true true)
 
-/-- A free input that rule V2 refuses. The Ironwood note of 5,000 is at most the floor 5,000 of the
-standard rule, so it is a dust note and no eligible note, and the result is the result of the
-request without it: the Sapling note and the Orchard note, with one change output in Sapling. With
-the lists with splits, the unswept proposal has two change outputs in Orchard, with the mode fee
-35,000. Ironwood holds the payment, so the wallet looks for free inputs in it, and its bundle has an
-output and a spare action, so `k` is 1 and the mode fee with the free input stays 35,000. The list
-for the source value pools Sapling, Orchard and Ironwood has the split. But Orchard is in the first
-stage of closure, and the change goes to Orchard. The inputs in the other value pools, 70,000 in
-Sapling and 5,000 in Ironwood, are at least the payment 40,000 plus the fee 35,000, 75,000. So rule
-V2 does not hold for the candidate, and the proposal is the unswept proposal. -/
+/-- A free input for which rule V2 does not hold. The Ironwood note of 5,000 is at most the floor
+5,000 of the standard rule, so it is a dust note and no eligible note, and the result is the result
+of the request without it: the Sapling note and the Orchard note, with one change output in Sapling.
+With the lists with splits, the unswept proposal has two change outputs in Orchard, with the mode
+fee 35,000. Ironwood holds the payment, so the wallet looks for free inputs in it, and its bundle
+has an output and a spare action, so `k` is 1 and the mode fee with the free input stays 35,000. The
+list for the source value pools Sapling, Orchard and Ironwood has the split. But Orchard is in the
+first stage of closure, and the change goes to Orchard. The inputs in the other value pools, 70,000
+in Sapling and 5,000 in Ironwood, are at least the payment 40,000 plus the fee 35,000, 75,000. So
+rule V2 does not hold for the candidate, and the proposal is the unswept proposal. -/
 example :
     (closedSourcesSearch.runRequest closedSourcesLists).map SearchRun.outcome =
         .ok (.result saplingOrchardAttempt closedSourcesNotes saplingOne

@@ -25,6 +25,11 @@ The module holds these theorems:
   worth more than 0 in usable value pools, the agreement of the spend counts and the input totals,
   the usable source value pools, the facts of the closure states, and no bundle in a value pool that
   is not usable.
+* for a proposal whose notes are the notes of the result followed by first notes of given lists, the
+  input totals sum to those of the result plus the total value of the further notes
+  (`Proposal.ExtendsNotes.sumPools_totals`), and its notes are those of the result when that value
+  is 0 and every further note is worth more than 0
+  (`Proposal.ExtendsNotes.notes_eq_of_freeValue_eq_zero`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -38,6 +43,49 @@ result in each value pool, and `P` is the proposal. The result is the sum, over 
 of the total value of the notes of `P.notes x` after its first `(notes x).length` notes. -/
 def Proposal.freeValue (notes : Pool → List Note) (P : Proposal) : Nat :=
   sumPools fun x => Note.valueSum ((P.notes x).drop (notes x).length)
+
+namespace Proposal.ExtendsNotes
+
+variable {notes extra : Pool → List Note} {P : Proposal}
+
+/-- The input totals of a proposal with further notes sum to the input totals of the result plus the
+total value of the further notes. -/
+theorem sumPools_totals (h : P.ExtendsNotes notes extra) :
+    sumPools (Candidate.ofNotes P.notes).totals =
+      sumPools (Candidate.ofNotes notes).totals + P.freeValue notes := by
+  rw [Proposal.freeValue, ← sumPools_add]
+  congr 1
+  funext x
+  obtain ⟨j, hx⟩ := h x
+  rw [Candidate.ofNotes_totals, Candidate.ofNotes_totals, hx, List.drop_left,
+    Note.valueSum_append]
+
+/-- With further notes worth 0 in all, the proposal has the notes of the result, when every note of
+the given lists is worth more than 0. -/
+theorem notes_eq_of_freeValue_eq_zero (h : P.ExtendsNotes notes extra)
+    (hpos : ∀ x, ∀ note ∈ extra x, 0 < note.value) (hzero : P.freeValue notes = 0) :
+    P.notes = notes := by
+  funext x
+  obtain ⟨j, hx⟩ := h x
+  have hle := le_sumPools (fun y => Note.valueSum ((P.notes y).drop (notes y).length)) x
+  have hsum : Note.valueSum ((extra x).take j) = 0 := by
+    have hdrop : (P.notes x).drop (notes x).length = (extra x).take j := by
+      rw [hx, List.drop_left]
+    rw [← hdrop]
+    have hz : P.freeValue notes = 0 := hzero
+    unfold Proposal.freeValue at hz
+    omega
+  have hnil : (extra x).take j = [] := by
+    cases hl : (extra x).take j with
+    | nil => rfl
+    | cons note rest =>
+      have hpos' := hpos x note
+        (List.mem_of_mem_take (hl ▸ List.mem_cons_self : note ∈ _))
+      rw [hl, Note.valueSum, List.map_cons, List.sum_cons] at hsum
+      omega
+  rw [hx, hnil, List.append_nil]
+
+end Proposal.ExtendsNotes
 
 namespace SearchContext
 

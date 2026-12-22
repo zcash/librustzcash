@@ -17,7 +17,8 @@ The module holds these theorems:
 * the value of `firstSome` for each bound (`DownwardSearch.firstSome_zero`,
   `DownwardSearch.firstSome_succ_of_some`, `DownwardSearch.firstSome_succ_of_none`), and the
   conditions of each value (`DownwardSearch.firstSome_eq_some_iff`,
-  `DownwardSearch.firstSome_eq_none_iff`);
+  `DownwardSearch.firstSome_eq_none_iff`); the search depends on its function only at the counts
+  from 1 to the bound (`DownwardSearch.firstSome_congr`);
 * `greatest` is at most the bound, satisfies the predicate when it is positive or when 0 satisfies
   the predicate, and no greater count up to the bound satisfies the predicate
   (`DownwardSearch.greatest_le`, `DownwardSearch.greatest_spec_of_pos`,
@@ -61,6 +62,20 @@ bound `n`. -/
 theorem firstSome_succ_of_none {n : Nat} (h : f (n + 1) = none) :
     firstSome f (n + 1) = firstSome f n := by
   rw [firstSome, h]
+
+/-- The search depends on `f` only at the counts from 1 to `n`. If `f` and `g` agree at every count
+from 1 to `n`, the two searches with the bound `n` are equal. -/
+theorem firstSome_congr {f g : Nat → Option α} :
+    ∀ n, (∀ i, 1 ≤ i → i ≤ n → f i = g i) → firstSome f n = firstSome g n
+  | 0, _ => rfl
+  | n + 1, h => by
+    have hn : f (n + 1) = g (n + 1) := h (n + 1) (Nat.succ_pos n) (Nat.le_refl _)
+    have hrest := firstSome_congr n fun i h1 h2 => h i h1 (Nat.le_succ_of_le h2)
+    cases hf : f (n + 1) with
+    | some x =>
+      rw [firstSome_succ_of_some hf, firstSome_succ_of_some (hn ▸ hf)]
+    | none =>
+      rw [firstSome_succ_of_none hf, firstSome_succ_of_none (hn ▸ hf), hrest]
 
 /-- The search returns `none` exactly when `f` returns `none` for every count from 1 to `n`. -/
 theorem firstSome_eq_none_iff (f : Nat → Option α) :
