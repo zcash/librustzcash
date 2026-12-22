@@ -895,11 +895,14 @@ mod padding_tests {
     use alloc::vec::Vec;
 
     use bech32::{
-        Bech32, Fe32, Fe32IterExt, Hrp,
+        Bech32, Hrp,
         primitives::decode::{CheckedHrpstring, PaddingError},
     };
     use sapling::zip32::ExtendedSpendingKey;
-    use zcash_address::constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS;
+    use zcash_address::{
+        constants::mainnet::HRP_SAPLING_PAYMENT_ADDRESS,
+        testing::{bech32_with_excess_padding, bech32_with_nonzero_padding},
+    };
     use zcash_protocol::consensus::NetworkType;
 
     use super::{
@@ -910,36 +913,6 @@ mod padding_tests {
     use crate::constants::mainnet::{
         HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, HRP_SAPLING_EXTENDED_SPENDING_KEY,
     };
-
-    fn with_groups(encoded: &str, change: impl FnOnce(&mut Vec<Fe32>)) -> String {
-        let parsed = CheckedHrpstring::new::<Bech32>(encoded).unwrap();
-        let mut groups = parsed
-            .data_part_ascii_no_checksum()
-            .iter()
-            .map(|&c| Fe32::from_char(c.into()).unwrap())
-            .collect::<Vec<_>>();
-        change(&mut groups);
-        groups
-            .into_iter()
-            .with_checksum::<Bech32>(&parsed.hrp())
-            .chars()
-            .collect()
-    }
-
-    fn nonzero_padding(encoded: &str) -> String {
-        with_groups(encoded, |groups| {
-            assert_ne!(groups.len() * 5 % 8, 0);
-            let last = groups.last_mut().unwrap();
-            *last = Fe32::try_from(last.to_u8() | 1).unwrap();
-        })
-    }
-
-    fn excess_padding(encoded: &str) -> String {
-        with_groups(encoded, |groups| {
-            groups.push(Fe32::Q);
-            assert!(groups.len() * 5 % 8 > 4);
-        })
-    }
 
     fn with_trailing_byte(hrp: &str, encoded: &str) -> String {
         let parsed = CheckedHrpstring::new::<Bech32>(encoded).unwrap();
@@ -978,10 +951,13 @@ mod padding_tests {
 
         // Nonzero padding bits (3 bits on 169-byte keys, 1 bit on 43-byte payment address).
         assert_eq!(
-            decode_extended_spending_key(HRP_SAPLING_EXTENDED_SPENDING_KEY, &nonzero_padding(&sk)),
+            decode_extended_spending_key(
+                HRP_SAPLING_EXTENDED_SPENDING_KEY,
+                &bech32_with_nonzero_padding(&sk)
+            ),
             Err(Bech32DecodeError::Padding(PaddingError::NonZero))
         );
-        let bad_fvk = nonzero_padding(&fvk);
+        let bad_fvk = bech32_with_nonzero_padding(&fvk);
         assert_eq!(
             decode_extended_full_viewing_key(HRP_SAPLING_EXTENDED_FULL_VIEWING_KEY, &bad_fvk),
             Err(Bech32DecodeError::Padding(PaddingError::NonZero))
@@ -991,13 +967,19 @@ mod padding_tests {
             Err(Bech32DecodeError::Padding(PaddingError::NonZero))
         );
         assert_eq!(
-            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &nonzero_padding(&addr)),
+            decode_payment_address(
+                HRP_SAPLING_PAYMENT_ADDRESS,
+                &bech32_with_nonzero_padding(&addr)
+            ),
             Err(Bech32DecodeError::Padding(PaddingError::NonZero))
         );
 
         // Excess padding bits (1 + 5 = 6 leftover bits on 43-byte payment address).
         assert_eq!(
-            decode_payment_address(HRP_SAPLING_PAYMENT_ADDRESS, &excess_padding(&addr)),
+            decode_payment_address(
+                HRP_SAPLING_PAYMENT_ADDRESS,
+                &bech32_with_excess_padding(&addr)
+            ),
             Err(Bech32DecodeError::Padding(PaddingError::TooMuch))
         );
 
