@@ -328,7 +328,7 @@ impl fmt::Display for ActivationOrderError {
 
 impl core::error::Error for ActivationOrderError {}
 
-/// Proptest strategies for local networks.
+/// Proptest strategies and fixtures for local networks.
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
     use alloc::vec::Vec;
@@ -338,6 +338,21 @@ pub mod testing {
     use crate::consensus::{BlockHeight, NetworkUpgrade, UPGRADES_IN_ORDER};
 
     use super::LocalNetwork;
+
+    /// Returns the network on which each network upgrade through `last` activates one block after
+    /// the upgrade before it, starting at height 1. The upgrades after `last` do not activate.
+    pub fn one_upgrade_per_height(last: NetworkUpgrade) -> LocalNetwork {
+        let last_position = UPGRADES_IN_ORDER
+            .iter()
+            .position(|upgrade| *upgrade == last)
+            .expect("every network upgrade is listed in activation order");
+        let steps: Vec<_> = UPGRADES_IN_ORDER[..=last_position]
+            .iter()
+            .copied()
+            .zip((1u32..).map(BlockHeight::from_u32))
+            .collect();
+        LocalNetwork::new(&steps).expect("the heights increase with the upgrades")
+    }
 
     /// An arbitrary activation height. Small heights are frequent, so that several network
     /// upgrades often share one.
@@ -384,19 +399,19 @@ mod tests {
 
     use super::{
         ActivationOrderError, LocalNetwork,
-        testing::{arb_activation_heights, arb_local_network},
+        testing::{arb_activation_heights, arb_local_network, one_upgrade_per_height},
     };
 
-    /// Returns the network on which each network upgrade activates one block after the upgrade
-    /// before it, starting at height 1, together with those heights.
+    /// Returns the network of [`one_upgrade_per_height`] on which every network upgrade activates,
+    /// together with the activation heights.
     fn network_with_one_upgrade_per_height() -> (LocalNetwork, Vec<(NetworkUpgrade, BlockHeight)>) {
         let steps: Vec<_> = UPGRADES_IN_ORDER
             .iter()
             .copied()
             .zip((1u32..).map(BlockHeight::from_u32))
             .collect();
-        let network = LocalNetwork::new(&steps).expect("the heights increase with the upgrades");
-        (network, steps)
+        let (last, _) = *steps.last().expect("there are network upgrades");
+        (one_upgrade_per_height(last), steps)
     }
 
     /// Returns the position of `branch` in the order of the consensus epochs, with the Sprout
