@@ -4016,8 +4016,7 @@ where
     .map_err(RebuildError::Build)?;
     // Refresh the nullifier cache from the rebuilt PCZT, for uniformity with the commit path. The
     // rebuild spends the same funding note, so for a plan-bound transfer it does not change.
-    let spend_nullifiers =
-        C::Source::real_spend_nullifiers(INTERNAL, &pczt).map_err(RebuildError::RealSpends)?;
+    let spend_nullifiers = spend_nullifier_cache::<C>(&pczt).map_err(RebuildError::RealSpends)?;
     let network = params.network_type();
     let (pczt, txid, new_state) = finish_built_pczt::<C, _>(&mut *rng, pczt, network, signing)?;
     let stored_pczt = pczt.clone();
@@ -4043,6 +4042,20 @@ where
     tx.orchard_change = orchard_change;
     let actions = signer_actions(C::TRANSFER_SHAPE);
     Ok(BuildOutcome::Built(BuiltPlanned { pczt, actions }))
+}
+
+/// The encoded nullifiers of `pczt`'s real source-pool spends, as a [`MigrationTransaction`] records
+/// them.
+#[cfg(feature = "orchard")]
+fn spend_nullifier_cache<C>(pczt: &pczt::Pczt) -> Result<Vec<[u8; 32]>, RealSpendError>
+where
+    C: Crossing,
+{
+    let nullifiers = C::Source::real_spend_nullifiers(INTERNAL, pczt)?;
+    Ok(nullifiers
+        .into_iter()
+        .map(|nullifier| C::Source::nullifier_bytes(INTERNAL, nullifier))
+        .collect())
 }
 
 /// The wallet note of `value` whose nullifier an expired transfer records as its one real spend.
@@ -4087,7 +4100,9 @@ where
         let candidate = backend
             .resolve_wallet_note(index)
             .map_err(RebuildError::Backend)?;
-        if C::Source::nullifier(INTERNAL, fvk, &candidate) == funding_nullifier {
+        let nullifier = C::Source::nullifier(INTERNAL, fvk, &candidate)
+            .map(|nullifier| C::Source::nullifier_bytes(INTERNAL, nullifier));
+        if nullifier == Some(funding_nullifier) {
             return Ok(candidate);
         }
     }
@@ -5013,8 +5028,8 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
-                .map_err(CommitError::RealSpends)?;
+            let spend_nullifiers =
+                spend_nullifier_cache::<C>(&pczt).map_err(CommitError::RealSpends)?;
             let network = self.params.network_type();
             let (bytes, txid, tx_state) =
                 finish_built_pczt::<C, _>(&mut *self.rng, pczt, network, self.signing)?;
@@ -5286,8 +5301,8 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
-                .map_err(CommitError::RealSpends)?;
+            let spend_nullifiers =
+                spend_nullifier_cache::<C>(&pczt).map_err(CommitError::RealSpends)?;
             let network = self.params.network_type();
             let (bytes, txid, tx_state) =
                 finish_built_pczt::<C, _>(&mut *self.rng, pczt, network, self.signing)?;
@@ -5847,7 +5862,7 @@ where
         }
     };
     let spend_nullifiers =
-        C::Source::real_spend_nullifiers(INTERNAL, &pczt).map_err(BuildPlannedError::RealSpends)?;
+        spend_nullifier_cache::<C>(&pczt).map_err(BuildPlannedError::RealSpends)?;
     let (pczt, txid, built_state) = finish_built_pczt::<C, _>(&mut *rng, pczt, network, signing)?;
 
     let stored_pczt = pczt.clone();
