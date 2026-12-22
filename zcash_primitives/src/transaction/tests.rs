@@ -9721,15 +9721,15 @@ mod conversions {
     }
 }
 
-/// Version-consistency checks shared by `freeze` and serialization: fields that
-/// only some formats carry must not survive into a format that cannot represent
-/// them.
 /// Asserts that `result` is an error of kind [`io::ErrorKind::InvalidInput`].
 #[cfg(test)]
 fn assert_invalid(result: io::Result<()>) {
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }
 
+/// Version-consistency checks shared by `freeze` and serialization: fields that
+/// only some formats carry must not survive into a format that cannot represent
+/// them.
 #[cfg(test)]
 mod version_consistency {
     use super::*;
