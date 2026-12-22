@@ -10,6 +10,14 @@ each time it evaluates a candidate during input selection. The module holds two 
 it. With a context that has the mode fee under the rule, the function returns a result
 exactly when the candidate is admissible. The function returns the error for an
 unavailable fee exactly when rule V3 holds and the mode fee exceeds `MAX_MONEY`.
+
+The module also holds the surplus for the mode fee under a fee rule
+(`RuleContext.surplusWith_modeFeeUnder`), and defines the evaluation of a candidate that the wallet
+runs in a binary search: the inputs of `balanceInMode` for a candidate (`Candidate.inputs?`), the
+evaluation with `balanceInModeUnder` (`Candidate.evaluate`), the test of the change threshold
+(`Candidate.meetsThreshold`), and the probe as their composition (`Candidate.probe`). Under a fee
+rule that the context has as its mode fee, the probe returns `true` exactly when the candidate is
+sufficient (`Candidate.probe_eq_true_iff`).
 -/
 
 namespace InputSelection
@@ -68,5 +76,112 @@ theorem balanceInModeUnder_eq_feeUnavailable_iff (lctx : LayoutContext) (rule : 
         MAX_MONEY < lctx.modeFeeUnder rule ctx m inputs.counts) := by
   rw [balanceInModeUnder_eq, balanceInMode_eq_feeUnavailable_iff,
     LayoutContext.modeFeeUnder?_eq_none_iff]
+
+/-! ## The probe of a candidate -/
+
+/-- The surplus for the mode fee under `rule` is the surplus, when `ctx` has the mode fee under
+`rule`. -/
+theorem RuleContext.surplusWith_modeFeeUnder {ctx : RuleContext} {lctx : LayoutContext}
+    {rule : FeeRule} (hfee : ctx.HasModeFee lctx rule) (c : Candidate) (m : ChangeMode) :
+    ctx.surplusWith c (lctx.modeFeeUnder rule ctx m c.counts) = ctx.surplus c m := by
+  rw [← RuleContext.surplusWith_modeFee, hfee.modeFee_eq]
+
+namespace Candidate
+
+/-- The inputs of `balanceInMode` for a candidate. The argument `c` is the candidate. When each
+input total of `c` is at most `MAX_MONEY`, the result holds the spend counts of `c` and its input
+totals as amounts of type `Zatoshis`. Otherwise the input totals of `c` cannot be represented as
+amounts, and the result is `none`. -/
+def inputs? (c : Candidate) : Option BalanceInputs :=
+  if h : ∀ x, c.totals x ≤ MAX_MONEY then
+    some
+      { counts := c.counts
+        totals := fun x => ⟨c.totals x, h x⟩ }
+  else
+    none
+
+/-- Inputs that `c.inputs?` returns have the candidate `c`. -/
+theorem toCandidate_of_inputs?_eq_some {c : Candidate} {inputs : BalanceInputs}
+    (h : c.inputs? = some inputs) : inputs.toCandidate = c := by
+  unfold inputs? at h
+  by_cases hle : ∀ x, c.totals x ≤ MAX_MONEY
+  · rw [dite_eq_left hle, Option.some.injEq] at h
+    rw [← h]
+    rfl
+  · rw [dite_eq_right hle] at h
+    nomatch h
+
+/-- If each input total of `c` is at most `MAX_MONEY`, then `c.inputs?` returns inputs. -/
+theorem exists_inputs?_eq_some_of_le {c : Candidate} (h : ∀ x, c.totals x ≤ MAX_MONEY) :
+    ∃ inputs, c.inputs? = some inputs :=
+  ⟨_, dite_eq_left h⟩
+
+/-- The evaluation of a candidate. The argument `c` is the candidate, `lctx` is the layout
+context, `rule` is the fee rule, `ctx` is the context of the rules, and `m` is the change mode.
+The result is `c.inputs?.map (balanceInModeUnder lctx rule ctx m)`, with three kinds of value:
+
+* `none`: an input total of `c` is above `MAX_MONEY`, so the inputs of `balanceInModeUnder`
+  cannot be formed;
+* `some (.error err)`: `balanceInModeUnder` returns the error `err` for the inputs of `c`, the
+  error of an unavailable fee included;
+* `some (.ok res)`: `balanceInModeUnder` returns the balance `res`. -/
+def evaluate (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
+    (m : ChangeMode) : Option (Except ModeError TransactionBalance) :=
+  c.inputs?.map (balanceInModeUnder lctx rule ctx m)
+
+/-- The test of the change threshold for a candidate. The arguments are those of
+`Candidate.evaluate`. The result is `true` exactly when the surplus of `c` for the mode fee under
+`rule` is at least the change threshold of `m`. -/
+def meetsThreshold (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
+    (m : ChangeMode) : Bool :=
+  decide (m.changeThreshold ctx.settings.dustPolicy ≤
+    ctx.surplusWith c (lctx.modeFeeUnder rule ctx m c.counts))
+
+/-- The probe of a binary search for a candidate. The arguments are those of
+`Candidate.evaluate`. The result is `true` when the evaluation of `c` returns a balance
+(`some (.ok res)`) and `c` passes the test of the change threshold (`Candidate.meetsThreshold`).
+The result is `false` when the input totals of `c` cannot be represented as amounts, and when
+`balanceInModeUnder` returns an error, the error of an unavailable fee included. -/
+def probe (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
+    (m : ChangeMode) : Bool :=
+  match c.evaluate lctx rule ctx m with
+  | some (.ok _) => c.meetsThreshold lctx rule ctx m
+  | _ => false
+
+/-- The probe returns `true` exactly when the candidate is sufficient. Let `ctx` have the mode fee
+under `rule`. Then `c.probe lctx rule ctx m` is `true` exactly when `c` is sufficient in `m`. -/
+theorem probe_eq_true_iff {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
+    (hfee : ctx.HasModeFee lctx rule) (c : Candidate) (m : ChangeMode) :
+    c.probe lctx rule ctx m = true ↔ Sufficient ctx c m := by
+  have hs := RuleContext.surplusWith_modeFeeUnder hfee c m
+  constructor
+  · intro h
+    cases hin : c.inputs? with
+    | none => simp only [probe, evaluate, hin, Option.map_none, Bool.false_eq_true] at h
+    | some inputs =>
+      have hcand := toCandidate_of_inputs?_eq_some hin
+      cases hb : balanceInModeUnder lctx rule ctx m inputs with
+      | error err =>
+        simp only [probe, evaluate, hin, Option.map_some, hb, Bool.false_eq_true] at h
+      | ok res =>
+        simp only [probe, evaluate, hin, Option.map_some, hb, meetsThreshold,
+          decide_eq_true_eq] at h
+        have hadm := (balanceInModeUnder_isOk_iff hfee m inputs).mp ⟨res, hb⟩
+        rw [hcand] at hadm
+        rw [hs] at h
+        exact ⟨hadm, h⟩
+  · intro hsuff
+    obtain ⟨inputs, hin⟩ :=
+      exists_inputs?_eq_some_of_le (le_maxMoney_of_sumPools_le hsuff.admissible.inRange)
+    have hcand := toCandidate_of_inputs?_eq_some hin
+    have hadm : Admissible ctx inputs.toCandidate m := by
+      rw [hcand]
+      exact hsuff.admissible
+    obtain ⟨res, hb⟩ := (balanceInModeUnder_isOk_iff hfee m inputs).mpr hadm
+    simp only [probe, evaluate, hin, Option.map_some, hb, meetsThreshold, decide_eq_true_eq]
+    rw [hs]
+    exact hsuff.changeThreshold_le
+
+end Candidate
 
 end InputSelection

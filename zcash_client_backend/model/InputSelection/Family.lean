@@ -36,8 +36,9 @@ The module holds these theorems:
   (`Family.withinLimits_member_of_le`);
 * the evaluation of a member is `balanceInModeUnder` on its inputs (`Family.evaluate`), and the
   probe of a member is a result of the evaluation and the test of the change threshold
-  (`Family.meetsThreshold`, `Family.probe`); under a fee rule, the probe returns `true` exactly
-  when the member is
+  (`Family.meetsThreshold`, `Family.probe`); each of them is the function of the candidate of
+  the member (`Candidate.evaluate`, `Candidate.meetsThreshold`, `Candidate.probe`, module
+  `ModeFeeBalance`); under a fee rule, the probe returns `true` exactly when the member is
   sufficient (`Family.probe_eq_true_iff`);
 * the least sufficient count of a family by the binary search `LeastCount.least`
   (`Family.leastCount`): in a lower-bound mode, the function returns `none` exactly when no
@@ -351,33 +352,23 @@ theorem balanceInModeUnder_ne_feeUnavailable {ctx : RuleContext} {lctx : LayoutC
 /-- The inputs of `balanceInMode` for a member. The argument `F` is the family, and `a` is the
 count. When each input total of the member is at most `MAX_MONEY`, the result holds the spend
 counts of the member and its input totals as amounts of type `Zatoshis`. Otherwise the input
-totals of the member cannot be represented as amounts, and the result is `none`. -/
+totals of the member cannot be represented as amounts, and the result is `none`. The result is
+`(F.member a).candidate.inputs?`. -/
 def memberInputs? (F : Family e) (a : Nat) : Option BalanceInputs :=
-  if h : ∀ x, (F.member a).candidate.totals x ≤ MAX_MONEY then
-    some
-      { counts := (F.member a).candidate.counts
-        totals := fun x => ⟨(F.member a).candidate.totals x, h x⟩ }
-  else
-    none
+  (F.member a).candidate.inputs?
 
 /-- Inputs that `F.memberInputs? a` returns have the candidate of the member with the count
 `a`. -/
 theorem memberInputs?_toCandidate {F : Family e} {a : Nat} {inputs : BalanceInputs}
-    (h : F.memberInputs? a = some inputs) : inputs.toCandidate = (F.member a).candidate := by
-  unfold memberInputs? at h
-  by_cases hle : ∀ x, (F.member a).candidate.totals x ≤ MAX_MONEY
-  · rw [dite_eq_left hle, Option.some.injEq] at h
-    rw [← h]
-    rfl
-  · rw [dite_eq_right hle] at h
-    nomatch h
+    (h : F.memberInputs? a = some inputs) : inputs.toCandidate = (F.member a).candidate :=
+  Candidate.toCandidate_of_inputs?_eq_some h
 
 /-- If each input total of the member with the count `a` is at most `MAX_MONEY`, then
 `F.memberInputs? a` returns inputs. -/
 theorem memberInputs?_eq_some_of_le {F : Family e} {a : Nat}
     (h : ∀ x, (F.member a).candidate.totals x ≤ MAX_MONEY) :
     ∃ inputs, F.memberInputs? a = some inputs :=
-  ⟨_, dite_eq_left h⟩
+  Candidate.exists_inputs?_eq_some_of_le h
 
 /-- The evaluation of a member. The argument `F` is the family, `lctx` is the layout context,
 `rule` is the fee rule, `ctx` is the context of the rules, `m` is the change mode, and `a` is
@@ -388,79 +379,46 @@ three kinds of value:
   `balanceInModeUnder` cannot be formed;
 * `some (.error err)`: `balanceInModeUnder` returns the error `err` for the inputs of the member,
   the error of an unavailable fee included;
-* `some (.ok res)`: `balanceInModeUnder` returns the balance `res`. -/
+* `some (.ok res)`: `balanceInModeUnder` returns the balance `res`.
+
+The result is the evaluation of the candidate of the member,
+`(F.member a).candidate.evaluate lctx rule ctx m`. -/
 def evaluate (F : Family e) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) (a : Nat) : Option (Except ModeError TransactionBalance) :=
-  (F.memberInputs? a).map (balanceInModeUnder lctx rule ctx m)
+  (F.member a).candidate.evaluate lctx rule ctx m
 
 /-- The test of the change threshold for a member. The arguments are those of
 `Family.evaluate`. The result is `true` exactly when the surplus of the member with the count
-`a` for the mode fee under `rule` is at least the change threshold of `m`. -/
+`a` for the mode fee under `rule` is at least the change threshold of `m`:
+`(F.member a).candidate.meetsThreshold lctx rule ctx m`. -/
 def meetsThreshold (F : Family e) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) (a : Nat) : Bool :=
-  decide (m.changeThreshold ctx.settings.dustPolicy ≤
-    ctx.surplusWith (F.member a).candidate
-      (lctx.modeFeeUnder rule ctx m (F.member a).candidate.counts))
+  (F.member a).candidate.meetsThreshold lctx rule ctx m
 
 /-- The probe of the binary search for a family. The arguments are those of `Family.evaluate`.
 The result is `true` when the evaluation of the member with the count `a` returns a balance
 (`some (.ok res)`) and the member passes the test of the change threshold
 (`Family.meetsThreshold`). The result is `false` when the input totals of the member cannot be
 represented as amounts, and when `balanceInModeUnder` returns an error, the error of an
-unavailable fee included. -/
+unavailable fee included. The result is the probe of the candidate of the member,
+`(F.member a).candidate.probe lctx rule ctx m`. -/
 def probe (F : Family e) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) (a : Nat) : Bool :=
-  match F.evaluate lctx rule ctx m a with
-  | some (.ok _) => F.meetsThreshold lctx rule ctx m a
-  | _ => false
-
-/-- The surplus for the mode fee under `rule` is the surplus, when `ctx` has the mode fee under
-`rule`. -/
-theorem surplusWith_modeFeeUnder {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
-    (hfee : ctx.HasModeFee lctx rule) (c : Candidate) (m : ChangeMode) :
-    ctx.surplusWith c (lctx.modeFeeUnder rule ctx m c.counts) = ctx.surplus c m := by
-  rw [← RuleContext.surplusWith_modeFee, hfee.modeFee_eq]
+  (F.member a).candidate.probe lctx rule ctx m
 
 /-- The probe returns `true` exactly when the member is sufficient. Let `ctx` have the mode fee
 under `rule`. Then `F.probe lctx rule ctx m a` is `true` exactly when the member with the count
 `a` is sufficient in `m`. -/
 theorem probe_eq_true_iff {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     (hfee : ctx.HasModeFee lctx rule) (F : Family e) (m : ChangeMode) (a : Nat) :
-    F.probe lctx rule ctx m a = true ↔ Sufficient ctx (F.member a).candidate m := by
-  have hs := surplusWith_modeFeeUnder hfee (F.member a).candidate m
-  constructor
-  · intro h
-    cases hin : F.memberInputs? a with
-    | none => simp only [probe, evaluate, hin, Option.map_none, Bool.false_eq_true] at h
-    | some inputs =>
-      have hcand := memberInputs?_toCandidate hin
-      cases hb : balanceInModeUnder lctx rule ctx m inputs with
-      | error err =>
-        simp only [probe, evaluate, hin, Option.map_some, hb, Bool.false_eq_true] at h
-      | ok res =>
-        simp only [probe, evaluate, hin, Option.map_some, hb, meetsThreshold,
-          decide_eq_true_eq] at h
-        have hadm := (balanceInModeUnder_isOk_iff hfee m inputs).mp ⟨res, hb⟩
-        rw [hcand] at hadm
-        rw [hs] at h
-        exact ⟨hadm, h⟩
-  · intro hsuff
-    obtain ⟨inputs, hin⟩ :=
-      memberInputs?_eq_some_of_le (le_maxMoney_of_sumPools_le hsuff.admissible.inRange)
-    have hcand := memberInputs?_toCandidate hin
-    have hadm : Admissible ctx inputs.toCandidate m := by
-      rw [hcand]
-      exact hsuff.admissible
-    obtain ⟨res, hb⟩ := (balanceInModeUnder_isOk_iff hfee m inputs).mpr hadm
-    simp only [probe, evaluate, hin, Option.map_some, hb, meetsThreshold, decide_eq_true_eq]
-    rw [hs]
-    exact hsuff.changeThreshold_le
+    F.probe lctx rule ctx m a = true ↔ Sufficient ctx (F.member a).candidate m :=
+  Candidate.probe_eq_true_iff hfee (F.member a).candidate m
 
 /-- Two families with the same member with the count `a` have the same probe at `a`. -/
 theorem probe_eq_of_member_eq {F G : Family e} {a : Nat} (h : G.member a = F.member a)
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     G.probe lctx rule ctx m a = F.probe lctx rule ctx m a := by
-  unfold probe evaluate meetsThreshold memberInputs?
+  unfold probe
   rw [h]
 
 /-! ## The least sufficient count of a family -/
