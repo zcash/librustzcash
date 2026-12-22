@@ -4,8 +4,9 @@ import InputSelection.Lists
 # Value pools, sums, spend counts, input totals and amounts
 
 This module defines the shielded value pools with their pool order, sets of value pools with
-their value pools in the pool order and their first value pools in that order, sums over the
-value pools, spend counts, input totals, and amounts in zatoshis with the range of `Zatoshis`.
+their value pools in the pool order, each once, and their first value pools in that order, sums
+over the value pools, spend counts, input totals, and amounts in zatoshis with the range of
+`Zatoshis`.
 No other model module names a particular value pool in code.
 
 ## Natural numbers and amounts
@@ -262,6 +263,16 @@ theorem card_single (x : Pool) : (single x).card = 1 := by
   rfl
 
 
+/-- The list `s.members` lists each value pool once. -/
+theorem nodup_members (s : PoolSet) : s.members.Nodup :=
+  Pool.all_nodup.filter s
+
+/-- A set whose value pools in the pool order are `[x]` is `single x`. -/
+theorem eq_single_of_members_eq {s : PoolSet} {x : Pool} (h : s.members = [x]) :
+    s = single x := by
+  funext y
+  rw [Bool.eq_iff_iff, ← mem_members_iff, h, single_eq_true_iff, List.mem_singleton]
+
 /-- A set with a positive number of value pools has a value pool. -/
 theorem exists_of_card_pos {s : PoolSet} (h : 0 < s.card) : ∃ x, s x = true := by
   cases hm : s.members with
@@ -375,6 +386,14 @@ theorem addOne_eq_update (counts : SpendCounts) (x : Pool) :
   by_cases hy : y = x
   · rw [hy, addOne_self, Pool.update_self]
   · rw [addOne_of_ne hy, Pool.update_of_ne hy]
+
+/-- The spend counts `n` with the value at `y` replaced by 0 and then by `n y` are `n`. -/
+theorem update_update_zero_self (n : SpendCounts) (y : Pool) :
+    Pool.update (Pool.update n y 0) y (n y) = n := by
+  funext z
+  by_cases hz : z = y
+  · rw [hz, Pool.update_self]
+  · rw [Pool.update_of_ne hz, Pool.update_of_ne hz]
 
 end SpendCounts
 

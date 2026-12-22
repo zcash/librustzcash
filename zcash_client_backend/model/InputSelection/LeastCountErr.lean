@@ -28,7 +28,9 @@ The module holds these theorems:
   (`LeastCount.leastErr_eq_error`);
 * the search returns `.ok` exactly when the step returns no error at the counts of
   `LeastCount.probes` (`LeastCount.leastErr_isOk_iff`);
-* the search evaluates the step only at counts of the range (`LeastCount.mem_probesErr`).
+* the search evaluates the step only at counts of the range (`LeastCount.mem_probesErr`);
+* a count that the search returns is in the range, and the step returns `.ok true` there
+  (`LeastCount.leastErr_sound`).
 -/
 
 namespace InputSelection
@@ -408,6 +410,17 @@ theorem leastErr_eq_ok_of_forall_isOk {step : Nat → Except ε Bool} {lo hi : N
   leastErr_eq_ok_of_isOk fun k hk => by
     obtain ⟨hlo, hhi⟩ := mem_probes hk
     exact h k hlo hhi
+
+/-- A count that the search with errors returns is in the range, and the step returns `.ok true`
+there: if `LeastCount.leastErr step lo hi = .ok (some a)`, then `lo ≤ a`, `a ≤ hi` and
+`LeastCount.okTrue (step a) = true`. -/
+theorem leastErr_sound {step : Nat → Except ε Bool} {lo hi a : Nat}
+    (h : leastErr step lo hi = .ok (some a)) : lo ≤ a ∧ a ≤ hi ∧ okTrue (step a) = true := by
+  have hok : (leastErr step lo hi).isOk = true := by
+    rw [h]
+    rfl
+  rw [leastErr_eq_ok_of_isOk ((leastErr_isOk_iff step lo hi).mp hok)] at h
+  exact least_sound (Except.ok.inj h)
 
 end LeastCount
 
