@@ -4080,10 +4080,10 @@ fn spend_nullifier_cache<C>(pczt: &pczt::Pczt) -> Result<Vec<[u8; 32]>, RealSpen
 where
     C: Crossing,
 {
-    let nullifiers = C::Source::real_spend_nullifiers(INTERNAL, pczt)?;
-    Ok(nullifiers
+    let real_spends = C::Source::real_spends(INTERNAL, pczt)?;
+    Ok(real_spends
         .into_iter()
-        .map(|nullifier| C::Source::nullifier_bytes(INTERNAL, nullifier))
+        .map(|spend| C::Source::nullifier_bytes(INTERNAL, spend.nullifier))
         .collect())
 }
 

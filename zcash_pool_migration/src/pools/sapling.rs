@@ -27,7 +27,7 @@ use zip32::Scope;
 use super::{
     Pool, Spendable,
     binding::BindingTime,
-    sealed::{Internal, PoolOps, Sealed, SpendableOps},
+    sealed::{Internal, PoolOps, RealSpend, Sealed, SpendableOps},
     shape::BundleShape,
 };
 use crate::{build::BuildError, pczt_spends::RealSpendError};
@@ -302,21 +302,25 @@ impl SpendableOps for Sapling {
         Some(Nullifier(*bytes))
     }
 
-    fn real_spend_nullifiers(
+    fn real_spends(
         _: Internal,
         pczt: &pczt::Pczt,
-    ) -> Result<Vec<Nullifier>, RealSpendError> {
-        let nullifiers: Vec<Nullifier> = pczt
+    ) -> Result<Vec<RealSpend<Nullifier>>, RealSpendError> {
+        let real_spends: Vec<RealSpend<Nullifier>> = pczt
             .sapling()
             .spends()
             .iter()
-            .filter(|spend| spend.witness().is_none())
-            .map(|spend| Nullifier(*spend.nullifier()))
+            .enumerate()
+            .filter(|(_, spend)| spend.witness().is_none())
+            .map(|(index, spend)| {
+                let nullifier = Nullifier(*spend.nullifier());
+                RealSpend { index, nullifier }
+            })
             .collect();
-        if nullifiers.is_empty() {
+        if real_spends.is_empty() {
             Err(RealSpendError::NoRealSpends)
         } else {
-            Ok(nullifiers)
+            Ok(real_spends)
         }
     }
 }
@@ -381,7 +385,12 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use ::sapling::zip32::testing::arb_extended_spending_key;
+    use core::slice;
+
+    use ::sapling::{
+        MerklePath, NOTE_COMMITMENT_TREE_DEPTH, Node, zip32::testing::arb_extended_spending_key,
+    };
+    use incrementalmerkletree::{Hashable, Level};
     use proptest::prelude::*;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
@@ -393,14 +402,13 @@ mod tests {
     };
     use crate::{build::finalize_pczt, pools::sealed::INTERNAL};
 
-    /// One spend, and the change output with one dummy.
-    const SPENDS: u32 = 1;
+    /// The change output, with one dummy.
     const OUTPUTS: u32 = 2;
 
-    /// Spends `note` and returns its whole value, less the fee, as change.
+    /// Spends `notes` and returns their whole value, less the fee, as change.
     fn build_self_send(
         account: &ExtendedSpendingKey,
-        note: &SaplingNote,
+        notes: &[SaplingNote],
         rng: &mut ChaCha8Rng,
     ) -> (pczt::Pczt, Zatoshis, Vec<(u32, SaplingNote)>) {
         let params = network();
@@ -412,12 +420,19 @@ mod tests {
             BundlePadding::DEFAULT,
         )
         .expect("the target height supports deferred anchors");
-        Sapling::add_spend(INTERNAL, &mut builder, &key, note.clone()).expect("the note is spent");
-        let fee = BundleShape::sapling(SPENDS, OUTPUTS)
+        for note in notes {
+            Sapling::add_spend(INTERNAL, &mut builder, &key, note.clone())
+                .expect("the note is spent");
+        }
+        let fee = BundleShape::sapling(count(notes.len()), OUTPUTS)
             .zip317_fee(&params, TARGET)
             .expect("the fee computes");
-        let value = Sapling::note_value(INTERNAL, note).expect("the value is valid");
-        let change = (value - fee).expect("the note covers the fee");
+        let value = notes
+            .iter()
+            .map(|note| Sapling::note_value(INTERNAL, note).expect("the value is valid"))
+            .sum::<Option<Zatoshis>>()
+            .expect("the total value is valid");
+        let change = (value - fee).expect("the notes cover the fee");
         Sapling::add_change_output(INTERNAL, &mut builder, &key, change)
             .expect("the change is added");
         let built = builder
@@ -439,10 +454,11 @@ mod tests {
             seed in any::<u64>(),
         ) {
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            let (pczt, fee, recovered) = build_self_send(&account, &note, &mut rng);
+            let notes = slice::from_ref(&note);
+            let (pczt, fee, recovered) = build_self_send(&account, notes, &mut rng);
 
             let shape = Sapling::bundle_shape(INTERNAL, &pczt);
-            prop_assert_eq!(shape, BundleShape::sapling(SPENDS, OUTPUTS));
+            prop_assert_eq!(shape, BundleShape::sapling(1, OUTPUTS));
             prop_assert!(Sapling::occupied_shape(INTERNAL, 1, 1).fits_within(&shape));
             let balance = Sapling::value_balance(INTERNAL, &pczt);
             prop_assert_eq!(balance, Ok(ZatBalance::from(fee)));
@@ -453,8 +469,9 @@ mod tests {
                 .expect("the note is the account's");
             let position = note.position().expect("the note is mined");
             let exp_nullifier = note.note().nf(&key.to_nk(scope), u64::from(position));
-            let nullifiers = Sapling::real_spend_nullifiers(INTERNAL, &pczt);
-            prop_assert_eq!(nullifiers, Ok(vec![exp_nullifier]));
+            let exp_spend = RealSpend { index: 0, nullifier: exp_nullifier };
+            let real_spends = Sapling::real_spends(INTERNAL, &pczt);
+            prop_assert_eq!(real_spends, Ok(vec![exp_spend]));
 
             let [(_, change)] = &recovered[..] else {
                 panic!("one change output is recovered, got {recovered:?}");
@@ -476,17 +493,56 @@ mod tests {
             let key = Sapling::derive_viewing_key(INTERNAL, &account);
             let other_key = Sapling::derive_viewing_key(INTERNAL, &other);
             let unmined = SaplingNote::unmined(note.note().clone());
-            let (pczt, _, _) = build_self_send(&account, &note, &mut rng);
-            let exp_nullifiers = Sapling::real_spend_nullifiers(INTERNAL, &pczt)
+            let (pczt, _, _) = build_self_send(&account, slice::from_ref(&note), &mut rng);
+            let real_spends = Sapling::real_spends(INTERNAL, &pczt)
                 .expect("the transaction spends the note");
+            let [real_spend] = real_spends[..] else {
+                panic!("the transaction has one spend, got {real_spends:?}");
+            };
 
             let nullifier = Sapling::nullifier(INTERNAL, &key, &note);
             let unmined_nullifier = Sapling::nullifier(INTERNAL, &key, &unmined);
             let foreign_nullifier = Sapling::nullifier(INTERNAL, &other_key, &note);
 
-            prop_assert_eq!(nullifier.as_slice(), &exp_nullifiers[..]);
+            prop_assert_eq!(nullifier, Some(real_spend.nullifier));
             prop_assert_eq!(unmined_nullifier, None);
             prop_assert_eq!(foreign_nullifier, None);
+        }
+
+        /// A spend that already has a witness, as a padding dummy does, is not a real spend, and
+        /// the other spend keeps its index in the bundle.
+        #[test]
+        fn a_real_spend_keeps_its_index_next_to_a_witnessed_spend(
+            (account, note) in arb_account_and_note(),
+            witnessed in 0..2usize,
+            seed in any::<u64>(),
+        ) {
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            // The same note at another position has another nullifier.
+            let position = u64::from(note.position().expect("the note is mined"));
+            let other_position = Position::from(position ^ 1);
+            let other_note = SaplingNote::mined(note.note().clone(), other_position);
+            let (pczt, _, _) = build_self_send(&account, &[note, other_note], &mut rng);
+            let spends = pczt.sapling().spends();
+            let index = 1 - witnessed;
+            let nullifier = Nullifier(*spends[index].nullifier());
+            let exp_spends = vec![RealSpend { index, nullifier }];
+            let spend_position = spends[witnessed].position().expect("the spend has a position");
+            let spend_position = Position::from(u64::from(spend_position));
+            let auth_path = (0..NOTE_COMMITMENT_TREE_DEPTH)
+                .map(|level| Node::empty_root(Level::from(level)))
+                .collect();
+            let witness = MerklePath::from_parts(auth_path, spend_position)
+                .expect("the path has the depth of the tree");
+            let pczt = Updater::new(pczt)
+                .expect("the PCZT is valid")
+                .set_sapling_spend_witnesses([(witnessed, witness)])
+                .expect("the witness is installed")
+                .finish();
+
+            let real_spends = Sapling::real_spends(INTERNAL, &pczt);
+
+            prop_assert_eq!(real_spends, Ok(exp_spends));
         }
 
         /// Signing authorizes the account's spend, whichever of its addresses received the note,
@@ -499,7 +555,7 @@ mod tests {
         ) {
             let network = network().network_type();
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            let (pczt, _, _) = build_self_send(&account, &note, &mut rng);
+            let (pczt, _, _) = build_self_send(&account, slice::from_ref(&note), &mut rng);
             let is_signed = |pczt: &pczt::Pczt| pczt.sapling().spends()[0].spend_auth_sig().is_some();
             prop_assert!(!is_signed(&pczt));
 

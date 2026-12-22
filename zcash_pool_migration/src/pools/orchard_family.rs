@@ -23,12 +23,12 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use super::{
     Pool, Receivable, Spendable,
     binding::BindingTime,
-    sealed::{Internal, PoolOps, ReceivableOps, Sealed, SpendableOps},
+    sealed::{Internal, PoolOps, RealSpend, ReceivableOps, Sealed, SpendableOps},
     shape::BundleShape,
 };
 use crate::{
     build::{BuildError, output_action_index},
-    pczt_spends::RealSpendError,
+    pczt_spends::{RealSpendError, real_spend_nullifiers},
 };
 
 /// The internal-scope diversifier index of the account's own address in the Orchard-family
@@ -242,13 +242,14 @@ impl SpendableOps for Orchard {
         Nullifier::from_bytes(bytes).into()
     }
 
-    fn real_spend_nullifiers(
+    fn real_spends(
         _: Internal,
         pczt: &pczt::Pczt,
-    ) -> Result<Vec<Nullifier>, RealSpendError> {
-        Ok(crate::pczt_spends::real_spend_nullifiers(pczt)?
+    ) -> Result<Vec<RealSpend<Nullifier>>, RealSpendError> {
+        let nullifiers = real_spend_nullifiers(pczt)?;
+        Ok(nullifiers
             .into_iter()
-            .map(|(_, nullifier)| nullifier)
+            .map(|(index, nullifier)| RealSpend { index, nullifier })
             .collect())
     }
 }

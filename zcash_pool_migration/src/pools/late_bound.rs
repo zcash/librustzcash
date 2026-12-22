@@ -24,7 +24,7 @@ use super::{
     binding::BindingTime,
     crossing::{Crossing, OrchardToIronwood, Preparable},
     orchard_family::{Ironwood, Orchard},
-    sealed::{CrossingOps, Internal, PoolOps, PreparableOps, Sealed, SpendableOps},
+    sealed::{CrossingOps, Internal, PoolOps, PreparableOps, RealSpend, Sealed, SpendableOps},
     shape::BundleShape,
 };
 use crate::{build::BuildError, pczt_spends::RealSpendError};
@@ -142,11 +142,11 @@ impl SpendableOps for LateBoundOrchard {
         Orchard::nullifier_from_bytes(token, bytes)
     }
 
-    fn real_spend_nullifiers(
+    fn real_spends(
         token: Internal,
         pczt: &pczt::Pczt,
-    ) -> Result<Vec<Nullifier>, RealSpendError> {
-        Orchard::real_spend_nullifiers(token, pczt)
+    ) -> Result<Vec<RealSpend<Nullifier>>, RealSpendError> {
+        Orchard::real_spends(token, pczt)
     }
 }
 

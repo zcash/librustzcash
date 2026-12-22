@@ -10,9 +10,9 @@ use ::orchard::{Note as OrchardNote, ValuePool};
 use incrementalmerkletree::Position;
 use zcash_client_backend::{
     data_api::ReceivedNotes,
-    wallet::{Note, ReceivedNote},
+    wallet::{Note, OutputRef, ReceivedNote},
 };
-use zcash_protocol::ShieldedPool;
+use zcash_protocol::{PoolType, ShieldedPool};
 
 use crate::pools::{
     Pool, Spendable,
@@ -26,17 +26,39 @@ use crate::pools::{
 pub(crate) mod sealed {
     use super::*;
 
+    /// A note that a wallet holds, as the adapter reads it.
+    pub struct HeldNote<N> {
+        pub(crate) note: N,
+        pub(crate) position: Position,
+        pub(crate) output: OutputRef,
+    }
+
+    impl<N> HeldNote<N> {
+        /// The note `received` in `pool`, which the pool represents as `note`.
+        pub(super) fn new<NoteRef, WalletNote>(
+            pool: ShieldedPool,
+            received: &ReceivedNote<NoteRef, WalletNote>,
+            note: N,
+        ) -> Self {
+            let output_index = u32::from(received.output_index());
+            Self {
+                note,
+                position: received.note_commitment_tree_position(),
+                output: OutputRef::new(*received.txid(), PoolType::Shielded(pool), output_index),
+            }
+        }
+    }
+
     /// The operations of a [`WalletSource`].
     pub trait WalletSourceOps: Spendable {
         /// The pool, as a wallet names it.
         const POOL: ShieldedPool;
 
-        /// The notes of this pool among `received`, each with its position in the pool's note
-        /// commitment tree.
+        /// The notes of this pool among `received`.
         fn received_notes<NoteRef>(
             _: Internal,
             received: &ReceivedNotes<NoteRef>,
-        ) -> Vec<(Self::Note, Position)>;
+        ) -> Vec<HeldNote<Self::Note>>;
 
         /// The note of `received`, or `None` if it is not a note of this pool that the account of
         /// `key` received.
@@ -61,11 +83,11 @@ impl sealed::WalletSourceOps for Orchard {
     fn received_notes<NoteRef>(
         _: Internal,
         received: &ReceivedNotes<NoteRef>,
-    ) -> Vec<(OrchardNote, Position)> {
+    ) -> Vec<sealed::HeldNote<OrchardNote>> {
         received
             .orchard()
             .iter()
-            .map(|received| (*received.note(), received.note_commitment_tree_position()))
+            .map(|received| sealed::HeldNote::new(Self::POOL, received, *received.note()))
             .collect()
     }
 
@@ -96,14 +118,14 @@ impl sealed::WalletSourceOps for Sapling {
     fn received_notes<NoteRef>(
         _: Internal,
         received: &ReceivedNotes<NoteRef>,
-    ) -> Vec<(SaplingNote, Position)> {
+    ) -> Vec<sealed::HeldNote<SaplingNote>> {
         received
             .sapling()
             .iter()
             .map(|received| {
                 let position = received.note_commitment_tree_position();
                 let note = SaplingNote::mined(received.note().clone(), position);
-                (note, position)
+                sealed::HeldNote::new(Self::POOL, received, note)
             })
             .collect()
     }
