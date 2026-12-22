@@ -340,7 +340,10 @@ mod v1 {
 mod tests {
     use super::*;
     use serde_with::serde_as;
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use crate::{
         common::EXPIRY_DISABLED,
@@ -352,7 +355,7 @@ mod tests {
         Creator::new(
             BranchId::Nu6.into(),
             expiry_height,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )

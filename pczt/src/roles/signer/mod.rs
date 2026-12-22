@@ -1423,8 +1423,11 @@ mod tests {
     use transparent::address::TransparentAddress;
     use zcash_address::unified::testing::arb_pq_p2sh_receiver;
     use zcash_keys::address::Receiver;
-    use zcash_protocol::consensus::{
-        BlockHeight, BranchId, NetworkConstants, NetworkType, testing::arb_network_type,
+    use zcash_protocol::{
+        consensus::{
+            BlockHeight, BranchId, NetworkConstants, NetworkType, testing::arb_network_type,
+        },
+        constants::mainnet,
     };
 
     use super::{Error, OutputIndex, Signer, UserAddressError, check_user_address};
@@ -1554,8 +1557,6 @@ mod tests {
             pczt_network in arb_network_type(),
             signer_network in arb_network_type(),
         ) {
-            /// An empty PCZT needs no expiry.
-            const EXPIRY_DISABLED: u32 = 0;
             let coin_type = pczt_network.coin_type();
             let pczt = Creator::new(
                 BranchId::Nu6.into(),
@@ -1585,15 +1586,12 @@ mod tests {
 
     #[test]
     fn legacy_sighash_accessors_reject_missing_spends_and_actions() {
-        /// No expiry or keys are needed to check an empty bundle's bounds.
-        const EXPIRY_DISABLED: u32 = 0;
-        /// Mainnet's registered coin type.
-        const COIN_TYPE: u32 = 133;
+        // No expiry or keys are needed to check an empty bundle's bounds.
         for branch in [BranchId::Nu6, BranchId::Nu7] {
             let pczt = Creator::new(
                 branch.into(),
                 EXPIRY_DISABLED,
-                COIN_TYPE,
+                mainnet::COIN_TYPE,
                 Some([0; 32]),
                 Some([0; 32]),
             )
@@ -1621,14 +1619,17 @@ mod tests {
 
     #[test]
     fn legacy_action_sighashes_are_shared_only_for_existing_indices() {
-        /// No expiry or keys are needed to check the one-action bundle's bounds.
-        const EXPIRY_DISABLED: u32 = 0;
-        /// Mainnet's registered coin type.
-        const COIN_TYPE: u32 = 133;
-        let mut pczt = Creator::new(BranchId::Nu7.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
+        // No expiry or keys are needed to check the one-action bundle's bounds.
+        let mut pczt = Creator::new(
+            BranchId::Nu7.into(),
+            EXPIRY_DISABLED,
+            mainnet::COIN_TYPE,
+            None,
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
         pczt.orchard
             .actions
             .push(crate::orchard::testing::dummy_action());
@@ -1837,16 +1838,21 @@ mod tests {
     fn io_finalizer_and_signer_succeed_with_absent_ironwood_anchor() {
         /// A height below the lock-time threshold.
         const EXPIRY_HEIGHT: u32 = 100;
-        /// Mainnet's registered coin type.
-        const COIN_TYPE: u32 = 133;
         let creators = core::iter::once(
-            Creator::new(BranchId::Nu6_3.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None).unwrap(),
+            Creator::new(
+                BranchId::Nu6_3.into(),
+                EXPIRY_HEIGHT,
+                mainnet::COIN_TYPE,
+                None,
+                None,
+            )
+            .unwrap(),
         );
         let creators = creators.chain(core::iter::once(
             Creator::new_v7(
                 BranchId::Nu8,
                 BlockHeight::from_u32(EXPIRY_HEIGHT),
-                COIN_TYPE,
+                mainnet::COIN_TYPE,
             )
             .unwrap(),
         ));
@@ -1855,7 +1861,7 @@ mod tests {
             Creator::new(
                 BranchId::NuTachyon.into(),
                 EXPIRY_HEIGHT,
-                COIN_TYPE,
+                mainnet::COIN_TYPE,
                 None,
                 None,
             )

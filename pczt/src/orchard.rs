@@ -1231,7 +1231,7 @@ pub(crate) mod v2 {
                 value::NoteValue,
             },
             zcash_note_encryption::Domain,
-            zcash_protocol::consensus::BranchId,
+            zcash_protocol::{consensus::BranchId, constants::mainnet},
         };
 
         use super::super::{
@@ -1543,7 +1543,7 @@ pub(crate) mod v2 {
             let mut pczt = Creator::new(
                 BranchId::Nu6.into(),
                 10_000_000,
-                133,
+                mainnet::COIN_TYPE,
                 Some([0; 32]),
                 Some([0; 32]),
             )

@@ -95,7 +95,7 @@ mod tests {
     use {
         crate::roles::creator::Creator,
         rand::{rand_core::UnwrapErr, rngs::SysRng},
-        zcash_protocol::consensus::BranchId,
+        zcash_protocol::{consensus::BranchId, constants::mainnet},
     };
 
     #[cfg(feature = "io-finalizer")]
@@ -110,7 +110,7 @@ mod tests {
         let pczt = Creator::new(
             BranchId::Nu6.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -136,7 +136,7 @@ mod tests {
         let pczt = Creator::new(
             BranchId::Nu6.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )

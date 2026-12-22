@@ -263,13 +263,11 @@ mod pq_policy_tests {
     use super::{Error, SpendFinalizer};
     use crate::{
         ExtractError, Pczt, PqSignatureStatusError, ValidationError,
+        common::EXPIRY_DISABLED,
         orchard::testing::dummy_action,
         roles::{creator::Creator, signer::Signer},
         transparent::PqInput,
     };
-
-    /// The expiry height that means that the transaction does not expire.
-    const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
 
     /// The number of signatures that the threshold body of the surplus test requires, of
     /// its three keys.
@@ -357,7 +355,8 @@ mod pq_policy_tests {
 
     /// Returns an empty version 7 PCZT for the testnet.
     fn empty_v7_pczt() -> Pczt {
-        Creator::new_v7(BranchId::Nu8, NO_EXPIRY, COIN_TYPE)
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
+        Creator::new_v7(BranchId::Nu8, expiry_height, COIN_TYPE)
             .unwrap()
             .build()
             .unwrap()
@@ -583,10 +582,9 @@ mod pq_policy_tests {
             key in arb_public_key(),
             prevout_txid in any::<[u8; 32]>(),
         ) {
-            let expiry_height = u32::from(NO_EXPIRY);
             // NU7 selects the version 6 transaction format.
             let mut pczt =
-                Creator::new(BranchId::Nu7.into(), expiry_height, COIN_TYPE, None, None)
+                Creator::new(BranchId::Nu7.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
                     .unwrap()
                     .build()
                     .unwrap();
@@ -669,8 +667,7 @@ mod pq_policy_tests {
 
     #[test]
     fn pq_signature_status_checks_effects_without_pq_inputs() {
-        let expiry_height = u32::from(NO_EXPIRY);
-        let mut pczt = Creator::new(BranchId::Nu8.into(), expiry_height, COIN_TYPE, None, None)
+        let mut pczt = Creator::new(BranchId::Nu8.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
@@ -698,7 +695,10 @@ mod pq_policy_tests {
 #[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
 mod lock_time_tests {
     use ::transparent::sighash::SighashType;
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use super::SpendFinalizer;
     use crate::{
@@ -734,11 +734,17 @@ mod lock_time_tests {
     fn finalizing_spends_keeps_the_lock_time_of_an_input_with_a_required_lock_time() {
         // NU6.2 selects the v5 transaction format, NU7 selects the v6 format, and
         // `Creator::new_v7` selects the v7 format.
-        let v5 = Creator::new(BranchId::Nu6_2.into(), 0, 133, Some([0; 32]), Some([0; 32]))
-            .unwrap()
-            .build()
-            .unwrap();
-        let v6 = Creator::new(BranchId::Nu7.into(), 0, 133, None, None)
+        let v5 = Creator::new(
+            BranchId::Nu6_2.into(),
+            0,
+            mainnet::COIN_TYPE,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let v6 = Creator::new(BranchId::Nu7.into(), 0, mainnet::COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();

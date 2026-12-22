@@ -451,7 +451,7 @@ pub mod v1 {
 
     #[cfg(test)]
     mod tests {
-        use zcash_protocol::consensus::BranchId;
+        use zcash_protocol::{consensus::BranchId, constants::mainnet};
 
         use crate::roles::creator::Creator;
 
@@ -462,7 +462,7 @@ pub mod v1 {
             let pczt = Creator::new(
                 BranchId::Nu6_3.into(),
                 10_000_000,
-                133,
+                mainnet::COIN_TYPE,
                 Some([0; 32]),
                 Some([0; 32]),
             )
@@ -479,7 +479,7 @@ pub mod v1 {
             let mut pczt = Creator::new(
                 BranchId::Nu6.into(),
                 10_000_000,
-                133,
+                mainnet::COIN_TYPE,
                 Some([0; 32]),
                 Some([0; 32]),
             )
@@ -595,7 +595,10 @@ pub mod v2 {
 
     #[cfg(test)]
     mod tests {
-        use zcash_protocol::consensus::{BlockHeight, BranchId};
+        use zcash_protocol::{
+            consensus::{BlockHeight, BranchId},
+            constants::mainnet,
+        };
 
         use super::Pczt;
         use crate::{orchard::NoteVersion, roles::creator::Creator, testing::empty_pczt};
@@ -636,7 +639,7 @@ pub mod v2 {
             let pczt = Creator::new(
                 BranchId::Nu6.into(),
                 10_000_000,
-                133,
+                mainnet::COIN_TYPE,
                 Some([1; 32]),
                 Some([2; 32]),
             )
@@ -661,7 +664,7 @@ pub mod v2 {
             let mut pczt = Creator::new(
                 BranchId::Nu6.into(),
                 10_000_000,
-                133,
+                mainnet::COIN_TYPE,
                 Some([0; 32]),
                 Some([0; 32]),
             )
@@ -1676,7 +1679,10 @@ mod extraction_tests {
         sighash::{PrecomputedSighashData, SignableInput},
         txid::{TxIdDigester, to_txid},
     };
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        constants::mainnet,
+    };
 
     use crate::{
         ExtractError, orchard::testing::dummy_action, roles::creator::Creator,
@@ -1696,11 +1702,16 @@ mod extraction_tests {
             (BranchId::Nu5, TxVersion::V5),
             (BranchId::Nu6_3, TxVersion::V6),
         ] {
-            let mut pczt =
-                Creator::new(branch.into(), 10_000_000, 133, Some([0; 32]), Some([0; 32]))
-                    .unwrap()
-                    .build()
-                    .unwrap();
+            let mut pczt = Creator::new(
+                branch.into(),
+                10_000_000,
+                mainnet::COIN_TYPE,
+                Some([0; 32]),
+                Some([0; 32]),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
             // Effects-only extraction and Signer initialization do not require a proof.
             pczt.sapling.outputs.push(crate::sapling::Output {
                 cv: output.cv().to_bytes(),
@@ -1731,11 +1742,16 @@ mod extraction_tests {
             (BranchId::Nu5, TxVersion::V5),
             (BranchId::Nu6_3, TxVersion::V6),
         ] {
-            let mut pczt =
-                Creator::new(branch.into(), 10_000_000, 133, Some([0; 32]), Some([0; 32]))
-                    .unwrap()
-                    .build()
-                    .unwrap();
+            let mut pczt = Creator::new(
+                branch.into(),
+                10_000_000,
+                mainnet::COIN_TYPE,
+                Some([0; 32]),
+                Some([0; 32]),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
             pczt.orchard.actions.push(dummy_action());
             pczt.orchard.actions.push(dummy_action());
             pczt.orchard.value_sum = (1, true);
@@ -1769,15 +1785,19 @@ mod extraction_tests {
     fn nu7_pczt_preserves_canonical_v6_digests() {
         /// Match the independent empty NU7 v6 fixture in the transaction codec tests.
         const EXPIRY_HEIGHT: u32 = 1;
-        /// Mainnet's registered coin type; no keys or addresses are present in this fixture.
-        const COIN_TYPE: u32 = 133;
         /// Independently calculated with Python hashlib.blake2b using ZIP 244/229 domains.
         const EXPECTED_DIGEST: &str =
             "78296c68a370c2e1f058d997c81c7b011c4562c52fc5ca2994ad59cd179fbe9e";
-        let pczt = Creator::new(BranchId::Nu7.into(), EXPIRY_HEIGHT, COIN_TYPE, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new(
+            BranchId::Nu7.into(),
+            EXPIRY_HEIGHT,
+            mainnet::COIN_TYPE,
+            None,
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
         let data: TransactionData<EffectsOnly> = pczt.into_effects().unwrap();
         let _: &TransactionData<crate::EffectsOnly> = &data;
         assert_eq!(data.version(), TxVersion::V6);
@@ -1813,7 +1833,7 @@ mod extraction_tests {
         let mut pczt = Creator::new(
             BranchId::Nu6.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -1832,7 +1852,7 @@ mod extraction_tests {
         let mut pczt = Creator::new(
             BranchId::Nu6_3.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -1849,12 +1869,18 @@ mod extraction_tests {
     #[cfg(zcash_unstable = "nutachyon")]
     #[test]
     fn nu_tachyon_pczt_extracts_as_v7() {
-        let pczt = Creator::new(BranchId::NuTachyon.into(), 10_000_000, 133, None, None)
-            .unwrap()
-            .with_ironwood_anchor([1; 32])
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new(
+            BranchId::NuTachyon.into(),
+            10_000_000,
+            mainnet::COIN_TYPE,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_ironwood_anchor([1; 32])
+        .unwrap()
+        .build()
+        .unwrap();
         assert_eq!(pczt.ironwood().anchor(), &Some([1; 32]));
         let data = pczt.into_effects().unwrap();
         assert_eq!(data.version(), TxVersion::V7);
@@ -1882,12 +1908,13 @@ mod extraction_tests {
         use zcash_protocol::{
             PoolType,
             consensus::{BlockHeight, BranchId, MAX_TX_EXPIRY_HEIGHT},
+            constants::mainnet,
             value::{MAX_MONEY, ZatBalance, Zatoshis},
         };
 
         use crate::{
             ExtractError, Pczt,
-            common::MAX_V7_SIGNATURE_COUNT,
+            common::{EXPIRY_DISABLED, MAX_V7_SIGNATURE_COUNT},
             roles::creator::{Creator, Error as CreatorError},
             testing::empty_v7_pczt,
             transparent::{
@@ -1912,16 +1939,13 @@ mod extraction_tests {
             zcash_protocol::value::BalanceError,
         };
 
-        /// A non-expiring transaction with no keys or addresses.
-        const EXPIRY_DISABLED: BlockHeight = BlockHeight::from_u32(0);
-        /// Mainnet's registered coin type.
-        const COIN_TYPE: u32 = 133;
         /// A deterministic seed; rejection happens before randomness is consumed.
         #[cfg(feature = "tx-extractor")]
         const RNG_SEED: [u8; 32] = [0; 32];
 
         fn empty() -> Pczt {
-            empty_v7_pczt(EXPIRY_DISABLED)
+            let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
+            empty_v7_pczt(expiry_height)
         }
 
         fn imported(pczt: Pczt) -> Pczt {
@@ -2337,8 +2361,9 @@ mod extraction_tests {
 
         #[test]
         fn v7_expiry_height_is_checked_at_creation_and_import() {
-            for expiry in [EXPIRY_DISABLED, MAX_TX_EXPIRY_HEIGHT] {
-                let pczt = Creator::new_v7(BranchId::Nu8, expiry, COIN_TYPE)
+            let expiry_disabled = BlockHeight::from_u32(EXPIRY_DISABLED);
+            for expiry in [expiry_disabled, MAX_TX_EXPIRY_HEIGHT] {
+                let pczt = Creator::new_v7(BranchId::Nu8, expiry, mainnet::COIN_TYPE)
                     .unwrap()
                     .build()
                     .unwrap();
@@ -2346,7 +2371,7 @@ mod extraction_tests {
             }
             let invalid = MAX_TX_EXPIRY_HEIGHT + 1;
             assert!(matches!(
-                Creator::new_v7(BranchId::Nu8, invalid, COIN_TYPE),
+                Creator::new_v7(BranchId::Nu8, invalid, mainnet::COIN_TYPE),
                 Err(CreatorError::InvalidExpiryHeight)
             ));
             let mut pczt = empty();
@@ -2844,7 +2869,7 @@ mod serialize_tests {
         let pczt = Creator::new(
             BranchId::Nu6.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -2877,7 +2902,7 @@ mod serialize_tests {
         let v6 = Creator::new(
             BranchId::Nu6_3.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -2896,7 +2921,7 @@ mod serialize_tests {
         let v5 = Creator::new(
             BranchId::Nu6.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -2908,7 +2933,7 @@ mod serialize_tests {
         let v6 = Creator::new(
             BranchId::Nu6_3.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )

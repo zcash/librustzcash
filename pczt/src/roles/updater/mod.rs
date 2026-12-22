@@ -852,7 +852,9 @@ mod witness_tests {
 mod tests {
     use zcash_protocol::{
         consensus::{BranchId, UPGRADES_IN_ORDER},
-        constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
+        constants::{
+            V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID, mainnet,
+        },
     };
 
     use super::{AnchorUpdateError, Updater, ensure_anchor_update_supported};
@@ -878,10 +880,11 @@ mod tests {
             for branch in core::iter::once(BranchId::Sprout)
                 .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
             {
-                let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
-                    .unwrap()
-                    .build()
-                    .unwrap();
+                let mut pczt =
+                    Creator::new(BranchId::Nu8.into(), 0, mainnet::COIN_TYPE, None, None)
+                        .unwrap()
+                        .build()
+                        .unwrap();
                 pczt.global.tx_version = version;
                 pczt.global.version_group_id = group;
                 pczt.global.consensus_branch_id = branch.into();
@@ -920,7 +923,7 @@ mod tests {
 
     #[test]
     fn anchor_updates_distinguish_invalid_formats_and_branches() {
-        let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
+        let mut pczt = Creator::new(BranchId::Nu8.into(), 0, mainnet::COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
@@ -955,7 +958,7 @@ mod tests {
     fn closure_installed_orchard_anchor_is_kept_only_where_anchor_updates_are_supported() {
         let anchor = ::orchard::Anchor::empty_tree();
         let install_anchor = |branch: BranchId| {
-            let pczt = Creator::new(branch.into(), 0, 133, None, None)
+            let pczt = Creator::new(branch.into(), 0, mainnet::COIN_TYPE, None, None)
                 .unwrap()
                 .build()
                 .unwrap();
@@ -982,7 +985,7 @@ mod tests {
     fn closure_installed_sapling_anchor_is_kept_only_where_anchor_updates_are_supported() {
         let anchor = ::sapling::Anchor::empty_tree();
         let install_anchor = |branch: BranchId| {
-            let pczt = Creator::new(branch.into(), 0, 133, None, None)
+            let pczt = Creator::new(branch.into(), 0, mainnet::COIN_TYPE, None, None)
                 .unwrap()
                 .build()
                 .unwrap();
