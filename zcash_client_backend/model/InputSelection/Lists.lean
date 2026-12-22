@@ -1,8 +1,9 @@
 /-!
-# Lists of natural numbers
+# Lists
 
 This module defines functions, predicates and lemmas about lists of natural numbers
-that the model of change outputs uses. Core Lean has no equivalent of these items.
+that the model of change outputs uses, and a lemma about `List.find?` that the model of
+the limits uses. Core Lean has no equivalent of these items.
 -/
 
 namespace InputSelection.ListNat
@@ -137,3 +138,36 @@ theorem le_of_mem {ms vs : List Nat} {T : Nat} (h : PointwiseLe ms vs)
 end PointwiseLe
 
 end InputSelection.ListNat
+
+/-! ## The first element that satisfies a predicate -/
+
+namespace InputSelection.ListFind
+
+/-- If `l.find? p` returns `b`, then `p` is `false` for every element of `l` before the
+first occurrence of `b`: for every `a` in `l.takeWhile (fun x => !decide (x = b))`,
+`p a = false`. -/
+theorem eq_false_of_mem_takeWhile {α : Type} [DecidableEq α] {p : α → Bool} {b a : α} :
+    ∀ {l : List α}, l.find? p = some b → a ∈ l.takeWhile (fun x => !decide (x = b)) →
+      p a = false
+  | [], _, ha => by
+    simp at ha
+  | c :: t, h, ha => by
+    have hb : p b = true := List.find?_some h
+    by_cases hc : p c = true
+    · rw [List.find?_cons_of_pos hc] at h
+      have hcb : c = b := Option.some.inj h
+      subst hcb
+      simp at ha
+    · have hcf : p c = false := by simpa using hc
+      rw [List.find?_cons_of_neg (by simpa using hc)] at h
+      have hcb : c ≠ b := by
+        intro hcb
+        subst hcb
+        rw [hb] at hcf
+        exact Bool.noConfusion hcf
+      rw [List.takeWhile_cons_of_pos (by simpa using hcb)] at ha
+      cases ha with
+      | head => exact hcf
+      | tail _ hmem => exact eq_false_of_mem_takeWhile h hmem
+
+end InputSelection.ListFind

@@ -7,7 +7,10 @@ modes, rules V3 and V0, and the conditions under which a candidate is admissible
 sufficient in a change mode. They also cover the function `balanceInMode`, by which the
 wallet applies the rules to amounts of type `Zatoshis`. The result of the function is the
 values of the change outputs and the fee that the transaction pays, or the first test
-that fails.
+that fails. The files also cover the layout of the shielded bundles of a transaction, the
+limits that the wallet applies to the layout, the cap of a value pool, and the facts that
+the layout is a function of the change mode and the spend counts and that its numbers do
+not fall when the counts grow.
 
 The model consists of executable definitions and theorems about them. The example
 modules hold examples that Lean checks during the build. The root module
@@ -25,12 +28,12 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems` and `BalanceErrors`. |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundleLayout`, `Layout` and `Limits`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), and amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), and assignments of closure states (`PoolClosures`). |
 | `InputSelection/Payouts.lean` | Payouts (`Payouts`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
 | `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`), the forms of rule V2 (`RuleV2Forms`), and the theorems about rule V2. |
-| `InputSelection/Lists.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`. |
+| `InputSelection/Lists.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`; and a lemma about `List.find?` (namespace `InputSelection.ListFind`): the elements before its result do not satisfy the predicate. |
 | `InputSelection/ChangeOutputs.lean` | Splits with their checked construction (`Split`, `Split.ofList?`), the shielded change outputs of a change mode (`ChangeOutputs`), their number (`ChangeOutputs.count`) and their shielded change (`ChangeOutputs.toShieldedChange`), and the division of an amount among the outputs of a split (`SplitDivision`, `SplitDivision.divide`). |
 | `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), rule V1 (`ruleV1`, `RuleV1Result`, `RuleV1Admits`), and the theorems about rule V1. |
 | `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems, among them `ruleV1Admits_iff_changeThreshold`. |
@@ -39,12 +42,16 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Balance.lean` | Decidable equality of `Except`, scoped to the namespace `InputSelection`; the inputs, the errors and the result of the function (`BalanceInputs`, `ModeError`, `TransactionBalance`); the conversion of a result of rule V1 to amounts (`RuleV1Result.toBalance`); the conversion of a result of rule V1 for a change mode (`ChangeMode.applyRuleV1_toBalance`); the required amount of a closed pool deposit (`RuleContext.depositRequired?`); the agreement of the fee argument (`RuleContext.FeeAgrees`); the function `balanceInMode`, and its value in each case. |
 | `InputSelection/BalanceTheorems.lean` | The theorems about the results of `balanceInMode`: under the agreement of the fee argument, the function returns a result exactly when the fee argument holds a fee and the candidate is admissible (`balanceInMode_isOk_iff`); the values of the result, conservation, rule V2 for the change, the number of change values, and the change threshold. |
 | `InputSelection/BalanceErrors.lean` | The theorems about the errors of `balanceInMode`: each error exactly in its case, the amounts that the errors carry, and the consequences of the order of the tests. |
+| `InputSelection/BundleLayout.lean` | The default padding minimum (`defaultPaddingMinimum`), the styles of a bundle (`BundleStyle`, `BundleStyle.padsOutputs`), whether a builder must build a bundle with its outputs enabled (`outputsEnabled`), the layout of one bundle (`BundleLayout`) as a function of its counts (`BundleLayout.ofCounts`), the numbers of each style, the logical actions as the larger of the spends and the outputs with padding (`BundleLayout.logicalActions_ofCounts`), the comparison of the numbers of two bundle layouts (`BundleLayout.NumbersLe`), and the change of the numbers with one more spend (`BundleLayout.logicalActions_ofCounts_succ_le` and the lemmas after it). |
+| `InputSelection/Layout.lean` | The layout of a transaction (`TransactionLayout`, `TransactionLayout.ofCounts`) with its shielded logical actions and the sum of its ZIP 218 numbers, the comparison of the numbers of two layouts (`TransactionLayout.NumbersLe`), the layout context (`LayoutContext`) and the layout function (`LayoutContext.layout`), the theorems that the layout is a function of the change mode and the spend counts and that its numbers do not fall when the counts grow, the change of the numbers with one more spend in one value pool (`LayoutContext.logicalActions_layout_addOne` and the lemmas after it), the condition that no bundle with separate actions holds a payment (`LayoutContext.NoPaymentInSeparateActions`), and the layout of value pools in the second stage of closure and not active. |
+| `InputSelection/Limits.lean` | The properties of the size estimate (`LayoutContext.EstimateMonotone`, `LayoutContext.EstimateCoversSpends`, `LayoutContext.ValidEstimate`), the size estimate as the counts grow, the limits (`Limits`, `Limit`) and the order in which the wallet tests them (`Limit.order`), the test of one limit and of all limits (`Limits.Respects`, `Limits.WithinLimits`), the first limit that a layout breaks (`Limits.firstBreak?`), the breach of a limit as the spend counts grow (`Limits.not_respects_of_counts_le`), and the cap (`Limits.bundleCap`, `Limits.sizeCap`, `Limits.cap`) with the theorem that the cap bounds the spend count (`Limits.counts_le_cap`). |
 | `InputSelection/Examples/Amounts.lean` | Examples of `Zatoshis` at the boundary of the range. |
 | `InputSelection/Examples/ClosureStates.lean` | The closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and examples of the rule of each closure state. |
 | `InputSelection/Examples/RuleV2Cases.lean` | Examples of transactions for which rule V2 holds or does not hold. |
 | `InputSelection/Examples/RuleV1Cases.lean` | Results of rule V1 for one change output under each dust action, results for splits, and an example of rule V1 after rule V2. |
 | `InputSelection/Examples/AdmissibleCases.lean` | Candidates on both sides of rules V3, V0, V2 and V1, admissible and sufficient candidates, a context with change only in a value pool in the first stage of closure, and contexts that each break one guarantee. |
 | `InputSelection/Examples/BalanceCases.lean` | Calls of `balanceInMode` that return each error, calls in which two tests fail, the amounts that the errors carry at the boundary of the range, and results for one change output under each dust action, for a split and with a ZIP 233 amount. |
+| `InputSelection/Examples/LayoutCases.lean` | The styles of the bundles from NU5 until NU6.3 and from NU6.3, the layout of bundles of each style, the layout of a transaction that crosses value pools, the change of the logical actions with one more spend, payments in a bundle with separate actions, layouts that break one limit each and a layout within all limits, the first limit that a layout breaks, a split that breaks the Sapling limit, the caps with the default limits, the empty bundle of a value pool that is not active, and a partial size estimate after the formula of the wallet with its two properties. |
 
 ## Glossary
 
@@ -94,8 +101,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   transaction pays. The balance equation uses that fee. The layout is, for each shielded
   bundle, its spends and outputs, and for the transparent part, its inputs and outputs.
   The numbers of inputs and outputs alone do not fix the fee, because transparent inputs
-  of different sizes can have different fees. The model takes the fee as a given
-  natural number.
+  of different sizes can have different fees. In the model, the fee is a given natural
+  number.
 - **`Payouts.outflowExcept`.** For a value pool `x`, the value that leaves the
   transaction apart from the payments in `x`: the payments in the other value pools,
   plus everything else that leaves the transaction for the request, plus the fee.
@@ -154,7 +161,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   at most `maxSurplusToFee`, and the change output is worth zero. For a split, the
   wallet admits a surplus of at least the sum of the least values, and the transaction
   pays the fee. `RuleV1Admits` is the condition under which the wallet admits a surplus.
-  The function `ruleV1` computes with natural numbers. A caller that stores its result
+  `ruleV1` is a function over natural numbers. A caller that stores its result
   as amounts of type `Zatoshis` must check the range.
 - **Change threshold.** A value of a change mode (`changeThreshold`). For one change
   output, the change threshold is the policy dust threshold under `reject`, and zero
@@ -299,3 +306,100 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   `ChangeMode.applyRuleV1_toBalance` for a result of rule V1 for a change mode). The arguments include
   proofs that each of these values is at most `MAX_MONEY`. In `balanceInMode`, these
   proofs follow from the earlier tests.
+- **Real output.** An output of a bundle that is a payment or a change output in the value
+  pool of the bundle (`BundleLayout.realOutputs`).
+- **Dummy output.** An output of a bundle that is not a real output
+  (`BundleLayout.dummyOutputs`). A builder creates each dummy output with the value zero.
+- **Padding.** The dummy spends and the dummy outputs that a builder adds to a non-empty
+  bundle, so that the bundle has at least a minimum number of outputs or actions. The
+  default minimum of a builder is 2 (`defaultPaddingMinimum`), and every layout of the
+  model has the default padding. A builder adds no dummy output to a bundle with separate
+  spends and outputs in a value pool in the second stage of closure.
+- **Bundle style.** How a builder places the spends and the outputs of a bundle
+  (`BundleStyle`). A bundle with separate spends and outputs has spend descriptions and
+  output descriptions, as the Sapling bundle has. In an action bundle, each action holds
+  one spend and one output. A spend and an output can share an action in the Orchard
+  bundle before NU6.3 and in the Ironwood bundle. A spend and a real output never share
+  an action in the Orchard bundle from NU6.3. The layout context holds the style of each
+  value pool.
+- **Outputs enabled.** Whether a builder must build the bundle of a value pool with its
+  outputs enabled (`outputsEnabled`): `false` exactly for a value pool in the second stage
+  of closure. The wallet must pass this value as the flag `enableOutputs` to a builder of
+  action bundles that supports the flag. For an action bundle with no real output, the
+  numbers are the same with either value of the flag.
+- **Empty bundle.** A bundle with no spend and no real output. Each number of an empty
+  bundle is 0.
+- **Logical actions of a bundle.** The part of the bundle in the logical actions of the
+  ZIP 317 fee (`BundleLayout.logicalActions`). The number is the larger of the spends and
+  the outputs with padding (`BundleLayout.logicalActions_ofCounts`). For an action bundle
+  the outputs with padding are the actions. One more spend in a non-empty bundle adds at
+  most one logical action. The first spend of an empty bundle adds at most
+  `defaultPaddingMinimum` logical actions: exactly that for a bundle whose outputs a
+  builder pads and for an action bundle of either style, and one for a bundle with
+  separate spends and outputs in a value pool in the second stage of closure. The shielded logical actions of a
+  transaction are the sum over the value pools (`TransactionLayout.logicalActions`).
+- **ZIP 218 number.** The number that ZIP 218 bounds for a bundle
+  (`BundleLayout.zip218Count`). The number is the spends plus the outputs with padding for
+  a bundle with separate spends and outputs, and the number of actions for an action
+  bundle.
+- **Layout.** For each shielded bundle of a transaction: the spends, the real outputs, the
+  dummy outputs, the logical actions and the ZIP 218 number (`BundleLayout`,
+  `TransactionLayout`). The layout of a transaction is the value of
+  `LayoutContext.layout` for the layout context, the context of the rules, the change mode
+  and the spend counts. The field `TransactionLayout.shielded` holds the layout of the
+  shielded bundle of each value pool. The
+  real outputs in a value pool are the payments there, and the change outputs of the
+  change mode when its change goes to that value pool.
+- **Layout context.** The values that the wallet uses to compute the layout and its size
+  estimate (`LayoutContext`): the style of each bundle, the number of bytes for each
+  spend of each value pool, and the size estimate.
+- **Size estimate.** An upper bound in bytes on the serialized size of a transaction, as
+  a function of its layout. In the model, the size estimate is a given function of the
+  layout (`LayoutContext.sizeEstimate`). The theorems have three separate properties as
+  hypotheses. First, the estimate does not fall when the spends or the real outputs of a
+  bundle grow (`LayoutContext.EstimateMonotone`). Second, the estimate covers the spends:
+  it is at least the spends of each value pool times the number of bytes for each spend
+  of that value pool (`LayoutContext.EstimateCoversSpends`). Third, that number of bytes
+  is positive (`LayoutContext.ValidEstimate.spendSize_pos`). The theorem about the cap has
+  the second and the third property as hypotheses. The theorems about a larger vector of
+  spend counts have the first. The second property alone holds with 0 bytes for each
+  spend, which makes every cap 0, so positivity is a separate property.
+- **Limits.** Three kinds of bound on the layout of a transaction (`Limits`, `Limit`): for
+  each value pool, a limit on the ZIP 218 number of its bundle; a limit on the sum of the
+  ZIP 218 numbers, the global budget of ZIP 218; and a bound on the size estimate. A value
+  of `Limits` holds the effective values. For each limit, the effective value is the
+  lesser of the configured value and the value under the consensus rules at the target
+  height, and the configured value where the consensus rules have no such limit at the
+  target height. The model contains no computation of that minimum. A layout is within the limits
+  when it respects each of them (`Limits.WithinLimits`), and breaks a limit when it does
+  not respect that limit (`Limits.Respects`). The wallet tests the limits in the order of
+  `Limit.order`: the bundle of each value pool in the pool order, then the sum, then the
+  size bound. The wallet reports the first limit that the layout breaks
+  (`Limits.firstBreak?`).
+- **No payment in a bundle with separate actions.** No value pool whose bundle has
+  separate actions holds a payment (`LayoutContext.NoPaymentInSeparateActions`). When
+  cross-address transfers are disabled, the builder of `orchard` refuses every plain
+  output, also an output to the address of a spent note, and adds change through a
+  separate path. The wallet sends a payment for such a value pool to another value
+  pool. Under this condition every real output of such a
+  bundle is a change output.
+- **Cap.** For a value pool, the lesser of two numbers (`Limits.cap`). The first is the
+  limit on the bundle of the value pool, minus 2 when a builder pads the outputs of that
+  bundle, and 0 when that difference is negative (`Limits.bundleCap`). The second is the
+  size bound divided by the number of bytes for each spend of the value pool, rounded
+  down (`Limits.sizeCap`). The spend count of the value pool in every layout within the
+  limits is at most the cap (`Limits.counts_le_cap`).
+- **The layout is a function of the change mode and the spend counts.** The numbers with
+  a limit, among them the size estimate, are functions of the layout context, the context
+  of the rules, the change mode and the spend counts. `LayoutContext.layout` is a function of these four values. A transaction
+  has exactly the change outputs of its change mode (`LayoutContext.layout_realOutputs`),
+  and the layout depends on the context of the rules only through the closure states and
+  the number of payments in each value pool (`LayoutContext.layout_congr`).
+- **The numbers do not fall when the counts grow.** In a fixed change mode, each number
+  with a limit, and the logical actions, do not fall when a spend count grows. For fixed
+  spend counts and a fixed value pool of the change, the same numbers do not fall when the
+  number of change outputs grows
+  (`LayoutContext.layout_numbersLe`, `LayoutContext.sizeEstimate_layout_le`). The dummy
+  outputs alone can fall when a real output is added. The consequence: in a fixed change
+  mode, if spend counts break a limit, then all spend counts at least as large in each
+  value pool break that limit too (`Limits.not_respects_of_counts_le`).

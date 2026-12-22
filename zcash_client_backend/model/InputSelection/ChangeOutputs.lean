@@ -153,6 +153,37 @@ theorem changeCount_toShieldedChange (outputs : ChangeOutputs) (x : Pool) :
     changeCount (some (outputs.toShieldedChange x)) = outputs.count :=
   rfl
 
+/-- With the change outputs `outputs` in the value pool `y`, the number of outputs in the
+value pool `x` is `po.paymentCount x`, plus `outputs.count` when `y = x`. -/
+theorem outputCountIn_toShieldedChange (po : Payouts) (outputs : ChangeOutputs)
+    (y x : Pool) :
+    po.outputCountIn (some (outputs.toShieldedChange y)) x =
+      po.paymentCount x + if y = x then outputs.count else 0 := by
+  by_cases h : y = x
+  · subst h
+    rw [Payouts.outputCountIn_self (changePool_toShieldedChange outputs y), ite_eq_left rfl,
+      changeCount_toShieldedChange]
+  · have hne : changePool (some (outputs.toShieldedChange y)) ≠ some x := by
+      rw [changePool_toShieldedChange]
+      intro hyx
+      exact h (Option.some.inj hyx)
+    rw [Payouts.outputCountIn_of_ne hne, ite_eq_right h]
+    rfl
+
+/-- In each value pool, the number of outputs does not fall when the number of change
+outputs grows. If `a.count ≤ b.count`, then the number of outputs in `x` with the change
+outputs `a` in `y` is at most the number with the change outputs `b` in `y`. -/
+theorem outputCountIn_toShieldedChange_le (po : Payouts) {a b : ChangeOutputs}
+    (hab : a.count ≤ b.count) (y x : Pool) :
+    po.outputCountIn (some (a.toShieldedChange y)) x ≤
+      po.outputCountIn (some (b.toShieldedChange y)) x := by
+  rw [outputCountIn_toShieldedChange, outputCountIn_toShieldedChange]
+  by_cases h : y = x
+  · rw [ite_eq_left h, ite_eq_left h]
+    omega
+  · rw [ite_eq_right h, ite_eq_right h]
+    omega
+
 end ChangeOutputs
 
 /-! ## The division of an amount among the outputs of a split -/

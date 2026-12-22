@@ -44,7 +44,7 @@ the outputs in equal parts, or adds all of the rest to the first output
 
 ## Natural numbers and amounts
 
-The function `ruleV1` computes with natural numbers. The fee that the transaction pays
+`ruleV1` is a function over natural numbers. The fee that the transaction pays
 and the values of the change outputs can exceed `MAX_MONEY` when `fee + surplus` exceeds
 `MAX_MONEY`. A caller that stores these values as amounts of type `Zatoshis` must check
 the range. The range lemmas `ruleV1_feePaid_le_maxMoney` and

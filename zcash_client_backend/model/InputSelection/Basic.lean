@@ -144,11 +144,59 @@ theorem le_sumPools (f : Pool → Nat) (x : Pool) : f x ≤ sumPools f := by
   rw [sumPools_eq_add_sumExcept f x]
   omega
 
+/-- If `f x ≤ g x` for every value pool `x`, then the sum of `f` over all value pools is at
+most the sum of `g` over all value pools. -/
+theorem sumPools_le_sumPools {f g : Pool → Nat} (h : ∀ x, f x ≤ g x) :
+    sumPools f ≤ sumPools g := by
+  have hs := h Pool.sapling
+  have ho := h Pool.orchard
+  have hi := h Pool.ironwood
+  simp only [sumPools, Pool.all, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]
+  omega
+
+/-- If `f y = g y` for every value pool `y` other than `x`, then the sum of `f` over the
+value pools other than `x` equals the sum of `g` over those value pools. -/
+theorem sumExcept_congr {f g : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → f y = g y) :
+    sumExcept f x = sumExcept g x := by
+  unfold sumExcept
+  have hfun : (fun p => if p = x then 0 else f p) = (fun p => if p = x then 0 else g p) := by
+    funext p
+    by_cases hp : p = x
+    · rw [ite_eq_left hp, ite_eq_left hp]
+    · rw [ite_eq_right hp, ite_eq_right hp, h p hp]
+  rw [hfun]
+
 /-! ## Spend counts and input totals -/
 
 /-- The spend counts of a set of notes: for each value pool, the number of notes of the
 set in that value pool. -/
 abbrev SpendCounts := Pool → Nat
+
+namespace SpendCounts
+
+/-- The spend counts with one more spend in one value pool. The argument `counts` is the
+spend counts, and `x` is the value pool. The result is `counts x + 1` at `x`, and
+`counts y` at every other value pool `y`. -/
+def addOne (counts : SpendCounts) (x : Pool) : SpendCounts :=
+  fun y => if y = x then counts y + 1 else counts y
+
+/-- `counts.addOne x` has `counts x + 1` spends in the value pool `x`. -/
+@[simp]
+theorem addOne_self (counts : SpendCounts) (x : Pool) : counts.addOne x x = counts x + 1 := by
+  simp [addOne]
+
+/-- `counts.addOne x` has `counts y` spends in every value pool `y` other than `x`. -/
+theorem addOne_of_ne {y x : Pool} (h : y ≠ x) (counts : SpendCounts) :
+    counts.addOne x y = counts y := by
+  simp [addOne, h]
+
+/-- Each spend count of `counts` is at most the spend count of `counts.addOne x` in the
+same value pool. -/
+theorem le_addOne (counts : SpendCounts) (x y : Pool) : counts y ≤ counts.addOne x y := by
+  unfold addOne
+  split <;> omega
+
+end SpendCounts
 
 /-- The input totals of a set of notes: for each value pool, the total value in zatoshis
 of the notes of the set in that value pool. -/
