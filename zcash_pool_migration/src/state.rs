@@ -1292,6 +1292,9 @@ impl MigrationState {
     ///
     /// The signatures themselves are not checked: a PCZT of the right transaction is accepted even if
     /// some of its spends have no signature or an invalid one.
+    ///
+    /// The check that `signed_pczt` is a PCZT of the transaction as it was last built requires the
+    /// `orchard` feature. Without it, any bytes are accepted for a transaction awaiting a signature.
     #[cfg_attr(
         feature = "orchard",
         doc = "",
