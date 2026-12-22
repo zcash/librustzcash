@@ -7,6 +7,9 @@ This module holds the theorems about the evaluation `SearchContext.evaluate` of 
 attempt, over the change modes `sc.changeModes a.kind a.sources` that the change strategy lists for
 the attempt. The theorems about the record of an evaluation are in the module `EvaluationRecord`.
 
+* A call of the balance function that returns a balance: the value is conserved, and rule V2
+  holds for the change (`SearchContext.conservation_of_balanceCall`,
+  `SearchContext.ruleV2_of_balanceCall`).
 * A passing evaluation (`SearchContext.evaluate_passes` and the theorems after it). The change mode
   is in the list, passes the limit test, and the candidate is admissible in it. The balance is the
   result of `balanceInModeUnder` for the inputs of the candidate, so the value is conserved and rule
@@ -32,6 +35,34 @@ namespace InputSelection
 namespace SearchContext
 
 variable {sc : SearchContext} {a : Attempt} {c : Candidate} {m : ChangeMode}
+
+/-! ## A call that returns a balance -/
+
+/-- Conservation for a call that returns a balance. If the call of the balance function for the
+candidate `c` in the change mode `m`, in the rule context of the attempt `a`, returns `b`, then the
+input totals of `c` sum to the payouts with the ZIP 233 amount, plus the fee of `b`, plus the sum of
+the values of the change outputs of `b`. -/
+theorem conservation_of_balanceCall {b : TransactionBalance} (hb : sc.balanceCall a c m = .ok b) :
+    sumPools c.totals =
+      sc.payouts.total + b.feePaid.val + (b.changeValues.map Zatoshis.val).sum := by
+  obtain ⟨inputs, hcand, _, hbal⟩ :=
+    Candidate.exists_balanceInMode_of_balanceCall_eq_ok (sc.ruleContext_hasModeFee a.kind) hb
+  have hcons := balanceInMode_ok_conservation hbal
+  rw [hcand] at hcons
+  exact hcons
+
+/-- Rule V2 for a call that returns a balance. If the call of the balance function for the
+candidate `c` in the change mode `m`, in the rule context of the attempt `a`, returns `b`, then rule
+V2 holds for the spend counts and the input totals of `c`, the change destination of `m`, and the
+sum of the values of the change outputs of `b`. -/
+theorem ruleV2_of_balanceCall {b : TransactionBalance} (hb : sc.balanceCall a c m = .ok b) :
+    RuleV2 sc.closures c.counts c.totals sc.payouts m.destination
+      (b.changeValues.map Zatoshis.val).sum := by
+  obtain ⟨inputs, hcand, _, hbal⟩ :=
+    Candidate.exists_balanceInMode_of_balanceCall_eq_ok (sc.ruleContext_hasModeFee a.kind) hb
+  have hv2 := balanceInMode_ok_ruleV2 hbal
+  rw [hcand] at hv2
+  exact hv2
 
 /-! ## A passing evaluation -/
 
@@ -101,10 +132,8 @@ theorem evaluate_passes_conservation {record : Option DustRecord} {b : Transacti
     (h : (sc.evaluate a c record).outcome = .passes m b) :
     sumPools c.totals =
       sc.payouts.total + b.feePaid.val + (b.changeValues.map Zatoshis.val).sum := by
-  obtain ⟨inputs, _, hcand, hbal⟩ := evaluate_passes_balance h
-  have hcons := balanceInMode_ok_conservation hbal
-  rw [hcand] at hcons
-  exact hcons
+  obtain ⟨_, _, _, _, _, hb, _⟩ := evaluate_passes h
+  exact conservation_of_balanceCall hb
 
 /-- The closure rules for the change of a passing evaluation. Rule V2 holds for the transaction of
 the candidate whose change outputs together are worth the sum of the change values of the
@@ -113,10 +142,8 @@ theorem evaluate_passes_ruleV2 {record : Option DustRecord} {b : TransactionBala
     (h : (sc.evaluate a c record).outcome = .passes m b) :
     RuleV2 sc.closures c.counts c.totals sc.payouts m.destination
       (b.changeValues.map Zatoshis.val).sum := by
-  obtain ⟨inputs, _, hcand, hbal⟩ := evaluate_passes_balance h
-  have hv2 := balanceInMode_ok_ruleV2 hbal
-  rw [hcand] at hv2
-  exact hv2
+  obtain ⟨_, _, _, _, _, hb, _⟩ := evaluate_passes h
+  exact ruleV2_of_balanceCall hb
 
 /-- The first change mode. The change mode of a passing evaluation is the first change mode of the
 list in which the candidate is within the limits and admissible: the list is `pre ++ m :: post`,

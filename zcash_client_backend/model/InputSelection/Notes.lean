@@ -32,7 +32,9 @@ source value pools are those of the attempt (`Selection.sources_candidate_eq_of_
 The candidate of a list of notes with one more note at the end of the list of one value
 pool is the candidate with one more note in that value pool
 (`Candidate.addsNote_ofNotes_update_append`). The same holds for the first `k + 1` notes
-of a list against its first `k` notes (`Candidate.addsNote_ofNotes_update_take_succ`).
+of a list against its first `k` notes (`Candidate.addsNote_ofNotes_update_take_succ`). When every
+note is worth more than 0, the spend counts and the input totals of the candidate of a list of
+notes for each value pool agree (`Candidate.countsAgree_ofNotes`).
 
 The module holds these theorems about the candidate of a selection: its spend counts and
 its input totals agree (`Selection.countsAgree_candidate`); each spend count is at most the
@@ -251,6 +253,14 @@ theorem Candidate.addsNote_ofNotes_update_take_succ (notes : Pool → List Note)
   rw [List.take_succ_eq_append_getElem hk]
   exact Candidate.addsNote_ofNotes_update_append notes x (l.take k) l[k]
 
+/-- Let every note of `notes x` be worth more than 0, for every value pool `x`. Then the spend
+counts and the input totals of `Candidate.ofNotes notes` agree. -/
+theorem Candidate.countsAgree_ofNotes {notes : Pool → List Note}
+    (hpos : ∀ x, ∀ note ∈ notes x, 0 < note.value) : (Candidate.ofNotes notes).CountsAgree := by
+  intro x
+  show (notes x).length = 0 ↔ Note.valueSum (notes x) = 0
+  rw [List.length_eq_zero_iff, Note.valueSum, ListSum.sum_map_eq_zero_iff (hpos x)]
+
 /-! ## Selections -/
 
 /-- A selection of eligible notes. The argument `e` is the eligible notes. A selection holds,
@@ -297,12 +307,8 @@ theorem candidate_eq_of_mem_iff {s s' : Selection e}
       (s'.distinctPositions x).nodup).mpr (h x)
 
 /-- The spend counts and the input totals of the candidate of a selection agree. -/
-theorem countsAgree_candidate (s : Selection e) : s.candidate.CountsAgree := by
-  intro x
-  have hpos : ∀ note ∈ s.notes x, 0 < note.value :=
-    fun note h => EligibleNotes.value_pos (s.mem_eligible x note h)
-  show (s.notes x).length = 0 ↔ Note.valueSum (s.notes x) = 0
-  rw [List.length_eq_zero_iff, Note.valueSum, ListSum.sum_map_eq_zero_iff hpos]
+theorem countsAgree_candidate (s : Selection e) : s.candidate.CountsAgree :=
+  Candidate.countsAgree_ofNotes fun x _ h => EligibleNotes.value_pos (s.mem_eligible x _ h)
 
 /-- Each spend count of the candidate of a selection is at most the number of eligible
 notes of the value pool. -/

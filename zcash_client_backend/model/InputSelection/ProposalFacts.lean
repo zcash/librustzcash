@@ -9,9 +9,10 @@ This module holds the facts of a sound proposal (`SearchContext.ProposalSound` o
 * A sound proposal from a call of the balance function that returns a balance
   (`SearchContext.ProposalSound.of_balanceCall`).
 * The facts that follow from the balance: rule V1 for the mode fee and the surplus returns the
-  change values and the fee of the balance (`SearchContext.ProposalSound.ruleV1`); each change
-  output of a change mode with two or more change outputs is worth at least its least value
-  (`SearchContext.ProposalSound.leastValues`); and the facts of the fee (`SearchContext.FeeFacts`,
+  change values and the fee of the balance (`SearchContext.applyRuleV1_of_balanceCall`,
+  `SearchContext.ProposalSound.ruleV1`); each change output of a change mode with two or more
+  change outputs is worth at least its least value (`SearchContext.ProposalSound.leastValues`); and
+  the facts of the fee (`SearchContext.FeeFacts`, `SearchContext.feeFacts_of_balanceCall`,
   `SearchContext.ProposalSound.fee`). The fee of the balance is at least the mode fee. The excess
   of the fee over the mode fee is at most `maxSurplusToFee`, and it is positive exactly under the
   conditions of rule V1 for the dust action `addDustToFee`.
@@ -41,22 +42,32 @@ theorem ProposalSound.of_balanceCall {modes : List ChangeMode} {notes : Pool →
     (hsrc : (Candidate.ofNotes notes).sources = a.sources) (hmem : m ∈ modes)
     (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes) m)
     (hb : sc.balanceCall a (Candidate.ofNotes notes) m = .ok b) :
-    sc.ProposalSound v a modes notes m b := by
-  obtain ⟨inputs, hcand, _, hbal⟩ :=
+    sc.ProposalSound v a modes notes m b :=
+  { selection := hsel
+    sources := hsrc
+    listed := hmem
+    limitTest := hlim
+    admissible :=
+      (Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee a.kind) _ m).mp ⟨b, hb⟩
+    balance := hb
+    conservation := conservation_of_balanceCall hb
+    ruleV2 := ruleV2_of_balanceCall hb }
+
+/-- Rule V1 for a call that returns a balance. If the call of the balance function for the candidate
+`c` in the change mode `m`, in the rule context of the attempt `a`, returns `b`, then rule V1 for
+the mode fee and the surplus of `c` in `m`, in that rule context, returns the change values and the
+fee of `b`. -/
+theorem applyRuleV1_of_balanceCall {c : Candidate} {m : ChangeMode} {b : TransactionBalance}
+    (hb : sc.balanceCall a c m = .ok b) :
+    m.applyRuleV1 sc.settings ((sc.attemptContext a).modeFee m c.counts)
+        ((sc.attemptContext a).surplus c m) =
+      some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } := by
+  obtain ⟨inputs, hcand, hagree, hbal⟩ :=
     Candidate.exists_balanceInMode_of_balanceCall_eq_ok (sc.ruleContext_hasModeFee a.kind) hb
-  have hcons := balanceInMode_ok_conservation hbal
-  have hv2 := balanceInMode_ok_ruleV2 hbal
-  rw [hcand] at hcons hv2
-  exact
-    { selection := hsel
-      sources := hsrc
-      listed := hmem
-      limitTest := hlim
-      admissible :=
-        (Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee a.kind) _ m).mp ⟨b, hb⟩
-      balance := hb
-      conservation := hcons
-      ruleV2 := hv2 }
+  have hcounts : inputs.counts = c.counts := congrArg Candidate.counts hcand
+  have hv1 := balanceInMode_ok_applyRuleV1 hagree hbal
+  rw [hcounts, hcand] at hv1
+  exact hv1
 
 /-- Rule V1 for a sound proposal. If `sc.ProposalSound v a modes notes m b` holds, then rule V1 for
 the mode fee and the surplus of the candidate `Candidate.ofNotes notes` in `m`, in the rule context
@@ -66,14 +77,8 @@ theorem ProposalSound.ruleV1 {modes : List ChangeMode} {notes : Pool → List No
     m.applyRuleV1 sc.settings
         ((sc.attemptContext a).modeFee m (Candidate.ofNotes notes).counts)
         ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m) =
-      some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } := by
-  obtain ⟨inputs, hcand, hagree, hbal⟩ :=
-    Candidate.exists_balanceInMode_of_balanceCall_eq_ok (sc.ruleContext_hasModeFee a.kind)
-      hs.balance
-  have hcounts : inputs.counts = (Candidate.ofNotes notes).counts := congrArg Candidate.counts hcand
-  have hv1 := balanceInMode_ok_applyRuleV1 hagree hbal
-  rw [hcounts, hcand] at hv1
-  exact hv1
+      some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } :=
+  applyRuleV1_of_balanceCall hs.balance
 
 /-- The least values of a sound proposal. If `sc.ProposalSound v a modes notes m b` holds and `m`
 has the split `s`, then each change value of `b` is at least the least value of `s` at the same
@@ -133,24 +138,30 @@ structure FeeFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m : Chang
       (sc.attemptContext a).surplus c m < sc.settings.dustPolicy.dustThreshold ∧
       (sc.attemptContext a).surplus c m ≤ sc.settings.maxSurplusToFee)
 
-/-- The fee of a sound proposal. If `sc.ProposalSound v a modes notes m b` holds, then the facts of
-the fee `sc.FeeFacts a (Candidate.ofNotes notes) m b` hold. -/
-theorem ProposalSound.fee {modes : List ChangeMode} {notes : Pool → List Note} {m : ChangeMode}
-    {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b) :
-    sc.FeeFacts a (Candidate.ofNotes notes) m b := by
-  have hv1 := hs.ruleV1
+/-- The fee of a call that returns a balance. If the call of the balance function for the candidate
+`c` in the change mode `m`, in the rule context of the attempt `a`, returns `b`, then the facts of
+the fee `sc.FeeFacts a c m b` hold. -/
+theorem feeFacts_of_balanceCall {c : Candidate} {m : ChangeMode} {b : TransactionBalance}
+    (hb : sc.balanceCall a c m = .ok b) : sc.FeeFacts a c m b := by
+  have hv1 := applyRuleV1_of_balanceCall hb
   rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq] at hv1
   have hsum : (b.changeValues.map Zatoshis.val).sum + b.feePaid.val =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts +
-        (sc.attemptContext a).surplus (Candidate.ofNotes notes) m :=
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts +
+        (sc.attemptContext a).surplus c m :=
     ChangeMode.applyRuleV1_sum_add_feePaid hv1
-  have hle : (b.changeValues.map Zatoshis.val).sum ≤
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes) m :=
+  have hle : (b.changeValues.map Zatoshis.val).sum ≤ (sc.attemptContext a).surplus c m :=
     ChangeMode.applyRuleV1_sum_changeValues_le hv1
   exact
     { modeFee_le := by omega
       excess_le := ChangeMode.applyRuleV1_feePaid_sub_fee_le hv1
       modeFee_lt_iff := ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1 }
+
+/-- The fee of a sound proposal. If `sc.ProposalSound v a modes notes m b` holds, then the facts of
+the fee `sc.FeeFacts a (Candidate.ofNotes notes) m b` hold. -/
+theorem ProposalSound.fee {modes : List ChangeMode} {notes : Pool → List Note} {m : ChangeMode}
+    {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b) :
+    sc.FeeFacts a (Candidate.ofNotes notes) m b :=
+  feeFacts_of_balanceCall hs.balance
 
 end SearchContext
 

@@ -10,8 +10,10 @@ the division in equal parts, the fixed fee 10,000, the default limits, and one c
 Ironwood for every attempt. It has the guarantees. The fixed contexts of this module change some of
 its values or of the values of `evalSearch` of the module `Fixtures`, and each has the guarantees
 (`maxNoteSearch_guarantees`, `limitTwoSearch_guarantees`, `orderSearch_guarantees`,
-`closedOrchardSearch_guarantees`, `closedSourcesSearch_guarantees`). `decide` evaluates the function
-for a request, the evaluation of a candidate and the choice of the change mode on these values.
+`closedOrchardSearch_guarantees`). The full request with a split in another value pool uses the
+fixed context `closedSourcesSearch` of the module `Fixtures`, which has the guarantees too. `decide`
+evaluates the function for a request, the evaluation of a candidate and the choice of the change
+mode on these values.
 
 The examples of the module:
 
@@ -53,23 +55,10 @@ namespace InputSelection.Examples.ProposalCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
-    ironwoodAttempt evalSearch fromNU8 rejectSettings partialContext_validEstimate stylesFromNU6_3)
+    ironwoodAttempt evalSearch partialContext_validEstimate stylesFromNU6_3 splitOutputs splitOf
+    closedSourcesSearch seventyThirtyLists saplingOrchardAttempt orchardSplitEleven)
 
 /-! ## Change modes with splits -/
-
-/-- The change outputs of a split with the least values `l`. The argument `h` is a proof that `l`
-has at least two elements and that each element of `l` is at least every later element, which
-`decide` supplies for a literal list. -/
-def splitOutputs (l : List Nat)
-    (h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) := by decide) : ChangeOutputs :=
-  .split { leastValues := l, two_le_length := h.1, largestFirst := h.2 }
-
-/-- Two or more change outputs in the value pool `x` with the least values `l`. The argument `h` is
-a proof that `l` has at least two elements and that each element of `l` is at least every later
-element, which `decide` supplies for a literal list. -/
-def splitOf (x : Pool) (l : List Nat)
-    (h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) := by decide) : ChangeMode :=
-  .shielded x (splitOutputs l h)
 
 /-- Two change outputs in Sapling with the least values 20,000 and 20,000. -/
 def saplingSplit : ChangeMode := splitOf .sapling [20_000, 20_000]
@@ -365,48 +354,9 @@ example :
 
 /-! ## A full request with a split in another value pool of the change -/
 
-/-- The fixed context `requestSearch` of the module `Fixtures`, with the closure states from NU8
-(Sapling and Orchard in the first stage of closure, Ironwood open), the dust action `reject` with
-the policy dust threshold 11,000, an account that can receive change in Sapling and Orchard only,
-and the standard ZIP 317 rule with the marginal fee 5,000. For every attempt, the change strategy
-lists one change output in Orchard when Orchard is a source value pool, and then one change output
-in Sapling when Sapling is a source value pool. The layout context `nu8Layout` of `requestSearch`
-has the default padding, and the limits are the default limits. -/
-def closedSourcesSearch : SearchContext :=
-  { requestSearch with
-    closures := fromNU8
-    settings := { rejectSettings with
-      dustPolicy := { action := .reject, dustThreshold := 11_000 } }
-    canReceiveChange := PoolSet.ofBools true true false
-    feeRule := .standard 5_000
-    changeModes := fun _ U =>
-      (if U .orchard then [orchardOne] else []) ++ (if U .sapling then [saplingOne] else []) }
-
-/-- The fixed context `closedSourcesSearch` has the guarantees, by `decide`. -/
-theorem closedSourcesSearch_guarantees : closedSourcesSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
-
-/-- One unlocked Sapling note of 70,000 and one unlocked Orchard note of 30,000. -/
-def seventyThirtyLists : SearchLists :=
-  unlockedLists (notesOf [note 70_000 0] [note 30_000 0] [])
-    (notesOf [note 70_000 0] [note 30_000 0] [])
-
-/-- The attempt of the kind `general` with the source value pools Sapling and Orchard and the
-unlocked lock class alone. -/
-def saplingOrchardAttempt : Attempt :=
-  { sources := PoolSet.ofBools true true false
-    locks := { preferred := .unlocked, both := false }
-    kind := .general }
-
 /-- The candidate of the Sapling note of 70,000 and the Orchard note of 30,000. -/
 def seventyThirtyCandidate : Candidate :=
   Candidate.ofNotes (notesOf [note 70_000 0] [note 30_000 0] [])
-
-/-- Two change outputs in Orchard with the least values 11,000 and 11,000. -/
-def orchardSplitEleven : ChangeMode := splitOf .orchard [11_000, 11_000]
 
 /-- A full request whose unswept proposal has its change in another value pool than its result. In
 the attempt in Sapling alone, one change output in Sapling has four logical actions and the fee

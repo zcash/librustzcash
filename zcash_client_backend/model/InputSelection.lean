@@ -76,6 +76,7 @@ import InputSelection.AttemptsSearch
 import InputSelection.SearchRecord
 import InputSelection.Request
 import InputSelection.RequestSound
+import InputSelection.RequestErrors
 import InputSelection.RequestComplete
 import InputSelection.ReportPairs
 import InputSelection.ReportCalls
