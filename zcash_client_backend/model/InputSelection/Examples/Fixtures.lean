@@ -2,6 +2,7 @@ import InputSelection.ModeFee
 import InputSelection.Balance
 import InputSelection.Limits
 import InputSelection.Notes
+import InputSelection.Attempts
 
 /-!
 # Values that several example modules use
@@ -10,8 +11,10 @@ The closure states under the consensus rules; payouts, settings of rule V1 and s
 value pools; change modes; candidates; contexts of the rules with the closure states from
 NU8; the styles of the bundles from NU5 until NU6.3 and from NU6.3, a partial size estimate
 after the formula of the wallet, its two properties, and a layout context with it; the default
-limits; amounts of type `Zatoshis`; inputs of `balanceInMode`; and notes. A change to one of
-these values changes the examples of every module that uses it. The root module
+limits; amounts of type `Zatoshis`; inputs of `balanceInMode`; notes; a ZIP 317 rule with the
+marginal fee `MAX_MONEY / 3`; a fixed context of a search with the closure states from NU6.3, and
+an attempt with the source value pool Ironwood; and note lists with an empty remainder. A change to
+one of these values changes the examples of every module that uses it. The root module
 `InputSelection` and the model modules import no example module. `lake build` checks every
 example module.
 -/
@@ -319,5 +322,44 @@ def oneNoteInputs (x : Pool) (v : Zatoshis) : BalanceInputs :=
 
 /-- The note worth `value` zatoshis at the position `position`. -/
 def note (value position : Nat) : Note := { value := value, position := position }
+
+/-! ## A fee rule with a large marginal fee -/
+
+/-- A ZIP 317 rule with the marginal fee `MAX_MONEY / 3`, which is 700,000,000,000,000, and 2 grace
+actions. -/
+def thirdRule : FeeRule := .zip317 (MAX_MONEY / 3) 2
+
+/-! ## A fixed context of a search, an attempt and note lists -/
+
+/-- The fixed context with the closure states from NU6.3, one payment of 40,000 in Ironwood, the
+settings `rejectSettings`, every value pool usable and permitted, the account able to receive change
+in every value pool, the policy `preferUnlocked`, the note selection `accumulate`, the layout
+context `nu8Layout`, the standard ZIP 317 rule with the marginal fee 5,000, the default limits, and
+a change strategy that lists one change output in Sapling and then one change output in Ironwood
+for every attempt. -/
+def evalSearch : SearchContext :=
+  { closures := fromNU6_3
+    payouts := ironwoodPayment
+    settings := rejectSettings
+    usable := allPools
+    canReceiveChange := allPools
+    permitted := allPools
+    policy := .preferUnlocked
+    noteSelection := .accumulate
+    layout := nu8Layout
+    feeRule := .standard 5_000
+    limits := defaultLimits
+    changeModes := fun _ _ => [saplingOne, ironwoodOne] }
+
+/-- The attempt of the kind `general` with the only source value pool Ironwood and the unlocked
+lock class alone. -/
+def ironwoodAttempt : Attempt :=
+  { sources := PoolSet.single .ironwood
+    locks := { preferred := .unlocked, both := false }
+    kind := .general }
+
+/-- A note list with the notes `notes` and an empty remainder. -/
+def listWith (notes : List Note) : NoteList :=
+  { notes := notes, remainder := { count := 0, totalValue := some (zat 0) } }
 
 end InputSelection.Examples.Fixtures

@@ -37,7 +37,7 @@ open InputSelection
 open InputSelection.LeastCount (KeptUpward least probes)
 open InputSelection.Examples.Fixtures
   (nu8Context orchardChangeContext fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
-    partialContext_validEstimate ironwoodOne orchardOne countsOf note)
+    partialContext_validEstimate ironwoodOne orchardOne countsOf note thirdRule)
 
 /-! ## The binary search on small ranges -/
 
@@ -402,10 +402,6 @@ example (a : Nat) :
     (by decide) (by decide) a
 
 /-! ## A checked mode fee that is absent -/
-
-/-- A ZIP 317 rule with the marginal fee `MAX_MONEY / 3`, which is 700,000,000,000,000, and 2
-grace actions. -/
-def thirdRule : FeeRule := .zip317 (MAX_MONEY / 3) 2
 
 /-- Eligible notes over the floor of `thirdRule`, of an attempt with the source value pools
 Sapling and Ironwood: one note worth `MAX_MONEY / 3 + 1` in each, at the position 0. The

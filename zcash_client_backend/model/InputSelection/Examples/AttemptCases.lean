@@ -51,8 +51,9 @@ def nu8Modes : AttemptKind → PoolSet → List ChangeMode
 
 /-- The fixed context with the closure states from NU8, one payment of 40,000 in Ironwood, every
 value pool usable and permitted, the account able to receive change in every value pool, the
-policy `preferUnlocked`, the layout context `nu8Layout`, the standard ZIP 317 rule with the
-marginal fee 1,000, the default limits, and the change modes `nu8Modes`. -/
+policy `preferUnlocked`, the note selection `accumulate`, the layout context `nu8Layout`, the
+standard ZIP 317 rule with the marginal fee 1,000, the default limits, and the change modes
+`nu8Modes`. -/
 def nu8Search : SearchContext :=
   { closures := fromNU8
     payouts := ironwoodPayment
@@ -61,6 +62,7 @@ def nu8Search : SearchContext :=
     canReceiveChange := allPools
     permitted := allPools
     policy := .preferUnlocked
+    noteSelection := .accumulate
     layout := nu8Layout
     feeRule := .standard 1_000
     limits := defaultLimits
@@ -94,9 +96,9 @@ def untilNU6_3Modes : AttemptKind → PoolSet → List ChangeMode := fun _ _ => 
 
 /-- The fixed context with the closure states from NU5 until NU6.3, one payment of 25,000 in
 Sapling, Sapling and Orchard usable, every value pool permitted, the account able to receive
-change only in Orchard, the policy `preferUnlocked`, the styles of the bundles from NU5 until
-NU6.3 with the partial size estimate, the standard ZIP 317 rule with the marginal fee 5,000, the
-default limits, and the change modes `untilNU6_3Modes`. -/
+change only in Orchard, the policy `preferUnlocked`, the note selection `accumulate`, the styles
+of the bundles from NU5 until NU6.3 with the partial size estimate, the standard ZIP 317 rule with
+the marginal fee 5,000, the default limits, and the change modes `untilNU6_3Modes`. -/
 def untilNU6_3Search : SearchContext :=
   { closures := fromNU5UntilNU6_3
     payouts := saplingPayment
@@ -105,6 +107,7 @@ def untilNU6_3Search : SearchContext :=
     canReceiveChange := onlyPool .orchard
     permitted := allPools
     policy := .preferUnlocked
+    noteSelection := .accumulate
     layout := partialContext stylesUntilNU6_3
     feeRule := .standard 5_000
     limits := defaultLimits

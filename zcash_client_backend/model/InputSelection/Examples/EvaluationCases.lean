@@ -5,10 +5,11 @@ import InputSelection.Examples.Fixtures
 /-!
 # Examples for the evaluation of a candidate and for the search with errors
 
-A fixed context with the closure states from NU6.3, one payment of 40,000 in Ironwood, the settings
-`rejectSettings` (the dust action `reject` and the policy dust threshold 5,000), and a change
-strategy that lists one change output in Sapling and then one change output in Ironwood for every
-attempt (`evalSearch`). Under the standard ZIP 317 rule with the marginal fee 5,000, a candidate
+The examples use the fixed context `evalSearch` and the attempt `ironwoodAttempt` of the module
+`Fixtures`. The fixed context has the closure states from NU6.3, one payment of 40,000 in Ironwood,
+the settings `rejectSettings` (the dust action `reject` and the policy dust threshold 5,000), and a
+change strategy that lists one change output in Sapling and then one change output in Ironwood for
+every attempt. Under the standard ZIP 317 rule with the marginal fee 5,000, a candidate
 with one Ironwood note has the mode fee 20,000 with the change in Sapling, and 10,000 with the
 change in Ironwood.
 
@@ -38,35 +39,10 @@ namespace InputSelection.Examples.EvaluationCases
 open InputSelection
 open InputSelection.LeastCount (leastErr probesErr least probes okTrue)
 open InputSelection.Examples.Fixtures
-  (fromNU6_3 ironwoodPayment rejectSettings allPools nu8Layout defaultLimits saplingOne
-    ironwoodOne orchardOne ironwoodCandidate ironwoodCounts note zat)
+  (nu8Layout defaultLimits saplingOne ironwoodOne orchardOne ironwoodCandidate ironwoodCounts note
+    zat evalSearch ironwoodAttempt listWith thirdRule)
 
-/-! ## A fixed context and an attempt -/
-
-/-- The fixed context with the closure states from NU6.3, one payment of 40,000 in Ironwood, the
-settings `rejectSettings`, every value pool usable and permitted, the account able to receive change
-in every value pool, the policy `preferUnlocked`, the layout context `nu8Layout`, the standard
-ZIP 317 rule with the marginal fee 5,000, the default limits, and a change strategy that lists one
-change output in Sapling and then one change output in Ironwood for every attempt. -/
-def evalSearch : SearchContext :=
-  { closures := fromNU6_3
-    payouts := ironwoodPayment
-    settings := rejectSettings
-    usable := allPools
-    canReceiveChange := allPools
-    permitted := allPools
-    policy := .preferUnlocked
-    layout := nu8Layout
-    feeRule := .standard 5_000
-    limits := defaultLimits
-    changeModes := fun _ _ => [saplingOne, ironwoodOne] }
-
-/-- The attempt of the kind `general` with the only source value pool Ironwood and the unlocked
-lock class alone. -/
-def ironwoodAttempt : Attempt :=
-  { sources := PoolSet.single .ironwood
-    locks := { preferred := .unlocked, both := false }
-    kind := .general }
+/-! ## The fixed context and the attempt -/
 
 /-- The fixed context `evalSearch` does not have the guarantees. Every payment is in Ironwood, the
 account can receive change in Ironwood, and the change strategy lists the change in Sapling for the
@@ -174,10 +150,6 @@ example :
   decide
 
 /-! ## An unavailable fee -/
-
-/-- A ZIP 317 rule with the marginal fee `MAX_MONEY / 3`, which is 700,000,000,000,000, and 2 grace
-actions. -/
-def thirdRule : FeeRule := .zip317 (MAX_MONEY / 3) 2
 
 /-- The fixed context `evalSearch` with the fee rule `thirdRule`. Like `evalSearch`, it does not
 have the guarantees `SearchContext.Guarantees`. -/
@@ -289,10 +261,6 @@ example :
   decide
 
 /-! ## The least count of a family from the note lists, with errors -/
-
-/-- A note list with the notes `notes` and an empty remainder. -/
-def listWith (notes : List Note) : NoteList :=
-  { notes := notes, remainder := { count := 0, totalValue := some (zat 0) } }
 
 /-- Note lists with three unlocked Ironwood notes, worth 20,000 at the position 0, 30,000 at the
 position 1 and 10,000 at the position 2, and no other note. The most-valuable list holds them most

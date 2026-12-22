@@ -3,12 +3,12 @@ import InputSelection.AgreeingLists
 /-!
 # The fixed context of a search and the rule context of an attempt
 
-This module defines the kind of an attempt (`AttemptKind`), the fixed context of a search
-(`SearchContext`), the context of rules V0 to V3 for the attempts of each kind
-(`SearchContext.ruleContext`), the cap of each value pool (`SearchContext.cap`), the value pools
-for which the wallet makes queries (`SearchContext.queried`), the parameters of the call of a
-search (`SearchContext.params`), and the facts about the fixed context that the wallet guarantees
-(`SearchContext.Guarantees`).
+This module defines the kind of an attempt (`AttemptKind`), the note selection of the spend policy
+of the caller (`NoteSelection`), the fixed context of a search (`SearchContext`), the context of
+rules V0 to V3 for the attempts of each kind (`SearchContext.ruleContext`), the cap of each value
+pool (`SearchContext.cap`), the value pools for which the wallet makes queries
+(`SearchContext.queried`), the parameters of the call of a search (`SearchContext.params`), and
+the facts about the fixed context that the wallet guarantees (`SearchContext.Guarantees`).
 
 A search is the work of the wallet for one request: one call to storage, and the attempts that
 the wallet makes with the note lists of that call. The fixed context holds the inputs of a search
@@ -46,13 +46,33 @@ inductive AttemptKind where
   | general
   deriving DecidableEq, Repr
 
+/-! ## The note selection of the spend policy -/
+
+/-- The note selection of the spend policy of the caller. The value `accumulate` is the value
+`Accumulate` of the type `NoteSelection` of `zcash_client_backend`. The value `preferFewest` has no
+counterpart in that type. The source value pools of an attempt are in the pool order, and the last
+of them is the last value pool. Under `accumulate`, the wallet generates two kinds of candidates in
+an attempt. It first generates the candidates whose notes in the last value pool are the first notes
+of its merged list by age. It then generates the candidates whose notes there are the first notes of
+its merged list by value. Under `preferFewest`, the wallet generates only the candidates of the
+second kind. -/
+inductive NoteSelection where
+  /-- Both kinds of candidates, the kind by age first. The value `Accumulate` of the type
+  `NoteSelection` of `zcash_client_backend`. -/
+  | accumulate
+  /-- Only the candidates of the kind by value. The type `NoteSelection` of `zcash_client_backend`
+  has no such value. -/
+  | preferFewest
+  deriving DecidableEq, Repr
+
 /-! ## The fixed context of a search -/
 
 /-- The fixed context of a search: the inputs of a search that the search does not change, for
 all its attempts. The structure holds the closure states, the payouts, the settings of rule V1,
 the usable value pools, the value pools in which the account can receive change, the value pools
-that the spend policy of the caller permits as sources, the policy for locked notes, the layout
-context, the fee rule, the limits, and the change modes that the change strategy lists. -/
+that the spend policy of the caller permits as sources, the policy for locked notes, the note
+selection of the spend policy, the layout context, the fee rule, the limits, and the change modes
+that the change strategy lists. -/
 structure SearchContext where
   /-- For each value pool, the closure state at the target height: the stricter of the state
   that the caller supplies and the state under the consensus rules. -/
@@ -74,6 +94,8 @@ structure SearchContext where
   permitted : PoolSet
   /-- The policy of the caller for locked notes. -/
   policy : LockedInputPolicy
+  /-- The note selection of the spend policy of the caller. -/
+  noteSelection : NoteSelection
   /-- The layout context. -/
   layout : LayoutContext
   /-- The fee rule of the change strategy. -/
