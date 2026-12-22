@@ -1,6 +1,7 @@
 import InputSelection.AttemptSteps
 import InputSelection.ListLeastCountErr
 import InputSelection.AttemptLowerBound
+import InputSelection.ListExcept
 
 /-!
 # The search within a family of an attempt with several source value pools

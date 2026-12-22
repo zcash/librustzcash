@@ -1,5 +1,5 @@
 import InputSelection.Mode
-import InputSelection.Lists
+import InputSelection.ListSum
 
 /-!
 # Notes, eligible notes, selections and the candidate of a selection

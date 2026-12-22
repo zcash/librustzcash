@@ -1,4 +1,4 @@
-import InputSelection.Lists
+import InputSelection.ListNat
 import InputSelection.Payouts
 
 /-!

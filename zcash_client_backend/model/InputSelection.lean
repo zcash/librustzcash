@@ -2,7 +2,10 @@ import InputSelection.Basic
 import InputSelection.Closure
 import InputSelection.Payouts
 import InputSelection.RuleV2
-import InputSelection.Lists
+import InputSelection.ListNat
+import InputSelection.ListSum
+import InputSelection.ListPrefix
+import InputSelection.ListExcept
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.ChangeThreshold
