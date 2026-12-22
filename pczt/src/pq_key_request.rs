@@ -515,7 +515,7 @@ mod tests {
     };
     use zcash_keys::keys::transparent::pq::PqKeyTree;
     use zcash_protocol::{
-        consensus::{BranchId, NetworkType},
+        consensus::{BlockHeight, BranchId, NetworkType, testing::arb_network_type},
         constants::{mainnet, testnet},
     };
     use zip32::{AccountId, fingerprint::SeedFingerprint};
@@ -532,8 +532,6 @@ mod tests {
         },
         transparent::PqKeyOrigin,
     };
-
-    use zcash_protocol::consensus::BlockHeight;
 
     /// The first hardened ZIP 32 child number. An account and a key index are below it.
     const HARDENED: u32 = 1 << 31;
@@ -788,11 +786,7 @@ mod tests {
     fn arb_supported_origin() -> impl Strategy<Value = PqKeyOrigin> {
         (
             any::<bool>(),
-            select(vec![
-                NetworkType::Main,
-                NetworkType::Test,
-                NetworkType::Regtest,
-            ]),
+            arb_network_type(),
             0..HARDENED,
             0..HARDENED,
             select(vec![KeyMode::Regular, KeyMode::HighVolume]),

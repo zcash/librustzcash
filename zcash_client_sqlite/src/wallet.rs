@@ -9583,7 +9583,7 @@ mod tests {
 
         /// Returns a test state without accounts, and a birthday at the height just below
         /// Sapling activation.
-        fn test_state() -> (TestState<(), TestDb, LocalNetwork>, AccountBirthday) {
+        pub(crate) fn test_state() -> (TestState<(), TestDb, LocalNetwork>, AccountBirthday) {
             let st = TestBuilder::new()
                 .with_data_store_factory(TestDbFactory::default())
                 .build();

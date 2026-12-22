@@ -2693,28 +2693,30 @@ mod tests {
         ));
     }
 
-    /// Builds a transparent-only transaction paying `value` zatoshis to `to`
-    /// under the consensus rules in force at `height`, returning its txid and
-    /// raw bytes.
-    fn transparent_tx_to(
-        to: &TransparentAddress,
-        value: u64,
-        height: u32,
-    ) -> (zcash_protocol::TxId, Vec<u8>) {
-        let height = consensus::BlockHeight::from(height);
+    /// Builds a transparent-only v5 transaction with one output per `(address, value)`
+    /// pair, under the consensus rules in force at `height`, returning its txid and
+    /// raw bytes. A zero `expiry_height` means that the transaction never expires.
+    fn transparent_tx<P>(
+        params: &P,
+        outputs: &[(&TransparentAddress, u64)],
+        height: BlockHeight,
+        expiry_height: BlockHeight,
+    ) -> (zcash_protocol::TxId, Vec<u8>)
+    where
+        P: consensus::Parameters,
+    {
+        let vin = vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)];
+        let vout = outputs
+            .iter()
+            .map(|(to, value)| TxOut::new(Zatoshis::const_from_u64(*value), to.script().into()))
+            .collect();
+        let bundle = transparent::bundle::Bundle::from_legacy_parts(vin, vout, Authorized);
         let tx = TransactionData::from_parts(
             TxVersion::V5,
-            BranchId::for_height(&TEST_NETWORK, height),
+            BranchId::for_height(params, height),
             0,
-            height + 100,
-            Some(transparent::bundle::Bundle::from_legacy_parts(
-                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vec![TxOut::new(
-                    Zatoshis::const_from_u64(value),
-                    to.script().into(),
-                )],
-                Authorized,
-            )),
+            expiry_height,
+            Some(bundle),
             None,
             None,
             None,
@@ -2728,39 +2730,15 @@ mod tests {
         (tx.txid(), bytes)
     }
 
-    /// Builds a transparent-only transaction with one output per
-    /// `(address, value)` pair, under the consensus rules in force at `height`.
-    fn transparent_tx_to_many(
+    /// Builds a [`transparent_tx`] on the test network that expires 100 blocks after
+    /// `height`.
+    fn testnet_transparent_tx(
         outputs: &[(&TransparentAddress, u64)],
         height: u32,
     ) -> (zcash_protocol::TxId, Vec<u8>) {
-        let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
-            TxVersion::V5,
-            BranchId::for_height(&TEST_NETWORK, height),
-            0,
-            height + 100,
-            Some(transparent::bundle::Bundle::from_legacy_parts(
-                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                outputs
-                    .iter()
-                    .map(|(to, value)| {
-                        TxOut::new(Zatoshis::const_from_u64(*value), to.script().into())
-                    })
-                    .collect(),
-                Authorized,
-            )),
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .freeze()
-        .unwrap();
-
-        let mut bytes = vec![];
-        tx.write(&mut bytes).unwrap();
-        (tx.txid(), bytes)
+        let height = BlockHeight::from(height);
+        let expiry_height = height + 100;
+        transparent_tx(&TEST_NETWORK, outputs, height, expiry_height)
     }
 
     /// Wraps raw transaction bytes as a mined ZeWIF transaction.
@@ -2790,7 +2768,7 @@ mod tests {
         let (taddr, _) = usk.default_transparent_address();
 
         let height = 2_600_000;
-        let (txid, raw) = transparent_tx_to(&taddr, 100_000, height);
+        let (txid, raw) = testnet_transparent_tx(&[(&taddr, 100_000)], height);
 
         let mut store = ::zewif::SecretStore::new();
         store.add_seed(seed_entry(&ts));
@@ -2825,7 +2803,7 @@ mod tests {
         let (taddr, _) = usk.default_transparent_address();
 
         let height = 2_600_000;
-        let (txid, raw) = transparent_tx_to(&taddr, 100_000, height);
+        let (txid, raw) = testnet_transparent_tx(&[(&taddr, 100_000)], height);
 
         let mut store = ::zewif::SecretStore::new();
         store.add_seed(seed_entry(&ts));
@@ -2897,7 +2875,7 @@ mod tests {
         // An outgoing payment: one output to the payee, and one change output
         // back to the wallet's own change address.
         let (txid, raw) =
-            transparent_tx_to_many(&[(&payee, 90_000), (&change_addr, 10_000)], height);
+            testnet_transparent_tx(&[(&payee, 90_000), (&change_addr, 10_000)], height);
 
         let mut store = ::zewif::SecretStore::new();
         store.add_seed(seed_entry(&ts));
@@ -2943,7 +2921,7 @@ mod tests {
             UnifiedSpendingKey::from_seed(&TEST_NETWORK, &seed, zip32::AccountId::ZERO).unwrap();
         let (taddr, _) = usk.default_transparent_address();
         let height = 2_600_000;
-        let (txid, raw) = transparent_tx_to(&taddr, 100_000, height);
+        let (txid, raw) = testnet_transparent_tx(&[(&taddr, 100_000)], height);
 
         let mut account = ::zewif::Account::new(::zewif::AccountViewingKey::SproutViewingKey(
             ::zewif::sprout::SproutViewingKey::new("ZiVtTestViewingKey"),
@@ -2965,42 +2943,6 @@ mod tests {
         assert_eq!(report.transactions_without_raw_data, 0);
     }
 
-    /// Builds an unmined transparent-only v5 transaction with a zero expiry
-    /// height (never expiring, as for a coinbase transaction), under the
-    /// consensus rules in force at `height`.
-    fn transparent_zero_expiry_tx_to<P: consensus::Parameters>(
-        params: &P,
-        to: &TransparentAddress,
-        value: u64,
-        height: u32,
-    ) -> (zcash_protocol::TxId, Vec<u8>) {
-        let height = consensus::BlockHeight::from(height);
-        let tx = TransactionData::from_parts(
-            TxVersion::V5,
-            BranchId::for_height(params, height),
-            0,
-            consensus::BlockHeight::from(0),
-            Some(transparent::bundle::Bundle::from_legacy_parts(
-                vec![TxIn::from_parts(OutPoint::fake(), Script::default(), 0)],
-                vec![TxOut::new(
-                    Zatoshis::const_from_u64(value),
-                    to.script().into(),
-                )],
-                Authorized,
-            )),
-            None,
-            None,
-            None,
-        )
-        .unwrap()
-        .freeze()
-        .unwrap();
-
-        let mut bytes = vec![];
-        tx.write(&mut bytes).unwrap();
-        (tx.txid(), bytes)
-    }
-
     /// A document whose only account has a birthday at Sapling activation (as
     /// for a pre-Sapling zcashd wallet) establishes no chain tip as a side
     /// effect of account import; the importer must seed one from the document
@@ -3019,7 +2961,9 @@ mod tests {
         let usk = UnifiedSpendingKey::from_seed(&params, &seed, zip32::AccountId::ZERO).unwrap();
         let (taddr, _) = usk.default_transparent_address();
 
-        let (txid, raw) = transparent_zero_expiry_tx_to(&params, &taddr, 100_000, 100);
+        let height = BlockHeight::from(100);
+        let no_expiry = BlockHeight::from(0);
+        let (txid, raw) = transparent_tx(&params, &[(&taddr, 100_000)], height, no_expiry);
 
         let mut store = ::zewif::SecretStore::new();
         store.add_seed(::zewif::SeedEntry::new(
@@ -3097,7 +3041,7 @@ mod tests {
             UnifiedSpendingKey::from_seed(&TEST_NETWORK, &seed, zip32::AccountId::ZERO).unwrap();
         let (taddr, _) = usk.default_transparent_address();
         let height = 2_600_000;
-        let (_txid, raw) = transparent_tx_to(&taddr, 100_000, height);
+        let (_txid, raw) = testnet_transparent_tx(&[(&taddr, 100_000)], height);
         // Record the transaction under a txid that does not match its bytes.
         let wrong_txid = zcash_protocol::TxId::from_bytes([0xFF; 32]);
 

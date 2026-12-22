@@ -235,9 +235,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    // Network-less planner arithmetic at the pre-Revision-2 marginal fee.
-    #![allow(deprecated)]
-
     use super::*;
     use proptest::prelude::*;
     use rand_chacha::ChaCha8Rng;
@@ -248,16 +245,15 @@ mod tests {
         TARGET_HEIGHT, account, account_derivation, assert_every_spend_is_identifiable,
         regtest_network, shared_anchor_witnesses, single_note_witness,
     };
-    use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 
     use crate::denomination::zat;
     use crate::preparation::PREP_TX_ACTIONS;
-    use crate::testing::assert_preparation_laws;
+    use crate::testing::{assert_preparation_laws, preparation_fee_per_tx};
 
     /// The ZIP-317 fee of a padded [`PREP_TX_ACTIONS`]-action preparation transaction (each action
     /// costs one marginal fee), which the planner reserves per transaction.
     fn prep_fee() -> u64 {
-        PREP_TX_ACTIONS as u64 * MARGINAL_FEE.into_u64()
+        preparation_fee_per_tx().into_u64()
     }
 
     /// The canonical rolling-window expiry for a transaction scheduled at the build height, as the

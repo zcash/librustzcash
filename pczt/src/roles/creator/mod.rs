@@ -539,7 +539,9 @@ impl Creator {
 mod tests {
     use zcash_protocol::{
         consensus::BranchId,
-        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+        constants::{
+            V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, mainnet,
+        },
     };
     use zcash_protocol::{
         consensus::{BlockHeight, NetworkConstants, NetworkUpgrade},
@@ -566,7 +568,7 @@ mod tests {
         let pczt = Creator::new(
             BranchId::Nu6_2.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -579,7 +581,7 @@ mod tests {
         let pczt = Creator::new(
             BranchId::Nu6_3.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -594,7 +596,7 @@ mod tests {
         let pczt = Creator::new(
             BranchId::Nu8.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -604,10 +606,14 @@ mod tests {
         assert_eq!(pczt.global.tx_version, V6_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V6_VERSION_GROUP_ID);
 
-        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(10_000_000), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new_v7(
+            BranchId::Nu8,
+            BlockHeight::from_u32(10_000_000),
+            mainnet::COIN_TYPE,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
         assert_eq!(pczt.global.tx_version, V7_TX_VERSION);
         assert_eq!(pczt.global.version_group_id, V7_VERSION_GROUP_ID);
         assert!(pczt.sapling.anchor.is_none());
@@ -617,11 +623,15 @@ mod tests {
     #[test]
     fn v7_creation_sets_sapling_anchor() {
         let anchor = [0x17; 32];
-        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
-            .unwrap()
-            .with_sapling_anchor(anchor)
-            .build()
-            .unwrap();
+        let pczt = Creator::new_v7(
+            BranchId::Nu8,
+            BlockHeight::from_u32(100),
+            mainnet::COIN_TYPE,
+        )
+        .unwrap()
+        .with_sapling_anchor(anchor)
+        .build()
+        .unwrap();
         assert_eq!(pczt.sapling.anchor, Some(anchor));
         assert!(pczt.orchard.anchor.is_none());
     }
@@ -629,11 +639,15 @@ mod tests {
     #[test]
     fn v7_creation_sets_orchard_anchor() {
         let anchor = [0x29; 32];
-        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
-            .unwrap()
-            .with_orchard_anchor(anchor)
-            .build()
-            .unwrap();
+        let pczt = Creator::new_v7(
+            BranchId::Nu8,
+            BlockHeight::from_u32(100),
+            mainnet::COIN_TYPE,
+        )
+        .unwrap()
+        .with_orchard_anchor(anchor)
+        .build()
+        .unwrap();
         assert_eq!(pczt.orchard.anchor, Some(anchor));
         assert!(pczt.sapling.anchor.is_none());
     }
@@ -642,7 +656,7 @@ mod tests {
     fn v7_creation_rejects_pre_nu8_branches() {
         let expiry = BlockHeight::from_u32(100);
         assert!(matches!(
-            Creator::new_v7(BranchId::Canopy, expiry, 133),
+            Creator::new_v7(BranchId::Canopy, expiry, mainnet::COIN_TYPE),
             Err(Error::UnsupportedConsensusBranchId)
         ));
         for branch in [
@@ -654,7 +668,7 @@ mod tests {
             BranchId::Nu7,
         ] {
             assert!(matches!(
-                Creator::new_v7(branch, expiry, 133),
+                Creator::new_v7(branch, expiry, mainnet::COIN_TYPE),
                 Err(Error::V7NotActivated)
             ));
         }
@@ -670,7 +684,7 @@ mod tests {
                 BlockHeight::from_u32(0),
                 zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT,
             ] {
-                let pczt = Creator::new_v7(branch, expiry, 133)
+                let pczt = Creator::new_v7(branch, expiry, mainnet::COIN_TYPE)
                     .unwrap()
                     .build()
                     .unwrap();
@@ -726,7 +740,7 @@ mod tests {
         let pczt = Creator::new(
             BranchId::NuTachyon.into(),
             u32::from(zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT),
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )
@@ -740,7 +754,7 @@ mod tests {
             Creator::new(
                 BranchId::NuTachyon.into(),
                 u32::from(zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT) + 1,
-                133,
+                mainnet::COIN_TYPE,
                 Some([0; 32]),
                 Some([0; 32])
             ),
@@ -750,24 +764,42 @@ mod tests {
 
     #[test]
     fn optional_anchors_are_supported_for_empty_bundles() {
-        let pczt = Creator::new(BranchId::Nu6_2.into(), 10_000_000, 133, None, Some([0; 32]))
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new(
+            BranchId::Nu6_2.into(),
+            10_000_000,
+            mainnet::COIN_TYPE,
+            None,
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
         assert!(pczt.sapling.anchor.is_none());
         assert_eq!(pczt.orchard.anchor, Some([0; 32]));
 
-        let pczt = Creator::new(BranchId::Nu6_2.into(), 10_000_000, 133, Some([0; 32]), None)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new(
+            BranchId::Nu6_2.into(),
+            10_000_000,
+            mainnet::COIN_TYPE,
+            Some([0; 32]),
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
         assert_eq!(pczt.sapling.anchor, Some([0; 32]));
         assert!(pczt.orchard.anchor.is_none());
 
-        let pczt = Creator::new(BranchId::Nu6_3.into(), 10_000_000, 133, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = Creator::new(
+            BranchId::Nu6_3.into(),
+            10_000_000,
+            mainnet::COIN_TYPE,
+            None,
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
 
         assert!(pczt.sapling.anchor.is_none());
         assert!(pczt.orchard.anchor.is_none());
@@ -779,7 +811,7 @@ mod tests {
             Creator::new(
                 BranchId::Nu6_2.into(),
                 10_000_000,
-                133,
+                mainnet::COIN_TYPE,
                 Some([0; 32]),
                 Some([0; 32])
             )
@@ -791,7 +823,7 @@ mod tests {
         let pczt = Creator::new(
             BranchId::Nu6_3.into(),
             10_000_000,
-            133,
+            mainnet::COIN_TYPE,
             Some([0; 32]),
             Some([0; 32]),
         )

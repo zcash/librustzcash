@@ -29,7 +29,7 @@ use crate::transaction::{
     },
 };
 
-fn outpoint(byte: u8, index: u32) -> TransparentOutPointBytes {
+pub(super) fn outpoint(byte: u8, index: u32) -> TransparentOutPointBytes {
     TransparentOutPointBytes::from_parts(crate::transaction::TxId::from_bytes([byte; 32]), index)
 }
 
@@ -44,11 +44,76 @@ fn orchard_proof(n_actions: usize) -> Vec<u8> {
     vec![0u8; ORCHARD_PROOF_BASE_SIZE + ORCHARD_PROOF_PER_ACTION_SIZE * n_actions]
 }
 
-fn output(value: i64, script: &[u8]) -> TransparentOutputBytes {
+pub(super) fn output(value: i64, script: &[u8]) -> TransparentOutputBytes {
     TransparentOutputBytes::from_parts(
         TransparentOutputValueBytes::from_i64(value),
         TransparentScriptBytes::from_bytes(script.to_vec()),
     )
+}
+
+/// Returns a version 7 Sapling bundle with one spend and one output, whose fields are zero.
+fn v7_sapling() -> V7SaplingBundleBytes {
+    V7SaplingBundleBytes::from_parts(
+        vec![SaplingSpendBytes::from_parts(
+            [0u8; 32], [0u8; 32], [0u8; 32],
+        )],
+        vec![SaplingOutputBytes::from_parts(
+            [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 580], [0u8; 80],
+        )],
+    )
+}
+
+/// Returns placeholder authorizing data for the bundle that [`v7_sapling`] returns.
+fn v7_sapling_auth() -> V7SaplingAuthBytes {
+    V7SaplingAuthBytes::from_parts(
+        Some([0u8; 32]),
+        vec![[0u8; 192]],
+        vec![SaplingSignatureBytes::from_parts(
+            SighashInfo::V0,
+            [0u8; 64],
+        )],
+        vec![[0u8; 192]],
+        Some(SaplingSignatureBytes::from_parts(
+            SighashInfo::V0,
+            [0u8; 64],
+        )),
+    )
+}
+
+/// Returns a version 7 Orchard bundle with one action, whose fields are zero.
+fn v7_orchard() -> V7OrchardBundleBytes {
+    V7OrchardBundleBytes::from_parts(
+        vec![OrchardActionBytes::from_parts(
+            [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 580], [0u8; 80],
+        )],
+        0,
+    )
+}
+
+/// Returns placeholder authorizing data for the bundle that [`v7_orchard`] returns.
+fn v7_orchard_auth() -> V7OrchardAuthBytes {
+    V7OrchardAuthBytes::from_parts(
+        Some([0u8; 32]),
+        orchard_proof(1),
+        vec![OrchardSignatureBytes::from_parts(
+            SighashInfo::V0,
+            [0u8; 64],
+        )],
+        Some(OrchardSignatureBytes::from_parts(
+            SighashInfo::V0,
+            [0u8; 64],
+        )),
+    )
+}
+
+/// Returns the ZEC value pool delta of variant 0 of the bundle type `bundle_type`.
+fn zec_delta(bundle_type: u64, value: i64) -> ValuePoolDeltaBytes {
+    ValuePoolDeltaBytes::from_parts(
+        BundleType::new(bundle_type).expect("bundle type is in range"),
+        BundleVariant::new(0).expect("bundle variant is in range"),
+        value,
+    )
+    .unwrap()
 }
 
 fn legacy_transparent() -> LegacyTransparentBundleBytes {
@@ -1090,59 +1155,8 @@ mod v7 {
         .unwrap()
     }
 
-    fn v7_sapling() -> V7SaplingBundleBytes {
-        V7SaplingBundleBytes::from_parts(
-            vec![SaplingSpendBytes::from_parts(
-                [0u8; 32], [0u8; 32], [0u8; 32],
-            )],
-            vec![SaplingOutputBytes::from_parts(
-                [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 580], [0u8; 80],
-            )],
-        )
-    }
-
-    fn v7_sapling_auth() -> V7SaplingAuthBytes {
-        V7SaplingAuthBytes::from_parts(
-            Some([0u8; 32]),
-            vec![[0u8; 192]],
-            vec![SaplingSignatureBytes::from_parts(
-                SighashInfo::V0,
-                [0u8; 64],
-            )],
-            vec![[0u8; 192]],
-            Some(SaplingSignatureBytes::from_parts(
-                SighashInfo::V0,
-                [0u8; 64],
-            )),
-        )
-    }
-
     fn v7_sapling_effect_only() -> V7SaplingBundleBytes {
         v7_sapling()
-    }
-
-    fn v7_orchard() -> V7OrchardBundleBytes {
-        V7OrchardBundleBytes::from_parts(
-            vec![OrchardActionBytes::from_parts(
-                [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 580], [0u8; 80],
-            )],
-            0,
-        )
-    }
-
-    fn v7_orchard_auth() -> V7OrchardAuthBytes {
-        V7OrchardAuthBytes::from_parts(
-            Some([0u8; 32]),
-            orchard_proof(1),
-            vec![OrchardSignatureBytes::from_parts(
-                SighashInfo::V0,
-                [0u8; 64],
-            )],
-            Some(OrchardSignatureBytes::from_parts(
-                SighashInfo::V0,
-                [0u8; 64],
-            )),
-        )
     }
 
     fn v7_orchard_effect_only() -> V7OrchardBundleBytes {
@@ -1163,15 +1177,6 @@ mod v7 {
 
     fn v7_orchard_empty_auth() -> V7OrchardAuthBytes {
         V7OrchardAuthBytes::from_parts(None, vec![], vec![], None)
-    }
-
-    fn zec_delta(bundle_type: u64, value: i64) -> ValuePoolDeltaBytes {
-        ValuePoolDeltaBytes::from_parts(
-            BundleType::new(bundle_type).expect("bundle type is in range"),
-            BundleVariant::new(0).expect("bundle variant is in range"),
-            value,
-        )
-        .unwrap()
     }
 
     fn v7_body(
@@ -5190,9 +5195,19 @@ mod sapling_typed_conversion {
 
     use proptest::prelude::*;
     use proptest::{strategy::ValueTree, test_runner::TestRunner};
-    use zcash_protocol::value::ZatBalance;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::ZatBalance,
+    };
 
-    use crate::transaction::{bytes::SaplingBundleBytes, components::sapling::write_v5_bundle};
+    use super::{v7_orchard, v7_orchard_auth, zec_delta};
+    use crate::transaction::{
+        bytes::{
+            BundleType, SaplingBundleBytes, TransactionBytes, V7AuthBundleBytes,
+            V7EffectBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
+        },
+        components::sapling::write_v5_bundle,
+    };
 
     proptest! {
         #[test]
@@ -5218,25 +5233,6 @@ mod sapling_typed_conversion {
     /// leave the Orchard bundle as bytes.
     #[test]
     fn v7_subset_wallet_converts_only_sapling() {
-        use zcash_protocol::consensus::{BlockHeight, BranchId};
-
-        use super::orchard_proof;
-        use crate::transaction::bytes::{
-            BundleType, BundleVariant, OrchardActionBytes, OrchardSignatureBytes, SighashInfo,
-            TransactionBytes, V7AuthBundleBytes, V7EffectBundleBytes, V7OrchardAuthBytes,
-            V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
-            ValuePoolDeltaBytes,
-        };
-
-        fn zec_delta(bundle_type: u64, value: i64) -> ValuePoolDeltaBytes {
-            ValuePoolDeltaBytes::from_parts(
-                BundleType::new(bundle_type).expect("bundle type is in range"),
-                BundleVariant::new(0).expect("bundle variant is in range"),
-                value,
-            )
-            .unwrap()
-        }
-
         fn v7_sapling_bytes(
             bundle: &sapling::bundle::Bundle<sapling::bundle::Authorized, ZatBalance>,
         ) -> V7SaplingBundleBytes {
@@ -5247,30 +5243,6 @@ mod sapling_typed_conversion {
             bundle: &sapling::bundle::Bundle<sapling::bundle::Authorized, ZatBalance>,
         ) -> V7SaplingAuthBytes {
             V7SaplingAuthBytes::from_bundle(bundle).unwrap()
-        }
-
-        fn dummy_v7_orchard() -> V7OrchardBundleBytes {
-            V7OrchardBundleBytes::from_parts(
-                vec![OrchardActionBytes::from_parts(
-                    [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 580], [0u8; 80],
-                )],
-                0,
-            )
-        }
-
-        fn dummy_v7_orchard_auth() -> V7OrchardAuthBytes {
-            V7OrchardAuthBytes::from_parts(
-                Some([0u8; 32]),
-                orchard_proof(1),
-                vec![OrchardSignatureBytes::from_parts(
-                    SighashInfo::V0,
-                    [0u8; 64],
-                )],
-                Some(OrchardSignatureBytes::from_parts(
-                    SighashInfo::V0,
-                    [0u8; 64],
-                )),
-            )
         }
 
         let mut runner = TestRunner::default();
@@ -5293,11 +5265,11 @@ mod sapling_typed_conversion {
             deltas,
             vec![
                 V7EffectBundleBytes::Sapling(v7_sapling_bytes(&sapling)),
-                V7EffectBundleBytes::Orchard(dummy_v7_orchard()),
+                V7EffectBundleBytes::Orchard(v7_orchard()),
             ],
             vec![
                 V7AuthBundleBytes::Sapling(v7_sapling_auth_bytes(&sapling)),
-                V7AuthBundleBytes::Orchard(dummy_v7_orchard_auth()),
+                V7AuthBundleBytes::Orchard(v7_orchard_auth()),
             ],
         )
         .unwrap();
@@ -5357,9 +5329,19 @@ mod orchard_typed_conversion {
 
     use proptest::prelude::*;
     use proptest::{strategy::ValueTree, test_runner::TestRunner};
-    use zcash_protocol::value::ZatBalance;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::ZatBalance,
+    };
 
-    use crate::transaction::{bytes::OrchardBundleBytes, components::orchard::write_v5_bundle};
+    use super::{v7_sapling, v7_sapling_auth, zec_delta};
+    use crate::transaction::{
+        bytes::{
+            BundleType, OrchardBundleBytes, TransactionBytes, V7AuthBundleBytes,
+            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7TransactionBodyBytes,
+        },
+        components::orchard::write_v5_bundle,
+    };
 
     proptest! {
         #[test]
@@ -5395,24 +5377,6 @@ mod orchard_typed_conversion {
     /// leave the Sapling bundle as bytes.
     #[test]
     fn v7_subset_wallet_converts_only_orchard() {
-        use zcash_protocol::consensus::{BlockHeight, BranchId};
-
-        use crate::transaction::bytes::{
-            BundleType, BundleVariant, SaplingOutputBytes, SaplingSignatureBytes,
-            SaplingSpendBytes, SighashInfo, TransactionBytes, V7AuthBundleBytes,
-            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
-            V7SaplingBundleBytes, V7TransactionBodyBytes, ValuePoolDeltaBytes,
-        };
-
-        fn zec_delta(bundle_type: u64, value: i64) -> ValuePoolDeltaBytes {
-            ValuePoolDeltaBytes::from_parts(
-                BundleType::new(bundle_type).expect("bundle type is in range"),
-                BundleVariant::new(0).expect("bundle variant is in range"),
-                value,
-            )
-            .unwrap()
-        }
-
         fn v7_orchard_bytes(
             bundle: &orchard::Bundle<orchard::bundle::Authorized, ZatBalance>,
         ) -> V7OrchardBundleBytes {
@@ -5427,33 +5391,6 @@ mod orchard_typed_conversion {
             crate::transaction::components::orchard::v7_bundle_to_bytes(bundle)
                 .unwrap()
                 .1
-        }
-
-        fn dummy_v7_sapling() -> V7SaplingBundleBytes {
-            V7SaplingBundleBytes::from_parts(
-                vec![SaplingSpendBytes::from_parts(
-                    [0u8; 32], [0u8; 32], [0u8; 32],
-                )],
-                vec![SaplingOutputBytes::from_parts(
-                    [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 580], [0u8; 80],
-                )],
-            )
-        }
-
-        fn dummy_v7_sapling_auth() -> V7SaplingAuthBytes {
-            V7SaplingAuthBytes::from_parts(
-                Some([0u8; 32]),
-                vec![[0u8; 192]],
-                vec![SaplingSignatureBytes::from_parts(
-                    SighashInfo::V0,
-                    [0u8; 64],
-                )],
-                vec![[0u8; 192]],
-                Some(SaplingSignatureBytes::from_parts(
-                    SighashInfo::V0,
-                    [0u8; 64],
-                )),
-            )
         }
 
         let mut runner = TestRunner::default();
@@ -5485,11 +5422,11 @@ mod orchard_typed_conversion {
         let body = V7TransactionBodyBytes::from_parts(
             deltas,
             vec![
-                V7EffectBundleBytes::Sapling(dummy_v7_sapling()),
+                V7EffectBundleBytes::Sapling(v7_sapling()),
                 V7EffectBundleBytes::Orchard(v7_orchard_bytes(&orchard)),
             ],
             vec![
-                V7AuthBundleBytes::Sapling(dummy_v7_sapling_auth()),
+                V7AuthBundleBytes::Sapling(v7_sapling_auth()),
                 V7AuthBundleBytes::Orchard(v7_orchard_auth_bytes(&orchard)),
             ],
         )

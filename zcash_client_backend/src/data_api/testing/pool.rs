@@ -117,7 +117,7 @@ use {
 
 #[cfg(feature = "transparent-inputs")]
 use {
-    super::transparent::settle_payment_at,
+    super::{ironwood_active_network, transparent::settle_payment_at},
     crate::{
         data_api::{
             CoinbaseFilter, OutputOfSentTx, TransactionDataRequest, TransactionExpiry,
@@ -5272,17 +5272,6 @@ const SHIELD_TO_POOL_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(50_000);
 /// The number of blocks for which the `shield_transparent_to_pool` tests lock inputs.
 #[cfg(feature = "transparent-inputs")]
 const SHIELD_TO_POOL_LOCK_BLOCKS: u32 = 10;
-
-/// The test network with NU6.3 (Ironwood) active from the Sapling activation height.
-#[cfg(feature = "transparent-inputs")]
-fn ironwood_active_network() -> LocalNetwork {
-    let activation = TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activation_height(NetworkUpgrade::Sapling)
-        .expect("the default test network activates Sapling");
-    TestBuilder::<(), ()>::DEFAULT_NETWORK
-        .activating_through(NetworkUpgrade::Nu6_3, activation)
-        .expect("the activation heights are in activation order")
-}
 
 /// Builds a wallet on `network` whose account holds one mined shielded note of
 /// [`SHIELD_TO_POOL_NOTE_VALUE`] in `T`'s pool and one transparent UTXO of

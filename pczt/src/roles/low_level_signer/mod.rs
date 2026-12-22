@@ -419,12 +419,9 @@ mod error_tests {
     #[cfg(feature = "transparent")]
     use {
         super::Signer,
-        crate::{common::EXPIRY_DISABLED, roles::creator::Creator},
+        crate::{common::EXPIRY_DISABLED, testing::empty_v7_pczt},
         core::num::ParseIntError,
-        zcash_protocol::{
-            consensus::{BlockHeight, BranchId},
-            constants::mainnet,
-        },
+        zcash_protocol::consensus::BlockHeight,
     };
 
     #[cfg(feature = "transparent")]
@@ -448,14 +445,7 @@ mod error_tests {
     #[cfg(feature = "transparent")]
     #[test]
     fn callback_error_preserves_its_source_chain() {
-        let pczt = Creator::new_v7(
-            BranchId::Nu8,
-            BlockHeight::from_u32(EXPIRY_DISABLED),
-            mainnet::COIN_TYPE,
-        )
-        .unwrap()
-        .build()
-        .unwrap();
+        let pczt = empty_v7_pczt(BlockHeight::from_u32(EXPIRY_DISABLED));
         let error = Signer::new(pczt)
             .unwrap()
             .sign_transparent_with::<CallbackError, _>(|_, _, _| {
@@ -665,16 +655,13 @@ mod v7_flag_tests {
     use core::convert::Infallible;
 
     use proptest::prelude::*;
-    use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
-        constants::mainnet,
-    };
+    use zcash_protocol::consensus::BlockHeight;
 
     use super::{Error, Signer};
     use crate::{
         ValidationError,
         common::{EXPIRY_DISABLED, MODIFIABLE_FLAGS},
-        roles::creator::Creator,
+        testing::empty_v7_pczt,
     };
 
     proptest! {
@@ -682,10 +669,8 @@ mod v7_flag_tests {
         /// invalid flags or leaves every modification bit cleared.
         #[test]
         fn v7_signing_freezes_modification_flags(written in any::<u8>()) {
-            let consensus_branch_id = BranchId::Nu8;
             let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
-            let coin_type = mainnet::COIN_TYPE;
-            let pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type).unwrap().build().unwrap();
+            let pczt = empty_v7_pczt(expiry_height);
             let result = Signer::new(pczt)
                 .unwrap()
                 .sign_transparent_with::<Infallible, _>(|_, _, flags| {

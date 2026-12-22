@@ -153,61 +153,23 @@ pub enum Error {
 /// does not permit `SIGHASH_ALL`.
 #[cfg(test)]
 mod v7_policy_tests {
-    use alloc::{collections::BTreeMap, vec};
-
     use ::transparent::sighash::{SighashPolicy, SighashType};
-    use ripemd::Ripemd160;
-    use sha2::{Digest, Sha256};
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::consensus::BlockHeight;
 
     use super::{Error, SpendFinalizer};
-    use crate::{Pczt, roles::creator::Creator, transparent};
+    use crate::{
+        Pczt,
+        testing::empty_v7_pczt,
+        transparent::testing::p2pkh::{non_all_policy, signed_p2pkh_input, spendable_output},
+    };
 
     /// A version 7 PCZT with one signed P2PKH input whose sighash type is `sighash_type`.
     fn pczt_with_input(sighash_type: SighashType) -> Pczt {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
-        let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
-
-        let mut script_pubkey = vec![0x76, 0xa9, 0x14];
-        script_pubkey.extend_from_slice(&hash160);
-        script_pubkey.extend_from_slice(&[0x88, 0xac]);
-
-        // 64 signature bytes plus the sighash type byte.
-        let mut signature = vec![0xab; 64];
-        signature.push(sighash_type.encode());
-
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
-            .unwrap()
-            .build()
-            .unwrap();
-        pczt.transparent.inputs.push(transparent::Input {
-            prevout_txid: [1; 32],
-            prevout_index: 0,
-            sequence: None,
-            required_time_lock_time: None,
-            required_height_lock_time: None,
-            script_sig: None,
-            value: 1_000,
-            script_pubkey,
-            redeem_script: None,
-            partial_signatures: BTreeMap::from([(pubkey, signature)]),
-            sighash_type: sighash_type.encode(),
-            bip32_derivation: BTreeMap::new(),
-            ripemd160_preimages: BTreeMap::new(),
-            sha256_preimages: BTreeMap::new(),
-            hash160_preimages: BTreeMap::new(),
-            hash256_preimages: BTreeMap::new(),
-            proprietary: BTreeMap::new(),
-        });
-        pczt.transparent.outputs.push(transparent::Output {
-            value: 500,
-            script_pubkey: vec![0x51],
-            redeem_script: None,
-            bip32_derivation: BTreeMap::new(),
-            user_address: None,
-            proprietary: BTreeMap::new(),
-        });
+        let mut pczt = empty_v7_pczt(BlockHeight::from_u32(100));
+        pczt.transparent
+            .inputs
+            .push(signed_p2pkh_input(sighash_type));
+        pczt.transparent.outputs.push(spendable_output());
         pczt
     }
 
@@ -220,11 +182,6 @@ mod v7_policy_tests {
                 ::transparent::pczt::SpendFinalizerError::DisallowedSighashType(_)
             ))
         ));
-    }
-
-    /// A policy excluding `ALL`, built on top of the empty policy.
-    fn non_all_policy() -> SighashPolicy {
-        SighashPolicy::EMPTY.permitting(SighashType::NONE)
     }
 
     #[test]
@@ -306,13 +263,11 @@ mod pq_policy_tests {
     use super::{Error, SpendFinalizer};
     use crate::{
         ExtractError, Pczt, PqSignatureStatusError, ValidationError,
+        common::EXPIRY_DISABLED,
         orchard::testing::dummy_action,
         roles::{creator::Creator, signer::Signer},
         transparent::PqInput,
     };
-
-    /// The expiry height that means that the transaction does not expire.
-    const NO_EXPIRY: BlockHeight = BlockHeight::from_u32(0);
 
     /// The number of signatures that the threshold body of the surplus test requires, of
     /// its three keys.
@@ -400,7 +355,8 @@ mod pq_policy_tests {
 
     /// Returns an empty version 7 PCZT for the testnet.
     fn empty_v7_pczt() -> Pczt {
-        Creator::new_v7(BranchId::Nu8, NO_EXPIRY, COIN_TYPE)
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
+        Creator::new_v7(BranchId::Nu8, expiry_height, COIN_TYPE)
             .unwrap()
             .build()
             .unwrap()
@@ -626,10 +582,9 @@ mod pq_policy_tests {
             key in arb_public_key(),
             prevout_txid in any::<[u8; 32]>(),
         ) {
-            let expiry_height = u32::from(NO_EXPIRY);
             // NU7 selects the version 6 transaction format.
             let mut pczt =
-                Creator::new(BranchId::Nu7.into(), expiry_height, COIN_TYPE, None, None)
+                Creator::new(BranchId::Nu7.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
                     .unwrap()
                     .build()
                     .unwrap();
@@ -712,8 +667,7 @@ mod pq_policy_tests {
 
     #[test]
     fn pq_signature_status_checks_effects_without_pq_inputs() {
-        let expiry_height = u32::from(NO_EXPIRY);
-        let mut pczt = Creator::new(BranchId::Nu8.into(), expiry_height, COIN_TYPE, None, None)
+        let mut pczt = Creator::new(BranchId::Nu8.into(), EXPIRY_DISABLED, COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
@@ -740,69 +694,38 @@ mod pq_policy_tests {
 /// the transaction that the signers committed to.
 #[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
 mod lock_time_tests {
-    use alloc::{collections::BTreeMap, vec};
-
     use ::transparent::sighash::SighashType;
-    use ripemd::Ripemd160;
-    use sha2::{Digest, Sha256};
     use zcash_protocol::{
         consensus::{BlockHeight, BranchId},
-        value::Zatoshis,
+        constants::mainnet,
     };
 
     use super::SpendFinalizer;
-    use crate::{Pczt, roles::creator::Creator, transparent};
+    use crate::{
+        Pczt,
+        roles::creator::Creator,
+        testing::empty_v7_pczt,
+        transparent::{
+            self,
+            testing::p2pkh::{
+                P2PKH_INPUT_VALUE, SPENDABLE_OUTPUT_VALUE, signed_p2pkh_input, spendable_output,
+            },
+        },
+    };
 
     /// A block height that the input requires as the transaction's lock time.
     const REQUIRED_HEIGHT: u32 = 1_000;
-    /// The values of the input and output in the lock-time fixture.
-    const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
-    const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(500);
 
     /// Adds to `pczt` one P2PKH input that carries a partial signature and requires the
     /// lock time `REQUIRED_HEIGHT`, and one output.
     fn with_lock_time_input(mut pczt: Pczt) -> Pczt {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
-        let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
-
-        let mut script_pubkey = vec![0x76, 0xa9, 0x14];
-        script_pubkey.extend_from_slice(&hash160);
-        script_pubkey.extend_from_slice(&[0x88, 0xac]);
-
-        // The Spend Finalizer does not verify signatures, so placeholder bytes suffice.
-        let mut signature = vec![0xab; 64];
-        signature.push(SighashType::ALL.encode());
-
         pczt.transparent.inputs.push(transparent::Input {
-            prevout_txid: [1; 32],
-            prevout_index: 0,
-            sequence: None,
-            required_time_lock_time: None,
             required_height_lock_time: Some(REQUIRED_HEIGHT),
-            script_sig: None,
-            value: INPUT_VALUE.into_u64(),
-            script_pubkey,
-            redeem_script: None,
-            partial_signatures: BTreeMap::from([(pubkey, signature)]),
-            sighash_type: SighashType::ALL.encode(),
-            bip32_derivation: BTreeMap::new(),
-            ripemd160_preimages: BTreeMap::new(),
-            sha256_preimages: BTreeMap::new(),
-            hash160_preimages: BTreeMap::new(),
-            hash256_preimages: BTreeMap::new(),
-            proprietary: BTreeMap::new(),
+            ..signed_p2pkh_input(SighashType::ALL)
         });
-        pczt.transparent.outputs.push(transparent::Output {
-            value: OUTPUT_VALUE.into_u64(),
-            script_pubkey: vec![0x51],
-            redeem_script: None,
-            bip32_derivation: BTreeMap::new(),
-            user_address: None,
-            proprietary: BTreeMap::new(),
-        });
+        pczt.transparent.outputs.push(spendable_output());
         if pczt.global.is_v7() {
-            pczt.global.fee = Some((INPUT_VALUE - OUTPUT_VALUE).unwrap());
+            pczt.global.fee = P2PKH_INPUT_VALUE - SPENDABLE_OUTPUT_VALUE;
         }
         pczt
     }
@@ -811,18 +734,21 @@ mod lock_time_tests {
     fn finalizing_spends_keeps_the_lock_time_of_an_input_with_a_required_lock_time() {
         // NU6.2 selects the v5 transaction format, NU7 selects the v6 format, and
         // `Creator::new_v7` selects the v7 format.
-        let v5 = Creator::new(BranchId::Nu6_2.into(), 0, 133, Some([0; 32]), Some([0; 32]))
+        let v5 = Creator::new(
+            BranchId::Nu6_2.into(),
+            0,
+            mainnet::COIN_TYPE,
+            Some([0; 32]),
+            Some([0; 32]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let v6 = Creator::new(BranchId::Nu7.into(), 0, mainnet::COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
-        let v6 = Creator::new(BranchId::Nu7.into(), 0, 133, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
-        let v7 = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let v7 = empty_v7_pczt(BlockHeight::from_u32(0));
         for pczt in [v5, v6, v7].map(with_lock_time_input) {
             let signed = pczt.clone().into_effects().unwrap();
             assert_eq!(signed.lock_time(), REQUIRED_HEIGHT);

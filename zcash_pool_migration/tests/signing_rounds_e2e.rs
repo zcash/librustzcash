@@ -42,21 +42,12 @@ use zcash_pool_migration::{
 use zcash_pool_migration::{
     engine::{
         MigrationPlan, MigrationState, MigrationTxState, PoolMigrationWrite, UnsignedMigrationTx,
-        build_preparation_unsigned, estimate_migration_runs, plan_migration,
+        build_preparation_unsigned, estimate_migration_runs,
     },
     satisfiability::ReplanThreshold,
     signing_rounds::{MinRounds, NextFit, SigningRoundBudget},
 };
-use zcash_pool_migration_memory::{CommitMock, TARGET_HEIGHT, regtest_network};
-
-/// Plan a migration for a wallet holding the given raw note values (in zatoshi).
-fn plan_notes(seed: u64, notes: &[u64]) -> (CommitMock, MigrationPlan) {
-    let backend = CommitMock::new(seed, notes);
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let plan = plan_migration(&regtest_network(true), &backend, &mut rng)
-        .expect("a fundable balance plans");
-    (backend, plan)
-}
+use zcash_pool_migration_memory::{CommitMock, TARGET_HEIGHT, plan_notes, regtest_network};
 
 /// Plan a migration for a wallet holding notes of the given `values` (in ZEC).
 fn plan_for(seed: u64, values_zec: &[u64]) -> (CommitMock, MigrationPlan) {

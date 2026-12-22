@@ -16,12 +16,13 @@ use {
     },
     ::transparent::{
         address::Script,
-        bundle::TxIn,
+        bundle::{Bundle as TransparentBundle, OutPoint, TxIn, TxOut},
         sighash::{SighashType, TransparentAuthorizingContext},
     },
-    alloc::vec::Vec,
+    alloc::{vec, vec::Vec},
     blake2b_simd::{Hash as Blake2bHash, Params},
     core::{cell::Cell, ops::Deref},
+    corez::io,
     ff::PrimeField,
     zcash_protocol::{
         consensus::{BlockHeight, BranchId, UPGRADES_IN_ORDER},
@@ -522,6 +523,27 @@ fn v7_fee_delta_matches_zip248_digests() {
     );
 }
 
+/// The output value of [`transparent_bundle`] in the tests that need no particular value.
+#[cfg(test)]
+const TRANSPARENT_OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1000);
+
+/// A transparent bundle with one input and one output of `output_value`, satisfying both the
+/// input- and output-side conditions.
+#[cfg(test)]
+fn transparent_bundle(
+    output_value: Zatoshis,
+) -> TransparentBundle<::transparent::bundle::Authorized, Zatoshis> {
+    TransparentBundle::from_legacy_parts(
+        vec![TxIn::from_parts(
+            OutPoint::new([1; 32], 2),
+            Script::default(),
+            3,
+        )],
+        vec![TxOut::new(output_value, Script::default())],
+        ::transparent::bundle::Authorized,
+    )
+}
+
 /// A typed Sapling bundle with a forced value balance.
 #[cfg(test)]
 fn sapling_bundle_with_value_balance(
@@ -805,12 +827,14 @@ fn v4_transactions_remain_valid_in_nu6_3() {
     assert!(TxVersion::V4.valid_in_branch(BranchId::Nu6_3));
 }
 
+/// Returns the 32-byte BLAKE2b hash of the empty string under `personal`.
+#[cfg(test)]
+fn empty_hash(personal: &[u8; 16]) -> Blake2bHash {
+    Params::new().hash_length(32).personal(personal).hash(&[])
+}
+
 #[test]
 fn v5_auth_commitment_in_nu6_3_does_not_include_ironwood_digest() {
-    fn empty_hash(personal: &[u8; 16]) -> Blake2bHash {
-        Params::new().hash_length(32).personal(personal).hash(&[])
-    }
-
     let mut personal = [0; 16];
     personal[..12].copy_from_slice(b"ZTxAuthHash_");
     personal[12..].copy_from_slice(&u32::from(BranchId::Nu6_3).to_le_bytes());
@@ -839,10 +863,6 @@ fn v5_auth_commitment_in_nu6_3_does_not_include_ironwood_digest() {
 
 #[test]
 fn v6_empty_auth_commitment_uses_v6_shielded_personalizations() {
-    fn empty_hash(personal: &[u8; 16]) -> Blake2bHash {
-        Params::new().hash_length(32).personal(personal).hash(&[])
-    }
-
     let mut personal = [0; 16];
     personal[..12].copy_from_slice(b"ZTxAuthHash_");
     personal[12..].copy_from_slice(&u32::from(BranchId::Nu6_3).to_le_bytes());
@@ -863,10 +883,6 @@ fn v6_empty_auth_commitment_uses_v6_shielded_personalizations() {
 
 #[test]
 fn v6_empty_orchard_txid_uses_v6_orchard_personalization() {
-    fn empty_hash(personal: &[u8; 16]) -> Blake2bHash {
-        Params::new().hash_length(32).personal(personal).hash(&[])
-    }
-
     let tx_data =
         TransactionData::from_parts_v6(BranchId::Nu6_3, 0, 0u32.into(), None, None, None, None);
     let txid_parts = tx_data.digest(TxIdDigester, &()).unwrap();
@@ -3454,7 +3470,40 @@ fn v7_txid_digester_builds_the_complete_tree() {
 mod zip248_tests {
     use super::super::zip248::{self, BundleType, ValuePoolDeltasBuilder};
     use alloc::vec::Vec;
-    use zcash_protocol::value::{ZatBalance, Zatoshis};
+    use zcash_encoding::CompactSize;
+    use zcash_protocol::{
+        consensus::BranchId,
+        constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
+        value::{ZatBalance, Zatoshis},
+    };
+
+    /// Builds a minimal v7 transaction header (16 bytes).
+    fn v7_header(branch_id: BranchId) -> Vec<u8> {
+        let mut buf = Vec::new();
+        // header: version 7 with overwintered bit
+        buf.extend_from_slice(&(V7_TX_VERSION | (1 << 31)).to_le_bytes());
+        buf.extend_from_slice(&V7_VERSION_GROUP_ID.to_le_bytes());
+        buf.extend_from_slice(&u32::from(branch_id).to_le_bytes());
+        buf.extend_from_slice(&100u32.to_le_bytes()); // expiry_height
+        buf
+    }
+
+    /// The effecting data of a coinbase bundle at height 100 that issues `subsidy`, with one
+    /// lockbox deposit of `lockbox` unless that is zero: `blockHeight || blockSubsidy ||
+    /// nLockboxDeposits || lockboxDeposits || coinbaseDataLen || minerSignalsCount`.
+    fn coinbase_effects(subsidy: u64, lockbox: u64) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&100u32.to_le_bytes());
+        buf.extend_from_slice(&subsidy.to_le_bytes());
+        CompactSize::write(&mut buf, usize::from(lockbox != 0)).unwrap(); // nLockboxDeposits
+        if lockbox != 0 {
+            CompactSize::write(&mut buf, 0).unwrap();
+            buf.extend_from_slice(&lockbox.to_le_bytes());
+        }
+        CompactSize::write(&mut buf, 0).unwrap(); // coinbaseDataLen
+        CompactSize::write(&mut buf, 0).unwrap(); // minerSignalsCount
+        buf
+    }
 
     /// Writes one `mEffectBundles`/`mAuthBundles` TLV entry.
     fn write_framing(buf: &mut Vec<u8>, bundle_type: u64, bundle_variant: u64, data: &[u8]) {
@@ -3640,6 +3689,7 @@ mod zip248_tests {
         use super::super::super::{
             Authorized, TransactionData, TxVersion, V7ConsensusError, ZatBalance, sprout, zip248,
         };
+        use super::super::{TRANSPARENT_OUTPUT_VALUE, transparent_bundle};
         use alloc::vec::Vec;
         use zcash_encoding::CompactSize;
         use zcash_protocol::consensus::{BlockHeight, BranchId};
@@ -3661,31 +3711,6 @@ mod zip248_tests {
                 Default::default(),
             )
             .unwrap()
-        }
-
-        /// A transparent bundle with one input and one output, satisfying both
-        /// the input- and output-side conditions.
-        fn transparent_bundle() -> ::transparent::bundle::Bundle<
-            ::transparent::bundle::Authorized,
-            zcash_protocol::value::Zatoshis,
-        > {
-            use ::transparent::{
-                address::Script,
-                bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
-            };
-
-            Bundle::from_legacy_parts(
-                vec![TxIn::from_parts(
-                    OutPoint::new([1; 32], 2),
-                    Script::default(),
-                    3,
-                )],
-                vec![TxOut::new(
-                    Zatoshis::from_u64(1000).unwrap(),
-                    Script::default(),
-                )],
-                Authorized,
-            )
         }
 
         /// A transparent bundle with outputs but no inputs, as a coinbase
@@ -4033,7 +4058,10 @@ mod zip248_tests {
             for value in [MIN_POSITIVE_DELTA, MAX_BALANCE] {
                 let mut vp = zip248::ValuePoolDeltasBuilder::new();
                 collect_fee(&mut vp, value);
-                let data = make_v7_with_transparent(vp.build(), transparent_bundle());
+                let data = make_v7_with_transparent(
+                    vp.build(),
+                    transparent_bundle(TRANSPARENT_OUTPUT_VALUE),
+                );
                 assert_eq!(
                     data.fee_paid(|_| -> Result<Option<Zatoshis>, BalanceError> {
                         panic!("the explicit v7 fee must not consult the prevout callback")
@@ -4184,7 +4212,8 @@ mod zip248_tests {
                 zcash_protocol::value::ZatBalance::from_i64(100_000).unwrap(),
             )
             .unwrap();
-            let tx = make_v7_with_transparent(vp.build(), transparent_bundle());
+            let tx =
+                make_v7_with_transparent(vp.build(), transparent_bundle(TRANSPARENT_OUTPUT_VALUE));
             let err = tx.check_v7_consensus_rules().unwrap_err();
             assert!(matches!(err, V7ConsensusError::ValueImbalance { .. }));
         }
@@ -4201,7 +4230,8 @@ mod zip248_tests {
                 zcash_protocol::value::ZatBalance::from_i64(1000).unwrap(),
             )
             .unwrap(); // +1000
-            let tx = make_v7_with_transparent(vp.build(), transparent_bundle());
+            let tx =
+                make_v7_with_transparent(vp.build(), transparent_bundle(TRANSPARENT_OUTPUT_VALUE));
             assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
         }
 
@@ -4234,7 +4264,7 @@ mod zip248_tests {
                 0,
                 BlockHeight::from_u32(100),
                 vp.build(),
-                Some(transparent_bundle()),
+                Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
                 Some(sprout_bundle()),
                 None,
                 None,
@@ -4284,7 +4314,11 @@ mod zip248_tests {
                 ZatBalance::from_i64(-1000).unwrap(),
             )
             .unwrap();
-            let tx = make_v7_with_ironwood(vp.build(), transparent_bundle(), ironwood);
+            let tx = make_v7_with_ironwood(
+                vp.build(),
+                transparent_bundle(TRANSPARENT_OUTPUT_VALUE),
+                ironwood,
+            );
             assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
         }
 
@@ -4315,7 +4349,11 @@ mod zip248_tests {
                 ZatBalance::from_i64(-1).unwrap(),
             )
             .unwrap();
-            let tx = make_v7_with_ironwood(vp.build(), transparent_bundle(), ironwood);
+            let tx = make_v7_with_ironwood(
+                vp.build(),
+                transparent_bundle(TRANSPARENT_OUTPUT_VALUE),
+                ironwood,
+            );
             assert_eq!(tx.check_v7_consensus_rules(), Ok(()));
         }
     }
@@ -4324,41 +4362,17 @@ mod zip248_tests {
 
     mod parsing_rules {
         use super::super::super::{Transaction, zip248};
-        use super::write_framing;
+        use super::{coinbase_effects, v7_header, write_framing};
         use alloc::vec::Vec;
         use zcash_encoding::CompactSize;
         use zcash_protocol::consensus::BranchId;
-        use zcash_protocol::constants::{MAX_BLOCK_BYTES, V7_TX_VERSION, V7_VERSION_GROUP_ID};
-
-        /// Builds a minimal v7 transaction header (16 bytes).
-        fn v7_header(branch_id: BranchId) -> Vec<u8> {
-            let mut buf = Vec::new();
-            // header: version 7 with overwintered bit
-            buf.extend_from_slice(&(V7_TX_VERSION | (1 << 31)).to_le_bytes());
-            buf.extend_from_slice(&V7_VERSION_GROUP_ID.to_le_bytes());
-            buf.extend_from_slice(&u32::from(branch_id).to_le_bytes());
-            buf.extend_from_slice(&100u32.to_le_bytes()); // expiry_height
-            buf
-        }
+        use zcash_protocol::constants::MAX_BLOCK_BYTES;
 
         /// Appends empty VP deltas + empty effect/auth maps.
         fn append_empty_body(buf: &mut Vec<u8>) {
             CompactSize::write(&mut *buf, 0).unwrap(); // nValuePoolDeltas
             CompactSize::write(&mut *buf, 0).unwrap(); // nEffectBundles
             CompactSize::write(&mut *buf, 0).unwrap(); // nAuthBundles
-        }
-
-        /// The effecting data of a coinbase bundle at height 100 that issues
-        /// nothing: `blockHeight || blockSubsidy || nLockboxDeposits ||
-        /// coinbaseDataLen || minerSignalsCount`.
-        fn coinbase_effects() -> Vec<u8> {
-            let mut buf = Vec::new();
-            buf.extend_from_slice(&100u32.to_le_bytes());
-            buf.extend_from_slice(&0u64.to_le_bytes());
-            CompactSize::write(&mut buf, 0).unwrap(); // nLockboxDeposits
-            CompactSize::write(&mut buf, 0).unwrap(); // coinbaseDataLen
-            CompactSize::write(&mut buf, 0).unwrap(); // minerSignalsCount
-            buf
         }
 
         /// Writes a VP delta entry directly to bytes.
@@ -4540,7 +4554,7 @@ mod zip248_tests {
 
         #[test]
         fn rejects_oversized_coinbase_data() {
-            let mut effects = coinbase_effects();
+            let mut effects = coinbase_effects(0, 0);
             // Replace the empty data length and signal count with oversized
             // coinbase data followed by an empty signal list.
             effects.pop();
@@ -4905,27 +4919,18 @@ mod zip248_tests {
         use super::super::{
             bundle_with_flags, orchard_with_balance, sapling_with_balance, test_ironwood_bundle,
             test_orchard_bundle, test_sapling_bundle, test_sapling_output_only_bundle,
+            transparent_bundle,
         };
-        use super::write_framing;
+        use super::{coinbase_effects, v7_header, write_framing};
         use alloc::vec;
         use alloc::vec::Vec;
         use proptest::prelude::*;
         use zcash_encoding::CompactSize;
         use zcash_protocol::{
             consensus::{BlockHeight, BranchId, NetworkUpgrade},
-            constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID},
             local_consensus::LocalNetwork,
             value::{MAX_MONEY, ZatBalance, Zatoshis},
         };
-
-        fn v7_header(branch_id: BranchId) -> Vec<u8> {
-            let mut buf = Vec::new();
-            buf.extend_from_slice(&(V7_TX_VERSION | (1 << 31)).to_le_bytes());
-            buf.extend_from_slice(&V7_VERSION_GROUP_ID.to_le_bytes());
-            buf.extend_from_slice(&u32::from(branch_id).to_le_bytes());
-            buf.extend_from_slice(&100u32.to_le_bytes());
-            buf
-        }
 
         fn vp_entry(bundle_type: u64, variant: u64, value: i64) -> Vec<u8> {
             let mut buf = Vec::new();
@@ -4995,20 +5000,6 @@ mod zip248_tests {
             buf
         }
 
-        fn coinbase_effects(subsidy: u64, lockbox: u64) -> Vec<u8> {
-            let mut buf = Vec::new();
-            buf.extend_from_slice(&100u32.to_le_bytes());
-            buf.extend_from_slice(&subsidy.to_le_bytes());
-            CompactSize::write(&mut buf, usize::from(lockbox != 0)).unwrap();
-            if lockbox != 0 {
-                CompactSize::write(&mut buf, 0).unwrap();
-                buf.extend_from_slice(&lockbox.to_le_bytes());
-            }
-            CompactSize::write(&mut buf, 0).unwrap();
-            CompactSize::write(&mut buf, 0).unwrap();
-            buf
-        }
-
         fn sapling_effects() -> Vec<u8> {
             let mut buf = Vec::new();
             CompactSize::write(&mut buf, 1).unwrap();
@@ -5049,29 +5040,6 @@ mod zip248_tests {
             buf.extend_from_slice(&[0x01, 0x00]);
             buf.extend_from_slice(&[0u8; 64]);
             buf
-        }
-
-        fn transparent_bundle() -> ::transparent::bundle::Bundle<
-            ::transparent::bundle::Authorized,
-            zcash_protocol::value::Zatoshis,
-        > {
-            use ::transparent::{
-                address::Script,
-                bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
-            };
-
-            Bundle::from_legacy_parts(
-                vec![TxIn::from_parts(
-                    OutPoint::new([1; 32], 2),
-                    Script::default(),
-                    3,
-                )],
-                vec![TxOut::new(
-                    Zatoshis::from_u64(MAX_MONEY).unwrap(),
-                    Script::default(),
-                )],
-                Authorized,
-            )
         }
 
         fn check_both(data: TransactionData<Authorized>, expected: V7ConsensusError) {
@@ -5137,7 +5105,9 @@ mod zip248_tests {
             let mut runner = proptest::test_runner::TestRunner::deterministic();
             for shielded_value in [1000i64, 1001] {
                 let transparent = ::transparent::bundle::Bundle::from_legacy_parts(
-                    transparent_bundle().vin().to_vec(),
+                    transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))
+                        .vin()
+                        .to_vec(),
                     vec![::transparent::bundle::TxOut::new(
                         Zatoshis::const_from_u64(1000),
                         ::transparent::address::Script::default(),
@@ -5193,7 +5163,7 @@ mod zip248_tests {
                     0,
                     100.into(),
                     zip248::ValuePoolDeltas::empty(),
-                    Some(transparent_bundle()),
+                    Some(transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))),
                     None,
                     None,
                     (kind == zip248::BundleType::ORCHARD).then(|| bundle.clone()),
@@ -5338,7 +5308,7 @@ mod zip248_tests {
                     0,
                     100.into(),
                     vp_with_bundle_entry(zip248::BundleType::SAPLING, balance),
-                    Some(transparent_bundle()),
+                    Some(transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))),
                     None,
                     Some(sapling_with_balance(&bundle, balance)),
                     None,
@@ -6257,7 +6227,7 @@ mod zip248_tests {
                     0,
                     BlockHeight::from_u32(100),
                     vp_with_bundle_entry(zip248::BundleType::SAPLING, *bundle.value_balance()),
-                    Some(transparent_bundle()),
+                    Some(transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))),
                     None,
                     Some(bundle),
                     None,
@@ -6289,7 +6259,7 @@ mod zip248_tests {
                     0,
                     BlockHeight::from_u32(100),
                     vp_with_bundle_entry(zip248::BundleType::ORCHARD, balance),
-                    Some(transparent_bundle()),
+                    Some(transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))),
                     None,
                     None,
                     Some(bundle),
@@ -6340,7 +6310,7 @@ mod zip248_tests {
                     0,
                     BlockHeight::from_u32(100),
                     vp.build(),
-                    Some(transparent_bundle()),
+                    Some(transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))),
                     None,
                     None,
                     None,
@@ -6394,7 +6364,7 @@ mod zip248_tests {
                         0,
                         BlockHeight::from_u32(100),
                         vp.build(),
-                        Some(transparent_bundle()),
+                        Some(transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))),
                         None,
                         None,
                         Some(super::super::orchard_with_balance(
@@ -6482,7 +6452,7 @@ mod zip248_tests {
                     0,
                     BlockHeight::from_u32(100),
                     vp.build(),
-                    Some(transparent_bundle()),
+                    Some(transparent_bundle(Zatoshis::const_from_u64(MAX_MONEY))),
                     None,
                     None,
                     Some(bundle),
@@ -6734,9 +6704,9 @@ mod v7_byte_digests {
     };
 
     use super::{
-        Authorized, EffectsOnly, Transaction, TransactionData, TxVersion, test_ironwood_bundle,
-        test_orchard_bundle, test_sapling_bundle, test_sapling_output_only_bundle, tx_bytes,
-        with_test_transparent_auth,
+        Authorized, EffectsOnly, TRANSPARENT_OUTPUT_VALUE, Transaction, TransactionData, TxVersion,
+        test_ironwood_bundle, test_orchard_bundle, test_sapling_bundle,
+        test_sapling_output_only_bundle, transparent_bundle, tx_bytes, with_test_transparent_auth,
     };
     use crate::transaction::{
         TransactionPartsError, V7ConsensusError, V7ValidationError,
@@ -6762,29 +6732,6 @@ mod v7_byte_digests {
 
     type TransactionWriter = fn(&Transaction, &mut Vec<u8>) -> corez::io::Result<()>;
 
-    fn transparent_bundle() -> ::transparent::bundle::Bundle<
-        ::transparent::bundle::Authorized,
-        zcash_protocol::value::Zatoshis,
-    > {
-        use ::transparent::{
-            address::Script,
-            bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
-        };
-
-        Bundle::from_legacy_parts(
-            vec![TxIn::from_parts(
-                OutPoint::new([1; 32], 2),
-                Script::default(),
-                3,
-            )],
-            vec![TxOut::new(
-                Zatoshis::from_u64(1000).unwrap(),
-                Script::default(),
-            )],
-            Authorized,
-        )
-    }
-
     fn typed_v7_tx(
         runner: &mut proptest::test_runner::TestRunner,
         sapling: bool,
@@ -6800,7 +6747,7 @@ mod v7_byte_digests {
         .unwrap();
         vp.set_fee(Zatoshis::from_u64(1000).unwrap()).unwrap();
 
-        let transparent = Some(transparent_bundle());
+        let transparent = Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE));
 
         let coinbase = coinbase.then(|| {
             let bundle = zip248::CoinbaseBundle::from_parts(
@@ -6895,10 +6842,10 @@ mod v7_byte_digests {
             None,
             Some(TransparentBundle::from_legacy_parts(
                 vec![],
-                transparent_bundle().vout().to_vec(),
+                transparent_bundle(TRANSPARENT_OUTPUT_VALUE).vout().to_vec(),
                 ::transparent::bundle::Authorized,
             )),
-            Some(transparent_bundle()),
+            Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
         ] {
             let has_inputs = transparent
                 .as_ref()
@@ -7980,7 +7927,7 @@ mod v7_byte_digests {
             0,
             BlockHeight::from_u32(100),
             vp.build(),
-            Some(transparent_bundle()),
+            Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
             None,
             Some(sapling),
             Some(orchard),
@@ -8052,7 +7999,7 @@ mod v7_byte_digests {
             0,
             BlockHeight::from_u32(100),
             vp.build(),
-            Some(transparent_bundle()),
+            Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
             None,
             Some(sapling),
             Some(orchard),
@@ -8522,7 +8469,7 @@ mod v7_byte_digests {
             0,
             BlockHeight::from_u32(100),
             vp.build(),
-            Some(transparent_bundle()),
+            Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
             None,
             Some(bundle),
             None,
@@ -8681,7 +8628,7 @@ mod v7_byte_digests {
             0,
             BlockHeight::from_u32(100),
             vp.build(),
-            Some(transparent_bundle()),
+            Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
             None,
             Some(bundle),
             None,
@@ -8812,7 +8759,7 @@ mod v7_byte_digests {
                 0,
                 BlockHeight::from_u32(100),
                 vp.clone(),
-                Some(transparent_bundle()),
+                Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
                 None,
                 Some(sapling),
                 Some(orchard.clone()),
@@ -8859,7 +8806,7 @@ mod v7_byte_digests {
                 0,
                 BlockHeight::from_u32(100),
                 vp.clone(),
-                Some(transparent_bundle()),
+                Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
                 None,
                 Some(sapling.clone()),
                 Some(orchard),
@@ -9106,13 +9053,15 @@ mod v7_byte_digests {
         ));
         let data = TransactionData::from_bytes(bytes, BranchId::Nu8).unwrap();
         assert!(data.transparent_bundle().is_none());
-        let mapped =
-            data.clone()
-                .map_bundles::<Authorized>(|_| Some(transparent_bundle()), |b| b, |b| b);
+        let mapped = data.clone().map_bundles::<Authorized>(
+            |_| Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
+            |b| b,
+            |b| b,
+        );
         let tried = data
             .clone()
             .try_map_bundles::<Authorized, core::convert::Infallible>(
-                |_| Ok(Some(transparent_bundle())),
+                |_| Ok(Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE))),
                 Ok,
                 Ok,
             )
@@ -9390,7 +9339,7 @@ mod v7_byte_digests {
                 empty(),
                 BundleType::TRANSPARENT,
                 uninterpreted::Bundle::from_parts(effect, None).unwrap(),
-                Some(transparent_bundle()),
+                Some(transparent_bundle(TRANSPARENT_OUTPUT_VALUE)),
             ),
             TransactionPartsError::TypedBundleCollision { bundle: colliding },
         );
@@ -9772,6 +9721,12 @@ mod conversions {
     }
 }
 
+/// Asserts that `result` is an error of kind [`io::ErrorKind::InvalidInput`].
+#[cfg(test)]
+fn assert_invalid(result: io::Result<()>) {
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+}
+
 /// Version-consistency checks shared by `freeze` and serialization: fields that
 /// only some formats carry must not survive into a format that cannot represent
 /// them.
@@ -9779,7 +9734,6 @@ mod conversions {
 mod version_consistency {
     use super::*;
     use crate::transaction::zip248;
-    use corez::io;
 
     /// Wraps data in a `Transaction` without freezing, so the version check in
     /// the `write_v*` path can be exercised directly.
@@ -9830,10 +9784,6 @@ mod version_consistency {
             None,
         )
         .unwrap()
-    }
-
-    fn assert_invalid(result: io::Result<()>) {
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
@@ -10276,10 +10226,6 @@ mod v7_bundle_versions {
             )
             .unwrap(),
         }
-    }
-
-    fn assert_invalid(result: io::Result<()>) {
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

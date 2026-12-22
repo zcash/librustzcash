@@ -241,15 +241,15 @@ mod tests {
     use proptest::{
         array::{uniform1, uniform32},
         prelude::*,
-        sample::select,
     };
 
     use super::{Ivk, ParseError, Uivk};
     use crate::kind::unified::{
-        Container, DataTypecode, Encoding, P2shItemError, Revision, Typecode, Uitem,
+        Container, DataTypecode, Encoding, MetadataItem, P2shItemError, Revision, Typecode, Uitem,
         private::{SealedContainer, SealedItem},
+        tests::arb_metadata_items,
     };
-    use zcash_protocol::consensus::NetworkType;
+    use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
 
     prop_compose! {
         fn uniform64()(a in uniform32(0u8..), b in uniform32(0u8..)) -> [u8; 64] {
@@ -305,31 +305,6 @@ mod tests {
         }
     }
 
-    use crate::kind::unified::MetadataItem;
-
-    /// Generates metadata items in which a birthday height, if present together with an
-    /// expiry height, is not greater than that expiry height.
-    fn arb_metadata_items() -> impl Strategy<Value = Vec<Uitem<Ivk>>> {
-        (
-            prop::option::of(any::<u32>()),
-            prop::option::of(any::<u32>()),
-            prop::option::of(any::<u64>()),
-        )
-            .prop_map(|(birthday, expiry, time)| {
-                let (birthday, expiry) = match (birthday, expiry) {
-                    (Some(b), Some(e)) => (Some(b.min(e)), Some(b.max(e))),
-                    other => other,
-                };
-                birthday
-                    .map(MetadataItem::BirthdayHeight)
-                    .into_iter()
-                    .chain(expiry.map(MetadataItem::ExpiryHeight))
-                    .chain(time.map(MetadataItem::ExpiryTime))
-                    .map(Uitem::Metadata)
-                    .collect()
-            })
-    }
-
     prop_compose! {
         fn arb_r2_unified_ivk()(
             shielded in arb_shielded_ivk(),
@@ -370,7 +345,7 @@ mod tests {
     proptest! {
         #[test]
         fn uivk_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             uivk in arb_unified_ivk(),
         ) {
             let encoded = uivk.encode(&network);
@@ -381,7 +356,7 @@ mod tests {
 
         #[test]
         fn r2_uivk_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             uivk in arb_r2_unified_ivk(),
         ) {
             let encoded = uivk.encode(&network);
@@ -392,7 +367,7 @@ mod tests {
 
         #[test]
         fn r2_transparent_only_uivk_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             uivk in arb_r2_transparent_only_ivk(),
         ) {
             let encoded = uivk.encode(&network);
@@ -676,16 +651,17 @@ mod tests {
 
     mod pq_p2sh {
         use assert_matches::assert_matches;
-        use proptest::{prelude::*, sample::select};
-        use zcash_protocol::consensus::NetworkType;
+        use proptest::prelude::*;
+        use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
 
         use super::super::{Ivk, ParseError, Uivk};
-        use super::{arb_metadata_items, uniform64};
+        use super::uniform64;
         use crate::kind::unified::{
             Container, DataTypecode, Encoding, Item, PqP2shReceiver, PqP2shReceivers, PqScheme,
             Revision, Typecode, Uitem,
             address::testing::arb_pq_p2sh_receivers,
             private::{SealedContainer, SealedItem},
+            tests::arb_metadata_items,
         };
 
         #[test]
@@ -724,7 +700,7 @@ mod tests {
         proptest! {
             #[test]
             fn r2_pq_p2sh_uivk_roundtrip(
-                network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+                network in arb_network_type(),
                 uivk in arb_r2_pq_p2sh_uivk(),
             ) {
                 let encoded = uivk.encode(&network);

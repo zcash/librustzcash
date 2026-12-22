@@ -48,14 +48,14 @@ use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
-use zcash_protocol::local_consensus::LocalNetwork;
+use zcash_protocol::local_consensus::{LocalNetwork, testing::one_upgrade_per_height};
 use zcash_protocol::value::Zatoshis;
 
 use zcash_pool_migration::build::AccountDerivation;
 use zcash_pool_migration::engine::{
-    MigrationBackend, MigrationCrypto, MigrationState, MigrationTransaction, MigrationTransferId,
-    MigrationTxState, MintedNoteObservation, PoolMigrationRead, PoolMigrationWrite,
-    ProvedTransaction,
+    MigrationBackend, MigrationCrypto, MigrationPlan, MigrationState, MigrationTransaction,
+    MigrationTransferId, MigrationTxState, MintedNoteObservation, PoolMigrationRead,
+    PoolMigrationWrite, ProvedTransaction, plan_migration,
 };
 use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
@@ -111,25 +111,12 @@ pub fn account_derivation(seed: u64) -> AccountDerivation {
 /// A regtest network with the pre-NU6.3 upgrades active, and NU6.3 active only when requested.
 /// The migration builds on a network where NU6.3 (the Ironwood pool) is live.
 pub fn regtest_network(nu6_3_active: bool) -> LocalNetwork {
-    let pre_nu6_3 = LocalNetwork::new(&[
-        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-        (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-        (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-        (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-        (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-        (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-        (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-        (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-    ])
-    .expect("the activation heights are in activation order");
-    if nu6_3_active {
-        pre_nu6_3
-            .activating_through(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10))
-            .expect("NU6.3 activates after NU6.2")
+    let last = if nu6_3_active {
+        NetworkUpgrade::Nu6_3
     } else {
-        pre_nu6_3
-    }
+        NetworkUpgrade::Nu6_2
+    };
+    one_upgrade_per_height(last)
 }
 
 /// An Orchard note of `value` owned by `fvk`, with its randomness drawn from `rng`.
@@ -477,6 +464,20 @@ pub struct CommitMock {
     pub mined: BTreeMap<TxId, BlockHeight>,
     /// The scheduling parameters this backend reports to the engine.
     sched_params: SchedulingParams,
+}
+
+/// The migration planned on [`regtest_network`] with NU6.3 active for a [`CommitMock`] wallet
+/// holding single notes of the given values, and that wallet. Both are derived from `seed`.
+///
+/// # Panics
+///
+/// Panics if no migration can be planned for the notes.
+pub fn plan_notes(seed: u64, values: &[u64]) -> (CommitMock, MigrationPlan) {
+    let backend = CommitMock::new(seed, values);
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let plan = plan_migration(&regtest_network(true), &backend, &mut rng)
+        .expect("a fundable balance plans");
+    (backend, plan)
 }
 
 impl CommitMock {

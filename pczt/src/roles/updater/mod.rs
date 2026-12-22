@@ -565,15 +565,13 @@ mod witness_tests {
     use proptest::prelude::*;
     use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
     use zcash_protocol::{
-        consensus::BranchId,
-        constants::{
-            V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID, mainnet,
-        },
+        consensus::{BlockHeight, BranchId},
+        constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
         value::MAX_MONEY,
     };
 
     use super::{AnchorUpdateError, SpendWitnessUpdateError, Updater, WitnessUpdateError};
-    use crate::{Pczt, common::MAX_V7_EXPIRY_HEIGHT, roles::creator::Creator};
+    use crate::{Pczt, common::MAX_V7_EXPIRY_HEIGHT, testing::empty_pczt};
 
     /// The bytes of a Sapling spend proof.
     const SPEND_PROOF_BYTES: usize = 192;
@@ -627,20 +625,8 @@ mod witness_tests {
                 let (bundle, metadata) = builder
                     .build_for_pczt(ChaCha20Rng::from_seed(seed))
                     .unwrap();
-                let consensus_branch_id = BranchId::Nu6_3.into();
-                let coin_type = mainnet::COIN_TYPE;
-                let sapling_anchor = None;
-                let orchard_anchor = None;
-                let mut pczt = Creator::new(
-                    consensus_branch_id,
-                    expiry_height,
-                    coin_type,
-                    sapling_anchor,
-                    orchard_anchor,
-                )
-                .unwrap()
-                .build()
-                .unwrap();
+                let expiry_height = BlockHeight::from_u32(expiry_height);
+                let mut pczt = empty_pczt(expiry_height);
                 pczt.sapling = crate::sapling::Bundle::serialize_from(bundle);
                 SaplingSpend {
                     pczt,
@@ -866,7 +852,9 @@ mod witness_tests {
 mod tests {
     use zcash_protocol::{
         consensus::{BranchId, UPGRADES_IN_ORDER},
-        constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
+        constants::{
+            V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID, mainnet,
+        },
     };
 
     use super::{AnchorUpdateError, Updater, ensure_anchor_update_supported};
@@ -892,10 +880,11 @@ mod tests {
             for branch in core::iter::once(BranchId::Sprout)
                 .chain(UPGRADES_IN_ORDER.iter().map(|upgrade| upgrade.branch_id()))
             {
-                let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
-                    .unwrap()
-                    .build()
-                    .unwrap();
+                let mut pczt =
+                    Creator::new(BranchId::Nu8.into(), 0, mainnet::COIN_TYPE, None, None)
+                        .unwrap()
+                        .build()
+                        .unwrap();
                 pczt.global.tx_version = version;
                 pczt.global.version_group_id = group;
                 pczt.global.consensus_branch_id = branch.into();
@@ -934,7 +923,7 @@ mod tests {
 
     #[test]
     fn anchor_updates_distinguish_invalid_formats_and_branches() {
-        let mut pczt = Creator::new(BranchId::Nu8.into(), 0, 133, None, None)
+        let mut pczt = Creator::new(BranchId::Nu8.into(), 0, mainnet::COIN_TYPE, None, None)
             .unwrap()
             .build()
             .unwrap();
@@ -969,7 +958,7 @@ mod tests {
     fn closure_installed_orchard_anchor_is_kept_only_where_anchor_updates_are_supported() {
         let anchor = ::orchard::Anchor::empty_tree();
         let install_anchor = |branch: BranchId| {
-            let pczt = Creator::new(branch.into(), 0, 133, None, None)
+            let pczt = Creator::new(branch.into(), 0, mainnet::COIN_TYPE, None, None)
                 .unwrap()
                 .build()
                 .unwrap();
@@ -996,7 +985,7 @@ mod tests {
     fn closure_installed_sapling_anchor_is_kept_only_where_anchor_updates_are_supported() {
         let anchor = ::sapling::Anchor::empty_tree();
         let install_anchor = |branch: BranchId| {
-            let pczt = Creator::new(branch.into(), 0, 133, None, None)
+            let pczt = Creator::new(branch.into(), 0, mainnet::COIN_TYPE, None, None)
                 .unwrap()
                 .build()
                 .unwrap();

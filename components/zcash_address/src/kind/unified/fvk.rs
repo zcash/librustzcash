@@ -214,14 +214,14 @@ mod tests {
 
     use assert_matches::assert_matches;
 
-    use proptest::{array::uniform1, array::uniform32, prelude::*, sample::select};
+    use proptest::{array::uniform1, array::uniform32, prelude::*};
 
     use super::{Fvk, ParseError, Ufvk};
     use crate::kind::unified::{
         Container, DataTypecode, Encoding, MetadataItem, Revision, Typecode, Uitem,
-        private::SealedContainer,
+        private::SealedContainer, tests::arb_metadata_items,
     };
-    use zcash_protocol::consensus::NetworkType;
+    use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
 
     prop_compose! {
         fn uniform128()(a in uniform96(), b in uniform32(0u8..)) -> [u8; 128] {
@@ -293,29 +293,6 @@ mod tests {
         }
     }
 
-    /// Generates metadata items in which a birthday height, if present together with an
-    /// expiry height, is not greater than that expiry height.
-    fn arb_metadata_items() -> impl Strategy<Value = Vec<Uitem<Fvk>>> {
-        (
-            prop::option::of(any::<u32>()),
-            prop::option::of(any::<u32>()),
-            prop::option::of(any::<u64>()),
-        )
-            .prop_map(|(birthday, expiry, time)| {
-                let (birthday, expiry) = match (birthday, expiry) {
-                    (Some(b), Some(e)) => (Some(b.min(e)), Some(b.max(e))),
-                    other => other,
-                };
-                birthday
-                    .map(MetadataItem::BirthdayHeight)
-                    .into_iter()
-                    .chain(expiry.map(MetadataItem::ExpiryHeight))
-                    .chain(time.map(MetadataItem::ExpiryTime))
-                    .map(Uitem::Metadata)
-                    .collect()
-            })
-    }
-
     prop_compose! {
         fn arb_r2_unified_fvk()(
             shielded in arb_shielded_fvk(),
@@ -356,7 +333,7 @@ mod tests {
     proptest! {
         #[test]
         fn ufvk_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             ufvk in arb_unified_fvk(),
         ) {
             let encoded = ufvk.encode(&network);
@@ -367,7 +344,7 @@ mod tests {
 
         #[test]
         fn r2_ufvk_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             ufvk in arb_r2_unified_fvk(),
         ) {
             let encoded = ufvk.encode(&network);
@@ -378,7 +355,7 @@ mod tests {
 
         #[test]
         fn r2_transparent_only_ufvk_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             ufvk in arb_r2_transparent_only_fvk(),
         ) {
             let encoded = ufvk.encode(&network);

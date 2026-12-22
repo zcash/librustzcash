@@ -3202,7 +3202,10 @@ mod tests {
 
     use {
         super::{BuildConfig, BundlePadding},
-        zcash_protocol::consensus::{BlockHeight, NetworkUpgrade},
+        zcash_protocol::{
+            consensus::{BlockHeight, NetworkUpgrade},
+            local_consensus::{LocalNetwork, testing::one_upgrade_per_height},
+        },
     };
 
     #[cfg(all(not(feature = "circuits"), feature = "non-standard-fees"))]
@@ -3351,38 +3354,13 @@ mod tests {
         zcash_protocol::constants::MAX_BLOCK_BYTES,
     };
 
-    pub(super) fn nu6_3_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        zcash_protocol::local_consensus::LocalNetwork::new(&[
-            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-            (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-            (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-            (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-            (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-            (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-            (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
-        ])
-        .expect("the activation heights are in activation order")
+    pub(super) fn nu6_3_test_network() -> LocalNetwork {
+        one_upgrade_per_height(NetworkUpgrade::Nu6_3)
     }
 
     #[cfg(feature = "circuits")]
-    fn nu7_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
-        zcash_protocol::local_consensus::LocalNetwork::new(&[
-            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
-            (NetworkUpgrade::Sapling, BlockHeight::from_u32(2)),
-            (NetworkUpgrade::Blossom, BlockHeight::from_u32(3)),
-            (NetworkUpgrade::Heartwood, BlockHeight::from_u32(4)),
-            (NetworkUpgrade::Canopy, BlockHeight::from_u32(5)),
-            (NetworkUpgrade::Nu5, BlockHeight::from_u32(6)),
-            (NetworkUpgrade::Nu6, BlockHeight::from_u32(7)),
-            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(8)),
-            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(9)),
-            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(10)),
-            (NetworkUpgrade::Nu7, BlockHeight::from_u32(11)),
-        ])
-        .expect("the activation heights are in activation order")
+    fn nu7_test_network() -> LocalNetwork {
+        one_upgrade_per_height(NetworkUpgrade::Nu7)
     }
 
     pub(super) fn standard_build_config() -> BuildConfig {
@@ -3475,7 +3453,7 @@ mod tests {
 
     /// Returns a standard builder at NU7 activation with no shielded components.
     #[cfg(feature = "circuits")]
-    fn unshielded_test_builder() -> Builder<zcash_protocol::local_consensus::LocalNetwork, ()> {
+    fn unshielded_test_builder() -> Builder<LocalNetwork, ()> {
         let params = nu7_test_network();
         let nu7_activation = params.activation_height(NetworkUpgrade::Nu7).unwrap();
         Builder::new(params, nu7_activation, standard_build_config())
@@ -4161,7 +4139,7 @@ mod tests {
 
     /// A network on which NU7 and NU8 both activate at height 11, so that no height is in the
     /// NU7 consensus branch.
-    pub(super) fn nu8_test_network() -> zcash_protocol::local_consensus::LocalNetwork {
+    pub(super) fn nu8_test_network() -> LocalNetwork {
         nu6_3_test_network()
             .activating_through(NetworkUpgrade::Nu8, BlockHeight::from_u32(11))
             .expect("NU8 activates after NU6.3")

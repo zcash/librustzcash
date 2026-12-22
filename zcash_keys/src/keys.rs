@@ -4333,7 +4333,7 @@ mod tests {
         }
 
         /// Decodes a Revision 2 UIVK whose data items are `items`.
-        fn uivk_from_items(items: Vec<Ivk>) -> UnifiedIncomingViewingKey {
+        pub(super) fn uivk_from_items(items: Vec<Ivk>) -> UnifiedIncomingViewingKey {
             let container = unified::Uivk::try_from_items(
                 Revision::R2,
                 items.into_iter().map(Uitem::Data).collect(),
@@ -4853,12 +4853,12 @@ mod tests {
 
         use proptest::{array::uniform32, prelude::*};
         use zcash_address::unified::{
-            self, Container, Encoding, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision,
-            Uitem,
+            self, Container, Encoding, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme,
         };
-        use zcash_protocol::consensus::{MAIN_NETWORK, Network, NetworkType};
+        use zcash_protocol::consensus::{MAIN_NETWORK, Network};
         use zip32::DiversifierIndex;
 
+        use super::pq_p2sh::uivk_from_items;
         use crate::{
             address::TransparentReceiver,
             keys::{
@@ -4876,17 +4876,6 @@ mod tests {
         /// A data typecode in the experimental range `0xFFFA..=0xFFFF` of ZIP 316, which has
         /// no meaning in any revision, so this build cannot interpret an item with it.
         const EXPERIMENTAL_TYPECODE: u32 = 0xFFFA;
-
-        /// Decodes a Revision 2 UIVK whose data items are `items`.
-        fn uivk_from_items(items: Vec<Ivk>) -> UnifiedIncomingViewingKey {
-            let container = unified::Uivk::try_from_items(
-                Revision::R2,
-                items.into_iter().map(Uitem::Data).collect(),
-            )
-            .expect("the items form a valid Revision 2 UIVK");
-            UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &container.encode(&NetworkType::Main))
-                .expect("the items are valid keys")
-        }
 
         /// Returns the data items of `uivk`.
         fn items_of(uivk: &UnifiedIncomingViewingKey) -> Vec<Ivk> {

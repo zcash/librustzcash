@@ -1287,20 +1287,12 @@ mod tests {
 
     use super::*;
     use crate::transaction::{
-        bytes::sapling::{SighashInfo, SighashInfoError},
+        bytes::{
+            sapling::{SighashInfo, SighashInfoError},
+            tests::{outpoint, output},
+        },
         components::transparent::{read_txin, read_txout, write_txin, write_txout},
     };
-
-    fn outpoint(byte: u8, index: u32) -> TransparentOutPointBytes {
-        TransparentOutPointBytes::from_parts(TxId::from_bytes([byte; 32]), index)
-    }
-
-    fn output(value: i64, script: &[u8]) -> TransparentOutputBytes {
-        TransparentOutputBytes::from_parts(
-            TransparentOutputValueBytes::from_i64(value),
-            TransparentScriptBytes::from_bytes(script.to_vec()),
-        )
-    }
 
     fn legacy_input(
         byte: u8,
