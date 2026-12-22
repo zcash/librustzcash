@@ -55,6 +55,9 @@ zeroize.workspace = true
 # - Boilerplate
 getset.workspace = true
 
+# - Test dependencies
+proptest = { workspace = true, optional = true }
+
 # - Documentation
 document-features = { workspace = true, optional = true }
 
@@ -212,6 +215,18 @@ tx-extractor = [
     "sapling/circuit",
     "transparent",
     "transparent/pq-verification",
+]
+
+## Exposes APIs that are useful for testing, such as `proptest` strategies.
+test-dependencies = [
+    "dep:proptest",
+    "orchard?/test-dependencies",
+    "sapling?/test-dependencies",
+    "transparent?/test-dependencies",
+    "zcash_address?/test-dependencies",
+    "zcash_keys?/test-dependencies",
+    "zcash_primitives?/test-dependencies",
+    "zcash_protocol/test-dependencies",
 ]
 
 # Undocumented internal feature flag for enabling features needed for tests.

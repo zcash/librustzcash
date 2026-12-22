@@ -345,14 +345,7 @@ mod tests {
         constants::mainnet,
     };
 
-    use crate::{common::EXPIRY_DISABLED, roles::creator::Creator};
-
-    fn empty_pczt(expiry_height: u32) -> Pczt {
-        Creator::new(BranchId::Nu6_3.into(), expiry_height, 133, None, None)
-            .unwrap()
-            .build()
-            .unwrap()
-    }
+    use crate::{common::EXPIRY_DISABLED, roles::creator::Creator, testing::empty_pczt};
 
     fn v5_pczt(expiry_height: u32) -> Pczt {
         Creator::new(
@@ -369,7 +362,9 @@ mod tests {
 
     #[test]
     fn request_round_trip() {
-        let request = BatchSignRequest::new(vec![empty_pczt(10_000_000), empty_pczt(10_000_001)]);
+        let first = empty_pczt(BlockHeight::from_u32(10_000_000));
+        let second = empty_pczt(BlockHeight::from_u32(10_000_001));
+        let request = BatchSignRequest::new(vec![first, second]);
 
         let expected_pczts = request
             .pczts()
