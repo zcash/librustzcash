@@ -1,6 +1,6 @@
 use core::convert::Infallible;
 
-use incrementalmerkletree::witness::IncrementalWitness;
+use incrementalmerkletree::{Position, witness::IncrementalWitness};
 use orchard::{
     bundle::BundleVersion,
     keys::{FullViewingKey, Scope, SpendingKey},
@@ -162,16 +162,20 @@ fn deferred_sapling_pool_deposit_is_refused_from_nu8() {
         .default_address()
         .1;
     let build = |target_height, version| {
+        let orchard_padding = BundlePadding::DEFAULT;
+        let ironwood_padding = BundlePadding::DEFAULT;
         let mut builder = DeferredPcztBuilder::new::<Infallible>(
             params,
             target_height,
-            BundlePadding::DEFAULT,
-            BundlePadding::DEFAULT,
+            orchard_padding,
+            ironwood_padding,
         )
         .unwrap();
         builder.propose_version::<Infallible>(version).unwrap();
+        let ovk = None;
+        let memo = MemoBytes::empty();
         builder
-            .add_sapling_output::<Infallible>(None, recipient, NOTE_VALUE, MemoBytes::empty())
+            .add_sapling_output::<Infallible>(ovk, recipient, NOTE_VALUE, memo)
             .unwrap();
         builder.build_for_pczt(UnwrapErr(SysRng), &fee_rule())
     };
@@ -193,13 +197,13 @@ fn deferred_sapling_pool_deposit_is_refused_from_nu8() {
 fn deferred_sapling_spend_requires_v7() {
     let extsk = ExtendedSpendingKey::master(&[1; 32]).expect("the seed yields a valid key");
     let fvk = extsk.to_diversifiable_full_viewing_key().fvk().clone();
-    let note = sapling::Note::from_parts(
-        extsk.default_address().1,
-        sapling::value::NoteValue::from_raw(NOTE_VALUE.into_u64()),
-        sapling::Rseed::AfterZip212([2; 32]),
-    );
+    let (_, recipient) = extsk.default_address();
+    let value = sapling::value::NoteValue::from_raw(NOTE_VALUE.into_u64());
+    let rseed = sapling::Rseed::AfterZip212([2; 32]);
+    let note = sapling::Note::from_parts(recipient, value, rseed);
+    let position = Position::from(0);
     let mut builder = deferred(TxVersion::V6);
-    let result = builder.add_sapling_spend::<Infallible>(fvk.clone(), note.clone(), 0.into());
+    let result = builder.add_sapling_spend::<Infallible>(fvk.clone(), note.clone(), position);
     assert!(matches!(
         result,
         Err(Error::SaplingWitnessDeferralUnsupported(TxVersion::V6))
@@ -209,7 +213,7 @@ fn deferred_sapling_spend_requires_v7() {
         .propose_version::<Infallible>(TxVersion::V7)
         .unwrap();
     builder
-        .add_sapling_spend::<Infallible>(fvk, note, 0.into())
+        .add_sapling_spend::<Infallible>(fvk, note, position)
         .unwrap();
     assert!(matches!(
         builder.propose_version::<Infallible>(TxVersion::V6),
