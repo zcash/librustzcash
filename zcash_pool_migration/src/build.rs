@@ -187,6 +187,14 @@ pub(crate) fn finalize_pczt<P: Parameters, R: Rng + CryptoRng>(
 
     /// Stamps the account's derivation on every Sapling spend that still needs a signature. The
     /// IO Finalizer has already signed the padding spends.
+    ///
+    /// The derivation identifies the spends to an external signer, but it is not enough to apply
+    /// that signer's signatures: [`apply_sapling_signature`] first checks the nullifier, which
+    /// needs the spend's proof generation key. Only [`SpendableOps::sign`] sets that key, so an
+    /// external signing flow must set it too.
+    ///
+    /// [`apply_sapling_signature`]: pczt::roles::signer::Signer::apply_sapling_signature
+    /// [`SpendableOps::sign`]: crate::pools::sealed::SpendableOps::sign
     fn stamp_sapling<P: Parameters>(
         mut updater: sapling::pczt::Updater<'_>,
         params: &P,
@@ -325,5 +333,43 @@ pub(crate) mod test_util {
              derivation, so no external Signer can identify them as the account's",
         );
         unsigned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use zcash_protocol::consensus::{NetworkConstants, Parameters};
+    use zip32::{AccountId, ChildIndex, fingerprint::SeedFingerprint};
+
+    use super::{AccountDerivation, test_util::regtest_network};
+
+    proptest! {
+        /// The derivation given to an external signer names the account, on its own network and
+        /// seed, in both the Orchard and the Sapling metadata.
+        #[test]
+        fn a_derivation_names_the_account(
+            seed_fingerprint in any::<[u8; 32]>(),
+            account_index in 0..(1u32 << 31),
+        ) {
+            let params = regtest_network(true);
+            let coin_type = ChildIndex::hardened(params.network_type().coin_type());
+            let fingerprint = SeedFingerprint::from_bytes(seed_fingerprint);
+            let account = AccountId::try_from(account_index).expect("the index is in range");
+            let derivation =
+                AccountDerivation::new(SeedFingerprint::from_bytes(seed_fingerprint), account);
+
+            let orchard = derivation.to_orchard_derivation(&params);
+            let sapling = derivation.to_sapling_derivation(&params);
+
+            prop_assert_eq!(
+                orchard.extract_account_index(&fingerprint, coin_type),
+                Some(account)
+            );
+            prop_assert_eq!(
+                sapling.extract_account_index(&fingerprint, coin_type),
+                Some(account)
+            );
+        }
     }
 }

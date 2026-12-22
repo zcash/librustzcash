@@ -347,7 +347,8 @@ pub(crate) mod testing {
             .expect("NU8 activates after NU6.3")
     }
 
-    /// A mined note of `account`, received at its external or its internal address.
+    /// A mined note of `account`, received at its external or its internal address, before or after
+    /// ZIP 212 changed how the randomness of a note is derived.
     fn arb_note(account: ExtendedSpendingKey) -> impl Strategy<Value = SaplingNote> {
         let key = account.to_diversifiable_full_viewing_key();
         let addresses = [key.default_address().1, key.change_address().1];
@@ -355,12 +356,17 @@ pub(crate) mod testing {
             prop::sample::select(addresses.to_vec()),
             COIN..MAX_NOTE_VALUE,
             any::<[u8; 32]>(),
+            any::<bool>(),
             any::<u32>(),
         )
-            .prop_map(|(address, value, rseed, position)| {
-                let rseed = ::sapling::Rseed::AfterZip212(rseed);
+            .prop_map(|(address, value, rseed, before_zip212, position)| {
                 let value = NoteValue::from_raw(value);
-                let note = ::sapling::Note::from_parts(address, value, rseed);
+                let rseed = ::sapling::Rseed::AfterZip212(rseed);
+                let mut note = ::sapling::Note::from_parts(address, value, rseed);
+                if before_zip212 {
+                    let rseed = ::sapling::Rseed::BeforeZip212(note.rcm());
+                    note = ::sapling::Note::from_parts(address, value, rseed);
+                }
                 SaplingNote::mined(note, Position::from(u64::from(position)))
             })
     }

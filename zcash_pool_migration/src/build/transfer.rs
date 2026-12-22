@@ -205,7 +205,7 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
     use zcash_protocol::{
-        consensus::NetworkUpgrade,
+        consensus::{NetworkConstants, NetworkUpgrade},
         local_consensus::LocalNetwork,
         value::COIN,
         zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS},
@@ -449,6 +449,19 @@ mod tests {
             prop_assert!(pczt.sapling().anchor().is_none());
             prop_assert!(pczt.ironwood().anchor().is_none());
             prop_assert_eq!(assert_every_spend_is_identifiable(&pczt), 1);
+            let derivation = account_derivation(seed);
+            let coin_type = zip32::ChildIndex::hardened(params.network_type().coin_type());
+            let mut stamped = None;
+            pczt::roles::verifier::Verifier::new(pczt.clone())
+                .expect("the PCZT is valid")
+                .with_sapling::<core::convert::Infallible, _>(|bundle| {
+                    stamped = bundle.spends()[0].zip32_derivation().as_ref().and_then(|d| {
+                        d.extract_account_index(derivation.seed_fingerprint(), coin_type)
+                    });
+                    Ok(())
+                })
+                .expect("the Sapling bundle parses");
+            prop_assert_eq!(stamped, Some(derivation.account_index()));
 
             let rng = ChaCha8Rng::seed_from_u64(seed);
             let signed = Sapling::sign(INTERNAL, rng, pczt, params.network_type(), &account_key)
