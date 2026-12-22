@@ -15,17 +15,7 @@ namespace InputSelection.Examples.LayoutCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU6_3 saplingSecondStage rejectSettings allPools ironwoodOne orchardOne
-    saplingOne countsOf stylesFromNU6_3 partialContext)
-
-/-! ## Bundle styles -/
-
-/-- The styles of the bundles from NU5 until NU6.3: Sapling has separate spends and
-outputs, and Orchard and Ironwood have shared actions. Ironwood is not active in this
-range of heights. -/
-def stylesUntilNU6_3 : Pool → BundleStyle
-  | .sapling => .spendsAndOutputs
-  | .orchard => .sharedActions
-  | .ironwood => .sharedActions
+    saplingOne countsOf stylesFromNU6_3 stylesUntilNU6_3 partialContext defaultLimits)
 
 /-! ## The layout of one bundle -/
 
@@ -153,17 +143,6 @@ def saplingPayment : Payouts :=
 /-- The layout context from NU6.3: the styles `stylesFromNU6_3` and the partial estimate
 `partialEstimate`. -/
 def nu6_3Layout : LayoutContext := partialContext stylesFromNU6_3
-
-/-- The default limits: the constants of `zcash_protocol::zip218` and a size bound of
-320,000 bytes, the relay bound `MaxTransactionSize::ZIP_273_DEFAULT`. The bundle limit is
-300 for Sapling and 330 for Orchard and for Ironwood, and the global limit is 330. -/
-def defaultLimits : Limits :=
-  { bundleLimit := fun
-      | .sapling => 300
-      | .orchard => 330
-      | .ironwood => 330
-    globalLimit := 330
-    sizeBound := 320_000 }
 
 /-! ## A transaction that crosses value pools -/
 

@@ -8,11 +8,12 @@ import InputSelection.Notes
 
 The closure states under the consensus rules; payouts, settings of rule V1 and sets of
 value pools; change modes; candidates; contexts of the rules with the closure states from
-NU8; the styles of the bundles from NU6.3 with a partial size estimate after the formula of
-the wallet, its two properties, and a layout context with it; amounts of type `Zatoshis`;
-inputs of `balanceInMode`; and notes. A change to one of these values changes the examples of
-every module that uses it. The root module `InputSelection` and the model modules import no
-example module. `lake build` checks every example module.
+NU8; the styles of the bundles from NU5 until NU6.3 and from NU6.3, a partial size estimate
+after the formula of the wallet, its two properties, and a layout context with it; the default
+limits; amounts of type `Zatoshis`; inputs of `balanceInMode`; and notes. A change to one of
+these values changes the examples of every module that uses it. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every
+example module.
 -/
 
 namespace InputSelection.Examples.Fixtures
@@ -155,6 +156,14 @@ def stylesFromNU6_3 : Pool → BundleStyle
   | .orchard => .separateActions
   | .ironwood => .sharedActions
 
+/-- The styles of the bundles from NU5 until NU6.3: Sapling has separate spends and
+outputs, and Orchard and Ironwood have shared actions. Ironwood is not active in this
+range of heights. -/
+def stylesUntilNU6_3 : Pool → BundleStyle
+  | .sapling => .spendsAndOutputs
+  | .orchard => .sharedActions
+  | .ironwood => .sharedActions
+
 /-- The bytes of a bundle with separate spends and outputs for its spends, after the
 formula of the wallet. The argument `b` is the layout of the bundle. The result is 0 for a
 bundle with no spend, no real output and no dummy output, and `(b.spends + 2) * 384`
@@ -275,6 +284,19 @@ def nu8Layout : LayoutContext := partialContext stylesFromNU6_3
 /-- The context `nu8Context` with the mode fee under the standard rule with the marginal
 fee 5,000. -/
 def fee5000Context : RuleContext := nu8Context.withModeFee nu8Layout (.standard 5_000)
+
+/-! ## Limits -/
+
+/-- The default limits: the constants of `zcash_protocol::zip218` and a size bound of
+320,000 bytes, the relay bound `MaxTransactionSize::ZIP_273_DEFAULT`. The bundle limit is
+300 for Sapling and 330 for Orchard and for Ironwood, and the global limit is 330. -/
+def defaultLimits : Limits :=
+  { bundleLimit := fun
+      | .sapling => 300
+      | .orchard => 330
+      | .ironwood => 330
+    globalLimit := 330
+    sizeBound := 320_000 }
 
 /-! ## Amounts -/
 
