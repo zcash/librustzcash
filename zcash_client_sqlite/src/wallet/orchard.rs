@@ -2186,8 +2186,9 @@ pub(crate) mod tests {
             data_api::{
                 Account, TargetValue, WalletCommitmentTrees, WalletRead, WalletWrite,
                 testing::{
-                    AddressType, IronwoodFvk, TestBuilder, TestState, orchard::OrchardPoolTester,
-                    pool::ShieldedPoolTester, sapling::SaplingPoolTester,
+                    AddressType, IronwoodFvk, TestBuilder, TestState, ironwood_active_network,
+                    orchard::OrchardPoolTester, pool::ShieldedPoolTester,
+                    sapling::SaplingPoolTester,
                 },
                 wallet::{
                     ConfirmationsPolicy, TargetHeight, decrypt_and_store_transaction,
@@ -2212,7 +2213,7 @@ pub(crate) mod tests {
         };
         use zcash_protocol::{
             PoolType, ShieldedPool,
-            consensus::{BlockHeight, NetworkUpgrade},
+            consensus::BlockHeight,
             local_consensus::LocalNetwork,
             memo::MemoBytes,
             value::{ZatBalance, Zatoshis},
@@ -2231,15 +2232,6 @@ pub(crate) mod tests {
         use orchard::keys::{FullViewingKey, Scope, SpendAuthorizingKey};
         use rand::{rand_core::UnwrapErr, rngs::SysRng};
         use transparent::builder::TransparentSigningSet;
-
-        // A network on which Ironwood (NU6.3) is active from the Sapling activation height, so
-        // received Ironwood notes are offered by input selection (which gates on NU6.3 activation).
-        fn ironwood_active_network() -> LocalNetwork {
-            let activation = BlockHeight::from_u32(100_000);
-            TestBuilder::<(), ()>::DEFAULT_NETWORK
-                .activating_through(NetworkUpgrade::Nu6_3, activation)
-                .expect("the activation heights are in activation order")
-        }
 
         // A single-output ZIP 317 change strategy. Its nominal change pool is Orchard, but once
         // Ironwood is active the change strategy observes the Orchard turnstile: change goes to

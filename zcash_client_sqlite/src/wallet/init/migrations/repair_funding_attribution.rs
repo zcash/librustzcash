@@ -78,11 +78,12 @@ mod tests {
         crate::{
             testing::db::TestDbFactory,
             wallet::{
+                attribution::tests::unattributed_shielded_receipts,
                 encoding::pool_code,
                 transparent::observations::tests::{
                     ShieldedPayment, external_address, pool_output_parties, sapling_receiver,
                     store_shielding_spend_before_its_prevout, store_spend_before_its_prevout,
-                    tx_output_accounts, unattributed_receipts, unattributed_shielded_receipts,
+                    tx_output_accounts, unattributed_receipts,
                 },
             },
         },

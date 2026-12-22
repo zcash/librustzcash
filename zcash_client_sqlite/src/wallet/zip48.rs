@@ -117,7 +117,6 @@ pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::wallet::tests::transparent_requests::check_transparent_only_issuance;
     use std::{
         collections::{BTreeMap, HashMap},
         convert::Infallible,
@@ -205,6 +204,7 @@ pub(crate) mod tests {
         },
         wallet::{
             ViewingKey, add_account,
+            tests::transparent_requests::{check_transparent_only_issuance, test_state},
             transparent::observations::tests::{paying_tx, store_tx},
         },
     };
@@ -260,6 +260,9 @@ pub(crate) mod tests {
         },
         zip32::fingerprint::SeedFingerprint,
     };
+
+    #[cfg(any(feature = "pczt-tests", feature = "transparent-key-import"))]
+    use zcash_client_backend::data_api::testing::nu8_network;
 
     /// The key information vector of a testnet 2-of-3 ZIP 48 account.
     const TESTNET_KEY_INFO: [&str; 3] = [
@@ -370,17 +373,6 @@ pub(crate) mod tests {
             &TestNetwork,
         )
         .unwrap()
-    }
-
-    fn test_state() -> (TestState<(), TestDb, LocalNetwork>, AccountBirthday) {
-        let st = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::default())
-            .build();
-        let birthday = AccountBirthday::from_parts(
-            ChainState::empty(st.sapling_activation_height() - 1, BlockHash([0; 32])),
-            None,
-        );
-        (st, birthday)
     }
 
     fn account_count(st: &TestState<(), TestDb, LocalNetwork>) -> usize {
@@ -2751,23 +2743,6 @@ pub(crate) mod tests {
             ),
             Ok(_)
         );
-    }
-
-    #[cfg(any(feature = "pczt-tests", feature = "transparent-key-import"))]
-    fn nu8_network() -> LocalNetwork {
-        let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
-        let overwinter = default_network
-            .activation_height(NetworkUpgrade::Overwinter)
-            .expect("the default test network activates Overwinter");
-        let sapling = default_network
-            .activation_height(NetworkUpgrade::Sapling)
-            .expect("the default test network activates Sapling");
-        LocalNetwork::new(&[
-            (NetworkUpgrade::Overwinter, overwinter),
-            (NetworkUpgrade::Sapling, sapling),
-            (NetworkUpgrade::Nu8, sapling + 1),
-        ])
-        .expect("the activation heights are in activation order")
     }
 
     #[test]

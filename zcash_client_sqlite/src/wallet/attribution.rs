@@ -550,6 +550,30 @@ pub(crate) mod tests {
 
     use super::repair_funding_attribution;
 
+    /// Reads the rows of `v_tx_outputs` for the given transaction in the given pool, as
+    /// `(output_index, from_account_uuid, to_account_uuid)`.
+    pub(crate) fn pool_output_accounts(
+        conn: &rusqlite::Connection,
+        txid: TxId,
+        pool: PoolType,
+    ) -> Vec<(u32, Option<uuid::Uuid>, Option<uuid::Uuid>)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT output_index, from_account_uuid, to_account_uuid
+                 FROM v_tx_outputs
+                 WHERE txid = :txid AND output_pool = :pool
+                 ORDER BY output_index",
+            )
+            .unwrap();
+        stmt.query_map(
+            named_params! { ":txid": txid.as_ref(), ":pool": pool_code(pool) },
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
     /// The `(from_account_uuid, to_account_uuid)` pairs `v_tx_outputs` reports for the given
     /// transaction in the given pool, in a fixed order.
     ///
@@ -561,24 +585,11 @@ pub(crate) mod tests {
         txid: TxId,
         pool: PoolType,
     ) -> Vec<(Option<uuid::Uuid>, Option<uuid::Uuid>)> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT from_account_uuid, to_account_uuid
-                 FROM v_tx_outputs
-                 WHERE txid = :txid AND output_pool = :pool
-                 ORDER BY output_index",
-            )
-            .unwrap();
-        let mut parties = stmt
-            .query_map(
-                named_params! { ":txid": txid.as_ref(), ":pool": pool_code(pool) },
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        parties.sort();
-        parties
+        let parties = pool_output_accounts(conn, txid, pool)
+            .into_iter()
+            .map(|(_, from, to)| (from, to))
+            .collect();
+        sorted(parties)
     }
 
     /// The given pairs in the order [`pool_output_parties`] reports them.

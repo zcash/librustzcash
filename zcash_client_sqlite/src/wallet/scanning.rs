@@ -3392,6 +3392,20 @@ pub(crate) mod tests {
         );
     }
 
+    /// Returns the scan queue as `(start, end_exclusive, priority)` rows ordered by start.
+    pub(crate) fn scan_queue(conn: &rusqlite::Connection) -> Vec<(u32, u32, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT block_range_start, block_range_end, priority
+                 FROM scan_queue ORDER BY block_range_start",
+            )
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
     /// The scan queue covers every height from the wallet birthday to the chain tip. A write
     /// path that learns of a block above the tip through something other than
     /// `update_chain_tip` must extend the queue, so that no height is ever absent from it.
@@ -3412,7 +3426,7 @@ pub(crate) mod tests {
         use crate::{
             error::SqliteClientError,
             testing::{BlockCache, db::TestDbFactory},
-            wallet::scanning::priority_code,
+            wallet::scanning::{priority_code, tests::scan_queue},
         };
 
         #[cfg(feature = "transparent-inputs")]
@@ -3424,20 +3438,6 @@ pub(crate) mod tests {
                 keys::{UnifiedAddressRequest, transparent::TransparentKeyScope},
             },
         };
-
-        /// Returns the queue as `(start, end_exclusive, priority)` rows ordered by start.
-        fn queue_rows(conn: &Connection) -> Vec<(u32, u32, i64)> {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT block_range_start, block_range_end, priority
-                     FROM scan_queue ORDER BY block_range_start",
-                )
-                .unwrap();
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap()
-        }
 
         /// Asserts that the queue covers `[start, end_exclusive)` with no absent height, and
         /// that every entry overlapping `unscanned` has a priority above `Scanned`.
@@ -3495,7 +3495,7 @@ pub(crate) mod tests {
                     |row| row.get(0),
                 )
                 .unwrap();
-            (queue_rows(conn), transactions, utxo_count)
+            (scan_queue(conn), transactions, utxo_count)
         }
 
         #[test]
@@ -3520,7 +3520,7 @@ pub(crate) mod tests {
 
             assert_eq!(st.wallet().chain_height().unwrap(), Some(above_gap));
             assert_contiguous(
-                &queue_rows(st.wallet().conn()),
+                &scan_queue(st.wallet().conn()),
                 note_block,
                 above_gap + 1,
                 (u32::from(note_block) + 1)..u32::from(above_gap),
@@ -3550,7 +3550,7 @@ pub(crate) mod tests {
 
             assert_eq!(st.wallet().chain_height().unwrap(), Some(mined_height));
             assert_contiguous(
-                &queue_rows(st.wallet().conn()),
+                &scan_queue(st.wallet().conn()),
                 note_block,
                 mined_height + 1,
                 (u32::from(tip) + 1)..u32::from(mined_height + 1),
@@ -3575,7 +3575,7 @@ pub(crate) mod tests {
 
             assert_eq!(st.wallet().chain_height().unwrap(), Some(mined_height));
             assert_contiguous(
-                &queue_rows(st.wallet().conn()),
+                &scan_queue(st.wallet().conn()),
                 note_block,
                 mined_height + 1,
                 (u32::from(tip) + 1)..u32::from(mined_height + 1),
@@ -3620,7 +3620,7 @@ pub(crate) mod tests {
 
             assert_eq!(st.wallet().chain_height().unwrap(), Some(mined_height));
             assert_contiguous(
-                &queue_rows(st.wallet().conn()),
+                &scan_queue(st.wallet().conn()),
                 note_block,
                 mined_height + 1,
                 (u32::from(tip) + 1)..u32::from(mined_height + 1),
