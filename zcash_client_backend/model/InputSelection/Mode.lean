@@ -3,13 +3,14 @@ import InputSelection.ChangeThreshold
 /-!
 # Candidates, change modes, and the context of rules V0 to V3
 
-This module defines candidates (`Candidate`), change targets (`ChangeTarget`), change
-modes (`ChangeMode`), and the fixed values that the wallet uses when it applies rules V0,
-V1, V2 and V3 to a candidate in a change mode (`RuleContext`). The module also defines the
-facts about these values that the wallet guarantees before it applies the rules
-(`RuleContext.Guarantees`). For a change mode, the module also holds the sums, the ranges
-and the number of the values of a result of rule V1, and the change threshold as an amount
-of type `Zatoshis`.
+This module defines candidates (`Candidate`), the comparison of two candidates with the
+same spend counts (`Candidate.TotalsLe`), a candidate with one more note
+(`Candidate.AddsNote`), change targets (`ChangeTarget`), change modes (`ChangeMode`), and
+the fixed values that the wallet uses when it applies rules V0, V1, V2 and V3 to a
+candidate in a change mode (`RuleContext`). The module also defines the facts about these
+values that the wallet guarantees before it applies the rules (`RuleContext.Guarantees`).
+For a change mode, the module also holds the sums, the ranges and the number of the values
+of a result of rule V1, and the change threshold as an amount of type `Zatoshis`.
 
 A candidate is a set of notes that the wallet evaluates during input selection. The model
 represents a candidate by its spend counts and its input totals. A value pool is a source
@@ -60,6 +61,123 @@ exactly when `0 < c.counts x` holds. -/
 theorem CountsAgree.totals_pos_iff {c : Candidate} (h : c.CountsAgree) (x : Pool) :
     0 < c.totals x ↔ 0 < c.counts x := by
   have hx := h x
+  omega
+
+/-- Two candidates with the same spend counts have the same source value pools: if
+`c.counts = c'.counts`, then `c.sources = c'.sources`. -/
+theorem sources_eq_of_counts_eq {c c' : Candidate} (h : c.counts = c'.counts) :
+    c.sources = c'.sources := by
+  unfold sources
+  rw [h]
+
+/-- With one more spend in a source value pool, the source value pools stay the same. Let
+`x` be a source value pool of `c` (`0 < c.counts x`), and let
+`c'.counts = c.counts.addOne x`. Then `c'.sources = c.sources`. -/
+theorem sources_eq_of_counts_eq_addOne {c c' : Candidate} {x : Pool} (hpos : 0 < c.counts x)
+    (hcounts : c'.counts = c.counts.addOne x) : c'.sources = c.sources := by
+  funext y
+  rw [Bool.eq_iff_iff, sources_eq_true_iff, sources_eq_true_iff, hcounts]
+  by_cases hy : y = x
+  · rw [hy, SpendCounts.addOne_self]
+    exact ⟨fun _ => hpos, fun _ => Nat.succ_pos _⟩
+  · rw [SpendCounts.addOne_of_ne hy]
+
+/-- The comparison of two candidates with the same spend counts. The arguments `c` and `c'`
+are the candidates. The proposition holds when two conditions hold: `c` and `c'` have the
+same spend counts, and each input total of `c'` is at least the input total of `c` in the
+same value pool. -/
+structure TotalsLe (c c' : Candidate) : Prop where
+  /-- The two candidates have the same spend counts. -/
+  counts_eq : c.counts = c'.counts
+  /-- Each input total of `c'` is at least the input total of `c` in the same value pool. -/
+  totals_le : ∀ x, c.totals x ≤ c'.totals x
+
+/-- Every candidate `c` satisfies `c.TotalsLe c`. -/
+theorem TotalsLe.refl (c : Candidate) : c.TotalsLe c :=
+  ⟨rfl, fun _ => Nat.le_refl _⟩
+
+/-- If `c.TotalsLe c'` and `c'.TotalsLe c''`, then `c.TotalsLe c''`. -/
+theorem TotalsLe.trans {c c' c'' : Candidate} (h : c.TotalsLe c') (h' : c'.TotalsLe c'') :
+    c.TotalsLe c'' :=
+  ⟨h.counts_eq.trans h'.counts_eq, fun x => Nat.le_trans (h.totals_le x) (h'.totals_le x)⟩
+
+/-- If `c.TotalsLe c'`, then `c` and `c'` have the same source value pools. -/
+theorem TotalsLe.sources_eq {c c' : Candidate} (h : c.TotalsLe c') : c.sources = c'.sources :=
+  sources_eq_of_counts_eq h.counts_eq
+
+/-- One more note. The arguments `c` and `c'` are the candidates, `x` is a value pool, and
+`v` is a value in zatoshis. The proposition holds when `c'` is `c` with one more note worth
+`v` in `x`, which means three conditions. The spend counts of `c'` are those of `c` with
+one more spend in `x`: `c.counts.addOne x`. The input total of `c'` in `x` is the input
+total of `c` in `x` plus `v`. In every other value pool, the input total of `c'` is the
+input total of `c`. -/
+structure AddsNote (c c' : Candidate) (x : Pool) (v : Nat) : Prop where
+  /-- The spend counts of `c'` are those of `c` with one more spend in `x`. -/
+  counts_eq : c'.counts = c.counts.addOne x
+  /-- The input total of `c'` in `x` is the input total of `c` in `x` plus `v`. -/
+  total_self : c'.totals x = c.totals x + v
+  /-- In every value pool other than `x`, the input total of `c'` is that of `c`. -/
+  total_of_ne : ∀ y, y ≠ x → c'.totals y = c.totals y
+
+/-- If `c.AddsNote c' x v`, then each input total of `c'` is at least the input total of
+`c` in the same value pool. -/
+theorem AddsNote.totals_le {c c' : Candidate} {x : Pool} {v : Nat} (h : c.AddsNote c' x v) :
+    ∀ y, c.totals y ≤ c'.totals y := by
+  intro y
+  by_cases hy : y = x
+  · rw [hy, h.total_self]
+    exact Nat.le_add_right _ _
+  · rw [h.total_of_ne y hy]
+    exact Nat.le_refl _
+
+/-- If `c.AddsNote c' x v`, then the sum of the input totals of `c'` is the sum of the
+input totals of `c` plus `v`. -/
+theorem AddsNote.sumPools_totals {c c' : Candidate} {x : Pool} {v : Nat}
+    (h : c.AddsNote c' x v) : sumPools c'.totals = sumPools c.totals + v :=
+  sumPools_eq_add_of_eq_add h.total_self h.total_of_ne
+
+/-- If `c.AddsNote c' x v` and `x` is a source value pool of `c` (`0 < c.counts x`), then
+`c'` and `c` have the same source value pools. -/
+theorem AddsNote.sources_eq {c c' : Candidate} {x : Pool} {v : Nat} (h : c.AddsNote c' x v)
+    (hpos : 0 < c.counts x) : c'.sources = c.sources :=
+  sources_eq_of_counts_eq_addOne hpos h.counts_eq
+
+/-- Let `c.AddsNote c' x v` hold, let the spend counts and the input totals of `c` agree,
+and let the input total of `c'` in `x` be positive. Then the spend counts and the input
+totals of `c'` agree. -/
+theorem AddsNote.countsAgree_of_totals_pos {c c' : Candidate} {x : Pool} {v : Nat}
+    (h : c.AddsNote c' x v) (hagree : c.CountsAgree) (hpos : 0 < c'.totals x) :
+    c'.CountsAgree := by
+  intro y
+  rw [h.counts_eq]
+  by_cases hy : y = x
+  · rw [hy, SpendCounts.addOne_self]
+    constructor
+    · intro hzero
+      omega
+    · intro hzero
+      omega
+  · rw [SpendCounts.addOne_of_ne hy, h.total_of_ne y hy]
+    exact hagree y
+
+/-- Let `c.AddsNote c' x v` hold, let the spend counts and the input totals of `c` agree,
+and let `x` be a source value pool of `c` (`0 < c.counts x`). Then the spend counts and the
+input totals of `c'` agree, for every value `v`. -/
+theorem AddsNote.countsAgree_of_counts_pos {c c' : Candidate} {x : Pool} {v : Nat}
+    (h : c.AddsNote c' x v) (hagree : c.CountsAgree) (hpos : 0 < c.counts x) :
+    c'.CountsAgree := by
+  have htpos := (hagree.totals_pos_iff x).mpr hpos
+  apply h.countsAgree_of_totals_pos hagree
+  rw [h.total_self]
+  omega
+
+/-- Let `c.AddsNote c' x v` hold, let the spend counts and the input totals of `c` agree,
+and let the note be worth more than 0 (`0 < v`). Then the spend counts and the input
+totals of `c'` agree. -/
+theorem AddsNote.countsAgree_of_value_pos {c c' : Candidate} {x : Pool} {v : Nat}
+    (h : c.AddsNote c' x v) (hagree : c.CountsAgree) (hv : 0 < v) : c'.CountsAgree := by
+  apply h.countsAgree_of_totals_pos hagree
+  rw [h.total_self]
   omega
 
 end Candidate

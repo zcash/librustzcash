@@ -206,6 +206,13 @@ theorem sumExcept_congr {f g : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → 
     · rw [ite_eq_right hp, ite_eq_right hp, h p hp]
   rw [hfun]
 
+/-- If `f y = 0` for every value pool `y` other than `x`, then the sum of `f` over the value
+pools other than `x` is 0. -/
+theorem sumExcept_eq_zero {f : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → f y = 0) :
+    sumExcept f x = 0 := by
+  rw [sumExcept_congr (g := fun _ => 0) h]
+  cases x <;> rfl
+
 /-- If `g` equals `f` at every value pool other than `x`, and `g x = f x + v`, then the sum
 of `g` over all value pools is the sum of `f` over all value pools plus `v`. -/
 theorem sumPools_eq_add_of_eq_add {f g : Pool → Nat} {x : Pool} {v : Nat}

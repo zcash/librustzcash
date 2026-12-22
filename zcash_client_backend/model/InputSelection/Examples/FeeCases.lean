@@ -281,8 +281,9 @@ example :
     · rfl
     · exact absurd rfl hy
   obtain ⟨_, hlt⟩ := surplus_lt_of_addNote (v := 6_000)
-    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000)) (by decide) hcounts rfl
-    hother (by decide) (by decide : RuleV0 fee5000Context (ironwoodCandidate 2 50_000) ironwoodOne)
+    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000)) ⟨hcounts, rfl, hother⟩
+    (by decide) (by decide)
+    (by decide : RuleV0 fee5000Context (ironwoodCandidate 2 50_000) ironwoodOne)
   exact hlt
 
 end InputSelection.Examples.FeeCases
