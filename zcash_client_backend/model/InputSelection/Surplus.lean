@@ -18,7 +18,8 @@ satisfies the balance equation `sumPools c.totals = po.total + fee + r` of the m
 `InputSelection.Payouts`, with `po` the payouts and `fee` the mode fee. The checked
 surplus `ctx.surplus? c m` is `none` exactly when rule V0 fails.
 
-The module holds the theorems about rule V0 and the surplus: rule V0 as an inequality
+Rule V3 depends on the change target alone (`ruleV3_iff_of_target_eq`). The module holds the
+theorems about rule V0 and the surplus: rule V0 as an inequality
 (`ruleV0_iff`), the balance equation under rule V0 (`ruleV0_balance`, `ruleV0_of_balance`), the
 range of the mode fee plus the surplus (`ruleV0_modeFee_add_surplus_le_maxMoney`), and the surplus
 and rule V0 for larger input totals with the same spend counts
@@ -46,6 +47,13 @@ pools of `c`, then rule V3 holds for `m`. -/
 theorem ruleV3_of_mem {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hmem : m ∈ ctx.changeModes c.sources) : RuleV3 ctx c m :=
   ⟨m, hmem, rfl⟩
+
+/-- Rule V3 depends on the change target alone. If `m'.target = m.target`, then rule V3 holds for
+`m'` exactly when it holds for `m`. -/
+theorem ruleV3_iff_of_target_eq {m m' : ChangeMode} (htarget : m'.target = m.target)
+    (ctx : RuleContext) (c : Candidate) : RuleV3 ctx c m' ↔ RuleV3 ctx c m := by
+  unfold RuleV3
+  rw [htarget]
 
 /-- Let rule V3 hold, and let the change of `m` go to the value pool `x`. Then the change
 strategy of the wallet lists, for the source value pools of `c`, a change mode whose

@@ -59,6 +59,7 @@ import InputSelection.EvaluationTheorems
 import InputSelection.EvaluationRecord
 import InputSelection.CandidateRun
 import InputSelection.RunResults
+import InputSelection.ProposalFacts
 import InputSelection.AttemptLowerBound
 import InputSelection.OneSourceAttempt
 import InputSelection.OneSourceSound
@@ -87,3 +88,7 @@ import InputSelection.ReportReasons
 import InputSelection.ReportFunds
 import InputSelection.ReportClosed
 import InputSelection.ReportDust
+import InputSelection.ListWithSplits
+import InputSelection.ChangeChoice
+import InputSelection.UnsweptProposal
+import InputSelection.ProposalSound

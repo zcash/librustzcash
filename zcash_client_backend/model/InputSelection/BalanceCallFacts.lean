@@ -14,8 +14,9 @@ of the candidate:
   exceeds `MAX_MONEY` (`Candidate.balanceCall_ends_iff`, `Candidate.balanceCall_ne_ends`); when
   the sum of the input totals is at most `MAX_MONEY`, only the error of the fee rule ends the
   search (`Candidate.eq_feeUnavailable_of_balanceCall_eq_ends`);
-* a failed test of a call as an error of `balanceInMode` for inputs with the candidate
-  (`Candidate.exists_balanceInMode_of_balanceCall_eq_fails`);
+* a failed test and a balance of a call as a value of `balanceInMode` for inputs with the
+  candidate (`Candidate.exists_balanceInMode_of_balanceCall_eq_fails`,
+  `Candidate.exists_balanceInMode_of_balanceCall_eq_ok`);
 * a call returns a balance exactly when the candidate is admissible
   (`Candidate.balanceCall_isOk_iff`); a failed test means that the candidate is not admissible
   (`Candidate.not_admissible_of_balanceCall_eq_fails`); and the facts of the failed tests
@@ -242,6 +243,20 @@ theorem exists_balanceInMode_of_balanceCall_eq_fails {err : ModeError}
       balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts) = .error err := by
   obtain ⟨hev, _⟩ := (balanceCall_eq_fails_iff ..).mp h
   obtain ⟨inputs, hin, hb⟩ := (evaluate_eq_some_iff ..).mp hev
+  rw [balanceInModeUnder_eq] at hb
+  exact ⟨inputs, toCandidate_of_inputs?_eq_some hin,
+    ctx.feeAgrees_of_hasModeFee hfee m inputs.counts, hb⟩
+
+/-- A balance of the balance function. Let `ctx` have the mode fee under `rule`. If a call returns
+`.ok b`, then for some inputs `inputs` with the candidate `c`, `balanceInMode` with the checked mode
+fee under `rule` as its fee argument returns `.ok b`, and that fee argument agrees with the mode fee
+of `ctx`. -/
+theorem exists_balanceInMode_of_balanceCall_eq_ok {b : TransactionBalance}
+    (hfee : ctx.HasModeFee lctx rule) (h : c.balanceCall lctx rule ctx m = .ok b) :
+    ∃ inputs : BalanceInputs, inputs.toCandidate = c ∧
+      ctx.FeeAgrees m inputs.counts (lctx.modeFeeUnder? rule ctx m inputs.counts) ∧
+      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts) = .ok b := by
+  obtain ⟨inputs, hin, hb⟩ := (evaluate_eq_some_iff ..).mp ((balanceCall_eq_ok_iff ..).mp h)
   rw [balanceInModeUnder_eq] at hb
   exact ⟨inputs, toCandidate_of_inputs?_eq_some hin,
     ctx.feeAgrees_of_hasModeFee hfee m inputs.counts, hb⟩

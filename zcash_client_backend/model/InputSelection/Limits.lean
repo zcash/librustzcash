@@ -62,7 +62,9 @@ In a fixed change mode, each number with a limit does not fall when a spend coun
 For fixed spend counts and a fixed value pool of the change, each number with a limit
 does not fall when the number of change outputs grows. For the size estimate, both facts
 hold under `LayoutContext.EstimateMonotone`. So, in a fixed change mode, if spend counts break a
-limit, then all spend counts at least as large in each value pool break that limit too.
+limit, then all spend counts at least as large in each value pool break that limit too. If the
+layout in a change mode is within the limits, then the layout in the change mode with one change
+output and the same change target is within the limits (`Limits.withinLimits_of_target_eq`).
 -/
 
 namespace InputSelection
@@ -405,6 +407,18 @@ theorem not_withinLimits_of_counts_le {limits : Limits} {lctx : LayoutContext}
   fun h => hbreak fun k => respects_of_numbersLe
     (LayoutContext.layout_numbersLe_of_counts_le hcounts lctx ctx m)
     (LayoutContext.sizeEstimate_layout_le_of_counts_le hmono hcounts ctx m) (h k)
+
+/-- Let the size estimate satisfy `EstimateMonotone`, let `m` have one change output, and let `m'`
+have the change target of `m`. If the layout in `m'` with the spend counts `counts` is within the
+limits, then the layout in `m` with `counts` is within the limits. -/
+theorem withinLimits_of_target_eq {limits : Limits} {lctx : LayoutContext} {ctx : RuleContext}
+    {m m' : ChangeMode} {counts : SpendCounts} (hmono : lctx.EstimateMonotone)
+    (hone : m.IsOneOutput) (htarget : m'.target = m.target)
+    (h : limits.WithinLimits lctx (lctx.layout ctx m' counts)) :
+    limits.WithinLimits lctx (lctx.layout ctx m counts) :=
+  fun k => respects_of_numbersLe (LayoutContext.layout_numbersLe_of_target_eq hone htarget lctx ctx
+    counts) (hmono _ _ (LayoutContext.layout_numbersLe_of_target_eq hone htarget lctx ctx counts))
+    (h k)
 
 /-! ## The cap -/
 

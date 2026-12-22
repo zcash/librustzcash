@@ -20,8 +20,10 @@ when a builder takes a padding argument for the style of the bundle.
 The layout of a transaction is a function of the change mode and the spend counts, for a
 fixed layout context and context of the rules. The numbers of the layout do not fall when
 the spend counts grow, in a fixed change mode. They also do not fall when the number of
-change outputs grows, for fixed spend counts and a fixed value pool of the change. The
-dummy outputs alone can fall when a real output is added.
+change outputs grows, for fixed spend counts and a fixed value pool of the change, also from
+a change mode with one change output to another change mode with the same change target
+(`LayoutContext.layout_numbersLe_of_target_eq`). The dummy outputs alone can fall when a real
+output is added.
 -/
 
 namespace InputSelection
@@ -328,6 +330,25 @@ theorem layout_numbersLe_of_count_le {a b : ChangeOutputs} (hab : a.count ≤ b.
     TransactionLayout.NumbersLe (lctx.layout ctx (.shielded y a) counts)
       (lctx.layout ctx (.shielded y b) counts) :=
   layout_numbersLe (fun _ => Nat.le_refl _) hab lctx ctx y
+
+/-- For fixed spend counts, the numbers of the layout with one change output are at most those
+with another change mode with the same change target. Let `m` have one change output, and let `m'`
+have the change target of `m`. Then the numbers of the layout in `m'` are at least those in `m`, in
+each value pool. -/
+theorem layout_numbersLe_of_target_eq {m m' : ChangeMode} (hone : m.IsOneOutput)
+    (htarget : m'.target = m.target) (lctx : LayoutContext) (ctx : RuleContext)
+    (counts : SpendCounts) :
+    TransactionLayout.NumbersLe (lctx.layout ctx m counts) (lctx.layout ctx m' counts) := by
+  cases m with
+  | shielded x outputs =>
+    cases m' with
+    | shielded y outputs' =>
+      have hxy : y = x := ChangeTarget.shielded.inj htarget
+      have ho : outputs = .one := hone
+      rw [hxy, ho]
+      apply layout_numbersLe_of_count_le _ lctx ctx x counts
+      rw [ChangeOutputs.count_one]
+      exact ChangeOutputs.count_pos outputs'
 
 /-! ### Payments in a bundle with separate actions -/
 

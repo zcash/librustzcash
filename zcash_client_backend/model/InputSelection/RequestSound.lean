@@ -8,7 +8,9 @@ This module holds the theorems about a result and an error of the function for a
 
 * Soundness: a result comes from an attempt of the list, after the checks and the test of the
   range passed, and it is sound for that attempt (`SearchContext.ResultSound`), with a note in each
-  source value pool (`SearchContext.runRequest_result_sound`). Under the guarantees, for every value
+  source value pool (`SearchContext.runRequest_result_sound`). The evaluation of the candidate of a
+  result passes in the change mode of the result, with its balance
+  (`SearchContext.runRequest_result_candidateOutcome`). Under the guarantees, for every value
   pool, the rule of its closure state holds for the spends of the candidate and the outputs of the
   transaction; no value pool in the second stage of closure has an output; no value pool that is not
   active has a spend or an output; and every value pool in the first stage of closure satisfies its
@@ -140,6 +142,20 @@ theorem ProposalSound.noBundle_of_notUsable {a : Attempt} {modes : List ChangeMo
       nomatch hx
   exact LayoutContext.layout_notUsable (hg.rules a.kind)
     (sourcesUsable_of_mem_attempts ha hs.sources) hs.admissible.v3 hx hnreq
+
+/-- The evaluation of the candidate of a result. If the function for a request returns the value `r`
+of a search, and the outcome of `r` is `.result a notes m b`, then the evaluation of the candidate
+`Candidate.ofNotes notes` in the attempt `a`, with no record before it, passes in `m` with the
+balance `b`. -/
+theorem runRequest_result_candidateOutcome {r : SearchRun} {a : Attempt}
+    {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
+    (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b) :
+    sc.candidateOutcome a notes = .passes m b := by
+  obtain ⟨_, _, hs⟩ := (runRequest_eq_ok_iff ..).mp h
+  rw [← hs] at hr
+  obtain ⟨_, _, _, _, ho, _⟩ := search_result hr
+  obtain ⟨_, _, _, _, hpass⟩ := (attemptSearch_outcome_eq_result_iff ..).mp ho
+  exact hpass
 
 /-- Soundness in the terms of the closure states.
 

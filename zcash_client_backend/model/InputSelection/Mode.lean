@@ -11,7 +11,9 @@ candidate in a change mode (`RuleContext`). The module also defines the facts ab
 values that the wallet guarantees before it applies the rules (`RuleContext.Guarantees`), which
 do not depend on the dust action (`RuleContext.Guarantees.withDustAction`).
 For a change mode, the module also holds the sums, the ranges and the number of the values
-of a result of rule V1, and the change threshold as an amount of type `Zatoshis`.
+of a result of rule V1, the conditions under which the fee of a result exceeds the fee argument
+(`ChangeMode.applyRuleV1_fee_lt_feePaid_iff`, `ChangeMode.applyRuleV1_feePaid_sub_fee_le`), and
+the change threshold as an amount of type `Zatoshis`.
 
 A candidate is a set of notes that the wallet evaluates during input selection. The model
 represents a candidate by its spend counts and its input totals. A value pool is a source
@@ -362,6 +364,27 @@ theorem applyRuleV1_le_maxMoney_of_mem_changeValues {settings : ChangeSettings}
     ∀ v ∈ res.changeValues, v ≤ MAX_MONEY := by
   cases m with
   | shielded _ outputs => exact ruleV1_le_maxMoney_of_mem_changeValues hmax hres
+
+/-- The transaction pays more than `fee` exactly when `m` has one change output, the dust action
+is `addDustToFee`, `0 < surplus`, `surplus < settings.dustPolicy.dustThreshold` and
+`surplus ≤ settings.maxSurplusToFee`, for a result of `m.applyRuleV1 settings fee surplus`. -/
+theorem applyRuleV1_fee_lt_feePaid_iff {settings : ChangeSettings} {m : ChangeMode}
+    {fee surplus : Nat} {res : RuleV1Result}
+    (hres : m.applyRuleV1 settings fee surplus = some res) :
+    fee < res.feePaid ↔
+      (m.IsOneOutput ∧ settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
+        surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee) := by
+  cases m with
+  | shielded _ outputs => exact ruleV1_fee_lt_feePaid_iff hres
+
+/-- The excess of the fee that a result of `m.applyRuleV1 settings fee surplus` holds over `fee` is
+at most `settings.maxSurplusToFee`. -/
+theorem applyRuleV1_feePaid_sub_fee_le {settings : ChangeSettings} {m : ChangeMode}
+    {fee surplus : Nat} {res : RuleV1Result}
+    (hres : m.applyRuleV1 settings fee surplus = some res) :
+    res.feePaid - fee ≤ settings.maxSurplusToFee := by
+  cases m with
+  | shielded _ outputs => exact ruleV1_feePaid_sub_fee_le hres
 
 /-- The change threshold of a change mode. The argument `policy` is the dust output policy,
 and `m` is the change mode. For the change outputs `outputs` in a value pool, the result
