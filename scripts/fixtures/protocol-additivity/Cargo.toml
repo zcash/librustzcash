@@ -1,0 +1,24 @@
+[package]
+name = "protocol-additivity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "2"
+members = ["sibling", "subject"]
+
+[dependencies]
+protocol-sibling = { path = "sibling", optional = true }
+protocol-subject = { path = "subject" }
+
+[features]
+runtime = ["protocol-subject/runtime"]
+subject-sapling = ["protocol-subject/sapling"]
+subject-orchard = ["protocol-subject/orchard"]
+sibling-sapling = ["protocol-sibling/sapling"]
+sibling-orchard = ["protocol-sibling/orchard"]
+
+[profile.test]
+opt-level = 3
+debug = 1

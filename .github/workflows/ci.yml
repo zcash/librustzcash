@@ -517,6 +517,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check additive protocol features from downstream crates
+        run: scripts/check-protocol-additivity.sh
       # Direct `--lib` checks, without workspace dev-dependency feature
       # unification, of each feature whose availability the crate's API depends
       # on, including V7 support.
