@@ -4,7 +4,10 @@ This directory holds a Lean 4 model of the rules that wallet input selection in
 `zcash_client_backend` follows. The files cover the closure states of the value pools,
 rule V2, the shielded change outputs of a change mode, rule V1, candidates and change
 modes, rules V3 and V0, and the conditions under which a candidate is admissible or
-sufficient in a change mode.
+sufficient in a change mode. They also cover the function `balanceInMode`, by which the
+wallet applies the rules to amounts of type `Zatoshis`. The result of the function is the
+values of the change outputs and the fee that the transaction pays, or the first test
+that fails.
 
 The model consists of executable definitions and theorems about them. The example
 modules hold examples that Lean checks during the build. The root module
@@ -22,8 +25,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode` and `Admissible`. |
-| `InputSelection/Basic.lean` | The value pools (`Pool`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), and amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems` and `BalanceErrors`. |
+| `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), and amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), and assignments of closure states (`PoolClosures`). |
 | `InputSelection/Payouts.lean` | Payouts (`Payouts`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
 | `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`), the forms of rule V2 (`RuleV2Forms`), and the theorems about rule V2. |
@@ -31,19 +34,24 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/ChangeOutputs.lean` | Splits with their checked construction (`Split`, `Split.ofList?`), the shielded change outputs of a change mode (`ChangeOutputs`), their number (`ChangeOutputs.count`) and their shielded change (`ChangeOutputs.toShieldedChange`), and the division of an amount among the outputs of a split (`SplitDivision`, `SplitDivision.divide`). |
 | `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), rule V1 (`ruleV1`, `RuleV1Result`, `RuleV1Admits`), and the theorems about rule V1. |
 | `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems, among them `ruleV1Admits_iff_changeThreshold`. |
-| `InputSelection/Mode.lean` | Sets of value pools (`PoolSet`), candidates (`Candidate`, `Candidate.sources`, `Candidate.CountsAgree`), change targets (`ChangeTarget`), change modes (`ChangeMode`) with their change target, change destination, rule V1 (`ChangeMode.RuleV1Admits`, `ChangeMode.applyRuleV1`) and change threshold (`ChangeMode.changeThreshold`), the context of rules V0 to V3 (`RuleContext`), and the facts about the context that the wallet guarantees (`RuleContext.Guarantees`). |
-| `InputSelection/Admissible.lean` | Rule V3 (`RuleV3`), rule V0 (`RuleV0`), the surplus of a candidate and its checked form (`RuleContext.surplus`, `RuleContext.surplus?`), rule V2 at the surplus (`RuleContext.RuleV2Holds`), admissible and sufficient candidates (`Admissible`, `Sufficient`), and their theorems. |
+| `InputSelection/Mode.lean` | Sets of value pools (`PoolSet`), candidates (`Candidate`, `Candidate.sources`, `Candidate.CountsAgree`), change targets (`ChangeTarget`), change modes (`ChangeMode`) with their change target, change destination, rule V1 (`ChangeMode.RuleV1Admits`, `ChangeMode.applyRuleV1`) with the sums, ranges and number of its values, change threshold (`ChangeMode.changeThreshold`) and its form as an amount (`ChangeMode.changeThreshold?`), the context of rules V0 to V3 (`RuleContext`), and the facts about the context that the wallet guarantees (`RuleContext.Guarantees`). |
+| `InputSelection/Admissible.lean` | Rule V3 (`RuleV3`), rule V0 (`RuleV0`), the surplus of a candidate and its checked form (`RuleContext.surplus`, `RuleContext.surplus?`), the surplus for a given fee (`RuleContext.surplusWith`), rule V2 at the surplus (`RuleContext.RuleV2Holds`), the first value pool at which rule V2 fails (`RuleContext.firstRuleV2Failure?`), admissible and sufficient candidates (`Admissible`, `Sufficient`), and their theorems. |
+| `InputSelection/Balance.lean` | Decidable equality of `Except`, scoped to the namespace `InputSelection`; the inputs, the errors and the result of the function (`BalanceInputs`, `ModeError`, `TransactionBalance`); the conversion of a result of rule V1 to amounts (`RuleV1Result.toBalance`); the conversion of a result of rule V1 for a change mode (`ChangeMode.applyRuleV1_toBalance`); the required amount of a closed pool deposit (`RuleContext.depositRequired?`); the agreement of the fee argument (`RuleContext.FeeAgrees`); the function `balanceInMode`, and its value in each case. |
+| `InputSelection/BalanceTheorems.lean` | The theorems about the results of `balanceInMode`: under the agreement of the fee argument, the function returns a result exactly when the fee argument holds a fee and the candidate is admissible (`balanceInMode_isOk_iff`); the values of the result, conservation, rule V2 for the change, the number of change values, and the change threshold. |
+| `InputSelection/BalanceErrors.lean` | The theorems about the errors of `balanceInMode`: each error exactly in its case, the amounts that the errors carry, and the consequences of the order of the tests. |
 | `InputSelection/Examples/Amounts.lean` | Examples of `Zatoshis` at the boundary of the range. |
 | `InputSelection/Examples/ClosureStates.lean` | The closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and examples of the rule of each closure state. |
 | `InputSelection/Examples/RuleV2Cases.lean` | Examples of transactions for which rule V2 holds or does not hold. |
 | `InputSelection/Examples/RuleV1Cases.lean` | Results of rule V1 for one change output under each dust action, results for splits, and an example of rule V1 after rule V2. |
 | `InputSelection/Examples/AdmissibleCases.lean` | Candidates on both sides of rules V3, V0, V2 and V1, admissible and sufficient candidates, a context with change only in a value pool in the first stage of closure, and contexts that each break one guarantee. |
+| `InputSelection/Examples/BalanceCases.lean` | Calls of `balanceInMode` that return each error, calls in which two tests fail, the amounts that the errors carry at the boundary of the range, and results for one change output under each dust action, for a split and with a ZIP 233 amount. |
 
 ## Glossary
 
 - **Value pool.** One of the shielded value pools Sapling, Orchard and Ironwood (`Pool`).
 - **Pool order.** The order Sapling, Orchard, Ironwood, in which the network upgrades
-  introduced the value pools (`Pool.all`).
+  introduced the value pools (`Pool.all`). The position of a value pool in this order is
+  `Pool.index`: 0 for Sapling, 1 for Orchard and 2 for Ironwood.
 - **Closure state.** The state of a value pool at the target height of a transaction
   (`Closure`). The four states are open, the first stage of closure, the second stage
   of closure, and not active, in increasing order of strictness. A value pool in the
@@ -154,7 +162,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   least values. The wallet admits every surplus of at least the change threshold. Below
   the change threshold, the wallet admits only the surplus 0, and only for one change
   output. When the change threshold exceeds `MAX_MONEY`, the change threshold has no
-  value of type `Zatoshis` (`changeThreshold?`).
+  value of type `Zatoshis` (`changeThreshold?`, and `ChangeMode.changeThreshold?` for a
+  change mode).
 - **List a change mode.** The change strategy of the wallet is its implementation of
   `ChangeStrategy` of the crate `zcash_client_backend`. The change strategy of the
   wallet lists a change mode when the change strategy includes the change mode among the
@@ -184,9 +193,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`RuleContext.canReceiveChange`).
 - **Mode fee.** For a change mode and spend counts, the fee under the fee rule of the
   wallet for the layout of a transaction with that change mode and those spend counts
-  (`RuleContext.modeFee`). The model takes the mode fee as a given function. The mode
-  fee is the fee that rule V1 takes as its argument `fee`, and the fee of the balance
-  equation.
+  (`RuleContext.modeFee`). In the model, the mode fee is a given function. The mode fee
+  is the argument `fee` of rule V1, and the fee of the balance equation.
 - **Change modes that the change strategy lists.** For a set of source value pools, the
   list of change modes that the change strategy of the wallet lists, most preferred
   first (`RuleContext.changeModes`). The change strategy has other inputs besides the
@@ -246,3 +254,48 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Sufficient.** A candidate is sufficient in a change mode when the candidate is
   admissible in the change mode and its surplus is at least the change threshold of the
   change mode (`Sufficient`).
+- **Inputs of `balanceInMode`.** The spend counts of a candidate, and the input total of
+  each value pool as an amount of type `Zatoshis` (`BalanceInputs`). Each input total is
+  at most `MAX_MONEY`, and the sum of the input totals can exceed `MAX_MONEY`.
+  The candidate with these spend counts and input totals is
+  `BalanceInputs.toCandidate`.
+- **Fee argument.** The argument of `balanceInMode` that holds the result of the fee rule
+  of the wallet for the change mode and the spend counts: `some fee` for the fee `fee`,
+  and `none` when the wallet could not compute the fee under its fee rule.
+- **Agreement of the fee argument.** A fee that the fee argument holds equals the mode fee
+  of the context (`RuleContext.FeeAgrees`). The theorems that compare `balanceInMode` with
+  `Admissible` have this agreement as a hypothesis. The result of `balanceInMode` does not
+  depend on the mode fee of the context.
+- **Surplus for a fee.** The sum of the input totals, minus `Payouts.total`, minus a given
+  fee, and 0 when this difference is negative (`RuleContext.surplusWith`). For the mode
+  fee, this value is the surplus of the candidate.
+- **First failure of rule V2.** The first value pool in the pool order for which the rule
+  of its closure state fails under rule V2 (`RuleContext.firstRuleV2Failure?`).
+- **`balanceInMode`.** The function by which the wallet applies rules V3, V0, V2 and V1 to
+  a candidate in a change mode, with amounts of type `Zatoshis`. The wallet applies the
+  tests in this order: rule V3, the fee, the sum of the input totals at most `MAX_MONEY`,
+  rule V0, rule V2 and rule V1. The result is the first failure (`ModeError`), or the
+  values of the change outputs and the fee that the transaction pays
+  (`TransactionBalance`). The result does not include the dummy outputs of the layout.
+  Under the agreement of the fee argument, the function returns a result exactly when
+  the fee argument holds a fee and the candidate is admissible (`balanceInMode_isOk_iff`).
+- **Errors of `balanceInMode`.** The six constructors of `ModeError`, one for the failure
+  of each test: `changeModeNotPermitted` (rule V3), `feeUnavailable` (the wallet could not
+  compute the fee under its fee rule), `inputTotalOutOfRange` (the sum of the input totals exceeds `MAX_MONEY`),
+  `valueTooLow` (rule V0), `closedPoolDeposit` (rule V2) and `changeBelowThreshold` (rule
+  V1).
+- **Required amount of "value too low".** The payouts with the ZIP 233 amount plus the
+  fee that the function received as its fee argument, when this sum is at most
+  `MAX_MONEY`. Under the agreement of the fee argument, rule V0 holds for a candidate with
+  the same spend counts exactly when the sum of its input totals is at least this
+  amount.
+- **Required amount of "closed pool deposit".** For the value pool `valuePool` of the error,
+  the value of the payments there plus 1 (`RuleContext.depositRequired?`). The error
+  carries the amount when the value pool is in the first stage of closure, the change does
+  not go to the value pool, and the amount is at most `MAX_MONEY`. The rule of that value
+  pool then holds exactly when its input total is at least the amount.
+- **Conversion of a result of rule V1.** The change values and the fee of a result of rule
+  V1 as amounts of type `Zatoshis` (`RuleV1Result.toBalance`, and
+  `ChangeMode.applyRuleV1_toBalance` for a result of rule V1 for a change mode). The arguments include
+  proofs that each of these values is at most `MAX_MONEY`. In `balanceInMode`, these
+  proofs follow from the earlier tests.

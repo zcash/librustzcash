@@ -6,8 +6,9 @@ import InputSelection.ChangeThreshold
 # Rules V3 and V0, admissible and sufficient candidates
 
 This module defines rule V3, rule V0 and the surplus of a candidate in a change mode. It
-defines when a candidate is admissible in a change mode, and when a candidate is
-sufficient in a change mode.
+defines the surplus for a given fee, and the first value pool in the pool order at which
+rule V2 fails. It defines when a candidate is admissible in a change mode, and when a
+candidate is sufficient in a change mode.
 
 * Rule V3: the change strategy of the wallet lists, for the source value pools of the
   candidate, a change mode with the change target of the change mode. Rule V3 depends on
@@ -158,6 +159,32 @@ theorem surplus?_eq_some_iff_ruleV0 {ctx : RuleContext} {c : Candidate} {m : Cha
   · rw [ite_eq_right hv0]
     exact ⟨fun h => (nomatch h), fun ⟨h, _⟩ => absurd h hv0⟩
 
+/-- The surplus of a candidate for a given fee. The argument `ctx` is the context, `c` is
+the candidate, and `fee` is the fee. The result is `sumPools c.totals`, minus
+`ctx.payouts.total`, minus `fee`, and 0 when this difference is negative. -/
+def surplusWith (ctx : RuleContext) (c : Candidate) (fee : Nat) : Nat :=
+  sumPools c.totals - (ctx.payouts.total + fee)
+
+/-- The surplus for the mode fee is the surplus of the candidate:
+`ctx.surplusWith c (ctx.modeFee m c.counts) = ctx.surplus c m`. -/
+theorem surplusWith_modeFee (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
+    ctx.surplusWith c (ctx.modeFee m c.counts) = ctx.surplus c m :=
+  rfl
+
+/-- The surplus for a fee is at most the sum of the input totals. -/
+theorem surplusWith_le_sumPools (ctx : RuleContext) (c : Candidate) (fee : Nat) :
+    ctx.surplusWith c fee ≤ sumPools c.totals :=
+  Nat.sub_le _ _
+
+/-- Range lemma for a fee plus the surplus for that fee. If the sum of the input totals is
+at most `MAX_MONEY`, and `ctx.payouts.total + fee` is at most that sum, then
+`fee + ctx.surplusWith c fee` is at most `MAX_MONEY`. -/
+theorem fee_add_surplusWith_le_maxMoney {ctx : RuleContext} {c : Candidate} {fee : Nat}
+    (hmax : sumPools c.totals ≤ MAX_MONEY) (hv0 : ctx.payouts.total + fee ≤ sumPools c.totals) :
+    fee + ctx.surplusWith c fee ≤ MAX_MONEY := by
+  unfold surplusWith
+  omega
+
 end RuleContext
 
 /-- Under rule V0, the surplus satisfies the balance equation:
@@ -201,6 +228,39 @@ instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Decidable (ctx.RuleV2Holds c m) :=
   inferInstanceAs (Decidable
     (RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m)))
+
+/-- The first value pool in the pool order at which rule V2 fails. The argument `ctx` is
+the context, `c` is the candidate, `m` is the change mode, and `r` is the surplus. The
+result is `some x` for the first value pool `x` of `Pool.all` for which
+`RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r x` does not hold, and
+`none` when rule V2 holds at every value pool. -/
+def RuleContext.firstRuleV2Failure? (ctx : RuleContext) (c : Candidate) (m : ChangeMode)
+    (r : Nat) : Option Pool :=
+  Pool.first? fun x =>
+    !decide (RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r x)
+
+/-- `ctx.firstRuleV2Failure? c m r` is `none` exactly when rule V2 holds for the surplus
+`r`. -/
+theorem RuleContext.firstRuleV2Failure?_eq_none_iff (ctx : RuleContext) (c : Candidate)
+    (m : ChangeMode) (r : Nat) :
+    ctx.firstRuleV2Failure? c m r = none ↔
+      RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination r := by
+  unfold firstRuleV2Failure? RuleV2
+  rw [Pool.first?_eq_none_iff]
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_false, decide_eq_true_eq]
+
+/-- `ctx.firstRuleV2Failure? c m r` is `some x` exactly when rule V2 for the surplus `r`
+fails at `x` and holds at every value pool before `x` in the pool order. -/
+theorem RuleContext.firstRuleV2Failure?_eq_some_iff (ctx : RuleContext) (c : Candidate)
+    (m : ChangeMode) (r : Nat) (x : Pool) :
+    ctx.firstRuleV2Failure? c m r = some x ↔
+      (¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r x ∧
+        ∀ y, y.index < x.index →
+          RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r y) := by
+  unfold firstRuleV2Failure?
+  rw [Pool.first?_eq_some_iff]
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_true, Bool.not_false, decide_eq_false_iff_not,
+    decide_eq_true_eq]
 
 /-! ## Admissible and sufficient candidates -/
 

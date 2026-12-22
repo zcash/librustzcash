@@ -8,3 +8,6 @@ import InputSelection.RuleV1
 import InputSelection.ChangeThreshold
 import InputSelection.Mode
 import InputSelection.Admissible
+import InputSelection.Balance
+import InputSelection.BalanceTheorems
+import InputSelection.BalanceErrors

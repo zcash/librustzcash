@@ -7,7 +7,9 @@ This module defines sets of value pools (`PoolSet`), candidates (`Candidate`), c
 targets (`ChangeTarget`), change modes (`ChangeMode`), and the fixed values that the
 wallet uses when it applies rules V0, V1, V2 and V3 to a candidate in a change mode
 (`RuleContext`). The module also defines the facts about these values that the wallet
-guarantees before it applies the rules (`RuleContext.Guarantees`).
+guarantees before it applies the rules (`RuleContext.Guarantees`). For a change mode, the
+module also holds the sums, the ranges and the number of the values of a result of rule
+V1, and the change threshold as an amount of type `Zatoshis`.
 
 A candidate is a set of notes that the wallet evaluates during input selection. The model
 represents a candidate by its spend counts and its input totals. A value pool is a source
@@ -222,12 +224,66 @@ theorem applyRuleV1_isSome_iff (settings : ChangeSettings) (m : ChangeMode)
   match m with
   | shielded _ outputs => ruleV1_isSome_iff settings outputs fee surplus
 
+/-- The values of a result of `m.applyRuleV1 settings fee surplus` plus the fee that the
+transaction pays equal `fee + surplus`. -/
+theorem applyRuleV1_sum_add_feePaid {settings : ChangeSettings} {m : ChangeMode}
+    {fee surplus : Nat} {res : RuleV1Result}
+    (hres : m.applyRuleV1 settings fee surplus = some res) :
+    res.changeValues.sum + res.feePaid = fee + surplus := by
+  cases m with
+  | shielded _ outputs => exact ruleV1_sum_add_feePaid hres
+
+/-- The values of a result of `m.applyRuleV1 settings fee surplus` sum to at most
+`surplus`. -/
+theorem applyRuleV1_sum_changeValues_le {settings : ChangeSettings} {m : ChangeMode}
+    {fee surplus : Nat} {res : RuleV1Result}
+    (hres : m.applyRuleV1 settings fee surplus = some res) :
+    res.changeValues.sum ≤ surplus := by
+  cases m with
+  | shielded _ outputs => exact ruleV1_sum_changeValues_le hres
+
+/-- A result of `m.applyRuleV1 settings fee surplus` has one value for each shielded change
+output of `m`: the number of its values is `changeCount m.destination`. -/
+theorem applyRuleV1_length_changeValues {settings : ChangeSettings} {m : ChangeMode}
+    {fee surplus : Nat} {res : RuleV1Result}
+    (hres : m.applyRuleV1 settings fee surplus = some res) :
+    res.changeValues.length = changeCount m.destination := by
+  cases m with
+  | shielded x outputs => exact ruleV1_length_changeValues_eq_outputCount hres x
+
+/-- Range lemma for the fee that the transaction pays. If `fee + surplus ≤ MAX_MONEY`, then
+the fee that a result of `m.applyRuleV1 settings fee surplus` holds is at most
+`MAX_MONEY`. -/
+theorem applyRuleV1_feePaid_le_maxMoney {settings : ChangeSettings} {m : ChangeMode}
+    {fee surplus : Nat} {res : RuleV1Result} (hmax : fee + surplus ≤ MAX_MONEY)
+    (hres : m.applyRuleV1 settings fee surplus = some res) : res.feePaid ≤ MAX_MONEY := by
+  cases m with
+  | shielded _ outputs => exact ruleV1_feePaid_le_maxMoney hmax hres
+
+/-- Range lemma for the values of the change outputs. If `fee + surplus ≤ MAX_MONEY`, then
+each value of a result of `m.applyRuleV1 settings fee surplus` is at most `MAX_MONEY`. -/
+theorem applyRuleV1_le_maxMoney_of_mem_changeValues {settings : ChangeSettings}
+    {m : ChangeMode} {fee surplus : Nat} {res : RuleV1Result}
+    (hmax : fee + surplus ≤ MAX_MONEY)
+    (hres : m.applyRuleV1 settings fee surplus = some res) :
+    ∀ v ∈ res.changeValues, v ≤ MAX_MONEY := by
+  cases m with
+  | shielded _ outputs => exact ruleV1_le_maxMoney_of_mem_changeValues hmax hres
+
 /-- The change threshold of a change mode. The argument `policy` is the dust output policy,
 and `m` is the change mode. For the change outputs `outputs` in a value pool, the result
 is `changeThreshold policy outputs`. -/
 def changeThreshold (policy : DustOutputPolicy) (m : ChangeMode) : Nat :=
   match m with
   | shielded _ outputs => InputSelection.changeThreshold policy outputs
+
+/-- The change threshold of a change mode as an amount of type `Zatoshis`. The argument
+`policy` is the dust output policy, and `m` is the change mode. The result is
+`Zatoshis.ofNat? (m.changeThreshold policy)`. The value `none` means that the change
+threshold exceeds `MAX_MONEY`, so the change threshold has no value of type
+`Zatoshis`. -/
+def changeThreshold? (policy : DustOutputPolicy) (m : ChangeMode) : Option Zatoshis :=
+  Zatoshis.ofNat? (m.changeThreshold policy)
 
 /-- Rule V1 holds for a change mode exactly when the surplus is at least the change
 threshold, or the surplus is 0 and the change mode has one change output. -/

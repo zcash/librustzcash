@@ -1,8 +1,8 @@
 /-!
 # Value pools, sums, spend counts, input totals and amounts
 
-This module defines the shielded value pools, sums over the value pools, spend counts,
-input totals, and amounts in zatoshis with the range of `Zatoshis`.
+This module defines the shielded value pools with their pool order, sums over the value
+pools, spend counts, input totals, and amounts in zatoshis with the range of `Zatoshis`.
 
 ## Natural numbers and amounts
 
@@ -83,6 +83,37 @@ pool" is decidable. The instance is the disjunction of `P` at each of the three 
 pools. -/
 instance decExists (P : Pool → Prop) [DecidablePred P] : Decidable (∃ p, P p) :=
   decidable_of_iff _ (exists_iff P).symm
+
+/-- The position of a value pool in the pool order. The argument is the value pool. The
+result is 0 for Sapling, 1 for Orchard and 2 for Ironwood. -/
+def index : Pool → Nat
+  | sapling => 0
+  | orchard => 1
+  | ironwood => 2
+
+/-- The position of `x` in the list `Pool.all` is `x.index`. -/
+theorem idxOf_all (x : Pool) : all.idxOf x = x.index := by
+  cases x <;> rfl
+
+/-- The first value pool in the pool order that satisfies a predicate. The argument `p`
+is the predicate. The result is `some x` for the first value pool `x` of `Pool.all` with
+`p x = true`, and `none` when no value pool satisfies `p`. -/
+def first? (p : Pool → Bool) : Option Pool :=
+  all.find? p
+
+/-- `Pool.first? p` is `none` exactly when no value pool satisfies `p`. -/
+theorem first?_eq_none_iff (p : Pool → Bool) : first? p = none ↔ ∀ y, p y = false := by
+  rw [forall_iff]
+  cases hs : p sapling <;> cases ho : p orchard <;> cases hi : p ironwood <;>
+    simp [first?, all, hs, ho, hi]
+
+/-- `Pool.first? p` is `some x` exactly when `x` satisfies `p` and no value pool before `x`
+in the pool order satisfies `p`. -/
+theorem first?_eq_some_iff (p : Pool → Bool) (x : Pool) :
+    first? p = some x ↔ (p x = true ∧ ∀ y, y.index < x.index → p y = false) := by
+  rw [forall_iff]
+  cases hs : p sapling <;> cases ho : p orchard <;> cases hi : p ironwood <;>
+    cases x <;> simp [first?, all, index, hs, ho, hi]
 
 end Pool
 
