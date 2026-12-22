@@ -262,7 +262,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                 (drawn_state, spend_nullifiers),
                 lock_owner,
                 unsatisfiable,
-                (broadcast_failure_at, orchard_change, minted_outputs),
+                (broadcast_failure_at, source_change, minted_outputs),
             )| {
                 // A lifecycle state that carries a txid carries THIS transaction's: the row's id
                 // and the copy the state holds are one value, written to one column, so a store is
@@ -292,7 +292,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                     unsatisfiable,
                     spend_nullifiers,
                     broadcast_failure_at,
-                    orchard_change,
+                    source_change,
                 )
                 .expect("the artifact is drawn to match the state")
             },
@@ -358,7 +358,7 @@ pub fn arb_migration_state() -> impl Strategy<Value = MigrationState> {
                             tx.unsatisfiable(),
                             tx.spend_nullifiers().clone(),
                             tx.broadcast_failure_at(),
-                            tx.orchard_change(),
+                            tx.source_change(),
                         )
                         .expect("re-keying keeps the artifact consistent with the state")
                     })

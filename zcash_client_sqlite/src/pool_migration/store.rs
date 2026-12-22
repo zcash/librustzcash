@@ -2147,7 +2147,7 @@ fn replace_migration_row(
                 ":unsatisfiable_at": unsatisfiable_at.map(u32::from),
                 ":unsatisfiable_kind": unsatisfiable_kind.as_ref().map(|k| k.as_ref()),
                 ":broadcast_failure_at": mtx.broadcast_failure_at().map(u32::from),
-                ":orchard_change": mtx.orchard_change().map(Zatoshis::into_u64),
+                ":orchard_change": mtx.source_change().map(Zatoshis::into_u64),
             },
         )?;
         for (ordinal, dep) in mtx.depends_on().iter().enumerate() {

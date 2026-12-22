@@ -705,13 +705,13 @@ pub struct MigrationTransaction {
     )]
     #[getset(get_copy = "pub")]
     pub(crate) lock_owner: Option<MigrationLockOwner>,
-    /// The value this transaction returns to the Orchard pool as change, if any: a transfer's
+    /// The value this transaction returns to the source pool as change, if any: a transfer's
     /// funding-note surplus over its crossing plus the fee in effect at its build height. `None`
-    /// for a preparation transaction, whose Orchard outputs are all planned notes. A wallet MUST
+    /// for a preparation transaction, whose outputs are all planned notes. A wallet MUST
     /// synchronize to recover that change before spending it, separated in time from the next
     /// migration broadcast (ZIP 318).
     #[getset(get_copy = "pub")]
-    pub(crate) orchard_change: Option<Zatoshis>,
+    pub(crate) source_change: Option<Zatoshis>,
 }
 
 impl MigrationTransaction {
@@ -726,7 +726,7 @@ impl MigrationTransaction {
         self.built = None;
         self.state = MigrationTxState::Planned;
         self.spend_nullifiers = Vec::new();
-        self.orchard_change = None;
+        self.source_change = None;
         self.broadcast_failure_at = None;
         self.lock_owner.take()
     }
@@ -813,7 +813,7 @@ impl MigrationTransaction {
         unsatisfiable: Option<(BlockHeight, UnsatisfiableKind)>,
         spend_nullifiers: Vec<[u8; 32]>,
         broadcast_failure_at: Option<BlockHeight>,
-        orchard_change: Option<Zatoshis>,
+        source_change: Option<Zatoshis>,
     ) -> Result<Self, ArtifactStateMismatch> {
         if built.is_some() != state.is_built() {
             return Err(ArtifactStateMismatch { state });
@@ -831,7 +831,7 @@ impl MigrationTransaction {
             unsatisfiable,
             spend_nullifiers,
             broadcast_failure_at,
-            orchard_change,
+            source_change,
         })
     }
 }
@@ -3753,8 +3753,8 @@ impl<E: core::error::Error> core::error::Error for RebuildError<E> {}
 /// replaces the stored PCZT. Anchors and witnesses stay DEFERRED (ZIP 374): the fresh anchor is
 /// installed at proving time, exactly as for an originally committed transfer. The replacement
 /// pays the ZIP 317 fee in effect at its new scheduled height and returns the funding note's
-/// surplus over the crossing plus that fee as one Orchard change output, recorded in
-/// [`MigrationTransaction::orchard_change`]; a note that does not cover them is
+/// surplus over the crossing plus that fee as one change output in the source pool, recorded in
+/// [`MigrationTransaction::source_change`]; a note that does not cover them is
 /// [`RebuildError::Build`] with [`BuildError::Balance`].
 ///
 /// Signing anew is what distinguishes this step from the other steps of driving a migration: of
@@ -3818,8 +3818,8 @@ where
 /// here takes a spend authority, so nothing here can sign. After the device signs, call
 /// [`MigrationState::apply_signature`] with the returned PCZT (matched by
 /// [`UnsignedMigrationTx::id`]) to move the transfer to [`Signed`](MigrationTxState::Signed), and
-/// persist with `replace_migration`. A replacement that returns Orchard change
-/// ([`MigrationTransaction::orchard_change`]) presents TWO Orchard spends to sign — the real spend
+/// persist with `replace_migration`. For an Orchard source, a replacement that returns change
+/// ([`MigrationTransaction::source_change`]) presents TWO Orchard spends to sign — the real spend
 /// and the zero-valued one paired with the change output — where one without change presents one.
 #[cfg(feature = "orchard")]
 pub fn rebuild_expired_transfer_unsigned<P, B, R>(
@@ -4029,8 +4029,8 @@ where
     // contributes nothing: the new expiry is covered by the signature hash, so the transaction is
     // signed anew below (in-process) or by the external signer. It is priced at the height it is
     // expected to be mined — its new scheduled height, which lies at or above the target — and
-    // the funding note's surplus over the crossing plus that fee returns to the Orchard pool.
-    let (pczt, orchard_change) = build_transfer_pczt_with_change::<C, _, _>(
+    // the funding note's surplus over the crossing plus that fee returns to the source pool.
+    let (pczt, source_change) = build_transfer_pczt_with_change::<C, _, _>(
         &mut *rng,
         params,
         scheduled_height,
@@ -4068,7 +4068,7 @@ where
     });
     tx.state = new_state;
     tx.spend_nullifiers = spend_nullifiers;
-    tx.orchard_change = orchard_change;
+    tx.source_change = source_change;
     let actions = signer_actions(C::TRANSFER_SHAPE);
     Ok(BuildOutcome::Built(BuiltPlanned { pczt, actions }))
 }
@@ -4488,7 +4488,7 @@ impl MigrationTransaction {
             spend_nullifiers: Vec::new(),
             broadcast_failure_at: None,
             // Known only once built, at the fee in effect at its build height.
-            orchard_change: None,
+            source_change: None,
         }
     }
 }
@@ -4547,7 +4547,8 @@ struct MintedNote<N> {
 /// transfers' pricing height, and a plan is priced at that same height, so with any other value a
 /// plan re-made at the same tip is reported stale again. Each transfer is built at the later of
 /// its scheduled height and `target_height`, paying the fee in effect there and returning the
-/// funding note's surplus as one Orchard change output ([`MigrationTransaction::orchard_change`]);
+/// funding note's surplus as one change output in the source pool
+/// ([`MigrationTransaction::source_change`]);
 /// a plan whose transfer fee buffer is not the canonical crossing fee at `target_height` is
 /// [`CommitError::StalePlan`].
 ///
@@ -4611,10 +4612,11 @@ where
 ///
 /// `params`, `rng` and `replan_threshold` are as for [`commit_preparation`], and `target_height`
 /// carries the same contract: it MUST be `chain_tip_height() + 1`, and a plan whose transfer fee
-/// buffer is not the canonical crossing fee there is [`CommitError::StalePlan`]. A transfer that
-/// returns Orchard change ([`MigrationTransaction::orchard_change`]) presents TWO Orchard spends to
-/// sign — the real spend and the zero-valued one paired with the change output — where one without
-/// change presents one; its [`UnsignedMigrationTx::actions`] is unchanged.
+/// buffer is not the canonical crossing fee there is [`CommitError::StalePlan`]. For an
+/// Orchard source, a transfer that returns change ([`MigrationTransaction::source_change`])
+/// presents TWO Orchard spends to sign — the real spend and the zero-valued one paired with the
+/// change output — where one without change presents one; its [`UnsignedMigrationTx::actions`] is
+/// unchanged.
 #[cfg(feature = "orchard")]
 pub fn build_preparation_unsigned<P, B, R>(
     params: &P,
@@ -5112,8 +5114,8 @@ where
                 spend_nullifiers,
                 // Nor a rejected broadcast: it has not been broadcast at all.
                 broadcast_failure_at: None,
-                // Its outputs are all planned Orchard notes; only a transfer returns change.
-                orchard_change: None,
+                // Its outputs are all planned source-pool notes; only a transfer returns change.
+                source_change: None,
             });
         }
         Ok(())
@@ -5327,8 +5329,8 @@ where
             // Priced at the height the transfer is expected to be mined: its scheduled height, or
             // the commit target when the tip has already passed it (the schedule was drawn above
             // the planning tip, and nothing can be mined below the target). The funding note's
-            // surplus over the crossing plus that fee returns to the Orchard pool as change.
-            let (pczt, orchard_change) = build_transfer_pczt_with_change::<C, _, _>(
+            // surplus over the crossing plus that fee returns to the source pool as change.
+            let (pczt, source_change) = build_transfer_pczt_with_change::<C, _, _>(
                 &mut *self.rng,
                 self.params,
                 scheduled_height.max(self.target_height),
@@ -5385,7 +5387,7 @@ where
                 spend_nullifiers,
                 // Nor a rejected broadcast: it has not been broadcast at all.
                 broadcast_failure_at: None,
-                orchard_change,
+                source_change,
             });
             self.transfer_funding.push((id, funding_note));
         }
@@ -5865,7 +5867,7 @@ where
         }
     }
 
-    let (pczt, minted_outputs, orchard_change, actions) = match kind {
+    let (pczt, minted_outputs, source_change, actions) = match kind {
         MigrationTxKind::Preparation { layer, index } => {
             let prep_tx = planned_preparation(state, layer, index)?;
             let (pczt, placed) = build_prep_tx_for::<C, _, _>(
@@ -5901,7 +5903,7 @@ where
                 .pop()
                 .ok_or_else(|| inconsistent(format!("transfer {crossing} spends no note")))?;
             let build_height = scheduled_height.max(target_height);
-            let (pczt, orchard_change) = build_transfer_pczt_with_change::<C, _, _>(
+            let (pczt, source_change) = build_transfer_pczt_with_change::<C, _, _>(
                 &mut *rng,
                 params,
                 build_height,
@@ -5915,7 +5917,7 @@ where
             )
             .map_err(BuildPlannedError::Build)?;
             let actions = signer_actions(C::TRANSFER_SHAPE);
-            (pczt, Vec::new(), orchard_change, actions)
+            (pczt, Vec::new(), source_change, actions)
         }
     };
     let spend_nullifiers =
@@ -5931,7 +5933,7 @@ where
     });
     tx.state = built_state;
     tx.spend_nullifiers = spend_nullifiers;
-    tx.orchard_change = orchard_change;
+    tx.source_change = source_change;
     let built = BuiltPlanned { pczt, actions };
     Ok(BuildOutcome::Built(built))
 }
@@ -7500,7 +7502,7 @@ mod commit_tests {
         assert_eq!(tx.state, MigrationTxState::Planned);
         assert_eq!(tx.built, None);
         assert!(tx.spend_nullifiers.is_empty());
-        assert_eq!(tx.orchard_change, None);
+        assert_eq!(tx.source_change, None);
         assert_eq!(tx.lock_owner, None);
         assert_eq!(tx.unsatisfiable, None);
         assert_eq!(tx.broadcast_failure_at, None);
@@ -8008,7 +8010,7 @@ mod commit_tests {
         // notes, and each transfer spends the same one the Orchard commit's transfer spends.
         for (late_tx, orchard_tx) in state.transactions.iter().zip(&orchard.transactions) {
             assert_eq!(late_tx.spend_nullifiers, orchard_tx.spend_nullifiers);
-            assert_eq!(late_tx.orchard_change, orchard_tx.orchard_change);
+            assert_eq!(late_tx.source_change, orchard_tx.source_change);
         }
     }
 
@@ -9245,11 +9247,7 @@ mod commit_tests {
                 MigrationTxKind::Transfer { .. } => buffer_after,
             };
             assert_eq!(pczt_fee(&pczt), fee, "{:?} pays the reduced fee", tx.kind());
-            assert_eq!(
-                tx.orchard_change(),
-                None,
-                "an exact buffer leaves no change"
-            );
+            assert_eq!(tx.source_change(), None, "an exact buffer leaves no change");
         }
     }
 
@@ -9320,11 +9318,11 @@ mod commit_tests {
                 .iter()
                 .find(|s| s.id() == tx.id())
                 .expect("every transaction has a status");
-            assert_eq!(status.orchard_change(), tx.orchard_change());
+            assert_eq!(status.source_change(), tx.source_change());
             match tx.kind() {
                 MigrationTxKind::Preparation { .. } => {
                     assert_eq!(pczt_fee(&pczt), prep_fee, "priced at the commit target");
-                    assert_eq!(tx.orchard_change(), None);
+                    assert_eq!(tx.source_change(), None);
                 }
                 MigrationTxKind::Transfer { .. } => {
                     assert!(
@@ -9347,11 +9345,11 @@ mod commit_tests {
                     let spends_to_sign = assert_every_spend_is_identifiable(&pczt);
                     if tx.scheduled_height() < reduction {
                         assert_eq!(surplus, Zatoshis::ZERO);
-                        assert_eq!(tx.orchard_change(), None);
+                        assert_eq!(tx.source_change(), None);
                         assert_eq!(spends_to_sign, 1);
                     } else {
                         assert!(surplus > Zatoshis::ZERO);
-                        assert_eq!(tx.orchard_change(), Some(surplus));
+                        assert_eq!(tx.source_change(), Some(surplus));
                         assert_eq!(spends_to_sign, 2, "the real spend and the change's pair");
                         with_change += 1;
                     }
@@ -9400,7 +9398,7 @@ mod commit_tests {
         assert_eq!(state.transactions().len(), 1);
         let committed = state.transactions()[0].clone();
         let id = committed.id();
-        assert_eq!(committed.orchard_change(), None);
+        assert_eq!(committed.source_change(), None);
 
         // Expired below the reduction.
         backend.tip = committed.expiry_height() + 1;
@@ -9422,7 +9420,7 @@ mod commit_tests {
             buffer
         );
         assert_eq!(pczt_fee(&pczt), buffer);
-        assert_eq!(rebuilt.orchard_change(), None);
+        assert_eq!(rebuilt.source_change(), None);
         assert_eq!(assert_every_spend_is_identifiable(&pczt), 1);
 
         // (b) The reduction is the height after the tip, below the replacement's schedule: the
@@ -9441,7 +9439,7 @@ mod commit_tests {
         assert!(fee < buffer, "the replacement pays the reduced fee");
         let pczt = pczt::Pczt::parse(unsigned.pczt()).expect("the unsigned PCZT parses");
         assert_eq!(pczt_fee(&pczt), fee);
-        assert_eq!(rebuilt.orchard_change(), buffer - fee);
+        assert_eq!(rebuilt.source_change(), buffer - fee);
         assert_eq!(pczt.orchard().actions().len(), CROSSING_SOURCE_ACTIONS);
         assert_eq!(
             unsigned.actions(),
@@ -9462,7 +9460,7 @@ mod commit_tests {
             .map(expect_built)
             .expect("rebuilds the replacement");
         let again = &state_next.transactions()[0];
-        assert_eq!(again.orchard_change(), rebuilt.orchard_change());
+        assert_eq!(again.source_change(), rebuilt.source_change());
         assert_ne!(again.txid(), rebuilt.txid());
     }
 

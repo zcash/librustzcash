@@ -388,10 +388,10 @@ pub struct TransactionStatus {
     /// The height it was mined at, once mined.
     #[getset(get_copy = "pub")]
     pub(crate) mined_height: Option<BlockHeight>,
-    /// The value it returns to the Orchard pool as change, if any
-    /// ([`MigrationTransaction::orchard_change`]).
+    /// The value it returns to the source pool as change, if any
+    /// ([`MigrationTransaction::source_change`]).
     #[getset(get_copy = "pub")]
-    pub(crate) orchard_change: Option<Zatoshis>,
+    pub(crate) source_change: Option<Zatoshis>,
     /// The transaction id (raw internal bytes), from broadcast onward: a transaction keeps the
     /// txid it was broadcast under when it mines, so this stays populated through mining rather
     /// than lapsing at it.
@@ -1930,7 +1930,7 @@ impl MigrationState {
                     blocked_on,
                     unsatisfiable_kind,
                     mined_height,
-                    orchard_change: t.orchard_change,
+                    source_change: t.source_change,
                     txid,
                 }
             })
@@ -1995,7 +1995,7 @@ mod tests {
             unsatisfiable: None,
             spend_nullifiers: Vec::new(),
             broadcast_failure_at: None,
-            orchard_change: None,
+            source_change: None,
         }
     }
 

@@ -274,7 +274,7 @@ fn set_transaction_state(
                     t.unsatisfiable(),
                     t.spend_nullifiers().clone(),
                     t.broadcast_failure_at(),
-                    t.orchard_change(),
+                    t.source_change(),
                 )
                 .unwrap_or_else(|_| t.clone())
             } else {
