@@ -6,12 +6,11 @@ use zcash_encoding::CompactSize;
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
     constants::MAX_BLOCK_BYTES,
-    value::{ZatBalance, Zatoshis},
+    value::Zatoshis,
 };
 
 use crate::transaction::{
-    Authorization, Authorized, EffectsOnly, EffectsTransactionError, Transaction, TransactionData,
-    TxVersion,
+    TransactionData, TxVersion,
     bytes::transparent::{
         LegacyTransparentBundleBytes, LegacyTransparentInputBytes, TransparentOutPointBytes,
         TransparentOutputBytes, TransparentOutputValueBytes, TransparentScriptBytes,
@@ -27,6 +26,13 @@ use crate::transaction::{
         self, BundleId, LevelOfSupport, MinerSignal, MinerSignals, POLL_DIGEST_SIZE, PollDigest,
         SignalCode,
     },
+};
+#[cfg(all(feature = "sapling", feature = "orchard"))]
+use {
+    crate::transaction::{
+        AllNativeTransaction, Authorization, Authorized, EffectsTransactionError,
+    },
+    zcash_protocol::value::ZatBalance,
 };
 
 fn outpoint(byte: u8, index: u32) -> TransparentOutPointBytes {
@@ -198,6 +204,7 @@ fn legacy_v4_round_trip() {
 }
 
 #[test]
+#[cfg(all(feature = "sapling", feature = "orchard"))]
 fn typed_legacy_reader_hashes_version_and_leaves_trailer() {
     /// Bytes belonging to the next record in the stream.
     const TRAILER: &[u8] = b"next-transaction";
@@ -228,7 +235,8 @@ fn typed_legacy_reader_hashes_version_and_leaves_trailer() {
 
         encoded.extend_from_slice(TRAILER);
         let mut reader = encoded.as_slice();
-        let tx = crate::transaction::Transaction::read(&mut reader, BranchId::Sapling).unwrap();
+        let tx =
+            crate::transaction::AllNativeTransaction::read(&mut reader, BranchId::Sapling).unwrap();
         assert_eq!(tx.txid().as_ref(), &expected);
         assert_eq!(reader, TRAILER);
     }
@@ -615,6 +623,7 @@ fn transaction_rejects_version_body_mismatch() {
 }
 
 #[test]
+#[cfg(all(feature = "sapling", feature = "orchard"))]
 fn transparent_only_typed_v5_round_trip() {
     let body = V5TransactionBodyBytes::from_parts(legacy_transparent(), None, None);
     let tx = TransactionBytes::from_parts(
@@ -628,13 +637,14 @@ fn transparent_only_typed_v5_round_trip() {
     let mut wire = Vec::new();
     tx.write(&mut wire).unwrap();
 
-    let typed = crate::transaction::Transaction::read(&wire[..], BranchId::Nu5).unwrap();
+    let typed = crate::transaction::AllNativeTransaction::read(&wire[..], BranchId::Nu5).unwrap();
     let mut reserialized = Vec::new();
     typed.write(&mut reserialized).unwrap();
     assert_eq!(reserialized, wire);
 }
 
 #[test]
+#[cfg(all(feature = "sapling", feature = "orchard"))]
 fn cached_effects_versions_access_and_authorized_defaults() {
     for version in [TxVersion::V5, TxVersion::V6] {
         let transparent = ::transparent::bundle::Bundle::from_legacy_parts(
@@ -646,7 +656,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
             vec![],
             ::transparent::bundle::EffectsOnly,
         );
-        let data = TransactionData::<EffectsOnly>::from_parts(
+        let data = TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_parts(
             version,
             BranchId::Nu7,
             0,
@@ -663,21 +673,21 @@ fn cached_effects_versions_access_and_authorized_defaults() {
             &data.txid_digests(&()).unwrap(),
         )
         .unwrap();
-        let cached = Transaction::from_effects(data, &()).unwrap();
+        let cached = crate::transaction::Transaction::from_effects(data, &()).unwrap();
         assert_eq!(cached.txid(), expected);
         assert_eq!(cached.clone(), cached);
         assert_eq!(
-            Transaction::from_effects(cached.clone().into_data().clone(), &())
+            crate::transaction::Transaction::from_effects(cached.clone().into_data().clone(), &())
                 .unwrap()
                 .txid(),
             expected,
         );
-        let borrowed: &TransactionData<EffectsOnly> = &cached;
+        let borrowed: &TransactionData<crate::transaction::parts::NativeEffectsBundles> = &cached;
         assert_eq!(borrowed.version(), version);
         assert_eq!(borrowed.transparent_bundle().unwrap().vin().len(), 1);
         assert!(alloc::format!("{cached:?}").contains("TransactionData"));
         let data = cached.into_data();
-        let other = Transaction::from_effects(data, &()).unwrap();
+        let other = crate::transaction::Transaction::from_effects(data, &()).unwrap();
         assert_eq!(other.txid(), expected);
         let mut empty = other.into_data();
         empty.transparent_bundle = Some(::transparent::bundle::Bundle::from_legacy_parts(
@@ -686,13 +696,13 @@ fn cached_effects_versions_access_and_authorized_defaults() {
             ::transparent::bundle::EffectsOnly,
         ));
         assert!(matches!(
-            Transaction::from_effects(empty, &()),
+            crate::transaction::Transaction::from_effects(empty, &()),
             Err(EffectsTransactionError::InconsistentData(_))
         ));
     }
 
     for version in [TxVersion::Sprout(2), TxVersion::V3, TxVersion::V4] {
-        let data = TransactionData::<EffectsOnly>::from_parts(
+        let data = TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_parts(
             version,
             BranchId::Canopy,
             0,
@@ -704,7 +714,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         )
         .unwrap();
         assert!(matches!(
-            Transaction::from_effects(data, &()),
+            crate::transaction::Transaction::from_effects(data, &()),
             Err(EffectsTransactionError::UnsupportedVersion(found)) if found == version
         ));
     }
@@ -716,7 +726,7 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         type SaplingAuth = ::sapling::bundle::Authorized;
         type OrchardAuth = ::orchard::bundle::Authorized;
     }
-    let data = TransactionData::<NoTraits>::from_parts(
+    let data = TransactionData::<crate::transaction::parts::NativeBundles<NoTraits>>::from_parts(
         TxVersion::V5,
         BranchId::Nu7,
         0,
@@ -727,33 +737,37 @@ fn cached_effects_versions_access_and_authorized_defaults() {
         None,
     )
     .unwrap();
-    let cached = Transaction {
+    let cached = crate::transaction::Transaction {
         txid: crate::transaction::TxId::from_bytes([0; 32]),
         data,
     };
     assert_eq!(cached, cached);
     assert!(alloc::format!("{cached:?}").contains("TransactionData"));
 
-    let complete: Transaction = TransactionData::<Authorized>::from_parts(
-        TxVersion::V5,
-        BranchId::Nu7,
-        0,
-        1.into(),
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap()
-    .freeze()
-    .unwrap();
-    let _: &Transaction<Authorized> = &complete;
+    let complete: AllNativeTransaction =
+        TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts(
+            TxVersion::V5,
+            BranchId::Nu7,
+            0,
+            1.into(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+    let _: &crate::transaction::Transaction<crate::transaction::parts::NativeBundles<Authorized>> =
+        &complete;
     assert_eq!(complete.clone(), complete);
-    let data: TransactionData<Authorized> = complete.into_data();
+    let data: TransactionData<crate::transaction::parts::NativeBundles<Authorized>> =
+        complete.into_data();
     assert!(data.freeze().is_ok());
 }
 
 #[test]
+#[cfg(all(feature = "sapling", feature = "orchard"))]
 fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
     for version in [TxVersion::V5, TxVersion::V6, TxVersion::V7] {
         let branch = match version {
@@ -766,20 +780,22 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
             &::transparent::address::Script::default()
         );
         let original = match version {
-            TxVersion::V7 => TransactionData::<Authorized>::from_parts_v7(
-                branch,
-                0,
-                1.into(),
-                ZatBalance::zero(),
-                |_| Some(Zatoshis::const_from_u64(1000)),
-                Zatoshis::ZERO,
-                Zatoshis::ZERO,
-                Some(transparent.clone()),
-                None,
-                None,
-                None,
-            ),
-            _ => TransactionData::<Authorized>::from_parts(
+            TxVersion::V7 => {
+                TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts_v7(
+                    branch,
+                    0,
+                    1.into(),
+                    ZatBalance::zero(),
+                    |_| Some(Zatoshis::const_from_u64(1000)),
+                    Zatoshis::ZERO,
+                    Zatoshis::ZERO,
+                    Some(transparent.clone()),
+                    None,
+                    None,
+                    None,
+                )
+            }
+            _ => TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts(
                 version,
                 branch,
                 0,
@@ -797,7 +813,9 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
         let effects = complete.into_effects().unwrap();
         assert_eq!(effects.txid(), expected_txid);
         assert_eq!(
-            Transaction::from_effects(data, &()).unwrap().txid(),
+            crate::transaction::Transaction::from_effects(data, &())
+                .unwrap()
+                .txid(),
             expected_txid,
         );
         let bundle = effects.transparent_bundle().unwrap();
@@ -808,17 +826,18 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
     }
 
     for version in [TxVersion::Sprout(2), TxVersion::V3, TxVersion::V4] {
-        let data = TransactionData::<Authorized>::from_parts(
-            version,
-            BranchId::Canopy,
-            0,
-            0.into(),
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let data =
+            TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts(
+                version,
+                BranchId::Canopy,
+                0,
+                0.into(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         assert!(matches!(
             data.clone().into_effects(),
             Err(EffectsTransactionError::UnsupportedVersion(found)) if found == version
@@ -830,17 +849,18 @@ fn authorized_into_effects_preserves_transparent_data_and_rejects_legacy() {
     }
 
     let sprout = sprout_bundle(true).into_bundle().unwrap();
-    let inconsistent = TransactionData::<Authorized>::from_parts(
-        TxVersion::V5,
-        BranchId::Nu7,
-        0,
-        0.into(),
-        None,
-        Some(sprout),
-        None,
-        None,
-    )
-    .unwrap();
+    let inconsistent =
+        TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_parts(
+            TxVersion::V5,
+            BranchId::Nu7,
+            0,
+            0.into(),
+            None,
+            Some(sprout),
+            None,
+            None,
+        )
+        .unwrap();
     assert!(matches!(
         inconsistent.into_effects(),
         Err(EffectsTransactionError::InconsistentData(_))
@@ -852,15 +872,19 @@ mod v7 {
 
     use ::transparent::{address::Script, bundle::TxOut, sighash::TransparentSigningContext};
     use proptest::prelude::*;
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     use proptest::strategy::ValueTree;
 
     use super::*;
     use crate::transaction::{
-        EffectsBytesError, V7ConversionError, V7ValidationError,
-        bytes::ValuePoolDeltaConversionError,
+        EffectsBytesError,
         sighash::{SighashError, V7SighashData, V7SignatureContext},
         txid,
         zip248::V7DigestError,
+    };
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
+    use crate::transaction::{
+        V7ConversionError, V7ValidationError, bytes::ValuePoolDeltaConversionError,
     };
 
     fn v7_transparent() -> TransparentBundleBytes {
@@ -1553,8 +1577,8 @@ mod v7 {
     fn retained_constructor(
         effects: BTreeMap<BundleType, V7EffectBundleBytes>,
         auth: BTreeMap<BundleType, V7AuthBundleBytes>,
-    ) -> io::Result<TransactionData<Authorized>> {
-        TransactionData::from_parts_with_value_pool_deltas(
+    ) -> io::Result<TransactionData<crate::transaction::parts::ByteBundles>> {
+        TransactionData::<crate::transaction::parts::ByteBundles>::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             BranchId::Nu8,
             0,
@@ -1572,6 +1596,7 @@ mod v7 {
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn v7_coinbase_with_auth_projects_to_typed_effects_but_rejects_authorized_conversion() {
         let coinbase = v7_coinbase();
         let bytes = v7_tx(v7_body_with_auth(
@@ -1585,27 +1610,32 @@ mod v7 {
         assert_eq!(parsed, bytes);
 
         assert_eq!(
-            TransactionData::from_bytes(parsed.clone(), BranchId::Nu8)
-                .unwrap_err()
-                .kind(),
+            TransactionData::<
+                crate::transaction::parts::NativeBundles<crate::transaction::Authorized>,
+            >::from_bytes(parsed.clone(), BranchId::Nu8)
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::InvalidData,
         );
         assert_eq!(
-            Transaction::read(&wire[..], BranchId::Nu8)
+            AllNativeTransaction::read(&wire[..], BranchId::Nu8)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData,
         );
 
         let projected =
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(parsed).unwrap();
+            TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(
+                parsed,
+            )
+            .unwrap();
         assert_eq!(
             projected.coinbase_bundle(),
             Some(&coinbase.to_coinbase_bundle().unwrap()),
         );
         assert!(projected.uninterpreted_bundles().is_empty());
         assert!(crate::transaction::coinbase::is_coinbase(&projected));
-        let cached = Transaction::from_effects(projected, &()).unwrap();
+        let cached = crate::transaction::Transaction::from_effects(projected, &()).unwrap();
         assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
         assert!(matches!(
             bytes.validate_v7(),
@@ -1651,6 +1681,7 @@ mod v7 {
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn retained_v7_supported_payload_domain_errors_are_not_retained() {
         let bytes = v7_tx(v7_body(
             vec![],
@@ -1665,14 +1696,17 @@ mod v7 {
             )],
         ));
         assert_eq!(
-            TransactionData::from_bytes(bytes, BranchId::Nu8)
-                .unwrap_err()
-                .kind(),
+            TransactionData::<
+                crate::transaction::parts::NativeBundles<crate::transaction::Authorized>,
+            >::from_bytes(bytes, BranchId::Nu8)
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::InvalidData,
         );
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn retained_v7_many_bundles_join_sparse_auth_and_preserve_typed_entries() {
         let (transparent_effects, transparent_auth) = split_transparent(v7_transparent());
         let mut effects = vec![
@@ -1708,21 +1742,18 @@ mod v7 {
             digests.insert_effects(id, digest).unwrap();
         }
         let bytes = v7_tx(v7_body_with_auth(vec![], effects, auth));
-        assert_eq!(
-            crate::transaction::v7_retained_for_conversion(alloc::borrow::Cow::Borrowed(
-                bytes.body().as_v7().unwrap(),
-            ))
-            .unwrap(),
-            expected,
-        );
-        let data = TransactionData::from_bytes(bytes.clone(), BranchId::Nu8).unwrap();
+        let data = TransactionData::<
+            crate::transaction::parts::NativeBundles<crate::transaction::Authorized>,
+        >::from_bytes(bytes.clone(), BranchId::Nu8)
+        .unwrap();
         assert!(data.transparent_bundle().is_some());
         assert!(data.coinbase_bundle().is_some());
         assert_eq!(data.uninterpreted_bundles(), &expected);
         let mut wire = Vec::new();
         bytes.write(&mut wire).unwrap();
         let parsed =
-            Transaction::read_with_bundle_digests(&wire[..], BranchId::Nu8, &digests).unwrap();
+            AllNativeTransaction::read_with_bundle_digests(&wire[..], BranchId::Nu8, &digests)
+                .unwrap();
         assert_eq!(parsed.uninterpreted_bundles(), &expected);
         assert_eq!(parsed.txid(), bytes.v7_txid(&digests).unwrap());
     }
@@ -1747,7 +1778,12 @@ mod v7 {
             CompactSize::write(&mut wire, MAX_BLOCK_BYTES).unwrap();
 
             let mut reader = wire.as_slice();
-            let error = Transaction::read(&mut reader, BranchId::Nu8).unwrap_err();
+            let error =
+                crate::transaction::Transaction::<crate::transaction::parts::ByteBundles>::read(
+                    &mut reader,
+                    BranchId::Nu8,
+                )
+                .unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert_eq!(
                 alloc::format!("{error}"),
@@ -1788,7 +1824,7 @@ mod v7 {
                 )
                 .unwrap();
         }
-        let tx = Transaction::read_with_bundle_digests(&wire[..], BranchId::Nu8, &digests).unwrap();
+        let tx = crate::transaction::Transaction::<crate::transaction::parts::ByteBundles>::read_with_bundle_digests(&wire[..], BranchId::Nu8, &digests).unwrap();
         assert_eq!(tx.txid(), bytes.v7_txid(&digests).unwrap());
         assert_eq!(tx.uninterpreted_bundles().len(), ids.len());
         assert_eq!(
@@ -1803,6 +1839,7 @@ mod v7 {
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn cached_effects_v7_transparent_only_without_authorization_or_prevouts() {
         let fixture = v7_transparent_effect_only();
         for (inputs, outputs) in [(true, false), (false, true), (true, true)] {
@@ -1827,11 +1864,11 @@ mod v7 {
             ));
             let mut wire = Vec::new();
             bytes.write(&mut wire).unwrap();
-            let data = TransactionData::<EffectsOnly>::from_effects_bytes(
+            let data = TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(
                 TransactionBytes::read(&wire[..]).unwrap(),
             )
             .unwrap();
-            let cached = Transaction::from_effects(data, &()).unwrap();
+            let cached = crate::transaction::Transaction::from_effects(data, &()).unwrap();
             assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
             let bundle = cached.transparent_bundle().unwrap();
             assert_eq!(!bundle.vin().is_empty(), inputs);
@@ -1840,6 +1877,7 @@ mod v7 {
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn v7_effects_projection_retains_exact_opaque_keys_without_auth() {
         /// A variant outside the registry.
         const UNKNOWN_VARIANT: u64 = 7;
@@ -1880,9 +1918,10 @@ mod v7 {
                 let mut wire = Vec::new();
                 bytes.write(&mut wire).unwrap();
                 let parsed = TransactionBytes::read(&wire[..]).unwrap();
-                let authorized =
-                    TransactionData::<Authorized>::from_bytes(parsed.clone(), BranchId::Nu8)
-                        .unwrap();
+                let authorized = TransactionData::<
+                    crate::transaction::parts::NativeBundles<Authorized>,
+                >::from_bytes(parsed.clone(), BranchId::Nu8)
+                .unwrap();
                 let retained = &authorized.uninterpreted_bundles()[&key.bundle_type()];
                 assert_eq!(retained.effects(), &effect);
                 assert_eq!(retained.auth(), auth.first());
@@ -1892,9 +1931,10 @@ mod v7 {
                     crate::transaction::coinbase::is_coinbase(&authorized),
                     is_coinbase
                 );
-                let data =
-                    TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(parsed)
-                        .unwrap();
+                let data = TransactionData::<
+                    crate::transaction::parts::NativeEffectsBundles,
+                >::from_effects_bytes(parsed)
+                .unwrap();
                 assert_eq!(
                     crate::transaction::coinbase::is_coinbase(&data),
                     is_coinbase
@@ -1912,10 +1952,11 @@ mod v7 {
                     data.txid_digests(&()).unwrap_err(),
                     crate::transaction::zip248::V7DigestError::MissingEffectsDigest { key }
                 );
-                let project =
-                    || TransactionData::<EffectsOnly>::from_effects_bytes(bytes.clone()).unwrap();
+                let project = || {
+                    TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(bytes.clone()).unwrap()
+                };
                 assert!(matches!(
-                    Transaction::from_effects(project(), &()),
+                    crate::transaction::Transaction::from_effects(project(), &()),
                     Err(EffectsTransactionError::Digest(
                         V7DigestError::MissingEffectsDigest { key: found }
                     )) if found == key
@@ -1934,19 +1975,21 @@ mod v7 {
                     ),
                     bytes.v7_txid(&supplied).unwrap(),
                 );
-                let cached = Transaction::from_effects(data, &supplied).unwrap();
+                let cached =
+                    crate::transaction::Transaction::from_effects(data, &supplied).unwrap();
                 let cloned = cached.clone();
                 assert_eq!(
                     cloned.uninterpreted_bundles(),
                     cached.uninterpreted_bundles()
                 );
                 assert_eq!(
-                    Transaction::from_effects(cloned.into_data(), &supplied)
+                    crate::transaction::Transaction::from_effects(cloned.into_data(), &supplied)
                         .unwrap()
                         .txid(),
                     cached.txid(),
                 );
-                let other = Transaction::from_effects(project(), &supplied).unwrap();
+                let other =
+                    crate::transaction::Transaction::from_effects(project(), &supplied).unwrap();
                 assert_eq!(cached, other);
                 assert_eq!(cached.txid(), bytes.v7_txid(&supplied).unwrap());
                 assert_eq!(
@@ -1958,7 +2001,7 @@ mod v7 {
                     let mut legacy = project();
                     legacy.version = version;
                     assert!(matches!(
-                        Transaction::from_effects(legacy, &supplied),
+                        crate::transaction::Transaction::from_effects(legacy, &supplied),
                         Err(EffectsTransactionError::InconsistentData(_))
                     ));
                 }
@@ -1975,6 +2018,7 @@ mod v7 {
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn v7_effects_projection_rejects_invalid_supported_effects() {
         for (effect, kind) in [
             (
@@ -2014,7 +2058,7 @@ mod v7 {
             if let Some(context) = context {
                 assert!(sighash.signature_hash(&context).is_ok());
             }
-            let result = TransactionData::<EffectsOnly>::from_effects_bytes(bytes);
+            let result = TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(bytes);
             assert!(
                 matches!(
                     &result,
@@ -2093,7 +2137,9 @@ mod v7 {
             SighashError::MissingBundle(BundleType::SAPLING),
         );
         assert!(matches!(
-            TransactionData::<EffectsOnly>::from_effects_bytes(unknown),
+            TransactionData::<crate::transaction::parts::V7ByteEffectsBundles>::from_effects_bytes(
+                unknown
+            ),
             Err(EffectsBytesError::UnrecognizedBranchId {
                 branch_id: UNKNOWN_BRANCH
             }),
@@ -2103,15 +2149,7 @@ mod v7 {
     #[test]
     fn v7_byte_sighash_distinguishes_opaque_targets_from_unrelated_effects() {
         let spent = TransparentSigningContext::new(vec![], vec![]);
-        let mut runner = proptest::test_runner::TestRunner::deterministic();
-        let sapling =
-            crate::transaction::components::sapling::testing::arb_bundle_for_version(TxVersion::V7)
-                .prop_filter("a nonempty Sapling bundle", Option::is_some)
-                .new_tree(&mut runner)
-                .unwrap()
-                .current()
-                .unwrap();
-        let sapling = V7SaplingBundleBytes::from_bundle(&sapling);
+        let sapling = v7_sapling();
         for bundle_type in [BundleType::TRANSPARENT, BundleType::ORCHARD] {
             let key = BundleId::new(bundle_type, BundleVariant::new(1).unwrap());
             let effects = V7EffectBundleBytes::Opaque(
@@ -2133,7 +2171,7 @@ mod v7 {
                     .unwrap();
                 provider
             };
-            let typed = TransactionData::<EffectsOnly>::from_effects_bytes(bytes.clone()).unwrap();
+            let typed = TransactionData::<crate::transaction::parts::V7ByteEffectsBundles>::from_effects_bytes(bytes.clone()).unwrap();
             let provider = supply(b"first");
             if bundle_type == BundleType::TRANSPARENT {
                 for result in [
@@ -2174,6 +2212,7 @@ mod v7 {
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn v7_effects_projection_rejects_unsupported_formats_and_typed_ranges() {
         let legacy = TransactionBytes::from_parts(
             TxVersion::V5,
@@ -2192,7 +2231,9 @@ mod v7 {
             Err(V7DigestError::NotV7),
         ));
         assert!(matches!(
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(legacy),
+            TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(
+                legacy
+            ),
             Err(EffectsBytesError::UnsupportedVersion(TxVersion::V5))
         ));
         /// A branch ID not assigned by the consensus registry.
@@ -2201,7 +2242,9 @@ mod v7 {
             TransactionBytes::from_v7_parts(UNKNOWN_BRANCH, 0.into(), v7_body(vec![], vec![]))
                 .unwrap();
         assert!(matches!(
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(unknown_branch),
+            TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(
+                unknown_branch
+            ),
             Err(EffectsBytesError::UnrecognizedBranchId {
                 branch_id: UNKNOWN_BRANCH
             })
@@ -2211,7 +2254,7 @@ mod v7 {
             vec![],
         ));
         let projection_error =
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
+            TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(
                 invalid_amount.clone(),
             )
             .unwrap_err();
@@ -2244,6 +2287,7 @@ mod v7 {
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn v7_effects_projection_enabled_sapling_without_auth() {
         let mut runner = proptest::test_runner::TestRunner::default();
         let strategy =
@@ -2257,8 +2301,10 @@ mod v7 {
             )],
         ));
         let data =
-            TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(bytes.clone())
-                .unwrap();
+            TransactionData::<crate::transaction::parts::NativeEffectsBundles>::from_effects_bytes(
+                bytes.clone(),
+            )
+            .unwrap();
         let effects = data.sapling_bundle().unwrap();
         assert_eq!(
             effects.shielded_spends().len(),
@@ -2292,7 +2338,7 @@ mod v7 {
             ),
             bytes.v7_txid(&()).unwrap(),
         );
-        let cached = Transaction::from_effects(data, &()).unwrap();
+        let cached = crate::transaction::Transaction::from_effects(data, &()).unwrap();
         assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
         let data = cached.into_data();
         assert!(
@@ -2303,10 +2349,17 @@ mod v7 {
             )
             .is_ok()
         );
-        assert!(TransactionData::<Authorized>::from_bytes(bytes, BranchId::Nu8).is_err());
+        assert!(
+            TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_bytes(
+                bytes,
+                BranchId::Nu8
+            )
+            .is_err()
+        );
     }
 
     #[test]
+    #[cfg(all(feature = "sapling", feature = "orchard"))]
     fn v7_effects_projection_enabled_orchard_and_ironwood_without_auth() {
         let mut runner = proptest::test_runner::TestRunner::default();
         let bundle = crate::transaction::components::orchard::testing::arb_bundle(1)
@@ -2335,9 +2388,9 @@ mod v7 {
                 V7EffectBundleBytes::Ironwood(effects)
             };
             let bytes = v7_tx(v7_body(vec![], vec![entry]));
-            let data = TransactionData::<crate::transaction::EffectsOnly>::from_effects_bytes(
-                bytes.clone(),
-            )
+            let data = TransactionData::<
+                crate::transaction::parts::NativeEffectsBundles,
+            >::from_effects_bytes(bytes.clone())
             .unwrap();
             let projected = if bundle_type == BundleType::ORCHARD {
                 data.orchard_bundle()
@@ -2372,7 +2425,7 @@ mod v7 {
                 ),
                 bytes.v7_txid(&()).unwrap(),
             );
-            let cached = Transaction::from_effects(data, &()).unwrap();
+            let cached = crate::transaction::Transaction::from_effects(data, &()).unwrap();
             assert_eq!(cached.txid(), bytes.v7_txid(&()).unwrap());
             let data = cached.into_data();
             assert!(
@@ -2383,7 +2436,13 @@ mod v7 {
                 )
                 .is_ok()
             );
-            assert!(TransactionData::<Authorized>::from_bytes(bytes, BranchId::Nu8).is_err());
+            assert!(
+                TransactionData::<crate::transaction::parts::NativeBundles<Authorized>>::from_bytes(
+                    bytes,
+                    BranchId::Nu8
+                )
+                .is_err()
+            );
         }
     }
 
@@ -2856,7 +2915,7 @@ mod v7 {
                     write_header_fragment(&mut tx, Some(BranchId::Nu8.into()), 0, 100u32.into())
                         .unwrap();
                     tx.extend_from_slice(&body);
-                    assert!(crate::transaction::Transaction::read(&tx[..], BranchId::Nu8).is_err());
+                    assert!(crate::transaction::Transaction::<crate::transaction::parts::ByteBundles>::read(&tx[..], BranchId::Nu8).is_err());
                 }
             }
         }
@@ -5185,22 +5244,34 @@ mod v7 {
 /// Orchard domain. The bundle is generated by the Sapling crate's testing
 /// strategy, serialized in the v5 wire format, parsed back as bytes, and
 /// converted to a typed bundle.
+#[cfg(feature = "sapling")]
 mod sapling_typed_conversion {
     use alloc::vec::Vec;
 
     use proptest::prelude::*;
     use proptest::{strategy::ValueTree, test_runner::TestRunner};
-    use zcash_protocol::value::ZatBalance;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::ZatBalance,
+    };
 
-    use crate::transaction::{bytes::SaplingBundleBytes, components::sapling::write_v5_bundle};
+    use super::orchard_proof;
+    use crate::transaction::{
+        bytes::{
+            BundleType, BundleVariant, OrchardActionBytes, OrchardSignatureBytes,
+            SaplingBundleBytes, SighashInfo, TransactionBytes, V7AuthBundleBytes,
+            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
+            V7SaplingBundleBytes, V7TransactionBodyBytes, ValuePoolDeltaBytes,
+        },
+        components::sapling::write_v5_bundle,
+    };
 
     proptest! {
         #[test]
         fn sapling_bytes_convert_to_typed(
-            bundle in sapling::bundle::testing::arb_bundle(ZatBalance::zero()),
+            bundle in sapling::bundle::testing::arb_bundle(ZatBalance::zero())
+                .prop_filter_map("a nonempty Sapling bundle", |bundle| bundle),
         ) {
-            let Some(bundle) = bundle else { return Ok(()); };
-
             let mut bytes = Vec::new();
             write_v5_bundle(&mut bytes, Some(&bundle)).unwrap();
 
@@ -5218,16 +5289,6 @@ mod sapling_typed_conversion {
     /// leave the Orchard bundle as bytes.
     #[test]
     fn v7_subset_wallet_converts_only_sapling() {
-        use zcash_protocol::consensus::{BlockHeight, BranchId};
-
-        use super::orchard_proof;
-        use crate::transaction::bytes::{
-            BundleType, BundleVariant, OrchardActionBytes, OrchardSignatureBytes, SighashInfo,
-            TransactionBytes, V7AuthBundleBytes, V7EffectBundleBytes, V7OrchardAuthBytes,
-            V7OrchardBundleBytes, V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes,
-            ValuePoolDeltaBytes,
-        };
-
         fn zec_delta(bundle_type: u64, value: i64) -> ValuePoolDeltaBytes {
             ValuePoolDeltaBytes::from_parts(
                 BundleType::new(bundle_type).expect("bundle type is in range"),
@@ -5273,14 +5334,12 @@ mod sapling_typed_conversion {
             )
         }
 
-        let mut runner = TestRunner::default();
+        let mut runner = TestRunner::deterministic();
         let sapling = crate::transaction::components::sapling::testing::arb_bundle()
+            .prop_filter_map("a nonempty Sapling bundle", |bundle| bundle)
             .new_tree(&mut runner)
             .unwrap()
             .current();
-        let Some(sapling) = sapling else {
-            return;
-        };
         let sapling_value = *sapling.value_balance();
 
         let mut deltas = vec![zec_delta(3, 1)];
@@ -5352,30 +5411,32 @@ mod sapling_typed_conversion {
 /// Sapling domain. The bundle is generated by the Orchard crate's testing
 /// strategy, serialized in the v5 wire format, parsed back as bytes, and
 /// converted to a typed bundle.
+#[cfg(feature = "orchard")]
 mod orchard_typed_conversion {
     use alloc::vec::Vec;
 
     use proptest::prelude::*;
     use proptest::{strategy::ValueTree, test_runner::TestRunner};
-    use zcash_protocol::value::ZatBalance;
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId},
+        value::ZatBalance,
+    };
 
-    use crate::transaction::{bytes::OrchardBundleBytes, components::orchard::write_v5_bundle};
+    use crate::transaction::{
+        bytes::{
+            BundleType, BundleVariant, OrchardBundleBytes, SaplingOutputBytes,
+            SaplingSignatureBytes, SaplingSpendBytes, SighashInfo, TransactionBytes,
+            V7AuthBundleBytes, V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes,
+            V7SaplingAuthBytes, V7SaplingBundleBytes, V7TransactionBodyBytes, ValuePoolDeltaBytes,
+        },
+        components::orchard::write_v5_bundle,
+    };
 
     proptest! {
         #[test]
         fn orchard_bytes_convert_to_typed(
-            bundle in orchard::bundle::testing::arb_bundle(1usize),
+            bundle in crate::transaction::components::orchard::testing::arb_bundle(1usize),
         ) {
-            let Some(bundle) = bundle
-                .try_map_value_balance(|value| {
-                    let value = i64::try_from(value).map_err(|_| ())?;
-                    ZatBalance::from_i64(value).map_err(|_| ())
-                })
-                .ok()
-            else {
-                return Ok(());
-            };
-
             let mut bytes = Vec::new();
             write_v5_bundle(Some(&bundle), &mut bytes).unwrap();
 
@@ -5395,15 +5456,6 @@ mod orchard_typed_conversion {
     /// leave the Sapling bundle as bytes.
     #[test]
     fn v7_subset_wallet_converts_only_orchard() {
-        use zcash_protocol::consensus::{BlockHeight, BranchId};
-
-        use crate::transaction::bytes::{
-            BundleType, BundleVariant, SaplingOutputBytes, SaplingSignatureBytes,
-            SaplingSpendBytes, SighashInfo, TransactionBytes, V7AuthBundleBytes,
-            V7EffectBundleBytes, V7OrchardAuthBytes, V7OrchardBundleBytes, V7SaplingAuthBytes,
-            V7SaplingBundleBytes, V7TransactionBodyBytes, ValuePoolDeltaBytes,
-        };
-
         fn zec_delta(bundle_type: u64, value: i64) -> ValuePoolDeltaBytes {
             ValuePoolDeltaBytes::from_parts(
                 BundleType::new(bundle_type).expect("bundle type is in range"),
@@ -5456,20 +5508,11 @@ mod orchard_typed_conversion {
             )
         }
 
-        let mut runner = TestRunner::default();
-        let orchard = orchard::bundle::testing::arb_bundle(1usize)
+        let mut runner = TestRunner::deterministic();
+        let orchard = crate::transaction::components::orchard::testing::arb_bundle(1usize)
             .new_tree(&mut runner)
             .unwrap()
             .current();
-        let Some(orchard) = orchard
-            .try_map_value_balance(|value| {
-                let value = i64::try_from(value).map_err(|_| ())?;
-                ZatBalance::from_i64(value).map_err(|_| ())
-            })
-            .ok()
-        else {
-            return;
-        };
         let orchard = crate::transaction::components::orchard::testing::rebuild_with_version(
             orchard,
             orchard::bundle::BundleVersion::orchard_v3(),
@@ -5697,7 +5740,11 @@ mod raw_branch_id {
         let mut wire = Vec::new();
         tx.write(&mut wire).unwrap();
 
-        let error = crate::transaction::Transaction::read(&wire[..], BranchId::Nu5)
+        let error =
+            crate::transaction::Transaction::<crate::transaction::parts::ByteBundles>::read(
+                &wire[..],
+                BranchId::Nu5,
+            )
             .expect_err("typed conversion must reject an unrecognized branch ID");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(
@@ -5710,7 +5757,6 @@ mod raw_branch_id {
     #[test]
     fn unknown_branch_id_v7_digests_use_raw_branch_and_validation_rejects() {
         use crate::transaction::{
-            V7ValidationError,
             bytes::V7TransactionBodyBytes,
             zip248::{self, V7DigestError},
         };
@@ -5779,11 +5825,14 @@ mod raw_branch_id {
         assert_eq!(auth_commitment, expected_auth);
 
         // Consensus validation still requires a recognized, activating branch.
+        #[cfg(all(feature = "sapling", feature = "orchard"))]
         assert!(matches!(
             parsed.validate_v7(),
-            Err(V7ValidationError::UnrecognizedBranchId {
-                branch_id: UNKNOWN_BRANCH_ID,
-            })
+            Err(
+                crate::transaction::V7ValidationError::UnrecognizedBranchId {
+                    branch_id: UNKNOWN_BRANCH_ID,
+                }
+            )
         ));
 
         // Parsing and re-serialization are unaffected by the digests.

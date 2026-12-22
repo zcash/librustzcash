@@ -10,9 +10,10 @@ use zcash_protocol::{
 
 use super::{BuildConfig, Builder, Error, V7CoinbaseConfig, tests::nu8_test_network};
 use crate::transaction::{
-    Transaction, TransactionBytes, TxVersion,
+    AllNativeTransaction, TransactionBytes, TxVersion,
     fees::zip317,
     sighash::{V7SighashData, V7SignatureContext},
+    tests::native_field_validators,
     zip248::{
         BundleType, CoinbaseBundle, LevelOfSupport, LockboxId, MAX_EXPIRY_HEIGHT, MinerSignal,
         MinerSignals, POLL_DIGEST_SIZE, PollDigest, SignalCode,
@@ -71,7 +72,7 @@ fn builder(
 
 fn build<P: zcash_protocol::consensus::Parameters>(
     builder: Builder<P, ()>,
-) -> Result<Transaction, Error<zip317::FeeError>> {
+) -> Result<AllNativeTransaction, Error<zip317::FeeError>> {
     builder
         .mock_build(&TransparentSigningSet::new(), &[], &[], UnwrapErr(SysRng))
         .map(|result| result.transaction)
@@ -144,7 +145,8 @@ fn v7_coinbase_builder_preserves_both_lockbox_deposits() {
     assert_eq!(tx.coinbase_bundle(), Some(&bundle));
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    let decoded = Transaction::read_and_validate_v7(&wire[..]).unwrap();
+    let decoded =
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap();
     assert_eq!(decoded.coinbase_bundle(), Some(&bundle));
     assert_eq!(decoded.txid(), tx.txid());
 }
@@ -177,7 +179,10 @@ fn v7_coinbase_builder_preserves_miner_signals_and_elides_zero_deltas() {
     assert!(tx.value_pool_deltas().is_empty());
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+    assert_eq!(
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap(),
+        tx
+    );
 }
 
 #[test]
@@ -279,7 +284,10 @@ fn v7_coinbase_builder_splits_payout_between_legacy_and_pq_outputs() {
     tx.check_v7_consensus_rules().unwrap();
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+    assert_eq!(
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap(),
+        tx
+    );
 }
 
 #[test]
@@ -394,7 +402,10 @@ fn v7_coinbase_builder_splits_payout_between_transparent_and_ironwood() {
     tx.check_v7_consensus_rules().unwrap();
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+    assert_eq!(
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap(),
+        tx
+    );
 }
 
 #[test]
@@ -448,5 +459,8 @@ fn v7_coinbase_builder_signs_and_proves_an_ironwood_payout() {
     bundle.verify_proof(&key).unwrap();
     let mut wire = vec![];
     tx.write(&mut wire).unwrap();
-    assert_eq!(Transaction::read_and_validate_v7(&wire[..]).unwrap(), tx);
+    assert_eq!(
+        AllNativeTransaction::read_and_validate_v7(&wire[..], &native_field_validators()).unwrap(),
+        tx
+    );
 }

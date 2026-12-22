@@ -36,11 +36,11 @@ sha2.workspace = true
 memuse.workspace = true
 
 # - Shielded protocols
-ff.workspace = true
-jubjub.workspace = true
+ff = { workspace = true, optional = true }
+jubjub = { workspace = true, optional = true }
 nonempty.workspace = true
-orchard.workspace = true
-sapling.workspace = true
+orchard = { workspace = true, optional = true }
+sapling = { workspace = true, optional = true }
 
 # - Note Commitment Trees
 incrementalmerkletree = { workspace = true, features = ["legacy-api"] }
@@ -64,13 +64,14 @@ document-features = { workspace = true, optional = true }
 hex.workspace = true
 
 # - Shielded protocols
-redjubjub.workspace = true
+redjubjub = { workspace = true, optional = true }
 
 # No-std support
 corez.workspace = true
 
 [dependencies.zcash_note_encryption]
 workspace = true
+optional = true
 features = ["pre-zip-212"]
 
 [dev-dependencies]
@@ -92,21 +93,34 @@ zpq-blake2-160 = { version = "0.4", default-features = false, features = ["sign"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-default = ["multicore", "std", "circuits"]
+default = ["multicore", "std", "circuits", "sapling", "orchard"]
 std = [
+    "corez/std",
     "document-features",
-    "redjubjub/std",
-    "sapling/std",
-    "orchard/std",
+    "redjubjub?/std",
+    "sapling?/std",
+    "orchard?/std",
     "transparent/std",
 ]
 
-## Enables creating shielded proofs.
-circuits = ["orchard/circuit", "sapling/circuit"]
+## Enables native Sapling transaction and commitment-tree types.
+sapling = [
+    "dep:ff",
+    "dep:jubjub",
+    "dep:redjubjub",
+    "dep:sapling",
+    "dep:zcash_note_encryption",
+]
+
+## Enables native Orchard and Ironwood transaction and commitment-tree types.
+orchard = ["dep:orchard", "dep:zcash_note_encryption"]
+
+## Enables creating proofs for the enabled shielded protocols.
+circuits = ["orchard?/circuit", "sapling?/circuit"]
 
 ## Enables multithreading support for creating proofs and for generating
 ## high-volume Bonsai keys.
-multicore = ["orchard/multicore", "sapling/multicore", "transparent/multicore"]
+multicore = ["orchard?/multicore", "sapling?/multicore", "transparent/multicore"]
 
 ## Enables spending transparent notes.
 transparent-inputs = [
@@ -122,8 +136,8 @@ temporary-zcashd = []
 test-dependencies = [
     "dep:proptest",
     "incrementalmerkletree/test-dependencies",
-    "orchard/test-dependencies",
-    "sapling/test-dependencies",
+    "orchard?/test-dependencies",
+    "sapling?/test-dependencies",
     "transparent/test-dependencies",
     "zcash_protocol/test-dependencies",
 ]
@@ -145,12 +159,12 @@ bench = false
 name = "note_decryption"
 harness = false
 # Needs `sapling::prover::mock`, which sapling gates behind its `circuit` feature.
-required-features = ["circuits"]
+required-features = ["sapling", "circuits"]
 
 [[bench]]
 name = "transaction_codec"
 harness = false
-required-features = ["test-dependencies"]
+required-features = ["sapling", "orchard", "test-dependencies"]
 
 [badges]
 maintenance = { status = "actively-developed" }

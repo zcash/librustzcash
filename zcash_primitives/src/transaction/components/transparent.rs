@@ -1,6 +1,8 @@
 //! Functions for parsing, serialization, and value accounting of the transparent
 //! components of a transaction.
 
+use core::borrow::Borrow;
+
 use corez::io::{self, Read, Write};
 
 use ::transparent::{
@@ -132,24 +134,37 @@ pub fn write_txout<W: Write>(writer: W, txout: &TxOut<Zatoshis>) -> io::Result<(
 /// Returns an error if a sum overflows or underflows, or if `get_prevout_value` fails.
 pub fn value_balance<A, E, F>(
     bundle: &Bundle<A, Zatoshis>,
-    mut get_prevout_value: F,
+    get_prevout_value: F,
 ) -> Result<Option<ZatBalance>, E>
 where
     A: Authorization,
     E: From<BalanceError>,
     F: FnMut(&OutPoint) -> Result<Option<Zatoshis>, E>,
 {
+    value_balance_from_values(
+        bundle.prevouts(),
+        || bundle.output_values(),
+        get_prevout_value,
+    )
+}
+
+pub(crate) fn value_balance_from_values<
+    E: From<BalanceError>,
+    Outputs: Iterator<Item = Zatoshis>,
+>(
+    prevouts: impl IntoIterator<Item: Borrow<OutPoint>>,
+    outputs: impl FnOnce() -> Outputs,
+    mut get_prevout_value: impl FnMut(&OutPoint) -> Result<Option<Zatoshis>, E>,
+) -> Result<Option<ZatBalance>, E> {
     let mut input_sum = Zatoshis::ZERO;
-    for prevout in bundle.prevouts() {
-        if let Some(v) = get_prevout_value(prevout)? {
-            input_sum = (input_sum + v).ok_or(BalanceError::Overflow)?;
-        } else {
+    for prevout in prevouts {
+        let Some(value) = get_prevout_value(prevout.borrow())? else {
             return Ok(None);
-        }
+        };
+        input_sum = (input_sum + value).ok_or(BalanceError::Overflow)?;
     }
 
-    let output_sum = bundle
-        .output_values()
+    let output_sum = outputs()
         .map(ZatBalance::from)
         .sum::<Option<ZatBalance>>()
         .ok_or(BalanceError::Overflow)?;

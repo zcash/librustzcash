@@ -133,7 +133,7 @@ use zcash_keys::{
 use zcash_primitives::{
     block::BlockHash,
     merkle_tree::{HashSer, read_commitment_tree},
-    transaction::{Transaction, coinbase::is_coinbase, fees::zip317},
+    transaction::{AllNativeTransaction, coinbase::is_coinbase, fees::zip317},
 };
 use zcash_protocol::{
     PoolType, ShieldedPool, TxId,
@@ -3485,8 +3485,8 @@ pub(crate) fn get_received_memo(
 /// A failure here is permanent for that row: `queue_tx_retrieval` records enhancement intent
 /// only for a transaction whose data the wallet lacks, and a row with unusable bytes still has
 /// `raw` set, so no re-fetch is ever recorded for it.
-pub(crate) fn parse_stored(raw: &[u8]) -> Option<Transaction> {
-    Transaction::read(raw, BranchId::Sprout).ok()
+pub(crate) fn parse_stored(raw: &[u8]) -> Option<AllNativeTransaction> {
+    AllNativeTransaction::read(raw, BranchId::Sprout).ok()
 }
 
 fn parse_tx<P: consensus::Parameters>(
@@ -3495,8 +3495,8 @@ fn parse_tx<P: consensus::Parameters>(
     block_height: Option<BlockHeight>,
     expiry_height: Option<BlockHeight>,
     fallback_height: Option<BlockHeight>,
-) -> Result<(BlockHeight, Transaction), SqliteClientError> {
-    // We need to provide a consensus branch ID so that pre-v5 `Transaction` structs
+) -> Result<(BlockHeight, AllNativeTransaction), SqliteClientError> {
+    // We need to provide a consensus branch ID so that pre-v5 `AllNativeTransaction` structs
     // (which don't commit directly to one) can store it internally.
     // - If the transaction is mined, we use the block height to get the correct one.
     // - If the transaction is unmined and has a cached non-zero expiry height, we use
@@ -3514,7 +3514,7 @@ fn parse_tx<P: consensus::Parameters>(
     let nonzero = |height: &BlockHeight| *height > BlockHeight::from(0);
     let height = match block_height.or_else(|| expiry_height.filter(nonzero)) {
         Some(height) => height,
-        None => Some(Transaction::read(tx_bytes, BranchId::Sprout)?.expiry_height())
+        None => Some(AllNativeTransaction::read(tx_bytes, BranchId::Sprout)?.expiry_height())
             .filter(nonzero)
             .or(fallback_height)
             .ok_or_else(|| {
@@ -3525,7 +3525,7 @@ fn parse_tx<P: consensus::Parameters>(
             })?,
     };
 
-    Transaction::read(tx_bytes, BranchId::for_height(params, height))
+    AllNativeTransaction::read(tx_bytes, BranchId::for_height(params, height))
         .map(|t| (height, t))
         .map_err(SqliteClientError::from)
 }
@@ -3540,7 +3540,7 @@ pub(crate) fn get_transaction<P: Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     txid: TxId,
-) -> Result<Option<(BlockHeight, Transaction)>, SqliteClientError> {
+) -> Result<Option<(BlockHeight, AllNativeTransaction)>, SqliteClientError> {
     conn.query_row(
         "SELECT raw, mined_height, expiry_height FROM transactions
         WHERE txid = ?",
@@ -5684,7 +5684,7 @@ pub(crate) fn get_unknown_fee_spenders_of<P: consensus::Parameters>(
     conn: &rusqlite::Connection,
     params: &P,
     tx_ref: TxRef,
-) -> Result<Vec<(TxRef, Transaction)>, SqliteClientError> {
+) -> Result<Vec<(TxRef, AllNativeTransaction)>, SqliteClientError> {
     let mut spending_txs_stmt = conn.prepare(
         "SELECT DISTINCT t.id_tx, t.raw, t.mined_height, t.expiry_height
          FROM transactions t
@@ -5841,7 +5841,7 @@ pub(crate) fn select_receiving_address<P: consensus::Parameters>(
 /// Inserts full transaction data into the database.
 pub(crate) fn put_tx_data(
     conn: &rusqlite::Connection,
-    tx: &Transaction,
+    tx: &AllNativeTransaction,
     fee: Option<Zatoshis>,
     created_at: Option<time::OffsetDateTime>,
     target_height: Option<TargetHeight>,
@@ -5944,7 +5944,7 @@ impl TxQueryType {
 pub(crate) fn queue_transparent_input_retrieval<AccountId>(
     conn: &rusqlite::Transaction<'_>,
     tx_ref: TxRef,
-    d_tx: &DecryptedTransaction<Transaction, AccountId>,
+    d_tx: &DecryptedTransaction<AllNativeTransaction, AccountId>,
 ) -> Result<(), SqliteClientError> {
     if let Some(b) = d_tx.tx().transparent_bundle()
         && !is_coinbase(d_tx.tx())
@@ -6865,7 +6865,7 @@ mod tests {
     use zcash_keys::keys::UnifiedAddressRequest;
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{Transaction, TransactionData, TxVersion, testing::arb_tx},
+        transaction::{AllNativeTransaction, TransactionData, TxVersion, testing::arb_tx},
     };
     use zcash_protocol::{
         TxId,
@@ -7503,7 +7503,7 @@ mod tests {
     /// serialized bytes. A pre-v5 transaction does not commit to a consensus branch ID, so the
     /// returned one must carry the branch ID of the selected height.
     fn check_parse_tx_returns_stored_tx(
-        tx: &Transaction,
+        tx: &AllNativeTransaction,
         mined_height: BlockHeight,
         cached_expiry_height: BlockHeight,
         fallback_height: BlockHeight,
@@ -7513,7 +7513,7 @@ mod tests {
         tx.write(&mut tx_bytes).unwrap();
         // Pre-Overwinter versions do not serialize an expiry height, so the stored transaction
         // is the one its bytes encode, rather than `tx` itself.
-        let stored = Transaction::read(&tx_bytes[..], tx.consensus_branch_id()).unwrap();
+        let stored = AllNativeTransaction::read(&tx_bytes[..], tx.consensus_branch_id()).unwrap();
         let nonzero = |height: &BlockHeight| *height > BlockHeight::from(0);
 
         for block_height in [None, Some(mined_height)] {
@@ -7663,7 +7663,7 @@ mod tests {
             .new_tree(&mut runner)
             .unwrap()
             .current();
-        let original = TransactionData::from_parts_v6(
+        let original: AllNativeTransaction = TransactionData::from_parts_v6(
             BranchId::Nu6_3,
             0,
             expiry_height,
@@ -7726,7 +7726,7 @@ mod tests {
                 _ => BranchId::Nu7,
             };
             assert_ne!(branch, BranchId::for_height(&MAIN_NETWORK, expiry_height));
-            let original = match version {
+            let original: AllNativeTransaction = match version {
                 TxVersion::V7 => TransactionData::from_parts_v7(
                     branch,
                     0,

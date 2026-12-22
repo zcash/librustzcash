@@ -4147,7 +4147,7 @@ fn v7_builder_preserves_explicit_fee_with_deferred_anchors() {
 
 fn check_deferred_anchor_workflow(
     params: zcash_protocol::local_consensus::LocalNetwork,
-) -> zcash_primitives::transaction::Transaction {
+) -> zcash_primitives::transaction::AllNativeTransaction {
     let transport = |pczt: Pczt| {
         if *pczt.global().tx_version() == zcash_protocol::constants::V7_TX_VERSION {
             check_v3_round_trip(&pczt);

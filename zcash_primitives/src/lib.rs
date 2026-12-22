@@ -16,7 +16,7 @@
 //! - the types for the [ZIP 248] transaction format ([`transaction::zip248`]);
 //! - transaction identifiers and signature hashes ([`transaction::txid`],
 //!   [`transaction::sighash`]);
-//! - the transaction builder ([`transaction::builder`]). The builder calls the bundle
+//! - the transaction builder (`transaction::builder`). The builder calls the bundle
 //!   builder in each payment protocol crate. The builder returns a transaction, or the
 //!   parts of a PCZT;
 //! - fee rules, including the [ZIP 317] fee rule and its constants
@@ -51,14 +51,14 @@
 //!
 //! ## Protocol domains and the byte layer
 //!
-//! Typed Sapling, Orchard, and Ironwood bundles, block parsing, and ZIP 248
-//! validation are available without default features. The byte layer
-//! ([`transaction::bytes`], [`transaction::zip248`], and the byte-level
-//! [`transaction::txid`] digest functions) can parse, preserve, and digest
-//! transactions without converting them to typed bundles.
+//! The `sapling` and `orchard` features add native types for Sapling and for
+//! Orchard and Ironwood, respectively. Both features are enabled by default.
+//! The byte layer ([`transaction::bytes`], [`transaction::zip248`], and the
+//! byte-level [`transaction::txid`] digest functions) can parse, preserve,
+//! and digest transactions without either native protocol feature.
 //!
-//! PCZT construction does not require the `circuits` feature; shielded proof
-//! creation does.
+//! The transaction builder requires both native protocol features. Building a PCZT
+//! does not require `circuits`; building a transaction with proofs does.
 //!
 
 #![cfg_attr(docsrs, feature(doc_cfg))]

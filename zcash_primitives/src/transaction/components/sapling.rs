@@ -849,7 +849,7 @@ mod tests {
 
     use super::V4SaplingBundleBytes;
     use crate::transaction::{
-        Transaction, TxVersion,
+        SaplingTransaction, TxVersion,
         bytes::{
             LegacyTransactionBodyBytes, LegacyTransparentBundleBytes, TransactionBodyBytes,
             TransactionBytes,
@@ -893,7 +893,7 @@ mod tests {
             let mut wire = Vec::new();
             raw.write(&mut wire).unwrap();
             assert_eq!(
-                Transaction::read(&wire[..], BranchId::Sapling)
+                SaplingTransaction::read(&wire[..], BranchId::Sapling)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::InvalidData,

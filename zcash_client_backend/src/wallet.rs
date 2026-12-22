@@ -192,9 +192,9 @@ pub enum Recipient<AccountId> {
     },
 }
 
-/// The shielded subset of a [`Transaction`]'s data that is relevant to a particular wallet.
+/// The shielded subset of a [`AllNativeTransaction`]'s data that is relevant to a particular wallet.
 ///
-/// [`Transaction`]: zcash_primitives::transaction::Transaction
+/// [`AllNativeTransaction`]: zcash_primitives::transaction::AllNativeTransaction
 #[derive(Clone)]
 pub struct WalletTx<AccountId> {
     txid: TxId,
@@ -257,9 +257,9 @@ impl<AccountId> WalletTx<AccountId> {
         }
     }
 
-    /// Returns the [`TxId`] for the corresponding [`Transaction`].
+    /// Returns the [`TxId`] for the corresponding [`AllNativeTransaction`].
     ///
-    /// [`Transaction`]: zcash_primitives::transaction::Transaction
+    /// [`AllNativeTransaction`]: zcash_primitives::transaction::AllNativeTransaction
     pub fn txid(&self) -> TxId {
         self.txid
     }
@@ -805,7 +805,7 @@ fn address_from_script_sig(
 /// rather than reported as an error.
 #[cfg(feature = "transparent-inputs")]
 pub fn transparent_address_observations(
-    tx: &zcash_primitives::transaction::Transaction,
+    tx: &zcash_primitives::transaction::AllNativeTransaction,
 ) -> Vec<TransparentAddressObservation> {
     let mut observations = vec![];
 
@@ -2099,7 +2099,9 @@ mod transparent_observation_tests {
         bundle::{Authorized as TransparentAuthorized, Bundle, OutPoint, TxIn, TxOut},
         util::hash160,
     };
-    use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxVersion};
+    use zcash_primitives::transaction::{
+        AllNativeTransaction, Authorized, TransactionData, TxVersion, parts::NativeBundles,
+    };
     use zcash_protocol::{
         consensus::{BlockHeight, BranchId},
         value::Zatoshis,
@@ -2138,13 +2140,14 @@ mod transparent_observation_tests {
         Script(script::Code(code))
     }
 
-    fn tx_from_bundle(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> Transaction {
-        TransactionData::<Authorized>::from_parts(
+    fn tx_from_bundle(bundle: Bundle<TransparentAuthorized, Zatoshis>) -> AllNativeTransaction {
+        let bundle = (!bundle.is_empty()).then_some(bundle);
+        TransactionData::<NativeBundles<Authorized>>::from_parts(
             TxVersion::V5,
             BranchId::Nu5,
             0,
             BlockHeight::from(0),
-            Some(bundle),
+            bundle,
             None,
             None,
             None,
@@ -2152,6 +2155,14 @@ mod transparent_observation_tests {
         .unwrap()
         .freeze()
         .expect("transaction data is complete")
+    }
+
+    #[test]
+    fn empty_bundle_has_no_observations() {
+        let bundle = Bundle::from_legacy_parts(vec![], vec![], TransparentAuthorized);
+        let tx = tx_from_bundle(bundle);
+        assert!(tx.transparent_bundle().is_none());
+        assert!(transparent_address_observations(&tx).is_empty());
     }
 
     /// A two-push `scriptSig` whose final push is a valid public key encoding is read as a

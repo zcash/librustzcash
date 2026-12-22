@@ -246,7 +246,7 @@ pub(crate) mod tests {
         },
         zcash_keys::keys::transparent::{extract_zip_48_fields, zip48::CosignerDerivationError},
         zcash_primitives::transaction::{
-            Transaction,
+            AllNativeTransaction,
             builder::PcztParts,
             sighash::{PrecomputedSighashData, SignableInput},
         },
@@ -1725,7 +1725,7 @@ pub(crate) mod tests {
     /// Checks that the scriptSig of each transparent input of `tx`, built from `pczt`, satisfies
     /// the script of the coin it spends.
     #[cfg(feature = "pczt-tests")]
-    fn check_transparent_scripts(pczt: &pczt::Pczt, tx: &Transaction) {
+    fn check_transparent_scripts(pczt: &pczt::Pczt, tx: &AllNativeTransaction) {
         let sighash_data = PrecomputedSighashData::new_zip244_with_context(
             pczt.clone().into_effects().unwrap(),
             &(),

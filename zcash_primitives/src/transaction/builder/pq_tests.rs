@@ -235,7 +235,9 @@ fn pq_signature_counts_have_an_independent_index_space() {
             vec![],
             transparent::bundle::EffectsOnly,
         );
-        let tx = crate::transaction::TransactionData::<crate::transaction::EffectsOnly>::from_parts_with_value_pool_deltas(
+        let tx = crate::transaction::TransactionData::<
+            crate::transaction::parts::NativeBundles<crate::transaction::EffectsOnly>,
+        >::from_parts_with_value_pool_deltas(
             TxVersion::V7,
             BranchId::Nu8,
             0,
@@ -250,7 +252,9 @@ fn pq_signature_counts_have_an_independent_index_space() {
             Default::default(),
         )
         .unwrap();
-        super::check_v7_signature_counts::<_, Infallible, Infallible>(&tx)
+        super::check_v7_signature_counts::<crate::transaction::EffectsOnly, Infallible, Infallible>(
+            &tx,
+        )
     };
     let limit = super::MAX_V7_SIGNATURE_COUNT;
     check(limit, limit).unwrap();
@@ -294,7 +298,7 @@ mod signing {
     use super::super::{BuildConfig, BundlePadding};
     use super::*;
     use crate::transaction::{
-        Transaction,
+        AllNativeTransaction,
         fees::{
             FeeRule,
             transparent::{InputSize, OutputView},
@@ -396,10 +400,10 @@ mod signing {
         )
     }
 
-    fn assert_serialized_fee(tx: &Transaction, expected: Zatoshis) {
+    fn assert_serialized_fee(tx: &AllNativeTransaction, expected: Zatoshis) {
         let mut bytes = Vec::new();
         tx.write(&mut bytes).unwrap();
-        let decoded = Transaction::read(&bytes[..], BranchId::Nu8).unwrap();
+        let decoded = AllNativeTransaction::read(&bytes[..], BranchId::Nu8).unwrap();
         decoded.check_v7_consensus_rules().unwrap();
         let transparent = decoded.transparent_bundle().unwrap();
         let fee = fee_rule()

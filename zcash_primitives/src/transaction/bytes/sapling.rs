@@ -3,10 +3,13 @@
 use alloc::vec::Vec;
 use core::{borrow::Borrow, fmt, num::NonZeroU8};
 
+#[cfg(feature = "sapling")]
 use ::sapling::bundle::{Authorized, Bundle, GrothProofBytes, OutputDescription, SpendDescription};
 use corez::io::{self, Read, Write};
+#[cfg(feature = "sapling")]
 use ff::PrimeField;
 use zcash_encoding::{Array, CompactSize, Vector};
+#[cfg(feature = "sapling")]
 use zcash_protocol::value::ZatBalance;
 
 use crate::transaction::components::GROTH_PROOF_SIZE;
@@ -93,6 +96,7 @@ impl SaplingSpendBytes {
     }
 
     /// Constructs a spend's effecting data from a version 5 Sapling spend.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_spend_v5(spend: &SpendDescription<Authorized>) -> Self {
         Self {
             cv: spend.cv().to_bytes(),
@@ -180,6 +184,7 @@ impl SaplingOutputBytes {
     }
 
     /// Constructs an output description from a version 5 Sapling output.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_output_v5(output: &OutputDescription<GrothProofBytes>) -> Self {
         Self {
             cv: output.cv().to_bytes(),
@@ -279,6 +284,7 @@ impl SaplingSpendV4Bytes {
     }
 
     /// Constructs a version 4 spend description from a Sapling spend.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_spend_v4(spend: &SpendDescription<Authorized>) -> Self {
         Self {
             cv: spend.cv().to_bytes(),
@@ -377,6 +383,7 @@ impl SaplingOutputV4Bytes {
     }
 
     /// Constructs a version 4 output description from a Sapling output.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_output_v4(output: &OutputDescription<GrothProofBytes>) -> Self {
         Self {
             cv: output.cv().to_bytes(),
@@ -456,6 +463,7 @@ impl V4SaplingBundleBytes {
     }
 
     /// Constructs a version 4 Sapling bundle from a typed bundle.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_bundle(bundle: &Bundle<Authorized, ZatBalance>) -> Self {
         Self {
             value_balance: i64::from_le_bytes(bundle.value_balance().to_i64_le_bytes()),
@@ -676,6 +684,7 @@ impl SaplingBundleBytes {
     }
 
     /// Constructs a version 5 or 6 Sapling bundle from a typed bundle.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_bundle(bundle: &Bundle<Authorized, ZatBalance>) -> Self {
         Self {
             spends: bundle
@@ -958,6 +967,7 @@ impl V7SaplingBundleBytes {
     }
 
     /// Constructs version 7 Sapling effecting data from a typed bundle.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_bundle(bundle: &Bundle<Authorized, ZatBalance>) -> Self {
         Self {
             spends: bundle
@@ -985,6 +995,21 @@ pub struct V7SaplingAuthBytes {
 }
 
 impl V7SaplingAuthBytes {
+    pub(super) fn validate_for(&self, effects: &V7SaplingBundleBytes) -> io::Result<()> {
+        if effects.spends().is_empty() != self.anchor.is_none()
+            || self.spend_proofs.len() != effects.spends().len()
+            || self.spend_auth_sigs.len() != effects.spends().len()
+            || self.output_proofs.len() != effects.outputs().len()
+            || self.binding_sig.is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Sapling authorizing fields do not correspond to effecting fields",
+            ));
+        }
+        Ok(())
+    }
+
     /// Constructs Sapling authorizing data from its wire fields.
     ///
     /// The enclosing transaction body checks that these fields correspond to
@@ -1122,6 +1147,7 @@ impl V7SaplingAuthBytes {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if the bundle's spends have
     /// different anchors.
+    #[cfg(feature = "sapling")]
     pub(crate) fn from_bundle(bundle: &Bundle<Authorized, ZatBalance>) -> io::Result<Self> {
         let anchor = match bundle.shielded_spends().first() {
             Some(first) => {

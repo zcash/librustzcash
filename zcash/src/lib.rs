@@ -9,6 +9,12 @@
 //! crate whose "Scope" section covers the functionality. This crate can then re-export
 //! that crate.
 //!
+//! Transaction types select bundle representations explicitly. Native shielded
+//! support is enabled independently by protocol features. For example,
+//! [`primitives::transaction::TransparentTransaction`] requires neither native
+//! shielded protocol; [`primitives::transaction::parts::ByteBundles`] retains
+//! checked byte-backed bundles.
+//!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 //!

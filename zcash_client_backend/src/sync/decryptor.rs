@@ -10,7 +10,7 @@ use tokio::{
 };
 use zcash_primitives::{
     block::{Block, BlockHeader},
-    transaction::Transaction,
+    transaction::{AllNativeTransaction, Authorized, parts::NativeBundles},
 };
 use zcash_protocol::consensus::{self, BlockHeight};
 
@@ -166,7 +166,7 @@ impl<AccountId, IvkTag> Handle<AccountId, IvkTag> {
     /// Returns `None` if the batch decryptor has shut down.
     pub async fn queue_block(
         &self,
-        block: Block,
+        block: AuthorizedBlock,
     ) -> Option<oneshot::Receiver<BlockDecryptResult<AccountId, IvkTag>>> {
         let (on_complete, rx) = oneshot::channel();
         match self
@@ -185,9 +185,11 @@ impl<AccountId, IvkTag> Handle<AccountId, IvkTag> {
     /// [`TryQueueError`].
     pub fn try_queue_block(
         &self,
-        block: Block,
-    ) -> Result<oneshot::Receiver<BlockDecryptResult<AccountId, IvkTag>>, TryQueueError<Block>>
-    {
+        block: AuthorizedBlock,
+    ) -> Result<
+        oneshot::Receiver<BlockDecryptResult<AccountId, IvkTag>>,
+        TryQueueError<AuthorizedBlock>,
+    > {
         let (on_complete, rx) = oneshot::channel();
         match self
             .handle
@@ -209,7 +211,7 @@ impl<AccountId, IvkTag> Handle<AccountId, IvkTag> {
     /// Returns `None` if the batch decryptor has shut down.
     pub async fn queue_tx(
         &self,
-        tx: Transaction,
+        tx: AllNativeTransaction,
         mempool_height: BlockHeight,
     ) -> Option<oneshot::Receiver<BatchResult<IvkTag>>> {
         let (on_complete, rx) = oneshot::channel();
@@ -233,9 +235,9 @@ impl<AccountId, IvkTag> Handle<AccountId, IvkTag> {
     /// [`TryQueueError`].
     pub fn try_queue_tx(
         &self,
-        tx: Transaction,
+        tx: AllNativeTransaction,
         mempool_height: BlockHeight,
-    ) -> Result<oneshot::Receiver<BatchResult<IvkTag>>, TryQueueError<Transaction>> {
+    ) -> Result<oneshot::Receiver<BatchResult<IvkTag>>, TryQueueError<AllNativeTransaction>> {
         let (on_complete, rx) = oneshot::channel();
         match self.handle.try_send(DecryptRequest::Tx {
             tx,
@@ -304,11 +306,11 @@ impl<AccountId, IvkTag> Handle<AccountId, IvkTag> {
 #[allow(clippy::large_enum_variant)]
 enum DecryptRequest<AccountId, IvkTag> {
     Block {
-        block: Block,
+        block: AuthorizedBlock,
         on_complete: oneshot::Sender<BlockDecryptResult<AccountId, IvkTag>>,
     },
     Tx {
-        tx: Transaction,
+        tx: AllNativeTransaction,
         mempool_height: BlockHeight,
         on_complete: oneshot::Sender<BatchResult<IvkTag>>,
     },
@@ -316,6 +318,8 @@ enum DecryptRequest<AccountId, IvkTag> {
         on_complete: oneshot::Sender<()>,
     },
 }
+
+type AuthorizedBlock = Block<NativeBundles<Authorized>>;
 
 type BlockDecryptResult<AccountId, IvkTag> = (
     Arc<ScanningKeys<AccountId, IvkTag>>,

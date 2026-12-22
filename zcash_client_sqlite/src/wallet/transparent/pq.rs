@@ -1428,7 +1428,9 @@ mod tests {
     };
     use zcash_primitives::{
         block::BlockHash,
-        transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
+        transaction::{
+            AllNativeTransaction as Transaction, TransactionData, TxVersion, fees::zip317,
+        },
     };
     use zcash_protocol::{
         PoolType, TxId,

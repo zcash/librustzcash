@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use sapling::note_encryption::{PreparedIncomingViewingKey, SaplingDomain};
 use zcash_keys::keys::{OutgoingViewingKey, UnifiedFullViewingKey};
 use zcash_note_encryption::{try_note_decryption, try_output_recovery_with_ovk};
-use zcash_primitives::{
-    transaction::Transaction, transaction::components::sapling::zip212_enforcement,
+use zcash_primitives::transaction::{
+    Authorized, Transaction, components::sapling::zip212_enforcement, parts::NativeBundles,
 };
 use zcash_protocol::{
     ShieldedPool,
@@ -171,9 +171,9 @@ pub fn decrypt_transaction<'a, P: consensus::Parameters, AccountId: Copy>(
     params: &P,
     mined_height: Option<BlockHeight>,
     chain_tip_height: Option<BlockHeight>,
-    tx: &'a Transaction,
+    tx: &'a Transaction<NativeBundles<Authorized>>,
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
-) -> DecryptedTransaction<'a, Transaction, AccountId> {
+) -> DecryptedTransaction<'a, Transaction<NativeBundles<Authorized>>, AccountId> {
     let zip212_enforcement = zip212_enforcement(
         params,
         // Height is block height for mined transactions, and the "mempool height" (chain height + 1)
@@ -388,7 +388,7 @@ mod tests {
     use zcash_note_encryption::Domain;
     use zcash_primitives::transaction::{
         Authorized, Transaction, TransactionData, TxVersion,
-        components::sapling::zip212_enforcement,
+        components::sapling::zip212_enforcement, parts::NativeBundles,
     };
     use zcash_protocol::{
         consensus::{BlockHeight, BranchId, Network},
@@ -480,7 +480,7 @@ mod tests {
         recipient: ::sapling::PaymentAddress,
         ovk: OutgoingViewingKey,
         rng: &mut impl CryptoRng,
-    ) -> Transaction {
+    ) -> Transaction<NativeBundles<Authorized>> {
         let enforcement =
             zip212_enforcement(&Network::TestNetwork, BlockHeight::from_u32(MINED_HEIGHT));
         let value = NoteValue::from_raw(VALUE.into_u64());
@@ -514,7 +514,7 @@ mod tests {
         )
         .expect("the bundle has an output");
 
-        TransactionData::<Authorized>::from_parts(
+        TransactionData::<NativeBundles<Authorized>>::from_parts(
             TxVersion::V5,
             BranchId::Nu5,
             0,
@@ -531,7 +531,9 @@ mod tests {
 
     /// Recovers the wallet's view of a transaction, returning the transfer type and value of each
     /// Sapling output that could be decrypted.
-    fn decrypt_sapling(tx: &Transaction) -> Vec<(TransferType, Zatoshis)> {
+    fn decrypt_sapling(
+        tx: &Transaction<NativeBundles<Authorized>>,
+    ) -> Vec<(TransferType, Zatoshis)> {
         let mut ufvks = HashMap::new();
         ufvks.insert(0u32, wallet_ufvk());
 
@@ -594,7 +596,7 @@ mod tests {
         recipient: ::orchard::Address,
         ovk: OutgoingViewingKey,
         rng: &mut impl CryptoRng,
-    ) -> Transaction {
+    ) -> Transaction<NativeBundles<Authorized>> {
         use ::orchard::{
             Anchor, Proof,
             bundle::{Authorized as OrchardAuthorized, BundleVersion, Flags},
@@ -677,7 +679,7 @@ mod tests {
         )
         .expect("the bundle parts are valid");
 
-        TransactionData::<Authorized>::from_parts(
+        TransactionData::<NativeBundles<Authorized>>::from_parts(
             TxVersion::V5,
             BranchId::Nu5,
             0,
@@ -697,7 +699,7 @@ mod tests {
     #[cfg(feature = "orchard")]
     fn decrypt_orchard_with(
         ufvk: UnifiedFullViewingKey,
-        tx: &Transaction,
+        tx: &Transaction<NativeBundles<Authorized>>,
     ) -> Vec<(TransferType, Zatoshis)> {
         let mut ufvks = HashMap::new();
         ufvks.insert(0u32, ufvk);
@@ -722,7 +724,9 @@ mod tests {
     }
 
     #[cfg(feature = "orchard")]
-    fn decrypt_orchard(tx: &Transaction) -> Vec<(TransferType, Zatoshis)> {
+    fn decrypt_orchard(
+        tx: &Transaction<NativeBundles<Authorized>>,
+    ) -> Vec<(TransferType, Zatoshis)> {
         decrypt_orchard_with(wallet_ufvk(), tx)
     }
 

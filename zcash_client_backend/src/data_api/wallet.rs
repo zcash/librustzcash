@@ -68,10 +68,11 @@ use zcash_keys::{
     keys::{UnifiedFullViewingKey, UnifiedSpendingKey, transparent::pq::receiver_output},
 };
 use zcash_primitives::transaction::{
-    Transaction, TxId, TxVersion,
+    Authorized, Transaction, TxId, TxVersion,
     builder::{BuildConfig, BuildResult, Builder, BundlePadding},
     components::sapling::zip212_enforcement,
     fees::FeeRule,
+    parts::NativeBundles,
 };
 pub use zcash_protocol::zip315::TargetHeight;
 use zcash_protocol::{
@@ -288,7 +289,7 @@ impl<AccountId: Copy> PcztRecipient<AccountId> {
 pub fn decrypt_and_store_transaction<ParamsT, DbT>(
     params: &ParamsT,
     data: &mut DbT,
-    tx: &Transaction,
+    tx: &Transaction<NativeBundles<Authorized>>,
     mined_height: Option<BlockHeight>,
 ) -> Result<(), <DbT as WalletRead>::Error>
 where
