@@ -11,7 +11,9 @@ import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.ChangeThreshold
 import InputSelection.Mode
+import InputSelection.Surplus
 import InputSelection.Admissible
+import InputSelection.AdmissibleFacts
 import InputSelection.Balance
 import InputSelection.BalanceTheorems
 import InputSelection.BalanceErrors
@@ -20,6 +22,7 @@ import InputSelection.Layout
 import InputSelection.Limits
 import InputSelection.FeeRule
 import InputSelection.ModeFee
+import InputSelection.ModeFeeContext
 import InputSelection.ModeFeeBalance
 import InputSelection.LowerBound
 import InputSelection.Notes
@@ -42,10 +45,12 @@ import InputSelection.Attempts
 import InputSelection.AttemptFacts
 import InputSelection.LeastCountErr
 import InputSelection.BalanceCall
+import InputSelection.BalanceCallFacts
 import InputSelection.SearchStep
 import InputSelection.ListLeastCountErr
 import InputSelection.Evaluation
 import InputSelection.EvaluationTheorems
+import InputSelection.EvaluationRecord
 import InputSelection.CandidateRun
 import InputSelection.RunResults
 import InputSelection.AttemptLowerBound

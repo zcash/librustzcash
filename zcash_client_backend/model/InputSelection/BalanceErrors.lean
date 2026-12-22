@@ -1,4 +1,5 @@
 import InputSelection.BalanceTheorems
+import InputSelection.AdmissibleFacts
 
 /-!
 # The errors of `balanceInMode`

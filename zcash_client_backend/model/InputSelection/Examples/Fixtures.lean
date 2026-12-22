@@ -1,4 +1,4 @@
-import InputSelection.ModeFee
+import InputSelection.ModeFeeContext
 import InputSelection.Balance
 import InputSelection.Limits
 import InputSelection.Notes

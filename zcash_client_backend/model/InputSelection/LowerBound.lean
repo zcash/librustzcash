@@ -1,4 +1,4 @@
-import InputSelection.ModeFee
+import InputSelection.ModeFeeContext
 import InputSelection.Limits
 
 /-!

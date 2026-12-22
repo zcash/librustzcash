@@ -1,5 +1,5 @@
 import InputSelection.LeastCountErr
-import InputSelection.BalanceCall
+import InputSelection.BalanceCallFacts
 
 /-!
 # The step of a binary search with errors
