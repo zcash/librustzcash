@@ -42,3 +42,9 @@ import InputSelection.SearchStep
 import InputSelection.ListLeastCountErr
 import InputSelection.Evaluation
 import InputSelection.EvaluationTheorems
+import InputSelection.CandidateRun
+import InputSelection.RunResults
+import InputSelection.AttemptLowerBound
+import InputSelection.OneSourceAttempt
+import InputSelection.OneSourceSound
+import InputSelection.OneSourceComplete

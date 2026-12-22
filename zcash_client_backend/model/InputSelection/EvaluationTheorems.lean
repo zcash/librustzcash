@@ -25,7 +25,8 @@ the attempt.
 * The record (`SearchContext.evaluate_record_of_some`, `SearchContext.evaluate_record_eq_or`,
   `SearchContext.evaluate_record_eq_some_iff`, `SearchContext.evaluate_record_facts`), and the
   outcome, which does not depend on the record before the evaluation
-  (`SearchContext.evaluate_outcome_eq`).
+  (`SearchContext.evaluate_outcome_eq`). A second evaluation of a candidate, with the record that
+  the first returns, has the value of the first (`SearchContext.evaluate_evaluate_record`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -435,6 +436,20 @@ theorem evaluate_record_eq_or (sc : SearchContext) (a : Attempt) (c : Candidate)
   | some d =>
     rw [evaluate_record_of_some]
     rfl
+
+/-- A repeated evaluation changes nothing. The evaluation of `c` with the record that the evaluation
+of `c` with `r` returns has the value of the evaluation of `c` with `r`: the same outcome and the
+same record. -/
+theorem evaluate_evaluate_record (sc : SearchContext) (a : Attempt) (c : Candidate)
+    (r : Option DustRecord) : sc.evaluate a c (sc.evaluate a c r).record = sc.evaluate a c r := by
+  have ho := evaluate_outcome_eq sc a c (sc.evaluate a c r).record r
+  have hr : (sc.evaluate a c (sc.evaluate a c r).record).record = (sc.evaluate a c r).record := by
+    rw [evaluate_record_eq_or sc a c (sc.evaluate a c r).record, evaluate_record_eq_or sc a c r,
+      Option.or_assoc, Option.or_self]
+  show Evaluation.mk (sc.evaluate a c (sc.evaluate a c r).record).outcome
+      (sc.evaluate a c (sc.evaluate a c r).record).record =
+    Evaluation.mk (sc.evaluate a c r).outcome (sc.evaluate a c r).record
+  rw [ho, hr]
 
 /-- The record of an evaluation without a record. The evaluation of `c` with no record returns the
 record `d` exactly when the list of the change strategy for the attempt is `pre ++ m :: post`, every

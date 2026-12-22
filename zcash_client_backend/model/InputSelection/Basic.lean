@@ -88,6 +88,14 @@ pools. -/
 instance decExists (P : Pool → Prop) [DecidablePred P] : Decidable (∃ p, P p) :=
   decidable_of_iff _ (exists_iff P).symm
 
+/-- Equality of functions on the value pools is decidable when equality of their values is
+decidable. Two functions are equal exactly when they have the same value at each value pool. The
+instance is the conjunction of the equalities at the three value pools, so `decide` can evaluate it.
+For a set of value pools (`PoolSet`), two sets are equal exactly when each value pool is in both
+sets or in neither. -/
+instance decEqFun {α : Type} [DecidableEq α] : DecidableEq (Pool → α) := fun f g =>
+  decidable_of_iff (∀ p, f p = g p) ⟨funext, fun h _ => h ▸ rfl⟩
+
 /-- The position of a value pool in the pool order. The argument is the value pool. The
 result is 0 for Sapling, 1 for Orchard and 2 for Ironwood. -/
 def index : Pool → Nat
@@ -175,10 +183,6 @@ the eight sets of value pools. -/
 instance decForall (P : PoolSet → Prop) [DecidablePred P] : Decidable (∀ s, P s) :=
   decidable_of_iff _ (forall_iff P).symm
 
-/-- Equality of sets of value pools is decidable. Two sets are equal exactly when each value
-pool is in both sets or in neither. -/
-instance : DecidableEq PoolSet := fun a b =>
-  decidable_of_iff (∀ p, a p = b p) ⟨funext, fun h _ => h ▸ rfl⟩
 
 /-! ### Sets of value pools in the pool order -/
 
@@ -216,6 +220,10 @@ theorem single_eq_true_iff (x y : Pool) : single x y = true ↔ y = x := by
 theorem single_self (x : Pool) : single x x = true :=
   (single_eq_true_iff x x).mpr rfl
 
+/-- The value pool `y` is not in `single x` exactly when `y ≠ x`. -/
+theorem single_eq_false_iff (x y : Pool) : single x y = false ↔ y ≠ x := by
+  rw [← Bool.not_eq_true, single_eq_true_iff]
+
 /-- The value pool `x` is an element of `s.members` exactly when `x` is in `s`. -/
 theorem mem_members_iff (s : PoolSet) (x : Pool) : x ∈ s.members ↔ s x = true := by
   rw [members, List.mem_filter]
@@ -252,6 +260,7 @@ theorem members_single (x : Pool) : (single x).members = [x] :=
 theorem card_single (x : Pool) : (single x).card = 1 := by
   rw [card, members_single]
   rfl
+
 
 /-- A set with a positive number of value pools has a value pool. -/
 theorem exists_of_card_pos {s : PoolSet} (h : 0 < s.card) : ∃ x, s x = true := by
