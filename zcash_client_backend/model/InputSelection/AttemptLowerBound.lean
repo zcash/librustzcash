@@ -3,15 +3,17 @@ import InputSelection.Attempts
 /-!
 # Lower-bound modes for an attempt
 
-This module defines a lower-bound mode for an attempt (`SearchContext.LowerBoundModeFor`). A change
-mode is a lower-bound mode for an attempt unless its change goes to a value pool in the first stage
-of closure and another value pool is a source value pool of the attempt. The wallet decides the
+This module defines a lower-bound mode for an attempt (`SearchContext.LowerBoundModeFor`): a
+lower-bound mode on the source value pools of the attempt (`LowerBoundModeOn`). A change mode is a
+lower-bound mode for an attempt unless its change goes to a value pool in the first stage of closure
+and another value pool is a source value pool of the attempt. The wallet decides the
 proposition from the fixed context and the attempt, before it builds a candidate.
 
 The module holds these theorems:
 
 * a lower-bound mode for an attempt is a lower-bound mode for every candidate with the source value
-  pools of the attempt (`SearchContext.lowerBoundModeFor_iff`);
+  pools of the attempt (`SearchContext.lowerBoundModeFor_iff`), because both are lower-bound modes
+  on the same set of source value pools;
 * for an attempt with one source value pool, a change mode is a lower-bound mode unless its change
   goes to a value pool in the first stage of closure other than the source value pool
   (`SearchContext.lowerBoundModeFor_single_iff`), and under the guarantees every change mode that
@@ -30,18 +32,17 @@ variable {sc : SearchContext} {a : Attempt}
 /-- A lower-bound mode for an attempt. The argument `sc` is the fixed context, `a` is the attempt,
 and `m` is the change mode. A change mode is a lower-bound mode for an attempt unless the change
 goes to a value pool in the first stage of closure and some other value pool is a source value pool
-of the attempt. The proposition is that, for every value pool `x` in the first stage of closure that
-the change of `m` goes to, every value pool `y` other than `x` is not a source value pool of `a`.
-The wallet decides the proposition from the fixed context and the attempt. -/
+of the attempt. The proposition is `LowerBoundModeOn sc.closures a.sources m`: for every value pool
+`x` in the first stage of closure that the change of `m` goes to, every value pool `y` other than
+`x` is not a source value pool of `a`. The wallet decides the proposition from the fixed context and
+the attempt. -/
 def LowerBoundModeFor (sc : SearchContext) (a : Attempt) (m : ChangeMode) : Prop :=
-  ∀ x, changePool m.destination = some x → sc.closures x = .firstStage →
-    ∀ y, y ≠ x → a.sources y = false
+  LowerBoundModeOn sc.closures a.sources m
 
 /-- `LowerBoundModeFor` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (m : ChangeMode) :
     Decidable (sc.LowerBoundModeFor a m) :=
-  inferInstanceAs (Decidable (∀ x, changePool m.destination = some x →
-    sc.closures x = .firstStage → ∀ y, y ≠ x → a.sources y = false))
+  inferInstanceAs (Decidable (LowerBoundModeOn sc.closures a.sources m))
 
 /-- A lower-bound mode for an attempt is a lower-bound mode for every candidate with the source
 value pools of the attempt. Let `c.sources = a.sources`. Then `sc.LowerBoundModeFor a m` holds
@@ -49,15 +50,9 @@ exactly when `m` is a lower-bound mode for `c` in the rule context of `a`. -/
 theorem lowerBoundModeFor_iff (sc : SearchContext) {c : Candidate} (hc : c.sources = a.sources)
     (m : ChangeMode) :
     sc.LowerBoundModeFor a m ↔ LowerBoundMode (sc.attemptContext a) c m := by
-  have hzero : ∀ y, a.sources y = false ↔ c.counts y = 0 := by
-    intro y
-    rw [← hc, ← Bool.not_eq_true, Candidate.sources_eq_true_iff]
-    omega
-  constructor
-  · intro h x hdest hx y hy
-    exact (hzero y).mp (h x hdest hx y hy)
-  · intro h x hdest hx y hy
-    exact (hzero y).mpr (h x hdest hx y hy)
+  unfold LowerBoundMode
+  rw [hc]
+  exact Iff.rfl
 
 /-- A lower-bound mode for an attempt with one source value pool `x`. The change mode `m` is a
 lower-bound mode for the attempt exactly when every value pool in the first stage of closure that

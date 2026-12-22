@@ -9,7 +9,8 @@ with `k` notes holds the first `k` notes of a merged list in `x`, and no note in
 pool (`Note.prefixIn`). The sequence of a merged list holds these candidates for `k = 1, 2, …` up to
 a bound (`Note.prefixesIn`). The bound is the least count `k` of the range from 1 to the length of
 the merged list for which every listed change mode fails the limit test with `k` spends in `x`, or
-the length when no count of the range does (`SearchContext.BreaksAll`, `SearchContext.sizeBound`).
+the length when no count of the range does (`SearchContext.BreaksAll`, a case of
+`SearchContext.BreaksAllAt`, and `SearchContext.sizeBound`).
 The candidates of the attempt are the sequence of the merged list by age and then the sequence of
 the merged list by value under the note selection `accumulate`, and the sequence of the merged list
 by value alone under `preferFewest` (`SearchContext.oneSourceCandidates`). The search within the
@@ -169,21 +170,32 @@ theorem Selection.counts_eq_update_of_single {floor : Nat} {e : EligibleNotes fl
 
 namespace SearchContext
 
+/-- Every listed change mode breaks the limits with given spend counts. The argument `sc` is the
+fixed context, `a` is the attempt, and `counts` is the spend counts. The proposition is that, for
+every change mode `m` that the change strategy lists for `a`, the layout of `m` with `counts` is not
+within the limits. -/
+def BreaksAllAt (sc : SearchContext) (a : Attempt) (counts : SpendCounts) : Prop :=
+  ∀ m ∈ sc.changeModes a.kind a.sources,
+    ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts)
+
+/-- `BreaksAllAt` is decidable. -/
+instance (sc : SearchContext) (a : Attempt) (counts : SpendCounts) :
+    Decidable (sc.BreaksAllAt a counts) :=
+  inferInstanceAs (Decidable (∀ m ∈ sc.changeModes a.kind a.sources,
+    ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts)))
+
 /-- Every listed change mode fails the limit test with `k` spends in `x`. The argument `sc` is the
 fixed context, `a` is the attempt, `x` is the value pool, and `k` is the count. The proposition is
-that, for every change mode `m` that the change strategy lists for `a`, the layout of `m` with the
-spend counts `Pool.update (fun _ => 0) x k` is not within the limits. -/
+`sc.BreaksAllAt a (Pool.update (fun _ => 0) x k)`: for every change mode `m` that the change
+strategy lists for `a`, the layout of `m` with `k` spends in `x` and none elsewhere is not within
+the limits. -/
 def BreaksAll (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) : Prop :=
-  ∀ m ∈ sc.changeModes a.kind a.sources,
-    ¬ sc.limits.WithinLimits sc.layout
-      (sc.layout.layout (sc.attemptContext a) m (Pool.update (fun _ => 0) x k))
+  sc.BreaksAllAt a (Pool.update (fun _ => 0) x k)
 
 /-- `BreaksAll` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) :
     Decidable (sc.BreaksAll a x k) :=
-  inferInstanceAs (Decidable (∀ m ∈ sc.changeModes a.kind a.sources,
-    ¬ sc.limits.WithinLimits sc.layout
-      (sc.layout.layout (sc.attemptContext a) m (Pool.update (fun _ => 0) x k))))
+  inferInstanceAs (Decidable (sc.BreaksAllAt a (Pool.update (fun _ => 0) x k)))
 
 /-- The bound on the size of the candidates of a sequence. The argument `sc` is the fixed context,
 `a` is the attempt, `x` is the value pool, and `len` is the length of the merged list. The result is
