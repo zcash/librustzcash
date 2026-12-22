@@ -3569,7 +3569,7 @@ pub enum RebuildError<E> {
     /// The stored migration state is internally inconsistent: the denomination plan carries no crossing or
     /// funding value for this transfer's crossing index, or the transfer's persisted nullifier
     /// cache ([`MigrationTransaction::spend_nullifiers`]) does not hold exactly the one funding
-    /// nullifier a transfer spends.
+    /// nullifier a transfer spends, or holds bytes that are not a nullifier.
     InconsistentPlan(alloc::string::String),
     /// The transfer's funding note — the EXACT note its expired PCZT spends, matched by nullifier
     /// among the wallet's spendable notes — is no longer available. It should still be unspent
@@ -4079,7 +4079,11 @@ where
     // witness, so the deferred-witness rule no longer identifies it there — while the cache is
     // extracted when the transfer is built, before any proof.
     let funding_nullifier = match spend_nullifiers {
-        &[nf] => nf,
+        [nf] => C::Source::nullifier_from_bytes(INTERNAL, nf).ok_or_else(|| {
+            RebuildError::InconsistentPlan(
+                "the transfer's nullifier cache holds bytes that are not a nullifier".into(),
+            )
+        })?,
         _ => {
             return Err(RebuildError::InconsistentPlan(
                 "the transfer's nullifier cache does not hold exactly one funding nullifier".into(),
@@ -4100,9 +4104,7 @@ where
         let candidate = backend
             .resolve_wallet_note(index)
             .map_err(RebuildError::Backend)?;
-        let nullifier = C::Source::nullifier(INTERNAL, fvk, &candidate)
-            .map(|nullifier| C::Source::nullifier_bytes(INTERNAL, nullifier));
-        if nullifier == Some(funding_nullifier) {
+        if C::Source::nullifier(INTERNAL, fvk, &candidate) == Some(funding_nullifier) {
             return Ok(candidate);
         }
     }
@@ -9508,7 +9510,8 @@ mod commit_tests {
 
     /// When the exact funding note is gone (spent outside the migration), rebuilding fails with
     /// `FundingNoteUnavailable` even if the wallet holds a DIFFERENT spendable note of equal
-    /// value: re-funding a part from an arbitrary note is re-planning, not a rebuild.
+    /// value: re-funding a part from an arbitrary note is re-planning, not a rebuild. A record that
+    /// is not a nullifier fails with `InconsistentPlan` instead.
     #[test]
     fn rebuild_rejects_a_replaced_funding_note_of_equal_value() {
         let seed = 105u64;
@@ -9543,6 +9546,13 @@ mod commit_tests {
             rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, tx.id, &mut rng),
             Err(RebuildError::FundingNoteUnavailable(v))
                 if v == Zatoshis::from_u64(funding_note).expect("test value is valid")
+        ));
+
+        // Recorded bytes that are not a nullifier are corruption, not a missing note.
+        state.transactions[0].spend_nullifiers = vec![[0xff; 32]];
+        assert!(matches!(
+            rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, tx.id, &mut rng),
+            Err(RebuildError::InconsistentPlan(_))
         ));
     }
 

@@ -185,8 +185,10 @@ pub(crate) mod sealed {
             Self: Spendable,
             P: Parameters;
 
-        /// The nullifier of `note`, held by the account of `key`, or `None` if it is not fixed yet
-        /// or if `note` is not a note of that account.
+        /// The nullifier of `note`, held by the account of `key`, or `None` if it is not fixed yet.
+        ///
+        /// `note` must be a note of that account. Not every pool checks it: a pool that does
+        /// returns `None` for another account's note, and `Some` does not prove ownership.
         fn nullifier(
             _: Internal,
             key: &<Self as Pool>::ViewingKey,
@@ -197,6 +199,10 @@ pub(crate) mod sealed {
 
         /// The encoding of `nullifier` in a transaction.
         fn nullifier_bytes(_: Internal, nullifier: Self::Nullifier) -> [u8; 32];
+
+        /// The nullifier that `bytes` encode, as [`Self::nullifier_bytes`] does, or `None` if they
+        /// encode none.
+        fn nullifier_from_bytes(_: Internal, bytes: &[u8; 32]) -> Option<Self::Nullifier>;
 
         /// The nullifiers of `pczt`'s real spends in this pool, the ones whose witness is
         /// deferred, in bundle order.

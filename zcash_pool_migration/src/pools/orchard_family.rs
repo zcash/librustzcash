@@ -238,6 +238,10 @@ impl SpendableOps for Orchard {
         nullifier.to_bytes()
     }
 
+    fn nullifier_from_bytes(_: Internal, bytes: &[u8; 32]) -> Option<Nullifier> {
+        Nullifier::from_bytes(bytes).into()
+    }
+
     fn real_spend_nullifiers(
         _: Internal,
         pczt: &pczt::Pczt,

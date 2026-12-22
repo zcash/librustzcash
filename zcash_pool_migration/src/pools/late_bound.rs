@@ -138,6 +138,10 @@ impl SpendableOps for LateBoundOrchard {
         Orchard::nullifier_bytes(token, nullifier)
     }
 
+    fn nullifier_from_bytes(token: Internal, bytes: &[u8; 32]) -> Option<Nullifier> {
+        Orchard::nullifier_from_bytes(token, bytes)
+    }
+
     fn real_spend_nullifiers(
         token: Internal,
         pczt: &pczt::Pczt,
