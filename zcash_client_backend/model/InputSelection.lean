@@ -69,6 +69,7 @@ import InputSelection.FamilySearch
 import InputSelection.SeveralSourceAttempt
 import InputSelection.SeveralSourceSound
 import InputSelection.SeveralSourceComplete
+import InputSelection.PotentialAttempts
 import InputSelection.RequestChecks
 import InputSelection.AttemptsSearch
 import InputSelection.SearchRecord
