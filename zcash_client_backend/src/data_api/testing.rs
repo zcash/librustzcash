@@ -1995,6 +1995,38 @@ pub struct TestBuilder<Cache, DataStoreFactory> {
     gap_limits: Option<GapLimits>,
 }
 
+/// [`TestBuilder::DEFAULT_NETWORK`] with every network upgrade through NU6.3, which activates
+/// the Ironwood pool, active from the Sapling activation height.
+pub fn ironwood_active_network() -> LocalNetwork {
+    let sapling = TestBuilder::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    TestBuilder::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, sapling)
+        .expect("the activation heights are in activation order")
+}
+
+/// A network with the Overwinter and Sapling activation heights of
+/// [`TestBuilder::DEFAULT_NETWORK`], on which every network upgrade from Blossom through NU8
+/// activates in the block after Sapling.
+///
+/// A wallet with a note from the Sapling activation block can spend it in a version 7
+/// transaction.
+pub fn nu8_network() -> LocalNetwork {
+    let overwinter = TestBuilder::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Overwinter)
+        .expect("the default test network activates Overwinter");
+    let sapling = TestBuilder::DEFAULT_NETWORK
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, overwinter),
+        (NetworkUpgrade::Sapling, sapling),
+        (NetworkUpgrade::Nu8, sapling + 1),
+    ])
+    .expect("the activation heights are in activation order")
+}
+
 impl TestBuilder<(), ()> {
     /// The default network used by [`TestBuilder::new`].
     ///
