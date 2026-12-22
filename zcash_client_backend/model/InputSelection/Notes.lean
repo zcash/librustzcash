@@ -102,6 +102,33 @@ theorem valueSum_eq_of_perm {notes notes' : List Note} (hperm : notes.Perm notes
     valueSum notes = valueSum notes' :=
   (hperm.map Note.value).sum_nat
 
+/-- Two notes of a list with distinct positions that have the same position are the same
+note. The hypotheses are `DistinctPositions notes`, `a ∈ notes`, `b ∈ notes` and
+`a.position = b.position`. The conclusion is `a = b`. -/
+theorem DistinctPositions.eq_of_position_eq {notes : List Note} (h : DistinctPositions notes)
+    {a b : Note} (ha : a ∈ notes) (hb : b ∈ notes) (hpos : a.position = b.position) : a = b := by
+  have hpw : notes.Pairwise (fun x y => x.position ≠ y.position) := List.pairwise_map.mp h
+  clear h
+  induction notes with
+  | nil => cases ha
+  | cons c rest ih =>
+    obtain ⟨hc, hrest⟩ := List.pairwise_cons.mp hpw
+    cases ha with
+    | head =>
+      cases hb with
+      | head => rfl
+      | tail _ hb' => exact absurd hpos (hc b hb')
+    | tail _ ha' =>
+      cases hb with
+      | head => exact absurd hpos.symm (hc a ha')
+      | tail _ hb' => exact ih ha' hb' hrest
+
+/-- The total value of the concatenation of two lists of notes is the sum of their total
+values. -/
+theorem valueSum_append (notes notes' : List Note) :
+    valueSum (notes ++ notes') = valueSum notes + valueSum notes' := by
+  rw [valueSum, valueSum, valueSum, List.map_append, List.sum_append]
+
 /-- The total value of a list of notes with one more note at its end is the total value of
 the list plus the value of that note. -/
 theorem valueSum_append_singleton (notes : List Note) (note : Note) :

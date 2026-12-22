@@ -22,3 +22,6 @@ import InputSelection.Notes
 import InputSelection.MostValuable
 import InputSelection.LeastCount
 import InputSelection.Family
+import InputSelection.NoteLists
+import InputSelection.NoteListRelations
+import InputSelection.SearchLists
