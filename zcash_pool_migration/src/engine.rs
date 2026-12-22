@@ -1075,6 +1075,11 @@ impl MigrationState {
         }
     }
 
+    /// The transaction `id`, or `None` if this migration has none with that id.
+    pub(crate) fn transaction(&self, id: MigrationTransferId) -> Option<&MigrationTransaction> {
+        self.transactions.iter().find(|tx| tx.id == id)
+    }
+
     /// The self-funding note values (in zatoshi), one per crossing: a `Transfer { crossing }`
     /// transaction SPENDS `funding_notes()[crossing]`, of which the fee buffer pays that
     /// transaction's own fee and the remainder crosses into the destination pool. Derived from the
@@ -3228,9 +3233,7 @@ where
     R: Rng + rand_core::CryptoRng,
 {
     let tx = state
-        .transactions()
-        .iter()
-        .find(|t| t.id() == id)
+        .transaction(id)
         .ok_or(ProveError::UnknownTransaction(id))?;
     if !matches!(tx.kind(), MigrationTxKind::Transfer { .. }) {
         return Err(ProveError::NotATransfer(id));
@@ -3265,9 +3268,7 @@ where
         .iter()
         .filter_map(|dep| {
             state
-                .transactions()
-                .iter()
-                .find(|t| t.id() == *dep)
+                .transaction(*dep)
                 .and_then(|producer| producer.state().mined_height())
         })
         .max();
@@ -3384,17 +3385,15 @@ fn mark_inputs_spent(
     nullifiers: Vec<[u8; 32]>,
     as_of: BlockHeight,
 ) -> Option<bool> {
-    let txs = state.transactions();
-    let deps_covered = txs
-        .iter()
-        .find(|t| t.id() == id)
+    let deps_covered = state
+        .transaction(id)
         // A transaction the state does not hold is unreachable here — every caller locates it
         // first — and reads as uncovered rather than panicking, the same conservative reading a
         // dangling dependency gets below.
         .is_some_and(|tx| {
             tx.depends_on().iter().all(|dep| {
-                txs.iter()
-                    .find(|d| d.id() == *dep)
+                state
+                    .transaction(*dep)
                     .and_then(|d| d.state().mined_height())
                     .is_some_and(|mined| mined <= as_of)
             })
@@ -3449,9 +3448,7 @@ where
     P: MigrationProver<Crossing = OrchardToIronwood>,
 {
     let tx = state
-        .transactions()
-        .iter()
-        .find(|t| t.id() == id)
+        .transaction(id)
         .ok_or(ProveError::UnknownTransaction(id))?;
     if !matches!(tx.kind(), MigrationTxKind::Preparation { .. }) {
         return Err(ProveError::NotAPreparation(id));
@@ -3787,9 +3784,7 @@ where
 
     // Read everything the rebuild needs from the persisted state before the mutable borrow below.
     let tx = state
-        .transactions
-        .iter()
-        .find(|t| t.id == id)
+        .transaction(id)
         .ok_or(RebuildError::UnknownTransaction(id))?;
     let crossing = match tx.kind {
         MigrationTxKind::Transfer { crossing } => crossing,
@@ -3831,7 +3826,7 @@ where
     let funding_creation = tx
         .depends_on
         .iter()
-        .filter_map(|dep| state.transactions.iter().find(|t| t.id == *dep))
+        .filter_map(|dep| state.transaction(*dep))
         .filter_map(|producer| match producer.state {
             MigrationTxState::Mined { height, .. } => Some(height),
             _ => None,
@@ -5508,9 +5503,7 @@ fn locate_minted_note<E>(
         .producer
         .ok_or_else(|| inconsistent("a planned transaction spends a wallet note".into()))?;
     let producer = state
-        .transactions
-        .iter()
-        .find(|t| t.id == producer_id)
+        .transaction(producer_id)
         .ok_or_else(|| inconsistent(format!("no transaction {}", u32::from(producer_id))))?;
     let MigrationTxState::Mined { txid, .. } = producer.state else {
         return Err(inconsistent(format!(

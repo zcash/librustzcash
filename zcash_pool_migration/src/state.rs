@@ -398,9 +398,7 @@ impl MigrationState {
     /// Whether every transaction in `depends_on` is mined.
     pub fn deps_mined(&self, depends_on: &[MigrationTransferId]) -> bool {
         depends_on.iter().all(|dep| {
-            self.transactions
-                .iter()
-                .find(|t| t.id == *dep)
+            self.transaction(*dep)
                 .map(|t| matches!(t.state, MigrationTxState::Mined { .. }))
                 .unwrap_or(false)
         })
@@ -1171,7 +1169,7 @@ impl MigrationState {
                     // direct dependency is dead.
                     t.depends_on
                         .iter()
-                        .filter_map(|d| self.transactions.iter().find(|x| x.id == *d))
+                        .filter_map(|d| self.transaction(*d))
                         .filter(|d| !matches!(d.state, MigrationTxState::Mined { .. }))
                         .filter_map(|d| {
                             // The SCANNED target: an inherited mark is persisted and only a
@@ -1598,9 +1596,7 @@ impl MigrationState {
                 let mut latest = None;
                 for dep in &t.depends_on {
                     let mined = self
-                        .transactions
-                        .iter()
-                        .find(|p| p.id == *dep)
+                        .transaction(*dep)
                         .and_then(|p| p.state.mined_height())?;
                     latest = latest.max(Some(mined));
                 }
@@ -1658,9 +1654,7 @@ impl MigrationState {
                     _ => unreachable!("matched an actionable step"),
                 };
                 let dead = self.dead_set(targets);
-                self.transactions
-                    .iter()
-                    .find(|t| t.id == id)
+                self.transaction(id)
                     .and_then(|t| self.step_floor(t, targets, &dead))
                     .map(|(kind, height)| (height, kind))
             }
