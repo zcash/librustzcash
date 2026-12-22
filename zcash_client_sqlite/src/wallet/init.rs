@@ -256,6 +256,8 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         | SqliteClientError::Zip32AccountIndexOutOfRange
         | SqliteClientError::AccountCollision(_)
         | SqliteClientError::AccountBirthdayAfterKeyBirthday { .. }
+        | SqliteClientError::DiscoveryRequiresIsolatedAccount
+        | SqliteClientError::InvalidDiscoveryEnd { .. }
         | SqliteClientError::CacheMiss(_)
         | SqliteClientError::BackendError(_) => {
             unreachable!("we only call WalletRead methods; mutations can't occur")

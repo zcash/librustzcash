@@ -674,6 +674,16 @@ impl<C, P, CL, R> WalletDb<C, P, CL, R> {
 }
 
 impl<C: Borrow<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
+    /// Returns the inclusive last block requested for shielded discovery, or
+    /// `None` for an open-ended search. The limit is inactive in a shared wallet.
+    /// Returns an error for an unknown account or a database failure.
+    pub fn account_discovery_end(
+        &self,
+        account: AccountUuid,
+    ) -> Result<Option<BlockHeight>, SqliteClientError> {
+        wallet::account_discovery_end(self.conn.borrow(), account)
+    }
+
     /// Constructs a new wrapper around the given connection.
     ///
     /// This is provided for use cases such as connection pooling, where `conn` may be an
@@ -756,6 +766,47 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletDb<
             &self.params,
             confirmations_policy,
         )
+    }
+}
+
+impl<P: consensus::Parameters, CL, R> WalletDb<SqlTransaction<'_>, P, CL, R> {
+    /// Limits [`WalletRead::suggest_scan_ranges`] to the account birthday through
+    /// `end`, inclusive. Verification outside the window remains queued. Use this
+    /// inside the same [`WalletDb::transactionally`] call as [`WalletWrite::import_account_ufvk`].
+    /// Propagate errors to roll back the entire import.
+    ///
+    /// Blocks outside the window remain pending. An empty suggestion list means
+    /// only that discovery in this window is done. Clear the limit with `None`
+    /// and reconcile later spends before relying on the balance. Adding another
+    /// account disables filtering because the scan queue is shared.
+    ///
+    /// Fails for an unknown account, a limit before the birthday, an attempt to
+    /// limit anything other than a sole imported full viewing key, or a database error.
+    pub fn set_account_discovery_end(
+        &mut self,
+        account: AccountUuid,
+        end: Option<BlockHeight>,
+    ) -> Result<(), SqliteClientError> {
+        let source = self
+            .get_account(account)?
+            .ok_or(SqliteClientError::AccountUnknown)?;
+        if let Some(end) = end {
+            if !matches!(source.source(), AccountSource::Imported { .. })
+                || source.ufvk().is_none()
+                || self.get_account_ids()?.len() != 1
+            {
+                return Err(SqliteClientError::DiscoveryRequiresIsolatedAccount);
+            }
+            let birthday = source.birthday_height();
+            if end < birthday {
+                return Err(SqliteClientError::InvalidDiscoveryEnd { birthday, end });
+            }
+        }
+        self.conn.0.execute(
+            "UPDATE accounts SET discovery_end_height = ?1 WHERE uuid = ?2",
+            rusqlite::params![end.map(u32::from), account.0],
+        )?;
+        Ok(())
     }
 }
 

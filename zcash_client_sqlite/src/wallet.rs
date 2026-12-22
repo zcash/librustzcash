@@ -3627,6 +3627,20 @@ pub(crate) fn wallet_recover_until(
     )
 }
 
+pub(crate) fn account_discovery_end(
+    conn: &rusqlite::Connection,
+    account: AccountUuid,
+) -> Result<Option<BlockHeight>, SqliteClientError> {
+    conn.query_row(
+        "SELECT discovery_end_height FROM accounts WHERE uuid = ?1",
+        [account.0],
+        |row| row.get::<_, Option<u32>>(0),
+    )
+    .optional()?
+    .ok_or(SqliteClientError::AccountUnknown)
+    .map(|end| end.map(BlockHeight::from))
+}
+
 pub(crate) fn account_birthday(
     conn: &rusqlite::Connection,
     account_uuid: AccountUuid,

@@ -254,19 +254,40 @@ pub(crate) fn suggest_scan_ranges(
     conn: &rusqlite::Connection,
     min_priority: ScanPriority,
 ) -> Result<Vec<ScanRange>, SqliteClientError> {
+    // Filter suggestions only. The queue also records the actual chain tip and
+    // unscanned gaps used by spendability checks. Read the limit and the queue in
+    // one snapshot, and never suppress work needed by another account.
     let mut stmt_scan_ranges = conn.prepare_cached(
-        "SELECT block_range_start, block_range_end, priority
-         FROM scan_queue
+        "WITH limits AS (
+             SELECT MIN(birthday_height) AS first,
+                    CASE WHEN COUNT(*) = 1 THEN MAX(discovery_end_height) END AS last
+             FROM (SELECT birthday_height, discovery_end_height FROM accounts LIMIT 2)
+         )
+         SELECT block_range_start, block_range_end, priority, first, last
+         FROM scan_queue CROSS JOIN limits
          WHERE priority >= :min_priority
          ORDER BY priority DESC, block_range_end DESC",
     )?;
 
-    stmt_scan_ranges
-        .query_and_then(
-            named_params![":min_priority": priority_code(&min_priority)],
-            scan_range_from_row::<SqliteClientError>,
-        )?
-        .collect()
+    let rows = stmt_scan_ranges.query_and_then(
+        named_params![":min_priority": priority_code(&min_priority)],
+        |row| -> Result<_, SqliteClientError> {
+            let range = scan_range_from_row::<SqliteClientError>(row)?;
+            // Verify lookahead can be queued above the last scanned block on
+            // each tip refresh. Keep its priority, but defer its out-of-window
+            // portion along with the work that depends on it.
+            if let Some(last) = row.get::<_, Option<u32>>(4)? {
+                let first = BlockHeight::from(row.get::<_, u32>(3)?);
+                let end = BlockHeight::from(last.saturating_add(1));
+                Ok(range
+                    .truncate_start(first)
+                    .and_then(|r| r.truncate_end(end)))
+            } else {
+                Ok(Some(range))
+            }
+        },
+    )?;
+    rows.filter_map(Result::transpose).collect()
 }
 
 pub(crate) fn insert_queue_entries<'a>(
@@ -3808,3 +3829,6 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod discovery_tests;

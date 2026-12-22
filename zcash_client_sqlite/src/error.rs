@@ -131,6 +131,17 @@ pub enum SqliteClientError {
     /// The account for which information was requested does not belong to the wallet.
     AccountUnknown,
 
+    /// A discovery window requires a single imported viewing key.
+    DiscoveryRequiresIsolatedAccount,
+
+    /// The inclusive discovery end precedes the account birthday.
+    InvalidDiscoveryEnd {
+        /// The first block to search.
+        birthday: BlockHeight,
+        /// The proposed last block to search.
+        end: BlockHeight,
+    },
+
     /// The account being added collides with an existing account in the wallet with the given ID.
     /// The collision can be on the seed and ZIP-32 account index, or a shared IVK component.
     AccountCollision(AccountUuid),
@@ -619,6 +630,14 @@ impl fmt::Display for SqliteClientError {
             SqliteClientError::AccountUnknown => write!(
                 f,
                 "The account with the given ID does not belong to this wallet."
+            ),
+            SqliteClientError::DiscoveryRequiresIsolatedAccount => write!(
+                f,
+                "Bounded discovery requires a wallet with a single imported full viewing key."
+            ),
+            SqliteClientError::InvalidDiscoveryEnd { birthday, end } => write!(
+                f,
+                "The discovery end {end} precedes the account birthday {birthday}."
             ),
             SqliteClientError::UnknownZip32Derivation => write!(
                 f,

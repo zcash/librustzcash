@@ -99,6 +99,7 @@ CREATE TABLE "accounts" (
     recover_until_height INTEGER,
     has_spend_key INTEGER NOT NULL DEFAULT 1,
     zcashd_legacy_address_index INTEGER NOT NULL DEFAULT -1,
+    discovery_end_height INTEGER CHECK (discovery_end_height >= birthday_height),
     CHECK (
       (
         account_kind = 0

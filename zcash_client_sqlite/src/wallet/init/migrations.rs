@@ -114,6 +114,7 @@ macro_rules! migration_modules {
 
 migration_modules!(
     account_delete_cascade,
+    account_discovery_end,
     add_account_birthdays,
     add_account_uuids,
     add_transaction_trust_marker,
@@ -356,6 +357,8 @@ pub(super) fn all_migrations<
     //                                                                                                                             \   /
     //                                                                                                           orchard_ironwood_migration_minted_outputs
     //
+    // account_discovery_end (<- repair_funding_attribution)
+    //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
     let rng = Rc::new(Mutex::new(rng));
@@ -503,6 +506,7 @@ pub(super) fn all_migrations<
         Box::new(pq_address_history::Migration),
         Box::new(orchard_ironwood_migration_minted_outputs::Migration),
         Box::new(pq_spending_keys::Migration),
+        Box::new(account_discovery_end::Migration),
     ]
 }
 
