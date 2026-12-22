@@ -166,7 +166,7 @@ pub(crate) fn tx_due_index_sql() -> String {
 }
 
 /// The `v_migration_transactions` view DDL over the Orchard -> Ironwood tables, from the store's
-/// one generator, for the `v_migration_transactions` schema migration.
+/// one generator: the current definition, which the schema migrations converge on.
 pub(crate) fn migration_tx_view_sql() -> String {
     store::create_migration_tx_view_sql(&TABLES)
 }
@@ -3925,7 +3925,7 @@ mod tests {
 
         /// An error returned from the closure `replace_migration_with` runs inside its transaction
         /// rolls the whole replacement back: the previously stored migration reads back unchanged,
-        /// `orchard_change` included, and no row of the replacement survives.
+        /// `source_change` included, and no row of the replacement survives.
         #[test]
         fn replace_migration_with_rolls_back_on_error(
             first in arb_migration_state(),

@@ -254,7 +254,7 @@ fn create_transactions_sql(t: &Tables) -> String {
     // wallet's own view. The three columns that migration adds are listed here in the order it adds
     // them, so the created and repaired schemas stay comparable.
     //
-    // `orchard_change` is the value the transaction returns to the source pool as change, `NULL`
+    // `source_change` is the value the transaction returns to the source pool as change, `NULL`
     // when it produces none; listed last, where its migration adds it, for the same reason.
     //
     // `pczt` is `NULL` exactly while the transaction is `planned` (not yet built), and a planned
@@ -278,7 +278,7 @@ fn create_transactions_sql(t: &Tables) -> String {
             unsatisfiable_at INTEGER,
             unsatisfiable_kind TEXT,
             broadcast_failure_at INTEGER,
-            orchard_change INTEGER,
+            source_change INTEGER,
             PRIMARY KEY (migration_id, transfer_id),
             CHECK ((state = 'planned') = (pczt IS NULL)),
             CHECK (state <> 'planned' OR txid IS NULL)
@@ -355,7 +355,7 @@ pub(crate) fn create_tx_due_index_sql(t: &Tables) -> String {
 /// transaction of a non-terminal migration that has not yet been broadcast (and so has no row in
 /// the wallet's `transactions` table). Values are projected from the migration store's typed
 /// columns: a transfer spends its funding note (crossing value plus the per-note fee buffer) and
-/// receives the crossing plus whatever of that buffer it returns as Orchard change, so its fee is
+/// receives the crossing plus whatever of that buffer it returns as change, so its fee is
 /// the buffer net of that change; a preparation's values are the sums of its input and output
 /// rows. Every wire name, classification code, and the terminal-status list are generated from
 /// their defining types.
@@ -384,15 +384,15 @@ pub(crate) fn create_migration_tx_view_sql(t: &Tables) -> String {
                mt.expiry_height AS expiry_height,
                CASE mt.kind WHEN '{transfer}' THEN cv.value + m.note_split_fee_buffer
                     ELSE pin.value_in END AS value_spent,
-               CASE mt.kind WHEN '{transfer}' THEN cv.value + COALESCE(mt.orchard_change, 0)
+               CASE mt.kind WHEN '{transfer}' THEN cv.value + COALESCE(mt.source_change, 0)
                     ELSE pout.value_out END AS value_received,
-               CASE mt.kind WHEN '{transfer}' THEN m.note_split_fee_buffer - COALESCE(mt.orchard_change, 0)
+               CASE mt.kind WHEN '{transfer}' THEN m.note_split_fee_buffer - COALESCE(mt.source_change, 0)
                     ELSE pin.value_in - pout.value_out END AS fee,
                CASE mt.kind WHEN '{transfer}' THEN cv.value END AS pool_crossing_value,
                CASE mt.kind WHEN '{transfer}' THEN 1 ELSE pin.input_count END AS spent_note_count,
                CASE mt.kind WHEN '{transfer}' THEN 1
                     ELSE pout.output_count - pout.change_count END AS received_note_count,
-               CASE mt.kind WHEN '{transfer}' THEN mt.orchard_change IS NOT NULL
+               CASE mt.kind WHEN '{transfer}' THEN mt.source_change IS NOT NULL
                     ELSE pout.change_count > 0 END AS has_change,
                CASE mt.kind WHEN '{transfer}' THEN {transfer_code}
                     ELSE {prep_code} END AS zip318_kind
@@ -1282,7 +1282,7 @@ fn read_transactions(
             "SELECT transfer_id, kind, kind_layer, kind_index, kind_crossing, pczt,
                     scheduled_height, expiry_height, anchor_boundary, state, txid, mined_height,
                     lock_owner, unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at,
-                    orchard_change
+                    source_change
                FROM {}
               WHERE migration_id = ?
               ORDER BY transfer_id",
@@ -1306,7 +1306,7 @@ fn read_transactions(
                 unsatisfiable_at: row.get(13)?,
                 unsatisfiable_kind: row.get(14)?,
                 broadcast_failure_at: row.get(15)?,
-                orchard_change: row.get(16)?,
+                source_change: row.get(16)?,
             })
         })?;
         mapped.collect::<Result<_, _>>()?
@@ -1372,11 +1372,11 @@ fn read_transactions(
         };
         // `NULL` (every row written before the column existed) is a transaction that produces no
         // change; an out-of-range stored amount is corruption, like any other amount column's.
-        let orchard_change = r
-            .orchard_change
+        let source_change = r
+            .source_change
             .map(Zatoshis::from_u64)
             .transpose()
-            .map_err(|_| Error::Corrupt("orchard_change"))?;
+            .map_err(|_| Error::Corrupt("source_change"))?;
 
         out.push(
             MigrationTransaction::from_parts(
@@ -1392,7 +1392,7 @@ fn read_transactions(
                 unsatisfiable,
                 spend_nullifiers,
                 r.broadcast_failure_at.map(BlockHeight::from_u32),
-                orchard_change,
+                source_change,
             )
             .map_err(|_| Error::Corrupt("pczt / txid disagree with state"))?,
         );
@@ -1463,7 +1463,7 @@ struct TxRow {
     broadcast_failure_at: Option<u32>,
     /// The zatoshi value the transaction returns to the source pool as change; `NULL` for a
     /// transaction that produces none.
-    orchard_change: Option<u64>,
+    source_change: Option<u64>,
 }
 
 fn read_deps(
@@ -2121,12 +2121,12 @@ fn replace_migration_row(
                                  kind_crossing, pczt, scheduled_height, expiry_height,
                                  anchor_boundary, state, txid, mined_height, lock_owner,
                                  unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at,
-                                 orchard_change)
+                                 source_change)
                  VALUES (:migration_id, :transfer_id, :kind, :kind_layer, :kind_index,
                          :kind_crossing, :pczt, :scheduled_height, :expiry_height,
                          :anchor_boundary, :state, :txid, :mined_height, :lock_owner,
                          :unsatisfiable_at, :unsatisfiable_kind, :broadcast_failure_at,
-                         :orchard_change)",
+                         :source_change)",
                 t.transactions
             ),
             named_params! {
@@ -2147,7 +2147,7 @@ fn replace_migration_row(
                 ":unsatisfiable_at": unsatisfiable_at.map(u32::from),
                 ":unsatisfiable_kind": unsatisfiable_kind.as_ref().map(|k| k.as_ref()),
                 ":broadcast_failure_at": mtx.broadcast_failure_at().map(u32::from),
-                ":orchard_change": mtx.source_change().map(Zatoshis::into_u64),
+                ":source_change": mtx.source_change().map(Zatoshis::into_u64),
             },
         )?;
         for (ordinal, dep) in mtx.depends_on().iter().enumerate() {
