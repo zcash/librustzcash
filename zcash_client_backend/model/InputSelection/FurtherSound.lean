@@ -10,7 +10,8 @@ further note need not be an eligible note, so a proposal with further notes is n
 in the sense of `SearchContext.ProposalSound`, whose notes are a selection of eligible notes of the
 attempt. This module defines the facts of a sound proposal with further notes
 (`SearchContext.FurtherNotesSound`), for further notes from given lists, and holds the facts that
-follow from them once for every kind of further notes.
+follow from them once for every kind of further notes. It also defines the total value of the
+further notes of a proposal (`Proposal.freeValue`).
 
 The module holds these theorems:
 
@@ -29,6 +30,14 @@ No definition or theorem of this module names a particular value pool.
 -/
 
 namespace InputSelection
+
+/-! ## The total value of the further notes -/
+
+/-- The total value of the free inputs of a proposal. The argument `notes` holds the notes of the
+result in each value pool, and `P` is the proposal. The result is the sum, over the value pools `x`,
+of the total value of the notes of `P.notes x` after its first `(notes x).length` notes. -/
+def Proposal.freeValue (notes : Pool → List Note) (P : Proposal) : Nat :=
+  sumPools fun x => Note.valueSum ((P.notes x).drop (notes x).length)
 
 namespace SearchContext
 

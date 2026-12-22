@@ -1,20 +1,18 @@
-import InputSelection.FreeInputSound
+import InputSelection.FreeInputFee
 
 /-!
 # The change and the net value of a value pool with free inputs
 
-This module defines the total value of the free inputs of a proposal (`Proposal.freeValue`), and
-holds the change of a sound proposal with free inputs. The net value of a value pool in a
-transaction is the value of the outputs in the value pool,
-payments and change, less the value of the spends in the value pool. In the model, the net value is
-an integer. This module holds the change of the net value with free inputs, for a fixed change mode
-and a fixed fee that the transaction pays.
+This module holds the change of a sound proposal with free inputs. The total value of the free
+inputs (`Proposal.freeValue`) is in the module `FurtherSound`, and the input totals and the surplus
+of a sound proposal with free inputs are in the module `FreeInputFee`. The net value of a value pool
+in a transaction is the value of the outputs in the value pool, payments and change, less the value
+of the spends in the value pool. In the model, the net value is an integer. This module holds the
+change of the net value with free inputs, for a fixed change mode and a fixed fee that the
+transaction pays.
 
 The module holds these theorems:
 
-* the input totals of a sound proposal with free inputs sum to those of the result plus the total
-  value of the free inputs, and its surplus is the surplus of the result plus that value
-  (`SearchContext.FreeInputsSound.sumPools_totals`, `SearchContext.FreeInputsSound.surplus_eq`);
 * the change values of a sound proposal with free inputs sum to those of the unswept proposal plus
   the total value of the free inputs (`SearchContext.FreeInputsSound.change_sum`); with one change
   output, the value of that output grows by the total value of the free inputs
@@ -25,8 +23,6 @@ The module holds these theorems:
   (`Candidate.netValue_addsNote_of_changePool_eq`, `Candidate.netValue_addsNote_of_changePool_ne`);
   and the net value of every other value pool grows by the value of the note when the change goes
   there, and stays the same otherwise (`Candidate.netValue_addsNote_of_ne`);
-* when the unswept proposal pays more than its mode fee, the proposal with free inputs is the
-  unswept proposal (`SearchContext.FreeInputsSound.eq_unswept_of_modeFee_lt`);
 * for a sound proposal with free inputs, the net value of each value pool is the net value of the
   unswept proposal, less the value of the free inputs in that value pool, plus the value of all free
   inputs when the change goes to that value pool (`SearchContext.FreeInputsSound.netValue`).
@@ -35,12 +31,6 @@ No definition or theorem of this module names a particular value pool.
 -/
 
 namespace InputSelection
-
-/-- The total value of the free inputs of a proposal. The argument `notes` holds the notes of the
-result in each value pool, and `P` is the proposal. The result is the sum, over the value pools `x`,
-of the total value of the notes of `P.notes x` after its first `(notes x).length` notes. -/
-def Proposal.freeValue (notes : Pool → List Note) (P : Proposal) : Nat :=
-  sumPools fun x => Note.valueSum ((P.notes x).drop (notes x).length)
 
 namespace Candidate
 
@@ -106,18 +96,6 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-! ## The change -/
 
-/-- The input totals of the proposal sum to the input totals of the result plus the total value of
-the free inputs. -/
-theorem sumPools_totals (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    sumPools (Candidate.ofNotes P.notes).totals =
-      sumPools (Candidate.ofNotes notes).totals + P.freeValue notes := by
-  rw [Proposal.freeValue, ← sumPools_add]
-  congr 1
-  funext x
-  obtain ⟨j, hx⟩ := hs.further.extendsNotes x
-  rw [Candidate.ofNotes_totals, Candidate.ofNotes_totals, hx, List.drop_left,
-    Note.valueSum_append]
-
 /-- The change of the proposal. The change values of the balance of the proposal sum to the change
 values of the balance of the unswept proposal plus the total value of the free inputs. -/
 theorem change_sum (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
@@ -155,36 +133,6 @@ theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P) (hone
   refine ⟨c, hc, ?_⟩
   rw [hc', hsum]
 
-/-- The surplus of the proposal. The surplus of the candidate of the proposal in `m`, in the rule
-context of its attempt, is the surplus of the candidate of the result in `m`, in the rule context of
-`a`, plus the total value of the free inputs. -/
-theorem surplus_eq (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) m =
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes := by
-  have hv0 : sc.payouts.total +
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts ≤
-      sumPools (Candidate.ofNotes notes).totals := by
-    have h := hs.further.unswept.admissible.v0
-    rw [ruleV0_iff, (sc.ruleContext_hasModeFee a.kind).modeFee_eq] at h
-    exact h
-  have h₁ : (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) m =
-      sumPools (Candidate.ofNotes P.notes).totals - (sc.payouts.total +
-        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext P.attempt) m
-          (Candidate.ofNotes P.notes).counts) := by
-    unfold RuleContext.surplus
-    rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq]
-    rfl
-  have h₀ : (sc.attemptContext a).surplus (Candidate.ofNotes notes) m =
-      sumPools (Candidate.ofNotes notes).totals - (sc.payouts.total +
-        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts) := by
-    unfold RuleContext.surplus
-    rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq]
-    rfl
-  have htot := hs.sumPools_totals
-  rw [h₁, h₀, sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hs.kept.modeFee_eq]
-  omega
-
 /-- The change with a split. If `m` is the split `s` in the value pool `x`, then for some extra
 amount `e`, the change values of the unswept proposal are
 `sc.settings.splitDivision.divide s.leastValues e`, and the change values of the proposal are
@@ -214,76 +162,6 @@ theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x 
   rw [hval]
   congr 1
   omega
-
-/-! ## No free input when the unswept proposal pays more than its mode fee -/
-
-/-- No free input when the unswept proposal pays more than its mode fee. Let the transaction of the
-unswept proposal pay more than the mode fee of `m` for the spend counts of the candidate of the
-result, in the rule context of `a`. By rule V1, that holds exactly when `m` has one change output,
-the dust action is `addDustToFee`, and the surplus of the result is above 0, below the policy dust
-threshold and at most the cap (`ChangeMode.applyRuleV1_fee_lt_feePaid_iff`). The transaction then
-pays the mode fee plus the surplus. Then the proposal is the unswept proposal: the attempt `a`, the
-notes `notes`, the change mode `m` and the balance `b`. With a free input, the surplus is greater by
-the value of the free input, so the transaction with it pays more than the fee of the unswept
-proposal, or pays only the mode fee. -/
-theorem eq_unswept_of_modeFee_lt (hs : sc.FreeInputsSound v lists splits? a notes m b P)
-    (hlt : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (Candidate.ofNotes notes).counts < b.feePaid.val) :
-    P = { attempt := a, notes := notes, changeMode := m, balance := b } := by
-  have hF₀ := (sc.ruleContext_hasModeFee a.kind).modeFee_eq m (Candidate.ofNotes notes).counts
-  have hF : (sc.attemptContext P.attempt).modeFee m (Candidate.ofNotes P.notes).counts =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts := by
-    rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq,
-      sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hs.kept.modeFee_eq]
-  have hv1₀ := hs.further.unswept.ruleV1
-  rw [hF₀] at hv1₀
-  have hv1 := hs.further.ruleV1
-  rw [hs.kept.changeMode_eq, hF, hs.surplus_eq] at hv1
-  have hfee : P.balance.feePaid.val = b.feePaid.val := congrArg Zatoshis.val hs.kept.paysFee
-  have hfee₀ := ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt hv1₀ hlt
-  have hfee₁ := ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt hv1 (by
-    show _ < P.balance.feePaid.val
-    rw [hfee]
-    exact hlt)
-  have hzero : P.freeValue notes = 0 := by
-    have h₀ : b.feePaid.val = sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts +
-          (sc.attemptContext a).surplus (Candidate.ofNotes notes) m := hfee₀
-    have h₁ : P.balance.feePaid.val = sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts +
-          ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes) := hfee₁
-    omega
-  have hnotes : P.notes = notes := by
-    funext x
-    obtain ⟨j, hx⟩ := hs.further.extendsNotes x
-    have hle := le_sumPools (fun y => Note.valueSum ((P.notes y).drop (notes y).length)) x
-    have hsum : Note.valueSum ((sc.freeInputLists lists a m x).take j) = 0 := by
-      have hdrop : (P.notes x).drop (notes x).length = (sc.freeInputLists lists a m x).take j := by
-        rw [hx, List.drop_left]
-      rw [← hdrop]
-      have hz : P.freeValue notes = 0 := hzero
-      unfold Proposal.freeValue at hz
-      omega
-    have hnil : (sc.freeInputLists lists a m x).take j = [] := by
-      cases hl : (sc.freeInputLists lists a m x).take j with
-      | nil => rfl
-      | cons note rest =>
-        have hpos := value_pos_of_mem_freeInputLists
-          (List.mem_of_mem_take (hl ▸ List.mem_cons_self : note ∈ _))
-        rw [hl, Note.valueSum, List.map_cons, List.sum_cons] at hsum
-        omega
-    rw [hx, hnil, List.append_nil]
-  have hatt : P.attempt = a := by
-    rw [hs.further.tested.attempt_eq, hnotes, hs.further.unswept.sources]
-    exact a.withSources_self
-  have hbal : P.balance = b := by
-    have h₁ := hs.further.balance
-    rw [hatt, hnotes, hs.kept.changeMode_eq, hs.further.unswept.balance] at h₁
-    exact (BalanceCall.ok.inj h₁).symm
-  cases P
-  rw [Proposal.mk.injEq]
-  exact ⟨hatt, hnotes, hs.kept.changeMode_eq, hbal⟩
 
 /-! ## The net value -/
 
