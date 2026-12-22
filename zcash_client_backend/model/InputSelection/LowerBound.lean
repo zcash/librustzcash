@@ -35,17 +35,8 @@ agree, so each value pool that is not a source value pool has the input total 0 
 The sum of the input totals of `c'` is at most `MAX_MONEY`.
 
 The model represents a candidate by its spend counts and its input totals, without notes.
-Let `c` consist of notes that the wallet can select. To apply
-`sufficient_and_withinLimits_iff_of_totals_le` to the most valuable notes that the wallet
-can select for the spend counts of `c`, a user of the theorem must establish four facts:
-
-* for those spend counts, the most valuable notes exist: in each value pool, the wallet
-  can select at least as many notes as the spend count of `c`;
-* in each value pool, the input total of the most valuable notes is at least the input
-  total of every other choice of as many notes, and so at least that of `c`;
-* the spend counts and the input totals of the most valuable notes agree, which holds when
-  every note that the wallet can select is worth more than 0;
-* the sum of their input totals is at most `MAX_MONEY`.
+The facts about the most valuable notes that these theorems take as hypotheses are proved
+in the module `InputSelection.MostValuable`, in `MostValuableArrangement.dominance`.
 
 No definition or theorem of this module names a particular value pool.
 -/

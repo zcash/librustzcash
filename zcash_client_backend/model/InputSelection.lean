@@ -18,3 +18,5 @@ import InputSelection.FeeRule
 import InputSelection.ModeFee
 import InputSelection.ModeFeeBalance
 import InputSelection.LowerBound
+import InputSelection.Notes
+import InputSelection.MostValuable

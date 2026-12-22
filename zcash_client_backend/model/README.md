@@ -15,11 +15,18 @@ of the fee, the floor, the mode fee under a fee rule for the layout of a transac
 mode fee as an amount of type `Zatoshis`, the function `balanceInModeUnder` with that
 amount as the fee argument of `balanceInMode`, and the laws of the mode fee: the mode fee
 does not fall when the counts grow, and one more spend in a source value pool costs at
-most the floor. Last, the files cover lower-bound modes, and three theorems about a
+most the floor. The files then cover lower-bound modes, and three theorems about a
 sufficient candidate in a lower-bound mode. First, a sufficient candidate stays sufficient
 with more value and the same spend counts. Second, candidates with the same spend counts
 are within the limits together. Third, under a fee rule, a sufficient candidate stays
-sufficient with one more note in a source value pool.
+sufficient with one more note in a source value pool. The files then cover notes, the
+eligible notes of an attempt, selections of eligible notes and the candidate of a
+selection, and the most valuable notes for given spend counts. The candidate of the most
+valuable notes has the spend counts of the candidate of a selection and input totals at
+least as great. Last, the files cover the dominance of the most valuable notes: when the
+eligible notes are worth at most `MAX_MONEY` in all, the candidate of the most valuable
+notes is sufficient in a lower-bound mode whenever the candidate of a selection with the
+same spend counts is sufficient there.
 
 The fee rules of the model correspond to the released fee rules of `zcash_primitives`
 within limits. In the model, the fee is a function of a number of logical actions that the
@@ -48,12 +55,12 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundleLayout`, `Layout`, `Limits`, `FeeRule`, `ModeFee`, `ModeFeeBalance` and `LowerBound`. |
-| `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), sets of value pools (`PoolSet`) with their enumeration (`PoolSet.ofBools`, `PoolSet.forall_iff`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), and amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode`, `Admissible`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundleLayout`, `Layout`, `Limits`, `FeeRule`, `ModeFee`, `ModeFeeBalance`, `LowerBound`, `Notes` and `MostValuable`. |
+| `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), sets of value pools (`PoolSet`) with their enumeration (`PoolSet.ofBools`, `PoolSet.forall_iff`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`), and a function on the value pools with one value replaced (`Pool.update`, with `Pool.update_self` and `Pool.update_of_ne`), with one more spend as such a replacement (`SpendCounts.addOne_eq_update`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), and assignments of closure states (`PoolClosures`). |
 | `InputSelection/Payouts.lean` | Payouts (`Payouts`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
 | `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`), the forms of rule V2 (`RuleV2Forms`), and the theorems about rule V2. |
-| `InputSelection/Lists.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`; and a lemma about `List.find?` (namespace `InputSelection.ListFind`): the elements before its result do not satisfy the predicate. |
+| `InputSelection/Lists.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`; and a lemma about `List.find?` (namespace `InputSelection.ListFind`): the elements before its result do not satisfy the predicate; and lemmas about the sum of a function over a list (namespace `InputSelection.ListSum`): the sum over a list without duplicates is at most the sum over a list that holds its elements, the first elements of a list ordered by the function from the greatest value have the greatest sum among as many distinct elements of the list, and two such lists that are permutations of each other have the same values in the same order. |
 | `InputSelection/ChangeOutputs.lean` | Splits with their checked construction (`Split`, `Split.ofList?`), the shielded change outputs of a change mode (`ChangeOutputs`), their number (`ChangeOutputs.count`) and their shielded change (`ChangeOutputs.toShieldedChange`), and the division of an amount among the outputs of a split (`SplitDivision`, `SplitDivision.divide`). |
 | `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), rule V1 (`ruleV1`, `RuleV1Result`, `RuleV1Admits`), and the theorems about rule V1. |
 | `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems, among them `ruleV1Admits_iff_changeThreshold`. |
@@ -68,7 +75,9 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/FeeRule.lean` | The fee rules (`FeeRule`: the ZIP 317 rule and the fixed rule), the standard ZIP 317 rule (`FeeRule.standard`), the fee for a number of logical actions (`FeeRule.fee`), the floor (`FeeRule.floor`), the minimum fee (`FeeRule.minimumFee`), the cap on a surplus that the wallet adds to the fee (`FeeRule.maxSurplusToFee`), and their theorems: the fee does not fall when the logical actions grow (`FeeRule.fee_le_fee`), the fee for one more logical action is at most the fee before plus the floor (`FeeRule.fee_succ_le`), and no smaller number bounds that difference (`FeeRule.floor_le_of_fee_succ_le`). |
 | `InputSelection/ModeFee.lean` | The mode fee under a fee rule (`LayoutContext.modeFeeUnder`) and its checked form (`LayoutContext.modeFeeUnder?`), the condition that a context of the rules has the mode fee under a fee rule (`RuleContext.HasModeFee`) with the mode fee of one more spend (`RuleContext.HasModeFee.modeFee_le_addOne`), the context with that mode fee (`RuleContext.withModeFee`) and its lemmas, the condition that the cap of rule V1 comes from the standard rule (`RuleContext.MaxSurplusToFeeStandard`), and the laws of the mode fee: it does not depend on the input totals (`LayoutContext.modeFeeUnder_eq_of_counts_eq`), it does not fall when a spend count or the number of change outputs grows (`LayoutContext.modeFeeUnder_le_of_counts_le`, `LayoutContext.modeFeeUnder_le_of_count_le`), and one more spend in a source value pool costs at most the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). It also holds the surplus and the checked mode fee after one more note in a source value pool (`sumPools_add_modeFeeUnder_add_le_of_addNote`, `surplus_lt_of_addNote`, `modeFeeUnder?_isSome_of_addNote`), the grace actions and the padding (`LayoutContext.modeFeeUnder_zip317_of_graceActions_le`), and the fixed rule. |
 | `InputSelection/ModeFeeBalance.lean` | The agreement of the checked mode fee with a context that has the mode fee under the rule (`RuleContext.feeAgrees_of_hasModeFee`), the balance of a candidate under a fee rule (`balanceInModeUnder`: `balanceInMode` with the checked mode fee as its fee argument), and its two equivalences (`balanceInModeUnder_isOk_iff`, `balanceInModeUnder_eq_feeUnavailable_iff`). |
-| `InputSelection/LowerBound.lean` | Lower-bound modes (`LowerBoundMode`), their dependence on a candidate only through its source value pools (`lowerBoundMode_iff_of_sources_eq`, `lowerBoundMode_iff_of_counts_eq`, `lowerBoundMode_iff_of_counts_eq_addOne`), and the theorems about a candidate with more value: rule V3 (`ruleV3_iff_of_counts_eq`), rule V1 above the change threshold (`ruleV1Admits_of_totals_le`), form 1 and form 2 of rule V2 (`ruleV2At_form1_of_totals_le`, `ruleV2At_form2_iff_of_balance`), rule V2 for a value pool that is not in the first stage of closure (`ruleV2At_of_ne_firstStage`), rule V2 (`ruleV2Holds_of_totals_le`), a sufficient candidate stays sufficient with more value (`sufficient_of_totals_le`), candidates with the same spend counts are within the limits together (`Limits.withinLimits_layout_iff_of_counts_eq`, `sufficient_and_withinLimits_iff_of_totals_le`), a sufficient candidate stays sufficient with one more note (`ruleV2Holds_of_addNote`, `sufficient_of_addNote_of_changePool`, `sufficient_of_addNote`), and admissible candidates with more value (`admissible_of_totals_le`). The module doc lists the four facts that a user of the model must establish about notes to apply these theorems to the most valuable notes. |
+| `InputSelection/LowerBound.lean` | Lower-bound modes (`LowerBoundMode`), their dependence on a candidate only through its source value pools (`lowerBoundMode_iff_of_sources_eq`, `lowerBoundMode_iff_of_counts_eq`, `lowerBoundMode_iff_of_counts_eq_addOne`), and the theorems about a candidate with more value: rule V3 (`ruleV3_iff_of_counts_eq`), rule V1 above the change threshold (`ruleV1Admits_of_totals_le`), form 1 and form 2 of rule V2 (`ruleV2At_form1_of_totals_le`, `ruleV2At_form2_iff_of_balance`), rule V2 for a value pool that is not in the first stage of closure (`ruleV2At_of_ne_firstStage`), rule V2 (`ruleV2Holds_of_totals_le`), a sufficient candidate stays sufficient with more value (`sufficient_of_totals_le`), candidates with the same spend counts are within the limits together (`Limits.withinLimits_layout_iff_of_counts_eq`, `sufficient_and_withinLimits_iff_of_totals_le`), a sufficient candidate stays sufficient with one more note (`ruleV2Holds_of_addNote`, `sufficient_of_addNote_of_changePool`, `sufficient_of_addNote`), and admissible candidates with more value (`admissible_of_totals_le`). The facts about notes that these theorems need for the most valuable notes are proved in the module `MostValuable`. |
+| `InputSelection/Notes.lean` | Notes (`Note`) with the total value of a list of notes (`Note.valueSum`) and distinct positions (`Note.DistinctPositions`), the eligible notes of an attempt (`EligibleNotes`) with their total value (`EligibleNotes.totalValue`), the candidate of a list of notes for each value pool (`Candidate.ofNotes`), selections of eligible notes (`Selection`) and the candidate of a selection (`Selection.candidate`), which is the same for two selections with the same notes in each value pool (`Selection.candidate_eq_of_mem_iff`), and the theorems about that candidate: its spend counts and input totals agree (`Selection.countsAgree_candidate`), each spend count is at most the number of eligible notes of the value pool (`Selection.counts_le`), a value pool that is not a source value pool of the attempt has the spend count 0 (`Selection.counts_eq_zero_of_not_source`), its input totals sum to at most the total value of the eligible notes (`Selection.sumPools_totals_le`, `Selection.sumPools_totals_le_maxMoney`), and with a note in each source value pool of the attempt, its source value pools are those of the attempt (`Selection.counts_pos_iff_of_ne_nil`, `Selection.sources_candidate_eq_of_ne_nil`). It also defines the selection of all eligible notes (`EligibleNotes.allNotes`), and holds the candidate of a list of notes with one more note in one value pool (`Note.valueSum_append_singleton`, `Candidate.addsNote_ofNotes_update_append`, `Candidate.addsNote_ofNotes_update_take_succ`). |
+| `InputSelection/MostValuable.lean` | Lists of notes ordered most valuable first (`MostValuableFirst`) with the maximality of their first notes (`MostValuableFirst.valueSum_le_valueSum_take`) and the values of two such lists that are permutations of each other (`MostValuableFirst.map_value_eq_of_perm`, `MostValuableFirst.valueSum_take_eq_of_perm`); arrangements of the eligible notes ordered most valuable first (`MostValuableArrangement`); the most valuable notes for spend counts (`MostValuableArrangement.mostValuable`) with their spend counts (`MostValuableArrangement.counts_mostValuable`, `MostValuableArrangement.counts_mostValuable_candidate`), their input totals (`MostValuableArrangement.totalsLe_mostValuable`), their independence of the order of notes of equal value (`MostValuableArrangement.candidate_mostValuable_eq`), the dominance of the most valuable notes (`MostValuableArrangement.sufficient_mostValuable`, `MostValuableArrangement.withinLimits_mostValuable_iff`, `MostValuableArrangement.dominance`, `MostValuableArrangement.sufficient_and_withinLimits_of_exists`, `MostValuableArrangement.exists_sufficient_iff`) and the all-notes candidate (`MostValuableArrangement.candidate_mostValuable_allNotes`); the order in which storage lists notes most valuable first (`Note.storageBefore`) and the arrangement in that order (`EligibleNotes.byValue`); and the condition under which a selection with given spend counts exists (`EligibleNotes.exists_selection_counts_iff`). |
 | `InputSelection/Examples/Fixtures.lean` | The values that several example modules use: the closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and with Sapling in the second stage of closure; payouts, settings of rule V1 and sets of value pools; change modes; spend counts and candidates; the contexts `nu8Context`, `orchardChangeContext` and `fee5000Context`; the styles of the bundles from NU6.3, a partial size estimate after the formula of the wallet, and the layout contexts `partialContext` and `nu8Layout`; amounts (`zat`); and inputs of `balanceInMode` (`oneNoteInputs`). |
 | `InputSelection/Examples/Amounts.lean` | Examples of `Zatoshis` at the boundary of the range. |
 | `InputSelection/Examples/ClosureStates.lean` | The order between the closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and examples of the rule of each closure state. |
@@ -79,6 +88,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/LayoutCases.lean` | The styles of the bundles from NU5 until NU6.3 and from NU6.3, the layout of bundles of each style, the layout of a transaction that crosses value pools, the change of the logical actions with one more spend, payments in a bundle with separate actions, layouts that break one limit each and a layout within all limits, the first limit that a layout breaks, a split that breaks the Sapling limit, the caps with the default limits, the empty bundle of a value pool that is not active, and the two properties of the partial size estimate of `Fixtures`. |
 | `InputSelection/Examples/FeeCases.lean` | The fees of the ZIP 317 rule with the marginal fees 5,000 and 1,000 and of a fixed rule, the minimum fee and the cap `maxSurplusToFee`, the cap of the standard rule against the cap of a fixed rule, logical actions outside the shielded bundles, the mode fee for Ironwood spends with one and with two change outputs, the first spend of an empty bundle next to one more spend in a source value pool, a rule with more grace actions than the padding of a bundle, the checked mode fee at the boundary of the range with `balanceInModeUnder`, an admissible candidate with `balanceInModeUnder`, and one more note in a source value pool. |
 | `InputSelection/Examples/LowerBoundCases.lean` | Candidates with more value under the ZIP 317 rule with the closure states from NU8, form 2 with more value in the only source value pool and form 3 with more value in another source value pool, one counterexample for each hypothesis of `sufficient_of_totals_le`, one more note in a source value pool under the ZIP 317 rule and under a fixed rule, also a note worth exactly the floor, one counterexample each for the fee rule and for the range in `sufficient_of_addNote`, one more note in a mode that is not a lower-bound mode, and an admissible candidate that is not admissible with more value. |
+| `InputSelection/Examples/NoteCases.lean` | Notes (`note`), eligible notes in Sapling and Ironwood with notes of equal value (`twoPoolNotes`), these notes in the order in which storage lists them most valuable first (`twoPoolByValue`), a test by `#guard` that `EligibleNotes.byValue` returns that order, three selections with the same spend counts and their candidates, a selection with the same notes in another order, two arrangements ordered most valuable first that differ in the order of notes of equal value, a sufficient selection and the candidate of the most valuable notes with the same spend counts, the test of a search and a spend count for which its converse direction fails without the bound on the spend counts, a selection with no note in a source value pool of the attempt, a spend count greater than the number of eligible notes, the all-notes candidate, and one counterexample each for a change mode that is not a lower-bound mode, for an admissible selection that is not sufficient, and for eligible notes worth more than `MAX_MONEY` in all. |
 
 ## Glossary
 
@@ -326,17 +336,87 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   pool that is not a source value pool, rule V2 can fail when that input total grows. An
   admissible `c` need not have an admissible `c'`: under `reject`, with more value, the
   surplus 0 can become a surplus that is positive and less than the policy dust threshold.
-- **Most valuable notes.** For given spend counts, the notes of a candidate that, in each
-  value pool, are the most valuable notes that the wallet can select, as many as the spend
-  count of that value pool. The model represents a candidate without its notes. The theorem
-  `sufficient_and_withinLimits_iff_of_totals_le` applies to the candidate `c'` of the most
-  valuable notes and to a candidate `c` of notes that the wallet can select, with the same
-  spend counts, when four facts hold, which the model does not state. First, for those
-  spend counts, the most valuable notes exist: in each value pool, the wallet can select
-  at least as many notes as the spend count. Second, in each value pool, the input total of
-  the most valuable notes is at least that of every other choice with the same spend
-  counts. Third, the spend counts and the input totals of both candidates agree. Fourth,
-  the sum of the input totals of the most valuable notes is at most `MAX_MONEY`.
+- **Note.** A note of a value pool, with its value in zatoshis and its position in the
+  note commitment tree of the value pool (`Note`). A note does not hold its value pool.
+  Equality of two values of `Note` compares both fields. Within the list of one value
+  pool, the position determines the note: the eligible notes of one value pool have
+  distinct positions, so two values of `Note` with one position and two values are never
+  both eligible notes of that value pool. Notes of different value pools can have the same
+  position. The total value of a list of notes is `Note.valueSum`.
+- **Attempt.** One try of the wallet during input selection. Each attempt has a fixed set
+  of source value pools (`EligibleNotes.attemptSources`).
+- **Eligible note.** A note of an attempt that the wallet can select: a note in a source
+  value pool of the attempt that the wallet can spend in the attempt, and that is worth
+  more than the floor (`EligibleNotes`). The structure `EligibleNotes` holds the eligible
+  notes of each value pool as a list without two notes at the same position. A value pool
+  that is not a source value pool of the attempt has no eligible note. The structure also
+  permits a source value pool of the attempt without an eligible note; the wallet makes no
+  such attempt. Every theorem of the model holds for each order of the lists. The total
+  value of the eligible notes is `EligibleNotes.totalValue`.
+- **Selection.** A set of distinct eligible notes for each value pool (`Selection`). The
+  model holds the set as a list of eligible notes without two notes at the same position.
+  Every set of distinct eligible notes has such a list, in each order of its notes. Two
+  selections with the same notes have the same candidate
+  (`Selection.candidate_eq_of_mem_iff`). The structure also permits a selection without a
+  note in a source value pool of the attempt; the wallet generates no candidate from such
+  a selection. A selection with a note in each source value pool of the attempt has a
+  candidate whose source value pools are those of the attempt
+  (`Selection.sources_candidate_eq_of_ne_nil`).
+- **Candidate of a selection.** The candidate with the number of selected notes of each
+  value pool as its spend count there, and their total value as its input total there
+  (`Selection.candidate`, `Candidate.ofNotes`). Its spend counts and input totals agree,
+  because each eligible note is worth more than 0. Its input totals sum to at most the
+  total value of the eligible notes. With one more note at the end of the list of one value
+  pool, the candidate of the notes is the candidate with one more note in that value pool
+  (`Candidate.addsNote_ofNotes_update_append`, and
+  `Candidate.addsNote_ofNotes_update_take_succ` for the first `k + 1` notes of a list
+  against its first `k` notes).
+- **All-notes candidate.** The candidate of the selection of all eligible notes of an
+  attempt (`EligibleNotes.allNotes`).
+- **Most valuable first.** A list of notes is ordered most valuable first when each note of
+  the list is worth at least every note after it (`MostValuableFirst`). Such a list can hold
+  notes of equal value in either order.
+- **Arrangement ordered most valuable first.** For each value pool, a permutation of the
+  eligible notes of the value pool that is ordered most valuable first
+  (`MostValuableArrangement`). Storage lists notes of equal value by position
+  (`Note.storageBefore`, `EligibleNotes.byValue`). No theorem of the model needs that
+  order: every theorem holds for every arrangement ordered most valuable first.
+- **Most valuable notes.** For spend counts `n` and an arrangement ordered most valuable
+  first, the first `n x` notes of the arrangement in each value pool `x`
+  (`MostValuableArrangement.mostValuable`). In each value pool `x`, their number is the
+  lesser of `n x` and the number of eligible notes of `x`
+  (`MostValuableArrangement.counts_mostValuable`). They are a selection with the spend
+  counts `n` when no value pool has fewer than `n x` eligible notes. A selection with the
+  spend counts `n` exists exactly then (`EligibleNotes.exists_selection_counts_iff`). In
+  one value pool, for a count `k` at most the number of eligible notes, the first `k` notes
+  of an arrangement ordered most valuable first have the greatest total value among all sets
+  of `k` distinct eligible notes of that value pool
+  (`MostValuableFirst.valueSum_le_valueSum_take`). The theorem requires distinct notes: in
+  a list that holds one note twice, two copies of that note are not a set of two distinct
+  notes. For the candidate `c` of a selection,
+  the candidate `c'` of the most valuable notes with the spend counts of `c` satisfies
+  `c.TotalsLe c'` (`MostValuableArrangement.totalsLe_mostValuable`). With notes of equal
+  value, several sets of notes are most valuable notes, and all of them have the same candidate
+  (`MostValuableArrangement.candidate_mostValuable_eq`). The all-notes candidate is the
+  candidate of the most valuable notes for its own spend counts.
+- **Dominance of the most valuable notes.** Let the total value of the eligible notes be at
+  most `MAX_MONEY`. Let the candidate of a selection be sufficient in a change mode that is
+  a lower-bound mode for that candidate. Then the candidate of the most valuable notes with
+  the same spend counts is sufficient in that change mode. The layout of either candidate is
+  within the limits exactly when the layout of the other is
+  (`MostValuableArrangement.dominance`). Let `m` be a lower-bound mode for the candidate of
+  the most valuable notes for `n`. If some selection with the spend counts `n` is
+  sufficient in `m` and within the limits, then the candidate of the most valuable notes
+  for `n` is sufficient in `m` and within the limits
+  (`MostValuableArrangement.sufficient_and_withinLimits_of_exists`). When no value pool `x`
+  has fewer than `n x` eligible notes, some selection with the spend counts `n` is
+  sufficient in `m` exactly when the candidate of the most valuable notes for `n` is
+  (`MostValuableArrangement.exists_sufficient_iff`). Without that bound the converse
+  direction is false, because the most valuable notes for `n` then hold fewer notes. The
+  dominance can fail in a change mode that is not a lower-bound mode, for an admissible
+  candidate that is not sufficient, and for eligible notes worth more than `MAX_MONEY` in
+  all. It need not fail there: when only one selection has the spend counts `n`, the
+  candidate of the most valuable notes is the candidate of that selection.
 - **One more note.** For a candidate `c`, a value pool `x` that is a source value pool of
   `c`, and a value `v`: a candidate `c'` with the spend counts `c.counts.addOne x`, the
   input total `c.totals x + v` in `x`, and the input totals of `c` elsewhere

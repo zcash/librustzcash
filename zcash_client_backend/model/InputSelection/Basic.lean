@@ -116,6 +116,23 @@ theorem first?_eq_some_iff (p : Pool → Bool) (x : Pool) :
   cases hs : p sapling <;> cases ho : p orchard <;> cases hi : p ironwood <;>
     cases x <;> simp [first?, all, index, hs, ho, hi]
 
+/-- A function on the value pools with one value replaced. The argument `f` is the
+function, `x` is a value pool, and `v` is the new value. The result is `v` at `x`, and
+`f y` at every other value pool `y`. -/
+def update {α : Type} (f : Pool → α) (x : Pool) (v : α) : Pool → α :=
+  fun y => if y = x then v else f y
+
+/-- `Pool.update f x v` has the value `v` at `x`. -/
+@[simp]
+theorem update_self {α : Type} (f : Pool → α) (x : Pool) (v : α) : update f x v x = v := by
+  simp [update]
+
+/-- `Pool.update f x v` has the value `f y` at every value pool `y` other than `x`. -/
+@[simp]
+theorem update_of_ne {α : Type} {y x : Pool} (h : y ≠ x) (f : Pool → α) (v : α) :
+    update f x v y = f y := by
+  simp [update, h]
+
 end Pool
 
 /-! ## Sets of value pools -/
@@ -250,6 +267,15 @@ same value pool. -/
 theorem le_addOne (counts : SpendCounts) (x y : Pool) : counts y ≤ counts.addOne x y := by
   unfold addOne
   split <;> omega
+
+/-- `counts.addOne x` is `counts` with the value `counts x + 1` at `x`:
+`Pool.update counts x (counts x + 1)`. -/
+theorem addOne_eq_update (counts : SpendCounts) (x : Pool) :
+    counts.addOne x = Pool.update counts x (counts x + 1) := by
+  funext y
+  by_cases hy : y = x
+  · rw [hy, addOne_self, Pool.update_self]
+  · rw [addOne_of_ne hy, Pool.update_of_ne hy]
 
 end SpendCounts
 
