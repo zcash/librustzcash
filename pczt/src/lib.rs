@@ -1890,7 +1890,10 @@ mod extraction_tests {
             common::MAX_V7_SIGNATURE_COUNT,
             roles::creator::{Creator, Error as CreatorError},
             testing::empty_v7_pczt,
-            transparent::{Input, Output, PqInput, PqOutput},
+            transparent::{
+                Input, Output,
+                testing::{pq_input, pq_output},
+            },
             validation::{V7HeaderError, check_v7_signature_counts},
         };
 
@@ -1958,38 +1961,6 @@ mod extraction_tests {
                 script_pubkey: vec![],
                 redeem_script: None,
                 bip32_derivation: BTreeMap::new(),
-                user_address: None,
-                proprietary: BTreeMap::new(),
-            }
-        }
-
-        fn pq_input(value: Zatoshis, prevout_index: u32) -> PqInput {
-            PqInput {
-                prevout_txid: [1; 32],
-                prevout_index,
-                sequence: None,
-                required_time_lock_time: None,
-                required_height_lock_time: None,
-                input_script: None,
-                value: value.into_u64(),
-                format: 0,
-                scheme: 1,
-                commitment: [2; 32],
-                body: None,
-                partial_signatures: BTreeMap::new(),
-                key_origins: BTreeMap::new(),
-                proprietary: BTreeMap::new(),
-            }
-        }
-
-        fn pq_output(value: Zatoshis) -> PqOutput {
-            PqOutput {
-                value: value.into_u64(),
-                format: 0,
-                scheme: 1,
-                commitment: [2; 32],
-                body: None,
-                key_origins: BTreeMap::new(),
                 user_address: None,
                 proprietary: BTreeMap::new(),
             }

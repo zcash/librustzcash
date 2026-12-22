@@ -1987,10 +1987,9 @@ mod tests {
             bundle::{OutPoint, TxOut},
         };
         use proptest::prelude::*;
-        use rand::{rand_core::UnwrapErr, rngs::SysRng};
         use zcash_keys::address::Receiver;
         use zcash_primitives::transaction::{
-            builder::{BuildConfig, Builder, BundlePadding, PcztResult},
+            builder::{BuildConfig, Builder, BundlePadding},
             fees::zip317,
         };
         use zcash_protocol::{
@@ -2002,10 +2001,7 @@ mod tests {
         };
 
         use super::{OutputIndex, Signer, UserAddressError, rejects};
-        use crate::{
-            Pczt,
-            roles::{creator::Creator, io_finalizer::IoFinalizer},
-        };
+        use crate::{Pczt, roles::testing::io_finalized_pczt};
 
         /// The height at which the test networks activate each network upgrade.
         const ACTIVATION_HEIGHT: u32 = 1;
@@ -2070,16 +2066,6 @@ mod tests {
                 .expect("the coin covers the fee")
         }
 
-        /// The PCZT of `builder`, after the IO Finalizer.
-        fn finalize(builder: Builder<LocalNetwork, ()>) -> Pczt {
-            let PcztResult { pczt_parts, .. } = builder
-                .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
-                .unwrap();
-            IoFinalizer::new(Creator::build_from_parts(pczt_parts).unwrap())
-                .finalize_io(UnwrapErr(SysRng))
-                .unwrap()
-        }
-
         proptest! {
             #[test]
             fn a_sapling_user_address_is_accepted_only_for_the_note_of_the_cmu(
@@ -2098,7 +2084,7 @@ mod tests {
                         MemoBytes::empty(),
                     )
                     .unwrap();
-                let pczt = finalize(builder);
+                let pczt = io_finalized_pczt(builder);
                 let index = pczt
                     .sapling
                     .outputs
@@ -2232,7 +2218,7 @@ mod tests {
                 }
             }
             .unwrap();
-            let pczt = finalize(builder);
+            let pczt = io_finalized_pczt(builder);
             let network = params(pool).network_type();
             let index = orchard_protocol_bundle(&mut pczt.clone(), pool)
                 .actions
@@ -2310,12 +2296,11 @@ mod tests {
     feature = "tx-extractor"
 ))]
 mod v7_policy_tests {
-    use alloc::{collections::BTreeMap, vec};
+    use alloc::collections::BTreeMap;
 
     use ::transparent::sighash::{SighashPolicy, SighashType};
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
-    use ripemd::Ripemd160;
-    use sha2::{Digest, Sha256};
+    use secp256k1::SecretKey;
     use zcash_primitives::transaction::sighash::SighashError;
     use zcash_protocol::consensus::{BlockHeight, NetworkType};
 
@@ -2327,49 +2312,29 @@ mod v7_policy_tests {
             tx_extractor::TransactionExtractor,
         },
         testing::empty_v7_pczt,
-        transparent,
+        transparent::{
+            self,
+            testing::p2pkh::{
+                P2PKH_INPUT_VALUE, SPENDABLE_OUTPUT_VALUE, non_all_policy, p2pkh_input,
+                p2pkh_secret_key, pubkey_hash, spendable_output,
+            },
+        },
     };
 
     /// A version 7 PCZT with one P2PKH input of the given sighash type, spendable by the
     /// returned key.
-    fn pczt_with_p2pkh_input(sighash_type: SighashType) -> (Pczt, secp256k1::SecretKey) {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
-        let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
-
-        let mut script_pubkey = vec![0x76, 0xa9, 0x14];
-        script_pubkey.extend_from_slice(&hash160);
-        script_pubkey.extend_from_slice(&[0x88, 0xac]);
+    fn pczt_with_p2pkh_input(sighash_type: SighashType) -> (Pczt, SecretKey) {
+        let sk = p2pkh_secret_key();
+        let pubkey = sk.public_key();
+        let preimage = (pubkey_hash(&pubkey), pubkey.serialize().to_vec());
 
         let mut pczt = empty_v7_pczt(BlockHeight::from_u32(100));
         pczt.transparent.inputs.push(transparent::Input {
-            prevout_txid: [1; 32],
-            prevout_index: 0,
-            sequence: None,
-            required_time_lock_time: None,
-            required_height_lock_time: None,
-            script_sig: None,
-            value: 1_000,
-            script_pubkey,
-            redeem_script: None,
-            partial_signatures: BTreeMap::new(),
-            sighash_type: sighash_type.encode(),
-            bip32_derivation: BTreeMap::new(),
-            ripemd160_preimages: BTreeMap::new(),
-            sha256_preimages: BTreeMap::new(),
-            hash160_preimages: BTreeMap::from([(hash160, pubkey.to_vec())]),
-            hash256_preimages: BTreeMap::new(),
-            proprietary: BTreeMap::new(),
+            hash160_preimages: BTreeMap::from([preimage]),
+            ..p2pkh_input(sighash_type)
         });
-        pczt.transparent.outputs.push(transparent::Output {
-            value: 500,
-            script_pubkey: vec![0x51],
-            redeem_script: None,
-            bip32_derivation: BTreeMap::new(),
-            user_address: None,
-            proprietary: BTreeMap::new(),
-        });
-        pczt.global.fee = Some(zcash_protocol::value::Zatoshis::const_from_u64(500));
+        pczt.transparent.outputs.push(spendable_output());
+        pczt.global.fee = P2PKH_INPUT_VALUE - SPENDABLE_OUTPUT_VALUE;
         (pczt, sk)
     }
 
@@ -2399,11 +2364,6 @@ mod v7_policy_tests {
         assert!(disallowed(
             signer.append_transparent_signature(0, signature)
         ));
-    }
-
-    /// A policy excluding `ALL`, built on top of the empty policy.
-    fn non_all_policy() -> SighashPolicy {
-        SighashPolicy::EMPTY.permitting(SighashType::NONE)
     }
 
     #[test]

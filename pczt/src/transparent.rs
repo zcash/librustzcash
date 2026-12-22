@@ -987,15 +987,19 @@ impl From<transparent::pczt::PqKeyOrigin> for PqKeyOrigin {
     }
 }
 
-/// Proptest strategies for transparent PCZT data.
+/// Shared fixtures and proptest strategies for transparent PCZT data.
 #[cfg(test)]
 pub(crate) mod testing {
-    use alloc::{collections::BTreeSet, vec::Vec};
+    use alloc::{
+        collections::{BTreeMap, BTreeSet},
+        vec::Vec,
+    };
 
     use ::transparent::bundle::testing::arb_outpoint;
     use proptest::{collection, option, prelude::*};
+    use zcash_protocol::value::Zatoshis;
 
-    use super::{Bundle, FINAL_SEQUENCE, Input, Output};
+    use super::{Bundle, FINAL_SEQUENCE, Input, Output, PqInput, PqOutput};
     use crate::common::testing::{
         MAX_BYTES, MAX_ENTRIES, arb_bytes, arb_derivations, arb_proprietary,
     };
@@ -1005,9 +1009,43 @@ pub(crate) mod testing {
     /// The output length of SHA-256 and of HASH256.
     const HASH256_LEN: usize = 32;
 
+    /// An unsigned PQ input of `value` that spends the output `prevout_index` of a filler
+    /// transaction, with a filler commitment.
+    pub(crate) fn pq_input(value: Zatoshis, prevout_index: u32) -> PqInput {
+        PqInput {
+            prevout_txid: [1; 32],
+            prevout_index,
+            sequence: None,
+            required_time_lock_time: None,
+            required_height_lock_time: None,
+            input_script: None,
+            value: value.into_u64(),
+            format: 0,
+            scheme: 1,
+            commitment: [2; 32],
+            body: None,
+            partial_signatures: BTreeMap::new(),
+            key_origins: BTreeMap::new(),
+            proprietary: BTreeMap::new(),
+        }
+    }
+
+    /// A PQ output of `value` with a filler commitment.
+    pub(crate) fn pq_output(value: Zatoshis) -> PqOutput {
+        PqOutput {
+            value: value.into_u64(),
+            format: 0,
+            scheme: 1,
+            commitment: [2; 32],
+            body: None,
+            key_origins: BTreeMap::new(),
+            user_address: None,
+            proprietary: BTreeMap::new(),
+        }
+    }
+
     /// A preimage map keyed by an `N`-byte hash.
-    fn arb_preimages<const N: usize>()
-    -> impl Strategy<Value = alloc::collections::BTreeMap<[u8; N], Vec<u8>>> {
+    fn arb_preimages<const N: usize>() -> impl Strategy<Value = BTreeMap<[u8; N], Vec<u8>>> {
         collection::btree_map(
             prop::array::uniform(any::<u8>()),
             arb_bytes(),
@@ -1124,6 +1162,94 @@ pub(crate) mod testing {
                     }
                 },
             )
+    }
+
+    /// Fixtures for the tests that sign or finalize a transparent P2PKH input.
+    #[cfg(feature = "spend-finalizer")]
+    pub(crate) mod p2pkh {
+        use alloc::{collections::BTreeMap, vec};
+
+        use ::transparent::sighash::{SighashPolicy, SighashType};
+        use ripemd::Ripemd160;
+        use secp256k1::{PublicKey, SecretKey};
+        use sha2::{Digest, Sha256};
+        use zcash_protocol::value::Zatoshis;
+
+        use super::{HASH160_LEN, Input, Output};
+
+        /// The value of a [`p2pkh_input`].
+        pub(crate) const P2PKH_INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
+        /// The value of a [`spendable_output`].
+        pub(crate) const SPENDABLE_OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(500);
+
+        /// The key that can spend a [`p2pkh_input`].
+        pub(crate) fn p2pkh_secret_key() -> SecretKey {
+            SecretKey::from_secret_bytes([1; 32]).unwrap()
+        }
+
+        /// The HASH160 of the encoding of `pubkey`.
+        pub(crate) fn pubkey_hash(pubkey: &PublicKey) -> [u8; HASH160_LEN] {
+            Ripemd160::digest(Sha256::digest(pubkey.serialize())).into()
+        }
+
+        /// An unsigned P2PKH input of [`P2PKH_INPUT_VALUE`] that [`p2pkh_secret_key`] can spend.
+        pub(crate) fn p2pkh_input(sighash_type: SighashType) -> Input {
+            let hash160 = pubkey_hash(&p2pkh_secret_key().public_key());
+            let mut script_pubkey = vec![0x76, 0xa9, 0x14];
+            script_pubkey.extend_from_slice(&hash160);
+            script_pubkey.extend_from_slice(&[0x88, 0xac]);
+
+            Input {
+                prevout_txid: [1; 32],
+                prevout_index: 0,
+                sequence: None,
+                required_time_lock_time: None,
+                required_height_lock_time: None,
+                script_sig: None,
+                value: P2PKH_INPUT_VALUE.into_u64(),
+                script_pubkey,
+                redeem_script: None,
+                partial_signatures: BTreeMap::new(),
+                sighash_type: sighash_type.encode(),
+                bip32_derivation: BTreeMap::new(),
+                ripemd160_preimages: BTreeMap::new(),
+                sha256_preimages: BTreeMap::new(),
+                hash160_preimages: BTreeMap::new(),
+                hash256_preimages: BTreeMap::new(),
+                proprietary: BTreeMap::new(),
+            }
+        }
+
+        /// A [`p2pkh_input`] with a partial signature of placeholder bytes, which the Spend
+        /// Finalizer does not verify.
+        pub(crate) fn signed_p2pkh_input(sighash_type: SighashType) -> Input {
+            let pubkey = p2pkh_secret_key().public_key().serialize();
+            // 64 signature bytes plus the sighash type byte.
+            let mut signature = vec![0xab; 64];
+            signature.push(sighash_type.encode());
+
+            Input {
+                partial_signatures: BTreeMap::from([(pubkey, signature)]),
+                ..p2pkh_input(sighash_type)
+            }
+        }
+
+        /// An output of [`SPENDABLE_OUTPUT_VALUE`] whose script is `OP_1`.
+        pub(crate) fn spendable_output() -> Output {
+            Output {
+                value: SPENDABLE_OUTPUT_VALUE.into_u64(),
+                script_pubkey: vec![0x51],
+                redeem_script: None,
+                bip32_derivation: BTreeMap::new(),
+                user_address: None,
+                proprietary: BTreeMap::new(),
+            }
+        }
+
+        /// A policy excluding `ALL`, built on top of the empty policy.
+        pub(crate) fn non_all_policy() -> SighashPolicy {
+            SighashPolicy::EMPTY.permitting(SighashType::NONE)
+        }
     }
 
     /// A bundle whose inputs spend pairwise distinct outpoints, as every role requires.

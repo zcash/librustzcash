@@ -153,58 +153,23 @@ pub enum Error {
 /// does not permit `SIGHASH_ALL`.
 #[cfg(test)]
 mod v7_policy_tests {
-    use alloc::{collections::BTreeMap, vec};
-
     use ::transparent::sighash::{SighashPolicy, SighashType};
-    use ripemd::Ripemd160;
-    use sha2::{Digest, Sha256};
     use zcash_protocol::consensus::BlockHeight;
 
     use super::{Error, SpendFinalizer};
-    use crate::{Pczt, testing::empty_v7_pczt, transparent};
+    use crate::{
+        Pczt,
+        testing::empty_v7_pczt,
+        transparent::testing::p2pkh::{non_all_policy, signed_p2pkh_input, spendable_output},
+    };
 
     /// A version 7 PCZT with one signed P2PKH input whose sighash type is `sighash_type`.
     fn pczt_with_input(sighash_type: SighashType) -> Pczt {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
-        let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
-
-        let mut script_pubkey = vec![0x76, 0xa9, 0x14];
-        script_pubkey.extend_from_slice(&hash160);
-        script_pubkey.extend_from_slice(&[0x88, 0xac]);
-
-        // 64 signature bytes plus the sighash type byte.
-        let mut signature = vec![0xab; 64];
-        signature.push(sighash_type.encode());
-
         let mut pczt = empty_v7_pczt(BlockHeight::from_u32(100));
-        pczt.transparent.inputs.push(transparent::Input {
-            prevout_txid: [1; 32],
-            prevout_index: 0,
-            sequence: None,
-            required_time_lock_time: None,
-            required_height_lock_time: None,
-            script_sig: None,
-            value: 1_000,
-            script_pubkey,
-            redeem_script: None,
-            partial_signatures: BTreeMap::from([(pubkey, signature)]),
-            sighash_type: sighash_type.encode(),
-            bip32_derivation: BTreeMap::new(),
-            ripemd160_preimages: BTreeMap::new(),
-            sha256_preimages: BTreeMap::new(),
-            hash160_preimages: BTreeMap::new(),
-            hash256_preimages: BTreeMap::new(),
-            proprietary: BTreeMap::new(),
-        });
-        pczt.transparent.outputs.push(transparent::Output {
-            value: 500,
-            script_pubkey: vec![0x51],
-            redeem_script: None,
-            bip32_derivation: BTreeMap::new(),
-            user_address: None,
-            proprietary: BTreeMap::new(),
-        });
+        pczt.transparent
+            .inputs
+            .push(signed_p2pkh_input(sighash_type));
+        pczt.transparent.outputs.push(spendable_output());
         pczt
     }
 
@@ -217,11 +182,6 @@ mod v7_policy_tests {
                 ::transparent::pczt::SpendFinalizerError::DisallowedSighashType(_)
             ))
         ));
-    }
-
-    /// A policy excluding `ALL`, built on top of the empty policy.
-    fn non_all_policy() -> SighashPolicy {
-        SighashPolicy::EMPTY.permitting(SighashType::NONE)
     }
 
     #[test]
@@ -737,69 +697,35 @@ mod pq_policy_tests {
 /// the transaction that the signers committed to.
 #[cfg(all(test, any(feature = "io-finalizer", feature = "signer")))]
 mod lock_time_tests {
-    use alloc::{collections::BTreeMap, vec};
-
     use ::transparent::sighash::SighashType;
-    use ripemd::Ripemd160;
-    use sha2::{Digest, Sha256};
-    use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
-        value::Zatoshis,
-    };
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
     use super::SpendFinalizer;
-    use crate::{Pczt, roles::creator::Creator, testing::empty_v7_pczt, transparent};
+    use crate::{
+        Pczt,
+        roles::creator::Creator,
+        testing::empty_v7_pczt,
+        transparent::{
+            self,
+            testing::p2pkh::{
+                P2PKH_INPUT_VALUE, SPENDABLE_OUTPUT_VALUE, signed_p2pkh_input, spendable_output,
+            },
+        },
+    };
 
     /// A block height that the input requires as the transaction's lock time.
     const REQUIRED_HEIGHT: u32 = 1_000;
-    /// The values of the input and output in the lock-time fixture.
-    const INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000);
-    const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(500);
 
     /// Adds to `pczt` one P2PKH input that carries a partial signature and requires the
     /// lock time `REQUIRED_HEIGHT`, and one output.
     fn with_lock_time_input(mut pczt: Pczt) -> Pczt {
-        let sk = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
-        let pubkey = sk.public_key().serialize();
-        let hash160: [u8; 20] = Ripemd160::digest(Sha256::digest(pubkey)).into();
-
-        let mut script_pubkey = vec![0x76, 0xa9, 0x14];
-        script_pubkey.extend_from_slice(&hash160);
-        script_pubkey.extend_from_slice(&[0x88, 0xac]);
-
-        // The Spend Finalizer does not verify signatures, so placeholder bytes suffice.
-        let mut signature = vec![0xab; 64];
-        signature.push(SighashType::ALL.encode());
-
         pczt.transparent.inputs.push(transparent::Input {
-            prevout_txid: [1; 32],
-            prevout_index: 0,
-            sequence: None,
-            required_time_lock_time: None,
             required_height_lock_time: Some(REQUIRED_HEIGHT),
-            script_sig: None,
-            value: INPUT_VALUE.into_u64(),
-            script_pubkey,
-            redeem_script: None,
-            partial_signatures: BTreeMap::from([(pubkey, signature)]),
-            sighash_type: SighashType::ALL.encode(),
-            bip32_derivation: BTreeMap::new(),
-            ripemd160_preimages: BTreeMap::new(),
-            sha256_preimages: BTreeMap::new(),
-            hash160_preimages: BTreeMap::new(),
-            hash256_preimages: BTreeMap::new(),
-            proprietary: BTreeMap::new(),
+            ..signed_p2pkh_input(SighashType::ALL)
         });
-        pczt.transparent.outputs.push(transparent::Output {
-            value: OUTPUT_VALUE.into_u64(),
-            script_pubkey: vec![0x51],
-            redeem_script: None,
-            bip32_derivation: BTreeMap::new(),
-            user_address: None,
-            proprietary: BTreeMap::new(),
-        });
+        pczt.transparent.outputs.push(spendable_output());
         if pczt.global.is_v7() {
-            pczt.global.fee = Some((INPUT_VALUE - OUTPUT_VALUE).unwrap());
+            pczt.global.fee = P2PKH_INPUT_VALUE - SPENDABLE_OUTPUT_VALUE;
         }
         pczt
     }

@@ -58,6 +58,37 @@ pub mod spend_finalizer;
 #[cfg(feature = "tx-extractor")]
 pub mod tx_extractor;
 
+/// Shared fixtures for tests of the roles.
+#[cfg(all(
+    test,
+    feature = "io-finalizer",
+    feature = "signer",
+    feature = "zcp-builder"
+))]
+mod testing {
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
+    use zcash_primitives::transaction::{
+        builder::{Builder, PcztResult},
+        fees::zip317,
+    };
+    use zcash_protocol::local_consensus::LocalNetwork;
+
+    use crate::{
+        Pczt,
+        roles::{creator::Creator, io_finalizer::IoFinalizer},
+    };
+
+    /// The PCZT of `builder`, after the IO Finalizer.
+    pub(super) fn io_finalized_pczt(builder: Builder<LocalNetwork, ()>) -> Pczt {
+        let PcztResult { pczt_parts, .. } = builder
+            .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
+            .unwrap();
+        IoFinalizer::new(Creator::build_from_parts(pczt_parts).unwrap())
+            .finalize_io(UnwrapErr(SysRng))
+            .unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(any(feature = "io-finalizer", feature = "tx-extractor"))]
@@ -145,9 +176,8 @@ mod tests {
                 SIGHASH_ALL, SIGHASH_ANYONECANPAY, SIGHASH_NONE, SIGHASH_SINGLE, SighashPolicy,
             },
         };
-        use rand::{rand_core::UnwrapErr, rngs::SysRng};
         use zcash_primitives::transaction::{
-            builder::{BuildConfig, Builder, BundlePadding, PcztResult},
+            builder::{BuildConfig, Builder, BundlePadding},
             fees::zip317,
         };
         use zcash_protocol::{
@@ -159,8 +189,8 @@ mod tests {
         use crate::{
             Pczt, TransparentSignatureStatusError,
             roles::{
-                creator::Creator, io_finalizer::IoFinalizer, signer, signer::Signer,
-                spend_finalizer, spend_finalizer::SpendFinalizer,
+                signer, signer::Signer, spend_finalizer, spend_finalizer::SpendFinalizer,
+                testing::io_finalized_pczt,
             },
         };
 
@@ -220,16 +250,6 @@ mod tests {
             )
         }
 
-        fn finalize(builder: Builder<LocalNetwork, ()>) -> Pczt {
-            let PcztResult { pczt_parts, .. } = builder
-                .build_for_pczt(UnwrapErr(SysRng), &zip317::FeeRule::standard())
-                .unwrap();
-
-            IoFinalizer::new(Creator::build_from_parts(pczt_parts).unwrap())
-                .finalize_io(UnwrapErr(SysRng))
-                .unwrap()
-        }
-
         /// A PCZT spending a single P2PKH coin back to the victim's own address: the
         /// transaction the victim believes it is authorizing.
         fn transparent_pczt() -> Pczt {
@@ -244,7 +264,7 @@ mod tests {
             builder
                 .add_transparent_output(&addr, output_after_fee(1))
                 .unwrap();
-            finalize(builder)
+            io_finalized_pczt(builder)
         }
 
         /// A PCZT whose single input has been tampered with by a hostile counterparty.
@@ -501,7 +521,7 @@ mod tests {
                 .add_transparent_output(&attacker_addr, output_after_fee(2))
                 .unwrap();
 
-            let mut pczt = finalize(builder);
+            let mut pczt = io_finalized_pczt(builder);
             pczt.transparent.inputs[0].sighash_type = sighash_type;
             pczt
         }
@@ -625,7 +645,7 @@ mod tests {
                 .add_transparent_output(&addr, output_after_fee(2))
                 .unwrap();
 
-            let mut pczt = finalize(builder);
+            let mut pczt = io_finalized_pczt(builder);
             pczt.transparent.inputs[1].sighash_type = SIGHASH_ALL_ANYONECANPAY;
 
             let mut signer = Signer::new(pczt, NetworkType::Regtest)
