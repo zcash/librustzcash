@@ -113,7 +113,11 @@ def ShieldedChange.one (x : Pool) : ShieldedChange :=
 /-- The change destination of a transaction. `some c` means that the transaction has
 the shielded change `c`. `none` covers every transaction without a shielded change
 output: a transaction with transparent change, and a transaction with no change output.
-These two kinds of transaction have the same outputs in every value pool. -/
+These two kinds of transaction have the same outputs in every value pool. Rule V2 uses
+the change destination. A change mode also has a change target (`ChangeTarget`), which the
+wallet compares under rule V3. Transparent change and no change output have the same
+change destination `none`. The change target is the value that the wallet compares under
+rule V3, so these two kinds of change can have different change targets. -/
 abbrev ChangeDestination := Option ShieldedChange
 
 /-- The value pool of the shielded change. The argument `dest` is the change

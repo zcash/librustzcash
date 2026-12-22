@@ -6,3 +6,5 @@ import InputSelection.Lists
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.ChangeThreshold
+import InputSelection.Mode
+import InputSelection.Admissible

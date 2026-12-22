@@ -104,6 +104,28 @@ theorem ruleV1_isSome_iff_changeThreshold (settings : ChangeSettings)
       | inl hle' => exact absurd hle' hle
       | inr hzero => exact hzero
 
+/-- The condition of rule V1 holds exactly when the surplus is at least the change
+threshold, or the surplus is 0 and the change mode has one change output. -/
+theorem ruleV1Admits_iff_changeThreshold (policy : DustOutputPolicy)
+    (outputs : ChangeOutputs) (surplus : Nat) :
+    RuleV1Admits policy outputs surplus ↔
+      (changeThreshold policy outputs ≤ surplus ∨ (surplus = 0 ∧ outputs = .one)) := by
+  cases outputs with
+  | one =>
+    cases haction : policy.action with
+    | reject =>
+      simp only [RuleV1Admits, changeThreshold, haction, and_true]
+      omega
+    | allowDustChange =>
+      simp only [RuleV1Admits, changeThreshold, haction, and_true, true_iff]
+      omega
+    | addDustToFee =>
+      simp only [RuleV1Admits, changeThreshold, haction, and_true, true_iff]
+      omega
+  | split s =>
+    have hne : ¬ (ChangeOutputs.split s = .one) := fun h => ChangeOutputs.noConfusion h
+    simp only [RuleV1Admits, changeThreshold, hne, and_false, or_false]
+
 /-- The change threshold as an amount of type `Zatoshis`. The argument `policy` is the
 dust output policy, and `outputs` is the change outputs of the change mode. The result is
 `Zatoshis.ofNat? (changeThreshold policy outputs)`. The value `none` means that the

@@ -2,7 +2,9 @@
 
 This directory holds a Lean 4 model of the rules that wallet input selection in
 `zcash_client_backend` follows. The files cover the closure states of the value pools,
-rule V2, the shielded change outputs of a change mode, and rule V1.
+rule V2, the shielded change outputs of a change mode, rule V1, candidates and change
+modes, rules V3 and V0, and the conditions under which a candidate is admissible or
+sufficient in a change mode.
 
 The model consists of executable definitions and theorems about them. The example
 modules hold examples that Lean checks during the build. The root module
@@ -20,19 +22,22 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1` and `ChangeThreshold`. |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `Closure`, `Payouts`, `RuleV2`, `Lists`, `ChangeOutputs`, `RuleV1`, `ChangeThreshold`, `Mode` and `Admissible`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), sums over the value pools (`sumPools`, `sumExcept`), spend counts (`SpendCounts`), input totals (`InputTotals`), and amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), and assignments of closure states (`PoolClosures`). |
 | `InputSelection/Payouts.lean` | Payouts (`Payouts`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the range lemmas for the values in rule V2. |
-| `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`) and the theorems about rule V2. |
+| `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`), the forms of rule V2 (`RuleV2Forms`), and the theorems about rule V2. |
 | `InputSelection/Lists.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`. |
 | `InputSelection/ChangeOutputs.lean` | Splits with their checked construction (`Split`, `Split.ofList?`), the shielded change outputs of a change mode (`ChangeOutputs`), their number (`ChangeOutputs.count`) and their shielded change (`ChangeOutputs.toShieldedChange`), and the division of an amount among the outputs of a split (`SplitDivision`, `SplitDivision.divide`). |
 | `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), rule V1 (`ruleV1`, `RuleV1Result`, `RuleV1Admits`), and the theorems about rule V1. |
-| `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems. |
+| `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems, among them `ruleV1Admits_iff_changeThreshold`. |
+| `InputSelection/Mode.lean` | Sets of value pools (`PoolSet`), candidates (`Candidate`, `Candidate.sources`, `Candidate.CountsAgree`), change targets (`ChangeTarget`), change modes (`ChangeMode`) with their change target, change destination, rule V1 (`ChangeMode.RuleV1Admits`, `ChangeMode.applyRuleV1`) and change threshold (`ChangeMode.changeThreshold`), the context of rules V0 to V3 (`RuleContext`), and the facts about the context that the wallet guarantees (`RuleContext.Guarantees`). |
+| `InputSelection/Admissible.lean` | Rule V3 (`RuleV3`), rule V0 (`RuleV0`), the surplus of a candidate and its checked form (`RuleContext.surplus`, `RuleContext.surplus?`), rule V2 at the surplus (`RuleContext.RuleV2Holds`), admissible and sufficient candidates (`Admissible`, `Sufficient`), and their theorems. |
 | `InputSelection/Examples/Amounts.lean` | Examples of `Zatoshis` at the boundary of the range. |
 | `InputSelection/Examples/ClosureStates.lean` | The closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and examples of the rule of each closure state. |
 | `InputSelection/Examples/RuleV2Cases.lean` | Examples of transactions for which rule V2 holds or does not hold. |
 | `InputSelection/Examples/RuleV1Cases.lean` | Results of rule V1 for one change output under each dust action, results for splits, and an example of rule V1 after rule V2. |
+| `InputSelection/Examples/AdmissibleCases.lean` | Candidates on both sides of rules V3, V0, V2 and V1, admissible and sufficient candidates, a context with change only in a value pool in the first stage of closure, and contexts that each break one guarantee. |
 
 ## Glossary
 
@@ -106,10 +111,11 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   In every other value pool, the outputs are the payments in it. For a transaction
   without a shielded change output, the outputs in every value pool are the payments in
   it, whatever the surplus is.
-- **Change mode.** Where the change of a transaction goes, and in how many outputs. In
-  this model a change mode has shielded change outputs in one value pool: one change
-  output, or a split into two or more change outputs (`ChangeOutputs`). A change output
-  can have the value zero.
+- **Change mode.** Where the change of a transaction goes, and in how many outputs
+  (`ChangeMode`). In this model every change mode has shielded change outputs in one value
+  pool (`ChangeMode.shielded`): one change output, or a split into two or more change
+  outputs (`ChangeOutputs`). A change output can have the value zero. The change
+  destination of a change mode is `ChangeMode.destination`.
 - **Split.** A change mode with two or more change outputs (`Split`,
   `ChangeOutputs.split`). A split has a least value for each of its outputs, in the order
   of the outputs, largest first. `Split.ofList?` builds a split from a list, and returns
@@ -158,3 +164,85 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   the policy dust threshold (`ChangeOutputs.Listable`). The change strategy can list one
   change output under every dust action. The wallet does not test this condition when
   it applies rule V1.
+- **Set of value pools.** A function from the value pools to `Bool` (`PoolSet`). The
+  value pool `x` is in the set `s` when `s x = true`.
+- **Candidate.** A set of notes that the wallet evaluates during input selection
+  (`Candidate`). The model represents a candidate by its spend counts and its input
+  totals.
+- **Source value pool.** A value pool in which the spend count of a candidate is
+  positive (`Candidate.sources`). For a transaction, a value pool from which the
+  transaction spends at least one note.
+- **Agreement of the spend counts and the input totals.** For every value pool, the spend
+  count of a candidate is 0 exactly when the input total of the candidate is 0
+  (`Candidate.CountsAgree`). The spend counts and the input totals of a set of notes agree
+  when every note of the set is worth more than 0.
+- **Usable value pool.** A value pool whose closure state is not "not active", whose
+  bundle a transaction of the version that the wallet creates can have, and for which
+  the wallet can compute an anchor at the anchor height (`RuleContext.usable`).
+- **Value pools in which the account can receive change.** The usable value pools for
+  which the account has a receiver, and that are not in the second stage of closure
+  (`RuleContext.canReceiveChange`).
+- **Mode fee.** For a change mode and spend counts, the fee under the fee rule of the
+  wallet for the layout of a transaction with that change mode and those spend counts
+  (`RuleContext.modeFee`). The model takes the mode fee as a given function. The mode
+  fee is the fee that rule V1 takes as its argument `fee`, and the fee of the balance
+  equation.
+- **Change modes that the change strategy lists.** For a set of source value pools, the
+  list of change modes that the change strategy of the wallet lists, most preferred
+  first (`RuleContext.changeModes`). The change strategy has other inputs besides the
+  set of source value pools. A context holds the list that the change strategy returns
+  for one fixed choice of those other inputs, and every use of one context refers to
+  that one list. Rule V3 uses only the change targets of the listed change modes.
+- **Context of the rules.** The values that the wallet uses when it applies rules V0 to
+  V3, for one evaluation of a candidate (`RuleContext`): the closure states, the
+  payouts, the settings of rule V1, the usable value pools, the value pools in which the
+  account can receive change, the mode fee, and the change modes that the change
+  strategy lists.
+- **Guarantees of the context.** Six facts about the context that the wallet guarantees
+  before it applies rules V0 to V3 (`RuleContext.Guarantees`). No usable value pool is in
+  the state "not active". Every value pool that holds a payment is usable. No value pool
+  in the second stage of closure holds a payment, also none of the value zero. The
+  account can receive change only in a usable value pool that is not in the second stage
+  of closure. Every change mode that the change strategy lists has its change in a value
+  pool in which the account can receive change. A change mode that the change strategy
+  lists has its change in a value pool in the first stage of closure only if that value
+  pool is a source value pool. The facts about listed change modes constrain only change
+  modes with shielded change outputs.
+- **Change target.** The kind of change of a change mode, and for shielded change the
+  value pool of the change outputs (`ChangeTarget`, `ChangeMode.target`). The number of
+  change outputs and their least values are not part of the change target. Rule V2 uses
+  the change destination, and the wallet compares change targets under rule V3.
+  Transparent change and no change output have the same change destination `none`. The
+  change target is the value that the wallet compares under rule V3, so these two kinds
+  of change can have different change targets. In this model every change target is
+  shielded change in one value pool.
+- **One change output.** A change mode with exactly one change output
+  (`ChangeMode.IsOneOutput`).
+- **Rule V3.** For the source value pools of the candidate, the change strategy of the
+  wallet lists a change mode with the change target of the change mode (`RuleV3`). Rule
+  V3 depends on the change target alone, not on the number of change outputs or their
+  least values.
+- **Rule V0.** The payouts with the ZIP 233 amount, plus the mode fee, are worth at most
+  the sum of the input totals of the candidate (`RuleV0`).
+- **Surplus of a candidate.** For a candidate in a change mode, the sum of the input
+  totals, minus `Payouts.total`, minus the mode fee (`RuleContext.surplus`). The value is a
+  natural number, and it is the surplus only when rule V0 holds. Under rule V0 the
+  balance equation holds for it (`ruleV0_balance`). The checked surplus
+  (`RuleContext.surplus?`) is `none` exactly when rule V0 fails.
+- **Rule V2 at the surplus.** Rule V2 for a candidate in a change mode, with the surplus
+  of the candidate (`RuleContext.RuleV2Holds`).
+- **Forms of rule V2.** For every value pool in the first stage of closure, the condition
+  of form 1 if the change does not go to the value pool, and the inequality of forms 2
+  and 3 if the change goes to the value pool (`RuleV2Forms`). Under the hypotheses of
+  `ruleV2_iff_forms`, rule V2 holds exactly when the forms hold.
+- **Admissible.** A candidate is admissible in a change mode when rule V3 holds, the sum
+  of the input totals is at most `MAX_MONEY`, and rules V0, V2 and V1 hold, with rule V2
+  and rule V1 at the surplus of the candidate (`Admissible`). The wallet applies the
+  rules in the order V3, V0, V2, V1 and reports the first rule that fails. After rule V3
+  and before rule V0, the wallet tests that the sum of the input totals is at most
+  `MAX_MONEY`. Only the reported failure depends on the order. The wallet applies the
+  rules only to candidates whose source value pools are usable and whose spend counts
+  and input totals agree. Neither condition is part of any of the rules.
+- **Sufficient.** A candidate is sufficient in a change mode when the candidate is
+  admissible in the change mode and its surplus is at least the change threshold of the
+  change mode (`Sufficient`).

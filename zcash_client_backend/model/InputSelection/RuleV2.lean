@@ -20,7 +20,8 @@ For a value pool `x` in the first stage of closure, rule V2 has three equivalent
   more than 0.
 
 A source value pool of a transaction is a value pool from which the transaction spends
-at least one note of positive value. The input total of a source value pool is positive.
+at least one note: a value pool with a positive spend count. Forms 2 and 3 take a positive
+input total of the value pool of the shielded change as a hypothesis.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -240,6 +241,28 @@ theorem ruleV2_none_iff (closures : PoolClosures) (n : SpendCounts) (t : InputTo
 
 /-! ## Rule V2 by the forms -/
 
+/-- The forms of rule V2. The argument `closures` is the assignment of closure states, `t`
+is the input totals, `po` is the payouts of the request, `dest` is the change destination,
+and `fee` is the fee. The proposition is that, for every value pool `x` in the first stage
+of closure, two conditions hold:
+
+* if the change does not go to `x`, the condition of form 1:
+  `po.paymentValue x = 0 ∨ po.paymentValue x < t x`;
+* if the change goes to `x`, the inequality of forms 2 and 3:
+  `sumExcept t x < po.outflowExcept fee x`. -/
+def RuleV2Forms (closures : PoolClosures) (t : InputTotals) (po : Payouts)
+    (dest : ChangeDestination) (fee : Nat) : Prop :=
+  ∀ x, closures x = .firstStage →
+    (changePool dest ≠ some x → (po.paymentValue x = 0 ∨ po.paymentValue x < t x)) ∧
+    (changePool dest = some x → sumExcept t x < po.outflowExcept fee x)
+
+/-- The forms of rule V2 are decidable. -/
+instance (closures : PoolClosures) (t : InputTotals) (po : Payouts)
+    (dest : ChangeDestination) (fee : Nat) : Decidable (RuleV2Forms closures t po dest fee) :=
+  inferInstanceAs (Decidable (∀ x, closures x = .firstStage →
+    (changePool dest ≠ some x → (po.paymentValue x = 0 ∨ po.paymentValue x < t x)) ∧
+    (changePool dest = some x → sumExcept t x < po.outflowExcept fee x)))
+
 /-- Rule V2 by the forms, for every assignment of closure states `closures`.
 
 Hypotheses:
@@ -252,9 +275,10 @@ Hypotheses:
 * for every value pool `x` in the first stage of closure that the change goes to,
   `0 < t x`.
 
-Conclusion: rule V2 holds exactly when, for every value pool `x` in the first stage of
-closure, the condition of form 1 holds if the change does not go to `x`, and the
-inequality of forms 2 and 3 holds if the change goes to `x`. The condition of form 1 is
+Conclusion: rule V2 holds exactly when the forms `RuleV2Forms closures t po dest fee`
+hold. That is, for every value pool `x` in the first stage of closure, the condition of
+form 1 holds if the change does not go to `x`, and the inequality of forms 2 and 3 holds
+if the change goes to `x`. The condition of form 1 is
 `po.paymentValue x = 0 ∨ po.paymentValue x < t x`. The inequality of forms 2 and 3 is
 `sumExcept t x < po.outflowExcept fee x`.
 
@@ -273,11 +297,7 @@ theorem ruleV2_iff_forms {closures : PoolClosures} {n : SpendCounts} {t : InputT
     (hinactive : ∀ x, closures x = .notActive →
       n x = 0 ∧ po.paymentCount x = 0 ∧ changePool dest ≠ some x)
     (hsource : ∀ x, closures x = .firstStage → changePool dest = some x → 0 < t x) :
-    RuleV2 closures n t po dest r ↔
-      ∀ x, closures x = .firstStage →
-        (changePool dest ≠ some x →
-          (po.paymentValue x = 0 ∨ po.paymentValue x < t x)) ∧
-        (changePool dest = some x → sumExcept t x < po.outflowExcept fee x) := by
+    RuleV2 closures n t po dest r ↔ RuleV2Forms closures t po dest fee := by
   constructor
   · intro h x hx
     exact ⟨fun hd => (ruleV2At_form1_iff hx hd).mp (h x),
