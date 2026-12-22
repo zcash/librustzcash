@@ -26,6 +26,20 @@ pub fn empty_pczt(expiry_height: BlockHeight) -> Pczt {
     .expect("an empty PCZT is valid")
 }
 
+/// A mainnet version 7 PCZT for NU8 with no inputs, no outputs, and no shielded anchors.
+///
+/// # Panics
+///
+/// Panics if `expiry_height` is above [`MAX_TX_EXPIRY_HEIGHT`].
+///
+/// [`MAX_TX_EXPIRY_HEIGHT`]: zcash_protocol::consensus::MAX_TX_EXPIRY_HEIGHT
+pub fn empty_v7_pczt(expiry_height: BlockHeight) -> Pczt {
+    Creator::new_v7(BranchId::Nu8, expiry_height, mainnet::COIN_TYPE)
+        .expect("NU8 supports version 7, and the expiry height is in range")
+        .build()
+        .expect("an empty PCZT is valid")
+}
+
 /// An [`empty_pczt`] with an arbitrary expiry height.
 pub fn arb_empty_pczt() -> impl Strategy<Value = Pczt> {
     arb_block_height().prop_map(empty_pczt)

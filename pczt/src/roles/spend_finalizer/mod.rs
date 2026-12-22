@@ -158,10 +158,10 @@ mod v7_policy_tests {
     use ::transparent::sighash::{SighashPolicy, SighashType};
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::consensus::BlockHeight;
 
     use super::{Error, SpendFinalizer};
-    use crate::{Pczt, roles::creator::Creator, transparent};
+    use crate::{Pczt, testing::empty_v7_pczt, transparent};
 
     /// A version 7 PCZT with one signed P2PKH input whose sighash type is `sighash_type`.
     fn pczt_with_input(sighash_type: SighashType) -> Pczt {
@@ -177,10 +177,7 @@ mod v7_policy_tests {
         let mut signature = vec![0xab; 64];
         signature.push(sighash_type.encode());
 
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut pczt = empty_v7_pczt(BlockHeight::from_u32(100));
         pczt.transparent.inputs.push(transparent::Input {
             prevout_txid: [1; 32],
             prevout_index: 0,
@@ -751,7 +748,7 @@ mod lock_time_tests {
     };
 
     use super::SpendFinalizer;
-    use crate::{Pczt, roles::creator::Creator, transparent};
+    use crate::{Pczt, roles::creator::Creator, testing::empty_v7_pczt, transparent};
 
     /// A block height that the input requires as the transaction's lock time.
     const REQUIRED_HEIGHT: u32 = 1_000;
@@ -819,10 +816,7 @@ mod lock_time_tests {
             .unwrap()
             .build()
             .unwrap();
-        let v7 = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let v7 = empty_v7_pczt(BlockHeight::from_u32(0));
         for pczt in [v5, v6, v7].map(with_lock_time_input) {
             let signed = pczt.clone().into_effects().unwrap();
             assert_eq!(signed.lock_time(), REQUIRED_HEIGHT);

@@ -357,17 +357,13 @@ impl Pczt {
 mod tests {
     use alloc::collections::BTreeMap;
 
-    use zcash_protocol::{
-        PoolType,
-        consensus::{BlockHeight, BranchId},
-        value::MAX_MONEY,
-    };
+    use zcash_protocol::{PoolType, consensus::BlockHeight, value::MAX_MONEY};
 
     use super::{V7HeaderError, check_v7_pq_signature_count};
     use crate::{
         Pczt, ValidationError,
         common::MAX_V7_SIGNATURE_COUNT,
-        roles::creator::Creator,
+        testing::empty_v7_pczt,
         transparent::{PqInput, PqOutput},
     };
 
@@ -377,10 +373,7 @@ mod tests {
     use ::transparent::bundle::pq::{Commitment, bonsai};
 
     fn v7() -> Pczt {
-        Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
-            .unwrap()
-            .build()
-            .unwrap()
+        empty_v7_pczt(BlockHeight::from_u32(0))
     }
 
     fn pq_input() -> PqInput {

@@ -565,15 +565,13 @@ mod witness_tests {
     use proptest::prelude::*;
     use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
     use zcash_protocol::{
-        consensus::BranchId,
-        constants::{
-            V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID, mainnet,
-        },
+        consensus::{BlockHeight, BranchId},
+        constants::{V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID},
         value::MAX_MONEY,
     };
 
     use super::{AnchorUpdateError, SpendWitnessUpdateError, Updater, WitnessUpdateError};
-    use crate::{Pczt, common::MAX_V7_EXPIRY_HEIGHT, roles::creator::Creator};
+    use crate::{Pczt, common::MAX_V7_EXPIRY_HEIGHT, testing::empty_pczt};
 
     /// The bytes of a Sapling spend proof.
     const SPEND_PROOF_BYTES: usize = 192;
@@ -627,20 +625,8 @@ mod witness_tests {
                 let (bundle, metadata) = builder
                     .build_for_pczt(ChaCha20Rng::from_seed(seed))
                     .unwrap();
-                let consensus_branch_id = BranchId::Nu6_3.into();
-                let coin_type = mainnet::COIN_TYPE;
-                let sapling_anchor = None;
-                let orchard_anchor = None;
-                let mut pczt = Creator::new(
-                    consensus_branch_id,
-                    expiry_height,
-                    coin_type,
-                    sapling_anchor,
-                    orchard_anchor,
-                )
-                .unwrap()
-                .build()
-                .unwrap();
+                let expiry_height = BlockHeight::from_u32(expiry_height);
+                let mut pczt = empty_pczt(expiry_height);
                 pczt.sapling = crate::sapling::Bundle::serialize_from(bundle);
                 SaplingSpend {
                     pczt,

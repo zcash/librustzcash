@@ -172,17 +172,14 @@ mod tests {
     use alloc::{collections::BTreeMap, vec, vec::Vec};
 
     use proptest::prelude::*;
-    use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
-        constants::mainnet,
-    };
+    use zcash_protocol::consensus::BlockHeight;
 
     use super::{Combiner, Error};
     use crate::{
         Pczt,
         common::{EXPIRY_DISABLED, SecretKeyBytes},
-        roles::creator::Creator,
-        sapling,
+        sapling::{self, filler_spend},
+        testing::empty_v7_pczt,
     };
 
     /// The largest Sapling value sum that the tests generate.
@@ -190,43 +187,13 @@ mod tests {
 
     /// An empty V7 PCZT.
     fn empty() -> Pczt {
-        Creator::new_v7(
-            BranchId::Nu8,
-            BlockHeight::from_u32(EXPIRY_DISABLED),
-            mainnet::COIN_TYPE,
-        )
-        .unwrap()
-        .build()
-        .unwrap()
-    }
-
-    /// A Sapling spend with only its effecting data.
-    fn sapling_spend() -> sapling::Spend {
-        sapling::Spend {
-            cv: [1; 32],
-            nullifier: [2; 32],
-            rk: [3; 32],
-            zkproof: None,
-            spend_auth_sig: None,
-            recipient: None,
-            value: None,
-            rcm: None,
-            rseed: None,
-            rcv: None,
-            proof_generation_key: None,
-            position: None,
-            witness: None,
-            alpha: None,
-            zip32_derivation: None,
-            dummy_ask: None,
-            proprietary: BTreeMap::new(),
-        }
+        empty_v7_pczt(BlockHeight::from_u32(EXPIRY_DISABLED))
     }
 
     /// The PCZT with one Sapling spend and the value sum `value_sum`.
     fn with_sapling_value_sum(value_sum: i128) -> Pczt {
         let mut pczt = empty();
-        pczt.sapling.spends.push(sapling_spend());
+        pczt.sapling.spends.push(filler_spend());
         pczt.sapling.value_sum = value_sum;
         pczt
     }
@@ -302,7 +269,7 @@ mod tests {
         let proof = Some([9; sapling::GROTH_PROOF_SIZE]);
         let with = |anchor, zkproof| {
             let mut pczt = empty();
-            let mut spend = sapling_spend();
+            let mut spend = filler_spend();
             spend.zkproof = zkproof;
             pczt.sapling.spends.push(spend);
             pczt.sapling.anchor = anchor;
@@ -397,13 +364,13 @@ mod tests {
     #[test]
     fn combining_does_not_depend_on_the_order_of_the_pczts() {
         let mut spend_only = empty();
-        spend_only.sapling.spends.push(sapling_spend());
+        spend_only.sapling.spends.push(filler_spend());
         spend_only.sapling.value_sum = SPEND_VALUE;
         let mut output_only = empty();
         output_only.sapling.outputs.push(sapling_output());
         output_only.sapling.value_sum = -OUTPUT_VALUE;
         let mut both = empty();
-        both.sapling.spends.push(sapling_spend());
+        both.sapling.spends.push(filler_spend());
         both.sapling.outputs.push(sapling_output());
         both.sapling.value_sum = SPEND_VALUE - OUTPUT_VALUE;
         let orders = [
@@ -430,11 +397,11 @@ mod tests {
     #[test]
     fn a_finalized_sapling_copy_keeps_its_bsk_and_no_dummy_key() {
         let mut base = empty();
-        let mut spend = sapling_spend();
+        let mut spend = filler_spend();
         spend.dummy_ask = Some(SecretKeyBytes::new(DUMMY_KEY));
         base.sapling.spends.push(spend);
         let mut finalized = empty();
-        finalized.sapling.spends.push(sapling_spend());
+        finalized.sapling.spends.push(filler_spend());
         finalized.sapling.bsk = Some(SecretKeyBytes::new(BSK));
 
         for pczts in [vec![base.clone(), finalized.clone()], vec![finalized, base]] {

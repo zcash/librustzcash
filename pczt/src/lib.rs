@@ -595,19 +595,16 @@ pub mod v2 {
 
     #[cfg(test)]
     mod tests {
-        use zcash_protocol::consensus::BranchId;
+        use zcash_protocol::consensus::{BlockHeight, BranchId};
 
         use super::Pczt;
-        use crate::{orchard::NoteVersion, roles::creator::Creator};
+        use crate::{orchard::NoteVersion, roles::creator::Creator, testing::empty_pczt};
 
         #[test]
         fn empty_bundles_encode_as_none_and_decode_as_empty() {
             // Absent anchors: the shielded bundles carry no anchor and no
             // spends/actions, so they are fully empty and omitted.
-            let pczt = Creator::new(BranchId::Nu6_3.into(), 10_000_000, 133, None, None)
-                .unwrap()
-                .build()
-                .unwrap();
+            let pczt = empty_pczt(BlockHeight::from_u32(10_000_000));
 
             let encoded = Pczt::try_from(pczt).unwrap();
 
@@ -1681,7 +1678,10 @@ mod extraction_tests {
     };
     use zcash_protocol::consensus::{BlockHeight, BranchId};
 
-    use crate::{ExtractError, orchard::testing::dummy_action, roles::creator::Creator};
+    use crate::{
+        ExtractError, orchard::testing::dummy_action, roles::creator::Creator,
+        testing::empty_v7_pczt,
+    };
 
     #[cfg(feature = "signer")]
     use {crate::roles::signer::Signer, zcash_protocol::consensus::NetworkType};
@@ -1863,10 +1863,7 @@ mod extraction_tests {
 
     #[test]
     fn nu8_pczt_extracts_as_v7() {
-        let pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(10_000_000), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = empty_v7_pczt(BlockHeight::from_u32(10_000_000));
 
         let tx_data: TransactionData<EffectsOnly> = pczt.into_effects().unwrap();
         assert_eq!(tx_data.version(), TxVersion::V7);
@@ -1892,6 +1889,7 @@ mod extraction_tests {
             ExtractError, Pczt,
             common::MAX_V7_SIGNATURE_COUNT,
             roles::creator::{Creator, Error as CreatorError},
+            testing::empty_v7_pczt,
             transparent::{Input, Output, PqInput, PqOutput},
             validation::{V7HeaderError, check_v7_signature_counts},
         };
@@ -1920,10 +1918,7 @@ mod extraction_tests {
         const RNG_SEED: [u8; 32] = [0; 32];
 
         fn empty() -> Pczt {
-            Creator::new_v7(BranchId::Nu8, EXPIRY_DISABLED, COIN_TYPE)
-                .unwrap()
-                .build()
-                .unwrap()
+            empty_v7_pczt(EXPIRY_DISABLED)
         }
 
         fn imported(pczt: Pczt) -> Pczt {
@@ -2795,6 +2790,7 @@ mod serialize_tests {
         EncodingVersion, VERSIONED_HEADER_LEN,
         common::{EXPIRY_DISABLED, SecretKeyBytes},
         roles::{combiner::Combiner, creator::Creator},
+        testing::{empty_pczt, empty_v7_pczt},
     };
 
     fn encoding_version(bytes: &[u8]) -> u32 {
@@ -2811,29 +2807,11 @@ mod serialize_tests {
     /// does not block a merge with a copy that writes zero canonically.
     #[test]
     fn decoding_reads_a_negative_zero_value_sum_as_zero() {
-        let consensus_branch_id = BranchId::Nu6_3.into();
-        let expiry_height = EXPIRY_DISABLED;
-        let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let zero = Creator::new(
-            consensus_branch_id,
-            expiry_height,
-            coin_type,
-            sapling_anchor,
-            orchard_anchor,
-        )
-        .unwrap()
-        .build()
-        .unwrap();
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
+        let zero = empty_pczt(expiry_height);
         assert_negative_zero_decodes_as_zero(zero);
 
-        let v7_branch_id = BranchId::Nu8;
-        let v7_expiry_height = BlockHeight::from_u32(expiry_height);
-        let v7_zero = Creator::new_v7(v7_branch_id, v7_expiry_height, coin_type)
-            .unwrap()
-            .build()
-            .unwrap();
+        let v7_zero = empty_v7_pczt(expiry_height);
         assert_negative_zero_decodes_as_zero(v7_zero);
     }
 
@@ -2854,13 +2832,8 @@ mod serialize_tests {
 
     #[test]
     fn legacy_encodings_reject_v7_and_unknown_transaction_versions() {
-        let consensus_branch_id = BranchId::Nu8;
         let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
-        let coin_type = mainnet::COIN_TYPE;
-        let pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = empty_v7_pczt(expiry_height);
         assert!(matches!(
             crate::v1::Pczt::try_from(pczt.clone()),
             Err(crate::EncodingError::UnsupportedTxVersion)

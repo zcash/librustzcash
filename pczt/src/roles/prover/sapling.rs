@@ -58,20 +58,14 @@ mod tests {
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use zcash_proofs::prover::LocalTxProver;
-    use zcash_protocol::consensus::BranchId;
+    use zcash_protocol::consensus::BlockHeight;
 
     use super::SaplingError;
-    use crate::{
-        roles::{creator::Creator, prover::Prover},
-        sapling::filler_spend,
-    };
+    use crate::{roles::prover::Prover, sapling::filler_spend, testing::empty_pczt};
 
     #[test]
     fn create_sapling_proofs_fails_when_anchor_absent() {
-        let mut pczt = Creator::new(BranchId::Nu6_3.into(), 100, 133, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut pczt = empty_pczt(BlockHeight::from_u32(100));
         // The parser must reject a missing spend anchor before validating the spend.
         pczt.sapling.spends.push(filler_spend());
 
@@ -91,10 +85,7 @@ mod tests {
     /// anchor stays absent afterwards, so the bundle remains the canonical empty bundle.
     #[test]
     fn create_sapling_proofs_preserves_absent_anchor_for_untouched_bundle() {
-        let pczt = Creator::new(BranchId::Nu6_3.into(), 100, 133, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
+        let pczt = empty_pczt(BlockHeight::from_u32(100));
 
         let prover = LocalTxProver::bundled();
         let pczt = Prover::new(pczt)

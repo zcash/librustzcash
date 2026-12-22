@@ -253,6 +253,7 @@ mod tests {
             creator::Creator,
             low_level_signer::Signer as LowLevelSigner,
         },
+        testing::empty_v7_pczt,
         v1, v2,
     };
 
@@ -286,13 +287,8 @@ mod tests {
 
     #[test]
     fn dependency_constrained_signer_checks_stored_v7_accounting() {
-        let consensus_branch_id = BranchId::Nu8;
         let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
-        let coin_type = mainnet::COIN_TYPE;
-        let balanced = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
-            .unwrap()
-            .build()
-            .unwrap();
+        let balanced = empty_v7_pczt(expiry_height);
         assert!(LowLevelSigner::new(balanced.clone()).is_ok());
         assert!(matches!(
             LowLevelSigner::new(empty()),
@@ -1132,8 +1128,7 @@ mod role_tests {
     };
     use zcash_protocol::{
         PoolType,
-        consensus::{BlockHeight, BranchId, NetworkType},
-        constants::mainnet,
+        consensus::{BlockHeight, NetworkType},
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, Zatoshis, testing::arb_zatoshis},
     };
@@ -1156,11 +1151,15 @@ mod role_tests {
             verifier::Verifier,
         },
         sapling,
+        testing::empty_v7_pczt,
         transparent::FINAL_SEQUENCE,
     };
 
     #[cfg(feature = "prover")]
     use crate::roles::prover::Prover;
+
+    #[cfg(zcash_unstable = "nutachyon")]
+    use zcash_protocol::consensus::BranchId;
 
     /// The largest proof drawn for an Orchard-protocol bundle.
     const MAX_PROOF_BYTES: usize = 64;
@@ -1615,13 +1614,8 @@ mod role_tests {
             stale_proof in collection::vec(any::<u8>(), 1..=MAX_PROOF_BYTES),
             exp_proof in collection::vec(any::<u8>(), 1..=MAX_PROOF_BYTES),
         ) {
-            let consensus_branch_id = BranchId::Nu8;
             let expiry_height = BlockHeight::from_u32(expiry_height);
-            let coin_type = mainnet::COIN_TYPE;
-            let mut pczt = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
-                .unwrap()
-                .build()
-                .unwrap();
+            let mut pczt = empty_v7_pczt(expiry_height);
             let exp_anchor = Anchor::empty_tree();
             prop_assume!(stale_anchor != exp_anchor.to_bytes());
             for bundle in [&mut pczt.orchard, &mut pczt.ironwood] {
@@ -1806,13 +1800,8 @@ mod role_tests {
 
         #[test]
         fn zero_amounts_omit_their_deltas(expiry_height in 0..=MAX_V7_EXPIRY_HEIGHT) {
-            let consensus_branch_id = BranchId::Nu8;
             let expiry_height = BlockHeight::from_u32(expiry_height);
-            let coin_type = mainnet::COIN_TYPE;
-            let empty = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
-                .unwrap()
-                .build()
-                .unwrap();
+            let empty = empty_v7_pczt(expiry_height);
             let effects = empty.into_effects().unwrap();
             prop_assert_eq!(effects.value_pool_deltas().value_delta(BundleType::FEE), None);
             prop_assert_eq!(

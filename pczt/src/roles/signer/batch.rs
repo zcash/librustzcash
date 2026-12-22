@@ -340,12 +340,13 @@ mod v1 {
 mod tests {
     use super::*;
     use serde_with::serde_as;
-    use zcash_protocol::{
-        consensus::{BlockHeight, BranchId},
-        constants::mainnet,
-    };
+    use zcash_protocol::consensus::{BlockHeight, BranchId};
 
-    use crate::{common::EXPIRY_DISABLED, roles::creator::Creator, testing::empty_pczt};
+    use crate::{
+        common::EXPIRY_DISABLED,
+        roles::creator::Creator,
+        testing::{empty_pczt, empty_v7_pczt},
+    };
 
     fn v5_pczt(expiry_height: u32) -> Pczt {
         Creator::new(
@@ -452,13 +453,8 @@ mod tests {
                 ))
             ));
         }
-        let consensus_branch_id = BranchId::Nu8;
         let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
-        let coin_type = mainnet::COIN_TYPE;
-        let v7 = Creator::new_v7(consensus_branch_id, expiry_height, coin_type)
-            .unwrap()
-            .build()
-            .unwrap();
+        let v7 = empty_v7_pczt(expiry_height);
         assert!(matches!(
             BatchSignRequest::new(vec![v7]).serialize(),
             Err(EncodingError::PcztEncoding(

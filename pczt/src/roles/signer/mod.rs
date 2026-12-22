@@ -1429,8 +1429,10 @@ mod tests {
 
     use super::{Error, OutputIndex, Signer, UserAddressError, check_user_address};
     use crate::{
+        common::EXPIRY_DISABLED,
         orchard::{Action, Spend},
         roles::{creator::Creator, io_finalizer::IoFinalizer, updater::Updater},
+        testing::{empty_pczt, empty_v7_pczt},
     };
 
     /// Returns whether `result` rejects the `user_address` of `exp_output` for a reason that
@@ -1654,14 +1656,9 @@ mod tests {
 
     #[test]
     fn v7_shared_sighash_is_fallible_without_panicking() {
-        /// No expiry or keys are needed to check the version contract.
-        const EXPIRY_DISABLED: BlockHeight = BlockHeight::from_u32(0);
-        /// Mainnet's registered coin type.
-        const COIN_TYPE: u32 = 133;
-        let pczt = Creator::new_v7(BranchId::Nu8, EXPIRY_DISABLED, COIN_TYPE)
-            .unwrap()
-            .build()
-            .unwrap();
+        // No expiry or keys are needed to check the version contract.
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
+        let pczt = empty_v7_pczt(expiry_height);
         let signer = Signer::new(pczt, NetworkType::Main).unwrap();
         assert!(matches!(
             signer.shielded_sighash(),
@@ -1683,10 +1680,7 @@ mod tests {
 
     #[test]
     fn v7_external_signatures_reject_wrong_digests_without_mutation() {
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut pczt = empty_v7_pczt(BlockHeight::from_u32(100));
         let sapling_key = sapling::zip32::ExtendedSpendingKey::master(&[7; 32]).unwrap();
         let sapling_rsk = sapling_key.expsk().ask().randomize(&jubjub::Fr::ONE);
         let sapling_rk = redjubjub::VerificationKey::from(&sapling_rsk);
@@ -1963,10 +1957,7 @@ mod tests {
         action.output.enc_ciphertext =
             crate::orchard::EncCiphertext::Encrypted(randomized_ciphertext.clone());
 
-        let mut pczt = Creator::new(BranchId::Nu6_3.into(), 100, 133, None, None)
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut pczt = empty_pczt(BlockHeight::from_u32(100));
         pczt.ironwood.actions.push(action);
 
         let pczt = IoFinalizer::new(pczt)
@@ -2326,15 +2317,16 @@ mod v7_policy_tests {
     use ripemd::Ripemd160;
     use sha2::{Digest, Sha256};
     use zcash_primitives::transaction::sighash::SighashError;
-    use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkType};
+    use zcash_protocol::consensus::{BlockHeight, NetworkType};
 
     use super::{Error, Signer};
     use crate::{
         Pczt,
         roles::{
-            creator::Creator, io_finalizer::IoFinalizer, spend_finalizer::SpendFinalizer,
+            io_finalizer::IoFinalizer, spend_finalizer::SpendFinalizer,
             tx_extractor::TransactionExtractor,
         },
+        testing::empty_v7_pczt,
         transparent,
     };
 
@@ -2349,10 +2341,7 @@ mod v7_policy_tests {
         script_pubkey.extend_from_slice(&hash160);
         script_pubkey.extend_from_slice(&[0x88, 0xac]);
 
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(100), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut pczt = empty_v7_pczt(BlockHeight::from_u32(100));
         pczt.transparent.inputs.push(transparent::Input {
             prevout_txid: [1; 32],
             prevout_index: 0,
@@ -2559,16 +2548,13 @@ mod pq_security_tests {
         pczt::VerifyError,
         sighash::{SighashPolicy, SighashType},
     };
-    use zcash_protocol::{
-        consensus::{BlockHeight, BranchId, NetworkType},
-        constants::mainnet::COIN_TYPE,
-    };
+    use zcash_protocol::consensus::{BlockHeight, NetworkType};
     use zpq_blake2_160::{KeyMode, SigningKey};
 
     use super::{Error, Signer};
     use crate::{
         ExtractError,
-        roles::creator::Creator,
+        testing::empty_v7_pczt,
         transparent::{PqInput, PqOutput},
     };
 
@@ -2599,10 +2585,7 @@ mod pq_security_tests {
     fn pczt() -> (crate::Pczt, SigningKey, SigningKey) {
         let first = key(3);
         let second = key(5);
-        let mut pczt = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), 133)
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut pczt = empty_v7_pczt(BlockHeight::from_u32(0));
         pczt.transparent.pq_inputs = vec![input(0, &first), input(1, &second)];
         pczt.transparent.pq_outputs.push(PqOutput {
             value: 2,
@@ -2964,10 +2947,7 @@ mod pq_security_tests {
     fn a_pczt_with_only_a_pq_output_of_another_body_is_refused_before_signing() {
         let committed_body = [0x52];
         let held_body = vec![0x51];
-        let mut metadata_only = Creator::new_v7(BranchId::Nu8, BlockHeight::from_u32(0), COIN_TYPE)
-            .unwrap()
-            .build()
-            .unwrap();
+        let mut metadata_only = empty_v7_pczt(BlockHeight::from_u32(0));
         metadata_only.transparent.pq_outputs.push(PqOutput {
             value: 0,
             format: 0,

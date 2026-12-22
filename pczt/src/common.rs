@@ -761,7 +761,7 @@ mod tests {
 
     use proptest::prelude::*;
     use zcash_protocol::{
-        consensus::BranchId,
+        consensus::{BlockHeight, BranchId},
         constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, mainnet},
     };
 
@@ -770,7 +770,7 @@ mod tests {
         FLAG_SHIELDED_MODIFIABLE, FLAG_TRANSPARENT_INPUTS_MODIFIABLE, Global, LOCK_TIME_THRESHOLD,
         MODIFIABLE_FLAGS,
     };
-    use crate::roles::creator::Creator;
+    use crate::testing::empty_pczt;
 
     use zcash_protocol::constants::{V6_TX_VERSION, V7_TX_VERSION};
 
@@ -828,22 +828,8 @@ mod tests {
             time: Some(REQUIRED_TIME),
             height: None,
         };
-        let consensus_branch_id = BranchId::Nu6_3.into();
-        let expiry_height = EXPIRY_DISABLED;
-        let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let mut global = Creator::new(
-            consensus_branch_id,
-            expiry_height,
-            coin_type,
-            sapling_anchor,
-            orchard_anchor,
-        )
-        .unwrap()
-        .build()
-        .unwrap()
-        .global;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
+        let mut global = empty_pczt(expiry_height).global;
         for version in [V5_TX_VERSION, V6_TX_VERSION, V7_TX_VERSION] {
             global.tx_version = version;
             for (inputs, expected) in [
@@ -1058,22 +1044,8 @@ mod tests {
     }
 
     fn global_with_flags(tx_version: u32, tx_modifiable: u8) -> Global {
-        let consensus_branch_id = BranchId::Nu6_3.into();
-        let expiry_height = EXPIRY_DISABLED;
-        let coin_type = mainnet::COIN_TYPE;
-        let sapling_anchor = None;
-        let orchard_anchor = None;
-        let mut global = Creator::new(
-            consensus_branch_id,
-            expiry_height,
-            coin_type,
-            sapling_anchor,
-            orchard_anchor,
-        )
-        .unwrap()
-        .build()
-        .unwrap()
-        .global;
+        let expiry_height = BlockHeight::from_u32(EXPIRY_DISABLED);
+        let mut global = empty_pczt(expiry_height).global;
         global.tx_version = tx_version;
         global.tx_modifiable = tx_modifiable;
         global
