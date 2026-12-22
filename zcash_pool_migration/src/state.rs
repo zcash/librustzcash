@@ -28,9 +28,10 @@ use rand_core::{CryptoRng, Rng};
 use zcash_protocol::{TxId, consensus::BlockHeight, value::Zatoshis, zip315::TargetHeight};
 
 use crate::engine::{
-    MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId, MigrationTxKind,
-    MigrationTxState,
+    MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
+    MigrationTxKind, MigrationTxState, assign_notes,
 };
+use crate::pools::binding::BindingTime;
 use crate::satisfiability::{DuenessTargets, StepSatisfiability, UnsatisfiableKind};
 use crate::scheduling::{self, SyncWakeup, WakeupParams, WakeupScheduleError};
 
@@ -398,9 +399,7 @@ impl MigrationState {
     /// Whether every transaction in `depends_on` is mined.
     pub fn deps_mined(&self, depends_on: &[MigrationTransferId]) -> bool {
         depends_on.iter().all(|dep| {
-            self.transactions
-                .iter()
-                .find(|t| t.id == *dep)
+            self.transaction(*dep)
                 .map(|t| matches!(t.state, MigrationTxState::Mined { .. }))
                 .unwrap_or(false)
         })
@@ -1171,7 +1170,7 @@ impl MigrationState {
                     // direct dependency is dead.
                     t.depends_on
                         .iter()
-                        .filter_map(|d| self.transactions.iter().find(|x| x.id == *d))
+                        .filter_map(|d| self.transaction(*d))
                         .filter(|d| !matches!(d.state, MigrationTxState::Mined { .. }))
                         .filter_map(|d| {
                             // The SCANNED target: an inherited mark is persisted and only a
@@ -1208,7 +1207,7 @@ impl MigrationState {
     /// passing the height the wallet ACTUALLY truncated to — a wallet may truncate lower than
     /// requested and reports the achieved height, and passing the requested height instead
     /// would leave marks standing on state that no longer exists — and persisting the state
-    /// afterwards (`replace_migration`). Four things roll back, and nothing else:
+    /// afterwards (`replace_migration`). Five things roll back, and nothing else:
     ///
     /// - every [`unsatisfiable`](MigrationTransaction::unsatisfiable) mark whose stamp is strictly
     ///   above `height` is cleared, kind and all: the observation it recorded rested on state that
@@ -1227,7 +1226,30 @@ impl MigrationState {
     ///   [`InProgress`](MigrationStatus::InProgress) when a demotion leaves a transaction
     ///   unmined: `Complete` is chain-derived, exactly as revocable as the chain it was derived
     ///   from (see [`MigrationStatus::Complete`]), and once every demoted transaction re-mines,
-    ///   ordinary [`Self::recompute_status`] (via [`Self::mark_mined`]) restores it.
+    ///   ordinary [`Self::recompute_status`] (via [`Self::mark_mined`]) restores it;
+    /// - when `nullifier_binding` is [`BindingTime::InputsMined`], every transaction that is built
+    ///   but not yet broadcast, and that spends a note whose producer is no longer mined, returns
+    ///   to [`Planned`](MigrationTxState::Planned) without its PCZT: the note may be mined again at
+    ///   another position, which changes its nullifier and voids the signature. It is offered for
+    ///   building again once its dependencies are mined.
+    ///
+    /// `nullifier_binding` is the source pool's `Spendable::NULLIFIER_BINDING`. A transaction that
+    /// was broadcast stays in flight even if its signature may be void, because the network may
+    /// still mine it (always so when a wallet rewinds on an unchanged chain), and its txid is how
+    /// that is recognized.
+    ///
+    /// Two cases are not covered when `nullifier_binding` is [`BindingTime::InputsMined`]:
+    ///
+    /// - Only notes that this migration mints are considered. A transaction that spends a note
+    ///   already in the wallet keeps its signature even if that note is rolled back and mined again
+    ///   at another position. Its nullifier is then unknown to the wallet, so the transaction waits
+    ///   until it expires.
+    /// - A transaction that was broadcast without a call to [`Self::mark_broadcast`] is still
+    ///   [`Proved`](MigrationTxState::Proved), so it can return to `Planned` and lose its txid. If it
+    ///   is mined, its input looks spent outside the migration.
+    ///
+    /// Returns the owners of the note locks that the transactions returned to `Planned` held. The
+    /// caller releases those locks when it persists the state.
     ///
     /// The POLICY determinations are untouched: [`Failed`](MigrationStatus::Failed) and
     /// [`Superseded`](MigrationStatus::Superseded) record decisions, not chain state, and no
@@ -1246,7 +1268,12 @@ impl MigrationState {
     /// satisfiability check (see
     /// [`classify_input_observations`](crate::satisfiability::classify_input_observations)), never as
     /// an answer.
-    pub fn truncate_to_height(&mut self, height: BlockHeight) {
+    #[must_use = "the note locks of the returned owners must be released"]
+    pub fn truncate_to_height(
+        &mut self,
+        height: BlockHeight,
+        nullifier_binding: BindingTime,
+    ) -> Vec<MigrationLockOwner> {
         for t in &mut self.transactions {
             if t.unsatisfiable.is_some_and(|(h, _)| h > height) {
                 t.unsatisfiable = None;
@@ -1271,6 +1298,35 @@ impl MigrationState {
         {
             self.status = MigrationStatus::InProgress;
         }
+        match nullifier_binding {
+            BindingTime::Plan => Vec::new(),
+            BindingTime::InputsMined => self.discard_void_builds(),
+        }
+    }
+
+    /// Return to [`Planned`](MigrationTxState::Planned) every built, unsent transaction that spends
+    /// a note whose producer is not mined, and yield the owners of the note locks they held.
+    fn discard_void_builds(&mut self) -> Vec<MigrationLockOwner> {
+        let assignment = assign_notes(&self.preparation, &self.funding_notes());
+        let is_void = |t: &MigrationTransaction| match t.state {
+            MigrationTxState::AwaitingSignature
+            | MigrationTxState::Signed
+            | MigrationTxState::Proved => !self.deps_mined(&assignment.producers(t.id, t.kind)),
+            MigrationTxState::Planned
+            | MigrationTxState::Broadcast { .. }
+            | MigrationTxState::Mined { .. } => false,
+        };
+        let void: BTreeSet<MigrationTransferId> = self
+            .transactions
+            .iter()
+            .filter(|t| is_void(t))
+            .map(|t| t.id)
+            .collect();
+        self.transactions
+            .iter_mut()
+            .filter(|t| void.contains(&t.id))
+            .filter_map(MigrationTransaction::discard_build)
+            .collect()
     }
 
     /// Store an EXTERNALLY signed PCZT for transaction `id`, moving it from
@@ -1598,9 +1654,7 @@ impl MigrationState {
                 let mut latest = None;
                 for dep in &t.depends_on {
                     let mined = self
-                        .transactions
-                        .iter()
-                        .find(|p| p.id == *dep)
+                        .transaction(*dep)
                         .and_then(|p| p.state.mined_height())?;
                     latest = latest.max(Some(mined));
                 }
@@ -1658,9 +1712,7 @@ impl MigrationState {
                     _ => unreachable!("matched an actionable step"),
                 };
                 let dead = self.dead_set(targets);
-                self.transactions
-                    .iter()
-                    .find(|t| t.id == id)
+                self.transaction(id)
                     .and_then(|t| self.step_floor(t, targets, &dead))
                     .map(|(kind, height)| (height, kind))
             }
@@ -1870,7 +1922,7 @@ mod tests {
     use zcash_protocol::{testing::arb_txid, value::Zatoshis};
 
     use crate::denomination::DenominationPlan;
-    use crate::preparation::PreparationPlan;
+    use crate::preparation::{PrepInput, PrepTransaction, PreparationPlan};
     use alloc::vec;
 
     use crate::scheduling::WakeupParams;
@@ -3668,7 +3720,10 @@ mod tests {
             s.transactions[2].unsatisfiable_at(),
             Some(BlockHeight::from_u32(50))
         );
-        s.truncate_to_height(BlockHeight::from_u32(100));
+        assert_eq!(
+            s.truncate_to_height(BlockHeight::from_u32(100), BindingTime::Plan),
+            vec![]
+        );
         assert_eq!(
             s.transactions[2].unsatisfiable_at(),
             Some(BlockHeight::from_u32(50)),
@@ -3706,7 +3761,10 @@ mod tests {
         s.transactions[0].unsatisfiable = marked(100);
         s.recompute_status();
         assert_eq!(s.status, MigrationStatus::Complete);
-        s.truncate_to_height(BlockHeight::from_u32(100));
+        assert_eq!(
+            s.truncate_to_height(BlockHeight::from_u32(100), BindingTime::Plan),
+            vec![]
+        );
         // A mark at exactly the truncation height rests on surviving state: kept. A mined height
         // above it: demoted to Broadcast, txid preserved. Complete: reverted (chain-derived).
         assert_eq!(
@@ -3724,11 +3782,17 @@ mod tests {
         assert_eq!(s.status, MigrationStatus::InProgress);
         // Marks strictly above the height clear.
         s.transactions[0].unsatisfiable = marked(101);
-        s.truncate_to_height(BlockHeight::from_u32(100));
+        assert_eq!(
+            s.truncate_to_height(BlockHeight::from_u32(100), BindingTime::Plan),
+            vec![]
+        );
         assert_eq!(s.transactions[0].unsatisfiable_at(), None);
         // Policy-terminal statuses are never revived.
         s.status = MigrationStatus::Superseded;
-        s.truncate_to_height(BlockHeight::from_u32(5));
+        assert_eq!(
+            s.truncate_to_height(BlockHeight::from_u32(5), BindingTime::Plan),
+            vec![]
+        );
         assert_eq!(s.status, MigrationStatus::Superseded);
         let mut f = state_with(vec![tx(
             0,
@@ -3739,7 +3803,10 @@ mod tests {
             },
         )]);
         f.status = MigrationStatus::Failed;
-        f.truncate_to_height(BlockHeight::from_u32(50));
+        assert_eq!(
+            f.truncate_to_height(BlockHeight::from_u32(50), BindingTime::Plan),
+            vec![]
+        );
         assert!(matches!(
             f.transactions[0].state,
             MigrationTxState::Broadcast { .. }
@@ -3827,7 +3894,10 @@ mod tests {
 
         // Truncating below the marks clears them whole: the kind says why THAT observation stood,
         // and the observation is gone.
-        s.truncate_to_height(BlockHeight::from_u32(400));
+        assert_eq!(
+            s.truncate_to_height(BlockHeight::from_u32(400), BindingTime::Plan),
+            vec![]
+        );
         assert!(
             s.transactions.iter().all(|t| t.unsatisfiable.is_none()),
             "a cleared mark leaves nothing behind"
@@ -3908,7 +3978,10 @@ mod tests {
                 },
             )],
         );
-        s.truncate_to_height(BlockHeight::from_u32(400));
+        assert_eq!(
+            s.truncate_to_height(BlockHeight::from_u32(400), BindingTime::Plan),
+            vec![]
+        );
         assert_eq!(s.transactions[0].unsatisfiable_at(), None);
         s.record_satisfiability(
             DuenessTargets::at(TargetHeight::from(600)),
@@ -4069,6 +4142,30 @@ mod tests {
         assert_eq!(v[2].blocked_on, Some(Blocker::Expired));
     }
 
+    /// A preparation transaction that spends only wallet notes is signed at commit even when it
+    /// waits on an earlier layer, so rolling that layer back does not void it.
+    #[test]
+    fn truncation_keeps_a_signature_over_wallet_notes_only() {
+        let wallet_spend = |index| {
+            let input = PrepInput::Wallet {
+                index,
+                value: Zatoshis::ZERO,
+            };
+            PrepTransaction::from_parts(vec![input], vec![])
+        };
+        let mut waiting = tx(1, prep(1, 0), MigrationTxState::Signed);
+        waiting.depends_on = vec![MigrationTransferId(0)];
+        let exp_waiting = waiting.clone();
+        let mut s = state_with(vec![tx(0, prep(0, 0), mined(110)), waiting]);
+        s.preparation =
+            PreparationPlan::from_parts(vec![vec![wallet_spend(0)], vec![wallet_spend(1)]], vec![]);
+
+        let released = s.truncate_to_height(BlockHeight::from_u32(100), BindingTime::InputsMined);
+        assert_eq!(released, vec![]);
+        assert!(!s.deps_mined(&exp_waiting.depends_on));
+        assert_eq!(s.transactions[1], exp_waiting);
+    }
+
     /// A report names a chain tip, so truncation judges it exactly as it judges a mark: a report
     /// at the truncation height still refers to surviving state, one above it does not.
     #[test]
@@ -4080,7 +4177,10 @@ mod tests {
         s.report_broadcast_failure(MigrationTransferId(0), BlockHeight::from_u32(100));
         s.report_broadcast_failure(MigrationTransferId(1), BlockHeight::from_u32(101));
 
-        s.truncate_to_height(BlockHeight::from_u32(100));
+        assert_eq!(
+            s.truncate_to_height(BlockHeight::from_u32(100), BindingTime::Plan),
+            vec![]
+        );
         assert_eq!(
             s.transactions[0].broadcast_failure_at,
             Some(BlockHeight::from_u32(100)),

@@ -42,6 +42,7 @@ use zcash_pool_migration::engine::{
     BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
     MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
+use zcash_pool_migration::pools::binding::BindingTime;
 use zcash_pool_migration::preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan};
 use zcash_pool_migration::satisfiability::{
     InputObservation, ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableCause,
@@ -104,6 +105,8 @@ pub(crate) struct Tables {
     /// tree state. Like `source_notes`, queried but never created here: the anchor-validity
     /// judgment enumerates the checkpoints whose roots it must rule an installed anchor out of.
     pub source_tree_checkpoints: &'static str,
+    /// When the source pool fixes the nullifiers of the notes the migration mints.
+    pub nullifier_binding: BindingTime,
 }
 
 /// Resolve the SOURCE pool's note-commitment-tree root at the checkpoint `height`, as a concrete
@@ -837,8 +840,9 @@ pub(crate) fn active_anchor_bucket_intervals(
 
 /// Roll every stored migration in `t` back to `height`, as the wallet's own truncation does to the
 /// state it derives from the chain: marks resting on rolled-back chain state are cleared, mined
-/// transactions above `height` are demoted to broadcast, and a `Complete` status a demotion
-/// unsettles reverts (see [`MigrationState::truncate_to_height`], which defines all three).
+/// transactions above `height` are demoted to broadcast, a `Complete` status a demotion unsettles
+/// reverts, and signatures the rollback voids are discarded with their note locks (see
+/// [`MigrationState::truncate_to_height`], which defines all four).
 ///
 /// This is driven from the wallet's truncation rather than left to the consumer because the two
 /// must not be able to disagree: a migration whose marks and mined heights outlive the chain state
@@ -882,7 +886,8 @@ pub(crate) fn truncate_to_height(
     for (migration_id, account_id) in rows {
         let before = read_migration_row(tx, t, migration_id)?;
         let mut truncated = before.clone();
-        truncated.truncate_to_height(height);
+        let released = truncated.truncate_to_height(height, t.nullifier_binding);
+        release_lock_owners(tx, t, &released)?;
         if truncated != before {
             replace_migration_row(
                 tx,

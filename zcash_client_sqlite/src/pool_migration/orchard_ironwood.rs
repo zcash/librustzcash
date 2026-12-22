@@ -19,7 +19,7 @@ use zcash_pool_migration::engine::{
     MigrationState, MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
     PoolMigrationWrite,
 };
-use zcash_pool_migration::pools::crossing::OrchardToIronwood;
+use zcash_pool_migration::pools::{binding::BindingTime, crossing::OrchardToIronwood};
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
@@ -36,6 +36,7 @@ use {
         decrypt_transaction,
         wallet::{Note, Recipient},
     },
+    zcash_pool_migration::pools::{Spendable, orchard_family::Orchard},
     zcash_protocol::value::Zatoshis,
 };
 
@@ -66,7 +67,15 @@ static TABLES: Tables = Tables {
     source_note_spends: "orchard_received_note_spends",
     source_note_spends_note_fk: "orchard_received_note_id",
     source_tree_checkpoints: "orchard_tree_checkpoints",
+    nullifier_binding: BindingTime::Plan,
 };
+
+// `Spendable` exists only under the `orchard` feature, so `TABLES` repeats its value.
+#[cfg(feature = "orchard")]
+const _: () = assert!(matches!(
+    <Orchard as Spendable>::NULLIFIER_BINDING,
+    BindingTime::Plan
+));
 
 /// The Orchard note commitment tree anchor at the checkpoint `height`, as the anchor-validity
 /// judgment consumes it: `None` when the tree can produce no root there.
@@ -799,6 +808,7 @@ mod check_step_satisfiability {
         MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
         PoolMigrationWrite,
     };
+    use zcash_pool_migration::pools::binding::BindingTime;
     use zcash_pool_migration::preparation::PreparationPlan;
     use zcash_pool_migration::satisfiability::{
         ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableCause,
@@ -1435,7 +1445,10 @@ mod check_step_satisfiability {
 
         // A rewind below the mined height: load, truncate, replace.
         let mut truncated = loaded;
-        truncated.truncate_to_height(as_of_height - 1);
+        assert_eq!(
+            truncated.truncate_to_height(as_of_height - 1, BindingTime::Plan),
+            vec![]
+        );
         assert!(matches!(
             truncated.transactions()[0].state(),
             MigrationTxState::Broadcast { txid } if txid == TxId::from_bytes([9; 32])
@@ -2340,7 +2353,7 @@ mod truncation_follows_the_wallet {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, PoolMigrations, init_migration_tables};
+    use super::{Error, PoolMigrations, TABLES, Tables, init_migration_tables, store};
     use zcash_protocol::TxId;
     use zcash_protocol::zip315::TargetHeight;
 
@@ -2355,7 +2368,8 @@ mod tests {
             MigrationTransaction, MigrationTransferId, MigrationTxKind, MigrationTxState,
             PoolMigrationRead, PoolMigrationWrite,
         },
-        preparation::PreparationPlan,
+        pools::binding::BindingTime,
+        preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan},
         satisfiability::{
             DuenessTargets, ReorgSettleDepth, ReplanThreshold, StepSatisfiability,
             UnsatisfiableCause, UnsatisfiableKind,
@@ -2723,6 +2737,164 @@ mod tests {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+    }
+
+    /// [`TABLES`] as they would be for a source pool that, like Sapling, fixes the nullifier of a
+    /// minted note only once the note is mined.
+    static LATE_BOUND_TABLES: Tables = Tables {
+        nullifier_binding: BindingTime::InputsMined,
+        ..TABLES
+    };
+
+    /// The height at which the preparation of [`funded_transfer_migration`] is mined.
+    const PREPARATION_MINED_AT: BlockHeight = BlockHeight::from_u32(100);
+    /// The owner of the note lock that the transfer of [`funded_transfer_migration`] holds.
+    const TRANSFER_LOCK: [u8; 32] = [7; 32];
+    /// The owner of a note lock that does not belong to the migration.
+    const OTHER_LOCK: [u8; 32] = [9; 32];
+
+    /// A migration of one proved transfer, which spends the note that a mined preparation minted.
+    fn funded_transfer_migration() -> MigrationState {
+        const VALUE: u64 = 40_000;
+        let value = Zatoshis::const_from_u64(VALUE);
+        let base =
+            migration_with_transfer(MigrationStatus::InProgress, VALUE, MigrationTxState::Proved);
+        let transfer = &base.transactions()[0];
+        let preparation_id = MigrationTransferId::new(0);
+        let preparation_txid = TxId::from_bytes([0xC0; 32]);
+        let preparation = MigrationTransaction::from_parts(
+            preparation_id,
+            MigrationTxKind::Preparation { layer: 0, index: 0 },
+            Some(BuiltTransaction::from_parts(
+                vec![1],
+                preparation_txid,
+                vec![0],
+            )),
+            Vec::new(),
+            TargetHeight::from(5),
+            BlockHeight::from_u32(0),
+            None,
+            MigrationTxState::Mined {
+                txid: preparation_txid,
+                height: PREPARATION_MINED_AT,
+            },
+            None,
+            None,
+            Vec::new(),
+            None,
+            None,
+        )
+        .expect("the artifact matches the state");
+        let funded_transfer = MigrationTransaction::from_parts(
+            MigrationTransferId::new(1),
+            transfer.kind(),
+            transfer.built().cloned(),
+            vec![preparation_id],
+            transfer.scheduled_height(),
+            transfer.expiry_height(),
+            transfer.anchor_boundary(),
+            transfer.state(),
+            Some(MigrationLockOwner::from_bytes(TRANSFER_LOCK)),
+            None,
+            transfer.spend_nullifiers().to_vec(),
+            None,
+            None,
+        )
+        .expect("the artifact matches the state");
+        let minting = PrepTransaction::from_parts(
+            vec![PrepInput::Wallet { index: 0, value }],
+            vec![PrepOutput::Funding(value)],
+        );
+        MigrationState::from_parts(
+            base.status(),
+            base.denominations().clone(),
+            PreparationPlan::from_parts(vec![vec![minting]], Vec::new()),
+            vec![preparation, funded_transfer],
+            base.anchor_bucket_interval(),
+            ReplanThreshold::DEFAULT,
+        )
+    }
+
+    /// A database that stores [`funded_transfer_migration`] for the returned account, with one note
+    /// locked by its transfer and one locked by another owner.
+    fn funded_transfer_db() -> (Connection, AccountUuid) {
+        let mut conn = fresh_conn();
+        let account = insert_account(&conn);
+        lock_note(&conn, 1, TRANSFER_LOCK);
+        lock_note(&conn, 2, OTHER_LOCK);
+        PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
+            .expect("account exists")
+            .replace_migration(&funded_transfer_migration())
+            .expect("persists the migration");
+        (conn, account)
+    }
+
+    fn load_migration(conn: &mut Connection, account: AccountUuid) -> MigrationState {
+        PoolMigrations::for_account(NET, SystemClock, conn, account)
+            .expect("account exists")
+            .get_migration()
+            .expect("reads the migration")
+            .expect("the migration is present")
+    }
+
+    /// Rolling back the preparation that minted a proved transfer's note returns the transfer to
+    /// `Planned` and releases its note lock, and only its own.
+    #[test]
+    fn truncation_discards_a_void_proof_and_releases_its_lock() {
+        let (mut conn, account) = funded_transfer_db();
+        let height = PREPARATION_MINED_AT - 1;
+
+        let tx = conn.transaction().expect("opens a transaction");
+        store::truncate_to_height(&tx, &LATE_BOUND_TABLES, height).expect("truncates");
+        tx.commit().expect("commits");
+
+        let migration = load_migration(&mut conn, account);
+        let transfer = &migration.transactions()[1];
+        assert_eq!(transfer.state(), MigrationTxState::Planned);
+        assert_eq!(transfer.built(), None);
+        assert_eq!(transfer.lock_owner(), None);
+        assert_eq!(transfer.spend_nullifiers(), &Vec::<[u8; 32]>::new());
+        assert_eq!(locked_owners(&conn), vec![OTHER_LOCK]);
+    }
+
+    /// A source pool whose nullifiers are fixed by the plan keeps the proof and its note lock when
+    /// the preparation is rolled back.
+    #[test]
+    fn truncation_keeps_a_proof_whose_nullifiers_the_plan_fixes() {
+        let (mut conn, account) = funded_transfer_db();
+        let height = PREPARATION_MINED_AT - 1;
+        let exp_migration = funded_transfer_migration();
+
+        let tx = conn.transaction().expect("opens a transaction");
+        store::truncate_to_height(&tx, &TABLES, height).expect("truncates");
+        tx.commit().expect("commits");
+
+        let migration = load_migration(&mut conn, account);
+        let preparation = &migration.transactions()[0];
+        assert!(matches!(
+            preparation.state(),
+            MigrationTxState::Broadcast { .. }
+        ));
+        assert_eq!(migration.transactions()[1], exp_migration.transactions()[1]);
+        assert_eq!(locked_owners(&conn), vec![TRANSFER_LOCK, OTHER_LOCK]);
+    }
+
+    /// Truncation writes only through the caller's transaction: when that is rolled back, neither
+    /// the migration nor the note locks change.
+    #[test]
+    fn a_rolled_back_truncation_persists_nothing() {
+        let (mut conn, account) = funded_transfer_db();
+        let height = PREPARATION_MINED_AT - 1;
+        let exp_migration = funded_transfer_migration();
+
+        for tables in [&TABLES, &LATE_BOUND_TABLES] {
+            let tx = conn.transaction().expect("opens a transaction");
+            store::truncate_to_height(&tx, tables, height).expect("truncates");
+            tx.rollback().expect("rolls back");
+
+            assert_eq!(load_migration(&mut conn, account), exp_migration);
+            assert_eq!(locked_owners(&conn), vec![TRANSFER_LOCK, OTHER_LOCK]);
+        }
     }
 
     /// Cancel classifies every transaction off its lifecycle column, releases exactly the
@@ -3552,7 +3724,10 @@ mod tests {
         // Discharging the report writes the column back to NULL rather than leaving the stale
         // tip standing.
         let mut discharged = loaded;
-        discharged.truncate_to_height(BlockHeight::from_u32(1699));
+        assert_eq!(
+            discharged.truncate_to_height(BlockHeight::from_u32(1699), BindingTime::Plan),
+            vec![]
+        );
         store
             .replace_migration(&discharged)
             .expect("write succeeds");

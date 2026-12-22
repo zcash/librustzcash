@@ -991,7 +991,7 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
         let mut schedule_data: Vec<(MigrationTransferId, u32, Option<u32>)> =
             Vec::with_capacity(candidates.len());
         for id in &candidates {
-            let Some(tx) = state.transactions().iter().find(|t| t.id() == *id) else {
+            let Some(tx) = state.transaction(*id) else {
                 break 'plan AdvanceStep::Waiting;
             };
             schedule_data.push((
@@ -1069,7 +1069,7 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
         let mut deferred: Vec<MigrationTransferId> = Vec::new();
         let mut discoveries: Vec<(MigrationTransferId, StepSatisfiability)> = Vec::new();
         for (id, _, _) in &schedule_data {
-            let Some(tx) = state.transactions().iter().find(|t| t.id() == *id) else {
+            let Some(tx) = state.transaction(*id) else {
                 break 'plan AdvanceStep::Waiting;
             };
             let answer = store.check_step_satisfiability(tx, config.reorg_settle_depth())?;
