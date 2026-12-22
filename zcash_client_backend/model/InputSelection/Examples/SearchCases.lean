@@ -4,12 +4,14 @@ import InputSelection.Examples.Fixtures
 /-!
 # Examples for the function for a request
 
-The examples use the fixed context `requestSearch`: every value pool open, one payment of 40,000 in
-Ironwood, the dust action `reject` with the policy dust threshold 5,000, every value pool usable and
-permitted, the account able to receive change in every value pool, the policy `preferUnlocked`, the
-note selection `accumulate`, the layout context `nu8Layout`, the fixed fee 10,000, the default
-limits, and one change output in Ironwood for every attempt. It has the guarantees. Some examples
-change one of its values.
+The examples use the fixed context `requestSearch` of the module `Fixtures`: every value pool open,
+one payment of 40,000 in Ironwood, the dust action `reject` with the policy dust threshold 5,000,
+every value pool usable and permitted, the account able to receive change in every value pool, the
+policy `preferUnlocked`, the note selection `accumulate`, the layout context `nu8Layout`, the fixed
+fee 10,000, the default limits, and one change output in Ironwood for every attempt. It has the
+guarantees. Some examples change one of its values. The module `Fixtures` also holds the fixed
+contexts `errorSearch` and `stepSearch`, the attempts `payIronwood`, `generalSapling` and
+`generalSaplingBoth`, and the note lists `maxSaplingLists`.
 
 The note lists are written out: `unlockedLists` of the module `Fixtures` for unlocked notes alone,
 and `twoClassLists` for notes of both lock classes. `decide` evaluates the function for a request on
@@ -47,30 +49,11 @@ namespace InputSelection.Examples.SearchCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (ironwoodPayment rejectSettings allPools ironwoodOne orchardOne nu8Layout stylesFromNU6_3
-    partialContext_validEstimate defaultLimits zat note listWith unlockedLists notesOf
-    ironwoodAttempt zeroPaymentInSapling countsOf)
+  (ironwoodOne orchardOne stylesFromNU6_3 partialContext_validEstimate zat note listWith
+    unlockedLists notesOf ironwoodAttempt zeroPaymentInSapling countsOf requestSearch payIronwood
+    generalSapling generalSaplingBoth errorSearch stepSearch maxSaplingLists)
 
 /-! ## The fixed context, note lists and attempts -/
-
-/-- The fixed context with every value pool open, one payment of 40,000 in Ironwood, the settings
-`rejectSettings`, every value pool usable and permitted, the account able to receive change in every
-value pool, the policy `preferUnlocked`, the note selection `accumulate`, the layout context
-`nu8Layout`, the fixed fee 10,000, the default limits, and one change output in Ironwood for every
-attempt. -/
-def requestSearch : SearchContext :=
-  { closures := fun _ => .notClosed
-    payouts := ironwoodPayment
-    settings := rejectSettings
-    usable := allPools
-    canReceiveChange := allPools
-    permitted := allPools
-    policy := .preferUnlocked
-    noteSelection := .accumulate
-    layout := nu8Layout
-    feeRule := .fixed 10_000
-    limits := defaultLimits
-    changeModes := fun _ _ => [ironwoodOne] }
 
 /-- The fixed context `requestSearch` has the guarantees, by `decide`. -/
 theorem requestSearch_guarantees : requestSearch.Guarantees where
@@ -91,33 +74,15 @@ def twoClassLists (unlocked locked : Pool → List Note) : SearchLists :=
       | .unlocked => listWith (unlocked y)
       | .admittedLocked => listWith (locked y) }
 
-/-- The attempt of the kind `paymentPool` in Ironwood with the unlocked lock class alone. -/
-def payIronwood : Attempt :=
-  { sources := PoolSet.single .ironwood
-    locks := { preferred := .unlocked, both := false }
-    kind := .paymentPool }
-
 /-- The attempt of the kind `paymentPool` in Ironwood with both lock classes, the unlocked lock
 class first. -/
 def payIronwoodBoth : Attempt :=
   { payIronwood with locks := { preferred := .unlocked, both := true } }
 
-/-- The attempt of the kind `general` with the source value pool Sapling and the unlocked lock class
-alone. -/
-def generalSapling : Attempt :=
-  { sources := PoolSet.single .sapling
-    locks := { preferred := .unlocked, both := false }
-    kind := .general }
-
 /-- The attempt of the kind `general` with the source value pools Sapling and Ironwood and the
 unlocked lock class alone. -/
 def generalSaplingIronwood : Attempt :=
   { generalSapling with sources := PoolSet.ofBools true false true }
-
-/-- The attempt of the kind `general` with the source value pool Sapling and both lock classes, the
-unlocked lock class first. -/
-def generalSaplingBoth : Attempt :=
-  { generalSapling with locks := { preferred := .unlocked, both := true } }
 
 /-! ## The checks of a request and the test of the range -/
 
@@ -229,25 +194,6 @@ example :
 
 /-! ## An error before an attempt with a result -/
 
-/-- The fixed context `requestSearch` with one payment of the value zero in Ironwood, the dust
-action `allowDustChange`, the ZIP 317 rule with the marginal fee 1 and 2 grace actions, and
-`MAX_MONEY - 5` logical actions outside the shielded bundles. The number of logical actions outside
-the shielded bundles is not a realistic value: it places the mode fee at the boundary of the
-range. The change strategy lists one change
-output in Orchard for the attempt of the kind `general` in Sapling alone, and one change output in
-Ironwood for every other attempt. -/
-def errorSearch : SearchContext :=
-  { requestSearch with
-    payouts := { payments := fun | .ironwood => [0] | _ => [], transparentPayments := [],
-                 ephemeralOutput := none, zip233Amount := 0 }
-    settings := { rejectSettings with
-      dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
-    feeRule := .zip317 1 2
-    layout := { nu8Layout with transparentActions := MAX_MONEY - 5 }
-    changeModes := fun k U => match k with
-      | .general => if U = PoolSet.single .sapling then [orchardOne] else [ironwoodOne]
-      | .paymentPool => [ironwoodOne] }
-
 /-- The fixed context `errorSearch` has the guarantees, by `decide`. -/
 theorem errorSearch_guarantees : errorSearch.Guarantees where
   rules := fun k => by cases k <;> decide
@@ -335,19 +281,6 @@ example :
       errorSearch.FeeErrorCall swappedErrorLists generalSaplingBoth :=
   ⟨by decide, .evaluation (notes := notesOf [note 2 0] [] []) (m := orchardOne) (by decide)
     (by decide) (by decide) (by decide) (by decide)⟩
-
-/-- The fixed context `errorSearch` with one change output in Ironwood and then one in Orchard for
-the attempt of the kind `general` in Sapling alone, and one change output in Ironwood for every
-other attempt. -/
-def stepSearch : SearchContext :=
-  { errorSearch with
-    changeModes := fun k U => match k with
-      | .general => if U = PoolSet.single .sapling then [ironwoodOne, orchardOne] else [ironwoodOne]
-      | .paymentPool => [ironwoodOne] }
-
-/-- One unlocked Sapling note of `MAX_MONEY`. -/
-def maxSaplingLists : SearchLists :=
-  unlockedLists (notesOf [note MAX_MONEY 0] [] []) (notesOf [note MAX_MONEY 0] [] [])
 
 /-- A step of a search for a least count belongs to an attempt with two or more source value pools.
 In the attempt in Sapling alone, the candidate of the note passes with change in Ironwood: the mode

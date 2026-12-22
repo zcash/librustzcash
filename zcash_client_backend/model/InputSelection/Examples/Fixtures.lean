@@ -7,16 +7,17 @@ import InputSelection.Attempts
 /-!
 # Values that several example modules use
 
-The closure states under the consensus rules; payouts, settings of rule V1 and sets of
-value pools; change modes; candidates; contexts of the rules with the closure states from
-NU8; the styles of the bundles from NU5 until NU6.3 and from NU6.3, a partial size estimate
-after the formula of the wallet, its two properties, and a layout context with it; the default
-limits; amounts of type `Zatoshis`; inputs of `balanceInMode`; notes; a ZIP 317 rule with the
-marginal fee `MAX_MONEY / 3`; a fixed context of a search with the closure states from NU6.3, and
-an attempt with the source value pool Ironwood; note lists with an empty remainder, written-out note
-lists with unlocked notes alone, and the notes of each value pool. A change to one of these values
-changes the examples of every module that uses it. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module.
+The closure states under the consensus rules; payouts, settings of rule V1 and sets of value pools;
+change modes; candidates; contexts of the rules with the closure states from NU8; the styles of the
+bundles from NU5 until NU6.3 and from NU6.3, a partial size estimate after the formula of the
+wallet, its two properties, and a layout context with it; the default limits; amounts of type
+`Zatoshis`; inputs of `balanceInMode`; notes; a ZIP 317 rule with the marginal fee `MAX_MONEY / 3`;
+a fixed context of a search with the closure states from NU6.3, and an attempt with the source value
+pool Ironwood; note lists with an empty remainder, written-out note lists with unlocked notes alone,
+and the notes of each value pool; and three fixed contexts of the function for a request, three
+attempts of it and note lists with one Sapling note. A change to one of these values changes the
+examples of every module that uses it. The root module `InputSelection` and the model modules import
+no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.Fixtures
@@ -378,5 +379,75 @@ def notesOf (s o i : List Note) : Pool → List Note
   | .sapling => s
   | .orchard => o
   | .ironwood => i
+
+/-! ## Fixed contexts, attempts and note lists of the function for a request -/
+
+/-- The fixed context with every value pool open, one payment of 40,000 in Ironwood, the settings
+`rejectSettings`, every value pool usable and permitted, the account able to receive change in every
+value pool, the policy `preferUnlocked`, the note selection `accumulate`, the layout context
+`nu8Layout`, the fixed fee 10,000, the default limits, and one change output in Ironwood for every
+attempt. -/
+def requestSearch : SearchContext :=
+  { closures := fun _ => .notClosed
+    payouts := ironwoodPayment
+    settings := rejectSettings
+    usable := allPools
+    canReceiveChange := allPools
+    permitted := allPools
+    policy := .preferUnlocked
+    noteSelection := .accumulate
+    layout := nu8Layout
+    feeRule := .fixed 10_000
+    limits := defaultLimits
+    changeModes := fun _ _ => [ironwoodOne] }
+
+/-- The attempt of the kind `paymentPool` in Ironwood with the unlocked lock class alone. -/
+def payIronwood : Attempt :=
+  { sources := PoolSet.single .ironwood
+    locks := { preferred := .unlocked, both := false }
+    kind := .paymentPool }
+
+/-- The attempt of the kind `general` with the source value pool Sapling and the unlocked lock class
+alone. -/
+def generalSapling : Attempt :=
+  { sources := PoolSet.single .sapling
+    locks := { preferred := .unlocked, both := false }
+    kind := .general }
+
+/-- The attempt of the kind `general` with the source value pool Sapling and both lock classes, the
+unlocked lock class first. -/
+def generalSaplingBoth : Attempt :=
+  { generalSapling with locks := { preferred := .unlocked, both := true } }
+
+/-- The fixed context `requestSearch` with one payment of the value zero in Ironwood, the dust
+action `allowDustChange`, the ZIP 317 rule with the marginal fee 1 and 2 grace actions, and
+`MAX_MONEY - 5` logical actions outside the shielded bundles. The number of logical actions outside
+the shielded bundles is not a realistic value. The number is chosen so that the mode fee lies at the
+boundary of the range. The change strategy lists one change output in Orchard for the attempt of the
+kind `general` in Sapling alone, and one change output in Ironwood for every other attempt. -/
+def errorSearch : SearchContext :=
+  { requestSearch with
+    payouts := { payments := fun | .ironwood => [0] | _ => [], transparentPayments := [],
+                 ephemeralOutput := none, zip233Amount := 0 }
+    settings := { rejectSettings with
+      dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
+    feeRule := .zip317 1 2
+    layout := { nu8Layout with transparentActions := MAX_MONEY - 5 }
+    changeModes := fun k U => match k with
+      | .general => if U = PoolSet.single .sapling then [orchardOne] else [ironwoodOne]
+      | .paymentPool => [ironwoodOne] }
+
+/-- The fixed context `errorSearch` with one change output in Ironwood and then one in Orchard for
+the attempt of the kind `general` in Sapling alone, and one change output in Ironwood for every
+other attempt. -/
+def stepSearch : SearchContext :=
+  { errorSearch with
+    changeModes := fun k U => match k with
+      | .general => if U = PoolSet.single .sapling then [ironwoodOne, orchardOne] else [ironwoodOne]
+      | .paymentPool => [ironwoodOne] }
+
+/-- One unlocked Sapling note of `MAX_MONEY`. -/
+def maxSaplingLists : SearchLists :=
+  unlockedLists (notesOf [note MAX_MONEY 0] [] []) (notesOf [note MAX_MONEY 0] [] [])
 
 end InputSelection.Examples.Fixtures
