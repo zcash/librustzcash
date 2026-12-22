@@ -435,9 +435,7 @@ mod bech32_tests {
         vec::Vec,
     };
 
-    use bech32::{
-        Bech32, Bech32m, Checksum, Fe32, Fe32IterExt, Hrp, primitives::decode::CheckedHrpstring,
-    };
+    use bech32::{Bech32, Bech32m, Fe32, Fe32IterExt, Hrp, primitives::decode::CheckedHrpstring};
     use zcash_protocol::consensus::NetworkType;
 
     use super::ParseError;
@@ -446,6 +444,7 @@ mod bech32_tests {
         kind::unified::{
             self, Bech32mZip316, Encoding, Fvk, Ivk, Receiver, Revision, Ufvk, Uitem, Uivk,
         },
+        testing::{excess_padding, nonzero_padding},
     };
 
     const SAPLING: &str =
@@ -456,36 +455,6 @@ mod bech32_tests {
         let mut out = s.to_string();
         out[..1].make_ascii_uppercase();
         out
-    }
-
-    fn with_groups<Ck: Checksum>(encoded: &str, change: impl FnOnce(&mut Vec<Fe32>)) -> String {
-        let parsed = CheckedHrpstring::new::<Ck>(encoded).unwrap();
-        let mut groups = parsed
-            .data_part_ascii_no_checksum()
-            .iter()
-            .map(|&c| Fe32::from_char(c.into()).unwrap())
-            .collect::<Vec<_>>();
-        change(&mut groups);
-        groups
-            .into_iter()
-            .with_checksum::<Ck>(&parsed.hrp())
-            .chars()
-            .collect()
-    }
-
-    fn nonzero_padding<Ck: Checksum>(encoded: &str) -> String {
-        with_groups::<Ck>(encoded, |groups| {
-            assert_ne!(groups.len() * 5 % 8, 0);
-            let last = groups.last_mut().unwrap();
-            *last = Fe32::try_from(last.to_u8() | 1).unwrap();
-        })
-    }
-
-    fn excess_padding<Ck: Checksum>(encoded: &str) -> String {
-        with_groups::<Ck>(encoded, |groups| {
-            groups.push(Fe32::Q);
-            assert!(groups.len() * 5 % 8 > 4);
-        })
     }
 
     fn unified_strings() -> Vec<(&'static str, String)> {

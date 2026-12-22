@@ -409,14 +409,79 @@ impl ZcashAddress {
     }
 }
 
-#[cfg(feature = "test-dependencies")]
+#[cfg(any(test, feature = "test-dependencies"))]
 pub mod testing {
+    use alloc::{string::String, vec::Vec};
     use core::convert::TryInto;
 
+    use bech32::{Bech32, Checksum, Fe32, Fe32IterExt, primitives::decode::CheckedHrpstring};
     use proptest::{array::uniform20, collection::vec, prelude::any, prop_compose, prop_oneof};
 
     use crate::{AddressKind, ZcashAddress, unified::address::testing::arb_unified_address};
     use zcash_protocol::consensus::NetworkType;
+
+    /// Applies `change` to the 5-bit groups of the data part of `encoded`, and encodes the
+    /// result with a valid checksum.
+    fn with_groups<Ck>(encoded: &str, change: impl FnOnce(&mut Vec<Fe32>)) -> String
+    where
+        Ck: Checksum,
+    {
+        let parsed = CheckedHrpstring::new::<Ck>(encoded).unwrap();
+        let mut groups = parsed
+            .data_part_ascii_no_checksum()
+            .iter()
+            .map(|&c| Fe32::from_char(c.into()).unwrap())
+            .collect::<Vec<_>>();
+        change(&mut groups);
+        groups
+            .into_iter()
+            .with_checksum::<Ck>(&parsed.hrp())
+            .chars()
+            .collect()
+    }
+
+    /// Returns `encoded` with a nonzero padding bit and a valid checksum.
+    pub(crate) fn nonzero_padding<Ck>(encoded: &str) -> String
+    where
+        Ck: Checksum,
+    {
+        with_groups::<Ck>(encoded, |groups| {
+            assert_ne!(groups.len() * 5 % 8, 0);
+            let last = groups.last_mut().unwrap();
+            *last = Fe32::try_from(last.to_u8() | 1).unwrap();
+        })
+    }
+
+    /// Returns `encoded` with more than 4 padding bits and a valid checksum.
+    pub(crate) fn excess_padding<Ck>(encoded: &str) -> String
+    where
+        Ck: Checksum,
+    {
+        with_groups::<Ck>(encoded, |groups| {
+            groups.push(Fe32::Q);
+            assert!(groups.len() * 5 % 8 > 4);
+        })
+    }
+
+    /// Returns the Bech32 string `encoded` with a nonzero padding bit and a valid checksum.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `encoded` is not a valid Bech32 string, or if its data part has no padding.
+    pub fn bech32_with_nonzero_padding(encoded: &str) -> String {
+        nonzero_padding::<Bech32>(encoded)
+    }
+
+    /// Returns the Bech32 string `encoded` with one more 5-bit group, so that it has more than 4
+    /// padding bits, and a valid checksum.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `encoded` is not a valid Bech32 string, or if one more group does not give more
+    /// than 4 padding bits.
+    pub fn bech32_with_excess_padding(encoded: &str) -> String {
+        excess_padding::<Bech32>(encoded)
+    }
 
     prop_compose! {
         fn arb_sprout_addr_kind()(

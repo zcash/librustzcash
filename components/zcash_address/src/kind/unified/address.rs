@@ -556,7 +556,7 @@ mod tests {
     use crate::unified::Revision;
     use assert_matches::assert_matches;
     use zcash_encoding::MAX_COMPACT_SIZE;
-    use zcash_protocol::consensus::NetworkType;
+    use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
 
     use crate::{
         kind::unified::{Container, Encoding, MetadataItem, Uitem, private::SealedContainer},
@@ -565,7 +565,7 @@ mod tests {
         },
     };
 
-    use proptest::{prelude::*, sample::select};
+    use proptest::prelude::*;
 
     use super::{Address, AddressHrp, ParseError, Receiver};
     use crate::unified::{Bech32mZip316, DataTypecode, MetadataTypecode, Typecode};
@@ -573,7 +573,7 @@ mod tests {
     proptest! {
         #[test]
         fn ua_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             ua in arb_unified_address(),
         ) {
             let encoded = ua.encode(&network);
@@ -586,7 +586,7 @@ mod tests {
 
         #[test]
         fn r2_shielded_ua_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             ua in arb_r2_shielded_address(),
         ) {
             let encoded = ua.encode(&network);
@@ -599,7 +599,7 @@ mod tests {
 
         #[test]
         fn r2_transparent_including_ua_roundtrip(
-            network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+            network in arb_network_type(),
             ua in arb_r2_transparent_including_address(),
         ) {
             let encoded = ua.encode(&network);
@@ -1473,8 +1473,11 @@ mod tests {
 
     mod pq_p2sh {
         use assert_matches::assert_matches;
-        use proptest::{prelude::*, sample::select};
-        use zcash_protocol::{PoolType, consensus::NetworkType};
+        use proptest::prelude::*;
+        use zcash_protocol::{
+            PoolType,
+            consensus::{NetworkType, testing::arb_network_type},
+        };
 
         use super::super::{Address, AddressHrp, ParseError, Receiver};
         use crate::{
@@ -1538,7 +1541,7 @@ mod tests {
         proptest! {
             #[test]
             fn r2_pq_p2sh_ua_roundtrip(
-                network in select(vec![NetworkType::Main, NetworkType::Test, NetworkType::Regtest]),
+                network in arb_network_type(),
                 ua in arb_r2_pq_p2sh_address(),
             ) {
                 let encoded = ua.encode(&network);

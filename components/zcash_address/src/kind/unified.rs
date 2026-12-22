@@ -1578,6 +1578,7 @@ mod tests {
     use core::fmt::Debug;
 
     use assert_matches::assert_matches;
+    use proptest::prelude::*;
     use zcash_protocol::consensus::NetworkType;
 
     use super::{
@@ -1585,6 +1586,32 @@ mod tests {
         MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, ParseError, Receiver,
         Revision, SealedItem, Typecode, Ufvk, Uitem, Uivk,
     };
+
+    /// Generates the metadata items of a viewing key, in which a birthday height, if present together with an
+    /// expiry height, is not greater than that expiry height.
+    pub(super) fn arb_metadata_items<T>() -> impl Strategy<Value = Vec<Uitem<T>>>
+    where
+        T: Debug,
+    {
+        (
+            prop::option::of(any::<u32>()),
+            prop::option::of(any::<u32>()),
+            prop::option::of(any::<u64>()),
+        )
+            .prop_map(|(birthday, expiry, time)| {
+                let (birthday, expiry) = match (birthday, expiry) {
+                    (Some(b), Some(e)) => (Some(b.min(e)), Some(b.max(e))),
+                    other => other,
+                };
+                birthday
+                    .map(MetadataItem::BirthdayHeight)
+                    .into_iter()
+                    .chain(expiry.map(MetadataItem::ExpiryHeight))
+                    .chain(time.map(MetadataItem::ExpiryTime))
+                    .map(Uitem::Metadata)
+                    .collect()
+            })
+    }
 
     fn check_shielded_alias<C: Encoding + Debug + PartialEq>(
         canonical: C::Item,
