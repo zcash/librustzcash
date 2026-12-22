@@ -42,6 +42,8 @@ The module holds these theorems:
   of the result and of the notes of the remainder
   (`SpendableNotes.length_answer_add_count_mostValuableQuery`,
   `SpendableNotes.valueSum_answer_add_valueSum_remainderNotes_mostValuableQuery`);
+* an eligible note and a dust note of one value pool have different positions
+  (`SpendableNotes.position_ne_of_mem_eligible_of_mem_dust`);
 * the eligible notes of a lock class have distinct positions and are worth more than the floor
   (`SpendableNotes.distinctPositions_eligible`, `SpendableNotes.floor_lt_value_of_mem_eligible`),
   also the eligible notes of the two lock classes together
@@ -134,6 +136,22 @@ theorem not_mem_eligible_dust_of_value_eq_zero (s : SpendableNotes) (c : LockCla
     note ∉ s.eligible c floor ∧ note ∉ s.dust c floor := by
   rw [mem_eligible_iff, mem_dust_iff]
   omega
+
+/-- An eligible note and a dust note of the spendable notes of one value pool have different
+positions. Let `e` be an eligible note of the lock class `c` and `d` a dust note of the lock class
+`c'`, over the same floor. Then `e.position ≠ d.position`. -/
+theorem position_ne_of_mem_eligible_of_mem_dust {s : SpendableNotes} {c c' : LockClass}
+    {floor : Nat} {e d : Note} (he : e ∈ s.eligible c floor) (hd : d ∈ s.dust c' floor) :
+    e.position ≠ d.position := by
+  intro hpos
+  obtain ⟨he', hlt⟩ := (s.mem_eligible_iff c floor e).mp he
+  obtain ⟨hd', _, hle⟩ := (s.mem_dust_iff c' floor d).mp hd
+  by_cases hcc : c = c'
+  · rw [hcc] at he'
+    have hed := (s.distinctPositions_notes c').eq_of_position_eq he' hd' hpos
+    rw [hed] at hlt
+    omega
+  · exact position_ne_of_mem_of_ne hcc he' hd' hpos
 
 /-- No two eligible notes of a lock class have the same position. -/
 theorem distinctPositions_eligible (s : SpendableNotes) (c : LockClass) (floor : Nat) :

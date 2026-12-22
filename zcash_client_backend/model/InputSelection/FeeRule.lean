@@ -181,6 +181,23 @@ theorem fee_le_fee {n n' : Nat} (h : n ≤ n') (rule : FeeRule) : rule.fee n ≤
     exact Nat.mul_le_mul_left marginalFee hmax
   | fixed f => exact Nat.le_refl f
 
+/-- The ZIP 317 fee with a positive marginal fee stays the same exactly when the logical actions
+stay the same or stay within the grace actions. Let `0 < marginalFee` and `n ≤ n'`. Then the fee
+for `n'` logical actions equals the fee for `n` logical actions exactly when `n' = n` or `n'` is at
+most the grace actions. -/
+theorem fee_zip317_eq_iff {marginalFee n n' : Nat} (hpos : 0 < marginalFee) (hle : n ≤ n')
+    (graceActions : Nat) :
+    (zip317 marginalFee graceActions).fee n' = (zip317 marginalFee graceActions).fee n ↔
+      n' = n ∨ n' ≤ graceActions := by
+  rw [fee_zip317, fee_zip317]
+  constructor
+  · intro h
+    have hmax : max graceActions n' = max graceActions n := Nat.eq_of_mul_eq_mul_left hpos h
+    omega
+  · intro h
+    have hmax : max graceActions n' = max graceActions n := by omega
+    rw [hmax]
+
 /-! ### More logical actions cost at most the floor each -/
 
 /-- With `k` more logical actions, the fee is at most the fee before plus `k` times the

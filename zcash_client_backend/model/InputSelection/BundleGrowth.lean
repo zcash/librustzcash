@@ -11,8 +11,12 @@ first spend adds to a bundle without spends and real outputs
 
 ## One more spend
 
-One more spend in a non-empty bundle adds at most one logical action. The first spend of
-an empty bundle adds `BundleLayout.firstSpendActions` logical actions. For the default padding
+One more spend in a non-empty bundle adds at most one logical action. It adds exactly one in an
+action bundle in which a spend and an output can share an action when the spends equal the actions
+with padding, in an action bundle with separate actions when the spends plus the real outputs equal
+the actions with padding, and in a bundle with separate spends and outputs when the spends are at
+least the outputs with padding. The first spend of an empty bundle adds
+`BundleLayout.firstSpendActions` logical actions. For the default padding
 this number is at most `defaultPaddingMinimum`.
 -/
 
@@ -116,6 +120,84 @@ theorem logicalActions_ofCounts_succ_le (style : BundleStyle) (closure : Closure
   | separateActions =>
     rw [ofCounts_separateActions _ _ hne, ofCounts_separateActions _ _ hne']
     simp only [ofActions]
+    omega
+
+/-- One more spend in a non-empty bundle adds no logical action or exactly one. For every style,
+closure state and padding, if `0 < s + o`, then the logical actions with `s + 1` spends and `o` real
+outputs are the logical actions with `s` spends, or those plus 1. -/
+theorem logicalActions_ofCounts_succ_eq_or (style : BundleStyle) (closure : Closure)
+    (padding : BundlePadding) {s o : Nat} (hne : 0 < s + o) :
+    (ofCounts style closure padding (s + 1) o).logicalActions =
+        (ofCounts style closure padding s o).logicalActions ∨
+      (ofCounts style closure padding (s + 1) o).logicalActions =
+        (ofCounts style closure padding s o).logicalActions + 1 := by
+  have hle := (numbersLe_ofCounts style closure padding (Nat.le_add_right s 1) (Nat.le_refl o)
+    ).logicalActions_le
+  have hsucc := logicalActions_ofCounts_succ_le style closure padding hne
+  omega
+
+/-- One more spend in a non-empty action bundle in which a spend and an output can share an action
+adds a logical action exactly when the spends of the bundle equal its actions with padding. With
+`s` spends, `o` real outputs and `0 < s + o`, the logical actions with `s + 1` spends are the
+logical actions with `s` spends plus 1 exactly when `s` equals the logical actions with `s`
+spends. -/
+theorem logicalActions_succ_sharedActions_iff (closure : Closure) (padding : BundlePadding)
+    {s o : Nat} (hne : 0 < s + o) :
+    (ofCounts .sharedActions closure padding (s + 1) o).logicalActions =
+        (ofCounts .sharedActions closure padding s o).logicalActions + 1 ↔
+      s = (ofCounts .sharedActions closure padding s o).logicalActions := by
+  rw [ofCounts_sharedActions _ _ (by omega), ofCounts_sharedActions _ _ hne]
+  simp only [ofActions]
+  omega
+
+/-- One more spend in a non-empty action bundle in which a spend and a real output never share an
+action adds a logical action exactly when the spends plus the real outputs of the bundle equal its
+actions with padding. With `s` spends, `o` real outputs and `0 < s + o`, the logical actions with
+`s + 1` spends are the logical actions with `s` spends plus 1 exactly when `s + o` equals the
+logical actions with `s` spends. -/
+theorem logicalActions_succ_separateActions_iff (closure : Closure) (padding : BundlePadding)
+    {s o : Nat} (hne : 0 < s + o) :
+    (ofCounts .separateActions closure padding (s + 1) o).logicalActions =
+        (ofCounts .separateActions closure padding s o).logicalActions + 1 ↔
+      s + o = (ofCounts .separateActions closure padding s o).logicalActions := by
+  rw [ofCounts_separateActions _ _ (by omega), ofCounts_separateActions _ _ hne]
+  simp only [ofActions]
+  omega
+
+/-- One more spend in a non-empty bundle with separate spends and outputs adds a logical action
+exactly when the spends of the bundle are at least its real outputs plus its dummy outputs. With `s`
+spends, `o` real outputs and `0 < s + o`, the logical actions with `s + 1` spends are the logical
+actions with `s` spends plus 1 exactly when the real outputs plus the dummy outputs of the bundle
+with `s` spends are at most `s`. -/
+theorem logicalActions_succ_spendsAndOutputs_iff (closure : Closure) (padding : BundlePadding)
+    {s o : Nat} (hne : 0 < s + o) :
+    (ofCounts .spendsAndOutputs closure padding (s + 1) o).logicalActions =
+        (ofCounts .spendsAndOutputs closure padding s o).logicalActions + 1 ↔
+      (ofCounts .spendsAndOutputs closure padding s o).realOutputs +
+          (ofCounts .spendsAndOutputs closure padding s o).dummyOutputs ≤ s := by
+  by_cases hc : closure = .secondStage
+  · subst hc
+    rw [ofCounts_spendsAndOutputs_secondStage, ofCounts_spendsAndOutputs_secondStage]
+    dsimp only
+    omega
+  · rw [ofCounts_spendsAndOutputs hne hc, ofCounts_spendsAndOutputs (by omega) hc]
+    dsimp only
+    omega
+
+/-- One more spend in a non-empty bundle with separate spends and outputs adds exactly one to the
+ZIP 218 number. With `s` spends, `o` real outputs and `0 < s + o`, the ZIP 218 number with `s + 1`
+spends is the ZIP 218 number with `s` spends plus 1. -/
+theorem zip218Count_succ_spendsAndOutputs (closure : Closure) (padding : BundlePadding)
+    {s o : Nat} (hne : 0 < s + o) :
+    (ofCounts .spendsAndOutputs closure padding (s + 1) o).zip218Count =
+      (ofCounts .spendsAndOutputs closure padding s o).zip218Count + 1 := by
+  by_cases hc : closure = .secondStage
+  · subst hc
+    rw [ofCounts_spendsAndOutputs_secondStage, ofCounts_spendsAndOutputs_secondStage]
+    dsimp only
+    omega
+  · rw [ofCounts_spendsAndOutputs hne hc, ofCounts_spendsAndOutputs (by omega) hc]
+    dsimp only
     omega
 
 /-- One more spend in a non-empty bundle adds at most one to the ZIP 218 number. For every

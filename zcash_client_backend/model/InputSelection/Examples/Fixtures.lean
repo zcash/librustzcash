@@ -18,9 +18,11 @@ and the notes of each value pool; three fixed contexts of the function for a req
 of it and note lists with one Sapling note; and change outputs and change modes with two or more
 change outputs (`splitOutputs`, `splitOf`), with a full request whose unswept proposal has a split
 in Orchard (`closedSourcesSearch`, `seventyThirtyLists`, `saplingOrchardAttempt`,
-`orchardSplitEleven`). A change to one of these values changes the examples of every module that
-uses it. The root module `InputSelection` and the model modules import no example module.
-`lake build` checks every example module.
+`orchardSplitEleven`); and a fixed context of the function for a request with the ZIP 317 rule,
+whose change strategy lists change in Sapling for every set of source value pools with Sapling
+(`paySearch`). A change to one of these values changes the examples of every module that uses it.
+The root module `InputSelection` and the model modules import no example module. `lake build` checks
+every example module.
 -/
 
 namespace InputSelection.Examples.Fixtures
@@ -511,5 +513,22 @@ def saplingOrchardAttempt : Attempt :=
 
 /-- Two change outputs in Orchard with the least values 11,000 and 11,000. -/
 def orchardSplitEleven : ChangeMode := splitOf .orchard [11_000, 11_000]
+
+/-! ## A payment for the free inputs -/
+
+/-- The fixed context `requestSearch` with the ZIP 317 rule with the marginal fee 1,000 and 2 grace
+actions, and a change strategy that lists one change output in Sapling for every set of source value
+pools with Sapling, and one change output in Ironwood for every other set. -/
+def paySearch : SearchContext :=
+  { requestSearch with
+    feeRule := .zip317 1_000 2
+    changeModes := fun _ U => if U .sapling then [saplingOne] else [ironwoodOne] }
+
+/-- The fixed context `paySearch` has the guarantees, by `decide`. -/
+theorem paySearch_guarantees : paySearch.Guarantees where
+  rules := fun k => by cases k <;> decide
+  oneOutput := fun k => by cases k <;> decide
+  paymentPoolChange := by decide
+  paymentPoolFallback := by decide
 
 end InputSelection.Examples.Fixtures

@@ -282,6 +282,16 @@ theorem outputValueIn_of_ne {po : Payouts} {dest : ChangeDestination} {change : 
     po.outputValueIn dest change x = po.paymentValue x := by
   simp [outputValueIn, h]
 
+/-- With more change, the value of the outputs in a value pool. For the change destination
+`dest`, the value of the outputs in `x` with the change `change + d` is the value with the
+change `change`, plus `d` when the change goes to `x`. -/
+theorem outputValueIn_add_change (po : Payouts) (dest : ChangeDestination)
+    (change d : Nat) (x : Pool) :
+    po.outputValueIn dest (change + d) x =
+      po.outputValueIn dest change x + if changePool dest = some x then d else 0 := by
+  unfold Payouts.outputValueIn
+  split <;> omega
+
 /-- When the change goes to `x`, the number of outputs in `x` is
 `po.paymentCount x + changeCount dest`. -/
 theorem outputCountIn_self {po : Payouts} {dest : ChangeDestination} {x : Pool}

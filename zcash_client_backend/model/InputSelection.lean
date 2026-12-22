@@ -93,3 +93,11 @@ import InputSelection.ListWithSplits
 import InputSelection.ChangeChoice
 import InputSelection.UnsweptProposal
 import InputSelection.ProposalSound
+import InputSelection.DownwardSearch
+import InputSelection.DustNotes
+import InputSelection.FurtherTests
+import InputSelection.FurtherSound
+import InputSelection.FreeInputStep
+import InputSelection.FreeInputs
+import InputSelection.FreeInputSound
+import InputSelection.FreeInputValue

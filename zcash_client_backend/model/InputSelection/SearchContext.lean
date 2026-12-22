@@ -20,7 +20,8 @@ The module holds these theorems:
   of rule V1, usable value pools, value pools in which the account can receive change, and change
   modes for the kind of the attempt (`SearchContext.ruleContext_closures` and the lemmas after
   it), and it has the mode fee under the fee rule of the fixed context
-  (`SearchContext.ruleContext_hasModeFee`);
+  (`SearchContext.ruleContext_hasModeFee`); the mode fee does not depend on the kind of the attempt
+  (`SearchContext.modeFeeUnder_ruleContext`);
 * the parameters of the call hold the floor of the fee rule (`SearchContext.params_floor`), the
   cap of each value pool for the closure states of every rule context of the search
   (`SearchContext.params_cap`), the value pools with queries and the policy for locked notes of
@@ -168,6 +169,14 @@ the layout context of the fixed context. -/
 theorem ruleContext_hasModeFee (sc : SearchContext) (k : AttemptKind) :
     (sc.ruleContext k).HasModeFee sc.layout sc.feeRule :=
   RuleContext.withModeFee_hasModeFee _ _ _
+
+/-- The mode fee does not depend on the kind of the attempt: the rule contexts of the kinds `k` and
+`k'` give the same mode fee under the fee rule of the fixed context, for every change mode and all
+spend counts. -/
+theorem modeFeeUnder_ruleContext (sc : SearchContext) (k k' : AttemptKind) :
+    sc.layout.modeFeeUnder sc.feeRule (sc.ruleContext k) =
+      sc.layout.modeFeeUnder sc.feeRule (sc.ruleContext k') :=
+  rfl
 
 /-! ## The fixed context with another dust action -/
 

@@ -12,7 +12,8 @@ values that the wallet guarantees before it applies the rules (`RuleContext.Guar
 do not depend on the dust action (`RuleContext.Guarantees.withDustAction`).
 For a change mode, the module also holds the sums, the ranges and the number of the values
 of a result of rule V1, the conditions under which the fee of a result exceeds the fee argument
-(`ChangeMode.applyRuleV1_fee_lt_feePaid_iff`, `ChangeMode.applyRuleV1_feePaid_sub_fee_le`), and
+(`ChangeMode.applyRuleV1_fee_lt_feePaid_iff`, `ChangeMode.applyRuleV1_feePaid_sub_fee_le`), the
+fee of such a result (`ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt`), and
 the change threshold as an amount of type `Zatoshis`.
 
 A candidate is a set of notes that the wallet evaluates during input selection. The model
@@ -138,6 +139,16 @@ input totals of `c` plus `v`. -/
 theorem AddsNote.sumPools_totals {c c' : Candidate} {x : Pool} {v : Nat}
     (h : c.AddsNote c' x v) : sumPools c'.totals = sumPools c.totals + v :=
   sumPools_eq_add_of_eq_add h.total_self h.total_of_ne
+
+/-- The change with one more note and the same fee. Let `c'` be `c` with one more note worth
+`d` in the value pool `p`. Let the input totals of `c` sum to `po.total + fee + change`, and
+those of `c'` to `po.total + fee + change'`. Then `change' = change + d`. -/
+theorem change_eq_of_addsNote {po : Payouts} {c c' : Candidate} {p : Pool}
+    {d fee change change' : Nat} (hadd : c.AddsNote c' p d)
+    (hbal : sumPools c.totals = po.total + fee + change)
+    (hbal' : sumPools c'.totals = po.total + fee + change') : change' = change + d := by
+  have hsum := hadd.sumPools_totals
+  omega
 
 /-- If `c.AddsNote c' x v` and `x` is a source value pool of `c` (`0 < c.counts x`), then
 `c'` and `c` have the same source value pools. -/
@@ -376,6 +387,22 @@ theorem applyRuleV1_fee_lt_feePaid_iff {settings : ChangeSettings} {m : ChangeMo
         surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee) := by
   cases m with
   | shielded _ outputs => exact ruleV1_fee_lt_feePaid_iff hres
+
+/-- When the transaction pays more than `fee`, it pays `fee + surplus`, for a result of
+`m.applyRuleV1 settings fee surplus`: the change output is worth 0. -/
+theorem applyRuleV1_feePaid_eq_of_fee_lt {settings : ChangeSettings} {m : ChangeMode}
+    {fee surplus : Nat} {res : RuleV1Result}
+    (hres : m.applyRuleV1 settings fee surplus = some res) (hlt : fee < res.feePaid) :
+    res.feePaid = fee + surplus := by
+  cases m with
+  | shielded _ outputs =>
+    rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, _, _, hr⟩ | ⟨_, _, _, hr⟩
+    · subst hr
+      exact absurd hlt (Nat.lt_irrefl fee)
+    · subst hr
+      rfl
+    · subst hr
+      exact absurd hlt (Nat.lt_irrefl fee)
 
 /-- The excess of the fee that a result of `m.applyRuleV1 settings fee surplus` holds over `fee` is
 at most `settings.maxSurplusToFee`. -/

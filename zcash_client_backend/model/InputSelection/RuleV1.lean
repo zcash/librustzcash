@@ -387,6 +387,19 @@ theorem ruleV1_split_of_le (settings : ChangeSettings) {s : Split} (fee : Nat)
           feePaid := fee } := by
   simp only [ruleV1, hle, ↓reduceIte]
 
+/-- A split `s`. A result of rule V1 has `s.leastValues.sum ≤ surplus`, and the values
+`settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)`. -/
+theorem ruleV1_split_changeValues {settings : ChangeSettings} {s : Split} {fee surplus : Nat}
+    {res : RuleV1Result} (hres : ruleV1 settings (.split s) fee surplus = some res) :
+    s.leastValues.sum ≤ surplus ∧
+      res.changeValues =
+        settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum) := by
+  rcases ruleV1_cases hres with ⟨hout, _⟩ | ⟨hout, _⟩ | ⟨s', hout, hle, hr⟩
+  · nomatch hout
+  · nomatch hout
+  · rw [ChangeOutputs.split.inj hout, hr]
+    exact ⟨hle, rfl⟩
+
 /-- A split `s`. Each value of a result of rule V1 is at least the least value at the
 same position: `PointwiseLe s.leastValues res.changeValues` holds. -/
 theorem ruleV1_split_pointwiseLe {settings : ChangeSettings} {s : Split}

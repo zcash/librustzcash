@@ -1,0 +1,351 @@
+import InputSelection.DustNotes
+import InputSelection.ListWithSplits
+
+/-!
+# Proposals and the tests of a candidate with further notes
+
+After the search has a result, the wallet chooses the change mode of the unswept proposal. It can
+then add further notes to the candidate of the result: free inputs (module `FreeInputStep`), or the
+notes of a sweep. This module defines what both use: proposals, and the tests that the wallet
+applies to a candidate with further notes.
+
+* a proposal (`Proposal`), and the proposal of the notes of a candidate with further notes
+  (`Proposal.withNotes`), whose attempt is the attempt of a proposal with further notes
+  (`Attempt.withSources`): the source value pools of the candidate, the lock classes of the result,
+  and the kind `general` when the source value pools grow;
+* the notes of each value pool with further notes in one value pool (`Note.appendIn`), and a
+  proposal whose notes are the notes of the result followed, in each value pool, by the first notes
+  of a given list (`Proposal.ExtendsNotes`);
+* the lists of change modes for every kind and set of source value pools
+  (`SearchContext.modesFor`), with the hypothesis that each is a list with splits
+  (`SearchContext.SplitsFor`);
+* the tests of a candidate with further notes (`SearchContext.PassesFurtherTests`): the list of
+  change modes for the attempt of the proposal has the change mode
+  (`SearchContext.ListsForSources`), the limit test, and the call of the balance function, which
+  returns a balance. Before the call, the wallet also tests the range (`Candidate.InRange`). The
+  function `SearchContext.furtherBalance?` returns the balance of a candidate that passes the tests
+  (`BalanceCall.balance?`). A candidate that fails a test is no error: the wallet goes on;
+* a proposal that passes the tests (`SearchContext.TestedProposal`).
+
+The module holds these theorems:
+
+* the attempt with the source value pools of the result is the attempt of the result
+  (`Attempt.withSources_self`);
+* the list of the unswept proposal is `SearchContext.modesFor` for the attempt of the result
+  (`SearchContext.getD_map_eq_modesFor`), and under the guarantees every list of
+  `SearchContext.modesFor` is a list with splits (`SearchContext.listWithSplits_modesFor`);
+* a candidate that passes the tests passes the test of the range
+  (`SearchContext.PassesFurtherTests.inRange`), and passes the tests with a balance exactly when
+  `SearchContext.furtherBalance?` returns that balance
+  (`SearchContext.furtherBalance?_eq_some_iff`).
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+/-! ## The attempt of a proposal with further notes -/
+
+namespace Attempt
+
+/-- The attempt of a proposal with further notes. The argument `a` is the attempt of the result,
+and `U` is the set of the source value pools of the proposal. The result has the source value
+pools `U` and the lock classes of `a`. Its kind is the kind of `a` when `U = a.sources`, and
+`general` otherwise. -/
+def withSources (a : Attempt) (U : PoolSet) : Attempt :=
+  { sources := U, locks := a.locks, kind := if U = a.sources then a.kind else .general }
+
+/-- The attempt with the source value pools of `a` is `a`. -/
+theorem withSources_self (a : Attempt) : a.withSources a.sources = a := by
+  apply Attempt.ext
+  · rfl
+  · rfl
+  · exact ite_eq_left rfl
+
+/-- The attempt with a set of source value pools other than that of `a` has the kind `general`. -/
+theorem kind_withSources_of_ne {a : Attempt} {U : PoolSet} (h : U ≠ a.sources) :
+    (a.withSources U).kind = .general :=
+  ite_eq_right h
+
+/-- The attempt with the source value pools `U` has the source value pools `U`. -/
+theorem sources_withSources (a : Attempt) (U : PoolSet) : (a.withSources U).sources = U :=
+  rfl
+
+end Attempt
+
+/-! ## The test of the range of a candidate -/
+
+/-- The test of the range of a candidate. The argument `c` is the candidate. The proposition holds
+when each input total of `c` is at most `MAX_MONEY`, and the sum of the input totals is at most
+`MAX_MONEY`. For natural numbers, the second condition implies the first
+(`le_maxMoney_of_sumPools_le`). For the amount type of the wallet, the second condition does not
+imply the first, so the model keeps both. -/
+def Candidate.InRange (c : Candidate) : Prop :=
+  (∀ x, c.totals x ≤ MAX_MONEY) ∧ sumPools c.totals ≤ MAX_MONEY
+
+/-- `Candidate.InRange` is decidable. -/
+instance (c : Candidate) : Decidable c.InRange :=
+  inferInstanceAs (Decidable ((∀ x, c.totals x ≤ MAX_MONEY) ∧ sumPools c.totals ≤ MAX_MONEY))
+
+/-! ## The balance of a call -/
+
+/-- The balance of a call of the balance function. The argument `r` is the result of the call.
+The result is `some b` when `r` is `.ok b`, and `none` for a failed test and for an error that ends
+a search. -/
+def BalanceCall.balance? : BalanceCall → Option TransactionBalance
+  | .ok b => some b
+  | _ => none
+
+/-- `r.balance?` is `some b` exactly when `r` is `.ok b`. -/
+theorem BalanceCall.balance?_eq_some_iff (r : BalanceCall) (b : TransactionBalance) :
+    r.balance? = some b ↔ r = .ok b := by
+  cases r with
+  | ok b' => exact ⟨fun h => by rw [Option.some.inj h], fun h => by rw [BalanceCall.ok.inj h]; rfl⟩
+  | fails err => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+  | ends e => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+
+/-! ## Notes added in one value pool -/
+
+/-- The notes of each value pool with further notes in one value pool. The argument `notes` holds
+the notes of each value pool, `x` is the value pool, and `extra` is the further notes. The result is
+`notes x ++ extra` in `x`, and `notes y` in every other value pool `y`. -/
+def Note.appendIn (notes : Pool → List Note) (x : Pool) (extra : List Note) : Pool → List Note :=
+  Pool.update notes x (notes x ++ extra)
+
+/-- In the value pool `x`, the notes are `notes x ++ extra`. -/
+theorem Note.appendIn_self (notes : Pool → List Note) (x : Pool) (extra : List Note) :
+    Note.appendIn notes x extra x = notes x ++ extra :=
+  Pool.update_self _ _ _
+
+/-- In every value pool `y` other than `x`, the notes are `notes y`. -/
+theorem Note.appendIn_of_ne {y x : Pool} (hy : y ≠ x) (notes : Pool → List Note)
+    (extra : List Note) : Note.appendIn notes x extra y = notes y :=
+  Pool.update_of_ne hy _ _
+
+/-- With no further note, the notes are `notes`. -/
+theorem Note.appendIn_nil (notes : Pool → List Note) (x : Pool) :
+    Note.appendIn notes x [] = notes := by
+  rw [Note.appendIn, List.append_nil, Pool.update_eq_self]
+
+/-- The spend counts of the candidate with further notes `extra` in `x` are those of the candidate
+of `notes`, with `extra.length` more spends in `x`. -/
+theorem Candidate.counts_ofNotes_appendIn (notes : Pool → List Note) (x : Pool)
+    (extra : List Note) :
+    (Candidate.ofNotes (Note.appendIn notes x extra)).counts =
+      Pool.update (Candidate.ofNotes notes).counts x
+        ((Candidate.ofNotes notes).counts x + extra.length) := by
+  funext y
+  by_cases hy : y = x
+  · rw [hy, Pool.update_self, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
+      Note.appendIn_self, List.length_append]
+  · rw [Pool.update_of_ne hy, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
+      Note.appendIn_of_ne hy]
+
+/-! ## Proposals -/
+
+/-- A proposal: the attempt, the notes of the candidate in each value pool, the change mode, and
+the balance that the call of the balance function returns for the candidate in the change mode. -/
+structure Proposal where
+  /-- The attempt of the proposal. -/
+  attempt : Attempt
+  /-- The notes of the candidate in each value pool. -/
+  notes : Pool → List Note
+  /-- The change mode. -/
+  changeMode : ChangeMode
+  /-- The balance. -/
+  balance : TransactionBalance
+
+/-- Equality of proposals is decidable. Two proposals are equal exactly when they have the same
+attempt, the same notes in each value pool, the same change mode and the same balance. The instance
+is the conjunction of the four equalities, so `decide` can evaluate it. -/
+instance : DecidableEq Proposal := fun P P' =>
+  decidable_of_iff
+    (P.attempt = P'.attempt ∧ P.notes = P'.notes ∧ P.changeMode = P'.changeMode ∧
+      P.balance = P'.balance) (by
+    cases P
+    cases P'
+    rw [Proposal.mk.injEq])
+
+/-- The proposal of a candidate with further notes. The argument `a` is the attempt of the result,
+`notes` holds the notes of the candidate in each value pool, `m` is the change mode, and `b` is the
+balance. The result has the attempt `a.withSources (Candidate.ofNotes notes).sources`, the notes
+`notes`, the change mode `m` and the balance `b`. -/
+def Proposal.withNotes (a : Attempt) (notes : Pool → List Note) (m : ChangeMode)
+    (b : TransactionBalance) : Proposal :=
+  { attempt := a.withSources (Candidate.ofNotes notes).sources
+    notes := notes
+    changeMode := m
+    balance := b }
+
+/-- A proposal extends the notes of the result by first notes of given lists. The argument `notes`
+holds the notes of the result in each value pool, `extra` holds a list of notes for each value pool,
+and `P` is the proposal. The proposition is that, for each value pool `x`, the notes of `P` in `x`
+are `notes x` followed by the first `j` notes of `extra x`, for some `j`. -/
+def Proposal.ExtendsNotes (notes extra : Pool → List Note) (P : Proposal) : Prop :=
+  ∀ x, ∃ j, P.notes x = notes x ++ (extra x).take j
+
+/-! ## The lists of change modes for every kind and set of source value pools -/
+
+namespace SearchContext
+
+/-- The change modes that the change strategy lists for a kind of attempt and a set of source value
+pools, after the wallet asks storage for the data from which the change strategy lists change modes
+with two or more change outputs. The argument `sc` is the fixed context. The argument `splits?`
+holds, for each kind and set of source value pools, the list that the change strategy lists when it
+is asked for change modes with two or more change outputs, when storage gives an answer to the
+wallet, and is `none` otherwise. The argument `k` is the kind, and
+`U` is the set of source value pools. The result is `f k U` for `splits? = some f`, and
+`sc.changeModes k U` for `none`. -/
+def modesFor (sc : SearchContext) (splits? : Option (AttemptKind → PoolSet → List ChangeMode))
+    (k : AttemptKind) (U : PoolSet) : List ChangeMode :=
+  match splits? with
+  | none => sc.changeModes k U
+  | some f => f k U
+
+/-- Without an answer from storage, the list is `sc.changeModes k U`. -/
+theorem modesFor_none (sc : SearchContext) (k : AttemptKind) (U : PoolSet) :
+    sc.modesFor none k U = sc.changeModes k U :=
+  rfl
+
+/-- With the lists with splits `f`, the list is `f k U`. -/
+theorem modesFor_some (sc : SearchContext) (f : AttemptKind → PoolSet → List ChangeMode)
+    (k : AttemptKind) (U : PoolSet) : sc.modesFor (some f) k U = f k U :=
+  rfl
+
+/-- Lists with splits for every kind and set of source value pools. The argument `sc` is the fixed
+context, and `splits?` is the optional lists. The proposition is that, for `splits? = some f`, every
+kind `k` and every set of source value pools `U`, `f k U` is a list with splits for
+`sc.changeModes k U`. -/
+def SplitsFor (sc : SearchContext) (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) :
+    Prop :=
+  ∀ f, splits? = some f → ∀ k U, ListWithSplits (sc.changeModes k U) (f k U)
+
+variable {sc : SearchContext} {splits? : Option (AttemptKind → PoolSet → List ChangeMode)}
+
+/-- The list of the unswept proposal. The list
+`(splits?.map fun f => f k U).getD (sc.changeModes k U)`, which the unswept proposal of an attempt
+of the kind `k` with the source value pools `U` reads, is `sc.modesFor splits? k U`. -/
+theorem getD_map_eq_modesFor (sc : SearchContext)
+    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (k : AttemptKind) (U : PoolSet) :
+    (splits?.map fun f => f k U).getD (sc.changeModes k U) = sc.modesFor splits? k U := by
+  cases splits? with
+  | none => rw [modesFor_none, Option.map_none, Option.getD_none]
+  | some f => rw [modesFor_some, Option.map_some, Option.getD_some]
+
+/-- Under the guarantees, `sc.modesFor splits? k U` is a list with splits for `sc.changeModes k U`,
+when `splits?` holds lists with splits. -/
+theorem listWithSplits_modesFor (hg : sc.Guarantees) (hs : sc.SplitsFor splits?)
+    (k : AttemptKind) (U : PoolSet) :
+    ListWithSplits (sc.changeModes k U) (sc.modesFor splits? k U) := by
+  cases h : splits? with
+  | none =>
+    rw [modesFor_none]
+    exact listWithSplits_self (hg.oneOutput k U)
+  | some f =>
+    rw [modesFor_some]
+    exact hs f h k U
+
+/-! ## The tests of a candidate with further notes -/
+
+/-- The change strategy lists the change mode for the attempt of a proposal with further notes.
+The argument `sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the
+attempt of the result, `U` is the set of the source value pools of the proposal, and `m` is the
+change mode. The proposition is that `m` is in `sc.modesFor splits? (a.withSources U).kind U`: the
+list for the kind and the source value pools of the attempt of the proposal. For `U = a.sources`
+that list is the list of the unswept proposal. -/
+def ListsForSources (sc : SearchContext)
+    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (U : PoolSet)
+    (m : ChangeMode) : Prop :=
+  m ∈ sc.modesFor splits? (a.withSources U).kind U
+
+/-- `ListsForSources` is decidable. -/
+instance (sc : SearchContext) (splits? : Option (AttemptKind → PoolSet → List ChangeMode))
+    (a : Attempt) (U : PoolSet) (m : ChangeMode) : Decidable (sc.ListsForSources splits? a U m) :=
+  inferInstanceAs (Decidable (m ∈ sc.modesFor splits? (a.withSources U).kind U))
+
+/-- The tests that a candidate with further notes passes when the wallet keeps it. The argument
+`sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the attempt of the
+result, `m` is the change mode, `notes` holds the notes of the candidate in each value pool, and `b`
+is a balance. Write `c` for `Candidate.ofNotes notes`, and `a'` for `a.withSources c.sources`. The
+structure holds three facts: the change strategy lists `m` for the kind and the source value pools
+of `a'`; `c` passes the limit test in `m`; and the call of the balance function for `c` in `m`, in
+the rule context of `a'`, returns `b`. -/
+structure PassesFurtherTests (sc : SearchContext)
+    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
+    (notes : Pool → List Note) (b : TransactionBalance) : Prop where
+  /-- The change strategy lists the change mode for the attempt of the proposal. -/
+  listsChangeMode : sc.ListsForSources splits? a (Candidate.ofNotes notes).sources m
+  /-- The candidate passes the limit test in the change mode. -/
+  limitTest :
+    sc.PassesLimitTest (a.withSources (Candidate.ofNotes notes).sources) (Candidate.ofNotes notes) m
+  /-- The call of the balance function returns the balance. -/
+  balance : sc.balanceCall (a.withSources (Candidate.ofNotes notes).sources)
+    (Candidate.ofNotes notes) m = .ok b
+
+/-- A candidate that passes the tests passes the test of the range: a call that returns a balance
+has an admissible candidate, whose input totals sum to at most `MAX_MONEY`. -/
+theorem PassesFurtherTests.inRange {a : Attempt} {m : ChangeMode} {notes : Pool → List Note}
+    {b : TransactionBalance} (h : sc.PassesFurtherTests splits? a m notes b) :
+    (Candidate.ofNotes notes).InRange := by
+  have hadm := (Candidate.balanceCall_isOk_iff
+    (sc.ruleContext_hasModeFee (a.withSources (Candidate.ofNotes notes).sources).kind) _ m).mp
+      ⟨b, h.balance⟩
+  exact ⟨le_maxMoney_of_sumPools_le hadm.inRange, hadm.inRange⟩
+
+/-- The balance of a candidate with further notes, when the candidate passes the tests. The
+argument `sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the attempt
+of the result, `m` is the change mode, and `notes` holds the notes of the candidate in each value
+pool. Write `c` for `Candidate.ofNotes notes`, and `a'` for `a.withSources c.sources`. The wallet
+tests the range of `c`, the list of the change strategy for `a'`, and the limit test for `c` in `m`.
+When `c` fails one of the three, the result is `none`. When `c` passes all three, the wallet calls
+the balance function for `c` in `m`, in the rule context of `a'`, and the result is the balance of
+the call (`BalanceCall.balance?`): `none` for a failed test and for an error that ends a search. -/
+def furtherBalance? (sc : SearchContext)
+    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
+    (notes : Pool → List Note) : Option TransactionBalance :=
+  if (Candidate.ofNotes notes).InRange ∧
+      sc.ListsForSources splits? a (Candidate.ofNotes notes).sources m ∧
+      sc.PassesLimitTest (a.withSources (Candidate.ofNotes notes).sources)
+        (Candidate.ofNotes notes) m then
+    (sc.balanceCall (a.withSources (Candidate.ofNotes notes).sources) (Candidate.ofNotes notes)
+      m).balance?
+  else none
+
+/-- `sc.furtherBalance? splits? a m notes` is `some b` exactly when the candidate of `notes` passes
+the tests with the balance `b`. -/
+theorem furtherBalance?_eq_some_iff (sc : SearchContext)
+    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
+    (notes : Pool → List Note) (b : TransactionBalance) :
+    sc.furtherBalance? splits? a m notes = some b ↔ sc.PassesFurtherTests splits? a m notes b := by
+  unfold furtherBalance?
+  constructor
+  · intro h
+    by_cases hpre : (Candidate.ofNotes notes).InRange ∧
+        sc.ListsForSources splits? a (Candidate.ofNotes notes).sources m ∧
+        sc.PassesLimitTest (a.withSources (Candidate.ofNotes notes).sources)
+          (Candidate.ofNotes notes) m
+    · rw [ite_eq_left hpre, BalanceCall.balance?_eq_some_iff] at h
+      obtain ⟨_, hl, hlim⟩ := hpre
+      exact ⟨hl, hlim, h⟩
+    · rw [ite_eq_right hpre] at h
+      nomatch h
+  · intro h
+    rw [ite_eq_left ⟨h.inRange, h.listsChangeMode, h.limitTest⟩, BalanceCall.balance?_eq_some_iff]
+    exact h.balance
+
+/-- A proposal that passes the tests of a candidate with further notes. The argument `sc` is the
+fixed context, `splits?` is the optional lists with splits, `a` is the attempt of the result, and
+`P` is the proposal. The structure holds two facts: the attempt of `P` is
+`a.withSources (Candidate.ofNotes P.notes).sources`; and the candidate of `P` passes the tests in
+the change mode of `P`, with the balance of `P`. -/
+structure TestedProposal (sc : SearchContext)
+    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (P : Proposal) :
+    Prop where
+  /-- The attempt of the proposal. -/
+  attempt_eq : P.attempt = a.withSources (Candidate.ofNotes P.notes).sources
+  /-- The candidate passes the tests with the balance of the proposal. -/
+  tests : sc.PassesFurtherTests splits? a P.changeMode P.notes P.balance
+
+end SearchContext
+
+end InputSelection

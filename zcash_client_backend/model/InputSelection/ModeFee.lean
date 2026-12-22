@@ -21,7 +21,9 @@ The module holds the laws of the mode fee:
 * one more spend costs at most the floor, in a value pool that is already a source.
 
 It also holds the mode fee with the grace actions and the padding, the mode fee with the
-first spend of an empty bundle for every padding, and the mode fee under the fixed rule.
+first spend of an empty bundle for every padding, the condition under which the mode fee under the
+ZIP 317 rule stays the same when the counts grow (`LayoutContext.modeFeeUnder_zip317_eq_iff`), and
+the mode fee under the fixed rule.
 
 The total logical actions of a transaction are its shielded logical actions plus its
 logical actions outside the shielded bundles (`TransactionLayout.totalLogicalActions`).
@@ -276,6 +278,23 @@ theorem modeFeeUnder_zip317_of_graceActions_le {marginalFee graceActions : Nat}
     unfold TransactionLayout.totalLogicalActions
     omega
   rw [modeFeeUnder_eq, FeeRule.fee_zip317_of_graceActions_le htotal]
+
+/-- The mode fee under the ZIP 317 rule with a positive marginal fee stays the same exactly when the
+total logical actions stay the same or stay within the grace actions. Let `0 < marginalFee`, and let
+`counts x ≤ counts' x` for every value pool `x`. Then the mode fee for `counts'` equals the mode fee
+for `counts` exactly when the total logical actions of the layout with `counts'` equal those with
+`counts`, or are at most `graceActions`. -/
+theorem modeFeeUnder_zip317_eq_iff {marginalFee : Nat} (hpos : 0 < marginalFee)
+    (graceActions : Nat) {counts counts' : SpendCounts} (hcounts : ∀ x, counts x ≤ counts' x)
+    (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :
+    lctx.modeFeeUnder (.zip317 marginalFee graceActions) ctx m counts' =
+        lctx.modeFeeUnder (.zip317 marginalFee graceActions) ctx m counts ↔
+      (lctx.layout ctx m counts').totalLogicalActions =
+          (lctx.layout ctx m counts).totalLogicalActions ∨
+        (lctx.layout ctx m counts').totalLogicalActions ≤ graceActions :=
+  FeeRule.fee_zip317_eq_iff hpos
+    (TransactionLayout.totalLogicalActions_le (layout_numbersLe_of_counts_le hcounts lctx ctx m))
+    graceActions
 
 /-! ## The fixed rule -/
 

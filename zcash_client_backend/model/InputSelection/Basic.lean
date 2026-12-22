@@ -145,6 +145,13 @@ theorem update_of_ne {α : Type} {y x : Pool} (h : y ≠ x) (f : Pool → α) (v
     update f x v y = f y := by
   simp [update, h]
 
+/-- `Pool.update f x (f x)` is `f`. -/
+theorem update_eq_self {α : Type} (f : Pool → α) (x : Pool) : update f x (f x) = f := by
+  funext y
+  by_cases hy : y = x
+  · rw [hy, update_self]
+  · rw [update_of_ne hy]
+
 end Pool
 
 /-! ## Sets of value pools -/
@@ -315,6 +322,12 @@ theorem sumPools_eq_add_sumExcept (f : Pool → Nat) (x : Pool) :
       List.sum_nil, reduceCtorEq, ↓reduceIte] <;>
     omega
 
+/-- The sum of `f x + g x` over all value pools is the sum of `f` plus the sum of `g`. -/
+theorem sumPools_add (f g : Pool → Nat) :
+    sumPools (fun x => f x + g x) = sumPools f + sumPools g := by
+  simp only [sumPools, Pool.all, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]
+  omega
+
 /-- The value of `f` at one value pool is at most the sum of `f` over all value pools. -/
 theorem le_sumPools (f : Pool → Nat) (x : Pool) : f x ≤ sumPools f := by
   rw [sumPools_eq_add_sumExcept f x]
@@ -395,6 +408,16 @@ theorem addOne_eq_update (counts : SpendCounts) (x : Pool) :
   by_cases hy : y = x
   · rw [hy, addOne_self, Pool.update_self]
   · rw [addOne_of_ne hy, Pool.update_of_ne hy]
+
+/-- More spends in one value pool. Let `i ≤ j`. Then each spend count of `n` with `n x + i` spends
+in `x` is at most the spend count of `n` with `n x + j` spends in `x`, in the same value pool. -/
+theorem update_add_le_update_add (n : SpendCounts) (x : Pool) {i j : Nat} (h : i ≤ j) (y : Pool) :
+    Pool.update n x (n x + i) y ≤ Pool.update n x (n x + j) y := by
+  by_cases hy : y = x
+  · rw [hy, Pool.update_self, Pool.update_self]
+    omega
+  · rw [Pool.update_of_ne hy, Pool.update_of_ne hy]
+    exact Nat.le_refl _
 
 /-- The spend counts `n` with the value at `y` replaced by 0 and then by `n y` are `n`. -/
 theorem update_update_zero_self (n : SpendCounts) (y : Pool) :
