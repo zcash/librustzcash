@@ -55,14 +55,16 @@ pub enum SaplingError {
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeMap;
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use zcash_proofs::prover::LocalTxProver;
     use zcash_protocol::consensus::BranchId;
 
     use super::SaplingError;
-    use crate::{roles::creator::Creator, roles::prover::Prover, sapling::Spend};
+    use crate::{
+        roles::{creator::Creator, prover::Prover},
+        sapling::filler_spend,
+    };
 
     #[test]
     fn create_sapling_proofs_fails_when_anchor_absent() {
@@ -70,27 +72,8 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        // A non-empty bundle whose anchor is absent MUST be rejected with a typed
-        // error before proving is attempted, rather than panicking.
-        pczt.sapling.spends.push(Spend {
-            cv: [1; 32],
-            nullifier: [2; 32],
-            rk: [3; 32],
-            zkproof: None,
-            spend_auth_sig: None,
-            recipient: None,
-            value: None,
-            rcm: None,
-            rseed: None,
-            rcv: None,
-            proof_generation_key: None,
-            position: None,
-            witness: None,
-            alpha: None,
-            zip32_derivation: None,
-            dummy_ask: None,
-            proprietary: BTreeMap::new(),
-        });
+        // The parser must reject a missing spend anchor before validating the spend.
+        pczt.sapling.spends.push(filler_spend());
 
         let prover = LocalTxProver::bundled();
         assert!(matches!(

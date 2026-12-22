@@ -55,9 +55,8 @@ pub(crate) const EMPTY_BUNDLE: Bundle = Bundle {
     bsk: None,
 };
 
-/// The anchor that the v1 encoding writes for a Sapling bundle without spends whose
-/// anchor is absent, because the v1 anchor field is mandatory. ZIP 374 reserves the
-/// all-zero anchor, and no Sapling note commitment tree has the all-zero root.
+/// The v1 encoder writes this placeholder for an absent anchor in a Sapling
+/// bundle without spends. The v1 anchor field is mandatory.
 pub(crate) const DEFAULT_ANCHOR: [u8; 32] = [0; 32];
 
 /// Information about a Sapling spend within a transaction.
@@ -669,11 +668,9 @@ pub(crate) mod v1 {
 
     impl From<Bundle> for super::Bundle {
         fn from(bundle: Bundle) -> Self {
-            // The v1 anchor field is mandatory, so the v1 encoder writes
-            // `DEFAULT_ANCHOR` for a bundle without spends whose anchor is absent.
-            // The decoder reads `DEFAULT_ANCHOR` in a bundle without spends as an
-            // absent anchor. ZIP 374 reserves the all-zero anchor, so no set anchor
-            // has that value.
+            // Without spends, the v1 encoder writes the same bytes for an absent
+            // anchor and an explicit all-zero anchor. Decode both as absent.
+            // With spends, the encoder requires an anchor and preserves its bytes.
             let anchor = if bundle.spends.is_empty() && bundle.anchor == super::DEFAULT_ANCHOR {
                 None
             } else {
@@ -793,11 +790,9 @@ pub(crate) mod v1 {
         }
 
         proptest! {
-            /// The v1 round-trip preserves the bundle's anchor exactly, except
-            /// that a spend-less bundle's placeholder anchor decodes to `None`:
-            /// the v1 encoding cannot represent both, and the placeholder is
-            /// never a real tree root. Encoding requires the anchor exactly when
-            /// the bundle has spends.
+            /// A v1 round trip preserves every set anchor except an all-zero
+            /// anchor in a bundle without spends, which decodes as absent.
+            /// Encoding requires an anchor only when the bundle has spends.
             #[test]
             fn v1_round_trip_preserves_anchors((anchor, with_spend, with_output) in (
                 prop_oneof![
@@ -1322,11 +1317,8 @@ mod tests {
         assert_eq!(reserialized.outputs.len(), output_count);
     }
 
-    /// The empty Sapling note-commitment tree's root is non-zero, so an all-zero
-    /// anchor can never be a real tree root: the all-zero `DEFAULT_ANCHOR` is
-    /// unambiguously the v1 encoding's placeholder, not an anchor a bundle could
-    /// have carried. A spend-less bundle with the empty-tree root therefore
-    /// round-trips its real anchor through the v1 encoding unchanged.
+    /// The empty Sapling tree root differs from the v1 placeholder and survives
+    /// a v1 round trip even when the bundle has no spends.
     #[test]
     fn v1_spendless_bundle_preserves_the_empty_tree_root() {
         let root = sapling::Anchor::empty_tree().to_bytes();

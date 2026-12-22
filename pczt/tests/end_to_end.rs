@@ -646,9 +646,9 @@ fn transparent_to_sapling_via_v1() {
         .finish();
     check_round_trip(&pczt);
 
-    // Apply signatures. Signing the transparent input commits to the v5 signature
-    // hash, which commits to the Sapling bundle only through its spends digest
-    // (ZIP 244 T.3a.ii); an output-only bundle therefore signs without an anchor.
+    // The v5 signature hash commits to the Sapling anchor only through the
+    // spends digest (ZIP 244 T.3a.ii). With no spends, we can sign the
+    // transparent input without a Sapling anchor.
     let mut signer = Signer::new(pczt, NetworkType::Regtest).unwrap();
     signer.sign_transparent(0, &transparent_sk).unwrap();
     let pczt = signer.finish();
