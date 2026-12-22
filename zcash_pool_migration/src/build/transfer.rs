@@ -287,8 +287,8 @@ mod tests {
             let params = network();
             let before = TargetHeight::from(FEE_REDUCTION_HEIGHT - 1);
             let at_reduction = TargetHeight::from(FEE_REDUCTION_HEIGHT);
-            let fee_before = canonical_transfer_fee(&params, before).expect("the fee computes");
-            let fee_after = canonical_transfer_fee(&params, at_reduction)
+            let fee_before = canonical_transfer_fee::<OrchardToIronwood, _>(&params, before).expect("the fee computes");
+            let fee_after = canonical_transfer_fee::<OrchardToIronwood, _>(&params, at_reduction)
                 .expect("the fee computes");
             prop_assert!(fee_after < fee_before, "the fee is reduced at the reduction height");
 
@@ -360,7 +360,8 @@ mod tests {
         let derivation = account_derivation(13);
         let params = regtest_network(true);
         let target_height = TargetHeight::from(TARGET_HEIGHT);
-        let buffer = canonical_transfer_fee(&params, target_height).expect("the fee computes");
+        let buffer = canonical_transfer_fee::<OrchardToIronwood, _>(&params, target_height)
+            .expect("the fee computes");
         let crossing_value = 5 * COIN;
         let (note, _path, _anchor) =
             single_note_witness(&fvk, crossing_value + u64::from(buffer), 13);

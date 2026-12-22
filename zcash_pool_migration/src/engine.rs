@@ -83,13 +83,14 @@ use crate::{
         DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, balance_has_canonical_split,
         plan_denominations,
     },
-    pools::crossing::{Crossing, OrchardToIronwood, Preparable},
+    pools::crossing::{Crossing, Preparable},
     preparation::{PrepError, PrepInput, PrepOutput, PreparationPlan, plan_preparation_with},
     satisfiability::{ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableKind},
     scheduling::{self, Schedule},
     signing_rounds::{
-        MinRounds, PlannedSigningRound, PlannedTx, RunShape, RunSigningCapacity,
-        SigningRoundBudget, SigningRoundStrategy, largest_run_size_within, min_budget_for_rounds,
+        MinRounds, PREPARATION_ACTIONS, PlannedSigningRound, PlannedTx, RunShape,
+        RunSigningCapacity, SigningRoundBudget, SigningRoundStrategy, TRANSFER_ACTIONS,
+        largest_run_size_within, min_budget_for_rounds,
     },
 };
 #[cfg(feature = "orchard")]
@@ -109,7 +110,6 @@ use crate::{
 use {
     alloc::string::String,
     core::ops::ControlFlow,
-    orchard::keys::SpendingKey,
     zcash_keys::keys::UnifiedFullViewingKey,
     zcash_protocol::consensus::{NetworkType, Parameters},
 };
@@ -1829,39 +1829,58 @@ impl<E: core::error::Error + 'static> core::error::Error for MigrationError<E> {
     }
 }
 
-/// The fee of the canonical Orchard -> Ironwood transfer, of shape [`Crossing::TRANSFER_SHAPE`],
+/// The fee of the canonical transfer of the crossing `C`, of shape [`Crossing::TRANSFER_SHAPE`],
 /// under the standard ZIP 317 rule for a transaction expected to be mined at `target_height`.
-pub(crate) fn canonical_transfer_fee<P: zcash_protocol::consensus::Parameters>(
+pub(crate) fn canonical_transfer_fee<C, P>(
     params: &P,
     target_height: TargetHeight,
-) -> Result<Zatoshis, zip317::FeeError> {
-    OrchardToIronwood::TRANSFER_SHAPE.zip317_fee(params, BlockHeight::from(target_height))
+) -> Result<Zatoshis, zip317::FeeError>
+where
+    C: Crossing,
+    P: zcash_protocol::consensus::Parameters,
+{
+    C::TRANSFER_SHAPE.zip317_fee(params, BlockHeight::from(target_height))
 }
 
-/// The two canonical ZIP-317 fees of a migration, computed from the canonical transaction shapes:
-/// the fee of one padded [`PREP_TX_ACTIONS`](crate::preparation::PREP_TX_ACTIONS)-action preparation
-/// transaction, and the transfer-fee buffer each prepared note carries
-/// ([`canonical_transfer_fee`]: the Ironwood side is a single unpadded action).
-fn canonical_fees<P: zcash_protocol::consensus::Parameters>(
+/// Fails to compile unless the crossing `C` has the signer weights of [`crate::signing_rounds`],
+/// which size every run whatever its crossing, and no action that those weights do not count.
+const fn assert_signer_weights<C>()
+where
+    C: Preparable,
+{
+    assert!(C::PREPARATION_SHAPE.orchard_family_actions() == PREPARATION_ACTIONS as u64);
+    assert!(C::PREPARATION_SHAPE.logical_actions() == PREPARATION_ACTIONS as u64);
+    assert!(C::TRANSFER_SHAPE.orchard_family_actions() == TRANSFER_ACTIONS as u64);
+    assert!(C::TRANSFER_SHAPE.logical_actions() == TRANSFER_ACTIONS as u64);
+}
+
+/// The two canonical ZIP-317 fees of a migration along the crossing `C`: the fee of one preparation
+/// transaction, of shape [`Preparable::PREPARATION_SHAPE`], and the transfer-fee buffer each
+/// prepared note carries ([`canonical_transfer_fee`]).
+fn canonical_fees<C, P>(
     params: &P,
     target_height: TargetHeight,
-) -> Result<(Zatoshis, Zatoshis), zip317::FeeError> {
-    let prep_tx_fee = OrchardToIronwood::PREPARATION_SHAPE
-        .zip317_fee(params, BlockHeight::from(target_height))?;
-    let transfer_fee_buffer = canonical_transfer_fee(params, target_height)?;
+) -> Result<(Zatoshis, Zatoshis), zip317::FeeError>
+where
+    C: Preparable,
+    P: zcash_protocol::consensus::Parameters,
+{
+    const { assert_signer_weights::<C>() };
+    let prep_tx_fee = C::PREPARATION_SHAPE.zip317_fee(params, BlockHeight::from(target_height))?;
+    let transfer_fee_buffer = canonical_transfer_fee::<C, P>(params, target_height)?;
     Ok((prep_tx_fee, transfer_fee_buffer))
 }
 
 /// Plan a migration for the account the `backend` represents: decompose its spendable balance into
 /// canonical denominations, plan the preparation transactions that mint the self-funding notes, and
 /// schedule the phase-2 transfers. The canonical ZIP-317 fees are computed here, once, from the two
-/// canonical transaction shapes — the padded [`PREP_TX_ACTIONS`](crate::preparation::PREP_TX_ACTIONS)-action preparation transaction and
-/// the 2-Orchard + 1-Ironwood-action transfer — at the height after the chain tip, and reused
-/// throughout planning; the fee rule is fixed (ZIP 318 requires the canonical fee, since a
-/// nonstandard fee would partition the anonymity set), so it is not a parameter. The decomposition
-/// reserves the TRUE preparation cost at each step, consulting the preparation planner as it grows
-/// the split. `rng` must be a cryptographically secure RNG (the schedule's shuffle, delays, and the
-/// denomination plan's optional randomization draw from it).
+/// canonical transaction shapes of the backend's crossing ([`Preparable::PREPARATION_SHAPE`] and
+/// [`Crossing::TRANSFER_SHAPE`]) at the height after the chain tip, and reused throughout planning;
+/// the fee rule is fixed (ZIP 318 requires the canonical fee, since a nonstandard fee would
+/// partition the anonymity set), so it is not a parameter. The decomposition reserves the TRUE
+/// preparation cost at each step, consulting the preparation planner as it grows the split. `rng`
+/// must be a cryptographically secure RNG (the schedule's shuffle, delays, and the denomination
+/// plan's optional randomization draw from it).
 ///
 /// This is pure orchestration of the denomination, preparation, and scheduling planners: no cryptography,
 /// and nothing is built, signed, or persisted. The result is the [`MigrationPlan`] preview to present
@@ -1873,7 +1892,8 @@ pub fn plan_migration<P, B, R>(
 ) -> Result<MigrationPlan, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_with(
@@ -1909,7 +1929,8 @@ pub fn plan_migration_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
@@ -1937,7 +1958,8 @@ pub fn plan_migration_for_signer<P, B, R>(
 ) -> Result<MigrationPlan, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_for_signer_with(
@@ -1966,7 +1988,8 @@ pub fn plan_migration_for_signer_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -2119,7 +2142,8 @@ pub fn plan_migration_sized_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     let notes = backend
@@ -2151,7 +2175,7 @@ where
     // The canonical fees, computed once from the canonical transaction shapes and reused throughout,
     // at the height after the tip: the first a planned transaction can be mined at.
     let (prep_tx_fee, transfer_fee_buffer) =
-        canonical_fees(params, TargetHeight::from(commit_height + 1))
+        canonical_fees::<B::Crossing, P>(params, TargetHeight::from(commit_height + 1))
             .map_err(MigrationError::Fee)?;
 
     // This run's note cap: the caller's, or the largest one an external signer of the given capacity
@@ -2465,7 +2489,8 @@ pub fn estimate_migration_runs<P, B, R>(
 ) -> Result<MigrationRunEstimate, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_with(
@@ -2497,7 +2522,8 @@ pub fn estimate_migration_runs_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
@@ -2518,7 +2544,8 @@ pub fn estimate_migration_runs_for_signer<P, B, R>(
 ) -> Result<MigrationRunEstimate, MigrationError<B::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_for_signer_with(
@@ -2546,7 +2573,8 @@ pub fn estimate_migration_runs_for_signer_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -2565,7 +2593,8 @@ pub fn estimate_migration_runs_sized_with<Pf, P, B, R>(
 where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationBackend<Crossing = OrchardToIronwood>,
+    B: MigrationBackend,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     let height = backend
@@ -2573,7 +2602,8 @@ where
         .map_err(MigrationError::Backend)?;
     // Priced at the height after the tip, as `plan_migration` prices the plan it estimates.
     let (prep_tx_fee, transfer_fee_buffer) =
-        canonical_fees(params, TargetHeight::from(height + 1)).map_err(MigrationError::Fee)?;
+        canonical_fees::<B::Crossing, P>(params, TargetHeight::from(height + 1))
+            .map_err(MigrationError::Fee)?;
     // The note structure the migration works on, evolving run by run: initially the wallet's own
     // spendable notes, then each run's unspent notes plus its preparation residuals.
     let mut notes = backend
@@ -2877,12 +2907,12 @@ impl ProvedTransaction {
 /// separate from both of the other two. Signing takes nothing but the account's spend authority,
 /// which is why it is not a trait but an argument to the calls that sign; reading the account's
 /// notes and keys is [`MigrationCrypto`], a cheap read-only (`&self`) borrow of a wallet. Proving
-/// is neither: it needs MUTABLE access to the wallet's Orchard commitment tree at a historical
-/// checkpoint (resolving a witness caches into the tree) plus the Orchard and Ironwood proving
-/// keys — a heavier capability, with a different lifetime, that a consumer may want to place
-/// somewhere else entirely (another process, or a machine that holds the parameters). Keeping it in
-/// its own trait lets a wallet be a migration backend without dragging commitment-tree access and
-/// proving parameters into the same type.
+/// is neither: it needs MUTABLE access to the wallet's commitment tree of the source pool at a
+/// historical checkpoint (resolving a witness caches into the tree) plus the proving keys of the
+/// source and destination pools — a heavier capability, with a different lifetime, that a consumer
+/// may want to place somewhere else entirely (another process, or a machine that holds the
+/// parameters). Keeping it in its own trait lets a wallet be a migration backend without dragging
+/// commitment-tree access and proving parameters into the same type.
 #[cfg(feature = "orchard")]
 pub trait MigrationProver {
     /// The prover's error type.
@@ -2895,14 +2925,14 @@ pub trait MigrationProver {
     /// Prove a pre-signed transfer against the boundary its schedule drew.
     ///
     /// This is where a transfer's DEFERRED anchors and witnesses (ZIP 374) are finally resolved and
-    /// installed: the implementation reads the Orchard source-tree root at the `anchor_boundary`
-    /// checkpoint (the source anchor) and the funding note's Merkle witness against it, installs both
-    /// through the PCZT `Updater` role (`set_anchor` / `set_spend_witness`), installs the Ironwood
-    /// destination anchor for the output bundle, then proves both bundles and returns the proven
-    /// PCZT, ready to broadcast. The `anchor_boundary` is the boundary height drawn at SCHEDULING
-    /// time and persisted on the transaction ([`MigrationTransaction::anchor_boundary`]); passing it
-    /// here is what makes the drawn boundary, not the tip, the tree state the transfer proves
-    /// against.
+    /// installed: the implementation reads the root of the source pool's commitment tree at the
+    /// `anchor_boundary` checkpoint (the source anchor) and the funding note's Merkle witness
+    /// against it, installs both through the PCZT `Updater` role (`set_anchor` /
+    /// `set_spend_witness`), installs the destination pool's anchor for the output bundle, then
+    /// proves both bundles and returns the proven PCZT, ready to broadcast. The `anchor_boundary`
+    /// is the boundary height drawn at SCHEDULING time and persisted on the transaction
+    /// ([`MigrationTransaction::anchor_boundary`]); passing it here is what makes the drawn
+    /// boundary, not the tip, the tree state the transfer proves against.
     ///
     /// Resolving the funding note's witness requires the boundary checkpoint to still exist in the
     /// wallet's commitment tree at proving time; a wallet backend keeps it alive through migration
@@ -2925,16 +2955,16 @@ pub trait MigrationProver {
     /// Prove a pre-signed PREPARATION transaction against a checkpoint at which its spent notes are
     /// witnessable.
     ///
-    /// Like a transfer, a preparation transaction defers its Orchard anchor and its spends'
+    /// Like a transfer, a preparation transaction defers its source-pool anchor and its spends'
     /// witnesses to proving time (ZIP 374), but it carries NO drawn
     /// [`anchor_boundary`](MigrationTransaction::anchor_boundary) (it anchors to its already-mined
     /// dependencies, not to a bucketed boundary), so the `anchor` height is passed in: the caller
     /// proves a preparation once its inputs are mined and picks a checkpoint at or after that (for
     /// example the current chain tip). A preparation spends the wallet's own notes (layer 0) or
     /// feeder notes minted by an earlier layer — one or MANY, unlike a transfer's single funding
-    /// note — and produces only an Orchard bundle (no Ironwood output), so the implementation
-    /// installs the anchor and every real spend's witness through the PCZT `Updater` role and proves
-    /// the single Orchard bundle.
+    /// note — and produces only a source-pool bundle (no output in the destination pool), so the
+    /// implementation installs the anchor and every real spend's witness through the PCZT `Updater`
+    /// role and proves that single bundle.
     ///
     /// Failure is typed exactly as for [`prove_transfer`](Self::prove_transfer): a spend absent
     /// from the account's unspent set is [`ProveFailure::InputNotAvailable`] with the height that
@@ -3205,15 +3235,14 @@ impl<E: core::error::Error> core::error::Error for ProveError<E> {}
 ///
 /// This is the step that finally consults a transfer's PERSISTED
 /// [`anchor_boundary`](MigrationTransaction::anchor_boundary), drawn at scheduling time: it reads
-/// that boundary and hands the stored PCZT and the boundary to
-/// [`MigrationProver::prove_transfer`], which installs the Orchard source anchor and the funding
-/// note's witness against that boundary and the Ironwood destination anchor (through the PCZT
-/// `Updater` role), then proves both bundles. A successful proof is returned as
-/// [`ProveOutcome::Proved`]'s [`ProvedTransaction`], which the caller hands to
-/// [`PoolMigrationWrite::store_proved_transaction`] — the single step that records the
-/// transaction [`Proved`](MigrationTxState::Proved) and persists it, for a wallet-backed store
-/// atomically with the wallet's own record of the finalized transaction. Neither this function
-/// nor anything else moves the state to `Proved`.
+/// that boundary and hands the stored PCZT and the boundary to [`MigrationProver::prove_transfer`],
+/// which installs the source pool's anchor and the funding note's witness against that boundary and
+/// the destination pool's anchor (through the PCZT `Updater` role), then proves both bundles. A
+/// successful proof is returned as [`ProveOutcome::Proved`]'s [`ProvedTransaction`], which the
+/// caller hands to [`PoolMigrationWrite::store_proved_transaction`] — the single step that records
+/// the transaction [`Proved`](MigrationTxState::Proved) and persists it, for a wallet-backed store
+/// atomically with the wallet's own record of the finalized transaction. Neither this function nor
+/// anything else moves the state to `Proved`.
 ///
 /// The CALLER decides WHEN to prove each transfer (once its funding note is mined and its drawn
 /// anchor boundary has settled — [`advance_migration`] surfaces this as [`AdvanceStep::Prove`],
@@ -3277,7 +3306,7 @@ pub fn prove_transfer<C, P, R>(
 ) -> Result<ProveOutcome, ProveError<P::Error>>
 where
     C: zcash_protocol::consensus::Parameters,
-    P: MigrationProver<Crossing = OrchardToIronwood>,
+    P: MigrationProver,
     R: Rng + rand_core::CryptoRng,
 {
     let tx = state
@@ -3467,9 +3496,9 @@ fn mark_inputs_spent(
 /// dependencies, not to a bucketed boundary), so the `anchor` height is supplied by the caller: it
 /// proves a preparation once the notes it spends are mined and picks a checkpoint at or after that
 /// (for example the current chain tip). It hands the stored PCZT and the `anchor` to
-/// [`MigrationProver::prove_preparation`], which installs the Orchard source anchor and every real
+/// [`MigrationProver::prove_preparation`], which installs the source pool's anchor and every real
 /// spend's witness against that checkpoint (through the PCZT `Updater` role) and proves the single
-/// Orchard bundle. As for [`prove_transfer`], a successful proof is returned as
+/// source-pool bundle. As for [`prove_transfer`], a successful proof is returned as
 /// [`ProveOutcome::Proved`]'s [`ProvedTransaction`], which the caller hands to
 /// [`PoolMigrationWrite::store_proved_transaction`]; nothing else moves the state to
 /// [`Proved`](MigrationTxState::Proved).
@@ -3493,7 +3522,7 @@ pub fn prove_preparation<P>(
     anchor: BlockHeight,
 ) -> Result<ProveOutcome, ProveError<P::Error>>
 where
-    P: MigrationProver<Crossing = OrchardToIronwood>,
+    P: MigrationProver,
 {
     let tx = state
         .transaction(id)
@@ -3758,21 +3787,19 @@ impl<E: core::error::Error> core::error::Error for RebuildError<E> {}
 pub fn rebuild_expired_transfer<P, B, R>(
     params: &P,
     backend: &B,
-    sk: &orchard::keys::SpendingKey,
+    sk: &SourceSpendingKey<B::Crossing>,
     state: &mut MigrationState,
     id: MigrationTransferId,
     rng: &mut R,
 ) -> Result<BuildOutcome<()>, RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>,
+    B: MigrationCrypto,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::InProcess(sk);
-    rebuild_expired_transfer_inner::<OrchardToIronwood, _, _, _>(
-        params, backend, state, id, rng, signing,
-    )
-    .map(|outcome| outcome.map(|_| ()))
+    rebuild_expired_transfer_inner::<B::Crossing, _, _, _>(params, backend, state, id, rng, signing)
+        .map(|outcome| outcome.map(|_| ()))
 }
 
 /// Rebuild an EXPIRED migration transfer for an EXTERNAL signer: construct the same entirely new
@@ -3800,16 +3827,14 @@ pub fn rebuild_expired_transfer_unsigned<P, B, R>(
 ) -> Result<BuildOutcome<UnsignedMigrationTx>, RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>,
+    B: MigrationCrypto,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::External;
-    rebuild_expired_transfer_inner::<OrchardToIronwood, _, _, _>(
-        params, backend, state, id, rng, signing,
-    )
-    .map(|outcome| {
-        outcome.map(|BuiltPlanned { pczt, actions }| UnsignedMigrationTx { id, pczt, actions })
-    })
+    rebuild_expired_transfer_inner::<B::Crossing, _, _, _>(params, backend, state, id, rng, signing)
+        .map(|outcome| {
+            outcome.map(|BuiltPlanned { pczt, actions }| UnsignedMigrationTx { id, pczt, actions })
+        })
 }
 
 /// Shared body of [`rebuild_expired_transfer`] (with [`Signing::InProcess`]) and
@@ -4516,13 +4541,14 @@ struct MintedNote<N> {
 /// a plan whose transfer fee buffer is not the canonical crossing fee at `target_height` is
 /// [`CommitError::StalePlan`].
 ///
-/// `sk` is the account's Orchard spending key, and every transaction of the run is signed with its
-/// spend authority before this returns. It is an argument rather than something `backend` holds so
-/// that a wallet need not keep the key reachable in order to plan, build or store a migration: the
-/// key is live for this call. A caller holding the account's `UnifiedSpendingKey` passes
-/// `usk.orchard()`; a caller that has no key (a watch-only account, or one whose key is on a
-/// device) uses [`build_preparation_unsigned`], which takes none and hands the unsigned
-/// transactions out to be signed elsewhere.
+/// `sk` is the account's spending key in the source pool, and every transaction of the run is
+/// signed with its spend authority before this returns. It is an argument rather than something
+/// `backend` holds so that a wallet need not keep the key reachable in order to plan, build or
+/// store a migration: the key is live for this call. A caller holding the account's
+/// `UnifiedSpendingKey` passes its component in the source pool, such as `usk.orchard()`; a caller
+/// that has no key (a watch-only account, or one whose key is on a device) uses
+/// [`build_preparation_unsigned`], which takes none and hands the unsigned transactions out to be
+/// signed elsewhere.
 ///
 /// It is the SPENDING key rather than the spend-authorizing key derived from it so that this call
 /// can check it is the ACCOUNT's: the full viewing key it derives to is compared against the one
@@ -4533,19 +4559,22 @@ pub fn commit_preparation<P, B, R>(
     params: &P,
     target_height: TargetHeight,
     backend: &mut B,
-    sk: &orchard::keys::SpendingKey,
+    sk: &SourceSpendingKey<<B as MigrationBackend>::Crossing>,
     plan: &MigrationPlan,
     rng: &mut R,
     replan_threshold: ReplanThreshold,
 ) -> Result<MigrationState, CommitError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
-        + PoolMigrationWrite,
+    B: MigrationCrypto
+        + PoolMigrationRead<
+            Error = <B as MigrationBackend>::Error,
+            Crossing = <B as MigrationBackend>::Crossing,
+        > + PoolMigrationWrite,
+    <B as MigrationBackend>::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
-    commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+    commit_preparation_inner::<<B as MigrationBackend>::Crossing, _, _, _>(
         params,
         target_height,
         backend,
@@ -4586,12 +4615,15 @@ pub fn build_preparation_unsigned<P, B, R>(
 ) -> Result<(MigrationState, Vec<UnsignedMigrationTx>), CommitError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
-        + PoolMigrationWrite,
+    B: MigrationCrypto
+        + PoolMigrationRead<
+            Error = <B as MigrationBackend>::Error,
+            Crossing = <B as MigrationBackend>::Crossing,
+        > + PoolMigrationWrite,
+    <B as MigrationBackend>::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
-    commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+    commit_preparation_inner::<<B as MigrationBackend>::Crossing, _, _, _>(
         params,
         target_height,
         backend,
@@ -4640,8 +4672,7 @@ where
     // refused whole, before anything is built or signed: its funding notes would under- or
     // over-fund every transfer. Only the buffer is compared; the preparation fee follows the same
     // schedule.
-    let transfer_fee_buffer = C::TRANSFER_SHAPE
-        .zip317_fee(params, BlockHeight::from(target_height))
+    let transfer_fee_buffer = canonical_transfer_fee::<C, P>(params, target_height)
         .map_err(|e| CommitError::Build(crate::build::BuildError::Build(format!("fee: {e}"))))?;
     if plan.denominations().note_fee_buffer() != transfer_fee_buffer {
         return Err(CommitError::StalePlan);
@@ -4669,26 +4700,32 @@ where
 /// `replan_threshold` is the policy stamped on the committed migration (see
 /// [`MigrationState::replan_threshold`]) — pass [`ReplanThreshold::DEFAULT`] absent a specific
 /// policy; the other parameters are as [`commit_preparation`]'s, including `sk`, the account's
-/// Orchard spending key, with whose authority every transaction of the run is signed before this
-/// returns, and which is checked against the account's viewing key first.
+/// spending key in the source pool, with whose authority every transaction of the run is signed
+/// before this returns, and which is checked against the account's viewing key first.
 #[cfg(all(feature = "orchard", any(test, feature = "test-dependencies")))]
 pub fn commit_preparation_with_funding<P, B, R>(
     params: &P,
     target_height: TargetHeight,
     backend: &mut B,
-    sk: &orchard::keys::SpendingKey,
+    sk: &SourceSpendingKey<<B as MigrationBackend>::Crossing>,
     plan: &MigrationPlan,
     rng: &mut R,
     replan_threshold: ReplanThreshold,
-) -> Result<(MigrationState, TransferFunding), CommitError<<B as MigrationBackend>::Error>>
+) -> Result<
+    FundedCommit<<B as MigrationBackend>::Crossing>,
+    CommitError<<B as MigrationBackend>::Error>,
+>
 where
     P: zcash_protocol::consensus::Parameters + Clone,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>
-        + PoolMigrationRead<Error = <B as MigrationBackend>::Error, Crossing = OrchardToIronwood>
-        + PoolMigrationWrite,
+    B: MigrationCrypto
+        + PoolMigrationRead<
+            Error = <B as MigrationBackend>::Error,
+            Crossing = <B as MigrationBackend>::Crossing,
+        > + PoolMigrationWrite,
+    <B as MigrationBackend>::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
-    commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+    commit_preparation_inner::<<B as MigrationBackend>::Crossing, _, _, _>(
         params,
         target_height,
         backend,
@@ -5375,7 +5412,11 @@ where
 /// bundles during a commit pass. A prover needs it to locate each transfer's spend in the wallet's
 /// commitment tree at proving time.
 #[cfg(all(feature = "orchard", any(test, feature = "test-dependencies")))]
-type TransferFunding = Vec<(MigrationTransferId, orchard::note::Note)>;
+type TransferFunding<N> = Vec<(MigrationTransferId, N)>;
+
+/// A committed migration along the crossing `C`, with the funding note of each transfer.
+#[cfg(all(feature = "orchard", any(test, feature = "test-dependencies")))]
+type FundedCommit<C> = (MigrationState, TransferFunding<SourceNote<C>>);
 
 /// What one commit pass produces. The public commit entry points drop the parts they do not
 /// surface.
@@ -5534,18 +5575,19 @@ impl<E: core::error::Error> core::error::Error for BuildPlannedError<E> {}
 pub fn build_planned_transaction<P, B, R>(
     params: &P,
     backend: &B,
-    sk: &SpendingKey,
+    sk: &SourceSpendingKey<B::Crossing>,
     state: &mut MigrationState,
     id: MigrationTransferId,
     rng: &mut R,
 ) -> Result<BuildOutcome<()>, BuildPlannedError<<B as MigrationBackend>::Error>>
 where
     P: Parameters,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>,
+    B: MigrationCrypto,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::InProcess(sk);
-    build_planned_inner::<OrchardToIronwood, _, _, _>(params, backend, state, id, rng, signing)
+    build_planned_inner::<B::Crossing, _, _, _>(params, backend, state, id, rng, signing)
         .map(|outcome| outcome.map(|_| ()))
 }
 
@@ -5567,11 +5609,12 @@ pub fn build_planned_transaction_unsigned<P, B, R>(
 ) -> Result<BuildOutcome<UnsignedMigrationTx>, BuildPlannedError<<B as MigrationBackend>::Error>>
 where
     P: Parameters,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>,
+    B: MigrationCrypto,
+    B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::External;
-    build_planned_inner::<OrchardToIronwood, _, _, _>(params, backend, state, id, rng, signing).map(
+    build_planned_inner::<B::Crossing, _, _, _>(params, backend, state, id, rng, signing).map(
         |outcome| {
             outcome.map(|BuiltPlanned { pczt, actions }| UnsignedMigrationTx { id, pczt, actions })
         },
@@ -5905,6 +5948,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         denomination::{DENOM_CAP, MIGRATION_MAX_PREPARED_NOTES_PER_RUN},
+        pools::crossing::OrchardToIronwood,
         satisfiability::{InputObservation, UnsatisfiableCause, classify_input_observations},
         signing_rounds::{SigningRoundBudget, min_signing_rounds},
         testing::{
@@ -6874,13 +6918,16 @@ mod commit_tests {
     use proptest::prelude::*;
 
     use crate::{
-        pools::late_bound::LateBoundCrossing, state::AdvanceStep, testing::minted_orchard_note,
+        pools::{crossing::OrchardToIronwood, late_bound::LateBoundCrossing},
+        state::AdvanceStep,
+        testing::minted_orchard_note,
     };
 
     /// The canonical fees on the regtest network at the build height, computed exactly as
     /// `plan_migration` computes them.
     fn commit_test_fees() -> (Zatoshis, Zatoshis) {
-        canonical_fees(&regtest_network(true), TargetHeight::from(TARGET_HEIGHT))
+        let target_height = TargetHeight::from(TARGET_HEIGHT);
+        canonical_fees::<OrchardToIronwood, _>(&regtest_network(true), target_height)
             .expect("the canonical fees compute")
     }
 
@@ -7146,6 +7193,10 @@ mod commit_tests {
     /// The most crossings a generated fan-out has: enough to span several preparation layers.
     const MAX_FANOUT_CROSSINGS: usize = 2 * TWO_LAYER_CROSSINGS;
 
+    /// The largest balance the planning test draws: enough for several denominations, and for more
+    /// than one run.
+    const MAX_PLANNED_BALANCE: u64 = 10_000 * COIN;
+
     /// A planned single-note migration and the mock wallet that holds the note.
     fn single_note_setup(seed: u64, balance: u64) -> (CommitMock, MigrationPlan) {
         let backend = CommitMock::new(seed, &[balance]);
@@ -7243,22 +7294,61 @@ mod commit_tests {
         }
     }
 
-    /// Commit `plan` in process through `backend`'s crossing.
+    impl MigrationProver for LateBoundMock {
+        type Error = core::convert::Infallible;
+
+        type Crossing = LateBoundCrossing;
+
+        fn prove_transfer(
+            &mut self,
+            pczt: pczt::Pczt,
+            anchor_boundary: BlockHeight,
+        ) -> Result<pczt::Pczt, ProveFailure<Self::Error>> {
+            self.0.prove_transfer(pczt, anchor_boundary)
+        }
+
+        fn prove_preparation(
+            &mut self,
+            pczt: pczt::Pczt,
+            anchor: BlockHeight,
+        ) -> Result<pczt::Pczt, ProveFailure<Self::Error>> {
+            self.0.prove_preparation(pczt, anchor)
+        }
+
+        fn anchor_bucket_interval(&self) -> crate::scheduling::AnchorBucketInterval {
+            self.0.anchor_bucket_interval()
+        }
+
+        fn lock_spent_notes(
+            &mut self,
+            pczt: &pczt::Pczt,
+            lock_expiry_height: BlockHeight,
+        ) -> Result<Option<MigrationLockOwner>, Self::Error> {
+            self.0.lock_spent_notes(pczt, lock_expiry_height)
+        }
+    }
+
+    /// Commit `plan` in process along [`LateBoundCrossing`].
     fn commit_late_bound(
         backend: &mut LateBoundMock,
         plan: &MigrationPlan,
         seed: u64,
     ) -> Result<CommitOutput<orchard::note::Note>, CommitError<core::convert::Infallible>> {
         let key = sk(seed);
-        commit_preparation_inner::<LateBoundCrossing, _, _, _>(
+        commit_preparation_with_funding(
             &regtest_network(true),
             TargetHeight::from(TARGET_HEIGHT),
             backend,
+            &key,
             plan,
             &mut ChaCha8Rng::seed_from_u64(seed + 1),
-            Signing::InProcess(&key),
             ReplanThreshold::DEFAULT,
         )
+        .map(|(state, transfer_funding)| CommitOutput {
+            state,
+            unsigned: Vec::new(),
+            transfer_funding,
+        })
     }
 
     /// A transaction's signing time is the join over its spends: a wallet note is fixed at plan,
@@ -7372,13 +7462,13 @@ mod commit_tests {
         let (late_backend, _, _) = two_layer_whale_setup(seed);
 
         let mut orchard_backend = orchard_backend;
-        let orchard = commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+        let orchard = commit_preparation(
             &regtest_network(true),
             TargetHeight::from(TARGET_HEIGHT),
             &mut orchard_backend,
+            &sk(seed),
             &plan,
             &mut ChaCha8Rng::seed_from_u64(seed + 1),
-            Signing::InProcess(&sk(seed)),
             ReplanThreshold::DEFAULT,
         )
         .expect("the Orchard migration commits");
@@ -7386,7 +7476,7 @@ mod commit_tests {
         let late =
             commit_late_bound(&mut late_backend, &plan, seed).expect("the migration commits");
 
-        assert_eq!(skeleton(&late.state), skeleton(&orchard.state));
+        assert_eq!(skeleton(&late.state), skeleton(&orchard));
         for tx in &late.state.transactions {
             let first_layer = matches!(tx.kind, MigrationTxKind::Preparation { layer: 0, .. });
             if first_layer {
@@ -7397,7 +7487,6 @@ mod commit_tests {
         }
         assert!(
             orchard
-                .state
                 .transactions
                 .iter()
                 .all(|t| t.state == MigrationTxState::Signed),
@@ -7450,31 +7539,24 @@ mod commit_tests {
         let seed = 43u64;
         let (backend, plan, _) = two_layer_whale_setup(seed);
         let mut backend = LateBoundMock(backend);
-        let output = commit_preparation_inner::<LateBoundCrossing, _, _, _>(
+        let (state, unsigned) = build_preparation_unsigned(
             &regtest_network(true),
             TargetHeight::from(TARGET_HEIGHT),
             &mut backend,
             &plan,
             &mut ChaCha8Rng::seed_from_u64(seed + 1),
-            Signing::External,
             ReplanThreshold::DEFAULT,
         )
         .expect("the migration commits");
-        let built: Vec<MigrationTransferId> = output
-            .state
+        let built: Vec<MigrationTransferId> = state
             .transactions
             .iter()
             .filter(|t| t.state.is_built())
             .map(|t| t.id)
             .collect();
-        let handed_out: Vec<MigrationTransferId> = output.unsigned.iter().map(|u| u.id).collect();
+        let handed_out: Vec<MigrationTransferId> = unsigned.iter().map(|u| u.id).collect();
         assert_eq!(handed_out, built);
-        for tx in output
-            .state
-            .transactions
-            .iter()
-            .filter(|t| t.state.is_built())
-        {
+        for tx in state.transactions.iter().filter(|t| t.state.is_built()) {
             assert_eq!(tx.state, MigrationTxState::AwaitingSignature);
         }
     }
@@ -7603,18 +7685,11 @@ mod commit_tests {
         state: &mut MigrationState,
         id: MigrationTransferId,
         seed: u64,
-    ) -> Result<BuildOutcome<BuiltPlanned>, BuildPlannedError<core::convert::Infallible>> {
+    ) -> Result<BuildOutcome<()>, BuildPlannedError<core::convert::Infallible>> {
         let key = sk(seed);
         let mut rng =
             ChaCha8Rng::seed_from_u64(seed.wrapping_mul(1_000) + u64::from(u32::from(id)));
-        build_planned_inner::<LateBoundCrossing, _, _, _>(
-            &regtest_network(true),
-            backend,
-            state,
-            id,
-            &mut rng,
-            Signing::InProcess(&key),
-        )
+        build_planned_transaction(&regtest_network(true), backend, &key, state, id, &mut rng)
     }
 
     /// Rebuild, in process along [`LateBoundCrossing`], the expired transfer `id` of `state`.
@@ -7623,17 +7698,10 @@ mod commit_tests {
         state: &mut MigrationState,
         id: MigrationTransferId,
         seed: u64,
-    ) -> Result<BuildOutcome<BuiltPlanned>, RebuildError<core::convert::Infallible>> {
+    ) -> Result<BuildOutcome<()>, RebuildError<core::convert::Infallible>> {
         let key = sk(seed);
         let mut rng = ChaCha8Rng::seed_from_u64(seed + u64::from(u32::from(id)));
-        rebuild_expired_transfer_inner::<LateBoundCrossing, _, _, _>(
-            &regtest_network(true),
-            backend,
-            state,
-            id,
-            &mut rng,
-            Signing::InProcess(&key),
-        )
+        rebuild_expired_transfer(&regtest_network(true), backend, &key, state, id, &mut rng)
     }
 
     /// What a build that must succeed handed over.
@@ -7797,13 +7865,13 @@ mod commit_tests {
         let seed = 31u64;
         let (orchard_backend, plan) = single_note_setup(seed, SINGLE_NOTE_VALUE);
         let mut orchard_backend = orchard_backend;
-        let orchard = commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+        let orchard = commit_preparation(
             &regtest_network(true),
             TargetHeight::from(TARGET_HEIGHT),
             &mut orchard_backend,
+            &sk(seed),
             &plan,
             &mut ChaCha8Rng::seed_from_u64(seed + 1),
-            Signing::InProcess(&sk(seed)),
             ReplanThreshold::DEFAULT,
         )
         .expect("the Orchard migration commits");
@@ -7843,7 +7911,7 @@ mod commit_tests {
         assert_spends_follow_the_assignment(&state, &backend.0.fvk);
         // The preparation is built from the same randomness in both commits, so it mints the same
         // notes, and each transfer spends the same one the Orchard commit's transfer spends.
-        for (late_tx, orchard_tx) in state.transactions.iter().zip(&orchard.state.transactions) {
+        for (late_tx, orchard_tx) in state.transactions.iter().zip(&orchard.transactions) {
             assert_eq!(late_tx.spend_nullifiers, orchard_tx.spend_nullifiers);
             assert_eq!(late_tx.orchard_change, orchard_tx.orchard_change);
         }
@@ -8293,15 +8361,9 @@ mod commit_tests {
         let network = regtest_network(true);
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         for id in planned {
-            let outcome = build_planned_inner::<LateBoundCrossing, _, _, _>(
-                &network,
-                &backend,
-                &mut state,
-                id,
-                &mut rng,
-                Signing::External,
-            )
-            .expect("the transfer builds");
+            let outcome =
+                build_planned_transaction_unsigned(&network, &backend, &mut state, id, &mut rng)
+                    .expect("the transfer builds");
             let BuildOutcome::Built(built) = outcome else {
                 panic!("the transfer builds, got {outcome:?}");
             };
@@ -8469,6 +8531,89 @@ mod commit_tests {
         }
     }
 
+    proptest! {
+        /// Planning and estimating take the crossing from the backend: a crossing of the canonical
+        /// Orchard shapes gets the plan and the estimate Orchard gets from the same wallet.
+        #[test]
+        fn a_second_crossing_of_the_same_shapes_plans_alike(
+            seed in any::<u64>(),
+            balance in COIN..=MAX_PLANNED_BALANCE,
+        ) {
+            let network = regtest_network(true);
+            let orchard_backend = CommitMock::new(seed, &[balance]);
+            let late_backend = LateBoundMock(CommitMock::new(seed, &[balance]));
+            let rng = || ChaCha8Rng::seed_from_u64(seed);
+
+            let exp_plan = plan_migration(&network, &orchard_backend, &mut rng())
+                .expect("the Orchard migration plans");
+            let exp_estimate = estimate_migration_runs(&network, &orchard_backend, &mut rng())
+                .expect("the Orchard migration is estimated");
+
+            let plan = plan_migration(&network, &late_backend, &mut rng())
+                .expect("the late-bound migration plans");
+            let estimate = estimate_migration_runs(&network, &late_backend, &mut rng())
+                .expect("the late-bound migration is estimated");
+
+            prop_assert_eq!(plan.planned_transactions(), exp_plan.planned_transactions());
+            prop_assert_eq!(
+                plan.denominations().note_fee_buffer(),
+                exp_plan.denominations().note_fee_buffer()
+            );
+            prop_assert_eq!(estimate, exp_estimate);
+        }
+    }
+
+    /// Proving takes the crossing from the prover: along [`LateBoundCrossing`], the preparation is
+    /// proved, then a transfer built once that preparation is mined.
+    #[test]
+    fn a_second_crossing_proves_its_preparations_and_transfers() {
+        let seed = 31u64;
+        let network = regtest_network(true);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let (late_backend, plan) = single_note_setup(seed, SINGLE_NOTE_VALUE);
+        let mut backend = LateBoundMock(late_backend);
+        let mut state = commit_late_bound(&mut backend, &plan, seed)
+            .expect("the migration commits")
+            .state;
+        let preparation = state.transactions[0].id;
+        let anchor = backend.0.tip;
+
+        let outcome = prove_preparation(&mut backend, &mut state, preparation, anchor)
+            .expect("the preparation proves");
+        let ProveOutcome::Proved(proven) = outcome else {
+            panic!("the preparation proves, got {outcome:?}");
+        };
+        backend
+            .store_proved_transaction(&mut state, proven)
+            .expect("the mock store is infallible");
+        assert_eq!(state.transactions[0].state, MigrationTxState::Proved);
+
+        mine_built(&mut backend, &mut state);
+        let transfer = offered_builds(&backend, &state)[0];
+        let built =
+            build_late_bound(&backend, &mut state, transfer, seed).expect("the transfer builds");
+        assert!(matches!(built, BuildOutcome::Built(())));
+        let scheduled = state
+            .transaction(transfer)
+            .expect("the transfer is in the state")
+            .scheduled_height();
+        let scanned_tip = BlockHeight::from(scheduled) - 1;
+
+        let outcome = prove_transfer(
+            &network,
+            &mut backend,
+            &mut state,
+            transfer,
+            scanned_tip,
+            &mut rng,
+        )
+        .expect("the transfer proves");
+        assert!(
+            matches!(outcome, ProveOutcome::Proved(_)),
+            "got {outcome:?}"
+        );
+    }
+
     /// The property both late-bound commit tests assert: commit `plan` along the Orchard crossing
     /// and along [`LateBoundCrossing`] from identical wallets, and compare.
     fn check_late_bound_commit(
@@ -8478,13 +8623,13 @@ mod commit_tests {
         plan: &MigrationPlan,
     ) -> Result<(), TestCaseError> {
         {
-            let orchard = commit_preparation_inner::<OrchardToIronwood, _, _, _>(
+            let orchard = commit_preparation(
                 &regtest_network(true),
                 TargetHeight::from(TARGET_HEIGHT),
                 &mut orchard_backend,
+                &sk(seed),
                 plan,
                 &mut ChaCha8Rng::seed_from_u64(seed + 1),
-                Signing::InProcess(&sk(seed)),
                 ReplanThreshold::DEFAULT,
             )
             .expect("the Orchard migration commits");
@@ -8492,22 +8637,16 @@ mod commit_tests {
             let late = commit_late_bound(&mut late_backend, plan, seed)
                 .expect("the late-bound migration commits");
 
-            prop_assert_eq!(skeleton(&late.state), skeleton(&orchard.state));
+            prop_assert_eq!(skeleton(&late.state), skeleton(&orchard));
             prop_assert_eq!(late_backend.0.stored.as_ref(), Some(&late.state));
             prop_assert!(
                 orchard
-                    .state
                     .transactions
                     .iter()
                     .all(|t| t.state == MigrationTxState::Signed)
             );
 
-            for (late_tx, orchard_tx) in late
-                .state
-                .transactions
-                .iter()
-                .zip(&orchard.state.transactions)
-            {
+            for (late_tx, orchard_tx) in late.state.transactions.iter().zip(&orchard.transactions) {
                 // A transaction waits on producers exactly when it spends a minted note.
                 if late_tx.depends_on.is_empty() {
                     prop_assert_eq!(late_tx.state, MigrationTxState::Signed);
@@ -8932,9 +9071,11 @@ mod commit_tests {
         let reduction = backend.tip;
         let params = network_reducing_fees_at(reduction);
         let (prep_fee_before, buffer_before) =
-            canonical_fees(&params, TargetHeight::from(reduction - 1)).expect("the fees compute");
+            canonical_fees::<OrchardToIronwood, _>(&params, TargetHeight::from(reduction - 1))
+                .expect("the fees compute");
         let (prep_fee_after, buffer_after) =
-            canonical_fees(&params, TargetHeight::from(reduction)).expect("the fees compute");
+            canonical_fees::<OrchardToIronwood, _>(&params, TargetHeight::from(reduction))
+                .expect("the fees compute");
         assert!(
             buffer_after < buffer_before,
             "the fee is reduced at the reduction height"
@@ -9051,7 +9192,8 @@ mod commit_tests {
         let params = network_reducing_fees_at(BlockHeight::from(reduction));
         let plan = plan_migration(&params, &backend, &mut ChaCha8Rng::seed_from_u64(seed))
             .expect("a fundable balance plans");
-        let (prep_fee, buffer) = canonical_fees(&params, target).expect("the fees compute");
+        let (prep_fee, buffer) =
+            canonical_fees::<OrchardToIronwood, _>(&params, target).expect("the fees compute");
         assert_eq!(plan.denominations().note_fee_buffer(), buffer);
         let before = plan
             .schedule()
@@ -9094,8 +9236,11 @@ mod commit_tests {
                         tx.scheduled_height() >= target,
                         "drawn above the planning tip"
                     );
-                    let fee = canonical_transfer_fee(&params, tx.scheduled_height())
-                        .expect("the fee computes");
+                    let fee = canonical_transfer_fee::<OrchardToIronwood, _>(
+                        &params,
+                        tx.scheduled_height(),
+                    )
+                    .expect("the fee computes");
                     let surplus = (buffer - fee).expect("the buffer covers the fee");
                     assert_eq!(pczt_fee(&pczt), fee, "priced at its scheduled height");
                     assert_eq!(pczt.orchard().actions().len(), CROSSING_SOURCE_ACTIONS);
@@ -9177,7 +9322,8 @@ mod commit_tests {
         let rebuilt = &state_far.transactions()[0];
         let pczt = pczt::Pczt::parse(unsigned.pczt()).expect("the unsigned PCZT parses");
         assert_eq!(
-            canonical_transfer_fee(&far, rebuilt.scheduled_height()).expect("the fee computes"),
+            canonical_transfer_fee::<OrchardToIronwood, _>(&far, rebuilt.scheduled_height())
+                .expect("the fee computes"),
             buffer
         );
         assert_eq!(pczt_fee(&pczt), buffer);
@@ -9195,8 +9341,8 @@ mod commit_tests {
                 .expect("rebuilds the expired transfer");
         let rebuilt = state_next.transactions()[0].clone();
         assert!(rebuilt.scheduled_height() >= TargetHeight::from(tip + 1));
-        let fee =
-            canonical_transfer_fee(&next, rebuilt.scheduled_height()).expect("the fee computes");
+        let fee = canonical_transfer_fee::<OrchardToIronwood, _>(&next, rebuilt.scheduled_height())
+            .expect("the fee computes");
         assert!(fee < buffer, "the replacement pays the reduced fee");
         let pczt = pczt::Pczt::parse(unsigned.pczt()).expect("the unsigned PCZT parses");
         assert_eq!(pczt_fee(&pczt), fee);
