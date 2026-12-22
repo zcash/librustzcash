@@ -290,25 +290,26 @@ namespace Note
 are notes of one value pool. The result is `true` when storage can list `a` before `b`: `a`
 is worth more than `b`, or the two notes have the same value and the position of `a` is at
 most the position of `b`. -/
-def storageBefore (a b : Note) : Bool :=
+def mostValuableBefore (a b : Note) : Bool :=
   decide (b.value < a.value) || (decide (b.value = a.value) && decide (a.position ≤ b.position))
 
-/-- `storageBefore` is transitive. -/
-theorem storageBefore_trans {a b c : Note} (hab : storageBefore a b = true)
-    (hbc : storageBefore b c = true) : storageBefore a c = true := by
-  simp only [storageBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hab hbc ⊢
+/-- `mostValuableBefore` is transitive. -/
+theorem mostValuableBefore_trans {a b c : Note} (hab : mostValuableBefore a b = true)
+    (hbc : mostValuableBefore b c = true) : mostValuableBefore a c = true := by
+  simp only [mostValuableBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hab hbc ⊢
   omega
 
-/-- `storageBefore` is total: for every two notes `a` and `b`, `storageBefore a b` or
-`storageBefore b a` holds. -/
-theorem storageBefore_total (a b : Note) : (storageBefore a b || storageBefore b a) = true := by
-  simp only [storageBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+/-- `mostValuableBefore` is total: for every two notes `a` and `b`, `mostValuableBefore a b` or
+`mostValuableBefore b a` holds. -/
+theorem mostValuableBefore_total (a b : Note) :
+    (mostValuableBefore a b || mostValuableBefore b a) = true := by
+  simp only [mostValuableBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
   omega
 
-/-- If `storageBefore a b` holds, then `b` is worth at most `a`. -/
-theorem value_le_of_storageBefore {a b : Note} (h : storageBefore a b = true) :
+/-- If `mostValuableBefore a b` holds, then `b` is worth at most `a`. -/
+theorem value_le_of_mostValuableBefore {a b : Note} (h : mostValuableBefore a b = true) :
     b.value ≤ a.value := by
-  simp only [storageBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+  simp only [mostValuableBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
   omega
 
 end Note
@@ -319,15 +320,15 @@ variable {floor : Nat}
 
 /-- The arrangement in which storage lists the eligible notes. The argument `e` is the
 eligible notes. The list of each value pool holds the eligible notes of that value pool
-sorted by `Note.storageBefore`: by value from the most valuable, and notes of equal value
+sorted by `Note.mostValuableBefore`: by value from the most valuable, and notes of equal value
 by position. -/
 def byValue (e : EligibleNotes floor) : MostValuableArrangement e :=
-  { notes := fun x => (e.notes x).mergeSort Note.storageBefore
-    perm := fun x => List.mergeSort_perm (e.notes x) Note.storageBefore
+  { notes := fun x => (e.notes x).mergeSort Note.mostValuableBefore
+    perm := fun x => List.mergeSort_perm (e.notes x) Note.mostValuableBefore
     mostValuableFirst := fun x =>
-      (List.pairwise_mergeSort (le := Note.storageBefore)
-        (fun _ _ _ => Note.storageBefore_trans) Note.storageBefore_total
-        (e.notes x)).imp Note.value_le_of_storageBefore }
+      (List.pairwise_mergeSort (le := Note.mostValuableBefore)
+        (fun _ _ _ => Note.mostValuableBefore_trans) Note.mostValuableBefore_total
+        (e.notes x)).imp Note.value_le_of_mostValuableBefore }
 
 /-- A selection with the spend counts `n` exists exactly when `n x` is at most the number
 of eligible notes of each value pool `x`. -/
