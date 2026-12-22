@@ -13,10 +13,10 @@ NU8; the styles of the bundles from NU5 until NU6.3 and from NU6.3, a partial si
 after the formula of the wallet, its two properties, and a layout context with it; the default
 limits; amounts of type `Zatoshis`; inputs of `balanceInMode`; notes; a ZIP 317 rule with the
 marginal fee `MAX_MONEY / 3`; a fixed context of a search with the closure states from NU6.3, and
-an attempt with the source value pool Ironwood; and note lists with an empty remainder. A change to
-one of these values changes the examples of every module that uses it. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every
-example module.
+an attempt with the source value pool Ironwood; note lists with an empty remainder, written-out note
+lists with unlocked notes alone, and the notes of each value pool. A change to one of these values
+changes the examples of every module that uses it. The root module `InputSelection` and the model
+modules import no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.Fixtures
@@ -361,5 +361,22 @@ def ironwoodAttempt : Attempt :=
 /-- A note list with the notes `notes` and an empty remainder. -/
 def listWith (notes : List Note) : NoteList :=
   { notes := notes, remainder := { count := 0, totalValue := some (zat 0) } }
+
+/-- Note lists with unlocked notes alone. The argument `byAge` holds the oldest-first list of each
+value pool for the unlocked lock class, and `byValue` holds its most-valuable list. Every list of
+the admitted-locked lock class is empty. -/
+def unlockedLists (byAge byValue : Pool → List Note) : SearchLists :=
+  { oldestFirst := fun y c => match c with
+      | .unlocked => listWith (byAge y)
+      | .admittedLocked => listWith []
+    mostValuable := fun y c => match c with
+      | .unlocked => listWith (byValue y)
+      | .admittedLocked => listWith [] }
+
+/-- The notes `s` in Sapling, `o` in Orchard and `i` in Ironwood. -/
+def notesOf (s o i : List Note) : Pool → List Note
+  | .sapling => s
+  | .orchard => o
+  | .ironwood => i
 
 end InputSelection.Examples.Fixtures

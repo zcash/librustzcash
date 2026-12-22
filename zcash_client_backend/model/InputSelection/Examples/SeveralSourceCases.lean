@@ -4,8 +4,9 @@ import InputSelection.Examples.Fixtures
 /-!
 # Examples for the search within an attempt with several source value pools
 
-The examples use written-out note lists with unlocked notes alone (`unlockedLists`): the
-oldest-first list and the most-valuable list of each value pool. The fixed contexts are:
+The examples use written-out note lists with unlocked notes alone (`unlockedLists` of the module
+`Fixtures`): the oldest-first list and the most-valuable list of each value pool. The fixed contexts
+are:
 
 * `transparentSearch`: the closure states from NU6.3, one transparent payment of 50,000 with one
   logical action outside the shielded bundles, the dust action `allowDustChange`, the fixed fee
@@ -48,27 +49,10 @@ namespace InputSelection.Examples.SeveralSourceCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU6_3 rejectSettings allPools onlyPool ironwoodOne orchardOne saplingOne
-    nu8Layout partialContext partialEstimate stylesUntilNU6_3 defaultLimits zat note listWith
-    countsOf ironwoodAttempt)
+    nu8Layout partialContext partialEstimate stylesUntilNU6_3 defaultLimits zat note
+    countsOf ironwoodAttempt unlockedLists notesOf)
 
 /-! ## Note lists, attempts and fixed contexts -/
-
-/-- Note lists with unlocked notes alone. The argument `byAge` holds the oldest-first list of each
-value pool for the unlocked lock class, and `byValue` holds its most-valuable list. Every list of
-the admitted-locked lock class is empty. -/
-def unlockedLists (byAge byValue : Pool → List Note) : SearchLists :=
-  { oldestFirst := fun y c => match c with
-      | .unlocked => listWith (byAge y)
-      | .admittedLocked => listWith []
-    mostValuable := fun y c => match c with
-      | .unlocked => listWith (byValue y)
-      | .admittedLocked => listWith [] }
-
-/-- The notes `s` in Sapling, `o` in Orchard and `i` in Ironwood. -/
-def notesOf (s o i : List Note) : Pool → List Note
-  | .sapling => s
-  | .orchard => o
-  | .ironwood => i
 
 /-- The number of notes in Sapling, in Orchard and in Ironwood. The argument `notes` holds the notes
 of a candidate in each value pool. -/
