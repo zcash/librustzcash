@@ -25,6 +25,7 @@ Every set of distinct eligible notes has such a list, in each order of its notes
 candidate of a selection has the number of selected notes of each value pool as its spend
 count there, and their total value as its input total there. Two selections with the same
 notes in each value pool have the same candidate (`Selection.candidate_eq_of_mem_iff`).
+Two selections with the same list of notes in each value pool are equal (`Selection.ext`).
 A selection with a note in each source value pool of the attempt has a candidate whose
 source value pools are those of the attempt (`Selection.sources_candidate_eq_of_ne_nil`).
 
@@ -249,6 +250,15 @@ each value pool, the number of selected notes of that value pool as its spend co
 the total value of those notes as its input total: `Candidate.ofNotes s.notes`. -/
 def candidate (s : Selection e) : Candidate :=
   Candidate.ofNotes s.notes
+
+/-- Two selections with the same list of notes in each value pool are equal: if
+`s.notes = s'.notes`, then `s = s'`. -/
+@[ext]
+theorem ext {s s' : Selection e} (h : s.notes = s'.notes) : s = s' := by
+  cases s
+  cases s'
+  cases h
+  rfl
 
 /-- The candidate of a selection is a function of the sets of selected notes. Let the
 selections `s` and `s'` hold the same notes in each value pool, in any order. Then `s` and

@@ -20,3 +20,5 @@ import InputSelection.ModeFeeBalance
 import InputSelection.LowerBound
 import InputSelection.Notes
 import InputSelection.MostValuable
+import InputSelection.LeastCount
+import InputSelection.Family
