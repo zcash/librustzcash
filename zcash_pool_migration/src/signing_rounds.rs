@@ -56,6 +56,9 @@ pub const TRANSFER_ACTIONS: u32 =
     const_total(OrchardToIronwood::TRANSFER_SHAPE.orchard_family_actions());
 
 /// The number of Orchard-family actions a signer processes for a migration transaction of `kind`.
+///
+/// These are the weights of the canonical Orchard shapes. The planning functions of
+/// [`crate::engine`] do not compile for a crossing whose transactions weigh anything else.
 #[must_use]
 pub const fn action_weight(kind: MigrationTxKind) -> u32 {
     match kind {
