@@ -102,6 +102,11 @@ impl<FE: fmt::Display> fmt::Display for FeeError<FE> {
 ///     }
 /// }
 /// ```
+#[cfg_attr(
+    not(feature = "circuits"),
+    doc = "",
+    doc = "[`Builder::build`]: Builder"
+)]
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error<FE, SE = Infallible> {
