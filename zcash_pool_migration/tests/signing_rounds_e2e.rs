@@ -139,12 +139,13 @@ fn keystone_external_signing_end_to_end() {
         "signing matches the preview exactly"
     );
 
-    // 5. Sign each round with the wallet's signer (its `MigrationCrypto` impl) and apply the
+    // 5. Sign each round with the wallet's signer and apply the
     //    signatures. A hardware wallet routes each round's bytes to the device instead.
+    let ask = SpendAuthorizingKey::from(&backend.sk);
     for round in rounds {
         // Each round honours the signer's 96-action budget.
         assert!(round.iter().map(|u| u.actions()).sum::<usize>() <= budget.max_actions() as usize);
-        sign_round_and_apply(network, &backend.ask, &mut state, round);
+        sign_round_and_apply(network, &ask, &mut state, round);
     }
 
     // The whole migration is signed, without anything having been broadcast or mined.
