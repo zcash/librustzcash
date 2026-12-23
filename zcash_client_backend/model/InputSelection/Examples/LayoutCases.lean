@@ -210,7 +210,7 @@ example :
 
 /-- The limits that the layout `L` respects under the limits `limits`, in the order of
 `Limit.order`: the bundle limit of Sapling, of Orchard and of Ironwood, the global limit,
-and the size bound. Each element is `true` when the layout respects the limit. -/
+the size bound and the byte budget. Each element is `true` when the layout respects the limit. -/
 def respected (limits : Limits) (L : TransactionLayout) : List Bool :=
   Limit.order.map fun k => decide (limits.Respects nu6_3Layout L k)
 
@@ -220,7 +220,7 @@ example :
     let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
       (countsOf 299 0 0)
     (L.shielded .sapling).zip218Count = 301 ∧
-      respected defaultLimits L = [false, true, true, true, true] := by
+      respected defaultLimits L = [false, true, true, true, true, true] := by
   decide
 
 /-- The default limits with a bundle limit of 10 for Orchard and for Ironwood. -/
@@ -235,9 +235,9 @@ Ironwood. -/
 example :
     let ctx := nu6_3Context ironwoodPayment
     respected smallActionLimits (nu6_3Layout.layout ctx ironwoodOne (countsOf 0 11 0)) =
-        [true, false, true, true, true] ∧
+        [true, false, true, true, true, true] ∧
       respected smallActionLimits (nu6_3Layout.layout ctx ironwoodOne (countsOf 0 0 11)) =
-        [true, true, false, true, true] := by
+        [true, true, false, true, true, true] := by
   decide
 
 /-- 298 Sapling spends and 31 Ironwood spends break only the global limit: the ZIP 218
@@ -245,7 +245,7 @@ numbers are 300 and 31, and their sum is 331. -/
 example :
     let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
       (countsOf 298 0 31)
-    L.zip218Total = 331 ∧ respected defaultLimits L = [true, true, true, false, true] := by
+    L.zip218Total = 331 ∧ respected defaultLimits L = [true, true, true, false, true, true] := by
   decide
 
 /-- For the layout with 298 Sapling spends and 31 Ironwood spends, the first limit that
@@ -272,7 +272,7 @@ example :
     let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
       (countsOf 0 0 100)
     nu6_3Layout.sizeEstimate L = 328_224 ∧
-      respected defaultLimits L = [true, true, true, true, false] := by
+      respected defaultLimits L = [true, true, true, true, false, true] := by
   decide
 
 /-- 299 Sapling spends and 331 Orchard spends break the bundle limits of Sapling and of
@@ -281,7 +281,7 @@ the order of `Limit.order`, is the bundle limit of Sapling. -/
 example :
     let L := nu6_3Layout.layout (nu6_3Context ironwoodPayment) ironwoodOne
       (countsOf 299 331 0)
-    respected defaultLimits L = [false, false, true, false, false] ∧
+    respected defaultLimits L = [false, false, true, false, false, true] ∧
       defaultLimits.firstBreak? nu6_3Layout L = some (.bundle .sapling) := by
   decide
 

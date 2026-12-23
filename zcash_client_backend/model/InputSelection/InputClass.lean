@@ -6,11 +6,12 @@ import InputSelection.ListSum
 
 This module defines the kinds of transparent output, the size of a P2PKH output, the size slots, the
 transparent input classes with the weight of an input byte of a class
-(`TransparentClass.byteWeight`), the input classes with their list, the transparent input class of
-an input class (`InputClass.transparent?`) with the lemmas on the input classes without a value pool
-(`InputClass.pool?_eq_none_iff`) and on unequal input classes (`InputClass.notes_ne_transparent`,
-`InputClass.transparent_ne_transparent`), and the functions on the input classes from functions on
-the value pools.
+(`TransparentClass.byteWeight`, with its value 1 for the weight 1 in
+`TransparentClass.byteWeight_one`), the input classes with their list, the transparent input class
+of an input class (`InputClass.transparent?`) with the lemmas on the input classes without a value
+pool (`InputClass.pool?_eq_none_iff`) and on unequal input classes
+(`InputClass.notes_ne_transparent`, `InputClass.transparent_ne_transparent`), and the functions on
+the input classes from functions on the value pools.
 
 An input class is a set of inputs of a transaction. The layout of a transaction depends on its
 inputs only through the number of inputs in each input class. The input classes are the notes of
@@ -103,6 +104,12 @@ def byteWeight (legacyByteWeight : Nat) (t : TransparentClass) : Nat :=
   match t.kind with
   | .legacy => legacyByteWeight
   | .postQuantum => 1
+
+/-- With the weight 1, every transparent input class has the byte weight 1: `t.byteWeight 1 = 1`
+for every transparent input class `t`. -/
+theorem byteWeight_one (t : TransparentClass) : t.byteWeight 1 = 1 := by
+  unfold byteWeight
+  cases t.kind <;> rfl
 
 end TransparentClass
 

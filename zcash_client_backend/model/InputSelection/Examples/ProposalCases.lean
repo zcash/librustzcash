@@ -56,7 +56,7 @@ namespace InputSelection.Examples.ProposalCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
-    ironwoodAttempt evalSearch partialContext_validEstimate stylesFromNU6_3)
+    ironwoodAttempt evalSearch partialContext_validEstimate stylesFromNU6_3 defaultLimits)
 open InputSelection.Examples.SplitFixtures
   (splitOutputs splitOf closedSourcesSearch seventyThirtyLists saplingOrchardAttempt
     orchardSplitEleven)
@@ -156,14 +156,14 @@ example :
 
 /-- The fixed context `requestSearch` with one payment of 10,000 in Ironwood, the ZIP 317 rule with
 the marginal fee `MAX_MONEY / 2 - 10,000` and 2 grace actions, and the limit 3 on the ZIP 218
-number of each bundle and on their sum. The layout context `nu8Layout` of `requestSearch` has the
-default padding. -/
+number of each bundle and on their sum, with the size bound and the byte budget of `defaultLimits`.
+The layout context `nu8Layout` of `requestSearch` has the default padding. -/
 def maxNoteSearch : SearchContext :=
   { requestSearch with
     payouts := { payments := fun | .ironwood => [10_000] | _ => [], transparentPayments := [],
                  ephemeralOutput := none, zip233Amount := 0 }
     feeRule := .zip317 (MAX_MONEY / 2 - 10_000) 2 .standardFromNU8
-    limits := { bundleLimit := fun _ => 3, globalLimit := 3, sizeBound := 320_000 } }
+    limits := { defaultLimits with bundleLimit := fun _ => 3, globalLimit := 3 } }
 
 /-- The fixed context `maxNoteSearch` has the guarantees, by `decide`. -/
 theorem maxNoteSearch_guarantees : maxNoteSearch.Guarantees where

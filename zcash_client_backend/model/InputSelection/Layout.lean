@@ -29,7 +29,8 @@ the spend counts grow, in a fixed change mode. They also do not fall when the nu
 change outputs grows, for fixed spend counts and a fixed value pool of the change, also from
 a change mode with one change output to another change mode with the same change target
 (`LayoutContext.layout_numbersLe_of_target_eq`). The dummy outputs alone can fall when a real
-output is added.
+output is added. The transparent input bytes do not depend on the change mode, and do not fall when
+the spend counts grow (`LayoutContext.totalInputBytes_layout_le`).
 -/
 
 namespace InputSelection
@@ -391,6 +392,18 @@ theorem layout_numbersLe {counts counts' : SpendCounts} {a b : ChangeOutputs}
   TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
     (fun x => hcounts (.notes x))
     (ChangeOutputs.outputCountIn_toShieldedChange_le ctx.payouts hab y)
+    (TransparentLayout.numbersLe_of_inputs_le (fun t => hcounts (.transparent t)) rfl rfl)
+
+/-- The transparent input bytes do not fall when the spend counts grow, in all change modes. If
+`counts k ≤ counts' k` for every input class `k`, then the transparent input bytes of the layout
+with `counts` in the change mode `m` are at most those of the layout with `counts'` in the change
+mode `m'`. -/
+theorem totalInputBytes_layout_le {counts counts' : SpendCounts}
+    (hcounts : ∀ k, counts k ≤ counts' k) (lctx : LayoutContext) (ctx : RuleContext)
+    (m m' : ChangeMode) :
+    (lctx.layout ctx m counts).transparent.totalInputBytes ≤
+      (lctx.layout ctx m' counts').transparent.totalInputBytes :=
+  TransparentLayout.totalInputBytes_le_of_numbersLe
     (TransparentLayout.numbersLe_of_inputs_le (fun t => hcounts (.transparent t)) rfl rfl)
 
 /-- In a fixed change mode, the numbers of the layout do not fall when the spend counts

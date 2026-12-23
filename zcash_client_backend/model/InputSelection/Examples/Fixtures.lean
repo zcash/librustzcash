@@ -310,16 +310,18 @@ def fee5000Context : RuleContext := nu8Context.withModeFee nu8Layout (.standard 
 
 /-! ## Limits -/
 
-/-- The default limits: the constants of `zcash_protocol::zip218` and a size bound of
-320,000 bytes, the relay bound `MaxTransactionSize::ZIP_273_DEFAULT`. The bundle limit is
-300 for Sapling and 330 for Orchard and for Ironwood, and the global limit is 330. -/
+/-- The default limits: the constants of `zcash_protocol::zip218`, a size bound of 320,000 bytes,
+the relay bound `MaxTransactionSize::ZIP_273_DEFAULT`, and a byte budget of 200,000 bytes, 10
+percent of the block size `MAX_BLOCK_BYTES`. The bundle limit is 300 for Sapling and 330 for Orchard
+and for Ironwood, and the global limit is 330. -/
 def defaultLimits : Limits :=
   { bundleLimit := fun
       | .sapling => 300
       | .orchard => 330
       | .ironwood => 330
     globalLimit := 330
-    sizeBound := 320_000 }
+    sizeBound := 320_000
+    transparentInputBudget := 200_000 }
 
 /-! ## Amounts -/
 

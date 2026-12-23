@@ -37,7 +37,7 @@ open InputSelection
 open InputSelection.LeastCount (KeptUpward least probes)
 open InputSelection.Examples.Fixtures
   (nu8Context orchardChangeContext fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
-    partialContext_validEstimate ironwoodOne orchardOne noteCountsOf note thirdRule)
+    partialContext_validEstimate ironwoodOne orchardOne noteCountsOf note thirdRule defaultLimits)
 
 /-! ## The binary search on small ranges -/
 
@@ -224,14 +224,16 @@ example (a : Nat) (ha : a ≤ 2) :
 /-! ## The least sufficient count and the limits -/
 
 /-- Limits with the limit 5 on the sum of the ZIP 218 numbers. The limit on each bundle is 330,
-and the size bound is 320,000 bytes. -/
+and the size bound and the byte budget are those of `defaultLimits`: 320,000 and 200,000 bytes. -/
 def sumFiveLimits : Limits :=
-  { bundleLimit := fun _ => 330, globalLimit := 5, sizeBound := 320_000 }
+  { defaultLimits with bundleLimit := fun _ => 330, globalLimit := 5 }
 
 /-- Limits with the size bound 18,000 bytes. The limit on each bundle and the limit on the sum
-of the ZIP 218 numbers are 330. -/
+of the ZIP 218 numbers are 330, and the byte budget is that of `defaultLimits`, 200,000 bytes, above
+the size bound. The examples with these limits have no transparent input, so the byte budget plays
+no part in them. -/
 def sizeLimits : Limits :=
-  { bundleLimit := fun _ => 330, globalLimit := 330, sizeBound := 18_000 }
+  { defaultLimits with bundleLimit := fun _ => 330, globalLimit := 330, sizeBound := 18_000 }
 
 /-- The numbers of the members with the counts 0 to 4. The Sapling bundle with one spend has two
 dummy outputs and the ZIP 218 number 3. The Ironwood bundle with the change output and `a`

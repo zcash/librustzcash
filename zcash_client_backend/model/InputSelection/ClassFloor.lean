@@ -9,7 +9,8 @@ input of the size of that class (`FeeRule.transparentInputFloor`). It holds thes
 
 * one more input of a transparent input class leaves every shielded bundle unchanged and adds one
   input of the class to the transparent part (`LayoutContext.layout_shielded_addOne_transparent`,
-  `LayoutContext.layout_transparent_addOne`);
+  `LayoutContext.layout_transparent_addOne`), so the transparent input bytes grow by the size of the
+  class (`LayoutContext.layout_totalInputBytes_addOne`);
 * with one more input of a transparent input class, the mode fee is at most the mode fee before
   plus the floor of the class, also for the first input of the class
   (`LayoutContext.modeFeeUnder_addOne_transparent_le`);
@@ -56,6 +57,16 @@ theorem layout_transparent_addOne (lctx : LayoutContext) (ctx : RuleContext) (m 
     · rw [SpendCounts.addOne_of_ne (InputClass.transparent_ne_transparent hu), ite_eq_right hu]
   · rfl
   · rfl
+
+/-- With one more input of the transparent input class `t`, the transparent input bytes of the
+layout grow by the size of the class: the bytes for `counts.addOne (.transparent t)` are the bytes
+for `counts` plus `lctx.classSize t`, in every change mode `m`. -/
+theorem layout_totalInputBytes_addOne (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
+    (counts : SpendCounts) (t : TransparentClass) :
+    (lctx.layout ctx m (counts.addOne (.transparent t))).transparent.totalInputBytes =
+      (lctx.layout ctx m counts).transparent.totalInputBytes + lctx.classSize t := by
+  rw [layout_transparent_addOne, TransparentLayout.totalInputBytes_addOne,
+    layout_transparent_inputSize]
 
 /-! ## The floor of an input class -/
 

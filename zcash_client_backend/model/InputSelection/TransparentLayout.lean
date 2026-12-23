@@ -7,8 +7,9 @@ import InputSelection.ListSum
 This module defines the transparent part of the layout of a transaction (`TransparentLayout`): the
 number of inputs of each transparent input class, the serialized size of one input of each class,
 and the serialized size of each transparent output. It defines the input bytes of a class, the
-weighted input bytes with a weight for the legacy input bytes, the output bytes, and the comparison
-of the numbers of two transparent parts (`TransparentLayout.NumbersLe`).
+weighted input bytes with a weight for the legacy input bytes, the input bytes of all classes
+without a weight (`TransparentLayout.totalInputBytes`), the output bytes, and the comparison of the
+numbers of two transparent parts (`TransparentLayout.NumbersLe`).
 -/
 
 namespace InputSelection
@@ -50,6 +51,13 @@ transparent input classes `t` of `t.byteWeight w * tl.inputBytes t`: `w` times t
 the legacy classes, plus the input bytes of the post-quantum classes. -/
 def weightedInputBytes (w : Nat) (tl : TransparentLayout) : Nat :=
   (TransparentClass.all.map fun t => t.byteWeight w * tl.inputBytes t).sum
+
+/-- The input bytes of the transparent part, without a weight. The argument `tl` is the transparent
+part. The result is the sum over the transparent input classes `t` of `tl.inputBytes t`. It is
+`tl.weightedInputBytes 1`: with the weight 1, every transparent input class has the byte weight 1
+(`TransparentClass.byteWeight_one`). -/
+def totalInputBytes (tl : TransparentLayout) : Nat :=
+  tl.weightedInputBytes 1
 
 /-- The output bytes. The argument `tl` is the transparent part. The result is the sum of
 `tl.outputSizes`. -/
@@ -107,6 +115,12 @@ theorem weightedInputBytes_le_of_numbersLe {tl tl' : TransparentLayout} (h : Num
     (w : Nat) : tl.weightedInputBytes w ≤ tl'.weightedInputBytes w :=
   ListSum.sum_map_le_sum_map (fun t => Nat.mul_le_mul_left _ (h.inputBytes_le t)) _
 
+/-- The input bytes without a weight do not fall when the numbers grow: if `NumbersLe tl tl'`, then
+`tl.totalInputBytes ≤ tl'.totalInputBytes`. -/
+theorem totalInputBytes_le_of_numbersLe {tl tl' : TransparentLayout} (h : NumbersLe tl tl') :
+    tl.totalInputBytes ≤ tl'.totalInputBytes :=
+  weightedInputBytes_le_of_numbersLe h 1
+
 /-- The transparent part with one more input in one class. The argument `tl` is the transparent
 part, and `t` is the class. The result has `tl.inputs t + 1` inputs in `t`, and the inputs of `tl`
 in every other class, the input sizes of `tl` and the output sizes of `tl`. -/
@@ -122,6 +136,13 @@ theorem weightedInputBytes_addOne (w : Nat) (tl : TransparentLayout) (t : Transp
   ListSum.sum_map_eq_add_of_eq_add TransparentClass.all_nodup (TransparentClass.mem_all t)
     (by simp only [addOne, inputBytes, ↓reduceIte, Nat.add_mul, Nat.one_mul, Nat.mul_add])
     (fun u hu => by simp only [addOne, inputBytes, hu, ↓reduceIte])
+
+/-- With one more input in the class `t`, the input bytes without a weight grow by the size of an
+input of `t`: `(tl.addOne t).totalInputBytes = tl.totalInputBytes + tl.inputSize t`. -/
+theorem totalInputBytes_addOne (tl : TransparentLayout) (t : TransparentClass) :
+    (tl.addOne t).totalInputBytes = tl.totalInputBytes + tl.inputSize t := by
+  unfold totalInputBytes
+  rw [weightedInputBytes_addOne, TransparentClass.byteWeight_one, Nat.one_mul]
 
 /-- The weighted input bytes of a transparent part with inputs in one class alone. Let
 `tl.inputs u = 0` for every transparent input class `u` other than `t`. Then the weighted input
