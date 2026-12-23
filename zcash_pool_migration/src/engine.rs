@@ -87,7 +87,7 @@ use crate::{
         DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, balance_has_canonical_split,
         plan_denominations,
     },
-    pools::crossing::{Crossing, Preparable},
+    pools::crossing::{Crossing, ExternallySignable, Preparable},
     preparation::{PrepError, PrepInput, PrepOutput, PreparationPlan, plan_preparation_with},
     satisfiability::{ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableKind},
     scheduling::{self, Schedule},
@@ -1750,6 +1750,9 @@ impl MigrationPlan {
     /// [`SigningRoundBudget::KEYSTONE`]); it is a QUERY parameter, so a plan can be evaluated for any
     /// signer without re-planning. See [`signing_rounds_with`](Self::signing_rounds_with) to choose
     /// a different [`SigningRoundStrategy`].
+    ///
+    /// The rounds, like every count of actions or rounds of a plan, are meaningful only for a
+    /// crossing that is [`ExternallySignable`], which the plan does not record.
     pub fn signing_rounds(&self, budget: SigningRoundBudget) -> Vec<PlannedSigningRound> {
         self.signing_rounds_with(&MinRounds, budget)
     }
@@ -1859,10 +1862,10 @@ where
 }
 
 /// Fails to compile unless the crossing `C` has the signer weights of [`crate::signing_rounds`],
-/// which size every run whatever its crossing, and no action that those weights do not count.
+/// which size a run to what a signer signs, and no action that those weights do not count.
 const fn assert_signer_weights<C>()
 where
-    C: Preparable,
+    C: Preparable + ExternallySignable,
 {
     assert!(C::PREPARATION_SHAPE.orchard_family_actions() == PREPARATION_ACTIONS as u64);
     assert!(C::PREPARATION_SHAPE.logical_actions() == PREPARATION_ACTIONS as u64);
@@ -1881,7 +1884,6 @@ where
     C: Preparable,
     P: zcash_protocol::consensus::Parameters,
 {
-    const { assert_signer_weights::<C>() };
     let prep_tx_fee = C::PREPARATION_SHAPE.zip317_fee(params, BlockHeight::from(target_height))?;
     let transfer_fee_buffer = canonical_transfer_fee::<C, P>(params, target_height)?;
     Ok((prep_tx_fee, transfer_fee_buffer))
@@ -1949,7 +1951,7 @@ where
     B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
-    plan_migration_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
+    plan_migration_within(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
 }
 
 /// As [`plan_migration`], sizing the run to what an external signer of `capacity` will sign rather
@@ -1975,7 +1977,7 @@ pub fn plan_migration_for_signer<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_for_signer_with(
@@ -2005,7 +2007,7 @@ where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -2149,6 +2151,28 @@ where
 /// bound as a value; the fixed-bound entry points ([`plan_migration_with`],
 /// [`plan_migration_for_signer_with`]) are this function with one variant pre-chosen.
 pub fn plan_migration_sized_with<Pf, P, B, R>(
+    portfolio: &Pf,
+    sizing: RunSizing,
+    params: &P,
+    backend: &B,
+    rng: &mut R,
+) -> Result<MigrationPlan, MigrationError<B::Error>>
+where
+    Pf: crate::preparation::Portfolio,
+    P: zcash_protocol::consensus::Parameters,
+    B: MigrationBackend,
+    B::Crossing: Preparable + ExternallySignable,
+    R: Rng + rand_core::CryptoRng,
+{
+    const { assert_signer_weights::<B::Crossing>() };
+    plan_migration_within(portfolio, sizing, params, backend, rng)
+}
+
+/// Plans a migration as [`plan_migration_sized_with`] does, for any crossing that can prepare.
+///
+/// `sizing` must be [`RunSizing::Notes`] unless the crossing is [`ExternallySignable`]: the weights
+/// that size a run to a signer are those of such a crossing.
+fn plan_migration_within<Pf, P, B, R>(
     portfolio: &Pf,
     sizing: RunSizing,
     params: &P,
@@ -2542,7 +2566,7 @@ where
     B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
-    estimate_migration_runs_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
+    estimate_migration_runs_within(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
 }
 
 /// As [`estimate_migration_runs`], previewing the runs [`plan_migration_for_signer`] will plan: each
@@ -2561,7 +2585,7 @@ pub fn estimate_migration_runs_for_signer<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_for_signer_with(
@@ -2590,7 +2614,7 @@ where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -2600,6 +2624,28 @@ where
 /// against, and whichever [`RunSizing`] bounds each run. The preview counterpart of
 /// [`plan_migration_sized_with`], taking exactly its knobs.
 pub fn estimate_migration_runs_sized_with<Pf, P, B, R>(
+    portfolio: &Pf,
+    sizing: RunSizing,
+    params: &P,
+    backend: &B,
+    rng: &mut R,
+) -> Result<MigrationRunEstimate, MigrationError<B::Error>>
+where
+    Pf: crate::preparation::Portfolio,
+    P: zcash_protocol::consensus::Parameters,
+    B: MigrationBackend,
+    B::Crossing: Preparable + ExternallySignable,
+    R: Rng + rand_core::CryptoRng,
+{
+    const { assert_signer_weights::<B::Crossing>() };
+    estimate_migration_runs_within(portfolio, sizing, params, backend, rng)
+}
+
+/// Estimates the runs of a migration as [`estimate_migration_runs_sized_with`] does, for any crossing that can prepare.
+///
+/// `sizing` must be [`RunSizing::Notes`] unless the crossing is [`ExternallySignable`]: the weights
+/// that size a run to a signer are those of such a crossing.
+fn estimate_migration_runs_within<Pf, P, B, R>(
     portfolio: &Pf,
     sizing: RunSizing,
     params: &P,
@@ -3856,6 +3902,7 @@ pub fn rebuild_expired_transfer_unsigned<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationCrypto,
+    B::Crossing: ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::External;
@@ -4666,7 +4713,7 @@ where
             Error = <B as MigrationBackend>::Error,
             Crossing = <B as MigrationBackend>::Crossing,
         > + PoolMigrationWrite,
-    <B as MigrationBackend>::Crossing: Preparable,
+    <B as MigrationBackend>::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     commit_preparation_inner::<<B as MigrationBackend>::Crossing, _, _, _>(
@@ -5660,7 +5707,7 @@ pub fn build_planned_transaction_unsigned<P, B, R>(
 where
     P: Parameters,
     B: MigrationCrypto,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::External;
@@ -6996,6 +7043,8 @@ mod signer_weight_tests {
         const PREPARATION_SHAPE: BundleShape =
             OrchardToIronwood::PREPARATION_SHAPE.plus(BundleShape::orchard(P));
     }
+
+    impl<const P: u32, const T: u32, const S: u32> ExternallySignable for Heavier<P, T, S> {}
 
     impl<const P: u32, const T: u32, const S: u32> CrossingOps for Heavier<P, T, S> {
         fn transfer_builder<N: Parameters>(

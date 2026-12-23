@@ -59,6 +59,18 @@ pub trait Preparable: Crossing + PreparableOps {
     const PREPARATION_SHAPE: BundleShape;
 }
 
+/// A crossing whose transactions an external signer, such as a hardware wallet, can sign.
+///
+/// No external signer supports Sapling, so a migration out of Sapling is signed in process:
+///
+/// ```compile_fail,E0277
+/// use zcash_pool_migration::pools::crossing::{ExternallySignable, SaplingToIronwood};
+///
+/// fn sign_externally<C: ExternallySignable>() {}
+/// sign_externally::<SaplingToIronwood>();
+/// ```
+pub trait ExternallySignable: Crossing {}
+
 /// A note of the source pool of the crossing `C`.
 #[cfg(feature = "orchard")]
 pub type SourceNote<C> = <<C as Crossing>::Source as Spendable>::Note;
@@ -109,6 +121,8 @@ impl Crossing for OrchardToIronwood {
 impl Preparable for OrchardToIronwood {
     const PREPARATION_SHAPE: BundleShape = BundleShape::orchard(const_count(PREP_TX_ACTIONS));
 }
+
+impl ExternallySignable for OrchardToIronwood {}
 
 impl CrossingOps for OrchardToIronwood {
     #[cfg(feature = "orchard")]
