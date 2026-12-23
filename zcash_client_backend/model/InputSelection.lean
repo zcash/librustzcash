@@ -1,4 +1,6 @@
 import InputSelection.Basic
+import InputSelection.Amounts
+import InputSelection.Sums
 import InputSelection.Closure
 import InputSelection.Payouts
 import InputSelection.RuleV2

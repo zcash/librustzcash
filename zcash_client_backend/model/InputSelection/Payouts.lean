@@ -1,4 +1,4 @@
-import InputSelection.Basic
+import InputSelection.Sums
 
 /-!
 # Payouts, the shielded change, and the outputs in a value pool
@@ -23,7 +23,7 @@ plus the fee, plus the surplus.
 
 Each range lemma of this module states that a value is at most `MAX_MONEY` when the sum
 of the input totals is at most `MAX_MONEY` and the balance equation holds. The lemma
-`le_maxMoney_of_sumPools_le` of the module `InputSelection.Basic` states that each input
+`le_maxMoney_of_sumPools_le` of the module `InputSelection.Sums` states that each input
 total is at most `MAX_MONEY`. Its only hypothesis is the bound on the sum of the input
 totals.
 -/

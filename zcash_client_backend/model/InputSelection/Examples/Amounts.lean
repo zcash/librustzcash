@@ -1,4 +1,4 @@
-import InputSelection.Basic
+import InputSelection.Amounts
 
 /-!
 # Examples for amounts
