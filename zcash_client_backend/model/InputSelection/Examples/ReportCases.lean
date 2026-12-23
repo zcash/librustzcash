@@ -365,8 +365,10 @@ example :
 The function for a request with its report returns the result. -/
 example :
     stepSearch.runRequestReport maxSaplingLists =
-      .ok (.result generalSapling (notesOf [note MAX_MONEY 0] [] []) ironwoodOne
-        { changeValues := [zat 1], feePaid := zat (MAX_MONEY - 1) }) := by
+      .ok (.result
+        { attempt := generalSapling, notes := notesOf [note MAX_MONEY 0] [] [],
+          changeMode := ironwoodOne,
+          balance := { changeValues := [zat 1], feePaid := zat (MAX_MONEY - 1) } }) := by
   decide
 
 /-- An error of the search. Under the default limits of `stepSearch`, the candidate of the note of

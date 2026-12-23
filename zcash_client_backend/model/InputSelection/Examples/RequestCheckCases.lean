@@ -150,11 +150,15 @@ the fee is 20,000 for 4 logical actions. -/
 example :
     orchardRequiredSearch.RequiredBundlesUsable ∧
       zip317Search.runRequestReport ironwoodLists =
-        .ok (.result payIronwood (notesOf [] [] [note 70_000 0]) ironwoodOne
-          { changeValues := [zat 20_000], feePaid := zat 10_000 }) ∧
+        .ok (.result
+          { attempt := payIronwood, notes := notesOf [] [] [note 70_000 0],
+            changeMode := ironwoodOne,
+            balance := { changeValues := [zat 20_000], feePaid := zat 10_000 } }) ∧
       orchardRequiredSearch.runRequestReport ironwoodLists =
-        .ok (.result payIronwood (notesOf [] [] [note 70_000 0]) ironwoodOne
-          { changeValues := [zat 10_000], feePaid := zat 20_000 }) ∧
+        .ok (.result
+          { attempt := payIronwood, notes := notesOf [] [] [note 70_000 0],
+            changeMode := ironwoodOne,
+            balance := { changeValues := [zat 10_000], feePaid := zat 20_000 } }) ∧
       (orchardRequiredSearch.layout.layout (orchardRequiredSearch.attemptContext payIronwood)
         ironwoodOne (countsOf 0 0 1)).shielded .orchard = BundleLayout.ofActions 0 0 2 := by
   decide

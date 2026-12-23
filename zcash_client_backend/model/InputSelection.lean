@@ -82,6 +82,7 @@ import InputSelection.ReportPairs
 import InputSelection.ReportCalls
 import InputSelection.FailureReasons
 import InputSelection.ReasonChoice
+import InputSelection.Proposal
 import InputSelection.FailureReport
 import InputSelection.ReportEntries
 import InputSelection.ReportLimit

@@ -1,5 +1,6 @@
 import InputSelection.ReasonChoice
 import InputSelection.Request
+import InputSelection.Proposal
 
 /-!
 # The report of a search without a result, and the function for a request with its report
@@ -103,10 +104,9 @@ end SearchContext
 
 /-- The outcome of the function for a request with its report, when the request has no error. -/
 inductive RequestOutcome where
-  /-- The search within the attempt `attempt` returns a result: the candidate of the notes `notes`
-  passes the evaluation in the change mode `changeMode`, with the balance `balance`. -/
-  | result (attempt : Attempt) (notes : Pool → List Note) (changeMode : ChangeMode)
-      (balance : TransactionBalance)
+  /-- A result, as a proposal: the result of the search. The candidate of the notes of `proposal`
+  passes the evaluation in the change mode of `proposal`, with its balance. -/
+  | result (proposal : Proposal)
   /-- The search has no result, and the report holds the reason `reason`, or no reason when
   `reason` is `none`. -/
   | failure (reason : Option FailureReason)
@@ -114,33 +114,33 @@ inductive RequestOutcome where
   call ends the reporting, with the error `err`. -/
   | error (err : SearchError)
 
-/-- Equality of outcomes is decidable. Two results are equal exactly when their attempts, notes,
-change modes and balances are equal; two failures exactly when their reasons are equal; two errors
-exactly when their errors are equal. For the notes, the instance is `Pool.decEqFun`, and `decide`
-can evaluate it. -/
+/-- Equality of outcomes is decidable. Two results are equal exactly when their proposals are
+equal; two failures exactly when their reasons are equal; two errors exactly when their errors are
+equal. For the proposals, the instance is that of `Proposal`, and `decide` can evaluate it. -/
 instance : DecidableEq RequestOutcome
-  | .result a n m b, .result a' n' m' b' =>
-    decidable_of_iff (a = a' ∧ n = n' ∧ m = m' ∧ b = b') (by rw [RequestOutcome.result.injEq])
+  | .result P, .result P' => decidable_of_iff (P = P') (by rw [RequestOutcome.result.injEq])
   | .failure r, .failure r' => decidable_of_iff (r = r') (by rw [RequestOutcome.failure.injEq])
   | .error e, .error e' => decidable_of_iff (e = e') (by rw [RequestOutcome.error.injEq])
-  | .result _ _ _ _, .failure _ => isFalse fun h => nomatch h
-  | .result _ _ _ _, .error _ => isFalse fun h => nomatch h
-  | .failure _, .result _ _ _ _ => isFalse fun h => nomatch h
+  | .result _, .failure _ => isFalse fun h => nomatch h
+  | .result _, .error _ => isFalse fun h => nomatch h
+  | .failure _, .result _ => isFalse fun h => nomatch h
   | .failure _, .error _ => isFalse fun h => nomatch h
-  | .error _, .result _ _ _ _ => isFalse fun h => nomatch h
+  | .error _, .result _ => isFalse fun h => nomatch h
   | .error _, .failure _ => isFalse fun h => nomatch h
 
 namespace SearchContext
 
 /-- The outcome of a request for a value of the search over the attempts. The argument `sc` is the
 fixed context, `lists` is the note lists of the search, and `run` is the value of the search. The
-result is `.result a notes m b` for the outcome `.result a notes m b`, and `.error e` for the
+result is `.result` of the proposal with the attempt `a`, the notes `notes`, the change mode `m`
+and the balance `b` for the outcome `.result a notes m b`, and `.error e` for the
 outcome `.error e`: a result or an error takes precedence over the record. For the outcome
 `.noResult`, the result is the report `sc.failureReport lists run.record`: `.failure r` for `.ok r`,
 and `.error e` for `.error e`. -/
 def reportOutcome (sc : SearchContext) (lists : SearchLists) (run : SearchRun) : RequestOutcome :=
   match run.outcome with
-  | .result a notes m b => .result a notes m b
+  | .result a notes m b =>
+    .result { attempt := a, notes := notes, changeMode := m, balance := b }
   | .error e => .error e
   | .noResult =>
     match sc.failureReport lists run.record with
@@ -157,11 +157,12 @@ def runRequestReport (sc : SearchContext) (lists : SearchLists) :
 
 variable {sc : SearchContext} {lists : SearchLists}
 
-/-- The outcome for a value of the search with a result is that result. -/
+/-- The outcome for a value of the search with a result is that result, as a proposal. -/
 theorem reportOutcome_of_result (sc : SearchContext) (lists : SearchLists) {run : SearchRun}
     {a : Attempt} {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
     (h : run.outcome = .result a notes m b) :
-    sc.reportOutcome lists run = .result a notes m b := by
+    sc.reportOutcome lists run =
+      .result { attempt := a, notes := notes, changeMode := m, balance := b } := by
   rw [reportOutcome, h]
 
 /-- The outcome for a value of the search that ends with an error is that error. -/
@@ -219,15 +220,18 @@ theorem runRequestReport_eq_ok_iff (sc : SearchContext) (lists : SearchLists)
       rfl
 
 /-- The outcome of a request for a value of the search is a result exactly when the outcome of the
-search is that result. -/
+search is that result: the proposal with the attempt `a`, the notes `notes`, the change mode `m`
+and the balance `b`. -/
 theorem reportOutcome_eq_result_iff (sc : SearchContext) (lists : SearchLists) (run : SearchRun)
     (a : Attempt) (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
-    sc.reportOutcome lists run = .result a notes m b ↔ run.outcome = .result a notes m b := by
+    sc.reportOutcome lists run =
+        .result { attempt := a, notes := notes, changeMode := m, balance := b } ↔
+      run.outcome = .result a notes m b := by
   constructor
   · intro h
     cases ho : run.outcome with
     | result a' n' m' b' =>
-      rw [reportOutcome_of_result sc lists ho, RequestOutcome.result.injEq] at h
+      rw [reportOutcome_of_result sc lists ho, RequestOutcome.result.injEq, Proposal.mk.injEq] at h
       obtain ⟨ha, hn, hm, hb⟩ := h
       rw [ha, hn, hm, hb]
     | error e => rw [reportOutcome_of_error sc lists ho] at h; nomatch h
@@ -282,11 +286,13 @@ theorem reportOutcome_eq_failure_iff (sc : SearchContext) (lists : SearchLists) 
   · intro ⟨ho, hr⟩
     exact reportOutcome_of_noResult_of_ok ho hr
 
-/-- A result. The function for a request with its report returns `.ok (.result a notes m b)`
-exactly when `sc.runRequest lists` returns a value of the search with that result. -/
+/-- A result. The function for a request with its report returns `.ok (.result P)` for the proposal
+`P` with the attempt `a`, the notes `notes`, the change mode `m` and the balance `b` exactly when
+`sc.runRequest lists` returns a value of the search with the result `.result a notes m b`. -/
 theorem runRequestReport_eq_result_iff (sc : SearchContext) (lists : SearchLists) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
-    sc.runRequestReport lists = .ok (.result a notes m b) ↔
+    sc.runRequestReport lists =
+        .ok (.result { attempt := a, notes := notes, changeMode := m, balance := b }) ↔
       ∃ run, sc.runRequest lists = .ok run ∧ run.outcome = .result a notes m b := by
   rw [runRequestReport_eq_ok_iff]
   exact exists_congr fun run => and_congr_right fun _ =>

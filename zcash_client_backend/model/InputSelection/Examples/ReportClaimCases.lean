@@ -334,8 +334,10 @@ example :
     dustIronwoodSearch.runRequestReport dustLists =
         .ok (.failure (some (.changeWouldBeDust (zat 2_000) (some (zat 5_000))))) ∧
       dustAllowedSearch.runRequestReport dustLists =
-        .ok (.result payIronwood (notesOf [] [] [note 52_000 0]) ironwoodOne
-          { changeValues := [zat 2_000], feePaid := zat 10_000 }) := by
+        .ok (.result
+          { attempt := payIronwood, notes := notesOf [] [] [note 52_000 0],
+            changeMode := ironwoodOne,
+            balance := { changeValues := [zat 2_000], feePaid := zat 10_000 } }) := by
   decide
 
 /-- The fixed context `requestSearch` with Ironwood in the first stage of closure, one transparent
@@ -395,8 +397,10 @@ example :
       twoModeDustSearch.LowerBoundModeFor generalSaplingIronwood saplingOne ∧
       ¬ twoModeDustSearch.LowerBoundModeFor generalSaplingIronwood ironwoodOne ∧
       (twoModeDustSearch.withDustAction .allowDustChange).runRequestReport twoModeLists =
-        .ok (.result generalSaplingIronwood (notesOf [note 30_000 0] [] [note 22_000 1])
-          saplingOne { changeValues := [zat 2_000], feePaid := zat 10_000 }) := by
+        .ok (.result
+          { attempt := generalSaplingIronwood,
+            notes := notesOf [note 30_000 0] [] [note 22_000 1], changeMode := saplingOne,
+            balance := { changeValues := [zat 2_000], feePaid := zat 10_000 } }) := by
   decide
 
 /-- The spendable notes of Ironwood in the view: one unlocked note of 52,000. -/
@@ -497,8 +501,9 @@ example :
     tightSearch.runRequestReport tightLists =
         .ok (.failure (some (.changeWouldBeDust (zat 1) (some (zat 2))))) ∧
       tightAllowedSearch.runRequestReport tightLists =
-        .ok (.result payIronwood (notesOf [] [] [note 101 0]) ironwoodOne
-          { changeValues := [zat 1], feePaid := zat 0 }) ∧
+        .ok (.result
+          { attempt := payIronwood, notes := notesOf [] [] [note 101 0], changeMode := ironwoodOne,
+            balance := { changeValues := [zat 1], feePaid := zat 0 } }) ∧
       tightClosedSearch.runRequestReport tightLists =
         .ok (.failure (some (.closedValuePool .ironwood))) := by
   decide

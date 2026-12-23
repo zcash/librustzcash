@@ -399,11 +399,15 @@ actions is 20,000, and the note alone leaves the surplus 2,000, below the policy
 5,000. The search then takes both notes: the fee is 20,000, and the change is 32,000. -/
 example :
     zip317Search.runRequestReport ironwoodLists =
-        .ok (.result payIronwood (notesOf [] [] [note 62_000 0]) ironwoodOne
-          { changeValues := [zat 12_000], feePaid := zat 10_000 }) ∧
+        .ok (.result
+          { attempt := payIronwood, notes := notesOf [] [] [note 62_000 0],
+            changeMode := ironwoodOne,
+            balance := { changeValues := [zat 12_000], feePaid := zat 10_000 } }) ∧
       paddedSearch.runRequestReport ironwoodLists =
-        .ok (.result payIronwood (notesOf [] [] [note 62_000 0, note 30_000 1]) ironwoodOne
-          { changeValues := [zat 32_000], feePaid := zat 20_000 }) := by
+        .ok (.result
+          { attempt := payIronwood, notes := notesOf [] [] [note 62_000 0, note 30_000 1],
+            changeMode := ironwoodOne,
+            balance := { changeValues := [zat 32_000], feePaid := zat 20_000 } }) := by
   decide
 
 /-! ## A required bundle in a value pool that is not active -/
@@ -474,8 +478,9 @@ bundles fails for Ironwood, and the function for a request returns the error
 `.requiredBundleNotUsable .ironwood`. -/
 example :
     notActiveSearch.runRequestReport orchardLists =
-        .ok (.result payOrchard (notesOf [] [note 70_000 0] []) orchardOne
-          { changeValues := [zat 20_000], feePaid := zat 10_000 }) ∧
+        .ok (.result
+          { attempt := payOrchard, notes := notesOf [] [note 70_000 0] [], changeMode := orchardOne,
+            balance := { changeValues := [zat 20_000], feePaid := zat 10_000 } }) ∧
       numbers ((requiredNotActiveSearch.layout.layout
         (requiredNotActiveSearch.ruleContext .paymentPool) orchardOne (countsOf 0 1 0)).shielded
           .ironwood) = [0, 0, 2, 2, 2] ∧

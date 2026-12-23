@@ -1,18 +1,19 @@
 import InputSelection.DustNotes
 import InputSelection.ListWithSplits
+import InputSelection.Proposal
 
 /-!
 # Proposals and the tests of a candidate with further notes
 
 After the search has a result, the wallet chooses the change mode of the unswept proposal. It can
 then add further notes to the candidate of the result: free inputs (module `FreeInputStep`), or the
-notes of a sweep. This module defines what both use: proposals, and the tests that the wallet
-applies to a candidate with further notes.
+notes of a sweep. This module defines what both use: the proposal of a candidate with further notes,
+and the tests that the wallet applies to a candidate with further notes.
 
-* a proposal (`Proposal`), and the proposal of the notes of a candidate with further notes
-  (`Proposal.withNotes`), whose attempt is the attempt of a proposal with further notes
-  (`Attempt.withSources`): the source value pools of the candidate, the lock classes of the result,
-  and the kind `general` when the source value pools grow;
+* the proposal of the notes of a candidate with further notes (`Proposal.withNotes`; the structure
+  `Proposal` is in the module `Proposal`), whose attempt is the attempt of a proposal with further
+  notes (`Attempt.withSources`): the source value pools of the candidate, the lock classes of the
+  result, and the kind `general` when the source value pools grow;
 * the notes of each value pool with further notes in one value pool (`Note.appendIn`), and a
   proposal whose notes are the notes of the result followed, in each value pool, by the first notes
   of a given list (`Proposal.ExtendsNotes`);
@@ -142,29 +143,6 @@ theorem Candidate.counts_ofNotes_appendIn (notes : Pool → List Note) (x : Pool
       Note.appendIn_of_ne hy]
 
 /-! ## Proposals -/
-
-/-- A proposal: the attempt, the notes of the candidate in each value pool, the change mode, and
-the balance that the call of the balance function returns for the candidate in the change mode. -/
-structure Proposal where
-  /-- The attempt of the proposal. -/
-  attempt : Attempt
-  /-- The notes of the candidate in each value pool. -/
-  notes : Pool → List Note
-  /-- The change mode. -/
-  changeMode : ChangeMode
-  /-- The balance. -/
-  balance : TransactionBalance
-
-/-- Equality of proposals is decidable. Two proposals are equal exactly when they have the same
-attempt, the same notes in each value pool, the same change mode and the same balance. The instance
-is the conjunction of the four equalities, so `decide` can evaluate it. -/
-instance : DecidableEq Proposal := fun P P' =>
-  decidable_of_iff
-    (P.attempt = P'.attempt ∧ P.notes = P'.notes ∧ P.changeMode = P'.changeMode ∧
-      P.balance = P'.balance) (by
-    cases P
-    cases P'
-    rw [Proposal.mk.injEq])
 
 /-- The proposal of a candidate with further notes. The argument `a` is the attempt of the result,
 `notes` holds the notes of the candidate in each value pool, `m` is the change mode, and `b` is the
