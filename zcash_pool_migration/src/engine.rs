@@ -101,14 +101,14 @@ use crate::{
         binding::BindingTime,
         crossing::{DestinationKey, SourceKey, SourceNote, SourceSpendingKey},
         sealed::{INTERNAL, PoolOps, SpendableOps},
-        shape::to_usize,
     },
     preparation::PrepTransaction,
     satisfiability::{DuenessTargets, UnsatisfiableCause},
-    signing_rounds::TRANSFER_ACTIONS,
 };
 #[cfg(feature = "orchard")]
 use {
+    alloc::string::String,
+    core::ops::ControlFlow,
     orchard::keys::SpendingKey,
     zcash_keys::keys::UnifiedFullViewingKey,
     zcash_protocol::consensus::{NetworkType, Parameters},
@@ -3569,7 +3569,7 @@ pub enum RebuildError<E> {
     /// The stored migration state is internally inconsistent: the denomination plan carries no crossing or
     /// funding value for this transfer's crossing index, or the transfer's persisted nullifier
     /// cache ([`MigrationTransaction::spend_nullifiers`]) does not hold exactly the one funding
-    /// nullifier a transfer spends.
+    /// nullifier a transfer spends, or holds bytes that are not a nullifier.
     InconsistentPlan(alloc::string::String),
     /// The transfer's funding note — the EXACT note its expired PCZT spends, matched by nullifier
     /// among the wallet's spendable notes — is no longer available. It should still be unspent
@@ -3741,6 +3741,15 @@ impl<E: core::error::Error> core::error::Error for RebuildError<E> {}
 /// returns [`RebuildError::FundingNoteUnavailable`] and the remaining balance should be re-planned
 /// rather than this part rebuilt.
 ///
+/// When the source pool fixes nullifiers only once a note is mined, a transfer funded by a note the
+/// migration minted finds it by the output that minted it, as [`build_planned_transaction`] does,
+/// and the transfer may have expired while still [`Planned`](MigrationTxState::Planned). Only such
+/// a transfer yields an outcome other than [`BuildOutcome::Built`].
+///
+/// A transfer funded by a note that was already in the wallet finds it by its recorded nullifier, in
+/// every source pool. If a reorg moved the note to another position and its nullifier depends on the
+/// position, the rebuild returns [`RebuildError::FundingNoteUnavailable`].
+///
 /// The caller persists the updated state afterwards (`replace_migration`), exactly as after proving.
 ///
 /// [`advance_migration`]: crate::satisfiability::advance_migration
@@ -3753,14 +3762,17 @@ pub fn rebuild_expired_transfer<P, B, R>(
     state: &mut MigrationState,
     id: MigrationTransferId,
     rng: &mut R,
-) -> Result<(), RebuildError<<B as MigrationBackend>::Error>>
+) -> Result<BuildOutcome<()>, RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationCrypto<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
-    rebuild_expired_transfer_inner(params, backend, state, id, rng, Signing::InProcess(sk))
-        .map(|_| ())
+    let signing = Signing::InProcess(sk);
+    rebuild_expired_transfer_inner::<OrchardToIronwood, _, _, _>(
+        params, backend, state, id, rng, signing,
+    )
+    .map(|outcome| outcome.map(|_| ()))
 }
 
 /// Rebuild an EXPIRED migration transfer for an EXTERNAL signer: construct the same entirely new
@@ -3785,31 +3797,37 @@ pub fn rebuild_expired_transfer_unsigned<P, B, R>(
     state: &mut MigrationState,
     id: MigrationTransferId,
     rng: &mut R,
-) -> Result<UnsignedMigrationTx, RebuildError<<B as MigrationBackend>::Error>>
+) -> Result<BuildOutcome<UnsignedMigrationTx>, RebuildError<<B as MigrationBackend>::Error>>
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationCrypto<Crossing = OrchardToIronwood>,
     R: Rng + rand_core::CryptoRng,
 {
-    rebuild_expired_transfer_inner(params, backend, state, id, rng, Signing::External)
-        .map(|unsigned| unsigned.expect("the external signing path always returns the unsigned tx"))
+    let signing = Signing::External;
+    rebuild_expired_transfer_inner::<OrchardToIronwood, _, _, _>(
+        params, backend, state, id, rng, signing,
+    )
+    .map(|outcome| {
+        outcome.map(|BuiltPlanned { pczt, actions }| UnsignedMigrationTx { id, pczt, actions })
+    })
 }
 
 /// Shared body of [`rebuild_expired_transfer`] (with [`Signing::InProcess`]) and
-/// [`rebuild_expired_transfer_unsigned`] (which defers signing to an external signer). Returns the
-/// [`UnsignedMigrationTx`] for the external path, `None` for the in-process path.
+/// [`rebuild_expired_transfer_unsigned`] (which defers signing to an external signer), generic over
+/// the crossing.
 #[cfg(feature = "orchard")]
-fn rebuild_expired_transfer_inner<P, B, R>(
+fn rebuild_expired_transfer_inner<C, P, B, R>(
     params: &P,
     backend: &B,
     state: &mut MigrationState,
     id: MigrationTransferId,
     rng: &mut R,
-    signing: Signing<'_, orchard::keys::SpendingKey>,
-) -> Result<Option<UnsignedMigrationTx>, RebuildError<<B as MigrationBackend>::Error>>
+    signing: Signing<'_, SourceSpendingKey<C>>,
+) -> Result<BuildOutcome<BuiltPlanned>, RebuildError<<B as MigrationBackend>::Error>>
 where
+    C: Crossing,
     P: zcash_protocol::consensus::Parameters,
-    B: MigrationCrypto<Crossing = OrchardToIronwood>,
+    B: MigrationCrypto<Crossing = C>,
     R: Rng + rand_core::CryptoRng,
 {
     // A rebuilt transfer draws a fresh anchor. If the backend's grid has moved since the commit,
@@ -3865,6 +3883,14 @@ where
     if !expired {
         return Err(RebuildError::NotExpired(id));
     }
+    // A late-bound transfer is funded by a note that the migration minted, and names it by the
+    // output that minted it: it has no nullifier until it is built, so a planned one records none.
+    let assignment = assign_notes(&state.preparation, &state.funding_notes());
+    let is_late_bound = C::Source::NULLIFIER_BINDING != BindingTime::Plan
+        && !assignment.producers(id, tx.kind).is_empty();
+    if is_late_bound && !state.deps_mined(&tx.depends_on) {
+        return Ok(BuildOutcome::NotYetBuildable);
+    }
     let nu63_activation = params
         .activation_height(zcash_protocol::consensus::NetworkUpgrade::Nu6_3)
         .ok_or(RebuildError::Nu63NotActive)?;
@@ -3897,60 +3923,39 @@ where
             RebuildError::InconsistentPlan(format!("no funding value for transfer {crossing}"))
         })?;
 
-    // Recover the funding note's IDENTITY from the transaction's persisted nullifier cache: its
-    // one real spend's nullifier names the exact note this part is funded by. Denominations
-    // repeat across a migration, so matching the wallet's spendable notes by value alone could
-    // grab a sibling transfer's funding note and turn the rebuilt transfer into a double-spend of
-    // that still-valid sibling. The CACHE, not the stored PCZT, is the authority: proving
-    // replaces the stored bytes with the PROVEN PCZT, whose real spend carries an installed
-    // witness, so the deferred-witness rule no longer identifies it there — while the cache is
-    // extracted at commit (and refreshed below), before any proof.
-    let funding_nullifier = match tx.spend_nullifiers.as_slice() {
-        &[nf] => nf,
-        _ => {
-            return Err(RebuildError::InconsistentPlan(
-                "the transfer's nullifier cache does not hold exactly one funding nullifier".into(),
-            ));
-        }
-    };
-
-    // The exact note must still be among the wallet's spendable notes; if it is gone (spent
-    // outside the migration), the remaining balance must be re-planned rather than this part
-    // rebuilt, so a different note of coincidentally equal value is deliberately NOT substituted.
-    let fvk = <OrchardToIronwood as Crossing>::Source::viewing_key(INTERNAL, backend.ufvk())
+    let fvk = C::Source::viewing_key(INTERNAL, backend.ufvk())
         .cloned()
         .ok_or(RebuildError::NoSourceViewingKey)?;
-    let destination_fvk =
-        <OrchardToIronwood as Crossing>::Destination::viewing_key(INTERNAL, backend.ufvk())
-            .cloned()
-            .ok_or(RebuildError::NoDestinationViewingKey)?;
+    let destination_fvk = C::Destination::viewing_key(INTERNAL, backend.ufvk())
+        .cloned()
+        .ok_or(RebuildError::NoDestinationViewingKey)?;
     // Before the replacement is built or signed: the key that will sign must be the account's own
     // (see `RebuildError::WrongSpendAuthority`).
     if let Signing::InProcess(sk) = signing
-        && orchard::keys::FullViewingKey::from(sk) != fvk
+        && C::Source::derive_viewing_key(INTERNAL, sk) != fvk
     {
         return Err(RebuildError::WrongSpendAuthority);
     }
     let account_derivation = backend
         .account_derivation()
         .map_err(RebuildError::Backend)?;
-    let spendable_values = backend
-        .spendable_source_note_values()
-        .map_err(RebuildError::Backend)?;
-    let mut note = None;
-    for (index, value) in spendable_values.iter().enumerate() {
-        if *value != funding_value {
-            continue;
+    let note = if is_late_bound {
+        let ordinal = assignment.transfer_funding.get(crossing).copied().flatten();
+        let resolved = resolve_planned_note::<C, _, _>(
+            backend,
+            state,
+            id,
+            &assignment,
+            ordinal,
+            funding_value,
+        )?;
+        match resolved {
+            ControlFlow::Continue(note) => note,
+            ControlFlow::Break(outcome) => return Ok(outcome),
         }
-        let candidate = backend
-            .resolve_wallet_note(index)
-            .map_err(RebuildError::Backend)?;
-        if candidate.nullifier(&fvk).to_bytes() == funding_nullifier {
-            note = Some(candidate);
-            break;
-        }
-    }
-    let note = note.ok_or(RebuildError::FundingNoteUnavailable(funding_value))?;
+    } else {
+        recorded_funding_note::<C, _>(backend, &fvk, &tx.spend_nullifiers, funding_value)?
+    };
 
     // Reschedule the part by chaining a fresh delay onto the END of the pending transfer
     // schedule (ZIP 318 CUMULATIVE MUST), and derive its new canonical expiry and a fresh
@@ -3996,7 +4001,7 @@ where
     // signed anew below (in-process) or by the external signer. It is priced at the height it is
     // expected to be mined — its new scheduled height, which lies at or above the target — and
     // the funding note's surplus over the crossing plus that fee returns to the Orchard pool.
-    let (pczt, orchard_change) = build_transfer_pczt_with_change::<OrchardToIronwood, _, _>(
+    let (pczt, orchard_change) = build_transfer_pczt_with_change::<C, _, _>(
         &mut *rng,
         params,
         scheduled_height,
@@ -4009,33 +4014,12 @@ where
         TransferChange::ReturnToSource,
     )
     .map_err(RebuildError::Build)?;
-    // Refresh the nullifier cache from the rebuilt PCZT, for uniformity with the commit path; the
-    // rebuild spends the same funding note, so the cached value is in fact stable.
-    let spend_nullifiers: Vec<[u8; 32]> =
-        <OrchardToIronwood as Crossing>::Source::real_spend_nullifiers(INTERNAL, &pczt)
-            .map_err(RebuildError::RealSpends)?;
-    // The rebuilt transaction's own id, derived before signing consumes the PCZT (signing does
-    // not affect it — see `crate::pczt_txid`).
-    let txid = crate::pczt_txid::pczt_txid(&pczt).map_err(RebuildError::TxId)?;
-    let (bytes, new_state, unsigned) = match signing {
-        Signing::InProcess(sk) => {
-            let network = params.network_type();
-            let ask = orchard::keys::SpendAuthorizingKey::from(sk);
-            let signed = crate::build::sign_pczt(&mut *rng, pczt, network, &ask)
-                .map_err(RebuildError::Build)?;
-            let bytes = signed.serialize().map_err(RebuildError::Serialize)?;
-            (bytes, MigrationTxState::Signed, None)
-        }
-        Signing::External => {
-            let bytes = pczt.serialize().map_err(RebuildError::Serialize)?;
-            let unsigned = UnsignedMigrationTx {
-                id,
-                pczt: bytes.clone(),
-                actions: to_usize(TRANSFER_ACTIONS),
-            };
-            (bytes, MigrationTxState::AwaitingSignature, Some(unsigned))
-        }
-    };
+    // Refresh the nullifier cache from the rebuilt PCZT, for uniformity with the commit path. The
+    // rebuild spends the same funding note, so for a plan-bound transfer it does not change.
+    let spend_nullifiers = spend_nullifier_cache::<C>(&pczt).map_err(RebuildError::RealSpends)?;
+    let network = params.network_type();
+    let (pczt, txid, new_state) = finish_built_pczt::<C, _>(&mut *rng, pczt, network, signing)?;
+    let stored_pczt = pczt.clone();
 
     // Replace the expired transaction's PCZT and reschedule it on the fresh schedule.
     let tx = state
@@ -4049,14 +4033,82 @@ where
     // A rebuild is a genuinely DIFFERENT transaction — fresh anchor, fresh expiry, signed anew —
     // so the stored id is replaced rather than carried over. This is the only place it changes.
     tx.built = Some(BuiltTransaction {
-        pczt: bytes,
+        pczt: stored_pczt,
         txid,
         minted_outputs: Vec::new(),
     });
     tx.state = new_state;
     tx.spend_nullifiers = spend_nullifiers;
     tx.orchard_change = orchard_change;
-    Ok(unsigned)
+    let actions = signer_actions(C::TRANSFER_SHAPE);
+    Ok(BuildOutcome::Built(BuiltPlanned { pczt, actions }))
+}
+
+/// The encoded nullifiers of `pczt`'s real source-pool spends, as a [`MigrationTransaction`] records
+/// them.
+#[cfg(feature = "orchard")]
+fn spend_nullifier_cache<C>(pczt: &pczt::Pczt) -> Result<Vec<[u8; 32]>, RealSpendError>
+where
+    C: Crossing,
+{
+    let nullifiers = C::Source::real_spend_nullifiers(INTERNAL, pczt)?;
+    Ok(nullifiers
+        .into_iter()
+        .map(|nullifier| C::Source::nullifier_bytes(INTERNAL, nullifier))
+        .collect())
+}
+
+/// The wallet note of `value` whose nullifier an expired transfer records as its one real spend.
+#[cfg(feature = "orchard")]
+fn recorded_funding_note<C, B>(
+    backend: &B,
+    fvk: &SourceKey<C>,
+    spend_nullifiers: &[[u8; 32]],
+    funding_value: Zatoshis,
+) -> Result<SourceNote<C>, RebuildError<<B as MigrationBackend>::Error>>
+where
+    C: Crossing,
+    B: MigrationCrypto<Crossing = C>,
+{
+    // Recover the funding note's IDENTITY from the transaction's persisted nullifier cache: its
+    // one real spend's nullifier names the exact note this part is funded by. Denominations
+    // repeat across a migration, so matching the wallet's spendable notes by value alone could
+    // grab a sibling transfer's funding note and turn the rebuilt transfer into a double-spend of
+    // that still-valid sibling. The CACHE, not the stored PCZT, is the authority: proving
+    // replaces the stored bytes with the PROVEN PCZT, whose real spend carries an installed
+    // witness, so the deferred-witness rule no longer identifies it there — while the cache is
+    // extracted when the transfer is built, before any proof.
+    let funding_nullifier = match spend_nullifiers {
+        [nf] => C::Source::nullifier_from_bytes(INTERNAL, nf).ok_or_else(|| {
+            RebuildError::InconsistentPlan(
+                "the transfer's nullifier cache holds bytes that are not a nullifier".into(),
+            )
+        })?,
+        _ => {
+            return Err(RebuildError::InconsistentPlan(
+                "the transfer's nullifier cache does not hold exactly one funding nullifier".into(),
+            ));
+        }
+    };
+
+    // The exact note must still be among the wallet's spendable notes; if it is gone (spent
+    // outside the migration), the remaining balance must be re-planned rather than this part
+    // rebuilt, so a different note of coincidentally equal value is deliberately NOT substituted.
+    let spendable_values = backend
+        .spendable_source_note_values()
+        .map_err(RebuildError::Backend)?;
+    for (index, value) in spendable_values.iter().enumerate() {
+        if *value != funding_value {
+            continue;
+        }
+        let candidate = backend
+            .resolve_wallet_note(index)
+            .map_err(RebuildError::Backend)?;
+        if C::Source::nullifier(INTERNAL, fvk, &candidate) == Some(funding_nullifier) {
+            return Ok(candidate);
+        }
+    }
+    Err(RebuildError::FundingNoteUnavailable(funding_value))
 }
 
 /// How a freshly built migration PCZT is finished by the commit functions: signed in-process with
@@ -4215,6 +4267,17 @@ impl<E> From<FinishError> for CommitError<E> {
             FinishError::Build(e) => CommitError::Build(e),
             FinishError::TxId(e) => CommitError::TxId(e),
             FinishError::Serialize(e) => CommitError::Serialize(e),
+        }
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl<E> From<FinishError> for RebuildError<E> {
+    fn from(error: FinishError) -> Self {
+        match error {
+            FinishError::Build(e) => RebuildError::Build(e),
+            FinishError::TxId(e) => RebuildError::TxId(e),
+            FinishError::Serialize(e) => RebuildError::Serialize(e),
         }
     }
 }
@@ -4967,8 +5030,8 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
-                .map_err(CommitError::RealSpends)?;
+            let spend_nullifiers =
+                spend_nullifier_cache::<C>(&pczt).map_err(CommitError::RealSpends)?;
             let network = self.params.network_type();
             let (bytes, txid, tx_state) =
                 finish_built_pczt::<C, _>(&mut *self.rng, pczt, network, self.signing)?;
@@ -5240,8 +5303,8 @@ where
             // Cache the real-spend nullifiers off the built PCZT before it is consumed by
             // signing/serialization, so the feature-free state machine never re-parses the
             // stored bytes.
-            let spend_nullifiers = C::Source::real_spend_nullifiers(INTERNAL, &pczt)
-                .map_err(CommitError::RealSpends)?;
+            let spend_nullifiers =
+                spend_nullifier_cache::<C>(&pczt).map_err(CommitError::RealSpends)?;
             let network = self.params.network_type();
             let (bytes, txid, tx_state) =
                 finish_built_pczt::<C, _>(&mut *self.rng, pczt, network, self.signing)?;
@@ -5329,6 +5392,7 @@ struct CommitOutput<N> {
 /// caller: nothing when it was signed in process, the [`UnsignedMigrationTx`] when it was not.
 #[cfg(feature = "orchard")]
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "the transaction is built only if the outcome is `Built`"]
 pub enum BuildOutcome<T> {
     /// The transaction was built and recorded in the state.
     Built(T),
@@ -5368,7 +5432,8 @@ pub enum BuildPlannedError<E> {
     /// The transaction is already built.
     NotPlanned(MigrationTransferId),
     /// The transaction can no longer be mined at `chain_tip_height() + 1`, so building it is
-    /// useless. Its value is migrated by a re-plan.
+    /// useless. A transfer is rebuilt on a new schedule ([`rebuild_expired_transfer`]); the value of
+    /// a preparation transaction is migrated by a re-plan.
     Expired(MigrationTransferId),
     /// The transaction is marked [`unsatisfiable_at`](MigrationTransaction::unsatisfiable_at).
     Unsatisfiable(MigrationTransferId),
@@ -5408,7 +5473,7 @@ impl<E: fmt::Display> fmt::Display for BuildPlannedError<E> {
             }
             BuildPlannedError::Expired(id) => write!(
                 f,
-                "transaction {} has expired; its value must be re-planned",
+                "transaction {} has expired and must be rebuilt, or its value re-planned",
                 u32::from(*id)
             ),
             BuildPlannedError::Unsatisfiable(id) => write!(
@@ -5524,52 +5589,123 @@ struct BuiltPlanned {
 /// Where a planned spend's note was minted: the mined transaction and the output position, for the
 /// note `ordinal` names in `assignment`, which must be worth `value`.
 #[cfg(feature = "orchard")]
-fn locate_minted_note<E>(
+fn locate_minted_note(
     state: &MigrationState,
     assignment: &NoteAssignment,
     ordinal: Option<MintedOrdinal>,
     value: Zatoshis,
-) -> Result<(TxId, u32), BuildPlannedError<E>> {
-    let inconsistent = BuildPlannedError::InconsistentPlan;
-    let ordinal = ordinal
-        .ok_or_else(|| inconsistent("a planned spend names no note the plan mints".into()))?;
+) -> Result<(TxId, u32), String> {
+    let ordinal =
+        ordinal.ok_or_else(|| String::from("a planned spend names no note the plan mints"))?;
     let planned = assignment
         .minted
         .get(ordinal.0)
-        .ok_or_else(|| inconsistent(format!("the plan mints no note {}", ordinal.0)))?;
+        .ok_or_else(|| format!("the plan mints no note {}", ordinal.0))?;
     if planned.value != value {
-        return Err(inconsistent(format!(
+        return Err(format!(
             "minted note {} holds {} zatoshis, not the {} its spend expects",
             ordinal.0,
             u64::from(planned.value),
             u64::from(value),
-        )));
+        ));
     }
     // A planned transaction never spends a wallet note (commit refuses one that would), so every
     // note it spends has a producer.
     let producer_id = planned
         .producer
-        .ok_or_else(|| inconsistent("a planned transaction spends a wallet note".into()))?;
+        .ok_or_else(|| String::from("a planned transaction spends a wallet note"))?;
     let producer = state
         .transaction(producer_id)
-        .ok_or_else(|| inconsistent(format!("no transaction {}", u32::from(producer_id))))?;
+        .ok_or_else(|| format!("no transaction {}", u32::from(producer_id)))?;
     let MigrationTxState::Mined { txid, .. } = producer.state else {
-        return Err(inconsistent(format!(
+        return Err(format!(
             "a planned spend's producer {} is not among its dependencies",
             u32::from(producer_id)
-        )));
+        ));
     };
     let position = *producer
         .minted_outputs()
         .get(planned.output)
         .ok_or_else(|| {
-            inconsistent(format!(
+            format!(
                 "transaction {} records no position for its minted note {}",
                 u32::from(producer_id),
                 planned.output,
-            ))
+            )
         })?;
     Ok((txid, position))
+}
+
+/// A resolved note of the source pool of `C`, or the outcome that ends the build without it.
+#[cfg(feature = "orchard")]
+type ResolvedNote<C, T> = ControlFlow<BuildOutcome<T>, SourceNote<C>>;
+
+/// Why [`resolve_planned_note`] failed.
+#[cfg(feature = "orchard")]
+enum ResolveError<E> {
+    InconsistentPlan(String),
+    Backend(E),
+}
+
+#[cfg(feature = "orchard")]
+impl<E> From<ResolveError<E>> for BuildPlannedError<E> {
+    fn from(error: ResolveError<E>) -> Self {
+        match error {
+            ResolveError::InconsistentPlan(m) => BuildPlannedError::InconsistentPlan(m),
+            ResolveError::Backend(e) => BuildPlannedError::Backend(e),
+        }
+    }
+}
+
+#[cfg(feature = "orchard")]
+impl<E> From<ResolveError<E>> for RebuildError<E> {
+    fn from(error: ResolveError<E>) -> Self {
+        match error {
+            ResolveError::InconsistentPlan(m) => RebuildError::InconsistentPlan(m),
+            ResolveError::Backend(e) => RebuildError::Backend(e),
+        }
+    }
+}
+
+/// The note of `value` that `ordinal` names in `assignment`, which the transaction `id` spends, or
+/// the outcome that ends the build when the wallet does not hold it unspent. Every transaction
+/// `id` depends on is mined.
+#[cfg(feature = "orchard")]
+fn resolve_planned_note<C, B, T>(
+    backend: &B,
+    state: &mut MigrationState,
+    id: MigrationTransferId,
+    assignment: &NoteAssignment,
+    ordinal: Option<MintedOrdinal>,
+    value: Zatoshis,
+) -> Result<ResolvedNote<C, T>, ResolveError<<B as MigrationBackend>::Error>>
+where
+    C: Crossing,
+    B: MigrationCrypto<Crossing = C>,
+{
+    let (producer, position) = locate_minted_note(state, assignment, ordinal, value)
+        .map_err(ResolveError::InconsistentPlan)?;
+    let observation = backend
+        .resolve_minted_note(producer, position)
+        .map_err(ResolveError::Backend)?;
+    let note = match observation {
+        MintedNoteObservation::Unspent(note) => note,
+        MintedNoteObservation::NotUnspent { as_of } => {
+            // The note was never resolved, so its nullifier is not known.
+            let marked = as_of.and_then(|as_of| mark_inputs_spent(state, id, Vec::new(), as_of));
+            return Ok(ControlFlow::Break(match marked {
+                Some(replan_required) => BuildOutcome::MarkedUnsatisfiable { replan_required },
+                None => BuildOutcome::NotYetBuildable,
+            }));
+        }
+    };
+    if C::Source::note_value(INTERNAL, &note).ok() != Some(value) {
+        return Err(ResolveError::InconsistentPlan(format!(
+            "the note at output {position} of transaction {producer} is not worth {} zatoshis",
+            u64::from(value)
+        )));
+    }
+    Ok(ControlFlow::Continue(note))
 }
 
 /// Shared body of [`build_planned_transaction`] and [`build_planned_transaction_unsigned`], generic
@@ -5666,29 +5802,12 @@ where
 
     let mut notes = Vec::with_capacity(planned_spends.len());
     for (ordinal, value) in planned_spends {
-        let (producer, position) = locate_minted_note(state, &assignment, ordinal, value)?;
-        let observation = backend
-            .resolve_minted_note(producer, position)
-            .map_err(BuildPlannedError::Backend)?;
-        let note = match observation {
-            MintedNoteObservation::Unspent(note) => note,
-            MintedNoteObservation::NotUnspent { as_of } => {
-                // The note was never resolved, so its nullifier is not known.
-                let marked =
-                    as_of.and_then(|as_of| mark_inputs_spent(state, id, Vec::new(), as_of));
-                return Ok(match marked {
-                    Some(replan_required) => BuildOutcome::MarkedUnsatisfiable { replan_required },
-                    None => BuildOutcome::NotYetBuildable,
-                });
-            }
-        };
-        if C::Source::note_value(INTERNAL, &note).ok() != Some(value) {
-            return Err(inconsistent(format!(
-                "the note at output {position} of transaction {producer} is not worth {} zatoshis",
-                u64::from(value)
-            )));
+        let resolved =
+            resolve_planned_note::<C, _, _>(backend, state, id, &assignment, ordinal, value)?;
+        match resolved {
+            ControlFlow::Continue(note) => notes.push(note),
+            ControlFlow::Break(outcome) => return Ok(outcome),
         }
-        notes.push(note);
     }
 
     let (pczt, minted_outputs, orchard_change, actions) = match kind {
@@ -5745,7 +5864,7 @@ where
         }
     };
     let spend_nullifiers =
-        C::Source::real_spend_nullifiers(INTERNAL, &pczt).map_err(BuildPlannedError::RealSpends)?;
+        spend_nullifier_cache::<C>(&pczt).map_err(BuildPlannedError::RealSpends)?;
     let (pczt, txid, built_state) = finish_built_pczt::<C, _>(&mut *rng, pczt, network, signing)?;
 
     let stored_pczt = pczt.clone();
@@ -7498,6 +7617,43 @@ mod commit_tests {
         )
     }
 
+    /// Rebuild, in process along [`LateBoundCrossing`], the expired transfer `id` of `state`.
+    fn rebuild_late_bound(
+        backend: &LateBoundMock,
+        state: &mut MigrationState,
+        id: MigrationTransferId,
+        seed: u64,
+    ) -> Result<BuildOutcome<BuiltPlanned>, RebuildError<core::convert::Infallible>> {
+        let key = sk(seed);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed + u64::from(u32::from(id)));
+        rebuild_expired_transfer_inner::<LateBoundCrossing, _, _, _>(
+            &regtest_network(true),
+            backend,
+            state,
+            id,
+            &mut rng,
+            Signing::InProcess(&key),
+        )
+    }
+
+    /// What a build that must succeed handed over.
+    fn expect_built<T: fmt::Debug>(outcome: BuildOutcome<T>) -> T {
+        match outcome {
+            BuildOutcome::Built(built) => built,
+            BuildOutcome::NotYetBuildable | BuildOutcome::MarkedUnsatisfiable { .. } => {
+                panic!("the transaction builds, got {outcome:?}")
+            }
+        }
+    }
+
+    /// Move the tip of `backend`, and its scan, past the expiry of every transaction of `state`.
+    fn expire_all(backend: &mut LateBoundMock, state: &MigrationState) {
+        let last_expiry = state.transactions.iter().map(|t| t.expiry_height).max();
+        let tip = last_expiry.expect("the migration has transactions") + 1;
+        backend.0.tip = tip;
+        backend.0.scanned = Some(tip);
+    }
+
     /// The ids the kernel offers to build at the tip of `backend`.
     fn offered_builds(backend: &LateBoundMock, state: &MigrationState) -> Vec<MigrationTransferId> {
         let targets = DuenessTargets::at(TargetHeight::from(backend.0.tip + 1));
@@ -8011,6 +8167,121 @@ mod commit_tests {
             build_late_bound(&backend, &mut state, expired, seed),
             Err(BuildPlannedError::Expired(id)) if id == expired
         ));
+    }
+
+    /// Late-bound transfers that expired, whether still planned or already signed, are offered for
+    /// rebuilding one by one. Each spends the note the plan assigned it, on a later schedule and a
+    /// new anchor boundary that its funding note precedes.
+    #[test]
+    fn expired_late_bound_transfers_are_rebuilt() {
+        let seed = 31u64;
+        for signed_before_expiry in [false, true] {
+            let (mut backend, mut state, planned) = mined_single_note_setup(seed);
+            if signed_before_expiry {
+                for id in &planned {
+                    let outcome = build_late_bound(&backend, &mut state, *id, seed);
+                    expect_built(outcome.expect("the transfer builds"));
+                }
+            }
+            let expired = state.clone();
+            let minted_at = state.transactions[0]
+                .state
+                .mined_height()
+                .expect("the preparation is mined");
+            expire_all(&mut backend, &state);
+            let targets = DuenessTargets::at(TargetHeight::from(backend.0.tip + 1));
+
+            let mut rebuilt = Vec::new();
+            // A rebuilt transfer may be provable at once, which the kernel serves first.
+            while let AdvanceStep::Rebuild { id } = state.next_step(targets, &rebuilt) {
+                let outcome = rebuild_late_bound(&backend, &mut state, id, seed);
+                expect_built(outcome.expect("the transfer is rebuilt"));
+                rebuilt.push(id);
+
+                let row = u32::from(id) as usize;
+                let (old, new) = (&expired.transactions[row], &state.transactions[row]);
+                assert_eq!(new.state, MigrationTxState::Signed);
+                assert_eq!((new.kind, &new.depends_on), (old.kind, &old.depends_on));
+                assert_ne!(new.txid(), old.txid());
+                assert!(new.scheduled_height > TargetHeight::from(backend.0.tip));
+                assert!(!MigrationState::is_expired(new, targets.scanned()));
+                assert!(new.anchor_boundary.expect("a transfer has one") >= minted_at);
+            }
+            rebuilt.sort();
+            assert_eq!(rebuilt, planned);
+            assert_spends_follow_the_assignment(&state, &backend.0.fvk);
+        }
+    }
+
+    /// A late-bound migration whose planned transfers have expired, and the transfer that spends the
+    /// note [`first_minted`] names, which was spent elsewhere.
+    fn expired_transfer_of_a_spent_note(
+        seed: u64,
+    ) -> (LateBoundMock, MigrationState, MigrationTransferId) {
+        let (mut backend, state, planned) = mined_single_note_setup(seed);
+        expire_all(&mut backend, &state);
+        backend.0.spent_minted.push(first_minted(&state));
+
+        let assignment = assign_notes(&state.preparation, &state.funding_notes());
+        let spends_first_minted = |id: &MigrationTransferId| {
+            let kind = state.transaction(*id).expect("it exists").kind;
+            let MigrationTxKind::Transfer { crossing } = kind else {
+                return false;
+            };
+            let ordinal = assignment.transfer_funding[crossing].expect("it is assigned");
+            assignment.minted[ordinal.0].output == 0
+        };
+        let id = planned
+            .into_iter()
+            .find(spends_first_minted)
+            .expect("a transfer spends the first minted note");
+        (backend, state, id)
+    }
+
+    /// Rebuilding a late-bound transfer whose note was spent elsewhere marks the transfer.
+    #[test]
+    fn rebuilding_a_late_bound_transfer_marks_it_when_its_note_is_spent() {
+        let seed = 31u64;
+        let (backend, mut state, id) = expired_transfer_of_a_spent_note(seed);
+
+        let outcome = rebuild_late_bound(&backend, &mut state, id, seed).expect("it is handled");
+
+        let transfer = state.transaction(id).expect("it exists");
+        let exp_kind = Some(UnsatisfiableKind::InputsSpent);
+        assert!(matches!(outcome, BuildOutcome::MarkedUnsatisfiable { .. }));
+        assert_eq!(transfer.unsatisfiable_kind(), exp_kind);
+        assert_eq!(transfer.state, MigrationTxState::Planned);
+    }
+
+    /// Rebuilding a late-bound transfer changes nothing while the wallet has not scanned far enough
+    /// to tell whether its note is spent.
+    #[test]
+    fn rebuilding_a_late_bound_transfer_waits_for_the_scan() {
+        let seed = 31u64;
+        let (mut backend, mut state, id) = expired_transfer_of_a_spent_note(seed);
+        backend.0.scanned = None;
+        let exp_state = state.clone();
+
+        let outcome = rebuild_late_bound(&backend, &mut state, id, seed).expect("it is handled");
+
+        assert!(matches!(outcome, BuildOutcome::NotYetBuildable));
+        assert_eq!(state, exp_state);
+    }
+
+    /// Rebuilding a late-bound transfer changes nothing while the transaction that mints its note
+    /// is not mined.
+    #[test]
+    fn rebuilding_a_late_bound_transfer_waits_for_its_producer() {
+        let seed = 31u64;
+        let (backend, mut state, id) = expired_transfer_of_a_spent_note(seed);
+        let (txid, _) = first_minted(&state);
+        state.transactions[0].state = MigrationTxState::Broadcast { txid };
+        let exp_state = state.clone();
+
+        let outcome = rebuild_late_bound(&backend, &mut state, id, seed).expect("it is handled");
+
+        assert!(matches!(outcome, BuildOutcome::NotYetBuildable));
+        assert_eq!(state, exp_state);
     }
 
     /// For an external signer, the planned transactions are built unsigned and handed out, and the
@@ -8558,6 +8829,7 @@ mod commit_tests {
         // Rebuild it.
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 2);
         rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, id, &mut rng)
+            .map(expect_built)
             .expect("rebuilds the expired transfer");
 
         let new = &state.transactions[0];
@@ -8900,6 +9172,7 @@ mod commit_tests {
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 2);
         let unsigned =
             rebuild_expired_transfer_unsigned(&far, &backend, &mut state_far, id, &mut rng)
+                .map(expect_built)
                 .expect("rebuilds the expired transfer");
         let rebuilt = &state_far.transactions()[0];
         let pczt = pczt::Pczt::parse(unsigned.pczt()).expect("the unsigned PCZT parses");
@@ -8918,6 +9191,7 @@ mod commit_tests {
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 2);
         let unsigned =
             rebuild_expired_transfer_unsigned(&next, &backend, &mut state_next, id, &mut rng)
+                .map(expect_built)
                 .expect("rebuilds the expired transfer");
         let rebuilt = state_next.transactions()[0].clone();
         assert!(rebuilt.scheduled_height() >= TargetHeight::from(tip + 1));
@@ -8944,6 +9218,7 @@ mod commit_tests {
         // Expired again, now past the reduction: rebuilt again the same way.
         backend.tip = rebuilt.expiry_height() + 1;
         rebuild_expired_transfer_unsigned(&next, &backend, &mut state_next, id, &mut rng)
+            .map(expect_built)
             .expect("rebuilds the replacement");
         let again = &state_next.transactions()[0];
         assert_eq!(again.orchard_change(), rebuilt.orchard_change());
@@ -9033,6 +9308,7 @@ mod commit_tests {
             let mut previous = target;
             for id in cohort {
                 rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, id, &mut rng)
+                    .map(expect_built)
                     .expect("rebuilds the expired transfer");
                 let fresh = state
                     .transactions
@@ -9127,6 +9403,7 @@ mod commit_tests {
         // The rebuild recovers the funding note from the persisted nullifier cache.
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 2);
         rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, id, &mut rng)
+            .map(expect_built)
             .expect("rebuilds the expired proved transfer");
         let new = &state.transactions[0];
         assert_eq!(new.state, MigrationTxState::Signed);
@@ -9208,6 +9485,7 @@ mod commit_tests {
             victim.id,
             &mut rng,
         )
+        .map(expect_built)
         .expect("rebuilds the expired transfer");
 
         let rebuilt = state
@@ -9224,7 +9502,8 @@ mod commit_tests {
 
     /// When the exact funding note is gone (spent outside the migration), rebuilding fails with
     /// `FundingNoteUnavailable` even if the wallet holds a DIFFERENT spendable note of equal
-    /// value: re-funding a part from an arbitrary note is re-planning, not a rebuild.
+    /// value: re-funding a part from an arbitrary note is re-planning, not a rebuild. A record that
+    /// is not a nullifier fails with `InconsistentPlan` instead.
     #[test]
     fn rebuild_rejects_a_replaced_funding_note_of_equal_value() {
         let seed = 105u64;
@@ -9259,6 +9538,13 @@ mod commit_tests {
             rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, tx.id, &mut rng),
             Err(RebuildError::FundingNoteUnavailable(v))
                 if v == Zatoshis::from_u64(funding_note).expect("test value is valid")
+        ));
+
+        // Recorded bytes that are not a nullifier are corruption, not a missing note.
+        state.transactions[0].spend_nullifiers = vec![[0xff; 32]];
+        assert!(matches!(
+            rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, tx.id, &mut rng),
+            Err(RebuildError::InconsistentPlan(_))
         ));
     }
 
@@ -9305,6 +9591,7 @@ mod commit_tests {
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 2);
         let unsigned_rebuild =
             rebuild_expired_transfer_unsigned(&params, &backend, &mut state, old.id, &mut rng)
+                .map(expect_built)
                 .expect("rebuilds the expired transfer unsigned");
 
         // The transfer awaits the external signature, holding the fresh UNSIGNED bytes that were
@@ -10204,6 +10491,7 @@ mod commit_tests {
         // The account's own key rebuilds it.
         let mut rng = ChaCha8Rng::seed_from_u64(seed + 2);
         rebuild_expired_transfer(&params, &backend, &sk(seed), &mut state, id, &mut rng)
+            .map(expect_built)
             .expect("the account's own key rebuilds");
         assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
         assert_ne!(

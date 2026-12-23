@@ -4,7 +4,10 @@
 
 use alloc::vec::Vec;
 
-use orchard::keys::{FullViewingKey, SpendingKey};
+use orchard::{
+    keys::{FullViewingKey, SpendingKey},
+    note::Nullifier,
+};
 use rand_core::{CryptoRng, Rng};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::{
@@ -65,6 +68,8 @@ impl Spendable for LateBoundOrchard {
 }
 
 impl SpendableOps for LateBoundOrchard {
+    type Nullifier = Nullifier;
+
     fn derive_viewing_key(token: Internal, sk: &SpendingKey) -> FullViewingKey {
         Orchard::derive_viewing_key(token, sk)
     }
@@ -125,10 +130,22 @@ impl SpendableOps for LateBoundOrchard {
         Orchard::recover_change_outputs(token, built, values)
     }
 
+    fn nullifier(token: Internal, key: &FullViewingKey, note: &orchard::Note) -> Option<Nullifier> {
+        Orchard::nullifier(token, key, note)
+    }
+
+    fn nullifier_bytes(token: Internal, nullifier: Nullifier) -> [u8; 32] {
+        Orchard::nullifier_bytes(token, nullifier)
+    }
+
+    fn nullifier_from_bytes(token: Internal, bytes: &[u8; 32]) -> Option<Nullifier> {
+        Orchard::nullifier_from_bytes(token, bytes)
+    }
+
     fn real_spend_nullifiers(
         token: Internal,
         pczt: &pczt::Pczt,
-    ) -> Result<Vec<[u8; 32]>, RealSpendError> {
+    ) -> Result<Vec<Nullifier>, RealSpendError> {
         Orchard::real_spend_nullifiers(token, pczt)
     }
 }

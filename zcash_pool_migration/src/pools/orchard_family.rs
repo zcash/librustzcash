@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use orchard::{
     keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey},
+    note::Nullifier,
     value::Sign,
 };
 use rand_core::{CryptoRng, Rng};
@@ -116,6 +117,8 @@ impl Spendable for Orchard {
 }
 
 impl SpendableOps for Orchard {
+    type Nullifier = Nullifier;
+
     fn derive_viewing_key(_: Internal, sk: &SpendingKey) -> FullViewingKey {
         FullViewingKey::from(sk)
     }
@@ -227,13 +230,25 @@ impl SpendableOps for Orchard {
             .collect()
     }
 
+    fn nullifier(_: Internal, key: &FullViewingKey, note: &orchard::Note) -> Option<Nullifier> {
+        Some(note.nullifier(key))
+    }
+
+    fn nullifier_bytes(_: Internal, nullifier: Nullifier) -> [u8; 32] {
+        nullifier.to_bytes()
+    }
+
+    fn nullifier_from_bytes(_: Internal, bytes: &[u8; 32]) -> Option<Nullifier> {
+        Nullifier::from_bytes(bytes).into()
+    }
+
     fn real_spend_nullifiers(
         _: Internal,
         pczt: &pczt::Pczt,
-    ) -> Result<Vec<[u8; 32]>, RealSpendError> {
+    ) -> Result<Vec<Nullifier>, RealSpendError> {
         Ok(crate::pczt_spends::real_spend_nullifiers(pczt)?
             .into_iter()
-            .map(|(_, nf)| nf.to_bytes())
+            .map(|(_, nullifier)| nullifier)
             .collect())
     }
 }

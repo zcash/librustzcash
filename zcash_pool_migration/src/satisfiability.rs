@@ -968,6 +968,14 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
         // batch, or the single transaction of a `Broadcast` or `Rebuild`.
         let candidates: Vec<MigrationTransferId> = match &step {
             AdvanceStep::Prove { transactions } => transactions.iter().map(|t| t.id()).collect(),
+            // An expired planned transfer is verified by its rebuild, for the reason `Build` is.
+            AdvanceStep::Rebuild { id }
+                if state
+                    .transaction(*id)
+                    .is_some_and(|t| !t.state().is_built()) =>
+            {
+                break step;
+            }
             AdvanceStep::Broadcast { id } | AdvanceStep::Rebuild { id } => vec![*id],
             // A planned transaction caches no nullifier, so the oracle has nothing to observe;
             // building it resolves each note it spends, and marks it when one was spent
@@ -2069,6 +2077,25 @@ mod advance_tests {
             1,
             "only the one still in flight pays for a satisfiability answer"
         );
+    }
+
+    /// An expired planned transfer records no nullifier for the oracle to observe, which a store
+    /// reports as corruption, so its rebuild is surfaced without asking.
+    #[test]
+    fn advance_offers_an_expired_planned_transfer_without_the_oracle() {
+        let mut expired = scheduled_transfer(1, 0, 1440, 1500, MigrationTxState::Planned);
+        expired.depends_on = vec![MigrationTransferId(0)];
+        expired.expiry_height = BlockHeight::from_u32(1550);
+        let mut state =
+            state_with_crossings(&[100_000_000], vec![tx(0, prep(0, 0), mined(10)), expired]);
+        let mut store = TestStore::new(1600, []);
+
+        let targets = DuenessTargets::at(TargetHeight::from(1601));
+        let advance = advance_migration(&mut store, &mut state, targets, &config(), &mut rng())
+            .expect("the store never fails");
+        let id = MigrationTransferId(1);
+        assert_eq!(advance.step(), &AdvanceStep::Rebuild { id });
+        assert_eq!(store.queries.get(), 0);
     }
 
     /// An `Expired` answer confirms a derivation the kernel already makes from the same
