@@ -98,13 +98,13 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
   rw [← hcounts] at hnotes
   have hcand : Candidate.ofNotes
       (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x (s.candidate.counts x)) =
-      ((v.attemptEligible sc.params.floor a.sources a.locks).byValue.mostValuable
+      ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
         s.candidate.counts).candidate := by
     rw [hnotes]
     rfl
   obtain ⟨hsuff', hiff⟩ := MostValuableArrangement.dominance
     (sc.totalValue_le_of_mem_attempts hagree hpass ha) hlb hsuff
-    (v.attemptEligible sc.params.floor a.sources a.locks).byValue sc.limits sc.layout
+    (v.attemptByValue sc.params.floor a.sources a.locks) sc.limits sc.layout
   obtain ⟨_, _, _, _, hsrcC, _⟩ := selection_of_mem_oneSourceCandidates hagree ha hsrc hmemC
   rw [hcand] at hsrcC
   have hev := evaluate_passes_or_error_of_sufficient hg hsrcC hone none (hiff.mpr hwithin) hsuff'

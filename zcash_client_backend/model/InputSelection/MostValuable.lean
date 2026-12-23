@@ -10,8 +10,8 @@ valuable first holds, for each value pool, a permutation of the eligible notes o
 value pool that is ordered most valuable first (`MostValuableArrangement`). Notes of equal
 value can be in either order in such a list, so several such arrangements can exist. The
 most valuable notes for spend counts `n` are, in each value pool `x`, the first `n x` notes
-of such an arrangement (`MostValuableArrangement.mostValuable`). Storage lists notes of
-equal value in the order of their positions (`EligibleNotes.byValue`).
+of such an arrangement (`MostValuableArrangement.mostValuable`). Storage lists the notes of one
+lock class of equal value in the order of their positions (`EligibleNotes.byValue`).
 
 The module holds these theorems:
 

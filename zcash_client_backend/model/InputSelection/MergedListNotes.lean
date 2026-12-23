@@ -7,16 +7,21 @@ This module covers several value pools. It holds the theorems that relate the me
 attempt (`SearchLists.mergedByValue`, `SearchLists.mergedByAge`) to the eligible notes of the
 attempt, and the theorems about the notes and the length of the merged lists:
 
-* the merged list by value in a source value pool is the first notes, up to the cap, of the
-  eligible notes of the attempt there, by value and then by position
-  (`WalletView.mergedByValue_searchLists`); the merged list by age is the first notes, up to the
-  cap, of the order by age (`WalletView.mergedByAge_searchLists`); with one lock class, the two
+* the merged list by value is the first notes, up to the cap, of the stable merge by value of the
+  eligible notes of the two lock classes, each sorted by value and then by position
+  (`WalletView.mergedByValue_searchLists_of_both`), that is, of the eligible notes of the lock
+  classes of the attempt by value, among notes of equal value the notes of the preferred lock class
+  first, and within one lock class by position
+  (`WalletView.mergedByValue_searchLists_eq_orderWhere`); in a source value pool, it is the first
+  notes, up to the cap, of the arrangement `WalletView.attemptByValue` of the eligible notes of the
+  attempt (`WalletView.mergedByValue_searchLists`); the merged list by age is the first notes, up to
+  the cap, of the order by age (`WalletView.mergedByAge_searchLists`); with one lock class, the two
   lists are the first notes of the two orders of the eligible notes of that lock class
   (`WalletView.mergedByValue_searchLists_of_not_both`,
   `WalletView.mergedByAge_searchLists_of_not_both`);
 * the merge of the most-valuable lists with their dust notes holds, up to the cap, the first notes
-  of the two qualifying sets together by value and then by position, and its eligible notes are
-  the merged list by value (`WalletView.mergedRawByValue_searchLists`,
+  of the spendable notes of the lock classes of the attempt worth more than 0, in the same order,
+  and its eligible notes are the merged list by value (`WalletView.mergedRawByValue_searchLists`,
   `WalletView.filter_mergedRawByValue_searchLists`), so the wallet can remove the dust notes
   before or after it takes the first notes up to the cap;
 * no dust note enters a merged list: every note of a merged list is an eligible note of the
@@ -39,19 +44,6 @@ namespace InputSelection
 
 open NoteListQuery (mostValuableQuery)
 
-namespace SpendableNotes
-
-/-- The qualifying sets of the most-valuable queries of a lock class and of the other lock class
-together have distinct positions. -/
-theorem distinctPositions_qualifying_mostValuableQuery_append (s : SpendableNotes)
-    (c : LockClass) (cap : Nat) :
-    Note.DistinctPositions (s.qualifying (mostValuableQuery c cap) ++
-      s.qualifying (mostValuableQuery c.other cap)) :=
-  Note.DistinctPositions.sublist (List.filter_sublist.append List.filter_sublist)
-    (s.distinctPositions_notes_append_other c)
-
-end SpendableNotes
-
 /-! ## The merged lists and the eligible notes of an attempt -/
 
 namespace WalletView
@@ -67,27 +59,18 @@ theorem eligibleMostValuable_searchLists (v : WalletView) (params : SearchParams
     SpendableNotes.sorted_forSearch_floor_mostValuableFirst]
   rfl
 
-/-- The order by value and then by position of the eligible notes of an attempt in a source value
-pool is `(v x).eligibleFor L floor` sorted by `Note.mostValuableBefore`. -/
-theorem byValue_attemptEligible_notes {U : PoolSet} {x : Pool} (hx : U x = true)
-    (v : WalletView) (floor : Nat) (L : AttemptLocks) :
-    (v.attemptEligible floor U L).byValue.notes x =
-      ((v x).eligibleFor L floor).mergeSort Note.mostValuableBefore := by
-  rw [EligibleNotes.byValue_notes, attemptEligible_notes, attemptNotes_of_source hx]
-
 /-- With both lock classes, the merged list by value is the first `params.cap x` notes of the
-eligible notes of the two lock classes together, sorted by `Note.mostValuableBefore`. -/
+merge `NoteOrder.mostValuableFirst.mergeLists` of the eligible notes of the preferred lock class
+and those of the other lock class, each sorted by `Note.mostValuableBefore`. -/
 theorem mergedByValue_searchLists_of_both {L : AttemptLocks} (h : L.both = true)
     (v : WalletView) (params : SearchParams) (x : Pool) :
     (v.searchLists params).mergedByValue params L x =
-      (((v x).eligible L.preferred params.floor ++ (v x).eligible L.preferred.other params.floor
-        ).mergeSort Note.mostValuableBefore).take (params.cap x) := by
+      (NoteOrder.mostValuableFirst.mergeLists
+        (((v x).eligible L.preferred params.floor).mergeSort Note.mostValuableBefore)
+        (((v x).eligible L.preferred.other params.floor).mergeSort Note.mostValuableBefore)).take
+        (params.cap x) := by
   rw [SearchLists.mergedByValue_of_both h, eligibleMostValuable_searchLists,
-    eligibleMostValuable_searchLists,
-    ListMerge.take_merge_take_take _ _ _ _ _ _ (Nat.le_refl _) (Nat.le_refl _)]
-  exact congrArg (List.take (params.cap x))
-    (NoteOrder.merge_mergeSort (o := .mostValuableFirst)
-      ((v x).distinctPositions_eligible_append_other L.preferred params.floor))
+    eligibleMostValuable_searchLists, NoteOrder.take_mergeLists_take]
 
 /-- With one lock class, the merged list by value is the first `params.cap x` eligible notes of
 the preferred lock class, by value and then by position. -/
@@ -98,19 +81,32 @@ theorem mergedByValue_searchLists_of_not_both {L : AttemptLocks} (h : L.both = f
         (params.cap x) := by
   rw [SearchLists.mergedByValue_of_not_both h, eligibleMostValuable_searchLists]
 
+/-- The merged list by value is the first `params.cap x` notes of the eligible notes of the lock
+classes of the attempt in the order `(v x).orderWhere .mostValuableFirst L`: by value, among
+notes of equal value the notes of the preferred lock class first, and within one lock class by
+position. -/
+theorem mergedByValue_searchLists_eq_orderWhere (v : WalletView) (params : SearchParams)
+    (L : AttemptLocks) (x : Pool) :
+    (v.searchLists params).mergedByValue params L x =
+      ((v x).orderWhere .mostValuableFirst L
+        (fun note => decide (params.floor < note.value))).take (params.cap x) := by
+  cases h : L.both with
+  | false =>
+    rw [mergedByValue_searchLists_of_not_both h, SpendableNotes.orderWhere_of_not_both h]
+    rfl
+  | true =>
+    rw [mergedByValue_searchLists_of_both h, SpendableNotes.orderWhere_of_both h]
+    rfl
+
 /-- The merged list by value. In a source value pool `x` of the attempt, the merged list by value
-is the first `params.cap x` eligible notes of the attempt in `x`, by value and then by position:
-`(e.byValue.notes x).take (params.cap x)` for the eligible notes `e` of the attempt. -/
+is the first `params.cap x` notes of the arrangement `v.attemptByValue` of the eligible notes of
+the attempt in `x`: by value, among notes of equal value the notes of the preferred lock class
+first, and within one lock class by position. -/
 theorem mergedByValue_searchLists {U : PoolSet} {x : Pool} (hx : U x = true) (v : WalletView)
     (params : SearchParams) (L : AttemptLocks) :
     (v.searchLists params).mergedByValue params L x =
-      ((v.attemptEligible params.floor U L).byValue.notes x).take (params.cap x) := by
-  rw [byValue_attemptEligible_notes hx]
-  cases h : L.both with
-  | false =>
-    rw [mergedByValue_searchLists_of_not_both h, SpendableNotes.eligibleFor_of_not_both h]
-  | true =>
-    rw [mergedByValue_searchLists_of_both h, SpendableNotes.eligibleFor_of_both h]
+      ((v.attemptByValue params.floor U L).notes x).take (params.cap x) := by
+  rw [attemptByValue_notes, attemptOrder_of_source hx, mergedByValue_searchLists_eq_orderWhere]
 
 /-- With one lock class, the merged list by age is the first `params.cap x` eligible notes of the
 preferred lock class, by position. -/
@@ -130,38 +126,40 @@ theorem mergedByAge_searchLists {U : PoolSet} {x : Pool} (hx : U x = true) (v : 
   rw [attemptByAge_of_source hx]
   cases h : L.both with
   | false =>
-    rw [mergedByAge_searchLists_of_not_both h, SpendableNotes.byAgeFor_of_not_both h]
+    rw [mergedByAge_searchLists_of_not_both h, SpendableNotes.orderWhere_of_not_both h]
+    rfl
   | true =>
-    rw [SearchLists.mergedByAge_of_both h, SpendableNotes.byAgeFor_of_both h,
-      oldestFirst_searchLists_notes, oldestFirst_searchLists_notes,
-      ListTake.take_append_take_take]
+    rw [SearchLists.mergedByAge_of_both h, SpendableNotes.orderWhere_of_both h,
+      NoteOrder.mergeLists_oldestFirst, oldestFirst_searchLists_notes,
+      oldestFirst_searchLists_notes, ListTake.take_append_take_take]
+    rfl
 
 /-! ## The merge of the most-valuable lists with their dust notes -/
 
 /-- The merge of the most-valuable lists with their dust notes holds, up to the cap, the first
-notes of the qualifying sets of the most-valuable queries of the lock classes of the attempt
-together, sorted by `Note.mostValuableBefore`. These qualifying sets hold the eligible notes and
-the dust notes. -/
+notes of the spendable notes of the lock classes of the attempt that are worth more than 0, in the
+order `(v x).orderWhere .mostValuableFirst L`: by value, among notes of equal value the notes of
+the preferred lock class first, and within one lock class by position. These notes are the
+eligible notes and the dust notes. -/
 theorem mergedRawByValue_searchLists (v : WalletView) (params : SearchParams) (L : AttemptLocks)
     (x : Pool) :
     (v.searchLists params).mergedRawByValue params L x =
-      ((L.classes.flatMap fun c => (v x).qualifying (mostValuableQuery c (params.cap x))).mergeSort
-        Note.mostValuableBefore).take (params.cap x) := by
+      ((v x).orderWhere .mostValuableFirst L (fun note => decide (0 < note.value))).take
+        (params.cap x) := by
   cases h : L.both with
   | false =>
-    rw [SearchLists.mergedRawByValue_of_not_both h, AttemptLocks.classes_of_not_both h,
-      List.flatMap_singleton, searchLists_mostValuable, SpendableNotes.answer_notes]
+    rw [SearchLists.mergedRawByValue_of_not_both h, searchLists_mostValuable,
+      SpendableNotes.answer_notes, SpendableNotes.orderWhere_of_not_both h, SpendableNotes.sorted,
+      mostValuableQuery, SpendableNotes.qualifying_forSearch]
     rfl
   | true =>
-    rw [SearchLists.mergedRawByValue_of_both h, AttemptLocks.classes_of_both h,
-      List.flatMap_cons, List.flatMap_singleton, searchLists_mostValuable,
+    rw [SearchLists.mergedRawByValue_of_both h, searchLists_mostValuable,
       searchLists_mostValuable, SpendableNotes.answer_notes, SpendableNotes.answer_notes]
-    exact (ListMerge.take_merge_take_take Note.mostValuableBefore (params.cap x) (params.cap x)
-      (params.cap x) _ _ (Nat.le_refl _) (Nat.le_refl _)).trans
-      (congrArg (List.take (params.cap x))
-        (NoteOrder.merge_mergeSort (o := .mostValuableFirst)
-          ((v x).distinctPositions_qualifying_mostValuableQuery_append L.preferred
-            (params.cap x))))
+    refine (NoteOrder.take_mergeLists_take _ _ _ (params.cap x)).trans ?_
+    rw [SpendableNotes.orderWhere_of_both h, SpendableNotes.sorted, SpendableNotes.sorted,
+      mostValuableQuery, mostValuableQuery, SpendableNotes.qualifying_forSearch,
+      SpendableNotes.qualifying_forSearch]
+    rfl
 
 /-- The eligible notes of the merge of the most-valuable lists with their dust notes are the
 merged list by value. The wallet can remove the dust notes before or after it takes the first
@@ -171,39 +169,21 @@ theorem filter_mergedRawByValue_searchLists (v : WalletView) (params : SearchPar
     ((v.searchLists params).mergedRawByValue params L x).filter
         (fun note => decide (params.floor < note.value)) =
       (v.searchLists params).mergedByValue params L x := by
-  cases hb : L.both with
-  | false =>
-    rw [SearchLists.mergedRawByValue_of_not_both hb, SearchLists.mergedByValue_of_not_both hb]
-    rfl
-  | true =>
-    rw [mergedRawByValue_searchLists, mergedByValue_searchLists_of_both hb,
-      AttemptLocks.classes_of_both hb, List.flatMap_cons, List.flatMap_singleton]
-    have hdown : (((v x).qualifying (mostValuableQuery L.preferred (params.cap x)) ++
-        (v x).qualifying (mostValuableQuery L.preferred.other (params.cap x))).mergeSort
-          Note.mostValuableBefore).Pairwise
-        (fun a b => decide (params.floor < b.value) = true →
-          decide (params.floor < a.value) = true) :=
-      (NoteOrder.ordered_mergeSort .mostValuableFirst _).imp fun hab hb' =>
-        decide_eq_true (Nat.lt_of_lt_of_le (of_decide_eq_true hb')
-          (Note.value_le_of_mostValuableBefore hab))
-    have helig : ∀ c, ((v x).qualifying (mostValuableQuery c (params.cap x))).filter
-        (fun note => decide (params.floor < note.value)) = (v x).eligible c params.floor := by
-      intro c
-      rw [mostValuableQuery, SpendableNotes.qualifying_forSearch, List.filter_filter]
-      apply List.filter_congr
-      intro note _
-      rw [Bool.eq_iff_iff, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+  have hdown :
+      ((v x).orderWhere .mostValuableFirst L (fun note => decide (0 < note.value))).Pairwise
+      (fun a b => decide (params.floor < b.value) = true →
+        decide (params.floor < a.value) = true) :=
+    ((v x).pairwise_orderWhere .mostValuableFirst L _).imp fun hab hb => by
+      simp only [NoteOrder.listsBefore, Bool.or_eq_true, Bool.and_eq_true,
+        decide_eq_true_eq] at hab hb ⊢
       omega
-    have hperm := (List.mergeSort_perm
-      ((v x).qualifying (mostValuableQuery L.preferred (params.cap x)) ++
-        (v x).qualifying (mostValuableQuery L.preferred.other (params.cap x)))
-      Note.mostValuableBefore).filter (fun note => decide (params.floor < note.value))
-    rw [List.filter_append, helig, helig] at hperm
-    rw [ListFilter.filter_take_of_pairwise hdown]
-    exact congrArg (List.take (params.cap x))
-      (NoteOrder.mergeSort_eq_of_perm_of_ordered (o := .mostValuableFirst)
-        ((v x).distinctPositions_eligible_append_other L.preferred params.floor) hperm
-        ((NoteOrder.ordered_mergeSort .mostValuableFirst _).filter _)).symm
+  have hkeep : (fun note : Note => decide (0 < note.value) && decide (params.floor < note.value)) =
+      fun note => decide (params.floor < note.value) := by
+    funext note
+    rw [Bool.eq_iff_iff, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+    omega
+  rw [mergedRawByValue_searchLists, ListFilter.filter_take_of_pairwise hdown,
+    SpendableNotes.filter_orderWhere, hkeep, mergedByValue_searchLists_eq_orderWhere]
 
 end WalletView
 
@@ -218,7 +198,7 @@ theorem mem_attemptEligible_of_mem_mergedByValue {v : WalletView} {params : Sear
     (h : note ∈ (v.searchLists params).mergedByValue params L x) :
     note ∈ (v.attemptEligible params.floor U L).notes x := by
   rw [mergedByValue_searchLists hx] at h
-  exact ((v.attemptEligible params.floor U L).byValue.perm x).mem_iff.mp (List.mem_of_mem_take h)
+  exact ((v.attemptByValue params.floor U L).perm x).mem_iff.mp (List.mem_of_mem_take h)
 
 /-- Every note of the merged list by age in a source value pool is an eligible note of the
 attempt there. -/
@@ -250,7 +230,7 @@ theorem distinctPositions_mergedByValue {U : PoolSet} {x : Pool} (hx : U x = tru
     Note.DistinctPositions ((v.searchLists params).mergedByValue params L x) := by
   rw [mergedByValue_searchLists hx]
   exact Note.DistinctPositions.sublist (List.take_sublist _ _)
-    (Note.DistinctPositions.perm ((v.attemptEligible params.floor U L).byValue.perm x).symm
+    (Note.DistinctPositions.perm ((v.attemptByValue params.floor U L).perm x).symm
       ((v.attemptEligible params.floor U L).distinctPositions x))
 
 /-- The merged list by age in a source value pool has distinct positions. -/
@@ -271,7 +251,7 @@ theorem length_mergedByValue_searchLists {U : PoolSet} {x : Pool} (hx : U x = tr
     ((v.searchLists params).mergedByValue params L x).length =
       min (params.cap x) ((v.attemptEligible params.floor U L).notes x).length := by
   rw [mergedByValue_searchLists hx, List.length_take,
-    (v.attemptEligible params.floor U L).byValue.length_notes x]
+    (v.attemptByValue params.floor U L).length_notes x]
 
 /-- The merged list by age in a source value pool has the lesser of the cap and the number of
 eligible notes of the attempt there as its length. -/
@@ -290,11 +270,11 @@ theorem mergedByValue_perm_of_length_le {v : WalletView} {params : SearchParams}
     (h : ((v.attemptEligible params.floor U L).notes x).length ≤ params.cap x) :
     ((v.searchLists params).mergedByValue params L x).Perm
       ((v.attemptEligible params.floor U L).notes x) := by
-  have hshort : ((v.attemptEligible params.floor U L).byValue.notes x).length ≤ params.cap x := by
-    rw [(v.attemptEligible params.floor U L).byValue.length_notes x]
+  have hshort : ((v.attemptByValue params.floor U L).notes x).length ≤ params.cap x := by
+    rw [(v.attemptByValue params.floor U L).length_notes x]
     exact h
   rw [mergedByValue_searchLists hx, List.take_of_length_le hshort]
-  exact (v.attemptEligible params.floor U L).byValue.perm x
+  exact (v.attemptByValue params.floor U L).perm x
 
 /-- The merged list by age holds every eligible note when they fit. If the attempt has at most
 `params.cap x` eligible notes in the source value pool `x`, then the merged list by age of `x` is

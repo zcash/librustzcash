@@ -8,16 +8,20 @@ import InputSelection.Examples.AttemptListFixtures
 This module uses the view `view` of the module `AttemptListFixtures`, with two value pools and
 both lock classes. It holds the lock classes of the attempts of the policies, the eligible notes of
 attempts with both lock classes under each choice of the preferred lock class, the merged lists by
-value and by age with the caps 3, 4, 6 and 8 (proved from the theorems of the model, with the sorted
-lists proved by the uniqueness of a list in an order), an attempt with one lock class, the merge of
+value and by age with the caps 3, 4, 6 and 8 (proved from the theorems of the model, with the
+ordered lists proved by the uniqueness of the order of the eligible notes of an attempt), the note
+worth 5,000 of the preferred lock class before the note of the same value of the other lock class
+in the order by value, whichever position is lower, an attempt with one lock class, the merge of
 the most-valuable lists with their dust notes, and a family from the lists whose least sufficient
 count, computed from the lists alone, is the least sufficient count of the family of all eligible
 notes. The counts, the totals and the test of the range are in the module `RangeTestCases`.
 
-`List.mergeSort` and `List.merge` do not reduce under `decide`. The examples prove each merged
-list with the theorems of the model, and each sorted list with
-`NoteOrder.mergeSort_eq_of_perm_of_ordered`. Lean checks their hypotheses by `decide`. At the end
-of the module, `#guard` runs the functions of the wallet on the lists themselves.
+`List.mergeSort` and `List.merge` do not reduce under `decide`. The examples prove each merged list
+with the theorems of the model, each ordered list of an attempt with
+`WalletView.eq_attemptOrder_of_perm_of_pairwise` or
+`SpendableNotes.eq_orderWhere_of_perm_of_pairwise`, and each sorted list of one lock class with
+`NoteOrder.mergeSort_eq_of_perm_of_ordered`. Lean checks their hypotheses by `decide`. At the end of
+the module, `#guard` runs the functions of the wallet on the lists themselves.
 
 The root module `InputSelection` and the model modules import no example module.
 `lake build` checks every example module.
@@ -69,34 +73,40 @@ example :
 
 /-! ## The merged lists by value -/
 
-/-- The eligible notes of Ironwood for both lock classes, by value and then by position. The two
-notes worth 5,000 are in the order of their positions, whichever lock class is preferred. -/
+/-- The eligible notes of Ironwood for both lock classes, the unlocked class first: by value, and
+of the two notes worth 5,000 the unlocked note at the position 0 first. -/
 def ironwoodByValue : List Note :=
   [note 7_000 4, note 6_000 7, note 5_000 0, note 5_000 5, note 3_000 1, note 2_000 6]
 
+/-- The eligible notes of Ironwood for both lock classes, the admitted-locked class first: by
+value, and of the two notes worth 5,000 the admitted-locked note at the position 5 first, although
+the unlocked note of the same value has the lower position 0. -/
+def ironwoodByValueLocked : List Note :=
+  [note 7_000 4, note 6_000 7, note 5_000 5, note 5_000 0, note 3_000 1, note 2_000 6]
+
 /-- The order by value of the eligible notes of Ironwood, the unlocked class first. -/
 theorem byValue_unlockedFirst :
-    (view.attemptEligible 1_000 saplingAndIronwood unlockedFirst).byValue.notes .ironwood =
-      ironwoodByValue :=
-  NoteOrder.mergeSort_eq_of_perm_of_ordered (o := .mostValuableFirst) (by decide) (by decide)
-    (by decide)
+    (view.attemptByValue 1_000 saplingAndIronwood unlockedFirst).notes .ironwood =
+      ironwoodByValue := by
+  rw [WalletView.attemptByValue_notes]
+  exact (WalletView.eq_attemptOrder_of_perm_of_pairwise (by decide) (by decide)).symm
 
 /-- The order by value of the eligible notes of Ironwood, the admitted-locked class first. -/
 theorem byValue_lockedFirst :
-    (view.attemptEligible 1_000 saplingAndIronwood lockedFirst).byValue.notes .ironwood =
-      ironwoodByValue :=
-  NoteOrder.mergeSort_eq_of_perm_of_ordered (o := .mostValuableFirst) (by decide) (by decide)
-    (by decide)
+    (view.attemptByValue 1_000 saplingAndIronwood lockedFirst).notes .ironwood =
+      ironwoodByValueLocked := by
+  rw [WalletView.attemptByValue_notes]
+  exact (WalletView.eq_attemptOrder_of_perm_of_pairwise (by decide) (by decide)).symm
 
 /-- With the cap 3, below the number 6 of eligible notes, the merged list by value holds the three
-most valuable notes under either choice of the preferred lock class. Under the admitted-locked
-class first, the list holds the unlocked note worth 5,000 at the position 0, and not the
-admitted-locked note of the same value at the position 5. -/
+most valuable notes. Of the two notes worth 5,000, the list holds the note of the preferred lock
+class: the unlocked note at the position 0 under the unlocked class first, and the admitted-locked
+note at the position 5 under the admitted-locked class first. -/
 example :
     (view.searchLists (params 3)).mergedByValue (params 3) unlockedFirst .ironwood =
         [note 7_000 4, note 6_000 7, note 5_000 0] ∧
       (view.searchLists (params 3)).mergedByValue (params 3) lockedFirst .ironwood =
-        [note 7_000 4, note 6_000 7, note 5_000 0] := by
+        [note 7_000 4, note 6_000 7, note 5_000 5] := by
   constructor
   · rw [WalletView.mergedByValue_searchLists (U := saplingAndIronwood) (x := .ironwood) rfl,
       show (params 3).floor = 1_000 from rfl, byValue_unlockedFirst]
@@ -136,35 +146,15 @@ example :
 notes by position, then the admitted-locked notes by position. -/
 theorem byAge_unlockedFirst :
     view.attemptByAge 1_000 saplingAndIronwood unlockedFirst .ironwood =
-      [note 5_000 0, note 3_000 1, note 7_000 4, note 5_000 5, note 2_000 6, note 6_000 7] := by
-  have hU : saplingAndIronwood .ironwood = true := rfl
-  have hb : unlockedFirst.both = true := rfl
-  have hp : ((view .ironwood).eligible unlockedFirst.preferred 1_000).mergeSort
-      NoteOrder.oldestFirst.before = [note 5_000 0, note 3_000 1, note 7_000 4] :=
-    NoteOrder.mergeSort_eq_of_perm_of_ordered (by decide) (by decide) (by decide)
-  have ho : ((view .ironwood).eligible unlockedFirst.preferred.other 1_000).mergeSort
-      NoteOrder.oldestFirst.before = [note 5_000 5, note 2_000 6, note 6_000 7] :=
-    NoteOrder.mergeSort_eq_of_perm_of_ordered (by decide) (by decide) (by decide)
-  unfold WalletView.attemptByAge SpendableNotes.byAgeFor
-  rw [ite_eq_left hU, ite_eq_left hb, hp, ho]
-  rfl
+      [note 5_000 0, note 3_000 1, note 7_000 4, note 5_000 5, note 2_000 6, note 6_000 7] :=
+  (WalletView.eq_attemptOrder_of_perm_of_pairwise (by decide) (by decide)).symm
 
 /-- The order by age of the eligible notes of Ironwood, the admitted-locked class first: a note
 at the position 7 comes before the note at the position 0. -/
 theorem byAge_lockedFirst :
     view.attemptByAge 1_000 saplingAndIronwood lockedFirst .ironwood =
-      [note 5_000 5, note 2_000 6, note 6_000 7, note 5_000 0, note 3_000 1, note 7_000 4] := by
-  have hU : saplingAndIronwood .ironwood = true := rfl
-  have hb : lockedFirst.both = true := rfl
-  have hp : ((view .ironwood).eligible lockedFirst.preferred 1_000).mergeSort
-      NoteOrder.oldestFirst.before = [note 5_000 5, note 2_000 6, note 6_000 7] :=
-    NoteOrder.mergeSort_eq_of_perm_of_ordered (by decide) (by decide) (by decide)
-  have ho : ((view .ironwood).eligible lockedFirst.preferred.other 1_000).mergeSort
-      NoteOrder.oldestFirst.before = [note 5_000 0, note 3_000 1, note 7_000 4] :=
-    NoteOrder.mergeSort_eq_of_perm_of_ordered (by decide) (by decide) (by decide)
-  unfold WalletView.attemptByAge SpendableNotes.byAgeFor
-  rw [ite_eq_left hU, ite_eq_left hb, hp, ho]
-  rfl
+      [note 5_000 5, note 2_000 6, note 6_000 7, note 5_000 0, note 3_000 1, note 7_000 4] :=
+  (WalletView.eq_attemptOrder_of_perm_of_pairwise (by decide) (by decide)).symm
 
 /-- With the cap 3, the merged list by age, the unlocked class first, holds the three unlocked
 eligible notes. With the cap 4, it also holds the oldest admitted-locked eligible note. With the
@@ -221,11 +211,9 @@ example :
       ((view.searchLists (params 8)).mergedRawByValue (params 8) unlockedFirst .ironwood).filter
           (fun note => decide (1_000 < note.value)) =
         ironwoodByValue := by
-  have hraw : ((unlockedFirst.classes.flatMap fun c =>
-      (view .ironwood).qualifying (NoteListQuery.mostValuableQuery c ((params 8).cap .ironwood)))
-        ).mergeSort Note.mostValuableBefore = ironwoodByValue ++ [note 1_000 2, note 500 3] :=
-    NoteOrder.mergeSort_eq_of_perm_of_ordered (o := .mostValuableFirst) (by decide) (by decide)
-      (by decide)
+  have hraw : (view .ironwood).orderWhere .mostValuableFirst unlockedFirst
+      (fun note => decide (0 < note.value)) = ironwoodByValue ++ [note 1_000 2, note 500 3] :=
+    (SpendableNotes.eq_orderWhere_of_perm_of_pairwise (by decide) (by decide)).symm
   have hmerged : (view.searchLists (params 8)).mergedRawByValue (params 8) unlockedFirst
       .ironwood = ironwoodByValue ++ [note 1_000 2, note 500 3] := by
     rw [WalletView.mergedRawByValue_searchLists, hraw]
@@ -233,6 +221,10 @@ example :
   refine ⟨hmerged, ?_⟩
   rw [hmerged]
   decide
+
+/-- The arrangement by value of the eligible notes of `attempt4`. -/
+abbrev attempt4ByValue : MostValuableArrangement attempt4 :=
+  view.attemptByValue (params 4).floor saplingAndIronwood unlockedFirst
 
 /-! ## A family from the lists -/
 
@@ -273,9 +265,9 @@ def explicitFamily : Family attempt4 :=
 
 /-- The family `listFamily` has the members of `explicitFamily`. -/
 theorem member_listFamily (a : Nat) : listFamily.member a = explicitFamily.member a := by
-  have hsap : attempt4.byValue.notes .sapling = [note 9_000 2, note 4_000 0, note 2_000 1] :=
-    NoteOrder.mergeSort_eq_of_perm_of_ordered (o := .mostValuableFirst) (by decide) (by decide)
-      (by decide)
+  have hsap : attempt4ByValue.notes .sapling = [note 9_000 2, note 4_000 0, note 2_000 1] := by
+    rw [WalletView.attemptByValue_notes]
+    exact (WalletView.eq_attemptOrder_of_perm_of_pairwise (by decide) (by decide)).symm
   refine Family.member_eq_of_earlier_eq_off_last (G := listFamily) (F := explicitFamily) rfl ?_
     mergedByValue_four a
   intro y hy
@@ -284,7 +276,7 @@ theorem member_listFamily (a : Nat) : listFamily.member a = explicitFamily.membe
     show (view.listEarlier (params 4) saplingAndIronwood unlockedFirst (countsOf 1 0 0)).notes
       .sapling = [note 9_000 2]
     rw [WalletView.listEarlier_notes (by decide)]
-    show (attempt4.byValue.notes .sapling).take 1 = _
+    show (attempt4ByValue.notes .sapling).take 1 = _
     rw [hsap]
     rfl
   | orchard => rfl
@@ -302,7 +294,7 @@ example :
       listFamily.leastCount nu8Layout fixedRule familyContext ironwoodOne 4 = some 3 ∧
       (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst
         (countsOf 1 0 0) .ironwood nu8Layout fixedRule familyContext ironwoodOne = some 3 ∧
-      (attempt4.byValue.family (countsOf 1 0 0) .ironwood).leastCount nu8Layout fixedRule
+      (attempt4ByValue.family (countsOf 1 0 0) .ironwood).leastCount nu8Layout fixedRule
         familyContext ironwoodOne 4 = some 3 := by
   have hexplicit : explicitFamily.leastCount nu8Layout fixedRule familyContext ironwoodOne 4 =
       some 3 := by
@@ -324,7 +316,7 @@ example :
 the wallet on the lists of a search when the module is built, and the build fails when a result
 differs from the expected value. -/
 #guard (view.searchLists (params 3)).mergedByValue (params 3) lockedFirst .ironwood ==
-  [note 7_000 4, note 6_000 7, note 5_000 0]
+  [note 7_000 4, note 6_000 7, note 5_000 5]
 #guard (view.searchLists (params 4)).mergedByAge (params 4) lockedFirst .ironwood ==
   [note 5_000 5, note 2_000 6, note 6_000 7, note 5_000 0]
 #guard (view.searchLists (params 8)).mergedRawByValue (params 8) unlockedFirst .ironwood ==

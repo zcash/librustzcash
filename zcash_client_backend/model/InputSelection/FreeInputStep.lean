@@ -115,7 +115,8 @@ theorem queried_of_searchesFreeInputs (hg : sc.Guarantees) {a : Attempt} {m : Ch
 context, `lists` is the note lists of the search, `a` is the attempt of the result, and `x` is the
 value pool. The result is `lists.dustNotes sc.params.floor a.locks x`: the dust notes of the
 most-valuable lists of `x` for the lock classes of `a`, worth more than 0 and at most the floor of
-the fee rule, by value from the greatest and then by position. -/
+the fee rule, by value from the greatest, among notes of equal value the notes of the preferred lock
+class first, and within one lock class by position. -/
 def dustIn (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) : List Note :=
   lists.dustNotes sc.params.floor a.locks x
 

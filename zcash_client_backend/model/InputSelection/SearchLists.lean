@@ -43,9 +43,7 @@ The module holds these theorems:
   (`SpendableNotes.distinctPositions_eligibleFor`,
   `SpendableNotes.floor_lt_value_of_mem_eligibleFor`);
 * the eligible notes of more lock classes are worth at least as much
-  (`SpendableNotes.valueSum_eligible_le_eligibleFor`, `SpendableNotes.valueSum_eligibleFor_le`);
-* the order by age of the eligible notes of the lock classes of an attempt is a permutation of
-  those notes (`SpendableNotes.byAgeFor_perm`).
+  (`SpendableNotes.valueSum_eligible_le_eligibleFor`, `SpendableNotes.valueSum_eligibleFor_le`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -276,8 +274,7 @@ of `e` in the value pool `x` be the eligible notes of the lock class `c`. Then t
 theorem byValue_notes_eq_sorted {s : SpendableNotes} {c : LockClass} {floor : Nat}
     {e : EligibleNotes floor} {x : Pool} (hx : e.notes x = s.eligible c floor) (cap : Nat) :
     e.byValue.notes x = s.sorted (forSearch c .mostValuableFirst floor cap) := by
-  rw [sorted_forSearch_floor_mostValuableFirst, ← hx]
-  rfl
+  rw [sorted_forSearch_floor_mostValuableFirst, EligibleNotes.byValue_notes, hx]
 
 end SpendableNotes
 
@@ -285,74 +282,39 @@ end SpendableNotes
 
 namespace SpendableNotes
 
-/-- The eligible notes of a lock class and of the other lock class together have distinct
-positions. -/
-theorem distinctPositions_eligible_append_other (s : SpendableNotes) (c : LockClass)
-    (floor : Nat) : Note.DistinctPositions (s.eligible c floor ++ s.eligible c.other floor) :=
-  Note.DistinctPositions.sublist (List.filter_sublist.append List.filter_sublist)
-    (s.distinctPositions_notes_append_other c)
-
 /-- The eligible notes of the lock classes of an attempt in one value pool. The argument `s` is
 the spendable notes of the value pool, `L` is the lock classes of the attempt, and `floor` is
 the floor. The result is the eligible notes of `L.preferred`, followed by the eligible notes of
-the other lock class when `L.both` is `true`. -/
+the other lock class when `L.both` is `true`: `s.notesWhere L` for the notes worth more than
+`floor`. -/
 def eligibleFor (s : SpendableNotes) (L : AttemptLocks) (floor : Nat) : List Note :=
-  if L.both then s.eligible L.preferred floor ++ s.eligible L.preferred.other floor
-  else s.eligible L.preferred floor
+  s.notesWhere L fun note => decide (floor < note.value)
 
 /-- With both lock classes, `s.eligibleFor L floor` is the eligible notes of the preferred lock
 class followed by those of the other lock class. -/
 theorem eligibleFor_of_both {L : AttemptLocks} (h : L.both = true) (s : SpendableNotes)
     (floor : Nat) :
     s.eligibleFor L floor = s.eligible L.preferred floor ++ s.eligible L.preferred.other floor :=
-  ite_eq_left h
+  s.notesWhere_of_both h _
 
 /-- With one lock class, `s.eligibleFor L floor` is the eligible notes of the preferred lock
 class. -/
 theorem eligibleFor_of_not_both {L : AttemptLocks} (h : L.both = false) (s : SpendableNotes)
     (floor : Nat) : s.eligibleFor L floor = s.eligible L.preferred floor :=
-  ite_eq_right (by rw [h]; exact Bool.false_ne_true)
+  s.notesWhere_of_not_both h _
 
 /-- The eligible notes of the lock classes of an attempt in one value pool have distinct
 positions, across both lock classes. -/
 theorem distinctPositions_eligibleFor (s : SpendableNotes) (L : AttemptLocks) (floor : Nat) :
-    Note.DistinctPositions (s.eligibleFor L floor) := by
-  cases h : L.both with
-  | false =>
-    rw [eligibleFor_of_not_both h]
-    exact s.distinctPositions_eligible L.preferred floor
-  | true =>
-    rw [eligibleFor_of_both h]
-    exact s.distinctPositions_eligible_append_other L.preferred floor
+    Note.DistinctPositions (s.eligibleFor L floor) :=
+  s.distinctPositions_notesWhere L _
 
 /-- A note is an eligible note of the lock classes `L` exactly when it is an eligible note of a
 lock class of `L.classes`. -/
 theorem mem_eligibleFor_iff (s : SpendableNotes) (L : AttemptLocks) (floor : Nat) (note : Note) :
     note ∈ s.eligibleFor L floor ↔ ∃ c, c ∈ L.classes ∧ note ∈ s.eligible c floor := by
-  cases h : L.both with
-  | false =>
-    rw [eligibleFor_of_not_both h, AttemptLocks.classes_of_not_both h]
-    constructor
-    · intro hmem
-      exact ⟨L.preferred, List.mem_singleton_self _, hmem⟩
-    · intro ⟨c, hc, hmem⟩
-      rw [List.mem_singleton.mp hc] at hmem
-      exact hmem
-  | true =>
-    rw [eligibleFor_of_both h, AttemptLocks.classes_of_both h, List.mem_append]
-    constructor
-    · intro hmem
-      cases hmem with
-      | inl hp => exact ⟨L.preferred, List.mem_cons_self, hp⟩
-      | inr ho => exact ⟨L.preferred.other, List.mem_cons_of_mem _ List.mem_cons_self, ho⟩
-    · intro ⟨c, hc, hmem⟩
-      cases List.mem_cons.mp hc with
-      | inl hp =>
-        rw [hp] at hmem
-        exact Or.inl hmem
-      | inr ho =>
-        rw [List.mem_singleton.mp ho] at hmem
-        exact Or.inr hmem
+  rw [eligibleFor, mem_notesWhere_iff]
+  simp only [mem_eligible_iff, decide_eq_true_eq]
 
 /-- Every eligible note of the lock classes of an attempt is worth more than the floor. -/
 theorem floor_lt_value_of_mem_eligibleFor {s : SpendableNotes} {L : AttemptLocks} {floor : Nat}
@@ -395,45 +357,6 @@ theorem valueSum_eligibleFor_le {L L' : AttemptLocks} (hp : L.preferred = L'.pre
   | true =>
     rw [eligibleFor_of_both h, eligibleFor_of_both (hb h), hp]
     exact Nat.le_refl _
-
-/-- The order by age of the eligible notes of the lock classes of an attempt in one value pool.
-The argument `s` is the spendable notes of the value pool, `L` is the lock classes of the
-attempt, and `floor` is the floor. The result is the eligible notes of `L.preferred` sorted by
-position, followed, when `L.both` is `true`, by the eligible notes of the other lock class sorted
-by position. -/
-def byAgeFor (s : SpendableNotes) (L : AttemptLocks) (floor : Nat) : List Note :=
-  if L.both then
-    (s.eligible L.preferred floor).mergeSort NoteOrder.oldestFirst.before ++
-      (s.eligible L.preferred.other floor).mergeSort NoteOrder.oldestFirst.before
-  else (s.eligible L.preferred floor).mergeSort NoteOrder.oldestFirst.before
-
-/-- With both lock classes, the order by age is the eligible notes of the preferred lock class by
-position, followed by those of the other lock class by position. -/
-theorem byAgeFor_of_both {L : AttemptLocks} (h : L.both = true) (s : SpendableNotes)
-    (floor : Nat) :
-    s.byAgeFor L floor =
-      (s.eligible L.preferred floor).mergeSort NoteOrder.oldestFirst.before ++
-        (s.eligible L.preferred.other floor).mergeSort NoteOrder.oldestFirst.before :=
-  ite_eq_left h
-
-/-- With one lock class, the order by age is the eligible notes of the preferred lock class by
-position. -/
-theorem byAgeFor_of_not_both {L : AttemptLocks} (h : L.both = false) (s : SpendableNotes)
-    (floor : Nat) :
-    s.byAgeFor L floor = (s.eligible L.preferred floor).mergeSort NoteOrder.oldestFirst.before :=
-  ite_eq_right (by rw [h]; exact Bool.false_ne_true)
-
-/-- The order by age of the eligible notes of the lock classes of an attempt is a permutation of
-those notes. -/
-theorem byAgeFor_perm (s : SpendableNotes) (L : AttemptLocks) (floor : Nat) :
-    (s.byAgeFor L floor).Perm (s.eligibleFor L floor) := by
-  cases h : L.both with
-  | false =>
-    rw [eligibleFor_of_not_both h, byAgeFor_of_not_both h]
-    exact List.mergeSort_perm _ _
-  | true =>
-    rw [eligibleFor_of_both h, byAgeFor_of_both h]
-    exact (List.mergeSort_perm _ _).append (List.mergeSort_perm _ _)
 
 end SpendableNotes
 

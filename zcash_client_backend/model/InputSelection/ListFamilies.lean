@@ -14,7 +14,7 @@ by age (`SearchLists.ageMember`), their probes (`SearchLists.valueProbe`,
 (`SearchLists.valueLeastCount`, `SearchLists.ageLeastCount`). The same members as families of the
 eligible notes of the attempt are `WalletView.valueListFamily` and `WalletView.ageListFamily`;
 their notes of the earlier value pools are `WalletView.listEarlier`. The family of all eligible
-notes by value is `MostValuableArrangement.family` for the arrangement `EligibleNotes.byValue`.
+notes by value is `MostValuableArrangement.family` for the arrangement `WalletView.attemptByValue`.
 The family of all eligible notes by age is `WalletView.ageFamily`: its list is the order by age of
 every eligible note of the last value pool.
 
@@ -93,16 +93,16 @@ theorem listEarlier_notes_of_min_le {v : WalletView} {params : SearchParams} {U 
     {L : AttemptLocks} {n : SpendCounts} {y : Pool}
     (h : min (n y) ((v.attemptEligible params.floor U L).notes y).length ≤ params.cap y) :
     (v.listEarlier params U L n).notes y =
-      ((v.attemptEligible params.floor U L).byValue.mostValuable n).notes y := by
+      ((v.attemptByValue params.floor U L).mostValuable n).notes y := by
   rw [listEarlier_notes_eq, MostValuableArrangement.mostValuable_notes]
   cases hy : U y with
   | false =>
-    rw [SearchLists.earlierNotes_of_not_source hy, EligibleNotes.byValue_notes,
-      attemptEligible_notes, attemptNotes_of_not_source hy, List.mergeSort_nil, List.take_nil]
+    rw [SearchLists.earlierNotes_of_not_source hy, attemptByValue_notes,
+      attemptOrder_of_not_source hy, List.take_nil]
   | true =>
     rw [SearchLists.earlierNotes_of_source hy, mergedByValue_searchLists hy]
     exact ListTake.take_take_of_min_length_le
-      (by rw [(v.attemptEligible params.floor U L).byValue.length_notes y]; exact h)
+      (by rw [(v.attemptByValue params.floor U L).length_notes y]; exact h)
 
 /-- The most valuable notes of an earlier value pool are the first notes of its merged list by
 value. If `n y` is at most the cap of the value pool `y`, then the earlier notes from the lists in
@@ -110,7 +110,7 @@ value. If `n y` is at most the cap of the value pool `y`, then the earlier notes
 theorem listEarlier_notes {params : SearchParams} {n : SpendCounts} {y : Pool}
     (h : n y ≤ params.cap y) (v : WalletView) (U : PoolSet) (L : AttemptLocks) :
     (v.listEarlier params U L n).notes y =
-      ((v.attemptEligible params.floor U L).byValue.mostValuable n).notes y :=
+      ((v.attemptByValue params.floor U L).mostValuable n).notes y :=
   listEarlier_notes_of_min_le (Nat.le_trans (Nat.min_le_left _ _) h)
 
 /-- In a value pool that is not a source value pool of the attempt, the earlier notes from the
@@ -118,7 +118,7 @@ lists are the most valuable notes for `n`: both are empty. -/
 theorem listEarlier_notes_of_not_source {U : PoolSet} {y : Pool} (hy : U y = false)
     (v : WalletView) (params : SearchParams) (L : AttemptLocks) (n : SpendCounts) :
     (v.listEarlier params U L n).notes y =
-      ((v.attemptEligible params.floor U L).byValue.mostValuable n).notes y := by
+      ((v.attemptByValue params.floor U L).mostValuable n).notes y := by
   apply listEarlier_notes_of_min_le
   rw [attemptEligible_notes, attemptNotes_of_not_source hy, List.length_nil, Nat.min_zero]
   exact Nat.zero_le _
@@ -152,12 +152,12 @@ def ageListFamily (v : WalletView) (params : SearchParams) (U : PoolSet) (L : At
 /-- The family of all eligible notes by age. The argument `v` is the view, `floor` is the floor,
 `U` is the source value pools of the attempt, `L` is its lock classes, `n` is the spend counts of
 the earlier value pools, and `x` is the last value pool. The family holds the most valuable notes
-for `n` in the arrangement `EligibleNotes.byValue` as the notes of the earlier value pools, and
+for `n` in the arrangement `WalletView.attemptByValue` as the notes of the earlier value pools, and
 the order by age of every eligible note of `x` (`WalletView.attemptByAge`) as its list: by
 position within each lock class, the eligible notes of the preferred lock class first. -/
 def ageFamily (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks) (n : SpendCounts)
     (x : Pool) : Family (v.attemptEligible floor U L) :=
-  { earlier := (v.attemptEligible floor U L).byValue.mostValuable n
+  { earlier := (v.attemptByValue floor U L).mostValuable n
     last := x
     order := v.attemptByAge floor U L x
     distinctPositions := Note.DistinctPositions.perm (v.attemptByAge_perm floor U L x).symm
@@ -222,14 +222,14 @@ theorem ageListFamily_leastCount {U : PoolSet} {x : Pool} (hx : U x = true) (v :
 by value. Let `x` be in `U`, let `n y` be at most the cap of `y` for every source value pool `y`
 other than `x`, and let `a` be at most the cap of `x`. Then the member with the count `a` of
 `v.valueListFamily params U L n x hx` is the member with the count `a` of
-`e.byValue.family n x`, for the eligible notes `e` of the attempt. -/
+`(v.attemptByValue params.floor U L).family n x`. -/
 theorem member_valueListFamily {params : SearchParams} {U : PoolSet} {n : SpendCounts} {x : Pool}
     {a : Nat} (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → n y ≤ params.cap y)
     (ha : a ≤ params.cap x) (v : WalletView) (L : AttemptLocks) :
     (v.valueListFamily params U L n x hx).member a =
-      ((v.attemptEligible params.floor U L).byValue.family n x).member a :=
+      ((v.attemptByValue params.floor U L).family n x).member a :=
   Family.member_eq_of_order_eq_take (G := v.valueListFamily params U L n x hx)
-    (F := (v.attemptEligible params.floor U L).byValue.family n x) rfl
+    (F := (v.attemptByValue params.floor U L).family n x) rfl
     (fun y hy => by
       cases hU : U y with
       | false => exact listEarlier_notes_of_not_source hU v params L n
@@ -258,7 +258,7 @@ theorem valueMember_searchLists {params : SearchParams} {U : PoolSet} {n : Spend
     {x : Pool} {a : Nat} (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → n y ≤ params.cap y)
     (ha : a ≤ params.cap x) (v : WalletView) (L : AttemptLocks) :
     (v.searchLists params).valueMember params U L n x a =
-      (((v.attemptEligible params.floor U L).byValue.family n x).member a).candidate :=
+      (((v.attemptByValue params.floor U L).family n x).member a).candidate :=
   congrArg Selection.candidate (member_valueListFamily hx hn ha v L)
 
 /-- The list-only member by age is the member of the family of all eligible notes by age, under
@@ -278,7 +278,7 @@ theorem probe_valueListFamily {params : SearchParams} {U : PoolSet} {n : SpendCo
     (ha : a ≤ params.cap x) (v : WalletView) (L : AttemptLocks)
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     (v.valueListFamily params U L n x hx).probe lctx rule ctx m a =
-      ((v.attemptEligible params.floor U L).byValue.family n x).probe lctx rule ctx m a :=
+      ((v.attemptByValue params.floor U L).family n x).probe lctx rule ctx m a :=
   Family.probe_eq_of_member_eq (member_valueListFamily hx hn ha v L) lctx rule ctx m
 
 /-- The family from the merged list by value has the least sufficient count of the family of all
@@ -289,7 +289,7 @@ theorem leastCount_valueListFamily {params : SearchParams} {U : PoolSet} {n : Sp
     (hhi : hi ≤ params.cap x) (v : WalletView) (L : AttemptLocks)
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     (v.valueListFamily params U L n x hx).leastCount lctx rule ctx m hi =
-      ((v.attemptEligible params.floor U L).byValue.family n x).leastCount lctx rule ctx m hi :=
+      ((v.attemptByValue params.floor U L).family n x).leastCount lctx rule ctx m hi :=
   Family.leastCount_eq_of_member_eq
     (fun _ _ hahi => member_valueListFamily hx hn (Nat.le_trans hahi hhi) v L) lctx rule ctx m
 
@@ -302,7 +302,7 @@ theorem valueLeastCount_searchLists {params : SearchParams} {U : PoolSet} {n : S
     (v : WalletView) (L : AttemptLocks)
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     (v.searchLists params).valueLeastCount params U L n x lctx rule ctx m =
-      ((v.attemptEligible params.floor U L).byValue.family n x).leastCount lctx rule ctx m
+      ((v.attemptByValue params.floor U L).family n x).leastCount lctx rule ctx m
         (min (params.cap x) ((v.attemptEligible params.floor U L).notes x).length) := by
   rw [← valueListFamily_leastCount hx v params L n lctx rule ctx m,
     length_mergedByValue_searchLists hx]
@@ -317,7 +317,7 @@ theorem probes_valueListFamily {params : SearchParams} {U : PoolSet} {n : SpendC
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     LeastCount.probes ((v.valueListFamily params U L n x hx).probe lctx rule ctx m) 1 hi =
       LeastCount.probes
-        (((v.attemptEligible params.floor U L).byValue.family n x).probe lctx rule ctx m) 1 hi :=
+        (((v.attemptByValue params.floor U L).family n x).probe lctx rule ctx m) 1 hi :=
   Family.probes_eq_of_member_eq
     (fun _ _ hahi => member_valueListFamily hx hn (Nat.le_trans hahi hhi) v L) lctx rule ctx m
 
@@ -422,7 +422,7 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
     exact hle
   obtain ⟨a, ha, hab, hsuffa, hwithina⟩ :=
     MostValuableArrangement.leastCount_family_cap
-      (A := (v.attemptEligible rule.floor U L).byValue) hfee hrange hvalid hcounts hb hlb hsuff
+      (A := (v.attemptByValue rule.floor U L)) hfee hrange hvalid hcounts hb hlb hsuff
       hwithin
   obtain ⟨_, hahi, _⟩ := Family.leastCount_sound hfee ha
   have hmem := valueMember_searchLists hx hn (Nat.le_trans hahi (Nat.min_le_left _ _)) v L
@@ -439,35 +439,35 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
 beyond the lists. Let the size estimate of `lctx` have at least `lctx.spendSize y` bytes for each
 spend from each value pool `y`, let each `lctx.spendSize y` be positive, and let the cap of the
 search be the cap of the limits. If the layout of the member with the count `a` of
-`e.byValue.family n x` in the change mode `m` is within the limits, then that member is the
-member with the count `a` of the family from the merged list by value. -/
+`(v.attemptByValue params.floor U L).family n x` in the change mode `m` is within the limits, then
+that member is the member with the count `a` of the family from the merged list by value. -/
 theorem member_valueListFamily_of_withinLimits {v : WalletView} {params : SearchParams}
     {U : PoolSet} {L : AttemptLocks} {ctx : RuleContext} {lctx : LayoutContext}
     {limits : Limits} {m : ChangeMode} {n : SpendCounts} {x : Pool} {a : Nat} (hx : U x = true)
     (hcover : lctx.EstimateCoversSpends) (hpos : ∀ y, 0 < lctx.spendSize y)
     (hcap : params.cap = limits.cap lctx ctx.closures)
     (h : limits.WithinLimits lctx (lctx.layout ctx m
-      (((v.attemptEligible params.floor U L).byValue.family n x).member a).candidate.counts)) :
+      (((v.attemptByValue params.floor U L).family n x).member a).candidate.counts)) :
     (v.valueListFamily params U L n x hx).member a =
-      ((v.attemptEligible params.floor U L).byValue.family n x).member a := by
+      ((v.attemptByValue params.floor U L).family n x).member a := by
   refine Family.member_eq_of_take_eq (G := v.valueListFamily params U L n x hx)
-    (F := (v.attemptEligible params.floor U L).byValue.family n x) rfl ?_ ?_
+    (F := (v.attemptByValue params.floor U L).family n x) rfl ?_ ?_
   · intro y hy
     have hle := Limits.counts_le_cap hcover (hpos y) h
     rw [Family.counts_member_of_ne _ _ hy] at hle
     apply listEarlier_notes_of_min_le
-    rw [hcap, ← (v.attemptEligible params.floor U L).byValue.length_notes y, ← List.length_take]
+    rw [hcap, ← (v.attemptByValue params.floor U L).length_notes y, ← List.length_take]
     exact hle
   · have hle := Limits.counts_le_cap hcover (hpos x) h
-    have hc : (((v.attemptEligible params.floor U L).byValue.family n x).member a).candidate.counts
-        x = min a ((v.attemptEligible params.floor U L).byValue.notes x).length :=
+    have hc : (((v.attemptByValue params.floor U L).family n x).member a).candidate.counts
+        x = min a ((v.attemptByValue params.floor U L).notes x).length :=
       Family.counts_member_last _ a
-    have hmin : min a ((v.attemptEligible params.floor U L).byValue.notes x).length ≤
+    have hmin : min a ((v.attemptByValue params.floor U L).notes x).length ≤
         params.cap x := by
       rw [hcap, ← hc]
       exact hle
     show ((v.searchLists params).mergedByValue params L x).take a =
-      ((v.attemptEligible params.floor U L).byValue.notes x).take a
+      ((v.attemptByValue params.floor U L).notes x).take a
     rw [mergedByValue_searchLists hx]
     exact ListTake.take_take_of_min_length_le hmin
 
@@ -490,7 +490,7 @@ theorem member_ageListFamily_of_withinLimits {v : WalletView} {params : SearchPa
     have hle := Limits.counts_le_cap hcover (hpos y) h
     rw [Family.counts_member_of_ne _ _ hy] at hle
     apply listEarlier_notes_of_min_le
-    rw [hcap, ← (v.attemptEligible params.floor U L).byValue.length_notes y, ← List.length_take]
+    rw [hcap, ← (v.attemptByValue params.floor U L).length_notes y, ← List.length_take]
     exact hle
   · have hle := Limits.counts_le_cap hcover (hpos x) h
     have hc : ((v.ageFamily params.floor U L n x).member a).candidate.counts x =
@@ -513,9 +513,9 @@ theorem valueMember_of_withinLimits {v : WalletView} {params : SearchParams}
     (hcover : lctx.EstimateCoversSpends) (hpos : ∀ y, 0 < lctx.spendSize y)
     (hcap : params.cap = limits.cap lctx ctx.closures)
     (h : limits.WithinLimits lctx (lctx.layout ctx m
-      (((v.attemptEligible params.floor U L).byValue.family n x).member a).candidate.counts)) :
+      (((v.attemptByValue params.floor U L).family n x).member a).candidate.counts)) :
     (v.searchLists params).valueMember params U L n x a =
-      (((v.attemptEligible params.floor U L).byValue.family n x).member a).candidate :=
+      (((v.attemptByValue params.floor U L).family n x).member a).candidate :=
   congrArg Selection.candidate (member_valueListFamily_of_withinLimits hx hcover hpos hcap h)
 
 /-- The list-only member by age of a member within the limits. Under the hypotheses of

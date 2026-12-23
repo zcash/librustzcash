@@ -34,16 +34,17 @@ namespace WalletView
 
 variable {v : WalletView} {params : SearchParams} {lists : SearchLists}
 
-/-- The merged list by value, for lists that agree with the view. In a source value pool `x` of
-an attempt of the policy whose source value pools have queries, the merged list by value of
-`lists` is the first `params.cap x` eligible notes of the attempt in `x`, by value and then by
-position. -/
+/-- The merged list by value, for lists that agree with the view. In a source value pool `x` of an
+attempt of the policy whose source value pools have queries, the merged list by value of `lists` is
+the first `params.cap x` notes of the arrangement `v.attemptByValue` of the eligible notes of the
+attempt in `x`: by value, among notes of equal value the notes of the preferred lock class first,
+and within one lock class by position. -/
 theorem mergedByValue_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) :
     lists.mergedByValue params L x =
-      ((v.attemptEligible params.floor U L).byValue.notes x).take (params.cap x) := by
+      ((v.attemptByValue params.floor U L).notes x).take (params.cap x) := by
   have hLc := LockedInputPolicy.classes_subset_largestLocks hL
   rw [SearchLists.mergedByValue_congr hagree (hU x hx) hLc,
     mergedByValue_searchLists hx]
@@ -156,7 +157,7 @@ theorem valueLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {n : SpendCo
     (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → n y ≤ params.cap y)
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     lists.valueLeastCount params U L n x lctx rule ctx m =
-      ((v.attemptEligible params.floor U L).byValue.family n x).leastCount lctx rule ctx m
+      ((v.attemptByValue params.floor U L).family n x).leastCount lctx rule ctx m
         (min (params.cap x) ((v.attemptEligible params.floor U L).notes x).length) := by
   rw [SearchLists.valueLeastCount_congr hagree hU (hU x hx)
     (LockedInputPolicy.classes_subset_largestLocks hL)]
@@ -222,9 +223,9 @@ theorem valueMember_of_agreeOn_of_withinLimits {U : PoolSet} {L : AttemptLocks}
     (hx : U x = true) (hcover : lctx.EstimateCoversSpends) (hpos : ∀ y, 0 < lctx.spendSize y)
     (hcap : params.cap = limits.cap lctx ctx.closures)
     (h : limits.WithinLimits lctx (lctx.layout ctx m
-      (((v.attemptEligible params.floor U L).byValue.family n x).member a).candidate.counts)) :
+      (((v.attemptByValue params.floor U L).family n x).member a).candidate.counts)) :
     lists.valueMember params U L n x a =
-      (((v.attemptEligible params.floor U L).byValue.family n x).member a).candidate := by
+      (((v.attemptByValue params.floor U L).family n x).member a).candidate := by
   have hLc := LockedInputPolicy.classes_subset_largestLocks hL
   rw [SearchLists.valueMember_congr hagree hU (hU x hx) hLc]
   exact valueMember_of_withinLimits hx hcover hpos hcap h

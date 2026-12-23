@@ -13,6 +13,8 @@ lists there (`SearchLists.AgreeOn`), and agree on their oldest-first lists when 
 oldest-first lists there (`SearchLists.OldestFirstAgreeOn`). From these lists alone, the wallet
 computes the merged list by value and the merged list by age of an attempt in a value pool
 (`SearchLists.mergedByValue`, `SearchLists.mergedByAge`): the first notes of a merge, up to the cap.
+The merge by value is `NoteOrder.mostValuableFirst.mergeLists`: by value, and among notes of equal
+value the notes of the preferred lock class first.
 The merged list by value is an instance of the merge of the notes of the most-valuable lists that
 satisfy a predicate (`SearchLists.mostValuableWhere`, `SearchLists.mergedByValueWhere`), with an
 optional bound. The merge of the most-valuable lists with their dust notes,
@@ -179,16 +181,16 @@ def mostValuableWhere (lists : SearchLists) (keep : Note → Bool) (x : Pool) (c
 argument `lists` is the note lists of the search, `keep` is the predicate, `bound` is the optional
 greatest length of a merge, `L` is the lock classes of the attempt, and `x` is the value pool. With
 both lock classes, the wallet merges the notes of the two most-valuable lists that satisfy `keep`
-by `Note.mostValuableBefore`, by value and then by position whatever the preferred lock class. The
-result is the first `n` notes of the merge for `bound = some n`, and the whole merge for
-`bound = none`. With one lock class, the result is the notes of the most-valuable list of that lock
-class that satisfy `keep`. -/
+with `NoteOrder.mostValuableFirst.mergeLists`: by value, and among notes of equal value the notes
+of the preferred lock class first. The result is the first `n` notes of the merge for
+`bound = some n`, and the whole merge for `bound = none`. With one lock class, the result is the
+notes of the most-valuable list of that lock class that satisfy `keep`. -/
 def mergedByValueWhere (lists : SearchLists) (keep : Note → Bool) (bound : Option Nat)
     (L : AttemptLocks) (x : Pool) : List Note :=
   if L.both then
     bound.elim id List.take
-      ((lists.mostValuableWhere keep x L.preferred).merge
-        (lists.mostValuableWhere keep x L.preferred.other) Note.mostValuableBefore)
+      (NoteOrder.mostValuableFirst.mergeLists (lists.mostValuableWhere keep x L.preferred)
+        (lists.mostValuableWhere keep x L.preferred.other))
   else lists.mostValuableWhere keep x L.preferred
 
 /-- The eligible notes of a most-valuable list. The argument `lists` is the note lists of the
@@ -199,14 +201,14 @@ def eligibleMostValuable (lists : SearchLists) (floor : Nat) (x : Pool) (c : Loc
     List Note :=
   lists.mostValuableWhere (fun note => decide (floor < note.value)) x c
 
-/-- The merged list by value of an attempt in a value pool. The argument `lists` is the note
-lists of the search, `params` is its parameters, `L` is the lock classes of the attempt, and `x`
-is the value pool. With both lock classes, the wallet merges the eligible notes of the two
-most-valuable lists by `Note.mostValuableBefore`, by value and then by position whatever the
-preferred lock class, and the result is the first `params.cap x` notes of the merge. With one
-lock class, the result is the eligible notes of the most-valuable list of that lock class. The
-result is `lists.mergedByValueWhere` for the notes worth more than `params.floor` and the bound
-`some (params.cap x)`. -/
+/-- The merged list by value of an attempt in a value pool. The argument `lists` is the note lists
+of the search, `params` is its parameters, `L` is the lock classes of the attempt, and `x` is the
+value pool. With both lock classes, the wallet merges the eligible notes of the two most-valuable
+lists with `NoteOrder.mostValuableFirst.mergeLists`, by value and, among notes of equal value, the
+notes of the preferred lock class first, and the result is the first `params.cap x` notes of the
+merge. With one lock class, the result is the eligible notes of the most-valuable list of that lock
+class. The result is `lists.mergedByValueWhere` for the notes worth more than `params.floor` and the
+bound `some (params.cap x)`. -/
 def mergedByValue (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) (x : Pool) :
     List Note :=
   lists.mergedByValueWhere (fun note => decide (params.floor < note.value))
@@ -225,9 +227,9 @@ def mergedByAge (lists : SearchLists) (params : SearchParams) (L : AttemptLocks)
   else (lists.oldestFirst x L.preferred).notes
 
 /-- The merge of the most-valuable lists with their dust notes. The argument `lists` is the note
-lists of the search, `params` is its parameters, `L` is the lock classes of the attempt, and `x`
-is the value pool. With both lock classes, the result is the first `params.cap x` notes of the
-merge by `Note.mostValuableBefore` of the two most-valuable lists. With one lock class, the
+lists of the search, `params` is its parameters, `L` is the lock classes of the attempt, and `x` is
+the value pool. With both lock classes, the result is the first `params.cap x` notes of the merge
+`NoteOrder.mostValuableFirst.mergeLists` of the two most-valuable lists. With one lock class, the
 result is the most-valuable list of that lock class. The result is `lists.mergedByValueWhere` for
 the predicate that holds for every note and the bound `some (params.cap x)`. -/
 def mergedRawByValue (lists : SearchLists) (params : SearchParams) (L : AttemptLocks)
@@ -239,8 +241,8 @@ theorem mergedByValueWhere_of_both {L : AttemptLocks} (h : L.both = true) (lists
     (keep : Note → Bool) (bound : Option Nat) (x : Pool) :
     lists.mergedByValueWhere keep bound L x =
       bound.elim id List.take
-        ((lists.mostValuableWhere keep x L.preferred).merge
-          (lists.mostValuableWhere keep x L.preferred.other) Note.mostValuableBefore) :=
+        (NoteOrder.mostValuableFirst.mergeLists (lists.mostValuableWhere keep x L.preferred)
+          (lists.mostValuableWhere keep x L.preferred.other)) :=
   ite_eq_left h
 
 /-- `mergedByValueWhere` with one lock class. -/
@@ -253,9 +255,9 @@ theorem mergedByValueWhere_of_not_both {L : AttemptLocks} (h : L.both = false)
 theorem mergedByValue_of_both {L : AttemptLocks} (h : L.both = true) (lists : SearchLists)
     (params : SearchParams) (x : Pool) :
     lists.mergedByValue params L x =
-      ((lists.eligibleMostValuable params.floor x L.preferred).merge
-        (lists.eligibleMostValuable params.floor x L.preferred.other)
-        Note.mostValuableBefore).take (params.cap x) :=
+      (NoteOrder.mostValuableFirst.mergeLists
+        (lists.eligibleMostValuable params.floor x L.preferred)
+        (lists.eligibleMostValuable params.floor x L.preferred.other)).take (params.cap x) :=
   mergedByValueWhere_of_both h lists _ _ x
 
 /-- `mergedByValue` with one lock class. -/
@@ -282,9 +284,8 @@ theorem mergedByAge_of_not_both {L : AttemptLocks} (h : L.both = false) (lists :
 theorem mergedRawByValue_of_both {L : AttemptLocks} (h : L.both = true) (lists : SearchLists)
     (params : SearchParams) (x : Pool) :
     lists.mergedRawByValue params L x =
-      ((lists.mostValuable x L.preferred).notes.merge
-        (lists.mostValuable x L.preferred.other).notes Note.mostValuableBefore).take
-          (params.cap x) := by
+      (NoteOrder.mostValuableFirst.mergeLists (lists.mostValuable x L.preferred).notes
+        (lists.mostValuable x L.preferred.other).notes).take (params.cap x) := by
   rw [mergedRawByValue, mergedByValueWhere_of_both h, mostValuableWhere, mostValuableWhere,
     List.filter_eq_self.mpr fun _ _ => rfl, List.filter_eq_self.mpr fun _ _ => rfl]
   rfl

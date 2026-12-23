@@ -22,8 +22,9 @@ The examples of the module:
   and the attempt of the proposal has the kind `general` (`paySearch`), with the net values of the
   value pools; and the same where the change strategy does not list the change mode for the larger
   set of source value pools (`otherListSearch`);
-* the dust notes of two lock classes, merged after the filter, and a merge before the filter
-  without the dust note;
+* the dust notes of two lock classes, merged after the filter, two dust notes of equal value with
+  the dust note of the preferred lock class first, and a merge before the filter without the dust
+  note;
 * a value pool whose bundle only the padding requires, in which the wallet does not look for free
   inputs (`requiredSearch`);
 * lists with splits for every kind and set of source value pools, with which free inputs are added
@@ -179,6 +180,21 @@ the sorting of the lists of a view. The wallet takes the dust notes of each most
 and merges them then, so the admitted-locked dust note of 500 is a dust note of the value pool. -/
 #guard (WalletView.searchLists twoClassView capTwoParams).dustNotes 1_000 bothLocks .ironwood ==
   [note 500 2]
+
+/-- The spendable notes of one value pool with two dust notes of equal value: the unlocked dust note
+of 500 at the position 3 and the admitted-locked dust note of 500 at the position 1, with the
+unlocked note of 5,000 at the position 0. -/
+def equalDustNotes : SpendableNotes :=
+  { notes := fun
+      | .unlocked => [note 5_000 0, note 500 3]
+      | .admittedLocked => [note 500 1]
+    distinctPositions := by decide }
+
+/-! The dust notes of equal value, by `#guard`. With the unlocked lock class first, the unlocked
+dust note at the position 3 comes before the admitted-locked dust note of the same value at the
+position 1. -/
+#guard (WalletView.searchLists (fun _ => equalDustNotes) capTwoParams).dustNotes 1_000 bothLocks
+    .ironwood == [note 500 3, note 500 1]
 
 /-! A merge before the filter, by `#guard`: the dust note is missing from it. The merge of the two
 most-valuable lists bounded by the cap 2 holds the two eligible notes of the unlocked lock class,

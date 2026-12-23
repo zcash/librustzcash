@@ -153,13 +153,14 @@ theorem length_mergedByAge_of_mem_attempts (hagree : lists.AgreesWith v sc.param
 /-- The candidates by value are the most valuable notes. For lists that agree with the view, an
 attempt of the list with the only source value pool `x`, and a count `k` at most the length of the
 merged list by value, the candidate of the sequence by value with `k` notes holds the most valuable
-notes for the spend counts `Pool.update (fun _ => 0) x k`, in the arrangement in which storage lists
-the eligible notes (`EligibleNotes.byValue`). -/
+notes for the spend counts `Pool.update (fun _ => 0) x k`, in the arrangement of the eligible notes
+of the attempt by value (`WalletView.attemptByValue`): by value, among notes of equal value the
+notes of the preferred lock class first, and within one lock class by position. -/
 theorem prefixIn_mergedByValue_eq_mostValuable (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x) {k : Nat}
     (hk : k ≤ (lists.mergedByValue sc.params a.locks x).length) :
     Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k =
-      ((v.attemptEligible sc.params.floor a.sources a.locks).byValue.mostValuable
+      ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
         (Pool.update (fun _ => 0) x k)).notes := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
   have hlist := WalletView.mergedByValue_of_agreeOn hagree (sc.queried_of_mem_attempts ha)

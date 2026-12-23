@@ -11,11 +11,12 @@ no further query. This module defines the dust notes of a most-valuable list
 attempt (`SearchLists.dustNotes`). Both are instances of the notes of the most-valuable lists that
 satisfy a predicate (`SearchLists.mostValuableWhere`, `SearchLists.mergedByValueWhere`), as the
 eligible notes are; the merge of the dust notes has no bound. With both lock classes, the wallet
-takes the dust notes of each most-valuable list first, and merges them then by
-`Note.mostValuableBefore`: by value from the greatest, and then by position. The result holds every
-dust note of the two lists. The wallet can also merge the two lists first and bound the merge by the
-cap (`SearchLists.mergedRawByValue`). That merged list can have an eligible note of one lock class
-where the result has a dust note of the other.
+takes the dust notes of each most-valuable list first, and merges them then with
+`NoteOrder.mostValuableFirst.mergeLists`: by value from the greatest, among notes of equal value the
+notes of the preferred lock class first, and within one lock class by position. The result holds
+every dust note of the two lists. The wallet can also merge the two lists first and bound the merge
+by the cap (`SearchLists.mergedRawByValue`). That merged list can have an eligible note of one lock
+class where the result has a dust note of the other.
 
 The module holds these theorems:
 
@@ -31,7 +32,8 @@ The module holds these theorems:
   the view in that value pool, with a lock class of the attempt
   (`WalletView.mem_dust_of_mem_dustNotes`); the dust notes have distinct positions
   (`WalletView.distinctPositions_dustNotes`), and they are in the order by value from the greatest,
-  and then by position (`WalletView.ordered_dustNotes`).
+  among notes of equal value the notes of the preferred lock class first, and within one lock class
+  by position (`WalletView.ordered_dustNotes`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -54,9 +56,10 @@ def dustMostValuable (lists : SearchLists) (floor : Nat) (x : Pool) (c : LockCla
 /-- The dust notes of a value pool for the lock classes of an attempt. A dust note is a spendable
 note worth more than 0 and at most the floor. The argument `lists` is the note lists of the search,
 `floor` is the floor, `L` is the lock classes of the attempt, and `x` is the value pool. With both
-lock classes, the result is the merge by `Note.mostValuableBefore` of the dust notes of the
-most-valuable list of the preferred lock class and of the other lock class: by value from the
-greatest, and then by position. With one lock class, the result is the dust notes of the
+lock classes, the result is the merge `NoteOrder.mostValuableFirst.mergeLists` of the dust notes of
+the most-valuable list of the preferred lock class and of the other lock class: by value from the
+greatest, and among notes of equal value the notes of the preferred lock class first. With one lock
+class, the result is the dust notes of the
 most-valuable list of that lock class. A dust note that is only in the remainder of a list is not in
 the result. The result is `SearchLists.mergedByValueWhere` for the dust notes, with no bound. -/
 def dustNotes (lists : SearchLists) (floor : Nat) (L : AttemptLocks) (x : Pool) : List Note :=
@@ -67,8 +70,8 @@ def dustNotes (lists : SearchLists) (floor : Nat) (L : AttemptLocks) (x : Pool) 
 theorem dustNotes_of_both {L : AttemptLocks} (h : L.both = true) (lists : SearchLists)
     (floor : Nat) (x : Pool) :
     lists.dustNotes floor L x =
-      (lists.dustMostValuable floor x L.preferred).merge
-        (lists.dustMostValuable floor x L.preferred.other) Note.mostValuableBefore :=
+      NoteOrder.mostValuableFirst.mergeLists (lists.dustMostValuable floor x L.preferred)
+        (lists.dustMostValuable floor x L.preferred.other) :=
   mergedByValueWhere_of_both h lists _ none x
 
 /-- `dustNotes` with one lock class. -/
@@ -93,7 +96,8 @@ theorem mem_dustNotes_iff (lists : SearchLists) (floor : Nat) (L : AttemptLocks)
       rw [List.mem_singleton.mp hc] at hmem
       exact hmem
   | true =>
-    rw [dustNotes_of_both h, AttemptLocks.classes_of_both h, List.mem_merge]
+    rw [dustNotes_of_both h, AttemptLocks.classes_of_both h, NoteOrder.mergeLists,
+      List.mem_merge]
     constructor
     · intro hmem
       cases hmem with
@@ -224,33 +228,6 @@ theorem dustNotes_of_agreeOn (hagree : lists.AgreesWith v params) {x : Pool}
   SearchLists.dustNotes_congr hagree hx (LockedInputPolicy.classes_subset_largestLocks hL)
     params.floor
 
-/-- The dust notes of a most-valuable list of the view are in the order by value from the greatest,
-and then by position. -/
-theorem ordered_dustMostValuable_searchLists (v : WalletView) (params : SearchParams) (x : Pool)
-    (c : LockClass) :
-    NoteOrder.mostValuableFirst.Ordered
-      ((v.searchLists params).dustMostValuable params.floor x c) := by
-  rw [dustMostValuable_searchLists]
-  exact (NoteOrder.ordered_mergeSort .mostValuableFirst _).sublist (List.take_sublist _ _)
-
-/-- The dust notes of a value pool are in the order by value from the greatest, and then by
-position, under the hypotheses of `WalletView.mem_dust_of_mem_dustNotes`. -/
-theorem ordered_dustNotes (hagree : lists.AgreesWith v params) {x : Pool}
-    (hx : params.queried x = true) {L : AttemptLocks} (hL : L ∈ params.policy.attemptLocks) :
-    NoteOrder.mostValuableFirst.Ordered (lists.dustNotes params.floor L x) := by
-  rw [dustNotes_of_agreeOn hagree hx hL]
-  cases h : L.both with
-  | false =>
-    rw [SearchLists.dustNotes_of_not_both h]
-    exact ordered_dustMostValuable_searchLists v params x L.preferred
-  | true =>
-    rw [SearchLists.dustNotes_of_both h]
-    exact List.pairwise_merge (le := Note.mostValuableBefore)
-      (fun _ _ _ => NoteOrder.before_trans (o := .mostValuableFirst))
-      NoteOrder.mostValuableFirst.before_total _ _
-      (ordered_dustMostValuable_searchLists v params x L.preferred)
-      (ordered_dustMostValuable_searchLists v params x L.preferred.other)
-
 /-- The dust notes of a most-valuable list of the view are a sublist of the dust notes of the lock
 class sorted by `Note.mostValuableBefore`. -/
 theorem dustMostValuable_sublist (v : WalletView) (params : SearchParams) (x : Pool)
@@ -259,6 +236,44 @@ theorem dustMostValuable_sublist (v : WalletView) (params : SearchParams) (x : P
       (((v x).dust c params.floor).mergeSort Note.mostValuableBefore) := by
   rw [dustMostValuable_searchLists]
   exact List.take_sublist _ _
+
+/-- The dust notes of a most-valuable list of the view, which hold notes of one lock class, are in
+the order by value from the greatest, and then by position. -/
+theorem ordered_dustMostValuable_searchLists (v : WalletView) (params : SearchParams) (x : Pool)
+    (c : LockClass) :
+    NoteOrder.mostValuableFirst.Ordered
+      ((v.searchLists params).dustMostValuable params.floor x c) := by
+  rw [dustMostValuable_searchLists]
+  exact (NoteOrder.ordered_mergeSort .mostValuableFirst _).sublist (List.take_sublist _ _)
+
+/-- The order of the dust notes of a value pool, under the hypotheses of
+`WalletView.mem_dust_of_mem_dustNotes`. Every dust note `a` before a dust note `b` satisfies
+`NoteOrder.mostValuableFirst.listsBefore ((v x).inClass L.preferred) a b = true`: by value from the
+greatest, among notes of equal value the notes of the preferred lock class first, and within one
+lock class by position. -/
+theorem ordered_dustNotes (hagree : lists.AgreesWith v params) {x : Pool}
+    (hx : params.queried x = true) {L : AttemptLocks} (hL : L ∈ params.policy.attemptLocks) :
+    (lists.dustNotes params.floor L x).Pairwise
+      fun a b =>
+        NoteOrder.mostValuableFirst.listsBefore ((v x).inClass L.preferred) a b = true := by
+  rw [dustNotes_of_agreeOn hagree hx hL]
+  have hin : ∀ c, ∀ note ∈ (v.searchLists params).dustMostValuable params.floor x c,
+      note ∈ (v x).notes c := by
+    intro c note h
+    obtain ⟨hmem, _, _⟩ := ((v x).mem_dust_iff c params.floor note).mp
+      (List.mem_mergeSort.mp ((dustMostValuable_sublist v params x c).subset h))
+    exact hmem
+  cases h : L.both with
+  | false =>
+    rw [SearchLists.dustNotes_of_not_both h]
+    exact (ordered_dustMostValuable_searchLists v params x L.preferred).pairwise_listsBefore
+      fun note hn => decide_eq_true (hin _ note hn)
+  | true =>
+    rw [SearchLists.dustNotes_of_both h]
+    exact NoteOrder.pairwise_mergeLists (ordered_dustMostValuable_searchLists v params x _)
+      (ordered_dustMostValuable_searchLists v params x _)
+      (fun note hn => decide_eq_true (hin _ note hn))
+      fun note hn => SpendableNotes.inClass_eq_false_of_mem_other (hin _ note hn)
 
 /-- The dust notes of a value pool have distinct positions, under the hypotheses of
 `WalletView.mem_dust_of_mem_dustNotes`. -/
@@ -280,7 +295,7 @@ theorem distinctPositions_dustNotes (hagree : lists.AgreesWith v params) {x : Po
       hsorted
   | true =>
     rw [SearchLists.dustNotes_of_both h]
-    exact Note.DistinctPositions.perm (List.merge_perm_append Note.mostValuableBefore).symm
+    exact Note.DistinctPositions.perm (NoteOrder.mergeLists_perm _ _ _).symm
       (Note.DistinctPositions.sublist
         ((dustMostValuable_sublist v params x L.preferred).append
           (dustMostValuable_sublist v params x L.preferred.other)) hsorted)

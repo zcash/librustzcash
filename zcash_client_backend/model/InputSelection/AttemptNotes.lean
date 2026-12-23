@@ -6,11 +6,11 @@ import InputSelection.MostValuableQuery
 This module covers several value pools. It defines the policy of the wallet for locked notes
 (`LockedInputPolicy`), the view of the wallet (`WalletView`): the spendable notes of each value
 pool in one view, the eligible notes of an attempt built from the view
-(`WalletView.attemptEligible`), and the order by age of the eligible notes of an attempt in a value
-pool (`WalletView.attemptByAge`). The lock classes of an attempt (`AttemptLocks`) are in the module
-`LockClasses`, and the eligible notes of the lock classes of an attempt in one value pool
-(`SpendableNotes.eligibleFor`) and their order by age (`SpendableNotes.byAgeFor`) are in the
-module `SearchLists`.
+(`WalletView.attemptEligible`), the order of the eligible notes of an attempt in a value pool
+(`WalletView.attemptOrder`), its instance by age (`WalletView.attemptByAge`), and the arrangement
+of the eligible notes of an attempt by value (`WalletView.attemptByValue`). The lock classes of an
+attempt (`AttemptLocks`) are in the module `LockClasses`, and the eligible notes of the lock classes
+of an attempt in one value pool (`SpendableNotes.eligibleFor`) are in the module `SearchLists`.
 
 An attempt is one try of the wallet during input selection. Each attempt has its own source
 value pools and lock classes: the preferred lock class alone, or both lock classes with the
@@ -18,8 +18,9 @@ preferred lock class first. The change mode is not part of an attempt. In a sour
 the eligible notes of an attempt are the eligible notes of the preferred lock class, followed by
 those of the other lock class when the attempt has both. The order by age of these notes is the
 eligible notes of the preferred lock class by position, followed by those of the other lock
-class by position. The order by value of these notes does not depend on the preferred lock
-class.
+class by position. The order by value of these notes is by value from the greatest, among notes
+of equal value the notes of the preferred lock class first, and within one lock class by
+position.
 
 The module holds these theorems:
 
@@ -35,8 +36,11 @@ The module holds these theorems:
   (`WalletView.mem_attemptEligible_iff`), that is, a note of the qualifying set of the oldest-first
   query of a search for that value pool and that lock class
   (`WalletView.mem_attemptEligible_iff_qualifying`);
-* the order by age is a permutation of the eligible notes of the attempt in the value pool
-  (`WalletView.attemptByAge_perm`).
+* the order of the eligible notes of an attempt in a value pool is a permutation of those notes,
+  is in the comparison `NoteOrder.listsBefore` with the notes of the preferred lock class as the
+  first list, and is the only such permutation (`WalletView.attemptOrder_perm`,
+  `WalletView.pairwise_attemptOrder`, `WalletView.eq_attemptOrder_of_perm_of_pairwise`); the
+  order by age is a permutation of those notes (`WalletView.attemptByAge_perm`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -235,36 +239,117 @@ theorem mem_attemptEligible_iff_qualifying (v : WalletView) (floor : Nat) (U : P
   · intro ⟨hx, c, hc, hmem⟩
     exact ⟨hx, c, hc, by rw [← SpendableNotes.qualifying_oldestFirstQuery]; exact hmem⟩
 
-/-- The order by age of the eligible notes of an attempt in one value pool. The argument `v` is
-the view, `floor` is the floor, `U` is the source value pools of the attempt, `L` is its lock
-classes, and `x` is the value pool. The result is `(v x).byAgeFor L floor` when `x` is in `U`,
-and the empty list otherwise: the eligible notes of the preferred lock class by position,
-followed by those of the other lock class by position when `L.both` is `true`. -/
-def attemptByAge (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks) (x : Pool) :
-    List Note :=
-  if U x then (v x).byAgeFor L floor else []
+/-- The order of the eligible notes of an attempt in one value pool. The argument `v` is the view,
+`o` is the order, `floor` is the floor, `U` is the source value pools of the attempt, `L` is its
+lock classes, and `x` is the value pool. When `x` is in `U`, the result is
+`(v x).orderWhere o L` for the notes worth more than `floor`: with both lock classes, the merge
+`o.mergeLists` of the eligible notes of the preferred lock class and those of the other lock
+class, each sorted by `o.before`. Otherwise the result is the empty list. -/
+def attemptOrder (v : WalletView) (o : NoteOrder) (floor : Nat) (U : PoolSet) (L : AttemptLocks)
+    (x : Pool) : List Note :=
+  if U x then (v x).orderWhere o L (fun note => decide (floor < note.value)) else []
 
-/-- In a source value pool of the attempt, the order by age is `(v x).byAgeFor L floor`. -/
-theorem attemptByAge_of_source {U : PoolSet} {x : Pool} (hx : U x = true) (v : WalletView)
-    (floor : Nat) (L : AttemptLocks) : v.attemptByAge floor U L x = (v x).byAgeFor L floor :=
+/-- In a source value pool of the attempt, the order of the eligible notes of the attempt is
+`(v x).orderWhere o L` for the notes worth more than the floor. -/
+theorem attemptOrder_of_source {U : PoolSet} {x : Pool} (hx : U x = true) (v : WalletView)
+    (o : NoteOrder) (floor : Nat) (L : AttemptLocks) :
+    v.attemptOrder o floor U L x = (v x).orderWhere o L (fun note => decide (floor < note.value)) :=
   ite_eq_left hx
 
-/-- Outside the source value pools of the attempt, the order by age is the empty list. -/
-theorem attemptByAge_of_not_source {U : PoolSet} {x : Pool} (hx : U x = false) (v : WalletView)
-    (floor : Nat) (L : AttemptLocks) : v.attemptByAge floor U L x = [] :=
+/-- Outside the source value pools of the attempt, the order of the eligible notes of the attempt
+is the empty list. -/
+theorem attemptOrder_of_not_source {U : PoolSet} {x : Pool} (hx : U x = false) (v : WalletView)
+    (o : NoteOrder) (floor : Nat) (L : AttemptLocks) : v.attemptOrder o floor U L x = [] :=
   ite_eq_right (by rw [hx]; exact Bool.false_ne_true)
+
+/-- The order of the eligible notes of an attempt in a value pool is a permutation of those
+notes. -/
+theorem attemptOrder_perm (v : WalletView) (o : NoteOrder) (floor : Nat) (U : PoolSet)
+    (L : AttemptLocks) (x : Pool) :
+    (v.attemptOrder o floor U L x).Perm ((v.attemptEligible floor U L).notes x) := by
+  rw [attemptEligible_notes]
+  cases hx : U x with
+  | false => rw [attemptNotes_of_not_source hx, attemptOrder_of_not_source hx]
+  | true =>
+    rw [attemptNotes_of_source hx, attemptOrder_of_source hx]
+    exact (v x).orderWhere_perm o L _
+
+/-- The order of the eligible notes of an attempt. In `v.attemptOrder o floor U L x`, every note
+`a` before a note `b` satisfies `o.listsBefore ((v x).inClass L.preferred) a b = true`: for the
+two orders by value, by value first, then the notes of the preferred lock class before those of
+the other lock class, then by position; for `oldestFirst`, the notes of the preferred lock class
+first, each lock class by position. The list is the only permutation of the eligible notes of the
+attempt in `x` with this property (`WalletView.eq_attemptOrder_of_perm_of_pairwise`). -/
+theorem pairwise_attemptOrder (v : WalletView) (o : NoteOrder) (floor : Nat) (U : PoolSet)
+    (L : AttemptLocks) (x : Pool) :
+    (v.attemptOrder o floor U L x).Pairwise
+      fun a b => o.listsBefore ((v x).inClass L.preferred) a b = true := by
+  cases hx : U x with
+  | false =>
+    rw [attemptOrder_of_not_source hx]
+    exact List.Pairwise.nil
+  | true =>
+    rw [attemptOrder_of_source hx]
+    exact (v x).pairwise_orderWhere o L _
+
+/-- Uniqueness of the order of the eligible notes of an attempt. Let the list `l` be a permutation
+of the eligible notes of the attempt in `x`, and let every note `a` before a note `b` of `l`
+satisfy `o.listsBefore ((v x).inClass L.preferred) a b = true`. Then
+`l = v.attemptOrder o floor U L x`. -/
+theorem eq_attemptOrder_of_perm_of_pairwise {v : WalletView} {o : NoteOrder} {floor : Nat}
+    {U : PoolSet} {L : AttemptLocks} {x : Pool} {l : List Note}
+    (hperm : l.Perm ((v.attemptEligible floor U L).notes x))
+    (hl : l.Pairwise fun a b => o.listsBefore ((v x).inClass L.preferred) a b = true) :
+    l = v.attemptOrder o floor U L x :=
+  Note.eq_of_perm_of_pairwise NoteOrder.position_eq_of_listsBefore_of_listsBefore
+    (Note.DistinctPositions.perm hperm.symm ((v.attemptEligible floor U L).distinctPositions x))
+    (hperm.trans (v.attemptOrder_perm o floor U L x).symm) hl
+    (v.pairwise_attemptOrder o floor U L x)
+
+/-- The order by age of the eligible notes of an attempt in one value pool. The argument `v` is
+the view, `floor` is the floor, `U` is the source value pools of the attempt, `L` is its lock
+classes, and `x` is the value pool. The result is `v.attemptOrder .oldestFirst floor U L x`: when
+`x` is in `U`, the eligible notes of the preferred lock class by position, followed by those of
+the other lock class by position when `L.both` is `true`, and the empty list otherwise. -/
+def attemptByAge (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks) (x : Pool) :
+    List Note :=
+  v.attemptOrder .oldestFirst floor U L x
+
+/-- In a source value pool of the attempt, the order by age is `(v x).orderWhere .oldestFirst L`
+for the notes worth more than the floor. -/
+theorem attemptByAge_of_source {U : PoolSet} {x : Pool} (hx : U x = true) (v : WalletView)
+    (floor : Nat) (L : AttemptLocks) :
+    v.attemptByAge floor U L x =
+      (v x).orderWhere .oldestFirst L (fun note => decide (floor < note.value)) :=
+  v.attemptOrder_of_source hx _ floor L
 
 /-- The order by age of the eligible notes of an attempt in a value pool is a permutation of
 those notes. -/
 theorem attemptByAge_perm (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks)
-    (x : Pool) : (v.attemptByAge floor U L x).Perm ((v.attemptEligible floor U L).notes x) := by
-  rw [attemptEligible_notes]
-  cases hx : U x with
-  | false =>
-    rw [attemptNotes_of_not_source hx, attemptByAge_of_not_source hx]
-  | true =>
-    rw [attemptNotes_of_source hx, attemptByAge_of_source hx]
-    exact (v x).byAgeFor_perm L floor
+    (x : Pool) : (v.attemptByAge floor U L x).Perm ((v.attemptEligible floor U L).notes x) :=
+  v.attemptOrder_perm .oldestFirst floor U L x
+
+/-- The arrangement of the eligible notes of an attempt by value. The argument `v` is the view,
+`floor` is the floor, `U` is the source value pools of the attempt, and `L` is its lock classes.
+The list of each value pool `x` is `v.attemptOrder .mostValuableFirst floor U L x`: by value from
+the greatest, among notes of equal value the notes of the preferred lock class first, and within
+one lock class by position. -/
+def attemptByValue (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks) :
+    MostValuableArrangement (v.attemptEligible floor U L) :=
+  { notes := v.attemptOrder .mostValuableFirst floor U L
+    perm := v.attemptOrder_perm .mostValuableFirst floor U L
+    mostValuableFirst := fun x =>
+      (v.pairwise_attemptOrder .mostValuableFirst floor U L x).imp fun h => by
+        simp only [NoteOrder.listsBefore, Bool.or_eq_true, Bool.and_eq_true,
+          decide_eq_true_eq] at h
+        omega }
+
+/-- The list of `v.attemptByValue floor U L` for the value pool `x` is
+`v.attemptOrder .mostValuableFirst floor U L x`. -/
+theorem attemptByValue_notes (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks)
+    (x : Pool) :
+    (v.attemptByValue floor U L).notes x = v.attemptOrder .mostValuableFirst floor U L x :=
+  rfl
 
 end WalletView
 

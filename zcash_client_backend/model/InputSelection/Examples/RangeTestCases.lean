@@ -14,9 +14,9 @@ the lock classes of an attempt, and a value pool with eligible notes in the othe
 alone.
 
 `List.mergeSort` does not reduce under `decide`. The examples prove each merged list with the
-theorems of the model, and each sorted list with `NoteOrder.mergeSort_eq_of_perm_of_ordered`. Lean
-checks their hypotheses by `decide`. At the end of the module, `#guard` runs the functions of the
-wallet on the lists themselves.
+theorems of the model, and each ordered list of an attempt with
+`WalletView.eq_attemptOrder_of_perm_of_pairwise`. Lean checks their hypotheses by `decide`. At the
+end of the module, `#guard` runs the functions of the wallet on the lists themselves.
 
 The root module `InputSelection` and the model modules import no example module.
 `lake build` checks every example module.
@@ -216,10 +216,10 @@ example :
         [note 9_000 2, note 4_000 0] ∧
       (view.attemptEligible (params 4).floor (PoolSet.ofBools false false true)
         unlockedFirst).notes .sapling = [] := by
-  have hsap : (view.attemptEligible (params 4).floor saplingAndIronwood unlockedFirst).byValue.notes
-      .sapling = [note 9_000 2, note 4_000 0, note 2_000 1] :=
-    NoteOrder.mergeSort_eq_of_perm_of_ordered (o := .mostValuableFirst) (by decide) (by decide)
-      (by decide)
+  have hsap : (view.attemptByValue (params 4).floor saplingAndIronwood unlockedFirst).notes
+      .sapling = [note 9_000 2, note 4_000 0, note 2_000 1] := by
+    rw [WalletView.attemptByValue_notes]
+    exact (WalletView.eq_attemptOrder_of_perm_of_pairwise (by decide) (by decide)).symm
   refine ⟨?_, by decide⟩
   rw [WalletView.mergedByValue_searchLists (U := saplingAndIronwood) (x := .sapling) rfl, hsap]
   decide
