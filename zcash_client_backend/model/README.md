@@ -854,11 +854,10 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`TransactionBalance`). The result does not include the dummy outputs of the layout.
   Under the agreement of the fee argument, the function returns a result exactly when
   the fee argument holds a fee and the candidate is admissible (`balanceInMode_isOk_iff`).
-- **Errors of `balanceInMode`.** The six constructors of `ModeError`, one for the failure
-  of each test: `changeModeNotPermitted` (rule V3), `feeUnavailable` (the wallet could not
-  compute the fee under its fee rule), `inputTotalOutOfRange` (the sum of the input totals exceeds `MAX_MONEY`),
-  `valueTooLow` (rule V0), `closedPoolDeposit` (rule V2) and `changeBelowThreshold` (rule
-  V1).
+- **Errors of `balanceInMode`.** The six constructors of `ModeError`, one for the failure of each
+  test: `changeModeNotPermitted` (rule V3), `feeUnavailable` (the wallet could not compute the fee
+  under its fee rule), `inputTotalOutOfRange` (the sum of the input totals exceeds `MAX_MONEY`),
+  `valueTooLow` (rule V0), `closedPoolDeposit` (rule V2) and `changeBelowThreshold` (rule V1).
 - **Required amount of "value too low".** The payouts with the ZIP 233 amount plus the
   fee that the function received as its fee argument, when this sum is at most
   `MAX_MONEY`. Under the agreement of the fee argument, rule V0 holds for a candidate with
@@ -869,11 +868,10 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   carries the amount when the value pool is in the first stage of closure, the change does
   not go to the value pool, and the amount is at most `MAX_MONEY`. The rule of that value
   pool then holds exactly when its input total is at least the amount.
-- **Conversion of a result of rule V1.** The change values and the fee of a result of rule
-  V1 as amounts of type `Zatoshis` (`RuleV1Result.toBalance`, and
-  `ChangeMode.applyRuleV1_toBalance` for a result of rule V1 for a change mode). The arguments include
-  proofs that each of these values is at most `MAX_MONEY`. In `balanceInMode`, these
-  proofs follow from the earlier tests.
+- **Conversion of a result of rule V1.** The change values and the fee of a result of rule V1 as
+  amounts of type `Zatoshis` (`RuleV1Result.toBalance`, and `ChangeMode.applyRuleV1_toBalance` for a
+  result of rule V1 for a change mode). The arguments include proofs that each of these values is at
+  most `MAX_MONEY`. In `balanceInMode`, these proofs follow from the earlier tests.
 - **Real output.** An output of a bundle that is a payment or a change output in the value
   pool of the bundle (`BundleLayout.realOutputs`).
 - **Dummy output.** An output of a bundle that is not a real output
@@ -986,12 +984,13 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   limits is at most the cap (`Limits.counts_le_cap`). The cap does not depend on the
   paddings (`Limits.cap_withPadding`): with a large minimum, a layout whose spend counts are
   at the cap can break the limit on its bundle.
-- **The layout is a function of the change mode and the spend counts.** The numbers with
-  a limit, among them the size estimate, are functions of the layout context, the context
-  of the rules, the change mode and the spend counts. `LayoutContext.layout` is a function of these four values. A transaction
-  has exactly the change outputs of its change mode (`LayoutContext.layout_realOutputs`),
-  and the layout depends on the context of the rules only through the closure states and
-  the number of payments in each value pool (`LayoutContext.layout_congr`).
+- **The layout is a function of the change mode and the spend counts.** The numbers with a limit,
+  among them the size estimate, are functions of the layout context, the context of the rules, the
+  change mode and the spend counts. `LayoutContext.layout` is a function of these four values. A
+  transaction has exactly the change outputs of its change mode
+  (`LayoutContext.layout_realOutputs`), and the layout depends on the context of the rules only
+  through the closure states and the number of payments in each value pool
+  (`LayoutContext.layout_congr`).
 - **The numbers do not fall when the counts grow.** In a fixed change mode, each number
   with a limit, and the logical actions, do not fall when a spend count grows. For fixed
   spend counts and a fixed value pool of the change, the same numbers do not fall when the
@@ -1050,16 +1049,15 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`LayoutContext.modeFeeUnder_addOne_le_firstSpend`). When the first spend adds at most
   `defaultPaddingMinimum` logical actions, as it does with the default padding, the bound is
   `defaultPaddingMinimum` times the floor (`LayoutContext.modeFeeUnder_addOne_le_padding`).
-- **The surplus after one more note.** Let one more note worth `v` be added in a source
-  value pool (`Candidate.AddsNote`). Write `S` and `F` for the sum of the input totals and the mode fee before,
+- **The surplus after one more note.** Let one more note worth `v` be added in a source value pool
+  (`Candidate.AddsNote`). Write `S` and `F` for the sum of the input totals and the mode fee before,
   and `S'` and `F'` after. Without any further hypothesis, `S + F' + v ≤ S' + F + floor`
-  (`sumClasses_add_modeFeeUnder_add_le_of_addNote`): the difference `S' - F'` as an
-  integer exceeds `S - F` when `v` exceeds the floor. The surplus of the model is a natural
-  number. Its strict growth holds under rule V0 for the smaller candidate
-  (`surplus_lt_of_addNote`). For a note worth at least the floor, the surplus does not
-  fall, with no condition on rule V0 (`surplus_le_of_addNote`). Under rule V0 for the
-  smaller candidate, and with the sum of the input totals of the larger candidate at most
-  `MAX_MONEY`, the larger candidate has a checked mode fee
+  (`sumClasses_add_modeFeeUnder_add_le_of_addNote`): the difference `S' - F'` as an integer exceeds
+  `S - F` when `v` exceeds the floor. The surplus of the model is a natural number. Its strict
+  growth holds under rule V0 for the smaller candidate (`surplus_lt_of_addNote`). For a note worth
+  at least the floor, the surplus does not fall, with no condition on rule V0
+  (`surplus_le_of_addNote`). Under rule V0 for the smaller candidate, and with the sum of the input
+  totals of the larger candidate at most `MAX_MONEY`, the larger candidate has a checked mode fee
   (`modeFeeUnder?_isSome_of_addNote`).
 - **Least count.** For a predicate on the natural numbers and a range `lo … hi`, the least
   count of the range at which the predicate holds. `LeastCount.least p lo hi` is a binary
@@ -1391,15 +1389,15 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`SearchContext.queried`). The cap is `Limits.cap` for the limits, the layout context and the
   closure states of the fixed context (`SearchContext.cap`). The wallet makes the queries of a
   search for these value pools only.
-- **Guarantees of the fixed context.** The facts about the fixed context that the wallet
-  guarantees before a search (`SearchContext.Guarantees`): the rule context of each kind of attempt
-  has the guarantees of a context of the rules; every change mode that the change strategy lists
-  when it is asked for one change output has one change output; and, for the attempt in the value
-  pool `x` of the payments, every listed change mode has its change in `x` when the account can
-  receive change in `x`, and the list is that of the attempt of the kind `general` with the only
-  source value pool `x` when the account cannot. Under the guarantees, rule V3 for a change mode with one change output, and a
-  candidate with the source value pools of an attempt, holds exactly when the change strategy
-  lists that change mode for the attempt (`SearchContext.ruleV3_attemptContext_iff_mem`).
+- **Guarantees of the fixed context.** The facts about the fixed context that the wallet guarantees
+  before a search (`SearchContext.Guarantees`): the rule context of each kind of attempt has the
+  guarantees of a context of the rules; every change mode that the change strategy lists when it is
+  asked for one change output has one change output; and, for the attempt in the value pool `x` of
+  the payments, every listed change mode has its change in `x` when the account can receive change
+  in `x`, and the list is that of the attempt of the kind `general` with the only source value pool
+  `x` when the account cannot. Under the guarantees, rule V3 for a change mode with one change
+  output, and a candidate with the source value pools of an attempt, holds exactly when the change
+  strategy lists that change mode for the attempt (`SearchContext.ruleV3_attemptContext_iff_mem`).
 - **Value pools of a group.** For the lock classes of a group, the value pools with queries that
   have an eligible note in those lock classes. The wallet computes them from the oldest-first
   lists: the count of eligible notes is positive (`SearchContext.eligiblePools`). The same value
@@ -1424,9 +1422,9 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Error that ends a search.** An error with which the wallet ends a search (`SearchError`): the
   fee rule returned an error (`feeUnavailable`), the sum of the input totals of a candidate exceeds
   `MAX_MONEY` (`inputTotalOutOfRange`), or an input total of a candidate exceeds `MAX_MONEY`, so the
-  inputs of `balanceInMode` cannot be formed (`poolTotalOutOfRange`). The last two are impossible for
-  a candidate whose input totals sum to at most `MAX_MONEY`. The model holds no payload of an error
-  of the fee rule.
+  inputs of `balanceInMode` cannot be formed (`poolTotalOutOfRange`). The last two are impossible
+  for a candidate whose input totals sum to at most `MAX_MONEY`. The model holds no payload of an
+  error of the fee rule.
 - **Failed test.** An error of `balanceInMode` that does not end a search: `changeModeNotPermitted`,
   `valueTooLow`, `closedPoolDeposit` or `changeBelowThreshold` (`ModeError.searchError?` is `none`).
   After a failed test, the wallet goes on with the next change mode. For a change mode that the
@@ -1439,10 +1437,10 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   the candidate is admissible.
 - **Limit test.** For a candidate of an attempt and a change mode: the layout of the change mode and
   the spend counts of the candidate is within the limits (`SearchContext.PassesLimitTest`).
-- **Balance test.** For a candidate of an attempt and a change mode: the call of the balance function
-  for the layout context and the fee rule of the fixed context and the rule context of the attempt
-  (`SearchContext.balanceCall`). The change mode passes the balance test when the call returns a
-  balance.
+- **Balance test.** For a candidate of an attempt and a change mode: the call of the balance
+  function for the layout context and the fee rule of the fixed context and the rule context of the
+  attempt (`SearchContext.balanceCall`). The change mode passes the balance test when the call
+  returns a balance.
 - **Evaluation of a candidate.** The work of the wallet for one candidate of an attempt
   (`SearchContext.evaluate`): the wallet goes through the change modes that the change strategy
   lists for the attempt, most preferred first. For each change mode, the wallet applies the limit
@@ -1554,8 +1552,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Listed lower-bound modes.** The change modes that the change strategy lists for an attempt and
   that are lower-bound modes for it, in the order of the strategy (`SearchContext.lowerBoundModes`).
 - **Counts in increasing order and each once.** For the results of searches for least counts over
-  the counts from 1 to `hi`: each count from 1 to `hi` that some search returned, in increasing order
-  (`LeastCount.ascending`).
+  the counts from 1 to `hi`: each count from 1 to `hi` that some search returned, in increasing
+  order (`LeastCount.ascending`).
 - **Search within a family.** The binary search with errors for the least count of the family for
   each listed lower-bound mode, in the order of the strategy (`SearchContext.familyLeastCounts`).
   The first error ends the search within the attempt, before the wallet evaluates a member of the
@@ -1571,9 +1569,9 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Search within an attempt with several source value pools.** For an attempt and its last value
   pool: the sequence of the searches within the families of each kept choice, in the order of the
   choices, followed by the evaluation of the all-notes candidate when every source value pool has at
-  most as many eligible notes as its cap (`SearchContext.severalSourceSearch`). The candidates of the
-  search are the members of these families and the all-notes candidate, up to the first error of a
-  search for a least count (`SearchContext.severalSourceCandidates`).
+  most as many eligible notes as its cap (`SearchContext.severalSourceSearch`). The candidates of
+  the search are the members of these families and the all-notes candidate, up to the first error of
+  a search for a least count (`SearchContext.severalSourceCandidates`).
 - **Search within an attempt.** For an attempt with the last value pool `x` and no earlier value
   pool, the search within an attempt with one source value pool `x`; for an attempt with earlier
   value pools, the search within an attempt with several source value pools for its last value
