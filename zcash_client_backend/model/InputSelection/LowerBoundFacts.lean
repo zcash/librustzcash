@@ -109,14 +109,17 @@ input totals of `c'` is at most `MAX_MONEY`.
 Conclusion: if `c` is sufficient in `m`, then `c'` is sufficient in `m`. The change mode
 `m` is a lower-bound mode for `c'` too (`lowerBoundMode_iff_of_counts_eq_addOne`).
 
-Under the fee rule, two facts about the mode fee hold. First, the mode fee of `c'` is at
-least the mode fee of `c` (`RuleContext.HasModeFee.modeFee_le_addOne`). Form 2 holds for
-`c'` by the first fact. Second, the mode fee of `c'` is at most the mode fee of `c` plus
-the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). With `rule.floor ≤ v`, the
-surplus of `c'` is then at least the surplus of `c` (`surplus_le_of_addNote`): the surplus
-does not fall. When the note is worth more than the floor, the surplus of `c'` is greater
-than the surplus of `c` (`surplus_lt_of_addNote`). Rule V0, rule V1 and the change
-threshold hold for `c'` by the second fact. -/
+Under the fee rule, two facts about the mode fee hold. First, the mode fee of `c'` is at least the
+mode fee of `c` (`RuleContext.HasModeFee.modeFee_le_addOne`). Forms 2 and 3 share the inequality
+`sumClassesExcept t (.notes x) < po.outflowExcept fee x` (`ruleV2At_forms2and3_iff`). When the
+change goes to `x` and `x` is in the first stage of closure, the left side of the inequality is the
+same for `c` and for `c'`, and the right side for `c'` is at least the right side for `c` by the
+first fact, so rule V2 holds for `c'` in `x`. Second, the mode fee of `c'` is at most the mode fee
+of `c` plus the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). With `rule.floor ≤ v`, the
+surplus of `c'` is then at least the surplus of `c` (`surplus_le_of_addNote`): the surplus does not
+fall. When the note is worth more than the floor, the surplus of `c'` is greater than the surplus of
+`c` (`surplus_lt_of_addNote`). Rule V0, rule V1 and the change threshold hold for `c'` by the second
+fact. -/
 theorem sufficient_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
     (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hadd : c.AddsNote c' (.notes x) v)
@@ -143,7 +146,8 @@ Under `reject` with a positive policy dust threshold, one change output, and the
 and less than the policy dust threshold. -/
 theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
     (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hle : c.TotalsLe c')
-    (hagree' : c'.CountsAgree) (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
+    (hagree' : c'.CountsAgree) (hfixed : ∀ k, k.pool? = none → c'.totals k = c.totals k)
+    (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
     (hthreshold : m.changeThreshold ctx.settings.dustPolicy = 0 ∨ ¬ m.IsOneOutput)
     (h : Admissible ctx c m) : Admissible ctx c' m := by
   have hs : Sufficient ctx c m := by
@@ -158,6 +162,6 @@ theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Chan
       | inr hsurplus =>
         obtain ⟨_, hone⟩ := hsurplus
         exact absurd hone hnotOne
-  exact (sufficient_of_totals_le hagree hlb hle hagree' hmax' hs).admissible
+  exact (sufficient_of_totals_le hagree hlb hle hagree' hfixed hmax' hs).admissible
 
 end InputSelection

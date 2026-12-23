@@ -144,11 +144,13 @@ theorem modeFeeUnder_le_of_feeAtCaps (hfee : sc.FeeAtCaps lists) {a : Attempt}
 
 /-- A candidate with the source value pools of `a` that passes the limit test in a change mode has
 spend counts at most `sc.capCounts a`, under a size estimate with the properties of
-`LayoutContext.ValidEstimate`. -/
+`LayoutContext.ValidEstimate`, when its spend count in every input class without a value pool is at
+most `sc.capCounts a` there. -/
 theorem counts_le_capCounts_of_passesLimitTest (hvalid : sc.layout.ValidEstimate) {a : Attempt}
-    {c : Candidate} (hsrc : c.sources = a.sources) {m : ChangeMode}
+    {c : Candidate} (hsrc : c.sources = a.sources)
+    (hfixed : ∀ k, k.pool? = none → c.counts k ≤ sc.capCounts a k) {m : ChangeMode}
     (hlim : sc.PassesLimitTest a c m) (k : InputClass) : c.counts k ≤ sc.capCounts a k := by
-  obtain ⟨y, rfl⟩ := InputClass.exists_eq_notes k
+  refine InputClass.of_notes_of_pool?_eq_none (fun y => ?_) hfixed k
   cases hy : a.sources y with
   | false =>
     rw [capCounts_of_not_source hy]
@@ -202,7 +204,8 @@ the list, and let `sc.FeeAtCaps lists` hold. Then no call in the search within `
 of the fee rule: no evaluation and no step of a search for a least count. This theorem covers the
 evaluations and the steps of the searches for the least count within the attempts. It gives no
 guarantee for a call that the wallet makes for a report with more spends in a source value pool
-than the cap of that value pool. -/
+than the cap of that value pool. The spend counts at the caps (`SearchContext.capCounts`) are those
+of candidates of notes: 0 in every input class without a value pool. -/
 theorem not_feeErrorCall (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (hfee : sc.FeeAtCaps lists) : ¬ sc.FeeErrorCall lists a := by
@@ -213,7 +216,8 @@ theorem not_feeErrorCall (hagree : lists.AgreesWith v sc.params)
     obtain ⟨_, _, hsrc⟩ :=
       selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
     have hle := modeFeeUnder_le_of_feeAtCaps hfee ha hm
-      (counts_le_capCounts_of_passesLimitTest hvalid hsrc hlim)
+      (counts_le_capCounts_of_passesLimitTest hvalid hsrc
+        (fun _ hj => (Candidate.notesOnly_ofNotes _ _ hj) ▸ Nat.zero_le _) hlim)
     omega
   | @leastCountStep x n o m k _ _ mpre mpost _ _ hlast _ _ _ hmodes _ _ _ hstep =>
     obtain ⟨_, _, hgt⟩ := (Candidate.balanceCall_eq_ends_feeUnavailable_iff ..).mp
@@ -287,7 +291,8 @@ Hypotheses: those of `SearchContext.runRequest_ne_noResult`, and the checked mod
 the caps (`SearchContext.FeeAtCaps`).
 
 Conclusion: the function for a request returns the value `r` of a search whose outcome is a
-result. -/
+result. The spend counts at the caps (`SearchContext.capCounts`) are those of candidates of notes: 0
+in every input class without a value pool. -/
 theorem runRequest_result (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUsable)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)

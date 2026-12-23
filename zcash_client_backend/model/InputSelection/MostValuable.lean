@@ -197,7 +197,11 @@ theorem sufficient_mostValuable {ctx : RuleContext} {m : ChangeMode} {s : Select
     (h : Sufficient ctx s.candidate m) (a : MostValuableArrangement e) :
     Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m :=
   sufficient_of_totals_le s.countsAgree_candidate hlb (a.totalsLe_mostValuable s)
-    (Selection.countsAgree_candidate _) (Selection.sumClasses_totals_le_maxMoney hrange _) h
+    (Selection.countsAgree_candidate _)
+    (fun _ hk => ((Candidate.notesOnly_ofNotes _).totals_eq_zero
+        (Selection.countsAgree_candidate _) hk).trans
+      ((Candidate.notesOnly_ofNotes _).totals_eq_zero s.countsAgree_candidate hk).symm)
+    (Selection.sumClasses_totals_le_maxMoney hrange _) h
 
 /-- The candidate of the most valuable notes and the candidate of a selection with the same
 spend counts are within the limits together. For every selection `s`, the layout of the
@@ -232,7 +236,8 @@ be at most `MAX_MONEY`. Let `m` be a lower-bound mode for the candidate of the m
 notes for `n`. Let some selection with the note counts `n` have a candidate that is
 sufficient in `m`, and let the layout for `n` be within the limits. Then the candidate of
 the most valuable notes for `n` is sufficient in `m`, and the layout for its spend counts
-is within the limits. -/
+is within the limits. The spend counts in this statement are those of candidates of notes: 0 in
+every input class without a value pool. -/
 theorem sufficient_and_withinLimits_of_exists {a : MostValuableArrangement e} {ctx : RuleContext}
     {m : ChangeMode} {n : NoteCounts} {limits : Limits} {lctx : LayoutContext}
     (hrange : e.totalValue ≤ MAX_MONEY) (hlb : LowerBoundMode ctx (a.mostValuable n).candidate m)

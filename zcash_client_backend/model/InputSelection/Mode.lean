@@ -13,18 +13,19 @@ of a result of rule V1, the conditions under which the fee of a result exceeds t
 fee of such a result (`ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt`), and
 the change threshold as an amount of type `Zatoshis`.
 
-A candidate is a set of notes that the wallet evaluates during input selection. The model
+A candidate is a set of inputs of a transaction: notes and transparent outputs. The model
 represents a candidate by its spend counts and its input totals, with one value for each input
-class. A value pool is a source value pool of a candidate when the spend count of the candidate
-in the notes of that value pool is positive.
+class. A candidate of notes has no input in an input class without a value pool
+(`Candidate.NotesOnly`). A value pool is a source value pool of a candidate when the
+spend count of the candidate in the notes of that value pool is positive.
 -/
 
 namespace InputSelection
 
 /-! ## Candidates -/
 
-/-- A candidate: a set of notes that the wallet evaluates during input selection. The
-model represents the set of notes by its spend counts and its input totals. -/
+/-- A candidate: a set of inputs of a transaction, notes and transparent outputs. The model
+represents the set of inputs by its spend counts and its input totals. -/
 structure Candidate where
   /-- For each input class, the number of inputs of the candidate in that input class: for the
   notes of a value pool, the number of notes of the candidate in that value pool. -/
@@ -65,6 +66,23 @@ theorem CountsAgree.totals_pos_iff {c : Candidate} (h : c.CountsAgree) (k : Inpu
     0 < c.totals k ↔ 0 < c.counts k := by
   have hk := h k
   omega
+
+/-- A candidate of notes: a candidate with no input in an input class without a value pool. The
+argument `c` is the candidate. The proposition is that `c.counts k = 0` for every input class `k`
+with `k.pool? = none`. -/
+def NotesOnly (c : Candidate) : Prop :=
+  ∀ k, k.pool? = none → c.counts k = 0
+
+/-- `NotesOnly` is decidable. -/
+instance (c : Candidate) : Decidable c.NotesOnly :=
+  inferInstanceAs (Decidable (∀ k, k.pool? = none → c.counts k = 0))
+
+/-- A candidate of notes whose spend counts and input totals agree has the input total 0 in every
+input class without a value pool: if `c.NotesOnly` and `c.CountsAgree` hold and `k.pool? = none`,
+then `c.totals k = 0`. -/
+theorem NotesOnly.totals_eq_zero {c : Candidate} (h : c.NotesOnly) (hagree : c.CountsAgree)
+    {k : InputClass} (hk : k.pool? = none) : c.totals k = 0 :=
+  (hagree k).mp (h k hk)
 
 /-- Two candidates with the same spend counts have the same source value pools: if
 `c.counts = c'.counts`, then `c.sources = c'.sources`. -/

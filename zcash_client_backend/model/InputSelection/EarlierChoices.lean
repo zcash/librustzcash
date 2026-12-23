@@ -290,7 +290,8 @@ theorem nodup_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Att
 `a` is the attempt, `n` is the choice of earlier counts, and `x` is the last value pool. The
 proposition is that every change mode that the change strategy lists for `a` breaks the limits with
 the earlier counts of `n` and one note of `x`:
-`sc.BreaksAllAt a (InputClass.ofPools (Pool.update n x 1) 0)`. -/
+`sc.BreaksAllAt a (InputClass.ofPools (Pool.update n x 1) 0)`. The spend counts in this definition
+are those of candidates of notes: 0 in every input class without a value pool. -/
 def ChoiceLeftOut (sc : SearchContext) (a : Attempt) (n : NoteCounts) (x : Pool) : Prop :=
   sc.BreaksAllAt a (InputClass.ofPools (Pool.update n x 1) 0)
 

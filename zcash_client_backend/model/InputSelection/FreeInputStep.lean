@@ -173,7 +173,8 @@ def sameModeFee (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (c
     (InputClass.ofPools (Pool.update counts p (counts p + j)) 0)).map Zatoshis.val = some F)
 
 /-- The mode fee with `j` further spends is the mode fee of the unswept proposal exactly when it is
-`F` and `F` is at most `MAX_MONEY`. -/
+`F` and `F` is at most `MAX_MONEY`. The spend counts in this statement are those of candidates of
+notes: 0 in every input class without a value pool. -/
 theorem sameModeFee_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
     (counts : NoteCounts) (p : Pool) (j : Nat) :
     sc.sameModeFee a m F counts p j = true ↔
@@ -215,7 +216,8 @@ theorem sameModeFee_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : Not
   exact (sc.sameModeFee_eq_true_iff a m F counts p i).mpr ⟨by omega, hF⟩
 
 /-- The mode fee with no further spend is the mode fee of the unswept proposal exactly when the mode
-fee of `m` for `counts` is `F` and `F` is at most `MAX_MONEY`. -/
+fee of `m` for `counts` is `F` and `F` is at most `MAX_MONEY`. The spend counts in this statement
+are those of candidates of notes: 0 in every input class without a value pool. -/
 theorem sameModeFee_zero_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
     (counts : NoteCounts) (p : Pool) :
     sc.sameModeFee a m F counts p 0 = true ↔

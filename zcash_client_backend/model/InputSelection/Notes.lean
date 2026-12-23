@@ -223,6 +223,12 @@ theorem Candidate.ofNotes_totals (notes : Pool → List Note) (x : Pool) :
     (Candidate.ofNotes notes).totals (.notes x) = Note.valueSum (notes x) :=
   rfl
 
+/-- The candidate of a list of notes for each value pool is a candidate of notes:
+`(Candidate.ofNotes notes).NotesOnly`. -/
+theorem Candidate.notesOnly_ofNotes (notes : Pool → List Note) :
+    (Candidate.ofNotes notes).NotesOnly :=
+  fun _ hk => InputClass.ofPools_of_pool?_eq_none _ 0 hk
+
 /-- The input totals of `Candidate.ofNotes notes` sum to the sum, over the value pools, of the total
 value of `notes x`. -/
 theorem Candidate.sumClasses_ofNotes_totals (notes : Pool → List Note) :

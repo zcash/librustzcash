@@ -7,8 +7,10 @@ import InputSelection.Examples.Fixtures
 Candidates with more value in a context with the closure states from NU8 and a fee rule;
 form 2 with more value in the only source value pool, and form 3 with more value in
 another source value pool, in a context in which the account can receive change only in
-Orchard; one counterexample for each hypothesis of `sufficient_of_totals_le`, among them
-the lower-bound mode and each of the two conditions of `Candidate.TotalsLe`; one more note
+Orchard; form 2 for one note in Orchard (`LowerBoundMode.sumClassesExcept_totals_eq_zero`); one
+counterexample for each hypothesis of `sufficient_of_totals_le`, among them the lower-bound mode,
+each of the two conditions of `Candidate.TotalsLe`, and the same input totals in every input class
+without a value pool, with more value in a transparent input class; one more note
 in a source value pool under the ZIP 317 rule and under a fixed rule, also a note worth
 exactly the floor; one counterexample each for the fee rule and for the range in
 `sufficient_of_addNote`; one more note in a mode that is not a lower-bound mode; and an
@@ -44,7 +46,7 @@ example :
 `sufficient_of_totals_le`. -/
 example : Sufficient fee5000Context (ironwoodCandidate 2 90_000) ironwoodOne :=
   sufficient_of_totals_le (c := ironwoodCandidate 2 60_000) (by decide) (by decide)
-    ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
+    ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (by decide)
 
 /-- The same two candidates have the same spend counts. So the layout of the second
 candidate is within the limits exactly when the layout of the first candidate is within the
@@ -56,7 +58,8 @@ example (limits : Limits) :
         (ironwoodCandidate 2 60_000).counts) := by
   obtain ⟨_, hlimits⟩ := sufficient_and_withinLimits_iff_of_totals_le (ctx := fee5000Context)
     (m := ironwoodOne) (c := ironwoodCandidate 2 60_000) (c' := ironwoodCandidate 2 90_000)
-    (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) limits
+    (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (by decide)
+    limits
     nu8Layout
   exact hlimits
 
@@ -78,7 +81,15 @@ example :
 `sufficient_of_totals_le`. -/
 example : Sufficient orchardChangeContext (oneNote .orchard 90_000) orchardOne :=
   sufficient_of_totals_le (c := oneNote .orchard 60_000) (by decide) (by decide)
-    ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
+    ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (by decide)
+
+/-- Form 2 for one note of 60,000 in Orchard. The candidate is a candidate of notes
+(`Candidate.NotesOnly`), and one change output in Orchard is a lower-bound mode for it. So the input
+totals of the input classes other than the notes of Orchard sum to 0, by
+`LowerBoundMode.sumClassesExcept_totals_eq_zero`. -/
+example : sumClassesExcept (oneNote .orchard 60_000).totals (.notes .orchard) = 0 :=
+  LowerBoundMode.sumClassesExcept_totals_eq_zero (ctx := orchardChangeContext) (m := orchardOne)
+    (by decide) (by decide) (by decide) rfl rfl
 
 /-- Form 3 with more value in another source value pool. A note of 50,000 in Orchard and
 a note of 5,000 in Ironwood have the surplus 5,000, and the candidate is sufficient. One
@@ -99,12 +110,13 @@ lower-bound mode for `c`, the statement of `sufficient_of_totals_le` is false: t
 candidates of the example above satisfy every other hypothesis. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
-      c.CountsAgree → c.TotalsLe c' → c'.CountsAgree → sumClasses c'.totals ≤ MAX_MONEY →
-      Sufficient ctx c m → Sufficient ctx c' m := by
+      c.CountsAgree → c.TotalsLe c' → c'.CountsAgree →
+      (∀ k, k.pool? = none → c'.totals k = c.totals k) →
+      sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h orchardChangeContext (twoNotes .orchard 50_000 .ironwood 5_000)
     (twoNotes .orchard 50_000 .ironwood 60_000) orchardOne (by decide) ⟨rfl, by decide⟩
-    (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
   exact absurd hsuff (by decide)
 
 /-! ## Each hypothesis of `sufficient_of_totals_le` is needed -/
@@ -117,11 +129,12 @@ sufficient, with the sum `MAX_MONEY`. With a note of 20 in Sapling, the sum exce
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →
+      (∀ k, k.pool? = none → c'.totals k = c.totals k) →
       Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h nu8Context (twoNotes .sapling 10 .ironwood (MAX_MONEY - 10))
     (twoNotes .sapling 20 .ironwood (MAX_MONEY - 10)) ironwoodOne (by decide) (by decide)
-    ⟨rfl, by decide⟩ (by decide) (by decide)
+    ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
   exact absurd hsuff.admissible.inRange (by decide)
 
 /-- One note of 60,000 in Orchard, with the spend counts of the candidate
@@ -140,11 +153,44 @@ for Orchard. Every other hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' →
+      (∀ k, k.pool? = none → c'.totals k = c.totals k) →
       sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h orchardChangeContext (oneNote .orchard 60_000) orchardCountsWithIronwoodTotal
-    orchardOne (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide)
+    orchardOne (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
   exact absurd hsuff (by decide)
+
+/-- The legacy transparent input class of the size slot 0 whose outputs are not coinbase
+outputs. -/
+def legacyClass : TransparentClass := { kind := .legacy, slot := ⟨0, by decide⟩, coinbase := false }
+
+/-- One note worth `v` in Orchard and one transparent input worth `w` in `legacyClass`. -/
+def orchardAndLegacy (v w : Nat) : Candidate :=
+  { counts := fun k => if k = .notes .orchard ∨ k = .transparent legacyClass then 1 else 0
+    totals := fun k =>
+      if k = .notes .orchard then v else if k = .transparent legacyClass then w else 0 }
+
+/-- In every input class without a value pool, the second candidate must have the input totals of
+the first. In `orchardChangeContext`, the change goes to Orchard, which is in the first stage of
+closure. One note of 60,000 in Orchard with a transparent input of 40,000 is sufficient: the
+transparent input total 40,000 is less than 50,000, the payment of 40,000 in Ironwood plus the mode
+fee 10,000. With a transparent input of 50,000 in the same class, the spend counts are the same and
+no input total is less, and rule V2 fails for Orchard. Every other hypothesis of
+`sufficient_of_totals_le` holds. Changing only the spend counts at the transparent input classes
+leaves the layout unchanged, and with the layout the mode fee `LayoutContext.modeFeeUnder`. The
+search builds candidates with the spend count 0 and the input total 0 at every transparent input
+class. For a candidate with a transparent input, a statement about the mode fee holds for the fee
+function of its context; the model does not relate that function to the fee of a transaction with
+transparent inputs. -/
+example :
+    ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
+      c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →
+      sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
+  intro h
+  have hsuff := h orchardChangeContext (orchardAndLegacy 60_000 40_000)
+    (orchardAndLegacy 60_000 50_000) orchardOne (by decide) (by decide) ⟨rfl, by decide⟩
+    (by decide) (by decide) (by decide)
+  exact absurd hsuff.admissible.v2 (by decide)
 
 /-- The two candidates must have the same spend counts. In `fee5000Context`, two Ironwood
 notes worth 60,000 are sufficient. Five Ironwood notes worth 62,000 have larger input
@@ -153,11 +199,13 @@ hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → (∀ k, c.totals k ≤ c'.totals k) →
-      c'.CountsAgree → sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m →
-      Sufficient ctx c' m := by
+      c'.CountsAgree → (∀ k, k.pool? = none → c'.totals k = c.totals k) →
+      sumClasses c'.totals ≤ MAX_MONEY →
+      Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h fee5000Context (ironwoodCandidate 2 60_000) (ironwoodCandidate 5 62_000)
     ironwoodOne (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide)
   exact absurd hsuff.admissible.v0 (by decide)
 
 /-- Each input total of the second candidate must be at least the input total of the first
@@ -168,10 +216,11 @@ fails. Every other hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.counts = c'.counts → c'.CountsAgree →
+      (∀ k, k.pool? = none → c'.totals k = c.totals k) →
       sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h fee5000Context (ironwoodCandidate 2 60_000) (ironwoodCandidate 2 49_000)
-    ironwoodOne (by decide) (by decide) rfl (by decide) (by decide) (by decide)
+    ironwoodOne (by decide) (by decide) rfl (by decide) (by decide) (by decide) (by decide)
   exact absurd hsuff.admissible.v0 (by decide)
 
 /-- The context `orchardChangeContext` with no payouts, the mode fee 0 for every change mode
@@ -196,10 +245,11 @@ of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →
+      (∀ k, k.pool? = none → c'.totals k = c.totals k) →
       sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h emptyOrchardContext zeroOrchardNote (oneNote .orchard 1_000) orchardOne
-    (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
+    (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (by decide)
   exact absurd hsuff.admissible.v2 (by decide)
 
 /-! ## One more note in a source value pool -/
@@ -222,6 +272,7 @@ theorem ironwoodCandidate_counts_succ (n total total' : Nat) :
   funext k
   cases k with
   | notes p => cases p <;> rfl
+  | transparent _ => rfl
 
 /-- `ironwoodCandidate n total` and `ironwoodCandidate n' total'` have the same input total
 0 in every input class other than the notes of Ironwood. -/
@@ -230,6 +281,7 @@ theorem ironwoodCandidate_totals_of_ne (n n' total total' : Nat) :
       (ironwoodCandidate n total).totals k = (ironwoodCandidate n' total').totals k := by
   intro k hk
   cases k with
+  | transparent _ => rfl
   | notes y =>
     cases y
     · rfl
@@ -374,10 +426,11 @@ false. The two candidates of the example above satisfy every hypothesis. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →
+      (∀ k, k.pool? = none → c'.totals k = c.totals k) →
       sumClasses c'.totals ≤ MAX_MONEY → Admissible ctx c m → Admissible ctx c' m := by
   intro h
   have hadm := h nu8Context (oneNote .ironwood 50_000) (oneNote .ironwood 52_000) ironwoodOne
-    (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
+    (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (by decide)
   exact absurd hadm (by decide)
 
 /-- Under `allowDustChange`, the change threshold of one change output is 0, and the larger
@@ -386,6 +439,6 @@ example :
     Admissible (nu8Context.withDustAction .allowDustChange) (oneNote .ironwood 52_000)
       ironwoodOne :=
   admissible_of_totals_le (c := oneNote .ironwood 50_000) (by decide) (by decide)
-    ⟨rfl, by decide⟩ (by decide) (by decide) (Or.inl (by decide)) (by decide)
+    ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (Or.inl (by decide)) (by decide)
 
 end InputSelection.Examples.LowerBoundCases

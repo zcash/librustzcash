@@ -1,49 +1,136 @@
 import InputSelection.Basic
+import InputSelection.ListSum
 
 /-!
 # Input classes
 
-This module defines the input classes with their list and the functions on the input classes from
-functions on the value pools.
+This module defines the kinds of transparent output, the size slots, the transparent input classes,
+the input classes with their list, and the functions on the input classes from functions on the
+value pools.
 
 An input class is a set of inputs of a transaction. The layout of a transaction depends on its
-inputs only through the number of inputs in each input class. In the model, each input class is the
-notes of one value pool.
+inputs only through the number of inputs in each input class. The input classes are the notes of
+each value pool and the transparent input classes. A transparent input class is the transparent
+outputs of one kind, one size slot and one coinbase status.
 
-No other model module names a particular input class in code, or does case analysis on an input
-class.
+No other model module names a particular input class, a kind of transparent output or a size slot
+in code, or does case analysis on an input class.
 -/
 
 namespace InputSelection
 
+/-! ## Transparent input classes -/
+
+/-- The kind of a transparent output: a legacy output, or a post-quantum output. -/
+inductive TransparentKind where
+  /-- A legacy output: an output to a P2PKH or a P2SH address. -/
+  | legacy
+  /-- A post-quantum output: an output to a post-quantum P2SH receiver of ZIP 273. -/
+  | postQuantum
+  deriving DecidableEq, Repr
+
+/-- The number of size slots of each kind of transparent output: 2. Each size slot stands for one
+serialized input size. The model has two size slots for each kind; each size slot has one
+transparent input class for each coinbase status. A set of outputs with more than two input sizes of
+one kind at one transaction version is outside the model. No theorem depends on this number. -/
+def sizeSlotCount : Nat := 2
+
+/-- A size slot: a number less than `sizeSlotCount`. For one transaction version, the wallet assigns
+each input size of a kind of transparent output to one size slot of that kind. All outputs of one
+kind and one input size are in that slot, for both coinbase statuses, and two different input sizes
+of one kind are in two different slots. The wallet builds no candidate with an input in a
+transparent input class of a size slot to which it assigns no output. -/
+abbrev SizeSlot := Fin sizeSlotCount
+
+/-- A transparent input class: the transparent outputs of one kind, one size slot and one coinbase
+status. For one transaction version, the outputs of a class are the outputs of its kind and its
+coinbase status whose input size the wallet assigns to its size slot (`SizeSlot`). -/
+structure TransparentClass where
+  /-- The kind of the outputs of the class. -/
+  kind : TransparentKind
+  /-- The size slot of the outputs of the class. -/
+  slot : SizeSlot
+  /-- The coinbase status of the outputs of the class, as storage records it: `true` for the outputs
+  that storage classifies as outputs of a coinbase transaction, and `false` for every other output,
+  also for an output whose coinbase status storage does not know. -/
+  coinbase : Bool
+  deriving DecidableEq, Repr
+
+namespace TransparentClass
+
+/-- The list of all transparent input classes: for each kind, legacy first, for each size slot in
+increasing order, the class with the coinbase status `false` and then the class with the coinbase
+status `true`. -/
+def all : List TransparentClass :=
+  [TransparentKind.legacy, .postQuantum].flatMap fun kind =>
+    (List.finRange sizeSlotCount).flatMap fun slot =>
+      [false, true].map fun coinbase => { kind := kind, slot := slot, coinbase := coinbase }
+
+/-- Every transparent input class occurs in `TransparentClass.all`. -/
+theorem mem_all (t : TransparentClass) : t ∈ all := by
+  obtain ⟨kind, slot, coinbase⟩ := t
+  refine List.mem_flatMap.mpr ⟨kind, by cases kind <;> decide, List.mem_flatMap.mpr
+    ⟨slot, List.mem_finRange slot, List.mem_map.mpr ⟨coinbase, by cases coinbase <;> decide, rfl⟩⟩⟩
+
+/-- `TransparentClass.all` lists each transparent input class once. -/
+theorem all_nodup : all.Nodup := by
+  refine List.pairwise_flatMap.mpr ⟨fun kind _ => List.pairwise_flatMap.mpr
+    ⟨fun slot _ => List.Pairwise.map (R := fun a b : Bool => a ≠ b) _
+      (fun _ _ hne heq => hne (congrArg coinbase heq)) (by decide),
+      (List.nodup_finRange sizeSlotCount).imp fun hne a ha b hb heq => ?_⟩, ?_⟩
+  · obtain ⟨_, _, rfl⟩ := List.mem_map.mp ha
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hb
+    exact hne (congrArg slot heq)
+  · refine List.Pairwise.imp (fun hne a ha b hb heq => ?_) (by decide : [TransparentKind.legacy,
+      .postQuantum].Nodup)
+    obtain ⟨_, _, ha'⟩ := List.mem_flatMap.mp ha
+    obtain ⟨_, _, hb'⟩ := List.mem_flatMap.mp hb
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp ha'
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hb'
+    exact hne (congrArg kind heq)
+
+end TransparentClass
+
 /-! ## Input classes -/
 
 /-- An input class: a set of inputs of a transaction. The layout of a transaction depends on its
-inputs only through the number of inputs in each input class. In the model, each input class is
-the notes of one value pool. -/
+inputs only through the number of inputs in each input class. An input class is the notes of one
+value pool, or a transparent input class. -/
 inductive InputClass where
   /-- The notes of the value pool `pool`. -/
   | notes (pool : Pool)
+  /-- The transparent input class `cls`. -/
+  | transparent (cls : TransparentClass)
   deriving DecidableEq, Repr
 
 namespace InputClass
 
 /-- The value pool of an input class. The argument `k` is the input class. The result is `some x`
-for the notes of the value pool `x`. -/
+for the notes of the value pool `x`, and `none` for a transparent input class. -/
 def pool? : InputClass → Option Pool
   | notes x => some x
+  | transparent _ => none
 
-/-- The list of all input classes: the notes of each value pool, in the pool order. -/
-def all : List InputClass := Pool.all.map notes
+/-- The list of all input classes: the notes of each value pool, in the pool order, and then the
+transparent input classes, in the order of `TransparentClass.all`. -/
+def all : List InputClass := Pool.all.map notes ++ TransparentClass.all.map transparent
 
 /-- Every input class occurs in `InputClass.all`. -/
 theorem mem_all (k : InputClass) : k ∈ all := by
   cases k with
-  | notes x => exact List.mem_map.mpr ⟨x, Pool.mem_all x, rfl⟩
+  | notes x => exact List.mem_append_left _ (List.mem_map.mpr ⟨x, Pool.mem_all x, rfl⟩)
+  | transparent t =>
+    exact List.mem_append_right _ (List.mem_map.mpr ⟨t, TransparentClass.mem_all t, rfl⟩)
 
 /-- `InputClass.all` lists each input class once. -/
-theorem all_nodup : all.Nodup :=
-  List.Pairwise.map notes (fun _ _ hne heq => hne (notes.inj heq)) Pool.all_nodup
+theorem all_nodup : all.Nodup := by
+  refine List.nodup_append.mpr ⟨List.Pairwise.map notes (fun _ _ hne heq => hne (notes.inj heq))
+    Pool.all_nodup, List.Pairwise.map transparent
+      (fun _ _ hne heq => hne (transparent.inj heq)) TransparentClass.all_nodup, ?_⟩
+  intro a ha b hb heq
+  obtain ⟨_, _, rfl⟩ := List.mem_map.mp ha
+  obtain ⟨_, _, rfl⟩ := List.mem_map.mp hb
+  nomatch heq
 
 /-- An input class whose value pool is `x` is the notes of `x`: if `k.pool? = some x`, then
 `k = notes x`. -/
@@ -53,6 +140,7 @@ theorem eq_notes_of_pool?_eq_some {k : InputClass} {x : Pool} (h : k.pool? = som
   | notes y =>
     cases h
     rfl
+  | transparent _ => nomatch h
 
 /-- A predicate on the input classes holds for every input class when it holds for the notes of
 every value pool and for every input class without a value pool. The argument `k` is the input
@@ -70,11 +158,6 @@ theorem of_notes_of_pool?_eq_none {P : InputClass → Prop} (hnotes : ∀ x, P (
 `notes y ≠ notes x`. -/
 theorem notes_ne_notes {x y : Pool} (h : y ≠ x) : notes y ≠ notes x :=
   fun heq => h (notes.inj heq)
-
-/-- Every input class of the model is the notes of a value pool. -/
-theorem exists_eq_notes (k : InputClass) : ∃ x, k = notes x := by
-  cases k with
-  | notes x => exact ⟨x, rfl⟩
 
 /-- A predicate holds for every input class exactly when the predicate holds for every input class
 of `InputClass.all`. -/
@@ -154,7 +237,10 @@ theorem ofPools_le_ofPools {f g : Pool → Nat} (h : ∀ x, f x ≤ g x) :
 the list of all value pools. -/
 theorem sum_map_all_ofPools (f : Pool → Nat) :
     (all.map (ofPools f 0)).sum = (Pool.all.map f).sum := by
-  rw [all, List.map_map]
+  rw [all, List.map_append, List.sum_append, List.map_map, List.map_map]
+  have hzero : (TransparentClass.all.map (ofPools f 0 ∘ transparent)).sum = 0 :=
+    ListSum.sum_map_eq_zero (fun _ => rfl) _
+  rw [hzero, Nat.add_zero]
   rfl
 
 end InputClass

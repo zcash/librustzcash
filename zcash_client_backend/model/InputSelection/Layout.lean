@@ -11,11 +11,17 @@ layout context, the context of the rules, a change mode and spend counts
 (`LayoutContext.layout`). The module `InputSelection.LayoutClosure` holds the theorems about
 the layout that use the rules and the guarantees of the context.
 
-In the model, the logical actions outside the shielded bundles are one number of the
-layout context. They do not depend on the change mode or on the spend counts. The layout
-context also holds the padding that the caller passes for the bundle of each value pool
-(`LayoutContext.padding`). The layout of the bundle of each value pool depends on that padding
-when a builder takes a padding argument for the style of the bundle.
+In the model, the logical actions outside the shielded bundles are one number of the layout context.
+They do not depend on the change mode or on the spend counts. The layout context also holds the
+padding that the caller passes for the bundle of each value pool (`LayoutContext.padding`). The
+layout of the bundle of each value pool depends on that padding when a builder takes a padding
+argument for the style of the bundle.
+
+Changing only the spend counts at the transparent input classes leaves the layout unchanged, and
+with the layout the mode fee `LayoutContext.modeFeeUnder`. The search builds candidates with the
+spend count 0 and the input total 0 at every transparent input class. For a candidate with a
+transparent input, a statement about the mode fee holds for the fee function of its context; the
+model does not relate that function to the fee of a transaction with transparent inputs.
 
 The layout of a transaction is a function of the change mode and the spend counts, for a
 fixed layout context and context of the rules. The numbers of the layout do not fall when
