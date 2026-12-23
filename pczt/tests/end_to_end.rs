@@ -22,7 +22,7 @@ use pczt::{
         creator::Creator,
         io_finalizer::IoFinalizer,
         low_level_signer,
-        prover::Prover,
+        prover::{Prover, SaplingError},
         redactor::Redactor,
         signer::{
             Error as SignerError, OutputIndex, Signer, UserAddressError,
@@ -33,6 +33,7 @@ use pczt::{
         updater::{SpendWitnessUpdateError, Updater},
         verifier::Verifier,
     },
+    sapling::ParseError as SaplingParseError,
     v1, v2,
 };
 use rand::{SeedableRng, rand_core::UnwrapErr, rngs::SysRng};
@@ -4398,7 +4399,10 @@ fn check_deferred_sapling_spend(padding: Padding, exp_spends: usize, exp_outputs
     ));
 
     // A deferred anchor cannot be ignored.
-    assert!(missing_anchor_result.is_err());
+    assert!(matches!(
+        missing_anchor_result,
+        Err(SaplingError::Parser(SaplingParseError::MissingAnchor))
+    ));
 
     // The signature does not commit to the anchor or the witness.
     assert_eq!(updated_sighash, signed_sighash);
