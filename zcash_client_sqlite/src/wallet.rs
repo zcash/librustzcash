@@ -3974,6 +3974,28 @@ pub(crate) fn fully_scanned_height(
         .flatten())
 }
 
+/// Returns the greatest height such that no block at or below it is still to be scanned, or `None`
+/// if there is no such height.
+///
+/// This can be lower than [`fully_scanned_height`], because it takes into account the blocks below
+/// the wallet birthday that are queued for scanning. An account whose recorded birthday is too late
+/// can have received outputs in those blocks, so the spends observed above them must stay tracked
+/// until they are scanned.
+pub(crate) fn scan_frontier_height(
+    conn: &rusqlite::Connection,
+) -> Result<Option<BlockHeight>, rusqlite::Error> {
+    let lowest_unscanned: Option<u32> = conn.query_row(
+        "SELECT MIN(block_range_start) FROM scan_queue WHERE priority > :scanned",
+        named_params![":scanned": priority_code(&ScanPriority::Scanned)],
+        |row| row.get(0),
+    )?;
+
+    match lowest_unscanned {
+        Some(height) => Ok(height.checked_sub(1).map(BlockHeight::from)),
+        None => chain_tip_height(conn),
+    }
+}
+
 #[tracing::instrument(skip_all)]
 pub(crate) fn block_fully_scanned<P: consensus::Parameters>(
     conn: &rusqlite::Connection,

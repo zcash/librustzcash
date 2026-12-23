@@ -1206,11 +1206,12 @@ pub(crate) fn update_chain_tip<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{cmp::min, iter, num::NonZeroU8};
+    use std::{cmp::min, iter, num::NonZeroU8, ops::Range};
 
     use incrementalmerkletree::{Hashable, Position, frontier::Frontier};
 
     use rusqlite::named_params;
+    use sapling::Nullifier;
     use secrecy::{Secret, SecretVec};
     use tempfile::NamedTempFile;
     use zcash_client_backend::data_api::{
@@ -1223,7 +1224,7 @@ pub(crate) mod tests {
         },
         wallet::ConfirmationsPolicy,
     };
-    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{
         consensus::{BlockHeight, Network, NetworkUpgrade, Parameters},
@@ -4006,6 +4007,13 @@ pub(crate) mod tests {
         (st, first_account, birthday, chain_tip)
     }
 
+    /// The viewing key of the account that [`import_view_only_account`] adds.
+    fn view_only_ufvk(network: &LocalNetwork) -> UnifiedFullViewingKey {
+        UnifiedSpendingKey::from_seed(network, &[7; 32], zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key()
+    }
+
     /// Imports a view-only account whose birthday is the block after `prior_chain_state`, and
     /// returns that birthday height.
     fn import_view_only_account(
@@ -4013,9 +4021,7 @@ pub(crate) mod tests {
         prior_chain_state: ChainState,
     ) -> BlockHeight {
         let birthday = AccountBirthday::from_parts(prior_chain_state, None);
-        let ufvk = UnifiedSpendingKey::from_seed(st.network(), &[7; 32], zip32::AccountId::ZERO)
-            .unwrap()
-            .to_unified_full_viewing_key();
+        let ufvk = view_only_ufvk(st.network());
         st.wallet_mut()
             .import_account_ufvk(
                 "view-only",
@@ -4213,6 +4219,156 @@ pub(crate) mod tests {
         assert_eq!(summary.chain_tip_height(), exp_height);
         assert_eq!(summary.fully_scanned_height(), exp_height);
         assert!(summary.is_synced());
+    }
+
+    /// Builds a wallet whose blocks are created by `generate_block`, which receives the offset of
+    /// each block from Sapling activation. The wallet has only a view-only account, with a birthday
+    /// at offset [`BIRTHDAY_GAP`]. The first [`PARTIAL_SCAN`] blocks were scanned for an earlier
+    /// account that was then deleted, and the rest of the [`UNLIMITED_BATCH`] blocks are still to be
+    /// scanned.
+    fn wallet_with_deleted_account_history(
+        mut generate_block: impl FnMut(&mut TestState<BlockCache, TestDb, LocalNetwork>, u32),
+    ) -> TestState<BlockCache, TestDb, LocalNetwork> {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let first_account = st.test_account().unwrap().account().id();
+        let sapling_activation = st.sapling_activation_height();
+
+        for offset in 0..BIRTHDAY_GAP {
+            generate_block(&mut st, offset);
+        }
+        let prior_chain_state = st.latest_cached_block().unwrap().chain_state().clone();
+        import_view_only_account(&mut st, prior_chain_state);
+        for offset in BIRTHDAY_GAP..UNLIMITED_BATCH {
+            generate_block(&mut st, offset);
+        }
+        let chain_tip = chain_tip_of(&st);
+        st.wallet_mut().update_chain_tip(chain_tip).unwrap();
+        let scanned = usize::try_from(PARTIAL_SCAN).unwrap();
+        st.scan_cached_blocks(sapling_activation, scanned);
+        st.wallet_mut().delete_account(first_account).unwrap();
+
+        st
+    }
+
+    /// Scans the blocks at the given offsets from Sapling activation.
+    fn scan_offsets(st: &mut TestState<BlockCache, TestDb, LocalNetwork>, offsets: Range<u32>) {
+        let start = st.sapling_activation_height() + offsets.start;
+        st.scan_cached_blocks(start, offsets.len());
+    }
+
+    /// The seed of a key that no account in the wallet holds.
+    const OUTSIDER_SEED: [u8; 32] = [9; 32];
+
+    /// An account can hold notes below its recorded birthday, and scanning a deleted account's
+    /// history finds them. The spend of such a note must be recognized when the wallet scans it
+    /// before the note.
+    #[test]
+    fn spend_of_note_below_birthday_is_detected_when_scanned_first() {
+        /// The offset of the note that is spent. It is above the partially scanned history.
+        const SPENT_NOTE: u32 = 2 * PARTIAL_SCAN;
+        const KEPT_NOTE: u32 = SPENT_NOTE + 1;
+        const SPEND_BELOW_BIRTHDAY: u32 = 4 * PARTIAL_SCAN;
+        const SPEND_ABOVE_BIRTHDAY: u32 = BIRTHDAY_GAP + 5 * PARTIAL_SCAN;
+        /// An offset between the notes and the spend below the birthday.
+        const SPLIT: u32 = 3 * PARTIAL_SCAN;
+        const ABOVE_BIRTHDAY_SPLIT: u32 = BIRTHDAY_GAP + PARTIAL_SCAN;
+
+        let spent_value = Zatoshis::const_from_u64(90_000);
+        let exp_balance = Zatoshis::const_from_u64(50_000);
+
+        for (spend, scan_order) in [
+            // The blocks above the birthday are scanned first, and the spend is then scanned
+            // before the note.
+            (
+                SPEND_BELOW_BIRTHDAY,
+                [
+                    BIRTHDAY_GAP..UNLIMITED_BATCH,
+                    SPLIT..BIRTHDAY_GAP,
+                    PARTIAL_SCAN..SPLIT,
+                ],
+            ),
+            // The second batch extends the blocks scanned above the birthday, and its spend lies
+            // further below the end of the batch than the blocks whose spends are always tracked.
+            (
+                SPEND_ABOVE_BIRTHDAY,
+                [
+                    BIRTHDAY_GAP..ABOVE_BIRTHDAY_SPLIT,
+                    ABOVE_BIRTHDAY_SPLIT..UNLIMITED_BATCH,
+                    PARTIAL_SCAN..BIRTHDAY_GAP,
+                ],
+            ),
+        ] {
+            let outsider =
+                SaplingPoolTester::sk_default_address(&SaplingPoolTester::sk(&OUTSIDER_SEED));
+            let mut spent_nullifier = None;
+            let mut st = wallet_with_deleted_account_history(|st, offset| {
+                let ufvk = view_only_ufvk(st.network());
+                let fvk = ufvk.sapling().unwrap();
+                if offset == SPENT_NOTE {
+                    let (_, _, nullifier) =
+                        st.generate_next_block(fvk, AddressType::DefaultExternal, spent_value);
+                    spent_nullifier = Some(nullifier);
+                } else if offset == KEPT_NOTE {
+                    st.generate_next_block(fvk, AddressType::DefaultExternal, exp_balance);
+                } else if offset == spend {
+                    let note = (spent_nullifier.unwrap(), spent_value);
+                    st.generate_next_block_spending(fvk, note, outsider.clone(), spent_value);
+                } else {
+                    st.generate_empty_block();
+                }
+            });
+
+            for offsets in scan_order {
+                scan_offsets(&mut st, offsets);
+            }
+
+            let account = st.wallet().get_account_ids().unwrap()[0];
+            let summary = st
+                .wallet()
+                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .unwrap()
+                .unwrap();
+            let balance = summary.account_balances()[&account].total();
+            assert_eq!(balance, exp_balance, "spend at offset {spend}");
+        }
+    }
+
+    /// While the wallet scans a deleted account's history below the remaining birthday, it keeps
+    /// only the spends that it can still need.
+    #[test]
+    fn tracked_spends_are_pruned_while_scanning_deleted_account_history() {
+        /// Longer than the part of a batch whose spends are always tracked.
+        const BATCH: u32 = 150;
+        /// Each batch leaves the spends of its last 101 blocks, and the next batch retains them.
+        /// The first batch also retains those of the [`PARTIAL_SCAN`] blocks.
+        const EXP_TRACKED: [u32; 4] = [111, 202, 202, 202];
+
+        let outsider = SaplingPoolTester::sk(&OUTSIDER_SEED);
+        let outsider_fvk = SaplingPoolTester::sk_to_fvk(&outsider);
+        let outsider_address = SaplingPoolTester::sk_default_address(&outsider);
+        let mut st = wallet_with_deleted_account_history(|st, offset| {
+            let mut nullifier = [0; 32];
+            nullifier[..4].copy_from_slice(&offset.to_le_bytes());
+            let note = (Nullifier(nullifier), Zatoshis::const_from_u64(10_000));
+            st.generate_next_block_spending(&outsider_fvk, note, outsider_address.clone(), note.1);
+        });
+
+        let mut tracked = vec![];
+        for start in (PARTIAL_SCAN..UNLIMITED_BATCH).step_by(BATCH.try_into().unwrap()) {
+            scan_offsets(&mut st, start..min(start + BATCH, UNLIMITED_BATCH));
+            let rows: u32 = st
+                .wallet()
+                .conn()
+                .query_row("SELECT COUNT(*) FROM nullifier_map", [], |row| row.get(0))
+                .unwrap();
+            tracked.push(rows);
+        }
+
+        assert_eq!(tracked, EXP_TRACKED);
     }
 
     /// Deleting the account with the earliest birthday relabels the `Scanned` range that it leaves
