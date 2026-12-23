@@ -37,6 +37,7 @@ import InputSelection.Limits
 import InputSelection.Cap
 import InputSelection.FeeRule
 import InputSelection.ModeFee
+import InputSelection.ClassFloor
 import InputSelection.ModeFeeContext
 import InputSelection.ModeFeeBalance
 import InputSelection.LowerBound

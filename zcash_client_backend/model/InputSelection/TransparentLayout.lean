@@ -107,6 +107,35 @@ theorem weightedInputBytes_le_of_numbersLe {tl tl' : TransparentLayout} (h : Num
     (w : Nat) : tl.weightedInputBytes w ≤ tl'.weightedInputBytes w :=
   ListSum.sum_map_le_sum_map (fun t => Nat.mul_le_mul_left _ (h.inputBytes_le t)) _
 
+/-- The transparent part with one more input in one class. The argument `tl` is the transparent
+part, and `t` is the class. The result has `tl.inputs t + 1` inputs in `t`, and the inputs of `tl`
+in every other class, the input sizes of `tl` and the output sizes of `tl`. -/
+def addOne (tl : TransparentLayout) (t : TransparentClass) : TransparentLayout :=
+  { tl with inputs := fun u => if u = t then tl.inputs u + 1 else tl.inputs u }
+
+/-- With one more input in the class `t`, the weighted input bytes grow by the weighted size of an
+input of `t`: `(tl.addOne t).weightedInputBytes w` is
+`tl.weightedInputBytes w + t.byteWeight w * tl.inputSize t`. -/
+theorem weightedInputBytes_addOne (w : Nat) (tl : TransparentLayout) (t : TransparentClass) :
+    (tl.addOne t).weightedInputBytes w =
+      tl.weightedInputBytes w + t.byteWeight w * tl.inputSize t :=
+  ListSum.sum_map_eq_add_of_eq_add TransparentClass.all_nodup (TransparentClass.mem_all t)
+    (by simp only [addOne, inputBytes, ↓reduceIte, Nat.add_mul, Nat.one_mul, Nat.mul_add])
+    (fun u hu => by simp only [addOne, inputBytes, hu, ↓reduceIte])
+
+/-- The weighted input bytes of a transparent part with inputs in one class alone. Let
+`tl.inputs u = 0` for every transparent input class `u` other than `t`. Then the weighted input
+bytes of `tl` are `t.byteWeight w * tl.inputBytes t`. -/
+theorem weightedInputBytes_of_inputs_eq_zero {tl : TransparentLayout} {t : TransparentClass}
+    (h : ∀ u, u ≠ t → tl.inputs u = 0) (w : Nat) :
+    tl.weightedInputBytes w = t.byteWeight w * tl.inputBytes t := by
+  have hsum := ListSum.sum_map_eq_add_of_eq_add (f := fun _ => 0)
+    (g := fun u => u.byteWeight w * tl.inputBytes u) TransparentClass.all_nodup
+    (TransparentClass.mem_all t) (v := t.byteWeight w * tl.inputBytes t) (Nat.zero_add _).symm
+    (fun u hu => by simp only [inputBytes, h u hu, Nat.zero_mul, Nat.mul_zero])
+  rw [ListSum.sum_map_eq_zero (fun _ => rfl), Nat.zero_add] at hsum
+  exact hsum
+
 end TransparentLayout
 
 end InputSelection

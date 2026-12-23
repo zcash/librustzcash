@@ -1,5 +1,6 @@
 import InputSelection.LowerBoundFacts
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.TransparentFixtures
 
 /-!
 # Examples for lower-bound modes and candidates with more value
@@ -27,6 +28,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures
   (nu8Context orchardChangeContext oneNote twoNotes ironwoodOne orchardOne fee5000Context
     ironwoodCandidate nu8Layout countsOf)
+open InputSelection.Examples.TransparentFixtures (p2pkh)
 
 /-! ## More value under a fee rule -/
 
@@ -160,15 +162,12 @@ example :
     orchardOne (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
   exact absurd hsuff (by decide)
 
-/-- The legacy transparent input class of the size slot 0 whose outputs are not coinbase
-outputs. -/
-def legacyClass : TransparentClass := { kind := .legacy, slot := ⟨0, by decide⟩, coinbase := false }
-
-/-- One note worth `v` in Orchard and one transparent input worth `w` in `legacyClass`. -/
+/-- One note worth `v` in Orchard and one transparent input worth `w` in the legacy class
+`p2pkh`. -/
 def orchardAndLegacy (v w : Nat) : Candidate :=
-  { counts := fun k => if k = .notes .orchard ∨ k = .transparent legacyClass then 1 else 0
+  { counts := fun k => if k = .notes .orchard ∨ k = .transparent p2pkh then 1 else 0
     totals := fun k =>
-      if k = .notes .orchard then v else if k = .transparent legacyClass then w else 0 }
+      if k = .notes .orchard then v else if k = .transparent p2pkh then w else 0 }
 
 /-- In every input class without a value pool, the second candidate must have the input totals of
 the first. In `orchardChangeContext`, the change goes to Orchard, which is in the first stage of

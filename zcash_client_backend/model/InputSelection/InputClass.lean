@@ -6,8 +6,11 @@ import InputSelection.ListSum
 
 This module defines the kinds of transparent output, the size of a P2PKH output, the size slots, the
 transparent input classes with the weight of an input byte of a class
-(`TransparentClass.byteWeight`), the input classes with their list, and the functions on the input
-classes from functions on the value pools.
+(`TransparentClass.byteWeight`), the input classes with their list, the transparent input class of
+an input class (`InputClass.transparent?`) with the lemmas on the input classes without a value pool
+(`InputClass.pool?_eq_none_iff`) and on unequal input classes (`InputClass.notes_ne_transparent`,
+`InputClass.transparent_ne_transparent`), and the functions on the input classes from functions on
+the value pools.
 
 An input class is a set of inputs of a transaction. The layout of a transaction depends on its
 inputs only through the number of inputs in each input class. The input classes are the notes of
@@ -123,6 +126,12 @@ def pool? : InputClass → Option Pool
   | notes x => some x
   | transparent _ => none
 
+/-- The transparent input class of an input class. The argument `k` is the input class. The result
+is `some t` for the transparent input class `t`, and `none` for the notes of a value pool. -/
+def transparent? : InputClass → Option TransparentClass
+  | notes _ => none
+  | transparent t => some t
+
 /-- The list of all input classes: the notes of each value pool, in the pool order, and then the
 transparent input classes, in the order of `TransparentClass.all`. -/
 def all : List InputClass := Pool.all.map notes ++ TransparentClass.all.map transparent
@@ -165,6 +174,28 @@ theorem of_notes_of_pool?_eq_none {P : InputClass → Prop} (hnotes : ∀ x, P (
   | some x =>
     rw [eq_notes_of_pool?_eq_some hp]
     exact hnotes x
+
+/-- An input class has no value pool exactly when it is a transparent input class:
+`k.pool? = none ↔ ∃ t, k = transparent t`. -/
+theorem pool?_eq_none_iff (k : InputClass) : k.pool? = none ↔ ∃ t, k = transparent t := by
+  cases k with
+  | notes x =>
+    constructor
+    · intro h
+      nomatch h
+    · intro ⟨_, h⟩
+      nomatch h
+  | transparent t => exact ⟨fun _ => ⟨t, rfl⟩, fun _ => rfl⟩
+
+/-- The notes of a value pool are not a transparent input class: `notes x ≠ transparent t`. -/
+theorem notes_ne_transparent (x : Pool) (t : TransparentClass) : notes x ≠ transparent t :=
+  fun h => nomatch h
+
+/-- Two different transparent input classes are different input classes: if `u ≠ t`, then
+`transparent u ≠ transparent t`. -/
+theorem transparent_ne_transparent {t u : TransparentClass} (h : u ≠ t) :
+    transparent u ≠ transparent t :=
+  fun heq => h (transparent.inj heq)
 
 /-- An input class without a value pool is not the notes of a value pool: if `k.pool? = none`, then
 `k ≠ notes x` for every value pool `x`. -/

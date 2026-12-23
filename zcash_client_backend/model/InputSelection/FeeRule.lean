@@ -115,6 +115,42 @@ theorem actions_le_of_numbersLe {tl tl' : TransparentLayout} (h : tl.NumbersLe t
   unfold actions
   omega
 
+/-- One more input of a transparent input class adds at most `ceilDiv a (w * D)` to the logical
+actions of the transparent part, with `a = t.byteWeight w * tl.inputSize t`: the bound holds for
+every transparent part, also for the first input of the class. -/
+theorem actions_addOne_le (r : TransparentRates) (tl : TransparentLayout) (t : TransparentClass) :
+    r.actions (tl.addOne t) ≤
+      r.actions tl + ceilDiv (t.byteWeight r.legacyByteWeight * tl.inputSize t) r.inputDivisor := by
+  have h := ceilDiv_add_le (tl.weightedInputBytes r.legacyByteWeight)
+    (t.byteWeight r.legacyByteWeight * tl.inputSize t) r.inputDivisor
+  unfold actions
+  rw [TransparentLayout.weightedInputBytes_addOne]
+  have ho : (tl.addOne t).outputBytes = tl.outputBytes := rfl
+  rw [ho]
+  omega
+
+/-- One more input of a transparent input class adds exactly `ceilDiv a (w * D)` to the logical
+actions of the transparent part, when the weighted input bytes are a multiple of a positive divisor
+and the input actions are at least the output actions. Let `0 < r.inputDivisor`, let the weighted
+input bytes of `tl` be `n * r.inputDivisor`, and let the output actions of `tl` be at most `n`.
+Then the logical actions with one more input of `t` are those of `tl` plus
+`ceilDiv (t.byteWeight r.legacyByteWeight * tl.inputSize t) r.inputDivisor`, and those of `tl` are
+`n`. -/
+theorem actions_addOne_eq {r : TransparentRates} {tl : TransparentLayout} {n : Nat}
+    (hpos : 0 < r.inputDivisor) (hw : tl.weightedInputBytes r.legacyByteWeight = n * r.inputDivisor)
+    (hout : ceilDiv tl.outputBytes r.outputBytesPerAction ≤ n) (t : TransparentClass) :
+    r.actions tl = n ∧
+      r.actions (tl.addOne t) =
+        r.actions tl +
+          ceilDiv (t.byteWeight r.legacyByteWeight * tl.inputSize t) r.inputDivisor := by
+  have hn : ceilDiv (n * r.inputDivisor) r.inputDivisor = n := by
+    rw [← Nat.add_zero (n * r.inputDivisor), ceilDiv_mul_add n 0 hpos, ceilDiv_zero_left,
+      Nat.add_zero]
+  have ho : (tl.addOne t).outputBytes = tl.outputBytes := rfl
+  unfold actions
+  rw [TransparentLayout.weightedInputBytes_addOne, hw, ceilDiv_mul_add _ _ hpos, hn, ho]
+  omega
+
 end TransparentRates
 
 /-! ## Fee rules -/
@@ -184,6 +220,18 @@ rule `zip317 marginalFee graceActions rates`, and 0 for a fixed rule. -/
 def transparentActions (rule : FeeRule) (tl : TransparentLayout) : Nat :=
   match rule with
   | zip317 _ _ rates => rates.actions tl
+  | fixed _ => 0
+
+/-- The floor of a transparent input class: the greatest amount by which the fee of a transaction
+with one more input of the class exceeds the fee without it, for the same shielded bundles and
+transparent outputs. The argument `rule` is the fee rule, `t` is the class, and `size` is the size
+of one input of `t`. The result is
+`marginalFee * ceilDiv (t.byteWeight rates.legacyByteWeight * size) rates.inputDivisor` for the
+rule `zip317 marginalFee graceActions rates`, and 0 for a fixed rule. -/
+def transparentInputFloor (rule : FeeRule) (t : TransparentClass) (size : Nat) : Nat :=
+  match rule with
+  | zip317 marginalFee _ rates =>
+    marginalFee * ceilDiv (t.byteWeight rates.legacyByteWeight * size) rates.inputDivisor
   | fixed _ => 0
 
 /-- The cap on a surplus that the wallet adds to the fee, for a fee rule. The argument
