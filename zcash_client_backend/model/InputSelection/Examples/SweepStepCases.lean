@@ -22,8 +22,9 @@ The examples of the module:
   the wallet keeps the part of the first list (`twoListPlan`);
 * a split with one more change output in a value pool other than the managed value pool: the
   wallet does not keep that candidate (`otherSearch`);
-* under `addDustToFee`, a sweep with which the whole change becomes fee (`dustToFeeSearch`);
 * the theorems of the layout, applied to these values.
+
+The examples of the test of the fee are in the module `SweepFeeCases`.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -37,7 +38,8 @@ open InputSelection.Examples.Fixtures
     paySearch nu8Layout ironwoodAttempt)
 open InputSelection.Examples.SweepFixtures
   (sweepSearch sweepSearch_guarantees noSplits noSplits_splitsFor resultNotes resultLists
-    resultBalance threeNotes threePlan sweepView viewList viewPlan)
+    resultBalance threeNotes threePlan sweepView viewList viewPlan smallNotes smallBalance
+    firstList)
 open InputSelection.Examples.SplitFixtures (splitOf)
 
 /-! ## The result -/
@@ -62,7 +64,8 @@ four spends and four logical actions, which the policy allows. The fee is 4,000 
 and the change is 7,200 in place of 8,000: the further notes are worth 1,200, and the fee is 2,000
 higher. The value is conserved: 51,200 is 40,000 plus 4,000 plus 7,200. -/
 example :
-    sweepSearch.sweepList? noSplits payIronwood resultNotes ironwoodOne threePlan threeNotes =
+    sweepSearch.sweepList? noSplits payIronwood resultNotes ironwoodOne resultBalance threePlan
+        threeNotes =
         some (3, ironwoodOne, { changeValues := [zat 7_200], feePaid := zat 4_000 }) ∧
       sweepSearch.proposeRequest resultLists noSplits (some threePlan) =
         .ok (.result threeProposal) ∧
@@ -84,10 +87,10 @@ example :
         (Candidate.ofNotes (Note.appendIn resultNotes .ironwood threeNotes))
         (sweepSearch.modesFor (noSplits threeNotes) payIronwood.kind payIronwood.sources) =
       .passes ironwoodOne { changeValues := [zat 7_200], feePaid := zat 4_000 } ∧
-      sweepSearch.sweepBalance? noSplits payIronwood resultNotes ironwoodOne threeActionsPlan
-        threeNotes = none ∧
-      sweepSearch.sweepList? noSplits payIronwood resultNotes ironwoodOne threeActionsPlan
-          threeNotes =
+      sweepSearch.sweepBalance? noSplits payIronwood resultNotes ironwoodOne resultBalance
+        threeActionsPlan threeNotes = none ∧
+      sweepSearch.sweepList? noSplits payIronwood resultNotes ironwoodOne resultBalance
+          threeActionsPlan threeNotes =
         some (2, ironwoodOne, { changeValues := [zat 7_700], feePaid := zat 3_000 }) := by
   decide
 
@@ -119,6 +122,10 @@ def edgeNotes : Pool → List Note := notesOf [] [] [note (MAX_MONEY - 2_000) 0]
 /-- Four Ironwood notes of 1 each. -/
 def edgeList : List Note := [note 1 1, note 1 2, note 1 3, note 1 4]
 
+/-- The balance of the result for `edgeNotes`: the change 0 and the fee `MAX_MONEY - 2_000`. -/
+def edgeBalance : TransactionBalance :=
+  { changeValues := [zat 0], feePaid := zat (MAX_MONEY - 2_000) }
+
 /-- A sweep plan with the list `edgeList` and at most 10 logical actions. -/
 def edgePlan : SweepPlan := { pool := .ironwood, maxActions := 10, lists := [edgeList] }
 
@@ -131,15 +138,15 @@ action, more than the notes add, and rule V0 fails. With one note, the fee is th
 and the wallet keeps the candidate with the change 1. -/
 example :
     (edgeSearch.runRequest (unlockedLists edgeNotes edgeNotes)).map SearchRun.outcome =
-        .ok (.result payIronwood edgeNotes ironwoodOne
-          { changeValues := [zat 0], feePaid := zat (MAX_MONEY - 2_000) }) ∧
+        .ok (.result payIronwood edgeNotes ironwoodOne edgeBalance) ∧
       edgeSearch.chooseChangeMode payIronwood
           (Candidate.ofNotes (Note.appendIn edgeNotes .ironwood edgeList)) [ironwoodOne] =
         .error .feeUnavailable ∧
       edgeSearch.chooseChangeMode payIronwood
           (Candidate.ofNotes (Note.appendIn edgeNotes .ironwood (edgeList.take 3))) [ironwoodOne] =
         .noChangeMode ∧
-      edgeSearch.sweepList? noSplits payIronwood edgeNotes ironwoodOne edgePlan edgeList =
+      edgeSearch.sweepList? noSplits payIronwood edgeNotes ironwoodOne edgeBalance edgePlan
+          edgeList =
         some (1, ironwoodOne, { changeValues := [zat 1], feePaid := zat (MAX_MONEY - 2_000) }) ∧
       edgeSearch.proposeRequest (unlockedLists edgeNotes edgeNotes) noSplits (some edgePlan) =
         .ok (.result
@@ -149,12 +156,6 @@ example :
   decide
 
 /-! ## The wallet keeps the first list with a passing part -/
-
-/-- The notes of the result: one Ironwood note of 47,500. -/
-def smallNotes : Pool → List Note := notesOf [] [] [note 47_500 0]
-
-/-- Two Ironwood notes of 100 each. -/
-def firstList : List Note := [note 100 1, note 100 2]
 
 /-- Three Ironwood notes of 900 each. -/
 def secondList : List Note := [note 900 3, note 900 4, note 900 5]
@@ -174,11 +175,13 @@ example :
     (sweepSearch.runRequest (unlockedLists smallNotes smallNotes)).map SearchRun.outcome =
         .ok (.result payIronwood smallNotes ironwoodOne
           { changeValues := [zat 5_500], feePaid := zat 2_000 }) ∧
-      sweepSearch.sweepList? noSplits payIronwood smallNotes ironwoodOne twoListPlan firstList =
+      sweepSearch.sweepList? noSplits payIronwood smallNotes ironwoodOne smallBalance twoListPlan
+          firstList =
         some (1, ironwoodOne, { changeValues := [zat 5_600], feePaid := zat 2_000 }) ∧
-      sweepSearch.sweepList? noSplits payIronwood smallNotes ironwoodOne twoListPlan secondList =
+      sweepSearch.sweepList? noSplits payIronwood smallNotes ironwoodOne smallBalance twoListPlan
+          secondList =
         some (3, ironwoodOne, { changeValues := [zat 6_200], feePaid := zat 4_000 }) ∧
-      sweepSearch.sweepLists? noSplits payIronwood smallNotes ironwoodOne twoListPlan =
+      sweepSearch.sweepLists? noSplits payIronwood smallNotes ironwoodOne smallBalance twoListPlan =
         some ([note 100 1], ironwoodOne,
           { changeValues := [zat 5_600], feePaid := zat 2_000 }) := by
   decide
@@ -233,12 +236,12 @@ logical actions. -/
 def otherPlan : SweepPlan :=
   { pool := .ironwood, maxActions := 10, lists := [[note 1_000 1, note 1_000 2]] }
 
-/-- The managed value pool Ironwood is not the value pool of the change. The result has the
-Ironwood note of 50,000 and one change output in Sapling, where the payment is: the Sapling bundle
-has two real outputs. With both notes of the plan, the change strategy lists two change outputs in
-Sapling first, and the choice returns that split: the Sapling bundle would have three real outputs.
-The wallet does not keep that candidate. With one note, the change strategy lists no split, the
-choice returns one change output in Sapling, the Sapling bundle keeps its two real outputs, and the
+/-- The managed value pool Ironwood is not the value pool of the change. The result has the Ironwood
+note of 50,000 and one change output in Sapling, where the payment is: the Sapling bundle has two
+real outputs. With both notes of the plan, the change strategy lists two change outputs in Sapling
+first, and the choice returns that split: the Sapling bundle would have three real outputs. The
+wallet does not keep that candidate. With one note, the change strategy lists no split, the choice
+returns one change output in Sapling, the Sapling bundle still has its two real outputs, and the
 wallet keeps the candidate. -/
 example :
     (otherSearch.runRequest (unlockedLists resultNotes resultNotes)).map SearchRun.outcome =
@@ -250,7 +253,8 @@ example :
             ironwoodAttempt.sources) =
         .passes (splitOf .sapling [2_000, 2_000])
           { changeValues := [zat 3_000, zat 3_000], feePaid := zat 6_000 } ∧
-      otherSearch.sweepBalance? splitOnTwo ironwoodAttempt resultNotes saplingOne otherPlan
+      otherSearch.sweepBalance? splitOnTwo ironwoodAttempt resultNotes saplingOne
+        { changeValues := [zat 6_000], feePaid := zat 4_000 } otherPlan
         [note 1_000 1, note 1_000 2] = none ∧
       otherSearch.proposeRequest (unlockedLists resultNotes resultNotes) splitOnTwo
           (some otherPlan) =
@@ -258,42 +262,6 @@ example :
           { attempt := ironwoodAttempt, notes := notesOf [] [] [note 50_000 0, note 1_000 1],
             changeMode := saplingOne,
             balance := { changeValues := [zat 7_000], feePaid := zat 4_000 } }) := by
-  decide
-
-/-! ## A sweep with which the change becomes fee -/
-
-/-- The fixed context `sweepSearch` with the dust action `addDustToFee` and the policy dust
-threshold 5,000. -/
-def dustToFeeSearch : SearchContext :=
-  { sweepSearch with
-    settings := { rejectSettings with
-      dustPolicy := { action := .addDustToFee, dustThreshold := 5_000 } } }
-
-/-- The fixed context `dustToFeeSearch` has the guarantees, by `decide`. -/
-theorem dustToFeeSearch_guarantees : dustToFeeSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
-
-/-- A sweep plan with the list `firstList` and at most 4 logical actions. -/
-def firstListPlan : SweepPlan := { pool := .ironwood, maxActions := 4, lists := [firstList] }
-
-/-- A sweep with which the change becomes fee. The unswept proposal has the change 5,500 and the fee
-2,000. With both notes of the plan, the mode fee is 3,000 and the surplus 4,700 is below the policy
-dust threshold and at most the cap, so under `addDustToFee` the transaction pays 7,700 and has a
-change output worth 0. The wallet keeps the candidate: no condition of a sweep is about the fee.
-The change of 5,500 and the 200 of the swept notes go to the fee. -/
-example :
-    (dustToFeeSearch.runRequest (unlockedLists smallNotes smallNotes)).map SearchRun.outcome =
-        .ok (.result payIronwood smallNotes ironwoodOne
-          { changeValues := [zat 5_500], feePaid := zat 2_000 }) ∧
-      dustToFeeSearch.proposeRequest (unlockedLists smallNotes smallNotes) noSplits
-          (some firstListPlan) =
-        .ok (.result
-          { attempt := payIronwood, notes := notesOf [] [] (note 47_500 0 :: firstList),
-            changeMode := ironwoodOne,
-            balance := { changeValues := [zat 0], feePaid := zat 7_700 } }) := by
   decide
 
 /-! ## The theorems applied to these values -/

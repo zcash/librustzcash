@@ -114,7 +114,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v v' : WalletView}
 of `a`. Then the attempt of the proposal of a sweep is `a`. -/
 theorem sweep_attempt (hu : sc.ProposalSound v a modes notes mu bu)
     (hx : a.sources plan.pool = true) : (sc.sweep splitsOf a notes mu bu plan).attempt = a := by
-  cases h : sc.sweepLists? splitsOf a notes mu plan with
+  cases h : sc.sweepLists? splitsOf a notes mu bu plan with
   | none => rw [sweep_of_none h]
   | some r =>
     obtain ⟨extra, m, b⟩ := r
@@ -128,7 +128,7 @@ notes with `extra` after the notes of the managed value pool, with `m` and `b`, 
 a candidate with further notes for the lists with splits `splitsOf extra`. -/
 theorem testedProposal_of_sweepBalance? (hsrc : (Candidate.ofNotes notes).sources = a.sources)
     (hx : notes plan.pool ≠ []) {extra : List Note} {m : ChangeMode} {b : TransactionBalance}
-    (h : sc.sweepBalance? splitsOf a notes mu plan extra = some (m, b)) :
+    (h : sc.sweepBalance? splitsOf a notes mu bu plan extra = some (m, b)) :
     sc.TestedProposal (splitsOf extra) a
       (Proposal.withNotes a (Note.appendIn notes plan.pool extra) m b) := by
   have ha' := Attempt.withSources_ofNotes_appendIn hsrc hx extra
@@ -162,7 +162,7 @@ theorem sweep_sweptNotes (hu : sc.ProposalSound v a modes notes mu bu)
     (hx : a.sources plan.pool = true) (hvalid : plan.ListsValid v' a notes) :
     plan.SweptNotes v' a notes (sc.sweep splitsOf a notes mu bu plan) := by
   have hatt := sweep_attempt (splitsOf := splitsOf) (bu := bu) hu hx
-  cases h : sc.sweepLists? splitsOf a notes mu plan with
+  cases h : sc.sweepLists? splitsOf a notes mu bu plan with
   | none =>
     rw [sweep_of_none h] at hatt ⊢
     exact SweepPlan.SweptNotes.of_append hvalid hatt (fun _ _ => rfl) (List.append_nil _).symm
@@ -213,7 +213,7 @@ theorem sweep_sound
       exact (hres plan.pool).append hs.distinctPositions hs.notInResult
     · rw [hs.notes_of_ne y hy]
       exact hres y
-  · cases h : sc.sweepLists? splitsOf a notes mu plan with
+  · cases h : sc.sweepLists? splitsOf a notes mu bu plan with
     | none =>
       rw [sweep_of_none h]
       show sc.TestedProposal (splitsOf ((notes plan.pool).drop (notes plan.pool).length)) a _

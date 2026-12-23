@@ -22,7 +22,10 @@ a sweep, and the conditions on its outcome:
   of the managed value pool has at most the logical actions of the plan, and every other bundle has
   the spends and the real outputs that it has in the unswept proposal. The bound is on the layout of
   the candidate, which can have fewer logical actions than the layout of the unswept proposal: the
-  choice can return a change mode with fewer change outputs for the candidate.
+  choice can return a change mode with fewer change outputs for the candidate;
+* the test of the fee (`TransactionBalance.ExcessAtMost`): the amount that a transaction pays above
+  its mode fee is the fee that it pays less its mode fee, and the transaction of the candidate pays
+  at most as much above its mode fee as the transaction of the unswept proposal above its own.
 
 The two failures of storage are two different inputs. When storage gives no answer to the request to
 storage before the choice of the change mode of the unswept proposal, the change strategy lists no
@@ -42,7 +45,13 @@ The module holds these theorems:
   numbers (`SweepPlan.LayoutHolds.shielded_eq`); every value pool `y` other than the managed value
   pool has the change outputs of the unswept proposal (`SweepPlan.LayoutHolds.changeCountIn_eq`);
   and the change of the candidate goes to `y` exactly when the change of the unswept proposal goes
-  to `y`, with the same number of change outputs (`SweepPlan.LayoutHolds.changePool_eq_some_iff`).
+  to `y`, with the same number of change outputs (`SweepPlan.LayoutHolds.changePool_eq_some_iff`);
+* with the conditions on the layout, the total logical actions of the candidate are at most those of
+  the unswept proposal plus the logical actions of the plan beyond those of the bundle of the
+  managed value pool of the unswept proposal, and no more when that bundle has at least the logical
+  actions of the plan (`SweepPlan.LayoutHolds.totalLogicalActions_le`); the mode fee of the
+  candidate is at most that of the unswept proposal plus the floor of the fee rule for each of those
+  logical actions (`SweepPlan.LayoutHolds.modeFeeUnder_le`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -209,6 +218,64 @@ theorem LayoutHolds.changePool_eq_some_iff
       exact hm
     rw [← changeCountIn_of_eq hm, ← changeCountIn_of_eq hmu, hc]
 
+/-- The total logical actions under the conditions of the plan. Let the conditions of the plan hold
+for two layouts in one layout context `lctx` and one context of the rules `ctx`, the layout `Lu` of
+the unswept proposal in `mu` and the layout `L` of the candidate in `m`. Write `A_u` for the logical
+actions of the bundle of the managed value pool in `Lu`. Then the total logical actions of `L` are
+at most those of `Lu` plus `plan.maxActions - A_u` if `A_u < plan.maxActions`, and at most those of
+`Lu` otherwise: `plan.maxActions - A_u` is a subtraction of natural numbers. With
+`plan.maxActions < A_u`, `L` can have fewer logical actions than `Lu`. The hypothesis holds for the
+layout of a part of a list that the wallet keeps (`SearchContext.sweep_layoutHolds`). When the
+wallet keeps no part, the proposal is the unswept proposal, whose bundle of the managed value pool
+can have more logical actions than `plan.maxActions`. -/
+theorem LayoutHolds.totalLogicalActions_le
+    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts')) :
+    (lctx.layout ctx m counts').totalLogicalActions ≤
+      (lctx.layout ctx mu counts).totalLogicalActions +
+        (plan.maxActions - ((lctx.layout ctx mu counts).shielded plan.pool).logicalActions) := by
+  have hle := h.actionsLe
+  unfold TransactionLayout.totalLogicalActions TransactionLayout.logicalActions
+  rw [LayoutContext.layout_transparentActions, LayoutContext.layout_transparentActions,
+    sumPools_eq_add_sumExcept _ plan.pool, sumPools_eq_add_sumExcept _ plan.pool,
+    sumExcept_congr (fun y hy => congrArg BundleLayout.logicalActions (h.shielded_eq hy))]
+  omega
+
+/-- The rise of the mode fee under the conditions of the plan. Under the hypotheses of
+`SweepPlan.LayoutHolds.totalLogicalActions_le`, for every fee rule `rule`, the mode fee of `m` for
+`counts'` is at most the mode fee of `mu` for `counts` plus `plan.maxActions - A_u` times the floor
+of `rule` (`FeeRule.floor`), with the subtraction of natural numbers of that theorem: the mode fee
+does not rise when `plan.maxActions ≤ A_u`. With `plan.maxActions < A_u` the mode fee need not fall.
+Under the ZIP 317 fee rule the floor is the marginal fee, and under a fixed fee the floor is 0, so
+that the mode fee does not rise. -/
+theorem LayoutHolds.modeFeeUnder_le (rule : FeeRule)
+    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts')) :
+    lctx.modeFeeUnder rule ctx m counts' ≤
+      lctx.modeFeeUnder rule ctx mu counts +
+        (plan.maxActions - ((lctx.layout ctx mu counts).shielded plan.pool).logicalActions) *
+          rule.floor :=
+  FeeRule.fee_le_add_floor h.totalLogicalActions_le rule
+
 end SweepPlan
+
+/-! ## The amount above the mode fee -/
+
+/-- The amount that a transaction pays above its mode fee is at most that of another transaction.
+The amount that a transaction pays above its mode fee is the fee that the transaction pays less its
+mode fee: the mode fee of its change mode for its spend counts. The argument `b` is the balance of
+the first transaction, `F` is its mode fee, `bu` is the balance of the second transaction, and `Fu`
+is its mode fee. The proposition is `b.feePaid.val + Fu ≤ bu.feePaid.val + F`. It compares the two
+differences `b.feePaid.val - F` and `bu.feePaid.val - Fu` exactly, as integers. It equals the
+comparison of the two differences as natural numbers whenever each balance pays at least its mode
+fee. The two comparisons can differ in general. For example, with `b.feePaid.val = 2`, `F = 2`,
+`bu.feePaid.val = 1` and `Fu = 2`, both differences of natural numbers are 0, and the proposition is
+false: `4 ≤ 3` does not hold. -/
+def TransactionBalance.ExcessAtMost (b : TransactionBalance) (F : Nat) (bu : TransactionBalance)
+    (Fu : Nat) : Prop :=
+  b.feePaid.val + Fu ≤ bu.feePaid.val + F
+
+/-- `TransactionBalance.ExcessAtMost` is decidable. -/
+instance (b : TransactionBalance) (F : Nat) (bu : TransactionBalance) (Fu : Nat) :
+    Decidable (b.ExcessAtMost F bu Fu) :=
+  inferInstanceAs (Decidable (b.feePaid.val + Fu ≤ bu.feePaid.val + F))
 
 end InputSelection

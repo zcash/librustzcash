@@ -5,14 +5,16 @@ import InputSelection.Examples.Fixtures
 # Values that the example modules of sweeps use
 
 A fixed context with the ZIP 317 rule with the marginal fee 1,000 and 2 grace actions
-(`sweepSearch`, with its guarantees), lists with splits for no further note (`noSplits`), the
-result of a request with one Ironwood note of 50,000 (`resultNotes`, `resultLists`,
-`resultBalance`), a sweep plan with three dust notes (`threeNotes`, `threePlan`), and a view of the
-sweep with a sweep plan from its notes (`sweepView`, `viewList`, `viewPlan`). The managed value pool
-of every sweep plan is Ironwood. Under the ZIP 317 rule with the marginal fee 1,000 and 2 grace
-actions, the floor is 1,000, and an Ironwood bundle with `s` spends and two real outputs has
-`max s 2` logical actions. The modules `SweepStepCases`, `SweepNoteCases` and `SweepRequestCases`
-use these values. The root module `InputSelection` and the model modules import no example module.
+(`sweepSearch`, with its guarantees), lists with splits for no further note (`noSplits`), the result
+of a request with one Ironwood note of 50,000 (`resultNotes`, `resultLists`, `resultBalance`), a
+sweep plan with three dust notes (`threeNotes`, `threePlan`), a view of the sweep with a sweep plan
+from its notes (`sweepView`, `viewList`, `viewPlan`), and the result of a request with one Ironwood
+note of 47,500 with a list of two notes of 100 (`smallNotes`, `smallBalance`, `firstList`). The
+managed value pool of every sweep plan is Ironwood. Under the ZIP 317 rule with the marginal fee
+1,000 and 2 grace actions, the floor is 1,000, and an Ironwood bundle with `s` spends and two real
+outputs has `max s 2` logical actions. The modules `SweepStepCases`, `SweepFeeCases`,
+`SweepNoteCases` and `SweepRequestCases` use these values. The root module `InputSelection` and the
+model modules import no example module.
 -/
 
 namespace InputSelection.Examples.SweepFixtures
@@ -75,5 +77,15 @@ def viewList : List Note := [note 300 2, note 400 3, note 500 4]
 
 /-- A sweep plan with the list `viewList` and at most 4 logical actions. -/
 def viewPlan : SweepPlan := { pool := .ironwood, maxActions := 4, lists := [viewList] }
+
+/-- The notes of the result: one Ironwood note of 47,500. -/
+def smallNotes : Pool → List Note := notesOf [] [] [note 47_500 0]
+
+/-- The balance of the result for `smallNotes` under `reject`, under `addDustToFee` and under
+`allowDustChange` with the policy dust threshold 5,000: the change 5,500 and the fee 2,000. -/
+def smallBalance : TransactionBalance := { changeValues := [zat 5_500], feePaid := zat 2_000 }
+
+/-- Two Ironwood notes of 100 each. -/
+def firstList : List Note := [note 100 1, note 100 2]
 
 end InputSelection.Examples.SweepFixtures
