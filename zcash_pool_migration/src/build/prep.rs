@@ -239,6 +239,7 @@ mod tests {
     use proptest::prelude::*;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
+    use sapling::zip32::ExtendedSpendingKey;
     use zcash_protocol::value::COIN;
 
     use crate::build::test_util::{
@@ -247,7 +248,17 @@ mod tests {
     };
 
     use crate::denomination::zat;
+    use crate::pools::{
+        crossing::SaplingToIronwood,
+        sapling::{
+            Sapling, SaplingNote,
+            testing::{TARGET as SAPLING_TARGET, arb_account_and_notes, network as nu8_network},
+        },
+        sealed::PoolOps,
+        sized_sapling::SizedSaplingCrossing,
+    };
     use crate::preparation::PREP_TX_ACTIONS;
+    use crate::scheduling::{BlockSpacing, expiry_height};
     use crate::testing::{assert_preparation_laws, preparation_fee_per_tx};
 
     /// The ZIP-317 fee of a padded [`PREP_TX_ACTIONS`]-action preparation transaction (each action
@@ -259,10 +270,17 @@ mod tests {
     /// The canonical rolling-window expiry for a transaction scheduled at the build height, as the
     /// engine embeds it.
     fn test_expiry() -> u32 {
-        u32::from(crate::scheduling::expiry_height(
-            &crate::scheduling::BlockSpacing::UNIFORM,
-            TargetHeight::from(TARGET_HEIGHT),
-        ))
+        let target_height = TargetHeight::from(TARGET_HEIGHT);
+        let expiry = expiry_height(&BlockSpacing::UNIFORM, target_height);
+        u32::from(expiry)
+    }
+
+    /// `total` in `parts` parts of equal value, except that the first also holds the remainder.
+    fn split_evenly(total: u64, parts: usize) -> Vec<u64> {
+        let count = parts as u64;
+        let mut values = vec![total / count; parts];
+        values[0] += total % count;
+        values
     }
 
     /// The number of Orchard actions in the built transaction.
@@ -290,9 +308,7 @@ mod tests {
             // The spends must fund the outputs plus the padded fee; split that total across the spend
             // notes (the remainder on the first), so the transaction balances exactly.
             let total_in = out_zats.iter().sum::<u64>() + prep_fee();
-            let base = total_in / n_spend as u64;
-            let mut spend_values = vec![base; n_spend];
-            spend_values[0] += total_in % n_spend as u64;
+            let spend_values = split_evenly(total_in, n_spend);
 
             let fvk = account(account_seed);
             let (spends, _anchor) = shared_anchor_witnesses(&fvk, &spend_values, note_seed);
@@ -474,5 +490,160 @@ mod tests {
             ChaCha8Rng::seed_from_u64(0),
         );
         assert!(matches!(over_budget, Err(BuildError::Balance(_))));
+    }
+
+    /// Builds a preparation transaction of the crossing `C` that spends `notes` and creates
+    /// `output_count` notes of about the same value.
+    fn build_sapling<C>(
+        account_key: &ExtendedSpendingKey,
+        notes: &[SaplingNote],
+        output_count: usize,
+        seed: u64,
+    ) -> Result<(pczt::Pczt, Vec<PlacedOutput<C>>), BuildError>
+    where
+        C: Preparable<Source = Sapling>,
+    {
+        let params = nu8_network();
+        let target_height = TargetHeight::from(SAPLING_TARGET);
+        let expiry = expiry_height(&BlockSpacing::UNIFORM, target_height);
+        let key = Sapling::derive_viewing_key(INTERNAL, account_key);
+        let fee = C::PREPARATION_SHAPE
+            .zip317_fee(&params, SAPLING_TARGET)
+            .expect("the fee computes");
+        let total: u64 = notes.iter().map(|note| note.note().value().inner()).sum();
+        let output_total = total - u64::from(fee);
+        let outputs: Vec<PrepOutput> = split_evenly(output_total, output_count)
+            .into_iter()
+            .map(|value| PrepOutput::Funding(zat(value)))
+            .collect();
+        let spends = notes.to_vec();
+        let derivation = account_derivation(seed);
+        let rng = ChaCha8Rng::seed_from_u64(seed);
+        build_prep_tx_for::<C, _, _>(
+            &params,
+            target_height,
+            expiry,
+            &key,
+            spends,
+            &outputs,
+            Some(&derivation),
+            rng,
+        )
+    }
+
+    /// An account, notes that one preparation transaction of the crossing `C` can spend, and a
+    /// number of notes that it can create: any pair that fits the shape, and not only those within
+    /// [`Preparable::PREPARATION_LIMIT`].
+    fn arb_sapling_preparation<C>()
+    -> impl Strategy<Value = ((ExtendedSpendingKey, Vec<SaplingNote>), usize)>
+    where
+        C: Preparable,
+    {
+        let max_spends = C::PREPARATION_SHAPE.sapling_spends() as usize;
+        let max_outputs = C::PREPARATION_SHAPE.sapling_outputs() as usize;
+        (arb_account_and_notes(1..=max_spends), 1..=max_outputs)
+    }
+
+    /// Checks that a preparation transaction of the crossing `C` shows only the shape of `C`, that
+    /// it creates the planned notes for the account, and that the account can sign all of it.
+    fn check_sapling_preparation<C>(
+        account_key: &ExtendedSpendingKey,
+        notes: &[SaplingNote],
+        output_count: usize,
+        seed: u64,
+    ) where
+        C: Preparable<Source = Sapling>,
+    {
+        let params = nu8_network();
+        let internal_address = account_key
+            .to_diversifiable_full_viewing_key()
+            .change_address()
+            .1;
+
+        let (pczt, placed) = build_sapling::<C>(account_key, notes, output_count, seed)
+            .expect("a transaction that fits the shape builds");
+
+        assert_preparation_laws::<C, _>(&params, SAPLING_TARGET, &pczt);
+        assert!(pczt.sapling().anchor().is_none());
+        assert_eq!(assert_every_spend_is_identifiable(&pczt), notes.len());
+
+        let mut positions: Vec<u32> = placed.iter().map(|(index, _, _)| *index).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        assert_eq!(positions.len(), output_count);
+        for (index, output, note) in &placed {
+            let built = &pczt.sapling().outputs()[*index as usize];
+            assert_eq!(*built.value(), Some(u64::from(output.value())));
+            assert_eq!(note.note().value().inner(), u64::from(output.value()));
+            assert_eq!(note.note().recipient(), internal_address);
+            assert_eq!(note.position(), None);
+        }
+
+        let rng = ChaCha8Rng::seed_from_u64(seed);
+        let signed = Sapling::sign(INTERNAL, rng, pczt, params.network_type(), account_key)
+            .expect("the account signs");
+        let is_signed = |spend: &pczt::sapling::Spend| spend.spend_auth_sig().is_some();
+        assert!(signed.sapling().spends().iter().all(is_signed));
+        assert_eq!(
+            Sapling::bundle_shape(INTERNAL, &signed),
+            C::PREPARATION_SHAPE
+        );
+    }
+
+    /// A Sapling preparation smaller than the one that [`SaplingToIronwood`] uses.
+    type SmallSapling = SizedSaplingCrossing<7, 7>;
+
+    /// A Sapling preparation with more spends than outputs, at the smallest limit that the planner
+    /// supports.
+    type UnevenSapling = SizedSaplingCrossing<5, 3>;
+
+    /// One more spend than a preparation transaction of [`UnevenSapling`] holds.
+    const TOO_MANY_SPENDS: usize = UnevenSapling::PREPARATION_SHAPE.sapling_spends() as usize + 1;
+
+    /// One more output than a preparation transaction of [`UnevenSapling`] holds.
+    const TOO_MANY_OUTPUTS: usize = UnevenSapling::PREPARATION_SHAPE.sapling_outputs() as usize + 1;
+
+    proptest! {
+        /// Whatever a Sapling preparation spends and creates, it has the shape of the crossing.
+        #[test]
+        fn sapling_preparations_have_one_shape(
+            ((account, notes), outputs) in arb_sapling_preparation::<SaplingToIronwood>(),
+            seed in any::<u64>(),
+        ) {
+            check_sapling_preparation::<SaplingToIronwood>(&account, &notes, outputs, seed);
+        }
+
+        /// As [`sapling_preparations_have_one_shape`], for a smaller shape.
+        #[test]
+        fn small_sapling_preparations_have_one_shape(
+            ((account, notes), outputs) in arb_sapling_preparation::<SmallSapling>(),
+            seed in any::<u64>(),
+        ) {
+            check_sapling_preparation::<SmallSapling>(&account, &notes, outputs, seed);
+        }
+
+        /// As [`sapling_preparations_have_one_shape`], for a shape with more spends than outputs.
+        #[test]
+        fn uneven_sapling_preparations_have_one_shape(
+            ((account, notes), outputs) in arb_sapling_preparation::<UnevenSapling>(),
+            seed in any::<u64>(),
+        ) {
+            check_sapling_preparation::<UnevenSapling>(&account, &notes, outputs, seed);
+        }
+
+        /// One spend or one output more than the shape holds is refused, and never built in a
+        /// larger transaction.
+        #[test]
+        fn a_sapling_preparation_never_exceeds_its_shape(
+            (account, notes) in arb_account_and_notes(TOO_MANY_SPENDS..=TOO_MANY_SPENDS),
+            seed in any::<u64>(),
+        ) {
+            let extra_spend = build_sapling::<UnevenSapling>(&account, &notes, 1, seed);
+            let extra_output =
+                build_sapling::<UnevenSapling>(&account, &notes[..1], TOO_MANY_OUTPUTS, seed);
+
+            prop_assert!(matches!(extra_spend, Err(BuildError::Balance(_))));
+            prop_assert!(matches!(extra_output, Err(BuildError::Balance(_))));
+        }
     }
 }

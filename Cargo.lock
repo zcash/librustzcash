@@ -7748,6 +7748,7 @@ dependencies = [
  "pczt",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
+ "sapling-crypto",
  "zcash_address",
  "zcash_keys",
  "zcash_pool_migration",

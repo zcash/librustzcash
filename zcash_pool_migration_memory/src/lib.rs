@@ -37,7 +37,7 @@
 use core::cell::Cell;
 use std::collections::BTreeMap;
 
-use incrementalmerkletree::{Hashable, Level};
+use incrementalmerkletree::{Hashable, Level, Position};
 use orchard::keys::{FullViewingKey, Scope, SpendingKey};
 use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
 use orchard::tree::{MerkleHashOrchard, MerklePath};
@@ -45,8 +45,9 @@ use orchard::value::NoteValue;
 use orchard::{Anchor, NOTE_COMMITMENT_TREE_DEPTH};
 use rand_chacha::ChaCha8Rng;
 use rand_core::{Rng, SeedableRng};
+use sapling::{Rseed, value::NoteValue as SaplingNoteValue};
 use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem};
-use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, ZIP212_GRACE_PERIOD};
 use zcash_protocol::local_consensus::{LocalNetwork, testing::one_upgrade_per_height};
@@ -60,12 +61,13 @@ use zcash_pool_migration::engine::{
 };
 use zcash_pool_migration::pools::Spendable;
 use zcash_pool_migration::pools::crossing::{
-    Crossing, OrchardToIronwood, SourceNote, SourceSpendingKey,
+    Crossing, OrchardToIronwood, SaplingToIronwood, SourceNote, SourceSpendingKey,
 };
 use zcash_pool_migration::pools::orchard_family::Orchard;
+use zcash_pool_migration::pools::sapling::{Sapling, SaplingNote};
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_pool_migration::scheduling::SchedulingParams;
-use zcash_pool_migration::testing::minted_orchard_note;
+use zcash_pool_migration::testing::{minted_orchard_note, minted_sapling_note};
 
 /// A post-NU6.3 height (past the regtest NU6.3 activation) at which the migration transactions are
 /// built and their fees computed.
@@ -474,6 +476,32 @@ impl MockPool for Orchard {
     }
 }
 
+/// The leaves of the modelled Sapling note commitment tree that each transaction of a migration
+/// has for its outputs. The notes that the wallet starts with come first, in as many leaves.
+const LEAVES_PER_TRANSACTION: u64 = 1 << 16;
+
+impl MockPool for Sapling {
+    fn value_of(note: &SaplingNote) -> Zatoshis {
+        let value = note.note().value().inner();
+        Zatoshis::from_u64(value).expect("test note values are valid")
+    }
+
+    /// Every output of the migration gets a leaf of its own, since a nullifier depends on it.
+    fn minted_note<C>(state: &MigrationState<C>, txid: TxId, position: u32) -> Option<SaplingNote>
+    where
+        C: Crossing,
+    {
+        let note = minted_sapling_note(state, txid, position)?;
+        let row = state
+            .transactions()
+            .iter()
+            .position(|tx| tx.txid() == Some(txid))?;
+        let leaf = (row as u64 + 1) * LEAVES_PER_TRANSACTION + u64::from(position);
+        let position = Position::from(leaf);
+        Some(SaplingNote::mined(note, position))
+    }
+}
+
 /// A wallet mock holding the account's key and its spendable notes' PLAINTEXTS, nothing more: with
 /// anchors and witnesses deferred to proving time (ZIP 374), building and signing an entire
 /// migration needs no tree access at all. It stores the migration in memory, and migrates along the
@@ -543,6 +571,45 @@ impl CommitMock {
             ufvk: orchard_ufvk(&fvk),
             sk,
             account_derivation: Some(account_derivation(seed)),
+            stored: None,
+            satisfiability: BTreeMap::new(),
+            satisfiability_queries: Cell::new(0),
+            mined: BTreeMap::new(),
+            sched_params: SchedulingParams::ZIP_318,
+        }
+    }
+}
+
+impl CommitMock<SaplingToIronwood> {
+    /// A mock wallet holding single Sapling notes of the given values, derived from `seed`, on
+    /// [`nu8_regtest_network`].
+    pub fn new_sapling(seed: u64, values: &[u64]) -> Self {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let network = nu8_regtest_network();
+        let account_seed = draw_bytes(&mut rng);
+        let usk = UnifiedSpendingKey::from_seed(&network, &account_seed, zip32::AccountId::ZERO)
+            .expect("the seed yields a valid key");
+        let sk = usk.sapling().expect("the key has a Sapling part").clone();
+        let (_, address) = sk.default_address();
+        let wallet_notes = values
+            .iter()
+            .zip(0u64..)
+            .map(|(&value, leaf)| {
+                let randomness = draw_bytes(&mut rng);
+                let rseed = Rseed::AfterZip212(randomness);
+                let value = SaplingNoteValue::from_raw(value);
+                let note = sapling::Note::from_parts(address, value, rseed);
+                let position = Position::from(leaf);
+                SaplingNote::mined(note, position)
+            })
+            .collect();
+        let ufvk = usk.to_unified_full_viewing_key();
+        let derivation = account_derivation(seed);
+        CommitMock {
+            wallet_notes,
+            ufvk,
+            sk,
+            account_derivation: Some(derivation),
             stored: None,
             satisfiability: BTreeMap::new(),
             satisfiability_queries: Cell::new(0),

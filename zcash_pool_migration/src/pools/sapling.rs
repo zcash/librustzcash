@@ -318,6 +318,8 @@ impl SpendableOps for Sapling {
 
 #[cfg(test)]
 pub(crate) mod testing {
+    use core::ops::RangeInclusive;
+
     use ::sapling::zip32::testing::arb_extended_spending_key;
     use proptest::prelude::*;
     use zcash_pool_migration_memory::NU8_HEIGHT;
@@ -354,6 +356,16 @@ pub(crate) mod testing {
                 }
                 SaplingNote::mined(note, Position::from(u64::from(position)))
             })
+    }
+
+    /// An account and `counts` of its notes.
+    pub(crate) fn arb_account_and_notes(
+        counts: RangeInclusive<usize>,
+    ) -> impl Strategy<Value = (ExtendedSpendingKey, Vec<SaplingNote>)> {
+        arb_extended_spending_key().prop_flat_map(move |account| {
+            let notes = prop::collection::vec(arb_note(account.clone()), counts.clone());
+            (Just(account), notes)
+        })
     }
 
     /// An account and one of its notes.

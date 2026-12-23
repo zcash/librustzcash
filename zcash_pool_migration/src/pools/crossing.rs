@@ -19,6 +19,7 @@ use {
         sapling::Sapling,
         sealed::Internal,
     },
+    ::sapling::builder::Padding as SaplingPadding,
     zcash_primitives::transaction::{
         builder::{BundlePadding, DeferredPcztBuilder, Error as BuilderError},
         fees::zip317::FeeError as Zip317FeeError,
@@ -187,12 +188,29 @@ const SAPLING_TRANSFER_SPENDS: u32 = 1;
 /// so a transfer looks the same whether or not it returns change.
 const SAPLING_TRANSFER_OUTPUTS: u32 = 2;
 
-/// The Sapling -> Ironwood crossing, in which each transfer spends one existing note.
+// TODO: Take these two from `zcash_protocol::zip318` once a ZIP specifies them
+// (https://github.com/zcash/zips/issues/1523).
+/// The spends of a Sapling -> Ironwood preparation transaction, padding included.
+const SAPLING_PREPARATION_SPENDS: u32 = 15;
+
+/// The outputs of a Sapling -> Ironwood preparation transaction, padding included.
+const SAPLING_PREPARATION_OUTPUTS: u32 = 15;
+
+/// The Sapling -> Ironwood crossing. As for [`OrchardToIronwood`], its preparation transactions
+/// stay in the source pool, and each of its transfers moves one [ZIP 318] denomination.
 ///
-/// It is not [`Preparable`]: a transfer moves the whole value of its note, less the fee, so its
-/// amount is not a [ZIP 318] denomination.
+/// The nullifier of a Sapling note depends on the position of the note in the note commitment tree
+/// ([`BindingTime::InputsMined`]). Only the transactions that spend notes the wallet already holds
+/// are therefore signed when the migration is committed. Each later preparation layer, and then
+/// the transfers, are built once the notes that they spend are mined, and need the spending key
+/// again.
+///
+/// No ZIP specifies the shape of a Sapling preparation transaction yet, so
+/// [`Preparable::PREPARATION_SHAPE`] can change. A plan that was made for another shape must be
+/// made again.
 ///
 /// [ZIP 318]: https://zips.z.cash/zip-0318
+/// [`BindingTime::InputsMined`]: super::binding::BindingTime::InputsMined
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SaplingToIronwood;
 
@@ -239,6 +257,54 @@ impl CrossingOps for SaplingToIronwood {
             IRONWOOD_TRANSFER_PADDING,
         )
     }
+}
+
+impl Preparable for SaplingToIronwood {
+    const PREPARATION_SHAPE: BundleShape =
+        BundleShape::sapling(SAPLING_PREPARATION_SPENDS, SAPLING_PREPARATION_OUTPUTS);
+
+    const PREPARATION_LIMIT: PreparationLimit =
+        const_limit(PreparationLimit::of_spends_and_outputs(
+            SAPLING_PREPARATION_SPENDS,
+            SAPLING_PREPARATION_OUTPUTS,
+        ));
+}
+
+impl PreparableOps for SaplingToIronwood {
+    #[cfg(feature = "orchard")]
+    fn preparation_builder<P>(
+        _: Internal,
+        params: P,
+        target_height: BlockHeight,
+    ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+    where
+        P: Parameters,
+    {
+        sapling_preparation_builder(params, target_height, Self::PREPARATION_SHAPE)
+    }
+}
+
+/// An empty builder whose Sapling bundle is padded with dummies to the spends and outputs of
+/// `shape`. A send-to-self adds nothing to the Ironwood pool, so no Ironwood bundle is emitted.
+#[cfg(feature = "orchard")]
+pub(super) fn sapling_preparation_builder<P>(
+    params: P,
+    target_height: BlockHeight,
+    shape: BundleShape,
+) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
+where
+    P: Parameters,
+{
+    let spends = shape.sapling_spends() as usize;
+    let outputs = shape.sapling_outputs() as usize;
+    let padding = SaplingPadding::new(spends, outputs);
+    let builder = DeferredPcztBuilder::new(
+        params,
+        target_height,
+        BundlePadding::DEFAULT,
+        BundlePadding::DEFAULT,
+    )?;
+    Ok(builder.with_sapling_padding(padding))
 }
 
 /// The Orchard -> Ironwood preparation transaction's Orchard bundle padding: exactly the
@@ -294,6 +360,15 @@ mod tests {
         assert_eq!(
             OrchardToIronwood::PREPARATION_LIMIT.notes(),
             PREP_TX_ACTIONS
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn sapling_to_ironwood_limit_matches_its_shape() {
+        assert_limit_matches_shape::<Sapling>(
+            SaplingToIronwood::PREPARATION_LIMIT,
+            SaplingToIronwood::PREPARATION_SHAPE,
         );
     }
 

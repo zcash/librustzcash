@@ -22,6 +22,7 @@ zcash_pool_migration = { path = "../zcash_pool_migration", optional = true }
 
 orchard = { workspace = true, optional = true }
 pczt = { workspace = true, optional = true }
+sapling = { workspace = true, optional = true }
 # Constructs the `AccountDerivation` the crypto mock reports.
 zip32 = { workspace = true, optional = true }
 # Construct the unified full viewing key the crypto mock reports, from its Orchard key alone.
@@ -48,6 +49,7 @@ orchard = [
     "dep:pczt",
     "dep:rand_chacha",
     "dep:rand_core",
+    "dep:sapling",
     "dep:zcash_address",
     "dep:zcash_keys",
     "dep:zcash_pool_migration",

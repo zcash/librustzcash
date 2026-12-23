@@ -14,6 +14,8 @@ pub mod orchard_family;
 #[cfg(feature = "orchard")]
 pub mod sapling;
 pub mod shape;
+#[cfg(all(test, feature = "orchard"))]
+pub(crate) mod sized_sapling;
 
 #[cfg(feature = "orchard")]
 use binding::BindingTime;
