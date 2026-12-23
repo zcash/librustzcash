@@ -695,6 +695,17 @@ mod tests {
     }
 
     #[test]
+    fn generated_notes_are_spent_by_their_nullifiers_sapling() {
+        testing::pool::generated_notes_are_spent_by_their_nullifiers::<SaplingPoolTester>()
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn generated_notes_are_spent_by_their_nullifiers_orchard() {
+        testing::pool::generated_notes_are_spent_by_their_nullifiers::<OrchardPoolTester>()
+    }
+
+    #[test]
     fn reorg_below_scanned_height_is_a_continuity_error_sapling() {
         testing::pool::reorg_below_scanned_height_is_a_continuity_error::<SaplingPoolTester>()
     }

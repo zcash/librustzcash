@@ -2579,10 +2579,12 @@ impl TestFvk for DiversifiableFullViewingKey {
         initial_sapling_tree_size: u32,
         rng: &mut R,
     ) -> Self::Nullifier {
-        let recipient = match recipient_address_type {
-            AddressType::DefaultExternal => self.default_address().1,
-            AddressType::DiversifiedExternal(idx) => self.find_address(idx).unwrap().1,
-            AddressType::Internal => self.change_address().1,
+        let (recipient, scope) = match recipient_address_type {
+            AddressType::DefaultExternal => (self.default_address().1, zip32::Scope::External),
+            AddressType::DiversifiedExternal(idx) => {
+                (self.find_address(idx).unwrap().1, zip32::Scope::External)
+            }
+            AddressType::Internal => (self.change_address().1, zip32::Scope::Internal),
         };
 
         let position = initial_sapling_tree_size + ctx.outputs.len() as u32;
@@ -2591,7 +2593,8 @@ impl TestFvk for DiversifiableFullViewingKey {
             compact_sapling_output(params, height, recipient, value, sender_ovk.copied(), rng);
         ctx.outputs.push(cout);
 
-        note.nf(self.fvk().vk.nk(), u64::from(position))
+        let nk = self.to_nk(scope);
+        note.nf(&nk, u64::from(position))
     }
 
     #[allow(clippy::too_many_arguments)]

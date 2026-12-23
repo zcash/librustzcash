@@ -35,7 +35,7 @@ use zcash_protocol::{
         BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA, default_tx_expiry_delta,
     },
 };
-use zip32::Scope;
+use zip32::{DiversifierIndex, Scope};
 use zip321::{Payment, TransactionRequest};
 
 use crate::{
@@ -16200,6 +16200,44 @@ pub fn canonical_crossing_fee_follows_marginal_fee_at_target_height<Dsf: DataSto
     let reduced_proposal = propose(&mut st);
     assert!(BlockHeight::from(reduced_proposal.min_target_height()) >= reduction_height);
     assert_canonical_built!(reduced_proposal, reduced_fee);
+}
+
+/// The nullifier that [`TestState::generate_next_block`] returns is the one of the note it
+/// generates, whichever address of the account receives the note: once a block reveals that
+/// nullifier, the wallet no longer holds the note.
+pub fn generated_notes_are_spent_by_their_nullifiers<T, Dsf>(ds_factory: Dsf, cache: impl TestCache)
+where
+    T: ShieldedPoolTester,
+    Dsf: DataStoreFactory,
+{
+    /// The value of each generated note.
+    const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN);
+
+    let mut st = TestDsl::with_sapling_birthday_account(ds_factory, cache).build::<T>();
+    let account = st.test_account().expect("the test account exists").id();
+    let fvk = T::test_account_fvk(&st);
+    let outsider = T::fvk_default_address(&T::sk_to_fvk(&T::sk(&[0xf5; 32])));
+    let address_types = [
+        AddressType::DefaultExternal,
+        AddressType::DiversifiedExternal(DiversifierIndex::from(1u32)),
+        AddressType::Internal,
+    ];
+
+    for address_type in address_types {
+        let (received_height, _, nullifier) =
+            st.generate_next_block(&fvk, address_type, NOTE_VALUE);
+        st.scan_cached_blocks(received_height, 1);
+        let received = st.get_total_balance(account);
+
+        let note = (nullifier, NOTE_VALUE);
+        let (spent_height, _) =
+            st.generate_next_block_spending(&fvk, note, outsider.clone(), NOTE_VALUE);
+        st.scan_cached_blocks(spent_height, 1);
+        let remaining = st.get_total_balance(account);
+
+        assert_eq!(received, NOTE_VALUE, "{address_type:?}");
+        assert_eq!(remaining, Zatoshis::ZERO, "{address_type:?}");
+    }
 }
 
 /// A block downloaded for a height the wallet has already scanned, carrying a different hash,
