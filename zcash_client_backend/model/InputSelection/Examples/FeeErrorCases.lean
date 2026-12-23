@@ -1,0 +1,150 @@
+import InputSelection.RequestComplete
+import InputSelection.Examples.Fixtures
+import InputSelection.Examples.RequestFixtures
+
+/-!
+# Examples for the error of the fee rule in the function for a request
+
+The examples use the fixed contexts `errorSearch` and `stepSearch`, the attempts `payIronwood`,
+`generalSapling` and `generalSaplingBoth`, and the note lists `maxSaplingLists` of the module
+`Fixtures`, and the note lists `twoClassLists` and the attempts `payIronwoodBoth` and
+`generalSaplingIronwood` of the module `RequestFixtures`. The note lists of an attempt with both
+lock classes use `List.merge`, which does not reduce under `decide`, and the module runs those
+searches with `#guard`.
+
+The examples of the module: a search that ends with an error of the fee rule in an attempt before
+one that would have had a result; the same lists with the lock classes exchanged, for which no call
+of the searched attempts returns the error of the fee rule while a call of a later attempt does;
+and an attempt with one source value pool whose search has a result, while a search for a least
+count of the same attempt, which the wallet never runs, would end with the error of the fee rule.
+
+The root module `InputSelection` and the model modules import no example module. `lake build` checks
+every example module.
+-/
+
+namespace InputSelection.Examples.FeeErrorCases
+
+open InputSelection
+open InputSelection.Examples.Fixtures
+  (ironwoodOne orchardOne zat note notesOf ironwoodAttempt noteCountsOf payIronwood generalSapling
+    generalSaplingBoth errorSearch stepSearch maxSaplingLists)
+open InputSelection.Examples.RequestFixtures
+  (twoClassLists payIronwoodBoth generalSaplingIronwood)
+
+/-! ## An error before an attempt with a result -/
+
+/-- The fixed context `errorSearch` has the guarantees, by `decide`. -/
+theorem errorSearch_guarantees : errorSearch.Guarantees where
+  rules := fun k => by cases k <;> decide
+  oneOutput := fun k => by cases k <;> decide
+  paymentPoolChange := by decide
+  paymentPoolFallback := by decide
+
+/-- One unlocked Sapling note of 2, and one admitted-locked Ironwood note of `MAX_MONEY - 3`. -/
+def errorLists : SearchLists :=
+  twoClassLists (notesOf [note 2 0] [] []) (notesOf [] [] [note (MAX_MONEY - 3) 0])
+
+/-- An error before an attempt with a result. The first group has the attempt in Sapling alone, and
+the second group has the attempt in Ironwood. In the attempt in Sapling, with change in Orchard, the
+transaction has 6 logical actions in the shielded bundles, and the mode fee `MAX_MONEY + 1` is
+absent: the search ends with the error of the fee rule, and the wallet searches no attempt after
+it. The attempt in Ironwood with both lock classes is an attempt of the list. The locked note alone
+is sufficient and within the limits there, with one change output in Ironwood, a lower-bound mode:
+its surplus 0 meets the change threshold 0 of `allowDustChange`. So the hypotheses of completeness
+hold, and the function returns an error. The condition on the fee rule cannot be dropped from
+completeness without an error. -/
+example :
+    errorSearch.attempts errorLists =
+        [generalSapling, payIronwoodBoth,
+          { generalSapling with locks := { preferred := .unlocked, both := true } },
+          { generalSaplingIronwood with locks := { preferred := .unlocked, both := true } }] ∧
+      (errorSearch.runRequest errorLists).map SearchRun.outcome = .ok (.error .feeUnavailable) ∧
+      errorSearch.searched errorLists = [generalSapling] ∧
+      Sufficient (errorSearch.attemptContext payIronwoodBoth)
+        (Candidate.ofNotes (notesOf [] [] [note (MAX_MONEY - 3) 0])) ironwoodOne ∧
+      errorSearch.PassesLimitTest payIronwoodBoth
+        (Candidate.ofNotes (notesOf [] [] [note (MAX_MONEY - 3) 0])) ironwoodOne ∧
+      errorSearch.LowerBoundModeFor payIronwoodBoth ironwoodOne ∧
+      ¬ errorSearch.FeeAtCaps errorLists := by
+  decide
+
+/- The note lists of an attempt with both lock classes use `List.merge`, which does not reduce
+under `decide`. `#guard` runs the search within the attempt in Ironwood with both lock classes,
+which comes after the error in the list: with 2 logical actions in the shielded bundles, the locked
+note pays the mode fee `MAX_MONEY - 3` with the change 0. -/
+#guard errorSearch.attemptOutcome errorLists payIronwoodBoth ==
+  .result (notesOf [] [] [note (MAX_MONEY - 3) 0]) ironwoodOne
+    { changeValues := [zat 0], feePaid := zat (MAX_MONEY - 3) }
+
+/-- One unlocked Ironwood note of `MAX_MONEY - 3`, and one admitted-locked Sapling note of 2: the
+lock classes of `errorLists` exchanged. -/
+def swappedErrorLists : SearchLists :=
+  twoClassLists (notesOf [] [] [note (MAX_MONEY - 3) 0]) (notesOf [note 2 0] [] [])
+
+/-- With the lock classes exchanged, the first attempt is the attempt in Ironwood with the unlocked
+lock class alone, and its candidate of the unlocked note passes with the change 0. The wallet
+searches that attempt alone. The attempt in Sapling with both lock classes is later in the list. -/
+example :
+    errorSearch.attempts swappedErrorLists =
+        [payIronwood, ironwoodAttempt, payIronwoodBoth, generalSaplingBoth,
+          { generalSaplingIronwood with locks := { preferred := .unlocked, both := true } }] ∧
+      (errorSearch.runRequest swappedErrorLists).map SearchRun.outcome =
+        .ok (.result payIronwood (notesOf [] [] [note (MAX_MONEY - 3) 0]) ironwoodOne
+          { changeValues := [zat 0], feePaid := zat (MAX_MONEY - 3) }) ∧
+      errorSearch.searched swappedErrorLists = [payIronwood] := by
+  decide
+
+/-- The hypothesis over the attempts that the wallet searches holds for `swappedErrorLists`: the
+search within the attempt in Ironwood has a result, so by the converse
+`SearchContext.FeeErrorCall.attemptSearch_outcome`, no call of it returns the error of the fee
+rule. -/
+theorem swapped_searched_not_feeErrorCall :
+    ∀ a ∈ errorSearch.searched swappedErrorLists,
+      ¬ errorSearch.FeeErrorCall swappedErrorLists a := by
+  have hs : errorSearch.searched swappedErrorLists = [payIronwood] := by decide
+  have hres : errorSearch.attemptOutcome swappedErrorLists payIronwood =
+      .result (notesOf [] [] [note (MAX_MONEY - 3) 0]) ironwoodOne
+        { changeValues := [zat 0], feePaid := zat (MAX_MONEY - 3) } := by
+    decide
+  intro a ha h
+  rw [hs, List.mem_singleton] at ha
+  rw [ha] at h
+  exact absurd (hres.symm.trans (h.attemptSearch_outcome none)) (fun h' => nomatch h')
+
+/-- The hypothesis over every attempt of the list fails for `swappedErrorLists`. In the attempt in
+Sapling with both lock classes, which the wallet does not search, the wallet would evaluate the
+locked note, and the call of the balance function with change in Orchard returns the error of the
+fee rule. -/
+example :
+    generalSaplingBoth ∈ errorSearch.attempts swappedErrorLists ∧
+      errorSearch.FeeErrorCall swappedErrorLists generalSaplingBoth :=
+  ⟨by decide, .evaluation (notes := notesOf [note 2 0] [] []) (m := orchardOne) (by decide)
+    (by decide) (by decide) (by decide) (by decide)⟩
+
+/-- A step of a search for a least count belongs to an attempt with two or more source value pools.
+In the attempt in Sapling alone, the candidate of the note passes with change in Ironwood: the mode
+fee is `MAX_MONEY - 1`, and the change is 1. So no call of the search returns the error of the fee
+rule, by the converse `SearchContext.FeeErrorCall.attemptSearch_outcome`. -/
+theorem maxSapling_not_feeErrorCall :
+    ¬ stepSearch.FeeErrorCall maxSaplingLists generalSapling := fun h => by
+  have hres : stepSearch.attemptOutcome maxSaplingLists generalSapling =
+      .result (notesOf [note MAX_MONEY 0] [] []) ironwoodOne
+        { changeValues := [zat 1], feePaid := zat (MAX_MONEY - 1) } := by
+    decide
+  exact absurd (hres.symm.trans (h.attemptSearch_outcome none)) (fun h' => nomatch h')
+
+/-- The family of the choice of no earlier note is a pair of the attempt in Sapling alone, and the
+searches for its least counts end with the error of the fee rule: the search for change in Orchard,
+with 6 logical actions in the shielded bundles, has an absent mode fee at the count 1. The wallet
+runs no such search in an attempt with one source value pool, which has no earlier value pool. A
+call of such a search is a call that returns the error of the fee rule only in an attempt with an
+earlier value pool. -/
+example :
+    generalSapling.earlierPools = [] ∧
+      (noteCountsOf 0 0 0, FamilyOrder.byValue) ∈
+        stepSearch.familyPairs maxSaplingLists generalSapling .sapling ∧
+      stepSearch.familyLeastCounts maxSaplingLists generalSapling (noteCountsOf 0 0 0) .sapling
+        .byValue = .error .feeUnavailable := by
+  decide
+
+end InputSelection.Examples.FeeErrorCases
