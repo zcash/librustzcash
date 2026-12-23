@@ -33,9 +33,14 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "orchard")]
 use {
-    crate::pools::{
-        crossing::Preparable,
-        sealed::{INTERNAL, PoolOps},
+    crate::{
+        pools::{
+            Spendable,
+            crossing::Preparable,
+            sealed::{INTERNAL, PoolOps},
+            shape::BundleShape,
+        },
+        preparation::PreparationLimit,
     },
     zcash_protocol::{
         consensus::{BlockHeight, Parameters},
@@ -553,6 +558,28 @@ pub fn assert_transfer_laws<C, P>(
         -ZatBalance::from(crossing_value),
         "a transfer moves exactly the crossing value into the destination pool"
     );
+}
+
+/// Asserts that `limit` is the largest one within which any numbers of spends and outputs of the
+/// pool `S` fit `shape`, as [`Preparable::PREPARATION_LIMIT`] must be for
+/// [`Preparable::PREPARATION_SHAPE`]: every plan can then be built, and no room is wasted.
+#[cfg(feature = "orchard")]
+pub fn assert_limit_matches_shape<S>(limit: PreparationLimit, shape: BundleShape)
+where
+    S: Spendable,
+{
+    let all_fit = |notes: usize| {
+        (1..notes).all(|spends| {
+            let outputs = notes - spends;
+            S::occupied_shape(INTERNAL, spends, outputs).fits_within(&shape)
+        })
+    };
+    assert!(
+        (2..=limit.notes()).all(all_fit),
+        "any transaction within the limit fits the shape"
+    );
+    let too_many = limit.notes() + 1;
+    assert!(!all_fit(too_many), "a larger limit does not fit the shape");
 }
 
 /// Asserts the laws a preparation transaction of the crossing `C`, built for `target_height`,

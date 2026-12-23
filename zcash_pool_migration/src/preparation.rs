@@ -70,6 +70,61 @@ pub const FUNDING_OUTPUTS_PER_TX: usize = PREP_TX_ACTIONS - 2;
 /// (`16 - 1`).
 pub const CONSOLIDATION_INPUTS_PER_TX: usize = PREP_TX_ACTIONS - 1;
 
+/// The most notes that one preparation transaction spends and creates in total.
+///
+/// Every transaction spends and creates at least one note, so a limit of `n` allows between 1 spend
+/// with `n - 1` outputs and `n - 1` spends with 1 output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PreparationLimit(usize);
+
+impl PreparationLimit {
+    /// The smallest limit that the planner supports: below it, a transaction cannot both split a
+    /// note in two and keep the change, or merge three notes.
+    pub const MIN: usize = 4;
+
+    /// A limit of `notes` notes, or `None` if `notes` is less than [`Self::MIN`].
+    pub const fn new(notes: usize) -> Option<Self> {
+        if notes < Self::MIN {
+            None
+        } else {
+            Some(Self(notes))
+        }
+    }
+
+    /// The limit of a transaction whose bundle has `actions` actions, each of which holds one spend
+    /// or one output, or `None` if it is less than [`Self::MIN`].
+    pub const fn of_actions(actions: u32) -> Option<Self> {
+        Self::new(actions as usize)
+    }
+
+    /// The limit of a transaction whose bundle holds `spends` spends and, apart from them,
+    /// `outputs` outputs, or `None` if it is less than [`Self::MIN`].
+    ///
+    /// It is one more than the smaller count, so that every split of the limit into spends and
+    /// outputs fits the bundle.
+    pub const fn of_spends_and_outputs(spends: u32, outputs: u32) -> Option<Self> {
+        let smaller = if spends < outputs { spends } else { outputs };
+        let notes = (smaller as usize).saturating_add(1);
+        Self::new(notes)
+    }
+
+    /// The most notes one transaction spends and creates in total.
+    pub const fn notes(self) -> usize {
+        self.0
+    }
+
+    /// The most notes one transaction merges into one.
+    pub const fn max_merged_inputs(self) -> usize {
+        self.0 - 1
+    }
+
+    /// The most funding notes one transaction creates from one note, with an output left for the
+    /// change.
+    pub const fn max_funding_outputs(self) -> usize {
+        self.0 - 2
+    }
+}
+
 /// A note a preparation transaction spends: either one of the wallet's original spendable notes, or a
 /// note an earlier layer produced. Each variant carries the note's `value` (in zatoshi).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

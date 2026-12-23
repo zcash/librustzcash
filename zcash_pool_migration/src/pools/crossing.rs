@@ -9,7 +9,7 @@ use super::{
     sealed::{CrossingOps, PreparableOps, Sealed},
     shape::{BundleShape, const_count},
 };
-use crate::preparation::PREP_TX_ACTIONS;
+use crate::preparation::{PREP_TX_ACTIONS, PreparationLimit};
 
 #[cfg(feature = "orchard")]
 use {
@@ -57,6 +57,10 @@ pub trait Crossing: Sealed + CrossingOps + Clone + Debug + Eq {
 pub trait Preparable: Crossing + PreparableOps {
     /// The shape of a canonical preparation transaction, padding included.
     const PREPARATION_SHAPE: BundleShape;
+
+    /// The most notes a preparation transaction spends and creates in total: the largest limit
+    /// within which any numbers of spends and outputs fit [`Self::PREPARATION_SHAPE`].
+    const PREPARATION_LIMIT: PreparationLimit;
 }
 
 /// A crossing whose transactions an external signer, such as a hardware wallet, can sign.
@@ -120,6 +124,9 @@ impl Crossing for OrchardToIronwood {
 
 impl Preparable for OrchardToIronwood {
     const PREPARATION_SHAPE: BundleShape = BundleShape::orchard(const_count(PREP_TX_ACTIONS));
+
+    const PREPARATION_LIMIT: PreparationLimit =
+        const_limit(PreparationLimit::of_actions(const_count(PREP_TX_ACTIONS)));
 }
 
 impl ExternallySignable for OrchardToIronwood {}
@@ -161,6 +168,15 @@ impl PreparableOps for OrchardToIronwood {
             ORCHARD_PREPARATION_PADDING,
             BundlePadding::DEFAULT,
         )
+    }
+}
+
+/// Unwraps the limit of a crossing. Evaluated in const context only, where a shape too small to
+/// prepare with fails compilation.
+const fn const_limit(limit: Option<PreparationLimit>) -> PreparationLimit {
+    match limit {
+        Some(limit) => limit,
+        None => panic!("the preparation shape is too small for the planner"),
     }
 }
 
@@ -255,6 +271,52 @@ const IRONWOOD_TRANSFER_PADDING: BundlePadding = BundlePadding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "orchard")]
+    use {crate::testing::assert_limit_matches_shape, proptest::prelude::*};
+
+    /// The largest bundle, in spends, outputs or actions, whose limit the tests check.
+    #[cfg(feature = "orchard")]
+    const MAX_COUNT: u32 = 40;
+
+    #[cfg(feature = "orchard")]
+    #[test]
+    fn orchard_to_ironwood_limit_matches_its_shape() {
+        assert_limit_matches_shape::<Orchard>(
+            OrchardToIronwood::PREPARATION_LIMIT,
+            OrchardToIronwood::PREPARATION_SHAPE,
+        );
+        assert_eq!(
+            OrchardToIronwood::PREPARATION_LIMIT.notes(),
+            PREP_TX_ACTIONS
+        );
+    }
+
+    #[cfg(feature = "orchard")]
+    proptest! {
+        /// A shape of either pool has a limit that matches it, unless it is too small for the
+        /// planner.
+        #[test]
+        fn every_shape_has_a_matching_limit(spends in 0..MAX_COUNT, outputs in 0..MAX_COUNT) {
+            let orchard = PreparationLimit::of_actions(spends);
+            let sapling = PreparationLimit::of_spends_and_outputs(spends, outputs);
+
+            prop_assert_eq!(orchard.is_some(), spends as usize >= PreparationLimit::MIN);
+            prop_assert_eq!(
+                sapling.is_some(),
+                spends.min(outputs) as usize + 1 >= PreparationLimit::MIN
+            );
+            if let Some(limit) = orchard {
+                assert_limit_matches_shape::<Orchard>(limit, BundleShape::orchard(spends));
+            }
+            if let Some(limit) = sapling {
+                assert_limit_matches_shape::<Sapling>(
+                    limit,
+                    BundleShape::sapling(spends, outputs),
+                );
+            }
+        }
+    }
 
     #[test]
     fn orchard_to_ironwood_shapes_count_the_protocol_constants() {

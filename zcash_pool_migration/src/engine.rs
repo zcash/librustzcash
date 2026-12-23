@@ -7011,6 +7011,7 @@ mod signer_weight_tests {
         sealed::{CrossingOps, Internal, PreparableOps, Sealed},
         shape::BundleShape,
     };
+    use crate::preparation::PreparationLimit;
 
     /// The Orchard -> Ironwood crossing, with `PREPARATION` more Orchard actions in a preparation,
     /// and `TRANSFER` more Orchard actions and `SAPLING` Sapling spends in a transfer.
@@ -7042,6 +7043,8 @@ mod signer_weight_tests {
     impl<const P: u32, const T: u32, const S: u32> Preparable for Heavier<P, T, S> {
         const PREPARATION_SHAPE: BundleShape =
             OrchardToIronwood::PREPARATION_SHAPE.plus(BundleShape::orchard(P));
+
+        const PREPARATION_LIMIT: PreparationLimit = OrchardToIronwood::PREPARATION_LIMIT;
     }
 
     impl<const P: u32, const T: u32, const S: u32> ExternallySignable for Heavier<P, T, S> {}

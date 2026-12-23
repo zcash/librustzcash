@@ -27,7 +27,7 @@ use super::{
     sealed::{CrossingOps, Internal, PoolOps, PreparableOps, RealSpend, Sealed, SpendableOps},
     shape::BundleShape,
 };
-use crate::{build::BuildError, pczt_spends::RealSpendError};
+use crate::{build::BuildError, pczt_spends::RealSpendError, preparation::PreparationLimit};
 
 /// Orchard, except that its nullifiers are declared fixed only once the spent notes are mined.
 #[derive(Clone, Copy, Debug)]
@@ -162,6 +162,8 @@ impl Crossing for LateBoundCrossing {
 
 impl Preparable for LateBoundCrossing {
     const PREPARATION_SHAPE: BundleShape = OrchardToIronwood::PREPARATION_SHAPE;
+
+    const PREPARATION_LIMIT: PreparationLimit = OrchardToIronwood::PREPARATION_LIMIT;
 }
 
 impl ExternallySignable for LateBoundCrossing {}
