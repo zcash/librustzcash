@@ -22,8 +22,7 @@ The module holds the laws of the mode fee:
 
 It also holds the mode fee with the grace actions and the padding, the mode fee with the
 first spend of an empty bundle for every padding, the condition under which the mode fee under the
-ZIP 317 rule stays the same when the counts grow (`LayoutContext.modeFeeUnder_zip317_eq_iff`), and
-the mode fee under the fixed rule.
+ZIP 317 rule stays the same when the counts grow (`LayoutContext.modeFeeUnder_zip317_eq_iff`).
 
 The total logical actions of a transaction are its shielded logical actions plus its
 logical actions outside the shielded bundles (`TransactionLayout.totalLogicalActions`).
@@ -295,23 +294,6 @@ theorem modeFeeUnder_zip317_eq_iff {marginalFee : Nat} (hpos : 0 < marginalFee)
   FeeRule.fee_zip317_eq_iff hpos
     (TransactionLayout.totalLogicalActions_le (layout_numbersLe_of_counts_le hcounts lctx ctx m))
     graceActions
-
-/-! ## The fixed rule -/
-
-/-- Under a fixed rule, the mode fee is the fixed fee. Under the rule `fixed f`, the mode
-fee is `f` for every change mode and all spend counts. -/
-theorem modeFeeUnder_fixed (f : Nat) (lctx : LayoutContext) (ctx : RuleContext)
-    (m : ChangeMode) (counts : SpendCounts) :
-    lctx.modeFeeUnder (.fixed f) ctx m counts = f :=
-  rfl
-
-/-- Under a fixed rule, one more spend never changes the mode fee, also the first spend of
-an empty bundle. -/
-theorem modeFeeUnder_addOne_fixed (f : Nat) (lctx : LayoutContext) (ctx : RuleContext)
-    (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
-    lctx.modeFeeUnder (.fixed f) ctx m (counts.addOne x) =
-      lctx.modeFeeUnder (.fixed f) ctx m counts :=
-  rfl
 
 end LayoutContext
 

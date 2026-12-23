@@ -15,10 +15,8 @@ the search at an error of a search for a least count.
   `SearchContext.sources_allByValueNotes`), and their notes have the facts of a candidate of the
   attempt (`SearchContext.selection_of_sources_eq`).
 * So each candidate of the search is a selection of eligible notes of the attempt with a note in
-  each source value pool; its spend counts and input totals agree, and its input totals sum to at
-  most `MAX_MONEY` under the test of the range
-  (`SearchContext.selection_of_mem_severalSourceCandidates`,
-  `SearchContext.sumPools_le_of_mem_severalSourceCandidates`).
+  each source value pool, and its spend counts and input totals agree
+  (`SearchContext.selection_of_mem_severalSourceCandidates`).
 * Soundness: a result of the search within an attempt with several source value pools, and of the
   search within any attempt, is sound (`SearchContext.ResultSound`), and its notes hold a note in
   each source value pool of the attempt (`SearchContext.severalSourceSearch_result_sound`,
@@ -187,18 +185,6 @@ theorem selection_of_mem_severalSourceCandidates (hagree : lists.AgreesWith v sc
     · rw [allNotesStep_of_not_fit hfit] at hall
       rw [Except.ok.inj hall] at hn
       exact absurd hn List.not_mem_nil
-
-/-- The input totals of each candidate of the search within an attempt with several source value
-pools sum to at most `MAX_MONEY`, for lists that agree with the view and pass the test of the range,
-and an attempt of the list with the last value pool `x`. -/
-theorem sumPools_le_of_mem_severalSourceCandidates (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
-    (hlast : a.lastPool? = some x) {notes : Pool → List Note}
-    (hmem : notes ∈ sc.severalSourceCandidates lists a x) :
-    sumPools (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
-  obtain ⟨s, hs, _⟩ := selection_of_mem_severalSourceCandidates hagree ha hlast hmem
-  rw [← hs]
-  exact Selection.sumPools_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s
 
 /-! ## Soundness -/
 

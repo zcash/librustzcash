@@ -410,15 +410,6 @@ theorem le_addOne (counts : SpendCounts) (x y : Pool) : counts y ≤ counts.addO
   unfold addOne
   split <;> omega
 
-/-- `counts.addOne x` is `counts` with the value `counts x + 1` at `x`:
-`Pool.update counts x (counts x + 1)`. -/
-theorem addOne_eq_update (counts : SpendCounts) (x : Pool) :
-    counts.addOne x = Pool.update counts x (counts x + 1) := by
-  funext y
-  by_cases hy : y = x
-  · rw [hy, addOne_self, Pool.update_self]
-  · rw [addOne_of_ne hy, Pool.update_of_ne hy]
-
 /-- More spends in one value pool. Let `i ≤ j`. Then each spend count of `n` with `n x + i` spends
 in `x` is at most the spend count of `n` with `n x + j` spends in `x`, in the same value pool. -/
 theorem update_add_le_update_add (n : SpendCounts) (x : Pool) {i j : Nat} (h : i ≤ j) (y : Pool) :
