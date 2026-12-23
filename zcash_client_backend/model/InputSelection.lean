@@ -33,6 +33,7 @@ import InputSelection.Layout
 import InputSelection.LayoutClosure
 import InputSelection.LayoutSpend
 import InputSelection.PaddingFacts
+import InputSelection.SizeEstimate
 import InputSelection.Limits
 import InputSelection.Cap
 import InputSelection.FeeRule
