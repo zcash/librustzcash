@@ -1572,6 +1572,8 @@ impl<A: Authorization> TransactionData<A> {
     /// Returns an error if version 7 fields are structurally inconsistent with
     /// their wire encoding, an effecting payload exceeds the per-entry size
     /// limit, or a required retained bundle digest is missing or is not 32 bytes.
+    /// Also returns an error if the Sapling spends of a version 5 or 6
+    /// transaction have different known anchors.
     /// This does not check consensus or require pruned authorization data.
     /// Pre-v7 transactions do not consult `provider`.
     pub fn digest<D: TransactionDigest<A>>(
@@ -1587,6 +1589,10 @@ impl<A: Authorization> TransactionData<A> {
         let version = self.version;
         if version == TxVersion::V7 {
             self.check_v7_representability()?;
+        } else if matches!(version, TxVersion::V5 | TxVersion::V6)
+            && self.has_inconsistent_sapling_anchors()
+        {
+            return Err(V7DigestError::InconsistentSaplingAnchors);
         }
         let header_digest = digester.digest_header(
             version,
@@ -2058,6 +2064,23 @@ impl TransactionData<Authorized> {
 }
 
 impl<A: Authorization> TransactionData<A> {
+    /// Returns whether two Sapling spends have different known anchors.
+    ///
+    /// Versions 5 to 7 encode a single bundle-wide anchor. Only known anchors
+    /// are compared: signing and effects-only states may omit authorization
+    /// data altogether.
+    fn has_inconsistent_sapling_anchors(&self) -> bool {
+        self.sapling_bundle.as_ref().is_some_and(|bundle| {
+            let mut anchors = bundle
+                .shielded_spends()
+                .iter()
+                .filter_map(|spend| -> Option<jubjub::Base> { (*spend.anchor()).into() });
+            anchors
+                .next()
+                .is_some_and(|first| anchors.any(|anchor| anchor != first))
+        })
+    }
+
     /// Checks consistency of the typed and retained fields with the version 7
     /// encoding, without requiring authorization or applying consensus rules.
     fn check_v7_representability(&self) -> Result<(), V7DigestError> {
@@ -2108,18 +2131,8 @@ impl<A: Authorization> TransactionData<A> {
             bundle.effects().check_payload_size()?;
         }
 
-        if let Some(bundle) = &self.sapling_bundle {
-            let mut anchors = bundle
-                .shielded_spends()
-                .iter()
-                .filter_map(|spend| -> Option<jubjub::Base> { (*spend.anchor()).into() });
-            // Only compare known anchors. Signing and effects-only states may
-            // omit authorization data altogether.
-            if let Some(first) = anchors.next()
-                && anchors.any(|anchor| anchor != first)
-            {
-                return Err(V7DigestError::InconsistentSaplingAnchors);
-            }
+        if self.has_inconsistent_sapling_anchors() {
+            return Err(V7DigestError::InconsistentSaplingAnchors);
         }
         bytes::check_v7_typed_effect_payload_sizes(self)
     }
@@ -2174,6 +2187,16 @@ impl<A: Authorization> TransactionData<A> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a coinbase bundle requires the version 7 transaction format",
+            ));
+        }
+
+        // Version 4 encodes an anchor in each spend; versions 5 and 6 encode one.
+        if matches!(body_version, TxVersion::V5 | TxVersion::V6)
+            && self.has_inconsistent_sapling_anchors()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the transaction body version requires every Sapling spend to share one anchor",
             ));
         }
 
