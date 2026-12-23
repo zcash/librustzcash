@@ -1,14 +1,14 @@
 import InputSelection.Sums
 
 /-!
-# Payouts, the shielded change, and the outputs in a value pool
+# Transparent payments, payouts, the shielded change, and the outputs in a value pool
 
-This module defines the payouts of a payment request (`Payouts`), the payouts that are all
-payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of
-a transaction (`ShieldedChange`, `ChangeDestination`), and the number and the value of
-the outputs of a transaction in one value pool (`Payouts.outputCountIn`,
-`Payouts.outputValueIn`), and the number of shielded change outputs in one value pool
-(`changeCountIn`).
+This module defines the transparent payments with the size of their outputs (`TransparentPayment`),
+the payouts of a payment request (`Payouts`), the payouts that are all payments in one value pool
+(`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of a transaction (`ShieldedChange`,
+`ChangeDestination`), and the number and the value of the outputs of a transaction in one value pool
+(`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the number of shielded change outputs in one
+value pool (`changeCountIn`).
 
 The module `InputSelection.PayoutsRange` holds the range lemmas.
 -/
@@ -17,15 +17,25 @@ namespace InputSelection
 
 /-! ## Payouts -/
 
+/-- A transparent payment: the value of the payment, and the serialized size of its output. -/
+structure TransparentPayment where
+  /-- The value of the payment in zatoshis. -/
+  value : Nat
+  /-- The serialized size of the output of the payment in bytes: for a legacy output, the size of
+  its value and of its serialized script, and for a post-quantum output, the fixed size of such an
+  output. -/
+  size : Nat
+  deriving DecidableEq, Repr
+
 /-- The payouts of a payment request, with the ZIP 233 amount: the value that leaves a
 transaction for the request. The payouts include neither the fee nor the change. -/
 structure Payouts where
   /-- For each value pool, the list of the values of the payments in that value pool. A
   payment of the value zero is an element 0 of the list. -/
   payments : Pool → List Nat
-  /-- The values of the transparent payments, one element for each payment. A transparent
-  payment of the value zero is an element 0 of the list. -/
-  transparentPayments : List Nat
+  /-- The transparent payments, one element for each payment, with the value and the size of the
+  output of each. -/
+  transparentPayments : List TransparentPayment
   /-- The value of the ephemeral transparent output of a ZIP 320 payment, and `none` when the
   request is not a ZIP 320 payment. -/
   ephemeralOutput : Option Nat
@@ -40,7 +50,8 @@ argument `po` is the payouts. The result is the sum of the values of the transpa
 payments, the value of the ephemeral transparent output of ZIP 320 (0 when the request has
 none), and the ZIP 233 amount. -/
 def outsideValuePools (po : Payouts) : Nat :=
-  po.transparentPayments.sum + po.ephemeralOutput.getD 0 + po.zip233Amount
+  (po.transparentPayments.map TransparentPayment.value).sum + po.ephemeralOutput.getD 0 +
+    po.zip233Amount
 
 /-- The number of payments in one value pool. The argument `po` is the payouts, and `x`
 is the value pool. The result is the length of the list `po.payments x`. -/

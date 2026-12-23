@@ -281,11 +281,11 @@ example :
 
 /-- Payouts: one payment of 40,000 in Ironwood, and a transparent payment of 10,000. -/
 def transparentToo : Payouts :=
-  { ironwoodPayment with transparentPayments := [10_000] }
+  { ironwoodPayment with transparentPayments := [{ value := 10_000, size := p2pkhOutputSize }] }
 
 /-- Payouts: one payment of 40,000 in Ironwood, and a transparent payment of the value zero. -/
 def zeroTransparent : Payouts :=
-  { ironwoodPayment with transparentPayments := [0] }
+  { ironwoodPayment with transparentPayments := [{ value := 0, size := p2pkhOutputSize }] }
 
 /-- Payouts: one payment of 40,000 in Ironwood, and the ephemeral output of a ZIP 320 payment,
 worth 50,000. -/

@@ -159,8 +159,8 @@ def valuableFamily : Family ageNotes := ageByValue.family earlierCounts .ironwoo
 
 /-- Payouts: a transparent payment of 50,000, and no payment in a value pool. -/
 def transparentPayment : Payouts :=
-  { payments := fun _ => [], transparentPayments := [50_000], ephemeralOutput := none,
-    zip233Amount := 0 }
+  { payments := fun _ => [], transparentPayments := [{ value := 50_000, size := p2pkhOutputSize }],
+    ephemeralOutput := none, zip233Amount := 0 }
 
 /-- The size estimate of `nu8Layout` does not fall when the numbers of a layout grow, by
 `partialContext_validEstimate`. -/

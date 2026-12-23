@@ -84,8 +84,10 @@ shielded bundles for the transparent payment, the fixed fee 10,000, the default 
 limit 6 on the sum of the ZIP 218 numbers, and one change output in Ironwood for every attempt. -/
 def transparentSearch : SearchContext :=
   { closures := fromNU6_3
-    payouts := { payments := fun _ => [], transparentPayments := [50_000],
-                 ephemeralOutput := none, zip233Amount := 0 }
+    payouts :=
+      { payments := fun _ => [],
+        transparentPayments := [{ value := 50_000, size := p2pkhOutputSize }],
+        ephemeralOutput := none, zip233Amount := 0 }
     settings := { rejectSettings with
       dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
     usable := allPools
@@ -323,8 +325,10 @@ def threeLists : SearchLists :=
 def threeSearch : SearchContext :=
   { transparentSearch with
     closures := fun _ => .notClosed
-    payouts := { payments := fun _ => [], transparentPayments := [60_000],
-                 ephemeralOutput := none, zip233Amount := 0 }
+    payouts :=
+      { payments := fun _ => [],
+        transparentPayments := [{ value := 60_000, size := p2pkhOutputSize }],
+        ephemeralOutput := none, zip233Amount := 0 }
     limits := { defaultLimits with globalLimit := 8 } }
 
 /-- The choices of earlier counts go through the Sapling counts downward, and for each through the
@@ -426,8 +430,10 @@ output in Orchard when Orchard is a source value pool, and no change mode otherw
 closure states from NU6.3, Orchard is in the first stage of closure. -/
 def nonLowerBoundSearch : SearchContext :=
   { transparentSearch with
-    payouts := { payments := fun _ => [], transparentPayments := [100_000],
-                 ephemeralOutput := none, zip233Amount := 0 }
+    payouts :=
+      { payments := fun _ => [],
+        transparentPayments := [{ value := 100_000, size := p2pkhOutputSize }],
+        ephemeralOutput := none, zip233Amount := 0 }
     canReceiveChange := onlyPool .orchard
     limits := defaultLimits
     changeModes := fun _ U => if U .orchard then [orchardOne] else [] }

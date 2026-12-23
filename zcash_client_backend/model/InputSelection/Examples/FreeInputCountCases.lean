@@ -44,8 +44,10 @@ value pool, one logical action outside the shielded bundles, the ZIP 317 rule wi
 attempt. Orchard has separate actions. -/
 def orchardSearch : SearchContext :=
   { requestSearch with
-    payouts := { payments := fun _ => [], transparentPayments := [40_000], ephemeralOutput := none,
-                 zip233Amount := 0 }
+    payouts :=
+      { payments := fun _ => [],
+        transparentPayments := [{ value := 40_000, size := p2pkhOutputSize }],
+        ephemeralOutput := none, zip233Amount := 0 }
     layout := { requestSearch.layout with transparentActions := 1 }
     feeRule := .zip317 1_000 2 .standardFromNU8
     changeModes := fun _ _ => [orchardOne] }

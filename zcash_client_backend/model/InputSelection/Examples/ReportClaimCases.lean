@@ -352,7 +352,7 @@ def twoModeDustSearch : SearchContext :=
       | _ => .notClosed
     payouts :=
       { payments := fun _ => []
-        transparentPayments := [40_000]
+        transparentPayments := [{ value := 40_000, size := p2pkhOutputSize }]
         ephemeralOutput := none
         zip233Amount := 0 }
     policy := .exclude

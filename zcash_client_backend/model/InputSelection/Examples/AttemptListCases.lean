@@ -238,8 +238,9 @@ one change output in Ironwood. -/
 def familyContext : RuleContext :=
   ({ nu8Context with
       payouts :=
-        { payments := fun _ => [], transparentPayments := [15_000], ephemeralOutput := none,
-          zip233Amount := 0 } }
+        { payments := fun _ => [],
+          transparentPayments := [{ value := 15_000, size := p2pkhOutputSize }],
+          ephemeralOutput := none, zip233Amount := 0 } }
     |>.withDustAction .allowDustChange).withModeFee nu8Layout fixedRule
 
 /-- The family from the list by value of Ironwood with the cap 4, with one Sapling note as
