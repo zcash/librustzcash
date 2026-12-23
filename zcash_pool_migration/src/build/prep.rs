@@ -323,7 +323,7 @@ mod tests {
             );
         }
 
-        /// A single funding note fanned into up to `FUNDING_OUTPUTS_PER_TX` outputs builds into a
+        /// A single funding note fanned into up to `max_funding_outputs` outputs builds into a
         /// padded transaction of exactly `PREP_TX_ACTIONS` actions, and each output is reported at its
         /// real action index with its planned value.
         #[test]

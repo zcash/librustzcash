@@ -19,7 +19,10 @@ use super::{
     DENOM_CAP, DenominationPlan, DenominationStrategy, MAX_RESIDUAL_VALUE,
     MIGRATION_MAX_PREPARED_NOTES_PER_RUN, zat,
 };
-use crate::preparation::FUNDING_OUTPUTS_PER_TX;
+use crate::preparation::PreparationRules;
+
+#[cfg(doc)]
+use crate::preparation::PreparationLimit;
 
 /// The canonical `{1, 2, 5} * 10^k` quantization of [ZIP 318]: at each step it takes the largest such
 /// denomination the remaining budget can fund (bounded by the maximum denomination), so the parts are
@@ -92,21 +95,22 @@ impl CanonicalOneTwoFive {
     /// the whole balance — and nothing else about how the notes hold it.
     ///
     /// Fees are reserved as the split grows, under the optimistic one-transaction-per-
-    /// [`FUNDING_OUTPUTS_PER_TX`]-notes preparation model. The exception is a balance of exactly
-    /// one self-funding canonical denomination held as a SINGLE note: the note necessarily equals
-    /// the balance, so it is certain to fund the crossing directly with no preparation transaction,
-    /// and the fee reserve is safely omitted. The count gates that exception rather than merely
-    /// informing it: with two or more notes none can equal that funding value, preparation — and
-    /// its fee — is inevitable, and omitting the reserve would leave the split unfundable by every
-    /// wallet holding the balance. The count participates ONLY through this
-    /// `spendable_note_count == 1` predicate; the published values otherwise remain a function of
-    /// the balance alone.
+    /// [`PreparationLimit::max_funding_outputs`]-notes preparation model. The exception is a
+    /// balance of exactly one self-funding canonical denomination held as a SINGLE note: the note
+    /// necessarily equals the balance, so it is certain to fund the crossing directly with no
+    /// preparation transaction, and the fee reserve is safely omitted. The count gates that
+    /// exception rather than merely informing it: with two or more notes none can equal that
+    /// funding value, preparation — and its fee — is inevitable, and omitting the reserve would
+    /// leave the split unfundable by every wallet holding the balance. The count participates ONLY
+    /// through this `spendable_note_count == 1` predicate; the published values otherwise remain a
+    /// function of the balance alone.
     pub(crate) fn unconstrained_split(
         &self,
         total_input_zatoshi: u64,
         spendable_note_count: usize,
-        prep_tx_fee_zatoshi: u64,
+        rules: PreparationRules,
     ) -> Vec<u64> {
+        let prep_tx_fee_zatoshi = u64::from(rules.fee());
         let buffer = self.buffer_zatoshi;
         // Smallest self-funding note: the minimum denomination plus its transfer buffer.
         let min_note = self.min_denomination_zatoshi + buffer;
@@ -120,7 +124,8 @@ impl CanonicalOneTwoFive {
         {
             return alloc::vec![exact_crossing];
         }
-        let optimistic_txs = |minted: usize| minted.div_ceil(FUNDING_OUTPUTS_PER_TX) as u64;
+        let max_funding_outputs = rules.limit().max_funding_outputs();
+        let optimistic_txs = |minted: usize| minted.div_ceil(max_funding_outputs) as u64;
 
         let mut crossings: Vec<u64> = Vec::new();
         // Running sum of the prepared-note values (`crossing + buffer`) chosen so far.
@@ -163,7 +168,7 @@ impl DenominationStrategy for CanonicalOneTwoFive {
         &self,
         total_input: Zatoshis,
         spendable_note_count: usize,
-        prep_tx_fee: Zatoshis,
+        rules: PreparationRules,
         prep_tx_count: &dyn Fn(&[Zatoshis]) -> Option<usize>,
         _rng: &mut R,
     ) -> DenominationPlan {
@@ -171,17 +176,14 @@ impl DenominationStrategy for CanonicalOneTwoFive {
         // by the validated total input, so `zat` conversions at the capability boundary and in
         // `from_notes` are infallible.
         let total_input_zatoshi = u64::from(total_input);
-        let prep_tx_fee_zatoshi = u64::from(prep_tx_fee);
+        let prep_tx_fee_zatoshi = u64::from(rules.fee());
         let buffer = self.buffer_zatoshi;
 
         // QUANTIZE once: the canonical split is a function of the BALANCE alone (plus the one
         // exact-funding bit of the note count — see `unconstrained_split`), so the published
         // values can collide across wallets holding the same balance differently.
-        let mut crossing_values = self.unconstrained_split(
-            total_input_zatoshi,
-            spendable_note_count,
-            prep_tx_fee_zatoshi,
-        );
+        let mut crossing_values =
+            self.unconstrained_split(total_input_zatoshi, spendable_note_count, rules);
         let mut notes: Vec<u64> = crossing_values.iter().map(|&c| c + buffer).collect();
         let typed = |notes: &[u64]| notes.iter().map(|&v| zat(v)).collect::<Vec<Zatoshis>>();
 
@@ -236,7 +238,8 @@ mod tests {
     use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
     use zcash_protocol::value::{COIN, MAX_MONEY};
 
-    use crate::preparation::FUNDING_OUTPUTS_PER_TX;
+    use crate::pools::crossing::{OrchardToIronwood, Preparable};
+    use crate::testing::preparation_rules_with_fee;
     use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
     /// The ZIP-317 transfer-fee buffer of the canonical transfer shape (all four actions exceed the
@@ -245,11 +248,19 @@ mod tests {
         (CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS) as u64 * MARGINAL_FEE.into_u64()
     }
 
-    /// A count-only preparation-layout stub: one padded transaction per [`FUNDING_OUTPUTS_PER_TX`]
+    /// The rules of an Orchard preparation transaction that pays `fee` zatoshis.
+    fn rules(fee: u64) -> PreparationRules {
+        let fee = zat(fee);
+        preparation_rules_with_fee(fee)
+    }
+
+    /// A count-only preparation-layout stub: one padded transaction per `max_funding_outputs`
     /// funding notes. Tests exercising the split in isolation use this in place of the real
     /// preparation planner.
     fn prep_tx_count_stub(notes: &[Zatoshis]) -> Option<usize> {
-        Some(notes.len().div_ceil(FUNDING_OUTPUTS_PER_TX))
+        let max_funding_outputs = OrchardToIronwood::PREPARATION_LIMIT.max_funding_outputs();
+        let transactions = notes.len().div_ceil(max_funding_outputs);
+        Some(transactions)
     }
 
     /// A generic multi-note wallet count for tests that model no concrete wallet: any count
@@ -315,7 +326,7 @@ mod tests {
         crossings_u64(&s.plan(
             zat(total),
             MULTI_NOTE,
-            Zatoshis::ZERO,
+            preparation_rules_with_fee(Zatoshis::ZERO),
             &prep_tx_count_stub,
             &mut rng,
         ))
@@ -332,7 +343,7 @@ mod tests {
             let buffer = zip317_buffer();
             let floor = u64::from(MAX_RESIDUAL_VALUE);
             let mut rng = ChaCha8Rng::seed_from_u64(0);
-            let p = s.plan(zat(total), MULTI_NOTE, zat(fee), &prep_tx_count_stub, &mut rng);
+            let p = s.plan(zat(total), MULTI_NOTE, rules(fee), &prep_tx_count_stub, &mut rng);
 
             // Value is conserved exactly: the prepared notes, the stepwise-reserved preparation
             // fees, and the change partition the balance; and the reserved fees are the per-tx fee
@@ -378,7 +389,8 @@ mod tests {
 
             // The RNG is ignored: a different seed yields the same plan.
             let mut other = ChaCha8Rng::seed_from_u64(1);
-            prop_assert_eq!(&p, &s.plan(zat(total), MULTI_NOTE, zat(fee), &prep_tx_count_stub, &mut other));
+            let again = s.plan(zat(total), MULTI_NOTE, rules(fee), &prep_tx_count_stub, &mut other);
+            prop_assert_eq!(&p, &again);
         }
 
         /// WHETHER a balance quantizes to anything at all is invariant across note caps: the split
@@ -396,8 +408,8 @@ mod tests {
         fn split_emptiness_is_cap_invariant(
             (total, fee, cap_a, cap_b, note_count) in arb_two_caps_over_one_balance(),
         ) {
-            let a = canonical(cap_a).unconstrained_split(total, note_count, fee);
-            let b = canonical(cap_b).unconstrained_split(total, note_count, fee);
+            let a = canonical(cap_a).unconstrained_split(total, note_count, rules(fee));
+            let b = canonical(cap_b).unconstrained_split(total, note_count, rules(fee));
             prop_assert_eq!(
                 a.is_empty(),
                 b.is_empty(),
@@ -418,7 +430,7 @@ mod tests {
         let p = s.plan(
             zat(MAX_MONEY),
             MULTI_NOTE,
-            Zatoshis::ZERO,
+            preparation_rules_with_fee(Zatoshis::ZERO),
             &prep_tx_count_stub,
             &mut rng,
         );
@@ -440,7 +452,7 @@ mod tests {
         let p = s.plan(
             zat(below),
             MULTI_NOTE,
-            Zatoshis::ZERO,
+            preparation_rules_with_fee(Zatoshis::ZERO),
             &prep_tx_count_stub,
             &mut rng,
         );
@@ -496,7 +508,7 @@ mod tests {
         let p = s.plan(
             zat(balance),
             MULTI_NOTE,
-            zat(prep_fee),
+            rules(prep_fee),
             &prep_tx_count_stub,
             &mut rng,
         );
@@ -561,7 +573,7 @@ mod tests {
         let available = [zat(funding)];
         let prep_fee = 16 * MARGINAL_FEE.into_u64();
         let prep_tx_count = |wanted: &[Zatoshis]| {
-            crate::preparation::plan_preparation(&available, wanted, zat(prep_fee))
+            crate::preparation::plan_preparation(&available, wanted, rules(prep_fee))
                 .ok()
                 .map(|plan| plan.transaction_count())
         };
@@ -570,7 +582,7 @@ mod tests {
         let plan = canonical(MIGRATION_MAX_PREPARED_NOTES_PER_RUN.get()).plan(
             zat(funding),
             available.len(),
-            zat(prep_fee),
+            rules(prep_fee),
             &prep_tx_count,
             &mut rng,
         );
@@ -666,7 +678,7 @@ mod tests {
         let plan = s.plan(
             zat(balance_zatoshi),
             MULTI_NOTE,
-            Zatoshis::ZERO,
+            preparation_rules_with_fee(Zatoshis::ZERO),
             &prep_tx_count_stub,
             &mut rng,
         );
@@ -946,14 +958,14 @@ mod tests {
             let s = CanonicalOneTwoFive::recommended(zat(zip317_buffer()));
 
             let real = |funding: &[Zatoshis]| {
-                crate::preparation::plan_preparation(&available, funding, zat(fee))
+                crate::preparation::plan_preparation(&available, funding, rules(fee))
                     .ok()
                     .map(|plan| plan.transaction_count())
             };
             let mut rng = ChaCha8Rng::seed_from_u64(0);
             let constrained =
-                crossings_u64(&s.plan(zat(total), notes.len(), zat(fee), &real, &mut rng));
-            let canonical = s.unconstrained_split(total, notes.len(), fee);
+                crossings_u64(&s.plan(zat(total), notes.len(), rules(fee), &real, &mut rng));
+            let canonical = s.unconstrained_split(total, notes.len(), rules(fee));
 
             prop_assert!(
                 constrained.len() <= canonical.len()
@@ -978,17 +990,17 @@ mod tests {
         let fee = 16 * MARGINAL_FEE.into_u64();
         let total = COIN + buffer;
         let s = CanonicalOneTwoFive::recommended(zat(buffer));
-        assert_eq!(s.unconstrained_split(total, 1, fee), vec![COIN]);
+        assert_eq!(s.unconstrained_split(total, 1, rules(fee)), vec![COIN]);
 
         let plan_against = |notes: &[u64]| {
             let available: Vec<Zatoshis> = notes.iter().map(|&v| zat(v)).collect();
             let real = |funding: &[Zatoshis]| {
-                crate::preparation::plan_preparation(&available, funding, zat(fee))
+                crate::preparation::plan_preparation(&available, funding, rules(fee))
                     .ok()
                     .map(|plan| plan.transaction_count())
             };
             let mut rng = ChaCha8Rng::seed_from_u64(0);
-            s.plan(zat(total), notes.len(), zat(fee), &real, &mut rng)
+            s.plan(zat(total), notes.len(), rules(fee), &real, &mut rng)
         };
 
         // The exact note: the full canonical split, funded directly, nothing reserved.
@@ -999,7 +1011,10 @@ mod tests {
         // The same balance as two notes: the fee-reserving split, migrated in full through one
         // preparation transaction rather than deferred.
         let split = plan_against(&[60 * COIN / 100, 40 * COIN / 100 + buffer]);
-        assert_eq!(crossings_u64(&split), s.unconstrained_split(total, 2, fee));
+        assert_eq!(
+            crossings_u64(&split),
+            s.unconstrained_split(total, 2, rules(fee))
+        );
         assert!(!split.crossing_values().is_empty());
         assert_eq!(split.prep_fees(), zat(fee));
     }
@@ -1021,7 +1036,7 @@ mod tests {
         let available: Vec<Zatoshis> = notes.iter().map(|&v| zat(v)).collect();
         let s = CanonicalOneTwoFive::recommended(zat(buffer));
 
-        let canonical = s.unconstrained_split(total, notes.len(), fee);
+        let canonical = s.unconstrained_split(total, notes.len(), rules(fee));
         assert_eq!(
             canonical,
             vec![cap; MIGRATION_MAX_PREPARED_NOTES_PER_RUN.get()],
@@ -1029,12 +1044,12 @@ mod tests {
         );
 
         let real = |funding: &[Zatoshis]| {
-            crate::preparation::plan_preparation(&available, funding, zat(fee))
+            crate::preparation::plan_preparation(&available, funding, rules(fee))
                 .ok()
                 .map(|plan| plan.transaction_count())
         };
         let mut rng = ChaCha8Rng::seed_from_u64(0);
-        let plan = s.plan(zat(total), notes.len(), zat(fee), &real, &mut rng);
+        let plan = s.plan(zat(total), notes.len(), rules(fee), &real, &mut rng);
         assert_eq!(crossings_u64(&plan), canonical);
     }
 
@@ -1055,14 +1070,14 @@ mod tests {
         let s = CanonicalOneTwoFive::recommended(zat(buffer));
 
         let real = |funding: &[Zatoshis]| {
-            crate::preparation::plan_preparation(&available, funding, zat(fee))
+            crate::preparation::plan_preparation(&available, funding, rules(fee))
                 .ok()
                 .map(|plan| plan.transaction_count())
         };
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let constrained =
-            crossings_u64(&s.plan(zat(total), notes.len(), zat(fee), &real, &mut rng));
-        let canonical = s.unconstrained_split(total, notes.len(), fee);
+            crossings_u64(&s.plan(zat(total), notes.len(), rules(fee), &real, &mut rng));
+        let canonical = s.unconstrained_split(total, notes.len(), rules(fee));
 
         assert!(
             !constrained.is_empty() && constrained.len() < canonical.len(),

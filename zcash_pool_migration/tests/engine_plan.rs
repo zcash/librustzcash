@@ -23,9 +23,8 @@ use zcash_pool_migration::engine::{
     MigrationTransaction, MigrationTransferId, MigrationTxKind, MigrationTxState,
     PoolMigrationRead, PoolMigrationWrite, plan_migration,
 };
-use zcash_pool_migration::preparation::{
-    FUNDING_OUTPUTS_PER_TX, PreparationPlan, plan_preparation,
-};
+use zcash_pool_migration::pools::crossing::{OrchardToIronwood, Preparable};
+use zcash_pool_migration::preparation::{PreparationPlan, PreparationRules, plan_preparation};
 use zcash_pool_migration::satisfiability::ReplanThreshold;
 use zcash_pool_migration::scheduling::AnchorBucketInterval;
 #[cfg(feature = "test-dependencies")]
@@ -41,9 +40,11 @@ fn zat(n: u64) -> Zatoshis {
 }
 
 /// A count-only preparation-layout stub for the reconciliation baseline: one padded transaction per
-/// [`FUNDING_OUTPUTS_PER_TX`] funding notes, always fundable (never returns `None`).
+/// `max_funding_outputs` funding notes, always fundable (never returns `None`).
 fn prep_tx_count_stub(notes: &[Zatoshis]) -> Option<usize> {
-    Some(notes.len().div_ceil(FUNDING_OUTPUTS_PER_TX))
+    let max_funding_outputs = OrchardToIronwood::PREPARATION_LIMIT.max_funding_outputs();
+    let transactions = notes.len().div_ceil(max_funding_outputs);
+    Some(transactions)
 }
 
 #[test]
@@ -171,13 +172,14 @@ fn reconciliation_drops_the_unfundable_tail_for_a_many_equal_note_source() {
     // per-run note cap it defaults to, so the baseline matches the plan it is compared against.
     let transfer_buffer = plan.denominations().note_fee_buffer();
     let prep_tx_fee = plan.denominations().prep_fees();
+    let rules = PreparationRules::new(OrchardToIronwood::PREPARATION_LIMIT, prep_tx_fee);
     let mut ref_rng = ChaCha8Rng::seed_from_u64(1);
     let proposed = plan_denominations(
         zat(balance),
         source_note_count,
         MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
         transfer_buffer,
-        prep_tx_fee,
+        rules,
         &prep_tx_count_stub,
         &mut ref_rng,
     )
@@ -224,7 +226,7 @@ fn reconciliation_drops_the_unfundable_tail_for_a_many_equal_note_source() {
         .spendable_source_note_values()
         .expect("the mock source notes are available");
     assert!(
-        plan_preparation(&source, &kept, prep_tx_fee).is_ok(),
+        plan_preparation(&source, &kept, rules).is_ok(),
         "the reconciled funding set must be preparable from the source notes"
     );
 }

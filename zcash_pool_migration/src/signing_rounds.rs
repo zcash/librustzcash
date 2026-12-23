@@ -847,10 +847,14 @@ mod tests {
     }
 
     /// Per-cap shapes that grow with the cap: `n` transfers, one preparation transaction per
-    /// `FUNDING_OUTPUTS_PER_TX` of them — the shape of a run over an unfragmented wallet.
+    /// `max_funding_outputs` of them — the shape of a run over an unfragmented wallet.
     fn monotone_shapes(ceiling: usize) -> Vec<RunShape> {
+        let max_funding_outputs = OrchardToIronwood::PREPARATION_LIMIT.max_funding_outputs();
         (1..=ceiling)
-            .map(|n| RunShape::new(n.div_ceil(crate::preparation::FUNDING_OUTPUTS_PER_TX), n))
+            .map(|n| {
+                let preparations = n.div_ceil(max_funding_outputs);
+                RunShape::new(preparations, n)
+            })
             .collect()
     }
 

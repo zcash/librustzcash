@@ -50,7 +50,7 @@ use {
 
 // The suites assert ABOUT the fixed data next door: the golden vectors they replay, and the
 // workload builder they use to construct a run of a given shape.
-use super::preparation_vectors::{Fundability, PREPARATION_VECTORS, preparation_fee_per_tx, zats};
+use super::preparation_vectors::{Fundability, PREPARATION_VECTORS, preparation_rules, zats};
 use super::scenarios::{SIGNING_ROUND_GOLDEN_VECTORS, planned_txs};
 
 /// Assert that an empty store reports no migration: [`get_migration`](PoolMigrationRead::get_migration)
@@ -213,15 +213,15 @@ where
 /// The plan SHAPE a rule produces is deliberately not asserted here; that belongs with the rule.
 pub fn assert_strategy_conformance<S: PreparationStrategy>(strategy: &S) {
     let name = strategy.name();
-    let fee = preparation_fee_per_tx();
+    let rules = preparation_rules();
     for vector in PREPARATION_VECTORS {
         let (available, funding) = (zats(vector.available), zats(vector.funding));
-        let planned = strategy.plan(&available, &funding, fee);
+        let planned = strategy.plan(&available, &funding, rules);
         let label = vector.label;
 
         if let Ok(plan) = &planned {
             assert!(
-                plan.is_valid(&available, &funding, fee),
+                plan.is_valid(&available, &funding, rules),
                 "[{name}] `{label}`: planned an invalid plan",
             );
         }
@@ -245,14 +245,14 @@ pub fn assert_strategy_conformance<S: PreparationStrategy>(strategy: &S) {
 /// claim about the strategy, not about the corpus. [`assert_strategy_conformance`] deliberately
 /// leaves these unpinned; a strategy that covers the whole shape-dependent family asserts it here.
 pub fn assert_funds_every_shape_dependent_instance<S: PreparationStrategy>(strategy: &S) {
-    let fee = preparation_fee_per_tx();
+    let rules = preparation_rules();
     for vector in PREPARATION_VECTORS
         .iter()
         .filter(|v| v.fundability == Fundability::Depends)
     {
         assert!(
             strategy
-                .plan(&zats(vector.available), &zats(vector.funding), fee)
+                .plan(&zats(vector.available), &zats(vector.funding), rules)
                 .is_ok(),
             "[{}] `{}` must plan",
             strategy.name(),
@@ -273,12 +273,12 @@ where
     A: PreparationStrategy,
     B: PreparationStrategy,
 {
-    let fee = preparation_fee_per_tx();
+    let rules = preparation_rules();
     let mut gained = Vec::new();
     for vector in PREPARATION_VECTORS {
         let (available, funding) = (zats(vector.available), zats(vector.funding));
-        let candidate_planned = candidate.plan(&available, &funding, fee).is_ok();
-        let baseline_planned = baseline.plan(&available, &funding, fee).is_ok();
+        let candidate_planned = candidate.plan(&available, &funding, rules).is_ok();
+        let baseline_planned = baseline.plan(&available, &funding, rules).is_ok();
         assert!(
             candidate_planned || !baseline_planned,
             "[{}] must fund everything [{}] funds, but did not fund `{}`",

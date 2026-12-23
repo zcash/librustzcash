@@ -173,7 +173,7 @@ impl PreparableOps for OrchardToIronwood {
 
 /// Unwraps the limit of a crossing. Evaluated in const context only, where a shape too small to
 /// prepare with fails compilation.
-const fn const_limit(limit: Option<PreparationLimit>) -> PreparationLimit {
+pub(super) const fn const_limit(limit: Option<PreparationLimit>) -> PreparationLimit {
     match limit {
         Some(limit) => limit,
         None => panic!("the preparation shape is too small for the planner"),
@@ -244,12 +244,17 @@ impl CrossingOps for SaplingToIronwood {
 /// The Orchard -> Ironwood preparation transaction's Orchard bundle padding: exactly the
 /// actions of [`OrchardToIronwood::PREPARATION_SHAPE`].
 #[cfg(feature = "orchard")]
-const ORCHARD_PREPARATION_PADDING: BundlePadding = BundlePadding {
-    bundle_required: false,
-    pad_to_minimum: Some(const_padding(
-        OrchardToIronwood::PREPARATION_SHAPE.orchard_actions(),
-    )),
-};
+const ORCHARD_PREPARATION_PADDING: BundlePadding =
+    orchard_preparation_padding(OrchardToIronwood::PREPARATION_SHAPE);
+
+/// The padding that gives the Orchard bundle of a preparation transaction the actions of `shape`.
+#[cfg(feature = "orchard")]
+pub(super) const fn orchard_preparation_padding(shape: BundleShape) -> BundlePadding {
+    BundlePadding {
+        bundle_required: false,
+        pad_to_minimum: Some(const_padding(shape.orchard_actions())),
+    }
+}
 
 /// Narrows a bundle's action count to a builder padding target. Evaluated in const context only,
 /// where an out-of-range value fails compilation rather than truncating.
