@@ -58,8 +58,8 @@ inductive AttemptKind where
 counterpart in that type. The source value pools of an attempt are in the pool order, and the last
 of them is the last value pool. Under `accumulate`, the wallet generates two kinds of candidates in
 an attempt. It first generates the candidates whose notes in the last value pool are the first notes
-of its merged list by age. It then generates the candidates whose notes there are the first notes of
-its merged list by value. Under `preferFewest`, the wallet generates only the candidates of the
+of its list by age. It then generates the candidates whose notes there are the first notes of
+its list by value. Under `preferFewest`, the wallet generates only the candidates of the
 second kind. -/
 inductive NoteSelection where
   /-- Both kinds of candidates, the kind by age first. The value `Accumulate` of the type

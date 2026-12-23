@@ -14,8 +14,8 @@ family of the choice (`SearchContext.choiceSearch`). The families are the family
 the family by value under the note selection `accumulate`, and the family by value alone under
 `preferFewest` (`SearchContext.familyOrders`). After the choices, if every source value pool of the
 attempt has at most as many eligible notes as its cap (`SearchContext.AllNotesFit`), the wallet
-evaluates the candidate of every note of the merged lists by value of the source value pools
-(`SearchLists.allMergedNotes`, `SearchContext.allNotesSearch`). The wallet runs these searches in
+evaluates the candidate of every note of the lists by value of the source value pools
+(`SearchLists.allByValueNotes`, `SearchContext.allNotesSearch`). The wallet runs these searches in
 order (`AttemptRun.seq`), and stops at the first result or error. The steps of the search
 (`SearchContext.severalSourceSteps`) are the steps of the families of the pairs of a kept choice and
 a family order (`SearchContext.familyPairs`) and the step of the all-notes candidate. The candidates
@@ -50,21 +50,21 @@ namespace InputSelection
 
 namespace SearchLists
 
-/-- The notes of every note of the merged lists by value of the source value pools. The argument
+/-- The notes of every note of the lists by value of the source value pools. The argument
 `lists` is the note lists of the search, `params` is its parameters, `U` is the source value pools
 of the attempt, and `L` is its lock classes. The result is
-`lists.earlierNotes params U L (fun y => (lists.mergedByValue params L y).length)`: every note of
-`lists.mergedByValue params L y` in each value pool `y` of `U`, and no note elsewhere. -/
-def allMergedNotes (lists : SearchLists) (params : SearchParams) (U : PoolSet)
+`lists.earlierNotes params U L (fun y => (lists.eligibleByValue params L y).length)`: every note of
+`lists.eligibleByValue params L y` in each value pool `y` of `U`, and no note elsewhere. -/
+def allByValueNotes (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) : Pool → List Note :=
-  lists.earlierNotes params U L fun y => (lists.mergedByValue params L y).length
+  lists.earlierNotes params U L fun y => (lists.eligibleByValue params L y).length
 
-/-- In a value pool `y` of `U`, `lists.allMergedNotes params U L` holds every note of the merged
-list by value of `y`. -/
-theorem allMergedNotes_of_source {U : PoolSet} {y : Pool} (hy : U y = true) (lists : SearchLists)
+/-- In a value pool `y` of `U`, `lists.allByValueNotes params U L` holds every note of the list
+by value of `y`. -/
+theorem allByValueNotes_of_source {U : PoolSet} {y : Pool} (hy : U y = true) (lists : SearchLists)
     (params : SearchParams) (L : AttemptLocks) :
-    lists.allMergedNotes params U L y = lists.mergedByValue params L y := by
-  rw [allMergedNotes, earlierNotes_of_source hy, List.take_length]
+    lists.allByValueNotes params U L y = lists.eligibleByValue params L y := by
+  rw [allByValueNotes, earlierNotes_of_source hy, List.take_length]
 
 end SearchLists
 
@@ -131,10 +131,10 @@ instance (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
 
 /-- The step of the all-notes candidate. The argument `sc` is the fixed context, `lists` is the note
 lists of the search, and `a` is the attempt. When `sc.AllNotesFit lists a` holds, the result is the
-list of the one candidate `lists.allMergedNotes sc.params a.sources a.locks`. Otherwise the result
+list of the one candidate `lists.allByValueNotes sc.params a.sources a.locks`. Otherwise the result
 is the empty list. -/
 def allNotesStep (sc : SearchContext) (lists : SearchLists) (a : Attempt) : AttemptStep :=
-  .ok (if sc.AllNotesFit lists a then [lists.allMergedNotes sc.params a.sources a.locks] else [])
+  .ok (if sc.AllNotesFit lists a then [lists.allByValueNotes sc.params a.sources a.locks] else [])
 
 /-- The search of the all-notes candidate. The arguments are those of `SearchContext.allNotesStep`,
 and `record` is the record before the search. The result is the run of
@@ -148,7 +148,7 @@ variable {sc : SearchContext} {lists : SearchLists} {a : Attempt} {x : Pool}
 /-- When every source value pool has at most as many eligible notes as its cap, the step of the
 all-notes candidate is the list of that one candidate. -/
 theorem allNotesStep_of_fit (h : sc.AllNotesFit lists a) :
-    sc.allNotesStep lists a = .ok [lists.allMergedNotes sc.params a.sources a.locks] := by
+    sc.allNotesStep lists a = .ok [lists.allByValueNotes sc.params a.sources a.locks] := by
   rw [allNotesStep, ite_eq_left h]
 
 /-- Otherwise the step of the all-notes candidate is the empty list. -/

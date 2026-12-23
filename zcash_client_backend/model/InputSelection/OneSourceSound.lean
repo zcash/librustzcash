@@ -15,10 +15,10 @@ the search within such an attempt (`SearchContext.oneSourceSearch`).
   (`SearchContext.selection_of_mem_oneSourceCandidates`,
   `SearchContext.sumPools_le_of_mem_oneSourceCandidates`).
 * The candidates of the sequence by value hold the most valuable notes, and those of the sequence by
-  age the first notes of the order by age (`SearchContext.prefixIn_mergedByValue_eq_mostValuable`,
-  `SearchContext.prefixIn_mergedByAge_eq_byAge`). The two sequences can hold candidates with the
+  age the first notes of the order by age (`SearchContext.prefixIn_eligibleByValue_eq_mostValuable`,
+  `SearchContext.prefixIn_eligibleByAge_eq_byAge`). The two sequences can hold candidates with the
   same notes, such as the all-notes candidate when the attempt has at most as many eligible notes as
-  the cap (`SearchContext.ofNotes_prefixIn_merged_eq_allNotes`).
+  the cap (`SearchContext.ofNotes_prefixIn_lists_eq_allNotes`).
 * No selection of eligible notes of the attempt with more notes than the bound is within the limits
   in a listed change mode (`SearchContext.not_withinLimits_of_sizeBound_lt`).
 * Soundness: a result is sound (`SearchContext.ResultSound`), and its notes lie in `x` with a note
@@ -35,22 +35,22 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
 
 /-! ## The candidates are selections of eligible notes of the attempt -/
 
-/-- For lists that agree with the view and an attempt of the list, the merged list by value of a
-source value pool is the merged list by value of the view. -/
-theorem mergedByValue_eq_view (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists)
+/-- For lists that agree with the view and an attempt of the list, the list by value of a
+source value pool is the list by value of the view. -/
+theorem eligibleByValue_eq_view (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) :
-    lists.mergedByValue sc.params a.locks x =
-      (v.searchLists sc.params).mergedByValue sc.params a.locks x :=
-  SearchLists.mergedByValue_congr hagree (sc.queried_of_mem_attempts ha x hx)
+    lists.eligibleByValue sc.params a.locks x =
+      (v.searchLists sc.params).eligibleByValue sc.params a.locks x :=
+  SearchLists.eligibleByValue_congr hagree (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha) sc.params
 
-/-- For lists that agree with the view and an attempt of the list, the merged list by age of a
-source value pool is the merged list by age of the view. -/
-theorem mergedByAge_eq_view (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists)
+/-- For lists that agree with the view and an attempt of the list, the list by age of a
+source value pool is the list by age of the view. -/
+theorem eligibleByAge_eq_view (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) :
-    lists.mergedByAge a.locks x =
-      (v.searchLists sc.params).mergedByAge a.locks x :=
-  SearchLists.mergedByAge_congr hagree (sc.queried_of_mem_attempts ha x hx)
+    lists.eligibleByAge a.locks x =
+      (v.searchLists sc.params).eligibleByAge a.locks x :=
+  SearchLists.eligibleByAge_congr hagree (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha)
 
 /-- The facts of the candidate with the first `k` notes of a list of distinct eligible notes of the
@@ -102,20 +102,21 @@ theorem selection_of_mem_oneSourceCandidates {notes : Pool → List Note}
       PoolSet.single x := hsrc
   rcases (mem_oneSourceCandidates_iff ..).mp hmem with ⟨_, hage⟩ | hvalue
   · obtain ⟨k, hk1, _, rfl⟩ := (Note.mem_prefixesIn_iff ..).mp hage
-    rw [mergedByAge_eq_view hagree ha hx]
-    exact selection_of_prefixIn hsrc' (WalletView.distinctPositions_mergedByAge hx v sc.params _)
-      (fun _ h => WalletView.mem_attemptEligible_of_mem_mergedByAge hx h)
+    rw [eligibleByAge_eq_view hagree ha hx]
+    exact selection_of_prefixIn hsrc' (WalletView.distinctPositions_eligibleByAge hx v sc.params _)
+      (fun _ h => WalletView.mem_attemptEligible_of_mem_eligibleByAge hx h)
       (by
-        rw [← mergedByAge_eq_view hagree ha hx]
-        exact mergedByAge_ne_nil_of_mem_attempts hagree ha hx)
+        rw [← eligibleByAge_eq_view hagree ha hx]
+        exact eligibleByAge_ne_nil_of_mem_attempts hagree ha hx)
       hk1
   · obtain ⟨k, hk1, _, rfl⟩ := (Note.mem_prefixesIn_iff ..).mp hvalue
-    rw [mergedByValue_eq_view hagree ha hx]
-    exact selection_of_prefixIn hsrc' (WalletView.distinctPositions_mergedByValue hx v sc.params _)
-      (fun _ h => WalletView.mem_attemptEligible_of_mem_mergedByValue hx h)
+    rw [eligibleByValue_eq_view hagree ha hx]
+    exact selection_of_prefixIn hsrc'
+      (WalletView.distinctPositions_eligibleByValue hx v sc.params _)
+      (fun _ h => WalletView.mem_attemptEligible_of_mem_eligibleByValue hx h)
       (by
-        rw [← mergedByValue_eq_view hagree ha hx]
-        exact mergedByValue_ne_nil_of_mem_attempts hagree ha hx)
+        rw [← eligibleByValue_eq_view hagree ha hx]
+        exact eligibleByValue_ne_nil_of_mem_attempts hagree ha hx)
       hk1
 
 /-- The input totals of each candidate of the list sum to at most `MAX_MONEY`, for lists that agree
@@ -130,40 +131,40 @@ theorem sumPools_le_of_mem_oneSourceCandidates {notes : Pool → List Note}
   rw [← hs]
   exact Selection.sumPools_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s
 
-/-- For lists that agree with the view and an attempt of the list, the merged list by value of a
+/-- For lists that agree with the view and an attempt of the list, the list by value of a
 source value pool `x` has the lesser of the cap of `x` and the number of eligible notes of the
 attempt in `x` as its length. -/
-theorem length_mergedByValue_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
+theorem length_eligibleByValue_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) :
-    (lists.mergedByValue sc.params a.locks x).length =
+    (lists.eligibleByValue sc.params a.locks x).length =
       min (sc.cap x) ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := by
-  rw [mergedByValue_eq_view hagree ha hx]
-  exact WalletView.length_mergedByValue_searchLists hx v sc.params a.locks
+  rw [eligibleByValue_eq_view hagree ha hx]
+  exact WalletView.length_eligibleByValue_searchLists hx v sc.params a.locks
 
-/-- For lists that agree with the view and an attempt of the list, the merged list by age of a
+/-- For lists that agree with the view and an attempt of the list, the list by age of a
 source value pool `x` has the lesser of the cap of `x` and the number of eligible notes of the
 attempt in `x` as its length. -/
-theorem length_mergedByAge_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
+theorem length_eligibleByAge_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) :
-    (lists.mergedByAge a.locks x).length =
+    (lists.eligibleByAge a.locks x).length =
       min (sc.cap x) ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := by
-  rw [mergedByAge_eq_view hagree ha hx]
-  exact WalletView.length_mergedByAge_searchLists hx v sc.params a.locks
+  rw [eligibleByAge_eq_view hagree ha hx]
+  exact WalletView.length_eligibleByAge_searchLists hx v sc.params a.locks
 
 /-- The candidates by value are the most valuable notes. For lists that agree with the view, an
 attempt of the list with the only source value pool `x`, and a count `k` at most the length of the
-merged list by value, the candidate of the sequence by value with `k` notes holds the most valuable
+list by value, the candidate of the sequence by value with `k` notes holds the most valuable
 notes for the spend counts `Pool.update (fun _ => 0) x k`, in the arrangement of the eligible notes
 of the attempt by value (`WalletView.attemptByValue`): by value, among notes of equal value the
 notes of the preferred lock class first, and within one lock class by position. -/
-theorem prefixIn_mergedByValue_eq_mostValuable (hagree : lists.AgreesWith v sc.params)
+theorem prefixIn_eligibleByValue_eq_mostValuable (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x) {k : Nat}
-    (hk : k ≤ (lists.mergedByValue sc.params a.locks x).length) :
-    Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k =
+    (hk : k ≤ (lists.eligibleByValue sc.params a.locks x).length) :
+    Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k =
       ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
         (Pool.update (fun _ => 0) x k)).notes := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
-  have hlist := WalletView.mergedByValue_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
+  have hlist := WalletView.eligibleByValue_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) hx
   funext y
   rw [MostValuableArrangement.mostValuable_notes]
@@ -174,16 +175,16 @@ theorem prefixIn_mergedByValue_eq_mostValuable (hagree : lists.AgreesWith v sc.p
   · rw [Note.prefixIn_of_ne hy, Pool.update_of_ne hy, List.take_zero]
 
 /-- The candidates by age are the first notes by age. For lists that agree with the view, an attempt
-of the list with the only source value pool `x`, and a count `k` at most the length of the merged
-list by age, the candidate of the sequence by age with `k` notes holds the first `k` notes of the
+of the list with the only source value pool `x`, and a count `k` at most the length of the list
+by age, the candidate of the sequence by age with `k` notes holds the first `k` notes of the
 order by age of the eligible notes of the attempt in `x` (`WalletView.attemptByAge`). -/
-theorem prefixIn_mergedByAge_eq_byAge (hagree : lists.AgreesWith v sc.params)
+theorem prefixIn_eligibleByAge_eq_byAge (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x) {k : Nat}
-    (hk : k ≤ (lists.mergedByAge a.locks x).length) :
-    Note.prefixIn (lists.mergedByAge a.locks x) x k =
+    (hk : k ≤ (lists.eligibleByAge a.locks x).length) :
+    Note.prefixIn (lists.eligibleByAge a.locks x) x k =
       Note.prefixIn (v.attemptByAge sc.params.floor a.sources a.locks x) x k := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
-  have hlist := WalletView.mergedByAge_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
+  have hlist := WalletView.eligibleByAge_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) hx
   rw [hlist] at hk ⊢
   rw [List.length_take] at hk
@@ -193,37 +194,37 @@ theorem prefixIn_mergedByAge_eq_byAge (hagree : lists.AgreesWith v sc.params)
 /-- The two sequences hold the same all-notes candidate. For lists that agree with the view and an
 attempt of the list with the only source value pool `x`, let the attempt have at most as many
 eligible notes in `x` as the cap of `x`. Then the candidate with all of them as the first notes of
-the merged list by age, and the candidate with all of them as the first notes of the merged list by
+the list by age, and the candidate with all of them as the first notes of the list by
 value, are both the all-notes candidate of the attempt. -/
-theorem ofNotes_prefixIn_merged_eq_allNotes (hagree : lists.AgreesWith v sc.params)
+theorem ofNotes_prefixIn_lists_eq_allNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x)
     (hcap : ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length ≤ sc.cap x) :
-    Candidate.ofNotes (Note.prefixIn (lists.mergedByAge a.locks x) x
+    Candidate.ofNotes (Note.prefixIn (lists.eligibleByAge a.locks x) x
         ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length) =
         (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate ∧
-      Candidate.ofNotes (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x
+      Candidate.ofNotes (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x
         ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length) =
         (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
-  have hageLen := length_mergedByAge_of_mem_attempts hagree ha hx
-  have hvalueLen := length_mergedByValue_of_mem_attempts hagree ha hx
+  have hageLen := length_eligibleByAge_of_mem_attempts hagree ha hx
+  have hvalueLen := length_eligibleByValue_of_mem_attempts hagree ha hx
   have hcountAge : ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length =
-      (lists.mergedByAge a.locks x).length := by
+      (lists.eligibleByAge a.locks x).length := by
     rw [hageLen]
     omega
   have hcountValue : ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length =
-      (lists.mergedByValue sc.params a.locks x).length := by
+      (lists.eligibleByValue sc.params a.locks x).length := by
     rw [hvalueLen]
     omega
   constructor
   · rw [hcountAge]
     refine Note.ofNotes_prefixIn_length_eq_allNotes hsrc ?_
-    rw [mergedByAge_eq_view hagree ha hx]
-    exact WalletView.mergedByAge_perm_of_length_le hx hcap
+    rw [eligibleByAge_eq_view hagree ha hx]
+    exact WalletView.eligibleByAge_perm_of_length_le hx hcap
   · rw [hcountValue]
     refine Note.ofNotes_prefixIn_length_eq_allNotes hsrc ?_
-    rw [mergedByValue_eq_view hagree ha hx]
-    exact WalletView.mergedByValue_perm_of_length_le hx hcap
+    rw [eligibleByValue_eq_view hagree ha hx]
+    exact WalletView.eligibleByValue_perm_of_length_le hx hcap
 
 /-! ## No selection above the bound is within the limits -/
 

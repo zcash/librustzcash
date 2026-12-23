@@ -7,9 +7,9 @@ import InputSelection.ListExcept
 # The search within a family of an attempt with several source value pools
 
 For a choice of earlier counts `n` and the last value pool `x` of an attempt, the wallet looks at
-two families of candidates. A member of a family holds the first `n y` notes of the merged list by
-value of each earlier value pool `y`, and the first notes of a list of `x`: the merged list by age
-for the family by age, and the merged list by value for the family by value (`FamilyOrder`,
+two families of candidates. A member of a family holds the first `n y` notes of the list by
+value of each earlier value pool `y`, and the first notes of a list of `x`: the list by age
+for the family by age, and the list by value for the family by value (`FamilyOrder`,
 `SearchLists.familyList` and `SearchLists.memberNotes` of the module `ListMembers`). The notes of
 the earlier value pools are the same in both families. The candidates of the notes of the members
 are `SearchLists.ageMember` and `SearchLists.valueMember`.

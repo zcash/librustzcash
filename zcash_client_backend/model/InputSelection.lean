@@ -45,7 +45,7 @@ import InputSelection.SearchLists
 import InputSelection.MostValuableQuery
 import InputSelection.AttemptNotes
 import InputSelection.AttemptLists
-import InputSelection.MergedListNotes
+import InputSelection.AttemptListNotes
 import InputSelection.ListTotals
 import InputSelection.RangeTest
 import InputSelection.ListMembers

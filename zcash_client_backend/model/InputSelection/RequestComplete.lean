@@ -175,10 +175,10 @@ theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) 
     have hlen : (lists.familyList sc.params a.locks x o).length ≤ sc.cap x := by
       cases o with
       | byAge =>
-        rw [SearchLists.familyList, length_mergedByAge_of_mem_attempts hagree ha hx]
+        rw [SearchLists.familyList, length_eligibleByAge_of_mem_attempts hagree ha hx]
         exact Nat.min_le_left _ _
       | byValue =>
-        rw [SearchLists.familyList, length_mergedByValue_of_mem_attempts hagree ha hx]
+        rw [SearchLists.familyList, length_eligibleByValue_of_mem_attempts hagree ha hx]
         exact Nat.min_le_left _ _
     exact Nat.le_trans (List.length_take_le' _ _) hlen
   · rw [Pool.update_of_ne hyx]
@@ -188,7 +188,7 @@ theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) 
       exact Nat.zero_le _
     | true =>
       rw [SearchLists.earlierNotes_of_source hy, capCounts_of_source hy]
-      have hlen := length_mergedByValue_of_mem_attempts hagree ha hy
+      have hlen := length_eligibleByValue_of_mem_attempts hagree ha hy
       exact Nat.le_trans (List.length_take_le' _ _) (by rw [hlen]; exact Nat.min_le_left _ _)
 
 /-- No call of the wallet returns the error of the fee rule under `FeeAtCaps`. Let the lists agree

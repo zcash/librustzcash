@@ -6,16 +6,16 @@ import InputSelection.LeastCount
 # The members, probes and least counts that the wallet computes from the note lists of a search
 
 This module covers an attempt and its families of candidates, from the note lists of a search and
-its parameters alone. The wallet takes the most valuable notes of the earlier value pools from
-their merged lists by value (`SearchLists.earlierNotes`). The notes of the member with a count of a
-family are these notes and the first notes of the list of the last value pool in the order of the
-family (`FamilyOrder`, `SearchLists.familyList`, `SearchLists.memberNotes`). The wallet builds the
-member of the family from the merged list by value (`SearchLists.valueMember`) and of the family
-from the merged list by age (`SearchLists.ageMember`) as the candidates of these notes. Their
-probes are the probes of these candidates (`SearchLists.valueProbe`, `SearchLists.ageProbe`), and
-their least sufficient counts are the binary searches with these probes over the counts from 1 to
-the length of the merged list (`SearchLists.valueLeastCount`, `SearchLists.ageLeastCount`). The
-definitions of these functions do not use the view.
+its parameters alone. The wallet takes the most valuable notes of the earlier value pools from their
+lists by value (`SearchLists.earlierNotes`). The notes of the member with a count of a family are
+these notes and the first notes of the list of the last value pool in the order of the family
+(`FamilyOrder`, `SearchLists.familyList`, `SearchLists.memberNotes`). The wallet builds the member
+of the family from the list by value (`SearchLists.valueMember`) and of the family from the list by
+age (`SearchLists.ageMember`) as the candidates of these notes. Their probes are the probes of these
+candidates (`SearchLists.valueProbe`, `SearchLists.ageProbe`), and their least sufficient counts are
+the binary searches with these probes over the counts from 1 to the length of the note list of the
+attempt (`SearchLists.valueLeastCount`, `SearchLists.ageLeastCount`). The definitions of these
+functions do not use the view.
 
 The module holds the theorems that these functions depend only on the lists of the source value
 pools, of the last value pool and of the lock classes of the attempt
@@ -34,23 +34,23 @@ namespace InputSelection
 
 namespace SearchLists
 
-/-- The notes of the earlier value pools of a family, from the merged lists by value. The
+/-- The notes of the earlier value pools of a family, from the lists by value. The
 argument `lists` is the note lists of the search, `params` is its parameters, `U` is the source
 value pools of the attempt, `L` is its lock classes, and `n` is the spend counts of the earlier
 value pools. The result holds, in each value pool `y` of `U`, the first `n y` notes of
-`lists.mergedByValue params L y`, and the empty list in every other value pool. -/
+`lists.eligibleByValue params L y`, and the empty list in every other value pool. -/
 def earlierNotes (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
     (n : SpendCounts) : Pool → List Note :=
-  fun y => if U y then (lists.mergedByValue params L y).take (n y) else []
+  fun y => if U y then (lists.eligibleByValue params L y).take (n y) else []
 
 end SearchLists
 
 /-- The order of the notes of the last value pool in a family from the lists. The notes of the
-earlier value pools are the first notes of their merged lists by value in both families. -/
+earlier value pools are the first notes of their lists by value in both families. -/
 inductive FamilyOrder where
-  /-- The family by age: the first notes of the merged list by age of the last value pool. -/
+  /-- The family by age: the first notes of the list by age of the last value pool. -/
   | byAge
-  /-- The family by value: the first notes of the merged list by value of the last value pool. -/
+  /-- The family by value: the first notes of the list by value of the last value pool. -/
   | byValue
   deriving DecidableEq, Repr
 
@@ -58,12 +58,12 @@ namespace SearchLists
 
 /-- The list of the last value pool of a family. The argument `lists` is the note lists of the
 search, `params` is its parameters, `L` is the lock classes of the attempt, `x` is the last value
-pool, and `o` is the order of the family. The result is `lists.mergedByAge L x` for the
-family by age, and `lists.mergedByValue params L x` for the family by value. -/
+pool, and `o` is the order of the family. The result is `lists.eligibleByAge L x` for the
+family by age, and `lists.eligibleByValue params L x` for the family by value. -/
 def familyList (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) (x : Pool) :
     FamilyOrder → List Note
-  | .byAge => lists.mergedByAge L x
-  | .byValue => lists.mergedByValue params L x
+  | .byAge => lists.eligibleByAge L x
+  | .byValue => lists.eligibleByValue params L x
 
 /-- The notes of a member of a family from the lists. The argument `lists` is the note lists of the
 search, `params` is its parameters, `U` is the source value pools of the attempt, `L` is its lock
@@ -75,25 +75,25 @@ def memberNotes (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L :
     (n : SpendCounts) (x : Pool) (o : FamilyOrder) (k : Nat) : Pool → List Note :=
   Pool.update (lists.earlierNotes params U L n) x ((lists.familyList params L x o).take k)
 
-/-- The member of the family from the merged list by value, as a candidate. The arguments are
+/-- The member of the family from the list by value, as a candidate. The arguments are
 those of `SearchLists.earlierNotes`, the last value pool `x`, and the count `a`. The candidate is
 `Candidate.ofNotes (lists.memberNotes params U L n x .byValue a)`: it has the notes
 `lists.earlierNotes params U L n` in every value pool other than `x`, and the first `a` notes of
-`lists.mergedByValue params L x` in `x`. -/
+`lists.eligibleByValue params L x` in `x`. -/
 def valueMember (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
     (n : SpendCounts) (x : Pool) (a : Nat) : Candidate :=
   Candidate.ofNotes (lists.memberNotes params U L n x .byValue a)
 
-/-- The member of the family from the merged list by age, as a candidate. The arguments are those
+/-- The member of the family from the list by age, as a candidate. The arguments are those
 of `SearchLists.valueMember`. The candidate is
 `Candidate.ofNotes (lists.memberNotes params U L n x .byAge a)`: it has the notes
 `lists.earlierNotes params U L n` in every value pool other than `x`, and the first `a` notes of
-`lists.mergedByAge L x` in `x`. -/
+`lists.eligibleByAge L x` in `x`. -/
 def ageMember (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
     (n : SpendCounts) (x : Pool) (a : Nat) : Candidate :=
   Candidate.ofNotes (lists.memberNotes params U L n x .byAge a)
 
-/-- The probe of the family from the merged list by value. The arguments are those of
+/-- The probe of the family from the list by value. The arguments are those of
 `SearchLists.valueMember` without the count, the layout context `lctx`, the fee rule `rule`, the
 context of the rules `ctx`, and the change mode `m`. For the count `a`, the result is
 `(lists.valueMember params U L n x a).probe lctx rule ctx m`. -/
@@ -102,7 +102,7 @@ def valueProbe (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : 
     (m : ChangeMode) : Nat → Bool :=
   fun a => (lists.valueMember params U L n x a).probe lctx rule ctx m
 
-/-- The probe of the family from the merged list by age. The arguments are those of
+/-- The probe of the family from the list by age. The arguments are those of
 `SearchLists.valueProbe`. For the count `a`, the result is
 `(lists.ageMember params U L n x a).probe lctx rule ctx m`. -/
 def ageProbe (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
@@ -110,31 +110,31 @@ def ageProbe (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : At
     (m : ChangeMode) : Nat → Bool :=
   fun a => (lists.ageMember params U L n x a).probe lctx rule ctx m
 
-/-- The least sufficient count of the family from the merged list by value. The arguments are
+/-- The least sufficient count of the family from the list by value. The arguments are
 those of `SearchLists.valueProbe`. The result is the binary search `LeastCount.least` for a count
-from 1 to the length of `lists.mergedByValue params L x` that passes the probe
+from 1 to the length of `lists.eligibleByValue params L x` that passes the probe
 `lists.valueProbe params U L n x lctx rule ctx m`. -/
 def valueLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Option Nat :=
   LeastCount.least (lists.valueProbe params U L n x lctx rule ctx m) 1
-    (lists.mergedByValue params L x).length
+    (lists.eligibleByValue params L x).length
 
-/-- The least sufficient count of the family from the merged list by age. The arguments are those
+/-- The least sufficient count of the family from the list by age. The arguments are those
 of `SearchLists.valueProbe`. The result is the binary search `LeastCount.least` for a count from
-1 to the length of `lists.mergedByAge L x` that passes the probe
+1 to the length of `lists.eligibleByAge L x` that passes the probe
 `lists.ageProbe params U L n x lctx rule ctx m`. -/
 def ageLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Option Nat :=
   LeastCount.least (lists.ageProbe params U L n x lctx rule ctx m) 1
-    (lists.mergedByAge L x).length
+    (lists.eligibleByAge L x).length
 
-/-- In a value pool `y` of `U`, the earlier notes are the first `n y` notes of the merged list by
+/-- In a value pool `y` of `U`, the earlier notes are the first `n y` notes of the list by
 value of `y`. -/
 theorem earlierNotes_of_source {U : PoolSet} {y : Pool} (hy : U y = true) (lists : SearchLists)
     (params : SearchParams) (L : AttemptLocks) (n : SpendCounts) :
-    lists.earlierNotes params U L n y = (lists.mergedByValue params L y).take (n y) :=
+    lists.earlierNotes params U L n y = (lists.eligibleByValue params L y).take (n y) :=
   ite_eq_left hy
 
 /-- Outside `U`, the earlier notes are the empty list. -/
@@ -165,12 +165,12 @@ theorem valueMember_counts_le (lists : SearchLists) (params : SearchParams) (U :
 
 /-- The source value pools of the member by value are the source value pools of the attempt `U`,
 when the member has a note in each of them. Let `x` be in `U`, let `1 ≤ n y` for every value pool
-`y` of `U` other than `x`, let `1 ≤ a`, and let the merged list by value of every value pool of
+`y` of `U` other than `x`, let `1 ≤ a`, and let the list by value of every value pool of
 `U` hold a note. Then `(lists.valueMember params U L n x a).sources = U`. -/
 theorem valueMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : PoolSet}
     {L : AttemptLocks} {n : SpendCounts} {x : Pool} {a : Nat} (hx : U x = true)
     (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
-    (hne : ∀ y, U y = true → lists.mergedByValue params L y ≠ []) :
+    (hne : ∀ y, U y = true → lists.eligibleByValue params L y ≠ []) :
     (lists.valueMember params U L n x a).sources = U := by
   funext y
   rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff]
@@ -194,14 +194,14 @@ theorem valueMember_sources_eq {lists : SearchLists} {params : SearchParams} {U 
 
 /-- The source value pools of the member by age are the source value pools of the attempt `U`,
 when the member has a note in each of them. Let `x` be in `U`, let `1 ≤ n y` for every value pool
-`y` of `U` other than `x`, let `1 ≤ a`, let the merged list by value of every value pool of `U` hold
-a note, and let the merged list by age of `x` hold a note. Then
+`y` of `U` other than `x`, let `1 ≤ a`, let the list by value of every value pool of `U` hold
+a note, and let the list by age of `x` hold a note. Then
 `(lists.ageMember params U L n x a).sources = U`. -/
 theorem ageMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : PoolSet}
     {L : AttemptLocks} {n : SpendCounts} {x : Pool} {a : Nat} (hx : U x = true)
     (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
-    (hne : ∀ y, U y = true → lists.mergedByValue params L y ≠ [])
-    (hneAge : lists.mergedByAge L x ≠ []) :
+    (hne : ∀ y, U y = true → lists.eligibleByValue params L y ≠ [])
+    (hneAge : lists.eligibleByAge L x ≠ []) :
     (lists.ageMember params U L n x a).sources = U := by
   funext y
   rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff]
@@ -238,9 +238,9 @@ theorem earlierNotes_congr {queried : PoolSet} {locks : List AttemptLocks}
   | false => rw [earlierNotes_of_not_source hy, earlierNotes_of_not_source hy]
   | true =>
     rw [earlierNotes_of_source hy, earlierNotes_of_source hy,
-      mergedByValue_congr h (hU y hy) hL]
+      eligibleByValue_congr h (hU y hy) hL]
 
-/-- The members of the family from the merged list by value depend only on the most-valuable lists
+/-- The members of the family from the list by value depend only on the most-valuable lists
 of the source value pools, of the last value pool `x` and of the lock classes of the attempt, under
 the hypotheses of `SearchLists.earlierNotes_congr` and with `x` in `queried`. -/
 theorem valueMember_congr {queried : PoolSet} {locks : List AttemptLocks}
@@ -251,9 +251,9 @@ theorem valueMember_congr {queried : PoolSet} {locks : List AttemptLocks}
     lists.valueMember params U L n x = lists'.valueMember params U L n x := by
   funext a
   unfold valueMember memberNotes
-  rw [familyList, familyList, earlierNotes_congr h hU hL, mergedByValue_congr h hx hL]
+  rw [familyList, familyList, earlierNotes_congr h hU hL, eligibleByValue_congr h hx hL]
 
-/-- The members of the family from the merged list by age depend only on the lists of the source
+/-- The members of the family from the list by age depend only on the lists of the source
 value pools, of the last value pool and of the lock classes of the attempt, under the hypotheses of
 `SearchLists.valueMember_congr`. -/
 theorem ageMember_congr {queried : PoolSet} {locks : List AttemptLocks}
@@ -264,9 +264,9 @@ theorem ageMember_congr {queried : PoolSet} {locks : List AttemptLocks}
     lists.ageMember params U L n x = lists'.ageMember params U L n x := by
   funext a
   unfold ageMember memberNotes
-  rw [familyList, familyList, earlierNotes_congr h hU hL, mergedByAge_congr h hx hL]
+  rw [familyList, familyList, earlierNotes_congr h hU hL, eligibleByAge_congr h hx hL]
 
-/-- The probe of the family from the merged list by value depends only on the lists of the attempt,
+/-- The probe of the family from the list by value depends only on the lists of the attempt,
 under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem valueProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
@@ -279,7 +279,7 @@ theorem valueProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
   unfold valueProbe
   rw [valueMember_congr h hU hx hL]
 
-/-- The probe of the family from the merged list by age depends only on the lists of the attempt,
+/-- The probe of the family from the list by age depends only on the lists of the attempt,
 under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem ageProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
@@ -292,7 +292,7 @@ theorem ageProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
   unfold ageProbe
   rw [ageMember_congr h hU hx hL]
 
-/-- The least sufficient count of the family from the merged list by value depends only on the lists
+/-- The least sufficient count of the family from the list by value depends only on the lists
 of the attempt, under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem valueLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
@@ -303,9 +303,9 @@ theorem valueLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
     lists.valueLeastCount params U L n x lctx rule ctx m =
       lists'.valueLeastCount params U L n x lctx rule ctx m := by
   unfold valueLeastCount
-  rw [valueProbe_congr h hU hx hL, mergedByValue_congr h hx hL]
+  rw [valueProbe_congr h hU hx hL, eligibleByValue_congr h hx hL]
 
-/-- The least sufficient count of the family from the merged list by age depends only on the lists
+/-- The least sufficient count of the family from the list by age depends only on the lists
 of the attempt, under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem ageLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
@@ -316,7 +316,7 @@ theorem ageLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
     lists.ageLeastCount params U L n x lctx rule ctx m =
       lists'.ageLeastCount params U L n x lctx rule ctx m := by
   unfold ageLeastCount
-  rw [ageProbe_congr h hU hx hL, mergedByAge_congr h hx hL]
+  rw [ageProbe_congr h hU hx hL, eligibleByAge_congr h hx hL]
 
 end SearchLists
 

@@ -4,13 +4,14 @@ import InputSelection.AttemptFacts
 /-!
 # The least counts of the families from the note lists, with the errors that end a search
 
-This module defines the steps of the binary searches of the wallet for the families from the merged
-lists (`SearchLists.valueStep`, `SearchLists.ageStep`), and their least counts with the errors that
-end a search (`SearchLists.valueLeastCountErr`, `SearchLists.ageLeastCountErr`). Each is the generic
-search `LeastCount.leastErr` over the step of the wallet (`Candidate.searchStep`) for the members of
-the family, over the counts from 1 to the length of the merged list. The arguments of the
-definitions are the note lists, the parameters of the search, the layout context, the fee rule, the
-rule context and the change mode; no argument is the view.
+This module defines the steps of the binary searches of the wallet for the families from the note
+lists of the attempt (`SearchLists.valueStep`, `SearchLists.ageStep`), and their least counts with
+the errors that end a search (`SearchLists.valueLeastCountErr`, `SearchLists.ageLeastCountErr`).
+Each is the generic search `LeastCount.leastErr` over the step of the wallet
+(`Candidate.searchStep`) for the members of the family, over the counts from 1 to the length of the
+note list of the attempt. The arguments of the definitions are the note lists, the parameters of the
+search, the layout context, the fee rule, the rule context and the change mode; no argument is the
+view.
 
 The module holds these theorems:
 
@@ -21,10 +22,10 @@ The module holds these theorems:
 * for lists that agree with the view and an attempt of the list, the members of the families from
   the lists are the members of the families of the view
   (`SearchContext.valueMember_eq_valueListFamily`, `SearchContext.ageMember_eq_ageListFamily`); the
-  merged lists of the source value pools hold a note
-  (`SearchContext.mergedByValue_ne_nil_of_mem_attempts`,
-  `SearchContext.mergedByAge_ne_nil_of_mem_attempts`); a member with a positive count in each source
-  value pool has the source value pools of the attempt
+  note lists of the attempt of the source value pools hold a note
+  (`SearchContext.eligibleByValue_ne_nil_of_mem_attempts`,
+  `SearchContext.eligibleByAge_ne_nil_of_mem_attempts`); a member with a positive count in each
+  source value pool has the source value pools of the attempt
   (`SearchContext.valueMember_sources_of_mem_attempts`,
   `SearchContext.ageMember_sources_of_mem_attempts`); the spend counts and the input totals of a
   member agree (`SearchContext.valueMember_countsAgree_of_mem_attempts`,
@@ -50,7 +51,7 @@ namespace InputSelection
 
 namespace SearchLists
 
-/-- The step of the binary search for the family from the merged list by value. The argument
+/-- The step of the binary search for the family from the list by value. The argument
 `lists` is the note lists of the search, `params` is its parameters, `U` is the source value pools
 of the attempt, `L` is its lock classes, `n` is the spend counts of the earlier value pools, `x` is
 the last value pool, `lctx` is the layout context, `rule` is the fee rule, `ctx` is the context of
@@ -61,7 +62,7 @@ def valueStep (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : A
     (m : ChangeMode) : Nat → Except SearchError Bool :=
   fun a => (lists.valueMember params U L n x a).searchStep lctx rule ctx m
 
-/-- The step of the binary search for the family from the merged list by age. The arguments are
+/-- The step of the binary search for the family from the list by age. The arguments are
 those of `SearchLists.valueStep`. For the count `a`, the result is
 `(lists.ageMember params U L n x a).searchStep lctx rule ctx m`. -/
 def ageStep (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
@@ -69,25 +70,25 @@ def ageStep (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : Att
     (m : ChangeMode) : Nat → Except SearchError Bool :=
   fun a => (lists.ageMember params U L n x a).searchStep lctx rule ctx m
 
-/-- The least sufficient count of the family from the merged list by value, with the errors that
+/-- The least sufficient count of the family from the list by value, with the errors that
 end a search. The arguments are those of `SearchLists.valueStep`. The result is the binary search
 `LeastCount.leastErr` over the step `lists.valueStep params U L n x lctx rule ctx m`, for a count
-from 1 to the length of `lists.mergedByValue params L x`. -/
+from 1 to the length of `lists.eligibleByValue params L x`. -/
 def valueLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
   LeastCount.leastErr (lists.valueStep params U L n x lctx rule ctx m) 1
-    (lists.mergedByValue params L x).length
+    (lists.eligibleByValue params L x).length
 
-/-- The least sufficient count of the family from the merged list by age, with the errors that end
+/-- The least sufficient count of the family from the list by age, with the errors that end
 a search. The arguments are those of `SearchLists.valueStep`. The result is the binary search
 `LeastCount.leastErr` over the step `lists.ageStep params U L n x lctx rule ctx m`, for a count from
-1 to the length of `lists.mergedByAge L x`. -/
+1 to the length of `lists.eligibleByAge L x`. -/
 def ageLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
   LeastCount.leastErr (lists.ageStep params U L n x lctx rule ctx m) 1
-    (lists.mergedByAge L x).length
+    (lists.eligibleByAge L x).length
 
 variable {lists : SearchLists} {params : SearchParams} {U : PoolSet} {L : AttemptLocks}
   {n : SpendCounts} {x : Pool} {lctx : LayoutContext} {rule : FeeRule} {ctx : RuleContext}
@@ -112,7 +113,7 @@ theorem okTrue_ageStep (lists : SearchLists) (params : SearchParams) (U : PoolSe
 /-- No error. If the step by value returns no error at every count of the range, then the least
 count by value with errors is `.ok` of the least count by value without errors. -/
 theorem valueLeastCountErr_eq_ok
-    (h : ∀ k, 1 ≤ k → k ≤ (lists.mergedByValue params L x).length →
+    (h : ∀ k, 1 ≤ k → k ≤ (lists.eligibleByValue params L x).length →
       (lists.valueStep params U L n x lctx rule ctx m k).isOk = true) :
     lists.valueLeastCountErr params U L n x lctx rule ctx m =
       .ok (lists.valueLeastCount params U L n x lctx rule ctx m) := by
@@ -122,7 +123,7 @@ theorem valueLeastCountErr_eq_ok
 /-- No error. If the step by age returns no error at every count of the range, then the least count
 by age with errors is `.ok` of the least count by age without errors. -/
 theorem ageLeastCountErr_eq_ok
-    (h : ∀ k, 1 ≤ k → k ≤ (lists.mergedByAge L x).length →
+    (h : ∀ k, 1 ≤ k → k ≤ (lists.eligibleByAge L x).length →
       (lists.ageStep params U L n x lctx rule ctx m k).isOk = true) :
     lists.ageLeastCountErr params U L n x lctx rule ctx m =
       .ok (lists.ageLeastCount params U L n x lctx rule ctx m) := by
@@ -162,12 +163,12 @@ theorem ageMember_eq_ageListFamily (hagree : lists.AgreesWith v sc.params)
     (sc.locks_mem_of_mem_attempts ha) sc.params n]
   rfl
 
-/-- For lists that agree with the view, the merged list by value of each source value pool `y` of an
+/-- For lists that agree with the view, the list by value of each source value pool `y` of an
 attempt of the list holds a note. -/
-theorem mergedByValue_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
+theorem eligibleByValue_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) {y : Pool} (hy : a.sources y = true) :
-    lists.mergedByValue sc.params a.locks y ≠ [] := by
-  rw [WalletView.mergedByValue_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
+    lists.eligibleByValue sc.params a.locks y ≠ [] := by
+  rw [WalletView.eligibleByValue_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) hy]
   apply List.length_pos_iff.mp
   rw [List.length_take, MostValuableArrangement.length_notes]
@@ -176,12 +177,12 @@ theorem mergedByValue_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.par
   have hcap' : 1 ≤ sc.params.cap y := hcap
   omega
 
-/-- For lists that agree with the view, the merged list by age of each source value pool `y` of an
+/-- For lists that agree with the view, the list by age of each source value pool `y` of an
 attempt of the list holds a note. -/
-theorem mergedByAge_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
+theorem eligibleByAge_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) {y : Pool} (hy : a.sources y = true) :
-    lists.mergedByAge a.locks y ≠ [] := by
-  rw [WalletView.mergedByAge_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
+    lists.eligibleByAge a.locks y ≠ [] := by
+  rw [WalletView.eligibleByAge_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) hy]
   apply List.length_pos_iff.mp
   rw [List.length_take,
@@ -200,7 +201,7 @@ theorem valueMember_sources_of_mem_attempts {c : Nat} (hagree : lists.AgreesWith
     (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y) (hc : 1 ≤ c) :
     (lists.valueMember sc.params a.sources a.locks n x c).sources = a.sources :=
   SearchLists.valueMember_sources_eq hx hn hc
-    fun _ hy => mergedByValue_ne_nil_of_mem_attempts hagree ha hy
+    fun _ hy => eligibleByValue_ne_nil_of_mem_attempts hagree ha hy
 
 /-- The source value pools of a member by age, under the hypotheses of
 `SearchContext.valueMember_sources_of_mem_attempts`: the member by age with the count `c` has the
@@ -210,8 +211,8 @@ theorem ageMember_sources_of_mem_attempts {c : Nat} (hagree : lists.AgreesWith v
     (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y) (hc : 1 ≤ c) :
     (lists.ageMember sc.params a.sources a.locks n x c).sources = a.sources :=
   SearchLists.ageMember_sources_eq hx hn hc
-    (fun _ hy => mergedByValue_ne_nil_of_mem_attempts hagree ha hy)
-    (mergedByAge_ne_nil_of_mem_attempts hagree ha hx)
+    (fun _ hy => eligibleByValue_ne_nil_of_mem_attempts hagree ha hy)
+    (eligibleByAge_ne_nil_of_mem_attempts hagree ha hx)
 
 /-- The spend counts and the input totals of a member by value agree, for lists that agree with the
 view, an attempt `a` of the list, and a source value pool `x` of `a`. -/

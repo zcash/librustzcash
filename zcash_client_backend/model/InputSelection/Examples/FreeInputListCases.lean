@@ -220,7 +220,7 @@ the unlocked dust note alone. -/
 /-! The dust notes are the dust notes of the most-valuable list for both lock classes, by `#guard`:
 the list bounded by the cap 2 holds the two eligible notes of the unlocked lock class, and no dust
 note. -/
-#guard ((WalletView.searchLists twoClassView capTwoParams).mergedRawByValue bothLocks
+#guard ((WalletView.searchLists twoClassView capTwoParams).byValueWithDust bothLocks
     .ironwood).filter (fun note => decide (0 < note.value) && decide (note.value ≤ 1_000)) == []
 
 /-! ## A bundle that only the padding requires -/

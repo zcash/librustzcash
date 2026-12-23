@@ -138,10 +138,10 @@ def youngBig : SearchLists :=
   ironwoodLists [note 6_000 0, note 6_000 1, note 6_000 2, note 60_000 3, note 7_000 4]
     [note 60_000 3, note 7_000 4, note 6_000 0, note 6_000 1, note 6_000 2]
 
-/-- Under `globalThree`, 4 Ironwood spends break the limit on the sum, and 3 do not. Both bounds
-are 4, below the length 5 of the merged lists and below the cap 101. The candidates by age with 1
-to 3 notes are worth too little, and the candidate by age with 4 notes breaks the limits. The first
-candidate by value passes: the note of 60,000, with the change 10,000. -/
+/-- Under `globalThree`, 4 Ironwood spends break the limit on the sum, and 3 do not. Both bounds are
+4, below the length 5 of the note lists of the attempt and below the cap 101. The candidates by age
+with 1 to 3 notes are worth too little, and the candidate by age with 4 notes breaks the limits. The
+first candidate by value passes: the note of 60,000, with the change 10,000. -/
 example :
     { oneSearch with limits := globalThree }.BreaksAll paymentIronwood .ironwood 4 ∧
       ¬ { oneSearch with limits := globalThree }.BreaksAll paymentIronwood .ironwood 3 ∧

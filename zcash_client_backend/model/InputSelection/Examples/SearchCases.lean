@@ -15,11 +15,11 @@ contexts `errorSearch` and `stepSearch`, the attempts `payIronwood`, `generalSap
 
 The note lists are written out: `unlockedLists` of the module `Fixtures` for unlocked notes alone,
 and `twoClassLists` for notes of both lock classes. `decide` evaluates the function for a request on
-these lists when the wallet searches no attempt with both lock classes. The merged lists of such an
-attempt use `List.merge`, which does not reduce under `decide`, and the module runs those searches
-with `#guard`. For the values of the function, the examples compare the outcome of the search
-(`SearchRun.outcome`) and the attempt of the record: the record holds a candidate, which has no
-decidable equality.
+these lists when the wallet searches no attempt with both lock classes. The note lists of the
+attempt of such an attempt use `List.merge`, which does not reduce under `decide`, and the module
+runs those searches with `#guard`. For the values of the function, the examples compare the outcome
+of the search (`SearchRun.outcome`) and the attempt of the record: the record holds a candidate,
+which has no decidable equality.
 
 The examples of the module:
 
@@ -242,7 +242,7 @@ example :
       ¬ errorSearch.FeeAtCaps errorLists := by
   decide
 
-/- The merged lists of an attempt with both lock classes use `List.merge`, which does not reduce
+/- The note lists of an attempt with both lock classes use `List.merge`, which does not reduce
 under `decide`. `#guard` runs the search within the attempt in Ironwood with both lock classes,
 which comes after the error in the list: with 2 logical actions in the shielded bundles, the locked
 note pays the mode fee `MAX_MONEY - 3` with the change 0. -/

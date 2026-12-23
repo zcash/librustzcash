@@ -7,17 +7,17 @@ import InputSelection.Examples.AttemptListFixtures
 
 This module uses the view `view` of the module `AttemptListFixtures`, with two value pools and both
 lock classes. It holds the counts and the totals from the lists, the numbers of the all-notes
-candidate, merged lists that hold every eligible note when the count equals the cap, the test of the
-range passing, failing by the sum, failing by a remainder without a total value, and failing by the
-remainder of the list for both lock classes, whose total value is absent although the totals for
-each lock class are present, lists that are not the lists of a view, for which the test for the lock
-classes of the policy alone passes and the test of the range fails, because the list for the
-preferred lock class alone has a remainder without a total value, a value pool with the cap 0, one
-counterexample each for the hypotheses on the source value pools and on the lock classes of an
-attempt, and a value pool with eligible notes in the other lock class alone.
+candidate, note lists of the attempt that hold every eligible note when the count equals the cap,
+the test of the range passing, failing by the sum, failing by a remainder without a total value, and
+failing by the remainder of the list for both lock classes, whose total value is absent although the
+totals for each lock class are present, lists that are not the lists of a view, for which the test
+for the lock classes of the policy alone passes and the test of the range fails, because the list
+for the preferred lock class alone has a remainder without a total value, a value pool with the cap
+0, one counterexample each for the hypotheses on the source value pools and on the lock classes of
+an attempt, and a value pool with eligible notes in the other lock class alone.
 
-`List.mergeSort` does not reduce under `decide`. The examples prove each merged list with the
-theorems of the model, and each ordered list of an attempt with
+`List.mergeSort` does not reduce under `decide`. The examples prove each note list of the attempt
+with the theorems of the model, and each ordered list of an attempt with
 `WalletView.eq_attemptOrder_of_perm_of_pairwise`. Lean checks their hypotheses by `decide`. At the
 end of the module, `#guard` runs the functions of the wallet on the lists themselves.
 
@@ -61,16 +61,16 @@ example :
   refine ⟨WalletView.allNotesCandidate?_searchLists_of_totalValue_le (by decide), ?_⟩
   decide
 
-/-- The merged lists hold every eligible note when the count from the lists is at most the cap,
-also when the count equals the cap. Sapling has two unlocked eligible notes and the cap 2. For the
-attempt with the unlocked class alone, the count from the lists is 2, and each merged list of
-Sapling is a permutation of the two eligible notes. -/
+/-- The note lists of the attempt hold every eligible note when the count from the lists is at most
+the cap, also when the count equals the cap. Sapling has two unlocked eligible notes and the cap 2.
+For the attempt with the unlocked class alone, the count from the lists is 2, and each note list of
+the attempt of Sapling is a permutation of the two eligible notes. -/
 example :
     (view.searchLists (params 4)).eligibleCount unlockedAlone .sapling = 2 ∧
-      ((view.searchLists (params 4)).mergedByValue (params 4) unlockedAlone .sapling).Perm
+      ((view.searchLists (params 4)).eligibleByValue (params 4) unlockedAlone .sapling).Perm
         ((view.attemptEligible (params 4).floor saplingAndIronwood unlockedAlone).notes
           .sapling) ∧
-      ((view.searchLists (params 4)).mergedByAge unlockedAlone .sapling).Perm
+      ((view.searchLists (params 4)).eligibleByAge unlockedAlone .sapling).Perm
         ((view.attemptEligible (params 4).floor saplingAndIronwood unlockedAlone).notes
           .sapling) := by
   have hcount : (view.searchLists (params 4)).eligibleCount unlockedAlone .sapling = 2 := by
@@ -80,8 +80,8 @@ example :
       (params 4).cap .sapling := by
     rw [hcount]
     decide
-  exact ⟨hcount, WalletView.mergedByValue_perm_of_eligibleCount_le rfl hle,
-    WalletView.mergedByAge_perm_of_eligibleCount_le rfl hle⟩
+  exact ⟨hcount, WalletView.eligibleByValue_perm_of_eligibleCount_le rfl hle,
+    WalletView.eligibleByAge_perm_of_eligibleCount_le rfl hle⟩
 
 /-! ## The test of the range -/
 
@@ -249,7 +249,7 @@ example :
     heavyMostValuableLists.passesRange capTwoParams = true ∧
       MAX_MONEY <
         Note.valueSum
-          (heavyMostValuableLists.mergedByValue capTwoParams unlockedAlone .ironwood) := by
+          (heavyMostValuableLists.eligibleByValue capTwoParams unlockedAlone .ironwood) := by
   decide
 
 /-! ## A value pool with the cap 0 -/
@@ -265,18 +265,19 @@ def capZeroParams : SearchParams :=
     policy := .preferUnlocked }
 
 /-- With the cap 0 in Sapling, the oldest-first list of the unlocked class of Sapling is empty, and
-its remainder counts the two eligible notes. The merged list by value of Sapling is empty. -/
+its remainder counts the two eligible notes. The list by value of Sapling is empty. -/
 example :
     ((view.searchLists capZeroParams).oldestFirst .sapling unlockedAlone).notes = [] ∧
       ((view.searchLists capZeroParams).oldestFirst .sapling unlockedAlone).remainder.count = 2 ∧
-      (view.searchLists capZeroParams).mergedByValue capZeroParams unlockedFirst .sapling = [] := by
+      (view.searchLists capZeroParams).eligibleByValue capZeroParams unlockedFirst .sapling =
+        [] := by
   obtain ⟨hnotes, hcount, _⟩ := SpendableNotes.answer_of_maxNotes_eq_zero
     (s := view .sapling) (q := oldestFirstQuery unlockedAlone 1_000 0) rfl
   refine ⟨hnotes, ?_, ?_⟩
   · show ((view .sapling).answer (oldestFirstQuery unlockedAlone 1_000 0)).remainder.count = 2
     rw [hcount]
     decide
-  · rw [WalletView.mergedByValue_searchLists (U := fun _ => true) (x := .sapling) rfl]
+  · rw [WalletView.eligibleByValue_searchLists (U := fun _ => true) (x := .sapling) rfl]
     rfl
 
 /-- The view `view` with three notes worth `MAX_MONEY` each in Sapling. -/
@@ -300,12 +301,12 @@ example :
 
 /-! ## Counterexamples for the hypotheses on the source value pools and the lock classes -/
 
-/-- A merged list is the first eligible notes of an attempt only in a source value pool of the
-attempt. The wallet computes the merged list by value of Sapling from the lists whatever the
-attempt is, and the list holds two notes. An attempt with Ironwood as its only source has no
-eligible note in Sapling. -/
+/-- A note list of the attempt is the first eligible notes of an attempt only in a source value pool
+of the attempt. The wallet computes the list by value of Sapling from the lists whatever the attempt
+is, and the list holds two notes. An attempt with Ironwood as its only source has no eligible note
+in Sapling. -/
 example :
-    (view.searchLists (params 4)).mergedByValue (params 4) unlockedFirst .sapling =
+    (view.searchLists (params 4)).eligibleByValue (params 4) unlockedFirst .sapling =
         [note 9_000 2, note 4_000 0] ∧
       (view.attemptEligible (params 4).floor (PoolSet.ofBools false false true)
         unlockedFirst).notes .sapling = [] := by
@@ -314,7 +315,7 @@ example :
     rw [WalletView.attemptByValue_notes]
     exact (WalletView.eq_attemptOrder_of_perm_of_pairwise (by decide) (by decide)).symm
   refine ⟨?_, by decide⟩
-  rw [WalletView.mergedByValue_searchLists (U := saplingAndIronwood) (x := .sapling) rfl, hsap]
+  rw [WalletView.eligibleByValue_searchLists (U := saplingAndIronwood) (x := .sapling) rfl, hsap]
   decide
 
 /-- The bound from the test of the range holds only for the attempts whose source value pools
@@ -351,7 +352,7 @@ example :
 
 /-- A value pool with eligible notes in the other lock class alone. Ironwood of
 `lockedOverflowView` has two eligible notes, both admitted-locked. Under `preferUnlocked`, the
-attempt with the unlocked class alone has no eligible note in Ironwood, and its merged list by
+attempt with the unlocked class alone has no eligible note in Ironwood, and its list by
 value there is empty, so the range of counts of Ironwood as the last value pool is empty. The
 attempt with both lock classes has the two notes. -/
 example :
@@ -359,10 +360,10 @@ example :
         unlockedAlone).notes .ironwood = [] ∧
       (lockedOverflowView.attemptEligible 1_000 (PoolSet.ofBools false false true)
         unlockedFirst).notes .ironwood = [note MAX_MONEY 0, note MAX_MONEY 1] ∧
-      (lockedOverflowView.searchLists overflowParams).mergedByValue overflowParams unlockedAlone
+      (lockedOverflowView.searchLists overflowParams).eligibleByValue overflowParams unlockedAlone
         .ironwood = [] := by
   refine ⟨by decide, by decide, ?_⟩
-  rw [WalletView.mergedByValue_searchLists_of_not_both rfl]
+  rw [WalletView.eligibleByValue_searchLists_of_not_both rfl]
   show List.take 1 (List.mergeSort [] Note.mostValuableBefore) = []
   rw [List.mergeSort_nil]
   rfl

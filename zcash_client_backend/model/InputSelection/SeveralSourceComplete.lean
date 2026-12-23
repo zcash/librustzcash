@@ -15,7 +15,7 @@ existence of a result.
   (`SearchContext.severalSourceSearch_noResult`).
   When every source value pool has at most as many eligible notes as its cap
   (`SearchContext.allNotesFit_iff`), the wallet evaluated the all-notes candidate, and no change
-  mode passes for it (`SearchContext.ofNotes_allMergedNotes`,
+  mode passes for it (`SearchContext.ofNotes_allByValueNotes`,
   `SearchContext.severalSourceSearch_noResult_allNotes`).
 * Completeness: let a selection of eligible notes of an attempt of the list, with a note in each
   source value pool, be sufficient in a change mode with one change output that is a lower-bound
@@ -44,9 +44,9 @@ then:
 * for every choice of earlier counts `n`, the wallet leaves out `n`, or for every family of `n`
   the searches for the least counts return results without an error, and every member that the
   wallet evaluates for them is a candidate of the search for which no change mode passes;
-* when every source value pool has at most as many eligible notes as its cap, by the counts from
-  the lists, the all-notes candidate from the merged lists is a candidate of the search, and no
-  change mode passes for it. -/
+* when every source value pool has at most as many eligible notes as its cap, by the counts from the
+  lists, the all-notes candidate from the note lists of the attempt is a candidate of the search,
+  and no change mode passes for it. -/
 theorem severalSourceSearch_noResult {record : Option DustRecord}
     (h : (sc.severalSourceSearch lists a x record).outcome = .noResult) :
     sc.runEvaluated a (sc.severalSourceCandidates lists a x) =
@@ -57,8 +57,8 @@ theorem severalSourceSearch_noResult {record : Option DustRecord}
             notes ∈ sc.severalSourceCandidates lists a x ∧
               sc.candidateOutcome a notes = .noChangeMode) ∧
       (sc.AllNotesFit lists a →
-        lists.allMergedNotes sc.params a.sources a.locks ∈ sc.severalSourceCandidates lists a x ∧
-          sc.candidateOutcome a (lists.allMergedNotes sc.params a.sources a.locks) =
+        lists.allByValueNotes sc.params a.sources a.locks ∈ sc.severalSourceCandidates lists a x ∧
+          sc.candidateOutcome a (lists.allByValueNotes sc.params a.sources a.locks) =
             .noChangeMode) := by
   rw [severalSourceSearch_eq_seq, seq_map_runStep_outcome_eq_noResult_iff] at h
   obtain ⟨hrun, hnone⟩ := h
@@ -103,21 +103,21 @@ theorem allNotesFit_iff (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.a
     rw [hcount y hy]
     exact h y hy
 
-/-- The candidate of the all-notes candidate from the merged lists is the all-notes candidate of the
-attempt, for lists that agree with the view, an attempt of the list, and every source value pool
-with at most as many eligible notes as its cap. -/
-theorem ofNotes_allMergedNotes (hagree : lists.AgreesWith v sc.params)
+/-- The candidate of the all-notes candidate from the note lists of the attempt is the all-notes
+candidate of the attempt, for lists that agree with the view, an attempt of the list, and every
+source value pool with at most as many eligible notes as its cap. -/
+theorem ofNotes_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hfit : sc.AllNotesFit lists a) :
-    Candidate.ofNotes (lists.allMergedNotes sc.params a.sources a.locks) =
+    Candidate.ofNotes (lists.allByValueNotes sc.params a.sources a.locks) =
       (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate := by
   refine Candidate.ofNotes_eq_of_perm fun y => ?_
   cases hy : a.sources y with
   | true =>
-    rw [SearchLists.allMergedNotes_of_source hy]
-    exact WalletView.mergedByValue_perm_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
+    rw [SearchLists.allByValueNotes_of_source hy]
+    exact WalletView.eligibleByValue_perm_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
       (sc.locks_mem_of_mem_attempts ha) hy (hfit y hy)
   | false =>
-    rw [SearchLists.allMergedNotes, SearchLists.earlierNotes_of_not_source hy]
+    rw [SearchLists.allByValueNotes, SearchLists.earlierNotes_of_not_source hy]
     show [].Perm ((v.attemptEligible sc.params.floor a.sources a.locks).notes y)
     rw [(v.attemptEligible sc.params.floor a.sources a.locks).notes_of_not_source y hy]
 
@@ -138,7 +138,7 @@ theorem severalSourceSearch_noResult_allNotes (hagree : lists.AgreesWith v sc.pa
   have hfit' := (allNotesFit_iff hagree ha).mpr hfit
   obtain ⟨hevald, _, hallNotes⟩ := severalSourceSearch_noResult h
   obtain ⟨hmem, hnc⟩ := hallNotes hfit'
-  refine ⟨_, ?_, ofNotes_allMergedNotes hagree ha hfit', hnc⟩
+  refine ⟨_, ?_, ofNotes_allByValueNotes hagree ha hfit', hnc⟩
   rw [hevald]
   exact hmem
 

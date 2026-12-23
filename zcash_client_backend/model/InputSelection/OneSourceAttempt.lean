@@ -4,19 +4,18 @@ import InputSelection.CandidateRun
 # The search within an attempt with one source value pool
 
 This module defines the candidates of an attempt with one source value pool `x` and the search
-within such an attempt. The wallet takes the candidates from the merged lists of `x`. A candidate
-with `k` notes holds the first `k` notes of a merged list in `x`, and no note in any other value
-pool (`Note.prefixIn`). The sequence of a merged list holds these candidates for `k = 1, 2, …` up to
-a bound (`Note.prefixesIn`). The bound is the least count `k` of the range from 1 to the length of
-the merged list for which every listed change mode fails the limit test with `k` spends in `x`, or
-the length when no count of the range does (`SearchContext.BreaksAll`, a case of
-`SearchContext.BreaksAllAt`, and `SearchContext.sizeBound`).
-The candidates of the attempt are the sequence of the merged list by age and then the sequence of
-the merged list by value under the note selection `accumulate`, and the sequence of the merged list
-by value alone under `preferFewest` (`SearchContext.oneSourceCandidates`). The search within the
-attempt is the run over these candidates (`SearchContext.oneSourceSearch`). The arguments of every
-definition are the note lists, the fixed context, the attempt and its source value pool; no argument
-is the view.
+within such an attempt. The wallet takes the candidates from the note lists of the attempt of `x`. A
+candidate with `k` notes holds the first `k` notes of a note list of the attempt in `x`, and no note
+in any other value pool (`Note.prefixIn`). The sequence of a note list of the attempt holds these
+candidates for `k = 1, 2, …` up to a bound (`Note.prefixesIn`). The bound is the least count `k` of
+the range from 1 to the length of the note list of the attempt for which every listed change mode
+fails the limit test with `k` spends in `x`, or the length when no count of the range does
+(`SearchContext.BreaksAll`, a case of `SearchContext.BreaksAllAt`, and `SearchContext.sizeBound`).
+The candidates of the attempt are the sequence of the list by age and then the sequence of the list
+by value under the note selection `accumulate`, and the sequence of the list by value alone under
+`preferFewest` (`SearchContext.oneSourceCandidates`). The search within the attempt is the run over
+these candidates (`SearchContext.oneSourceSearch`). The arguments of every definition are the note
+lists, the fixed context, the attempt and its source value pool; no argument is the view.
 
 The module holds these theorems:
 
@@ -198,9 +197,9 @@ instance (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) :
   inferInstanceAs (Decidable (sc.BreaksAllAt a (Pool.update (fun _ => 0) x k)))
 
 /-- The bound on the size of the candidates of a sequence. The argument `sc` is the fixed context,
-`a` is the attempt, `x` is the value pool, and `len` is the length of the merged list. The result is
-the least count `k` from 1 to `len` with `sc.BreaksAll a x k`, and `len` when no such count
-exists. -/
+`a` is the attempt, `x` is the value pool, and `len` is the length of the note list of the attempt.
+The result is the least count `k` from 1 to `len` with `sc.BreaksAll a x k`, and `len` when no such
+count exists. -/
 def sizeBound (sc : SearchContext) (a : Attempt) (x : Pool) (len : Nat) : Nat :=
   ((List.range' 1 len).find? fun k => decide (sc.BreaksAll a x k)).getD len
 
@@ -285,28 +284,28 @@ namespace SearchContext
 
 /-- The bound of the sequence by age. The argument `sc` is the fixed context, `lists` is the note
 lists of the search, `a` is the attempt, and `x` is its source value pool. The result is
-`sc.sizeBound a x` of the length of `lists.mergedByAge a.locks x`. -/
+`sc.sizeBound a x` of the length of `lists.eligibleByAge a.locks x`. -/
 def ageBound (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) : Nat :=
-  sc.sizeBound a x (lists.mergedByAge a.locks x).length
+  sc.sizeBound a x (lists.eligibleByAge a.locks x).length
 
 /-- The bound of the sequence by value. The arguments are those of `SearchContext.ageBound`. The
-result is `sc.sizeBound a x` of the length of `lists.mergedByValue sc.params a.locks x`. -/
+result is `sc.sizeBound a x` of the length of `lists.eligibleByValue sc.params a.locks x`. -/
 def valueBound (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) : Nat :=
-  sc.sizeBound a x (lists.mergedByValue sc.params a.locks x).length
+  sc.sizeBound a x (lists.eligibleByValue sc.params a.locks x).length
 
 /-- The sequence by age. The arguments are those of `SearchContext.ageBound`. The result holds the
-candidates with the first `k` notes of `lists.mergedByAge a.locks x` in `x`, for
+candidates with the first `k` notes of `lists.eligibleByAge a.locks x` in `x`, for
 `k = 1, 2, …, sc.ageBound lists a x`. -/
 def ageSequence (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) :
     List (Pool → List Note) :=
-  Note.prefixesIn (lists.mergedByAge a.locks x) x (sc.ageBound lists a x)
+  Note.prefixesIn (lists.eligibleByAge a.locks x) x (sc.ageBound lists a x)
 
 /-- The sequence by value. The arguments are those of `SearchContext.ageBound`. The result holds the
-candidates with the first `k` notes of `lists.mergedByValue sc.params a.locks x` in `x`, for
+candidates with the first `k` notes of `lists.eligibleByValue sc.params a.locks x` in `x`, for
 `k = 1, 2, …, sc.valueBound lists a x`. -/
 def valueSequence (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) :
     List (Pool → List Note) :=
-  Note.prefixesIn (lists.mergedByValue sc.params a.locks x) x (sc.valueBound lists a x)
+  Note.prefixesIn (lists.eligibleByValue sc.params a.locks x) x (sc.valueBound lists a x)
 
 /-- The candidates of an attempt with one source value pool, in the order of the search. The
 arguments are those of `SearchContext.ageBound`. Under the note selection `accumulate`, the result
@@ -362,10 +361,10 @@ every count up to the bound of the sequence by age is in the list. -/
 theorem prefixIn_mem_oneSourceCandidates_of_le (sc : SearchContext) (lists : SearchLists)
     (a : Attempt) (x : Pool) {k : Nat} (hk1 : 1 ≤ k) :
     (k ≤ sc.valueBound lists a x →
-      Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k ∈
+      Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k ∈
         sc.oneSourceCandidates lists a x) ∧
     (sc.noteSelection = .accumulate → k ≤ sc.ageBound lists a x →
-      Note.prefixIn (lists.mergedByAge a.locks x) x k ∈
+      Note.prefixIn (lists.eligibleByAge a.locks x) x k ∈
         sc.oneSourceCandidates lists a x) := by
   refine ⟨fun hk => ?_, fun hacc hk => ?_⟩
   · refine (mem_oneSourceCandidates_iff ..).mpr (Or.inr ?_)

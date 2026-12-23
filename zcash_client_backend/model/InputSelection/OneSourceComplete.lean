@@ -52,8 +52,8 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
 /-- The witness of completeness. Let the hypotheses of
 `SearchContext.oneSourceSearch_result_or_error` hold for the selection `s` and the change mode `m`,
 and let `k` be the number of notes of `s` in `x`. Then `1 ≤ k`, `k` is at most the bound of the
-sequence by value, and the evaluation of the candidate with the first `k` notes of the merged list
-by value passes or ends with an error: its outcome is not `.noChangeMode`. -/
+sequence by value, and the evaluation of the candidate with the first `k` notes of the list by value
+passes or ends with an error: its outcome is not `.noChangeMode`. -/
 theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
@@ -64,7 +64,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
     1 ≤ s.candidate.counts x ∧ s.candidate.counts x ≤ sc.valueBound lists a x ∧
       sc.candidateOutcome a
-        (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x (s.candidate.counts x)) ≠
+        (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x (s.candidate.counts x)) ≠
           .noChangeMode := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
   have hsrcE : (v.attemptEligible sc.params.floor a.sources a.locks).attemptSources =
@@ -82,7 +82,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
   have hk1 : 1 ≤ s.candidate.counts x := by
     rw [Selection.candidate, Candidate.ofNotes_counts]
     exact List.length_pos_iff.mpr hnote
-  have hlen := length_mergedByValue_of_mem_attempts hagree ha hx
+  have hlen := length_eligibleByValue_of_mem_attempts hagree ha hx
   have hcap : s.candidate.counts x ≤ sc.cap x :=
     Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin
   have hcount := s.counts_le x
@@ -90,14 +90,14 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     apply Nat.le_of_not_lt
     intro hB
     exact not_withinLimits_of_sizeBound_lt hvalid hsrc (Nat.le_of_eq hlen.symm) hB hm hwithin
-  have hklen : s.candidate.counts x ≤ (lists.mergedByValue sc.params a.locks x).length := by
+  have hklen : s.candidate.counts x ≤ (lists.eligibleByValue sc.params a.locks x).length := by
     rw [hlen]
     omega
   have hmemC := (prefixIn_mem_oneSourceCandidates_of_le sc lists a x hk1).1 hkB
-  have hnotes := prefixIn_mergedByValue_eq_mostValuable hagree ha hsrc hklen
+  have hnotes := prefixIn_eligibleByValue_eq_mostValuable hagree ha hsrc hklen
   rw [← hcounts] at hnotes
   have hcand : Candidate.ofNotes
-      (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x (s.candidate.counts x)) =
+      (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x (s.candidate.counts x)) =
       ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
         s.candidate.counts).candidate := by
     rw [hnotes]
@@ -212,21 +212,21 @@ theorem oneSourceSearch_noResult {record : Option DustRecord}
 
 /-- Every size is evaluated. If the search within an attempt with the only source value pool `x`
 returns `.noResult`, then for every count `k` from 1 to the bound of the sequence by value, the
-wallet evaluates the candidate with the first `k` notes of the merged list by value, and no change
+wallet evaluates the candidate with the first `k` notes of the list by value, and no change
 mode passes for it. Under `accumulate`, the same holds for every count from 1 to the bound of the
-sequence by age and the merged list by age. -/
+sequence by age and the list by age. -/
 theorem oneSourceSearch_noResult_sizes {record : Option DustRecord}
     (h : (sc.oneSourceSearch lists a x record).outcome = .noResult)
     {k : Nat} (hk1 : 1 ≤ k) :
     (k ≤ sc.valueBound lists a x →
-      Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k ∈
+      Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k ∈
           sc.runEvaluated a (sc.oneSourceCandidates lists a x) ∧
-        sc.candidateOutcome a (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k) =
+        sc.candidateOutcome a (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k) =
           .noChangeMode) ∧
     (sc.noteSelection = .accumulate → k ≤ sc.ageBound lists a x →
-      Note.prefixIn (lists.mergedByAge a.locks x) x k ∈
+      Note.prefixIn (lists.eligibleByAge a.locks x) x k ∈
           sc.runEvaluated a (sc.oneSourceCandidates lists a x) ∧
-        sc.candidateOutcome a (Note.prefixIn (lists.mergedByAge a.locks x) x k) =
+        sc.candidateOutcome a (Note.prefixIn (lists.eligibleByAge a.locks x) x k) =
           .noChangeMode) := by
   obtain ⟨hevald, hall⟩ := oneSourceSearch_noResult h
   obtain ⟨hvalue, hage⟩ := prefixIn_mem_oneSourceCandidates_of_le sc lists a x hk1
@@ -247,13 +247,13 @@ theorem exists_allNotes_mem_valueSequence_iff (hagree : lists.AgreesWith v sc.pa
         ∀ k, 1 ≤ k → k < ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length →
           ¬ sc.BreaksAll a x k := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
-  have hlen := length_mergedByValue_of_mem_attempts hagree ha hx
-  have hB := sc.sizeBound_le a x (lists.mergedByValue sc.params a.locks x).length
+  have hlen := length_eligibleByValue_of_mem_attempts hagree ha hx
+  have hB := sc.sizeBound_le a x (lists.eligibleByValue sc.params a.locks x).length
   constructor
   · intro ⟨notes, hmem, hcand⟩
     obtain ⟨k, hk1, hkB, rfl⟩ := (Note.mem_prefixesIn_iff ..).mp hmem
     have hcx : (Candidate.ofNotes
-        (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k)).counts x =
+        (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k)).counts x =
         ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := by
       rw [hcand]
       rfl
@@ -261,11 +261,11 @@ theorem exists_allNotes_mem_valueSequence_iff (hagree : lists.AgreesWith v sc.pa
     have hkB' : k ≤ sc.valueBound lists a x := hkB
     unfold valueBound at hkB'
     refine ⟨by omega, fun j hj1 hj =>
-      not_breaksAll_of_lt_sizeBound (len := (lists.mergedByValue sc.params a.locks x).length)
+      not_breaksAll_of_lt_sizeBound (len := (lists.eligibleByValue sc.params a.locks x).length)
         hj1 ?_⟩
     omega
   · intro ⟨hcap, hnone⟩
-    have hlenEq : (lists.mergedByValue sc.params a.locks x).length =
+    have hlenEq : (lists.eligibleByValue sc.params a.locks x).length =
         ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := by
       rw [hlen]
       omega
@@ -276,7 +276,7 @@ theorem exists_allNotes_mem_valueSequence_iff (hagree : lists.AgreesWith v sc.pa
       exact (sc.sizeBound_eq_self_iff a x _).mpr hnone
     have hpos := List.length_pos_iff.mpr (sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hx)
     exact ⟨_, (Note.mem_prefixesIn_iff ..).mpr ⟨_, hpos, Nat.le_of_eq hBeq.symm, rfl⟩,
-      (ofNotes_prefixIn_merged_eq_allNotes hagree ha hsrc hcap).2⟩
+      (ofNotes_prefixIn_lists_eq_allNotes hagree ha hsrc hcap).2⟩
 
 /-- The exact total of all eligible notes. If the search within an attempt of the list with the only
 source value pool `x` returns `.noResult`, and the bound of the sequence by value is the number of
@@ -293,9 +293,9 @@ theorem oneSourceSearch_noResult_allNotes (hagree : lists.AgreesWith v sc.params
           (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate ∧
         sc.candidateOutcome a notes = .noChangeMode := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
-  have hlen := length_mergedByValue_of_mem_attempts hagree ha hx
-  have hle := sc.sizeBound_le a x (lists.mergedByValue sc.params a.locks x).length
-  have hle' : sc.valueBound lists a x ≤ (lists.mergedByValue sc.params a.locks x).length := hle
+  have hlen := length_eligibleByValue_of_mem_attempts hagree ha hx
+  have hle := sc.sizeBound_le a x (lists.eligibleByValue sc.params a.locks x).length
+  have hle' : sc.valueBound lists a x ≤ (lists.eligibleByValue sc.params a.locks x).length := hle
   have hcap :
       ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length ≤ sc.cap x := by
     omega
@@ -332,14 +332,14 @@ theorem oneSourceSearch_noResult_allNotes_of_withinLimits (hagree : lists.Agrees
         sc.calls a (Candidate.ofNotes notes) = (sc.changeModes a.kind a.sources).filter
           (fun m' => decide (sc.PassesLimitTest a (Candidate.ofNotes notes) m')) := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
-  have hlen := length_mergedByValue_of_mem_attempts hagree ha hx
+  have hlen := length_eligibleByValue_of_mem_attempts hagree ha hx
   have hcap : (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts x ≤
       sc.cap x :=
     Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin
   have hcount : (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts x =
       ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := rfl
-  have hle := sc.sizeBound_le a x (lists.mergedByValue sc.params a.locks x).length
-  have hle' : sc.valueBound lists a x ≤ (lists.mergedByValue sc.params a.locks x).length := hle
+  have hle := sc.sizeBound_le a x (lists.eligibleByValue sc.params a.locks x).length
+  have hle' : sc.valueBound lists a x ≤ (lists.eligibleByValue sc.params a.locks x).length := hle
   have hge : (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts x ≤
       sc.valueBound lists a x := by
     apply Nat.le_of_not_lt
@@ -375,15 +375,15 @@ theorem oneSourceSearch_fewest (hg : sc.Guarantees) (hagree : lists.AgreesWith v
     witness_of_sufficient hg hagree hpass ha hvalid hsrc hnote hone hsuff hwithin
   rw [oneSourceSearch, oneSourceCandidates_of_preferFewest hsel] at h
   obtain ⟨pre, post, hl, hpre, _, _⟩ := runCandidates_result h
-  have hBlen := sc.sizeBound_le a x (lists.mergedByValue sc.params a.locks x).length
+  have hBlen := sc.sizeBound_le a x (lists.eligibleByValue sc.params a.locks x).length
   have hord : (sc.valueSequence lists a x).Pairwise fun n n' => (n x).length < (n' x).length :=
     Note.prefixesIn_pairwise_length hBlen x
-  have hmemW : Note.prefixIn (lists.mergedByValue sc.params a.locks x) x (s.candidate.counts x) ∈
+  have hmemW : Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x (s.candidate.counts x) ∈
       sc.valueSequence lists a x :=
     (Note.mem_prefixesIn_iff ..).mpr ⟨_, hk1, hkB, rfl⟩
   have hkB' : s.candidate.counts x ≤ sc.valueBound lists a x := hkB
   unfold valueBound at hkB'
-  have hlenW : (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x
+  have hlenW : (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x
       (s.candidate.counts x) x).length = s.candidate.counts x := by
     rw [Note.prefixIn_self, List.length_take]
     omega

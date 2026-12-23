@@ -2,7 +2,7 @@ import InputSelection.AttemptNotes
 import InputSelection.NoteListRelations
 
 /-!
-# The note lists of a search and the merged lists of an attempt
+# The note lists of a search and the note lists of an attempt
 
 This module covers several value pools. It defines the parameters of a search (`SearchParams`) and
 the note lists that the wallet holds after the call of a search (`SearchLists`,
@@ -14,11 +14,11 @@ they hold the same lists there (`SearchLists.AgreeOn`), and agree on their oldes
 they hold the same oldest-first lists there (`SearchLists.OldestFirstAgreeOn`).
 
 For an attempt, the wallet reads the lists of the queries for the lock classes of the attempt. The
-answer of storage for both lock classes is defined by `NoteList.mergeLockClasses`. The merged list
-by value of an attempt in a value pool is the eligible notes of the most-valuable list
-(`SearchLists.mergedByValue`), the merged list by age is the oldest-first list
-(`SearchLists.mergedByAge`), and the list with the dust notes is the most-valuable list itself
-(`SearchLists.mergedRawByValue`). The notes of a most-valuable list that satisfy a predicate are
+answer of storage for both lock classes is defined by `NoteList.mergeLockClasses`. The list by value
+of an attempt in a value pool is the eligible notes of the most-valuable list
+(`SearchLists.eligibleByValue`), the list by age is the oldest-first list
+(`SearchLists.eligibleByAge`), and the list with the dust notes is the most-valuable list itself
+(`SearchLists.byValueWithDust`). The notes of a most-valuable list that satisfy a predicate are
 `SearchLists.mostValuableWhere`. The wallet applies no bound: the query has the bound.
 
 The module holds these theorems:
@@ -26,10 +26,10 @@ The module holds these theorems:
 * the two lists of a value pool and the lock classes of an attempt are the note lists of a call
   with no excluded position (`WalletView.noteLists_searchLists`);
 * each list of an attempt depends only on the lists of its value pool and of the lock classes of
-  the attempt (`SearchLists.mostValuableWhere_congr`, `SearchLists.mergedByValue_congr`,
-  `SearchLists.mergedByAge_congr`, `SearchLists.mergedRawByValue_congr`);
+  the attempt (`SearchLists.mostValuableWhere_congr`, `SearchLists.eligibleByValue_congr`,
+  `SearchLists.eligibleByAge_congr`, `SearchLists.byValueWithDust_congr`);
 * the theorems that relate the lists of an attempt to the eligible notes of the attempt, and the
-  theorems about the notes and the length of these lists, are in the module `MergedListNotes`.
+  theorems about the notes and the length of these lists, are in the module `AttemptListNotes`.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -181,26 +181,26 @@ def mostValuableWhere (lists : SearchLists) (keep : Note → Bool) (x : Pool) (L
     List Note :=
   (lists.mostValuable x L).notes.filter keep
 
-/-- The merged list by value of an attempt in a value pool. The argument `lists` is the note
+/-- The list by value of an attempt in a value pool. The argument `lists` is the note
 lists of the search, `params` is its parameters, `L` is the lock classes of the attempt, and `x`
 is the value pool. The wallet reads the most-valuable list of the query for the lock classes `L`.
 The result is the notes of `lists.mostValuable x L` that are worth more than
 `params.floor`, in the order of the list: `lists.mostValuableWhere` for these notes. -/
-def mergedByValue (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) (x : Pool) :
+def eligibleByValue (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) (x : Pool) :
     List Note :=
   lists.mostValuableWhere (fun note => decide (params.floor < note.value)) x L
 
-/-- The merged list by age of an attempt in a value pool. The argument `lists` is the note lists
+/-- The list by age of an attempt in a value pool. The argument `lists` is the note lists
 of the search, `L` is the lock classes of the attempt, and `x` is the value pool. The wallet reads
 the oldest-first list of the query for the lock classes `L`. The result is the notes of
 `lists.oldestFirst x L`. -/
-def mergedByAge (lists : SearchLists) (L : AttemptLocks) (x : Pool) : List Note :=
+def eligibleByAge (lists : SearchLists) (L : AttemptLocks) (x : Pool) : List Note :=
   (lists.oldestFirst x L).notes
 
 /-- The most-valuable list of an attempt in a value pool, with its dust notes. The argument
 `lists` is the note lists of the search, `L` is the lock classes of the attempt, and `x` is the
 value pool. The result is the notes of `lists.mostValuable x L`. -/
-def mergedRawByValue (lists : SearchLists) (L : AttemptLocks) (x : Pool) : List Note :=
+def byValueWithDust (lists : SearchLists) (L : AttemptLocks) (x : Pool) : List Note :=
   (lists.mostValuable x L).notes
 
 /-! ### The lists of an attempt depend only on the lists of the attempt -/
@@ -215,30 +215,30 @@ theorem mostValuableWhere_congr {queried : PoolSet} {locks : List AttemptLocks}
     lists.mostValuableWhere keep x L = lists'.mostValuableWhere keep x L := by
   rw [mostValuableWhere, mostValuableWhere, h.mostValuable_eq hx hL]
 
-/-- The merged list by value depends only on the most-valuable list of its value pool and of the
+/-- The list by value depends only on the most-valuable list of its value pool and of the
 lock classes of the attempt, under the hypotheses of `SearchLists.mostValuableWhere_congr`. -/
-theorem mergedByValue_congr {queried : PoolSet} {locks : List AttemptLocks}
+theorem eligibleByValue_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {x : Pool}
     (hx : queried x = true) {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams) :
-    lists.mergedByValue params L x = lists'.mergedByValue params L x :=
+    lists.eligibleByValue params L x = lists'.eligibleByValue params L x :=
   mostValuableWhere_congr h hx hL _
 
-/-- The merged list by age depends only on the oldest-first list of its value pool and of the lock
+/-- The list by age depends only on the oldest-first list of its value pool and of the lock
 classes of the attempt, under the hypotheses of `SearchLists.mostValuableWhere_congr`. -/
-theorem mergedByAge_congr {queried : PoolSet} {locks : List AttemptLocks}
+theorem eligibleByAge_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {x : Pool}
     (hx : queried x = true) {L : AttemptLocks} (hL : L ∈ locks) :
-    lists.mergedByAge L x = lists'.mergedByAge L x := by
-  rw [mergedByAge, mergedByAge, h.oldestFirst_eq hx hL]
+    lists.eligibleByAge L x = lists'.eligibleByAge L x := by
+  rw [eligibleByAge, eligibleByAge, h.oldestFirst_eq hx hL]
 
 /-- The most-valuable list with its dust notes depends only on the most-valuable list of its value
 pool and of the lock classes of the attempt, under the hypotheses of
 `SearchLists.mostValuableWhere_congr`. -/
-theorem mergedRawByValue_congr {queried : PoolSet} {locks : List AttemptLocks}
+theorem byValueWithDust_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {x : Pool}
     (hx : queried x = true) {L : AttemptLocks} (hL : L ∈ locks) :
-    lists.mergedRawByValue L x = lists'.mergedRawByValue L x := by
-  rw [mergedRawByValue, mergedRawByValue, h.mostValuable_eq hx hL]
+    lists.byValueWithDust L x = lists'.byValueWithDust L x := by
+  rw [byValueWithDust, byValueWithDust, h.mostValuable_eq hx hL]
 
 end SearchLists
 

@@ -10,9 +10,9 @@ the search at an error of a search for a least count.
 
 * The notes of every member of a family, and the notes of the all-notes candidate, are the notes of
   a selection of eligible notes of the attempt (`SearchContext.exists_selection_memberNotes`,
-  `SearchContext.exists_selection_allMergedNotes`). With a note in each source value pool, their
+  `SearchContext.exists_selection_allByValueNotes`). With a note in each source value pool, their
   candidates have the source value pools of the attempt (`SearchContext.sources_memberNotes`,
-  `SearchContext.sources_allMergedNotes`), and their notes have the facts of a candidate of the
+  `SearchContext.sources_allByValueNotes`), and their notes have the facts of a candidate of the
   attempt (`SearchContext.selection_of_sources_eq`).
 * So each candidate of the search is a selection of eligible notes of the attempt with a note in
   each source value pool; its spend counts and input totals agree, and its input totals sum to at
@@ -66,12 +66,13 @@ theorem exists_selection_memberNotes (hagree : lists.AgreesWith v sc.params)
   cases o with
   | byAge =>
     refine ⟨(v.ageListFamily sc.params a.sources a.locks n x hx).member k, ?_⟩
-    rw [SearchLists.memberNotes, SearchLists.familyList, hearlier, mergedByAge_eq_view hagree ha hx]
+    rw [SearchLists.memberNotes, SearchLists.familyList, hearlier,
+      eligibleByAge_eq_view hagree ha hx]
     rfl
   | byValue =>
     refine ⟨(v.valueListFamily sc.params a.sources a.locks n x hx).member k, ?_⟩
     rw [SearchLists.memberNotes, SearchLists.familyList, hearlier,
-      mergedByValue_eq_view hagree ha hx]
+      eligibleByValue_eq_view hagree ha hx]
     rfl
 
 /-- The candidate of the notes of a member with a note in each source value pool has the source
@@ -89,34 +90,35 @@ theorem sources_memberNotes (hagree : lists.AgreesWith v sc.params) (ha : a ∈ 
   | byValue =>
     exact valueMember_sources_of_mem_attempts hagree ha hx hn hk
 
-/-- The notes of the all-notes candidate from the merged lists are the notes of a selection of the
-eligible notes of the attempt. The hypotheses are that the lists agree with the view and that `a`
-is an attempt of the list. -/
-theorem exists_selection_allMergedNotes (hagree : lists.AgreesWith v sc.params)
+/-- The notes of the all-notes candidate from the note lists of the attempt are the notes of a
+selection of the eligible notes of the attempt. The hypotheses are that the lists agree with the
+view and that `a` is an attempt of the list. -/
+theorem exists_selection_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) :
     ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
-      s.notes = lists.allMergedNotes sc.params a.sources a.locks := by
+      s.notes = lists.allByValueNotes sc.params a.sources a.locks := by
   refine ⟨v.listEarlier sc.params a.sources a.locks
-    (fun y => (lists.mergedByValue sc.params a.locks y).length), ?_⟩
-  rw [WalletView.listEarlier_notes_eq, SearchLists.allMergedNotes,
+    (fun y => (lists.eligibleByValue sc.params a.locks y).length), ?_⟩
+  rw [WalletView.listEarlier_notes_eq, SearchLists.allByValueNotes,
     SearchLists.earlierNotes_congr hagree (sc.queried_of_mem_attempts ha)
       (sc.locks_mem_of_mem_attempts ha) sc.params]
 
-/-- The candidate of the notes of the all-notes candidate from the merged lists has the source
-value pools of the attempt, under the hypotheses of `SearchContext.exists_selection_allMergedNotes`.
--/
-theorem sources_allMergedNotes (hagree : lists.AgreesWith v sc.params)
+/-- The candidate of the notes of the all-notes candidate from the note lists of the attempt has the
+source value pools of the attempt, under the hypotheses of
+`SearchContext.exists_selection_allByValueNotes`. -/
+theorem sources_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) :
-    (Candidate.ofNotes (lists.allMergedNotes sc.params a.sources a.locks)).sources = a.sources := by
+    (Candidate.ofNotes (lists.allByValueNotes sc.params a.sources a.locks)).sources =
+      a.sources := by
   funext y
   rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff, Candidate.ofNotes_counts]
   cases hy : a.sources y with
   | true =>
-    rw [SearchLists.allMergedNotes_of_source hy]
+    rw [SearchLists.allByValueNotes_of_source hy]
     exact ⟨fun _ => rfl, fun _ =>
-      List.length_pos_iff.mpr (mergedByValue_ne_nil_of_mem_attempts hagree ha hy)⟩
+      List.length_pos_iff.mpr (eligibleByValue_ne_nil_of_mem_attempts hagree ha hy)⟩
   | false =>
-    rw [SearchLists.allMergedNotes, SearchLists.earlierNotes_of_not_source hy, List.length_nil]
+    rw [SearchLists.allByValueNotes, SearchLists.earlierNotes_of_not_source hy, List.length_nil]
     exact ⟨fun h => absurd h (Nat.lt_irrefl 0), fun h => nomatch h⟩
 
 /-- The notes of a selection whose candidate has the source value pools of the attempt. Let the
@@ -178,8 +180,8 @@ theorem selection_of_mem_severalSourceCandidates (hagree : lists.AgreesWith v sc
   · by_cases hfit : sc.AllNotesFit lists a
     · rw [allNotesStep_of_fit hfit] at hall
       rw [Except.ok.inj hall, List.mem_singleton] at hn
-      have hsrc := sources_allMergedNotes hagree ha
-      obtain ⟨s, hs⟩ := exists_selection_allMergedNotes hagree ha
+      have hsrc := sources_allByValueNotes hagree ha
+      obtain ⟨s, hs⟩ := exists_selection_allByValueNotes hagree ha
       rw [← hn] at hsrc hs
       exact selection_of_sources_eq hs hsrc
     · rw [allNotesStep_of_not_fit hfit] at hall

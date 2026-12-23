@@ -35,33 +35,33 @@ namespace WalletView
 
 variable {v : WalletView} {params : SearchParams} {lists : SearchLists}
 
-/-- The merged list by value, for lists that agree with the view. In a source value pool `x` of an
-attempt of the policy whose source value pools have queries, the merged list by value of `lists` is
+/-- The list by value, for lists that agree with the view. In a source value pool `x` of an
+attempt of the policy whose source value pools have queries, the list by value of `lists` is
 the first `params.cap x` notes of the arrangement `v.attemptByValue` of the eligible notes of the
 attempt in `x`: by value, among notes of equal value the notes of the preferred lock class first,
 and within one lock class by position. -/
-theorem mergedByValue_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
+theorem eligibleByValue_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) :
-    lists.mergedByValue params L x =
+    lists.eligibleByValue params L x =
       ((v.attemptByValue params.floor U L).notes x).take (params.cap x) := by
-  rw [SearchLists.mergedByValue_congr hagree (hU x hx) hL,
-    mergedByValue_searchLists hx]
+  rw [SearchLists.eligibleByValue_congr hagree (hU x hx) hL,
+    eligibleByValue_searchLists hx]
 
-/-- The merged list by age, for lists that agree with the view, under the hypotheses of
-`WalletView.mergedByValue_of_agreeOn`: the first `params.cap x` notes of the order by age of the
+/-- The list by age, for lists that agree with the view, under the hypotheses of
+`WalletView.eligibleByValue_of_agreeOn`: the first `params.cap x` notes of the order by age of the
 eligible notes of the attempt in `x`. -/
-theorem mergedByAge_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
+theorem eligibleByAge_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) :
-    lists.mergedByAge L x = (v.attemptByAge params.floor U L x).take (params.cap x) := by
-  rw [SearchLists.mergedByAge_congr hagree (hU x hx) hL,
-    mergedByAge_searchLists hx]
+    lists.eligibleByAge L x = (v.attemptByAge params.floor U L x).take (params.cap x) := by
+  rw [SearchLists.eligibleByAge_congr hagree (hU x hx) hL,
+    eligibleByAge_searchLists hx]
 
 /-- The count from lists that agree with the view, under the hypotheses of
-`WalletView.mergedByValue_of_agreeOn`: the number of eligible notes of the attempt in `x`. -/
+`WalletView.eligibleByValue_of_agreeOn`: the number of eligible notes of the attempt in `x`. -/
 theorem eligibleCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
@@ -71,7 +71,7 @@ theorem eligibleCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     eligibleCount_searchLists hx]
 
 /-- A checked total from lists that agree with the view, under the hypotheses of
-`WalletView.mergedByValue_of_agreeOn`: a present total is the total value of the eligible notes of
+`WalletView.eligibleByValue_of_agreeOn`: a present total is the total value of the eligible notes of
 the attempt in `x`. -/
 theorem eq_of_eligibleTotal?_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool} {t : Nat}
     (hagree : lists.AgreesWith v params)
@@ -116,35 +116,35 @@ theorem allNotesCandidate?_of_agreeOn {U : PoolSet} {L : AttemptLocks}
   exact allNotesCandidate?_searchLists_of_totalValue_le
     (totalValue_le_of_agreeOn hagree hpass hU hL)
 
-/-- The merged list by value of lists that agree with the view holds every eligible note when the
+/-- The list by value of lists that agree with the view holds every eligible note when the
 count from the lists is at most the cap. Under the hypotheses of
-`WalletView.mergedByValue_of_agreeOn`, if `lists.eligibleCount L x ≤ params.cap x`, then the merged
-list by value of `x` in `lists` is a permutation of the eligible notes of the attempt in `x`. -/
-theorem mergedByValue_perm_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
+`WalletView.eligibleByValue_of_agreeOn`, if `lists.eligibleCount L x ≤ params.cap x`, then the list
+by value of `x` in `lists` is a permutation of the eligible notes of the attempt in `x`. -/
+theorem eligibleByValue_perm_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) (h : lists.eligibleCount L x ≤ params.cap x) :
-    (lists.mergedByValue params L x).Perm ((v.attemptEligible params.floor U L).notes x) := by
+    (lists.eligibleByValue params L x).Perm ((v.attemptEligible params.floor U L).notes x) := by
   rw [SearchLists.eligibleCount_congr hagree (hU x hx) hL] at h
-  rw [SearchLists.mergedByValue_congr hagree (hU x hx) hL]
-  exact mergedByValue_perm_of_eligibleCount_le hx h
+  rw [SearchLists.eligibleByValue_congr hagree (hU x hx) hL]
+  exact eligibleByValue_perm_of_eligibleCount_le hx h
 
-/-- The merged list by age of lists that agree with the view holds every eligible note when the
+/-- The list by age of lists that agree with the view holds every eligible note when the
 count from the lists is at most the cap, under the hypotheses of
-`WalletView.mergedByValue_perm_of_agreeOn`. -/
-theorem mergedByAge_perm_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
+`WalletView.eligibleByValue_perm_of_agreeOn`. -/
+theorem eligibleByAge_perm_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) (h : lists.eligibleCount L x ≤ params.cap x) :
-    (lists.mergedByAge L x).Perm ((v.attemptEligible params.floor U L).notes x) := by
+    (lists.eligibleByAge L x).Perm ((v.attemptEligible params.floor U L).notes x) := by
   rw [SearchLists.eligibleCount_congr hagree (hU x hx) hL] at h
-  rw [SearchLists.mergedByAge_congr hagree (hU x hx) hL]
-  exact mergedByAge_perm_of_eligibleCount_le hx h
+  rw [SearchLists.eligibleByAge_congr hagree (hU x hx) hL]
+  exact eligibleByAge_perm_of_eligibleCount_le hx h
 
 /-- The least count by value of lists that agree with the view is the least sufficient count of
 the family of all eligible notes by value, over the counts from 1 to the lesser of the cap of `x`
 and the number of eligible notes of the attempt in `x`. The hypotheses are those of
-`WalletView.mergedByValue_of_agreeOn`, and every earlier count at most the cap of its value
+`WalletView.eligibleByValue_of_agreeOn`, and every earlier count at most the cap of its value
 pool. -/
 theorem valueLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {n : SpendCounts} {x : Pool}
     (hagree : lists.AgreesWith v params)
@@ -183,7 +183,7 @@ policy; every
 source value pool in `U` has queries; and `L` is the lock classes of an attempt of the policy.
 
 Conclusion: `lists.valueLeastCount`, the binary search over the counts from 1 to the length of the
-merged list by value of `x` in `lists`, returns a count `a` with `a ≤ b`. The list-only member of
+list by value of `x` in `lists`, returns a count `a` with `a ≤ b`. The list-only member of
 `lists` with the count `a` is sufficient in `m`, and its layout in `m` is within the limits. -/
 theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks} {ctx : RuleContext}
     {lctx : LayoutContext} {rule : FeeRule} {limits : Limits} {m : ChangeMode}

@@ -7,7 +7,7 @@ The source value pools of an attempt are in the pool order (`PoolSet.members`). 
 the last value pool of the attempt (`Attempt.lastPool?`), and the others are its earlier value pools
 (`Attempt.earlierPools`). In an attempt with several source value pools, the wallet takes the most
 valuable notes of each earlier value pool, and goes through every choice of their counts. A choice
-of earlier counts is a spend counts with a count from 1 to the length of the merged list by value
+of earlier counts is a spend counts with a count from 1 to the length of the list by value
 in each earlier value pool, and 0 in every other value pool. The wallet goes through the choices
 from the greatest down: the counts of the first earlier value pool downward, and for each of them
 the choices of the other earlier value pools in the same order (`SpendCounts.choicesFrom`,
@@ -227,11 +227,11 @@ namespace SearchContext
 /-- The choices of earlier counts of an attempt. The argument `sc` is the fixed context, `lists` is
 the note lists of the search, and `a` is the attempt. The result is
 `SpendCounts.choicesFrom bounds a.earlierPools` with the bound
-`(lists.mergedByValue sc.params a.locks y).length` for each value pool `y`. It holds every spend
-counts with a count from 1 to the length of the merged list by value of each earlier value pool and
+`(lists.eligibleByValue sc.params a.locks y).length` for each value pool `y`. It holds every spend
+counts with a count from 1 to the length of the list by value of each earlier value pool and
 0 in every other value pool, from the greatest down. -/
 def earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) : List SpendCounts :=
-  SpendCounts.choicesFrom (fun y => (lists.mergedByValue sc.params a.locks y).length)
+  SpendCounts.choicesFrom (fun y => (lists.eligibleByValue sc.params a.locks y).length)
     a.earlierPools
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attempt} {x : Pool}
@@ -256,7 +256,7 @@ theorem mem_earlierChoices_iff (hagree : lists.AgreesWith v sc.params)
   constructor
   · intro ⟨hin, hout⟩
     refine ⟨fun y hy hne => ?_, fun y hy => hout y fun hmem => ?_⟩
-    · rw [← length_mergedByValue_of_mem_attempts hagree ha hy]
+    · rw [← length_eligibleByValue_of_mem_attempts hagree ha hy]
       exact hin y ((Attempt.mem_earlierPools_iff hlast y).mpr ⟨hy, hne⟩)
     · obtain ⟨hsrc, hne⟩ := (Attempt.mem_earlierPools_iff hlast y).mp hmem
       cases hy with
@@ -265,7 +265,7 @@ theorem mem_earlierChoices_iff (hagree : lists.AgreesWith v sc.params)
   · intro ⟨hin, hout⟩
     refine ⟨fun y hy => ?_, fun y hy => hout y ?_⟩
     · obtain ⟨hsrc, hne⟩ := (Attempt.mem_earlierPools_iff hlast y).mp hy
-      rw [length_mergedByValue_of_mem_attempts hagree ha hsrc]
+      rw [length_eligibleByValue_of_mem_attempts hagree ha hsrc]
       exact hin y hsrc hne
     · cases hsrc : a.sources y with
       | false => exact Or.inl rfl

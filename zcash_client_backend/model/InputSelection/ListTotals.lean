@@ -1,4 +1,4 @@
-import InputSelection.MergedListNotes
+import InputSelection.AttemptListNotes
 
 /-!
 # Counts, totals and the all-notes candidate from the note lists of a search
@@ -26,9 +26,9 @@ The module holds these theorems:
   value of the remainder is absent (`SearchLists.eligibleTotal?_eq_none_iff`), and then the
   eligible notes of those lock classes are worth more than `MAX_MONEY`
   (`WalletView.lt_valueSum_of_totalValue_searchLists_eq_none`);
-* when the count is at most the cap, each merged list is a permutation of all eligible notes of
-  the attempt in the value pool (`WalletView.mergedByValue_perm_of_eligibleCount_le`,
-  `WalletView.mergedByAge_perm_of_eligibleCount_le`);
+* when the count is at most the cap, each note list of the attempt is a permutation of all eligible
+  notes of the attempt in the value pool (`WalletView.eligibleByValue_perm_of_eligibleCount_le`,
+  `WalletView.eligibleByAge_perm_of_eligibleCount_le`);
 * a candidate that `SearchLists.allNotesCandidate?` returns is the all-notes candidate of the
   attempt (`WalletView.allNotesCandidate?_searchLists_eq_some`), and the function returns it
   whenever the eligible notes of the attempt are worth at most `MAX_MONEY` in all
@@ -222,27 +222,27 @@ theorem eq_of_eligibleTotal?_searchLists {v : WalletView} {params : SearchParams
   rw [attemptEligible_notes, attemptNotes_of_source hx]
   exact eq_of_qualifyingTotal?_searchLists h
 
-/-- The merged list by value holds every eligible note when the count from the lists is at most
+/-- The list by value holds every eligible note when the count from the lists is at most
 the cap: then it is a permutation of the eligible notes of the attempt in the source value pool
 `x`. -/
-theorem mergedByValue_perm_of_eligibleCount_le {v : WalletView} {params : SearchParams}
+theorem eligibleByValue_perm_of_eligibleCount_le {v : WalletView} {params : SearchParams}
     {U : PoolSet} {L : AttemptLocks} {x : Pool} (hx : U x = true)
     (h : (v.searchLists params).eligibleCount L x ≤ params.cap x) :
-    ((v.searchLists params).mergedByValue params L x).Perm
+    ((v.searchLists params).eligibleByValue params L x).Perm
       ((v.attemptEligible params.floor U L).notes x) := by
   rw [eligibleCount_searchLists hx] at h
-  exact mergedByValue_perm_of_length_le hx h
+  exact eligibleByValue_perm_of_length_le hx h
 
-/-- The merged list by age holds every eligible note when the count from the lists is at most the
+/-- The list by age holds every eligible note when the count from the lists is at most the
 cap: then it is a permutation of the eligible notes of the attempt in the source value pool
 `x`. -/
-theorem mergedByAge_perm_of_eligibleCount_le {v : WalletView} {params : SearchParams}
+theorem eligibleByAge_perm_of_eligibleCount_le {v : WalletView} {params : SearchParams}
     {U : PoolSet} {L : AttemptLocks} {x : Pool} (hx : U x = true)
     (h : (v.searchLists params).eligibleCount L x ≤ params.cap x) :
-    ((v.searchLists params).mergedByAge L x).Perm
+    ((v.searchLists params).eligibleByAge L x).Perm
       ((v.attemptEligible params.floor U L).notes x) := by
   rw [eligibleCount_searchLists hx] at h
-  exact mergedByAge_perm_of_length_le hx h
+  exact eligibleByAge_perm_of_length_le hx h
 
 /-! ## The all-notes candidate -/
 
