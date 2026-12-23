@@ -249,8 +249,8 @@ user-login = "conradoplg"
 user-name = "Conrado"
 
 [[publisher.sapling-crypto]]
-version = "0.10.0"
-when = "2026-12-14"
+version = "0.10.1"
+when = "2026-12-23"
 user-id = 169181
 user-login = "nuttycom"
 user-name = "Kris Nuttycombe"
