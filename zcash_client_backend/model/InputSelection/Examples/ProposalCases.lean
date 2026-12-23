@@ -1,5 +1,6 @@
 import InputSelection.ProposalSound
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.SplitFixtures
 
 /-!
 # Examples for the change mode of a proposal
@@ -11,9 +12,9 @@ Ironwood for every attempt. It has the guarantees. The fixed contexts of this mo
 its values or of the values of `evalSearch` of the module `Fixtures`, and each has the guarantees
 (`maxNoteSearch_guarantees`, `limitTwoSearch_guarantees`, `orderSearch_guarantees`,
 `closedOrchardSearch_guarantees`). The full request with a split in another value pool uses the
-fixed context `closedSourcesSearch` of the module `Fixtures`, which has the guarantees too. `decide`
-evaluates the function for a request, the evaluation of a candidate and the choice of the change
-mode on these values.
+fixed context `closedSourcesSearch` of the module `SplitFixtures`, which has the guarantees too.
+`decide` evaluates the function for a request, the evaluation of a candidate and the choice of the
+change mode on these values.
 
 The examples of the module:
 
@@ -55,8 +56,10 @@ namespace InputSelection.Examples.ProposalCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
-    ironwoodAttempt evalSearch partialContext_validEstimate stylesFromNU6_3 splitOutputs splitOf
-    closedSourcesSearch seventyThirtyLists saplingOrchardAttempt orchardSplitEleven)
+    ironwoodAttempt evalSearch partialContext_validEstimate stylesFromNU6_3)
+open InputSelection.Examples.SplitFixtures
+  (splitOutputs splitOf closedSourcesSearch seventyThirtyLists saplingOrchardAttempt
+    orchardSplitEleven)
 
 /-! ## Change modes with splits -/
 

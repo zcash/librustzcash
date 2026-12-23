@@ -99,6 +99,20 @@ theorem DistinctPositions.perm {notes notes' : List Note} (hperm : notes.Perm no
     (h : DistinctPositions notes) : DistinctPositions notes' :=
   List.Perm.nodup (hperm.map Note.position) h
 
+/-- Two lists of notes with distinct positions, where no note of the second list has the position
+of a note of the first list, together have distinct positions. -/
+theorem DistinctPositions.append {notes notes' : List Note} (h : DistinctPositions notes)
+    (h' : DistinctPositions notes')
+    (hdisj : ∀ note ∈ notes', note.position ∉ notes.map Note.position) :
+    DistinctPositions (notes ++ notes') := by
+  unfold DistinctPositions
+  rw [List.map_append]
+  refine List.nodup_append.mpr ⟨h, h', fun p1 hp1 p2 hp2 heq => ?_⟩
+  obtain ⟨d, hd, hdp⟩ := List.mem_map.mp hp2
+  have hnot := hdisj d hd
+  rw [hdp, ← heq] at hnot
+  exact hnot hp1
+
 /-- Two lists of notes that are permutations of each other have the same total value. -/
 theorem valueSum_eq_of_perm {notes notes' : List Note} (hperm : notes.Perm notes') :
     valueSum notes = valueSum notes' :=

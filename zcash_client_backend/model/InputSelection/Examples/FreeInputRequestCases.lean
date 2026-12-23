@@ -1,5 +1,6 @@
 import InputSelection.FreeInputValue
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.SplitFixtures
 
 /-!
 # Examples for the tests of a candidate with free inputs
@@ -26,7 +27,7 @@ The examples of the module:
 * a free input whose input total would exceed `MAX_MONEY`, which the wallet does not keep, without
   an error;
 * a full request whose unswept proposal has a split in Orchard, a value pool in the first stage of
-  closure (`closedSourcesSearch` of the module `Fixtures`): the mode fee with a free input in
+  closure (`closedSourcesSearch` of the module `SplitFixtures`): the mode fee with a free input in
   Ironwood is the mode fee of the unswept proposal, and the candidate with it passes the test of the
   list, but rule V2 does not hold for that candidate.
 
@@ -39,8 +40,9 @@ namespace InputSelection.Examples.FreeInputRequestCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood
-    rejectSettings closedSourcesSearch saplingOrchardAttempt orchardSplitEleven generalSapling
-    paySearch defaultLimits)
+    rejectSettings generalSapling paySearch defaultLimits)
+open InputSelection.Examples.SplitFixtures
+  (closedSourcesSearch saplingOrchardAttempt orchardSplitEleven)
 
 /-! ## One free input fails and two pass under `reject` -/
 

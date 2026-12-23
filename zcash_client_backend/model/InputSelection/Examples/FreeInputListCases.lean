@@ -1,5 +1,6 @@
 import InputSelection.FreeInputValue
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.SplitFixtures
 
 /-!
 # Examples for the lists of the free inputs
@@ -39,7 +40,9 @@ namespace InputSelection.Examples.FreeInputListCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne saplingOne zat note unlockedLists notesOf requestSearch payIronwood generalSapling
-    rejectSettings splitOutputs splitOf paySearch)
+    rejectSettings paySearch)
+open InputSelection.Examples.SplitFixtures
+  (splitOutputs splitOf)
 
 /-! ## A payment in a value pool that is no source -/
 

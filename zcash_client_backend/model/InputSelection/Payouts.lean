@@ -7,7 +7,8 @@ This module defines the payouts of a payment request (`Payouts`), the payouts th
 payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of
 a transaction (`ShieldedChange`, `ChangeDestination`), and the number and the value of
 the outputs of a transaction in one value pool (`Payouts.outputCountIn`,
-`Payouts.outputValueIn`).
+`Payouts.outputValueIn`), and the number of shielded change outputs in one value pool
+(`changeCountIn`).
 
 ## Range lemmas
 
@@ -235,6 +236,23 @@ theorem changeCount_pos {dest : ChangeDestination} {x : Pool}
   | none => simp at h
   | some c => exact c.outputCount_pos
 
+/-- The number of shielded change outputs in one value pool. The argument `dest` is the change
+destination, and `y` is the value pool. The result is `changeCount dest` when the change goes to
+`y`, and 0 otherwise. -/
+def changeCountIn (dest : ChangeDestination) (y : Pool) : Nat :=
+  if changePool dest = some y then changeCount dest else 0
+
+/-- When the change goes to `y`, the number of shielded change outputs in `y` is
+`changeCount dest`. -/
+theorem changeCountIn_of_eq {dest : ChangeDestination} {y : Pool} (h : changePool dest = some y) :
+    changeCountIn dest y = changeCount dest :=
+  ite_eq_left h
+
+/-- When the change does not go to `y`, the number of shielded change outputs in `y` is 0. -/
+theorem changeCountIn_of_ne {dest : ChangeDestination} {y : Pool} (h : changePool dest ≠ some y) :
+    changeCountIn dest y = 0 :=
+  ite_eq_right h
+
 /-! ## Outputs in a value pool -/
 
 /-- The value of the outputs of a transaction in one value pool. The argument `po` is the
@@ -247,10 +265,17 @@ def Payouts.outputValueIn (po : Payouts) (dest : ChangeDestination) (change : Na
 
 /-- The number of outputs of a transaction in one value pool. The argument `po` is the
 payouts of the request, `dest` is the change destination, and `x` is the value pool.
-When the change goes to `x`, the result is `po.paymentCount x + changeCount dest`.
-Otherwise the result is `po.paymentCount x`. -/
+The result is the number of payments in `x` plus the number of shielded change outputs in `x`
+(`changeCountIn`): `po.paymentCount x + changeCount dest` when the change goes to `x`, and
+`po.paymentCount x` otherwise. -/
 def Payouts.outputCountIn (po : Payouts) (dest : ChangeDestination) (x : Pool) : Nat :=
-  po.paymentCount x + if changePool dest = some x then changeCount dest else 0
+  po.paymentCount x + changeCountIn dest x
+
+/-- The number of outputs of a transaction in `x` is the number of payments in `x` plus the number
+of shielded change outputs in `x`. -/
+theorem Payouts.outputCountIn_eq_add_changeCountIn (po : Payouts) (dest : ChangeDestination)
+    (x : Pool) : po.outputCountIn dest x = po.paymentCount x + changeCountIn dest x :=
+  rfl
 
 namespace Payouts
 
@@ -266,7 +291,7 @@ theorem outputValueIn_none (po : Payouts) (change : Nat) (x : Pool) :
 @[simp]
 theorem outputCountIn_none (po : Payouts) (x : Pool) :
     po.outputCountIn none x = po.paymentCount x := by
-  simp [outputCountIn]
+  simp [outputCountIn, changeCountIn]
 
 /-- When the change goes to `x`, the value of the outputs in `x` is
 `po.paymentValue x + change`. -/
@@ -297,13 +322,13 @@ theorem outputValueIn_add_change (po : Payouts) (dest : ChangeDestination)
 theorem outputCountIn_self {po : Payouts} {dest : ChangeDestination} {x : Pool}
     (h : changePool dest = some x) :
     po.outputCountIn dest x = po.paymentCount x + changeCount dest := by
-  simp [outputCountIn, h]
+  simp [outputCountIn, changeCountIn, h]
 
 /-- When the change does not go to `x`, the number of outputs in `x` is
 `po.paymentCount x`. -/
 theorem outputCountIn_of_ne {po : Payouts} {dest : ChangeDestination} {x : Pool}
     (h : changePool dest ≠ some x) : po.outputCountIn dest x = po.paymentCount x := by
-  simp [outputCountIn, h]
+  simp [outputCountIn, changeCountIn, h]
 
 /-- A transaction has no output in the value pool `x` exactly when the request has no
 payment in `x` and the change does not go to `x`. -/
