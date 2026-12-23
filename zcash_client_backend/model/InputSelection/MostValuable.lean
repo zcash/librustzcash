@@ -198,9 +198,9 @@ theorem sufficient_mostValuable {ctx : RuleContext} {m : ChangeMode} {s : Select
     Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m :=
   sufficient_of_totals_le s.countsAgree_candidate hlb (a.totalsLe_mostValuable s)
     (Selection.countsAgree_candidate _)
-    (fun _ hk => ((Candidate.notesOnly_ofNotes _).totals_eq_zero
-        (Selection.countsAgree_candidate _) hk).trans
-      ((Candidate.notesOnly_ofNotes _).totals_eq_zero s.countsAgree_candidate hk).symm)
+    (fun _ hk => Candidate.NotesOnly.totals_eq (Candidate.notesOnly_ofNotes _)
+      s.countsAgree_candidate (Candidate.notesOnly_ofNotes _)
+      (Selection.countsAgree_candidate _) hk)
     (Selection.sumClasses_totals_le_maxMoney hrange _) h
 
 /-- The candidate of the most valuable notes and the candidate of a selection with the same
