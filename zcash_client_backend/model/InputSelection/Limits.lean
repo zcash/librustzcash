@@ -1,4 +1,4 @@
-import InputSelection.Layout
+import InputSelection.LayoutClosure
 
 /-!
 # The limits and the size estimate
