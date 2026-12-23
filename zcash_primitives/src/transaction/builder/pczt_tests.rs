@@ -24,7 +24,7 @@ use zcash_protocol::{
 };
 
 use super::{
-    BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, Error, PcztParts,
+    BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, Error, PcztParts, PcztResult,
     tests::{nu6_3_test_network, nu8_test_network, orchard_note_with_version},
 };
 use crate::transaction::{
@@ -44,9 +44,11 @@ const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
 /// The largest number of Sapling spends or outputs that the tests pad a bundle to.
 const MAX_SAPLING_PADDING: usize = 16;
 
-/// The actions of an Ironwood bundle with one spend and one output, under
-/// [`BundlePadding::DEFAULT`].
-const IRONWOOD_ACTIONS: usize = 2;
+/// The actions of a bundle with one spend and one output, under [`BundlePadding::DEFAULT`].
+const TRANSFER_ACTIONS: usize = 2;
+
+/// The largest number of actions that the tests pad a required bundle to.
+const MAX_REQUIRED_ACTIONS: u8 = 8;
 
 fn fee_rule() -> fixed::FeeRule {
     fixed::FeeRule::non_standard(Zatoshis::ZERO)
@@ -84,16 +86,132 @@ fn ordinary(version: TxVersion) -> Builder<LocalNetwork, ()> {
 }
 
 fn deferred(version: TxVersion) -> DeferredPcztBuilder<LocalNetwork> {
+    deferred_with_padding(version, BundlePadding::DEFAULT, BundlePadding::DEFAULT)
+}
+
+fn deferred_with_padding(
+    version: TxVersion,
+    orchard_padding: BundlePadding,
+    ironwood_padding: BundlePadding,
+) -> DeferredPcztBuilder<LocalNetwork> {
     let (params, height) = network();
-    let mut builder = DeferredPcztBuilder::new::<Infallible>(
-        params,
-        height,
-        BundlePadding::DEFAULT,
-        BundlePadding::DEFAULT,
-    )
-    .unwrap();
+    let mut builder =
+        DeferredPcztBuilder::new::<Infallible>(params, height, orchard_padding, ironwood_padding)
+            .unwrap();
     builder.propose_version::<Infallible>(version).unwrap();
     builder
+}
+
+/// Returns the ZIP 317 fee of a transaction with only these shielded spends, outputs and actions.
+fn shielded_fee(
+    sapling_spends: usize,
+    sapling_outputs: usize,
+    orchard_actions: usize,
+    ironwood_actions: usize,
+) -> Zatoshis {
+    let (params, height) = network();
+    let transparent_input_sizes: [InputSize; 0] = [];
+    let transparent_output_sizes: [usize; 0] = [];
+    zip317::FeeRule::standard()
+        .fee_required(
+            &params,
+            height,
+            transparent_input_sizes,
+            transparent_output_sizes,
+            sapling_spends,
+            sapling_outputs,
+            orchard_actions,
+            ironwood_actions,
+        )
+        .unwrap()
+}
+
+/// Returns the numbers of Orchard and Ironwood actions of the PCZT.
+fn action_counts(parts: &PcztParts<LocalNetwork>) -> (usize, usize) {
+    let orchard_actions = parts.orchard.as_ref().map_or(0, |b| b.actions().len());
+    let ironwood_actions = parts.ironwood.as_ref().map_or(0, |b| b.actions().len());
+    (orchard_actions, ironwood_actions)
+}
+
+proptest! {
+    /// A required Orchard bundle is built even when the transaction uses only Ironwood, and the
+    /// fee pays for exactly the actions that are built.
+    #[test]
+    fn deferred_builder_builds_a_required_orchard_bundle(
+        exp_orchard_actions in 1..=MAX_REQUIRED_ACTIONS,
+    ) {
+        let orchard_padding = BundlePadding {
+            bundle_required: true,
+            pad_to_minimum: Some(exp_orchard_actions),
+        };
+        let exp_counts = (usize::from(exp_orchard_actions), TRANSFER_ACTIONS);
+        let sapling_spends = 0;
+        let sapling_outputs = 0;
+        let exp_fee = shielded_fee(sapling_spends, sapling_outputs, exp_counts.0, exp_counts.1);
+        let output_value = (NOTE_VALUE - exp_fee).unwrap();
+        let (fvk, note, _) = orchard_note_with_version(NoteVersion::V3, NOTE_VALUE);
+        let recipient = fvk.address_at(0u32, Scope::External);
+        let memo = MemoBytes::empty();
+        let zip317_rule = zip317::FeeRule::standard();
+        let mut builder =
+            deferred_with_padding(TxVersion::V7, orchard_padding, BundlePadding::DEFAULT);
+        builder.add_ironwood_spend::<Infallible>(fvk, note).unwrap();
+        builder
+            .add_ironwood_output::<Infallible>(None, recipient, output_value, memo)
+            .unwrap();
+
+        let fee = builder.get_fee(&zip317_rule).unwrap();
+        let PcztResult { pczt_parts, .. } = builder
+            .build_for_pczt(UnwrapErr(SysRng), &zip317_rule)
+            .unwrap();
+        let counts = action_counts(&pczt_parts);
+
+        prop_assert_eq!(fee, exp_fee);
+        prop_assert_eq!(counts, exp_counts);
+    }
+
+    /// A required Ironwood bundle is built even when the transaction uses only Orchard, and the
+    /// fee pays for exactly the actions that are built.
+    #[test]
+    fn deferred_builder_builds_a_required_ironwood_bundle(
+        exp_ironwood_actions in 1..=MAX_REQUIRED_ACTIONS,
+    ) {
+        let ironwood_padding = BundlePadding {
+            bundle_required: true,
+            pad_to_minimum: Some(exp_ironwood_actions),
+        };
+        let exp_counts = (TRANSFER_ACTIONS, usize::from(exp_ironwood_actions));
+        let sapling_spends = 0;
+        let sapling_outputs = 0;
+        let exp_fee = shielded_fee(sapling_spends, sapling_outputs, exp_counts.0, exp_counts.1);
+        let change_value = (NOTE_VALUE - exp_fee).unwrap();
+        let (fvk, note, _) = orchard_note_with_version(NoteVersion::V2, NOTE_VALUE);
+        let recipient = fvk.address_at(0u32, Scope::External);
+        let change_fvk = fvk.clone();
+        let memo = MemoBytes::empty();
+        let zip317_rule = zip317::FeeRule::standard();
+        let mut builder =
+            deferred_with_padding(TxVersion::V7, BundlePadding::DEFAULT, ironwood_padding);
+        builder.add_orchard_spend::<Infallible>(fvk, note).unwrap();
+        builder
+            .add_orchard_change_output::<Infallible>(
+                change_fvk,
+                None,
+                recipient,
+                change_value,
+                memo,
+            )
+            .unwrap();
+
+        let fee = builder.get_fee(&zip317_rule).unwrap();
+        let PcztResult { pczt_parts, .. } = builder
+            .build_for_pczt(UnwrapErr(SysRng), &zip317_rule)
+            .unwrap();
+        let counts = action_counts(&pczt_parts);
+
+        prop_assert_eq!(fee, exp_fee);
+        prop_assert_eq!(counts, exp_counts);
+    }
 }
 
 #[test]
@@ -236,27 +354,6 @@ fn deferred_sapling_spend_requires_v7() {
     assert_eq!(builder.tx_version, TxVersion::V7);
 }
 
-/// Returns the ZIP 317 fee of a transaction with only these Sapling spends and outputs and
-/// Ironwood actions.
-fn sapling_and_ironwood_fee(spends: usize, outputs: usize, ironwood_actions: usize) -> Zatoshis {
-    let (params, height) = network();
-    let transparent_input_sizes: [InputSize; 0] = [];
-    let transparent_output_sizes: [usize; 0] = [];
-    let orchard_actions = 0;
-    zip317::FeeRule::standard()
-        .fee_required(
-            &params,
-            height,
-            transparent_input_sizes,
-            transparent_output_sizes,
-            spends,
-            outputs,
-            orchard_actions,
-            ironwood_actions,
-        )
-        .unwrap()
-}
-
 /// Returns a V7 builder that moves one Ironwood note.
 fn deferred_ironwood_transfer() -> DeferredPcztBuilder<LocalNetwork> {
     let (fvk, note, _) = orchard_note_with_version(NoteVersion::V3, NOTE_VALUE);
@@ -300,7 +397,8 @@ proptest! {
         let exp_spends = min_spends.max(1);
         let exp_outputs = min_outputs.max(default_outputs);
         let ironwood_actions = 0;
-        let exp_fee = sapling_and_ironwood_fee(exp_spends, exp_outputs, ironwood_actions);
+        let orchard_actions = 0;
+        let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, ironwood_actions);
 
         let fee = builder.get_fee(&zip317_rule).unwrap();
         let parts = builder
@@ -334,7 +432,8 @@ proptest! {
             .unwrap();
         let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
         let exp_outputs = min_outputs.max(default_outputs);
-        let exp_fee = sapling_and_ironwood_fee(exp_spends, exp_outputs, IRONWOOD_ACTIONS);
+        let orchard_actions = 0;
+        let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, TRANSFER_ACTIONS);
 
         let fee = builder.get_fee(&zip317_rule).unwrap();
         let parts = builder
@@ -395,7 +494,8 @@ proptest! {
             .unwrap();
         let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
         let exp_outputs = min_outputs.max(default_outputs);
-        let exp_fee = sapling_and_ironwood_fee(exp_spends, exp_outputs, IRONWOOD_ACTIONS);
+        let orchard_actions = 0;
+        let exp_fee = shielded_fee(exp_spends, exp_outputs, orchard_actions, TRANSFER_ACTIONS);
 
         let fee = builder.get_fee(&zip317_rule).unwrap();
 
