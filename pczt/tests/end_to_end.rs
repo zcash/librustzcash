@@ -4183,13 +4183,26 @@ fn extract_sapling_bundle(
     bundle.clone()
 }
 
-/// A Sapling spend is built and signed with its position alone, then given its anchor and
-/// witness, proved, and extracted.
 #[test]
 fn sapling_spend_is_signed_before_its_anchor_is_known() {
-    /// One spend and one output, padded to two outputs by default.
-    const SAPLING_SPENDS: usize = 1;
-    const SAPLING_OUTPUTS: usize = 2;
+    // One spend and one output, padded to two outputs by default.
+    let padding = Padding::NONE;
+    let (exp_spends, exp_outputs) = (1, 2);
+    check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
+}
+
+/// The dummy spends that pad a bundle are proved and verified against the anchor of the
+/// transaction, like the genuine one.
+#[test]
+fn padded_sapling_spends_share_the_deferred_anchor() {
+    let (exp_spends, exp_outputs) = (3, 4);
+    let padding = Padding::new(exp_spends, exp_outputs);
+    check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
+}
+
+/// A Sapling spend is built and signed with its position alone, then given its anchor and
+/// witness, proved, and extracted.
+fn check_deferred_sapling_spend(padding: Padding, exp_spends: usize, exp_outputs: usize) {
     /// One output, padded to two actions.
     const IRONWOOD_ACTIONS: usize = 2;
     const FUNDING: Zatoshis = Zatoshis::const_from_u64(1_000_000);
@@ -4212,7 +4225,7 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
     let ironwood_anchor = orchard::Anchor::empty_tree();
 
     let fee_rule = zip317::FeeRule::standard();
-    let exp_fee = sapling_to_ironwood_fee(SAPLING_SPENDS, SAPLING_OUTPUTS, IRONWOOD_ACTIONS);
+    let exp_fee = sapling_to_ironwood_fee(exp_spends, exp_outputs, IRONWOOD_ACTIONS);
     let crossing = ((FUNDING - CHANGE).unwrap() - exp_fee).unwrap();
 
     let prover = LocalTxProver::bundled();
@@ -4220,7 +4233,6 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
     // ---- Computation: build and sign, and only then add the anchor and prove. ----
 
     // Build, with the position of the note but neither its anchor nor its witness.
-    let padding = Padding::NONE;
     let mut builder = deferred_sapling_builder(padding);
     let fvk = wallet.fvk.clone();
     let note = wallet.notes[NOTE].clone();
@@ -4282,13 +4294,7 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
         .unwrap()
         .finish();
     let received = transport(proved);
-    let bundle = extract_sapling_bundle(
-        received,
-        &prover,
-        SAPLING_SPENDS,
-        SAPLING_OUTPUTS,
-        wallet.anchor,
-    );
+    let bundle = extract_sapling_bundle(received, &prover, exp_spends, exp_outputs, wallet.anchor);
 
     // ---- Check. ----
 
