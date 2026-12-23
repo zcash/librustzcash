@@ -35,9 +35,14 @@ import InputSelection.Notes
 import InputSelection.MostValuable
 import InputSelection.LeastCount
 import InputSelection.Family
+import InputSelection.NoteOrder
+import InputSelection.LockClasses
+import InputSelection.NoteListRemainder
 import InputSelection.NoteLists
+import InputSelection.NoteListAnswerFacts
 import InputSelection.NoteListRelations
 import InputSelection.SearchLists
+import InputSelection.MostValuableQuery
 import InputSelection.AttemptNotes
 import InputSelection.AttemptLists
 import InputSelection.MergedListNotes

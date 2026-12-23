@@ -36,7 +36,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU8 fromNU5UntilNU6_3 ironwoodPayment rejectSettings allPools onlyPool ironwoodOne
     orchardOne ironwoodSplit orchardChangeContext nu8Layout partialContext stylesUntilNU6_3
-    defaultLimits note zat)
+    defaultLimits note zat unlockedAlone unlockedFirst lockedAlone lockedFirst)
 
 /-! ## Fixed contexts -/
 
@@ -185,18 +185,6 @@ def threeCounts : Pool → LockClass → Nat
   | .ironwood, .unlocked => 2
   | .ironwood, .admittedLocked => 1
   | _, _ => 0
-
-/-- The unlocked class alone. -/
-def unlockedAlone : AttemptLocks := { preferred := .unlocked, both := false }
-
-/-- Both lock classes, the unlocked class first. -/
-def unlockedFirst : AttemptLocks := { preferred := .unlocked, both := true }
-
-/-- The admitted-locked class alone. -/
-def lockedAlone : AttemptLocks := { preferred := .admittedLocked, both := false }
-
-/-- Both lock classes, the admitted-locked class first. -/
-def lockedFirst : AttemptLocks := { preferred := .admittedLocked, both := true }
 
 /-- The attempt with the kind `paymentPool`, the only source value pool `x` and the lock classes
 `L`. -/

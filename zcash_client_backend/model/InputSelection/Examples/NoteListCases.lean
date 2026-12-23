@@ -1,11 +1,13 @@
-import InputSelection.SearchLists
+import InputSelection.MostValuableQuery
 import InputSelection.NoteListRelations
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.NoteListFixtures
 
 /-!
 # Examples for the note lists of one value pool
 
-The spendable notes of one value pool in both lock classes (`view`), with notes of equal value,
+The spendable notes of one value pool in both lock classes (`view` of the module
+`NoteListFixtures`), with notes of equal value,
 a note worth exactly the floor 1,000, a note worth 0 and notes worth less than the floor. The
 module holds the sorted qualifying set of each order, proved by the uniqueness of a list in an
 order and evaluated once by `#guard`; a query with `maxValue`; a result shorter than `maxNotes`
@@ -34,25 +36,13 @@ namespace InputSelection.Examples.NoteListCases
 open InputSelection
 open InputSelection.NoteListQuery (forSearch oldestFirstQuery mostValuableQuery)
 open InputSelection.Examples.Fixtures (note zat)
+open InputSelection.Examples.NoteListFixtures (view)
 
 /-! ## The spendable notes of one value pool -/
 
 /-- The floor 1,000 of the examples is the floor of the standard ZIP 317 rule with the marginal
 fee 1,000. -/
 example : (FeeRule.standard 1_000).floor = 1_000 := rfl
-
-/-- The spendable notes of one value pool. The unlocked notes are 5,000 at the position 0, 0 at
-1, 1,000 at 2, 300 at 3, 5,000 at 4, 8,000 at 5 and 2,000 at 6. The admitted-locked notes are
-7,000 at the position 7, 400 at 8 and 3,000 at 9. Over the floor 1,000, the unlocked class has
-four eligible notes and two dust notes, and the admitted-locked class has two eligible notes and
-one dust note. -/
-def view : SpendableNotes :=
-  { notes := fun
-      | .unlocked =>
-        [note 5_000 0, note 0 1, note 1_000 2, note 300 3, note 5_000 4, note 8_000 5,
-          note 2_000 6]
-      | .admittedLocked => [note 7_000 7, note 400 8, note 3_000 9]
-    distinctPositions := by decide }
 
 /-- The eligible notes and the dust notes of each lock class over the floor 1,000. The note
 worth 0 is in neither list. The note worth exactly the floor is a dust note. -/

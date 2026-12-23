@@ -13,16 +13,15 @@ bundles from NU5 until NU6.3 and from NU6.3, a partial size estimate after the f
 wallet, its two properties, and a layout context with it; the default limits; amounts of type
 `Zatoshis`; inputs of `balanceInMode`; notes; a ZIP 317 rule with the marginal fee `MAX_MONEY / 3`;
 a fixed context of a search with the closure states from NU6.3, and an attempt with the source value
-pool Ironwood; note lists with an empty remainder, written-out note lists with unlocked notes alone,
-and the notes of each value pool; three fixed contexts of the function for a request, three attempts
-of it and note lists with one Sapling note; and a fixed context of the function for a request with
-the ZIP 317 rule,
-whose change strategy lists change in Sapling for every set of source value pools with Sapling
-(`paySearch`). The splits are in the module `SplitFixtures`. A change to one of these values changes
-the examples of every module that uses it.
-The root module `InputSelection` and the model modules import no example module. `lake build` checks
-every example module.
--/
+pool Ironwood; the lock classes of attempts (`unlockedAlone`, `unlockedFirst`, `lockedAlone`,
+`lockedFirst`); note lists with an empty remainder, written-out note lists with unlocked notes
+alone, and the notes of each value pool; three fixed contexts of the function for a request, three
+attempts of it and note lists with one Sapling note; and a fixed context of the function for a
+request with the ZIP 317 rule, whose change strategy lists change in Sapling for every set of source
+value pools with Sapling (`paySearch`). The splits are in the module `SplitFixtures`. A change to
+one of these values changes the examples of every module that uses it. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module. -/
 
 namespace InputSelection.Examples.Fixtures
 
@@ -366,6 +365,18 @@ def ironwoodAttempt : Attempt :=
   { sources := PoolSet.single .ironwood
     locks := { preferred := .unlocked, both := false }
     kind := .general }
+
+/-- The unlocked class alone. -/
+def unlockedAlone : AttemptLocks := { preferred := .unlocked, both := false }
+
+/-- Both lock classes, the unlocked class first. -/
+def unlockedFirst : AttemptLocks := { preferred := .unlocked, both := true }
+
+/-- The admitted-locked class alone. -/
+def lockedAlone : AttemptLocks := { preferred := .admittedLocked, both := false }
+
+/-- Both lock classes, the admitted-locked class first. -/
+def lockedFirst : AttemptLocks := { preferred := .admittedLocked, both := true }
 
 /-- A note list with the notes `notes` and an empty remainder. -/
 def listWith (notes : List Note) : NoteList :=
