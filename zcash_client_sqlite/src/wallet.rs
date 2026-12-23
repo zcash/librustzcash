@@ -87,6 +87,7 @@
 //! - `memo` the shielded memo associated with the output, if any.
 
 use std::{
+    cmp::min,
     collections::{HashMap, HashSet},
     convert::TryFrom,
     io::{self, Cursor},
@@ -3047,7 +3048,11 @@ pub(crate) fn get_wallet_snapshot<P: consensus::Parameters>(
         }
     };
 
-    let fully_scanned_height = block_fully_scanned(tx, params)?.map(|m| m.block_height());
+    // Blocks below the wallet birthday need no scan, so a wallet with no fully-scanned block is
+    // scanned up to the birthday, or up to the chain tip if a reorg has left it below the birthday.
+    let unscanned_wallet_height = min(birthday_height - 1, chain_tip_height);
+    let fully_scanned_height =
+        block_fully_scanned(tx, params)?.map_or(unscanned_wallet_height, |m| m.block_height());
     let target_height = TargetHeight::from(chain_tip_height + 1);
     let anchor_height = get_anchor_height(tx, target_height, confirmations_policy.trusted())?;
 
@@ -3344,7 +3349,7 @@ pub(crate) fn get_wallet_snapshot<P: consensus::Parameters>(
     Ok(Some(crate::WalletSnapshot::new(
         account_balances,
         chain_tip_height,
-        fully_scanned_height.unwrap_or(birthday_height - 1),
+        fully_scanned_height,
         next_sapling_subtree_index,
         #[cfg(feature = "orchard")]
         next_orchard_subtree_index,
@@ -3922,7 +3927,10 @@ pub(crate) fn fully_scanned_height(
     // performance regression.
     //
     // The fully-scanned height is therefore the last height that falls within the first range in
-    // the scan queue with priority "Scanned".
+    // the scan queue with priority "Scanned" that ends at or above the wallet birthday. A "Scanned"
+    // range that ends below the birthday covers only blocks that no account needs, and an
+    // "Ignored" range can separate it from the birthday permanently. A range that ends exactly at
+    // the birthday counts: it leaves no unscanned block between the birthday and its last height.
     let calc_fully_scanned_height = |row: &rusqlite::Row| {
         let block_range_start = BlockHeight::from_u32(row.get(0)?);
         let block_range_end = BlockHeight::from_u32(row.get(1)?);
@@ -3943,9 +3951,13 @@ pub(crate) fn fully_scanned_height(
             "SELECT block_range_start, block_range_end
             FROM scan_queue
             WHERE priority = :priority
+            AND block_range_end >= :birthday_height
             ORDER BY block_range_start ASC
             LIMIT 1",
-            named_params![":priority": priority_code(&ScanPriority::Scanned)],
+            named_params![
+                ":priority": priority_code(&ScanPriority::Scanned),
+                ":birthday_height": u32::from(birthday_height),
+            ],
             calc_fully_scanned_height,
         )
         .optional()?

@@ -3857,6 +3857,47 @@ pub(crate) mod tests {
         (st, first_account, birthday)
     }
 
+    /// The number of blocks that [`wallet_with_chain_tip_below_second_birthday`] scans before the
+    /// reorg. It is less than [`PRUNING_DEPTH`], so the wallet can rewind to any of them.
+    const PRE_REORG_CHAIN_LENGTH: u32 = PRUNING_DEPTH / 2;
+
+    /// The number of blocks that a test reorg removes from the end of the scanned chain.
+    const REORG_DEPTH: u32 = 5;
+
+    /// Builds a wallet whose first account has a birthday at Sapling activation, scans it to the
+    /// chain tip, adds a view-only account whose birthday is the block after that chain tip, and
+    /// then removes the last [`REORG_DEPTH`] blocks of the chain.
+    ///
+    /// Returns the state, the first account, the second account's birthday height, and the height
+    /// of the chain tip after the reorg, which is below that birthday.
+    fn wallet_with_chain_tip_below_second_birthday() -> (
+        TestState<BlockCache, TestDb, LocalNetwork>,
+        AccountUuid,
+        BlockHeight,
+        BlockHeight,
+    ) {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let first_account = st.test_account().unwrap().account().id();
+        let sapling_activation = st.sapling_activation_height();
+        for _ in 0..PRE_REORG_CHAIN_LENGTH {
+            st.generate_empty_block();
+        }
+        let prior_tip = chain_tip_of(&st);
+        st.wallet_mut().update_chain_tip(prior_tip).unwrap();
+        let scan_limit = usize::try_from(PRE_REORG_CHAIN_LENGTH).unwrap();
+        st.scan_cached_blocks(sapling_activation, scan_limit);
+        let prior_chain_state = st.latest_cached_block().unwrap().chain_state().clone();
+        let birthday = import_view_only_account(&mut st, prior_chain_state);
+        let chain_tip = prior_tip - REORG_DEPTH;
+        st.truncate_to_height(chain_tip);
+
+        (st, first_account, birthday, chain_tip)
+    }
+
     /// Imports a view-only account whose birthday is the block after `prior_chain_state`, and
     /// returns that birthday height.
     fn import_view_only_account(
@@ -4041,5 +4082,28 @@ pub(crate) mod tests {
         st.wallet_mut().delete_account(first_account).unwrap();
 
         assert_eq!(fully_scanned(&st), Some(birthday - 1));
+    }
+
+    /// A reorg can leave the chain tip below the birthday of the only remaining account. The
+    /// wallet then has no block to scan, so it is synced, and the fully-scanned height that it
+    /// reports is the chain tip.
+    #[test]
+    fn wallet_is_synced_when_chain_tip_is_below_birthday() {
+        let (mut st, first_account, birthday, exp_height) =
+            wallet_with_chain_tip_below_second_birthday();
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        let summary = st
+            .wallet()
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(st.wallet().get_wallet_birthday().unwrap(), Some(birthday));
+        assert!(exp_height < birthday - 1);
+        assert_eq!(st.wallet().suggest_scan_ranges().unwrap(), vec![]);
+        assert_eq!(summary.chain_tip_height(), exp_height);
+        assert_eq!(summary.fully_scanned_height(), exp_height);
+        assert!(summary.is_synced());
     }
 }
