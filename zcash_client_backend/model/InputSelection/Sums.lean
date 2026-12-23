@@ -106,10 +106,8 @@ theorem sumClassesExcept_eq_zero {f : InputClass → Nat} {k : InputClass}
 `g` over all input classes is the sum of `f` over all input classes plus `v`. -/
 theorem sumClasses_eq_add_of_eq_add {f g : InputClass → Nat} {k : InputClass} {v : Nat}
     (hk : g k = f k + v) (hother : ∀ j, j ≠ k → g j = f j) :
-    sumClasses g = sumClasses f + v := by
-  rw [sumClasses_eq_add_sumClassesExcept g k, sumClasses_eq_add_sumClassesExcept f k,
-    sumClassesExcept_congr hother, hk]
-  omega
+    sumClasses g = sumClasses f + v :=
+  ListSum.sum_map_eq_add_of_eq_add InputClass.all_nodup (InputClass.mem_all k) hk hother
 
 /-- The sum of `InputClass.ofPools f 0` over all input classes is the sum of `f` over all value
 pools. -/

@@ -2,16 +2,18 @@
 # The sum of a function over a list
 
 This module holds lemmas about the sum of a function over a list. The lemmas about the sums over
-the value pools and over the input classes follow from six of them: the sum of a sum of two
+the value pools and over the input classes follow from seven of them: the sum of a sum of two
 functions; the sum of a function that is 0 everywhere; the sum of a smaller function; the sum over
 a list without duplicates that holds an element `x`, which is the value at `x` plus the sum with
-the value 0 at `x`; and the sum with the value 0 at `x`, for two functions that agree at every
-other element, and for a function that is 0 at every other element. The lemmas about notes follow
-from the others: the sum over a list without duplicates is at most the sum over a list that holds
-its elements; the first elements of a list ordered by the function from the greatest value have
-the greatest sum among as many distinct elements of the list; and two such lists that are
-permutations of each other have the same values in the same order. Core Lean has no equivalent of
-these items.
+the value 0 at `x`; the sum with the value 0 at `x`, for two functions that agree at every other
+element, and for a function that is 0 at every other element; and the sum over such a list of a
+function that exceeds another function by `v` at `x` and agrees with it at every other element,
+which is the sum of the other function plus `v`. The lemmas about notes follow from four further
+lemmas: the sum of a function that is positive at every element is 0 exactly when the list is
+empty; the sum over a list without duplicates is at most the sum over a list that holds its
+elements; the first elements of a list ordered by the function from the greatest value have the
+greatest sum among as many distinct elements of the list; and two such lists that are permutations
+of each other have the same values in the same order. Core Lean has no equivalent of these items.
 -/
 
 /-! ## The sum of a function over a list -/
@@ -87,6 +89,15 @@ theorem sum_map_eq_add_sum_map_ite {α : Type} [DecidableEq α] (f : α → Nat)
     · have hxr : x ∈ rest := (List.mem_cons.mp hx).resolve_left (Ne.symm hax)
       rw [ite_eq_right hax, sum_map_eq_add_sum_map_ite f hrest hxr]
       omega
+
+/-- Let the list `l` have no duplicates and hold `x`. Let `g x = f x + v`, and let `g y = f y` for
+every `y` other than `x`. Then the sum of `g` over `l` is the sum of `f` over `l` plus `v`. -/
+theorem sum_map_eq_add_of_eq_add {α : Type} [DecidableEq α] {f g : α → Nat} {x : α} {v : Nat}
+    {l : List α} (hl : l.Nodup) (hx : x ∈ l) (hxv : g x = f x + v)
+    (hother : ∀ y, y ≠ x → g y = f y) : (l.map g).sum = (l.map f).sum + v := by
+  rw [sum_map_eq_add_sum_map_ite g hl hx, sum_map_eq_add_sum_map_ite f hl hx,
+    sum_map_ite_congr hother l, hxv]
+  omega
 
 /-- Let `f` be positive at every element of the list `l`. Then the sum of `f` over `l` is 0
 exactly when `l` is empty. -/
