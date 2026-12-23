@@ -22,9 +22,9 @@ The examples of the module:
   and the attempt of the proposal has the kind `general` (`paySearch`), with the net values of the
   value pools; and the same where the change strategy does not list the change mode for the larger
   set of source value pools (`otherListSearch`);
-* the dust notes of two lock classes, merged after the filter, two dust notes of equal value with
-  the dust note of the preferred lock class first, and a merge before the filter without the dust
-  note;
+* the dust notes of two lock classes from the one most-valuable list for both lock classes: no
+  dust note where the eligible notes fill the list, and dust notes of both lock classes, of equal
+  value, with the dust note of the preferred lock class first;
 * a value pool whose bundle only the padding requires, in which the wallet does not look for free
   inputs (`requiredSearch`);
 * lists with splits for every kind and set of source value pools, with which free inputs are added
@@ -176,10 +176,22 @@ def bothLocks : AttemptLocks := { preferred := .unlocked, both := true }
 def twoClassView : WalletView := fun _ => twoClassNotes
 
 /-! The dust notes of two lock classes, by `#guard`, because `decide` cannot reduce the merge and
-the sorting of the lists of a view. The wallet takes the dust notes of each most-valuable list first
-and merges them then, so the admitted-locked dust note of 500 is a dust note of the value pool. -/
+the sorting of the lists of a view. The wallet takes the dust notes from the one most-valuable list
+for both lock classes, which the cap 2 bounds. The two unlocked eligible notes fill the list, so the
+admitted-locked dust note of 500 is in its remainder, and the value pool has no dust note. A wallet
+that took the dust notes of the most-valuable list of each lock class, each list bounded by the cap
+by itself, would have the dust note of 500. -/
 #guard (WalletView.searchLists twoClassView capTwoParams).dustNotes 1_000 bothLocks .ironwood ==
-  [note 500 2]
+  []
+
+/-- The value pool Ironwood of `twoClassView` has no dust note for both lock classes, by
+`WalletView.lt_cap_of_mem_dustNotes_searchLists`: a dust note needs fewer eligible notes of the
+two lock classes together than the cap, and the two unlocked eligible notes are as many as the
+cap 2. -/
+example (n : Note) :
+    n ∉ (WalletView.searchLists twoClassView capTwoParams).dustNotes capTwoParams.floor bothLocks
+      .ironwood :=
+  fun h => absurd (WalletView.lt_cap_of_mem_dustNotes_searchLists h) (by decide)
 
 /-- The spendable notes of one value pool with two dust notes of equal value: the unlocked dust note
 of 500 at the position 3 and the admitted-locked dust note of 500 at the position 1, with the
@@ -190,16 +202,25 @@ def equalDustNotes : SpendableNotes :=
       | .admittedLocked => [note 500 1]
     distinctPositions := by decide }
 
-/-! The dust notes of equal value, by `#guard`. With the unlocked lock class first, the unlocked
-dust note at the position 3 comes before the admitted-locked dust note of the same value at the
-position 1. -/
-#guard (WalletView.searchLists (fun _ => equalDustNotes) capTwoParams).dustNotes 1_000 bothLocks
-    .ironwood == [note 500 3, note 500 1]
+/-- The parameters of a search with the floor 1,000, the cap 3 in every value pool, every value
+pool with queries, and the policy `preferUnlocked`. -/
+def capThreeParams : SearchParams :=
+  { capTwoParams with cap := fun _ => 3 }
 
-/-! A merge before the filter, by `#guard`: the dust note is missing from it. The merge of the two
-most-valuable lists bounded by the cap 2 holds the two eligible notes of the unlocked lock class,
-and no dust note. -/
-#guard ((WalletView.searchLists twoClassView capTwoParams).mergedRawByValue capTwoParams bothLocks
+/-! The dust notes of both lock classes in the one list, by `#guard`. With the cap 3 and one
+eligible note, the most-valuable list for both lock classes holds two dust notes, one of each lock
+class. With the unlocked lock class first, the unlocked dust note at the position 3 comes before
+the admitted-locked dust note of the same value at the position 1. With the cap 2, the list holds
+the unlocked dust note alone. -/
+#guard (WalletView.searchLists (fun _ => equalDustNotes) capThreeParams).dustNotes 1_000 bothLocks
+    .ironwood == [note 500 3, note 500 1]
+#guard (WalletView.searchLists (fun _ => equalDustNotes) capTwoParams).dustNotes 1_000 bothLocks
+    .ironwood == [note 500 3]
+
+/-! The dust notes are the dust notes of the most-valuable list for both lock classes, by `#guard`:
+the list bounded by the cap 2 holds the two eligible notes of the unlocked lock class, and no dust
+note. -/
+#guard ((WalletView.searchLists twoClassView capTwoParams).mergedRawByValue bothLocks
     .ironwood).filter (fun note => decide (0 < note.value) && decide (note.value ≤ 1_000)) == []
 
 /-! ## A bundle that only the padding requires -/

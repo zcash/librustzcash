@@ -40,6 +40,7 @@ namespace SpendableNotes
 and not in the result of `q`. -/
 theorem mem_remainderNotes_iff (s : SpendableNotes) (q : NoteListQuery) (note : Note) :
     note ∈ s.remainderNotes q ↔ note ∈ s.qualifying q ∧ note ∉ (s.answer q).notes := by
+  rw [answer_notes]
   have hnodup : ((s.sorted q).take q.maxNotes ++ (s.sorted q).drop q.maxNotes).Nodup := by
     rw [List.take_append_drop]
     exact (s.distinctPositions_sorted q).nodup
@@ -82,15 +83,17 @@ theorem valueSum_answer_add_valueSum_remainderNotes (s : SpendableNotes) (q : No
 /-- The total value of the remainder of `q` is absent exactly when the total value of the notes
 of the remainder exceeds `MAX_MONEY`. -/
 theorem totalValue_eq_none_iff (s : SpendableNotes) (q : NoteListQuery) :
-    (s.answer q).remainder.totalValue = none ↔ MAX_MONEY < Note.valueSum (s.remainderNotes q) :=
-  Zatoshis.ofNat?_eq_none_iff _
+    (s.answer q).remainder.totalValue = none ↔ MAX_MONEY < Note.valueSum (s.remainderNotes q) := by
+  rw [answer_remainder]
+  exact Zatoshis.ofNat?_eq_none_iff _
 
 /-- A total value of the remainder of `q` that is present has the total value of the notes of
 the remainder as its value. -/
 theorem val_of_totalValue_eq_some {s : SpendableNotes} {q : NoteListQuery} {z : Zatoshis}
     (h : (s.answer q).remainder.totalValue = some z) :
-    z.val = Note.valueSum (s.remainderNotes q) :=
-  Zatoshis.val_of_ofNat?_eq_some h
+    z.val = Note.valueSum (s.remainderNotes q) := by
+  rw [answer_remainder] at h
+  exact Zatoshis.val_of_ofNat?_eq_some h
 
 /-- Let the total value of the remainder of `q` be present, with the amount `z`. Then the total
 value of the result of `q` plus the value of `z` is the total value of the qualifying set of

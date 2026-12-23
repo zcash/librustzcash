@@ -82,12 +82,12 @@ def valueLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSe
 /-- The least sufficient count of the family from the merged list by age, with the errors that end
 a search. The arguments are those of `SearchLists.valueStep`. The result is the binary search
 `LeastCount.leastErr` over the step `lists.ageStep params U L n x lctx rule ctx m`, for a count from
-1 to the length of `lists.mergedByAge params L x`. -/
+1 to the length of `lists.mergedByAge L x`. -/
 def ageLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
   LeastCount.leastErr (lists.ageStep params U L n x lctx rule ctx m) 1
-    (lists.mergedByAge params L x).length
+    (lists.mergedByAge L x).length
 
 variable {lists : SearchLists} {params : SearchParams} {U : PoolSet} {L : AttemptLocks}
   {n : SpendCounts} {x : Pool} {lctx : LayoutContext} {rule : FeeRule} {ctx : RuleContext}
@@ -122,7 +122,7 @@ theorem valueLeastCountErr_eq_ok
 /-- No error. If the step by age returns no error at every count of the range, then the least count
 by age with errors is `.ok` of the least count by age without errors. -/
 theorem ageLeastCountErr_eq_ok
-    (h : ∀ k, 1 ≤ k → k ≤ (lists.mergedByAge params L x).length →
+    (h : ∀ k, 1 ≤ k → k ≤ (lists.mergedByAge L x).length →
       (lists.ageStep params U L n x lctx rule ctx m k).isOk = true) :
     lists.ageLeastCountErr params U L n x lctx rule ctx m =
       .ok (lists.ageLeastCount params U L n x lctx rule ctx m) := by
@@ -148,7 +148,7 @@ theorem valueMember_eq_valueListFamily (hagree : lists.AgreesWith v sc.params)
       ((v.valueListFamily sc.params a.sources a.locks n x hx).member c).candidate := by
   rw [SearchLists.valueMember_congr hagree (sc.queried_of_mem_attempts ha)
     (sc.queried_of_mem_attempts ha x hx)
-    (LockedInputPolicy.classes_subset_largestLocks (sc.locks_mem_of_mem_attempts ha)) sc.params n]
+    (sc.locks_mem_of_mem_attempts ha) sc.params n]
   rfl
 
 /-- The members by age from lists that agree with the view are the members of the family of the
@@ -159,7 +159,7 @@ theorem ageMember_eq_ageListFamily (hagree : lists.AgreesWith v sc.params)
       ((v.ageListFamily sc.params a.sources a.locks n x hx).member c).candidate := by
   rw [SearchLists.ageMember_congr hagree (sc.queried_of_mem_attempts ha)
     (sc.queried_of_mem_attempts ha x hx)
-    (LockedInputPolicy.classes_subset_largestLocks (sc.locks_mem_of_mem_attempts ha)) sc.params n]
+    (sc.locks_mem_of_mem_attempts ha) sc.params n]
   rfl
 
 /-- For lists that agree with the view, the merged list by value of each source value pool `y` of an
@@ -180,7 +180,7 @@ theorem mergedByValue_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.par
 attempt of the list holds a note. -/
 theorem mergedByAge_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) {y : Pool} (hy : a.sources y = true) :
-    lists.mergedByAge sc.params a.locks y ≠ [] := by
+    lists.mergedByAge a.locks y ≠ [] := by
   rw [WalletView.mergedByAge_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) hy]
   apply List.length_pos_iff.mp

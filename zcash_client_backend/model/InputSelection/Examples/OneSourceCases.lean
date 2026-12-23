@@ -83,10 +83,10 @@ oldest-first list of Ironwood and the unlocked lock class, and `byValue` is its 
 list. -/
 def ironwoodLists (byAge byValue : List Note) : SearchLists :=
   { oldestFirst := fun
-      | .ironwood, .unlocked => listWith byAge
+      | .ironwood, ⟨.unlocked, _⟩ => listWith byAge
       | _, _ => listWith []
     mostValuable := fun
-      | .ironwood, .unlocked => listWith byValue
+      | .ironwood, ⟨.unlocked, _⟩ => listWith byValue
       | _, _ => listWith [] }
 
 /-- The notes `l` in Ironwood and no note in any other value pool. The argument `l` is the list of
@@ -336,12 +336,12 @@ remainder holds the third: the note of 45,000 for the oldest-first list, and the
 the most-valuable list. -/
 def capped : SearchLists :=
   { oldestFirst := fun
-      | .ironwood, .unlocked =>
+      | .ironwood, ⟨.unlocked, _⟩ =>
         { notes := [note 10_000 0, note 30_000 1]
           remainder := { count := 1, totalValue := some (zat 45_000) } }
       | _, _ => listWith []
     mostValuable := fun
-      | .ironwood, .unlocked =>
+      | .ironwood, ⟨.unlocked, _⟩ =>
         { notes := [note 45_000 2, note 30_000 1]
           remainder := { count := 1, totalValue := some (zat 10_000) } }
       | _, _ => listWith [] }

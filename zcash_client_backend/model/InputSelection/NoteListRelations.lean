@@ -18,16 +18,23 @@ The module holds these theorems:
   the same count (`SpendableNotes.count_withOrder`); the length of one result plus the counts of
   both remainders exceeds the number of qualifying notes by the count of one remainder
   (`SpendableNotes.length_answer_add_count_add_count_withOrder`);
-* queries for different lock classes have qualifying sets with no common position
-  (`SpendableNotes.position_ne_of_lockClass_ne`);
+* queries for disjoint sets of lock classes have qualifying sets with no common position
+  (`SpendableNotes.position_ne_of_classes_disjoint`);
+* the qualifying set of a query for one lock class of a query is part of the qualifying set of
+  that query (`SpendableNotes.qualifying_forClass_sublist`), so the wallet adds no remainder of a
+  query for one lock class to the remainder of the query for both; with both lock classes, the
+  notes of the result are the first notes of the merge of the sorted qualifying sets of the
+  queries for each lock class (`SpendableNotes.answer_notes_of_both`), and a note of the result is
+  a note of the result of the query for one of its lock classes
+  (`SpendableNotes.mem_answer_forClass_of_mem_answer`);
 * the qualifying set of a query without the notes at given positions is the qualifying set of
   the query, minus the notes at those positions (`SpendableNotes.qualifying_excluding`), and
   `s.excluding []` is `s` (`SpendableNotes.excluding_nil`);
 * without the positions of the result of a query, the qualifying set of the query holds the
   notes of its remainder (`SpendableNotes.mem_qualifying_excluding_answer_iff`,
   `SpendableNotes.perm_qualifying_excluding_answer`); without the same positions, the qualifying
-  set of a query for the other lock class does not change
-  (`SpendableNotes.qualifying_excluding_answer_of_lockClass_ne`);
+  set of a query for other lock classes does not change
+  (`SpendableNotes.qualifying_excluding_answer_of_classes_disjoint`);
 * a call has one note list for each query, and the note list at each index is the result of the
   query at that index (`SpendableNotes.length_noteLists`, `SpendableNotes.getElem_noteLists`).
 
@@ -71,16 +78,57 @@ theorem length_answer_add_count_add_count_withOrder (s : SpendableNotes) (q : No
       (s.qualifying q).length + (s.answer q).remainder.count := by
   rw [length_answer_add_count, count_withOrder]
 
-/-! ## Queries for different lock classes -/
+/-! ## Queries for disjoint lock classes -/
 
-/-- Queries for different lock classes have qualifying sets with no common position. The
-hypotheses are `q.lockClass ≠ q'.lockClass`, `a ∈ s.qualifying q` and
+/-- Queries for disjoint sets of lock classes have qualifying sets with no common position. The
+hypotheses are that no lock class of `q` is a lock class of `q'`, `a ∈ s.qualifying q` and
 `b ∈ s.qualifying q'`. The conclusion is `a.position ≠ b.position`. -/
-theorem position_ne_of_lockClass_ne {s : SpendableNotes} {q q' : NoteListQuery}
-    (hne : q.lockClass ≠ q'.lockClass) {a b : Note} (ha : a ∈ s.qualifying q)
-    (hb : b ∈ s.qualifying q') : a.position ≠ b.position :=
-  position_ne_of_mem_of_ne hne (mem_notes_of_mem_qualifying ha)
-    (mem_notes_of_mem_qualifying hb)
+theorem position_ne_of_classes_disjoint {s : SpendableNotes} {q q' : NoteListQuery}
+    (hdisj : ∀ c, c ∈ q.lockClasses.classes → c ∉ q'.lockClasses.classes) {a b : Note}
+    (ha : a ∈ s.qualifying q) (hb : b ∈ s.qualifying q') : a.position ≠ b.position := by
+  obtain ⟨c, hc, ha'⟩ := mem_notes_of_mem_qualifying ha
+  obtain ⟨c', hc', hb'⟩ := mem_notes_of_mem_qualifying hb
+  exact position_ne_of_mem_of_ne (fun heq : c = c' => hdisj c hc (heq ▸ hc')) ha' hb'
+
+/-! ## A query for both lock classes and the queries for each lock class -/
+
+/-- The qualifying set of a query for one lock class of a query is part of the qualifying set of
+that query: for `c ∈ q.lockClasses.classes`, `s.qualifying (q.forClass c)` is a sublist of
+`s.qualifying q`. -/
+theorem qualifying_forClass_sublist (s : SpendableNotes) (q : NoteListQuery) {c : LockClass}
+    (hc : c ∈ q.lockClasses.classes) : (s.qualifying (q.forClass c)).Sublist (s.qualifying q) := by
+  have hone : s.qualifying (q.forClass c) = (s.notes c).filter q.qualifies :=
+    s.notesWhere_of_not_both (L := AttemptLocks.alone c) rfl q.qualifies
+  rw [hone, qualifying, notesWhere, List.flatMap_def]
+  exact List.sublist_flatten_of_mem (List.mem_map_of_mem hc)
+
+/-- With both lock classes, the notes of the result are the first `q.maxNotes` notes of the merge
+`q.order.mergeLists` of the sorted qualifying sets of the queries for each lock class. -/
+theorem answer_notes_of_both {q : NoteListQuery} (h : q.lockClasses.both = true)
+    (s : SpendableNotes) :
+    (s.answer q).notes =
+      (q.order.mergeLists (s.sorted (q.forClass q.lockClasses.preferred))
+        (s.sorted (q.forClass q.lockClasses.preferred.other))).take q.maxNotes := by
+  rw [answer_notes, sorted_of_both h]
+
+/-- The two answers for one lock class each are enough: a note of the result of `q` is a note of
+the result of the query for one of its lock classes, with the same bound. -/
+theorem mem_answer_forClass_of_mem_answer {s : SpendableNotes} {q : NoteListQuery} {note : Note}
+    (hn : note ∈ (s.answer q).notes) :
+    ∃ c, c ∈ q.lockClasses.classes ∧ note ∈ (s.answer (q.forClass c)).notes := by
+  cases h : q.lockClasses.both with
+  | false =>
+    refine ⟨q.lockClasses.preferred, AttemptLocks.preferred_mem_classes _, ?_⟩
+    rw [NoteListQuery.forClass_eq_self h]
+    exact hn
+  | true =>
+    rw [answer_of_both h] at hn
+    have hm := List.mem_of_mem_take hn
+    rw [NoteOrder.mergeLists, List.mem_merge] at hm
+    rw [AttemptLocks.classes_of_both h]
+    cases hm with
+    | inl hp => exact ⟨q.lockClasses.preferred, List.mem_cons_self, hp⟩
+    | inr ho => exact ⟨q.lockClasses.preferred.other, List.mem_cons_of_mem _ List.mem_cons_self, ho⟩
 
 /-! ## Exclusion -/
 
@@ -117,12 +165,20 @@ in `s`, without the notes whose position is in `positions`. -/
 theorem qualifying_excluding (s : SpendableNotes) (positions : List Nat) (q : NoteListQuery) :
     (s.excluding positions).qualifying q =
       (s.qualifying q).filter fun note => !positions.contains note.position := by
-  show ((s.notes q.lockClass).filter _).filter q.qualifies =
-    ((s.notes q.lockClass).filter q.qualifies).filter _
-  rw [List.filter_filter, List.filter_filter]
-  apply List.filter_congr
-  intro note _
-  exact Bool.and_comm _ _
+  have hcomm : ∀ c, ((s.excluding positions).notes c).filter q.qualifies =
+      ((s.notes c).filter q.qualifies).filter fun note => !positions.contains note.position := by
+    intro c
+    show ((s.notes c).filter _).filter _ = _
+    rw [List.filter_filter, List.filter_filter]
+    exact List.filter_congr fun _ _ => Bool.and_comm _ _
+  show (s.excluding positions).notesWhere q.lockClasses q.qualifies =
+    (s.notesWhere q.lockClasses q.qualifies).filter _
+  cases h : q.lockClasses.both with
+  | false =>
+    rw [notesWhere_of_not_both h, notesWhere_of_not_both h]
+    exact hcomm _
+  | true =>
+    rw [notesWhere_of_both h, notesWhere_of_both h, List.filter_append, hcomm, hcomm]
 
 /-- A note is in the qualifying set of `q` in `s.excluding positions` exactly when it is in the
 qualifying set of `q` in `s` and its position is not in `positions`. -/
@@ -133,17 +189,18 @@ theorem mem_qualifying_excluding_iff (s : SpendableNotes) (positions : List Nat)
   rw [qualifying_excluding, List.mem_filter, Bool.not_eq_true', ← Bool.not_eq_true,
     List.contains_iff_mem]
 
-/-- Let no spendable note of the lock class of `q` have its position in `positions`. Then the
+/-- Let no spendable note of a lock class of `q` have its position in `positions`. Then the
 qualifying set of `q` in `s.excluding positions` is the qualifying set of `q` in `s`. -/
 theorem qualifying_excluding_of_forall {s : SpendableNotes} {positions : List Nat}
-    {q : NoteListQuery} (h : ∀ note ∈ s.notes q.lockClass, note.position ∉ positions) :
+    {q : NoteListQuery}
+    (h : ∀ c, c ∈ q.lockClasses.classes → ∀ note ∈ s.notes c, note.position ∉ positions) :
     (s.excluding positions).qualifying q = s.qualifying q := by
   rw [qualifying_excluding]
   apply List.filter_eq_self.mpr
   intro note hq
+  obtain ⟨c, hc, hmem⟩ := mem_notes_of_mem_qualifying hq
   have hc : positions.contains note.position = false :=
-    Bool.eq_false_iff.mpr fun hmem =>
-      h note (mem_notes_of_mem_qualifying hq) (List.contains_iff_mem.mp hmem)
+    Bool.eq_false_iff.mpr fun hin => h c hc note hmem (List.contains_iff_mem.mp hin)
   rw [hc]
   rfl
 
@@ -179,8 +236,9 @@ theorem perm_qualifying_excluding_answer (s : SpendableNotes) (q : NoteListQuery
 notes as the count of the remainder of `q`. -/
 theorem length_qualifying_excluding_answer (s : SpendableNotes) (q : NoteListQuery) :
     ((s.excluding ((s.answer q).notes.map Note.position)).qualifying q).length =
-      (s.answer q).remainder.count :=
-  (s.perm_qualifying_excluding_answer q).length_eq
+      (s.answer q).remainder.count := by
+  rw [answer_remainder]
+  exact (s.perm_qualifying_excluding_answer q).length_eq
 
 /-- The qualifying set of `q` in `s` without the positions of the result of `q` has the total
 value of the notes of the remainder of `q`. -/
@@ -189,17 +247,17 @@ theorem valueSum_qualifying_excluding_answer (s : SpendableNotes) (q : NoteListQ
       Note.valueSum (s.remainderNotes q) :=
   Note.valueSum_eq_of_perm (s.perm_qualifying_excluding_answer q)
 
-/-- The exclusion of the positions of the result of a query for the other lock class. Let `q`
-and `q'` be queries for different lock classes. Then the qualifying set of `q` in `s` without
-the positions of the result of `q'` is the qualifying set of `q` in `s`. -/
-theorem qualifying_excluding_answer_of_lockClass_ne (s : SpendableNotes) {q q' : NoteListQuery}
-    (hne : q.lockClass ≠ q'.lockClass) :
+/-- The exclusion of the positions of the result of a query for other lock classes. Let no lock
+class of `q` be a lock class of `q'`. Then the qualifying set of `q` in `s` without the positions
+of the result of `q'` is the qualifying set of `q` in `s`. -/
+theorem qualifying_excluding_answer_of_classes_disjoint (s : SpendableNotes)
+    {q q' : NoteListQuery} (hdisj : ∀ c, c ∈ q.lockClasses.classes → c ∉ q'.lockClasses.classes) :
     (s.excluding ((s.answer q').notes.map Note.position)).qualifying q = s.qualifying q := by
   apply qualifying_excluding_of_forall
-  intro note hmem hin
+  intro c hc note hmem hin
   obtain ⟨b, hb, hpos⟩ := List.mem_map.mp hin
-  exact position_ne_of_mem_of_ne hne hmem
-    (mem_notes_of_mem_qualifying (mem_qualifying_of_mem_answer hb)) hpos.symm
+  obtain ⟨c', hc', hb'⟩ := mem_notes_of_mem_qualifying (mem_qualifying_of_mem_answer hb)
+  exact position_ne_of_mem_of_ne (fun heq : c = c' => hdisj c hc (heq ▸ hc')) hmem hb' hpos.symm
 
 /-! ## A call -/
 

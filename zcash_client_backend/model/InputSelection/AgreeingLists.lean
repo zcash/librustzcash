@@ -5,11 +5,12 @@ import InputSelection.ListFamilies
 # The theorems of the note lists for lists that agree with the view where the wallet made queries
 
 The wallet holds the results of the queries of a search: the lists of the value pools for which
-it makes queries, in the lock classes of its policy. A value of `SearchLists` holds a list for
-every value pool and every lock class, and its other entries can hold anything. This module
-restates the main theorems of the note lists of a search for every value `lists` that agrees with
-`v.searchLists params` on the value pools of `params.queried` and the lock classes of
-`params.policy.largestLocks` (`SearchLists.AgreesWith`, an instance of `SearchLists.AgreeOn`). Each
+it makes queries, for the lock classes of the attempts of its policy. A value of `SearchLists`
+holds a list for every value pool and all lock classes of attempts, and its other entries can hold
+anything. This module restates the main theorems of the note lists of a search for every value
+`lists` that agrees with `v.searchLists params` on the value pools of `params.queried` and the lock
+classes of `params.policy.attemptLocks` (`SearchLists.AgreesWith`, an instance of
+`SearchLists.AgreeOn`). Each
 theorem follows from the theorem for `v.searchLists params` and from the congruence theorems of the
 function that it covers.
 
@@ -23,12 +24,12 @@ No definition or theorem of this module names a particular value pool.
 namespace InputSelection
 
 /-- The lists `lists` agree with the lists of the view `v` for the parameters `params` on the value
-pools with queries and the lock classes of the policy. The argument `lists` is the note lists, `v`
-is the view, and `params` is the parameters of the search. The proposition is
-`lists.AgreeOn params.queried params.policy.largestLocks.classes (v.searchLists params)`. -/
+pools with queries and the lock classes of the attempts of the policy. The argument `lists` is the
+note lists, `v` is the view, and `params` is the parameters of the search. The proposition is
+`lists.AgreeOn params.queried params.policy.attemptLocks (v.searchLists params)`. -/
 abbrev SearchLists.AgreesWith (lists : SearchLists) (v : WalletView) (params : SearchParams) :
     Prop :=
-  lists.AgreeOn params.queried params.policy.largestLocks.classes (v.searchLists params)
+  lists.AgreeOn params.queried params.policy.attemptLocks (v.searchLists params)
 
 namespace WalletView
 
@@ -45,8 +46,7 @@ theorem mergedByValue_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hx : U x = true) :
     lists.mergedByValue params L x =
       ((v.attemptByValue params.floor U L).notes x).take (params.cap x) := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.mergedByValue_congr hagree (hU x hx) hLc,
+  rw [SearchLists.mergedByValue_congr hagree (hU x hx) hL,
     mergedByValue_searchLists hx]
 
 /-- The merged list by age, for lists that agree with the view, under the hypotheses of
@@ -56,9 +56,8 @@ theorem mergedByAge_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) :
-    lists.mergedByAge params L x = (v.attemptByAge params.floor U L x).take (params.cap x) := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.mergedByAge_congr hagree (hU x hx) hLc,
+    lists.mergedByAge L x = (v.attemptByAge params.floor U L x).take (params.cap x) := by
+  rw [SearchLists.mergedByAge_congr hagree (hU x hx) hL,
     mergedByAge_searchLists hx]
 
 /-- The count from lists that agree with the view, under the hypotheses of
@@ -68,8 +67,7 @@ theorem eligibleCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) :
     lists.eligibleCount L x = ((v.attemptEligible params.floor U L).notes x).length := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.eligibleCount_congr hagree (hU x hx) hLc,
+  rw [SearchLists.eligibleCount_congr hagree (hU x hx) hL,
     eligibleCount_searchLists hx]
 
 /-- A checked total from lists that agree with the view, under the hypotheses of
@@ -80,8 +78,7 @@ theorem eq_of_eligibleTotal?_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Po
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) (h : lists.eligibleTotal? L x = some t) :
     t = Note.valueSum ((v.attemptEligible params.floor U L).notes x) := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.eligibleTotal?_congr hagree (hU x hx) hLc]
+  rw [SearchLists.eligibleTotal?_congr hagree (hU x hx) hL]
     at h
   exact eq_of_eligibleTotal?_searchLists hx h
 
@@ -103,7 +100,8 @@ theorem totalValue_le_of_agreeOn {U : PoolSet} {L : AttemptLocks}
     (hpass : lists.passesRange params = true) (hU : ∀ y, U y = true → params.queried y = true)
     (hL : L ∈ params.policy.attemptLocks) :
     (v.attemptEligible params.floor U L).totalValue ≤ MAX_MONEY :=
-  totalValue_le_of_passesRange (by rw [← SearchLists.passesRange_congr hagree]; exact hpass) hU hL
+  totalValue_le_of_passesRange
+    (by rw [← SearchLists.passesRange_congr hagree]; exact hpass) hU hL
 
 /-- The all-notes candidate from lists that agree with the view. When the test of the range of
 `lists` passes, `lists.allNotesCandidate? U L` returns the all-notes candidate of every attempt of
@@ -114,8 +112,7 @@ theorem allNotesCandidate?_of_agreeOn {U : PoolSet} {L : AttemptLocks}
     (hL : L ∈ params.policy.attemptLocks) :
     lists.allNotesCandidate? U L =
       some (v.attemptEligible params.floor U L).allNotes.candidate := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.allNotesCandidate?_congr hagree hU hLc]
+  rw [SearchLists.allNotesCandidate?_congr hagree hU hL]
   exact allNotesCandidate?_searchLists_of_totalValue_le
     (totalValue_le_of_agreeOn hagree hpass hU hL)
 
@@ -128,9 +125,8 @@ theorem mergedByValue_perm_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) (h : lists.eligibleCount L x ≤ params.cap x) :
     (lists.mergedByValue params L x).Perm ((v.attemptEligible params.floor U L).notes x) := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.eligibleCount_congr hagree (hU x hx) hLc] at h
-  rw [SearchLists.mergedByValue_congr hagree (hU x hx) hLc]
+  rw [SearchLists.eligibleCount_congr hagree (hU x hx) hL] at h
+  rw [SearchLists.mergedByValue_congr hagree (hU x hx) hL]
   exact mergedByValue_perm_of_eligibleCount_le hx h
 
 /-- The merged list by age of lists that agree with the view holds every eligible note when the
@@ -140,10 +136,9 @@ theorem mergedByAge_perm_of_agreeOn {U : PoolSet} {L : AttemptLocks} {x : Pool}
     (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) (h : lists.eligibleCount L x ≤ params.cap x) :
-    (lists.mergedByAge params L x).Perm ((v.attemptEligible params.floor U L).notes x) := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.eligibleCount_congr hagree (hU x hx) hLc] at h
-  rw [SearchLists.mergedByAge_congr hagree (hU x hx) hLc]
+    (lists.mergedByAge L x).Perm ((v.attemptEligible params.floor U L).notes x) := by
+  rw [SearchLists.eligibleCount_congr hagree (hU x hx) hL] at h
+  rw [SearchLists.mergedByAge_congr hagree (hU x hx) hL]
   exact mergedByAge_perm_of_eligibleCount_le hx h
 
 /-- The least count by value of lists that agree with the view is the least sufficient count of
@@ -160,7 +155,7 @@ theorem valueLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {n : SpendCo
       ((v.attemptByValue params.floor U L).family n x).leastCount lctx rule ctx m
         (min (params.cap x) ((v.attemptEligible params.floor U L).notes x).length) := by
   rw [SearchLists.valueLeastCount_congr hagree hU (hU x hx)
-    (LockedInputPolicy.classes_subset_largestLocks hL)]
+    hL]
   exact valueLeastCount_searchLists hx hn v L lctx rule ctx m
 
 /-- The least count by age of lists that agree with the view is the least sufficient count of the
@@ -176,14 +171,15 @@ theorem ageLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {n : SpendCoun
       (v.ageFamily params.floor U L n x).leastCount lctx rule ctx m
         (min (params.cap x) ((v.attemptEligible params.floor U L).notes x).length) := by
   rw [SearchLists.ageLeastCount_congr hagree hU (hU x hx)
-    (LockedInputPolicy.classes_subset_largestLocks hL)]
+    hL]
   exact ageLeastCount_searchLists hx hn v L lctx rule ctx m
 
 /-- The least count that the wallet computes from lists that agree with the view is within the
 limits.
 
 Hypotheses: those of `WalletView.valueLeastCount_searchLists_cap`; the lists `lists` agree with
-`v.searchLists params` on the value pools with queries and the lock classes of the policy; every
+`v.searchLists params` on the value pools with queries and the lock classes of the attempts of the
+policy; every
 source value pool in `U` has queries; and `L` is the lock classes of an attempt of the policy.
 
 Conclusion: `lists.valueLeastCount`, the binary search over the counts from 1 to the length of the
@@ -204,9 +200,8 @@ theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks} {ctx : R
       Sufficient ctx (lists.valueMember params U L n x a) m ∧
       limits.WithinLimits lctx (lctx.layout ctx m (lists.valueMember params U L n x a).counts) := by
   have hx : U x = true := source_of_counts_eq_update hcounts hb
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.valueLeastCount_congr hagree hU (hU x hx) hLc,
-    SearchLists.valueMember_congr hagree hU (hU x hx) hLc]
+  rw [SearchLists.valueLeastCount_congr hagree hU (hU x hx) hL,
+    SearchLists.valueMember_congr hagree hU (hU x hx) hL]
   exact valueLeastCount_searchLists_cap hfloor hcap hfee hrange hvalid hcounts hb hlb hsuff hwithin
 
 /-- A member within the limits of the family of all eligible notes by value is the list-only
@@ -226,8 +221,7 @@ theorem valueMember_of_agreeOn_of_withinLimits {U : PoolSet} {L : AttemptLocks}
       (((v.attemptByValue params.floor U L).family n x).member a).candidate.counts)) :
     lists.valueMember params U L n x a =
       (((v.attemptByValue params.floor U L).family n x).member a).candidate := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.valueMember_congr hagree hU (hU x hx) hLc]
+  rw [SearchLists.valueMember_congr hagree hU (hU x hx) hL]
   exact valueMember_of_withinLimits hx hcover hpos hcap h
 
 /-- A member within the limits of the family of all eligible notes by age is the list-only member
@@ -243,8 +237,7 @@ theorem ageMember_of_agreeOn_of_withinLimits {U : PoolSet} {L : AttemptLocks}
     (h : limits.WithinLimits lctx
       (lctx.layout ctx m ((v.ageFamily params.floor U L n x).member a).candidate.counts)) :
     lists.ageMember params U L n x a = ((v.ageFamily params.floor U L n x).member a).candidate := by
-  have hLc := LockedInputPolicy.classes_subset_largestLocks hL
-  rw [SearchLists.ageMember_congr hagree hU (hU x hx) hLc]
+  rw [SearchLists.ageMember_congr hagree hU (hU x hx) hL]
   exact ageMember_of_withinLimits hx hcover hpos hcap h
 
 end WalletView

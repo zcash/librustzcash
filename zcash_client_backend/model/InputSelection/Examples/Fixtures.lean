@@ -383,15 +383,17 @@ def listWith (notes : List Note) : NoteList :=
   { notes := notes, remainder := { count := 0, totalValue := some (zat 0) } }
 
 /-- Note lists with unlocked notes alone. The argument `byAge` holds the oldest-first list of each
-value pool for the unlocked lock class, and `byValue` holds its most-valuable list. Every list of
-the admitted-locked lock class is empty. -/
+value pool for lock classes that include the unlocked lock class, and `byValue` holds its
+most-valuable list. With both lock classes, the merge with the empty list of the admitted-locked
+lock class is the list of the unlocked lock class. Every list for the admitted-locked lock class
+alone is empty. -/
 def unlockedLists (byAge byValue : Pool → List Note) : SearchLists :=
-  { oldestFirst := fun y c => match c with
-      | .unlocked => listWith (byAge y)
-      | .admittedLocked => listWith []
-    mostValuable := fun y c => match c with
-      | .unlocked => listWith (byValue y)
-      | .admittedLocked => listWith [] }
+  { oldestFirst := fun y L => match L with
+      | ⟨.admittedLocked, false⟩ => listWith []
+      | _ => listWith (byAge y)
+    mostValuable := fun y L => match L with
+      | ⟨.admittedLocked, false⟩ => listWith []
+      | _ => listWith (byValue y) }
 
 /-- The notes `s` in Sapling, `o` in Orchard and `i` in Ironwood. -/
 def notesOf (s o i : List Note) : Pool → List Note

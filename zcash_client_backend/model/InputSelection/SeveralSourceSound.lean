@@ -62,7 +62,7 @@ theorem exists_selection_memberNotes (hagree : lists.AgreesWith v sc.params)
   have hearlier : lists.earlierNotes sc.params a.sources a.locks n =
       (v.searchLists sc.params).earlierNotes sc.params a.sources a.locks n :=
     SearchLists.earlierNotes_congr hagree (sc.queried_of_mem_attempts ha)
-      (LockedInputPolicy.classes_subset_largestLocks (sc.locks_mem_of_mem_attempts ha)) sc.params n
+      (sc.locks_mem_of_mem_attempts ha) sc.params n
   cases o with
   | byAge =>
     refine ⟨(v.ageListFamily sc.params a.sources a.locks n x hx).member k, ?_⟩
@@ -100,7 +100,7 @@ theorem exists_selection_allMergedNotes (hagree : lists.AgreesWith v sc.params)
     (fun y => (lists.mergedByValue sc.params a.locks y).length), ?_⟩
   rw [WalletView.listEarlier_notes_eq, SearchLists.allMergedNotes,
     SearchLists.earlierNotes_congr hagree (sc.queried_of_mem_attempts ha)
-      (LockedInputPolicy.classes_subset_largestLocks (sc.locks_mem_of_mem_attempts ha)) sc.params]
+      (sc.locks_mem_of_mem_attempts ha) sc.params]
 
 /-- The candidate of the notes of the all-notes candidate from the merged lists has the source
 value pools of the attempt, under the hypotheses of `SearchContext.exists_selection_allMergedNotes`.

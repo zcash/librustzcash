@@ -32,8 +32,9 @@ The module holds these theorems:
 * the candidate of the call: for lists that pass the test of the range,
   `SearchLists.allNotesCandidate?` returns a candidate for every attempt of the list
   (`SearchContext.allNotesCandidate?_isSome_of_mem_attempts`); for lists that agree with the view
-  and pass the test of the range, the candidate is the all-notes candidate of the attempt in the
-  view (`SearchContext.allNotesCandidate?_of_mem_attempts`,
+  and pass the test of the range, the
+  candidate is the all-notes candidate of the attempt in the view
+  (`SearchContext.allNotesCandidate?_of_mem_attempts`,
   `SearchContext.allNotesCall_of_mem_attempts`), and a call that ends the search ends it with the
   error of the fee rule (`SearchContext.eq_feeUnavailable_of_allNotesCall_eq_ends`);
 * the calls end with an error exactly when the call of some pair ends the search and no call of an
@@ -216,7 +217,7 @@ theorem allNotesCall_of_eq_none (sc : SearchContext) {lists : SearchLists} {a : 
 
 /-! ### The candidate of the call -/
 
-variable {sc : SearchContext} {lists : SearchLists}
+variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-- For lists that pass the test of the range, `lists.allNotesCandidate?` returns the numbers of the
 all-notes candidate of every attempt of the list. -/
@@ -225,8 +226,6 @@ theorem allNotesCandidate?_isSome_of_mem_attempts (hpass : lists.passesRange sc.
     (lists.allNotesCandidate? a.sources a.locks).isSome = true :=
   SearchLists.allNotesCandidate?_isSome_of_passesRange hpass (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha)
-
-variable {v : WalletView}
 
 /-- The candidate of the all-notes call is the all-notes candidate of the view. For lists that agree
 with the view and pass the test of the range, and an attempt `a` of the list,

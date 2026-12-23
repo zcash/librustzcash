@@ -26,15 +26,15 @@ The module holds these theorems:
 
 * the lock classes of an attempt under a policy have the preferred lock class of the policy, and
   both lock classes only under a policy that admits locked notes
-  (`LockedInputPolicy.mem_attemptLocks_iff`); the lock classes of every attempt of a policy are
-  among those of the policy (`LockedInputPolicy.classes_subset_largestLocks`); the lock classes
+  (`LockedInputPolicy.mem_attemptLocks_iff`); the lock classes of the policy are the lock classes
+  of an attempt of the policy (`LockedInputPolicy.largestLocks_mem_attemptLocks`); the lock classes
   of the attempts of a policy are distinct, and the preferred lock class alone comes before both
   lock classes (`LockedInputPolicy.nodup_attemptLocks`,
   `LockedInputPolicy.pairwise_both_attemptLocks`);
 * a note is an eligible note of an attempt exactly when its value pool is a source value pool of
   the attempt and the note is an eligible note of a lock class of the attempt there
   (`WalletView.mem_attemptEligible_iff`), that is, a note of the qualifying set of the oldest-first
-  query of a search for that value pool and that lock class
+  query of a search for that value pool and the lock classes of the attempt
   (`WalletView.mem_attemptEligible_iff_qualifying`);
 * the order of the eligible notes of an attempt in a value pool is a permutation of those notes,
   is in the comparison `NoteOrder.listsBefore` with the notes of the preferred lock class as the
@@ -102,28 +102,18 @@ unlocked class alone under `exclude`. The wallet makes queries for these lock cl
 def largestLocks (p : LockedInputPolicy) : AttemptLocks :=
   { preferred := p.preferred, both := p.admitsLocked }
 
+/-- The lock classes of a policy are the lock classes of an attempt under the policy:
+`p.largestLocks ∈ p.attemptLocks`. -/
+theorem largestLocks_mem_attemptLocks (p : LockedInputPolicy) :
+    p.largestLocks ∈ p.attemptLocks := by
+  cases p <;> decide
+
 /-- The lock classes `L` are those of an attempt under the policy `p` exactly when `L` has the
 preferred lock class of `p`, and `L.both` is `true` only when `p.admitsLocked` is `true`. -/
 theorem mem_attemptLocks_iff (p : LockedInputPolicy) (L : AttemptLocks) :
     L ∈ p.attemptLocks ↔ L.preferred = p.preferred ∧ (L.both = true → p.admitsLocked = true) := by
   obtain ⟨c, b⟩ := L
   cases p <;> cases c <;> cases b <;> decide
-
-/-- The lock classes of an attempt under the policy `p` are lock classes of `p`:
-`L.classes ⊆ p.largestLocks.classes`. -/
-theorem classes_subset_largestLocks {p : LockedInputPolicy} {L : AttemptLocks}
-    (hL : L ∈ p.attemptLocks) : L.classes ⊆ p.largestLocks.classes := by
-  intro c hc
-  obtain ⟨hp, hb⟩ := (p.mem_attemptLocks_iff L).mp hL
-  cases h : L.both with
-  | false =>
-    rw [AttemptLocks.classes_of_not_both h, List.mem_singleton] at hc
-    rw [hc, hp]
-    exact AttemptLocks.preferred_mem_classes p.largestLocks
-  | true =>
-    rw [AttemptLocks.classes_of_both h, hp] at hc
-    rw [AttemptLocks.classes_of_both (hb h)]
-    exact hc
 
 /-- The lock classes of the attempts under a policy are distinct: `p.attemptLocks` has no
 duplicates. -/
@@ -224,20 +214,22 @@ theorem mem_attemptEligible_iff (v : WalletView) (floor : Nat) (U : PoolSet) (L 
     rw [attemptNotes_of_source hx, SpendableNotes.mem_eligibleFor_iff]
     exact ⟨fun h => ⟨rfl, h⟩, fun ⟨_, h⟩ => h⟩
 
-/-- The eligible notes of an attempt as the union of qualifying sets. For every cap `cap`, a note
-is an eligible note of an attempt in the value pool `x` exactly when `x` is a source value pool
-of the attempt and the note is in the qualifying set of the oldest-first query of a search for a
-lock class of the attempt. -/
+/-- The eligible notes of an attempt as the qualifying sets of queries. For every cap `cap`, a note
+is an eligible note of an attempt in the value pool `x` exactly when `x` is a source value pool of
+the attempt and the note is in the qualifying set of the oldest-first query of a search for the
+lock classes of the attempt. -/
 theorem mem_attemptEligible_iff_qualifying (v : WalletView) (floor : Nat) (U : PoolSet)
     (L : AttemptLocks) (x : Pool) (note : Note) (cap : Nat) :
     note ∈ (v.attemptEligible floor U L).notes x ↔
-      U x = true ∧ ∃ c, c ∈ L.classes ∧ note ∈ (v x).qualifying (oldestFirstQuery c floor cap) := by
-  rw [mem_attemptEligible_iff]
-  constructor
-  · intro ⟨hx, c, hc, hmem⟩
-    exact ⟨hx, c, hc, by rw [SpendableNotes.qualifying_oldestFirstQuery]; exact hmem⟩
-  · intro ⟨hx, c, hc, hmem⟩
-    exact ⟨hx, c, hc, by rw [← SpendableNotes.qualifying_oldestFirstQuery]; exact hmem⟩
+      U x = true ∧ note ∈ (v x).qualifying (oldestFirstQuery L floor cap) := by
+  rw [attemptEligible_notes, SpendableNotes.qualifying_oldestFirstQuery]
+  cases hx : U x with
+  | false =>
+    rw [attemptNotes_of_not_source hx]
+    exact ⟨fun h => absurd h List.not_mem_nil, fun ⟨h, _⟩ => absurd h Bool.false_ne_true⟩
+  | true =>
+    rw [attemptNotes_of_source hx]
+    exact ⟨fun h => ⟨rfl, h⟩, fun ⟨_, h⟩ => h⟩
 
 /-- The order of the eligible notes of an attempt in one value pool. The argument `v` is the view,
 `o` is the order, `floor` is the floor, `U` is the source value pools of the attempt, `L` is its

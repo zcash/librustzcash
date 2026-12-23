@@ -58,11 +58,11 @@ namespace SearchLists
 
 /-- The list of the last value pool of a family. The argument `lists` is the note lists of the
 search, `params` is its parameters, `L` is the lock classes of the attempt, `x` is the last value
-pool, and `o` is the order of the family. The result is `lists.mergedByAge params L x` for the
+pool, and `o` is the order of the family. The result is `lists.mergedByAge L x` for the
 family by age, and `lists.mergedByValue params L x` for the family by value. -/
 def familyList (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) (x : Pool) :
     FamilyOrder → List Note
-  | .byAge => lists.mergedByAge params L x
+  | .byAge => lists.mergedByAge L x
   | .byValue => lists.mergedByValue params L x
 
 /-- The notes of a member of a family from the lists. The argument `lists` is the note lists of the
@@ -88,7 +88,7 @@ def valueMember (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L :
 of `SearchLists.valueMember`. The candidate is
 `Candidate.ofNotes (lists.memberNotes params U L n x .byAge a)`: it has the notes
 `lists.earlierNotes params U L n` in every value pool other than `x`, and the first `a` notes of
-`lists.mergedByAge params L x` in `x`. -/
+`lists.mergedByAge L x` in `x`. -/
 def ageMember (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
     (n : SpendCounts) (x : Pool) (a : Nat) : Candidate :=
   Candidate.ofNotes (lists.memberNotes params U L n x .byAge a)
@@ -122,13 +122,13 @@ def valueLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet)
 
 /-- The least sufficient count of the family from the merged list by age. The arguments are those
 of `SearchLists.valueProbe`. The result is the binary search `LeastCount.least` for a count from
-1 to the length of `lists.mergedByAge params L x` that passes the probe
+1 to the length of `lists.mergedByAge L x` that passes the probe
 `lists.ageProbe params U L n x lctx rule ctx m`. -/
 def ageLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Option Nat :=
   LeastCount.least (lists.ageProbe params U L n x lctx rule ctx m) 1
-    (lists.mergedByAge params L x).length
+    (lists.mergedByAge L x).length
 
 /-- In a value pool `y` of `U`, the earlier notes are the first `n y` notes of the merged list by
 value of `y`. -/
@@ -201,7 +201,7 @@ theorem ageMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : 
     {L : AttemptLocks} {n : SpendCounts} {x : Pool} {a : Nat} (hx : U x = true)
     (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
     (hne : ∀ y, U y = true → lists.mergedByValue params L y ≠ [])
-    (hneAge : lists.mergedByAge params L x ≠ []) :
+    (hneAge : lists.mergedByAge L x ≠ []) :
     (lists.ageMember params U L n x a).sources = U := by
   funext y
   rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff]
@@ -225,13 +225,13 @@ theorem ageMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : 
 
 /-! ### The functions of the families depend only on the lists of the attempt -/
 
-/-- The earlier notes depend only on the most-valuable lists of the source value pools and of the
-lock classes of the attempt. Let `lists` and `lists'` agree on `queried` and `classes`, let every
-value pool of `U` be in `queried`, and let every lock class of `L` be in `classes`. -/
-theorem earlierNotes_congr {queried : PoolSet} {classes : List LockClass}
-    {lists lists' : SearchLists} (h : lists.AgreeOn queried classes lists') {U : PoolSet}
+/-- The earlier notes depend only on the most-valuable lists of the source value pools for the lock
+classes of the attempt. Let `lists` and `lists'` agree on `queried` and `locks`, let every
+value pool of `U` be in `queried`, and let `L` be in `locks`. -/
+theorem earlierNotes_congr {queried : PoolSet} {locks : List AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {L : AttemptLocks}
-    (hL : L.classes ⊆ classes) (params : SearchParams) (n : SpendCounts) :
+    (hL : L ∈ locks) (params : SearchParams) (n : SpendCounts) :
     lists.earlierNotes params U L n = lists'.earlierNotes params U L n := by
   funext y
   cases hy : U y with
@@ -243,10 +243,10 @@ theorem earlierNotes_congr {queried : PoolSet} {classes : List LockClass}
 /-- The members of the family from the merged list by value depend only on the most-valuable lists
 of the source value pools, of the last value pool `x` and of the lock classes of the attempt, under
 the hypotheses of `SearchLists.earlierNotes_congr` and with `x` in `queried`. -/
-theorem valueMember_congr {queried : PoolSet} {classes : List LockClass}
-    {lists lists' : SearchLists} (h : lists.AgreeOn queried classes lists') {U : PoolSet}
+theorem valueMember_congr {queried : PoolSet} {locks : List AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L.classes ⊆ classes) (params : SearchParams)
+    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
     (n : SpendCounts) :
     lists.valueMember params U L n x = lists'.valueMember params U L n x := by
   funext a
@@ -256,10 +256,10 @@ theorem valueMember_congr {queried : PoolSet} {classes : List LockClass}
 /-- The members of the family from the merged list by age depend only on the lists of the source
 value pools, of the last value pool and of the lock classes of the attempt, under the hypotheses of
 `SearchLists.valueMember_congr`. -/
-theorem ageMember_congr {queried : PoolSet} {classes : List LockClass}
-    {lists lists' : SearchLists} (h : lists.AgreeOn queried classes lists') {U : PoolSet}
+theorem ageMember_congr {queried : PoolSet} {locks : List AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L.classes ⊆ classes) (params : SearchParams)
+    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
     (n : SpendCounts) :
     lists.ageMember params U L n x = lists'.ageMember params U L n x := by
   funext a
@@ -268,10 +268,10 @@ theorem ageMember_congr {queried : PoolSet} {classes : List LockClass}
 
 /-- The probe of the family from the merged list by value depends only on the lists of the attempt,
 under the hypotheses of `SearchLists.valueMember_congr`. -/
-theorem valueProbe_congr {queried : PoolSet} {classes : List LockClass}
-    {lists lists' : SearchLists} (h : lists.AgreeOn queried classes lists') {U : PoolSet}
+theorem valueProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L.classes ⊆ classes) (params : SearchParams)
+    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
     (n : SpendCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
     lists.valueProbe params U L n x lctx rule ctx m =
@@ -281,10 +281,10 @@ theorem valueProbe_congr {queried : PoolSet} {classes : List LockClass}
 
 /-- The probe of the family from the merged list by age depends only on the lists of the attempt,
 under the hypotheses of `SearchLists.valueMember_congr`. -/
-theorem ageProbe_congr {queried : PoolSet} {classes : List LockClass}
-    {lists lists' : SearchLists} (h : lists.AgreeOn queried classes lists') {U : PoolSet}
+theorem ageProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L.classes ⊆ classes) (params : SearchParams)
+    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
     (n : SpendCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
     lists.ageProbe params U L n x lctx rule ctx m =
@@ -294,10 +294,10 @@ theorem ageProbe_congr {queried : PoolSet} {classes : List LockClass}
 
 /-- The least sufficient count of the family from the merged list by value depends only on the lists
 of the attempt, under the hypotheses of `SearchLists.valueMember_congr`. -/
-theorem valueLeastCount_congr {queried : PoolSet} {classes : List LockClass}
-    {lists lists' : SearchLists} (h : lists.AgreeOn queried classes lists') {U : PoolSet}
+theorem valueLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L.classes ⊆ classes) (params : SearchParams)
+    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
     (n : SpendCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
     lists.valueLeastCount params U L n x lctx rule ctx m =
@@ -307,10 +307,10 @@ theorem valueLeastCount_congr {queried : PoolSet} {classes : List LockClass}
 
 /-- The least sufficient count of the family from the merged list by age depends only on the lists
 of the attempt, under the hypotheses of `SearchLists.valueMember_congr`. -/
-theorem ageLeastCount_congr {queried : PoolSet} {classes : List LockClass}
-    {lists lists' : SearchLists} (h : lists.AgreeOn queried classes lists') {U : PoolSet}
+theorem ageLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L.classes ⊆ classes) (params : SearchParams)
+    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
     (n : SpendCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
     lists.ageLeastCount params U L n x lctx rule ctx m =

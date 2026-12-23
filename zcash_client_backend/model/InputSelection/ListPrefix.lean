@@ -3,12 +3,10 @@
 
 This module holds lemmas about the first elements of a list: the elements before the result of
 `List.find?` do not satisfy its predicate, which the model of the limits uses; the first elements of
-the first elements of a list, of a concatenation of first elements, of a merge of first elements,
-and of a filtered list whose elements before an element that passes the filter also pass it, which
-the model of the note lists of an attempt uses; and the elements of a list without duplicates that
-are elements of a sublist, in the order of the list, which the model of the sets of value pools
-uses. Core Lean has no equivalent of these items.
--/
+the first elements of a list, of a merge of first elements, and of a filtered list whose elements
+before an element that passes the filter also pass it, which the model of the note lists uses; and
+the elements of a list without duplicates that are elements of a sublist, in the order of the list,
+which the model of the sets of value pools uses. Core Lean has no equivalent of these items. -/
 
 /-! ## The first element that satisfies a predicate -/
 
@@ -53,15 +51,6 @@ theorem take_take_of_min_length_le {α : Type} {l : List α} {i k : Nat}
     (h : min i l.length ≤ k) : (l.take k).take i = l.take i := by
   rw [List.take_take, List.take_eq_take_iff]
   omega
-
-/-- The first `k` elements of the first `k` elements of `l₁` followed by the first `k` elements
-of `l₂` are the first `k` elements of `l₁ ++ l₂`. -/
-theorem take_append_take_take {α : Type} (l₁ l₂ : List α) (k : Nat) :
-    (l₁.take k ++ l₂.take k).take k = (l₁ ++ l₂).take k := by
-  rw [List.take_append, List.take_append, List.length_take, List.take_take, List.take_take,
-    Nat.min_self]
-  have hk : min (k - min k l₁.length) k = k - l₁.length := by omega
-  rw [hk]
 
 end InputSelection.ListTake
 

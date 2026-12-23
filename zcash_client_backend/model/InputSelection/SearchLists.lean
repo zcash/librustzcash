@@ -3,21 +3,27 @@ import InputSelection.NoteListAnswerFacts
 /-!
 # The two note lists of a search for one value pool
 
-For a search, the wallet makes two queries for each value pool and each lock class: one oldest
-first with the bound `minValue` equal to the floor, and one most valuable first with the bound
-`minValue` equal to 0 (`NoteListQuery.oldestFirstQuery`, `NoteListQuery.mostValuableQuery`).
-Both have `maxNotes` equal to the cap of the value pool and no `maxValue`, and the call of a
-search has no excluded position. The wallet makes no query for a value pool with the cap 0.
-This module covers one value pool. It defines the eligible notes of a lock class, which are worth
-more than the floor (`SpendableNotes.eligible`), the dust notes of a lock class, which are worth
-more than 0 and at most the floor (`SpendableNotes.dust`), and the eligible notes of the lock
-classes of an attempt (`SpendableNotes.eligibleFor`). A note worth 0 is neither an eligible note
-nor a dust note. The theorems of the most-valuable query are in the module `MostValuableQuery`.
+For a search, the wallet makes two queries for each value pool and the lock classes of each attempt
+of its policy: one oldest first with the bound `minValue` equal to the floor, and one most valuable
+first with the bound `minValue` equal to 0 (`NoteListQuery.oldestFirstQuery`,
+`NoteListQuery.mostValuableQuery`). Both have `maxNotes` equal to the cap of the value pool and no
+`maxValue`, and the call of a search has no excluded position. The wallet makes no query for a
+value pool with the cap 0. This module covers one value pool. It defines the eligible notes of a
+lock class, which are worth more than the floor (`SpendableNotes.eligible`), the dust notes of a
+lock class, which are worth more than 0 and at most the floor (`SpendableNotes.dust`, with the
+predicate `Note.isDust`), and the eligible notes and the dust notes of the lock classes of an
+attempt (`SpendableNotes.eligibleFor`, `SpendableNotes.dustFor`). A note worth 0 is neither an
+eligible note nor a dust note. The theorems of the most-valuable query are in the module
+`MostValuableQuery`.
 
 The module holds these theorems:
 
-* the qualifying set of the oldest-first query is the list of the eligible notes of the lock
-  class (`SpendableNotes.qualifying_oldestFirstQuery`); its result holds eligible notes only,
+* a note qualifies for a query of a search exactly when it is worth more than its bound
+  `minValue` (`NoteListQuery.qualifies_forSearch`), so the qualifying set and the sorted qualifying
+  set of a query of a search are the notes of its lock classes worth more than that bound
+  (`SpendableNotes.qualifying_forSearch`, `SpendableNotes.sorted_forSearch`);
+* the qualifying set of the oldest-first query is the list of the eligible notes of its lock
+  classes (`SpendableNotes.qualifying_oldestFirstQuery`); its result holds eligible notes only,
   the number of eligible notes is the length of its result plus the count of its remainder, and
   the total value of the eligible notes is the total value of its result plus the total value of
   the notes of its remainder (`SpendableNotes.length_answer_add_count_oldestFirstQuery`,
@@ -54,31 +60,44 @@ namespace InputSelection
 
 namespace NoteListQuery
 
-/-- A query of a search. The arguments are the lock class `c`, the order `order`, the bound
-`minValue`, and the cap `cap` of the value pool. The query holds the lock class `c`, the order
-`order`, the bound `minValue`, no `maxValue`, and `maxNotes` equal to `cap`. The wallet makes no
-query for a value pool with the cap 0. -/
-def forSearch (c : LockClass) (order : NoteOrder) (minValue cap : Nat) : NoteListQuery :=
-  { lockClass := c
+/-- A query of a search. The arguments are the lock classes `L` of an attempt, the order `order`,
+the bound `minValue`, and the cap `cap` of the value pool. The query holds the lock classes `L`,
+the order `order`, the bound `minValue`, no `maxValue`, and `maxNotes` equal to `cap`. The wallet
+makes no query for a value pool with the cap 0. -/
+def forSearch (L : AttemptLocks) (order : NoteOrder) (minValue cap : Nat) : NoteListQuery :=
+  { lockClasses := L
     order := order
     minValue := minValue
     maxValue := none
     maxNotes := cap }
 
-/-- The oldest-first query of a search. The arguments are the lock class `c`, the floor
-`floor`, and the cap `cap` of the value pool. The query holds the lock class `c`, the order
+/-- The oldest-first query of a search. The arguments are the lock classes `L` of an attempt, the
+floor `floor`, and the cap `cap` of the value pool. The query holds the lock classes `L`, the order
 `oldestFirst`, the bound `minValue` equal to `floor`, no `maxValue`, and `maxNotes` equal to
 `cap`. -/
-def oldestFirstQuery (c : LockClass) (floor cap : Nat) : NoteListQuery :=
-  forSearch c .oldestFirst floor cap
+def oldestFirstQuery (L : AttemptLocks) (floor cap : Nat) : NoteListQuery :=
+  forSearch L .oldestFirst floor cap
 
-/-- The most-valuable query of a search. The arguments are the lock class `c` and the cap `cap`
-of the value pool. The query holds the lock class `c`, the order `mostValuableFirst`, the bound
-`minValue` equal to 0, no `maxValue`, and `maxNotes` equal to `cap`. -/
-def mostValuableQuery (c : LockClass) (cap : Nat) : NoteListQuery :=
-  forSearch c .mostValuableFirst 0 cap
+/-- The most-valuable query of a search. The arguments are the lock classes `L` of an attempt and
+the cap `cap` of the value pool. The query holds the lock classes `L`, the order
+`mostValuableFirst`, the bound `minValue` equal to 0, no `maxValue`, and `maxNotes` equal to
+`cap`. -/
+def mostValuableQuery (L : AttemptLocks) (cap : Nat) : NoteListQuery :=
+  forSearch L .mostValuableFirst 0 cap
+
+/-- A note qualifies for a query of a search with the bound `minValue` equal to `m` exactly when
+it is worth more than `m`. -/
+theorem qualifies_forSearch (L : AttemptLocks) (o : NoteOrder) (m cap : Nat) :
+    (forSearch L o m cap).qualifies = fun note => decide (m < note.value) := by
+  funext note
+  exact Bool.and_true _
 
 end NoteListQuery
+
+/-- Whether a note is a dust note. The argument `floor` is the floor, and `note` is a note. The
+result is `true` when `note` is worth more than 0 and at most `floor`. -/
+def Note.isDust (floor : Nat) (note : Note) : Bool :=
+  decide (0 < note.value) && decide (note.value ≤ floor)
 
 namespace SpendableNotes
 
@@ -157,130 +176,7 @@ theorem distinctPositions_eligible_append (s : SpendableNotes) (floor : Nat) :
   Note.DistinctPositions.sublist (List.filter_sublist.append List.filter_sublist)
     s.distinctPositions
 
-/-! ## The qualifying sets of the queries of a search -/
-
-/-- The qualifying set of a query of a search with the bound `minValue` equal to `m` is the list
-of the spendable notes of its lock class that are worth more than `m`. -/
-theorem qualifying_forSearch (s : SpendableNotes) (c : LockClass) (o : NoteOrder)
-    (m cap : Nat) :
-    s.qualifying (forSearch c o m cap) =
-      (s.notes c).filter fun note => decide (m < note.value) := by
-  unfold qualifying
-  apply List.filter_congr
-  intro note _
-  show (decide (m < note.value) && true) = decide (m < note.value)
-  rw [Bool.and_true]
-
-/-- The qualifying set of a query of a search with the bound `minValue` equal to the floor is
-the list of the eligible notes of its lock class. -/
-theorem qualifying_forSearch_floor (s : SpendableNotes) (c : LockClass) (o : NoteOrder)
-    (floor cap : Nat) :
-    s.qualifying (forSearch c o floor cap) = s.eligible c floor :=
-  s.qualifying_forSearch c o floor cap
-
-/-- The result of a query of a search with the bound `minValue` equal to the floor has as many
-notes as the lesser of the cap and the number of eligible notes of its lock class. -/
-theorem length_answer_forSearch_floor (s : SpendableNotes) (c : LockClass) (o : NoteOrder)
-    (floor cap : Nat) :
-    (s.answer (forSearch c o floor cap)).notes.length =
-      min cap (s.eligible c floor).length := by
-  rw [length_answer, qualifying_forSearch_floor]
-  rfl
-
-/-! ## The oldest-first query -/
-
-/-- The qualifying set of the oldest-first query of a search is the list of the eligible notes
-of its lock class. -/
-theorem qualifying_oldestFirstQuery (s : SpendableNotes) (c : LockClass) (floor cap : Nat) :
-    s.qualifying (oldestFirstQuery c floor cap) = s.eligible c floor :=
-  s.qualifying_forSearch_floor c .oldestFirst floor cap
-
-/-- The sorted qualifying set of the oldest-first query of a search is the list of the eligible
-notes of its lock class sorted by position. -/
-theorem sorted_oldestFirstQuery (s : SpendableNotes) (c : LockClass) (floor cap : Nat) :
-    s.sorted (oldestFirstQuery c floor cap) =
-      (s.eligible c floor).mergeSort NoteOrder.oldestFirst.before := by
-  rw [sorted, qualifying_oldestFirstQuery]
-  rfl
-
-/-- Every note of the result of the oldest-first query of a search is an eligible note of its
-lock class. -/
-theorem mem_eligible_of_mem_answer_oldestFirstQuery {s : SpendableNotes} {c : LockClass}
-    {floor cap : Nat} {note : Note}
-    (h : note ∈ (s.answer (oldestFirstQuery c floor cap)).notes) :
-    note ∈ s.eligible c floor := by
-  rw [← qualifying_oldestFirstQuery s c floor cap]
-  exact mem_qualifying_of_mem_answer h
-
-/-- The number of eligible notes of a lock class is the number of notes of the result of the
-oldest-first query of a search plus the count of its remainder. -/
-theorem length_answer_add_count_oldestFirstQuery (s : SpendableNotes) (c : LockClass)
-    (floor cap : Nat) :
-    (s.answer (oldestFirstQuery c floor cap)).notes.length +
-        (s.answer (oldestFirstQuery c floor cap)).remainder.count =
-      (s.eligible c floor).length := by
-  rw [length_answer_add_count, qualifying_oldestFirstQuery]
-
-/-- The total value of the eligible notes of a lock class is the total value of the result of
-the oldest-first query of a search plus the total value of the notes of its remainder. -/
-theorem valueSum_answer_add_valueSum_remainderNotes_oldestFirstQuery (s : SpendableNotes)
-    (c : LockClass) (floor cap : Nat) :
-    Note.valueSum (s.answer (oldestFirstQuery c floor cap)).notes +
-        Note.valueSum (s.remainderNotes (oldestFirstQuery c floor cap)) =
-      Note.valueSum (s.eligible c floor) := by
-  rw [valueSum_answer_add_valueSum_remainderNotes, qualifying_oldestFirstQuery]
-
-/-- Let the total value of the remainder of the oldest-first query of a search be present, with
-the amount `z`. Then the total value of the eligible notes of its lock class is the total value
-of its result plus the value of `z`. -/
-theorem valueSum_answer_add_val_oldestFirstQuery {s : SpendableNotes} {c : LockClass}
-    {floor cap : Nat} {z : Zatoshis}
-    (h : (s.answer (oldestFirstQuery c floor cap)).remainder.totalValue = some z) :
-    Note.valueSum (s.answer (oldestFirstQuery c floor cap)).notes + z.val =
-      Note.valueSum (s.eligible c floor) := by
-  rw [valueSum_answer_add_val_of_totalValue_eq_some h, qualifying_oldestFirstQuery]
-
-/-- A checked total of the result of the oldest-first query of a search that is present is the
-total value of the eligible notes of its lock class. -/
-theorem eq_of_qualifyingTotal?_answer_oldestFirstQuery {s : SpendableNotes} {c : LockClass}
-    {floor cap n : Nat} (h : (s.answer (oldestFirstQuery c floor cap)).qualifyingTotal? = some n) :
-    n = Note.valueSum (s.eligible c floor) := by
-  rw [eq_of_qualifyingTotal?_answer_eq_some h, qualifying_oldestFirstQuery]
-
-/-! ## The eligible notes of a lock class and the eligible notes of an attempt -/
-
-/-- The sorted qualifying set of a query in the order `mostValuableFirst` is ordered most
-valuable first. -/
-theorem mostValuableFirst_sorted (s : SpendableNotes) {q : NoteListQuery}
-    (h : q.order = .mostValuableFirst) : MostValuableFirst (s.sorted q) := by
-  have hord := s.ordered_sorted q
-  rw [h] at hord
-  exact hord.mostValuableFirst
-
-/-- The sorted qualifying set of a query of a search in the order `mostValuableFirst` with the
-bound `minValue` equal to the floor is the list of the eligible notes of its lock class sorted
-by `Note.mostValuableBefore`. -/
-theorem sorted_forSearch_floor_mostValuableFirst (s : SpendableNotes) (c : LockClass)
-    (floor cap : Nat) :
-    s.sorted (forSearch c .mostValuableFirst floor cap) =
-      (s.eligible c floor).mergeSort Note.mostValuableBefore := by
-  rw [sorted, qualifying_forSearch_floor]
-  rfl
-
-/-- Let `e` be eligible notes of an attempt over the floor `floor`, and let the eligible notes
-of `e` in the value pool `x` be the eligible notes of the lock class `c`. Then the list of
-`e.byValue` for `x` is the sorted qualifying set of the query of a search in the order
-`mostValuableFirst` with the bound `minValue` equal to `floor`. -/
-theorem byValue_notes_eq_sorted {s : SpendableNotes} {c : LockClass} {floor : Nat}
-    {e : EligibleNotes floor} {x : Pool} (hx : e.notes x = s.eligible c floor) (cap : Nat) :
-    e.byValue.notes x = s.sorted (forSearch c .mostValuableFirst floor cap) := by
-  rw [sorted_forSearch_floor_mostValuableFirst, EligibleNotes.byValue_notes, hx]
-
-end SpendableNotes
-
-/-! ## The eligible notes of the lock classes of an attempt in one value pool -/
-
-namespace SpendableNotes
+/-! ## The eligible notes and the dust notes of the lock classes of an attempt -/
 
 /-- The eligible notes of the lock classes of an attempt in one value pool. The argument `s` is
 the spendable notes of the value pool, `L` is the lock classes of the attempt, and `floor` is
@@ -357,6 +253,144 @@ theorem valueSum_eligibleFor_le {L L' : AttemptLocks} (hp : L.preferred = L'.pre
   | true =>
     rw [eligibleFor_of_both h, eligibleFor_of_both (hb h), hp]
     exact Nat.le_refl _
+
+/-- The dust notes of the lock classes of an attempt in one value pool. The argument `s` is the
+spendable notes of the value pool, `L` is the lock classes of the attempt, and `floor` is the
+floor. The result is `s.notesWhere L (Note.isDust floor)`: the dust notes of `L.preferred`,
+followed by those of the other lock class when `L.both` is `true`. -/
+def dustFor (s : SpendableNotes) (L : AttemptLocks) (floor : Nat) : List Note :=
+  s.notesWhere L (Note.isDust floor)
+
+/-- A note is a dust note of the lock classes `L` exactly when it is a dust note of a lock class of
+`L.classes`. -/
+theorem mem_dustFor_iff (s : SpendableNotes) (L : AttemptLocks) (floor : Nat) (note : Note) :
+    note ∈ s.dustFor L floor ↔ ∃ c, c ∈ L.classes ∧ note ∈ s.dust c floor := by
+  rw [dustFor, mem_notesWhere_iff]
+  simp only [mem_dust_iff, Note.isDust, Bool.and_eq_true, decide_eq_true_eq]
+
+/-- Every dust note of the lock classes of an attempt is worth at most the floor. -/
+theorem value_le_of_mem_dustFor {s : SpendableNotes} {L : AttemptLocks} {floor : Nat}
+    {note : Note} (h : note ∈ s.dustFor L floor) : note.value ≤ floor := by
+  obtain ⟨_, _, hmem⟩ := (s.mem_dustFor_iff L floor note).mp h
+  exact value_le_of_mem_dust hmem
+
+/-! ## The qualifying sets of the queries of a search -/
+
+/-- The qualifying set of a query of a search with the bound `minValue` equal to `m` is the list
+of the spendable notes of its lock classes that are worth more than `m`. -/
+theorem qualifying_forSearch (s : SpendableNotes) (L : AttemptLocks) (o : NoteOrder)
+    (m cap : Nat) :
+    s.qualifying (forSearch L o m cap) = s.notesWhere L fun note => decide (m < note.value) := by
+  rw [qualifying, NoteListQuery.qualifies_forSearch]
+  rfl
+
+/-- The sorted qualifying set of a query of a search with the bound `minValue` equal to `m` is the
+list of the spendable notes of its lock classes that are worth more than `m` in the order `o`:
+`s.orderWhere o L` for those notes. -/
+theorem sorted_forSearch (s : SpendableNotes) (L : AttemptLocks) (o : NoteOrder) (m cap : Nat) :
+    s.sorted (forSearch L o m cap) = s.orderWhere o L fun note => decide (m < note.value) := by
+  rw [sorted, NoteListQuery.qualifies_forSearch]
+  rfl
+
+/-- The qualifying set of a query of a search with the bound `minValue` equal to the floor is
+the list of the eligible notes of its lock classes. -/
+theorem qualifying_forSearch_floor (s : SpendableNotes) (L : AttemptLocks) (o : NoteOrder)
+    (floor cap : Nat) :
+    s.qualifying (forSearch L o floor cap) = s.eligibleFor L floor :=
+  s.qualifying_forSearch L o floor cap
+
+/-- The result of a query of a search with the bound `minValue` equal to the floor has as many
+notes as the lesser of the cap and the number of eligible notes of its lock classes. -/
+theorem length_answer_forSearch_floor (s : SpendableNotes) (L : AttemptLocks) (o : NoteOrder)
+    (floor cap : Nat) :
+    (s.answer (forSearch L o floor cap)).notes.length =
+      min cap (s.eligibleFor L floor).length := by
+  rw [length_answer, qualifying_forSearch_floor]
+  rfl
+
+/-! ## The oldest-first query -/
+
+/-- The qualifying set of the oldest-first query of a search is the list of the eligible notes
+of its lock classes. -/
+theorem qualifying_oldestFirstQuery (s : SpendableNotes) (L : AttemptLocks) (floor cap : Nat) :
+    s.qualifying (oldestFirstQuery L floor cap) = s.eligibleFor L floor :=
+  s.qualifying_forSearch_floor L .oldestFirst floor cap
+
+/-- The sorted qualifying set of the oldest-first query of a search is the list of the eligible
+notes of its lock classes in the order `oldestFirst`: each lock class by position, and with both
+lock classes the eligible notes of the preferred lock class first. -/
+theorem sorted_oldestFirstQuery (s : SpendableNotes) (L : AttemptLocks) (floor cap : Nat) :
+    s.sorted (oldestFirstQuery L floor cap) =
+      s.orderWhere .oldestFirst L fun note => decide (floor < note.value) :=
+  s.sorted_forSearch L .oldestFirst floor cap
+
+/-- Every note of the result of the oldest-first query of a search is an eligible note of its
+lock class. -/
+theorem mem_eligible_of_mem_answer_oldestFirstQuery {s : SpendableNotes} {L : AttemptLocks}
+    {floor cap : Nat} {note : Note}
+    (h : note ∈ (s.answer (oldestFirstQuery L floor cap)).notes) :
+    note ∈ s.eligibleFor L floor := by
+  rw [← qualifying_oldestFirstQuery s L floor cap]
+  exact mem_qualifying_of_mem_answer h
+
+/-- The number of eligible notes of the lock classes of an attempt is the number of notes of the
+result of the oldest-first query of a search plus the count of its remainder. -/
+theorem length_answer_add_count_oldestFirstQuery (s : SpendableNotes) (L : AttemptLocks)
+    (floor cap : Nat) :
+    (s.answer (oldestFirstQuery L floor cap)).notes.length +
+        (s.answer (oldestFirstQuery L floor cap)).remainder.count =
+      (s.eligibleFor L floor).length := by
+  rw [length_answer_add_count, qualifying_oldestFirstQuery]
+
+/-- The total value of the eligible notes of the lock classes of an attempt is the total value of
+the result of the oldest-first query of a search plus the total value of the notes of its remainder.
+-/
+theorem valueSum_answer_add_valueSum_remainderNotes_oldestFirstQuery (s : SpendableNotes)
+    (L : AttemptLocks) (floor cap : Nat) :
+    Note.valueSum (s.answer (oldestFirstQuery L floor cap)).notes +
+        Note.valueSum (s.remainderNotes (oldestFirstQuery L floor cap)) =
+      Note.valueSum (s.eligibleFor L floor) := by
+  rw [valueSum_answer_add_valueSum_remainderNotes, qualifying_oldestFirstQuery]
+
+/-- Let the total value of the remainder of the oldest-first query of a search be present, with
+the amount `z`. Then the total value of the eligible notes of its lock classes is the total value
+of its result plus the value of `z`. -/
+theorem valueSum_answer_add_val_oldestFirstQuery {s : SpendableNotes} {L : AttemptLocks}
+    {floor cap : Nat} {z : Zatoshis}
+    (h : (s.answer (oldestFirstQuery L floor cap)).remainder.totalValue = some z) :
+    Note.valueSum (s.answer (oldestFirstQuery L floor cap)).notes + z.val =
+      Note.valueSum (s.eligibleFor L floor) := by
+  rw [valueSum_answer_add_val_of_totalValue_eq_some h, qualifying_oldestFirstQuery]
+
+/-- A checked total of the result of the oldest-first query of a search that is present is the
+total value of the eligible notes of its lock classes. -/
+theorem eq_of_qualifyingTotal?_answer_oldestFirstQuery {s : SpendableNotes} {L : AttemptLocks}
+    {floor cap n : Nat} (h : (s.answer (oldestFirstQuery L floor cap)).qualifyingTotal? = some n) :
+    n = Note.valueSum (s.eligibleFor L floor) := by
+  rw [eq_of_qualifyingTotal?_answer_eq_some h, qualifying_oldestFirstQuery]
+
+/-! ## The eligible notes of a lock class and the eligible notes of an attempt -/
+
+/-- The sorted qualifying set of a query in the order `mostValuableFirst` is ordered most
+valuable first. -/
+theorem mostValuableFirst_sorted (s : SpendableNotes) {q : NoteListQuery}
+    (h : q.order = .mostValuableFirst) : MostValuableFirst (s.sorted q) := by
+  have hord := s.ordered_sorted q
+  rw [h] at hord
+  exact hord.imp fun hab => by
+    simp only [NoteOrder.listsBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hab
+    omega
+
+/-- Let `e` be eligible notes of an attempt over the floor `floor`, and let the eligible notes
+of `e` in the value pool `x` be the eligible notes of the lock class `c`. Then the list of
+`e.byValue` for `x` is the sorted qualifying set of the query of a search for `c` alone in the
+order `mostValuableFirst` with the bound `minValue` equal to `floor`. -/
+theorem byValue_notes_eq_sorted {s : SpendableNotes} {c : LockClass} {floor : Nat}
+    {e : EligibleNotes floor} {x : Pool} (hx : e.notes x = s.eligible c floor) (cap : Nat) :
+    e.byValue.notes x =
+      s.sorted (forSearch (AttemptLocks.alone c) .mostValuableFirst floor cap) := by
+  rw [sorted_forSearch, EligibleNotes.byValue_notes, hx]
+  rfl
 
 end SpendableNotes
 

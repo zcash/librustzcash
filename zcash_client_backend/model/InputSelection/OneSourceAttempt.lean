@@ -285,9 +285,9 @@ namespace SearchContext
 
 /-- The bound of the sequence by age. The argument `sc` is the fixed context, `lists` is the note
 lists of the search, `a` is the attempt, and `x` is its source value pool. The result is
-`sc.sizeBound a x` of the length of `lists.mergedByAge sc.params a.locks x`. -/
+`sc.sizeBound a x` of the length of `lists.mergedByAge a.locks x`. -/
 def ageBound (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) : Nat :=
-  sc.sizeBound a x (lists.mergedByAge sc.params a.locks x).length
+  sc.sizeBound a x (lists.mergedByAge a.locks x).length
 
 /-- The bound of the sequence by value. The arguments are those of `SearchContext.ageBound`. The
 result is `sc.sizeBound a x` of the length of `lists.mergedByValue sc.params a.locks x`. -/
@@ -295,11 +295,11 @@ def valueBound (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Poo
   sc.sizeBound a x (lists.mergedByValue sc.params a.locks x).length
 
 /-- The sequence by age. The arguments are those of `SearchContext.ageBound`. The result holds the
-candidates with the first `k` notes of `lists.mergedByAge sc.params a.locks x` in `x`, for
+candidates with the first `k` notes of `lists.mergedByAge a.locks x` in `x`, for
 `k = 1, 2, …, sc.ageBound lists a x`. -/
 def ageSequence (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) :
     List (Pool → List Note) :=
-  Note.prefixesIn (lists.mergedByAge sc.params a.locks x) x (sc.ageBound lists a x)
+  Note.prefixesIn (lists.mergedByAge a.locks x) x (sc.ageBound lists a x)
 
 /-- The sequence by value. The arguments are those of `SearchContext.ageBound`. The result holds the
 candidates with the first `k` notes of `lists.mergedByValue sc.params a.locks x` in `x`, for
@@ -365,7 +365,7 @@ theorem prefixIn_mem_oneSourceCandidates_of_le (sc : SearchContext) (lists : Sea
       Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k ∈
         sc.oneSourceCandidates lists a x) ∧
     (sc.noteSelection = .accumulate → k ≤ sc.ageBound lists a x →
-      Note.prefixIn (lists.mergedByAge sc.params a.locks x) x k ∈
+      Note.prefixIn (lists.mergedByAge a.locks x) x k ∈
         sc.oneSourceCandidates lists a x) := by
   refine ⟨fun hk => ?_, fun hacc hk => ?_⟩
   · refine (mem_oneSourceCandidates_iff ..).mpr (Or.inr ?_)

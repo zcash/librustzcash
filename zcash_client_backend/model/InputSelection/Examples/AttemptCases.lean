@@ -160,11 +160,12 @@ def listOf (n : Nat) : NoteList :=
   { notes := (List.range n).map fun i => note 5_000 i
     remainder := { count := 0, totalValue := some (zat 0) } }
 
-/-- The note lists with `count x c` notes for the value pool `x` and the lock class `c`, in the
-oldest-first list and in the most-valuable list. -/
+/-- The note lists with `count x c` notes for the value pool `x` and the lock class `c`. For the
+lock classes `L` of an attempt, the oldest-first list and the most-valuable list have as many notes
+as the lock classes of `L` together. -/
 def listsOf (count : Pool → LockClass → Nat) : SearchLists :=
-  { oldestFirst := fun x c => listOf (count x c)
-    mostValuable := fun x c => listOf (count x c) }
+  { oldestFirst := fun x L => listOf (L.classes.map (count x)).sum
+    mostValuable := fun x L => listOf (L.classes.map (count x)).sum }
 
 /-- Eligible notes in one value pool: two unlocked notes in Ironwood. -/
 def oneCounts : Pool → LockClass → Nat

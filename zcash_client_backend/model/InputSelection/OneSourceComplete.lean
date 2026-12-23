@@ -224,9 +224,9 @@ theorem oneSourceSearch_noResult_sizes {record : Option DustRecord}
         sc.candidateOutcome a (Note.prefixIn (lists.mergedByValue sc.params a.locks x) x k) =
           .noChangeMode) ∧
     (sc.noteSelection = .accumulate → k ≤ sc.ageBound lists a x →
-      Note.prefixIn (lists.mergedByAge sc.params a.locks x) x k ∈
+      Note.prefixIn (lists.mergedByAge a.locks x) x k ∈
           sc.runEvaluated a (sc.oneSourceCandidates lists a x) ∧
-        sc.candidateOutcome a (Note.prefixIn (lists.mergedByAge sc.params a.locks x) x k) =
+        sc.candidateOutcome a (Note.prefixIn (lists.mergedByAge a.locks x) x k) =
           .noChangeMode) := by
   obtain ⟨hevald, hall⟩ := oneSourceSearch_noResult h
   obtain ⟨hvalue, hage⟩ := prefixIn_mem_oneSourceCandidates_of_le sc lists a x hk1

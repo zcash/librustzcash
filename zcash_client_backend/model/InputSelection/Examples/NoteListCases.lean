@@ -21,7 +21,8 @@ a search whose remainders have no common note; a lock class without dust notes, 
 two queries of a search have the same qualifying set; the spendable notes without given
 positions, and without the positions of a result; a call with a repeated query; the same notes
 in another order; and eligible notes of an attempt built from the eligible notes of a lock
-class.
+class. The examples of the queries for both lock classes are in the module
+`BothClassAnswerCases`.
 
 `List.mergeSort` does not reduce under `decide`. The examples prove each sorted list and each
 result with `SpendableNotes.sorted_eq_of_perm_of_ordered` and
@@ -35,7 +36,7 @@ namespace InputSelection.Examples.NoteListCases
 
 open InputSelection
 open InputSelection.NoteListQuery (forSearch oldestFirstQuery mostValuableQuery)
-open InputSelection.Examples.Fixtures (note zat)
+open InputSelection.Examples.Fixtures (note zat unlockedAlone lockedAlone)
 open InputSelection.Examples.NoteListFixtures (view)
 
 /-! ## The spendable notes of one value pool -/
@@ -58,7 +59,7 @@ example :
 /-- The query for the unlocked notes worth more than 0 in the order `o`, with `maxNotes` equal
 to 6, and no `maxValue`. -/
 def byOrder (o : NoteOrder) : NoteListQuery :=
-  { lockClass := .unlocked, order := o, minValue := 0, maxValue := none, maxNotes := 6 }
+  { lockClasses := unlockedAlone, order := o, minValue := 0, maxValue := none, maxNotes := 6 }
 
 /-- The unlocked notes worth more than 0, oldest first. -/
 def oldestUnlocked : List Note :=
@@ -107,7 +108,7 @@ example :
 /-- The unlocked notes worth more than 1,000 and at most 5,000, most valuable first, with
 `maxNotes` equal to 2. -/
 def boundedQuery : NoteListQuery :=
-  { lockClass := .unlocked, order := .mostValuableFirst, minValue := 1_000,
+  { lockClasses := unlockedAlone, order := .mostValuableFirst, minValue := 1_000,
     maxValue := some 5_000, maxNotes := 2 }
 
 /-- The qualifying set of `boundedQuery` holds the two notes worth 5,000 and the note worth
@@ -127,7 +128,7 @@ example :
 /-- The admitted-locked notes worth more than 1,000 oldest first, with `maxNotes` equal to 5:
 the result is shorter than `maxNotes`, and the remainder is empty. -/
 example :
-    view.answer (oldestFirstQuery .admittedLocked 1_000 5) =
+    view.answer (oldestFirstQuery lockedAlone 1_000 5) =
       { notes := [note 7_000 7, note 3_000 9]
         remainder := { count := 0, totalValue := some (zat 0) } } := by
   rw [SpendableNotes.answer_eq_of_ordered (l := [note 7_000 7, note 3_000 9]) (by decide)
@@ -138,7 +139,7 @@ example :
 
 /-- The oldest-first query of a search with the cap 3, below the number 4 of eligible notes. -/
 theorem answer_oldest3 :
-    view.answer (oldestFirstQuery .unlocked 1_000 3) =
+    view.answer (oldestFirstQuery unlockedAlone 1_000 3) =
       { notes := [note 5_000 0, note 5_000 4, note 8_000 5]
         remainder := { count := 1, totalValue := some (zat 2_000) } } := by
   rw [SpendableNotes.answer_eq_of_ordered
@@ -149,10 +150,10 @@ theorem answer_oldest3 :
 and with the cap 6, above it. Both results hold every eligible note, and both remainders are
 empty. -/
 example :
-    view.answer (oldestFirstQuery .unlocked 1_000 4) =
+    view.answer (oldestFirstQuery unlockedAlone 1_000 4) =
         { notes := [note 5_000 0, note 5_000 4, note 8_000 5, note 2_000 6]
           remainder := { count := 0, totalValue := some (zat 0) } } ∧
-      view.answer (oldestFirstQuery .unlocked 1_000 6) =
+      view.answer (oldestFirstQuery unlockedAlone 1_000 6) =
         { notes := [note 5_000 0, note 5_000 4, note 8_000 5, note 2_000 6]
           remainder := { count := 0, totalValue := some (zat 0) } } := by
   constructor
@@ -166,7 +167,7 @@ example :
 /-- The most-valuable query of a search with the cap 3: three eligible notes, and a remainder of
 one eligible note and both dust notes. -/
 theorem answer_valuable3 :
-    view.answer (mostValuableQuery .unlocked 3) =
+    view.answer (mostValuableQuery unlockedAlone 3) =
       { notes := [note 8_000 5, note 5_000 0, note 5_000 4]
         remainder := { count := 3, totalValue := some (zat 3_300) } } := by
   rw [SpendableNotes.answer_eq_of_ordered (l := valuableUnlocked) (by decide) (by decide)]
@@ -175,7 +176,7 @@ theorem answer_valuable3 :
 /-- The most-valuable query of a search with the cap 4, equal to the number of eligible notes:
 every eligible note and no dust note. -/
 theorem answer_valuable4 :
-    view.answer (mostValuableQuery .unlocked 4) =
+    view.answer (mostValuableQuery unlockedAlone 4) =
       { notes := [note 8_000 5, note 5_000 0, note 5_000 4, note 2_000 6]
         remainder := { count := 2, totalValue := some (zat 1_300) } } := by
   rw [SpendableNotes.answer_eq_of_ordered (l := valuableUnlocked) (by decide) (by decide)]
@@ -184,7 +185,7 @@ theorem answer_valuable4 :
 /-- The most-valuable query of a search with the cap 6, above the number of eligible notes:
 every eligible note, then both dust notes. The note worth 0 is not in the result. -/
 theorem answer_valuable6 :
-    view.answer (mostValuableQuery .unlocked 6) =
+    view.answer (mostValuableQuery unlockedAlone 6) =
       { notes := valuableUnlocked
         remainder := { count := 0, totalValue := some (zat 0) } } := by
   rw [SpendableNotes.answer_eq_of_ordered (l := valuableUnlocked) (by decide) (by decide)]
@@ -194,22 +195,22 @@ theorem answer_valuable6 :
 holds no dust note, by `SpendableNotes.exists_dust_mem_answer_mostValuableQuery_iff`. With the
 cap 6, it holds one. -/
 example :
-    (¬ ∃ n ∈ (view.answer (mostValuableQuery .unlocked 4)).notes,
+    (¬ ∃ n ∈ (view.answer (mostValuableQuery unlockedAlone 4)).notes,
         n.value ≤ 1_000) ∧
-      (∃ n ∈ (view.answer (mostValuableQuery .unlocked 6)).notes,
+      (∃ n ∈ (view.answer (mostValuableQuery unlockedAlone 6)).notes,
         n.value ≤ 1_000) := by
-  rw [view.exists_dust_mem_answer_mostValuableQuery_iff .unlocked 1_000 4,
-    view.exists_dust_mem_answer_mostValuableQuery_iff .unlocked 1_000 6]
+  rw [view.exists_dust_mem_answer_mostValuableQuery_iff unlockedAlone 1_000 4,
+    view.exists_dust_mem_answer_mostValuableQuery_iff unlockedAlone 1_000 6]
   decide
 
 /-- The number of eligible notes is the length of the result of the oldest-first query plus the
 count of its remainder: 4 with the cap 3. The length of the result of the most-valuable query
 plus the count of its remainder is 6, the number of eligible notes and dust notes together. -/
 example :
-    (view.answer (oldestFirstQuery .unlocked 1_000 3)).notes.length +
-          (view.answer (oldestFirstQuery .unlocked 1_000 3)).remainder.count = 4 ∧
-      (view.answer (mostValuableQuery .unlocked 3)).notes.length +
-          (view.answer (mostValuableQuery .unlocked 3)).remainder.count = 6 := by
+    (view.answer (oldestFirstQuery unlockedAlone 1_000 3)).notes.length +
+          (view.answer (oldestFirstQuery unlockedAlone 1_000 3)).remainder.count = 4 ∧
+      (view.answer (mostValuableQuery unlockedAlone 3)).notes.length +
+          (view.answer (mostValuableQuery unlockedAlone 3)).remainder.count = 6 := by
   rw [answer_oldest3, answer_valuable3]
   decide
 
@@ -230,11 +231,11 @@ def overflowView : SpendableNotes :=
 /-- With the cap 1, the remainder of the oldest-first query has the count 2, and no total value:
 its two notes are worth `2 * MAX_MONEY` in all, more than `MAX_MONEY`. -/
 example :
-    (overflowView.answer (oldestFirstQuery .unlocked 1_000 1)).remainder =
+    (overflowView.answer (oldestFirstQuery unlockedAlone 1_000 1)).remainder =
         { count := 2, totalValue := none } ∧
       MAX_MONEY <
-        Note.valueSum (overflowView.remainderNotes (oldestFirstQuery .unlocked 1_000 1)) := by
-  have hsorted : overflowView.sorted (oldestFirstQuery .unlocked 1_000 1) =
+        Note.valueSum (overflowView.remainderNotes (oldestFirstQuery unlockedAlone 1_000 1)) := by
+  have hsorted : overflowView.sorted (oldestFirstQuery unlockedAlone 1_000 1) =
       [note MAX_MONEY 0, note MAX_MONEY 1, note MAX_MONEY 2] :=
     (SpendableNotes.sorted_eq_of_perm_of_ordered (by decide) (by decide)).symm
   rw [SpendableNotes.answer_remainder, SpendableNotes.remainderNotes, hsorted]
@@ -242,7 +243,8 @@ example :
 
 /-- With the cap 1, the checked total of the result of the oldest-first query of `overflowView`
 is absent. -/
-example : (overflowView.answer (oldestFirstQuery .unlocked 1_000 1)).qualifyingTotal? = none := by
+example :
+    (overflowView.answer (oldestFirstQuery unlockedAlone 1_000 1)).qualifyingTotal? = none := by
   rw [SpendableNotes.qualifyingTotal?_answer_eq_none_iff, SpendableNotes.remainderNotes,
     ← SpendableNotes.sorted_eq_of_perm_of_ordered
       (l := [note MAX_MONEY 0, note MAX_MONEY 1, note MAX_MONEY 2]) (by decide) (by decide)]
@@ -259,7 +261,7 @@ def twoMaxView : SpendableNotes :=
 remainder has the count 1 and the present total value `MAX_MONEY`. The value of the result plus
 that total value is `2 * MAX_MONEY`, more than `MAX_MONEY`. -/
 example :
-    twoMaxView.answer (oldestFirstQuery .unlocked 1_000 1) =
+    twoMaxView.answer (oldestFirstQuery unlockedAlone 1_000 1) =
         { notes := [note MAX_MONEY 0]
           remainder := { count := 1, totalValue := some ⟨MAX_MONEY, Nat.le_refl _⟩ } } ∧
       MAX_MONEY < Note.valueSum [note MAX_MONEY 0] + MAX_MONEY := by
@@ -271,7 +273,7 @@ example :
 /-- With the cap 1, the checked total of the result of the oldest-first query of `twoMaxView` is
 present, and is `2 * MAX_MONEY`: a present checked total can exceed `MAX_MONEY`. -/
 example :
-    (twoMaxView.answer (oldestFirstQuery .unlocked 1_000 1)).qualifyingTotal? =
+    (twoMaxView.answer (oldestFirstQuery unlockedAlone 1_000 1)).qualifyingTotal? =
       some (2 * MAX_MONEY) := by
   rw [SpendableNotes.answer_eq_of_ordered (l := [note MAX_MONEY 0, note MAX_MONEY 1]) (by decide)
     (by decide)]
@@ -294,10 +296,10 @@ example :
 holds the two dust notes at the positions 2 and 3. With the bound equal to the floor, the result
 holds the eligible notes at the positions 4 and 5 in their place. -/
 example :
-    view.answer (forSearch .unlocked .oldestFirst 0 3) =
+    view.answer (forSearch unlockedAlone .oldestFirst 0 3) =
         { notes := [note 5_000 0, note 1_000 2, note 300 3]
           remainder := { count := 3, totalValue := some (zat 15_000) } } ∧
-      (view.answer (oldestFirstQuery .unlocked 1_000 3)).notes =
+      (view.answer (oldestFirstQuery unlockedAlone 1_000 3)).notes =
         [note 5_000 0, note 5_000 4, note 8_000 5] := by
   refine ⟨?_, by rw [answer_oldest3]⟩
   rw [SpendableNotes.answer_eq_of_ordered (l := oldestUnlocked) (by decide) (by decide)]
@@ -309,12 +311,12 @@ example :
 the cap 3 have the same qualifying set of six notes. Their remainders count three notes each,
 worth 15,000 and 3,300. The result of one query and the two remainders count nine notes. -/
 example :
-    view.qualifying (forSearch .unlocked .oldestFirst 0 3) =
-        view.qualifying (mostValuableQuery .unlocked 3) ∧
-      (view.qualifying (mostValuableQuery .unlocked 3)).length = 6 ∧
-      (view.answer (mostValuableQuery .unlocked 3)).notes.length +
-          (view.answer (mostValuableQuery .unlocked 3)).remainder.count +
-          (view.answer (forSearch .unlocked .oldestFirst 0 3)).remainder.count =
+    view.qualifying (forSearch unlockedAlone .oldestFirst 0 3) =
+        view.qualifying (mostValuableQuery unlockedAlone 3) ∧
+      (view.qualifying (mostValuableQuery unlockedAlone 3)).length = 6 ∧
+      (view.answer (mostValuableQuery unlockedAlone 3)).notes.length +
+          (view.answer (mostValuableQuery unlockedAlone 3)).remainder.count +
+          (view.answer (forSearch unlockedAlone .oldestFirst 0 3)).remainder.count =
         9 := by
   rw [answer_valuable3, view.count_answer]
   decide
@@ -330,13 +332,13 @@ def twoNoteView : SpendableNotes :=
 The remainder of the oldest-first query holds the note worth 3, and the remainder of the
 most-valuable query holds the note worth 2: the two remainders have no common note. -/
 example :
-    twoNoteView.qualifying (oldestFirstQuery .unlocked 1 1) =
-        twoNoteView.qualifying (mostValuableQuery .unlocked 1) ∧
-      twoNoteView.remainderNotes (oldestFirstQuery .unlocked 1 1) = [note 3 1] ∧
-      twoNoteView.remainderNotes (mostValuableQuery .unlocked 1) = [note 2 0] := by
-  have holdest : twoNoteView.sorted (oldestFirstQuery .unlocked 1 1) = [note 2 0, note 3 1] :=
+    twoNoteView.qualifying (oldestFirstQuery unlockedAlone 1 1) =
+        twoNoteView.qualifying (mostValuableQuery unlockedAlone 1) ∧
+      twoNoteView.remainderNotes (oldestFirstQuery unlockedAlone 1 1) = [note 3 1] ∧
+      twoNoteView.remainderNotes (mostValuableQuery unlockedAlone 1) = [note 2 0] := by
+  have holdest : twoNoteView.sorted (oldestFirstQuery unlockedAlone 1 1) = [note 2 0, note 3 1] :=
     (SpendableNotes.sorted_eq_of_perm_of_ordered (by decide) (by decide)).symm
-  have hvaluable : twoNoteView.sorted (mostValuableQuery .unlocked 1) = [note 3 1, note 2 0] :=
+  have hvaluable : twoNoteView.sorted (mostValuableQuery unlockedAlone 1) = [note 3 1, note 2 0] :=
     (SpendableNotes.sorted_eq_of_perm_of_ordered (by decide) (by decide)).symm
   unfold SpendableNotes.remainderNotes
   rw [holdest, hvaluable]
@@ -349,16 +351,16 @@ search have the same qualifying set. With the floor 0 of a fixed fee rule, the s
 unlocked class. -/
 example :
     view.dust .admittedLocked 300 = [] ∧
-      view.qualifying (oldestFirstQuery .admittedLocked 300 3) =
-        view.qualifying (mostValuableQuery .admittedLocked 3) ∧
-      view.qualifying (oldestFirstQuery .unlocked 0 3) =
-        view.qualifying (mostValuableQuery .unlocked 3) := by
+      view.qualifying (oldestFirstQuery lockedAlone 300 3) =
+        view.qualifying (mostValuableQuery lockedAlone 3) ∧
+      view.qualifying (oldestFirstQuery unlockedAlone 0 3) =
+        view.qualifying (mostValuableQuery unlockedAlone 3) := by
   decide
 
 /-- Queries for different lock classes have qualifying sets with no common position. -/
 example :
-    ∀ a ∈ view.qualifying (mostValuableQuery .unlocked 3),
-      ∀ b ∈ view.qualifying (mostValuableQuery .admittedLocked 3),
+    ∀ a ∈ view.qualifying (mostValuableQuery unlockedAlone 3),
+      ∀ b ∈ view.qualifying (mostValuableQuery lockedAlone 3),
         a.position ≠ b.position := by
   decide
 
@@ -368,15 +370,15 @@ example :
 qualifying set does not hold the note worth 5,000 at the position 0. The position 7 is the
 position of an admitted-locked note, and no unlocked note is at that position. -/
 example :
-    (view.excluding [0, 7]).qualifying (mostValuableQuery .unlocked 3) =
+    (view.excluding [0, 7]).qualifying (mostValuableQuery unlockedAlone 3) =
       [note 1_000 2, note 300 3, note 5_000 4, note 8_000 5, note 2_000 6] := by
   decide
 
 /-- Without the positions 0, 4 and 5 of the result of the oldest-first query with the cap 3, the
 qualifying set of that query holds the note worth 2,000 of its remainder. -/
 example :
-    (view.excluding ((view.answer (oldestFirstQuery .unlocked 1_000 3)).notes.map
-        Note.position)).qualifying (oldestFirstQuery .unlocked 1_000 3) =
+    (view.excluding ((view.answer (oldestFirstQuery unlockedAlone 1_000 3)).notes.map
+        Note.position)).qualifying (oldestFirstQuery unlockedAlone 1_000 3) =
       [note 2_000 6] := by
   rw [answer_oldest3]
   decide
@@ -386,8 +388,8 @@ most-valuable query of the admitted-locked class once. It has three note lists i
 the queries, and the two lists of the repeated query are equal. -/
 example :
     view.noteLists [5]
-        [oldestFirstQuery .unlocked 1_000 3, oldestFirstQuery .unlocked 1_000 3,
-          mostValuableQuery .admittedLocked 3] =
+        [oldestFirstQuery unlockedAlone 1_000 3, oldestFirstQuery unlockedAlone 1_000 3,
+          mostValuableQuery lockedAlone 3] =
       [{ notes := [note 5_000 0, note 5_000 4, note 2_000 6]
          remainder := { count := 0, totalValue := some (zat 0) } },
         { notes := [note 5_000 0, note 5_000 4, note 2_000 6]
@@ -396,10 +398,10 @@ example :
           remainder := { count := 0, totalValue := some (zat 0) } }] := by
   rw [SpendableNotes.noteLists, List.map_cons, List.map_cons, List.map_cons, List.map_nil,
     SpendableNotes.answer_eq_of_ordered (s := view.excluding [5])
-      (q := oldestFirstQuery .unlocked 1_000 3)
+      (q := oldestFirstQuery unlockedAlone 1_000 3)
       (l := [note 5_000 0, note 5_000 4, note 2_000 6]) (by decide) (by decide),
     SpendableNotes.answer_eq_of_ordered (s := view.excluding [5])
-      (q := mostValuableQuery .admittedLocked 3)
+      (q := mostValuableQuery lockedAlone 3)
       (l := [note 7_000 7, note 3_000 9, note 400 8]) (by decide) (by decide)]
   decide
 
@@ -442,7 +444,7 @@ def unlockedEligible : EligibleNotes 1_000 :=
 of a search most valuable first with the bound `minValue` equal to the floor. -/
 example :
     unlockedEligible.byValue.notes .ironwood =
-      view.sorted (forSearch .unlocked .mostValuableFirst 1_000 4) :=
+      view.sorted (forSearch unlockedAlone .mostValuableFirst 1_000 4) :=
   SpendableNotes.byValue_notes_eq_sorted rfl 4
 
 end InputSelection.Examples.NoteListCases

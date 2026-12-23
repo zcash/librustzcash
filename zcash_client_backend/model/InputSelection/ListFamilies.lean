@@ -139,13 +139,13 @@ def valueListFamily (v : WalletView) (params : SearchParams) (U : PoolSet) (L : 
 
 /-- The family from the merged list by age. The arguments are those of
 `WalletView.valueListFamily`. The family holds `v.listEarlier params U L n` as the notes of the
-earlier value pools, and `(v.searchLists params).mergedByAge params L x` as its list. -/
+earlier value pools, and `(v.searchLists params).mergedByAge L x` as its list. -/
 def ageListFamily (v : WalletView) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
     (n : SpendCounts) (x : Pool) (hx : U x = true) :
     Family (v.attemptEligible params.floor U L) :=
   { earlier := v.listEarlier params U L n
     last := x
-    order := (v.searchLists params).mergedByAge params L x
+    order := (v.searchLists params).mergedByAge L x
     distinctPositions := distinctPositions_mergedByAge hx v params L
     mem_eligible := fun _ h => mem_attemptEligible_of_mem_mergedByAge hx h }
 
@@ -212,7 +212,7 @@ theorem ageListFamily_leastCount {U : PoolSet} {x : Pool} (hx : U x = true) (v :
     (params : SearchParams) (L : AttemptLocks) (n : SpendCounts) (lctx : LayoutContext)
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     (v.ageListFamily params U L n x hx).leastCount lctx rule ctx m
-        ((v.searchLists params).mergedByAge params L x).length =
+        ((v.searchLists params).mergedByAge L x).length =
       (v.searchLists params).ageLeastCount params U L n x lctx rule ctx m :=
   rfl
 
@@ -499,7 +499,7 @@ theorem member_ageListFamily_of_withinLimits {v : WalletView} {params : SearchPa
     have hmin : min a (v.attemptByAge params.floor U L x).length ≤ params.cap x := by
       rw [hcap, ← hc]
       exact hle
-    show ((v.searchLists params).mergedByAge params L x).take a =
+    show ((v.searchLists params).mergedByAge L x).take a =
       (v.attemptByAge params.floor U L x).take a
     rw [mergedByAge_searchLists hx]
     exact ListTake.take_take_of_min_length_le hmin

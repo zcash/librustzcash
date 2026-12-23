@@ -38,8 +38,7 @@ def shortLists : SearchLists :=
   unlockedLists (notesOf [] [] [note 30_000 0]) (notesOf [] [] [note 30_000 0])
 
 /-- The fixed context `sweepSearch` with the policy `exclude`: every attempt has the unlocked lock
-class alone, so the report of a search without a result merges no lists, and `decide` can evaluate
-it. -/
+class alone, and `decide` can evaluate the report of a search without a result. -/
 def excludeSweepSearch : SearchContext := { sweepSearch with policy := .exclude }
 
 /-- The fixed context `sweepSearch` with Ironwood not usable. -/

@@ -5,13 +5,16 @@ import InputSelection.Examples.AttemptListFixtures
 /-!
 # Examples for the counts, the totals and the test of the range
 
-This module uses the view `view` of the module `AttemptListFixtures`, with two value pools and
-both lock classes. It holds the counts and the totals from the lists, the numbers of the all-notes
-candidate, merged lists that hold every eligible note when the count equals the cap, the test of
-the range passing, failing by the sum, and failing by a remainder without a total value, a value
-pool with the cap 0, one counterexample each for the hypotheses on the source value pools and on
-the lock classes of an attempt, and a value pool with eligible notes in the other lock class
-alone.
+This module uses the view `view` of the module `AttemptListFixtures`, with two value pools and both
+lock classes. It holds the counts and the totals from the lists, the numbers of the all-notes
+candidate, merged lists that hold every eligible note when the count equals the cap, the test of the
+range passing, failing by the sum, failing by a remainder without a total value, and failing by the
+remainder of the list for both lock classes, whose total value is absent although the totals for
+each lock class are present, lists that are not the lists of a view, for which the test for the lock
+classes of the policy alone passes and the test of the range fails, because the list for the
+preferred lock class alone has a remainder without a total value, a value pool with the cap 0, one
+counterexample each for the hypotheses on the source value pools and on the lock classes of an
+attempt, and a value pool with eligible notes in the other lock class alone.
 
 `List.mergeSort` does not reduce under `decide`. The examples prove each merged list with the
 theorems of the model, and each ordered list of an attempt with
@@ -26,19 +29,22 @@ namespace InputSelection.Examples.RangeTestCases
 
 open InputSelection
 open InputSelection.NoteListQuery (oldestFirstQuery)
-open InputSelection.Examples.Fixtures (note unlockedAlone unlockedFirst lockedFirst)
+open InputSelection.Examples.Fixtures (note unlockedAlone unlockedFirst lockedFirst listWith)
 open InputSelection.Examples.AttemptListFixtures
   (ironwoodNotes saplingNotes noNotes view saplingAndIronwood params attempt4)
 
 /-! ## Counts, totals and the all-notes candidate -/
 
-/-- From the lists with the cap 4, each lock class of Ironwood has three eligible notes, and the
-attempt has six in Ironwood, more than the cap. -/
+/-- From the oldest-first list with the cap 4 for each set of lock classes, each lock class of
+Ironwood alone has three eligible notes, and both lock classes have six in Ironwood, more than the
+cap. -/
 example :
-    (view.searchLists (params 4)).classCount .ironwood .unlocked = 3 ∧
-      (view.searchLists (params 4)).classCount .ironwood .admittedLocked = 3 ∧
+    (view.searchLists (params 4)).eligibleCount unlockedAlone .ironwood = 3 ∧
+      (view.searchLists (params 4)).eligibleCount (AttemptLocks.alone .admittedLocked)
+          .ironwood = 3 ∧
       (view.searchLists (params 4)).eligibleCount unlockedFirst .ironwood = 6 := by
-  rw [WalletView.classCount_searchLists, WalletView.classCount_searchLists,
+  rw [WalletView.eligibleCount_searchLists (U := saplingAndIronwood) rfl,
+    WalletView.eligibleCount_searchLists (U := saplingAndIronwood) rfl,
     WalletView.eligibleCount_searchLists (U := saplingAndIronwood) rfl]
   decide
 
@@ -64,7 +70,7 @@ example :
       ((view.searchLists (params 4)).mergedByValue (params 4) unlockedAlone .sapling).Perm
         ((view.attemptEligible (params 4).floor saplingAndIronwood unlockedAlone).notes
           .sapling) ∧
-      ((view.searchLists (params 4)).mergedByAge (params 4) unlockedAlone .sapling).Perm
+      ((view.searchLists (params 4)).mergedByAge unlockedAlone .sapling).Perm
         ((view.attemptEligible (params 4).floor saplingAndIronwood unlockedAlone).notes
           .sapling) := by
   have hcount : (view.searchLists (params 4)).eligibleCount unlockedAlone .sapling = 2 := by
@@ -114,8 +120,8 @@ example :
       (bigView.searchLists bigParams).passesRange bigParams = false := by
   have hsum := WalletView.rangeTotal?_searchLists_of_valueSum_le (v := bigView)
     (params := bigParams) (L := LockedInputPolicy.exclude.largestLocks) (by
-      intro x _ c _
-      cases x <;> cases c <;> decide)
+      intro x _
+      cases x <;> decide)
   refine ⟨?_, (WalletView.passesRange_eq_false_iff bigView bigParams).mpr (by decide)⟩
   rw [hsum]
   decide
@@ -142,22 +148,109 @@ def overflowParams : SearchParams :=
 of the oldest-first list of Ironwood holds two notes worth `2 * MAX_MONEY`, and has no total
 value. The sum of the test is absent, and the test fails. -/
 example :
-    ((overflowView.searchLists overflowParams).oldestFirst .ironwood .unlocked).remainder.totalValue
-        = none ∧
+    ((overflowView.searchLists overflowParams).oldestFirst .ironwood
+        unlockedAlone).remainder.totalValue = none ∧
       (overflowView.searchLists overflowParams).rangeTotal? overflowParams
           LockedInputPolicy.exclude.largestLocks = none ∧
       (overflowView.searchLists overflowParams).passesRange overflowParams = false := by
   have hnone : ((overflowView.searchLists overflowParams).oldestFirst .ironwood
-      .unlocked).remainder.totalValue = none := by
-    show (overflowNotes.answer (oldestFirstQuery .unlocked 1_000 1)).remainder.totalValue = none
+      unlockedAlone).remainder.totalValue = none := by
+    show (overflowNotes.answer (oldestFirstQuery unlockedAlone 1_000 1)).remainder.totalValue = none
     rw [SpendableNotes.answer_eq_of_ordered
       (l := [note MAX_MONEY 0, note MAX_MONEY 1, note MAX_MONEY 2]) (by decide) (by decide)]
     decide
   refine ⟨hnone, ?_, ?_⟩
-  · exact (SearchLists.rangeTotal?_eq_none_iff _ _ _).mpr
-      ⟨.ironwood, rfl, .unlocked, by decide, hnone⟩
-  · exact WalletView.passesRange_eq_false_of_totalValue_eq_none (c := .unlocked) rfl (by decide)
-      hnone
+  · exact (SearchLists.rangeTotal?_eq_none_iff _ _ _).mpr ⟨.ironwood, rfl, hnone⟩
+  · exact WalletView.passesRange_eq_false_of_totalValue_eq_none rfl hnone
+
+/-- Two unlocked notes and two admitted-locked notes in Ironwood, each worth `MAX_MONEY`. -/
+def maxPairsView : WalletView
+  | .ironwood =>
+    { notes := fun
+        | .unlocked => [note MAX_MONEY 0, note MAX_MONEY 1]
+        | .admittedLocked => [note MAX_MONEY 2, note MAX_MONEY 3]
+      distinctPositions := by decide }
+  | _ => noNotes
+
+/-- The parameters of a search with the floor 1,000, the cap 1 in every value pool, queries for
+Ironwood alone, and the policy `preferUnlocked`. -/
+def maxPairsParams : SearchParams :=
+  { overflowParams with policy := .preferUnlocked }
+
+/-- The test of the range for both lock classes reads one oldest-first list. With the cap 1, the
+remainder of the oldest-first query for each lock class alone has a total value, so the checked
+total of each is present, `2 * MAX_MONEY`. The remainder of the query for both lock classes holds
+three notes worth `3 * MAX_MONEY` and has no total value, so the sum of the test is absent. The
+test fails, as the sum `4 * MAX_MONEY` of the checked totals of the two lock classes fails it. -/
+example :
+    ((maxPairsView .ironwood).answer (oldestFirstQuery unlockedAlone 1_000 1)).qualifyingTotal? =
+        some (2 * MAX_MONEY) ∧
+      ((maxPairsView .ironwood).answer
+          (oldestFirstQuery (AttemptLocks.alone .admittedLocked) 1_000 1)).qualifyingTotal? =
+        some (2 * MAX_MONEY) ∧
+      (maxPairsView.searchLists maxPairsParams).rangeTotal? maxPairsParams
+          LockedInputPolicy.preferUnlocked.largestLocks = none ∧
+      (maxPairsView.searchLists maxPairsParams).passesRange maxPairsParams = false := by
+  have hnone : ((maxPairsView.searchLists maxPairsParams).oldestFirst .ironwood
+      unlockedFirst).remainder.totalValue = none := by
+    show ((maxPairsView .ironwood).answer
+      (oldestFirstQuery unlockedFirst 1_000 1)).remainder.totalValue = none
+    rw [SpendableNotes.answer_eq_of_ordered
+      (l := [note MAX_MONEY 0, note MAX_MONEY 1, note MAX_MONEY 2, note MAX_MONEY 3])
+      (by decide) (by decide)]
+    decide
+  refine ⟨?_, ?_, (SearchLists.rangeTotal?_eq_none_iff _ _ _).mpr ⟨.ironwood, rfl, hnone⟩,
+    WalletView.passesRange_eq_false_of_totalValue_eq_none rfl hnone⟩
+  · rw [SpendableNotes.answer_eq_of_ordered (l := [note MAX_MONEY 0, note MAX_MONEY 1])
+      (by decide) (by decide)]
+    decide
+  · rw [SpendableNotes.answer_eq_of_ordered (l := [note MAX_MONEY 2, note MAX_MONEY 3])
+      (by decide) (by decide)]
+    decide
+
+/-- Note lists that are not the lists of a view: the oldest-first list for both lock classes in
+Ironwood holds one note worth 5, and the oldest-first list for one lock class has an empty result
+and a remainder of one note without a total value. -/
+def unrelatedLists : SearchLists :=
+  { oldestFirst := fun _ L =>
+      if L.both then listWith [note 5 0]
+      else { notes := [], remainder := { count := 1, totalValue := none } }
+    mostValuable := fun _ L => if L.both then listWith [note 5 0] else listWith [] }
+
+/-- The test of the range reads the lists of every set of lock classes of the attempts of the
+policy. For the lists `unrelatedLists`, which are not the lists of a view, the test for the lock
+classes of the policy alone passes, and the oldest-first list for the preferred lock class alone,
+which the attempts of the first group read, has a remainder without a total value. The test for
+that set of lock classes fails, so the test of the range fails, and no attempt reads a list that
+the test did not read. -/
+example :
+    unrelatedLists.rangeWithin maxPairsParams maxPairsParams.policy.largestLocks = true ∧
+      (unrelatedLists.oldestFirst .ironwood unlockedAlone).remainder.totalValue = none ∧
+      unrelatedLists.rangeWithin maxPairsParams unlockedAlone = false ∧
+      unrelatedLists.passesRange maxPairsParams = false := by
+  decide
+
+/-- Note lists that are not the lists of a view: every oldest-first list holds one note worth 5 with
+an empty remainder, and every most-valuable list holds two notes worth `MAX_MONEY`. -/
+def heavyMostValuableLists : SearchLists :=
+  { oldestFirst := fun _ _ => listWith [note 5 0]
+    mostValuable := fun _ _ => listWith [note MAX_MONEY 1, note MAX_MONEY 2] }
+
+/-- The parameters of a search with the floor 0, the cap 2 in every value pool, queries in Ironwood
+alone, and the policy `preferUnlocked`. -/
+def capTwoParams : SearchParams :=
+  { maxPairsParams with floor := 0, cap := fun _ => 2 }
+
+/-- The test of the range reads no most-valuable list. For `heavyMostValuableLists`, the tests for
+both sets of lock classes pass, and the eligible notes of the most-valuable list of Ironwood for the
+preferred lock class alone are worth more than `MAX_MONEY` together: the test does not bound the
+notes of a most-valuable list that is not the list of a view. -/
+example :
+    heavyMostValuableLists.passesRange capTwoParams = true ∧
+      MAX_MONEY <
+        Note.valueSum
+          (heavyMostValuableLists.mergedByValue capTwoParams unlockedAlone .ironwood) := by
+  decide
 
 /-! ## A value pool with the cap 0 -/
 
@@ -174,13 +267,13 @@ def capZeroParams : SearchParams :=
 /-- With the cap 0 in Sapling, the oldest-first list of the unlocked class of Sapling is empty, and
 its remainder counts the two eligible notes. The merged list by value of Sapling is empty. -/
 example :
-    ((view.searchLists capZeroParams).oldestFirst .sapling .unlocked).notes = [] ∧
-      ((view.searchLists capZeroParams).oldestFirst .sapling .unlocked).remainder.count = 2 ∧
+    ((view.searchLists capZeroParams).oldestFirst .sapling unlockedAlone).notes = [] ∧
+      ((view.searchLists capZeroParams).oldestFirst .sapling unlockedAlone).remainder.count = 2 ∧
       (view.searchLists capZeroParams).mergedByValue capZeroParams unlockedFirst .sapling = [] := by
   obtain ⟨hnotes, hcount, _⟩ := SpendableNotes.answer_of_maxNotes_eq_zero
-    (s := view .sapling) (q := oldestFirstQuery .unlocked 1_000 0) rfl
+    (s := view .sapling) (q := oldestFirstQuery unlockedAlone 1_000 0) rfl
   refine ⟨hnotes, ?_, ?_⟩
-  · show ((view .sapling).answer (oldestFirstQuery .unlocked 1_000 0)).remainder.count = 2
+  · show ((view .sapling).answer (oldestFirstQuery unlockedAlone 1_000 0)).remainder.count = 2
     rw [hcount]
     decide
   · rw [WalletView.mergedByValue_searchLists (U := fun _ => true) (x := .sapling) rfl]

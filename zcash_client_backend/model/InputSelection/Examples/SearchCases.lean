@@ -62,17 +62,30 @@ theorem requestSearch_guarantees : requestSearch.Guarantees where
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
+/-- The notes of one lock class. The argument `unlocked` holds the unlocked notes of each value
+pool, `locked` holds its admitted-locked notes, `y` is the value pool, and `c` is the lock class.
+The result is `unlocked y` for the unlocked lock class and `locked y` for the admitted-locked lock
+class. -/
+def classNotes (unlocked locked : Pool → List Note) (y : Pool) : LockClass → List Note
+  | .unlocked => unlocked y
+  | .admittedLocked => locked y
+
 /-- Note lists with notes of both lock classes. The argument `unlocked` holds the unlocked notes of
-each value pool, and `locked` holds its admitted-locked notes. Each list is both the oldest-first
-list and the most-valuable list of its value pool and lock class, so each list of the examples has
-its notes in both orders. -/
+each value pool, and `locked` holds its admitted-locked notes. For one lock class, each list is
+both the oldest-first list and the most-valuable list of its value pool and lock class, so each
+list of the examples has its notes in both orders. For both lock classes, the oldest-first list is
+the notes of the preferred lock class followed by those of the other, and the most-valuable list is
+their merge `NoteOrder.mostValuableFirst.mergeLists`. -/
 def twoClassLists (unlocked locked : Pool → List Note) : SearchLists :=
-  { oldestFirst := fun y c => match c with
-      | .unlocked => listWith (unlocked y)
-      | .admittedLocked => listWith (locked y)
-    mostValuable := fun y c => match c with
-      | .unlocked => listWith (unlocked y)
-      | .admittedLocked => listWith (locked y) }
+  { oldestFirst := fun y L => listWith <|
+      if L.both then
+        classNotes unlocked locked y L.preferred ++ classNotes unlocked locked y L.preferred.other
+      else classNotes unlocked locked y L.preferred
+    mostValuable := fun y L => listWith <|
+      if L.both then
+        NoteOrder.mostValuableFirst.mergeLists (classNotes unlocked locked y L.preferred)
+          (classNotes unlocked locked y L.preferred.other)
+      else classNotes unlocked locked y L.preferred }
 
 /-- The attempt of the kind `paymentPool` in Ironwood with both lock classes, the unlocked lock
 class first. -/

@@ -267,10 +267,10 @@ position 1 and 10,000 at the position 2, and no other note. The most-valuable li
 valuable first, and the oldest-first list by position. -/
 def threeIronwood : SearchLists :=
   { oldestFirst := fun
-      | .ironwood, .unlocked => listWith [note 20_000 0, note 30_000 1, note 10_000 2]
+      | .ironwood, ⟨.unlocked, _⟩ => listWith [note 20_000 0, note 30_000 1, note 10_000 2]
       | _, _ => listWith []
     mostValuable := fun
-      | .ironwood, .unlocked => listWith [note 30_000 1, note 20_000 0, note 10_000 2]
+      | .ironwood, ⟨.unlocked, _⟩ => listWith [note 30_000 1, note 20_000 0, note 10_000 2]
       | _, _ => listWith [] }
 
 /-- The least count by value with errors equals the least count by value without errors. For the

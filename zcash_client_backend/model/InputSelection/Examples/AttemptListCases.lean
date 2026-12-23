@@ -5,16 +5,17 @@ import InputSelection.Examples.AttemptListFixtures
 /-!
 # Examples for the note lists of an attempt
 
-This module uses the view `view` of the module `AttemptListFixtures`, with two value pools and
-both lock classes. It holds the lock classes of the attempts of the policies, the eligible notes of
+This module uses the view `view` of the module `AttemptListFixtures`, with two value pools and both
+lock classes. It holds the lock classes of the attempts of the policies, the eligible notes of
 attempts with both lock classes under each choice of the preferred lock class, the merged lists by
 value and by age with the caps 3, 4, 6 and 8 (proved from the theorems of the model, with the
 ordered lists proved by the uniqueness of the order of the eligible notes of an attempt), the note
-worth 5,000 of the preferred lock class before the note of the same value of the other lock class
-in the order by value, whichever position is lower, an attempt with one lock class, the merge of
-the most-valuable lists with their dust notes, and a family from the lists whose least sufficient
-count, computed from the lists alone, is the least sufficient count of the family of all eligible
-notes. The counts, the totals and the test of the range are in the module `RangeTestCases`.
+worth 5,000 of the preferred lock class before the note of the same value of the other lock class in
+the order by value, whichever position is lower, an attempt with one lock class, the most-valuable
+list with its dust notes, a family from the lists whose least sufficient count, computed from the
+lists alone, is the least sufficient count of the family of all eligible notes, and the merged lists
+with both lock classes as the notes of `NoteList.mergeLockClasses` of the answers for each lock
+class. The counts, the totals and the test of the range are in the module `RangeTestCases`.
 
 `List.mergeSort` and `List.merge` do not reduce under `decide`. The examples prove each merged list
 with the theorems of the model, each ordered list of an attempt with
@@ -161,11 +162,11 @@ eligible notes. With the cap 4, it also holds the oldest admitted-locked eligibl
 admitted-locked class first and the cap 4, it holds the three admitted-locked eligible notes and
 the oldest unlocked eligible note. -/
 example :
-    (view.searchLists (params 3)).mergedByAge (params 3) unlockedFirst .ironwood =
+    (view.searchLists (params 3)).mergedByAge unlockedFirst .ironwood =
         [note 5_000 0, note 3_000 1, note 7_000 4] ∧
-      (view.searchLists (params 4)).mergedByAge (params 4) unlockedFirst .ironwood =
+      (view.searchLists (params 4)).mergedByAge unlockedFirst .ironwood =
         [note 5_000 0, note 3_000 1, note 7_000 4, note 5_000 5] ∧
-      (view.searchLists (params 4)).mergedByAge (params 4) lockedFirst .ironwood =
+      (view.searchLists (params 4)).mergedByAge lockedFirst .ironwood =
         [note 5_000 5, note 2_000 6, note 6_000 7, note 5_000 0] := by
   refine ⟨?_, ?_, ?_⟩
   · rw [WalletView.mergedByAge_searchLists (U := saplingAndIronwood) (x := .ironwood) rfl,
@@ -185,7 +186,7 @@ eligible notes by value, and the merged list by age holds them by position. -/
 example :
     (view.searchLists (params 4)).mergedByValue (params 4) unlockedAlone .ironwood =
         [note 7_000 4, note 5_000 0, note 3_000 1] ∧
-      (view.searchLists (params 4)).mergedByAge (params 4) unlockedAlone .ironwood =
+      (view.searchLists (params 4)).mergedByAge unlockedAlone .ironwood =
         [note 5_000 0, note 3_000 1, note 7_000 4] := by
   have hv : ((view .ironwood).eligible unlockedAlone.preferred (params 4).floor).mergeSort
       Note.mostValuableBefore = [note 7_000 4, note 5_000 0, note 3_000 1] :=
@@ -206,15 +207,15 @@ example :
 notes, then the two dust notes. Its eligible notes are the merged list by value, by
 `WalletView.filter_mergedRawByValue_searchLists`. -/
 example :
-    (view.searchLists (params 8)).mergedRawByValue (params 8) unlockedFirst .ironwood =
+    (view.searchLists (params 8)).mergedRawByValue unlockedFirst .ironwood =
         ironwoodByValue ++ [note 1_000 2, note 500 3] ∧
-      ((view.searchLists (params 8)).mergedRawByValue (params 8) unlockedFirst .ironwood).filter
+      ((view.searchLists (params 8)).mergedRawByValue unlockedFirst .ironwood).filter
           (fun note => decide (1_000 < note.value)) =
         ironwoodByValue := by
   have hraw : (view .ironwood).orderWhere .mostValuableFirst unlockedFirst
       (fun note => decide (0 < note.value)) = ironwoodByValue ++ [note 1_000 2, note 500 3] :=
     (SpendableNotes.eq_orderWhere_of_perm_of_pairwise (by decide) (by decide)).symm
-  have hmerged : (view.searchLists (params 8)).mergedRawByValue (params 8) unlockedFirst
+  have hmerged : (view.searchLists (params 8)).mergedRawByValue unlockedFirst
       .ironwood = ironwoodByValue ++ [note 1_000 2, note 500 3] := by
     rw [WalletView.mergedRawByValue_searchLists, hraw]
     decide
@@ -310,6 +311,27 @@ example :
       (Nat.le_refl 4)]
     exact hlist
 
+/-! ## The lists of an attempt as the merge of the answers for each lock class -/
+
+/-- The merged list by value with both lock classes and the cap 3 is the notes of the function
+`NoteList.mergeLockClasses` of the answers by value for each lock class alone, and the merged list
+by age with the cap 4 is the notes of that function of the oldest-first answers for each lock class
+alone. -/
+example :
+    (view.searchLists (params 3)).mergedByValue (params 3) lockedFirst .ironwood =
+        (NoteList.mergeLockClasses .mostValuableFirst 3
+          ((view .ironwood).answer (NoteListQuery.forSearch (AttemptLocks.alone .admittedLocked)
+            .mostValuableFirst 1_000 3))
+          ((view .ironwood).answer (NoteListQuery.forSearch (AttemptLocks.alone .unlocked)
+            .mostValuableFirst 1_000 3))).notes ∧
+      (view.searchLists (params 4)).mergedByAge lockedFirst .ironwood =
+        (NoteList.mergeLockClasses .oldestFirst 4
+          ((view .ironwood).answer (oldestFirstQuery (AttemptLocks.alone .admittedLocked) 1_000 4))
+          ((view .ironwood).answer
+            (oldestFirstQuery (AttemptLocks.alone .unlocked) 1_000 4))).notes :=
+  ⟨WalletView.mergedByValue_searchLists_eq_mergeLockClasses rfl view (params 3) .ironwood,
+    WalletView.mergedByAge_searchLists_eq_mergeLockClasses rfl view (params 4) .ironwood⟩
+
 /-! ## Runs of the functions of the wallet on the lists -/
 
 /- `List.merge` and `List.mergeSort` do not reduce under `decide`. `#guard` runs the functions of
@@ -317,9 +339,9 @@ the wallet on the lists of a search when the module is built, and the build fail
 differs from the expected value. -/
 #guard (view.searchLists (params 3)).mergedByValue (params 3) lockedFirst .ironwood ==
   [note 7_000 4, note 6_000 7, note 5_000 5]
-#guard (view.searchLists (params 4)).mergedByAge (params 4) lockedFirst .ironwood ==
+#guard (view.searchLists (params 4)).mergedByAge lockedFirst .ironwood ==
   [note 5_000 5, note 2_000 6, note 6_000 7, note 5_000 0]
-#guard (view.searchLists (params 8)).mergedRawByValue (params 8) unlockedFirst .ironwood ==
+#guard (view.searchLists (params 8)).mergedRawByValue unlockedFirst .ironwood ==
   ironwoodByValue ++ [note 1_000 2, note 500 3]
 #guard (view.searchLists (params 4)).mergedByValue (params 4) unlockedAlone .sapling ==
   [note 4_000 0, note 2_000 1]

@@ -19,16 +19,14 @@ holds the spendable notes that have a lock class. In the model, these notes are 
 
 The module holds these theorems:
 
-* the spendable notes of one lock class have distinct positions, spendable notes of two different
-  lock classes have different positions, and the spendable notes of a lock class and of the other
-  lock class together have distinct positions (`SpendableNotes.distinctPositions_notes`,
-  `SpendableNotes.position_ne_of_mem_of_ne`,
-  `SpendableNotes.distinctPositions_notes_append_other`);
+* the spendable notes of one lock class have distinct positions, and spendable notes of two
+  different lock classes have different positions (`SpendableNotes.distinctPositions_notes`,
+  `SpendableNotes.position_ne_of_mem_of_ne`);
 * the list of the lock classes of an attempt is `[L.preferred, L.preferred.other]` with both lock
   classes and `[L.preferred]` with one (`AttemptLocks.classes_of_both`,
-  `AttemptLocks.classes_of_not_both`), and holds the preferred lock class, and the other lock
-  class with both (`AttemptLocks.preferred_mem_classes`, `AttemptLocks.other_mem_classes`), and
-  its lock classes are distinct (`AttemptLocks.nodup_classes`);
+  `AttemptLocks.classes_of_not_both`), holds the preferred lock class
+  (`AttemptLocks.preferred_mem_classes`), and its lock classes are distinct
+  (`AttemptLocks.nodup_classes`);
 * a note is in `SpendableNotes.notesWhere` exactly when it is a spendable note of a lock class of
   the attempt that satisfies the predicate, and these notes have distinct positions
   (`SpendableNotes.mem_notesWhere_iff`, `SpendableNotes.distinctPositions_notesWhere`); its notes
@@ -38,8 +36,7 @@ The module holds these theorems:
   `NoteOrder.listsBefore` with the notes of the preferred lock class as the first list, and is the
   only such list (`SpendableNotes.orderWhere_perm`, `SpendableNotes.pairwise_orderWhere`,
   `SpendableNotes.eq_orderWhere_of_perm_of_pairwise`): for the two orders by value, by value, then
-  the notes of the preferred lock class, then by position; its notes that satisfy a second predicate
-  are `SpendableNotes.orderWhere` for both predicates (`SpendableNotes.filter_orderWhere`).
+  the notes of the preferred lock class, then by position.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -117,14 +114,6 @@ theorem position_ne_of_mem_of_ne {s : SpendableNotes} {c c' : LockClass} (hne : 
       exact fun h => hdisj _ (List.mem_map_of_mem hb) _ (List.mem_map_of_mem ha) h.symm
     | admittedLocked => exact absurd rfl hne
 
-/-- The spendable notes of a lock class and of the other lock class together have distinct
-positions. -/
-theorem distinctPositions_notes_append_other (s : SpendableNotes) (c : LockClass) :
-    Note.DistinctPositions (s.notes c ++ s.notes c.other) := by
-  cases c with
-  | unlocked => exact s.distinctPositions
-  | admittedLocked => exact Note.DistinctPositions.perm List.perm_append_comm s.distinctPositions
-
 end SpendableNotes
 
 /-! ## The lock classes of an attempt -/
@@ -148,6 +137,11 @@ structure AttemptLocks where
 attribute [ext] AttemptLocks
 
 namespace AttemptLocks
+
+/-- One lock class alone. The argument `c` is the lock class. The result has the preferred lock
+class `c` and the flag `both` equal to `false`. -/
+def alone (c : LockClass) : AttemptLocks :=
+  { preferred := c, both := false }
 
 /-- The lock classes of an attempt as a list. The argument `L` is the lock classes of the
 attempt. The result is `[L.preferred, L.preferred.other]` when `L.both` is `true`, and
@@ -175,12 +169,6 @@ theorem preferred_mem_classes (L : AttemptLocks) : L.preferred ∈ L.classes := 
   | true =>
     rw [classes_of_both h]
     exact List.mem_cons_self
-
-/-- With both lock classes, the other lock class is a lock class of the attempt. -/
-theorem other_mem_classes {L : AttemptLocks} (h : L.both = true) :
-    L.preferred.other ∈ L.classes := by
-  rw [classes_of_both h]
-  exact List.mem_cons_of_mem _ List.mem_cons_self
 
 /-- The lock classes of an attempt are distinct. -/
 theorem nodup_classes (L : AttemptLocks) : L.classes.Nodup := by
@@ -342,15 +330,15 @@ theorem eq_orderWhere_of_perm_of_pairwise {s : SpendableNotes} {o : NoteOrder}
     (Note.DistinctPositions.perm hperm.symm (s.distinctPositions_notesWhere L keep))
     (hperm.trans (s.orderWhere_perm o L keep).symm) hl (s.pairwise_orderWhere o L keep)
 
-/-- The notes of `s.orderWhere o L keep` that satisfy a predicate `p`, in the order of the list,
-are `s.orderWhere o L (fun note => keep note && p note)`. -/
-theorem filter_orderWhere (s : SpendableNotes) (o : NoteOrder) (L : AttemptLocks)
-    (keep p : Note → Bool) :
-    (s.orderWhere o L keep).filter p = s.orderWhere o L (fun note => keep note && p note) := by
-  apply eq_orderWhere_of_perm_of_pairwise
-  · rw [← filter_notesWhere]
-    exact (s.orderWhere_perm o L keep).filter p
-  · exact (s.pairwise_orderWhere o L keep).filter p
+/-- The notes of `s.notesWhere L keep`, split by a second predicate `p`: they are a permutation of
+the notes of `s.notesWhere L` that satisfy `keep` and `p`, followed by the notes that satisfy
+`keep` and not `p`. -/
+theorem notesWhere_perm_split (s : SpendableNotes) (L : AttemptLocks) (keep p : Note → Bool) :
+    (s.notesWhere L keep).Perm (s.notesWhere L (fun note => keep note && p note) ++
+      s.notesWhere L (fun note => keep note && !p note)) := by
+  have h := List.filter_append_perm p (s.notesWhere L keep)
+  rw [filter_notesWhere, filter_notesWhere] at h
+  exact h.symm
 
 end SpendableNotes
 
