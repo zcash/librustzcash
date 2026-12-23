@@ -1,4 +1,4 @@
-import InputSelection.Basic
+import InputSelection.InputClass
 import InputSelection.ListSum
 import InputSelection.Amounts
 

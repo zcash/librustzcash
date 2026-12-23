@@ -1,4 +1,5 @@
 import InputSelection.Basic
+import InputSelection.InputClass
 import InputSelection.Amounts
 import InputSelection.Sums
 import InputSelection.Closure
