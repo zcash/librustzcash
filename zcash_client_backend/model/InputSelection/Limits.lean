@@ -44,6 +44,12 @@ mode, and do not fall when a spend count grows. So, in a fixed change mode, if s
 limit, then all spend counts at least as large in each input class break that limit too. If the
 layout in a change mode is within the limits, then the layout in the change mode with one change
 output and the same change target is within the limits (`Limits.withinLimits_of_target_eq`).
+
+## Spend counts without a transparent input
+
+Spend counts with 0 in every input class without a value pool respect the byte budget
+(`Limits.respects_transparentInputBytes_of_notes`), and the byte budget is not the first limit that
+their layout breaks (`Limits.firstBreak?_ne_transparentInputBytes_of_notes`).
 -/
 
 namespace InputSelection
@@ -206,6 +212,29 @@ theorem respects_of_precedes_of_firstBreak?_eq_some {limits : Limits} {lctx : La
     (hk : Limit.Precedes k' k) : limits.Respects lctx L k' := by
   have hfalse := ListFind.eq_false_of_mem_takeWhile h hk
   simpa using hfalse
+
+/-! ## Spend counts without a transparent input -/
+
+/-- Spend counts without a transparent input respect the byte budget. Let `counts k = 0` for every
+input class `k` with `k.pool? = none`. Then the layout with `counts` respects the byte budget, in
+every change mode `m`. -/
+theorem respects_transparentInputBytes_of_notes {limits : Limits} {counts : SpendCounts}
+    (h : ∀ k, k.pool? = none → counts k = 0) (lctx : LayoutContext) (ctx : RuleContext)
+    (m : ChangeMode) : limits.Respects lctx (lctx.layout ctx m counts) .transparentInputBytes := by
+  show (lctx.layout ctx m counts).transparent.totalInputBytes ≤ limits.transparentInputBudget
+  rw [LayoutContext.layout_totalInputBytes_eq_zero h]
+  exact Nat.zero_le _
+
+/-- The byte budget is not the first limit that a layout of spend counts without a transparent input
+breaks. Let `counts k = 0` for every input class `k` with `k.pool? = none`. Then
+`limits.firstBreak? lctx (lctx.layout ctx m counts)` is not `some .transparentInputBytes`, in every
+change mode `m`. -/
+theorem firstBreak?_ne_transparentInputBytes_of_notes {limits : Limits} {counts : SpendCounts}
+    (h : ∀ k, k.pool? = none → counts k = 0) (lctx : LayoutContext) (ctx : RuleContext)
+    (m : ChangeMode) :
+    limits.firstBreak? lctx (lctx.layout ctx m counts) ≠ some .transparentInputBytes :=
+  fun hk =>
+    not_respects_of_firstBreak?_eq_some hk (respects_transparentInputBytes_of_notes h lctx ctx m)
 
 /-! ## Breaking a limit in a fixed change mode -/
 

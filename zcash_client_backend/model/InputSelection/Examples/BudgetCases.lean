@@ -1,4 +1,4 @@
-import InputSelection.Cap
+import InputSelection.ReportLimit
 import InputSelection.Examples.TransparentFixtures
 
 /-!
@@ -7,8 +7,9 @@ import InputSelection.Examples.TransparentFixtures
 The byte budget 300 with legacy classes of 100 and 150 bytes, with their caps; the cap of a P2PKH
 input of version 7 under the default limits; the size bound alone, the byte budget alone and both
 broken, with the size bound first; a cap that is not reached; the cap as an upper bound, and a cap
-of 0; one more input of a transparent input class; and the transparent input bytes as the spend
-counts grow, in two change modes. The root module
+of 0; one more input of a transparent input class; the transparent input bytes as the spend
+counts grow, in two change modes; a candidate of notes with a transparent payment within the byte
+budget; and the limit of a report "limit exceeded", which is never the byte budget. The root module
 `InputSelection` and the model modules import no example module. `lake build` checks every example
 module.
 -/
@@ -17,7 +18,7 @@ namespace InputSelection.Examples.BudgetCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (nu8Context nu8Layout ironwoodOne saplingOne ironwoodCounts
-  defaultLimits partialEstimate)
+  defaultLimits partialEstimate ironwoodPayment requestSearch)
 open InputSelection.Examples.TransparentFixtures (slot0 slot1 p2pkh v6Layout v7Layout countsAt)
 
 /-! ## Two legacy classes and the byte budget 300 -/
@@ -157,5 +158,45 @@ example :
   ⟨LayoutContext.totalInputBytes_layout_le (fun k => by
       unfold countsAt SpendCounts.single
       split <;> omega) smallLayout nu8Context ironwoodOne saplingOne, by decide⟩
+
+/-! ## Candidates of notes -/
+
+/-- The context `nu8Context` with one more payout: a transparent payment of 10,000 to a P2PKH
+output. -/
+def transparentPayContext : RuleContext :=
+  { nu8Context with
+    payouts := { ironwoodPayment with
+      transparentPayments := [{ value := 10_000, size := p2pkhOutputSize }] } }
+
+/-- A candidate of notes with a transparent payment is within the byte budget. With two Ironwood
+notes and the transparent payment of `transparentPayContext`, the transparent input bytes under
+`v7Layout` are 0, and the layout respects the byte budget of the default limits, by
+`Limits.respects_transparentInputBytes_of_notes`. The byte budget is not the first limit that the
+layout breaks, by `Limits.firstBreak?_ne_transparentInputBytes_of_notes`. -/
+example :
+    (v7Layout.layout transparentPayContext ironwoodOne
+        (ironwoodCounts 2)).transparent.totalInputBytes = 0 ∧
+      defaultLimits.Respects v7Layout
+        (v7Layout.layout transparentPayContext ironwoodOne (ironwoodCounts 2))
+        .transparentInputBytes ∧
+      defaultLimits.firstBreak? v7Layout
+        (v7Layout.layout transparentPayContext ironwoodOne (ironwoodCounts 2)) ≠
+        some .transparentInputBytes :=
+  ⟨by decide,
+    Limits.respects_transparentInputBytes_of_notes
+      (fun _ hk => InputClass.ofPools_of_pool?_eq_none _ 0 hk) v7Layout transparentPayContext
+      ironwoodOne,
+    Limits.firstBreak?_ne_transparentInputBytes_of_notes
+      (fun _ hk => InputClass.ofPools_of_pool?_eq_none _ 0 hk) v7Layout transparentPayContext
+      ironwoodOne⟩
+
+/-- The limit of a report "limit exceeded" is never the byte budget. For the fixed context
+`requestSearch` and all note lists `lists`, a report "limit exceeded" with the limit `k` has
+`k ≠ .transparentInputBytes`, by
+`SearchContext.runRequestReport_limitExceeded_ne_transparentInputBytes`. -/
+example (lists : SearchLists) (k : Limit)
+    (h : requestSearch.runRequestReport lists = .ok (.failure (some (.limitExceeded k)))) :
+    k ≠ .transparentInputBytes :=
+  SearchContext.runRequestReport_limitExceeded_ne_transparentInputBytes h
 
 end InputSelection.Examples.BudgetCases

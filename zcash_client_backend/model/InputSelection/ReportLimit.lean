@@ -22,6 +22,8 @@ breaks a limit.
   limit `k`, the entry that the wallet reads is the first entry that covers the payouts, and `k` is
   the first limit that its layout breaks (`SearchContext.LimitReportFacts`,
   `SearchContext.runRequestReport_limitExceeded_facts`).
+* The byte budget is never the limit of the report "limit exceeded"
+  (`SearchContext.runRequestReport_limitExceeded_ne_transparentInputBytes`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -204,6 +206,23 @@ theorem runRequestReport_limitExceeded_facts (hagree : lists.AgreesWith v sc.par
       breaksLimit := Limits.not_respects_of_firstBreak?_eq_some hk
       respectsBefore := fun _ hprec =>
         Limits.respects_of_precedes_of_firstBreak?_eq_some hk hprec }⟩
+
+/-- The byte budget is never the limit of a report "limit exceeded". If the function for a request
+with its report returns a failure with the reason "limit exceeded" and the limit `k`, then `k` is
+not the byte budget of the transparent inputs. -/
+theorem runRequestReport_limitExceeded_ne_transparentInputBytes {k : Limit}
+    (h : sc.runRequestReport lists = .ok (.failure (some (.limitExceeded k)))) :
+    k ≠ .transparentInputBytes := by
+  obtain ⟨_, entries, _, _, _, _, hcalls, hchoice⟩ :=
+    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h') h
+  obtain ⟨pre, e, post, hl, _, _, hk⟩ := (sc.chooseReason_eq_limitExceeded_iff entries k).mp hchoice
+  have he : e ∈ entries := by
+    rw [hl]
+    exact List.mem_append_right _ List.mem_cons_self
+  intro hkt
+  rw [hkt] at hk
+  exact Limits.firstBreak?_ne_transparentInputBytes_of_notes
+    (notesOnly_of_mem_allNotesCalls hcalls he) sc.layout _ _ hk
 
 end SearchContext
 

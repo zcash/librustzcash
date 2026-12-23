@@ -29,6 +29,8 @@ The module holds these theorems:
 * when the count is at most the cap, each note list of the attempt is a permutation of all eligible
   notes of the attempt in the value pool (`WalletView.eligibleByValue_perm_of_eligibleCount_le`,
   `WalletView.eligibleByAge_perm_of_eligibleCount_le`);
+* a candidate that `SearchLists.allNotesCandidate?` returns is a candidate of notes
+  (`SearchLists.notesOnly_of_allNotesCandidate?_eq_some`);
 * a candidate that `SearchLists.allNotesCandidate?` returns is the all-notes candidate of the
   attempt (`WalletView.allNotesCandidate?_searchLists_eq_some`), and the function returns it
   whenever the eligible notes of the attempt are worth at most `MAX_MONEY` in all
@@ -81,6 +83,17 @@ absent. -/
 theorem eligibleTotal?_eq_none_iff (lists : SearchLists) (L : AttemptLocks) (x : Pool) :
     lists.eligibleTotal? L x = none ↔ (lists.oldestFirst x L).remainder.totalValue = none :=
   NoteList.qualifyingTotal?_eq_none_iff _
+
+/-- A candidate that `lists.allNotesCandidate? U L` returns is a candidate of notes: if
+`lists.allNotesCandidate? U L = some c`, then `c.NotesOnly`. -/
+theorem notesOnly_of_allNotesCandidate?_eq_some {lists : SearchLists} {U : PoolSet}
+    {L : AttemptLocks} {c : Candidate} (h : lists.allNotesCandidate? U L = some c) :
+    c.NotesOnly := by
+  unfold allNotesCandidate? at h
+  split at h
+  · rw [← Option.some.inj h]
+    exact fun _ hk => InputClass.ofPools_of_pool?_eq_none _ 0 hk
+  · nomatch h
 
 /-- `lists.allNotesCandidate? U L` is `none` exactly when the checked total
 `lists.eligibleTotal? L x` of some value pool `x` of `U` is absent. -/

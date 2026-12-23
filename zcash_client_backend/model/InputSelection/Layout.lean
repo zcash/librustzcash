@@ -30,7 +30,8 @@ change outputs grows, for fixed spend counts and a fixed value pool of the chang
 a change mode with one change output to another change mode with the same change target
 (`LayoutContext.layout_numbersLe_of_target_eq`). The dummy outputs alone can fall when a real
 output is added. The transparent input bytes do not depend on the change mode, and do not fall when
-the spend counts grow (`LayoutContext.totalInputBytes_layout_le`).
+the spend counts grow (`LayoutContext.totalInputBytes_layout_le`). Spend counts without a
+transparent input have no transparent input bytes (`LayoutContext.layout_totalInputBytes_eq_zero`).
 -/
 
 namespace InputSelection
@@ -317,6 +318,14 @@ theorem layout_transparent_eq {counts counts' : SpendCounts}
   congr 1
   funext t
   exact h (.transparent t) rfl
+
+/-- Spend counts without a transparent input have no transparent input bytes. Let `counts k = 0`
+for every input class `k` with `k.pool? = none`. Then the transparent part of the layout with
+`counts` has the input bytes 0, in every change mode `m`. -/
+theorem layout_totalInputBytes_eq_zero {counts : SpendCounts}
+    (h : ∀ k, k.pool? = none → counts k = 0) (lctx : LayoutContext) (ctx : RuleContext)
+    (m : ChangeMode) : (lctx.layout ctx m counts).transparent.totalInputBytes = 0 :=
+  TransparentLayout.totalInputBytes_eq_zero fun t => h (.transparent t) rfl
 
 /-- A transaction has exactly the change outputs of its change mode. With the change
 outputs `outputs` in the value pool `y`, the bundle of the value pool `x` has the payments

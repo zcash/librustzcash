@@ -69,6 +69,13 @@ theorem inputBytes_le_totalInputBytes (tl : TransparentLayout) (t : TransparentC
   rw [h, TransparentClass.byteWeight_one, Nat.one_mul]
   exact Nat.le_add_right _ _
 
+/-- A transparent part without inputs has no input bytes: if `tl.inputs t = 0` for every
+transparent input class `t`, then `tl.totalInputBytes = 0`. -/
+theorem totalInputBytes_eq_zero {tl : TransparentLayout} (h : ∀ t, tl.inputs t = 0) :
+    tl.totalInputBytes = 0 := by
+  unfold totalInputBytes weightedInputBytes
+  exact ListSum.sum_map_eq_zero (fun t => by rw [inputBytes, h t, Nat.zero_mul, Nat.mul_zero]) _
+
 /-- The output bytes. The argument `tl` is the transparent part. The result is the sum of
 `tl.outputSizes`. -/
 def outputBytes (tl : TransparentLayout) : Nat :=
