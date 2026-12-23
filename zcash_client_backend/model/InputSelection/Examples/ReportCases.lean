@@ -1,13 +1,15 @@
 import InputSelection.FailureReport
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.BoundaryFixtures
 
 /-!
 # Examples for the reports of a search without a result
 
-The examples use the fixed contexts `requestSearch` and `stepSearch`, the attempts `payIronwood`,
-`generalSapling`, `generalSaplingBoth` and `ironwoodAttempt`, and the note lists
-`boundarySaplingLists` of the module `Fixtures`. Each fixed context of the module that changes one
-of these has the guarantees, and the module proves them by `decide`.
+The examples use the fixed context `requestSearch` and the attempts `payIronwood`, `generalSapling`
+and `ironwoodAttempt` of the module `Fixtures`, and the fixed context `stepSearch`, the attempt
+`generalSaplingBoth` and the note lists `boundarySaplingLists` of the module `BoundaryFixtures`.
+Each fixed context of the module that changes one of these has the guarantees, and the module
+proves them by `decide`.
 
 An entry of the all-notes calls holds a candidate, which has no decidable equality. The examples
 compare the lengths, the pairs or the ranks of the entries, the reasons, and the outcomes of the
@@ -41,8 +43,8 @@ namespace InputSelection.Examples.ReportCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne defaultLimits zat note unlockedLists notesOf oneNote
-    ironwoodCandidate ironwoodAttempt requestSearch payIronwood generalSapling generalSaplingBoth
-    stepSearch boundarySaplingLists)
+    ironwoodCandidate ironwoodAttempt requestSearch payIronwood generalSapling)
+open InputSelection.Examples.BoundaryFixtures (generalSaplingBoth stepSearch boundarySaplingLists)
 
 /-! ## The record before the all-notes calls -/
 

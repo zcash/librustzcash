@@ -1,16 +1,17 @@
 import InputSelection.RequestComplete
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.BoundaryFixtures
 import InputSelection.Examples.RequestFixtures
 
 /-!
 # Examples for the error of the fee rule in the function for a request
 
-The examples use the fixed contexts `errorSearch` and `stepSearch`, the attempts `payIronwood`,
-`generalSapling` and `generalSaplingBoth`, and the note lists `boundarySaplingLists` of the module
-`Fixtures`, and the note lists `twoClassLists` and the attempts `payIronwoodBoth` and
-`generalSaplingIronwood` of the module `RequestFixtures`. The note lists of an attempt with both
-lock classes use `List.merge`, which does not reduce under `decide`, and the module runs those
-searches with `#guard`.
+The examples use the attempts `payIronwood` and `generalSapling` of the module `Fixtures`; the
+fixed contexts `errorSearch` and `stepSearch`, the attempt `generalSaplingBoth` and the note lists
+`boundarySaplingLists` of the module `BoundaryFixtures`; and the note lists `twoClassLists` and the
+attempts `payIronwoodBoth` and `generalSaplingIronwood` of the module `RequestFixtures`. The note
+lists of an attempt with both lock classes use `List.merge`, which does not reduce under `decide`,
+and the module runs those searches with `#guard`.
 
 The examples of the module: a search that ends with an error of the fee rule in an attempt before
 one that would have had a result; the same lists with the lock classes exchanged, for which no call
@@ -26,8 +27,9 @@ namespace InputSelection.Examples.FeeErrorCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (ironwoodOne orchardOne zat note notesOf ironwoodAttempt noteCountsOf payIronwood generalSapling
-    generalSaplingBoth errorSearch stepSearch boundarySaplingLists)
+  (ironwoodOne orchardOne zat note notesOf ironwoodAttempt noteCountsOf payIronwood generalSapling)
+open InputSelection.Examples.BoundaryFixtures
+  (generalSaplingBoth errorSearch stepSearch boundarySaplingLists)
 open InputSelection.Examples.RequestFixtures
   (twoClassLists payIronwoodBoth generalSaplingIronwood)
 

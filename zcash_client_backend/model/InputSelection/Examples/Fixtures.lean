@@ -15,10 +15,11 @@ wallet, its two properties, and a layout context with it; the default limits; am
 a fixed context of a search with the closure states from NU6.3, and an attempt with the source value
 pool Ironwood; the lock classes of attempts (`unlockedAlone`, `unlockedFirst`, `lockedAlone`,
 `lockedFirst`); note lists with an empty remainder, written-out note lists with unlocked notes
-alone, and the notes of each value pool; three fixed contexts of the function for a request, three
-attempts of it and note lists with one Sapling note; and a fixed context of the function for a
-request with the ZIP 317 rule, whose change strategy lists change in Sapling for every set of source
-value pools with Sapling (`paySearch`). The splits are in the module `SplitFixtures`. A change to
+alone, and the notes of each value pool; a fixed context of the function for a request and two
+attempts of it; and a fixed context of the function for a request with the ZIP 317 rule, whose
+change strategy lists change in Sapling for every set of source value pools with Sapling
+(`paySearch`). The splits are in the module `SplitFixtures`, and the fixed contexts at the boundary
+of the range of the mode fee are in the module `BoundaryFixtures`. A change to
 one of these values changes the examples of every module that uses it. The root module
 `InputSelection` and the model modules import no example module. `lake build` checks every example
 module. -/
@@ -408,7 +409,7 @@ def notesOf (s o i : List Note) : Pool → List Note
   | .orchard => o
   | .ironwood => i
 
-/-! ## Fixed contexts, attempts and note lists of the function for a request -/
+/-! ## A fixed context and attempts of the function for a request -/
 
 /-- The fixed context with every value pool open, one payment of 40,000 in Ironwood, the settings
 `rejectSettings`, every value pool usable and permitted, the account able to receive change in every
@@ -441,44 +442,6 @@ def generalSapling : Attempt :=
   { sources := PoolSet.single .sapling
     locks := { preferred := .unlocked, both := false }
     kind := .general }
-
-/-- The attempt of the kind `general` with the source value pool Sapling and both lock classes, the
-unlocked lock class first. -/
-def generalSaplingBoth : Attempt :=
-  { generalSapling with locks := { preferred := .unlocked, both := true } }
-
-/-- The fixed context `requestSearch` with one payment of the value zero in Ironwood, the dust
-action `allowDustChange`, and the ZIP 317 rule with the marginal fee `MAX_MONEY / 5` and 2 grace
-actions. The marginal fee is not a realistic value. It is chosen so that the mode fee lies at the
-boundary of the range: the mode fee is at most `MAX_MONEY` for at most five logical actions, and
-exceeds `MAX_MONEY` for six. The change strategy lists one change output in Orchard for the attempt
-of the kind `general` in Sapling alone, and one change output in Ironwood for every other
-attempt. -/
-def errorSearch : SearchContext :=
-  { requestSearch with
-    payouts := { payments := fun | .ironwood => [0] | _ => [], transparentPayments := [],
-                 ephemeralOutput := none, zip233Amount := 0 }
-    settings := { rejectSettings with
-      dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
-    feeRule := .zip317 (MAX_MONEY / 5) 2 .standardFromNU8
-    changeModes := fun k U => match k with
-      | .general => if U = PoolSet.single .sapling then [orchardOne] else [ironwoodOne]
-      | .paymentPool => [ironwoodOne] }
-
-/-- The fixed context `errorSearch` with one change output in Ironwood and then one in Orchard for
-the attempt of the kind `general` in Sapling alone, and one change output in Ironwood for every
-other attempt. -/
-def stepSearch : SearchContext :=
-  { errorSearch with
-    changeModes := fun k U => match k with
-      | .general => if U = PoolSet.single .sapling then [ironwoodOne, orchardOne] else [ironwoodOne]
-      | .paymentPool => [ironwoodOne] }
-
-/-- One unlocked Sapling note of `4 * (MAX_MONEY / 5) + 1`: the mode fee of `errorSearch` for four
-logical actions, plus 1. -/
-def boundarySaplingLists : SearchLists :=
-  unlockedLists (notesOf [note (4 * (MAX_MONEY / 5) + 1) 0] [] [])
-    (notesOf [note (4 * (MAX_MONEY / 5) + 1) 0] [] [])
 
 /-! ## A payment for the free inputs -/
 
