@@ -4,8 +4,10 @@ import InputSelection.Layout
 # The size estimate
 
 This module defines the properties of the size estimate (`LayoutContext.EstimateMonotone`,
-`LayoutContext.EstimateCoversSpends`, `LayoutContext.ValidEstimate`). It holds the bound of the
-estimate by the spends of a value pool (`LayoutContext.counts_mul_le_sizeEstimate`), and the
+`LayoutContext.EstimateCoversSpends`, `LayoutContext.ValidEstimate`,
+`LayoutContext.EstimateCoversTransparentInputs`). It holds the bound of the estimate by the spends
+of a value pool (`LayoutContext.counts_mul_le_sizeEstimate`) and by the inputs of a transparent
+input class (`LayoutContext.counts_mul_classSize_le_sizeEstimate`), and the
 theorems on the size estimate as the counts grow (`LayoutContext.EstimateMonotone.ofCounts`,
 `LayoutContext.sizeEstimate_layout_le`, `LayoutContext.sizeEstimate_layout_le_of_counts_le`,
 `LayoutContext.sizeEstimate_layout_le_of_count_le`).
@@ -13,7 +15,7 @@ theorems on the size estimate as the counts grow (`LayoutContext.EstimateMonoton
 The size estimate is an upper bound in bytes on the serialized size of a transaction. In
 the model, the size estimate is a given function of the layout
 (`LayoutContext.sizeEstimate`). The theorems of the modules `InputSelection.Limits` and
-`InputSelection.Cap` have three properties of that function and of the layout context as
+`InputSelection.Cap` have four properties of that function and of the layout context as
 hypotheses, each where it is needed:
 
 * the estimate does not fall when the numbers of a layout grow: for two layouts `L` and
@@ -24,13 +26,18 @@ hypotheses, each where it is needed:
   from the value pool times the number of bytes for each spend of that value pool
   (`LayoutContext.EstimateCoversSpends`);
 * the number of bytes for each spend of each value pool is positive
-  (`LayoutContext.ValidEstimate.spendSize_pos`).
+  (`LayoutContext.ValidEstimate.spendSize_pos`);
+* the estimate covers the transparent inputs: for each transparent input class, the estimate is at
+  least the input bytes of the class (`LayoutContext.EstimateCoversTransparentInputs`).
 
 The theorem about the cap (`Limits.counts_le_cap`, module `InputSelection.Cap`) has the second
 and the third property as hypotheses. The theorems about a larger vector of spend counts
 (`LayoutContext.sizeEstimate_layout_le`, `Limits.not_respects_of_counts_le`) have the
 first. The second property alone holds with 0 bytes for each spend, and the cap of every
-value pool is then 0. So positivity is a separate property.
+value pool is then 0. So positivity is a separate property. `LayoutContext.ValidEstimate` holds the
+first three properties. The theorem about the cap of a transparent input class
+(`Limits.counts_le_transparentCap`) has the fourth property as a hypothesis, and the positive size
+of the class in question.
 -/
 
 namespace InputSelection
@@ -79,11 +86,12 @@ def EstimateCoversSpends (lctx : LayoutContext) : Prop :=
       lctx.sizeEstimate
         (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs transparent)
 
-/-- The properties of the size estimate of `lctx` that the theorems about the limits have
-as hypotheses: the estimate does not fall when the numbers of a layout grow
+/-- The properties of the size estimate of `lctx` that the theorems about the limits and the
+search have as hypotheses: the estimate does not fall when the numbers of a layout grow
 (`EstimateMonotone`), the
 estimate has at least `lctx.spendSize x` bytes for each spend from each value pool `x`
-(`EstimateCoversSpends`), and each `lctx.spendSize x` is positive. -/
+(`EstimateCoversSpends`), and each `lctx.spendSize x` is positive. The property for the
+transparent inputs (`EstimateCoversTransparentInputs`) is not a field. -/
 structure ValidEstimate (lctx : LayoutContext) : Prop where
   /-- The size estimate does not fall when the numbers of a layout grow. -/
   monotone : lctx.EstimateMonotone
@@ -100,6 +108,28 @@ theorem counts_mul_le_sizeEstimate {lctx : LayoutContext} (hcover : lctx.Estimat
     counts (.notes x) * lctx.spendSize x ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
   hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination)
     (lctx.transparentPart ctx counts) x
+
+/-- The size estimate of `lctx` has at least the input bytes of each transparent input class. For
+all closure states `closures`, spends `spends`, real outputs `outputs`, transparent parts
+`transparent` and transparent input classes `t`, `transparent.inputBytes t` is at most the size
+estimate of the layout with `spends`, `outputs` and `transparent`. The layout has the styles and the
+paddings of `lctx`. -/
+def EstimateCoversTransparentInputs (lctx : LayoutContext) : Prop :=
+  ∀ (closures : PoolClosures) (spends outputs : Pool → Nat) (transparent : TransparentLayout)
+    (t : TransparentClass),
+    transparent.inputBytes t ≤
+      lctx.sizeEstimate
+        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs transparent)
+
+/-- The size estimate of the layout `lctx.layout ctx m counts` is at least
+`counts (.transparent t) * lctx.classSize t`, when the estimate has at least the input bytes of
+each transparent input class. -/
+theorem counts_mul_classSize_le_sizeEstimate {lctx : LayoutContext}
+    (hcover : lctx.EstimateCoversTransparentInputs) (ctx : RuleContext) (m : ChangeMode)
+    (counts : SpendCounts) (t : TransparentClass) :
+    counts (.transparent t) * lctx.classSize t ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
+  hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination)
+    (lctx.transparentPart ctx counts) t
 
 /-! ### The size estimate does not fall when the counts grow -/
 

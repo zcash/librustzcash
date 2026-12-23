@@ -196,18 +196,18 @@ def estimatedActions (b : BundleLayout) : Nat :=
   if b.spends = 0 ∧ b.realOutputs = 0 ∧ b.dummyOutputs = 0 then 0
   else max (b.spends + b.realOutputs + 2) (b.realOutputs + b.dummyOutputs)
 
-/-- A partial size estimate of the shielded bundles of a transaction, after the formula of
-the wallet. The argument `L` is the layout of the transaction. The result is
-`spendBytes (L.shielded .sapling)`, plus 3,156 bytes for each action of
-`estimatedActions (L.shielded .orchard)` and of `estimatedActions (L.shielded .ironwood)`.
-The estimate holds only the spend term of the Sapling bundle and the action term of each
-action bundle. It omits the header of the transaction, the overhead of each bundle, the
-Sapling outputs, the fixed part of each proof of an action bundle, the transparent part,
-and the framing of version 7. Its totals are less than the size estimate of the wallet,
-and are not that estimate. -/
+/-- A partial size estimate of a transaction, after the formula of the wallet. The argument `L`
+is the layout of the transaction. The result is `spendBytes (L.shielded .sapling)`, plus 3,156
+bytes for each action of `estimatedActions (L.shielded .orchard)` and of
+`estimatedActions (L.shielded .ironwood)`, plus the transparent input bytes
+`L.transparent.totalInputBytes`. The estimate holds only the spend term of the Sapling bundle, the
+action term of each action bundle and the transparent inputs. It omits the header of the
+transaction, the overhead of each bundle, the Sapling outputs, the fixed part of each proof of an
+action bundle, the transparent outputs, and the framing of version 7. Its totals are less than the
+size estimate of the wallet, and are not that estimate. -/
 def partialEstimate (L : TransactionLayout) : Nat :=
   spendBytes (L.shielded .sapling) + estimatedActions (L.shielded .orchard) * 3_156 +
-    estimatedActions (L.shielded .ironwood) * 3_156
+    estimatedActions (L.shielded .ironwood) * 3_156 + L.transparent.totalInputBytes
 
 /-- The number of bytes for each spend in `partialEstimate`, at transaction versions 5 and
 6: 384 for Sapling, and 3,156 for Orchard and for Ironwood. -/
@@ -219,7 +219,8 @@ def walletSpendSize : Pool → Nat
 /-- The layout context with the styles `style`, the default padding for every value pool, the
 bytes for each spend `walletSpendSize`, the partial estimate `partialEstimate`, and the size 0 for
 an input of every transparent input class. The examples with this context have no transparent
-input. -/
+input, and the transparent input bytes of `partialEstimate` are 0 for every value of
+`(partialContext style).layout`. -/
 def partialContext (style : Pool → BundleStyle) : LayoutContext :=
   { style := style, padding := fun _ => BundlePadding.default, spendSize := walletSpendSize,
     sizeEstimate := partialEstimate, inputSize := fun _ _ => 0 }
@@ -265,6 +266,7 @@ theorem partialContext_validEstimate (style : Pool → BundleStyle) :
     have hsap := spendBytes_le (h.shielded .sapling)
     have horc := estimatedActions_le (h.shielded .orchard)
     have hiro := estimatedActions_le (h.shielded .ironwood)
+    have htr := TransparentLayout.totalInputBytes_le_of_numbersLe h.transparent
     unfold partialEstimate
     omega
   coversSpends := by

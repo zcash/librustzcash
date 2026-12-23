@@ -59,6 +59,16 @@ part. The result is the sum over the transparent input classes `t` of `tl.inputB
 def totalInputBytes (tl : TransparentLayout) : Nat :=
   tl.weightedInputBytes 1
 
+/-- The input bytes of one transparent input class are at most the input bytes of the transparent
+part without a weight: `tl.inputBytes t ≤ tl.totalInputBytes`. -/
+theorem inputBytes_le_totalInputBytes (tl : TransparentLayout) (t : TransparentClass) :
+    tl.inputBytes t ≤ tl.totalInputBytes := by
+  have h := ListSum.sum_map_eq_add_sum_map_ite (fun u => u.byteWeight 1 * tl.inputBytes u)
+    TransparentClass.all_nodup (TransparentClass.mem_all t)
+  unfold totalInputBytes weightedInputBytes
+  rw [h, TransparentClass.byteWeight_one, Nat.one_mul]
+  exact Nat.le_add_right _ _
+
 /-- The output bytes. The argument `tl` is the transparent part. The result is the sum of
 `tl.outputSizes`. -/
 def outputBytes (tl : TransparentLayout) : Nat :=

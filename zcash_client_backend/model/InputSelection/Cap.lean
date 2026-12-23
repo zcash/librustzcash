@@ -4,14 +4,20 @@ import InputSelection.Limits
 # The cap
 
 This module defines the cap of a value pool (`Limits.cap`), from the limit of its bundle
-(`Limits.bundleCap`) and from the size bound (`Limits.sizeCap`), for the limits of the module
-`InputSelection.Limits`.
+(`Limits.bundleCap`) and from the size bound (`Limits.sizeCap`), and the cap of a transparent input
+class (`Limits.transparentCap`), from the byte budget and from the size bound, for the limits of the
+module `InputSelection.Limits`.
 
 The cap of a value pool is an upper bound on the spend count of that value pool in every
 layout within the limits (`Limits.counts_le_cap`). The wallet passes the cap to its
 storage as the greatest length of a list of notes. The cap does not depend on the outputs,
 on the other bundles, or on the paddings of the layout context (`Limits.cap_withPadding`). A
 layout whose spend counts are at most the caps can still break a limit.
+
+The cap of a transparent input class is an upper bound on the spend count of that class in every
+layout within the limits, for a class with a positive size and a size estimate that covers the
+transparent inputs (`Limits.counts_le_transparentCap`). It does not depend on the change mode or on
+the other inputs.
 -/
 
 namespace InputSelection
@@ -110,6 +116,53 @@ theorem counts_eq_zero_of_cap_eq_zero {limits : Limits} {lctx : LayoutContext}
     (hcap : limits.cap lctx ctx.closures x = 0)
     (h : limits.WithinLimits lctx (lctx.layout ctx m counts)) : counts (.notes x) = 0 := by
   have hle := counts_le_cap hcover hpos h
+  omega
+
+/-! ## The cap of a transparent input class -/
+
+/-- The cap of a transparent input class. The argument `limits` is the limits, `lctx` is the layout
+context, and `t` is the class. The result is the lesser of
+`limits.transparentInputBudget / lctx.classSize t` and `limits.sizeBound / lctx.classSize t`, each
+rounded down. For a class of the size 0 the result is 0, because a natural number divided by 0 is
+0. The theorem that the cap bounds the spend count (`Limits.counts_le_transparentCap`) has a
+positive size of the class as a hypothesis. -/
+def transparentCap (limits : Limits) (lctx : LayoutContext) (t : TransparentClass) : Nat :=
+  min (limits.transparentInputBudget / lctx.classSize t) (limits.sizeBound / lctx.classSize t)
+
+/-- The cap of a transparent input class bounds its spend count. Let the size estimate have at
+least the input bytes of each transparent input class, and let the size of the transparent input
+class `t` be positive. If the layout with the spend counts `counts` is within the limits, then the
+spend count of `t` is at most the cap of `t`. -/
+theorem counts_le_transparentCap {limits : Limits} {lctx : LayoutContext} {ctx : RuleContext}
+    {m : ChangeMode} {counts : SpendCounts} {t : TransparentClass}
+    (hcover : lctx.EstimateCoversTransparentInputs) (hpos : 0 < lctx.classSize t)
+    (h : limits.WithinLimits lctx (lctx.layout ctx m counts)) :
+    counts (.transparent t) ≤ limits.transparentCap lctx t := by
+  have hbudget : (lctx.layout ctx m counts).transparent.totalInputBytes ≤
+      limits.transparentInputBudget := h .transparentInputBytes
+  have hsize : lctx.sizeEstimate (lctx.layout ctx m counts) ≤ limits.sizeBound := h .size
+  have hclass :=
+    TransparentLayout.inputBytes_le_totalInputBytes (lctx.layout ctx m counts).transparent t
+  have hcov := LayoutContext.counts_mul_classSize_le_sizeEstimate hcover ctx m counts t
+  rw [TransparentLayout.inputBytes, LayoutContext.layout_transparent_inputs,
+    LayoutContext.layout_transparent_inputSize] at hclass
+  have hb : counts (.transparent t) ≤ limits.transparentInputBudget / lctx.classSize t :=
+    (Nat.le_div_iff_mul_le hpos).mpr (by omega)
+  have hs : counts (.transparent t) ≤ limits.sizeBound / lctx.classSize t :=
+    (Nat.le_div_iff_mul_le hpos).mpr (by omega)
+  unfold transparentCap
+  omega
+
+/-- A transparent input class whose cap is 0 is not a source class. Let the size estimate have at
+least the input bytes of each transparent input class, and let the size of the transparent input
+class `t` be positive. If the cap of `t` is 0 and the layout with the spend counts `counts` is
+within the limits, then `counts (.transparent t) = 0`. -/
+theorem counts_eq_zero_of_transparentCap_eq_zero {limits : Limits} {lctx : LayoutContext}
+    {ctx : RuleContext} {m : ChangeMode} {counts : SpendCounts} {t : TransparentClass}
+    (hcover : lctx.EstimateCoversTransparentInputs) (hpos : 0 < lctx.classSize t)
+    (hcap : limits.transparentCap lctx t = 0)
+    (h : limits.WithinLimits lctx (lctx.layout ctx m counts)) : counts (.transparent t) = 0 := by
+  have hle := counts_le_transparentCap hcover hpos h
   omega
 
 end Limits
