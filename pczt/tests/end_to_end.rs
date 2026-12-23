@@ -4200,6 +4200,92 @@ fn padded_sapling_spends_share_the_deferred_anchor() {
     check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
 }
 
+/// Transactions that split, merge or only move Sapling notes are padded to one shape, and pay the
+/// same fee, so that they cannot be told apart by either.
+#[test]
+fn padded_sapling_transactions_have_one_shape() {
+    /// The notes that the wallet holds, and the most that a transaction here spends or creates.
+    const NOTES: usize = 3;
+    const FUNDING: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+    /// The value of each output but the last.
+    const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+    let fee_rule = zip317::FeeRule::standard();
+    let ironwood_actions = 0;
+    let exp_fee = sapling_to_ironwood_fee(NOTES, NOTES, ironwood_actions);
+    let wallet = SaplingWallet::<NOTES>::new(FUNDING);
+    let prover = LocalTxProver::bundled();
+
+    // Split one note, merge every note, and move one note.
+    for (spent, created) in [(1, NOTES), (NOTES, 1), (1, 1)] {
+        let padding = Padding::new(NOTES, NOTES);
+        let mut builder = deferred_sapling_builder(padding);
+        for (i, note) in wallet.notes[..spent].iter().enumerate() {
+            let position = SaplingWallet::<NOTES>::position(i);
+            let fvk = wallet.fvk.clone();
+            let note = note.clone();
+            builder
+                .add_sapling_spend::<zip317::FeeRule>(fvk, note, position)
+                .unwrap();
+        }
+        // The last output takes what the others and the fee leave.
+        let mut remaining = ((FUNDING * spent).unwrap() - exp_fee).unwrap();
+        for i in 0..created {
+            let value = if i + 1 == created {
+                remaining
+            } else {
+                OUTPUT_VALUE
+            };
+            remaining = (remaining - value).unwrap();
+            let memo = MemoBytes::empty();
+            builder
+                .add_sapling_output::<zip317::FeeRule>(None, wallet.recipient, value, memo)
+                .unwrap();
+        }
+
+        let fee = builder.get_fee(&fee_rule).unwrap();
+        let PcztResult {
+            pczt_parts,
+            sapling_meta,
+            ..
+        } = builder
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
+            .unwrap();
+        let indices: Vec<usize> = (0..spent)
+            .map(|i| sapling_meta.spend_index(i).unwrap())
+            .collect();
+        let built = Creator::build_from_parts(pczt_parts).unwrap();
+        let created_pczt = transport(built);
+
+        // Sign the genuine spends, and only then add the anchor and prove every spend.
+        let signed_by_wallet = sign_sapling_spends(created_pczt, &indices, &wallet.extsk);
+        let signed = transport(signed_by_wallet);
+        let merkle_paths = wallet.merkle_paths.iter().cloned();
+        let witnesses = indices.iter().copied().zip(merkle_paths);
+        let updated = Updater::new(signed)
+            .expect("valid PCZT")
+            .set_sapling_anchor(wallet.anchor)
+            .unwrap()
+            .set_sapling_spend_witnesses(witnesses)
+            .unwrap()
+            .finish();
+        let proved = Prover::new(updated)
+            .expect("valid PCZT")
+            .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover)
+            .unwrap()
+            .finish();
+        let received = transport(proved);
+        let bundle = extract_sapling_bundle(received, &prover, NOTES, NOTES, wallet.anchor);
+
+        assert_eq!(fee, exp_fee);
+        assert_eq!(*bundle.value_balance(), ZatBalance::from(exp_fee));
+        for (i, index) in indices.iter().enumerate() {
+            let exp_nullifier = wallet.nullifier(i);
+            assert_eq!(bundle.shielded_spends()[*index].nullifier(), &exp_nullifier);
+        }
+    }
+}
+
 /// A Sapling spend is built and signed with its position alone, then given its anchor and
 /// witness, proved, and extracted.
 fn check_deferred_sapling_spend(padding: Padding, exp_spends: usize, exp_outputs: usize) {
