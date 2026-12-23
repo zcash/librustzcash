@@ -105,9 +105,7 @@ saved. -/
 theorem change_sum (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     (P.balance.changeValues.map Zatoshis.val).sum =
       (b.changeValues.map Zatoshis.val).sum + P.freeValue notes + P.feeSaved b := by
-  have hcons := hs.further.conservation
-  have hcons₀ := hs.further.unswept.conservation
-  have htot := hs.sumPools_totals
+  have hsum := hs.further.change_add_feePaid
   have hmost : P.balance.feePaid.val ≤ b.feePaid.val := hs.kept.paysAtMost
   unfold Proposal.feeSaved
   omega

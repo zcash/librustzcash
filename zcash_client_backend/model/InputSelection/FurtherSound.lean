@@ -21,11 +21,12 @@ The module holds these theorems:
   (`SearchContext.furtherBalance?_of_proposalSound`,
   `SearchContext.testedProposal_of_proposalSound`);
 * the facts of a sound proposal with further notes (`SearchContext.FurtherNotesSound.balance` and
-  the theorems after it): the limit test, admissibility, the balance call, conservation, rules V1
-  and V2, the facts of the fee, the list of change modes for the attempt of the proposal and rule V3
-  from it, every further note is a note of the given list of its value pool, the agreement of the
-  spend counts and the input totals, the usable source value pools, the facts of the closure states,
-  and no bundle in a value pool that is not usable.
+  the theorems after it): the limit test, admissibility, the balance call, conservation, the change
+  and the fee against those of the unswept proposal, rules V1 and V2, the facts of the fee, the list
+  of change modes for the attempt of the proposal and rule V3 from it, every further note is a note
+  of the given list of its value pool, the agreement of the spend counts and the input totals, the
+  usable source value pools, the facts of the closure states, and no bundle in a value pool that is
+  not usable.
 * for a proposal whose notes are the notes of the result followed by first notes of given lists, the
   input totals sum to those of the result plus the total value of the further notes
   (`Proposal.ExtendsNotes.sumPools_totals`), and its notes are those of the result when that value
@@ -200,6 +201,18 @@ theorem conservation (hs : sc.FurtherNotesSound v lists splits? testSplits? a no
     sumPools (Candidate.ofNotes P.notes).totals =
       sc.payouts.total + P.balance.feePaid.val + (P.balance.changeValues.map Zatoshis.val).sum :=
   conservation_of_balanceCall hs.balance
+
+/-- The change and the fee of the proposal against those of the unswept proposal. The values of the
+change outputs of `P` and the fee that `P` pays sum to the values of the change outputs of `b`, the
+fee of `b`, and the total value of the further notes of `P` (`Proposal.freeValue`). -/
+theorem change_add_feePaid
+    (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
+    (P.balance.changeValues.map Zatoshis.val).sum + P.balance.feePaid.val =
+      (b.changeValues.map Zatoshis.val).sum + b.feePaid.val + P.freeValue notes := by
+  have hcons := hs.conservation
+  have hcons₀ := hs.unswept.conservation
+  have htot := hs.extendsNotes.sumPools_totals
+  omega
 
 /-- Rule V2 holds for the candidate of the proposal and the change of its balance. -/
 theorem ruleV2 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
