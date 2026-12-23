@@ -43,7 +43,7 @@ candidate `c` in the change mode `m`, in the rule context of the attempt `a`, re
 input totals of `c` sum to the payouts with the ZIP 233 amount, plus the fee of `b`, plus the sum of
 the values of the change outputs of `b`. -/
 theorem conservation_of_balanceCall {b : TransactionBalance} (hb : sc.balanceCall a c m = .ok b) :
-    sumPools c.totals =
+    sumClasses c.totals =
       sc.payouts.total + b.feePaid.val + (b.changeValues.map Zatoshis.val).sum := by
   obtain ⟨inputs, hcand, _, hbal⟩ :=
     Candidate.exists_balanceInMode_of_balanceCall_eq_ok (sc.ruleContext_hasModeFee a.kind) hb
@@ -130,7 +130,7 @@ payouts with the ZIP 233 amount, plus the fee of the balance, plus the sum of th
 change outputs. -/
 theorem evaluate_passes_conservation {record : Option DustRecord} {b : TransactionBalance}
     (h : (sc.evaluate a c record).outcome = .passes m b) :
-    sumPools c.totals =
+    sumClasses c.totals =
       sc.payouts.total + b.feePaid.val + (b.changeValues.map Zatoshis.val).sum := by
   obtain ⟨_, _, _, _, _, hb, _⟩ := evaluate_passes h
   exact conservation_of_balanceCall hb
@@ -251,7 +251,8 @@ theorem evaluate_outcome_of_mem_calls {record : Option DustRecord} {e : SearchEr
 /-- No error. Let the sum of the input totals of `c` be at most `MAX_MONEY`, and let the mode fee of
 every listed change mode that passes the limit test be at most `MAX_MONEY`. Then the evaluation
 does not end with an error. -/
-theorem evaluate_ne_error_of_le (record : Option DustRecord) (hsum : sumPools c.totals ≤ MAX_MONEY)
+theorem evaluate_ne_error_of_le (record : Option DustRecord)
+    (hsum : sumClasses c.totals ≤ MAX_MONEY)
     (hfee : ∀ m ∈ sc.changeModes a.kind a.sources, sc.PassesLimitTest a c m →
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts ≤ MAX_MONEY)
     (e : SearchError) : (sc.evaluate a c record).outcome ≠ .error e := by
@@ -267,7 +268,7 @@ theorem evaluate_ne_error_of_le (record : Option DustRecord) (hsum : sumPools c.
 listed change mode the candidate is within the limits and admissible. The returned change mode is
 the first such change mode (`SearchContext.evaluate_passes_first`). -/
 theorem evaluate_passes_iff_of_le (record : Option DustRecord)
-    (hsum : sumPools c.totals ≤ MAX_MONEY)
+    (hsum : sumClasses c.totals ≤ MAX_MONEY)
     (hfee : ∀ m ∈ sc.changeModes a.kind a.sources, sc.PassesLimitTest a c m →
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts ≤ MAX_MONEY) :
     (∃ m b, (sc.evaluate a c record).outcome = .passes m b) ↔
@@ -290,7 +291,7 @@ theorem evaluate_passes_iff_of_le (record : Option DustRecord)
 the checked mode fee be present for every change mode of `sc.calls a c`, the change modes for which
 the wallet calls the balance function. Then the evaluation does not end with an error. -/
 theorem evaluate_ne_error_of_calls (record : Option DustRecord)
-    (hsum : sumPools c.totals ≤ MAX_MONEY)
+    (hsum : sumClasses c.totals ≤ MAX_MONEY)
     (hfee : ∀ m ∈ sc.calls a c,
       (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m c.counts).isSome)
     (e : SearchError) : (sc.evaluate a c record).outcome ≠ .error e := by

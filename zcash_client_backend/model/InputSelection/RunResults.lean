@@ -110,7 +110,7 @@ structure ProposalSound (sc : SearchContext) (v : WalletView) (a : Attempt)
   balance : sc.balanceCall a (Candidate.ofNotes notes) m = .ok b
   /-- The input totals sum to the payouts with the ZIP 233 amount, the fee of the balance, and the
   values of its change outputs. -/
-  conservation : sumPools (Candidate.ofNotes notes).totals =
+  conservation : sumClasses (Candidate.ofNotes notes).totals =
     sc.payouts.total + b.feePaid.val + (b.changeValues.map Zatoshis.val).sum
   /-- Rule V2 holds for the change of the balance. -/
   ruleV2 : RuleV2 sc.closures (Candidate.ofNotes notes).counts (Candidate.ofNotes notes).totals

@@ -170,11 +170,12 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
     (ruleV3_attemptContext_iff_mem hg hsources hone).mp hsuff.admissible.v3
   have hlbC : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp hlb
-  have hpos : ∀ y, a.sources y = true → 1 ≤ s.candidate.counts y :=
+  have hpos : ∀ y, a.sources y = true → 1 ≤ s.candidate.counts (.notes y) :=
     fun y hy => List.length_pos_iff.mpr (hnote y hy)
   have hb := hpos x hx
   have hcounts : NoteCounts.ofNotes s.notes =
-      Pool.update (Pool.update (NoteCounts.ofNotes s.notes) x 0) x (s.candidate.counts x) :=
+      Pool.update (Pool.update (NoteCounts.ofNotes s.notes) x 0) x
+          (s.candidate.counts (.notes x)) :=
     (NoteCounts.update_update_zero_self _ x).symm
   have hearlier : ∀ y, y ≠ x → a.sources y = true →
       1 ≤ Pool.update (NoteCounts.ofNotes s.notes) x 0 y := fun y hy hsy => by
@@ -182,7 +183,7 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
     exact hpos y hsy
   have hchoice : Pool.update (NoteCounts.ofNotes s.notes) x 0 ∈ sc.earlierChoices lists a := by
     refine (mem_earlierChoices_iff hagree ha hlast _).mpr ⟨fun y hy hne => ?_, fun y hy => ?_⟩
-    · have hcap : s.candidate.counts y ≤ sc.cap y :=
+    · have hcap : s.candidate.counts (.notes y) ≤ sc.cap y :=
         Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hwithin
       have hle := s.counts_le y
       rw [Pool.update_of_ne hne]

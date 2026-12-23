@@ -163,12 +163,14 @@ proposal. The argument `sc` is the fixed context, `a` is the attempt of the resu
 change mode of the unswept proposal, `F` is the mode fee of `m` for the spend counts of the
 candidate of the result, `counts` is the note counts of the notes that the wallet has kept, `p` is
 the value pool, and `j` is the number of further spends. The result is `true` when the checked
-mode fee of `m` for `counts` with `counts p + j` spends in `p` holds an amount with the value `F`.
+mode fee of `m` for the spend counts `InputClass.ofPools (Pool.update counts p (counts p + j)) 0`
+holds an amount with the value `F`: `counts` with `counts p + j` notes in `p`, and no input of any
+other input class.
 For a number of spends for which the fee rule returns an error, the result is `false`. -/
 def sameModeFee (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (counts : NoteCounts)
     (p : Pool) (j : Nat) : Bool :=
   decide ((sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m
-    (Pool.update counts p (counts p + j))).map Zatoshis.val = some F)
+    (InputClass.ofPools (Pool.update counts p (counts p + j)) 0)).map Zatoshis.val = some F)
 
 /-- The mode fee with `j` further spends is the mode fee of the unswept proposal exactly when it is
 `F` and `F` is at most `MAX_MONEY`. -/
@@ -176,10 +178,10 @@ theorem sameModeFee_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMo
     (counts : NoteCounts) (p : Pool) (j : Nat) :
     sc.sameModeFee a m F counts p j = true ↔
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Pool.update counts p (counts p + j)) = F ∧ F ≤ MAX_MONEY := by
+          (InputClass.ofPools (Pool.update counts p (counts p + j)) 0) = F ∧ F ≤ MAX_MONEY := by
   rw [sameModeFee, decide_eq_true_iff, LayoutContext.modeFeeUnder?]
   by_cases hle : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (Pool.update counts p (counts p + j)) ≤ MAX_MONEY
+      (InputClass.ofPools (Pool.update counts p (counts p + j)) 0) ≤ MAX_MONEY
   · rw [Zatoshis.ofNat?_of_le hle, Option.map_some, Option.some.injEq]
     constructor
     · intro h
@@ -205,11 +207,11 @@ theorem sameModeFee_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : Not
   obtain ⟨hf0, hF⟩ := (sc.sameModeFee_eq_true_iff a m F counts p 0).mp h0
   obtain ⟨hfj, _⟩ := (sc.sameModeFee_eq_true_iff a m F counts p j).mp hj
   have hlo := LayoutContext.modeFeeUnder_le_of_counts_le
-    (NoteCounts.update_add_le_update_add counts p (Nat.zero_le i)) sc.layout sc.feeRule
-    (sc.attemptContext a) m
+    (InputClass.ofPools_le_ofPools (NoteCounts.update_add_le_update_add counts p (Nat.zero_le i)))
+    sc.layout sc.feeRule (sc.attemptContext a) m
   have hhi := LayoutContext.modeFeeUnder_le_of_counts_le
-    (NoteCounts.update_add_le_update_add counts p hij) sc.layout sc.feeRule
-    (sc.attemptContext a) m
+    (InputClass.ofPools_le_ofPools (NoteCounts.update_add_le_update_add counts p hij)) sc.layout
+    sc.feeRule (sc.attemptContext a) m
   exact (sc.sameModeFee_eq_true_iff a m F counts p i).mpr ⟨by omega, hF⟩
 
 /-- The mode fee with no further spend is the mode fee of the unswept proposal exactly when the mode
@@ -217,7 +219,8 @@ fee of `m` for `counts` is `F` and `F` is at most `MAX_MONEY`. -/
 theorem sameModeFee_zero_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
     (counts : NoteCounts) (p : Pool) :
     sc.sameModeFee a m F counts p 0 = true ↔
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m counts = F ∧ F ≤ MAX_MONEY := by
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (InputClass.ofPools counts 0) = F ∧
+        F ≤ MAX_MONEY := by
   rw [sameModeFee_eq_true_iff, Nat.add_zero, Pool.update_eq_self]
 
 /-- The number `k` of further spends in a value pool. The argument `sc` is the fixed context, `a` is

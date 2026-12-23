@@ -126,7 +126,7 @@ theorem sumPools_le_of_mem_oneSourceCandidates {notes : Pool → List Note}
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x)
     (hmem : notes ∈ sc.oneSourceCandidates lists a x) :
-    sumPools (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
+    sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
   obtain ⟨s, hs, _⟩ := selection_of_mem_oneSourceCandidates hagree ha hsrc hmem
   rw [← hs]
   exact Selection.sumPools_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s
@@ -241,7 +241,7 @@ theorem not_withinLimits_of_sizeBound_lt (hvalid : sc.layout.ValidEstimate)
     (hsrc : a.sources = PoolSet.single x) {floor : Nat} {len : Nat}
     {s : Selection (v.attemptEligible floor a.sources a.locks)}
     (hlen : min (sc.cap x) ((v.attemptEligible floor a.sources a.locks).notes x).length ≤ len)
-    (hB : sc.sizeBound a x len < s.candidate.counts x) {m : ChangeMode}
+    (hB : sc.sizeBound a x len < s.candidate.counts (.notes x)) {m : ChangeMode}
     (hm : m ∈ sc.changeModes a.kind a.sources) :
     ¬ sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts) := by
@@ -249,8 +249,8 @@ theorem not_withinLimits_of_sizeBound_lt (hvalid : sc.layout.ValidEstimate)
   intro hwithin
   have hcap := Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin
   have hcount := s.counts_le x
-  have hcap' : s.candidate.counts x ≤ sc.cap x := hcap
-  have hk : s.candidate.counts x ≤ len := by omega
+  have hcap' : s.candidate.counts (.notes x) ≤ sc.cap x := hcap
+  have hk : s.candidate.counts (.notes x) ≤ len := by omega
   have hbreak := breaksAll_of_sizeBound_lt hvalid.monotone hB hk m hm
   rw [← hcounts] at hbreak
   exact hbreak hwithin

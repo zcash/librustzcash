@@ -148,26 +148,28 @@ theorem member_candidate (F : Family e) (a : Nat) :
 /-- The spend count of the member with the count `a` in the last value pool is the lesser of
 `a` and the length of the list. -/
 theorem counts_member_last (F : Family e) (a : Nat) :
-    (F.member a).candidate.counts F.last = min a F.order.length := by
+    (F.member a).candidate.counts (.notes F.last) = min a F.order.length := by
   show ((F.member a).notes F.last).length = min a F.order.length
   rw [member_notes_last, List.length_take]
 
 /-- The spend count of a member in every value pool other than the last value pool is the
 number of notes of `F.earlier` there. -/
 theorem counts_member_of_ne (F : Family e) (a : Nat) {y : Pool} (hy : y ≠ F.last) :
-    (F.member a).candidate.counts y = (F.earlier.notes y).length := by
+    (F.member a).candidate.counts (.notes y) = (F.earlier.notes y).length := by
   show ((F.member a).notes y).length = (F.earlier.notes y).length
   rw [member_notes_of_ne F a hy]
 
 /-- Each spend count of the member with the count `a` is at most the spend count of the member
-with the count `b` in the same value pool, when `a ≤ b`. -/
-theorem counts_member_le (F : Family e) {a b : Nat} (hab : a ≤ b) (y : Pool) :
-    (F.member a).candidate.counts y ≤ (F.member b).candidate.counts y := by
-  by_cases hy : y = F.last
-  · rw [hy, counts_member_last, counts_member_last]
-    omega
-  · rw [counts_member_of_ne F a hy, counts_member_of_ne F b hy]
-    exact Nat.le_refl _
+with the count `b` in the same input class, when `a ≤ b`. -/
+theorem counts_member_le (F : Family e) {a b : Nat} (hab : a ≤ b) (k : InputClass) :
+    (F.member a).candidate.counts k ≤ (F.member b).candidate.counts k :=
+  Candidate.ofNotes_counts_le (fun y => by
+    show (F.member a).candidate.counts (.notes y) ≤ (F.member b).candidate.counts (.notes y)
+    by_cases hy : y = F.last
+    · rw [hy, counts_member_last, counts_member_last]
+      omega
+    · rw [counts_member_of_ne F a hy, counts_member_of_ne F b hy]
+      exact Nat.le_refl _) k
 
 /-- Members with counts at least the length of the list have the same candidate. If
 `F.order.length ≤ a`, then the member with the count `a + 1` has the candidate of the member with
@@ -224,13 +226,13 @@ theorem floor_lt_value_getElem (F : Family e) {a : Nat} (ha : a < F.order.length
 the candidate of the member with the count `a` with one more note in the last value pool, worth
 `F.order[a].value`: `Candidate.AddsNote` holds for the value pool `F.last` and that value. -/
 theorem addsNote_member_succ (F : Family e) {a : Nat} (ha : a < F.order.length) :
-    (F.member a).candidate.AddsNote (F.member (a + 1)).candidate F.last F.order[a].value :=
+    (F.member a).candidate.AddsNote (F.member (a + 1)).candidate (.notes F.last) F.order[a].value :=
   Candidate.addsNote_ofNotes_update_take_succ F.earlier.notes F.last ha
 
 /-- Let `1 ≤ a` and `0 < F.order.length`. Then the last value pool is a source value pool of the
 member with the count `a`. -/
 theorem counts_member_last_pos (F : Family e) {a : Nat} (ha : 1 ≤ a)
-    (hlen : 0 < F.order.length) : 0 < (F.member a).candidate.counts F.last := by
+    (hlen : 0 < F.order.length) : 0 < (F.member a).candidate.counts (.notes F.last) := by
   rw [counts_member_last]
   omega
 
@@ -261,7 +263,7 @@ theorem countsAgree_member (F : Family e) (a : Nat) : (F.member a).candidate.Cou
 /-- Let the eligible notes be worth at most `MAX_MONEY` in all. Then the input totals of every
 member sum to at most `MAX_MONEY`. -/
 theorem sumPools_totals_member_le_maxMoney (F : Family e) (hrange : e.totalValue ≤ MAX_MONEY)
-    (a : Nat) : sumPools (F.member a).candidate.totals ≤ MAX_MONEY :=
+    (a : Nat) : sumClasses (F.member a).candidate.totals ≤ MAX_MONEY :=
   Selection.sumPools_totals_le_maxMoney hrange _
 
 /-! ## "Sufficient" with a greater count, and "within the limits" with a smaller count -/
@@ -675,7 +677,7 @@ theorem leastCount_family_cap {ctx : RuleContext} {lctx : LayoutContext} {rule :
           (min (limits.cap lctx ctx.closures x) (e.notes x).length) = some a ∧ a ≤ b ∧
       Sufficient ctx ((A.family n x).member a).candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m ((A.family n x).member a).candidate.counts) := by
-  have hbx : s.candidate.counts x = b := by
+  have hbx : s.candidate.counts (.notes x) = b := by
     show NoteCounts.ofNotes s.notes x = b
     rw [hcounts, Pool.update_self]
   have hcap := Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin

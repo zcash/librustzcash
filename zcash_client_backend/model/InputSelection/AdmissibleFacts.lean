@@ -27,7 +27,7 @@ namespace InputSelection
 V0 and V2 hold. Then the candidate is admissible exactly when rule V1 holds at the
 surplus. -/
 theorem admissible_iff_ruleV1 {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
-    (hv3 : RuleV3 ctx c m) (hmax : sumPools c.totals ≤ MAX_MONEY) (hv0 : RuleV0 ctx c m)
+    (hv3 : RuleV3 ctx c m) (hmax : sumClasses c.totals ≤ MAX_MONEY) (hv0 : RuleV0 ctx c m)
     (hv2 : ctx.RuleV2Holds c m) :
     Admissible ctx c m ↔ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m) :=
   ⟨fun h => h.v1, fun h1 => ⟨hv3, hmax, hv0, hv2, h1⟩⟩
@@ -37,7 +37,7 @@ the value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, and 
 and V2 hold. Then the candidate is admissible in the context
 `ctx.withDustAction .allowDustChange`, which differs from `ctx` only in the dust action. -/
 theorem admissible_withDustAction_allowDustChange {ctx : RuleContext} {c : Candidate}
-    {x : Pool} (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumPools c.totals ≤ MAX_MONEY)
+    {x : Pool} (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumClasses c.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one)) :
     Admissible (ctx.withDustAction .allowDustChange) c (.shielded x .one) :=
   ⟨hv3, hmax, hv0, hv2, trivial⟩
@@ -47,7 +47,7 @@ the value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, and 
 and V2 hold. Then the candidate is sufficient in the context
 `ctx.withDustAction .allowDustChange`, which differs from `ctx` only in the dust action. -/
 theorem sufficient_withDustAction_allowDustChange {ctx : RuleContext} {c : Candidate}
-    {x : Pool} (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumPools c.totals ≤ MAX_MONEY)
+    {x : Pool} (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumClasses c.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one)) :
     Sufficient (ctx.withDustAction .allowDustChange) c (.shielded x .one) :=
   ⟨admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2, Nat.zero_le _⟩
@@ -57,7 +57,7 @@ value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, let rule
 hold, and let the surplus be 0. Then the candidate is admissible under every dust
 action. -/
 theorem admissible_one_of_surplus_eq_zero {ctx : RuleContext} {c : Candidate} {x : Pool}
-    (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumPools c.totals ≤ MAX_MONEY)
+    (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumClasses c.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one))
     (hzero : ctx.surplus c (.shielded x .one) = 0) :
     Admissible ctx c (.shielded x .one) := by
@@ -159,7 +159,7 @@ pool of `c`. -/
 theorem admissible_changePool {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hfirst : ctx.ListedFirstStageSource) (h : Admissible ctx c m) :
     ∀ x, changePool m.destination = some x →
-      ctx.closures x = .notClosed ∨ (ctx.closures x = .firstStage ∧ 0 < c.counts x) := by
+      ctx.closures x = .notClosed ∨ (ctx.closures x = .firstStage ∧ 0 < c.counts (.notes x)) := by
   intro x hdest
   have hv2 : RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination
       (ctx.surplus c m) x := h.v2 x
@@ -195,10 +195,10 @@ theorem admissible_outputCountIn_eq_zero {ctx : RuleContext} {c : Candidate}
     exact (ctx.payouts.outputCountIn_eq_zero_iff m.destination x).mpr ⟨hq, hne⟩
 
 /-- An admissible candidate spends nothing from a value pool that is not active. If `c` is
-admissible in `m`, and the value pool `x` is not active, then `c.counts x = 0`. -/
+admissible in `m`, and the value pool `x` is not active, then `c.counts (.notes x) = 0`. -/
 theorem admissible_counts_eq_zero_of_notActive {ctx : RuleContext} {c : Candidate}
     {m : ChangeMode} (h : Admissible ctx c m) :
-    ∀ x, ctx.closures x = .notActive → c.counts x = 0 := by
+    ∀ x, ctx.closures x = .notActive → c.counts (.notes x) = 0 := by
   intro x hx
   obtain ⟨hn, _, _⟩ := (ruleV2At_notActive_iff hx).mp (h.v2 x)
   exact hn

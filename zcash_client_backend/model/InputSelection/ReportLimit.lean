@@ -96,7 +96,7 @@ theorem allNotes_perm_of_withinLimits (hagree : lists.AgreesWith v sc.params)
   refine ⟨notes, hmem, fun y => ?_, hnc⟩
   have hlen : (notes y).length =
       ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length :=
-    congrFun (congrArg Candidate.counts hcand) y
+    congrFun (congrArg Candidate.counts hcand) (.notes y)
   rw [← hs] at hlen ⊢
   exact ListPerm.perm_of_subset_of_length_eq (s.distinctPositions y).nodup
     ((v.attemptEligible sc.params.floor a.sources a.locks).distinctPositions y).nodup

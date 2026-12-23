@@ -62,7 +62,7 @@ the value pools of `params.queried`, of the checked totals of the oldest-first l
 classes `L`: the sum of the input totals of `lists.allNotesCandidate? params.queried L`.
 The result is `none` when one of the checked totals is absent. -/
 def rangeTotal? (lists : SearchLists) (params : SearchParams) (L : AttemptLocks) : Option Nat :=
-  (lists.allNotesCandidate? params.queried L).map fun c => sumPools c.totals
+  (lists.allNotesCandidate? params.queried L).map fun c => sumClasses c.totals
 
 /-- The test of the range for one set of lock classes. The argument `lists` is the note lists of
 the search, `params` is its parameters, and `L` is the lock classes of an attempt. The result is

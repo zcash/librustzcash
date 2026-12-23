@@ -17,7 +17,7 @@ transaction, before the wallet adds any part of the surplus to the fee that the
 transaction pays. The balance equation uses that fee.
 
 The balance equation for the input totals `t`, the payouts `po`, the fee `fee` and the
-surplus `r` is `sumPools t = po.total + fee + r`. Here `po.total` is the payouts plus the
+surplus `r` is `sumClasses t = po.total + fee + r`. Here `po.total` is the payouts plus the
 ZIP 233 amount. The sum of the input totals equals the payouts plus the ZIP 233 amount,
 plus the fee, plus the surplus.
 
@@ -376,15 +376,17 @@ theorem outputValueIn_le_of_change_le (po : Payouts) (dest : ChangeDestination)
   unfold outputValueIn
   split <;> omega
 
-/-- The value identity for the value pool of the shielded change. Let the balance
-equation `sumPools t = po.total + fee + r` hold, and let the change go to `x`. Then
-`po.outputValueIn dest r x + po.outflowExcept fee x = t x + sumExcept t x`. The identity
-holds for every input total and involves no closure state. -/
+/-- The value identity for the value pool of the shielded change. Let the balance equation
+`sumClasses t = po.total + fee + r` hold, and let the change go to `x`. Then
+`po.outputValueIn dest r x + po.outflowExcept fee x` equals
+`t (.notes x) + sumClassesExcept t (.notes x)`. The identity holds for every input total and
+involves no closure state. -/
 theorem outputValueIn_add_outflowExcept {po : Payouts} {t : InputTotals}
     {dest : ChangeDestination} {fee r : Nat} {x : Pool}
-    (hbalance : sumPools t = po.total + fee + r) (hdest : changePool dest = some x) :
-    po.outputValueIn dest r x + po.outflowExcept fee x = t x + sumExcept t x := by
-  have hsum := sumPools_eq_add_sumExcept t x
+    (hbalance : sumClasses t = po.total + fee + r) (hdest : changePool dest = some x) :
+    po.outputValueIn dest r x + po.outflowExcept fee x =
+      t (.notes x) + sumClassesExcept t (.notes x) := by
+  have hsum := sumClasses_eq_add_sumClassesExcept t (.notes x)
   have hout := po.outflowExcept_add_paymentValue fee x
   rw [outputValueIn_self hdest]
   omega
@@ -411,69 +413,69 @@ theorem outputValueIn_le_total_add (po : Payouts) (dest : ChangeDestination)
   unfold outputValueIn
   split <;> omega
 
-/-- If `sumPools t = po.total + fee + r`, then `po.total + fee` is at most `sumPools t`. -/
+/-- If `sumClasses t = po.total + fee + r`, then `po.total + fee` is at most `sumClasses t`. -/
 theorem total_add_fee_le_sumPools {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hbalance : sumPools t = po.total + fee + r) : po.total + fee ≤ sumPools t := by
+    (hbalance : sumClasses t = po.total + fee + r) : po.total + fee ≤ sumClasses t := by
   omega
 
-/-- If `sumPools t = po.total + fee + r`, then `r` is at most `sumPools t`. -/
+/-- If `sumClasses t = po.total + fee + r`, then `r` is at most `sumClasses t`. -/
 theorem surplus_le_sumPools {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hbalance : sumPools t = po.total + fee + r) : r ≤ sumPools t := by
+    (hbalance : sumClasses t = po.total + fee + r) : r ≤ sumClasses t := by
   omega
 
-/-- If `sumPools t = po.total + fee + r`, then, for every change destination `dest` and
-every value pool `x`, `po.outputValueIn dest r x` is at most `sumPools t`. -/
+/-- If `sumClasses t = po.total + fee + r`, then, for every change destination `dest` and
+every value pool `x`, `po.outputValueIn dest r x` is at most `sumClasses t`. -/
 theorem outputValueIn_le_sumPools {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hbalance : sumPools t = po.total + fee + r) (dest : ChangeDestination) (x : Pool) :
-    po.outputValueIn dest r x ≤ sumPools t := by
+    (hbalance : sumClasses t = po.total + fee + r) (dest : ChangeDestination) (x : Pool) :
+    po.outputValueIn dest r x ≤ sumClasses t := by
   have h := po.outputValueIn_le_total_add dest r x
   omega
 
-/-- Range lemma for `po.total + fee`. If `sumPools t` is at most `MAX_MONEY` and
-`sumPools t = po.total + fee + r`, then `po.total + fee` is at most `MAX_MONEY`. -/
+/-- Range lemma for `po.total + fee`. If `sumClasses t` is at most `MAX_MONEY` and
+`sumClasses t = po.total + fee + r`, then `po.total + fee` is at most `MAX_MONEY`. -/
 theorem total_add_fee_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hmax : sumPools t ≤ MAX_MONEY) (hbalance : sumPools t = po.total + fee + r) :
+    (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r) :
     po.total + fee ≤ MAX_MONEY :=
   Nat.le_trans (total_add_fee_le_sumPools hbalance) hmax
 
-/-- Range lemma for the surplus. If `sumPools t` is at most `MAX_MONEY` and
-`sumPools t = po.total + fee + r`, then `r` is at most `MAX_MONEY`. -/
+/-- Range lemma for the surplus. If `sumClasses t` is at most `MAX_MONEY` and
+`sumClasses t = po.total + fee + r`, then `r` is at most `MAX_MONEY`. -/
 theorem surplus_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hmax : sumPools t ≤ MAX_MONEY) (hbalance : sumPools t = po.total + fee + r) :
+    (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r) :
     r ≤ MAX_MONEY :=
   Nat.le_trans (surplus_le_sumPools hbalance) hmax
 
-/-- Range lemma for the fee plus the surplus. If `sumPools t` is at most `MAX_MONEY` and
-`sumPools t = po.total + fee + r`, then `fee + r` is at most `MAX_MONEY`. -/
+/-- Range lemma for the fee plus the surplus. If `sumClasses t` is at most `MAX_MONEY` and
+`sumClasses t = po.total + fee + r`, then `fee + r` is at most `MAX_MONEY`. -/
 theorem fee_add_surplus_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hmax : sumPools t ≤ MAX_MONEY) (hbalance : sumPools t = po.total + fee + r) :
+    (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r) :
     fee + r ≤ MAX_MONEY := by
   omega
 
-/-- Range lemma for the payments. If `sumPools t` is at most `MAX_MONEY` and
-`sumPools t = po.total + fee + r`, then `po.paymentValue x` is at most `MAX_MONEY` for
+/-- Range lemma for the payments. If `sumClasses t` is at most `MAX_MONEY` and
+`sumClasses t = po.total + fee + r`, then `po.paymentValue x` is at most `MAX_MONEY` for
 every value pool `x`. -/
 theorem paymentValue_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hmax : sumPools t ≤ MAX_MONEY) (hbalance : sumPools t = po.total + fee + r)
+    (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r)
     (x : Pool) : po.paymentValue x ≤ MAX_MONEY := by
   have h1 := po.paymentValue_le_total x
   have h2 := total_add_fee_le_maxMoney hmax hbalance
   omega
 
-/-- Range lemma for `outflowExcept`. If `sumPools t` is at most `MAX_MONEY` and
-`sumPools t = po.total + fee + r`, then `po.outflowExcept fee x` is at most `MAX_MONEY`
+/-- Range lemma for `outflowExcept`. If `sumClasses t` is at most `MAX_MONEY` and
+`sumClasses t = po.total + fee + r`, then `po.outflowExcept fee x` is at most `MAX_MONEY`
 for every value pool `x`. -/
 theorem outflowExcept_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hmax : sumPools t ≤ MAX_MONEY) (hbalance : sumPools t = po.total + fee + r)
+    (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r)
     (x : Pool) : po.outflowExcept fee x ≤ MAX_MONEY :=
   Nat.le_trans (po.outflowExcept_le_total_add_fee fee x)
     (total_add_fee_le_maxMoney hmax hbalance)
 
-/-- Range lemma for the outputs. If `sumPools t` is at most `MAX_MONEY` and
-`sumPools t = po.total + fee + r`, then `po.outputValueIn dest r x` is at most
+/-- Range lemma for the outputs. If `sumClasses t` is at most `MAX_MONEY` and
+`sumClasses t = po.total + fee + r`, then `po.outputValueIn dest r x` is at most
 `MAX_MONEY` for every change destination `dest` and every value pool `x`. -/
 theorem outputValueIn_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
-    (hmax : sumPools t ≤ MAX_MONEY) (hbalance : sumPools t = po.total + fee + r)
+    (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r)
     (dest : ChangeDestination) (x : Pool) : po.outputValueIn dest r x ≤ MAX_MONEY :=
   Nat.le_trans (outputValueIn_le_sumPools hbalance dest x) hmax
 

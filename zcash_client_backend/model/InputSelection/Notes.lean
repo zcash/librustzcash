@@ -204,35 +204,48 @@ def NoteCounts.ofNotes (notes : Pool → List Note) : NoteCounts :=
   fun x => (notes x).length
 
 /-- The candidate of a list of notes for each value pool. The argument `notes` holds the
-list of notes of each value pool. The candidate has, in each value pool `x`, the spend count
-`(notes x).length` and the input total `Note.valueSum (notes x)`. -/
+list of notes of each value pool. The candidate has, in the notes of each value pool `x`, the
+spend count `(notes x).length` and the input total `Note.valueSum (notes x)`, and the spend count
+0 and the input total 0 in every other input class. -/
 def Candidate.ofNotes (notes : Pool → List Note) : Candidate :=
-  { counts := NoteCounts.ofNotes notes
-    totals := fun x => Note.valueSum (notes x) }
+  { counts := InputClass.ofPools (NoteCounts.ofNotes notes) 0
+    totals := InputClass.ofPools (fun x => Note.valueSum (notes x)) 0 }
 
 /-- The spend count of `Candidate.ofNotes notes` in the value pool `x` is the length of
 `notes x`. -/
 theorem Candidate.ofNotes_counts (notes : Pool → List Note) (x : Pool) :
-    (Candidate.ofNotes notes).counts x = (notes x).length :=
+    (Candidate.ofNotes notes).counts (.notes x) = (notes x).length :=
   rfl
 
-/-- The input total of `Candidate.ofNotes notes` in the value pool `x` is the total value
-of `notes x`. -/
+/-- The input total of `Candidate.ofNotes notes` in the notes of the value pool `x` is the total
+value of `notes x`. -/
 theorem Candidate.ofNotes_totals (notes : Pool → List Note) (x : Pool) :
-    (Candidate.ofNotes notes).totals x = Note.valueSum (notes x) :=
+    (Candidate.ofNotes notes).totals (.notes x) = Note.valueSum (notes x) :=
   rfl
+
+/-- The input totals of `Candidate.ofNotes notes` sum to the sum, over the value pools, of the total
+value of `notes x`. -/
+theorem Candidate.sumClasses_ofNotes_totals (notes : Pool → List Note) :
+    sumClasses (Candidate.ofNotes notes).totals = sumPools fun x => Note.valueSum (notes x) :=
+  sumClasses_ofPools fun x => Note.valueSum (notes x)
+
+/-- With fewer notes in each value pool, no spend count is greater. Let `(notes x).length` be at
+most `(notes' x).length` for each value pool `x`. Then each spend count of `Candidate.ofNotes notes`
+is at most the spend count of `Candidate.ofNotes notes'` in the same input class. -/
+theorem Candidate.ofNotes_counts_le {notes notes' : Pool → List Note}
+    (h : ∀ x, (notes x).length ≤ (notes' x).length) (k : InputClass) :
+    (Candidate.ofNotes notes).counts k ≤ (Candidate.ofNotes notes').counts k :=
+  InputClass.ofPools_le_ofPools (f := NoteCounts.ofNotes notes) (g := NoteCounts.ofNotes notes') h k
 
 /-- Let `notes x` be a permutation of `notes' x` for each value pool `x`. Then
 `Candidate.ofNotes notes` and `Candidate.ofNotes notes'` are the same candidate. -/
 theorem Candidate.ofNotes_eq_of_perm {notes notes' : Pool → List Note}
     (hperm : ∀ x, (notes x).Perm (notes' x)) :
     Candidate.ofNotes notes = Candidate.ofNotes notes' := by
-  have hcounts : (Candidate.ofNotes notes).counts = (Candidate.ofNotes notes').counts := by
-    funext x
-    exact (hperm x).length_eq
-  have htotals : (Candidate.ofNotes notes).totals = (Candidate.ofNotes notes').totals := by
-    funext x
-    exact Note.valueSum_eq_of_perm (hperm x)
+  have hcounts : (Candidate.ofNotes notes).counts = (Candidate.ofNotes notes').counts :=
+    congrArg (fun f => InputClass.ofPools f 0) (funext fun x => (hperm x).length_eq)
+  have htotals : (Candidate.ofNotes notes).totals = (Candidate.ofNotes notes').totals :=
+    congrArg (fun f => InputClass.ofPools f 0) (funext fun x => Note.valueSum_eq_of_perm (hperm x))
   show Candidate.mk _ _ = Candidate.mk _ _
   rw [Candidate.mk.injEq]
   exact ⟨hcounts, htotals⟩
@@ -245,21 +258,28 @@ value `note.value`. -/
 theorem Candidate.addsNote_ofNotes_update_append (notes : Pool → List Note) (x : Pool)
     (l : List Note) (note : Note) :
     (Candidate.ofNotes (Pool.update notes x l)).AddsNote
-      (Candidate.ofNotes (Pool.update notes x (l ++ [note]))) x note.value :=
+      (Candidate.ofNotes (Pool.update notes x (l ++ [note]))) (.notes x) note.value :=
   { counts_eq := by
-      funext y
-      by_cases hy : y = x
-      · subst hy
-        rw [SpendCounts.addOne_self, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
+      funext j
+      by_cases hj : j = .notes x
+      · rw [hj, SpendCounts.addOne_self, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
           Pool.update_self, Pool.update_self, List.length_append, List.length_singleton]
-      · rw [SpendCounts.addOne_of_ne hy, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
-          Pool.update_of_ne hy, Pool.update_of_ne hy]
+      · rw [SpendCounts.addOne_of_ne hj]
+        exact InputClass.ofPools_eq_of_ne
+            (f := NoteCounts.ofNotes (Pool.update notes x (l ++ [note])))
+          (g := NoteCounts.ofNotes (Pool.update notes x l)) (fun y hy => by
+            show (Pool.update notes x (l ++ [note]) y).length = (Pool.update notes x l y).length
+            rw [Pool.update_of_ne hy, Pool.update_of_ne hy]) 0 hj
     total_self := by
       rw [Candidate.ofNotes_totals, Candidate.ofNotes_totals, Pool.update_self,
         Pool.update_self, Note.valueSum_append_singleton]
-    total_of_ne := fun y hy => by
-      rw [Candidate.ofNotes_totals, Candidate.ofNotes_totals, Pool.update_of_ne hy,
-        Pool.update_of_ne hy] }
+    total_of_ne := fun j hj =>
+      InputClass.ofPools_eq_of_ne
+        (f := fun y => Note.valueSum (Pool.update notes x (l ++ [note]) y))
+        (g := fun y => Note.valueSum (Pool.update notes x l y)) (fun y hy => by
+          show Note.valueSum (Pool.update notes x (l ++ [note]) y) =
+            Note.valueSum (Pool.update notes x l y)
+          rw [Pool.update_of_ne hy, Pool.update_of_ne hy]) 0 hj }
 
 /-- The first `k + 1` notes of a list hold one more note than its first `k` notes. Let `l`
 be a list of notes with `k < l.length`. The candidate of `notes` with the first `k + 1`
@@ -268,7 +288,7 @@ notes of `l` in the value pool `x` is the candidate of `notes` with the first `k
 theorem Candidate.addsNote_ofNotes_update_take_succ (notes : Pool → List Note) (x : Pool)
     {l : List Note} {k : Nat} (hk : k < l.length) :
     (Candidate.ofNotes (Pool.update notes x (l.take k))).AddsNote
-      (Candidate.ofNotes (Pool.update notes x (l.take (k + 1)))) x l[k].value := by
+      (Candidate.ofNotes (Pool.update notes x (l.take (k + 1)))) (.notes x) l[k].value := by
   rw [List.take_succ_eq_append_getElem hk]
   exact Candidate.addsNote_ofNotes_update_append notes x (l.take k) l[k]
 
@@ -276,9 +296,16 @@ theorem Candidate.addsNote_ofNotes_update_take_succ (notes : Pool → List Note)
 counts and the input totals of `Candidate.ofNotes notes` agree. -/
 theorem Candidate.countsAgree_ofNotes {notes : Pool → List Note}
     (hpos : ∀ x, ∀ note ∈ notes x, 0 < note.value) : (Candidate.ofNotes notes).CountsAgree := by
-  intro x
-  show (notes x).length = 0 ↔ Note.valueSum (notes x) = 0
-  rw [List.length_eq_zero_iff, Note.valueSum, ListSum.sum_map_eq_zero_iff (hpos x)]
+  intro k
+  cases hk : k.pool? with
+  | none =>
+    show InputClass.ofPools (NoteCounts.ofNotes notes) 0 k = 0 ↔
+      InputClass.ofPools (fun x => Note.valueSum (notes x)) 0 k = 0
+    rw [InputClass.ofPools_of_pool?_eq_none _ 0 hk, InputClass.ofPools_of_pool?_eq_none _ 0 hk]
+  | some x =>
+    rw [InputClass.eq_notes_of_pool?_eq_some hk, Candidate.ofNotes_counts,
+      Candidate.ofNotes_totals, List.length_eq_zero_iff, Note.valueSum,
+      ListSum.sum_map_eq_zero_iff (hpos x)]
 
 /-! ## Selections -/
 
@@ -301,8 +328,8 @@ namespace Selection
 
 variable {floor : Nat} {e : EligibleNotes floor}
 
-/-- The candidate of a selection. The argument `s` is the selection. The candidate has, in
-each value pool, the number of selected notes of that value pool as its spend count, and
+/-- The candidate of a selection. The argument `s` is the selection. The candidate has, in the
+notes of each value pool, the number of selected notes of that value pool as its spend count, and
 the total value of those notes as its input total: `Candidate.ofNotes s.notes`. -/
 def candidate (s : Selection e) : Candidate :=
   Candidate.ofNotes s.notes
@@ -331,13 +358,14 @@ theorem countsAgree_candidate (s : Selection e) : s.candidate.CountsAgree :=
 
 /-- Each spend count of the candidate of a selection is at most the number of eligible
 notes of the value pool. -/
-theorem counts_le (s : Selection e) (x : Pool) : s.candidate.counts x ≤ (e.notes x).length :=
+theorem counts_le (s : Selection e) (x : Pool) : s.candidate.counts (.notes x) ≤
+    (e.notes x).length :=
   (s.distinctPositions x).nodup.length_le_of_subset (s.mem_eligible x)
 
 /-- A value pool that is not a source value pool of the attempt has the spend count 0 in
 the candidate of every selection. -/
 theorem counts_eq_zero_of_not_source (s : Selection e) {x : Pool}
-    (hx : e.attemptSources x = false) : s.candidate.counts x = 0 := by
+    (hx : e.attemptSources x = false) : s.candidate.counts (.notes x) = 0 := by
   have h := s.counts_le x
   rw [e.notes_of_not_source x hx, List.length_nil] at h
   omega
@@ -347,7 +375,7 @@ spend count of its candidate in a value pool `x` is positive exactly when `x` is
 value pool of the attempt. -/
 theorem counts_pos_iff_of_ne_nil {s : Selection e}
     (hsome : ∀ x, e.attemptSources x = true → s.notes x ≠ []) (x : Pool) :
-    0 < s.candidate.counts x ↔ e.attemptSources x = true := by
+    0 < s.candidate.counts (.notes x) ↔ e.attemptSources x = true := by
   constructor
   · intro hpos
     cases hx : e.attemptSources x with
@@ -368,19 +396,20 @@ theorem sources_candidate_eq_of_ne_nil {s : Selection e}
 /-- Each input total of the candidate of a selection is at most the total value of the
 eligible notes of the value pool. -/
 theorem totals_le (s : Selection e) (x : Pool) :
-    s.candidate.totals x ≤ Note.valueSum (e.notes x) :=
+    s.candidate.totals (.notes x) ≤ Note.valueSum (e.notes x) :=
   ListSum.sum_map_le_of_nodup_of_subset Note.value (s.distinctPositions x).nodup
     (s.mem_eligible x)
 
 /-- The input totals of the candidate of a selection sum to at most the total value of the
 eligible notes. -/
-theorem sumPools_totals_le (s : Selection e) : sumPools s.candidate.totals ≤ e.totalValue :=
-  sumPools_le_sumPools s.totals_le
+theorem sumPools_totals_le (s : Selection e) : sumClasses s.candidate.totals ≤ e.totalValue := by
+  rw [Selection.candidate, Candidate.sumClasses_ofNotes_totals]
+  exact sumPools_le_sumPools s.totals_le
 
 /-- Let the total value of the eligible notes be at most `MAX_MONEY`. Then the input totals
 of the candidate of every selection sum to at most `MAX_MONEY`. -/
 theorem sumPools_totals_le_maxMoney (hrange : e.totalValue ≤ MAX_MONEY) (s : Selection e) :
-    sumPools s.candidate.totals ≤ MAX_MONEY :=
+    sumClasses s.candidate.totals ≤ MAX_MONEY :=
   Nat.le_trans s.sumPools_totals_le hrange
 
 end Selection
@@ -399,19 +428,20 @@ def allNotes (e : EligibleNotes floor) : Selection e :=
     distinctPositions := e.distinctPositions
     mem_eligible := fun _ _ h => h }
 
-/-- The all-notes candidate has, in each value pool, the number of eligible notes of that
-value pool as its spend count, and their total value as its input total. -/
+/-- The all-notes candidate has, in the notes of each value pool, the number of eligible notes of
+that value pool as its spend count, and their total value as its input total, and the spend count
+0 and the input total 0 in every other input class. -/
 theorem allNotes_candidate (e : EligibleNotes floor) :
     e.allNotes.candidate =
-      { counts := fun x => (e.notes x).length
-        totals := fun x => Note.valueSum (e.notes x) } :=
+      { counts := InputClass.ofPools (fun x => (e.notes x).length) 0
+        totals := InputClass.ofPools (fun x => Note.valueSum (e.notes x)) 0 } :=
   rfl
 
 /-- The input totals of the all-notes candidate sum to the total value of the eligible
 notes. -/
 theorem sumPools_allNotes_totals (e : EligibleNotes floor) :
-    sumPools e.allNotes.candidate.totals = e.totalValue :=
-  rfl
+    sumClasses e.allNotes.candidate.totals = e.totalValue :=
+  Candidate.sumClasses_ofNotes_totals e.notes
 
 end EligibleNotes
 

@@ -133,18 +133,19 @@ theorem mostValuable_notes (a : MostValuableArrangement e) (n : NoteCounts) (x :
 /-- The spend count of the candidate of the most valuable notes for `n` in the value pool
 `x` is the lesser of `n x` and the number of eligible notes of `x`. -/
 theorem counts_mostValuable (a : MostValuableArrangement e) (n : NoteCounts) (x : Pool) :
-    (a.mostValuable n).candidate.counts x = min (n x) (e.notes x).length := by
+    (a.mostValuable n).candidate.counts (.notes x) = min (n x) (e.notes x).length := by
   show ((a.notes x).take (n x)).length = min (n x) (e.notes x).length
   rw [List.length_take, a.length_notes x]
 
 /-- Existence of the most valuable notes. Let `n x` be at most the number of eligible notes
 of each value pool `x`. Then the candidate of the most valuable notes for `n` has the spend
-counts `n`. -/
+counts `InputClass.ofPools n 0`: the spend count `n x` in the notes of each value pool `x`, and
+0 in every other input class. -/
 theorem counts_mostValuable_candidate (a : MostValuableArrangement e) {n : NoteCounts}
-    (hn : ∀ x, n x ≤ (e.notes x).length) : (a.mostValuable n).candidate.counts = n := by
-  funext x
-  rw [a.counts_mostValuable n x]
-  exact Nat.min_eq_left (hn x)
+    (hn : ∀ x, n x ≤ (e.notes x).length) :
+    (a.mostValuable n).candidate.counts = InputClass.ofPools n 0 :=
+  congrArg (fun f => InputClass.ofPools f 0) (funext fun x =>
+    (a.counts_mostValuable n x).trans (Nat.min_eq_left (hn x)))
 
 /-- The most valuable notes exist for the note counts of every selection: the candidate of the
 most valuable notes for those note counts has the spend counts of the candidate of the
@@ -160,7 +161,7 @@ value pool. -/
 theorem totalsLe_mostValuable (a : MostValuableArrangement e) (s : Selection e) :
     s.candidate.TotalsLe (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate :=
   { counts_eq := (a.counts_mostValuable_candidate_counts s).symm
-    totals_le := fun x =>
+    totals_le := InputClass.ofPools_le_ofPools fun x =>
       MostValuableFirst.valueSum_le_valueSum_take (a.mostValuableFirst x)
         (s.distinctPositions x).nodup
         (fun note h => (a.perm x).mem_iff.mpr (s.mem_eligible x note h)) rfl }
@@ -172,13 +173,15 @@ theorem candidate_mostValuable_eq (a b : MostValuableArrangement e) (n : NoteCou
     (a.mostValuable n).candidate = (b.mostValuable n).candidate := by
   have hperm : ∀ x, (a.notes x).Perm (b.notes x) := fun x => (a.perm x).trans (b.perm x).symm
   have hcounts : (a.mostValuable n).candidate.counts = (b.mostValuable n).candidate.counts := by
-    funext x
-    show ((a.notes x).take (n x)).length = ((b.notes x).take (n x)).length
-    rw [List.length_take, List.length_take, (hperm x).length_eq]
-  have htotals : (a.mostValuable n).candidate.totals = (b.mostValuable n).candidate.totals := by
-    funext x
-    exact MostValuableFirst.valueSum_take_eq_of_perm (hperm x) (a.mostValuableFirst x)
-      (b.mostValuableFirst x) (n x)
+    show InputClass.ofPools (NoteCounts.ofNotes (a.mostValuable n).notes) 0 =
+      InputClass.ofPools (NoteCounts.ofNotes (b.mostValuable n).notes) 0
+    exact congrArg (fun f : NoteCounts => InputClass.ofPools f 0) (funext fun x => by
+      show ((a.notes x).take (n x)).length = ((b.notes x).take (n x)).length
+      rw [List.length_take, List.length_take, (hperm x).length_eq])
+  have htotals : (a.mostValuable n).candidate.totals = (b.mostValuable n).candidate.totals :=
+    congrArg (fun f => InputClass.ofPools f 0) (funext fun x =>
+      MostValuableFirst.valueSum_take_eq_of_perm (hperm x) (a.mostValuableFirst x)
+        (b.mostValuableFirst x) (n x))
   show Candidate.mk _ _ = Candidate.mk _ _
   rw [Candidate.mk.injEq]
   exact ⟨hcounts, htotals⟩
@@ -234,7 +237,7 @@ theorem sufficient_and_withinLimits_of_exists {a : MostValuableArrangement e} {c
     {m : ChangeMode} {n : NoteCounts} {limits : Limits} {lctx : LayoutContext}
     (hrange : e.totalValue ≤ MAX_MONEY) (hlb : LowerBoundMode ctx (a.mostValuable n).candidate m)
     (hex : ∃ s : Selection e, NoteCounts.ofNotes s.notes = n ∧ Sufficient ctx s.candidate m ∧
-      limits.WithinLimits lctx (lctx.layout ctx m n)) :
+      limits.WithinLimits lctx (lctx.layout ctx m (InputClass.ofPools n 0))) :
     Sufficient ctx (a.mostValuable n).candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m (a.mostValuable n).candidate.counts) := by
   obtain ⟨s, hcounts, hsuff, hwithin⟩ := hex
@@ -244,7 +247,7 @@ theorem sufficient_and_withinLimits_of_exists {a : MostValuableArrangement e} {c
   have hlb' : LowerBoundMode ctx s.candidate m :=
     (lowerBoundMode_iff_of_counts_eq hmv ctx m).mp hlb
   obtain ⟨hsuff', hiff⟩ := dominance hrange hlb' hsuff a limits lctx
-  have hsc : s.candidate.counts = n := by
+  have hsc : s.candidate.counts = InputClass.ofPools n 0 := by
     rw [← hcounts]
     rfl
   rw [hcounts] at hsuff' hiff
@@ -277,7 +280,8 @@ theorem exists_sufficient_iff {a : MostValuableArrangement e} {ctx : RuleContext
     rw [hcounts] at h
     exact h
   · intro hsuff
-    exact ⟨a.mostValuable n, a.counts_mostValuable_candidate hn, hsuff⟩
+    exact ⟨a.mostValuable n, funext fun x => (a.counts_mostValuable n x).trans
+      (Nat.min_eq_left (hn x)), hsuff⟩
 
 /-! ## The all-notes candidate -/
 
@@ -355,7 +359,8 @@ theorem exists_selection_counts_iff (e : EligibleNotes floor) (n : NoteCounts) :
     rw [← hs]
     exact s.counts_le x
   · intro hn
-    exact ⟨e.byValue.mostValuable n, e.byValue.counts_mostValuable_candidate hn⟩
+    exact ⟨e.byValue.mostValuable n, funext fun x => (e.byValue.counts_mostValuable n x).trans
+      (Nat.min_eq_left (hn x))⟩
 
 end EligibleNotes
 

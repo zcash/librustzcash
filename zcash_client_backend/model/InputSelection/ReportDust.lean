@@ -56,7 +56,7 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hreq : sc.RequiredBundl
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) {m : ChangeMode} (hone : m.IsOneOutput)
     (hlim : sc.PassesLimitTest a s.candidate m) (hv3 : RuleV3 (sc.attemptContext a) s.candidate m)
-    (hmax : sumPools s.candidate.totals ≤ MAX_MONEY)
+    (hmax : sumClasses s.candidate.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 (sc.attemptContext a) s.candidate m)
     (hv2 : (sc.attemptContext a).RuleV2Holds s.candidate m)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m) :
@@ -125,7 +125,7 @@ structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   /-- Rule V3 holds for `c` in `m`. -/
   ruleV3 : RuleV3 (sc.attemptContext rec.attempt) rec.record.candidate rec.record.changeMode
   /-- The input totals of `c` sum to at most `MAX_MONEY`. -/
-  inRange : sumPools rec.record.candidate.totals ≤ MAX_MONEY
+  inRange : sumClasses rec.record.candidate.totals ≤ MAX_MONEY
   /-- Rule V0 holds for `c` in `m`. -/
   ruleV0 : RuleV0 (sc.attemptContext rec.attempt) rec.record.candidate rec.record.changeMode
   /-- Rule V2 at the surplus holds for `c` in `m`. -/
@@ -161,7 +161,7 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
   subst hsnotes
   have hnote : ∀ y, rec.attempt.sources y = true → s.notes y ≠ [] := by
     intro y hy hnil
-    have hpos : 0 < (Candidate.ofNotes s.notes).counts y := by
+    have hpos : 0 < (Candidate.ofNotes s.notes).counts (.notes y) := by
       rw [← Candidate.sources_eq_true_iff, hsrc]
       exact hy
     rw [Candidate.ofNotes_counts, hnil] at hpos

@@ -111,25 +111,29 @@ def ironwoodSplit : ChangeMode :=
 
 /-! ## Spend counts and candidates -/
 
-/-- The spend counts `s` in Sapling, `o` in Orchard and `i` in Ironwood. -/
-def countsOf (s o i : Nat) : SpendCounts
+/-- The note counts `s` in Sapling, `o` in Orchard and `i` in Ironwood. -/
+def noteCountsOf (s o i : Nat) : NoteCounts
   | .sapling => s
   | .orchard => o
   | .ironwood => i
+
+/-- The spend counts `s` in the notes of Sapling, `o` in the notes of Orchard and `i` in the notes
+of Ironwood, and 0 in every other input class. -/
+def countsOf (s o i : Nat) : SpendCounts := InputClass.ofPools (noteCountsOf s o i) 0
 
 /-- The spend counts with `n` spends in Ironwood and none elsewhere. -/
 def ironwoodCounts (n : Nat) : SpendCounts := countsOf 0 0 n
 
 /-- A candidate with one note worth `v` in the value pool `x`. -/
 def oneNote (x : Pool) (v : Nat) : Candidate :=
-  { counts := fun p => if p = x then 1 else 0
-    totals := fun p => if p = x then v else 0 }
+  { counts := InputClass.ofPools (fun p => if p = x then 1 else 0) 0
+    totals := InputClass.ofPools (fun p => if p = x then v else 0) 0 }
 
 /-- A candidate with one note worth `v` in the value pool `x` and one note worth `w` in
 the value pool `y`. The value pools `x` and `y` are different in every use. -/
 def twoNotes (x : Pool) (v : Nat) (y : Pool) (w : Nat) : Candidate :=
-  { counts := fun p => if p = x ∨ p = y then 1 else 0
-    totals := fun p => if p = x then v else if p = y then w else 0 }
+  { counts := InputClass.ofPools (fun p => if p = x ∨ p = y then 1 else 0) 0
+    totals := InputClass.ofPools (fun p => if p = x then v else if p = y then w else 0) 0 }
 
 /-- A candidate with `n` Ironwood notes worth `total` in all. -/
 def ironwoodCandidate (n total : Nat) : Candidate :=
@@ -323,8 +327,8 @@ def zat (n : Nat) (h : n ≤ MAX_MONEY := by decide) : Zatoshis := ⟨n, h⟩
 
 /-- The inputs of a candidate with one note worth `v` in the value pool `x`. -/
 def oneNoteInputs (x : Pool) (v : Zatoshis) : BalanceInputs :=
-  { counts := fun p => if p = x then 1 else 0
-    totals := fun p => if p = x then v else zat 0 }
+  { counts := InputClass.ofPools (fun p => if p = x then 1 else 0) 0
+    totals := InputClass.ofPools (fun p => if p = x then v else zat 0) (zat 0) }
 
 /-! ## Notes -/
 

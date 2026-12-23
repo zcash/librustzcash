@@ -62,7 +62,7 @@ In a fixed change mode, each number with a limit does not fall when a spend coun
 For fixed spend counts and a fixed value pool of the change, each number with a limit
 does not fall when the number of change outputs grows. For the size estimate, both facts
 hold under `LayoutContext.EstimateMonotone`. So, in a fixed change mode, if spend counts break a
-limit, then all spend counts at least as large in each value pool break that limit too. If the
+limit, then all spend counts at least as large in each input class break that limit too. If the
 layout in a change mode is within the limits, then the layout in the change mode with one change
 output and the same change target is within the limits (`Limits.withinLimits_of_target_eq`).
 -/
@@ -128,18 +128,18 @@ structure ValidEstimate (lctx : LayoutContext) : Prop where
   spendSize_pos : ∀ x, 0 < lctx.spendSize x
 
 /-- The size estimate of the layout `lctx.layout ctx m counts` is at least
-`counts x * lctx.spendSize x`, when the estimate has at least `lctx.spendSize x` bytes for
+`counts (.notes x) * lctx.spendSize x`, when the estimate has at least `lctx.spendSize x` bytes for
 each spend from `x`. -/
 theorem counts_mul_le_sizeEstimate {lctx : LayoutContext} (hcover : lctx.EstimateCoversSpends)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
-    counts x * lctx.spendSize x ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
-  hcover ctx.closures counts (ctx.payouts.outputCountIn m.destination) x
+    counts (.notes x) * lctx.spendSize x ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
+  hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination) x
 
 /-! ### The size estimate does not fall when the counts grow -/
 
 /-- The size estimate does not fall when the spend counts or the number of change outputs
 grow. Let the size estimate satisfy `EstimateMonotone`, let `counts x ≤ counts' x` for
-every value pool `x`, and let `a.count ≤ b.count`. Then the size estimate of the layout
+every input class `x`, and let `a.count ≤ b.count`. Then the size estimate of the layout
 with the change outputs `a` in `y` and the spend counts `counts` is at most that with the
 change outputs `b` in `y` and the spend counts `counts'`. -/
 theorem sizeEstimate_layout_le {lctx : LayoutContext} {counts counts' : SpendCounts}
@@ -151,8 +151,8 @@ theorem sizeEstimate_layout_le {lctx : LayoutContext} {counts counts' : SpendCou
   hmono _ _ (layout_numbersLe hcounts hab lctx ctx y)
 
 /-- In a fixed change mode, the size estimate does not fall when the spend counts grow. Let
-the size estimate satisfy `EstimateMonotone`. If `counts x ≤ counts' x` for every value
-pool `x`, then the size estimate of the layout with `counts` is at most that with
+the size estimate satisfy `EstimateMonotone`. If `counts x ≤ counts' x` for every input
+class `x`, then the size estimate of the layout with `counts` is at most that with
 `counts'`. -/
 theorem sizeEstimate_layout_le_of_counts_le {lctx : LayoutContext}
     {counts counts' : SpendCounts} (hmono : lctx.EstimateMonotone)
@@ -370,7 +370,7 @@ theorem respects_of_numbersLe {limits : Limits} {lctx : LayoutContext}
   respects_of_shieldedNumbersLe hle.shieldedNumbersLe hsize h
 
 /-- In a fixed change mode `m`, if the spend counts `counts` break the limit `k`, then all
-spend counts `counts'` with `counts x ≤ counts' x` in every value pool `x` break `k` too.
+spend counts `counts'` with `counts x ≤ counts' x` in every input class `x` break `k` too.
 The hypothesis is that the size estimate satisfies `EstimateMonotone`. -/
 theorem not_respects_of_counts_le {limits : Limits} {lctx : LayoutContext}
     {ctx : RuleContext} {m : ChangeMode} {counts counts' : SpendCounts} {k : Limit}
@@ -384,7 +384,7 @@ theorem not_respects_of_counts_le {limits : Limits} {lctx : LayoutContext}
 
 /-- For a limit `k` other than the size bound, the statement of `not_respects_of_counts_le`
 holds for every size estimate. In a fixed change mode `m`, if the spend counts `counts`
-break `k`, then all spend counts `counts'` with `counts x ≤ counts' x` in every value pool
+break `k`, then all spend counts `counts'` with `counts x ≤ counts' x` in every input class
 `x` break `k` too. -/
 theorem not_respects_of_counts_le_of_ne_size {limits : Limits} {lctx : LayoutContext}
     {ctx : RuleContext} {m : ChangeMode} {counts counts' : SpendCounts} {k : Limit}
@@ -396,7 +396,7 @@ theorem not_respects_of_counts_le_of_ne_size {limits : Limits} {lctx : LayoutCon
 
 /-- Let the size estimate satisfy `EstimateMonotone`. In a fixed change mode `m`, if the
 layout with the spend counts `counts` is not within the limits, then the layout with all
-spend counts `counts'` with `counts x ≤ counts' x` in every value pool `x` is not within
+spend counts `counts'` with `counts x ≤ counts' x` in every input class `x` is not within
 the limits. -/
 theorem not_withinLimits_of_counts_le {limits : Limits} {lctx : LayoutContext}
     {ctx : RuleContext} {m : ChangeMode} {counts counts' : SpendCounts}
@@ -462,17 +462,17 @@ is at most `limits.bundleCap lctx ctx.closures x`. -/
 theorem counts_le_bundleCap {limits : Limits} {lctx : LayoutContext} {ctx : RuleContext}
     {m : ChangeMode} {counts : SpendCounts} {x : Pool}
     (h : ((lctx.layout ctx m counts).shielded x).zip218Count ≤ limits.bundleLimit x) :
-    counts x ≤ limits.bundleCap lctx ctx.closures x := by
+    counts (.notes x) ≤ limits.bundleCap lctx ctx.closures x := by
   rw [LayoutContext.layout_apply] at h
   unfold bundleCap
   by_cases hpads : (lctx.style x).padsOutputs (ctx.closures x) = true
   · rw [ite_eq_left hpads]
     have hle := BundleLayout.spends_le_zip218Count_sub_ofCounts hpads (lctx.padding x)
-      (counts x) (ctx.payouts.outputCountIn m.destination x)
+      (counts (.notes x)) (ctx.payouts.outputCountIn m.destination x)
     omega
   · rw [ite_eq_right hpads]
     have hle := BundleLayout.spends_le_zip218Count_ofCounts (lctx.style x) (ctx.closures x)
-      (lctx.padding x) (counts x) (ctx.payouts.outputCountIn m.destination x)
+      (lctx.padding x) (counts (.notes x)) (ctx.payouts.outputCountIn m.destination x)
     omega
 
 /-- If the size estimate respects the size bound, then the spend count of the value pool
@@ -483,7 +483,7 @@ theorem counts_le_sizeCap {limits : Limits} {lctx : LayoutContext} {ctx : RuleCo
     {m : ChangeMode} {counts : SpendCounts} {x : Pool} (hcover : lctx.EstimateCoversSpends)
     (hpos : 0 < lctx.spendSize x)
     (h : lctx.sizeEstimate (lctx.layout ctx m counts) ≤ limits.sizeBound) :
-    counts x ≤ limits.sizeCap lctx x := by
+    counts (.notes x) ≤ limits.sizeCap lctx x := by
   have hmul := LayoutContext.counts_mul_le_sizeEstimate hcover ctx m counts x
   unfold sizeCap
   rw [Nat.le_div_iff_mul_le hpos]
@@ -496,7 +496,7 @@ the limits, then the spend count of `x` is at most the cap of `x`. -/
 theorem counts_le_cap {limits : Limits} {lctx : LayoutContext} {ctx : RuleContext}
     {m : ChangeMode} {counts : SpendCounts} {x : Pool} (hcover : lctx.EstimateCoversSpends)
     (hpos : 0 < lctx.spendSize x) (h : limits.WithinLimits lctx (lctx.layout ctx m counts)) :
-    counts x ≤ limits.cap lctx ctx.closures x := by
+    counts (.notes x) ≤ limits.cap lctx ctx.closures x := by
   have hb := counts_le_bundleCap (h (.bundle x))
   have hs := counts_le_sizeCap hcover hpos (h .size)
   unfold cap
@@ -505,12 +505,12 @@ theorem counts_le_cap {limits : Limits} {lctx : LayoutContext} {ctx : RuleContex
 /-- A value pool whose cap is 0 is not a source value pool. Let the size estimate have at
 least `lctx.spendSize x` bytes for each spend from each value pool `x`, and let
 `lctx.spendSize x` be positive. If the cap of `x` is 0 and the layout with the spend
-counts `counts` is within the limits, then `counts x = 0`. -/
+counts `counts` is within the limits, then `counts (.notes x) = 0`. -/
 theorem counts_eq_zero_of_cap_eq_zero {limits : Limits} {lctx : LayoutContext}
     {ctx : RuleContext} {m : ChangeMode} {counts : SpendCounts} {x : Pool}
     (hcover : lctx.EstimateCoversSpends) (hpos : 0 < lctx.spendSize x)
     (hcap : limits.cap lctx ctx.closures x = 0)
-    (h : limits.WithinLimits lctx (lctx.layout ctx m counts)) : counts x = 0 := by
+    (h : limits.WithinLimits lctx (lctx.layout ctx m counts)) : counts (.notes x) = 0 := by
   have hle := counts_le_cap hcover hpos h
   omega
 

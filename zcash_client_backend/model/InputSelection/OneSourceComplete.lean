@@ -62,9 +62,10 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
-    1 ≤ s.candidate.counts x ∧ s.candidate.counts x ≤ sc.valueBound lists a x ∧
+    1 ≤ s.candidate.counts (.notes x) ∧ s.candidate.counts (.notes x) ≤ sc.valueBound lists a x ∧
       sc.candidateOutcome a
-        (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x (s.candidate.counts x)) ≠
+        (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x
+              (s.candidate.counts (.notes x))) ≠
           .noChangeMode := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
   have hsrcE : (v.attemptEligible sc.params.floor a.sources a.locks).attemptSources =
@@ -79,25 +80,30 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
   have hlb : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp (lowerBoundModeFor_of_mem_of_single hg hsrc hm)
   have hcounts := s.counts_eq_update_of_single hsrcE
-  have hk1 : 1 ≤ s.candidate.counts x := by
+  have hk1 : 1 ≤ s.candidate.counts (.notes x) := by
     rw [Selection.candidate, Candidate.ofNotes_counts]
     exact List.length_pos_iff.mpr hnote
   have hlen := length_eligibleByValue_of_mem_attempts hagree ha hx
-  have hcap : s.candidate.counts x ≤ sc.cap x :=
+  have hcap : s.candidate.counts (.notes x) ≤ sc.cap x :=
     Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin
   have hcount := s.counts_le x
-  have hkB : s.candidate.counts x ≤ sc.valueBound lists a x := by
+  have hkB : s.candidate.counts (.notes x) ≤ sc.valueBound lists a x := by
     apply Nat.le_of_not_lt
     intro hB
     exact not_withinLimits_of_sizeBound_lt hvalid hsrc (Nat.le_of_eq hlen.symm) hB hm hwithin
-  have hklen : s.candidate.counts x ≤ (lists.eligibleByValue sc.params a.locks x).length := by
+  have hklen : s.candidate.counts (.notes x) ≤ (lists.eligibleByValue sc.params a.locks x).length :=
+      by
     rw [hlen]
     omega
   have hmemC := (prefixIn_mem_oneSourceCandidates_of_le sc lists a x hk1).1 hkB
   have hnotes := prefixIn_eligibleByValue_eq_mostValuable hagree ha hsrc hklen
-  rw [← hcounts] at hnotes
+  have hnc : NoteCounts.ofNotes s.notes =
+      Pool.update (fun _ => 0) x (s.candidate.counts (.notes x)) :=
+    funext fun y => congrFun hcounts (.notes y)
+  rw [← hnc] at hnotes
   have hcand : Candidate.ofNotes
-      (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x (s.candidate.counts x)) =
+      (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x
+            (s.candidate.counts (.notes x))) =
       ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
         (NoteCounts.ofNotes s.notes)).candidate := by
     rw [hnotes]
@@ -253,7 +259,7 @@ theorem exists_allNotes_mem_valueSequence_iff (hagree : lists.AgreesWith v sc.pa
   · intro ⟨notes, hmem, hcand⟩
     obtain ⟨k, hk1, hkB, rfl⟩ := (Note.mem_prefixesIn_iff ..).mp hmem
     have hcx : (Candidate.ofNotes
-        (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k)).counts x =
+        (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k)).counts (.notes x) =
         ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := by
       rw [hcand]
       rfl
@@ -335,14 +341,17 @@ theorem oneSourceSearch_noResult_allNotes_of_withinLimits (hagree : lists.Agrees
           (fun m' => decide (sc.PassesLimitTest a (Candidate.ofNotes notes) m')) := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
   have hlen := length_eligibleByValue_of_mem_attempts hagree ha hx
-  have hcap : (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts x ≤
+  have hcap : (v.attemptEligible sc.params.floor a.sources
+      a.locks).allNotes.candidate.counts (.notes x) ≤
       sc.cap x :=
     Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin
-  have hcount : (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts x =
+  have hcount : (v.attemptEligible sc.params.floor a.sources
+      a.locks).allNotes.candidate.counts (.notes x) =
       ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := rfl
   have hle := sc.sizeBound_le a x (lists.eligibleByValue sc.params a.locks x).length
   have hle' : sc.valueBound lists a x ≤ (lists.eligibleByValue sc.params a.locks x).length := hle
-  have hge : (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts x ≤
+  have hge : (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts
+      (.notes x) ≤
       sc.valueBound lists a x := by
     apply Nat.le_of_not_lt
     intro hB
@@ -372,7 +381,7 @@ theorem oneSourceSearch_fewest (hg : sc.Guarantees) (hagree : lists.AgreesWith v
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
-    (notes x).length ≤ s.candidate.counts x := by
+    (notes x).length ≤ s.candidate.counts (.notes x) := by
   obtain ⟨hk1, hkB, hne⟩ :=
     witness_of_sufficient hg hagree hpass ha hvalid hsrc hnote hone hsuff hwithin
   rw [oneSourceSearch, oneSourceCandidates_of_preferFewest hsel] at h
@@ -380,13 +389,14 @@ theorem oneSourceSearch_fewest (hg : sc.Guarantees) (hagree : lists.AgreesWith v
   have hBlen := sc.sizeBound_le a x (lists.eligibleByValue sc.params a.locks x).length
   have hord : (sc.valueSequence lists a x).Pairwise fun n n' => (n x).length < (n' x).length :=
     Note.prefixesIn_pairwise_length hBlen x
-  have hmemW : Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x (s.candidate.counts x) ∈
+  have hmemW : Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x
+      (s.candidate.counts (.notes x)) ∈
       sc.valueSequence lists a x :=
     (Note.mem_prefixesIn_iff ..).mpr ⟨_, hk1, hkB, rfl⟩
-  have hkB' : s.candidate.counts x ≤ sc.valueBound lists a x := hkB
+  have hkB' : s.candidate.counts (.notes x) ≤ sc.valueBound lists a x := hkB
   unfold valueBound at hkB'
   have hlenW : (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x
-      (s.candidate.counts x) x).length = s.candidate.counts x := by
+      (s.candidate.counts (.notes x)) x).length = s.candidate.counts (.notes x) := by
     rw [Note.prefixIn_self, List.length_take]
     omega
   rw [hl] at hord hmemW

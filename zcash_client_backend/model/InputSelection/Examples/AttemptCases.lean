@@ -476,9 +476,9 @@ example :
     let sc : SearchContext := { nu8Search with changeModes := fun _ _ => [ironwoodSplit] }
     let a := generalAttempt i unlockedAlone
     let c : Candidate :=
-      { counts := fun x => if x = .ironwood then 1 else 0
-        totals := fun x => if x = .ironwood then 5_000 else 0 }
-    c.CountsAgree ∧ sc.feeRule.floor < c.totals .ironwood ∧ c.sources = a.sources ∧
+      { counts := fun x => if x = (.notes .ironwood) then 1 else 0
+        totals := fun x => if x = (.notes .ironwood) then 5_000 else 0 }
+    c.CountsAgree ∧ sc.feeRule.floor < c.totals (.notes .ironwood) ∧ c.sources = a.sources ∧
       ¬ ironwoodSplit.IsOneOutput ∧ ironwoodOne.IsOneOutput ∧
       RuleV3 (sc.attemptContext a) c ironwoodOne ∧
       ironwoodOne ∉ sc.changeModes a.kind a.sources := by

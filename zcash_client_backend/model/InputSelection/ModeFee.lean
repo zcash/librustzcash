@@ -137,7 +137,7 @@ theorem modeFeeUnder?_eq_of_counts_eq {c c' : Candidate} (h : c.counts = c'.coun
 /-! ## The mode fee does not fall when the counts grow -/
 
 /-- The mode fee does not fall when a spend count grows, in a fixed change mode. If
-`counts x ≤ counts' x` for every value pool `x`, then the mode fee for `counts` is at most
+`counts x ≤ counts' x` for every input class `x`, then the mode fee for `counts` is at most
 the mode fee for `counts'`. -/
 theorem modeFeeUnder_le_of_counts_le {counts counts' : SpendCounts}
     (hcounts : ∀ x, counts x ≤ counts' x) (lctx : LayoutContext) (rule : FeeRule)
@@ -169,7 +169,7 @@ theorem modeFeeUnder_le_of_target_eq {m m' : ChangeMode} (hone : m.IsOneOutput)
     (layout_numbersLe_of_target_eq hone htarget lctx ctx counts))
 
 /-- The checked mode fee for larger spend counts holds an amount only if the checked mode
-fee for smaller spend counts holds one. Let `counts x ≤ counts' x` for every value pool
+fee for smaller spend counts holds one. Let `counts x ≤ counts' x` for every input class
 `x`. If the checked mode fee for `counts'` holds an amount, then the checked mode fee for
 `counts` holds an amount. -/
 theorem modeFeeUnder?_isSome_of_counts_le {lctx : LayoutContext} {rule : FeeRule}
@@ -185,22 +185,23 @@ theorem modeFeeUnder?_isSome_of_counts_le {lctx : LayoutContext} {rule : FeeRule
 /-- One more spend in a non-empty bundle costs at most the floor. With one more spend in
 the value pool `x`, whose bundle is not empty, the mode fee is at most the mode fee before
 plus the floor. The bundle of `x` is not empty when
-`0 < counts x + ctx.payouts.outputCountIn m.destination x`. -/
+`0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x`. -/
 theorem modeFeeUnder_addOne_le {ctx : RuleContext} {m : ChangeMode} {counts : SpendCounts}
-    {x : Pool} (hne : 0 < counts x + ctx.payouts.outputCountIn m.destination x)
+    {x : Pool} (hne : 0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x)
     (lctx : LayoutContext) (rule : FeeRule) :
-    lctx.modeFeeUnder rule ctx m (counts.addOne x) ≤
+    lctx.modeFeeUnder rule ctx m (counts.addOne (.notes x)) ≤
       lctx.modeFeeUnder rule ctx m counts + rule.floor := by
   have h := rule.fee_le_add_floor (totalLogicalActions_layout_addOne_le hne lctx)
   rw [Nat.one_mul] at h
   exact h
 
 /-- One more spend costs at most the floor. With one more spend in a value pool `x` that
-is already a source (`0 < counts x`), the mode fee is at most the mode fee before plus the
+is already a source (`0 < counts (.notes x)`), the mode fee is at most the mode fee before plus the
 floor, in every change mode. -/
-theorem modeFeeUnder_addOne_le_of_pos {counts : SpendCounts} {x : Pool} (hpos : 0 < counts x)
+theorem modeFeeUnder_addOne_le_of_pos {counts : SpendCounts} {x : Pool}
+    (hpos : 0 < counts (.notes x))
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
-    lctx.modeFeeUnder rule ctx m (counts.addOne x) ≤
+    lctx.modeFeeUnder rule ctx m (counts.addOne (.notes x)) ≤
       lctx.modeFeeUnder rule ctx m counts + rule.floor :=
   modeFeeUnder_addOne_le (by omega) lctx rule
 
@@ -209,7 +210,7 @@ mode fee is at most the mode fee before plus `max 1 (lctx.firstSpendActions ctx 
 floor. The bound holds for every padding. -/
 theorem modeFeeUnder_addOne_le_firstSpend (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
-    lctx.modeFeeUnder rule ctx m (counts.addOne x) ≤
+    lctx.modeFeeUnder rule ctx m (counts.addOne (.notes x)) ≤
       lctx.modeFeeUnder rule ctx m counts + max 1 (lctx.firstSpendActions ctx x) * rule.floor :=
   rule.fee_le_add_floor (totalLogicalActions_layout_addOne_le_firstSpend lctx ctx m counts x)
 
@@ -219,29 +220,30 @@ first spend of the bundle of `x` adds at most `defaultPaddingMinimum` logical ac
 theorem modeFeeUnder_addOne_le_padding {lctx : LayoutContext} {ctx : RuleContext} {x : Pool}
     (hfirst : lctx.firstSpendActions ctx x ≤ defaultPaddingMinimum)
     (rule : FeeRule) (m : ChangeMode) (counts : SpendCounts) :
-    lctx.modeFeeUnder rule ctx m (counts.addOne x) ≤
+    lctx.modeFeeUnder rule ctx m (counts.addOne (.notes x)) ≤
       lctx.modeFeeUnder rule ctx m counts + defaultPaddingMinimum * rule.floor :=
   rule.fee_le_add_floor (totalLogicalActions_layout_addOne_le_padding hfirst m counts)
 
 /-- The checked mode fee and one more spend. Let the value pool `x` be a source
-(`0 < counts x`). If the checked mode fee for `counts.addOne x` is `none`, then the mode
-fee for `counts` plus the floor exceeds `MAX_MONEY`. -/
+(`0 < counts (.notes x)`). If the checked mode fee for `counts.addOne (.notes x)` is `none`, then
+the mode fee for `counts` plus the floor exceeds `MAX_MONEY`. -/
 theorem modeFeeUnder?_addOne_eq_none {lctx : LayoutContext} {rule : FeeRule}
     {ctx : RuleContext} {m : ChangeMode} {counts : SpendCounts} {x : Pool}
-    (hpos : 0 < counts x) (hnone : lctx.modeFeeUnder? rule ctx m (counts.addOne x) = none) :
+    (hpos : 0 < counts (.notes x))
+    (hnone : lctx.modeFeeUnder? rule ctx m (counts.addOne (.notes x)) = none) :
     MAX_MONEY < lctx.modeFeeUnder rule ctx m counts + rule.floor := by
   rw [modeFeeUnder?_eq_none_iff] at hnone
   have h := modeFeeUnder_addOne_le_of_pos hpos lctx rule ctx m
   omega
 
 /-- The checked mode fee for one more spend, without rule V0. Let the value pool `x` be a
-source (`0 < counts x`). If the mode fee for `counts` plus the floor is at most
-`MAX_MONEY`, then the checked mode fee for `counts.addOne x` holds an amount. -/
+source (`0 < counts (.notes x)`). If the mode fee for `counts` plus the floor is at most
+`MAX_MONEY`, then the checked mode fee for `counts.addOne (.notes x)` holds an amount. -/
 theorem modeFeeUnder?_addOne_isSome {lctx : LayoutContext} {rule : FeeRule}
     {ctx : RuleContext} {m : ChangeMode} {counts : SpendCounts} {x : Pool}
-    (hpos : 0 < counts x)
+    (hpos : 0 < counts (.notes x))
     (hle : lctx.modeFeeUnder rule ctx m counts + rule.floor ≤ MAX_MONEY) :
-    (lctx.modeFeeUnder? rule ctx m (counts.addOne x)).isSome := by
+    (lctx.modeFeeUnder? rule ctx m (counts.addOne (.notes x))).isSome := by
   rw [modeFeeUnder?_isSome_iff]
   exact Nat.le_trans (modeFeeUnder_addOne_le_of_pos hpos lctx rule ctx m) hle
 
@@ -280,9 +282,9 @@ theorem modeFeeUnder_zip317_of_graceActions_le {marginalFee graceActions : Nat}
 
 /-- The mode fee under the ZIP 317 rule with a positive marginal fee stays the same exactly when the
 total logical actions stay the same or stay within the grace actions. Let `0 < marginalFee`, and let
-`counts x ≤ counts' x` for every value pool `x`. Then the mode fee for `counts'` equals the mode fee
-for `counts` exactly when the total logical actions of the layout with `counts'` equal those with
-`counts`, or are at most `graceActions`. -/
+`counts x ≤ counts' x` for every input class `x`. Then the mode fee for `counts'` equals the mode
+fee for `counts` exactly when the total logical actions of the layout with `counts'` equal those
+with `counts`, or are at most `graceActions`. -/
 theorem modeFeeUnder_zip317_eq_iff {marginalFee : Nat} (hpos : 0 < marginalFee)
     (graceActions : Nat) {counts counts' : SpendCounts} (hcounts : ∀ x, counts x ≤ counts' x)
     (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :

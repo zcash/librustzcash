@@ -37,7 +37,7 @@ the attempt as the last value pool of the family. -/
 theorem sumPools_memberNotes_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {x : Pool} (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder) (k : Nat) :
-    sumPools (Candidate.ofNotes
+    sumClasses (Candidate.ofNotes
       (lists.memberNotes sc.params a.sources a.locks n x o k)).totals ≤ MAX_MONEY := by
   cases o with
   | byAge => exact sumPools_ageMember_le_of_mem_attempts hagree hpass ha hx k
@@ -253,7 +253,7 @@ theorem FeeErrorCall.exists_candidate (hagree : lists.AgreesWith v sc.params)
     ∃ (notes : Pool → List Note) (m : ChangeMode),
       (∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks), s.notes = notes) ∧
       m ∈ sc.changeModes a.kind a.sources ∧
-      sumPools (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
+      sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
       MAX_MONEY < sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes).counts := by
   cases h with

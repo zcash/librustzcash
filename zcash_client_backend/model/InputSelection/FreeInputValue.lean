@@ -41,12 +41,12 @@ the hypotheses of `Candidate.change_eq_of_addsNote`, among them the same fee pai
 after the note, let the change of the change destination `dest`
 go to `p`. Then the value of the outputs in `p` less the input total of `p` is the same for `c'` and
 the change `change'` as for `c` and the change `change`. -/
-theorem netValue_addsNote_of_changePool_eq (hadd : c.AddsNote c' p d)
-    (hbal : sumPools c.totals = po.total + fee + change)
-    (hbal' : sumPools c'.totals = po.total + fee + change') {dest : ChangeDestination}
+theorem netValue_addsNote_of_changePool_eq (hadd : c.AddsNote c' (.notes p) d)
+    (hbal : sumClasses c.totals = po.total + fee + change)
+    (hbal' : sumClasses c'.totals = po.total + fee + change') {dest : ChangeDestination}
     (hdest : changePool dest = some p) :
-    (po.outputValueIn dest change' p : Int) - c'.totals p =
-      (po.outputValueIn dest change p : Int) - c.totals p := by
+    (po.outputValueIn dest change' p : Int) - c'.totals (.notes p) =
+      (po.outputValueIn dest change p : Int) - c.totals (.notes p) := by
   have hch := change_eq_of_addsNote hadd hbal hbal'
   have hout := po.outputValueIn_add_change dest change d p
   rw [ite_eq_left hdest] at hout
@@ -58,12 +58,12 @@ Under the hypotheses of `Candidate.change_eq_of_addsNote`, among them the same f
 and after the note, let the change of the change destination `dest` not
 go to `p`. Then the value of the outputs in `p` less the input total of `p` for `c'` and the
 change `change'` is the value for `c` and the change `change`, less `d`. -/
-theorem netValue_addsNote_of_changePool_ne (hadd : c.AddsNote c' p d)
-    (hbal : sumPools c.totals = po.total + fee + change)
-    (hbal' : sumPools c'.totals = po.total + fee + change') {dest : ChangeDestination}
+theorem netValue_addsNote_of_changePool_ne (hadd : c.AddsNote c' (.notes p) d)
+    (hbal : sumClasses c.totals = po.total + fee + change)
+    (hbal' : sumClasses c'.totals = po.total + fee + change') {dest : ChangeDestination}
     (hdest : changePool dest ≠ some p) :
-    (po.outputValueIn dest change' p : Int) - c'.totals p =
-      (po.outputValueIn dest change p : Int) - c.totals p - d := by
+    (po.outputValueIn dest change' p : Int) - c'.totals (.notes p) =
+      (po.outputValueIn dest change p : Int) - c.totals (.notes p) - d := by
   have hch := change_eq_of_addsNote hadd hbal hbal'
   have hout := po.outputValueIn_add_change dest change d p
   rw [ite_eq_right hdest] at hout
@@ -75,16 +75,16 @@ among them the same fee paid `fee` before and after the note, for every value po
 `p`, the value of the outputs in `y` less the input total of `y` for `c'` and the change `change'`
 is the value for `c` and the change `change`, plus `d` when the change of the change destination
 `dest` goes to `y`. -/
-theorem netValue_addsNote_of_ne (hadd : c.AddsNote c' p d)
-    (hbal : sumPools c.totals = po.total + fee + change)
-    (hbal' : sumPools c'.totals = po.total + fee + change') (dest : ChangeDestination) {y : Pool}
+theorem netValue_addsNote_of_ne (hadd : c.AddsNote c' (.notes p) d)
+    (hbal : sumClasses c.totals = po.total + fee + change)
+    (hbal' : sumClasses c'.totals = po.total + fee + change') (dest : ChangeDestination) {y : Pool}
     (hy : y ≠ p) :
-    (po.outputValueIn dest change' y : Int) - c'.totals y =
-      (po.outputValueIn dest change y : Int) - c.totals y +
+    (po.outputValueIn dest change' y : Int) - c'.totals (.notes y) =
+      (po.outputValueIn dest change y : Int) - c.totals (.notes y) +
         (if changePool dest = some y then (d : Int) else 0) := by
   have hch := change_eq_of_addsNote hadd hbal hbal'
   have hout := po.outputValueIn_add_change dest change d y
-  rw [hch, hout, hadd.total_of_ne y hy]
+  rw [hch, hout, hadd.total_of_ne (.notes y) (InputClass.notes_ne_notes hy)]
   split <;> omega
 
 end Candidate
@@ -177,9 +177,9 @@ the change is higher by `D - D_x + S`. The net value of the value pool of the ch
 only when all free inputs are in that value pool and `S` is 0. -/
 theorem netValue (hs : sc.FreeInputsSound v lists splits? a notes m b P) (x : Pool) :
     (sc.payouts.outputValueIn m.destination (P.balance.changeValues.map Zatoshis.val).sum x :
-        Int) - (Candidate.ofNotes P.notes).totals x =
+        Int) - (Candidate.ofNotes P.notes).totals (.notes x) =
       (sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x : Int) -
-          (Candidate.ofNotes notes).totals x -
+          (Candidate.ofNotes notes).totals (.notes x) -
         (Note.valueSum ((P.notes x).drop (notes x).length) : Int) +
         (if changePool m.destination = some x then ((P.freeValue notes + P.feeSaved b : Nat) : Int)
           else 0) := by

@@ -28,7 +28,8 @@ namespace InputSelection.Examples.NoteCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fee5000Context nu8Context orchardChangeContext ironwoodOne orchardOne nu8Layout countsOf note)
+  (fee5000Context nu8Context orchardChangeContext ironwoodOne orchardOne nu8Layout countsOf
+    noteCountsOf note)
 
 /-! ## Eligible notes in two value pools -/
 
@@ -63,8 +64,12 @@ the result differs from the lists of `twoPoolByValue`. -/
 
 /-! ## Three selections with the same spend counts -/
 
-/-- The spend counts of the three selections: one spend in Sapling and two in Ironwood. -/
-def threeCounts : SpendCounts := countsOf 1 0 2
+/-- The note counts of the three selections: one note in Sapling and two in Ironwood. -/
+def threeNoteCounts : NoteCounts := noteCountsOf 1 0 2
+
+/-- The spend counts of the three selections: one spend in the notes of Sapling and two in the
+notes of Ironwood. -/
+def threeCounts : SpendCounts := InputClass.ofPools threeNoteCounts 0
 
 /-- The oldest notes for `threeCounts`: the note 8,000 at the position 0 in Sapling, and the
 notes 10,000 and 30,000 at the positions 0 and 1 in Ironwood. -/
@@ -95,13 +100,13 @@ positions 1 and 3. -/
 example :
     (∀ x, oldestSelection.candidate.counts x = threeCounts x) ∧
       (∀ x, betweenSelection.candidate.counts x = threeCounts x) ∧
-      (∀ x, (twoPoolByValue.mostValuable threeCounts).candidate.counts x = threeCounts x) ∧
+      (∀ x, (twoPoolByValue.mostValuable threeNoteCounts).candidate.counts x = threeCounts x) ∧
       (∀ x, oldestSelection.candidate.totals x = countsOf 8_000 0 40_000 x) ∧
       (∀ x, betweenSelection.candidate.totals x = countsOf 25_000 0 50_000 x) ∧
-      (∀ x, (twoPoolByValue.mostValuable threeCounts).candidate.totals x =
+      (∀ x, (twoPoolByValue.mostValuable threeNoteCounts).candidate.totals x =
         countsOf 25_000 0 60_000 x) ∧
-      (twoPoolByValue.mostValuable threeCounts).notes .sapling = [note 25_000 1] ∧
-      (twoPoolByValue.mostValuable threeCounts).notes .ironwood =
+      (twoPoolByValue.mostValuable threeNoteCounts).notes .sapling = [note 25_000 1] ∧
+      (twoPoolByValue.mostValuable threeNoteCounts).notes .ironwood =
         [note 30_000 1, note 30_000 3] := by
   decide
 
@@ -111,9 +116,9 @@ source value pool of the attempt and has the spend count 0. -/
 example :
     twoPoolNotes.totalValue = 148_000 ∧
       oldestSelection.candidate.CountsAgree ∧ betweenSelection.candidate.CountsAgree ∧
-      sumPools oldestSelection.candidate.totals ≤ twoPoolNotes.totalValue ∧
-      sumPools betweenSelection.candidate.totals ≤ twoPoolNotes.totalValue ∧
-      oldestSelection.candidate.counts .orchard = 0 := by
+      sumClasses oldestSelection.candidate.totals ≤ twoPoolNotes.totalValue ∧
+      sumClasses betweenSelection.candidate.totals ≤ twoPoolNotes.totalValue ∧
+      oldestSelection.candidate.counts (.notes .orchard) = 0 := by
   decide
 
 /-- The selection `betweenSelection` with its Ironwood notes in the opposite order. -/
@@ -137,7 +142,7 @@ candidate of each selection with the same spend counts, by
 `MostValuableArrangement.totalsLe_mostValuable`. -/
 example :
     betweenSelection.candidate.TotalsLe
-      (twoPoolByValue.mostValuable betweenSelection.candidate.counts).candidate :=
+      (twoPoolByValue.mostValuable (NoteCounts.ofNotes betweenSelection.notes)).candidate :=
   twoPoolByValue.totalsLe_mostValuable betweenSelection
 
 /-! ## Notes of equal value -/
@@ -152,8 +157,8 @@ def otherArrangement : MostValuableArrangement twoPoolNotes :=
     perm := by decide
     mostValuableFirst := by decide }
 
-/-- The spend counts with one spend in Sapling and one in Ironwood. -/
-def oneEach : SpendCounts := countsOf 1 0 1
+/-- The note counts with one note in Sapling and one in Ironwood. -/
+def oneEach : NoteCounts := noteCountsOf 1 0 1
 
 /-- For one spend in Sapling and one in Ironwood, the two arrangements have different most
 valuable notes: the notes at the position 1 in both value pools for `twoPoolByValue`, and
@@ -168,9 +173,9 @@ example :
         (otherArrangement.mostValuable oneEach).candidate.totals x) := by
   decide
 
-/-- The same two arrangements have the same candidate of the most valuable notes for every
-spend counts, by `MostValuableArrangement.candidate_mostValuable_eq`. -/
-example (n : SpendCounts) :
+/-- The same two arrangements have the same candidate of the most valuable notes for all note
+counts, by `MostValuableArrangement.candidate_mostValuable_eq`. -/
+example (n : NoteCounts) :
     (twoPoolByValue.mostValuable n).candidate = (otherArrangement.mostValuable n).candidate :=
   twoPoolByValue.candidate_mostValuable_eq otherArrangement n
 
@@ -189,7 +194,7 @@ example :
       fee5000Context.surplus betweenSelection.candidate ironwoodOne = 15_000 ∧
       LowerBoundMode fee5000Context betweenSelection.candidate ironwoodOne ∧
       Sufficient fee5000Context betweenSelection.candidate ironwoodOne ∧
-      fee5000Context.surplus (twoPoolByValue.mostValuable threeCounts).candidate ironwoodOne =
+      fee5000Context.surplus (twoPoolByValue.mostValuable threeNoteCounts).candidate ironwoodOne =
         25_000 := by
   decide
 
@@ -197,10 +202,10 @@ example :
 sufficient, and is within the limits exactly when the candidate of `betweenSelection` is, by
 `MostValuableArrangement.dominance`, for every arrangement ordered most valuable first. -/
 example (a : MostValuableArrangement twoPoolNotes) (limits : Limits) :
-    Sufficient fee5000Context (a.mostValuable betweenSelection.candidate.counts).candidate
+    Sufficient fee5000Context (a.mostValuable (NoteCounts.ofNotes betweenSelection.notes)).candidate
         ironwoodOne ∧
       (limits.WithinLimits nu8Layout (nu8Layout.layout fee5000Context ironwoodOne
-          (a.mostValuable betweenSelection.candidate.counts).candidate.counts) ↔
+          (a.mostValuable (NoteCounts.ofNotes betweenSelection.notes)).candidate.counts) ↔
         limits.WithinLimits nu8Layout
           (nu8Layout.layout fee5000Context ironwoodOne betweenSelection.candidate.counts)) :=
   MostValuableArrangement.dominance (by decide) (by decide) (by decide) a limits nu8Layout
@@ -212,7 +217,7 @@ sufficient exactly when the candidate of the most valuable notes for them is, by
 `MostValuableArrangement.exists_sufficient_iff`. The most valuable notes are sufficient, so
 a sufficient selection with these spend counts exists. -/
 example :
-    ∃ s : Selection twoPoolNotes, s.candidate.counts = threeCounts ∧
+    ∃ s : Selection twoPoolNotes, NoteCounts.ofNotes s.notes = threeNoteCounts ∧
       Sufficient fee5000Context s.candidate ironwoodOne :=
   (MostValuableArrangement.exists_sufficient_iff (a := twoPoolByValue) (by decide) (by decide)
     (by decide)).mpr (by decide)
@@ -223,16 +228,16 @@ notes and the two Ironwood notes 30,000. The mode fee for them is 25,000, and th
 sufficient. No selection has four Sapling notes, so no selection with these spend counts
 is sufficient. -/
 example :
-    (twoPoolByValue.mostValuable (countsOf 4 0 2)).candidate.counts .sapling = 3 ∧
+    (twoPoolByValue.mostValuable (noteCountsOf 4 0 2)).candidate.counts (.notes .sapling) = 3 ∧
       fee5000Context.modeFee ironwoodOne
-        (twoPoolByValue.mostValuable (countsOf 4 0 2)).candidate.counts = 25_000 ∧
-      Sufficient fee5000Context (twoPoolByValue.mostValuable (countsOf 4 0 2)).candidate
+        (twoPoolByValue.mostValuable (noteCountsOf 4 0 2)).candidate.counts = 25_000 ∧
+      Sufficient fee5000Context (twoPoolByValue.mostValuable (noteCountsOf 4 0 2)).candidate
         ironwoodOne ∧
-      ¬ ∃ s : Selection twoPoolNotes, s.candidate.counts = countsOf 4 0 2 ∧
+      ¬ ∃ s : Selection twoPoolNotes, NoteCounts.ofNotes s.notes = noteCountsOf 4 0 2 ∧
         Sufficient fee5000Context s.candidate ironwoodOne := by
   refine ⟨by decide, by decide, by decide, ?_⟩
   intro ⟨s, hcounts, _⟩
-  have h := s.counts_le .sapling
+  have h : NoteCounts.ofNotes s.notes .sapling ≤ _ := s.counts_le .sapling
   rw [hcounts] at h
   exact absurd h (by decide)
 
@@ -253,11 +258,12 @@ The mode fee is 10,000, the surplus is 10,000, and the candidate is sufficient. 
 valuable notes with the same spend counts are the same two notes. -/
 example :
     twoPoolNotes.attemptSources .sapling = true ∧
-      ironwoodOnlySelection.candidate.counts .sapling = 0 ∧
+      ironwoodOnlySelection.candidate.counts (.notes .sapling) = 0 ∧
       ironwoodOnlySelection.candidate.sources .sapling = false ∧
       fee5000Context.surplus ironwoodOnlySelection.candidate ironwoodOne = 10_000 ∧
       Sufficient fee5000Context ironwoodOnlySelection.candidate ironwoodOne ∧
-      (twoPoolByValue.mostValuable ironwoodOnlySelection.candidate.counts).notes .ironwood =
+      (twoPoolByValue.mostValuable (NoteCounts.ofNotes
+          ironwoodOnlySelection.notes)).notes .ironwood =
         [note 30_000 1, note 30_000 3] := by
   decide
 
@@ -267,8 +273,9 @@ example :
 valuable notes for four Sapling spends are the three Sapling notes, and their candidate has
 the spend count 3 in Sapling. -/
 example :
-    (¬ ∃ s : Selection twoPoolNotes, NoteCounts.ofNotes s.notes = countsOf 4 0 0) ∧
-      (twoPoolByValue.mostValuable (countsOf 4 0 0)).candidate.counts .sapling = 3 := by
+    (¬ ∃ s : Selection twoPoolNotes, NoteCounts.ofNotes s.notes = noteCountsOf 4 0 0) ∧
+      (twoPoolByValue.mostValuable (noteCountsOf 4 0 0)).candidate.counts (.notes
+          .sapling) = 3 := by
   rw [EligibleNotes.exists_selection_counts_iff]
   decide
 
@@ -280,14 +287,15 @@ counts has the same spend counts and input totals. -/
 example :
     (∀ x, twoPoolNotes.allNotes.candidate.counts x = countsOf 3 0 4 x) ∧
       (∀ x, twoPoolNotes.allNotes.candidate.totals x = countsOf 58_000 0 90_000 x) ∧
-      (∀ x, (twoPoolByValue.mostValuable twoPoolNotes.allNotes.candidate.counts).candidate.totals
+      (∀ x, (twoPoolByValue.mostValuable (NoteCounts.ofNotes
+          twoPoolNotes.allNotes.notes)).candidate.totals
         x = twoPoolNotes.allNotes.candidate.totals x) := by
   decide
 
 /-- The same equality as candidates, for every arrangement ordered most valuable first, by
 `MostValuableArrangement.candidate_mostValuable_allNotes`. -/
 example (a : MostValuableArrangement twoPoolNotes) :
-    (a.mostValuable twoPoolNotes.allNotes.candidate.counts).candidate =
+    (a.mostValuable (NoteCounts.ofNotes twoPoolNotes.allNotes.notes)).candidate =
       twoPoolNotes.allNotes.candidate :=
   a.candidate_mostValuable_allNotes
 
@@ -336,7 +344,7 @@ example :
       ¬ LowerBoundMode orchardChangeContext crossingSelection.candidate orchardOne ∧
       Sufficient orchardChangeContext crossingSelection.candidate orchardOne ∧
       ¬ Sufficient orchardChangeContext
-        (crossingByValue.mostValuable crossingSelection.candidate.counts).candidate
+        (crossingByValue.mostValuable (NoteCounts.ofNotes crossingSelection.notes)).candidate
         orchardOne := by
   decide
 
@@ -353,7 +361,7 @@ def orchardOnlySelection : Selection crossingNotes :=
 Orchard. One change output in Orchard is a lower-bound mode for that candidate. -/
 example :
     crossingNotes.attemptSources .ironwood = true ∧
-      orchardOnlySelection.candidate.counts .ironwood = 0 ∧
+      orchardOnlySelection.candidate.counts (.notes .ironwood) = 0 ∧
       LowerBoundMode orchardChangeContext orchardOnlySelection.candidate orchardOne := by
   decide
 
@@ -364,7 +372,7 @@ example :
     ¬ ∀ (floor : Nat) (e : EligibleNotes floor) (ctx : RuleContext) (m : ChangeMode)
       (s : Selection e) (a : MostValuableArrangement e),
       e.totalValue ≤ MAX_MONEY → Sufficient ctx s.candidate m →
-        Sufficient ctx (a.mostValuable s.candidate.counts).candidate m := by
+        Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m := by
   intro h
   have hsuff := h 1_000 crossingNotes orchardChangeContext orchardOne crossingSelection
     crossingByValue (by decide) (by decide)
@@ -408,9 +416,11 @@ example :
       nu8Context.surplus dustSelection.candidate ironwoodOne = 0 ∧
       Admissible nu8Context dustSelection.candidate ironwoodOne ∧
       ¬ Sufficient nu8Context dustSelection.candidate ironwoodOne ∧
-      nu8Context.surplus (dustByValue.mostValuable dustSelection.candidate.counts).candidate
+      nu8Context.surplus (dustByValue.mostValuable (NoteCounts.ofNotes
+          dustSelection.notes)).candidate
         ironwoodOne = 2_000 ∧
-      ¬ Admissible nu8Context (dustByValue.mostValuable dustSelection.candidate.counts).candidate
+      ¬ Admissible nu8Context (dustByValue.mostValuable (NoteCounts.ofNotes
+          dustSelection.notes)).candidate
         ironwoodOne := by
   decide
 
@@ -421,7 +431,7 @@ example :
       (s : Selection e) (a : MostValuableArrangement e),
       e.totalValue ≤ MAX_MONEY → LowerBoundMode ctx s.candidate m →
         Admissible ctx s.candidate m →
-        Admissible ctx (a.mostValuable s.candidate.counts).candidate m := by
+        Admissible ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m := by
   intro h
   have hadm := h 1_000 dustNotes nu8Context ironwoodOne dustSelection dustByValue (by decide)
     (by decide) (by decide)
@@ -469,9 +479,11 @@ example :
     rangeNotes.totalValue = MAX_MONEY + 20 ∧
       LowerBoundMode nu8Context rangeSelection.candidate ironwoodOne ∧
       Sufficient nu8Context rangeSelection.candidate ironwoodOne ∧
-      sumPools (rangeByValue.mostValuable rangeSelection.candidate.counts).candidate.totals =
+      sumClasses (rangeByValue.mostValuable (NoteCounts.ofNotes
+          rangeSelection.notes)).candidate.totals =
         MAX_MONEY + 10 ∧
-      ¬ Sufficient nu8Context (rangeByValue.mostValuable rangeSelection.candidate.counts).candidate
+      ¬ Sufficient nu8Context (rangeByValue.mostValuable (NoteCounts.ofNotes
+          rangeSelection.notes)).candidate
         ironwoodOne := by
   decide
 
@@ -481,7 +493,7 @@ example :
     ¬ ∀ (floor : Nat) (e : EligibleNotes floor) (ctx : RuleContext) (m : ChangeMode)
       (s : Selection e) (a : MostValuableArrangement e),
       LowerBoundMode ctx s.candidate m → Sufficient ctx s.candidate m →
-        Sufficient ctx (a.mostValuable s.candidate.counts).candidate m := by
+        Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m := by
   intro h
   have hsuff := h 5 rangeNotes nu8Context ironwoodOne rangeSelection rangeByValue (by decide)
     (by decide)

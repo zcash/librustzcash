@@ -14,7 +14,7 @@ surplus for a given fee.
 * Rule V0: the payouts plus the mode fee are worth at most the sum of the input totals.
 
 The surplus `ctx.surplus c m` is a natural number. When rule V0 holds, the surplus
-satisfies the balance equation `sumPools c.totals = po.total + fee + r` of the module
+satisfies the balance equation `sumClasses c.totals = po.total + fee + r` of the module
 `InputSelection.Payouts`, with `po` the payouts and `fee` the mode fee. The checked
 surplus `ctx.surplus? c m` is `none` exactly when rule V0 fails.
 
@@ -67,20 +67,20 @@ theorem ruleV3_listed {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {x : 
 /-! ## Rule V0 and the surplus -/
 
 /-- Rule V0. The argument `ctx` is the context, `c` is the candidate, and `m` is the change
-mode. The proposition is `ctx.payouts.total + ctx.modeFee m c.counts ≤ sumPools c.totals`:
+mode. The proposition is `ctx.payouts.total + ctx.modeFee m c.counts ≤ sumClasses c.totals`:
 the payouts with the ZIP 233 amount, plus the mode fee, are worth at most the sum of the
 input totals. -/
 def RuleV0 (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
-  ctx.payouts.total + ctx.modeFee m c.counts ≤ sumPools c.totals
+  ctx.payouts.total + ctx.modeFee m c.counts ≤ sumClasses c.totals
 
 /-- Rule V0 is decidable. -/
 instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Decidable (RuleV0 ctx c m) :=
-  inferInstanceAs (Decidable (ctx.payouts.total + ctx.modeFee m c.counts ≤ sumPools c.totals))
+  inferInstanceAs (Decidable (ctx.payouts.total + ctx.modeFee m c.counts ≤ sumClasses c.totals))
 
 /-- Rule V0 holds exactly when the payouts with the ZIP 233 amount plus the mode fee are worth at
 most the sum of the input totals. -/
 theorem ruleV0_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
-    RuleV0 ctx c m ↔ ctx.payouts.total + ctx.modeFee m c.counts ≤ sumPools c.totals :=
+    RuleV0 ctx c m ↔ ctx.payouts.total + ctx.modeFee m c.counts ≤ sumClasses c.totals :=
   Iff.rfl
 
 namespace RuleContext
@@ -91,7 +91,7 @@ minus `ctx.payouts.total`, minus the mode fee `ctx.modeFee m c.counts`. For natu
 numbers, `a - b` is 0 when `a < b`, so the result is the surplus only when rule V0
 holds. -/
 def surplus (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Nat :=
-  sumPools c.totals - (ctx.payouts.total + ctx.modeFee m c.counts)
+  sumClasses c.totals - (ctx.payouts.total + ctx.modeFee m c.counts)
 
 /-- The checked surplus of a candidate in a change mode. The argument `ctx` is the
 context, `c` is the candidate, and `m` is the change mode. The result is
@@ -100,10 +100,10 @@ def surplus? (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Option Nat :
   if RuleV0 ctx c m then some (ctx.surplus c m) else none
 
 /-- If the balance equation
-`sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r` holds, then the
+`sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r` holds, then the
 surplus `ctx.surplus c m` is `r`. -/
 theorem surplus_eq_of_balance {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {r : Nat}
-    (hbalance : sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r) :
+    (hbalance : sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r) :
     ctx.surplus c m = r := by
   unfold surplus
   omega
@@ -116,11 +116,11 @@ theorem surplus_eq_zero_of_not_ruleV0 {ctx : RuleContext} {c : Candidate} {m : C
   omega
 
 /-- The checked surplus is `some r` exactly when the balance equation
-`sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r` holds. -/
+`sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r` holds. -/
 theorem surplus?_eq_some_iff {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     {r : Nat} :
     ctx.surplus? c m = some r ↔
-      sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r := by
+      sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r := by
   unfold surplus?
   by_cases hv0 : RuleV0 ctx c m
   · rw [ite_eq_left hv0, Option.some.injEq]
@@ -163,10 +163,10 @@ theorem surplus?_eq_some_iff_ruleV0 {ctx : RuleContext} {c : Candidate} {m : Cha
     exact ⟨fun h => (nomatch h), fun ⟨h, _⟩ => absurd h hv0⟩
 
 /-- The surplus of a candidate for a given fee. The argument `ctx` is the context, `c` is
-the candidate, and `fee` is the fee. The result is `sumPools c.totals`, minus
+the candidate, and `fee` is the fee. The result is `sumClasses c.totals`, minus
 `ctx.payouts.total`, minus `fee`, and 0 when this difference is negative. -/
 def surplusWith (ctx : RuleContext) (c : Candidate) (fee : Nat) : Nat :=
-  sumPools c.totals - (ctx.payouts.total + fee)
+  sumClasses c.totals - (ctx.payouts.total + fee)
 
 /-- The surplus for the mode fee is the surplus of the candidate:
 `ctx.surplusWith c (ctx.modeFee m c.counts) = ctx.surplus c m`. -/
@@ -176,14 +176,14 @@ theorem surplusWith_modeFee (ctx : RuleContext) (c : Candidate) (m : ChangeMode)
 
 /-- The surplus for a fee is at most the sum of the input totals. -/
 theorem surplusWith_le_sumPools (ctx : RuleContext) (c : Candidate) (fee : Nat) :
-    ctx.surplusWith c fee ≤ sumPools c.totals :=
+    ctx.surplusWith c fee ≤ sumClasses c.totals :=
   Nat.sub_le _ _
 
 /-- Range lemma for a fee plus the surplus for that fee. If the sum of the input totals is
 at most `MAX_MONEY`, and `ctx.payouts.total + fee` is at most that sum, then
 `fee + ctx.surplusWith c fee` is at most `MAX_MONEY`. -/
 theorem fee_add_surplusWith_le_maxMoney {ctx : RuleContext} {c : Candidate} {fee : Nat}
-    (hmax : sumPools c.totals ≤ MAX_MONEY) (hv0 : ctx.payouts.total + fee ≤ sumPools c.totals) :
+    (hmax : sumClasses c.totals ≤ MAX_MONEY) (hv0 : ctx.payouts.total + fee ≤ sumClasses c.totals) :
     fee + ctx.surplusWith c fee ≤ MAX_MONEY := by
   unfold surplusWith
   omega
@@ -191,19 +191,19 @@ theorem fee_add_surplusWith_le_maxMoney {ctx : RuleContext} {c : Candidate} {fee
 end RuleContext
 
 /-- Under rule V0, the surplus satisfies the balance equation:
-`sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + ctx.surplus c m`. -/
+`sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + ctx.surplus c m`. -/
 theorem ruleV0_balance {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hv0 : RuleV0 ctx c m) :
-    sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + ctx.surplus c m := by
+    sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + ctx.surplus c m := by
   unfold RuleV0 at hv0
   unfold RuleContext.surplus
   omega
 
 /-- If the balance equation
-`sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r` holds for some `r`,
+`sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r` holds for some `r`,
 then rule V0 holds. -/
 theorem ruleV0_of_balance {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {r : Nat}
-    (hbalance : sumPools c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r) :
+    (hbalance : sumClasses c.totals = ctx.payouts.total + ctx.modeFee m c.counts + r) :
     RuleV0 ctx c m := by
   unfold RuleV0
   omega
@@ -212,29 +212,29 @@ theorem ruleV0_of_balance {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {
 most `MAX_MONEY` and rule V0 holds, then `ctx.modeFee m c.counts + ctx.surplus c m` is at
 most `MAX_MONEY`. The range lemmas of rule V1 have this bound as their hypothesis. -/
 theorem ruleV0_modeFee_add_surplus_le_maxMoney {ctx : RuleContext} {c : Candidate}
-    {m : ChangeMode} (hmax : sumPools c.totals ≤ MAX_MONEY) (hv0 : RuleV0 ctx c m) :
+    {m : ChangeMode} (hmax : sumClasses c.totals ≤ MAX_MONEY) (hv0 : RuleV0 ctx c m) :
     ctx.modeFee m c.counts + ctx.surplus c m ≤ MAX_MONEY :=
   Payouts.fee_add_surplus_le_maxMoney hmax (ruleV0_balance hv0)
 
 /-- Larger input totals with the same spend counts do not lower the surplus. Let `c` and
-`c'` have the same spend counts, and let `c.totals x ≤ c'.totals x` for every value pool
+`c'` have the same spend counts, and let `c.totals x ≤ c'.totals x` for every input class
 `x`. Then the surplus of `c` is at most the surplus of `c'`, in every context and every
 change mode. -/
 theorem RuleContext.surplus_le_of_totals_le {c c' : Candidate} (hc : c.counts = c'.counts)
     (ht : ∀ x, c.totals x ≤ c'.totals x) (ctx : RuleContext) (m : ChangeMode) :
     ctx.surplus c m ≤ ctx.surplus c' m := by
-  have hsum := sumPools_le_sumPools ht
+  have hsum := sumClasses_le_sumClasses ht
   unfold RuleContext.surplus
   rw [hc]
   omega
 
 /-- Rule V0 holds with larger input totals and the same spend counts. Let `c` and `c'` have the
-same spend counts, and let `c.totals x ≤ c'.totals x` for every value pool `x`. If rule V0
+same spend counts, and let `c.totals x ≤ c'.totals x` for every input class `x`. If rule V0
 holds for `c` in the change mode `m`, then rule V0 holds for `c'` in `m`. -/
 theorem ruleV0_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
     (hc : c.counts = c'.counts) (ht : ∀ x, c.totals x ≤ c'.totals x) (hv0 : RuleV0 ctx c m) :
     RuleV0 ctx c' m := by
-  have hsum := sumPools_le_sumPools ht
+  have hsum := sumClasses_le_sumClasses ht
   unfold RuleV0 at hv0 ⊢
   rw [← hc]
   omega

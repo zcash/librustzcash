@@ -50,7 +50,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU6_3 rejectSettings allPools onlyPool ironwoodOne orchardOne saplingOne
     nu8Layout partialContext partialEstimate stylesUntilNU6_3 defaultLimits zat note
-    countsOf ironwoodAttempt unlockedLists notesOf)
+    countsOf noteCountsOf ironwoodAttempt unlockedLists notesOf)
 
 /-! ## Note lists, attempts and fixed contexts -/
 
@@ -115,9 +115,9 @@ and the change 6,000. The candidates of the search are those of both families of
 the all-notes candidate; the wallet evaluates the first three. -/
 example :
     transparentSearch.earlierChoices smallerLists saplingIronwood =
-        [countsOf 2 0 0, countsOf 1 0 0] ∧
+        [noteCountsOf 2 0 0, noteCountsOf 1 0 0] ∧
       transparentSearch.keptChoices smallerLists saplingIronwood .ironwood =
-        [countsOf 2 0 0, countsOf 1 0 0] ∧
+        [noteCountsOf 2 0 0, noteCountsOf 1 0 0] ∧
       (transparentSearch.severalSourceCandidates smallerLists saplingIronwood .ironwood).map
           noteCounts = [(2, 0, 3), (2, 0, 3), (1, 0, 3), (1, 0, 3), (2, 0, 3)] ∧
       (transparentSearch.runEvaluated saplingIronwood
@@ -139,9 +139,9 @@ with 3 Ironwood notes breaks the limit. The all-notes candidate breaks it too, a
 result. -/
 example :
     { transparentSearch with limits := { defaultLimits with globalLimit := 5 } }.ChoiceLeftOut
-        saplingIronwood (countsOf 2 0 0) .ironwood ∧
+        saplingIronwood (noteCountsOf 2 0 0) .ironwood ∧
       { transparentSearch with limits := { defaultLimits with globalLimit := 5 } }.keptChoices
-        smallerLists saplingIronwood .ironwood = [countsOf 1 0 0] ∧
+        smallerLists saplingIronwood .ironwood = [noteCountsOf 1 0 0] ∧
       ({ transparentSearch with limits := { defaultLimits with globalLimit := 5 }
         }.severalSourceSearch smallerLists saplingIronwood .ironwood none).outcome = .noResult := by
   decide
@@ -163,7 +163,7 @@ layout grow. Under `bumpSearch`, one Sapling note with one Ironwood note breaks 
 the wallet leaves out the choice of 1 Sapling note. One Sapling note with two Ironwood notes is
 within the limits, and its estimate is less. -/
 example :
-    bumpSearch.ChoiceLeftOut saplingIronwood (countsOf 1 0 0) .ironwood ∧
+    bumpSearch.ChoiceLeftOut saplingIronwood (noteCountsOf 1 0 0) .ironwood ∧
       bumpSearch.limits.WithinLimits bumpSearch.layout (bumpSearch.layout.layout
         (bumpSearch.attemptContext saplingIronwood) ironwoodOne (countsOf 1 0 2)) ∧
       bumpSearch.layout.sizeEstimate (bumpSearch.layout.layout
@@ -234,9 +234,9 @@ example :
         ((twoModeSearch [saplingOne, orchardOne]).attemptContext saplingOrchard) saplingOne
         (countsOf 1 1 0) = 25_000 ∧
       (twoModeSearch [saplingOne, orchardOne]).familyLeastCounts twoModeLists saplingOrchard
-        (countsOf 1 0 0) .orchard .byAge = .ok [some 2, some 1] ∧
+        (noteCountsOf 1 0 0) .orchard .byAge = .ok [some 2, some 1] ∧
       ((twoModeSearch [saplingOne, orchardOne]).familyCandidates twoModeLists saplingOrchard
-        (countsOf 1 0 0) .orchard .byAge [some 2, some 1]).map noteCounts =
+        (noteCountsOf 1 0 0) .orchard .byAge [some 2, some 1]).map noteCounts =
         [(1, 1, 0), (1, 2, 0)] ∧
       ((twoModeSearch [saplingOne, orchardOne]).severalSourceSearch twoModeLists saplingOrchard
         .orchard none).outcome =
@@ -298,7 +298,7 @@ surplus 0. So no search for a least count returns a count, and the only candidat
 the all-notes candidate. Its exact total is admissible, and it passes with the change 0. -/
 example :
     { transparentSearch with settings := rejectSettings, limits := defaultLimits }.familyLeastCounts
-        exactLists saplingIronwood (countsOf 1 0 0) .ironwood .byValue = .ok [none] ∧
+        exactLists saplingIronwood (noteCountsOf 1 0 0) .ironwood .byValue = .ok [none] ∧
       ({ transparentSearch with settings := rejectSettings, limits := defaultLimits
         }.severalSourceCandidates exactLists saplingIronwood .ironwood).map noteCounts =
         [(1, 0, 2)] ∧
@@ -333,7 +333,7 @@ breaks the limit on the sum. With 1 Sapling note and 2 Orchard notes, the member
 the payment, the fee 10,000 and the change 8,000. -/
 example :
     threeSearch.earlierChoices threeLists threePools =
-        [countsOf 2 2 0, countsOf 2 1 0, countsOf 1 2 0, countsOf 1 1 0] ∧
+        [noteCountsOf 2 2 0, noteCountsOf 2 1 0, noteCountsOf 1 2 0, noteCountsOf 1 1 0] ∧
       (threeSearch.runEvaluated threePools
           (threeSearch.severalSourceCandidates threeLists threePools .ironwood)).map noteCounts =
         [(2, 2, 3), (2, 2, 3), (2, 1, 3), (2, 1, 3), (1, 2, 3)] ∧
@@ -382,7 +382,7 @@ and the wallet evaluates no candidate. The evaluation of the member alone passes
 Orchard. The attempt is an attempt of the list for these note lists. -/
 example :
     saplingOrchard ∈ halfSearch.attempts bigLists ∧
-      halfSearch.keptChoices bigLists saplingOrchard .orchard = [countsOf 1 0 0] ∧
+      halfSearch.keptChoices bigLists saplingOrchard .orchard = [noteCountsOf 1 0 0] ∧
       halfSearch.PassesLimitTest saplingOrchard (Candidate.ofNotes bigMember) orchardOne ∧
       halfSearch.layout.modeFeeUnder halfSearch.feeRule (halfSearch.attemptContext saplingOrchard)
         orchardOne (countsOf 1 1 0) = 1_800_000_000_000_000 ∧
@@ -393,9 +393,9 @@ example :
       (Candidate.ofNotes bigMember).searchStep halfSearch.layout halfSearch.feeRule
         (halfSearch.attemptContext saplingOrchard) saplingOne = .error .feeUnavailable ∧
       bigLists.familyLeastCountErr halfSearch.params saplingOrchard.sources saplingOrchard.locks
-        (countsOf 1 0 0) .orchard .byAge halfSearch.layout halfSearch.feeRule
+        (noteCountsOf 1 0 0) .orchard .byAge halfSearch.layout halfSearch.feeRule
         (halfSearch.attemptContext saplingOrchard) orchardOne = .ok (some 1) ∧
-      halfSearch.familyLeastCounts bigLists saplingOrchard (countsOf 1 0 0) .orchard .byAge =
+      halfSearch.familyLeastCounts bigLists saplingOrchard (noteCountsOf 1 0 0) .orchard .byAge =
         .error .feeUnavailable ∧
       halfSearch.severalSourceCandidates bigLists saplingOrchard .orchard = [] ∧
       (halfSearch.severalSourceSearch bigLists saplingOrchard .orchard none).outcome =

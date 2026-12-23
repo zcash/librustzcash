@@ -82,11 +82,11 @@ when each input total of `c` is at most `MAX_MONEY`, and the sum of the input to
 (`le_maxMoney_of_sumPools_le`). For the amount type of the wallet, the second condition does not
 imply the first, so the model keeps both. -/
 def Candidate.InRange (c : Candidate) : Prop :=
-  (∀ x, c.totals x ≤ MAX_MONEY) ∧ sumPools c.totals ≤ MAX_MONEY
+  (∀ x, c.totals x ≤ MAX_MONEY) ∧ sumClasses c.totals ≤ MAX_MONEY
 
 /-- `Candidate.InRange` is decidable. -/
 instance (c : Candidate) : Decidable c.InRange :=
-  inferInstanceAs (Decidable ((∀ x, c.totals x ≤ MAX_MONEY) ∧ sumPools c.totals ≤ MAX_MONEY))
+  inferInstanceAs (Decidable ((∀ x, c.totals x ≤ MAX_MONEY) ∧ sumClasses c.totals ≤ MAX_MONEY))
 
 /-! ## The balance of a call -/
 

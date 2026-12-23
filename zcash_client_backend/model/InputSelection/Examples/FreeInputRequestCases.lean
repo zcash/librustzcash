@@ -78,7 +78,7 @@ example :
         .ok (.result payIronwood exactNotes ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 }) ∧
       rejectSearch.freeCount payIronwood ironwoodOne 10_000
-        (Candidate.ofNotes exactNotes).counts .ironwood 2 = 2 ∧
+        (NoteCounts.ofNotes exactNotes) .ironwood 2 = 2 ∧
       rejectSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_000) exactNotes
         .ironwood [note 600 1, note 500 2] 1 = none ∧
       rejectSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_000) exactNotes
@@ -131,7 +131,7 @@ example :
           (addDustSearch.attemptContext payIronwood) ironwoodOne
           (Candidate.ofNotes dustToFeeNotes).counts = 10_000 ∧
       addDustSearch.freeCount payIronwood ironwoodOne 10_000
-        (Candidate.ofNotes dustToFeeNotes).counts .ironwood 2 = 2 ∧
+        (NoteCounts.ofNotes dustToFeeNotes) .ironwood 2 = 2 ∧
       addDustSearch.balanceCall payIronwood
           (Candidate.ofNotes (notesOf [] [] [note 50_300 0, note 600 1])) ironwoodOne =
         .ok { changeValues := [zat 0], feePaid := zat 10_900 } ∧
@@ -243,7 +243,7 @@ example :
         .ok (.result payIronwood dustToFeeNotes ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_300 }) ∧
       limitDustSearch.freeCount payIronwood ironwoodOne 10_000
-        (Candidate.ofNotes dustToFeeNotes).counts .ironwood 2 = 2 ∧
+        (NoteCounts.ofNotes dustToFeeNotes) .ironwood 2 = 2 ∧
       limitDustSearch.balanceCall payIronwood
           (Candidate.ofNotes (notesOf [] [] [note 50_300 0, note 600 1, note 500 2])) ironwoodOne =
         .ok { changeValues := [zat 1_400], feePaid := zat 10_000 } ∧
@@ -335,9 +335,9 @@ example :
         .ok (.result generalSapling twoPoolDustNotes saplingOne
           { changeValues := [zat 0], feePaid := zat 5_300 }) ∧
       twoPoolDustSearch.freeCount generalSapling saplingOne 5_000
-        (Candidate.ofNotes twoPoolDustNotes).counts .sapling 1 = 1 ∧
+        (NoteCounts.ofNotes twoPoolDustNotes) .sapling 1 = 1 ∧
       twoPoolDustSearch.freeCount generalSapling saplingOne 5_000
-        (Candidate.ofNotes twoPoolDustNotes).counts .ironwood 1 = 1 ∧
+        (NoteCounts.ofNotes twoPoolDustNotes) .ironwood 1 = 1 ∧
       twoPoolDustSearch.balanceCall
           (generalSapling.withSources (PoolSet.ofBools true false true))
           (Candidate.ofNotes (notesOf [note 45_300 0, note 500 1] [] [note 600 0])) saplingOne =
@@ -458,7 +458,7 @@ example :
       closedSourcesSearch.searchesFreeInputs saplingOrchardAttempt orchardSplitEleven .ironwood =
         true ∧
       closedSourcesSearch.freeCount saplingOrchardAttempt orchardSplitEleven 35_000
-        (Candidate.ofNotes closedSourcesNotes).counts .ironwood 1 = 1 ∧
+        (NoteCounts.ofNotes closedSourcesNotes) .ironwood 1 = 1 ∧
       closedSourcesSearch.layout.modeFeeUnder closedSourcesSearch.feeRule
           (closedSourcesSearch.attemptContext threePoolAttempt) orchardSplitEleven
           (Candidate.ofNotes (notesOf [note 70_000 0] [note 30_000 0] [note 5_000 0])).counts =

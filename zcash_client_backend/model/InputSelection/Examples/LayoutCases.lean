@@ -177,7 +177,8 @@ example :
 example :
     let ctx := nu6_3Context ironwoodPayment
     (nu6_3Layout.layout ctx ironwoodOne (countsOf 0 0 0)).logicalActions = 2 ∧
-      (nu6_3Layout.layout ctx ironwoodOne ((countsOf 0 0 0).addOne .sapling)).logicalActions =
+      (nu6_3Layout.layout ctx ironwoodOne ((countsOf 0 0 0).addOne (.notes
+          .sapling))).logicalActions =
         4 := by
   decide
 

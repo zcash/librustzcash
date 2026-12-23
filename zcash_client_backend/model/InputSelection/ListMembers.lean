@@ -147,7 +147,7 @@ theorem earlierNotes_of_not_source {U : PoolSet} {y : Pool} (hy : U y = false)
 most `n y` notes of each value pool `y` other than `x`, and at most `a` notes of `x`. -/
 theorem valueMember_counts_le (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (n : NoteCounts) (x : Pool) (a : Nat) (y : Pool) :
-    (lists.valueMember params U L n x a).counts y ≤ Pool.update n x a y := by
+    (lists.valueMember params U L n x a).counts (.notes y) ≤ Pool.update n x a y := by
   unfold valueMember memberNotes
   rw [familyList]
   rw [Candidate.ofNotes_counts]

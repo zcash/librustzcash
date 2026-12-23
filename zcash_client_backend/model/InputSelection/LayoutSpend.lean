@@ -22,29 +22,30 @@ namespace LayoutContext
 pool `y` unchanged. -/
 theorem layout_addOne_of_ne {x y : Pool} (hy : y ≠ x) (lctx : LayoutContext)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) :
-    (lctx.layout ctx m (counts.addOne x)).shielded y = (lctx.layout ctx m counts).shielded y := by
-  rw [layout_apply, layout_apply, SpendCounts.addOne_of_ne hy]
+    (lctx.layout ctx m (counts.addOne (.notes x))).shielded y = (lctx.layout ctx m
+        counts).shielded y := by
+  rw [layout_apply, layout_apply, SpendCounts.addOne_of_ne (InputClass.notes_ne_notes hy)]
 
 /-- With one more spend in the value pool `x`, the shielded bundle of `x` is the bundle
-with `counts x + 1` spends. -/
+with `counts (.notes x) + 1` spends. -/
 theorem layout_addOne_self (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) (x : Pool) :
-    (lctx.layout ctx m (counts.addOne x)).shielded x =
-      BundleLayout.ofCounts (lctx.style x) (ctx.closures x) (lctx.padding x) (counts x + 1)
+    (lctx.layout ctx m (counts.addOne (.notes x))).shielded x =
+      BundleLayout.ofCounts (lctx.style x) (ctx.closures x) (lctx.padding x) (counts (.notes x) + 1)
         (ctx.payouts.outputCountIn m.destination x) := by
   rw [layout_apply, SpendCounts.addOne_self]
 
 /-- With one more spend in the value pool `x`, the shielded logical actions of the
 transaction change by the change of the logical actions of the bundle of `x`. Let `L` be
-the layout with `counts` and `L'` the layout with `counts.addOne x`. Then
+the layout with `counts` and `L'` the layout with `counts.addOne (.notes x)`. Then
 `L'.logicalActions + (L.shielded x).logicalActions` equals
 `L.logicalActions + (L'.shielded x).logicalActions`. -/
 theorem logicalActions_layout_addOne (lctx : LayoutContext) (ctx : RuleContext)
     (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
-    (lctx.layout ctx m (counts.addOne x)).logicalActions +
+    (lctx.layout ctx m (counts.addOne (.notes x))).logicalActions +
         ((lctx.layout ctx m counts).shielded x).logicalActions =
       (lctx.layout ctx m counts).logicalActions +
-        ((lctx.layout ctx m (counts.addOne x)).shielded x).logicalActions := by
+        ((lctx.layout ctx m (counts.addOne (.notes x))).shielded x).logicalActions := by
   unfold TransactionLayout.logicalActions
   rw [sumPools_eq_add_sumExcept _ x, sumPools_eq_add_sumExcept _ x,
     sumExcept_congr (fun y hy => congrArg BundleLayout.logicalActions
@@ -53,15 +54,15 @@ theorem logicalActions_layout_addOne (lctx : LayoutContext) (ctx : RuleContext)
 
 /-- With one more spend in the value pool `x`, the sum of the ZIP 218 numbers of the
 transaction changes by the change of the ZIP 218 number of the bundle of `x`. Let `L` be
-the layout with `counts` and `L'` the layout with `counts.addOne x`. Then
+the layout with `counts` and `L'` the layout with `counts.addOne (.notes x)`. Then
 `L'.zip218Total + (L.shielded x).zip218Count` equals
 `L.zip218Total + (L'.shielded x).zip218Count`. -/
 theorem zip218Total_layout_addOne (lctx : LayoutContext) (ctx : RuleContext)
     (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
-    (lctx.layout ctx m (counts.addOne x)).zip218Total +
+    (lctx.layout ctx m (counts.addOne (.notes x))).zip218Total +
         ((lctx.layout ctx m counts).shielded x).zip218Count =
       (lctx.layout ctx m counts).zip218Total +
-        ((lctx.layout ctx m (counts.addOne x)).shielded x).zip218Count := by
+        ((lctx.layout ctx m (counts.addOne (.notes x))).shielded x).zip218Count := by
   unfold TransactionLayout.zip218Total
   rw [sumPools_eq_add_sumExcept _ x, sumPools_eq_add_sumExcept _ x,
     sumExcept_congr (fun y hy => congrArg BundleLayout.zip218Count
@@ -70,11 +71,12 @@ theorem zip218Total_layout_addOne (lctx : LayoutContext) (ctx : RuleContext)
 
 /-- One more spend in the value pool `x`, whose bundle is not empty, adds at most one
 shielded logical action to the transaction. The bundle of `x` is not empty when
-`0 < counts x + ctx.payouts.outputCountIn m.destination x`. -/
+`0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x`. -/
 theorem logicalActions_layout_addOne_le {ctx : RuleContext} {m : ChangeMode}
     {counts : SpendCounts} {x : Pool}
-    (hne : 0 < counts x + ctx.payouts.outputCountIn m.destination x) (lctx : LayoutContext) :
-    (lctx.layout ctx m (counts.addOne x)).logicalActions ≤
+    (hne : 0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x)
+    (lctx : LayoutContext) :
+    (lctx.layout ctx m (counts.addOne (.notes x))).logicalActions ≤
       (lctx.layout ctx m counts).logicalActions + 1 := by
   have heq := logicalActions_layout_addOne lctx ctx m counts x
   have hbundle := BundleLayout.logicalActions_ofCounts_succ_le (lctx.style x)
@@ -83,10 +85,10 @@ theorem logicalActions_layout_addOne_le {ctx : RuleContext} {m : ChangeMode}
   omega
 
 /-- One more spend in a source value pool `x` adds at most one shielded logical action to
-the transaction. A source value pool has `0 < counts x`. -/
+the transaction. A source value pool has `0 < counts (.notes x)`. -/
 theorem logicalActions_layout_addOne_le_of_pos {counts : SpendCounts} {x : Pool}
-    (hpos : 0 < counts x) (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :
-    (lctx.layout ctx m (counts.addOne x)).logicalActions ≤
+    (hpos : 0 < counts (.notes x)) (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :
+    (lctx.layout ctx m (counts.addOne (.notes x))).logicalActions ≤
       (lctx.layout ctx m counts).logicalActions + 1 :=
   logicalActions_layout_addOne_le (by omega) lctx
 
@@ -104,12 +106,13 @@ shielded logical actions to the transaction, whether the bundle of `x` is empty 
 bound holds for every padding. -/
 theorem logicalActions_layout_addOne_le_firstSpend (lctx : LayoutContext) (ctx : RuleContext)
     (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
-    (lctx.layout ctx m (counts.addOne x)).logicalActions ≤
+    (lctx.layout ctx m (counts.addOne (.notes x))).logicalActions ≤
       (lctx.layout ctx m counts).logicalActions + max 1 (lctx.firstSpendActions ctx x) := by
   unfold firstSpendActions
   have heq := logicalActions_layout_addOne lctx ctx m counts x
   have hbundle := BundleLayout.logicalActions_ofCounts_succ_le_firstSpend (lctx.style x)
-    (ctx.closures x) (lctx.padding x) (counts x) (ctx.payouts.outputCountIn m.destination x)
+    (ctx.closures x) (lctx.padding x) (counts (.notes x))
+    (ctx.payouts.outputCountIn m.destination x)
   rw [← layout_apply, ← layout_addOne_self] at hbundle
   omega
 
@@ -119,7 +122,7 @@ spend of the bundle of `x` adds at most `defaultPaddingMinimum` logical actions.
 theorem logicalActions_layout_addOne_le_padding {lctx : LayoutContext} {ctx : RuleContext}
     {x : Pool} (hfirst : lctx.firstSpendActions ctx x ≤ defaultPaddingMinimum)
     (m : ChangeMode) (counts : SpendCounts) :
-    (lctx.layout ctx m (counts.addOne x)).logicalActions ≤
+    (lctx.layout ctx m (counts.addOne (.notes x))).logicalActions ≤
       (lctx.layout ctx m counts).logicalActions + defaultPaddingMinimum := by
   have h := logicalActions_layout_addOne_le_firstSpend lctx ctx m counts x
   have hd : defaultPaddingMinimum = 2 := rfl
@@ -139,7 +142,8 @@ theorem padding_le_logicalActions_layout {ctx : RuleContext} {y : Pool}
   have hcount := outputs.count_pos
   have ho := ChangeOutputs.outputCountIn_toShieldedChange ctx.payouts outputs y y
   rw [ite_eq_left rfl] at ho
-  have hne : 0 < counts y + ctx.payouts.outputCountIn (some (outputs.toShieldedChange y)) y := by
+  have hne : 0 < counts (.notes y) + ctx.payouts.outputCountIn
+      (some (outputs.toShieldedChange y)) y := by
     omega
   have hbundle := BundleLayout.padding_le_logicalActions_ofCounts hne hclosure (lctx.style y)
     (lctx.padding y)
@@ -150,11 +154,12 @@ theorem padding_le_logicalActions_layout {ctx : RuleContext} {y : Pool}
 
 /-- One more spend in the value pool `x`, whose bundle is not empty, adds at most one to the
 total logical actions of the transaction. The bundle of `x` is not empty when
-`0 < counts x + ctx.payouts.outputCountIn m.destination x`. -/
+`0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x`. -/
 theorem totalLogicalActions_layout_addOne_le {ctx : RuleContext} {m : ChangeMode}
     {counts : SpendCounts} {x : Pool}
-    (hne : 0 < counts x + ctx.payouts.outputCountIn m.destination x) (lctx : LayoutContext) :
-    (lctx.layout ctx m (counts.addOne x)).totalLogicalActions ≤
+    (hne : 0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x)
+    (lctx : LayoutContext) :
+    (lctx.layout ctx m (counts.addOne (.notes x))).totalLogicalActions ≤
       (lctx.layout ctx m counts).totalLogicalActions + 1 := by
   have h := logicalActions_layout_addOne_le hne lctx
   unfold TransactionLayout.totalLogicalActions
@@ -166,7 +171,7 @@ the total logical actions of the transaction, whether the bundle of `x` is empty
 bound holds for every padding. -/
 theorem totalLogicalActions_layout_addOne_le_firstSpend (lctx : LayoutContext)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
-    (lctx.layout ctx m (counts.addOne x)).totalLogicalActions ≤
+    (lctx.layout ctx m (counts.addOne (.notes x))).totalLogicalActions ≤
       (lctx.layout ctx m counts).totalLogicalActions + max 1 (lctx.firstSpendActions ctx x) := by
   have h := logicalActions_layout_addOne_le_firstSpend lctx ctx m counts x
   unfold TransactionLayout.totalLogicalActions
@@ -179,7 +184,7 @@ spend of the bundle of `x` adds at most `defaultPaddingMinimum` logical actions.
 theorem totalLogicalActions_layout_addOne_le_padding {lctx : LayoutContext}
     {ctx : RuleContext} {x : Pool} (hfirst : lctx.firstSpendActions ctx x ≤ defaultPaddingMinimum)
     (m : ChangeMode) (counts : SpendCounts) :
-    (lctx.layout ctx m (counts.addOne x)).totalLogicalActions ≤
+    (lctx.layout ctx m (counts.addOne (.notes x))).totalLogicalActions ≤
       (lctx.layout ctx m counts).totalLogicalActions + defaultPaddingMinimum := by
   have h := logicalActions_layout_addOne_le_padding hfirst m counts
   unfold TransactionLayout.totalLogicalActions
@@ -188,11 +193,12 @@ theorem totalLogicalActions_layout_addOne_le_padding {lctx : LayoutContext}
 
 /-- One more spend in the value pool `x`, whose bundle is not empty, adds at most one to
 the sum of the ZIP 218 numbers of the transaction. The bundle of `x` is not empty when
-`0 < counts x + ctx.payouts.outputCountIn m.destination x`. -/
+`0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x`. -/
 theorem zip218Total_layout_addOne_le {ctx : RuleContext} {m : ChangeMode}
     {counts : SpendCounts} {x : Pool}
-    (hne : 0 < counts x + ctx.payouts.outputCountIn m.destination x) (lctx : LayoutContext) :
-    (lctx.layout ctx m (counts.addOne x)).zip218Total ≤
+    (hne : 0 < counts (.notes x) + ctx.payouts.outputCountIn m.destination x)
+    (lctx : LayoutContext) :
+    (lctx.layout ctx m (counts.addOne (.notes x))).zip218Total ≤
       (lctx.layout ctx m counts).zip218Total + 1 := by
   have heq := zip218Total_layout_addOne lctx ctx m counts x
   have hbundle := BundleLayout.zip218Count_ofCounts_succ_le (lctx.style x)
@@ -201,10 +207,10 @@ theorem zip218Total_layout_addOne_le {ctx : RuleContext} {m : ChangeMode}
   omega
 
 /-- One more spend in a source value pool `x` adds at most one to the sum of the ZIP 218
-numbers of the transaction. A source value pool has `0 < counts x`. -/
+numbers of the transaction. A source value pool has `0 < counts (.notes x)`. -/
 theorem zip218Total_layout_addOne_le_of_pos {counts : SpendCounts} {x : Pool}
-    (hpos : 0 < counts x) (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :
-    (lctx.layout ctx m (counts.addOne x)).zip218Total ≤
+    (hpos : 0 < counts (.notes x)) (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :
+    (lctx.layout ctx m (counts.addOne (.notes x))).zip218Total ≤
       (lctx.layout ctx m counts).zip218Total + 1 :=
   zip218Total_layout_addOne_le (by omega) lctx
 
@@ -215,11 +221,11 @@ actions. -/
 theorem zip218Total_layout_addOne_le_padding {lctx : LayoutContext} {ctx : RuleContext}
     {x : Pool} (hfirst : lctx.firstSpendActions ctx x ≤ 1 + defaultPaddingMinimum)
     (m : ChangeMode) (counts : SpendCounts) :
-    (lctx.layout ctx m (counts.addOne x)).zip218Total ≤
+    (lctx.layout ctx m (counts.addOne (.notes x))).zip218Total ≤
       (lctx.layout ctx m counts).zip218Total + (1 + defaultPaddingMinimum) := by
   have heq := zip218Total_layout_addOne lctx ctx m counts x
   have hbundle := BundleLayout.zip218Count_ofCounts_succ_le_padding hfirst
-    (counts x) (ctx.payouts.outputCountIn m.destination x)
+    (counts (.notes x)) (ctx.payouts.outputCountIn m.destination x)
   rw [← layout_apply, ← layout_addOne_self] at hbundle
   omega
 

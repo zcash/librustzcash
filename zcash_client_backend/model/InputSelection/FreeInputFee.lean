@@ -92,19 +92,19 @@ theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
       (sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes := by
   have hv0 : sc.payouts.total +
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts ≤
-      sumPools (Candidate.ofNotes notes).totals := by
+      sumClasses (Candidate.ofNotes notes).totals := by
     have h := hu.admissible.v0
     rw [ruleV0_iff, (sc.ruleContext_hasModeFee a.kind).modeFee_eq] at h
     exact h
   have h₁ : (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) m =
-      sumPools (Candidate.ofNotes P.notes).totals - (sc.payouts.total +
+      sumClasses (Candidate.ofNotes P.notes).totals - (sc.payouts.total +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext P.attempt) m
           (Candidate.ofNotes P.notes).counts) := by
     unfold RuleContext.surplus
     rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq]
     rfl
   have h₀ : (sc.attemptContext a).surplus (Candidate.ofNotes notes) m =
-      sumPools (Candidate.ofNotes notes).totals - (sc.payouts.total +
+      sumClasses (Candidate.ofNotes notes).totals - (sc.payouts.total +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes).counts) := by
     unfold RuleContext.surplus
@@ -209,8 +209,8 @@ namespace FreeInputsSound
 /-- The input totals of the proposal sum to the input totals of the result plus the total value of
 the free inputs. -/
 theorem sumPools_totals (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    sumPools (Candidate.ofNotes P.notes).totals =
-      sumPools (Candidate.ofNotes notes).totals + P.freeValue notes :=
+    sumClasses (Candidate.ofNotes P.notes).totals =
+      sumClasses (Candidate.ofNotes notes).totals + P.freeValue notes :=
   hs.further.extendsNotes.sumPools_totals
 
 /-- The surplus of the proposal. The surplus of the candidate of the proposal in `m`, in the rule

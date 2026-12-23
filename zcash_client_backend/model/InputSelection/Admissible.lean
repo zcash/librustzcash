@@ -87,7 +87,7 @@ the candidate, and `m` is the change mode. The proposition is that five conditio
 They are listed in the order in which the wallet tests them:
 
 * rule V3: `RuleV3 ctx c m`;
-* the sum of the input totals is at most `MAX_MONEY`: `sumPools c.totals ≤ MAX_MONEY`;
+* the sum of the input totals is at most `MAX_MONEY`: `sumClasses c.totals ≤ MAX_MONEY`;
 * rule V0: `RuleV0 ctx c m`;
 * rule V2 at the surplus: `ctx.RuleV2Holds c m`;
 * rule V1 at the surplus: `m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)`. -/
@@ -95,7 +95,7 @@ structure Admissible (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop
   /-- Rule V3 holds. -/
   v3 : RuleV3 ctx c m
   /-- The sum of the input totals is at most `MAX_MONEY`. -/
-  inRange : sumPools c.totals ≤ MAX_MONEY
+  inRange : sumClasses c.totals ≤ MAX_MONEY
   /-- Rule V0 holds. -/
   v0 : RuleV0 ctx c m
   /-- Rule V2 holds at the surplus. -/
@@ -107,7 +107,7 @@ structure Admissible (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop
 at most `MAX_MONEY`, and rules V0, V2 and V1 hold. -/
 theorem admissible_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Admissible ctx c m ↔
-      (RuleV3 ctx c m ∧ sumPools c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧
+      (RuleV3 ctx c m ∧ sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧
         ctx.RuleV2Holds c m ∧ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)) := by
   constructor
   · intro h
@@ -180,19 +180,19 @@ theorem ruleV3_secondStage {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
 
 /-- A value pool that is not usable. Let the facts `PaymentsUsable`, `ReceiveChangeUsable` and
 `ListedCanReceiveChange` hold for the context `ctx`. Let every source value pool of `c` be usable,
-and let rule V3 hold. Then, for every value pool `x` that is not usable, `c.counts x = 0`,
+and let rule V3 hold. Then, for every value pool `x` that is not usable, `c.counts (.notes x) = 0`,
 `ctx.payouts.paymentCount x = 0`, and the change of `m` does not go to `x`. -/
 theorem ruleV3_notUsable {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hpay : ctx.PaymentsUsable) (hrecv : ctx.ReceiveChangeUsable)
     (hlisted : ctx.ListedCanReceiveChange) (husable : ctx.SourcesUsable c)
     (hv3 : RuleV3 ctx c m) :
     ∀ x, ctx.usable x = false →
-      c.counts x = 0 ∧ ctx.payouts.paymentCount x = 0 ∧
+      c.counts (.notes x) = 0 ∧ ctx.payouts.paymentCount x = 0 ∧
         changePool m.destination ≠ some x := by
   intro x hx
   have hnotUsable : ctx.usable x ≠ true := by rw [hx]; exact Bool.false_ne_true
   refine ⟨?_, ?_, ?_⟩
-  · by_cases hpos : 0 < c.counts x
+  · by_cases hpos : 0 < c.counts (.notes x)
     · exact absurd (husable x hpos) hnotUsable
     · omega
   · by_cases hpos : 0 < ctx.payouts.paymentCount x
@@ -206,14 +206,14 @@ theorem ruleV3_notUsable {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
 /-- The state "not active". Let the facts `UsableActive`, `PaymentsUsable`,
 `ReceiveChangeUsable` and `ListedCanReceiveChange` hold for the context `ctx`. Let every
 source value pool of `c` be usable, and let rule V3 hold. Then, for every value pool `x`
-that is not active, `c.counts x = 0`, `ctx.payouts.paymentCount x = 0`, and the change of
+that is not active, `c.counts (.notes x) = 0`, `ctx.payouts.paymentCount x = 0`, and the change of
 `m` does not go to `x`. -/
 theorem ruleV3_notActive {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hactive : ctx.UsableActive) (hpay : ctx.PaymentsUsable)
     (hrecv : ctx.ReceiveChangeUsable) (hlisted : ctx.ListedCanReceiveChange)
     (husable : ctx.SourcesUsable c) (hv3 : RuleV3 ctx c m) :
     ∀ x, ctx.closures x = .notActive →
-      c.counts x = 0 ∧ ctx.payouts.paymentCount x = 0 ∧
+      c.counts (.notes x) = 0 ∧ ctx.payouts.paymentCount x = 0 ∧
         changePool m.destination ≠ some x := by
   intro x hx
   have hnotUsable : ctx.usable x = false :=
@@ -223,16 +223,16 @@ theorem ruleV3_notActive {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
 /-- First stage of closure. Let the fact `ListedFirstStageSource` hold for the context
 `ctx`, let the spend counts and the input totals of `c` agree, and let rule V3 hold. Then,
 for every value pool `x` in the first stage of closure that the change of `m` goes to,
-`0 < c.totals x`. -/
+`0 < c.totals (.notes x)`. -/
 theorem ruleV3_firstStage_source {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hfirst : ctx.ListedFirstStageSource) (hagree : c.CountsAgree) (hv3 : RuleV3 ctx c m) :
     ∀ x, ctx.closures x = .firstStage → changePool m.destination = some x →
-      0 < c.totals x := by
+      0 < c.totals (.notes x) := by
   intro x hx hdest
   obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
   have hsource := hfirst c.sources m' hmem x hdest' hx
   rw [Candidate.sources_eq_true_iff] at hsource
-  exact (hagree.totals_pos_iff x).mpr hsource
+  exact (hagree.totals_pos_iff (.notes x)).mpr hsource
 
 /-- Rule V2 by the forms, for a candidate in a change mode. Let `ctx.Guarantees` hold, let
 the spend counts and the input totals of `c` agree, let every source value pool of `c` be
@@ -242,9 +242,9 @@ So rule V2 at the surplus holds exactly when the forms
 hold: for every value pool `x` in the first stage of closure,
 
 * if the change does not go to `x`, then the condition of form 1 holds:
-  `ctx.payouts.paymentValue x = 0 ∨ ctx.payouts.paymentValue x < c.totals x`;
+  `ctx.payouts.paymentValue x = 0 ∨ ctx.payouts.paymentValue x < c.totals (.notes x)`;
 * if the change goes to `x`, then the inequality of forms 2 and 3 holds:
-  `sumExcept c.totals x < ctx.payouts.outflowExcept (ctx.modeFee m c.counts) x`. -/
+  `sumClassesExcept c.totals (.notes x) < ctx.payouts.outflowExcept (ctx.modeFee m c.counts) x`. -/
 theorem ruleV2_iff_forms_of_ruleV3 {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hguar : ctx.Guarantees) (hagree : c.CountsAgree) (husable : ctx.SourcesUsable c)
     (hv3 : RuleV3 ctx c m) (hv0 : RuleV0 ctx c m) :

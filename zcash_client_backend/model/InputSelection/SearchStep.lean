@@ -157,14 +157,14 @@ theorem searchStep_error_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeR
     (∃ e, c.searchStep lctx rule ctx m = .error e) ↔
       ((∃ x, MAX_MONEY < c.totals x) ∨
         (RuleV3 ctx c m ∧ (MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts ∨
-          MAX_MONEY < sumPools c.totals))) := by
+          MAX_MONEY < sumClasses c.totals))) := by
   rw [← balanceCall_ends_iff]
   exact ⟨fun ⟨e, h⟩ => ⟨e, (searchStep_eq_error_iff ..).mp h⟩,
     fun ⟨e, h⟩ => ⟨e, (searchStep_eq_error_iff ..).mpr h⟩⟩
 
 /-- No error. If the sum of the input totals of `c` is at most `MAX_MONEY`, and the mode fee under
 `rule` is at most `MAX_MONEY`, then the step returns no error. -/
-theorem searchStep_isOk_of_le (hsum : sumPools c.totals ≤ MAX_MONEY)
+theorem searchStep_isOk_of_le (hsum : sumClasses c.totals ≤ MAX_MONEY)
     (hfee : lctx.modeFeeUnder rule ctx m c.counts ≤ MAX_MONEY) :
     (c.searchStep lctx rule ctx m).isOk = true := by
   cases hs : c.searchStep lctx rule ctx m with

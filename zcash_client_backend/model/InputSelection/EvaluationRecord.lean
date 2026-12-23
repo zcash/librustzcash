@@ -226,7 +226,7 @@ is the surplus of `c` in that change mode. -/
 theorem evaluate_record_facts {d : DustRecord} (h : (sc.evaluate a c none).record = some d) :
     d.candidate = c ∧ d.changeMode ∈ sc.changeModes a.kind a.sources ∧
       sc.PassesLimitTest a c d.changeMode ∧ RuleV3 (sc.attemptContext a) c d.changeMode ∧
-      sumPools c.totals ≤ MAX_MONEY ∧ RuleV0 (sc.attemptContext a) c d.changeMode ∧
+      sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 (sc.attemptContext a) c d.changeMode ∧
       (sc.attemptContext a).RuleV2Holds c d.changeMode ∧
       ¬ d.changeMode.RuleV1Admits (sc.attemptContext a).settings.dustPolicy
         ((sc.attemptContext a).surplus c d.changeMode) ∧

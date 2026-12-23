@@ -86,19 +86,20 @@ theorem runRequest_ne_noResult (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUs
 /-! ## The checked mode fee at the caps -/
 
 /-- The spend counts at the caps of the source value pools of an attempt. The argument `sc` is the
-fixed context, and `a` is the attempt. The result is `sc.cap y` in each source value pool `y` of
-`a`, and 0 in every other value pool. -/
+fixed context, and `a` is the attempt. The result is `sc.cap y` in the notes of each source value
+pool `y` of `a`, and 0 in every other input class. -/
 def capCounts (sc : SearchContext) (a : Attempt) : SpendCounts :=
-  fun y => if a.sources y then sc.cap y else 0
+  InputClass.ofPools (fun y => if a.sources y then sc.cap y else 0) 0
 
-/-- In a source value pool `y` of `a`, `sc.capCounts a y` is the cap of `y`. -/
+/-- In the notes of a source value pool `y` of `a`, `sc.capCounts a` is the cap of `y`. -/
 theorem capCounts_of_source {a : Attempt} {y : Pool} (hy : a.sources y = true) :
-    sc.capCounts a y = sc.cap y :=
+    sc.capCounts a (.notes y) = sc.cap y :=
   ite_eq_left hy
 
-/-- Outside the source value pools of `a`, `sc.capCounts a y` is 0. -/
+/-- In the notes of a value pool `y` that is not a source value pool of `a`, `sc.capCounts a` is
+0. -/
 theorem capCounts_of_not_source {a : Attempt} {y : Pool} (hy : a.sources y = false) :
-    sc.capCounts a y = 0 :=
+    sc.capCounts a (.notes y) = 0 :=
   ite_eq_right (by rw [hy]; exact Bool.false_ne_true)
 
 /-- The checked mode fee is present at the caps. The argument `sc` is the fixed context, and `lists`
@@ -120,19 +121,17 @@ instance (sc : SearchContext) (lists : SearchLists) : Decidable (sc.FeeAtCaps li
 
 /-- The checked mode fee for every spend counts up to the caps implies `FeeAtCaps`. Let the checked
 mode fee be present for every attempt of the list, every listed change mode and all spend counts
-`n` with `n y ≤ sc.cap y` in every value pool `y`. Then `sc.FeeAtCaps lists` holds. -/
+`n` with `n k ≤ InputClass.ofPools sc.cap 0 k` in every input class `k`: at most the cap of `y` in
+the notes of each value pool `y`, and 0 in every other input class. Then `sc.FeeAtCaps lists`
+holds. -/
 theorem feeAtCaps_of_forall
     (h : ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources, ∀ n : SpendCounts,
-      (∀ y, n y ≤ sc.cap y) →
+      (∀ k, n k ≤ InputClass.ofPools sc.cap 0 k) →
         (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m n).isSome = true) :
     sc.FeeAtCaps lists := by
   intro a ha m hm
-  refine h a ha m hm (sc.capCounts a) fun y => ?_
-  cases hy : a.sources y with
-  | false =>
-    rw [capCounts_of_not_source hy]
-    exact Nat.zero_le _
-  | true => rw [capCounts_of_source hy]; exact Nat.le_refl _
+  refine h a ha m hm (sc.capCounts a) (InputClass.ofPools_le_ofPools fun y => ?_)
+  split <;> omega
 
 /-- Under `FeeAtCaps`, the mode fee of spend counts at most `sc.capCounts a` is at most `MAX_MONEY`,
 for an attempt `a` of the list and a listed change mode `m`. -/
@@ -148,12 +147,13 @@ spend counts at most `sc.capCounts a`, under a size estimate with the properties
 `LayoutContext.ValidEstimate`. -/
 theorem counts_le_capCounts_of_passesLimitTest (hvalid : sc.layout.ValidEstimate) {a : Attempt}
     {c : Candidate} (hsrc : c.sources = a.sources) {m : ChangeMode}
-    (hlim : sc.PassesLimitTest a c m) (y : Pool) : c.counts y ≤ sc.capCounts a y := by
+    (hlim : sc.PassesLimitTest a c m) (k : InputClass) : c.counts k ≤ sc.capCounts a k := by
+  obtain ⟨y, rfl⟩ := InputClass.exists_eq_notes k
   cases hy : a.sources y with
   | false =>
     rw [capCounts_of_not_source hy]
     have hcy : c.sources y = false := by rw [hsrc]; exact hy
-    have hnot : ¬ 0 < c.counts y := fun hpos => by
+    have hnot : ¬ 0 < c.counts (.notes y) := fun hpos => by
       rw [(c.sources_eq_true_iff y).mpr hpos] at hcy
       nomatch hcy
     omega
@@ -165,10 +165,15 @@ theorem counts_le_capCounts_of_passesLimitTest (hvalid : sc.layout.ValidEstimate
 `sc.capCounts a`, for lists that agree with the view and the last value pool `x` of `a`. -/
 theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) {a : Attempt}
     (ha : a ∈ sc.attempts lists) {x : Pool} (hlast : a.lastPool? = some x) (n : NoteCounts)
-    (o : FamilyOrder) (k : Nat) (y : Pool) :
-    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).counts y ≤
-      sc.capCounts a y := by
+    (o : FamilyOrder) (k : Nat) (j : InputClass) :
+    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).counts j ≤
+      sc.capCounts a j := by
   have hx := Attempt.source_of_lastPool? hlast
+  refine InputClass.ofPools_le_ofPools
+    (f := NoteCounts.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k))
+    (g := fun y => if a.sources y then sc.cap y else 0) (fun y => ?_) j
+  change (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).counts
+    (.notes y) ≤ sc.capCounts a (.notes y)
   rw [Candidate.ofNotes_counts, SearchLists.memberNotes]
   by_cases hyx : y = x
   · rw [hyx, Pool.update_self, capCounts_of_source hx]

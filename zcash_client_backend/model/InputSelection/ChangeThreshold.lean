@@ -173,14 +173,14 @@ theorem lt_changeThreshold_of_changeThreshold?_eq_none {policy : DustOutputPolic
   have h := (changeThreshold?_eq_none_iff policy outputs).mp hnone
   omega
 
-/-- Let the sum of the input totals `sumPools t` be at most `MAX_MONEY`, and let the
-balance equation `sumPools t = po.total + fee + surplus` hold. If the change threshold
+/-- Let the sum of the input totals `sumClasses t` be at most `MAX_MONEY`, and let the
+balance equation `sumClasses t = po.total + fee + surplus` hold. If the change threshold
 has no value of type `Zatoshis`, then `surplus < changeThreshold policy outputs`. -/
 theorem lt_changeThreshold_of_changeThreshold?_eq_none_of_balance
     {policy : DustOutputPolicy} {outputs : ChangeOutputs} {po : Payouts} {t : InputTotals}
     {fee surplus : Nat}
-    (hnone : changeThreshold? policy outputs = none) (hmax : sumPools t ≤ MAX_MONEY)
-    (hbalance : sumPools t = po.total + fee + surplus) :
+    (hnone : changeThreshold? policy outputs = none) (hmax : sumClasses t ≤ MAX_MONEY)
+    (hbalance : sumClasses t = po.total + fee + surplus) :
     surplus < changeThreshold policy outputs :=
   lt_changeThreshold_of_changeThreshold?_eq_none hnone
     (Payouts.surplus_le_maxMoney hmax hbalance)

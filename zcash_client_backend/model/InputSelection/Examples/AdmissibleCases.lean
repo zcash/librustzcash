@@ -238,7 +238,7 @@ example : Sufficient splitContext (oneNote .ironwood 70_000) ironwoodSplit :=
 example :
     let c := oneNote .ironwood 55_000
     RuleV3 splitContext c ironwoodSplit ∧
-      sumPools c.totals ≤ MAX_MONEY ∧
+      sumClasses c.totals ≤ MAX_MONEY ∧
       RuleV0 splitContext c ironwoodSplit ∧
       splitContext.RuleV2Holds c ironwoodSplit ∧
       ¬ RuleV1AtSurplus splitContext c ironwoodSplit ∧
@@ -254,7 +254,7 @@ exceeds `MAX_MONEY`. -/
 example :
     let c := twoNotes .sapling MAX_MONEY .ironwood MAX_MONEY
     RuleV3 nu8Context c ironwoodOne ∧
-      MAX_MONEY < sumPools c.totals ∧
+      MAX_MONEY < sumClasses c.totals ∧
       RuleV0 nu8Context c ironwoodOne ∧
       nu8Context.RuleV2Holds c ironwoodOne ∧
       RuleV1AtSurplus nu8Context c ironwoodOne ∧
@@ -317,12 +317,12 @@ and a note of 50,000 in Ironwood, so Orchard is a source value pool with the inp
 total 50,000 of Ironwood is not less than 50,000, so the forms do not hold. -/
 example :
     let c : Candidate :=
-      { counts := fun
+      { counts := InputClass.ofPools (fun
           | .sapling => 0
-          | _ => 1
-        totals := fun
+          | _ => 1) 0
+        totals := InputClass.ofPools (fun
           | .ironwood => 50_000
-          | _ => 0 }
+          | _ => 0) 0 }
     orchardChangeContext.Guarantees ∧ ¬ c.CountsAgree ∧
       orchardChangeContext.SourcesUsable c ∧
       RuleV3 orchardChangeContext c orchardOne ∧ RuleV0 orchardChangeContext c orchardOne ∧
@@ -499,7 +499,7 @@ example :
       changePool orchardOne.destination = some .orchard ∧
       ¬ (brokenListedFirstStageSource.closures .orchard = .notClosed ∨
         (brokenListedFirstStageSource.closures .orchard = .firstStage ∧
-          0 < c.counts .orchard)) ∧
+          0 < c.counts (.notes .orchard))) ∧
       ¬ FormsHold brokenListedFirstStageSource c orchardOne := by
   decide
 

@@ -63,14 +63,16 @@ oldest-first lists. The argument `lists` is the note lists of the search, `U` is
 pools of the attempt, and `L` is its lock classes. When `lists.eligibleTotal? L x` is present for
 every value pool `x` of `U`, the result is the candidate with the spend count
 `lists.eligibleCount L x` and the input total `lists.eligibleTotal? L x` in each value pool `x`
-of `U`, and the spend count 0 and the input total 0 elsewhere. Otherwise the result is
+of `U`, and the spend count 0 and the input total 0 in every other input class. Otherwise the
+result is
 `none`. -/
 def allNotesCandidate? (lists : SearchLists) (U : PoolSet) (L : AttemptLocks) :
     Option Candidate :=
   if Pool.all.all (fun x => !U x || (lists.eligibleTotal? L x).isSome) then
     some
-      { counts := fun x => if U x then lists.eligibleCount L x else 0
-        totals := fun x => if U x then (lists.eligibleTotal? L x).getD 0 else 0 }
+      { counts := InputClass.ofPools (fun x => if U x then lists.eligibleCount L x else 0) 0
+        totals := InputClass.ofPools (fun x => if U x then (lists.eligibleTotal? L x).getD 0 else 0)
+          0 }
   else none
 
 /-- The checked total of the eligible notes of an attempt in a value pool is absent exactly when

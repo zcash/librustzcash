@@ -60,7 +60,7 @@ is not empty. -/
 theorem ProposalSound.notes_ne_nil {modes : List ChangeMode} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b) {x : Pool}
     (hx : a.sources x = true) : notes x ≠ [] := by
-  have hpos : 0 < (Candidate.ofNotes notes).counts x := by
+  have hpos : 0 < (Candidate.ofNotes notes).counts (.notes x) := by
     rw [← Candidate.sources_eq_true_iff, hs.sources]
     exact hx
   rw [Candidate.ofNotes_counts] at hpos

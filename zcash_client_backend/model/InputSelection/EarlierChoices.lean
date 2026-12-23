@@ -289,14 +289,15 @@ theorem nodup_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Att
 /-- The test that leaves out a choice of earlier counts. The argument `sc` is the fixed context,
 `a` is the attempt, `n` is the choice of earlier counts, and `x` is the last value pool. The
 proposition is that every change mode that the change strategy lists for `a` breaks the limits with
-the earlier counts of `n` and one note of `x`: `sc.BreaksAllAt a (Pool.update n x 1)`. -/
+the earlier counts of `n` and one note of `x`:
+`sc.BreaksAllAt a (InputClass.ofPools (Pool.update n x 1) 0)`. -/
 def ChoiceLeftOut (sc : SearchContext) (a : Attempt) (n : NoteCounts) (x : Pool) : Prop :=
-  sc.BreaksAllAt a (Pool.update n x 1)
+  sc.BreaksAllAt a (InputClass.ofPools (Pool.update n x 1) 0)
 
 /-- `ChoiceLeftOut` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (n : NoteCounts) (x : Pool) :
     Decidable (sc.ChoiceLeftOut a n x) :=
-  inferInstanceAs (Decidable (sc.BreaksAllAt a (Pool.update n x 1)))
+  inferInstanceAs (Decidable (sc.BreaksAllAt a (InputClass.ofPools (Pool.update n x 1) 0)))
 
 /-- The choices of earlier counts that the wallet does not leave out. The argument `sc` is the fixed
 context, `lists` is the note lists of the search, `a` is the attempt, and `x` is its last value
@@ -317,15 +318,16 @@ theorem mem_keptChoices_iff (sc : SearchContext) (lists : SearchLists) (a : Atte
 
 Hypotheses: the size estimate of the layout context does not fall as the numbers of a layout grow
 (`LayoutContext.EstimateMonotone`); the wallet leaves out the choice `n` for the last value pool
-`x`; the spend counts `counts` have the count of `n` in every value pool other than `x`, and at
-least 1 in `x`; and the change strategy lists `m` for `a`.
+`x`; the spend counts `counts` have the count of `n` in the notes of every value pool other than
+`x`, and at least 1 in the notes of `x`; and the change strategy lists `m` for `a`.
 
 Conclusion: the layout of `m` with `counts` is not within the limits. -/
 theorem not_withinLimits_of_choiceLeftOut (hmono : sc.layout.EstimateMonotone) {n : NoteCounts}
-    (h : sc.ChoiceLeftOut a n x) {counts : SpendCounts} (hcounts : ∀ y, y ≠ x → counts y = n y)
-    (hx : 1 ≤ counts x) {m : ChangeMode} (hm : m ∈ sc.changeModes a.kind a.sources) :
+    (h : sc.ChoiceLeftOut a n x) {counts : SpendCounts} (hcounts : ∀ y, y ≠ x → counts (.notes y) =
+        n y)
+    (hx : 1 ≤ counts (.notes x)) {m : ChangeMode} (hm : m ∈ sc.changeModes a.kind a.sources) :
     ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts) := by
-  refine Limits.not_withinLimits_of_counts_le hmono (h m hm) fun y => ?_
+  refine Limits.not_withinLimits_of_counts_le hmono (h m hm) (InputClass.ofPools_le fun y => ?_)
   by_cases hy : y = x
   · rw [hy, Pool.update_self]
     exact hx

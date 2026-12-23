@@ -236,7 +236,7 @@ view and pass the test of the range, an attempt `a` of the list, and a source va
 theorem sumPools_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
-    sumPools (lists.valueMember sc.params a.sources a.locks n x c).totals ≤ MAX_MONEY := by
+    sumClasses (lists.valueMember sc.params a.sources a.locks n x c).totals ≤ MAX_MONEY := by
   rw [valueMember_eq_valueListFamily hagree ha hx]
   exact Family.sumPools_totals_member_le_maxMoney _
     (sc.totalValue_le_of_mem_attempts hagree hpass ha) c
@@ -246,7 +246,7 @@ theorem sumPools_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.
 theorem sumPools_ageMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
-    sumPools (lists.ageMember sc.params a.sources a.locks n x c).totals ≤ MAX_MONEY := by
+    sumClasses (lists.ageMember sc.params a.sources a.locks n x c).totals ≤ MAX_MONEY := by
   rw [ageMember_eq_ageListFamily hagree ha hx]
   exact Family.sumPools_totals_member_le_maxMoney _
     (sc.totalValue_le_of_mem_attempts hagree hpass ha) c
@@ -379,9 +379,10 @@ theorem valueLeastCountErr_cap_of_mem_attempts
   have hx : a.sources x = true := WalletView.source_of_counts_eq_update hcounts hb
   have hlbc : LowerBoundMode (sc.attemptContext a)
       (lists.valueMember sc.params a.sources a.locks n x c) m := by
-    refine hlb.of_counts_le fun y => ?_
+    refine hlb.of_counts_le (Candidate.ofNotes_counts_le fun y => ?_)
     have hle := SearchLists.valueMember_counts_le lists sc.params a.sources a.locks n x c y
-    show _ ≤ NoteCounts.ofNotes s.notes y
+    show (lists.valueMember sc.params a.sources a.locks n x c).counts (.notes y) ≤
+      NoteCounts.ofNotes s.notes y
     rw [hcounts]
     by_cases hy : y = x
     · rw [hy, Pool.update_self] at hle ⊢

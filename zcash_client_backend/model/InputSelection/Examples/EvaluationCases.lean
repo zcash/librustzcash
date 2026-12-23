@@ -39,8 +39,8 @@ namespace InputSelection.Examples.EvaluationCases
 open InputSelection
 open InputSelection.LeastCount (leastErr probesErr least probes okTrue)
 open InputSelection.Examples.Fixtures
-  (nu8Layout defaultLimits saplingOne ironwoodOne orchardOne ironwoodCandidate ironwoodCounts note
-    zat evalSearch ironwoodAttempt listWith thirdRule)
+  (nu8Layout defaultLimits saplingOne ironwoodOne orchardOne ironwoodCandidate ironwoodCounts
+    noteCountsOf note zat evalSearch ironwoodAttempt listWith thirdRule)
 
 /-! ## The fixed context and the attempt -/
 
@@ -279,10 +279,10 @@ dust threshold, and the member with the three notes has the surplus 5,000 for th
 searches return 3, and no step returns an error. -/
 example :
     threeIronwood.valueLeastCountErr evalSearch.params ironwoodAttempt.sources
-        ironwoodAttempt.locks (ironwoodCounts 0) .ironwood evalSearch.layout evalSearch.feeRule
+        ironwoodAttempt.locks (noteCountsOf 0 0 0) .ironwood evalSearch.layout evalSearch.feeRule
         (evalSearch.attemptContext ironwoodAttempt) ironwoodOne = .ok (some 3) ∧
       threeIronwood.valueLeastCount evalSearch.params ironwoodAttempt.sources
-        ironwoodAttempt.locks (ironwoodCounts 0) .ironwood evalSearch.layout evalSearch.feeRule
+        ironwoodAttempt.locks (noteCountsOf 0 0 0) .ironwood evalSearch.layout evalSearch.feeRule
         (evalSearch.attemptContext ironwoodAttempt) ironwoodOne = some 3 := by
   decide
 

@@ -155,7 +155,7 @@ Then the bundle of `x` has `max (lctx.padding x).minimum 1` actions, each with a
 and a dummy output. -/
 theorem layout_of_required {lctx : LayoutContext} {ctx : RuleContext} {m : ChangeMode}
     {counts : SpendCounts} {x : Pool}
-    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts x = 0)
+    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts (.notes x) = 0)
     (ho : ctx.payouts.outputCountIn m.destination x = 0) :
     (lctx.layout ctx m counts).shielded x =
       BundleLayout.ofActions 0 0 (max (lctx.padding x).minimum 1) := by
@@ -168,7 +168,7 @@ the hypotheses of `layout_of_required`, the shielded logical actions of the tran
 pools. -/
 theorem logicalActions_layout_of_required {lctx : LayoutContext} {ctx : RuleContext}
     {m : ChangeMode} {counts : SpendCounts} {x : Pool}
-    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts x = 0)
+    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts (.notes x) = 0)
     (ho : ctx.payouts.outputCountIn m.destination x = 0) :
     (lctx.layout ctx m counts).logicalActions =
       max (lctx.padding x).minimum 1 +
@@ -184,7 +184,7 @@ is `max (lctx.padding x).minimum 1` plus the ZIP 218 numbers of the bundles of t
 pools. -/
 theorem zip218Total_layout_of_required {lctx : LayoutContext} {ctx : RuleContext}
     {m : ChangeMode} {counts : SpendCounts} {x : Pool}
-    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts x = 0)
+    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts (.notes x) = 0)
     (ho : ctx.payouts.outputCountIn m.destination x = 0) :
     (lctx.layout ctx m counts).zip218Total =
       max (lctx.padding x).minimum 1 +
@@ -193,34 +193,35 @@ theorem zip218Total_layout_of_required {lctx : LayoutContext} {ctx : RuleContext
   rw [sumPools_eq_add_sumExcept _ x, layout_of_required hbundle hs ho]
   rfl
 
-/-- The first spend of a bundle that the padding requires, in a value pool where the transaction
-has no spend and no real output, changes no logical action of the transaction. Under the
-hypotheses of `layout_of_required`, the shielded logical actions with `counts.addOne x` equal the
+/-- The first spend of a bundle that the padding requires, in a value pool where the transaction has
+no spend and no real output, changes no logical action of the transaction. Under the hypotheses of
+`layout_of_required`, the shielded logical actions with `counts.addOne (.notes x)` equal the
 shielded logical actions with `counts`. -/
 theorem logicalActions_layout_addOne_of_required {lctx : LayoutContext} {ctx : RuleContext}
     {m : ChangeMode} {counts : SpendCounts} {x : Pool}
-    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts x = 0)
+    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts (.notes x) = 0)
     (ho : ctx.payouts.outputCountIn m.destination x = 0) :
-    (lctx.layout ctx m (counts.addOne x)).logicalActions =
+    (lctx.layout ctx m (counts.addOne (.notes x))).logicalActions =
       (lctx.layout ctx m counts).logicalActions := by
   have heq := logicalActions_layout_addOne lctx ctx m counts x
   have h1 := BundleLayout.logicalActions_ofCounts_one_zero_eq (lctx.style x) (ctx.closures x)
     (lctx.padding x)
   have hf := BundleLayout.firstSpendActions_of_required hbundle (ctx.closures x)
-  have hx : ((lctx.layout ctx m (counts.addOne x)).shielded x).logicalActions =
+  have hx : ((lctx.layout ctx m (counts.addOne (.notes x))).shielded x).logicalActions =
       ((lctx.layout ctx m counts).shielded x).logicalActions := by
     rw [layout_addOne_self, layout_apply, hs, ho, Nat.zero_add, h1, hf, Nat.add_zero]
   omega
 
-/-- Under every fee rule, the mode fee is the same before and after the first spend of a bundle
-that the padding requires, in a value pool where the transaction has no spend and no real output.
-Under the hypotheses of `layout_of_required`, the mode fee with `counts.addOne x` equals the mode
+/-- Under every fee rule, the mode fee is the same before and after the first spend of a bundle that
+the padding requires, in a value pool where the transaction has no spend and no real output. Under
+the hypotheses of `layout_of_required`, the mode fee with `counts.addOne (.notes x)` equals the mode
 fee with `counts`, for every fee rule `rule`. -/
 theorem modeFeeUnder_addOne_of_required {lctx : LayoutContext} {ctx : RuleContext}
     {m : ChangeMode} {counts : SpendCounts} {x : Pool}
-    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts x = 0)
+    (hbundle : (lctx.style x).requiresBundle (lctx.padding x) = true) (hs : counts (.notes x) = 0)
     (ho : ctx.payouts.outputCountIn m.destination x = 0) (rule : FeeRule) :
-    lctx.modeFeeUnder rule ctx m (counts.addOne x) = lctx.modeFeeUnder rule ctx m counts := by
+    lctx.modeFeeUnder rule ctx m (counts.addOne (.notes
+        x)) = lctx.modeFeeUnder rule ctx m counts := by
   rw [modeFeeUnder_eq, modeFeeUnder_eq]
   unfold TransactionLayout.totalLogicalActions
   rw [logicalActions_layout_addOne_of_required hbundle hs ho, layout_transparentActions,

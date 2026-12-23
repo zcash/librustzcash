@@ -99,7 +99,7 @@ lower-bound mode for `c`, the statement of `sufficient_of_totals_le` is false: t
 candidates of the example above satisfy every other hypothesis. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
-      c.CountsAgree → c.TotalsLe c' → c'.CountsAgree → sumPools c'.totals ≤ MAX_MONEY →
+      c.CountsAgree → c.TotalsLe c' → c'.CountsAgree → sumClasses c'.totals ≤ MAX_MONEY →
       Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h orchardChangeContext (twoNotes .orchard 50_000 .ironwood 5_000)
@@ -140,7 +140,7 @@ for Orchard. Every other hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' →
-      sumPools c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
+      sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h orchardChangeContext (oneNote .orchard 60_000) orchardCountsWithIronwoodTotal
     orchardOne (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide)
@@ -153,7 +153,7 @@ hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → (∀ x, c.totals x ≤ c'.totals x) →
-      c'.CountsAgree → sumPools c'.totals ≤ MAX_MONEY → Sufficient ctx c m →
+      c'.CountsAgree → sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m →
       Sufficient ctx c' m := by
   intro h
   have hsuff := h fee5000Context (ironwoodCandidate 2 60_000) (ironwoodCandidate 5 62_000)
@@ -168,7 +168,7 @@ fails. Every other hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.counts = c'.counts → c'.CountsAgree →
-      sumPools c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
+      sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h fee5000Context (ironwoodCandidate 2 60_000) (ironwoodCandidate 2 49_000)
     ironwoodOne (by decide) (by decide) rfl (by decide) (by decide) (by decide)
@@ -196,7 +196,7 @@ of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →
-      sumPools c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
+      sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h emptyOrchardContext zeroOrchardNote (oneNote .orchard 1_000) orchardOne
     (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)
@@ -218,25 +218,29 @@ example :
 `ironwoodCandidate n total'` with one more Ironwood spend. -/
 theorem ironwoodCandidate_counts_succ (n total total' : Nat) :
     (ironwoodCandidate (n + 1) total).counts =
-      (ironwoodCandidate n total').counts.addOne .ironwood := by
-  funext p
-  cases p <;> rfl
+      (ironwoodCandidate n total').counts.addOne (.notes .ironwood) := by
+  funext k
+  cases k with
+  | notes p => cases p <;> rfl
 
 /-- `ironwoodCandidate n total` and `ironwoodCandidate n' total'` have the same input total
-0 in every value pool other than Ironwood. -/
+0 in every input class other than the notes of Ironwood. -/
 theorem ironwoodCandidate_totals_of_ne (n n' total total' : Nat) :
-    ∀ y, y ≠ Pool.ironwood →
-      (ironwoodCandidate n total).totals y = (ironwoodCandidate n' total').totals y := by
-  intro y hy
-  cases y
-  · rfl
-  · rfl
-  · exact absurd rfl hy
+    ∀ k, k ≠ .notes .ironwood →
+      (ironwoodCandidate n total).totals k = (ironwoodCandidate n' total').totals k := by
+  intro k hk
+  cases k with
+  | notes y =>
+    cases y
+    · rfl
+    · rfl
+    · exact absurd rfl hk
 
 /-- `ironwoodCandidate (n + 1) (total + v)` is `ironwoodCandidate n total` with one more
 Ironwood note worth `v`. -/
 theorem ironwoodCandidate_addsNote (n total v : Nat) :
-    (ironwoodCandidate n total).AddsNote (ironwoodCandidate (n + 1) (total + v)) .ironwood v :=
+    (ironwoodCandidate n total).AddsNote (ironwoodCandidate (n + 1) (total + v))
+    (.notes .ironwood) v :=
   ⟨ironwoodCandidate_counts_succ n (total + v) total, rfl,
     ironwoodCandidate_totals_of_ne (n + 1) n (total + v) total⟩
 
@@ -277,7 +281,7 @@ example : Sufficient fixedContext (ironwoodCandidate 2 60_001) ironwoodOne :=
 two Ironwood spends, and 1,000,000 for more. -/
 def jumpFeeContext : RuleContext :=
   { nu8Context with
-    modeFee := fun _ counts => if counts .ironwood ≤ 2 then 10_000 else 1_000_000 }
+    modeFee := fun _ counts => if counts (.notes .ironwood) ≤ 2 then 10_000 else 1_000_000 }
 
 /-- The mode fee must come from a fee rule. In `jumpFeeContext`, two Ironwood notes worth
 60,000 are sufficient. With one more Ironwood note worth 6,000, the mode fee is 1,000,000,
@@ -287,9 +291,9 @@ as `rule`. -/
 example :
     ¬ ∀ (ctx : RuleContext) (rule : FeeRule) (c c' : Candidate) (m : ChangeMode) (x : Pool)
       (v : Nat),
-      c.CountsAgree → LowerBoundMode ctx c m → c.AddsNote c' x v → 0 < c.counts x →
-      rule.floor ≤ v → sumPools c'.totals ≤ MAX_MONEY → Sufficient ctx c m →
-      Sufficient ctx c' m := by
+      c.CountsAgree → LowerBoundMode ctx c m → c.AddsNote c' (.notes x) v →
+      0 < c.counts (.notes x) → rule.floor ≤ v → sumClasses c'.totals ≤ MAX_MONEY →
+      Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
   have hsuff := h jumpFeeContext (.fixed 10_000) (ironwoodCandidate 2 60_000)
     (ironwoodCandidate 3 66_000) ironwoodOne .ironwood 6_000 (by decide) (by decide)
@@ -305,7 +309,7 @@ example :
     ¬ ∀ (ctx : RuleContext) (lctx : LayoutContext) (rule : FeeRule) (c c' : Candidate)
       (m : ChangeMode) (x : Pool) (v : Nat),
       ctx.HasModeFee lctx rule → c.CountsAgree → LowerBoundMode ctx c m →
-      c.AddsNote c' x v → 0 < c.counts x → rule.floor ≤ v → Sufficient ctx c m →
+      c.AddsNote c' (.notes x) v → 0 < c.counts (.notes x) → rule.floor ≤ v → Sufficient ctx c m →
       Sufficient ctx c' m := by
   intro h
   have hsuff := h fee5000Context nu8Layout (.standard 5_000) (ironwoodCandidate 2 MAX_MONEY)
@@ -349,8 +353,7 @@ example :
 example : Sufficient orchardFixedContext moreOrchard orchardOne :=
   sufficient_of_addNote_of_changePool (c := orchardAndIronwood) (x := .orchard) (v := 50_000)
     (orchardChangeContext.withModeFee_hasModeFee nu8Layout (.fixed 10_000)) (by decide)
-    ⟨by funext p; cases p <;> rfl, rfl,
-      fun y hy => by cases y <;> first | rfl | exact absurd rfl hy⟩
+    ⟨by decide, rfl, by decide⟩
     (by decide) (by decide) (by decide) (by decide) (by decide)
 
 /-! ## Admissible candidates with more value -/
@@ -371,7 +374,7 @@ false. The two candidates of the example above satisfy every hypothesis. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →
-      sumPools c'.totals ≤ MAX_MONEY → Admissible ctx c m → Admissible ctx c' m := by
+      sumClasses c'.totals ≤ MAX_MONEY → Admissible ctx c m → Admissible ctx c' m := by
   intro h
   have hadm := h nu8Context (oneNote .ironwood 50_000) (oneNote .ironwood 52_000) ironwoodOne
     (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide)

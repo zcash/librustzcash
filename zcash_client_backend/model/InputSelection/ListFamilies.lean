@@ -461,7 +461,7 @@ theorem member_valueListFamily_of_withinLimits {v : WalletView} {params : Search
     exact hle
   · have hle := Limits.counts_le_cap hcover (hpos x) h
     have hc : (((v.attemptByValue params.floor U L).family n x).member a).candidate.counts
-        x = min a ((v.attemptByValue params.floor U L).notes x).length :=
+        (.notes x) = min a ((v.attemptByValue params.floor U L).notes x).length :=
       Family.counts_member_last _ a
     have hmin : min a ((v.attemptByValue params.floor U L).notes x).length ≤
         params.cap x := by
@@ -494,7 +494,7 @@ theorem member_ageListFamily_of_withinLimits {v : WalletView} {params : SearchPa
     rw [hcap, ← (v.attemptByValue params.floor U L).length_notes y, ← List.length_take]
     exact hle
   · have hle := Limits.counts_le_cap hcover (hpos x) h
-    have hc : ((v.ageFamily params.floor U L n x).member a).candidate.counts x =
+    have hc : ((v.ageFamily params.floor U L n x).member a).candidate.counts (.notes x) =
         min a (v.attemptByAge params.floor U L x).length :=
       Family.counts_member_last _ a
     have hmin : min a (v.attemptByAge params.floor U L x).length ≤ params.cap x := by

@@ -258,7 +258,7 @@ theorem eq_feeUnavailable_of_allNotesCall_eq_ends (hagree : lists.AgreesWith v s
     e = .feeUnavailable := by
   rw [allNotesCall_of_mem_attempts hagree hpass ha m] at h
   have hsum :
-      sumPools (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.totals ≤
+      sumClasses (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.totals ≤
         MAX_MONEY := by
     rw [EligibleNotes.sumPools_allNotes_totals]
     exact sc.totalValue_le_of_mem_attempts hagree hpass ha

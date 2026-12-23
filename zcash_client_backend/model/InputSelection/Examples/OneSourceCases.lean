@@ -238,7 +238,8 @@ example :
 /-- The record holds the candidate with both notes, from the sequence by age. -/
 example :
     ((oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood none).record.map fun d =>
-      (d.candidate.counts .ironwood, d.candidate.totals .ironwood)) = some (2, 52_000) := by
+      (d.candidate.counts (.notes .ironwood), d.candidate.totals (.notes
+          .ironwood))) = some (2, 52_000) := by
   decide
 
 /-- A second evaluation of the same candidate changes nothing: the evaluation of the candidate with
@@ -497,9 +498,9 @@ example :
       { oneSearch with layout := bumpyLayout }.PassesLimitTest paymentIronwood
         (Candidate.ofNotes (Note.prefixIn threeNotes .ironwood 3)) ironwoodOne ∧
       bumpyLayout.sizeEstimate (bumpyLayout.layout (oneSearch.attemptContext paymentIronwood)
-          ironwoodOne (Pool.update (fun _ => 0) .ironwood 3)) <
+          ironwoodOne (InputClass.ofPools (Pool.update (fun _ => 0) .ironwood 3) 0)) <
         bumpyLayout.sizeEstimate (bumpyLayout.layout (oneSearch.attemptContext paymentIronwood)
-          ironwoodOne (Pool.update (fun _ => 0) .ironwood 2)) := by
+          ironwoodOne (InputClass.ofPools (Pool.update (fun _ => 0) .ironwood 2) 0)) := by
   decide
 
 /-! ## An empty selection -/

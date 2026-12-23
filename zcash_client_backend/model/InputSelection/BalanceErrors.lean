@@ -82,7 +82,7 @@ theorem balanceInMode_eq_inputTotalOutOfRange_iff (ctx : RuleContext) (m : Chang
     (inputs : BalanceInputs) (fee? : Option Zatoshis) :
     balanceInMode ctx m inputs fee? = .error .inputTotalOutOfRange ↔
       (RuleV3 ctx inputs.toCandidate m ∧ fee?.isSome ∧
-        MAX_MONEY < sumPools inputs.toCandidate.totals) := by
+        MAX_MONEY < sumClasses inputs.toCandidate.totals) := by
   constructor
   · intro h
     have ho := BalanceInMode.outcome ctx m inputs fee?
@@ -103,7 +103,7 @@ theorem balanceInMode_eq_valueTooLow_iff {ctx : RuleContext} {m : ChangeMode}
     (hfee : ctx.FeeAgrees m inputs.counts fee?) (required : Option Zatoshis) :
     balanceInMode ctx m inputs fee? = .error (.valueTooLow required) ↔
       (RuleV3 ctx inputs.toCandidate m ∧ fee?.isSome ∧
-        sumPools inputs.toCandidate.totals ≤ MAX_MONEY ∧ ¬ RuleV0 ctx inputs.toCandidate m ∧
+        sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧ ¬ RuleV0 ctx inputs.toCandidate m ∧
         required = Zatoshis.ofNat? (ctx.payouts.total + ctx.modeFee m inputs.counts)) := by
   constructor
   · intro h
@@ -138,7 +138,7 @@ theorem balanceInMode_eq_closedPoolDeposit_iff {ctx : RuleContext} {m : ChangeMo
     (hfee : ctx.FeeAgrees m inputs.counts fee?) (x : Pool) (required : Option Zatoshis) :
     balanceInMode ctx m inputs fee? = .error (.closedPoolDeposit x required) ↔
       (RuleV3 ctx inputs.toCandidate m ∧ fee?.isSome ∧
-        sumPools inputs.toCandidate.totals ≤ MAX_MONEY ∧ RuleV0 ctx inputs.toCandidate m ∧
+        sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧ RuleV0 ctx inputs.toCandidate m ∧
         ¬ RuleV2At ctx.closures inputs.toCandidate.counts inputs.toCandidate.totals
           ctx.payouts m.destination (ctx.surplus inputs.toCandidate m) x ∧
         (∀ y, y.index < x.index →
@@ -178,7 +178,7 @@ theorem balanceInMode_eq_changeBelowThreshold_iff {ctx : RuleContext} {m : Chang
     (hfee : ctx.FeeAgrees m inputs.counts fee?) (s : Zatoshis) :
     balanceInMode ctx m inputs fee? = .error (.changeBelowThreshold s) ↔
       (RuleV3 ctx inputs.toCandidate m ∧ fee?.isSome ∧
-        sumPools inputs.toCandidate.totals ≤ MAX_MONEY ∧ RuleV0 ctx inputs.toCandidate m ∧
+        sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧ RuleV0 ctx inputs.toCandidate m ∧
         ctx.RuleV2Holds inputs.toCandidate m ∧
         ¬ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus inputs.toCandidate m) ∧
         s.val = ctx.surplus inputs.toCandidate m) := by
@@ -226,8 +226,8 @@ theorem balanceInMode_valueTooLow_some {ctx : RuleContext} {m : ChangeMode}
     (h : balanceInMode ctx m inputs fee? = .error (.valueTooLow (some z))) :
     z.val = ctx.payouts.total + ctx.modeFee m inputs.counts ∧
       ∀ c : Candidate, c.counts = inputs.counts →
-        (RuleV0 ctx c m ↔ z.val ≤ sumPools c.totals) ∧
-        (sumPools c.totals = z.val → RuleV0 ctx c m ∧ ctx.surplus c m = 0) := by
+        (RuleV0 ctx c m ↔ z.val ≤ sumClasses c.totals) ∧
+        (sumClasses c.totals = z.val → RuleV0 ctx c m ∧ ctx.surplus c m = 0) := by
   obtain ⟨_, _, _, _, hreq⟩ := (balanceInMode_eq_valueTooLow_iff hfee (some z)).mp h
   have hz : z.val = ctx.payouts.total + ctx.modeFee m inputs.counts :=
     Zatoshis.val_of_ofNat?_eq_some hreq.symm
@@ -250,12 +250,12 @@ theorem balanceInMode_valueTooLow_none {ctx : RuleContext} {m : ChangeMode}
     (hfee : ctx.FeeAgrees m inputs.counts fee?)
     (h : balanceInMode ctx m inputs fee? = .error (.valueTooLow none)) :
     MAX_MONEY < ctx.payouts.total + ctx.modeFee m inputs.counts ∧
-      (∀ c : Candidate, c.counts = inputs.counts → sumPools c.totals ≤ MAX_MONEY →
+      (∀ c : Candidate, c.counts = inputs.counts → sumClasses c.totals ≤ MAX_MONEY →
         ¬ RuleV0 ctx c m) ∧
       ∀ c : Candidate, c.counts = inputs.counts → ¬ Admissible ctx c m := by
   obtain ⟨_, _, _, _, hreq⟩ := (balanceInMode_eq_valueTooLow_iff hfee none).mp h
   have hlt := (Zatoshis.ofNat?_eq_none_iff _).mp hreq.symm
-  have hv0 : ∀ c : Candidate, c.counts = inputs.counts → sumPools c.totals ≤ MAX_MONEY →
+  have hv0 : ∀ c : Candidate, c.counts = inputs.counts → sumClasses c.totals ≤ MAX_MONEY →
       ¬ RuleV0 ctx c m := by
     intro c hc hmax
     unfold RuleV0
@@ -308,13 +308,13 @@ The closure states `ctx.closures`, the payouts `ctx.payouts` and the change dest
 `m.destination` stay fixed. The spend counts `n`, the input totals `t` and the surplus `r`
 are arbitrary. A change of the input total of `x` changes the sum of the input totals,
 and so the surplus. The rule of `x` does not depend on the surplus, on the spend counts,
-or on the input totals of the other value pools. -/
+or on the input totals of the other input classes. -/
 theorem balanceInMode_closedPoolDeposit_some {ctx : RuleContext} {m : ChangeMode}
     {inputs : BalanceInputs} {fee? : Option Zatoshis} {x : Pool} {z : Zatoshis}
     (h : balanceInMode ctx m inputs fee? = .error (.closedPoolDeposit x (some z))) :
     z.val = ctx.payouts.paymentValue x + 1 ∧
       ∀ (n : SpendCounts) (t : InputTotals) (r : Nat),
-        RuleV2At ctx.closures n t ctx.payouts m.destination r x ↔ z.val ≤ t x := by
+        RuleV2At ctx.closures n t ctx.payouts m.destination r x ↔ z.val ≤ t (.notes x) := by
   obtain ⟨hreq, fee, _, hfail⟩ := balanceInMode_closedPoolDeposit_fails h
   obtain ⟨hfirst, hdest, hz⟩ := RuleContext.depositRequired?_eq_some_iff.mp hreq.symm
   rw [ruleV2At_form1_iff hfirst hdest] at hfail
@@ -337,7 +337,7 @@ theorem balanceInMode_closedPoolDeposit_none_of_form1 {ctx : RuleContext} {m : C
     (h : balanceInMode ctx m inputs fee? = .error (.closedPoolDeposit x none))
     (hx : ctx.closures x = .firstStage) (hdest : changePool m.destination ≠ some x) :
     MAX_MONEY < ctx.payouts.paymentValue x + 1 ∧
-      ∀ (n : SpendCounts) (t : InputTotals) (r : Nat), t x ≤ MAX_MONEY →
+      ∀ (n : SpendCounts) (t : InputTotals) (r : Nat), t (.notes x) ≤ MAX_MONEY →
         ¬ RuleV2At ctx.closures n t ctx.payouts m.destination r x := by
   obtain ⟨hreq, _⟩ := balanceInMode_closedPoolDeposit_fails h
   have hlt : MAX_MONEY < ctx.payouts.paymentValue x + 1 := by
@@ -362,7 +362,7 @@ V1. -/
 theorem balanceInMode_valueTooLow_of_not_ruleV0 {ctx : RuleContext} {m : ChangeMode}
     {inputs : BalanceInputs} {fee? : Option Zatoshis}
     (hfee : ctx.FeeAgrees m inputs.counts fee?) (hv3 : RuleV3 ctx inputs.toCandidate m)
-    (hsome : fee?.isSome) (hmax : sumPools inputs.toCandidate.totals ≤ MAX_MONEY)
+    (hsome : fee?.isSome) (hmax : sumClasses inputs.toCandidate.totals ≤ MAX_MONEY)
     (hv0 : ¬ RuleV0 ctx inputs.toCandidate m) :
     ∃ required, balanceInMode ctx m inputs fee? = .error (.valueTooLow required) :=
   ⟨_, (balanceInMode_eq_valueTooLow_iff hfee _).mpr ⟨hv3, hsome, hmax, hv0, rfl⟩⟩
@@ -377,7 +377,7 @@ theorem balanceInMode_changeBelowThreshold_consequences {ctx : RuleContext}
     {m : ChangeMode} {inputs : BalanceInputs} {fee? : Option Zatoshis} {s : Zatoshis}
     (hfee : ctx.FeeAgrees m inputs.counts fee?)
     (h : balanceInMode ctx m inputs fee? = .error (.changeBelowThreshold s)) :
-    RuleV3 ctx inputs.toCandidate m ∧ sumPools inputs.toCandidate.totals ≤ MAX_MONEY ∧
+    RuleV3 ctx inputs.toCandidate m ∧ sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧
       RuleV0 ctx inputs.toCandidate m ∧ ctx.RuleV2Holds inputs.toCandidate m ∧
       (m.IsOneOutput →
         ∃ b, balanceInMode (ctx.withDustAction .allowDustChange) m inputs fee? = .ok b) := by

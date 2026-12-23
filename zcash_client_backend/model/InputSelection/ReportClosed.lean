@@ -53,7 +53,8 @@ theorem Selection.not_ruleV2At_of_allNotes {ctx : RuleContext} {lctx : LayoutCon
       (ctx.surplus s.candidate m) x := by
   rcases hcases with hdest | ⟨hdest, hsrc⟩
   · rw [ruleV2At_form1_iff hx hdest] at hA ⊢
-    have hle : s.candidate.totals x ≤ E.allNotes.candidate.totals x := s.totals_le x
+    have hle : s.candidate.totals (.notes x) ≤ E.allNotes.candidate.totals (.notes
+        x) := s.totals_le x
     omega
   · have hsx : E.attemptSources x = true := by
       rw [hsrc]
@@ -62,22 +63,26 @@ theorem Selection.not_ruleV2At_of_allNotes {ctx : RuleContext} {lctx : LayoutCon
       obtain ⟨n, hn⟩ := List.exists_mem_of_ne_nil (s.notes x) (hsome x hsx)
       exact List.ne_nil_of_mem (s.mem_eligible x n hn)
     have hshape : ∀ s' : Selection E, s'.notes x ≠ [] →
-        0 < s'.candidate.totals x ∧ sumExcept s'.candidate.totals x = 0 := by
+        0 < s'.candidate.totals (.notes x) ∧ sumClassesExcept s'.candidate.totals (.notes x) = 0 :=
+            by
       intro s' hs'
-      have hcount : 0 < s'.candidate.counts x := List.length_pos_iff.mpr hs'
-      refine ⟨(s'.countsAgree_candidate.totals_pos_iff x).mpr hcount, sumExcept_eq_zero ?_⟩
+      have hcount : 0 < s'.candidate.counts (.notes x) := List.length_pos_iff.mpr hs'
+      refine ⟨(s'.countsAgree_candidate.totals_pos_iff (.notes x)).mpr hcount, ?_⟩
+      rw [Selection.candidate, Candidate.ofNotes, sumClassesExcept_ofPools]
+      refine sumExcept_eq_zero ?_
       intro y hy
       have hys : E.attemptSources y = false := by
         rw [hsrc]
         exact (PoolSet.single_eq_false_iff x y).mpr hy
-      exact (s'.countsAgree_candidate y).mp (s'.counts_eq_zero_of_not_source hys)
+      exact (s'.countsAgree_candidate (.notes y)).mp (s'.counts_eq_zero_of_not_source hys)
     obtain ⟨hpos, hzero⟩ := hshape s (hsome x hsx)
     obtain ⟨hposA, hzeroA⟩ := hshape E.allNotes hnotes
     rw [ruleV2At_form2_iff hx hdest hposA hzeroA (ruleV0_balance hv0A)] at hA
     rw [ruleV2At_form2_iff hx hdest hpos hzero (ruleV0_balance hv0)]
     have hfeeLe : ctx.modeFee m s.candidate.counts ≤ ctx.modeFee m E.allNotes.candidate.counts := by
       rw [hfee.modeFee_eq, hfee.modeFee_eq]
-      exact LayoutContext.modeFeeUnder_le_of_counts_le (fun y => s.counts_le y) lctx rule ctx m
+      exact LayoutContext.modeFeeUnder_le_of_counts_le (Candidate.ofNotes_counts_le s.counts_le)
+        lctx rule ctx m
     unfold Payouts.outflowExcept at hA ⊢
     omega
 

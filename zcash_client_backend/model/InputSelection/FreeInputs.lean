@@ -150,7 +150,9 @@ theorem FreeInputsFold.trial {P : Proposal} (hk : sc.FreeInputsFold lists splits
     obtain ⟨hfeeEq, _⟩ := (sc.sameModeFee_eq_true_iff ..).mp
       ((sameModeFee_iff_le_freeCount h0 hjn).mpr hjk)
     change sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (NoteCounts.ofNotes (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j))) = _
+      (InputClass.ofPools
+            (NoteCounts.ofNotes
+                  (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j))) 0) = _
     rw [NoteCounts.ofNotes_appendIn, hlen]
     exact hfeeEq
 

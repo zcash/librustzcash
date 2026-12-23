@@ -54,10 +54,10 @@ has these numbers without the notes beyond the caps. -/
 example :
     (view.searchLists (params 4)).allNotesCandidate? saplingAndIronwood unlockedFirst =
         some attempt4.allNotes.candidate ∧
-      attempt4.allNotes.candidate.counts .sapling = 3 ∧
-      attempt4.allNotes.candidate.counts .ironwood = 6 ∧
-      attempt4.allNotes.candidate.totals .sapling = 15_000 ∧
-      attempt4.allNotes.candidate.totals .ironwood = 28_000 := by
+      attempt4.allNotes.candidate.counts (.notes .sapling) = 3 ∧
+      attempt4.allNotes.candidate.counts (.notes .ironwood) = 6 ∧
+      attempt4.allNotes.candidate.totals (.notes .sapling) = 15_000 ∧
+      attempt4.allNotes.candidate.totals (.notes .ironwood) = 28_000 := by
   refine ⟨WalletView.allNotesCandidate?_searchLists_of_totalValue_le (by decide), ?_⟩
   decide
 
@@ -376,7 +376,7 @@ differs from the expected value. -/
 #guard (view.searchLists (params 4)).rangeTotal? (params 4) unlockedFirst == some 43_000
 #guard (view.searchLists (params 4)).passesRange (params 4)
 #guard ((view.searchLists (params 4)).allNotesCandidate? saplingAndIronwood unlockedFirst).map
-  (fun c => Pool.all.map fun x => (c.counts x, c.totals x)) ==
+  (fun c => Pool.all.map fun x => (c.counts (.notes x), c.totals (.notes x))) ==
     some [(3, 15_000), (0, 0), (6, 28_000)]
 
 end InputSelection.Examples.RangeTestCases

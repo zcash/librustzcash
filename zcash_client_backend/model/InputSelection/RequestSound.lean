@@ -78,8 +78,8 @@ structure ClosureRuleFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m
     (b : TransactionBalance) : Prop where
   /-- The rule of the closure state of every value pool holds. -/
   rules : ∀ x, (sc.closures x).Rule
-    { spendCount := c.counts x
-      spendValue := c.totals x
+    { spendCount := c.counts (.notes x)
+      spendValue := c.totals (.notes x)
       outputCount := sc.payouts.outputCountIn m.destination x
       outputValue :=
         sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }
@@ -88,7 +88,7 @@ structure ClosureRuleFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m
     sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x
   /-- No spend, no payment and no change in a value pool that is not active. -/
   notActive : ∀ x, sc.closures x = .notActive →
-    c.counts x = 0 ∧ sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x
+    c.counts (.notes x) = 0 ∧ sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x
   /-- The forms of rule V2 hold. -/
   forms : RuleV2Forms sc.closures c.totals sc.payouts m.destination
     ((sc.attemptContext a).modeFee m c.counts)
@@ -194,15 +194,15 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b) :
     (∀ x, (sc.closures x).Rule
-      { spendCount := (Candidate.ofNotes notes).counts x
-        spendValue := (Candidate.ofNotes notes).totals x
+      { spendCount := (Candidate.ofNotes notes).counts (.notes x)
+        spendValue := (Candidate.ofNotes notes).totals (.notes x)
         outputCount := sc.payouts.outputCountIn m.destination x
         outputValue :=
           sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }) ∧
     (∀ x, sc.closures x = .secondStage →
       sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x) ∧
     (∀ x, sc.closures x = .notActive →
-      (Candidate.ofNotes notes).counts x = 0 ∧ sc.payouts.paymentCount x = 0 ∧
+      (Candidate.ofNotes notes).counts (.notes x) = 0 ∧ sc.payouts.paymentCount x = 0 ∧
         changePool m.destination ≠ some x) ∧
     RuleV2Forms sc.closures (Candidate.ofNotes notes).totals sc.payouts m.destination
       ((sc.attemptContext a).modeFee m (Candidate.ofNotes notes).counts) := by
@@ -272,7 +272,7 @@ list, the input totals of each candidate of the search within `a` sum to at most
 theorem sumPools_le_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {notes : Pool → List Note} (hmem : notes ∈ sc.attemptCandidates lists a) :
-    sumPools (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
+    sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
   obtain ⟨s, hs, _⟩ := selection_of_mem_attemptCandidates hagree ha hmem
   rw [← hs]
   exact Selection.sumPools_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s

@@ -154,16 +154,18 @@ end Note
 /-! ## Selections of an attempt with one source value pool -/
 
 /-- The spend counts of a selection of the eligible notes of an attempt with the only source value
-pool `x` are its spend count in `x`, and 0 in every other value pool. -/
+pool `x` are its spend count in the notes of `x`, and 0 in every other input class. -/
 theorem Selection.counts_eq_update_of_single {floor : Nat} {e : EligibleNotes floor} {x : Pool}
     (s : Selection e) (hsrc : e.attemptSources = PoolSet.single x) :
-    s.candidate.counts = Pool.update (fun _ => 0) x (s.candidate.counts x) := by
-  funext y
-  by_cases hy : y = x
-  · rw [hy, Pool.update_self]
-  · rw [Pool.update_of_ne hy]
-    exact s.counts_eq_zero_of_not_source
-      ((congrFun hsrc y).trans ((PoolSet.single_eq_false_iff x y).mpr hy))
+    s.candidate.counts =
+      InputClass.ofPools (Pool.update (fun _ => 0) x (s.candidate.counts (.notes x))) 0 :=
+  congrArg (fun f => InputClass.ofPools f 0) (a₁ := NoteCounts.ofNotes s.notes) (funext fun y => by
+    by_cases hy : y = x
+    · rw [hy, Pool.update_self]
+      rfl
+    · rw [Pool.update_of_ne hy]
+      exact s.counts_eq_zero_of_not_source
+        ((congrFun hsrc y).trans ((PoolSet.single_eq_false_iff x y).mpr hy)))
 
 /-! ## The bound on the size -/
 
@@ -185,16 +187,17 @@ instance (sc : SearchContext) (a : Attempt) (counts : SpendCounts) :
 
 /-- Every listed change mode fails the limit test with `k` spends in `x`. The argument `sc` is the
 fixed context, `a` is the attempt, `x` is the value pool, and `k` is the count. The proposition is
-`sc.BreaksAllAt a (Pool.update (fun _ => 0) x k)`: for every change mode `m` that the change
-strategy lists for `a`, the layout of `m` with `k` spends in `x` and none elsewhere is not within
-the limits. -/
+`sc.BreaksAllAt a (InputClass.ofPools (Pool.update (fun _ => 0) x k) 0)`: for every change mode
+`m` that the change strategy lists for `a`, the layout of `m` with `k` spends in the notes of `x`
+and none in any other input class is not within the limits. -/
 def BreaksAll (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) : Prop :=
-  sc.BreaksAllAt a (Pool.update (fun _ => 0) x k)
+  sc.BreaksAllAt a (InputClass.ofPools (Pool.update (fun _ => 0) x k) 0)
 
 /-- `BreaksAll` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) :
     Decidable (sc.BreaksAll a x k) :=
-  inferInstanceAs (Decidable (sc.BreaksAllAt a (Pool.update (fun _ => 0) x k)))
+  inferInstanceAs
+      (Decidable (sc.BreaksAllAt a (InputClass.ofPools (Pool.update (fun _ => 0) x k) 0)))
 
 /-- The bound on the size of the candidates of a sequence. The argument `sc` is the fixed context,
 `a` is the attempt, `x` is the value pool, and `len` is the length of the note list of the attempt.
@@ -254,7 +257,8 @@ theorem breaksAll_of_sizeBound_lt (hmono : sc.layout.EstimateMonotone) {len k : 
     (hB : sc.sizeBound a x len < k) (hk : k ≤ len) : sc.BreaksAll a x k := by
   obtain ⟨_, hbreak⟩ := breaksAll_sizeBound_of_lt (Nat.lt_of_lt_of_le hB hk)
   intro m hm
-  refine Limits.not_withinLimits_of_counts_le hmono (hbreak m hm) fun y => ?_
+  refine Limits.not_withinLimits_of_counts_le hmono (hbreak m hm)
+    (InputClass.ofPools_le_ofPools fun y => ?_)
   by_cases hy : y = x
   · rw [hy, Pool.update_self, Pool.update_self]
     exact Nat.le_of_lt hB

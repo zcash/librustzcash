@@ -47,7 +47,7 @@ theorem ruleV0_ofNotes_update_append {ctx : RuleContext} {lctx : LayoutContext} 
     exact hv0
   | l, n :: rest, hne, hval, hv0 => by
     have hl : l ≠ [] := hne (List.cons_ne_nil n rest)
-    have hpos : 0 < (Candidate.ofNotes (Pool.update notes x l)).counts x := by
+    have hpos : 0 < (Candidate.ofNotes (Pool.update notes x l)).counts (.notes x) := by
       rw [Candidate.ofNotes_counts, Pool.update_self]
       exact List.length_pos_iff.mpr hl
     have hv0' := ruleV0_of_addNote hfee (Candidate.addsNote_ofNotes_update_append notes x l n)
@@ -209,7 +209,7 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
   * when `required` is absent, the required amount of every entry is absent;
   * no entry of `pre` has the same excess and the same presence of the required amount. -/
   read : entries ≠ [] → ∃ pre e post, entries = pre ++ e :: post ∧
-    e.result = .error (.valueTooLow required) ∧ available.val = sumPools e.candidate.totals ∧
+    e.result = .error (.valueTooLow required) ∧ available.val = sumClasses e.candidate.totals ∧
     (∀ e' ∈ entries, ∀ a' r', e'.shortfall? = some (a', some r') →
       ∀ z, required = some z → z.val - available.val ≤ r'.val - a'.val) ∧
     (required = none → ∀ e' ∈ entries, ∀ a' r', e'.shortfall? = some (a', r') → r' = none) ∧

@@ -162,9 +162,9 @@ example :
           | _ => .default }
     lctx.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (ironwoodCounts 1) = 10_000 ∧
       lctx.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
-        ((ironwoodCounts 1).addOne .orchard) = 30_000 ∧
+        ((ironwoodCounts 1).addOne (.notes .orchard)) = 30_000 ∧
       orchardRequiredLayout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
-        ((ironwoodCounts 1).addOne .orchard) = 20_000 := by
+        ((ironwoodCounts 1).addOne (.notes .orchard)) = 20_000 := by
   decide
 
 /-! ## The second stage of closure -/
@@ -257,14 +257,15 @@ rule with the marginal fee 5,000. The last is more than `defaultPaddingMinimum` 
 5,000. -/
 example :
     let L := orchardFourLayout.layout nu8Context ironwoodOne (ironwoodCounts 1)
-    let L' := orchardFourLayout.layout nu8Context ironwoodOne ((ironwoodCounts 1).addOne .orchard)
+    let L' := orchardFourLayout.layout nu8Context ironwoodOne
+        ((ironwoodCounts 1).addOne (.notes .orchard))
     L.logicalActions + defaultPaddingMinimum < L'.logicalActions ∧
       L.totalLogicalActions + defaultPaddingMinimum < L'.totalLogicalActions ∧
       L.zip218Total + (1 + defaultPaddingMinimum) < L'.zip218Total ∧
       orchardFourLayout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
           (ironwoodCounts 1) + defaultPaddingMinimum * 5_000 <
         orchardFourLayout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
-          ((ironwoodCounts 1).addOne .orchard) := by
+          ((ironwoodCounts 1).addOne (.notes .orchard)) := by
   decide
 
 /-- Payouts with no payment. -/
@@ -358,7 +359,7 @@ bundle, the first Orchard spend of the transaction of `nu8Context` with one Iron
 one change output in Ironwood leaves the mode fee unchanged under every fee rule. -/
 example (rule : FeeRule) :
     orchardRequiredLayout.modeFeeUnder rule nu8Context ironwoodOne
-        ((ironwoodCounts 1).addOne .orchard) =
+        ((ironwoodCounts 1).addOne (.notes .orchard)) =
       orchardRequiredLayout.modeFeeUnder rule nu8Context ironwoodOne (ironwoodCounts 1) :=
   LayoutContext.modeFeeUnder_addOne_of_required (x := .orchard) rfl rfl (by decide) rule
 

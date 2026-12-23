@@ -112,9 +112,9 @@ example :
     nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (ironwoodCounts 3) =
         15_000 ∧
       nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
-        ((ironwoodCounts 3).addOne .sapling) = 25_000 ∧
+        ((ironwoodCounts 3).addOne (.notes .sapling)) = 25_000 ∧
       nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
-        ((ironwoodCounts 3).addOne .ironwood) = 20_000 := by
+        ((ironwoodCounts 3).addOne (.notes .ironwood)) = 20_000 := by
   decide
 
 /-- The first spend of a value pool whose bundle is not empty costs at most the floor. With
@@ -125,7 +125,7 @@ example :
     nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (countsOf 1 0 0) =
         20_000 ∧
       nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
-        ((countsOf 1 0 0).addOne .ironwood) = 20_000 := by
+        ((countsOf 1 0 0).addOne (.notes .ironwood)) = 20_000 := by
   decide
 
 /-- A ZIP 317 rule with the marginal fee 1,000 and 5 grace actions. With one, two, three
@@ -150,11 +150,11 @@ example :
     nu8Layout.modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne (ironwoodCounts 1) =
         5_000 ∧
       nu8Layout.modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne
-        ((ironwoodCounts 1).addOne .sapling) = 5_000 ∧
+        ((ironwoodCounts 1).addOne (.notes .sapling)) = 5_000 ∧
       (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne
         (ironwoodCounts 1) = 5_000 ∧
       (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne
-        ((ironwoodCounts 1).addOne .sapling) = 7_000 := by
+        ((ironwoodCounts 1).addOne (.notes .sapling)) = 7_000 := by
   decide
 
 /-- With the standard 2 grace actions, a transaction with shielded change in a value pool
@@ -169,7 +169,8 @@ example (counts : SpendCounts) :
 /-- A fixed rule with the fee 7,000: one more spend never changes the mode fee, also the
 first Sapling spend. -/
 example :
-    ([ironwoodCounts 1, ironwoodCounts 3, (ironwoodCounts 3).addOne .sapling].map fun counts =>
+    ([ironwoodCounts 1, ironwoodCounts 3, (ironwoodCounts 3).addOne (.notes .sapling)].map fun
+        counts =>
         nu8Layout.modeFeeUnder (.fixed 7_000) nu8Context ironwoodOne counts) =
       [7_000, 7_000, 7_000] := by
   decide
@@ -182,7 +183,7 @@ def halfMaxRule : FeeRule := .standard 1_050_000_000_000_000
 /-- The inputs of a candidate with `n` Ironwood notes worth 100,000 in all. -/
 def ironwoodInputs (n : Nat) : BalanceInputs :=
   { counts := ironwoodCounts n
-    totals := fun x => if x = .ironwood then zat 100_000 else zat 0 }
+    totals := fun x => if x = (.notes .ironwood) then zat 100_000 else zat 0 }
 
 /-- At the boundary of the range. With one or two Ironwood spends, the mode fee is 2
 logical actions times half of `MAX_MONEY`, which is `MAX_MONEY`, and the checked mode fee
@@ -270,16 +271,11 @@ example :
     fee5000Context.surplus (ironwoodCandidate 2 50_000) ironwoodOne <
       fee5000Context.surplus (ironwoodCandidate 3 56_000) ironwoodOne := by
   have hcounts : (ironwoodCandidate 3 56_000).counts =
-      (ironwoodCandidate 2 50_000).counts.addOne .ironwood := by
-    funext p
-    cases p <;> rfl
-  have hother : ∀ y, y ≠ Pool.ironwood →
-      (ironwoodCandidate 3 56_000).totals y = (ironwoodCandidate 2 50_000).totals y := by
-    intro y hy
-    cases y
-    · rfl
-    · rfl
-    · exact absurd rfl hy
+      (ironwoodCandidate 2 50_000).counts.addOne (.notes .ironwood) := by
+    decide
+  have hother : ∀ k, k ≠ .notes .ironwood →
+      (ironwoodCandidate 3 56_000).totals k = (ironwoodCandidate 2 50_000).totals k := by
+    decide
   obtain ⟨_, hlt⟩ := surplus_lt_of_addNote (v := 6_000)
     (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000)) ⟨hcounts, rfl, hother⟩
     (by decide) (by decide)

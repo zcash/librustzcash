@@ -111,7 +111,7 @@ theorem balanceCall_eq_ends_inputTotalOutOfRange_iff (c : Candidate) (lctx : Lay
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     c.balanceCall lctx rule ctx m = .ends .inputTotalOutOfRange ↔
       ((∀ x, c.totals x ≤ MAX_MONEY) ∧ RuleV3 ctx c m ∧
-        lctx.modeFeeUnder rule ctx m c.counts ≤ MAX_MONEY ∧ MAX_MONEY < sumPools c.totals) := by
+        lctx.modeFeeUnder rule ctx m c.counts ≤ MAX_MONEY ∧ MAX_MONEY < sumClasses c.totals) := by
   rw [balanceCall_eq_ends_of_balance_iff (err := .inputTotalOutOfRange) rfl]
   constructor
   · intro ⟨inputs, hin, hb⟩
@@ -139,7 +139,7 @@ theorem balanceCall_ends_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeR
     (∃ e, c.balanceCall lctx rule ctx m = .ends e) ↔
       ((∃ x, MAX_MONEY < c.totals x) ∨
         (RuleV3 ctx c m ∧ (MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts ∨
-          MAX_MONEY < sumPools c.totals))) := by
+          MAX_MONEY < sumClasses c.totals))) := by
   constructor
   · intro ⟨e, h⟩
     cases e with
@@ -161,7 +161,7 @@ theorem balanceCall_ends_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeR
         obtain ⟨hv3, hgt⟩ := hr
         by_cases hfee : MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts
         · exact ⟨_, (balanceCall_eq_ends_feeUnavailable_iff ..).mpr ⟨hle, hv3, hfee⟩⟩
-        · have hsum : MAX_MONEY < sumPools c.totals := by
+        · have hsum : MAX_MONEY < sumClasses c.totals := by
             cases hgt with
             | inl hf => exact absurd hf hfee
             | inr hs => exact hs
@@ -174,7 +174,7 @@ theorem balanceCall_ends_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeR
 
 /-- No error that ends the search. If the sum of the input totals of `c` is at most `MAX_MONEY`,
 and the mode fee under `rule` is at most `MAX_MONEY`, then a call does not end the search. -/
-theorem balanceCall_ne_ends (e : SearchError) (hsum : sumPools c.totals ≤ MAX_MONEY)
+theorem balanceCall_ne_ends (e : SearchError) (hsum : sumClasses c.totals ≤ MAX_MONEY)
     (hfee : lctx.modeFeeUnder rule ctx m c.counts ≤ MAX_MONEY) :
     c.balanceCall lctx rule ctx m ≠ .ends e := by
   intro h
@@ -188,7 +188,7 @@ theorem balanceCall_ne_ends (e : SearchError) (hsum : sumPools c.totals ≤ MAX_
 and a call ends the search with `e`, then `e` is `.feeUnavailable`, and the mode fee under `rule`
 exceeds `MAX_MONEY`. -/
 theorem eq_feeUnavailable_of_balanceCall_eq_ends {e : SearchError}
-    (hsum : sumPools c.totals ≤ MAX_MONEY) (h : c.balanceCall lctx rule ctx m = .ends e) :
+    (hsum : sumClasses c.totals ≤ MAX_MONEY) (h : c.balanceCall lctx rule ctx m = .ends e) :
     e = .feeUnavailable ∧ MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts := by
   cases e with
   | feeUnavailable =>
@@ -267,7 +267,7 @@ V1 does not admit the surplus of `c` in `m`, and the value of `s` is that surplu
 theorem balanceCall_eq_fails_changeBelowThreshold {s : Zatoshis}
     (hfee : ctx.HasModeFee lctx rule)
     (h : c.balanceCall lctx rule ctx m = .fails (.changeBelowThreshold s)) :
-    RuleV3 ctx c m ∧ sumPools c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧ ctx.RuleV2Holds c m ∧
+    RuleV3 ctx c m ∧ sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧ ctx.RuleV2Holds c m ∧
       ¬ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m) ∧ s.val = ctx.surplus c m := by
   obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
   rw [balanceInMode_eq_changeBelowThreshold_iff hagree, hcand] at hb
@@ -283,7 +283,7 @@ theorem balanceCall_eq_fails_valueTooLow {required : Option Zatoshis}
     (hfee : ctx.HasModeFee lctx rule)
     (h : c.balanceCall lctx rule ctx m = .fails (.valueTooLow required)) :
     RuleV3 ctx c m ∧ lctx.modeFeeUnder rule ctx m c.counts ≤ MAX_MONEY ∧
-      sumPools c.totals ≤ MAX_MONEY ∧ ¬ RuleV0 ctx c m ∧
+      sumClasses c.totals ≤ MAX_MONEY ∧ ¬ RuleV0 ctx c m ∧
       required = Zatoshis.ofNat? (ctx.payouts.total + lctx.modeFeeUnder rule ctx m c.counts) := by
   obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
   rw [balanceInMode_eq_valueTooLow_iff hagree] at hb
@@ -300,7 +300,7 @@ every value pool before `x` in the pool order, and `required` is `ctx.depositReq
 theorem balanceCall_eq_fails_closedPoolDeposit {x : Pool} {required : Option Zatoshis}
     (hfee : ctx.HasModeFee lctx rule)
     (h : c.balanceCall lctx rule ctx m = .fails (.closedPoolDeposit x required)) :
-    RuleV3 ctx c m ∧ sumPools c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧
+    RuleV3 ctx c m ∧ sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧
       ¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m) x ∧
       (∀ y, y.index < x.index →
         RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m) y) ∧

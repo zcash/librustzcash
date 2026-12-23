@@ -37,7 +37,7 @@ open InputSelection
 open InputSelection.LeastCount (KeptUpward least probes)
 open InputSelection.Examples.Fixtures
   (nu8Context orchardChangeContext fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
-    partialContext_validEstimate ironwoodOne orchardOne countsOf note thirdRule)
+    partialContext_validEstimate ironwoodOne orchardOne noteCountsOf note thirdRule)
 
 /-! ## The binary search on small ranges -/
 
@@ -142,8 +142,8 @@ def ageByValue : MostValuableArrangement ageNotes :=
     perm := by decide
     mostValuableFirst := by decide }
 
-/-- The spend counts of the earlier value pools: one spend in Sapling. -/
-def earlierCounts : SpendCounts := countsOf 1 0 0
+/-- The note counts of the earlier value pools: one note in Sapling. -/
+def earlierCounts : NoteCounts := noteCountsOf 1 0 0
 
 /-- The family with the most valuable Sapling note as the notes of the earlier value pools,
 Ironwood as the last value pool, and the Ironwood notes in the order of their positions. -/
@@ -186,7 +186,7 @@ example :
       (positionFamily.member 0).notes .sapling = [note 6_000 0] ∧
       (positionFamily.member 0).candidate.sources .ironwood = false ∧
       (positionFamily.member 6).notes .ironwood = (positionFamily.member 4).notes .ironwood ∧
-      (positionFamily.member 6).candidate.counts .ironwood = 4 := by
+      (positionFamily.member 6).candidate.counts (.notes .ironwood) = 4 := by
   decide
 
 /-- In the order of the positions, the members with the counts 1, 2, 3 and 4 hold 16,000,
@@ -196,9 +196,9 @@ sufficient count of the family is 3. In the order most valuable first, the membe
 the family of the most valuable notes holds the Sapling note and the two Ironwood notes
 30,000. -/
 example :
-    (List.range 5).map (fun a => sumPools (positionFamily.member a).candidate.totals) =
+    (List.range 5).map (fun a => sumClasses (positionFamily.member a).candidate.totals) =
       [6_000, 16_000, 36_000, 66_000, 96_000] ∧
-      (List.range 5).map (fun a => sumPools (valuableFamily.member a).candidate.totals) =
+      (List.range 5).map (fun a => sumClasses (valuableFamily.member a).candidate.totals) =
       [6_000, 36_000, 66_000, 86_000, 96_000] ∧
       positionFamily.leastCount nu8Layout fixedRule transparentContext ironwoodOne 4 = some 3 ∧
       valuableFamily.leastCount nu8Layout fixedRule transparentContext ironwoodOne 4 = some 2 ∧
@@ -270,7 +270,7 @@ def twoValuable : Selection ageNotes :=
 /-- The selection `twoValuable` has the earlier counts of the two families, the count 2 in
 Ironwood, and the count 0 in Orchard. -/
 theorem twoValuable_counts :
-    twoValuable.candidate.counts = Pool.update earlierCounts .ironwood 2 := by
+    NoteCounts.ofNotes twoValuable.notes = Pool.update earlierCounts .ironwood 2 := by
   funext p
   cases p <;> rfl
 
@@ -337,7 +337,7 @@ range. -/
 example :
     valuableFamily.leastCount nu8Layout fixedRule transparentContext ironwoodOne 1 = none ∧
       Sufficient transparentContext twoValuable.candidate ironwoodOne ∧
-      twoValuable.candidate.counts .ironwood = 2 := by
+      twoValuable.candidate.counts (.notes .ironwood) = 2 := by
   decide
 
 /-! ## A family under the standard ZIP 317 rule -/

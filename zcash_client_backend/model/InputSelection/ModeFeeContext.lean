@@ -47,14 +47,13 @@ theorem HasModeFee.modeFee_eq {ctx : RuleContext} {lctx : LayoutContext} {rule :
   rw [h]
 
 /-- Under a fee rule, the mode fee does not fall with one more spend. If `ctx` has the mode
-fee under `rule`, then `ctx.modeFee m counts` is at most `ctx.modeFee m (counts.addOne x)`,
-for every change mode `m`, all spend counts `counts` and every value pool `x`. -/
+fee under `rule`, then `ctx.modeFee m counts` is at most `ctx.modeFee m (counts.addOne k)`,
+for every change mode `m`, all spend counts `counts` and every input class `k`. -/
 theorem HasModeFee.modeFee_le_addOne {ctx : RuleContext} {lctx : LayoutContext}
     {rule : FeeRule} (h : ctx.HasModeFee lctx rule) (m : ChangeMode) (counts : SpendCounts)
-    (x : Pool) : ctx.modeFee m counts ≤ ctx.modeFee m (counts.addOne x) := by
+    (k : InputClass) : ctx.modeFee m counts ≤ ctx.modeFee m (counts.addOne k) := by
   rw [h.modeFee_eq, h.modeFee_eq]
-  exact LayoutContext.modeFeeUnder_le_of_counts_le (SpendCounts.le_addOne counts x) lctx rule
-    ctx m
+  exact LayoutContext.modeFeeUnder_le_of_counts_le (SpendCounts.le_addOne counts k) lctx rule ctx m
 
 /-- The context of the rules with the mode fee under a fee rule. The argument `ctx` is the
 context of the rules, `lctx` is the layout context, and `rule` is the fee rule. The result
@@ -184,17 +183,18 @@ theorem admissible_modeFeeUnder?_isSome {ctx : RuleContext} {lctx : LayoutContex
 
 /-! ## One more note in a source value pool -/
 
-/-- One more note in a source value pool, without rule V0. Let `c.AddsNote c' x v` hold:
+/-- One more note in a source value pool, without rule V0. Let `c.AddsNote c' (.notes x) v` hold:
 `c'` is `c` with one more note worth `v` in the value pool `x`. Let `x` be a source value
-pool of `c` (`0 < c.counts x`). Write `F` and `F'` for the mode fees under `rule` for
-`c.counts` and `c'.counts`. Then `sumPools c.totals + F' + v` is at most
-`sumPools c'.totals + F + rule.floor`. So `sumPools c'.totals - F'` exceeds
-`sumPools c.totals - F` as integers when `rule.floor < v`. -/
+pool of `c` (`0 < c.counts (.notes x)`). Write `F` and `F'` for the mode fees under `rule` for
+`c.counts` and `c'.counts`. Then `sumClasses c.totals + F' + v` is at most
+`sumClasses c'.totals + F + rule.floor`. So `sumClasses c'.totals - F'` exceeds
+`sumClasses c.totals - F` as integers when `rule.floor < v`. -/
 theorem sumPools_add_modeFeeUnder_add_le_of_addNote {c c' : Candidate} {x : Pool} {v : Nat}
-    (hadd : c.AddsNote c' x v) (hpos : 0 < c.counts x) (lctx : LayoutContext) (rule : FeeRule)
+    (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x))
+    (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) :
-    sumPools c.totals + lctx.modeFeeUnder rule ctx m c'.counts + v ≤
-      sumPools c'.totals + lctx.modeFeeUnder rule ctx m c.counts + rule.floor := by
+    sumClasses c.totals + lctx.modeFeeUnder rule ctx m c'.counts + v ≤
+      sumClasses c'.totals + lctx.modeFeeUnder rule ctx m c.counts + rule.floor := by
   have hsum := hadd.sumPools_totals
   have hfee : lctx.modeFeeUnder rule ctx m c'.counts ≤
       lctx.modeFeeUnder rule ctx m c.counts + rule.floor := by
@@ -202,13 +202,14 @@ theorem sumPools_add_modeFeeUnder_add_le_of_addNote {c c' : Candidate} {x : Pool
     exact LayoutContext.modeFeeUnder_addOne_le_of_pos hpos lctx rule ctx m
   omega
 
-/-- Rule V0 holds for a candidate with one more note in a source value pool when it holds
-for the candidate without that note. Let `ctx` have the mode fee under `rule`. Let
-`c.AddsNote c' x v` hold, and let `x` be a source value pool of `c` (`0 < c.counts x`). If
-`rule.floor ≤ v` and rule V0 holds for `c`, then rule V0 holds for `c'`. -/
+/-- Rule V0 holds for a candidate with one more note in a source value pool when it holds for the
+candidate without that note. Let `ctx` have the mode fee under `rule`. Let
+`c.AddsNote c' (.notes x) v` hold, and let `x` be a source value pool of `c`
+(`0 < c.counts (.notes x)`). If `rule.floor ≤ v` and rule V0 holds for `c`, then rule V0 holds for
+`c'`. -/
 theorem ruleV0_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {m : ChangeMode} {c c' : Candidate} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
-    (hadd : c.AddsNote c' x v) (hpos : 0 < c.counts x) (hv : rule.floor ≤ v)
+    (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x)) (hv : rule.floor ≤ v)
     (hv0 : RuleV0 ctx c m) : RuleV0 ctx c' m := by
   have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
   have hF : ctx.modeFee = lctx.modeFeeUnder rule ctx := hfee
@@ -242,12 +243,13 @@ theorem RuleContext.surplus_le_of_target_eq {ctx : RuleContext} {lctx : LayoutCo
   omega
 
 /-- With one more note worth at least the floor, in a source value pool, the surplus does
-not fall. Let `ctx` have the mode fee under `rule`. Let `c.AddsNote c' x v` hold, and let
-`x` be a source value pool of `c` (`0 < c.counts x`). If `rule.floor ≤ v`, then the surplus
+not fall. Let `ctx` have the mode fee under `rule`. Let `c.AddsNote c' (.notes x) v` hold, and let
+`x` be a source value pool of `c` (`0 < c.counts (.notes x)`). If `rule.floor ≤ v`, then the surplus
 of `c` is at most the surplus of `c'`. -/
 theorem surplus_le_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {c c' : Candidate} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
-    (hadd : c.AddsNote c' x v) (hpos : 0 < c.counts x) (hv : rule.floor ≤ v) (m : ChangeMode) :
+    (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x)) (hv : rule.floor ≤ v)
+    (m : ChangeMode) :
     ctx.surplus c m ≤ ctx.surplus c' m := by
   by_cases hv0 : RuleV0 ctx c m
   · have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
@@ -259,13 +261,13 @@ theorem surplus_le_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule :
   · rw [RuleContext.surplus_eq_zero_of_not_ruleV0 hv0]
     exact Nat.zero_le _
 
-/-- The surplus grows. Let `ctx` have the mode fee under `rule`. Let `c.AddsNote c' x v`
-hold, and let `x` be a source value pool of `c` (`0 < c.counts x`). If the note is worth
+/-- The surplus grows. Let `ctx` have the mode fee under `rule`. Let `c.AddsNote c' (.notes x) v`
+hold, and let `x` be a source value pool of `c` (`0 < c.counts (.notes x)`). If the note is worth
 more than the floor (`rule.floor < v`), and rule V0 holds for `c`, then rule V0 holds for
 `c'`, and the surplus of `c` is less than the surplus of `c'`. -/
 theorem surplus_lt_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {m : ChangeMode} {c c' : Candidate} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
-    (hadd : c.AddsNote c' x v) (hpos : 0 < c.counts x) (hv : rule.floor < v)
+    (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x)) (hv : rule.floor < v)
     (hv0 : RuleV0 ctx c m) : RuleV0 ctx c' m ∧ ctx.surplus c m < ctx.surplus c' m := by
   have hv0' := ruleV0_of_addNote hfee hadd hpos (Nat.le_of_lt hv) hv0
   have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
@@ -277,13 +279,15 @@ theorem surplus_lt_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule :
   omega
 
 /-- A checked mode fee for one more note. Let `ctx` have the mode fee under `rule`. Let
-`c.AddsNote c' x v` hold, and let `x` be a source value pool of `c` (`0 < c.counts x`). If
-`rule.floor ≤ v`, rule V0 holds for `c`, and the sum of the input totals of `c'` is at most
-`MAX_MONEY`, then the checked mode fee for `m` and `c'.counts` holds an amount. -/
+`c.AddsNote c' (.notes x) v` hold, and let `x` be a source value pool of `c`
+(`0 < c.counts (.notes x)`). If `rule.floor ≤ v`, rule V0 holds for `c`, and the sum of the input
+totals of `c'` is at most `MAX_MONEY`, then the checked mode fee for `m` and `c'.counts` holds an
+amount. -/
 theorem modeFeeUnder?_isSome_of_addNote {ctx : RuleContext} {lctx : LayoutContext}
     {rule : FeeRule} {m : ChangeMode} {c c' : Candidate} {x : Pool} {v : Nat}
-    (hfee : ctx.HasModeFee lctx rule) (hadd : c.AddsNote c' x v) (hpos : 0 < c.counts x)
-    (hv : rule.floor ≤ v) (hv0 : RuleV0 ctx c m) (hmax : sumPools c'.totals ≤ MAX_MONEY) :
+    (hfee : ctx.HasModeFee lctx rule) (hadd : c.AddsNote c' (.notes x) v)
+    (hpos : 0 < c.counts (.notes x))
+    (hv : rule.floor ≤ v) (hv0 : RuleV0 ctx c m) (hmax : sumClasses c'.totals ≤ MAX_MONEY) :
     (lctx.modeFeeUnder? rule ctx m c'.counts).isSome := by
   have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
   rw [LayoutContext.modeFeeUnder?_isSome_iff]

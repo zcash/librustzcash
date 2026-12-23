@@ -50,8 +50,8 @@ namespace InputSelection.Examples.SearchCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne stylesFromNU6_3 partialContext_validEstimate zat note listWith
-    unlockedLists notesOf ironwoodAttempt zeroPaymentInSapling countsOf requestSearch payIronwood
-    generalSapling generalSaplingBoth errorSearch stepSearch maxSaplingLists)
+    unlockedLists notesOf ironwoodAttempt zeroPaymentInSapling noteCountsOf requestSearch
+    payIronwood generalSapling generalSaplingBoth errorSearch stepSearch maxSaplingLists)
 
 /-! ## The fixed context, note lists and attempts -/
 
@@ -315,9 +315,9 @@ call of such a search is a call that returns the error of the fee rule only in a
 earlier value pool. -/
 example :
     generalSapling.earlierPools = [] ∧
-      (countsOf 0 0 0, FamilyOrder.byValue) ∈
+      (noteCountsOf 0 0 0, FamilyOrder.byValue) ∈
         stepSearch.familyPairs maxSaplingLists generalSapling .sapling ∧
-      stepSearch.familyLeastCounts maxSaplingLists generalSapling (countsOf 0 0 0) .sapling
+      stepSearch.familyLeastCounts maxSaplingLists generalSapling (noteCountsOf 0 0 0) .sapling
         .byValue = .error .feeUnavailable := by
   decide
 

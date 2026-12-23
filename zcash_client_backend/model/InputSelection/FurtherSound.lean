@@ -59,14 +59,14 @@ variable {notes extra : Pool → List Note} {P : Proposal}
 /-- The input totals of a proposal with further notes sum to the input totals of the result plus the
 total value of the further notes. -/
 theorem sumPools_totals (h : P.ExtendsNotes notes extra) :
-    sumPools (Candidate.ofNotes P.notes).totals =
-      sumPools (Candidate.ofNotes notes).totals + P.freeValue notes := by
-  rw [Proposal.freeValue, ← sumPools_add]
+    sumClasses (Candidate.ofNotes P.notes).totals =
+      sumClasses (Candidate.ofNotes notes).totals + P.freeValue notes := by
+  rw [Candidate.sumClasses_ofNotes_totals, Candidate.sumClasses_ofNotes_totals, Proposal.freeValue,
+    ← sumPools_add]
   congr 1
   funext x
   obtain ⟨j, hx⟩ := h x
-  rw [Candidate.ofNotes_totals, Candidate.ofNotes_totals, hx, List.drop_left,
-    Note.valueSum_append]
+  rw [hx, List.drop_left, Note.valueSum_append]
 
 /-- With further notes worth 0 in all, the proposal has the notes of the result, when every note of
 the given lists is worth more than 0. -/
@@ -198,7 +198,7 @@ theorem admissible (hs : sc.FurtherNotesSound v lists splits? testSplits? a note
 /-- Conservation: the input totals of the candidate of the proposal sum to the payouts with the
 ZIP 233 amount, the fee of its balance, and the values of its change outputs. -/
 theorem conservation (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sumPools (Candidate.ofNotes P.notes).totals =
+    sumClasses (Candidate.ofNotes P.notes).totals =
       sc.payouts.total + P.balance.feePaid.val + (P.balance.changeValues.map Zatoshis.val).sum :=
   conservation_of_balanceCall hs.balance
 

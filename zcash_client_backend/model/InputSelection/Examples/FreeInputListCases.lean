@@ -80,7 +80,7 @@ example :
     paySearch.searchesFreeInputs generalSapling saplingOne .ironwood = true ∧
       paySearch.freeInputLists payLists generalSapling saplingOne .ironwood = [note 500 0] ∧
       paySearch.freeCount generalSapling saplingOne 4_000
-        (Candidate.ofNotes payNotes).counts .ironwood 1 = 1 ∧
+        (NoteCounts.ofNotes payNotes) .ironwood 1 = 1 ∧
       paySearch.addFreeInputs payLists none generalSapling payNotes saplingOne payBalance =
         { attempt :=
             { sources := PoolSet.ofBools true false true
@@ -97,9 +97,9 @@ Sapling. In Ironwood, the outputs are worth the payment 40,000 and the spends th
 the net value of Ironwood is 39,500 with the free input and 40,000 without it. -/
 example :
     (paySearch.payouts.outputValueIn saplingOne.destination 6_500 .ironwood : Int) -
-        (Candidate.ofNotes (notesOf [note 50_000 0] [] [note 500 0])).totals .ironwood =
+        (Candidate.ofNotes (notesOf [note 50_000 0] [] [note 500 0])).totals (.notes .ironwood) =
       (paySearch.payouts.outputValueIn saplingOne.destination 6_000 .ironwood : Int) -
-        (Candidate.ofNotes payNotes).totals .ironwood - 500 :=
+        (Candidate.ofNotes payNotes).totals (.notes .ironwood) - 500 :=
   Candidate.netValue_addsNote_of_changePool_ne (fee := 4_000)
     ⟨by decide, by decide, by decide⟩ (by decide) (by decide) (by decide)
 
@@ -107,9 +107,9 @@ example :
 its net value grows by the value 500 of the free input in Ironwood. -/
 example :
     (paySearch.payouts.outputValueIn saplingOne.destination 6_500 .sapling : Int) -
-        (Candidate.ofNotes (notesOf [note 50_000 0] [] [note 500 0])).totals .sapling =
+        (Candidate.ofNotes (notesOf [note 50_000 0] [] [note 500 0])).totals (.notes .sapling) =
       (paySearch.payouts.outputValueIn saplingOne.destination 6_000 .sapling : Int) -
-          (Candidate.ofNotes payNotes).totals .sapling +
+          (Candidate.ofNotes payNotes).totals (.notes .sapling) +
         (if changePool saplingOne.destination = some .sapling then (500 : Int) else 0) :=
   Candidate.netValue_addsNote_of_ne (fee := 4_000) (p := .ironwood)
     ⟨by decide, by decide, by decide⟩
@@ -121,9 +121,9 @@ with the same fee 4,000, has the change 6,500 in Sapling. The net value of Sapli
 the further note and without it: the change grows by 500, and so do the spends. -/
 example :
     (paySearch.payouts.outputValueIn saplingOne.destination 6_500 .sapling : Int) -
-        (Candidate.ofNotes (notesOf [note 50_000 0, note 500 1] [] [])).totals .sapling =
+        (Candidate.ofNotes (notesOf [note 50_000 0, note 500 1] [] [])).totals (.notes .sapling) =
       (paySearch.payouts.outputValueIn saplingOne.destination 6_000 .sapling : Int) -
-        (Candidate.ofNotes payNotes).totals .sapling :=
+        (Candidate.ofNotes payNotes).totals (.notes .sapling) :=
   Candidate.netValue_addsNote_of_changePool_eq (fee := 4_000) (p := .sapling) (d := 500)
     ⟨by decide, by decide, by decide⟩ (by decide) (by decide) (by decide)
 
@@ -261,7 +261,7 @@ example :
         .ok (.result generalSapling requiredNotes saplingOne
           { changeValues := [zat 6_000], feePaid := zat 6_000 }) ∧
       requiredSearch.sameModeFee generalSapling saplingOne 6_000
-        (Candidate.ofNotes requiredNotes).counts .orchard 1 = true ∧
+        (NoteCounts.ofNotes requiredNotes) .orchard 1 = true ∧
       requiredSearch.searchesFreeInputs generalSapling saplingOne .orchard = false ∧
       requiredSearch.freeInputLists requiredLists generalSapling saplingOne .orchard = [] ∧
       requiredSearch.addFreeInputs requiredLists none generalSapling requiredNotes saplingOne

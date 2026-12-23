@@ -33,17 +33,18 @@ def fee10 : Option Zatoshis := some (zat 10)
 worth `w` in the value pool `y`. The value pools `x` and `y` are different in every
 use. -/
 def twoNotes (x : Pool) (v : Zatoshis) (y : Pool) (w : Zatoshis) : BalanceInputs :=
-  { counts := fun p => if p = x ∨ p = y then 1 else 0
-    totals := fun p => if p = x then v else if p = y then w else zat 0 }
+  { counts := InputClass.ofPools (fun p => if p = x ∨ p = y then 1 else 0) 0
+    totals := InputClass.ofPools (fun p => if p = x then v else if p = y then w else zat 0)
+        (zat 0) }
 
 /-- The inputs of a candidate with one note worth `s` in Sapling, one note worth `o` in
 Orchard and one note worth `i` in Ironwood. -/
 def threeNotes (s o i : Zatoshis) : BalanceInputs :=
-  { counts := fun _ => 1
-    totals := fun
+  { counts := InputClass.ofPools (fun _ => 1) 0
+    totals := InputClass.ofPools (fun
       | .sapling => s
       | .orchard => o
-      | .ironwood => i }
+      | .ironwood => i) (zat 0) }
 
 /-- The payouts with the payments `s` in Sapling, `o` in Orchard and `i` in Ironwood, no
 transparent payment, no ephemeral output, and the ZIP 233 amount `outside`. -/
@@ -168,7 +169,7 @@ example :
 example :
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
     ¬ RuleV3 noModesContext inputs.toCandidate ironwoodOne ∧
-      MAX_MONEY < sumPools inputs.toCandidate.totals ∧
+      MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       balanceInMode noModesContext ironwoodOne inputs fee10 =
         .error .changeModeNotPermitted := by
   decide
@@ -206,7 +207,7 @@ example :
 /-- The fee and the range of the sum of the input totals fail. -/
 example :
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
-    MAX_MONEY < sumPools inputs.toCandidate.totals ∧
+    MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       balanceInMode nu8Context ironwoodOne inputs none = .error .feeUnavailable := by
   decide
 
@@ -215,7 +216,7 @@ worth 5,000,000,000,000,060, more than the sum `2 * MAX_MONEY` of the input tota
 example :
     let ctx := { nu8Context with payouts := payouts [] [] [60] 5_000_000_000_000_000 }
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
-    MAX_MONEY < sumPools inputs.toCandidate.totals ∧
+    MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       ¬ RuleV0 ctx inputs.toCandidate ironwoodOne ∧
       balanceInMode ctx ironwoodOne inputs fee10 = .error .inputTotalOutOfRange := by
   decide
@@ -248,7 +249,7 @@ worth less than the payment of 20 there, and notes worth `MAX_MONEY` in Orchard 
 Ironwood bring the sum above `MAX_MONEY`. -/
 example :
     let inputs := threeNotes (zat 10) (zat MAX_MONEY) (zat MAX_MONEY)
-    MAX_MONEY < sumPools inputs.toCandidate.totals ∧
+    MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       ¬ saplingPaymentContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
       balanceInMode saplingPaymentContext ironwoodOne inputs fee10 =
         .error .inputTotalOutOfRange := by
@@ -265,7 +266,7 @@ def highThresholdContext : RuleContext :=
 less than the policy dust threshold under `reject`. -/
 example :
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
-    MAX_MONEY < sumPools inputs.toCandidate.totals ∧
+    MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       highThresholdContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
       ¬ ironwoodOne.RuleV1Admits highThresholdContext.settings.dustPolicy
         (highThresholdContext.surplus inputs.toCandidate ironwoodOne) ∧
@@ -430,7 +431,7 @@ example :
 worth `MAX_MONEY`, the change output is worth `MAX_MONEY - 70`. -/
 example :
     let inputs := oneNoteInputs .ironwood (zat MAX_MONEY)
-    sumPools inputs.toCandidate.totals = MAX_MONEY ∧
+    sumClasses inputs.toCandidate.totals = MAX_MONEY ∧
       balanceInMode nu8Context ironwoodOne inputs fee10 =
         .ok { changeValues := [zat (MAX_MONEY - 70)], feePaid := zat 10 } := by
   decide
@@ -460,7 +461,7 @@ example :
     let inputs := oneNoteInputs .ironwood (zat 100)
     balanceInMode ctx ironwoodOne inputs fee10 =
         .ok { changeValues := [zat 23], feePaid := zat 10 } ∧
-      sumPools inputs.toCandidate.totals = ctx.payouts.total + 10 + 23 := by
+      sumClasses inputs.toCandidate.totals = ctx.payouts.total + 10 + 23 := by
   decide
 
 /-! ## The theorems applied to examples -/

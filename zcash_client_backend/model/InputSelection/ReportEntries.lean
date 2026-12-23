@@ -112,7 +112,8 @@ an entry `e` of `entries` in a value pool `y` is positive exactly when `y` is a 
 the attempt of `e`. -/
 theorem counts_pos_iff_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
-    (he : e ∈ entries) (y : Pool) : 0 < e.candidate.counts y ↔ e.attempt.sources y = true := by
+    (he : e ∈ entries) (y : Pool) : 0 < e.candidate.counts (.notes
+        y) ↔ e.attempt.sources y = true := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he
   rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he]
   exact Selection.counts_pos_iff_of_ne_nil
@@ -123,7 +124,7 @@ let the all-notes calls return the entries `entries`. Then the input totals of t
 every entry of `entries` sum to at most `MAX_MONEY`. -/
 theorem sumPools_le_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
-    (he : e ∈ entries) : sumPools e.candidate.totals ≤ MAX_MONEY := by
+    (he : e ∈ entries) : sumClasses e.candidate.totals ≤ MAX_MONEY := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he
   rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he, EligibleNotes.sumPools_allNotes_totals]
   exact sc.totalValue_le_of_mem_attempts hagree hpass ha
@@ -171,7 +172,7 @@ theorem valueTooLow_facts_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .ok
     (∀ z, r = some z →
       z.val = sc.payouts.total + sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext e.attempt)
         e.changeMode e.candidate.counts ∧
-      sumPools e.candidate.totals < z.val) ∧
+      sumClasses e.candidate.totals < z.val) ∧
     (r = none →
       MAX_MONEY < sc.payouts.total + sc.layout.modeFeeUnder sc.feeRule
         (sc.attemptContext e.attempt) e.changeMode e.candidate.counts) := by

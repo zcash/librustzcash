@@ -2,15 +2,16 @@
 # The sum of a function over a list
 
 This module holds lemmas about the sum of a function over a list. The lemmas about the sums over
-the value pools follow from six of them: the sum of a sum of two functions; the sum of a function
-that is 0 everywhere; the sum of a smaller function; the sum over a list without duplicates that
-holds an element `x`, which is the value at `x` plus the sum with the value 0 at `x`; and the sum
-with the value 0 at `x`, for two functions that agree at every other element, and for a function
-that is 0 at every other element. The lemmas about notes follow from the others: the sum over a
-list without duplicates is at most the sum over a list that holds its elements; the first elements
-of a list ordered by the function from the greatest value have the greatest sum among as many
-distinct elements of the list; and two such lists that are permutations of each other have the
-same values in the same order. Core Lean has no equivalent of these items.
+the value pools and over the input classes follow from six of them: the sum of a sum of two
+functions; the sum of a function that is 0 everywhere; the sum of a smaller function; the sum over
+a list without duplicates that holds an element `x`, which is the value at `x` plus the sum with
+the value 0 at `x`; and the sum with the value 0 at `x`, for two functions that agree at every
+other element, and for a function that is 0 at every other element. The lemmas about notes follow
+from the others: the sum over a list without duplicates is at most the sum over a list that holds
+its elements; the first elements of a list ordered by the function from the greatest value have
+the greatest sum among as many distinct elements of the list; and two such lists that are
+permutations of each other have the same values in the same order. Core Lean has no equivalent of
+these items.
 -/
 
 /-! ## The sum of a function over a list -/

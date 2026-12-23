@@ -50,7 +50,7 @@ theorem chooseReason_ne_none (hagree : lists.AgreesWith v sc.params)
   · exact hbreak (Or.inl hb) (hwithin e he (Or.inl hb))
   · exact hbreak (Or.inr hs) (hwithin e he (Or.inr hs))
   · exact hclosed e he x r hr
-  · have hsome : e.shortfall? = some (⟨sumPools e.candidate.totals,
+  · have hsome : e.shortfall? = some (⟨sumClasses e.candidate.totals,
         sumPools_le_of_mem_allNotesCalls hagree hpass h he⟩, r) :=
       (e.shortfall?_eq_some_iff _ r).mpr ⟨hr, rfl⟩
     rw [hshort] at hsome

@@ -67,10 +67,10 @@ inductive FailureReason where
   deriving DecidableEq, Repr
 
 /-- The spend counts with one spend in each source value pool of a potential attempt. The argument
-`p` is the potential attempt. The result is 1 in each value pool `x` with `p.sources x = true`, and
-0 elsewhere. -/
+`p` is the potential attempt. The result is 1 in the notes of each value pool `x` with
+`p.sources x = true`, and 0 in every other input class. -/
 def PotentialAttempt.oneSpendCounts (p : PotentialAttempt) : SpendCounts :=
-  fun x => if p.sources x then 1 else 0
+  InputClass.ofPools (fun x => if p.sources x then 1 else 0) 0
 
 namespace AllNotesEntry
 
@@ -135,14 +135,14 @@ amount `available` of that sum. Otherwise the result is `none`. -/
 def shortfall? (e : AllNotesEntry) : Option (Zatoshis × Option Zatoshis) :=
   match e.result with
   | .error (.valueTooLow required) =>
-    (Zatoshis.ofNat? (sumPools e.candidate.totals)).map fun available => (available, required)
+    (Zatoshis.ofNat? (sumClasses e.candidate.totals)).map fun available => (available, required)
   | _ => none
 
 /-- `e.shortfall?` is `some (a, r)` exactly when the result of `e` is the error `.valueTooLow r` and
 the value of `a` is the sum of the input totals of the candidate of `e`. -/
 theorem shortfall?_eq_some_iff (e : AllNotesEntry) (a : Zatoshis) (r : Option Zatoshis) :
     e.shortfall? = some (a, r) ↔
-      e.result = .error (.valueTooLow r) ∧ a.val = sumPools e.candidate.totals := by
+      e.result = .error (.valueTooLow r) ∧ a.val = sumClasses e.candidate.totals := by
   constructor
   · intro h
     unfold shortfall? at h

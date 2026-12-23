@@ -235,13 +235,13 @@ namespace LayoutContext
 /-- The layout of a transaction. The argument `lctx` is the layout context, `ctx` is the
 context of the rules, `m` is the change mode, and `counts` is the spend counts. For each
 value pool `x`, the shielded bundle of the result has the style `lctx.style x`, the
-closure state `ctx.closures x`, the padding `lctx.padding x`, `counts x` spends, and
+closure state `ctx.closures x`, the padding `lctx.padding x`, `counts (.notes x)` spends, and
 `ctx.payouts.outputCountIn m.destination x` real outputs. The real outputs in `x` are the
 payments in `x`, and the change outputs of `m` when its change goes to `x`. The logical
 actions of the result outside the shielded bundles are `lctx.transparentActions`. -/
 def layout (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) : TransactionLayout :=
-  TransactionLayout.ofCounts lctx.style ctx.closures lctx.padding counts
+  TransactionLayout.ofCounts lctx.style ctx.closures lctx.padding (fun x => counts (.notes x))
     (ctx.payouts.outputCountIn m.destination) lctx.transparentActions
 
 /-! ### The layout is a function of the change mode and the spend counts -/
@@ -252,15 +252,15 @@ in `x`. -/
 theorem layout_apply (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) (x : Pool) :
     (lctx.layout ctx m counts).shielded x =
-      BundleLayout.ofCounts (lctx.style x) (ctx.closures x) (lctx.padding x) (counts x)
+      BundleLayout.ofCounts (lctx.style x) (ctx.closures x) (lctx.padding x) (counts (.notes x))
         (ctx.payouts.outputCountIn m.destination x) :=
   rfl
 
-/-- The shielded bundle of the value pool `x` has `counts x` spends. -/
+/-- The shielded bundle of the value pool `x` has `counts (.notes x)` spends. -/
 @[simp]
 theorem layout_spends (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) (x : Pool) :
-    ((lctx.layout ctx m counts).shielded x).spends = counts x :=
+    ((lctx.layout ctx m counts).shielded x).spends = counts (.notes x) :=
   BundleLayout.spends_ofCounts _ _ _ _ _
 
 /-- The layout has the logical actions `lctx.transparentActions` outside the shielded
@@ -329,7 +329,7 @@ theorem realOutputs_eq_iff_changeCountIn_eq (lctx : LayoutContext) (ctx : RuleCo
 /-! ### The numbers do not fall when the counts grow -/
 
 /-- The numbers of the layout do not fall when the spend counts or the number of change
-outputs grow. Let `counts x ≤ counts' x` for every value pool `x`, and let
+outputs grow. Let `counts x ≤ counts' x` for every input class `x`, and let
 `a.count ≤ b.count`. Then the numbers of the layout with the change outputs `b` in `y` and
 the spend counts `counts'` are at least those with the change outputs `a` in `y` and the
 spend counts `counts`, in each value pool. -/
@@ -338,11 +338,12 @@ theorem layout_numbersLe {counts counts' : SpendCounts} {a b : ChangeOutputs}
     (ctx : RuleContext) (y : Pool) :
     TransactionLayout.NumbersLe (lctx.layout ctx (.shielded y a) counts)
       (lctx.layout ctx (.shielded y b) counts') :=
-  TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding hcounts
+  TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+    (fun x => hcounts (.notes x))
     (ChangeOutputs.outputCountIn_toShieldedChange_le ctx.payouts hab y) (Nat.le_refl _)
 
 /-- In a fixed change mode, the numbers of the layout do not fall when the spend counts
-grow. If `counts x ≤ counts' x` for every value pool `x`, then the numbers of the layout
+grow. If `counts x ≤ counts' x` for every input class `x`, then the numbers of the layout
 with `counts'` are at least those with `counts`, in each value pool. -/
 theorem layout_numbersLe_of_counts_le {counts counts' : SpendCounts}
     (hcounts : ∀ x, counts x ≤ counts' x) (lctx : LayoutContext) (ctx : RuleContext)
@@ -444,16 +445,16 @@ theorem layout_realOutputs_secondStage {ctx : RuleContext} {c : Candidate} {m : 
 /-- The bundle with separate spends and outputs of a value pool in the second stage of
 closure. Let the context `ctx` satisfy its guarantees, and let rule V3 hold for the
 candidate `c` in the change mode `m`. If the value pool `x` is in the second stage of
-closure and its bundle has the style `spendsAndOutputs`, then the bundle has `c.counts x`
-spends, no output at all, `c.counts x` logical actions, and the ZIP 218 number
-`c.counts x`. -/
+closure and its bundle has the style `spendsAndOutputs`, then the bundle has `c.counts (.notes x)`
+spends, no output at all, `c.counts (.notes x)` logical actions, and the ZIP 218 number
+`c.counts (.notes x)`. -/
 theorem layout_secondStage_spendsAndOutputs {lctx : LayoutContext} {ctx : RuleContext}
     {c : Candidate} {m : ChangeMode} {x : Pool} (hguar : ctx.Guarantees)
     (hv3 : RuleV3 ctx c m) (hx : ctx.closures x = .secondStage)
     (hstyle : lctx.style x = .spendsAndOutputs) :
     (lctx.layout ctx m c.counts).shielded x =
-      { spends := c.counts x, realOutputs := 0, dummyOutputs := 0,
-        logicalActions := c.counts x, zip218Count := c.counts x } := by
+      { spends := c.counts (.notes x), realOutputs := 0, dummyOutputs := 0,
+        logicalActions := c.counts (.notes x), zip218Count := c.counts (.notes x) } := by
   have ho := layout_realOutputs_secondStage hguar hv3 hx lctx
   rw [layout_apply, BundleLayout.realOutputs_ofCounts] at ho
   rw [layout_apply, hstyle, hx, ho,
@@ -462,14 +463,15 @@ theorem layout_secondStage_spendsAndOutputs {lctx : LayoutContext} {ctx : RuleCo
 /-- The action bundle of a value pool in the second stage of closure keeps the minimum of its
 padding. Let the context `ctx` satisfy its guarantees, and let rule V3 hold for the
 candidate `c` in the change mode `m`. If the value pool `x` is in the second stage of
-closure, its bundle has an action style, and `0 < c.counts x`, then the bundle has no real
-output and `max (c.counts x) (lctx.padding x).minimum` actions. -/
+closure, its bundle has an action style, and `0 < c.counts (.notes x)`, then the bundle has no real
+output and `max (c.counts (.notes x)) (lctx.padding x).minimum` actions. -/
 theorem layout_secondStage_action {lctx : LayoutContext} {ctx : RuleContext}
     {c : Candidate} {m : ChangeMode} {x : Pool} (hguar : ctx.Guarantees)
     (hv3 : RuleV3 ctx c m) (hx : ctx.closures x = .secondStage)
-    (hstyle : lctx.style x ≠ .spendsAndOutputs) (hpos : 0 < c.counts x) :
+    (hstyle : lctx.style x ≠ .spendsAndOutputs) (hpos : 0 < c.counts (.notes x)) :
     (lctx.layout ctx m c.counts).shielded x =
-      BundleLayout.ofActions (c.counts x) 0 (max (c.counts x) (lctx.padding x).minimum) := by
+      BundleLayout.ofActions (c.counts (.notes x)) 0
+          (max (c.counts (.notes x)) (lctx.padding x).minimum) := by
   have ho := layout_realOutputs_secondStage hguar hv3 hx lctx
   rw [layout_apply, BundleLayout.realOutputs_ofCounts] at ho
   rw [layout_apply, ho, BundleLayout.ofCounts_action_noOutputs hstyle _ _ hpos]

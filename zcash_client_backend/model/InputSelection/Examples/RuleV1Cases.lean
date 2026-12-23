@@ -346,14 +346,14 @@ def ironwoodPayment : Payouts :=
     zip233Amount := 0 }
 
 /-- Spend counts: one note of Orchard. -/
-def oneOrchardNote : SpendCounts
+def oneOrchardNote : SpendCounts := InputClass.ofPools (fun
   | .orchard => 1
-  | _ => 0
+  | _ => 0) 0
 
 /-- Input totals: 60,000 in Orchard. -/
-def orchardTotals : InputTotals
+def orchardTotals : InputTotals := InputClass.ofPools (fun
   | .orchard => 60_000
-  | _ => 0
+  | _ => 0) 0
 
 /-- A transaction under the closure states from NU6.3 spends one note of 60,000 from
 Orchard, which is in the first stage of closure. The transaction pays 40,000 in Ironwood
@@ -362,7 +362,7 @@ Rule V2 holds for the surplus 10,000. Under `addDustToFee` with the policy dust 
 15,000, the wallet adds the surplus to the fee. The change output is worth 0, and rule
 V2 holds for the change 0. -/
 example :
-    sumPools orchardTotals = ironwoodPayment.total + 10_000 + 10_000 ∧
+    sumClasses orchardTotals = ironwoodPayment.total + 10_000 + 10_000 ∧
       RuleV2 fromNU6_3 oneOrchardNote orchardTotals ironwoodPayment
         (some (ChangeOutputs.one.toShieldedChange .orchard)) 10_000 ∧
       ruleV1 (settingsWith .addDustToFee 15_000 .equalParts) .one 10_000 10_000 =

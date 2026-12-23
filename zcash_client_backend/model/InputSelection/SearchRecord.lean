@@ -139,7 +139,7 @@ theorem search_record_facts {rec : AttemptRecord} (h : (sc.search lists).record 
         rec.record.changeMode ∈ sc.changeModes rec.attempt.kind rec.attempt.sources ∧
         sc.PassesLimitTest rec.attempt (Candidate.ofNotes notes) rec.record.changeMode ∧
         RuleV3 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes) rec.record.changeMode ∧
-        sumPools (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
+        sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
         RuleV0 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes) rec.record.changeMode ∧
         (sc.attemptContext rec.attempt).RuleV2Holds (Candidate.ofNotes notes)
           rec.record.changeMode ∧

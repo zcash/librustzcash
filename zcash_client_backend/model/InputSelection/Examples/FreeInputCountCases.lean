@@ -80,9 +80,9 @@ example :
         .ok (.result generalOrchard orchardNotes orchardOne
           { changeValues := [zat 17_000], feePaid := zat 3_000 }) ∧
       orchardSearch.sameModeFee generalOrchard orchardOne 3_000
-        (Candidate.ofNotes orchardNotes).counts .orchard 1 = false ∧
+        (NoteCounts.ofNotes orchardNotes) .orchard 1 = false ∧
       orchardSearch.freeCount generalOrchard orchardOne 3_000
-        (Candidate.ofNotes orchardNotes).counts .orchard 1 = 0 ∧
+        (NoteCounts.ofNotes orchardNotes) .orchard 1 = 0 ∧
       orchardSearch.addFreeInputs orchardLists none generalOrchard orchardNotes orchardOne
           { changeValues := [zat 17_000], feePaid := zat 3_000 } =
         { attempt := generalOrchard, notes := orchardNotes, changeMode := orchardOne,
@@ -94,9 +94,9 @@ With 2,000 in place of the mode fee 3,000 of the result, the mode fee with 0 fur
 2,000, and `k` is 0: the count 0 is at most `k`, but the mode fee with it is not 2,000. -/
 example :
     orchardSearch.sameModeFee generalOrchard orchardOne 2_000
-        (Candidate.ofNotes orchardNotes).counts .orchard 0 = false ∧
+        (NoteCounts.ofNotes orchardNotes) .orchard 0 = false ∧
       orchardSearch.freeCount generalOrchard orchardOne 2_000
-        (Candidate.ofNotes orchardNotes).counts .orchard 1 = 0 := by
+        (NoteCounts.ofNotes orchardNotes) .orchard 1 = 0 := by
   decide
 
 /-- One more spend in a bundle with separate actions, by
@@ -262,10 +262,10 @@ example :
         .ok (.result generalSapling twoPoolNotes saplingOne
           { changeValues := [zat 15_000], feePaid := zat 5_000 }) ∧
       twoPoolSearch.freeCount generalSapling saplingOne 5_000
-        (Candidate.ofNotes twoPoolNotes).counts .ironwood 3 = 3 ∧
+        (NoteCounts.ofNotes twoPoolNotes) .ironwood 3 = 3 ∧
       twoPoolSearch.freeCount generalSapling saplingOne 5_000
-        (Candidate.ofNotes (notesOf [note 60_000 0, note 900 1, note 800 2] [] [])).counts
-        .ironwood 3 = 2 ∧
+        (NoteCounts.ofNotes (notesOf [note 60_000 0, note 900 1, note 800 2] []
+            [])) .ironwood 3 = 2 ∧
       twoPoolSearch.addFreeInputs twoPoolLists none generalSapling twoPoolNotes saplingOne
           { changeValues := [zat 15_000], feePaid := zat 5_000 } =
         { attempt :=
