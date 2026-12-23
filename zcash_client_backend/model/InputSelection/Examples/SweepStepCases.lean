@@ -95,19 +95,16 @@ example :
   decide
 
 /-- The fixed context `requestSearch` with one payment of the value zero in Ironwood, the dust
-action `allowDustChange`, the ZIP 317 rule with the marginal fee 1,000 and 2 grace actions, and
-`MAX_MONEY / 1_000 - 4` logical actions outside the shielded bundles. The number of logical actions
-outside the shielded bundles is not a realistic value. The number is chosen so that the fee with
-five logical actions in the Ironwood bundle exceeds `MAX_MONEY`, while with four it is
-`MAX_MONEY`. -/
+action `allowDustChange`, and the ZIP 317 rule with the marginal fee `MAX_MONEY / 4` and 2 grace
+actions. The marginal fee is not a realistic value. It is chosen so that the fee with five logical
+actions in the Ironwood bundle exceeds `MAX_MONEY`, while with four it is `MAX_MONEY`. -/
 def edgeSearch : SearchContext :=
   { requestSearch with
     payouts := { payments := fun | .ironwood => [0] | _ => [], transparentPayments := [],
                  ephemeralOutput := none, zip233Amount := 0 }
     settings := { rejectSettings with
       dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
-    feeRule := .zip317 1_000 2 .standardFromNU8
-    layout := { nu8Layout with transparentActions := MAX_MONEY / 1_000 - 4 } }
+    feeRule := .zip317 (MAX_MONEY / 4) 2 .standardFromNU8 }
 
 /-- The fixed context `edgeSearch` has the guarantees, by `decide`. -/
 theorem edgeSearch_guarantees : edgeSearch.Guarantees where
@@ -116,24 +113,24 @@ theorem edgeSearch_guarantees : edgeSearch.Guarantees where
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
-/-- The notes of the result: one Ironwood note of `MAX_MONEY - 2_000`. -/
-def edgeNotes : Pool → List Note := notesOf [] [] [note (MAX_MONEY - 2_000) 0]
+/-- The notes of the result: one Ironwood note of `MAX_MONEY / 2`. -/
+def edgeNotes : Pool → List Note := notesOf [] [] [note (MAX_MONEY / 2) 0]
 
 /-- Four Ironwood notes of 1 each. -/
 def edgeList : List Note := [note 1 1, note 1 2, note 1 3, note 1 4]
 
-/-- The balance of the result for `edgeNotes`: the change 0 and the fee `MAX_MONEY - 2_000`. -/
+/-- The balance of the result for `edgeNotes`: the change 0 and the fee `MAX_MONEY / 2`. -/
 def edgeBalance : TransactionBalance :=
-  { changeValues := [zat 0], feePaid := zat (MAX_MONEY - 2_000) }
+  { changeValues := [zat 0], feePaid := zat (MAX_MONEY / 2) }
 
 /-- A sweep plan with the list `edgeList` and at most 10 logical actions. -/
 def edgePlan : SweepPlan := { pool := .ironwood, maxActions := 10, lists := [edgeList] }
 
-/-- The fee rule returns an error for the longer part. The result pays the fee `MAX_MONEY - 2_000`
-with two logical actions in the Ironwood bundle, and its change is 0. With all four notes of the
-list, the bundle has five logical actions, and the fee rule returns an error for the change mode
-with one change output: the choice ends with the error, the wallet does not keep the candidate, and
-nothing ends with an error. With three or two notes, the fee rises by 1,000 for each logical
+/-- The fee rule returns an error for the longer part. The result pays the fee `MAX_MONEY / 2` with
+two logical actions in the Ironwood bundle, and its change is 0. With all four notes of the list,
+the bundle has five logical actions, and the fee rule returns an error for the change mode with one
+change output: the choice ends with the error, the wallet does not keep the candidate, and nothing
+ends with an error. With three or two notes, the fee rises by `MAX_MONEY / 4` for each logical
 action, more than the notes add, and rule V0 fails. With one note, the fee is that of the result,
 and the wallet keeps the candidate with the change 1. -/
 example :
@@ -147,12 +144,12 @@ example :
         .noChangeMode ∧
       edgeSearch.sweepList? noSplits payIronwood edgeNotes ironwoodOne edgeBalance edgePlan
           edgeList =
-        some (1, ironwoodOne, { changeValues := [zat 1], feePaid := zat (MAX_MONEY - 2_000) }) ∧
+        some (1, ironwoodOne, { changeValues := [zat 1], feePaid := zat (MAX_MONEY / 2) }) ∧
       edgeSearch.proposeRequest (unlockedLists edgeNotes edgeNotes) noSplits (some edgePlan) =
         .ok (.result
-          { attempt := payIronwood, notes := notesOf [] [] [note (MAX_MONEY - 2_000) 0, note 1 1],
+          { attempt := payIronwood, notes := notesOf [] [] [note (MAX_MONEY / 2) 0, note 1 1],
             changeMode := ironwoodOne,
-            balance := { changeValues := [zat 1], feePaid := zat (MAX_MONEY - 2_000) } }) := by
+            balance := { changeValues := [zat 1], feePaid := zat (MAX_MONEY / 2) } }) := by
   decide
 
 /-! ## The wallet keeps the first list with a passing part -/

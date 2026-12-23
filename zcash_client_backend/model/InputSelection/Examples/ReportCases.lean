@@ -5,9 +5,9 @@ import InputSelection.Examples.Fixtures
 # Examples for the reports of a search without a result
 
 The examples use the fixed contexts `requestSearch` and `stepSearch`, the attempts `payIronwood`,
-`generalSapling`, `generalSaplingBoth` and `ironwoodAttempt`, and the note lists `maxSaplingLists`
-of the module `Fixtures`. Each fixed context of the module that changes one of these has the
-guarantees, and the module proves them by `decide`.
+`generalSapling`, `generalSaplingBoth` and `ironwoodAttempt`, and the note lists
+`boundarySaplingLists` of the module `Fixtures`. Each fixed context of the module that changes one
+of these has the guarantees, and the module proves them by `decide`.
 
 An entry of the all-notes calls holds a candidate, which has no decidable equality. The examples
 compare the lengths, the pairs or the ranks of the entries, the reasons, and the outcomes of the
@@ -42,7 +42,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne orchardOne saplingOne defaultLimits zat note unlockedLists notesOf oneNote
     ironwoodCandidate ironwoodAttempt requestSearch payIronwood generalSapling generalSaplingBoth
-    stepSearch maxSaplingLists)
+    stepSearch boundarySaplingLists)
 
 /-! ## The record before the all-notes calls -/
 
@@ -69,19 +69,21 @@ theorem dustSearch_guarantees : dustSearch.Guarantees where
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
-/-- The pairs and the calls for one Sapling note of `MAX_MONEY`. The attempts are `generalSapling`
-and `generalSaplingBoth`, each with the two listed change modes. The first call, with change in
-Ironwood, fails rule V1 with the surplus 1: the mode fee is `MAX_MONEY - 1`. The second call, with
-change in Orchard, has 6 logical actions in the shielded bundles, and the mode fee `MAX_MONEY + 1`
-is absent: the call ends with the error of the fee rule. -/
+/-- The pairs and the calls for one Sapling note of `4 * (MAX_MONEY / 5) + 1`. The attempts are
+`generalSapling` and `generalSaplingBoth`, each with the two listed change modes. The first call,
+with change in Ironwood, fails rule V1 with the surplus 1: the mode fee for four logical actions is
+`4 * (MAX_MONEY / 5)`. The second call, with change in Orchard, has 6 logical actions in the
+shielded bundles, and the mode fee `6 * (MAX_MONEY / 5)` is absent: the call ends with the error of
+the fee rule. -/
 example :
-    dustSearch.allNotesPairs maxSaplingLists =
+    dustSearch.allNotesPairs boundarySaplingLists =
         [(generalSapling, ironwoodOne), (generalSapling, orchardOne),
           (generalSaplingBoth, ironwoodOne), (generalSaplingBoth, orchardOne)] ∧
-      dustSearch.allNotesCall maxSaplingLists generalSapling ironwoodOne =
+      dustSearch.allNotesCall boundarySaplingLists generalSapling ironwoodOne =
         .fails (.changeBelowThreshold (zat 1)) ∧
-      dustSearch.allNotesCall maxSaplingLists generalSapling orchardOne = .ends .feeUnavailable ∧
-      (dustSearch.allNotesCalls maxSaplingLists).map List.length = .error .feeUnavailable := by
+      dustSearch.allNotesCall boundarySaplingLists generalSapling orchardOne = .ends .feeUnavailable
+          ∧
+      (dustSearch.allNotesCalls boundarySaplingLists).map List.length = .error .feeUnavailable := by
   decide
 
 /- The record comes before the calls. In the attempt `generalSapling`, the candidate of the note
@@ -91,22 +93,23 @@ bundle, and the wallet makes no call for it. The search has no result. The repor
 be dust" with the surplus 1 and the change threshold 2, and the wallet makes no all-notes call,
 although the call for change in Orchard would end with the error of the fee rule. The search of the
 attempt with both lock classes uses `List.merge`, so `#guard` runs the function for a request. -/
-#guard (dustSearch.runRequest maxSaplingLists).map
+#guard (dustSearch.runRequest boundarySaplingLists).map
     (fun r : SearchRun => (r.outcome == .noResult, r.record.map AttemptRecord.attempt)) ==
   .ok (true, some generalSapling)
-#guard dustSearch.runRequestReport maxSaplingLists ==
+#guard dustSearch.runRequestReport boundarySaplingLists ==
   .ok (.failure (some (.changeWouldBeDust (zat 1) (some (zat 2)))))
 
-/-- One unlocked Sapling note of `MAX_MONEY - 2`. -/
+/-- One unlocked Sapling note of `4 * (MAX_MONEY / 5) - 1`. -/
 def shortLists : SearchLists :=
-  unlockedLists (notesOf [note (MAX_MONEY - 2) 0] [] []) (notesOf [note (MAX_MONEY - 2) 0] [] [])
+  unlockedLists (notesOf [note (4 * (MAX_MONEY / 5) - 1) 0] [] [])
+    (notesOf [note (4 * (MAX_MONEY / 5) - 1) 0] [] [])
 
-/-- The calls for the note worth 2 less. The first call, with change in Ironwood, fails rule V0: the
-note is short by 1 of the mode fee `MAX_MONEY - 1`. The second call ends the reporting with the
-error of the fee rule. -/
+/-- The calls for the note worth 2 less. The first call, with change in Ironwood, fails rule V0:
+the note is short by 1 of the mode fee `4 * (MAX_MONEY / 5)`. The second call ends the reporting
+with the error of the fee rule. -/
 example :
     dustSearch.allNotesCall shortLists generalSapling ironwoodOne =
-        .fails (.valueTooLow (some (zat (MAX_MONEY - 1)))) ∧
+        .fails (.valueTooLow (some (zat (4 * (MAX_MONEY / 5))))) ∧
       (dustSearch.allNotesCalls shortLists).map List.length = .error .feeUnavailable := by
   decide
 
@@ -330,14 +333,13 @@ example :
         .ok (.failure (some (.insufficientFunds (zat 0) (some (zat 50_000))))) := by
   decide
 
-/-- The fixed context `requestSearch` with the ZIP 317 rule with the marginal fee 1 and 2 grace
-actions, and `MAX_MONEY - 5` logical actions outside the shielded bundles. The number of logical
-actions outside the shielded bundles is not a realistic value: it places the mode fee at the
-boundary of the range. -/
+/-- The fixed context `requestSearch` with the ZIP 317 rule with the marginal fee `MAX_MONEY / 5`
+and 5 grace actions. The marginal fee and the number of grace actions are not realistic values: they
+place the mode fee at the boundary of the range. The mode fee is `MAX_MONEY` for at most five
+logical actions, and exceeds `MAX_MONEY` for six. -/
 def boundarySearch : SearchContext :=
   { requestSearch with
-    feeRule := .zip317 1 2 .standardFromNU8
-    layout := { requestSearch.layout with transparentActions := MAX_MONEY - 5 } }
+    feeRule := .zip317 (MAX_MONEY / 5) 5 .standardFromNU8 }
 
 /-- The fixed context `boundarySearch` has the guarantees, by `decide`. -/
 theorem boundarySearch_guarantees : boundarySearch.Guarantees where
@@ -348,8 +350,8 @@ theorem boundarySearch_guarantees : boundarySearch.Guarantees where
 
 /-- No attempt, and an absent required amount. The mode fee of a potential attempt with one or two
 bundles is at most `MAX_MONEY`, and the mode fee of the others is absent, so they have no value.
-Each value is the payment of 40,000 plus a mode fee of at least `MAX_MONEY - 3`, and exceeds
-`MAX_MONEY`. The report is "insufficient funds" with the sum 0 and no required amount. -/
+Each value is the payment of 40,000 plus the mode fee `MAX_MONEY`, and exceeds `MAX_MONEY`. The
+report is "insufficient funds" with the sum 0 and no required amount. -/
 example :
     boundarySearch.attempts emptyLists = [] ∧ boundarySearch.potentialValues.length = 6 ∧
       (∀ v ∈ boundarySearch.potentialValues, MAX_MONEY < v) ∧
@@ -361,20 +363,22 @@ example :
 /-! ## A result and an error of the search -/
 
 /-- A result. In the attempt `generalSapling` of `stepSearch`, the candidate of the note of
-`MAX_MONEY` passes with change in Ironwood: the mode fee is `MAX_MONEY - 1`, and the change is 1.
+`4 * (MAX_MONEY / 5) + 1` passes with change in Ironwood: the mode fee is `4 * (MAX_MONEY / 5)`, and
+the change is 1.
 The function for a request with its report returns the result. -/
 example :
-    stepSearch.runRequestReport maxSaplingLists =
+    stepSearch.runRequestReport boundarySaplingLists =
       .ok (.result
-        { attempt := generalSapling, notes := notesOf [note MAX_MONEY 0] [] [],
+        { attempt := generalSapling, notes := notesOf [note (4 * (MAX_MONEY / 5) + 1) 0] [] [],
           changeMode := ironwoodOne,
-          balance := { changeValues := [zat 1], feePaid := zat (MAX_MONEY - 1) } }) := by
+          balance := { changeValues := [zat 1], feePaid := zat (4 * (MAX_MONEY / 5)) } }) := by
   decide
 
 /-- An error of the search. Under the default limits of `stepSearch`, the candidate of the note of
-`MAX_MONEY - 2` fails rule V0 with change in Ironwood, and passes the limit test with change in
-Orchard. The call of the balance function for change in Orchard ends the search with the error of
-the fee rule, in the first attempt. The function for a request with its report returns that error.
+`4 * (MAX_MONEY / 5) - 1` fails rule V0 with change in Ironwood, and passes the limit test with
+change in Orchard. The call of the balance function for change in Orchard ends the search with the
+error of the fee rule, in the first attempt. The function for a request with its report returns that
+error.
 -/
 example :
     (stepSearch.runRequest shortLists).map SearchRun.outcome = .ok (.error .feeUnavailable) ∧

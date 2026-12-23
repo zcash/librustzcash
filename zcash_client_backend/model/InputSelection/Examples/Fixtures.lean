@@ -446,19 +446,19 @@ def generalSaplingBoth : Attempt :=
   { generalSapling with locks := { preferred := .unlocked, both := true } }
 
 /-- The fixed context `requestSearch` with one payment of the value zero in Ironwood, the dust
-action `allowDustChange`, the ZIP 317 rule with the marginal fee 1 and 2 grace actions, and
-`MAX_MONEY - 5` logical actions outside the shielded bundles. The number of logical actions outside
-the shielded bundles is not a realistic value. The number is chosen so that the mode fee lies at the
-boundary of the range. The change strategy lists one change output in Orchard for the attempt of the
-kind `general` in Sapling alone, and one change output in Ironwood for every other attempt. -/
+action `allowDustChange`, and the ZIP 317 rule with the marginal fee `MAX_MONEY / 5` and 2 grace
+actions. The marginal fee is not a realistic value. It is chosen so that the mode fee lies at the
+boundary of the range: the mode fee is at most `MAX_MONEY` for at most five logical actions, and
+exceeds `MAX_MONEY` for six. The change strategy lists one change output in Orchard for the attempt
+of the kind `general` in Sapling alone, and one change output in Ironwood for every other
+attempt. -/
 def errorSearch : SearchContext :=
   { requestSearch with
     payouts := { payments := fun | .ironwood => [0] | _ => [], transparentPayments := [],
                  ephemeralOutput := none, zip233Amount := 0 }
     settings := { rejectSettings with
       dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
-    feeRule := .zip317 1 2 .standardFromNU8
-    layout := { nu8Layout with transparentActions := MAX_MONEY - 5 }
+    feeRule := .zip317 (MAX_MONEY / 5) 2 .standardFromNU8
     changeModes := fun k U => match k with
       | .general => if U = PoolSet.single .sapling then [orchardOne] else [ironwoodOne]
       | .paymentPool => [ironwoodOne] }
@@ -472,9 +472,11 @@ def stepSearch : SearchContext :=
       | .general => if U = PoolSet.single .sapling then [ironwoodOne, orchardOne] else [ironwoodOne]
       | .paymentPool => [ironwoodOne] }
 
-/-- One unlocked Sapling note of `MAX_MONEY`. -/
-def maxSaplingLists : SearchLists :=
-  unlockedLists (notesOf [note MAX_MONEY 0] [] []) (notesOf [note MAX_MONEY 0] [] [])
+/-- One unlocked Sapling note of `4 * (MAX_MONEY / 5) + 1`: the mode fee of `errorSearch` for four
+logical actions, plus 1. -/
+def boundarySaplingLists : SearchLists :=
+  unlockedLists (notesOf [note (4 * (MAX_MONEY / 5) + 1) 0] [] [])
+    (notesOf [note (4 * (MAX_MONEY / 5) + 1) 0] [] [])
 
 /-! ## A payment for the free inputs -/
 
