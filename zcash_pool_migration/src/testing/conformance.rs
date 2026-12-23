@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "orchard")]
 use {
     crate::pools::{
-        crossing::Crossing,
+        crossing::{Crossing, Preparable},
         sealed::{INTERNAL, PoolOps},
     },
     zcash_protocol::{
@@ -553,13 +553,13 @@ pub fn assert_transfer_laws<C, P>(
 /// Asserts the laws a preparation transaction of the crossing `C`, built for `target_height`,
 /// must satisfy:
 ///
-/// - its bundles have exactly the shape [`Crossing::PREPARATION_SHAPE`];
+/// - its bundles have exactly the shape [`Preparable::PREPARATION_SHAPE`];
 /// - the value its bundles release is exactly the ZIP 317 fee of that shape at `target_height`;
 /// - nothing enters the destination pool.
 #[cfg(feature = "orchard")]
 pub fn assert_preparation_laws<C, P>(params: &P, target_height: BlockHeight, pczt: &pczt::Pczt)
 where
-    C: Crossing,
+    C: Preparable,
     P: Parameters,
 {
     assert_eq!(

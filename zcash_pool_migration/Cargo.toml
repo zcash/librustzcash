@@ -31,6 +31,7 @@ proptest = { workspace = true, optional = true }
 
 # Enabled by the `orchard` feature.
 orchard = { workspace = true, optional = true }
+sapling = { workspace = true, optional = true }
 zip32 = { workspace = true, optional = true }
 pczt = { workspace = true, optional = true, features = [
     "io-finalizer",
@@ -60,6 +61,7 @@ pczt = { workspace = true, features = [
 ] }
 proptest.workspace = true
 rand_chacha.workspace = true
+sapling = { workspace = true, features = ["test-dependencies"] }
 shardtree.workspace = true
 # For `test-dependencies`, which exposes the `AnchorRetentionInterval::custom` constructor that the
 # `wallet`-gated conversion test uses; the crate itself reaches this dependency through the `wallet`
@@ -82,9 +84,18 @@ zcash_pool_migration_memory = { path = "../zcash_pool_migration_memory" }
 [features]
 ## Builds the pure PCZT transaction builder (the `build` module), which turns a note-split plan and
 ## the cryptographic ingredients a wallet supplies into an unproven migration PCZT. Requires the
-## Orchard pool; pulls in `orchard` and `pczt`. The caller supplies the RNG, so no `rand` dependency
-## is added.
-orchard = ["dep:orchard", "dep:pczt", "dep:zip32", "dep:zcash_keys"]
+## Orchard pool; pulls in `orchard`, `sapling-crypto` and `pczt`. The caller supplies the RNG, so no
+## `rand` dependency is added.
+orchard = [
+    "dep:incrementalmerkletree",
+    "dep:orchard",
+    "dep:pczt",
+    "dep:sapling",
+    "dep:zcash_keys",
+    "dep:zip32",
+    "pczt/sapling",
+    "zcash_keys/sapling",
+]
 ## Builds the wallet-backed adapter (`wallet` module): a `WalletMigration` that implements the
 ## engine's backend/crypto/store traits over a `zcash_client_backend` wallet, so any such wallet is a
 ## migration wallet with no hand-wired crypto. Implies `orchard`.
