@@ -4,9 +4,11 @@ import InputSelection.Sums
 # Transparent payments, payouts, the shielded change, and the outputs in a value pool
 
 This module defines the transparent payments with the size of their outputs (`TransparentPayment`),
-the payouts of a payment request (`Payouts`), the payouts that are all payments in one value pool
-(`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of a transaction (`ShieldedChange`,
-`ChangeDestination`), and the number and the value of the outputs of a transaction in one value pool
+the size of the ephemeral output of ZIP 320 (`Payouts.ephemeralOutputSize`), the sizes of the
+transparent outputs of a request (`Payouts.transparentOutputSizes`), the payouts of a payment
+request (`Payouts`), the payouts that are all payments in one value pool (`Payouts.InOnePool`,
+`Payouts.onePool?`), the shielded change of a transaction (`ShieldedChange`, `ChangeDestination`),
+and the number and the value of the outputs of a transaction in one value pool
 (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the number of shielded change outputs in one
 value pool (`changeCountIn`).
 
@@ -52,6 +54,17 @@ none), and the ZIP 233 amount. -/
 def outsideValuePools (po : Payouts) : Nat :=
   (po.transparentPayments.map TransparentPayment.value).sum + po.ephemeralOutput.getD 0 +
     po.zip233Amount
+
+/-- The serialized size in bytes of the ephemeral transparent output of a ZIP 320 payment: the size
+of a P2PKH output (`p2pkhOutputSize`). -/
+def ephemeralOutputSize : Nat := p2pkhOutputSize
+
+/-- The sizes of the transparent outputs that the request fixes. The argument `po` is the payouts.
+The result is the size of the output of each transparent payment, in order, followed by
+`ephemeralOutputSize` when the request has an ephemeral output of ZIP 320. -/
+def transparentOutputSizes (po : Payouts) : List Nat :=
+  po.transparentPayments.map TransparentPayment.size ++
+    (po.ephemeralOutput.map fun _ => ephemeralOutputSize).toList
 
 /-- The number of payments in one value pool. The argument `po` is the payouts, and `x`
 is the value pool. The result is the length of the list `po.payments x`. -/

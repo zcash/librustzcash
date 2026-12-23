@@ -111,7 +111,9 @@ theorem sweep_modeFee_le :
   rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨hlay, _⟩
   · rw [h]
     exact Nat.le_add_right _ _
-  · exact hlay.modeFeeUnder_le sc.feeRule
+  · exact hlay.modeFeeUnder_le (LayoutContext.layout_transparent_eq
+      (fun _ hk => Candidate.NotesOnly.counts_eq (Candidate.notesOnly_ofNotes _)
+        (Candidate.notesOnly_ofNotes _) hk) sc.layout _ _ _) sc.feeRule
 
 /-- The change and the mode fee of a proposal of a sweep. Write `P` for the proposal of the sweep,
 `F_s` and `F_u` for the mode fees of `SearchContext.sweep_modeFee_le`, `B` for the fee that a

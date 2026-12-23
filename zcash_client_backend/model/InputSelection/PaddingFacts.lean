@@ -224,8 +224,7 @@ theorem modeFeeUnder_addOne_of_required {lctx : LayoutContext} {ctx : RuleContex
         x)) = lctx.modeFeeUnder rule ctx m counts := by
   rw [modeFeeUnder_eq, modeFeeUnder_eq]
   unfold TransactionLayout.totalLogicalActions
-  rw [logicalActions_layout_addOne_of_required hbundle hs ho, layout_transparentActions,
-    layout_transparentActions]
+  rw [logicalActions_layout_addOne_of_required hbundle hs ho, layout_transparent_addOne_notes]
 
 end LayoutContext
 

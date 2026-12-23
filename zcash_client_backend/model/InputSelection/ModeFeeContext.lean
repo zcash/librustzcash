@@ -91,13 +91,13 @@ layout context `lctx'`, change mode and spend counts. -/
 theorem layout_withModeFee (ctx : RuleContext) (lctx : LayoutContext) (rule : FeeRule)
     (lctx' : LayoutContext) (m : ChangeMode) (counts : SpendCounts) :
     lctx'.layout (ctx.withModeFee lctx rule) m counts = lctx'.layout ctx m counts :=
-  LayoutContext.layout_congr rfl (fun _ => rfl) lctx' m counts
+  LayoutContext.layout_congr rfl (fun _ => rfl) rfl lctx' m counts
 
 /-- The mode fee under `rule` for `ctx.withModeFee lctx rule` equals the mode fee under
 `rule` for `ctx`. -/
 theorem modeFeeUnder_withModeFee (ctx : RuleContext) (lctx : LayoutContext) (rule : FeeRule) :
     lctx.modeFeeUnder rule (ctx.withModeFee lctx rule) = lctx.modeFeeUnder rule ctx :=
-  LayoutContext.modeFeeUnder_congr rfl (fun _ => rfl) lctx rule
+  LayoutContext.modeFeeUnder_congr rfl (fun _ => rfl) rfl lctx rule
 
 /-- The context `ctx.withModeFee lctx rule` has the mode fee under `rule`. -/
 theorem withModeFee_hasModeFee (ctx : RuleContext) (lctx : LayoutContext) (rule : FeeRule) :

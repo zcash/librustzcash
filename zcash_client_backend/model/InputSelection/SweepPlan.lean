@@ -224,36 +224,42 @@ the unswept proposal in `mu` and the layout `L` of the candidate in `m`. Write `
 actions of the bundle of the managed value pool in `Lu`. Then the total logical actions of `L` are
 at most those of `Lu` plus `plan.maxActions - A_u` if `A_u < plan.maxActions`, and at most those of
 `Lu` otherwise: `plan.maxActions - A_u` is a subtraction of natural numbers. With
-`plan.maxActions < A_u`, `L` can have fewer logical actions than `Lu`. The hypothesis holds for the
-layout of a part of a list that the wallet keeps (`SearchContext.sweep_layoutHolds`). When the
-wallet keeps no part, the proposal is the unswept proposal, whose bundle of the managed value pool
-can have more logical actions than `plan.maxActions`. -/
+`plan.maxActions < A_u`, `L` can have fewer logical actions than `Lu`. The bound holds under every
+fee rule `rule`, when `L` and `Lu` have the same transparent part. The hypothesis on the plan holds
+for the layout of a part of a list that the wallet keeps (`SearchContext.sweep_layoutHolds`). When
+the wallet keeps no part, the proposal is the unswept proposal, whose bundle of the managed value
+pool can have more logical actions than `plan.maxActions`. -/
 theorem LayoutHolds.totalLogicalActions_le
-    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts')) :
-    (lctx.layout ctx m counts').totalLogicalActions ≤
-      (lctx.layout ctx mu counts).totalLogicalActions +
+    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
+    (htransparent :
+      (lctx.layout ctx m counts').transparent = (lctx.layout ctx mu counts).transparent)
+    (rule : FeeRule) :
+    (lctx.layout ctx m counts').totalLogicalActions rule ≤
+      (lctx.layout ctx mu counts).totalLogicalActions rule +
         (plan.maxActions - ((lctx.layout ctx mu counts).shielded plan.pool).logicalActions) := by
   have hle := h.actionsLe
   unfold TransactionLayout.totalLogicalActions TransactionLayout.logicalActions
-  rw [LayoutContext.layout_transparentActions, LayoutContext.layout_transparentActions,
-    sumPools_eq_add_sumExcept _ plan.pool, sumPools_eq_add_sumExcept _ plan.pool,
+  rw [htransparent, sumPools_eq_add_sumExcept _ plan.pool, sumPools_eq_add_sumExcept _ plan.pool,
     sumExcept_congr (fun y hy => congrArg BundleLayout.logicalActions (h.shielded_eq hy))]
   omega
 
 /-- The rise of the mode fee under the conditions of the plan. Under the hypotheses of
-`SweepPlan.LayoutHolds.totalLogicalActions_le`, for every fee rule `rule`, the mode fee of `m` for
-`counts'` is at most the mode fee of `mu` for `counts` plus `plan.maxActions - A_u` times the floor
-of `rule` (`FeeRule.floor`), with the subtraction of natural numbers of that theorem: the mode fee
-does not rise when `plan.maxActions ≤ A_u`. With `plan.maxActions < A_u` the mode fee need not fall.
-Under the ZIP 317 fee rule the floor is the marginal fee, and under a fixed fee the floor is 0, so
-that the mode fee does not rise. -/
-theorem LayoutHolds.modeFeeUnder_le (rule : FeeRule)
-    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts')) :
+`SweepPlan.LayoutHolds.totalLogicalActions_le`, with the same transparent part, for every fee rule
+`rule`, the mode fee of `m` for `counts'` is at most the mode fee of `mu` for `counts` plus
+`plan.maxActions - A_u` times the floor of `rule` (`FeeRule.floor`), with the subtraction of natural
+numbers of that theorem: the mode fee does not rise when `plan.maxActions ≤ A_u`. With
+`plan.maxActions < A_u` the mode fee need not fall. Under the ZIP 317 fee rule the floor is the
+marginal fee, and under a fixed fee the floor is 0, so that the mode fee does not rise. -/
+theorem LayoutHolds.modeFeeUnder_le
+    (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
+    (htransparent :
+      (lctx.layout ctx m counts').transparent = (lctx.layout ctx mu counts).transparent)
+    (rule : FeeRule) :
     lctx.modeFeeUnder rule ctx m counts' ≤
       lctx.modeFeeUnder rule ctx mu counts +
         (plan.maxActions - ((lctx.layout ctx mu counts).shielded plan.pool).logicalActions) *
           rule.floor :=
-  FeeRule.fee_le_add_floor h.totalLogicalActions_le rule
+  FeeRule.fee_le_add_floor (h.totalLogicalActions_le htransparent rule) rule
 
 end SweepPlan
 

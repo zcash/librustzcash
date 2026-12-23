@@ -1,27 +1,27 @@
 import InputSelection.Admissible
 import InputSelection.BundleGrowth
+import InputSelection.FeeRule
 
 /-!
-# The layout of the shielded bundles of a transaction
+# The layout of a transaction
 
-This module defines the layout of a transaction (`TransactionLayout`): the layout of its
-shielded bundles, and its logical actions outside the shielded bundles. It defines the
-layout context (`LayoutContext`), and the layout of a transaction as a function of the
-layout context, the context of the rules, a change mode and spend counts
-(`LayoutContext.layout`). The module `InputSelection.LayoutClosure` holds the theorems about
-the layout that use the rules and the guarantees of the context.
+This module defines the layout of a transaction (`TransactionLayout`): the layout of its shielded
+bundles, and its transparent part. It defines the layout context (`LayoutContext`), and the layout
+of a transaction as a function of the layout context, the context of the rules, a change mode and
+spend counts (`LayoutContext.layout`). The module `InputSelection.LayoutClosure` holds the theorems
+about the layout that use the rules and the guarantees of the context.
 
-In the model, the logical actions outside the shielded bundles are one number of the layout context.
-They do not depend on the change mode or on the spend counts. The layout context also holds the
-padding that the caller passes for the bundle of each value pool (`LayoutContext.padding`). The
-layout of the bundle of each value pool depends on that padding when a builder takes a padding
-argument for the style of the bundle.
+The transparent part of the layout holds the number of inputs of each transparent input class, read
+from the spend counts, the serialized size of one input of each class, from the layout context
+(`LayoutContext.classSize`), and the sizes of the transparent outputs of the payouts
+(`LayoutContext.transparentPart`). The layout context also holds the padding that the caller passes
+for the bundle of each value pool (`LayoutContext.padding`). The layout of the bundle of each value
+pool depends on that padding when a builder takes a padding argument for the style of the bundle.
 
-Changing only the spend counts at the transparent input classes leaves the layout unchanged, and
-with the layout the mode fee `LayoutContext.modeFeeUnder`. The search builds candidates with the
-spend count 0 and the input total 0 at every transparent input class. For a candidate with a
-transparent input, a statement about the mode fee holds for the fee function of its context; the
-model does not relate that function to the fee of a transaction with transparent inputs.
+The layout holds the number of inputs of each transparent input class. Under a ZIP 317 rule, the
+wallet computes the mode fee `LayoutContext.modeFeeUnder` from the layout, these numbers included;
+under the fixed rule, the mode fee is one constant. In its search, the wallet builds candidates of
+notes only, with the spend count 0 and the input total 0 at every transparent input class.
 
 The layout of a transaction is a function of the change mode and the spend counts, for a
 fixed layout context and context of the rules. The numbers of the layout do not fall when
@@ -37,25 +37,24 @@ namespace InputSelection
 /-! ## The layout of a transaction -/
 
 /-- The layout of a transaction. The field `shielded` holds the layout of the shielded
-bundle of each value pool. The field `transparentActions` holds the logical actions of the
-transaction outside its shielded bundles. -/
+bundle of each value pool. The field `transparent` holds the transparent part: the number of
+inputs of each transparent input class, the size of one input of each class, and the sizes of the
+transparent outputs. -/
 @[ext]
 structure TransactionLayout where
   /-- For each value pool, the layout of its shielded bundle. -/
   shielded : Pool → BundleLayout
-  /-- The logical actions of the transaction outside its shielded bundles: the logical
-  actions of its transparent part. Under ZIP 317, they are the larger of the input actions
-  and the output actions of the transparent part. -/
-  transparentActions : Nat
+  /-- The transparent part of the transaction. -/
+  transparent : TransparentLayout
 
 namespace TransactionLayout
 
 /-- Equality of layouts of a transaction is decidable. Two layouts are equal exactly when
-they have the same layout of the shielded bundle of each value pool and the same logical
-actions outside the shielded bundles. -/
+they have the same layout of the shielded bundle of each value pool and the same transparent
+part. -/
 instance : DecidableEq TransactionLayout := fun a b =>
   decidable_of_iff
-    ((∀ p, a.shielded p = b.shielded p) ∧ a.transparentActions = b.transparentActions)
+    ((∀ p, a.shielded p = b.shielded p) ∧ a.transparent = b.transparent)
     ⟨fun ⟨h, ht⟩ => TransactionLayout.ext (funext h) ht,
       fun h => ⟨fun _ => h ▸ rfl, h ▸ rfl⟩⟩
 
@@ -63,42 +62,32 @@ instance : DecidableEq TransactionLayout := fun a b =>
 bundle of each value pool, `closures` is the closure state of each value pool, `padding` is
 the padding that the caller passes for the bundle of each value pool, `spends` is the number of
 spends in each value pool, `outputs` is the number of real outputs in each value pool, and
-`transparentActions` is the logical actions outside the shielded bundles. For each value pool
-`x`, the shielded bundle of the result is
-`BundleLayout.ofCounts (style x) (closures x) (padding x) (spends x) (outputs x)`. The logical
-actions of the result outside the shielded bundles are `transparentActions`. -/
+`transparent` is the transparent part. For each value pool `x`, the shielded bundle of the result
+is `BundleLayout.ofCounts (style x) (closures x) (padding x) (spends x) (outputs x)`. The
+transparent part of the result is `transparent`. -/
 def ofCounts (style : Pool → BundleStyle) (closures : PoolClosures)
-    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat) (transparentActions : Nat) :
-    TransactionLayout :=
+    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat)
+    (transparent : TransparentLayout) : TransactionLayout :=
   { shielded := fun x =>
       BundleLayout.ofCounts (style x) (closures x) (padding x) (spends x) (outputs x)
-    transparentActions := transparentActions }
+    transparent := transparent }
 
 /-- The shielded bundle of the value pool `x` in the layout from counts is
 `BundleLayout.ofCounts (style x) (closures x) (padding x) (spends x) (outputs x)`. -/
 theorem shielded_ofCounts (style : Pool → BundleStyle) (closures : PoolClosures)
-    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat) (transparentActions : Nat)
-    (x : Pool) :
-    (ofCounts style closures padding spends outputs transparentActions).shielded x =
+    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat)
+    (transparent : TransparentLayout) (x : Pool) :
+    (ofCounts style closures padding spends outputs transparent).shielded x =
       BundleLayout.ofCounts (style x) (closures x) (padding x) (spends x) (outputs x) :=
-  rfl
-
-/-- The layout of a transaction from its counts has `transparentActions` logical actions
-outside the shielded bundles. -/
-@[simp]
-theorem transparentActions_ofCounts (style : Pool → BundleStyle) (closures : PoolClosures)
-    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat) (transparentActions : Nat) :
-    (ofCounts style closures padding spends outputs transparentActions).transparentActions =
-      transparentActions :=
   rfl
 
 /-- The layout of a transaction from its counts has `spends x` spends in the value pool
 `x`. -/
 @[simp]
 theorem spends_ofCounts (style : Pool → BundleStyle) (closures : PoolClosures)
-    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat) (transparentActions : Nat)
-    (x : Pool) :
-    ((ofCounts style closures padding spends outputs transparentActions).shielded x).spends =
+    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat)
+    (transparent : TransparentLayout) (x : Pool) :
+    ((ofCounts style closures padding spends outputs transparent).shielded x).spends =
       spends x :=
   BundleLayout.spends_ofCounts _ _ _ _ _
 
@@ -106,9 +95,9 @@ theorem spends_ofCounts (style : Pool → BundleStyle) (closures : PoolClosures)
 pool `x`. -/
 @[simp]
 theorem realOutputs_ofCounts (style : Pool → BundleStyle) (closures : PoolClosures)
-    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat) (transparentActions : Nat)
-    (x : Pool) :
-    ((ofCounts style closures padding spends outputs transparentActions).shielded
+    (padding : Pool → BundlePadding) (spends outputs : Pool → Nat)
+    (transparent : TransparentLayout) (x : Pool) :
+    ((ofCounts style closures padding spends outputs transparent).shielded
         x).realOutputs =
       outputs x :=
   BundleLayout.realOutputs_ofCounts _ _ _ _ _
@@ -119,12 +108,12 @@ shielded bundle. -/
 def logicalActions (L : TransactionLayout) : Nat :=
   sumPools fun x => (L.shielded x).logicalActions
 
-/-- The total logical actions of a transaction: the logical actions of the ZIP 317 fee.
-The argument `L` is the layout of the transaction. The result is the shielded logical
-actions `L.logicalActions` plus the logical actions outside the shielded bundles
-`L.transparentActions`. -/
-def totalLogicalActions (L : TransactionLayout) : Nat :=
-  L.logicalActions + L.transparentActions
+/-- The total logical actions of a transaction under a fee rule: the logical actions of the fee.
+The argument `L` is the layout of the transaction, and `rule` is the fee rule. The result is the
+shielded logical actions `L.logicalActions` plus the logical actions of the transparent part
+`rule.transparentActions L.transparent`. -/
+def totalLogicalActions (L : TransactionLayout) (rule : FeeRule) : Nat :=
+  L.logicalActions + rule.transparentActions L.transparent
 
 /-- The sum of the ZIP 218 numbers of a transaction. The argument `L` is the layout of the
 transaction. The result is the sum over the value pools of the ZIP 218 number of each
@@ -134,24 +123,23 @@ def zip218Total (L : TransactionLayout) : Nat :=
 
 /-- The numbers of the shielded bundles of the layout `L'` are at least those of the
 layout `L`: `BundleLayout.NumbersLe (L.shielded x) (L'.shielded x)` holds for every value
-pool `x`. The logical actions outside the shielded bundles are not compared. -/
+pool `x`. The transparent parts are not compared. -/
 def ShieldedNumbersLe (L L' : TransactionLayout) : Prop :=
   ∀ x, BundleLayout.NumbersLe (L.shielded x) (L'.shielded x)
 
 /-- The numbers of the layout `L'` are at least those of the layout `L`: in each value
-pool `x`, `BundleLayout.NumbersLe (L.shielded x) (L'.shielded x)` holds, and the logical
-actions outside the shielded bundles of `L` are at most those of `L'`. -/
+pool `x`, `BundleLayout.NumbersLe (L.shielded x) (L'.shielded x)` holds, and
+`TransparentLayout.NumbersLe L.transparent L'.transparent` holds. -/
 structure NumbersLe (L L' : TransactionLayout) : Prop where
   /-- In each value pool, the numbers of the bundle of `L'` are at least those of the
   bundle of `L`. -/
   shielded : ∀ x, BundleLayout.NumbersLe (L.shielded x) (L'.shielded x)
-  /-- The logical actions outside the shielded bundles of `L` are at most those of
-  `L'`. -/
-  transparentActions_le : L.transparentActions ≤ L'.transparentActions
+  /-- The numbers of the transparent part of `L'` are at least those of `L`. -/
+  transparent : L.transparent.NumbersLe L'.transparent
 
 /-- Every number of `L` that `NumbersLe` compares is at most itself. -/
 theorem NumbersLe.refl (L : TransactionLayout) : NumbersLe L L :=
-  ⟨fun x => BundleLayout.NumbersLe.refl (L.shielded x), Nat.le_refl _⟩
+  ⟨fun x => BundleLayout.NumbersLe.refl (L.shielded x), TransparentLayout.NumbersLe.refl _⟩
 
 /-- `NumbersLe` is transitive: if the numbers of `L'` are at least those of `L`, and the
 numbers of `L''` are at least those of `L'`, then the numbers of `L''` are at least those
@@ -159,7 +147,7 @@ of `L`. -/
 theorem NumbersLe.trans {L L' L'' : TransactionLayout} (h : NumbersLe L L')
     (h' : NumbersLe L' L'') : NumbersLe L L'' :=
   ⟨fun x => (h.shielded x).trans (h'.shielded x),
-    Nat.le_trans h.transparentActions_le h'.transparentActions_le⟩
+    h.transparent.trans h'.transparent⟩
 
 /-- If the numbers of `L'` are at least those of `L`, then the numbers of the shielded
 bundles of `L'` are at least those of `L`. -/
@@ -180,10 +168,10 @@ theorem logicalActions_le {L L' : TransactionLayout} (h : NumbersLe L L') :
   logicalActions_le_of_shieldedNumbersLe h.shieldedNumbersLe
 
 /-- If the numbers of `L'` are at least those of `L`, then the total logical actions of
-`L` are at most those of `L'`. -/
-theorem totalLogicalActions_le {L L' : TransactionLayout} (h : NumbersLe L L') :
-    L.totalLogicalActions ≤ L'.totalLogicalActions :=
-  Nat.add_le_add (logicalActions_le h) h.transparentActions_le
+`L` are at most those of `L'`, under every fee rule. -/
+theorem totalLogicalActions_le {L L' : TransactionLayout} (h : NumbersLe L L') (rule : FeeRule) :
+    L.totalLogicalActions rule ≤ L'.totalLogicalActions rule :=
+  Nat.add_le_add (logicalActions_le h) (rule.transparentActions_le_of_numbersLe h.transparent)
 
 /-- If the numbers of the shielded bundles of `L'` are at least those of `L`, then the sum
 of the ZIP 218 numbers of `L` is at most that of `L'`. -/
@@ -199,12 +187,13 @@ theorem zip218Total_le {L L' : TransactionLayout} (h : NumbersLe L L') :
 
 /-- The numbers of a transaction do not fall when its counts grow. For fixed styles, closure
 states and paddings, let `spends x ≤ spends' x` and `outputs x ≤ outputs' x` for every value
-pool `x`, and let `t ≤ t'`. Then the numbers of the layout with `spends'`, `outputs'` and
-`t'` logical actions outside the shielded bundles are at least those of the layout with
+pool `x`, and let `TransparentLayout.NumbersLe t t'` hold. Then the numbers of the layout with
+`spends'`, `outputs'` and the transparent part `t'` are at least those of the layout with
 `spends`, `outputs` and `t`. -/
 theorem numbersLe_ofCounts (style : Pool → BundleStyle) (closures : PoolClosures)
-    (padding : Pool → BundlePadding) {spends spends' outputs outputs' : Pool → Nat} {t t' : Nat}
-    (hs : ∀ x, spends x ≤ spends' x) (ho : ∀ x, outputs x ≤ outputs' x) (ht : t ≤ t') :
+    (padding : Pool → BundlePadding) {spends spends' outputs outputs' : Pool → Nat}
+    {t t' : TransparentLayout} (hs : ∀ x, spends x ≤ spends' x) (ho : ∀ x, outputs x ≤ outputs' x)
+    (ht : t.NumbersLe t') :
     NumbersLe (ofCounts style closures padding spends outputs t)
       (ofCounts style closures padding spends' outputs' t') :=
   ⟨fun x => BundleLayout.numbersLe_ofCounts (style x) (closures x) (padding x) (hs x) (ho x),
@@ -217,8 +206,8 @@ end TransactionLayout
 /-- The fixed values that the wallet uses to compute the layout of a transaction and to
 estimate its size: the style of the bundle of each value pool, the padding that the caller
 passes for the bundle of each value pool, the number of bytes for each spend of each value
-pool, the size estimate, and the logical actions of every transaction outside its shielded
-bundles. -/
+pool, the size estimate, and the serialized size of a transparent input of each kind and size
+slot. -/
 structure LayoutContext where
   /-- For each value pool, the style of its bundle at the target height. -/
   style : Pool → BundleStyle
@@ -232,23 +221,41 @@ structure LayoutContext where
   /-- The size estimate: for the layout of a transaction, an upper bound in bytes on the
   serialized size of the transaction. -/
   sizeEstimate : TransactionLayout → Nat
-  /-- The logical actions of every transaction outside its shielded bundles: the logical
-  actions of its transparent part. -/
-  transparentActions : Nat
+  /-- For each kind of transparent output and each size slot, the serialized size in bytes of one
+  input of that kind and size slot, at the transaction version of the search: the size that the
+  wallet passes to the fee rule. The size does not depend on the coinbase status. -/
+  inputSize : TransparentKind → SizeSlot → Nat
 
 namespace LayoutContext
+
+/-- The serialized size of one input of a transparent input class. The argument `lctx` is the
+layout context, and `t` is the class. The result is `lctx.inputSize t.kind t.slot`: the size of the
+kind and the size slot of `t`, the same for both coinbase statuses. -/
+def classSize (lctx : LayoutContext) (t : TransparentClass) : Nat :=
+  lctx.inputSize t.kind t.slot
+
+/-- The transparent part of the layout of a transaction. The argument `lctx` is the layout context,
+`ctx` is the context of the rules, and `counts` is the spend counts. The result has
+`counts (.transparent t)` inputs in each transparent input class `t`, the input sizes
+`lctx.classSize`, and the output sizes `ctx.payouts.transparentOutputSizes`. -/
+def transparentPart (lctx : LayoutContext) (ctx : RuleContext) (counts : SpendCounts) :
+    TransparentLayout :=
+  { inputs := fun t => counts (.transparent t)
+    inputSize := lctx.classSize
+    outputSizes := ctx.payouts.transparentOutputSizes }
 
 /-- The layout of a transaction. The argument `lctx` is the layout context, `ctx` is the
 context of the rules, `m` is the change mode, and `counts` is the spend counts. For each
 value pool `x`, the shielded bundle of the result has the style `lctx.style x`, the
 closure state `ctx.closures x`, the padding `lctx.padding x`, `counts (.notes x)` spends, and
 `ctx.payouts.outputCountIn m.destination x` real outputs. The real outputs in `x` are the
-payments in `x`, and the change outputs of `m` when its change goes to `x`. The logical
-actions of the result outside the shielded bundles are `lctx.transparentActions`. -/
+payments in `x`, and the change outputs of `m` when its change goes to `x`. The transparent part
+of the result is `lctx.transparentPart ctx counts`: the inputs of each transparent input class from
+`counts`, their sizes from `lctx`, and the transparent outputs of the payouts. -/
 def layout (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) : TransactionLayout :=
   TransactionLayout.ofCounts lctx.style ctx.closures lctx.padding (fun x => counts (.notes x))
-    (ctx.payouts.outputCountIn m.destination) lctx.transparentActions
+    (ctx.payouts.outputCountIn m.destination) (lctx.transparentPart ctx counts)
 
 /-! ### The layout is a function of the change mode and the spend counts -/
 
@@ -269,13 +276,46 @@ theorem layout_spends (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode
     ((lctx.layout ctx m counts).shielded x).spends = counts (.notes x) :=
   BundleLayout.spends_ofCounts _ _ _ _ _
 
-/-- The layout has the logical actions `lctx.transparentActions` outside the shielded
-bundles. -/
-@[simp]
-theorem layout_transparentActions (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
+/-- The transparent part of the layout is `lctx.transparentPart ctx counts`. -/
+theorem layout_transparent (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) :
-    (lctx.layout ctx m counts).transparentActions = lctx.transparentActions :=
+    (lctx.layout ctx m counts).transparent = lctx.transparentPart ctx counts :=
   rfl
+
+/-- The layout holds the spend count of each transparent input class: the transparent part of the
+layout has `counts (.transparent t)` inputs in the transparent input class `t`. -/
+theorem layout_transparent_inputs (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
+    (counts : SpendCounts) (t : TransparentClass) :
+    (lctx.layout ctx m counts).transparent.inputs t = counts (.transparent t) :=
+  rfl
+
+/-- The transparent part of the layout has the size `lctx.classSize t` for one input of the
+transparent input class `t`. -/
+theorem layout_transparent_inputSize (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
+    (counts : SpendCounts) (t : TransparentClass) :
+    (lctx.layout ctx m counts).transparent.inputSize t = lctx.classSize t :=
+  rfl
+
+/-- The transparent part of the layout has the transparent outputs of the payouts:
+`ctx.payouts.transparentOutputSizes`. -/
+theorem layout_transparent_outputSizes (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
+    (counts : SpendCounts) :
+    (lctx.layout ctx m counts).transparent.outputSizes = ctx.payouts.transparentOutputSizes :=
+  rfl
+
+/-- The transparent part of the layout depends on the spend counts only through the input classes
+without a value pool. Let `counts' k = counts k` for every input class `k` with `k.pool? = none`.
+Then the layouts with `counts` in the change mode `m` and with `counts'` in the change mode `m'`
+have the same transparent part. -/
+theorem layout_transparent_eq {counts counts' : SpendCounts}
+    (h : ∀ k, k.pool? = none → counts' k = counts k) (lctx : LayoutContext) (ctx : RuleContext)
+    (m m' : ChangeMode) :
+    (lctx.layout ctx m' counts').transparent = (lctx.layout ctx m counts).transparent := by
+  rw [layout_transparent, layout_transparent]
+  unfold transparentPart
+  congr 1
+  funext t
+  exact h (.transparent t) rfl
 
 /-- A transaction has exactly the change outputs of its change mode. With the change
 outputs `outputs` in the value pool `y`, the bundle of the value pool `x` has the payments
@@ -287,12 +327,14 @@ theorem layout_realOutputs (lctx : LayoutContext) (ctx : RuleContext) (y : Pool)
   rw [layout_apply, BundleLayout.realOutputs_ofCounts, ChangeMode.destination_shielded,
     ChangeOutputs.outputCountIn_toShieldedChange]
 
-/-- The layout depends on the context of the rules only through the closure states and
-the number of payments in each value pool. Let `ctx` and `ctx'` have the same closure
-states and the same number of payments in each value pool. Then the layouts for `ctx`
-and `ctx'` are equal, for every layout context, change mode and spend counts. -/
+/-- The layout depends on the context of the rules only through the closure states, the
+number of payments in each value pool and the sizes of the transparent outputs. Let `ctx` and
+`ctx'` have the same closure states, the same number of payments in each value pool and the same
+sizes of the transparent outputs. Then the layouts for `ctx` and `ctx'` are equal, for every
+layout context, change mode and spend counts. -/
 theorem layout_congr {ctx ctx' : RuleContext} (hclosures : ctx.closures = ctx'.closures)
     (hpay : ∀ x, ctx.payouts.paymentCount x = ctx'.payouts.paymentCount x)
+    (hout : ctx.payouts.transparentOutputSizes = ctx'.payouts.transparentOutputSizes)
     (lctx : LayoutContext) (m : ChangeMode) (counts : SpendCounts) :
     lctx.layout ctx m counts = lctx.layout ctx' m counts := by
   apply TransactionLayout.ext
@@ -300,7 +342,9 @@ theorem layout_congr {ctx ctx' : RuleContext} (hclosures : ctx.closures = ctx'.c
     rw [layout_apply, layout_apply, hclosures]
     unfold Payouts.outputCountIn
     rw [hpay x]
-  · rfl
+  · rw [layout_transparent, layout_transparent]
+    unfold transparentPart
+    rw [hout]
 
 /-- The bundle of a value pool is a function of its spends and its real outputs. For the change
 modes `m` and `m'` and the spend counts `counts` and `counts'`, let the bundles of `y` in the two
@@ -346,7 +390,8 @@ theorem layout_numbersLe {counts counts' : SpendCounts} {a b : ChangeOutputs}
       (lctx.layout ctx (.shielded y b) counts') :=
   TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
     (fun x => hcounts (.notes x))
-    (ChangeOutputs.outputCountIn_toShieldedChange_le ctx.payouts hab y) (Nat.le_refl _)
+    (ChangeOutputs.outputCountIn_toShieldedChange_le ctx.payouts hab y)
+    (TransparentLayout.numbersLe_of_inputs_le (fun t => hcounts (.transparent t)) rfl rfl)
 
 /-- In a fixed change mode, the numbers of the layout do not fall when the spend counts
 grow. If `counts k ≤ counts' k` for every input class `k`, then the numbers of the layout

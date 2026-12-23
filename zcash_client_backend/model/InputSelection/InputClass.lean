@@ -5,8 +5,9 @@ import InputSelection.ListSum
 # Input classes
 
 This module defines the kinds of transparent output, the size of a P2PKH output, the size slots, the
-transparent input classes, the input classes with their list, and the functions on the input classes
-from functions on the value pools.
+transparent input classes with the weight of an input byte of a class
+(`TransparentClass.byteWeight`), the input classes with their list, and the functions on the input
+classes from functions on the value pools.
 
 An input class is a set of inputs of a transaction. The layout of a transaction depends on its
 inputs only through the number of inputs in each input class. The input classes are the notes of
@@ -92,6 +93,14 @@ theorem all_nodup : all.Nodup := by
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp hb'
     exact hne (congrArg kind heq)
 
+/-- The weight of an input byte of a transparent input class. The argument `legacyByteWeight` is the
+number of post-quantum input bytes that count as one legacy input byte, and `t` is the class. The
+result is `legacyByteWeight` for a legacy class and 1 for a post-quantum class. -/
+def byteWeight (legacyByteWeight : Nat) (t : TransparentClass) : Nat :=
+  match t.kind with
+  | .legacy => legacyByteWeight
+  | .postQuantum => 1
+
 end TransparentClass
 
 /-! ## Input classes -/
@@ -156,6 +165,13 @@ theorem of_notes_of_pool?_eq_none {P : InputClass → Prop} (hnotes : ∀ x, P (
   | some x =>
     rw [eq_notes_of_pool?_eq_some hp]
     exact hnotes x
+
+/-- An input class without a value pool is not the notes of a value pool: if `k.pool? = none`, then
+`k ≠ notes x` for every value pool `x`. -/
+theorem ne_notes_of_pool?_eq_none {k : InputClass} (hk : k.pool? = none) (x : Pool) :
+    k ≠ notes x := fun heq => by
+  rw [heq] at hk
+  nomatch hk
 
 /-- The notes of two different value pools are different input classes: if `y ≠ x`, then
 `notes y ≠ notes x`. -/

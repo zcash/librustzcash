@@ -67,12 +67,12 @@ namespace InputSelection
 
 namespace LayoutContext
 
-/-- The size estimate of `lctx` does not fall when the numbers of a layout grow. For all
-layouts `L` and `L'` with `TransactionLayout.NumbersLe L L'`, the size estimate of `L` is
-at most the size estimate of `L'`. `TransactionLayout.NumbersLe` compares, in each bundle,
-the spends, the real outputs, the real outputs plus the dummy outputs, the logical actions
-and the ZIP 218 number, and also the logical actions outside the shielded bundles. It
-does not compare the dummy outputs alone, which can fall when a real output is added. -/
+/-- The size estimate of `lctx` does not fall when the numbers of a layout grow. For all layouts
+`L` and `L'` with `TransactionLayout.NumbersLe L L'`, the size estimate of `L` is at most the size
+estimate of `L'`. `TransactionLayout.NumbersLe` compares, in each bundle, the spends, the real
+outputs, the real outputs plus the dummy outputs, the logical actions and the ZIP 218 number, and
+also the numbers of the transparent part (`TransparentLayout.NumbersLe`). It does not compare the
+dummy outputs alone, which can fall when a real output is added. -/
 def EstimateMonotone (lctx : LayoutContext) : Prop :=
   ∀ L L' : TransactionLayout, TransactionLayout.NumbersLe L L' →
     lctx.sizeEstimate L ≤ lctx.sizeEstimate L'
@@ -82,31 +82,30 @@ estimate of `lctx` satisfy `EstimateMonotone`. For all closure states `closures`
 all spends and real outputs with `spends x ≤ spends' x` and `outputs x ≤ outputs' x` in
 every value pool `x`, the size estimate of the layout with `spends` and `outputs` is at
 most the size estimate of the layout with `spends'` and `outputs'`. Both layouts have the
-styles and the paddings of `lctx` and the logical actions `lctx.transparentActions` outside
-the shielded bundles. -/
+styles and the paddings of `lctx` and the transparent part `transparent`. -/
 theorem EstimateMonotone.ofCounts {lctx : LayoutContext} (hmono : lctx.EstimateMonotone)
     (closures : PoolClosures) {spends spends' outputs outputs' : Pool → Nat}
-    (hs : ∀ x, spends x ≤ spends' x) (ho : ∀ x, outputs x ≤ outputs' x) :
+    (hs : ∀ x, spends x ≤ spends' x) (ho : ∀ x, outputs x ≤ outputs' x)
+    (transparent : TransparentLayout) :
     lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs
-          lctx.transparentActions) ≤
+        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs transparent) ≤
       lctx.sizeEstimate
         (TransactionLayout.ofCounts lctx.style closures lctx.padding spends' outputs'
-          lctx.transparentActions) :=
+          transparent) :=
   hmono _ _ (TransactionLayout.numbersLe_ofCounts lctx.style closures lctx.padding hs ho
-    (Nat.le_refl _))
+    (TransparentLayout.NumbersLe.refl transparent))
 
 /-- The size estimate of `lctx` has at least `lctx.spendSize x` bytes for each spend from
 the value pool `x`. For all closure states `closures`, spends `spends`, real outputs
-`outputs` and value pools `x`, `spends x * lctx.spendSize x` is at most the size estimate
-of the layout with `spends` and `outputs`. The layout has the styles and the paddings of `lctx`
-and the logical actions `lctx.transparentActions` outside the shielded bundles. -/
+`outputs`, transparent parts `transparent` and value pools `x`, `spends x * lctx.spendSize x` is
+at most the size estimate of the layout with `spends`, `outputs` and `transparent`. The layout has
+the styles and the paddings of `lctx`. -/
 def EstimateCoversSpends (lctx : LayoutContext) : Prop :=
-  ∀ (closures : PoolClosures) (spends outputs : Pool → Nat) (x : Pool),
+  ∀ (closures : PoolClosures) (spends outputs : Pool → Nat) (transparent : TransparentLayout)
+    (x : Pool),
     spends x * lctx.spendSize x ≤
       lctx.sizeEstimate
-        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs
-          lctx.transparentActions)
+        (TransactionLayout.ofCounts lctx.style closures lctx.padding spends outputs transparent)
 
 /-- The properties of the size estimate of `lctx` that the theorems about the limits have
 as hypotheses: the estimate does not fall when the numbers of a layout grow
@@ -127,7 +126,8 @@ each spend from `x`. -/
 theorem counts_mul_le_sizeEstimate {lctx : LayoutContext} (hcover : lctx.EstimateCoversSpends)
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
     counts (.notes x) * lctx.spendSize x ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
-  hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination) x
+  hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination)
+    (lctx.transparentPart ctx counts) x
 
 /-! ### The size estimate does not fall when the counts grow -/
 

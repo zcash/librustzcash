@@ -473,9 +473,10 @@ def bumpyLayout : LayoutContext := { nu8Layout with sizeEstimate := bumpyEstimat
 /-- The estimate `bumpyEstimate` has at least the bytes of each spend of `partialEstimate`, so it
 satisfies `LayoutContext.EstimateCoversSpends`. -/
 theorem bumpyLayout_coversSpends : bumpyLayout.EstimateCoversSpends :=
-  fun closures spends outputs x =>
+  fun closures spends outputs transparent x =>
     Nat.le_trans
-      ((partialContext_validEstimate stylesFromNU6_3).coversSpends closures spends outputs x)
+      ((partialContext_validEstimate stylesFromNU6_3).coversSpends closures spends outputs
+        transparent x)
       (Nat.le_add_right _ _)
 
 /-- Three Ironwood notes of 20,000, at the positions 0 to 2. -/

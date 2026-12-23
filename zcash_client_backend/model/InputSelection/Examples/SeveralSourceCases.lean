@@ -8,10 +8,9 @@ The examples use written-out note lists with unlocked notes alone (`unlockedList
 `Fixtures`): the oldest-first list and the most-valuable list of each value pool. The fixed contexts
 are:
 
-* `transparentSearch`: the closure states from NU6.3, one transparent payment of 50,000 with one
-  logical action outside the shielded bundles, the dust action `allowDustChange`, the fixed fee
-  10,000, a limit of 6 on the sum of the ZIP 218 numbers, and one change output in Ironwood for
-  every attempt;
+* `transparentSearch`: the closure states from NU6.3, one transparent payment of 50,000 with an
+  output of 34 bytes, the dust action `allowDustChange`, the fixed fee 10,000, a limit of 6 on the
+  sum of the ZIP 218 numbers, and one change output in Ironwood for every attempt;
 * `twoModeSearch`: the closure states from NU5 until NU6.3, two Sapling payments of 25,000, the dust
   action `allowDustChange`, the standard ZIP 317 rule with the marginal fee 5,000, change in the
   value pool of the payments for the attempt in that value pool, and for every other attempt a list
@@ -79,9 +78,9 @@ def threePools : Attempt :=
 /-- The fixed context with the closure states from NU6.3, one transparent payment of 50,000, the
 dust action `allowDustChange` with the policy dust threshold 5,000, every value pool usable and
 permitted, the account able to receive change in every value pool, the policy `preferUnlocked`, the
-note selection `accumulate`, the layout context `nu8Layout` with one logical action outside the
-shielded bundles for the transparent payment, the fixed fee 10,000, the default limits with the
-limit 6 on the sum of the ZIP 218 numbers, and one change output in Ironwood for every attempt. -/
+note selection `accumulate`, the layout context `nu8Layout`, the fixed fee 10,000, the default
+limits with the limit 6 on the sum of the ZIP 218 numbers, and one change output in Ironwood for
+every attempt. -/
 def transparentSearch : SearchContext :=
   { closures := fromNU6_3
     payouts :=
@@ -95,7 +94,7 @@ def transparentSearch : SearchContext :=
     permitted := allPools
     policy := .preferUnlocked
     noteSelection := .accumulate
-    layout := { nu8Layout with transparentActions := 1 }
+    layout := nu8Layout
     feeRule := .fixed 10_000
     limits := { defaultLimits with globalLimit := 6 }
     changeModes := fun _ _ => [ironwoodOne] }

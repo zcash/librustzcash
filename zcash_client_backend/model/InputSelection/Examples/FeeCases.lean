@@ -9,7 +9,7 @@ minimum fee with the cap `maxSurplusToFee`, and the cap of a fixed rule against 
 the standard rule; the mode fee of a context with the closure states from NU8 for Ironwood
 spends with one and with two change outputs; the first spend of an empty bundle next to
 one more spend in a source value pool; a rule with more grace actions than the padding of
-a bundle, with and without logical actions outside the shielded bundles; the checked mode
+a bundle, with and without transparent outputs; the checked mode
 fee at the boundary of the range, with `balanceInModeUnder`; and one more note in a source
 value pool. The root module `InputSelection` and the model modules import no example
 module. `lake build` checks every example module.
@@ -71,9 +71,13 @@ example :
 
 /-! ## A context with the closure states from NU8 -/
 
-/-- The layout context `nu8Layout` with `t` logical actions outside the shielded
-bundles. -/
-def nu8LayoutWith (t : Nat) : LayoutContext := { nu8Layout with transparentActions := t }
+/-- The context `nu8Context` with three transparent payments of the value 0, each with an output
+of 34 bytes (`p2pkhOutputSize`). -/
+def threeOutputContext : RuleContext :=
+  { nu8Context with
+    payouts := { nu8Context.payouts with
+      transparentPayments :=
+        [⟨0, p2pkhOutputSize⟩, ⟨0, p2pkhOutputSize⟩, ⟨0, p2pkhOutputSize⟩] } }
 
 /-- The mode fees under the fee rule `rule` in the change mode `m`, for one, two and three
 Ironwood spends. The context of the rules is `nu8Context`: the closure states from NU8 and
@@ -140,7 +144,8 @@ and four Ironwood spends, the logical actions are 2, 2, 3 and 4. Each transactio
 the grace actions, so one more spend does not change the mode fee of 5,000. -/
 example :
     ([1, 2, 3, 4].map fun n =>
-        (nu8Layout.layout nu8Context ironwoodOne (ironwoodCounts n)).totalLogicalActions) =
+        (nu8Layout.layout nu8Context ironwoodOne (ironwoodCounts n)).totalLogicalActions
+          (.zip317 1_000 5 .standardFromNU8)) =
         [2, 2, 3, 4] ∧
       ([1, 2, 3, 4].map fun n =>
         nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
@@ -148,22 +153,47 @@ example :
         [5_000, 5_000, 5_000, 5_000] := by
   decide
 
-/-- Logical actions outside the shielded bundles, with the rule of the marginal fee 1,000
-and 5 grace actions. Without them, a transaction with one Ironwood spend has 2 logical
-actions, below the grace actions, and a first Sapling spend leaves the mode fee at 5,000.
-With 3 logical actions outside the shielded bundles, the same transaction has 5 logical
-actions. A first Sapling spend then adds 2 logical actions, and the mode fee is 2,000
-more, twice the floor. -/
+/-- Logical actions of the transparent part, with the rule of the marginal fee 1,000, 5 grace
+actions and the standard rates from NU8. Without transparent outputs, a transaction with one
+Ironwood spend has 2 logical actions, below the grace actions, and a first Sapling spend leaves the
+mode fee at 5,000. With three transparent outputs of 34 bytes (`threeOutputContext`), the
+transparent part has 3 output actions, and the same transaction has 5 logical actions. A first
+Sapling spend then adds 2 logical actions, and the mode fee is 2,000 more, twice the floor. -/
 example :
     nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne (ironwoodCounts
         1) =
         5_000 ∧
       nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .sapling)) = 5_000 ∧
-      (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
+      nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) threeOutputContext ironwoodOne
         (ironwoodCounts 1) = 5_000 ∧
-      (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
+      nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) threeOutputContext ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .sapling)) = 7_000 := by
+  decide
+
+/-- The context `nu8Context` with a transparent payment of 20,000 with an output of 34 bytes, and
+the ephemeral output of a ZIP 320 payment, worth 10,000. -/
+def zip320Context : RuleContext :=
+  { nu8Context with
+    payouts := { nu8Context.payouts with
+      transparentPayments := [⟨20_000, p2pkhOutputSize⟩], ephemeralOutput := some 10_000 } }
+
+/-- From the payouts to the fee. In `zip320Context`, the layout with one Ironwood note has the
+transparent outputs of the payment and of the ephemeral output, 34 bytes each
+(`LayoutContext.layout_transparent_outputSizes`). Under the standard rule from NU8 with the marginal
+fee 1,000, the transparent part has no input action and `ceilDiv 68 34 = 2` output actions
+(`FeeRule.transparentActions_zip317`). The Ironwood bundle has 2 logical actions, so the transaction
+has 4, and the mode fee is 4,000. -/
+example :
+    (nu8Layout.layout zip320Context ironwoodOne (ironwoodCounts 1)).transparent.outputSizes =
+        [p2pkhOutputSize, Payouts.ephemeralOutputSize] ∧
+      (FeeRule.standard 1_000 .standardFromNU8).transparentActions
+          (nu8Layout.layout zip320Context ironwoodOne (ironwoodCounts 1)).transparent = 2 ∧
+      nu8Layout.modeFeeUnder (.standard 1_000 .standardFromNU8) zip320Context ironwoodOne
+          (ironwoodCounts 1) = 4_000 := by
+  refine ⟨(LayoutContext.layout_transparent_outputSizes nu8Layout zip320Context ironwoodOne
+    (ironwoodCounts 1)).trans (by decide), ?_, by decide⟩
+  rw [FeeRule.standard, FeeRule.transparentActions_zip317]
   decide
 
 /-- With the standard 2 grace actions, a transaction with shielded change in a value pool
@@ -171,7 +201,8 @@ outside the second stage of closure is never below the grace actions. Its mode f
 marginal fee times its total logical actions. -/
 example (counts : SpendCounts) :
     nu8Layout.modeFeeUnder (.standard 1_000 .standardFromNU8) nu8Context ironwoodOne counts =
-      1_000 * (nu8Layout.layout nu8Context ironwoodOne counts).totalLogicalActions :=
+      1_000 * (nu8Layout.layout nu8Context ironwoodOne counts).totalLogicalActions
+        (.standard 1_000 .standardFromNU8) :=
   LayoutContext.modeFeeUnder_zip317_of_graceActions_le .standardFromNU8 (lctx := nu8Layout)
     (y := .ironwood) (fun _ => Nat.le_refl _) (fun _ => Nat.le_refl _) (by decide) .one counts
 

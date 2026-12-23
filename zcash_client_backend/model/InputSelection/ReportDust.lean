@@ -82,7 +82,7 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hreq : sc.RequiredBundl
       ((sc.withDustAction .allowDustChange).attemptContext a) m s.candidate.counts) := by
     rw [attemptContext_eq, ruleContext_withDustAction, LayoutContext.layout_congr
       (ctx := (sc.ruleContext a.kind).withDustAction .allowDustChange)
-      (ctx' := sc.ruleContext a.kind) rfl (fun _ => rfl)]
+      (ctx' := sc.ruleContext a.kind) rfl (fun _ => rfl) rfl]
     exact hlim
   have hsuff :
       Sufficient ((sc.withDustAction .allowDustChange).attemptContext a) s.candidate m := by

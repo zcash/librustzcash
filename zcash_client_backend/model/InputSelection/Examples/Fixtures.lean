@@ -216,11 +216,12 @@ def walletSpendSize : Pool → Nat
   | .ironwood => 3_156
 
 /-- The layout context with the styles `style`, the default padding for every value pool, the
-bytes for each spend `walletSpendSize`, the partial estimate `partialEstimate`, and no logical
-action outside the shielded bundles. -/
+bytes for each spend `walletSpendSize`, the partial estimate `partialEstimate`, and the size 0 for
+an input of every transparent input class. The examples with this context have no transparent
+input. -/
 def partialContext (style : Pool → BundleStyle) : LayoutContext :=
   { style := style, padding := fun _ => BundlePadding.default, spendSize := walletSpendSize,
-    sizeEstimate := partialEstimate, transparentActions := 0 }
+    sizeEstimate := partialEstimate, inputSize := fun _ _ => 0 }
 
 /-! ### The properties of the partial size estimate -/
 
@@ -266,27 +267,28 @@ theorem partialContext_validEstimate (style : Pool → BundleStyle) :
     unfold partialEstimate
     omega
   coversSpends := by
-    intro closures spends outputs x
+    intro closures spends outputs transparent x
     change spends x * walletSpendSize x ≤
       partialEstimate
-        (TransactionLayout.ofCounts style closures (partialContext style).padding spends outputs 0)
+        (TransactionLayout.ofCounts style closures (partialContext style).padding spends outputs
+          transparent)
     unfold partialEstimate
     cases x
     · have hsap := spends_mul_le_spendBytes
         ((TransactionLayout.ofCounts style closures (partialContext style).padding spends
-          outputs 0).shielded .sapling)
+          outputs transparent).shielded .sapling)
       rw [TransactionLayout.spends_ofCounts] at hsap
       rw [show walletSpendSize .sapling = 384 from rfl]
       omega
     · have horc := spends_le_estimatedActions
         ((TransactionLayout.ofCounts style closures (partialContext style).padding spends
-          outputs 0).shielded .orchard)
+          outputs transparent).shielded .orchard)
       rw [TransactionLayout.spends_ofCounts] at horc
       rw [show walletSpendSize .orchard = 3_156 from rfl]
       omega
     · have hiro := spends_le_estimatedActions
         ((TransactionLayout.ofCounts style closures (partialContext style).padding spends
-          outputs 0).shielded .ironwood)
+          outputs transparent).shielded .ironwood)
       rw [TransactionLayout.spends_ofCounts] at hiro
       rw [show walletSpendSize .ironwood = 3_156 from rfl]
       omega
@@ -296,8 +298,8 @@ theorem partialContext_validEstimate (style : Pool → BundleStyle) :
 
 /-- The layout context with the styles of the bundles from NU6.3, which also hold from NU8:
 Sapling has separate spends and outputs, Orchard has separate actions, and Ironwood has
-shared actions. The size estimate is `partialEstimate`, and no transaction has a logical
-action outside the shielded bundles. -/
+shared actions. The size estimate is `partialEstimate`, and every transparent input class has
+the input size 0. -/
 def nu8Layout : LayoutContext := partialContext stylesFromNU6_3
 
 /-- The context `nu8Context` with the mode fee under the standard rule with the marginal

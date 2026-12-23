@@ -176,12 +176,12 @@ closure. One note of 60,000 in Orchard with a transparent input of 40,000 is suf
 transparent input total 40,000 is less than 50,000, the payment of 40,000 in Ironwood plus the mode
 fee 10,000. With a transparent input of 50,000 in the same class, the spend counts are the same and
 no input total is less, and rule V2 fails for Orchard. Every other hypothesis of
-`sufficient_of_totals_le` holds. Changing only the spend counts at the transparent input classes
-leaves the layout unchanged, and with the layout the mode fee `LayoutContext.modeFeeUnder`. The
-search builds candidates with the spend count 0 and the input total 0 at every transparent input
-class. For a candidate with a transparent input, a statement about the mode fee holds for the fee
-function of its context; the model does not relate that function to the fee of a transaction with
-transparent inputs. -/
+`sufficient_of_totals_le` holds. The layout holds the number of inputs of each transparent input
+class. Under a ZIP 317 rule, the wallet computes the mode fee `LayoutContext.modeFeeUnder` from the
+layout, these numbers included; under the fixed rule, the mode fee is one constant. In its search,
+the wallet builds candidates of notes only, with the spend count 0 and the input total 0 at every
+transparent input class. `orchardChangeContext.modeFee` is the constant 10,000, so the
+counterexample does not depend on the layout. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
       c.CountsAgree → LowerBoundMode ctx c m → c.TotalsLe c' → c'.CountsAgree →

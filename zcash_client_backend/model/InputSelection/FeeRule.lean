@@ -1,4 +1,5 @@
-import InputSelection.InputClass
+import InputSelection.TransparentLayout
+import InputSelection.CeilDiv
 
 /-!
 # Fee rules, the floor and the minimum fee
@@ -39,15 +40,20 @@ floor for every `n` (`FeeRule.fee_succ_le`), and equals the floor for some `n`
 
 ## The released fee rules
 
-In the model, the fee is a function of a number of logical actions that the caller
-supplies. The released rules of `zcash_primitives` take the counts of each bundle and the
-sizes of the transparent inputs and outputs. Under the released ZIP 317 rule, the logical
-actions of the transparent part are a function of those sizes and of the parameters of the
-rule. `fee_required` of `zip317::FeeRule` returns an error for an input of unknown size, for
-an overflow of a count or a size, and for a fee above `MAX_MONEY`. In the model, a rule can
-have any natural numbers as its parameters, also numbers with which the released code
-cannot construct a rule. For every rule, the checked fee is absent exactly when the fee as
-a natural number exceeds `MAX_MONEY`.
+In the model, the fee is a function of a number of logical actions. A fee rule also has a count of
+the logical actions of the transparent part of a transaction (`FeeRule.transparentActions`). Under
+the ZIP 317 rule they are the greater of the input actions and the output actions:
+`ceilDiv (w * T + P) (w * D)` and `ceilDiv O U`, for the legacy input bytes `T`, the post-quantum
+input bytes `P`, the output bytes `O`, and the rates `D`, `U` and `w` of the rule. Under the fixed
+rule they are 0. The released rules of `zcash_primitives` take the counts of each bundle and the
+sizes of the transparent inputs and outputs, and compute in bounded integers. `fee_required` of
+`zip317::FeeRule` returns an error for an input of unknown size, for a sum of sizes or a count that
+leaves the range of its integer type, and for a fee above `MAX_MONEY`. The model computes the sizes,
+the actions and the fee in natural numbers. In the model, a rule can have any natural numbers as its
+parameters, also numbers with which the released code cannot construct a rule:
+`FeeRule::non_standard` refuses a zero `D` or `U`. With `D = 0` or `w = 0` the model has no input
+action, and with `U = 0` no output action. For every rule, the checked fee is absent exactly when
+the fee as a natural number exceeds `MAX_MONEY`.
 -/
 
 namespace InputSelection
@@ -82,6 +88,32 @@ def standardBeforeNU8 : TransparentRates :=
 one logical action, and the weight 5. -/
 def standardFromNU8 : TransparentRates :=
   { inputBytesPerAction := 160, outputBytesPerAction := p2pkhOutputSize, legacyByteWeight := 5 }
+
+/-- The divisor of the input actions: `w * D`. The argument `r` is the rates. The result is
+`r.legacyByteWeight * r.inputBytesPerAction`. The result is 0 when `r.legacyByteWeight = 0` or
+`r.inputBytesPerAction = 0`. -/
+def inputDivisor (r : TransparentRates) : Nat :=
+  r.legacyByteWeight * r.inputBytesPerAction
+
+/-- The logical actions of the transparent part of a transaction under ZIP 317. The argument `r` is
+the rates, and `tl` is the transparent part. The result is the greater of the input actions
+`ceilDiv (tl.weightedInputBytes r.legacyByteWeight) r.inputDivisor` and the output actions
+`ceilDiv tl.outputBytes r.outputBytesPerAction`. With the divisor 0, `ceilDiv` is 0: a rule with
+`r.inputDivisor = 0` has no input action, and a rule with `r.outputBytesPerAction = 0` has no
+output action. -/
+def actions (r : TransparentRates) (tl : TransparentLayout) : Nat :=
+  max (ceilDiv (tl.weightedInputBytes r.legacyByteWeight) r.inputDivisor)
+    (ceilDiv tl.outputBytes r.outputBytesPerAction)
+
+/-- The logical actions of the transparent part do not fall when its numbers grow: if
+`TransparentLayout.NumbersLe tl tl'`, then `r.actions tl ≤ r.actions tl'`. -/
+theorem actions_le_of_numbersLe {tl tl' : TransparentLayout} (h : tl.NumbersLe tl')
+    (r : TransparentRates) : r.actions tl ≤ r.actions tl' := by
+  have hin := ceilDiv_le_ceilDiv
+    (TransparentLayout.weightedInputBytes_le_of_numbersLe h r.legacyByteWeight) r.inputDivisor
+  have hout := ceilDiv_le_ceilDiv h.outputBytes_le r.outputBytesPerAction
+  unfold actions
+  omega
 
 end TransparentRates
 
@@ -146,6 +178,14 @@ def minimumFee (rule : FeeRule) : Nat :=
   | zip317 marginalFee graceActions _ => marginalFee * graceActions
   | fixed fee => fee
 
+/-- The logical actions of the transparent part of a transaction under a fee rule. The argument
+`rule` is the fee rule, and `tl` is the transparent part. The result is `rates.actions tl` for the
+rule `zip317 marginalFee graceActions rates`, and 0 for a fixed rule. -/
+def transparentActions (rule : FeeRule) (tl : TransparentLayout) : Nat :=
+  match rule with
+  | zip317 _ _ rates => rates.actions tl
+  | fixed _ => 0
+
 /-- The cap on a surplus that the wallet adds to the fee, for a fee rule. The argument
 `rule` is the fee rule. The result is `dustToFeeCapMinimumFees * rule.minimumFee`. The
 wallet sets `ChangeSettings.maxSurplusToFee` to this value for the standard ZIP 317 rule
@@ -162,6 +202,27 @@ def maxSurplusToFee (rule : FeeRule) : Nat :=
 theorem fee_zip317 (marginalFee graceActions : Nat) (rates : TransparentRates) (n : Nat) :
     (zip317 marginalFee graceActions rates).fee n = marginalFee * max graceActions n :=
   rfl
+
+/-- The logical actions of the transparent part under the ZIP 317 rule with the rates `rates` are
+the greater of `ceilDiv (tl.weightedInputBytes w) (w * D)` and `ceilDiv tl.outputBytes U`, for
+`w = rates.legacyByteWeight`, `D = rates.inputBytesPerAction` and
+`U = rates.outputBytesPerAction`. -/
+theorem transparentActions_zip317 (marginalFee graceActions : Nat) (rates : TransparentRates)
+    (tl : TransparentLayout) :
+    (zip317 marginalFee graceActions rates).transparentActions tl =
+      max (ceilDiv (tl.weightedInputBytes rates.legacyByteWeight)
+          (rates.legacyByteWeight * rates.inputBytesPerAction))
+        (ceilDiv tl.outputBytes rates.outputBytesPerAction) :=
+  rfl
+
+/-- The logical actions of the transparent part do not fall when its numbers grow, under every fee
+rule: if `TransparentLayout.NumbersLe tl tl'`, then
+`rule.transparentActions tl ≤ rule.transparentActions tl'`. -/
+theorem transparentActions_le_of_numbersLe {tl tl' : TransparentLayout} (h : tl.NumbersLe tl')
+    (rule : FeeRule) : rule.transparentActions tl ≤ rule.transparentActions tl' := by
+  cases rule with
+  | zip317 _ _ rates => exact rates.actions_le_of_numbersLe h
+  | fixed _ => exact Nat.le_refl 0
 
 /-- The fee under the fixed rule `fixed f` is `f` for every number of logical actions. -/
 @[simp]

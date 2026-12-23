@@ -38,17 +38,17 @@ open InputSelection.Examples.Fixtures
 
 /-! ## A bundle with separate actions -/
 
-/-- The fixed context `requestSearch` with one transparent payment of 40,000 and no payment in a
-value pool, one logical action outside the shielded bundles, the ZIP 317 rule with the marginal fee
-1,000 and 2 grace actions, and a change strategy that lists one change output in Orchard for every
-attempt. Orchard has separate actions. -/
+/-- The fixed context `requestSearch` with one transparent payment of 40,000 with an output of 34
+bytes and no payment in a value pool, the ZIP 317 rule with the marginal fee 1,000, 2 grace actions
+and the standard rates from NU8, under which the output of the payment is one logical action of the
+transparent part, and a change strategy that lists one change output in Orchard for every attempt.
+Orchard has separate actions. -/
 def orchardSearch : SearchContext :=
   { requestSearch with
     payouts :=
       { payments := fun _ => [],
         transparentPayments := [{ value := 40_000, size := p2pkhOutputSize }],
         ephemeralOutput := none, zip233Amount := 0 }
-    layout := { requestSearch.layout with transparentActions := 1 }
     feeRule := .zip317 1_000 2 .standardFromNU8
     changeModes := fun _ _ => [orchardOne] }
 
@@ -74,7 +74,7 @@ def generalOrchard : Attempt :=
 def orchardNotes : Pool → List Note := notesOf [] [note 60_000 0] []
 
 /-- Two grace actions. The Orchard bundle has one spend and one change output, so two actions; with
-the logical action outside the shielded bundles the transaction has three, and the fee is 3,000. One
+the logical action of the transparent part the transaction has three, and the fee is 3,000. One
 more spend makes three actions of two, the fee rises to 4,000, and `k` is 0. The proposal is the
 unswept proposal. -/
 example :

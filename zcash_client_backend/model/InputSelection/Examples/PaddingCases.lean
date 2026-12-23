@@ -262,7 +262,8 @@ example :
     let L' := orchardFourLayout.layout nu8Context ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .orchard))
     L.logicalActions + defaultPaddingMinimum < L'.logicalActions ∧
-      L.totalLogicalActions + defaultPaddingMinimum < L'.totalLogicalActions ∧
+      L.totalLogicalActions (.standard 5_000 .standardBeforeNU8) + defaultPaddingMinimum <
+        L'.totalLogicalActions (.standard 5_000 .standardBeforeNU8) ∧
       L.zip218Total + (1 + defaultPaddingMinimum) < L'.zip218Total ∧
       orchardFourLayout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
           (ironwoodCounts 1) + defaultPaddingMinimum * 5_000 <
@@ -323,7 +324,8 @@ example :
           | .ironwood => minimumOf 1
           | _ => .default }
     let ctx : RuleContext := { nu8Context with payouts := noPayment }
-    (lctx.layout ctx ironwoodOne (countsOf 0 0 0)).totalLogicalActions = 1 ∧
+    (lctx.layout ctx ironwoodOne (countsOf 0 0 0)).totalLogicalActions
+        (.standard 1_000 .standardFromNU8) = 1 ∧
       lctx.modeFeeUnder (.standard 1_000 .standardFromNU8) ctx ironwoodOne (countsOf 0 0 0) =
           2_000 := by
   decide
@@ -348,7 +350,8 @@ example (counts : SpendCounts) :
       ironwoodZeroLayout.modeFeeUnder (.zip317 1_000 1 .standardFromNU8) noPaymentContext
           ironwoodOne counts =
         1_000 *
-          (ironwoodZeroLayout.layout noPaymentContext ironwoodOne counts).totalLogicalActions ∧
+          (ironwoodZeroLayout.layout noPaymentContext ironwoodOne counts).totalLogicalActions
+            (.zip317 1_000 1 .standardFromNU8) ∧
       ironwoodZeroLayout.modeFeeUnder (.zip317 1_000 1 .standardFromNU8) noPaymentContext
           ironwoodOne
         (countsOf 0 0 0) = 1_000 :=
