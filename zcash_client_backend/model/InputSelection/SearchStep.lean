@@ -155,7 +155,7 @@ holds and the mode fee under `rule` or the sum of the input totals exceeds `MAX_
 theorem searchStep_error_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) :
     (∃ e, c.searchStep lctx rule ctx m = .error e) ↔
-      ((∃ x, MAX_MONEY < c.totals x) ∨
+      ((∃ k, MAX_MONEY < c.totals k) ∨
         (RuleV3 ctx c m ∧ (MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts ∨
           MAX_MONEY < sumClasses c.totals))) := by
   rw [← balanceCall_ends_iff]

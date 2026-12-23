@@ -31,7 +31,7 @@ The module holds these theorems:
 The other facts of the fee of `P` are those of a sound proposal with further notes, from
 `SearchContext.sweep_sound`: `P` pays at least its mode fee (`.fee.modeFee_le`, with the attempt of
 `SearchContext.sweep_attempt`), the value of `P` is conserved (`.conservation`), the input totals of
-`P` are those of the result plus `D` (`.extendsNotes.sumPools_totals`), and the change and the fee
+`P` are those of the result plus `D` (`.extendsNotes.sumClasses_totals`), and the change and the fee
 of `P` are together the change and the fee of the unswept proposal plus `D`
 (`.change_add_feePaid`).
 

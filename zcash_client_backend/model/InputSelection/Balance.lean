@@ -59,7 +59,7 @@ structure BalanceInputs where
 /-- The candidate of the inputs `inputs`. The spend counts are `inputs.counts`. The input
 total of each input class `k` is `(inputs.totals k).val`. -/
 def BalanceInputs.toCandidate (inputs : BalanceInputs) : Candidate :=
-  { counts := inputs.counts, totals := fun x => (inputs.totals x).val }
+  { counts := inputs.counts, totals := fun k => (inputs.totals k).val }
 
 /-- The spend counts of `inputs.toCandidate` are `inputs.counts`. -/
 @[simp]
@@ -272,7 +272,7 @@ def balanceInMode (ctx : RuleContext) (m : ChangeMode) (inputs : BalanceInputs)
   | none =>
     .error (.changeBelowThreshold
       ⟨ctx.surplusWith inputs.toCandidate fee.val,
-        Nat.le_trans (ctx.surplusWith_le_sumPools _ _) (Nat.le_of_not_lt hrange)⟩)
+        Nat.le_trans (ctx.surplusWith_le_sumClasses _ _) (Nat.le_of_not_lt hrange)⟩)
   | some _ =>
     .ok (ChangeMode.applyRuleV1_toBalance
       (RuleContext.fee_add_surplusWith_le_maxMoney (Nat.le_of_not_lt hrange)
@@ -298,7 +298,7 @@ theorem balanceInMode_of_fee_none {ctx : RuleContext} {m : ChangeMode}
 
 /-- If rule V3 holds and the sum of the input totals exceeds `MAX_MONEY`, then
 `balanceInMode` returns `.error .inputTotalOutOfRange` for every fee `fee`. -/
-theorem balanceInMode_of_lt_sumPools {ctx : RuleContext} {m : ChangeMode}
+theorem balanceInMode_of_lt_sumClasses {ctx : RuleContext} {m : ChangeMode}
     {inputs : BalanceInputs} (fee : Zatoshis) (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hmax : MAX_MONEY < sumClasses inputs.toCandidate.totals) :
     balanceInMode ctx m inputs (some fee) = .error .inputTotalOutOfRange := by
@@ -310,7 +310,7 @@ theorem balanceInMode_of_lt_sumPools {ctx : RuleContext} {m : ChangeMode}
 /-- If rule V3 holds, the sum of the input totals is at most `MAX_MONEY`, and the sum is
 less than `ctx.payouts.total + fee.val`, then `balanceInMode` returns
 `.error (.valueTooLow (Zatoshis.ofNat? (ctx.payouts.total + fee.val)))`. -/
-theorem balanceInMode_of_sumPools_lt {ctx : RuleContext} {m : ChangeMode}
+theorem balanceInMode_of_sumClasses_lt {ctx : RuleContext} {m : ChangeMode}
     {inputs : BalanceInputs} {fee : Zatoshis} (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hmax : sumClasses inputs.toCandidate.totals ≤ MAX_MONEY)
     (hv0 : sumClasses inputs.toCandidate.totals < ctx.payouts.total + fee.val) :

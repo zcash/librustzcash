@@ -17,7 +17,7 @@ The module holds these theorems:
   natural number is greater when rule V0 holds for the smaller candidate
   (`surplus_lt_of_addNote`). Without rule V0, the claim holds in the form with sums: the
   sum of the input totals minus the mode fee, as an integer, is greater
-  (`sumPools_add_modeFeeUnder_add_le_of_addNote`);
+  (`sumClasses_add_modeFeeUnder_add_le_of_addNote`);
 * if rule V0 holds in a change mode with more change outputs in one value pool, then rule V0
   holds in the change mode with one change output in that value pool (`ruleV0_of_target_eq`),
   and the surplus in a change mode with the change target of a change mode with one change output
@@ -189,13 +189,13 @@ pool of `c` (`0 < c.counts (.notes x)`). Write `F` and `F'` for the mode fees un
 `c.counts` and `c'.counts`. Then `sumClasses c.totals + F' + v` is at most
 `sumClasses c'.totals + F + rule.floor`. So `sumClasses c'.totals - F'` exceeds
 `sumClasses c.totals - F` as integers when `rule.floor < v`. -/
-theorem sumPools_add_modeFeeUnder_add_le_of_addNote {c c' : Candidate} {x : Pool} {v : Nat}
+theorem sumClasses_add_modeFeeUnder_add_le_of_addNote {c c' : Candidate} {x : Pool} {v : Nat}
     (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x))
     (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) :
     sumClasses c.totals + lctx.modeFeeUnder rule ctx m c'.counts + v ≤
       sumClasses c'.totals + lctx.modeFeeUnder rule ctx m c.counts + rule.floor := by
-  have hsum := hadd.sumPools_totals
+  have hsum := hadd.sumClasses_totals
   have hfee : lctx.modeFeeUnder rule ctx m c'.counts ≤
       lctx.modeFeeUnder rule ctx m c.counts + rule.floor := by
     rw [hadd.counts_eq]
@@ -211,7 +211,7 @@ theorem ruleV0_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
     {m : ChangeMode} {c c' : Candidate} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
     (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x)) (hv : rule.floor ≤ v)
     (hv0 : RuleV0 ctx c m) : RuleV0 ctx c' m := by
-  have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
+  have h := sumClasses_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
   have hF : ctx.modeFee = lctx.modeFeeUnder rule ctx := hfee
   unfold RuleV0 at hv0 ⊢
   rw [hF] at hv0 ⊢
@@ -252,7 +252,7 @@ theorem surplus_le_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule :
     (m : ChangeMode) :
     ctx.surplus c m ≤ ctx.surplus c' m := by
   by_cases hv0 : RuleV0 ctx c m
-  · have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
+  · have h := sumClasses_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
     have hF : ctx.modeFee = lctx.modeFeeUnder rule ctx := hfee
     unfold RuleV0 at hv0
     unfold RuleContext.surplus
@@ -270,7 +270,7 @@ theorem surplus_lt_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule :
     (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x)) (hv : rule.floor < v)
     (hv0 : RuleV0 ctx c m) : RuleV0 ctx c' m ∧ ctx.surplus c m < ctx.surplus c' m := by
   have hv0' := ruleV0_of_addNote hfee hadd hpos (Nat.le_of_lt hv) hv0
-  have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
+  have h := sumClasses_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
   refine ⟨hv0', ?_⟩
   have hF : ctx.modeFee = lctx.modeFeeUnder rule ctx := hfee
   unfold RuleV0 at hv0
@@ -289,7 +289,7 @@ theorem modeFeeUnder?_isSome_of_addNote {ctx : RuleContext} {lctx : LayoutContex
     (hpos : 0 < c.counts (.notes x))
     (hv : rule.floor ≤ v) (hv0 : RuleV0 ctx c m) (hmax : sumClasses c'.totals ≤ MAX_MONEY) :
     (lctx.modeFeeUnder? rule ctx m c'.counts).isSome := by
-  have h := sumPools_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
+  have h := sumClasses_add_modeFeeUnder_add_le_of_addNote hadd hpos lctx rule ctx m
   rw [LayoutContext.modeFeeUnder?_isSome_iff]
   have hF : ctx.modeFee = lctx.modeFeeUnder rule ctx := hfee
   unfold RuleV0 at hv0

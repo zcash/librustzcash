@@ -21,7 +21,7 @@ The module holds these theorems:
   pools (`Family.sources_member_eq`), their spend counts and input totals agree
   (`Family.countsAgree_member`), and their input totals sum to at most `MAX_MONEY` when the
   eligible notes are worth at most `MAX_MONEY` in all
-  (`Family.sumPools_totals_member_le_maxMoney`);
+  (`Family.sumClasses_totals_member_le_maxMoney`);
 * two families with the same last value pool, the same earlier notes outside the last value
   pool, and the same first `a` notes of their lists have the same member with the count `a`
   (`Family.member_eq_of_take_eq`, `Family.member_eq_of_earlier_eq_off_last`,
@@ -262,9 +262,9 @@ theorem countsAgree_member (F : Family e) (a : Nat) : (F.member a).candidate.Cou
 
 /-- Let the eligible notes be worth at most `MAX_MONEY` in all. Then the input totals of every
 member sum to at most `MAX_MONEY`. -/
-theorem sumPools_totals_member_le_maxMoney (F : Family e) (hrange : e.totalValue ≤ MAX_MONEY)
+theorem sumClasses_totals_member_le_maxMoney (F : Family e) (hrange : e.totalValue ≤ MAX_MONEY)
     (a : Nat) : sumClasses (F.member a).candidate.totals ≤ MAX_MONEY :=
-  Selection.sumPools_totals_le_maxMoney hrange _
+  Selection.sumClasses_totals_le_maxMoney hrange _
 
 /-! ## "Sufficient" with a greater count, and "within the limits" with a smaller count -/
 
@@ -291,7 +291,7 @@ theorem sufficient_member_of_le {ctx : RuleContext} {lctx : LayoutContext} {rule
       exact sufficient_of_addNote hfee (F.countsAgree_member (a + d)) hlbk
         (F.addsNote_member_succ hk) (F.counts_member_last_pos (by omega) (by omega))
         (Nat.le_of_lt (F.floor_lt_value_getElem hk))
-        (F.sumPools_totals_member_le_maxMoney hrange (a + d + 1)) hprev
+        (F.sumClasses_totals_member_le_maxMoney hrange (a + d + 1)) hprev
     · rw [← Nat.add_assoc, F.member_succ_candidate_of_length_le (by omega)]
       exact hprev
 
@@ -371,7 +371,7 @@ theorem memberInputs?_toCandidate {F : Family e} {a : Nat} {inputs : BalanceInpu
 /-- If each input total of the member with the count `a` is at most `MAX_MONEY`, then
 `F.memberInputs? a` returns inputs. -/
 theorem memberInputs?_eq_some_of_le {F : Family e} {a : Nat}
-    (h : ∀ x, (F.member a).candidate.totals x ≤ MAX_MONEY) :
+    (h : ∀ k, (F.member a).candidate.totals k ≤ MAX_MONEY) :
     ∃ inputs, F.memberInputs? a = some inputs :=
   Candidate.exists_inputs?_eq_some_of_le h
 

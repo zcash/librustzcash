@@ -147,10 +147,10 @@ theorem lowerBoundMode_iff_of_counts_eq {c c' : Candidate} (h : c.counts = c'.co
   lowerBoundMode_iff_of_sources_eq (Candidate.sources_eq_of_counts_eq h) ctx m
 
 /-- With spend counts that are no greater, `m` stays a lower-bound mode. Let `m` be a lower-bound
-mode for `c`, and let `c'.counts y ≤ c.counts y` for every input class `y`. Then `m` is a
+mode for `c`, and let `c'.counts j ≤ c.counts j` for every input class `j`. Then `m` is a
 lower-bound mode for `c'`. -/
 theorem LowerBoundMode.of_counts_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
-    (h : LowerBoundMode ctx c m) (hle : ∀ y, c'.counts y ≤ c.counts y) :
+    (h : LowerBoundMode ctx c m) (hle : ∀ j, c'.counts j ≤ c.counts j) :
     LowerBoundMode ctx c' m := by
   refine (lowerBoundMode_iff ctx c' m).mpr fun x hdest hx y hy => ?_
   have hzero := (lowerBoundMode_iff ctx c m).mp h x hdest hx y hy
@@ -171,7 +171,7 @@ have the input total 0 when the value pool of the change is in the first stage o
 `m` be a lower-bound mode for `c`, let the spend counts and the input totals of `c` agree,
 and let the change of `m` go to the value pool `x` in the first stage of closure. Then
 `sumClassesExcept c.totals (.notes x) = 0`. -/
-theorem LowerBoundMode.sumExcept_totals_eq_zero {ctx : RuleContext} {c : Candidate}
+theorem LowerBoundMode.sumClassesExcept_totals_eq_zero {ctx : RuleContext} {c : Candidate}
     {m : ChangeMode} {x : Pool} (hlb : LowerBoundMode ctx c m) (hagree : c.CountsAgree)
     (hdest : changePool m.destination = some x) (hx : ctx.closures x = .firstStage) :
     sumClassesExcept c.totals (.notes x) = 0 :=
@@ -304,9 +304,9 @@ theorem ruleV2Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Cha
     (ctx.surplus c' m) y
   by_cases hstate : ctx.closures y = .firstStage
   · by_cases hd : changePool m.destination = some y
-    · have honly := hlb.sumExcept_totals_eq_zero hagree hd hstate
+    · have honly := hlb.sumClassesExcept_totals_eq_zero hagree hd hstate
       have hlb' := (lowerBoundMode_iff_of_counts_eq hc ctx m).mp hlb
-      have honly' := hlb'.sumExcept_totals_eq_zero hagree' hd hstate
+      have honly' := hlb'.sumClassesExcept_totals_eq_zero hagree' hd hstate
       by_cases hpos : 0 < c.totals (.notes y)
       · have hpos' : 0 < c'.totals (.notes y) := Nat.lt_of_lt_of_le hpos (hle.totals_le (.notes y))
         exact (ruleV2At_form2_iff_of_balance hstate hd hpos hpos' honly honly' hbal hbal').mp hy

@@ -23,7 +23,7 @@ plus the fee, plus the surplus.
 
 Each range lemma of this module states that a value is at most `MAX_MONEY` when the sum
 of the input totals is at most `MAX_MONEY` and the balance equation holds. The lemma
-`le_maxMoney_of_sumPools_le` of the module `InputSelection.Sums` states that each input
+`le_maxMoney_of_sumClasses_le` of the module `InputSelection.Sums` states that each input
 total is at most `MAX_MONEY`. Its only hypothesis is the bound on the sum of the input
 totals.
 -/
@@ -414,18 +414,18 @@ theorem outputValueIn_le_total_add (po : Payouts) (dest : ChangeDestination)
   split <;> omega
 
 /-- If `sumClasses t = po.total + fee + r`, then `po.total + fee` is at most `sumClasses t`. -/
-theorem total_add_fee_le_sumPools {po : Payouts} {t : InputTotals} {fee r : Nat}
+theorem total_add_fee_le_sumClasses {po : Payouts} {t : InputTotals} {fee r : Nat}
     (hbalance : sumClasses t = po.total + fee + r) : po.total + fee ≤ sumClasses t := by
   omega
 
 /-- If `sumClasses t = po.total + fee + r`, then `r` is at most `sumClasses t`. -/
-theorem surplus_le_sumPools {po : Payouts} {t : InputTotals} {fee r : Nat}
+theorem surplus_le_sumClasses {po : Payouts} {t : InputTotals} {fee r : Nat}
     (hbalance : sumClasses t = po.total + fee + r) : r ≤ sumClasses t := by
   omega
 
 /-- If `sumClasses t = po.total + fee + r`, then, for every change destination `dest` and
 every value pool `x`, `po.outputValueIn dest r x` is at most `sumClasses t`. -/
-theorem outputValueIn_le_sumPools {po : Payouts} {t : InputTotals} {fee r : Nat}
+theorem outputValueIn_le_sumClasses {po : Payouts} {t : InputTotals} {fee r : Nat}
     (hbalance : sumClasses t = po.total + fee + r) (dest : ChangeDestination) (x : Pool) :
     po.outputValueIn dest r x ≤ sumClasses t := by
   have h := po.outputValueIn_le_total_add dest r x
@@ -436,14 +436,14 @@ theorem outputValueIn_le_sumPools {po : Payouts} {t : InputTotals} {fee r : Nat}
 theorem total_add_fee_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
     (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r) :
     po.total + fee ≤ MAX_MONEY :=
-  Nat.le_trans (total_add_fee_le_sumPools hbalance) hmax
+  Nat.le_trans (total_add_fee_le_sumClasses hbalance) hmax
 
 /-- Range lemma for the surplus. If `sumClasses t` is at most `MAX_MONEY` and
 `sumClasses t = po.total + fee + r`, then `r` is at most `MAX_MONEY`. -/
 theorem surplus_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
     (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r) :
     r ≤ MAX_MONEY :=
-  Nat.le_trans (surplus_le_sumPools hbalance) hmax
+  Nat.le_trans (surplus_le_sumClasses hbalance) hmax
 
 /-- Range lemma for the fee plus the surplus. If `sumClasses t` is at most `MAX_MONEY` and
 `sumClasses t = po.total + fee + r`, then `fee + r` is at most `MAX_MONEY`. -/
@@ -477,7 +477,7 @@ theorem outflowExcept_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
 theorem outputValueIn_le_maxMoney {po : Payouts} {t : InputTotals} {fee r : Nat}
     (hmax : sumClasses t ≤ MAX_MONEY) (hbalance : sumClasses t = po.total + fee + r)
     (dest : ChangeDestination) (x : Pool) : po.outputValueIn dest r x ≤ MAX_MONEY :=
-  Nat.le_trans (outputValueIn_le_sumPools hbalance dest x) hmax
+  Nat.le_trans (outputValueIn_le_sumClasses hbalance dest x) hmax
 
 end Payouts
 

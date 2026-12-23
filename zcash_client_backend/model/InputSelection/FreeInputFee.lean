@@ -21,13 +21,13 @@ The module holds these theorems:
   when it is at most the fee of the unswept proposal and the further notes are worth more than 0
   (`SearchContext.feePaid_eq_modeFee_of_extendsNotes`);
 * for a sound proposal with free inputs: the input totals and the surplus
-  (`SearchContext.FreeInputsSound.sumPools_totals`, `SearchContext.FreeInputsSound.surplus_eq`); it
-  is the unswept proposal when its notes are the notes of the result
+  (`SearchContext.FreeInputsSound.sumClasses_totals`, `SearchContext.FreeInputsSound.surplus_eq`);
+  it is the unswept proposal when its notes are the notes of the result
   (`SearchContext.FreeInputsSound.eq_unswept_of_notes_eq`); its transaction pays at least `F`
-  (`SearchContext.FreeInputsSound.modeFee_le_feePaid`), and exactly `F` when the proposal has a
-  free input (`SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_notes_ne`); it pays less than
-  the unswept proposal exactly when the proposal has a free input and the unswept proposal pays
-  more than `F` (`SearchContext.FreeInputsSound.feePaid_lt_iff`), and then the surplus with the free
+  (`SearchContext.FreeInputsSound.modeFee_le_feePaid`), and exactly `F` when the proposal has a free
+  input (`SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_notes_ne`); it pays less than the
+  unswept proposal exactly when the proposal has a free input and the unswept proposal pays more
+  than `F` (`SearchContext.FreeInputsSound.feePaid_lt_iff`), and then the surplus with the free
   inputs is at least the policy dust threshold or above the cap
   (`SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt`); the fee saved is 0 when
   the unswept proposal pays `F`, in particular for a split
@@ -110,7 +110,7 @@ theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     unfold RuleContext.surplus
     rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq]
     rfl
-  have htot := hext.sumPools_totals
+  have htot := hext.sumClasses_totals
   rw [h₁, h₀, sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hmode]
   omega
 
@@ -208,10 +208,10 @@ namespace FreeInputsSound
 
 /-- The input totals of the proposal sum to the input totals of the result plus the total value of
 the free inputs. -/
-theorem sumPools_totals (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
+theorem sumClasses_totals (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     sumClasses (Candidate.ofNotes P.notes).totals =
       sumClasses (Candidate.ofNotes notes).totals + P.freeValue notes :=
-  hs.further.extendsNotes.sumPools_totals
+  hs.further.extendsNotes.sumClasses_totals
 
 /-- The surplus of the proposal. The surplus of the candidate of the proposal in `m`, in the rule
 context of its attempt, is the surplus of the unswept proposal plus the total value of the free

@@ -195,7 +195,7 @@ end NoteCounts
 /-- If the sum of `f` over all input classes is at most `MAX_MONEY`, then the value of `f` at each
 input class `k` is at most `MAX_MONEY`. For `f` equal to the input totals, the conclusion is a bound
 on each input total. -/
-theorem le_maxMoney_of_sumPools_le {f : InputClass → Nat} (hmax : sumClasses f ≤ MAX_MONEY)
+theorem le_maxMoney_of_sumClasses_le {f : InputClass → Nat} (hmax : sumClasses f ≤ MAX_MONEY)
     (k : InputClass) : f k ≤ MAX_MONEY :=
   Nat.le_trans (le_sumClasses f k) hmax
 

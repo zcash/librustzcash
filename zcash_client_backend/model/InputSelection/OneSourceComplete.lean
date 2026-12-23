@@ -178,7 +178,7 @@ theorem oneSourceSearch_result_of_calls (hg : sc.Guarantees)
     have hmemE : notes ∈ sc.runEvaluated a (sc.oneSourceCandidates lists a x) := by
       rw [hevald]
       exact List.mem_append_right pre (List.mem_singleton.mpr rfl)
-    have hsum := sumPools_le_of_mem_oneSourceCandidates hagree hpass ha hsrc
+    have hsum := sumClasses_le_of_mem_oneSourceCandidates hagree hpass ha hsrc
       (mem_of_mem_runEvaluated hmemE)
     exact absurd herrN (evaluate_ne_error_of_calls none hsum (hfee notes hmemE) e)
 

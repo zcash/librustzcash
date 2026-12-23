@@ -41,8 +41,8 @@ its input totals agree (`Selection.countsAgree_candidate`); each spend count is 
 number of eligible notes of the value pool (`Selection.counts_le`); a value pool that is not
 a source value pool of the attempt has the spend count 0
 (`Selection.counts_eq_zero_of_not_source`); and the sum of its input totals is at most the
-total value of all eligible notes (`Selection.sumPools_totals_le`), so at most `MAX_MONEY`
-when that total value is at most `MAX_MONEY` (`Selection.sumPools_totals_le_maxMoney`). The
+total value of all eligible notes (`Selection.sumClasses_totals_le`), so at most `MAX_MONEY`
+when that total value is at most `MAX_MONEY` (`Selection.sumClasses_totals_le_maxMoney`). The
 selection of all eligible notes is `EligibleNotes.allNotes`.
 
 No definition or theorem of this module names a particular value pool.
@@ -402,15 +402,15 @@ theorem totals_le (s : Selection e) (x : Pool) :
 
 /-- The input totals of the candidate of a selection sum to at most the total value of the
 eligible notes. -/
-theorem sumPools_totals_le (s : Selection e) : sumClasses s.candidate.totals ≤ e.totalValue := by
+theorem sumClasses_totals_le (s : Selection e) : sumClasses s.candidate.totals ≤ e.totalValue := by
   rw [Selection.candidate, Candidate.sumClasses_ofNotes_totals]
   exact sumPools_le_sumPools s.totals_le
 
 /-- Let the total value of the eligible notes be at most `MAX_MONEY`. Then the input totals
 of the candidate of every selection sum to at most `MAX_MONEY`. -/
-theorem sumPools_totals_le_maxMoney (hrange : e.totalValue ≤ MAX_MONEY) (s : Selection e) :
+theorem sumClasses_totals_le_maxMoney (hrange : e.totalValue ≤ MAX_MONEY) (s : Selection e) :
     sumClasses s.candidate.totals ≤ MAX_MONEY :=
-  Nat.le_trans s.sumPools_totals_le hrange
+  Nat.le_trans s.sumClasses_totals_le hrange
 
 end Selection
 
@@ -439,7 +439,7 @@ theorem allNotes_candidate (e : EligibleNotes floor) :
 
 /-- The input totals of the all-notes candidate sum to the total value of the eligible
 notes. -/
-theorem sumPools_allNotes_totals (e : EligibleNotes floor) :
+theorem sumClasses_allNotes_totals (e : EligibleNotes floor) :
     sumClasses e.allNotes.candidate.totals = e.totalValue :=
   Candidate.sumClasses_ofNotes_totals e.notes
 

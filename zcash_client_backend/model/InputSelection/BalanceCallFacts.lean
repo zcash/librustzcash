@@ -39,7 +39,7 @@ variable {c : Candidate} {lctx : LayoutContext} {rule : FeeRule} {ctx : RuleCont
 theorem balanceCall_eq_ends_poolTotalOutOfRange_iff (c : Candidate) (lctx : LayoutContext)
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     c.balanceCall lctx rule ctx m = .ends .poolTotalOutOfRange ↔
-      ∃ x, MAX_MONEY < c.totals x := by
+      ∃ k, MAX_MONEY < c.totals k := by
   rw [balanceCall_eq_ends_iff, ← inputs?_eq_none_iff, ← evaluate_eq_none_iff c lctx rule ctx m]
   constructor
   · intro h
@@ -83,7 +83,7 @@ theorem balanceCall_eq_ends_of_balance_iff {err : ModeError} {e : SearchError}
 theorem balanceCall_eq_ends_feeUnavailable_iff (c : Candidate) (lctx : LayoutContext)
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     c.balanceCall lctx rule ctx m = .ends .feeUnavailable ↔
-      ((∀ x, c.totals x ≤ MAX_MONEY) ∧ RuleV3 ctx c m ∧
+      ((∀ k, c.totals k ≤ MAX_MONEY) ∧ RuleV3 ctx c m ∧
         MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts) := by
   rw [balanceCall_eq_ends_of_balance_iff (err := .feeUnavailable) rfl]
   constructor
@@ -110,7 +110,7 @@ the input totals exceeds `MAX_MONEY`. -/
 theorem balanceCall_eq_ends_inputTotalOutOfRange_iff (c : Candidate) (lctx : LayoutContext)
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     c.balanceCall lctx rule ctx m = .ends .inputTotalOutOfRange ↔
-      ((∀ x, c.totals x ≤ MAX_MONEY) ∧ RuleV3 ctx c m ∧
+      ((∀ k, c.totals k ≤ MAX_MONEY) ∧ RuleV3 ctx c m ∧
         lctx.modeFeeUnder rule ctx m c.counts ≤ MAX_MONEY ∧ MAX_MONEY < sumClasses c.totals) := by
   rw [balanceCall_eq_ends_of_balance_iff (err := .inputTotalOutOfRange) rfl]
   constructor
@@ -137,7 +137,7 @@ holds and the mode fee under `rule` or the sum of the input totals exceeds `MAX_
 theorem balanceCall_ends_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) :
     (∃ e, c.balanceCall lctx rule ctx m = .ends e) ↔
-      ((∃ x, MAX_MONEY < c.totals x) ∨
+      ((∃ k, MAX_MONEY < c.totals k) ∨
         (RuleV3 ctx c m ∧ (MAX_MONEY < lctx.modeFeeUnder rule ctx m c.counts ∨
           MAX_MONEY < sumClasses c.totals))) := by
   constructor
@@ -151,7 +151,7 @@ theorem balanceCall_ends_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeR
       obtain ⟨_, hv3, _, hgt⟩ := (balanceCall_eq_ends_inputTotalOutOfRange_iff ..).mp h
       exact Or.inr ⟨hv3, Or.inr hgt⟩
   · intro h
-    by_cases hle : ∀ x, c.totals x ≤ MAX_MONEY
+    by_cases hle : ∀ k, c.totals k ≤ MAX_MONEY
     · cases h with
       | inl hx =>
         obtain ⟨x, hx⟩ := hx
@@ -180,7 +180,7 @@ theorem balanceCall_ne_ends (e : SearchError) (hsum : sumClasses c.totals ≤ MA
   intro h
   rcases (balanceCall_ends_iff ..).mp ⟨e, h⟩ with hx | ⟨_, hgt⟩
   · obtain ⟨x, hx⟩ := hx
-    have := le_maxMoney_of_sumPools_le hsum x
+    have := le_maxMoney_of_sumClasses_le hsum x
     omega
   · omega
 
@@ -199,7 +199,7 @@ theorem eq_feeUnavailable_of_balanceCall_eq_ends {e : SearchError}
     omega
   | poolTotalOutOfRange =>
     obtain ⟨x, hx⟩ := (balanceCall_eq_ends_poolTotalOutOfRange_iff ..).mp h
-    have hle := le_maxMoney_of_sumPools_le hsum x
+    have hle := le_maxMoney_of_sumClasses_le hsum x
     omega
 
 /-! ### Results and failed tests -/
@@ -215,7 +215,7 @@ theorem balanceCall_isOk_iff (hfee : ctx.HasModeFee lctx rule) (c : Candidate) (
     rw [toCandidate_of_inputs?_eq_some hin] at hadm
     exact hadm
   · intro hadm
-    obtain ⟨inputs, hin⟩ := exists_inputs?_eq_some_of_le (le_maxMoney_of_sumPools_le hadm.inRange)
+    obtain ⟨inputs, hin⟩ := exists_inputs?_eq_some_of_le (le_maxMoney_of_sumClasses_le hadm.inRange)
     have hcand := toCandidate_of_inputs?_eq_some hin
     have hadm' : Admissible ctx inputs.toCandidate m := by
       rw [hcand]

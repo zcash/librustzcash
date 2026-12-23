@@ -139,7 +139,7 @@ theorem AddsNote.totals_le {c c' : Candidate} {k : InputClass} {v : Nat}
 
 /-- If `c.AddsNote c' k v`, then the sum of the input totals of `c'` is the sum of the
 input totals of `c` plus `v`. -/
-theorem AddsNote.sumPools_totals {c c' : Candidate} {k : InputClass} {v : Nat}
+theorem AddsNote.sumClasses_totals {c c' : Candidate} {k : InputClass} {v : Nat}
     (h : c.AddsNote c' k v) : sumClasses c'.totals = sumClasses c.totals + v :=
   sumClasses_eq_add_of_eq_add h.total_self h.total_of_ne
 
@@ -150,7 +150,7 @@ theorem change_eq_of_addsNote {po : Payouts} {c c' : Candidate} {k : InputClass}
     {d fee change change' : Nat} (hadd : c.AddsNote c' k d)
     (hbal : sumClasses c.totals = po.total + fee + change)
     (hbal' : sumClasses c'.totals = po.total + fee + change') : change' = change + d := by
-  have hsum := hadd.sumPools_totals
+  have hsum := hadd.sumClasses_totals
   omega
 
 /-- If `c.AddsNote c' k v` and `0 < c.counts k`, then `c'` and `c` have the same source value

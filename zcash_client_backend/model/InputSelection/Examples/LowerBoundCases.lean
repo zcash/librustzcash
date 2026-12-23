@@ -152,7 +152,7 @@ totals, but the mode fee for five spends is 25,000, and rule V0 fails. Every oth
 hypothesis of `sufficient_of_totals_le` holds. -/
 example :
     ¬ ∀ (ctx : RuleContext) (c c' : Candidate) (m : ChangeMode),
-      c.CountsAgree → LowerBoundMode ctx c m → (∀ x, c.totals x ≤ c'.totals x) →
+      c.CountsAgree → LowerBoundMode ctx c m → (∀ k, c.totals k ≤ c'.totals k) →
       c'.CountsAgree → sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m →
       Sufficient ctx c' m := by
   intro h

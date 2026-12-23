@@ -20,7 +20,7 @@ error (`SearchContext.allNotesCalls`).
   the candidate of all eligible notes of its attempt in the view
   (`SearchContext.candidate_eq_of_mem_allNotesCalls`); its spend counts are positive exactly in the
   source value pools of the attempt (`SearchContext.counts_pos_iff_of_mem_allNotesCalls`); its input
-  totals sum to at most `MAX_MONEY` (`SearchContext.sumPools_le_of_mem_allNotesCalls`); and its
+  totals sum to at most `MAX_MONEY` (`SearchContext.sumClasses_le_of_mem_allNotesCalls`); and its
   result is a balance, or one of the errors `ModeError.changeBelowThreshold`,
   `ModeError.closedPoolDeposit` and `ModeError.valueTooLow`
   (`SearchContext.result_cases_of_mem_allNotesCalls`).
@@ -122,11 +122,11 @@ theorem counts_pos_iff_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.para
 /-- The range of an entry. Let the lists agree with the view and pass the test of the range, and
 let the all-notes calls return the entries `entries`. Then the input totals of the candidate of
 every entry of `entries` sum to at most `MAX_MONEY`. -/
-theorem sumPools_le_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
+theorem sumClasses_le_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) : sumClasses e.candidate.totals ≤ MAX_MONEY := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he
-  rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he, EligibleNotes.sumPools_allNotes_totals]
+  rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he, EligibleNotes.sumClasses_allNotes_totals]
   exact sc.totalValue_le_of_mem_attempts hagree hpass ha
 
 /-! ## The result of an entry -/

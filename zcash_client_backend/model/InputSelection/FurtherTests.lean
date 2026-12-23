@@ -79,14 +79,14 @@ end Attempt
 /-- The test of the range of a candidate. The argument `c` is the candidate. The proposition holds
 when each input total of `c` is at most `MAX_MONEY`, and the sum of the input totals is at most
 `MAX_MONEY`. For natural numbers, the second condition implies the first
-(`le_maxMoney_of_sumPools_le`). For the amount type of the wallet, the second condition does not
+(`le_maxMoney_of_sumClasses_le`). For the amount type of the wallet, the second condition does not
 imply the first, so the model keeps both. -/
 def Candidate.InRange (c : Candidate) : Prop :=
-  (∀ x, c.totals x ≤ MAX_MONEY) ∧ sumClasses c.totals ≤ MAX_MONEY
+  (∀ k, c.totals k ≤ MAX_MONEY) ∧ sumClasses c.totals ≤ MAX_MONEY
 
 /-- `Candidate.InRange` is decidable. -/
 instance (c : Candidate) : Decidable c.InRange :=
-  inferInstanceAs (Decidable ((∀ x, c.totals x ≤ MAX_MONEY) ∧ sumClasses c.totals ≤ MAX_MONEY))
+  inferInstanceAs (Decidable ((∀ k, c.totals k ≤ MAX_MONEY) ∧ sumClasses c.totals ≤ MAX_MONEY))
 
 /-! ## The balance of a call -/
 
@@ -303,7 +303,7 @@ theorem PassesFurtherTests.inRange {a : Attempt} {m : ChangeMode} {notes : Pool 
   have hadm := (Candidate.balanceCall_isOk_iff
     (sc.ruleContext_hasModeFee (a.withSources (Candidate.ofNotes notes).sources).kind) _ m).mp
       ⟨b, h.balance⟩
-  exact ⟨le_maxMoney_of_sumPools_le hadm.inRange, hadm.inRange⟩
+  exact ⟨le_maxMoney_of_sumClasses_le hadm.inRange, hadm.inRange⟩
 
 /-- The balance of a candidate with further notes, when the candidate passes the tests. The
 argument `sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the attempt

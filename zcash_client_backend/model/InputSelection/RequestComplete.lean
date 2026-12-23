@@ -137,7 +137,7 @@ theorem feeAtCaps_of_forall
 for an attempt `a` of the list and a listed change mode `m`. -/
 theorem modeFeeUnder_le_of_feeAtCaps (hfee : sc.FeeAtCaps lists) {a : Attempt}
     (ha : a ∈ sc.attempts lists) {m : ChangeMode} (hm : m ∈ sc.changeModes a.kind a.sources)
-    {n : SpendCounts} (hn : ∀ y, n y ≤ sc.capCounts a y) :
+    {n : SpendCounts} (hn : ∀ k, n k ≤ sc.capCounts a k) :
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m n ≤ MAX_MONEY :=
   Nat.le_trans (LayoutContext.modeFeeUnder_le_of_counts_le hn _ _ _ _)
     ((LayoutContext.modeFeeUnder?_isSome_iff ..).mp (hfee a ha m hm))

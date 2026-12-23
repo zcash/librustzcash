@@ -183,7 +183,7 @@ def halfMaxRule : FeeRule := .standard 1_050_000_000_000_000
 /-- The inputs of a candidate with `n` Ironwood notes worth 100,000 in all. -/
 def ironwoodInputs (n : Nat) : BalanceInputs :=
   { counts := ironwoodCounts n
-    totals := fun x => if x = (.notes .ironwood) then zat 100_000 else zat 0 }
+    totals := fun k => if k = (.notes .ironwood) then zat 100_000 else zat 0 }
 
 /-- At the boundary of the range. With one or two Ironwood spends, the mode fee is 2
 logical actions times half of `MAX_MONEY`, which is `MAX_MONEY`, and the checked mode fee

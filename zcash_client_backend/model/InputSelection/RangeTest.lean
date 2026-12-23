@@ -213,7 +213,7 @@ theorem eq_of_rangeTotal?_searchLists {v : WalletView} {params : SearchParams}
     nomatch h
   | some c =>
     rw [hc, Option.map_some, Option.some.injEq] at h
-    rw [← h, allNotesCandidate?_searchLists_eq_some hc, EligibleNotes.sumPools_allNotes_totals]
+    rw [← h, allNotesCandidate?_searchLists_eq_some hc, EligibleNotes.sumClasses_allNotes_totals]
 
 /-- The sum of the test of the range is present when the eligible notes of each value pool of
 `params.queried` in the lock classes of `L` are worth at most `MAX_MONEY`. The sum is then the
@@ -267,7 +267,7 @@ theorem rangeWithin_iff (v : WalletView) (params : SearchParams) (L : AttemptLoc
     refine ⟨_, ?_, h⟩
     unfold SearchLists.rangeTotal?
     rw [allNotesCandidate?_searchLists_of_totalValue_le h, Option.map_some,
-      EligibleNotes.sumPools_allNotes_totals]
+      EligibleNotes.sumClasses_allNotes_totals]
 
 /-- The test of the range is exact. It passes exactly when the eligible notes of the value pools
 of `params.queried`, in the lock classes of the policy, are worth at most `MAX_MONEY` in all. The

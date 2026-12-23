@@ -92,7 +92,7 @@ theorem balanceInMode_eq_inputTotalOutOfRange_iff (ctx : RuleContext) (m : Chang
   · intro ⟨hv3, hsome, hmax⟩
     cases fee? with
     | none => cases hsome
-    | some fee => exact balanceInMode_of_lt_sumPools fee hv3 hmax
+    | some fee => exact balanceInMode_of_lt_sumClasses fee hv3 hmax
 
 /-- Let the fee argument agree with the mode fee. `balanceInMode` returns
 `.error (.valueTooLow required)` exactly when rule V3 holds, the fee argument holds a fee,
@@ -122,7 +122,7 @@ theorem balanceInMode_eq_valueTooLow_iff {ctx : RuleContext} {m : ChangeMode}
     | some fee =>
       rw [RuleContext.ruleV0_iff_of_feeAgrees hfee] at hv0
       rw [hreq, ← hfee fee rfl]
-      exact balanceInMode_of_sumPools_lt hv3 hmax (by omega)
+      exact balanceInMode_of_sumClasses_lt hv3 hmax (by omega)
 
 /-- Let the fee argument agree with the mode fee. `balanceInMode` returns
 `.error (.closedPoolDeposit x required)` exactly when these conditions hold:

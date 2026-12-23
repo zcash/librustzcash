@@ -175,7 +175,7 @@ theorem surplusWith_modeFee (ctx : RuleContext) (c : Candidate) (m : ChangeMode)
   rfl
 
 /-- The surplus for a fee is at most the sum of the input totals. -/
-theorem surplusWith_le_sumPools (ctx : RuleContext) (c : Candidate) (fee : Nat) :
+theorem surplusWith_le_sumClasses (ctx : RuleContext) (c : Candidate) (fee : Nat) :
     ctx.surplusWith c fee ≤ sumClasses c.totals :=
   Nat.sub_le _ _
 
@@ -217,11 +217,11 @@ theorem ruleV0_modeFee_add_surplus_le_maxMoney {ctx : RuleContext} {c : Candidat
   Payouts.fee_add_surplus_le_maxMoney hmax (ruleV0_balance hv0)
 
 /-- Larger input totals with the same spend counts do not lower the surplus. Let `c` and
-`c'` have the same spend counts, and let `c.totals x ≤ c'.totals x` for every input class
-`x`. Then the surplus of `c` is at most the surplus of `c'`, in every context and every
+`c'` have the same spend counts, and let `c.totals k ≤ c'.totals k` for every input class
+`k`. Then the surplus of `c` is at most the surplus of `c'`, in every context and every
 change mode. -/
 theorem RuleContext.surplus_le_of_totals_le {c c' : Candidate} (hc : c.counts = c'.counts)
-    (ht : ∀ x, c.totals x ≤ c'.totals x) (ctx : RuleContext) (m : ChangeMode) :
+    (ht : ∀ k, c.totals k ≤ c'.totals k) (ctx : RuleContext) (m : ChangeMode) :
     ctx.surplus c m ≤ ctx.surplus c' m := by
   have hsum := sumClasses_le_sumClasses ht
   unfold RuleContext.surplus
@@ -229,10 +229,10 @@ theorem RuleContext.surplus_le_of_totals_le {c c' : Candidate} (hc : c.counts = 
   omega
 
 /-- Rule V0 holds with larger input totals and the same spend counts. Let `c` and `c'` have the
-same spend counts, and let `c.totals x ≤ c'.totals x` for every input class `x`. If rule V0
+same spend counts, and let `c.totals k ≤ c'.totals k` for every input class `k`. If rule V0
 holds for `c` in the change mode `m`, then rule V0 holds for `c'` in `m`. -/
 theorem ruleV0_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
-    (hc : c.counts = c'.counts) (ht : ∀ x, c.totals x ≤ c'.totals x) (hv0 : RuleV0 ctx c m) :
+    (hc : c.counts = c'.counts) (ht : ∀ k, c.totals k ≤ c'.totals k) (hv0 : RuleV0 ctx c m) :
     RuleV0 ctx c' m := by
   have hsum := sumClasses_le_sumClasses ht
   unfold RuleV0 at hv0 ⊢

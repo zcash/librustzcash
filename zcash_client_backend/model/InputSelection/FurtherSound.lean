@@ -29,7 +29,7 @@ The module holds these theorems:
   not usable.
 * for a proposal whose notes are the notes of the result followed by first notes of given lists, the
   input totals sum to those of the result plus the total value of the further notes
-  (`Proposal.ExtendsNotes.sumPools_totals`), and its notes are those of the result when that value
+  (`Proposal.ExtendsNotes.sumClasses_totals`), and its notes are those of the result when that value
   is 0 and every further note is worth more than 0
   (`Proposal.ExtendsNotes.notes_eq_of_freeValue_eq_zero`).
 
@@ -58,7 +58,7 @@ variable {notes extra : Pool → List Note} {P : Proposal}
 
 /-- The input totals of a proposal with further notes sum to the input totals of the result plus the
 total value of the further notes. -/
-theorem sumPools_totals (h : P.ExtendsNotes notes extra) :
+theorem sumClasses_totals (h : P.ExtendsNotes notes extra) :
     sumClasses (Candidate.ofNotes P.notes).totals =
       sumClasses (Candidate.ofNotes notes).totals + P.freeValue notes := by
   rw [Candidate.sumClasses_ofNotes_totals, Candidate.sumClasses_ofNotes_totals, Proposal.freeValue,
@@ -211,7 +211,7 @@ theorem change_add_feePaid
       (b.changeValues.map Zatoshis.val).sum + b.feePaid.val + P.freeValue notes := by
   have hcons := hs.conservation
   have hcons₀ := hs.unswept.conservation
-  have htot := hs.extendsNotes.sumPools_totals
+  have htot := hs.extendsNotes.sumClasses_totals
   omega
 
 /-- Rule V2 holds for the candidate of the proposal and the change of its balance. -/

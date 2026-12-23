@@ -110,7 +110,7 @@ theorem outcome (ctx : RuleContext) (m : ChangeMode) (inputs : BalanceInputs)
                 (ctx.surplusWith inputs.toCandidate fee.val) with
             | none =>
               have hle : ctx.surplusWith inputs.toCandidate fee.val ≤ MAX_MONEY :=
-                Nat.le_trans (ctx.surplusWith_le_sumPools _ _) hmax
+                Nat.le_trans (ctx.surplusWith_le_sumClasses _ _) hmax
               rw [balanceInMode_of_applyRuleV1_eq_none (s := ⟨_, hle⟩) hv3 hmax hv0 hfirst hv1
                 rfl]
               exact .changeBelowThreshold hv3 hmax hv0 hfirst hv1 rfl
@@ -121,10 +121,10 @@ theorem outcome (ctx : RuleContext) (m : ChangeMode) (inputs : BalanceInputs)
               exact .ok hv3 hmax hv0 hfirst hv1 hvalues hfeePaid
         · have hlt : sumClasses inputs.toCandidate.totals < ctx.payouts.total + fee.val := by
             omega
-          rw [balanceInMode_of_sumPools_lt hv3 hmax hlt]
+          rw [balanceInMode_of_sumClasses_lt hv3 hmax hlt]
           exact .valueTooLow hv3 hmax hlt
       · have hlt : MAX_MONEY < sumClasses inputs.toCandidate.totals := by omega
-        rw [balanceInMode_of_lt_sumPools fee hv3 hlt]
+        rw [balanceInMode_of_lt_sumClasses fee hv3 hlt]
         exact .inputTotalOutOfRange hv3 hlt
   · rw [balanceInMode_of_not_ruleV3 fee? hv3]
     exact .changeModeNotPermitted hv3

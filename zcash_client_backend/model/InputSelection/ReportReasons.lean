@@ -51,7 +51,7 @@ theorem chooseReason_ne_none (hagree : lists.AgreesWith v sc.params)
   · exact hbreak (Or.inr hs) (hwithin e he (Or.inr hs))
   · exact hclosed e he x r hr
   · have hsome : e.shortfall? = some (⟨sumClasses e.candidate.totals,
-        sumPools_le_of_mem_allNotesCalls hagree hpass h he⟩, r) :=
+        sumClasses_le_of_mem_allNotesCalls hagree hpass h he⟩, r) :=
       (e.shortfall?_eq_some_iff _ r).mpr ⟨hr, rfl⟩
     rw [hshort] at hsome
     nomatch hsome

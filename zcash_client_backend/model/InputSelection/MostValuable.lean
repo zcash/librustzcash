@@ -197,7 +197,7 @@ theorem sufficient_mostValuable {ctx : RuleContext} {m : ChangeMode} {s : Select
     (h : Sufficient ctx s.candidate m) (a : MostValuableArrangement e) :
     Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m :=
   sufficient_of_totals_le s.countsAgree_candidate hlb (a.totalsLe_mostValuable s)
-    (Selection.countsAgree_candidate _) (Selection.sumPools_totals_le_maxMoney hrange _) h
+    (Selection.countsAgree_candidate _) (Selection.sumClasses_totals_le_maxMoney hrange _) h
 
 /-- The candidate of the most valuable notes and the candidate of a selection with the same
 spend counts are within the limits together. For every selection `s`, the layout of the

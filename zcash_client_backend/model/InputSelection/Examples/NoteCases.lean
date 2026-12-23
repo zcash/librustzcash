@@ -98,13 +98,13 @@ for the selection between, and 25,000 and 60,000 for the most valuable notes. Th
 valuable notes in Sapling are the note at the position 1, and in Ironwood the notes at the
 positions 1 and 3. -/
 example :
-    (∀ x, oldestSelection.candidate.counts x = threeCounts x) ∧
-      (∀ x, betweenSelection.candidate.counts x = threeCounts x) ∧
-      (∀ x, (twoPoolByValue.mostValuable threeNoteCounts).candidate.counts x = threeCounts x) ∧
-      (∀ x, oldestSelection.candidate.totals x = countsOf 8_000 0 40_000 x) ∧
-      (∀ x, betweenSelection.candidate.totals x = countsOf 25_000 0 50_000 x) ∧
-      (∀ x, (twoPoolByValue.mostValuable threeNoteCounts).candidate.totals x =
-        countsOf 25_000 0 60_000 x) ∧
+    (∀ k, oldestSelection.candidate.counts k = threeCounts k) ∧
+      (∀ k, betweenSelection.candidate.counts k = threeCounts k) ∧
+      (∀ k, (twoPoolByValue.mostValuable threeNoteCounts).candidate.counts k = threeCounts k) ∧
+      (∀ k, oldestSelection.candidate.totals k = countsOf 8_000 0 40_000 k) ∧
+      (∀ k, betweenSelection.candidate.totals k = countsOf 25_000 0 50_000 k) ∧
+      (∀ k, (twoPoolByValue.mostValuable threeNoteCounts).candidate.totals k =
+        countsOf 25_000 0 60_000 k) ∧
       (twoPoolByValue.mostValuable threeNoteCounts).notes .sapling = [note 25_000 1] ∧
       (twoPoolByValue.mostValuable threeNoteCounts).notes .ironwood =
         [note 30_000 1, note 30_000 3] := by
@@ -169,8 +169,8 @@ example :
         (otherArrangement.mostValuable oneEach).notes .sapling ∧
       (twoPoolByValue.mostValuable oneEach).notes .ironwood ≠
         (otherArrangement.mostValuable oneEach).notes .ironwood ∧
-      (∀ x, (twoPoolByValue.mostValuable oneEach).candidate.totals x =
-        (otherArrangement.mostValuable oneEach).candidate.totals x) := by
+      (∀ k, (twoPoolByValue.mostValuable oneEach).candidate.totals k =
+        (otherArrangement.mostValuable oneEach).candidate.totals k) := by
   decide
 
 /-- The same two arrangements have the same candidate of the most valuable notes for all note
@@ -285,11 +285,11 @@ example :
 input totals 58,000 and 90,000. The candidate of the most valuable notes for those spend
 counts has the same spend counts and input totals. -/
 example :
-    (∀ x, twoPoolNotes.allNotes.candidate.counts x = countsOf 3 0 4 x) ∧
-      (∀ x, twoPoolNotes.allNotes.candidate.totals x = countsOf 58_000 0 90_000 x) ∧
-      (∀ x, (twoPoolByValue.mostValuable (NoteCounts.ofNotes
+    (∀ k, twoPoolNotes.allNotes.candidate.counts k = countsOf 3 0 4 k) ∧
+      (∀ k, twoPoolNotes.allNotes.candidate.totals k = countsOf 58_000 0 90_000 k) ∧
+      (∀ k, (twoPoolByValue.mostValuable (NoteCounts.ofNotes
           twoPoolNotes.allNotes.notes)).candidate.totals
-        x = twoPoolNotes.allNotes.candidate.totals x) := by
+        k = twoPoolNotes.allNotes.candidate.totals k) := by
   decide
 
 /-- The same equality as candidates, for every arrangement ordered most valuable first, by

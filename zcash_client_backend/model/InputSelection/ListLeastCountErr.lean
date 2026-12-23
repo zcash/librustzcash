@@ -31,8 +31,8 @@ The module holds these theorems:
   member agree (`SearchContext.valueMember_countsAgree_of_mem_attempts`,
   `SearchContext.ageMember_countsAgree_of_mem_attempts`); and, when the lists pass the test of the
   range, the input totals of a member sum to at most `MAX_MONEY`
-  (`SearchContext.sumPools_valueMember_le_of_mem_attempts`,
-  `SearchContext.sumPools_ageMember_le_of_mem_attempts`);
+  (`SearchContext.sumClasses_valueMember_le_of_mem_attempts`,
+  `SearchContext.sumClasses_ageMember_le_of_mem_attempts`);
 * for lists that agree with the view and pass the test of the range, an attempt of the list, and a
   family with a sufficient member in a change mode that is a lower-bound mode for the members, no
   step of the search for that change mode returns an error
@@ -233,22 +233,22 @@ theorem ageMember_countsAgree_of_mem_attempts (hagree : lists.AgreesWith v sc.pa
 /-- The input totals of a member by value sum to at most `MAX_MONEY`, for lists that agree with the
 view and pass the test of the range, an attempt `a` of the list, and a source value pool `x` of
 `a`. -/
-theorem sumPools_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
+theorem sumClasses_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
     sumClasses (lists.valueMember sc.params a.sources a.locks n x c).totals ≤ MAX_MONEY := by
   rw [valueMember_eq_valueListFamily hagree ha hx]
-  exact Family.sumPools_totals_member_le_maxMoney _
+  exact Family.sumClasses_totals_member_le_maxMoney _
     (sc.totalValue_le_of_mem_attempts hagree hpass ha) c
 
 /-- The input totals of a member by age sum to at most `MAX_MONEY`, under the hypotheses of
-`SearchContext.sumPools_valueMember_le_of_mem_attempts`. -/
-theorem sumPools_ageMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
+`SearchContext.sumClasses_valueMember_le_of_mem_attempts`. -/
+theorem sumClasses_ageMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
     sumClasses (lists.ageMember sc.params a.sources a.locks n x c).totals ≤ MAX_MONEY := by
   rw [ageMember_eq_ageListFamily hagree ha hx]
-  exact Family.sumPools_totals_member_le_maxMoney _
+  exact Family.sumClasses_totals_member_le_maxMoney _
     (sc.totalValue_le_of_mem_attempts hagree hpass ha) c
 
 /-! ### No error along a family with a sufficient member -/
@@ -283,7 +283,8 @@ theorem valueStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
   rw [LayoutContext.modeFeeUnder?_isSome_iff] at hsome
   unfold SearchLists.valueStep
   rw [hmem]
-  exact Candidate.searchStep_isOk_of_le (Family.sumPools_totals_member_le_maxMoney F hrange k) hsome
+  exact Candidate.searchStep_isOk_of_le (Family.sumClasses_totals_member_le_maxMoney F hrange k)
+    hsome
 
 /-- No step of a family with a sufficient member returns an error, by age. The statement is about
 one change mode `m`. A search for another change mode of the same family can still end with an
@@ -309,7 +310,8 @@ theorem ageStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
   rw [LayoutContext.modeFeeUnder?_isSome_iff] at hsome
   unfold SearchLists.ageStep
   rw [hmem]
-  exact Candidate.searchStep_isOk_of_le (Family.sumPools_totals_member_le_maxMoney F hrange k) hsome
+  exact Candidate.searchStep_isOk_of_le (Family.sumClasses_totals_member_le_maxMoney F hrange k)
+    hsome
 
 /-- The least count by value with errors of a family with a sufficient member. Under the hypotheses
 of `SearchContext.valueStep_isOk_of_mem_attempts`, the search with errors for `m` returns `.ok` of

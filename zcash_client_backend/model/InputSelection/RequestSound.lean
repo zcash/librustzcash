@@ -28,7 +28,7 @@ This module holds the theorems about a result of the function for a request
 * The candidates of the search within an attempt of the list are selections of the eligible notes
   of the attempt with its source value pools, and their input totals sum to at most `MAX_MONEY`
   when the lists pass the test of the range (`SearchContext.selection_of_mem_attemptCandidates`,
-  `SearchContext.sumPools_le_of_mem_attemptCandidates`).
+  `SearchContext.sumClasses_le_of_mem_attemptCandidates`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -269,13 +269,13 @@ theorem selection_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.param
 
 /-- For lists that agree with the view and pass the test of the range, and an attempt `a` of the
 list, the input totals of each candidate of the search within `a` sum to at most `MAX_MONEY`. -/
-theorem sumPools_le_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.params)
+theorem sumClasses_le_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {notes : Pool → List Note} (hmem : notes ∈ sc.attemptCandidates lists a) :
     sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
   obtain ⟨s, hs, _⟩ := selection_of_mem_attemptCandidates hagree ha hmem
   rw [← hs]
-  exact Selection.sumPools_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s
+  exact Selection.sumClasses_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s
 
 end SearchContext
 

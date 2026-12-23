@@ -94,10 +94,10 @@ input total of `c` is at most `MAX_MONEY`, the result holds the spend counts of 
 totals as amounts of type `Zatoshis`. Otherwise the input totals of `c` cannot be represented as
 amounts, and the result is `none`. -/
 def inputs? (c : Candidate) : Option BalanceInputs :=
-  if h : ∀ x, c.totals x ≤ MAX_MONEY then
+  if h : ∀ k, c.totals k ≤ MAX_MONEY then
     some
       { counts := c.counts
-        totals := fun x => ⟨c.totals x, h x⟩ }
+        totals := fun k => ⟨c.totals k, h k⟩ }
   else
     none
 
@@ -105,7 +105,7 @@ def inputs? (c : Candidate) : Option BalanceInputs :=
 theorem toCandidate_of_inputs?_eq_some {c : Candidate} {inputs : BalanceInputs}
     (h : c.inputs? = some inputs) : inputs.toCandidate = c := by
   unfold inputs? at h
-  by_cases hle : ∀ x, c.totals x ≤ MAX_MONEY
+  by_cases hle : ∀ k, c.totals k ≤ MAX_MONEY
   · rw [dite_eq_left hle, Option.some.injEq] at h
     rw [← h]
     rfl
@@ -113,21 +113,21 @@ theorem toCandidate_of_inputs?_eq_some {c : Candidate} {inputs : BalanceInputs}
     nomatch h
 
 /-- If each input total of `c` is at most `MAX_MONEY`, then `c.inputs?` returns inputs. -/
-theorem exists_inputs?_eq_some_of_le {c : Candidate} (h : ∀ x, c.totals x ≤ MAX_MONEY) :
+theorem exists_inputs?_eq_some_of_le {c : Candidate} (h : ∀ k, c.totals k ≤ MAX_MONEY) :
     ∃ inputs, c.inputs? = some inputs :=
   ⟨_, dite_eq_left h⟩
 
 /-- `c.inputs?` returns `none` exactly when some input total of `c` exceeds `MAX_MONEY`. -/
 theorem inputs?_eq_none_iff (c : Candidate) :
-    c.inputs? = none ↔ ∃ x, MAX_MONEY < c.totals x := by
+    c.inputs? = none ↔ ∃ k, MAX_MONEY < c.totals k := by
   unfold inputs?
-  by_cases hle : ∀ x, c.totals x ≤ MAX_MONEY
+  by_cases hle : ∀ k, c.totals k ≤ MAX_MONEY
   · rw [dite_eq_left hle]
     constructor
     · intro h
       nomatch h
-    · intro ⟨x, hx⟩
-      have := hle x
+    · intro ⟨k, hx⟩
+      have := hle k
       omega
   · rw [dite_eq_right hle]
     refine ⟨fun _ => ?_, fun _ => rfl⟩
@@ -204,7 +204,7 @@ theorem probe_eq_true_iff {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
         exact ⟨hadm, h⟩
   · intro hsuff
     obtain ⟨inputs, hin⟩ :=
-      exists_inputs?_eq_some_of_le (le_maxMoney_of_sumPools_le hsuff.admissible.inRange)
+      exists_inputs?_eq_some_of_le (le_maxMoney_of_sumClasses_le hsuff.admissible.inRange)
     have hcand := toCandidate_of_inputs?_eq_some hin
     have hadm : Admissible ctx inputs.toCandidate m := by
       rw [hcand]

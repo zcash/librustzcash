@@ -8,7 +8,7 @@ This module holds the theorems about an error of the function for a request
 
 * The input totals of a member of a family of an attempt of the list sum to at most `MAX_MONEY`,
   when the lists pass the test of the range
-  (`SearchContext.sumPools_memberNotes_le_of_mem_attempts`).
+  (`SearchContext.sumClasses_memberNotes_le_of_mem_attempts`).
 * An error: after the checks and the test of the range, the search over the attempts can end only
   with the error of the fee rule. The error comes from a call that the wallet made
   (`SearchContext.FeeErrorCall`): the evaluation of a candidate of the search within an attempt of
@@ -34,14 +34,14 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 /-- The input totals of a member of a family of an attempt of the list sum to at most `MAX_MONEY`,
 for lists that agree with the view and pass the test of the range, and a source value pool `x` of
 the attempt as the last value pool of the family. -/
-theorem sumPools_memberNotes_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
+theorem sumClasses_memberNotes_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {x : Pool} (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder) (k : Nat) :
     sumClasses (Candidate.ofNotes
       (lists.memberNotes sc.params a.sources a.locks n x o k)).totals ≤ MAX_MONEY := by
   cases o with
-  | byAge => exact sumPools_ageMember_le_of_mem_attempts hagree hpass ha hx k
-  | byValue => exact sumPools_valueMember_le_of_mem_attempts hagree hpass ha hx k
+  | byAge => exact sumClasses_ageMember_le_of_mem_attempts hagree hpass ha hx k
+  | byValue => exact sumClasses_valueMember_le_of_mem_attempts hagree hpass ha hx k
 
 /-- A call of the wallet that returns the error of the fee rule, in the search within the attempt
 `a`. The argument `sc` is the fixed context, `lists` is the note lists, and `a` is the attempt. The
@@ -116,7 +116,7 @@ theorem feeErrorCall_of_evaluation (hagree : lists.AgreesWith v sc.params)
     rw [hcalls]
     exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
   obtain ⟨he, _⟩ := Candidate.eq_feeUnavailable_of_balanceCall_eq_ends
-    (sumPools_le_of_mem_attemptCandidates hagree hpass ha hcand) hcall
+    (sumClasses_le_of_mem_attemptCandidates hagree hpass ha hcand) hcall
   rw [he] at hcall
   exact ⟨he, .evaluation hrun hcalled hm hlim hcall⟩
 
@@ -140,7 +140,7 @@ theorem feeErrorCall_of_familyLeastCounts (hagree : lists.AgreesWith v sc.params
   obtain ⟨_, _, _, hmodes, hmpre, _, _, k, _, hprobes, hkpre, hk⟩ :=
     exists_probe_of_familyLeastCounts_eq_error herr
   obtain ⟨he, _⟩ := Candidate.eq_feeUnavailable_of_balanceCall_eq_ends
-    (sumPools_memberNotes_le_of_mem_attempts hagree hpass ha (Attempt.source_of_lastPool? hlast)
+    (sumClasses_memberNotes_le_of_mem_attempts hagree hpass ha (Attempt.source_of_lastPool? hlast)
       n o k)
     ((Candidate.searchStep_eq_error_iff ..).mp hk)
   rw [he] at hk
@@ -261,7 +261,7 @@ theorem FeeErrorCall.exists_candidate (hagree : lists.AgreesWith v sc.params)
     have hcand := mem_of_mem_runEvaluated hmem
     obtain ⟨s, hs, _⟩ := selection_of_mem_attemptCandidates hagree ha hcand
     obtain ⟨_, _, hgt⟩ := (Candidate.balanceCall_eq_ends_feeUnavailable_iff ..).mp hcall
-    exact ⟨notes, m, ⟨s, hs⟩, hm, sumPools_le_of_mem_attemptCandidates hagree hpass ha hcand, hgt⟩
+    exact ⟨notes, m, ⟨s, hs⟩, hm, sumClasses_le_of_mem_attemptCandidates hagree hpass ha hcand, hgt⟩
   | @leastCountStep x n o m k _ _ mpre mpost _ _ hlast _ _ _ hmodes _ _ _ hstep =>
     have hx := Attempt.source_of_lastPool? hlast
     obtain ⟨s, hs⟩ := exists_selection_memberNotes hagree ha hx n o k
@@ -270,7 +270,7 @@ theorem FeeErrorCall.exists_candidate (hagree : lists.AgreesWith v sc.params)
     obtain ⟨_, _, hgt⟩ := (Candidate.balanceCall_eq_ends_feeUnavailable_iff ..).mp
       ((Candidate.searchStep_eq_error_iff ..).mp hstep)
     exact ⟨_, m, ⟨s, hs⟩, hlisted,
-      sumPools_memberNotes_le_of_mem_attempts hagree hpass ha hx n o k, hgt⟩
+      sumClasses_memberNotes_le_of_mem_attempts hagree hpass ha hx n o k, hgt⟩
 
 /-- An error of the function for a request.
 

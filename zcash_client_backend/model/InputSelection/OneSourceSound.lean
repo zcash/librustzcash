@@ -13,7 +13,7 @@ the search within such an attempt (`SearchContext.oneSourceSearch`).
   none elsewhere; it has the source value pools of the attempt, its spend counts and input totals
   agree, and its input totals sum to at most `MAX_MONEY` under the test of the range
   (`SearchContext.selection_of_mem_oneSourceCandidates`,
-  `SearchContext.sumPools_le_of_mem_oneSourceCandidates`).
+  `SearchContext.sumClasses_le_of_mem_oneSourceCandidates`).
 * The candidates of the sequence by value hold the most valuable notes, and those of the sequence by
   age the first notes of the order by age (`SearchContext.prefixIn_eligibleByValue_eq_mostValuable`,
   `SearchContext.prefixIn_eligibleByAge_eq_byAge`). The two sequences can hold candidates with the
@@ -122,14 +122,14 @@ theorem selection_of_mem_oneSourceCandidates {notes : Pool → List Note}
 /-- The input totals of each candidate of the list sum to at most `MAX_MONEY`, for lists that agree
 with the view and pass the test of the range, and an attempt of the list with the only source value
 pool `x`. -/
-theorem sumPools_le_of_mem_oneSourceCandidates {notes : Pool → List Note}
+theorem sumClasses_le_of_mem_oneSourceCandidates {notes : Pool → List Note}
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x)
     (hmem : notes ∈ sc.oneSourceCandidates lists a x) :
     sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
   obtain ⟨s, hs, _⟩ := selection_of_mem_oneSourceCandidates hagree ha hsrc hmem
   rw [← hs]
-  exact Selection.sumPools_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s
+  exact Selection.sumClasses_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s
 
 /-- For lists that agree with the view and an attempt of the list, the list by value of a
 source value pool `x` has the lesser of the cap of `x` and the number of eligible notes of the
