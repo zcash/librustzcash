@@ -31,7 +31,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling ironwoodPayment rejectSettings
     allPools onlyPool ironwoodOne orchardOne saplingOne ironwoodSplit oneNote twoNotes nu8Context
-    orchardChangeContext)
+    orchardChangeContext countsOf)
 
 /-! ## Values used by several examples -/
 
@@ -317,9 +317,7 @@ and a note of 50,000 in Ironwood, so Orchard is a source value pool with the inp
 total 50,000 of Ironwood is not less than 50,000, so the forms do not hold. -/
 example :
     let c : Candidate :=
-      { counts := InputClass.ofPools (fun
-          | .sapling => 0
-          | _ => 1) 0
+      { counts := countsOf 0 1 1
         totals := InputClass.ofPools (fun
           | .ironwood => 50_000
           | _ => 0) 0 }

@@ -53,7 +53,7 @@ open InputSelection.SearchContext (lowerBoundModeFor_of_mem_of_single)
 open InputSelection.Examples.Fixtures
   (defaultLimits saplingOne ironwoodOne orchardOne note zat evalSearch ironwoodAttempt listWith
     nu8Layout partialEstimate partialContext_validEstimate stylesFromNU6_3 ironwoodPayment
-    rejectSettings)
+    rejectSettings ironwoodCounts)
 
 /-! ## The fixed context, the attempts and the note lists -/
 
@@ -498,9 +498,9 @@ example :
       { oneSearch with layout := bumpyLayout }.PassesLimitTest paymentIronwood
         (Candidate.ofNotes (Note.prefixIn threeNotes .ironwood 3)) ironwoodOne ∧
       bumpyLayout.sizeEstimate (bumpyLayout.layout (oneSearch.attemptContext paymentIronwood)
-          ironwoodOne (InputClass.ofPools (Pool.update (fun _ => 0) .ironwood 3) 0)) <
+          ironwoodOne (ironwoodCounts 3)) <
         bumpyLayout.sizeEstimate (bumpyLayout.layout (oneSearch.attemptContext paymentIronwood)
-          ironwoodOne (InputClass.ofPools (Pool.update (fun _ => 0) .ironwood 2) 0)) := by
+          ironwoodOne (ironwoodCounts 2)) := by
   decide
 
 /-! ## An empty selection -/

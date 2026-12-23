@@ -22,7 +22,7 @@ namespace InputSelection.Examples.BalanceCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zat oneNoteInputs)
+  (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zat oneNoteInputs countsOf)
 
 /-! ## Values used by several examples -/
 
@@ -40,7 +40,7 @@ def twoNotes (x : Pool) (v : Zatoshis) (y : Pool) (w : Zatoshis) : BalanceInputs
 /-- The inputs of a candidate with one note worth `s` in Sapling, one note worth `o` in
 Orchard and one note worth `i` in Ironwood. -/
 def threeNotes (s o i : Zatoshis) : BalanceInputs :=
-  { counts := InputClass.ofPools (fun _ => 1) 0
+  { counts := countsOf 1 1 1
     totals := InputClass.ofPools (fun
       | .sapling => s
       | .orchard => o

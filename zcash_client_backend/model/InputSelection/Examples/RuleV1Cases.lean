@@ -19,7 +19,7 @@ In every example, the fee under the fee rule is `fee = 10_000`, and the cap
 namespace InputSelection.Examples.RuleV1Cases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (fromNU6_3)
+open InputSelection.Examples.Fixtures (fromNU6_3 countsOf)
 
 /-- The dust output policy with the dust action `action` and the policy dust threshold
 `threshold`. -/
@@ -345,11 +345,6 @@ def ironwoodPayment : Payouts :=
     ephemeralOutput := none
     zip233Amount := 0 }
 
-/-- Spend counts: one note of Orchard. -/
-def oneOrchardNote : SpendCounts := InputClass.ofPools (fun
-  | .orchard => 1
-  | _ => 0) 0
-
 /-- Input totals: 60,000 in Orchard. -/
 def orchardTotals : InputTotals := InputClass.ofPools (fun
   | .orchard => 60_000
@@ -363,20 +358,20 @@ Rule V2 holds for the surplus 10,000. Under `addDustToFee` with the policy dust 
 V2 holds for the change 0. -/
 example :
     sumClasses orchardTotals = ironwoodPayment.total + 10_000 + 10_000 ∧
-      RuleV2 fromNU6_3 oneOrchardNote orchardTotals ironwoodPayment
+      RuleV2 fromNU6_3 (countsOf 0 1 0) orchardTotals ironwoodPayment
         (some (ChangeOutputs.one.toShieldedChange .orchard)) 10_000 ∧
       ruleV1 (settingsWith .addDustToFee 15_000 .equalParts) .one 10_000 10_000 =
         some { changeValues := [0], feePaid := 20_000 } ∧
-      RuleV2 fromNU6_3 oneOrchardNote orchardTotals ironwoodPayment
+      RuleV2 fromNU6_3 (countsOf 0 1 0) orchardTotals ironwoodPayment
         (some (ChangeOutputs.one.toShieldedChange .orchard)) 0 := by
   decide
 
 /-- The same transaction. Rule V2 for the change 0 follows by `ruleV1_preserves_ruleV2`
 from rule V2 for the surplus 10,000 and from the result of rule V1. -/
 example :
-    RuleV2 fromNU6_3 oneOrchardNote orchardTotals ironwoodPayment
+    RuleV2 fromNU6_3 (countsOf 0 1 0) orchardTotals ironwoodPayment
       (some (ChangeOutputs.one.toShieldedChange .orchard)) 0 := by
-  have hv2 : RuleV2 fromNU6_3 oneOrchardNote orchardTotals ironwoodPayment
+  have hv2 : RuleV2 fromNU6_3 (countsOf 0 1 0) orchardTotals ironwoodPayment
       (some (ChangeOutputs.one.toShieldedChange .orchard)) 10_000 := by
     decide
   have hres : ruleV1 (settingsWith .addDustToFee 15_000 .equalParts) .one 10_000 10_000 =
