@@ -6,9 +6,13 @@ use orchard::{
     keys::{FullViewingKey, Scope, SpendingKey},
     note::NoteVersion,
 };
+use proptest::prelude::*;
 use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
-use sapling::zip32::ExtendedSpendingKey;
+use sapling::{
+    builder::{BundleType, Padding},
+    zip32::{ExtendedSpendingKey, testing::arb_extended_spending_key},
+};
 use transparent::address::TransparentAddress;
 use zcash_protocol::{
     consensus::{
@@ -23,7 +27,10 @@ use super::{
     BuildConfig, Builder, BundlePadding, DeferredPcztBuilder, Error, PcztParts,
     tests::{nu6_3_test_network, nu8_test_network, orchard_note_with_version},
 };
-use crate::transaction::{TxVersion, V7ConsensusError, fees::fixed};
+use crate::transaction::{
+    TxVersion, V7ConsensusError,
+    fees::{FeeRule, fixed, transparent::InputSize, zip317},
+};
 
 #[cfg(feature = "transparent-inputs")]
 use {
@@ -33,6 +40,13 @@ use {
 
 /// A shielded note's value, transferred in full under the zero-fee fixture.
 const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+/// The largest number of Sapling spends or outputs that the tests pad a bundle to.
+const MAX_SAPLING_PADDING: usize = 16;
+
+/// The actions of an Ironwood bundle with one spend and one output, under
+/// [`BundlePadding::DEFAULT`].
+const IRONWOOD_ACTIONS: usize = 2;
 
 fn fee_rule() -> fixed::FeeRule {
     fixed::FeeRule::non_standard(Zatoshis::ZERO)
@@ -220,6 +234,173 @@ fn deferred_sapling_spend_requires_v7() {
         Err(Error::SaplingWitnessDeferralUnsupported(TxVersion::V6))
     ));
     assert_eq!(builder.tx_version, TxVersion::V7);
+}
+
+/// Returns the ZIP 317 fee of a transaction with only these Sapling spends and outputs and
+/// Ironwood actions.
+fn sapling_and_ironwood_fee(spends: usize, outputs: usize, ironwood_actions: usize) -> Zatoshis {
+    let (params, height) = network();
+    let transparent_input_sizes: [InputSize; 0] = [];
+    let transparent_output_sizes: [usize; 0] = [];
+    let orchard_actions = 0;
+    zip317::FeeRule::standard()
+        .fee_required(
+            &params,
+            height,
+            transparent_input_sizes,
+            transparent_output_sizes,
+            spends,
+            outputs,
+            orchard_actions,
+            ironwood_actions,
+        )
+        .unwrap()
+}
+
+/// Returns a V7 builder that moves one Ironwood note.
+fn deferred_ironwood_transfer() -> DeferredPcztBuilder<LocalNetwork> {
+    let (fvk, note, _) = orchard_note_with_version(NoteVersion::V3, NOTE_VALUE);
+    let recipient = fvk.address_at(0u32, Scope::External);
+    let memo = MemoBytes::empty();
+    let mut builder = deferred(TxVersion::V7);
+    builder.add_ironwood_spend::<Infallible>(fvk, note).unwrap();
+    builder
+        .add_ironwood_output::<Infallible>(None, recipient, NOTE_VALUE, memo)
+        .unwrap();
+    builder
+}
+
+proptest! {
+    /// The Sapling bundle has the shape that the padding asks for, and the fee counts it.
+    #[test]
+    fn deferred_sapling_padding_sets_the_shape_and_the_fee(
+        min_spends in 0..=MAX_SAPLING_PADDING,
+        min_outputs in 0..=MAX_SAPLING_PADDING,
+        extsk in arb_extended_spending_key(),
+        rseed in any::<[u8; 32]>(),
+        position in any::<u32>().prop_map(|p| Position::from(u64::from(p))),
+    ) {
+        let fvk = extsk.to_diversifiable_full_viewing_key().fvk().clone();
+        let (_, recipient) = extsk.default_address();
+        let value = sapling::value::NoteValue::from_raw(NOTE_VALUE.into_u64());
+        let note =
+            sapling::Note::from_parts(recipient, value, sapling::Rseed::AfterZip212(rseed));
+        let padding = Padding::new(min_spends, min_outputs);
+        let memo = MemoBytes::empty();
+        let zip317_rule = zip317::FeeRule::standard();
+        let zero_fee_rule = fee_rule();
+        let mut builder = deferred(TxVersion::V7).with_sapling_padding(padding);
+        builder
+            .add_sapling_spend::<Infallible>(fvk, note, position)
+            .unwrap();
+        builder
+            .add_sapling_output::<Infallible>(None, recipient, NOTE_VALUE, memo)
+            .unwrap();
+        let default_outputs = BundleType::DEFAULT.num_outputs(1, 1).unwrap();
+        let exp_spends = min_spends.max(1);
+        let exp_outputs = min_outputs.max(default_outputs);
+        let ironwood_actions = 0;
+        let exp_fee = sapling_and_ironwood_fee(exp_spends, exp_outputs, ironwood_actions);
+
+        let fee = builder.get_fee(&zip317_rule).unwrap();
+        let parts = builder
+            .build_for_pczt(UnwrapErr(SysRng), &zero_fee_rule)
+            .unwrap()
+            .pczt_parts;
+        let bundle = parts.sapling.expect("the transaction has a Sapling bundle");
+
+        prop_assert_eq!(fee, exp_fee);
+        prop_assert_eq!(bundle.spends().len(), exp_spends);
+        prop_assert_eq!(bundle.outputs().len(), exp_outputs);
+    }
+
+    /// Padding adds dummy spends to a Sapling bundle that has only outputs, and the fee counts
+    /// them.
+    #[test]
+    fn deferred_sapling_padding_adds_spends_to_an_output_only_bundle(
+        exp_spends in 0..=MAX_SAPLING_PADDING,
+        min_outputs in 0..=MAX_SAPLING_PADDING,
+        extsk in arb_extended_spending_key(),
+    ) {
+        let (_, recipient) = extsk.default_address();
+        let padding = Padding::new(exp_spends, min_outputs);
+        let memo = MemoBytes::empty();
+        let zip317_rule = zip317::FeeRule::standard();
+        let zero_fee_rule = fee_rule();
+        let mut builder = deferred_ironwood_transfer().with_sapling_padding(padding);
+        // From NU8, no value may enter Sapling.
+        builder
+            .add_sapling_output::<Infallible>(None, recipient, Zatoshis::ZERO, memo)
+            .unwrap();
+        let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
+        let exp_outputs = min_outputs.max(default_outputs);
+        let exp_fee = sapling_and_ironwood_fee(exp_spends, exp_outputs, IRONWOOD_ACTIONS);
+
+        let fee = builder.get_fee(&zip317_rule).unwrap();
+        let parts = builder
+            .build_for_pczt(UnwrapErr(SysRng), &zero_fee_rule)
+            .unwrap()
+            .pczt_parts;
+        let bundle = parts.sapling.expect("the transaction has a Sapling bundle");
+
+        prop_assert_eq!(fee, exp_fee);
+        prop_assert_eq!(bundle.spends().len(), exp_spends);
+        prop_assert_eq!(bundle.outputs().len(), exp_outputs);
+    }
+
+    /// Padding alone does not put a Sapling bundle in a transaction that moves only Ironwood
+    /// notes, and does not change its fee.
+    #[test]
+    fn deferred_sapling_padding_does_not_create_a_bundle(
+        min_spends in 0..=MAX_SAPLING_PADDING,
+        min_outputs in 0..=MAX_SAPLING_PADDING,
+    ) {
+        let padding = Padding::new(min_spends, min_outputs);
+        let zip317_rule = zip317::FeeRule::standard();
+        let zero_fee_rule = fee_rule();
+        let builder = deferred_ironwood_transfer();
+        let exp_fee = builder.get_fee(&zip317_rule).unwrap();
+
+        let padded = builder.with_sapling_padding(padding);
+        let fee = padded.get_fee(&zip317_rule).unwrap();
+        let parts = padded
+            .build_for_pczt(UnwrapErr(SysRng), &zero_fee_rule)
+            .unwrap()
+            .pczt_parts;
+
+        prop_assert_eq!(fee, exp_fee);
+        prop_assert!(parts.sapling.is_none());
+        prop_assert!(parts.ironwood.is_some());
+    }
+
+    /// A second padding replaces the first one, even where the first one asks for more.
+    #[test]
+    fn deferred_sapling_padding_is_replaced_by_a_later_call(
+        first_spends in 0..=MAX_SAPLING_PADDING,
+        first_outputs in 0..=MAX_SAPLING_PADDING,
+        exp_spends in 0..=MAX_SAPLING_PADDING,
+        min_outputs in 0..=MAX_SAPLING_PADDING,
+        extsk in arb_extended_spending_key(),
+    ) {
+        let (_, recipient) = extsk.default_address();
+        let first = Padding::new(first_spends, first_outputs);
+        let second = Padding::new(exp_spends, min_outputs);
+        let memo = MemoBytes::empty();
+        let zip317_rule = zip317::FeeRule::standard();
+        let mut builder = deferred_ironwood_transfer()
+            .with_sapling_padding(first)
+            .with_sapling_padding(second);
+        builder
+            .add_sapling_output::<Infallible>(None, recipient, Zatoshis::ZERO, memo)
+            .unwrap();
+        let default_outputs = BundleType::DEFAULT.num_outputs(0, 1).unwrap();
+        let exp_outputs = min_outputs.max(default_outputs);
+        let exp_fee = sapling_and_ironwood_fee(exp_spends, exp_outputs, IRONWOOD_ACTIONS);
+
+        let fee = builder.get_fee(&zip317_rule).unwrap();
+
+        prop_assert_eq!(fee, exp_fee);
+    }
 }
 
 #[test]
