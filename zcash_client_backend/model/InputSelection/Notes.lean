@@ -296,16 +296,12 @@ theorem Candidate.addsNote_ofNotes_update_take_succ (notes : Pool → List Note)
 counts and the input totals of `Candidate.ofNotes notes` agree. -/
 theorem Candidate.countsAgree_ofNotes {notes : Pool → List Note}
     (hpos : ∀ x, ∀ note ∈ notes x, 0 < note.value) : (Candidate.ofNotes notes).CountsAgree := by
-  intro k
-  cases hk : k.pool? with
-  | none =>
-    show InputClass.ofPools (NoteCounts.ofNotes notes) 0 k = 0 ↔
+  refine InputClass.of_notes_of_pool?_eq_none (fun x => ?_) (fun k hk => ?_)
+  · rw [Candidate.ofNotes_counts, Candidate.ofNotes_totals, List.length_eq_zero_iff, Note.valueSum,
+      ListSum.sum_map_eq_zero_iff (hpos x)]
+  · show InputClass.ofPools (NoteCounts.ofNotes notes) 0 k = 0 ↔
       InputClass.ofPools (fun x => Note.valueSum (notes x)) 0 k = 0
     rw [InputClass.ofPools_of_pool?_eq_none _ 0 hk, InputClass.ofPools_of_pool?_eq_none _ 0 hk]
-  | some x =>
-    rw [InputClass.eq_notes_of_pool?_eq_some hk, Candidate.ofNotes_counts,
-      Candidate.ofNotes_totals, List.length_eq_zero_iff, Note.valueSum,
-      ListSum.sum_map_eq_zero_iff (hpos x)]
 
 /-! ## Selections -/
 

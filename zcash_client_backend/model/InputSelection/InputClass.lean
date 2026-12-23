@@ -54,6 +54,18 @@ theorem eq_notes_of_pool?_eq_some {k : InputClass} {x : Pool} (h : k.pool? = som
     cases h
     rfl
 
+/-- A predicate on the input classes holds for every input class when it holds for the notes of
+every value pool and for every input class without a value pool. The argument `k` is the input
+class. If `P (notes x)` holds for every value pool `x`, and `P j` holds for every input class `j`
+with `j.pool? = none`, then `P k` holds. -/
+theorem of_notes_of_pool?_eq_none {P : InputClass → Prop} (hnotes : ∀ x, P (notes x))
+    (hnone : ∀ j, j.pool? = none → P j) (k : InputClass) : P k := by
+  cases hp : k.pool? with
+  | none => exact hnone k hp
+  | some x =>
+    rw [eq_notes_of_pool?_eq_some hp]
+    exact hnotes x
+
 /-- The notes of two different value pools are different input classes: if `y ≠ x`, then
 `notes y ≠ notes x`. -/
 theorem notes_ne_notes {x y : Pool} (h : y ≠ x) : notes y ≠ notes x :=
@@ -118,25 +130,19 @@ functions on the input classes from them agree at every input class other than t
 if `f y = g y` for every `y ≠ x`, and `k ≠ notes x`, then
 `ofPools f other k = ofPools g other k`. -/
 theorem ofPools_eq_of_ne {α : Type} {f g : Pool → α} {x : Pool} (h : ∀ y, y ≠ x → f y = g y)
-    (other : α) {k : InputClass} (hk : k ≠ notes x) : ofPools f other k = ofPools g other k := by
-  cases hp : k.pool? with
-  | none => rw [ofPools_of_pool?_eq_none f other hp, ofPools_of_pool?_eq_none g other hp]
-  | some y =>
-    rw [eq_notes_of_pool?_eq_some hp] at hk ⊢
-    exact h y fun hyx => hk (congrArg notes hyx)
+    (other : α) {k : InputClass} (hk : k ≠ notes x) : ofPools f other k = ofPools g other k :=
+  of_notes_of_pool?_eq_none (P := fun j => j ≠ notes x → ofPools f other j = ofPools g other j)
+    (fun y hy => h y fun hyx => hy (congrArg notes hyx))
+    (fun _ hp _ => by rw [ofPools_of_pool?_eq_none f other hp, ofPools_of_pool?_eq_none g other hp])
+    k hk
 
 /-- Let `f x ≤ g (notes x)` at every value pool `x`. Then `InputClass.ofPools f 0` is at most `g`
 at every input class. -/
 theorem ofPools_le {f : Pool → Nat} {g : InputClass → Nat}
-    (h : ∀ x, f x ≤ g (notes x)) : ∀ k, ofPools f 0 k ≤ g k := by
-  intro k
-  cases hk : k.pool? with
-  | none =>
-    rw [ofPools_of_pool?_eq_none f 0 hk]
+    (h : ∀ x, f x ≤ g (notes x)) : ∀ k, ofPools f 0 k ≤ g k :=
+  of_notes_of_pool?_eq_none (P := fun j => ofPools f 0 j ≤ g j) h fun _ hp => by
+    rw [ofPools_of_pool?_eq_none f 0 hp]
     exact Nat.zero_le _
-  | some x =>
-    rw [eq_notes_of_pool?_eq_some hk]
-    exact h x
 
 /-- Let `f x ≤ g x` at every value pool `x`. Then `InputClass.ofPools f 0` is at most
 `InputClass.ofPools g 0` at every input class. -/
