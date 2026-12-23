@@ -4705,6 +4705,39 @@ pub trait WalletWrite:
         range: Range<BlockHeight>,
     ) -> Result<(), <Self as WalletRead>::Error>;
 
+    /// Raises the unscanned blocks of the given note commitment tree shards of `pool` to
+    /// [`ScanPriority::PriorityRecovery`], so that they are scanned before the rest of the
+    /// wallet's history.
+    ///
+    /// Use this when the caller expects notes in those shards, as for a gift card or a paper
+    /// wallet. `shards` holds shard indices of the `pool` note commitment tree. The wallet
+    /// takes the block range of each shard from the subtree roots that the caller stored
+    /// earlier, for example with [`WalletCommitmentTrees::put_sapling_subtree_roots`]: a shard
+    /// starts in the block that completes the previous shard and ends in the block that
+    /// completes it. The first shard that is not yet complete ends at the chain tip. The
+    /// blocks below the wallet birthday are left out.
+    ///
+    /// [`WalletRead::suggest_scan_ranges`] offers the raised blocks ahead of
+    /// [`ScanPriority::FoundNote`], [`ScanPriority::OpenAdjacent`] and
+    /// [`ScanPriority::Historic`] work, and after [`ScanPriority::ChainTip`],
+    /// [`ScanPriority::Anchor`] and [`ScanPriority::Verify`] work. Queue entries that record
+    /// blocks as [`ScanPriority::Scanned`], or that have a higher priority than
+    /// [`ScanPriority::PriorityRecovery`], are left as they are.
+    ///
+    /// The order of `shards` has no effect. Shards that are adjacent in the tree become one
+    /// queue entry, which a caller scans in order of increasing height, so the notes of an
+    /// earlier shard become spendable before those of a later shard. Shards that are not
+    /// adjacent stay separate entries of equal priority, and
+    /// [`WalletRead::suggest_scan_ranges`] offers the entry with the greater heights first.
+    ///
+    /// Returns an error, and leaves the queue unchanged, when the wallet does not know the
+    /// block range of one of the shards. An empty `shards` queues nothing and is not an error.
+    fn queue_recovery(
+        &mut self,
+        pool: ShieldedPool,
+        shards: &[u64],
+    ) -> Result<(), <Self as WalletRead>::Error>;
+
     /// Updates the state of the wallet database by persisting the provided block information,
     /// along with the note commitments that were detected when scanning the block for transactions
     /// pertaining to this wallet.
