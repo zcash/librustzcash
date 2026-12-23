@@ -1349,10 +1349,12 @@ CREATE TABLE ironwood_tree_retained_checkpoints (
 /// Code that asks whether such a block is scanned can therefore check that no range above
 /// `Scanned` priority covers it. Below the wallet birthday the queue can differ:
 /// [`WalletWrite::prune_scan_queue_below`] can relabel ranges there as `Ignored` or remove
-/// them, and blocks below the wallet birthday never need a scan.
+/// them, [`WalletWrite::delete_account`] can relabel them, a `Scanned` range can end below the
+/// birthday, and blocks below the wallet birthday never need a scan.
 ///
 /// [`ScanPriority`]: zcash_client_backend::data_api::scanning::ScanPriority
 /// [`WalletWrite::prune_scan_queue_below`]: zcash_client_backend::data_api::WalletWrite::prune_scan_queue_below
+/// [`WalletWrite::delete_account`]: zcash_client_backend::data_api::WalletWrite::delete_account
 pub(super) const TABLE_SCAN_QUEUE: &str = "
 CREATE TABLE scan_queue (
     block_range_start INTEGER NOT NULL,

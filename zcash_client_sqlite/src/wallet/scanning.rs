@@ -421,18 +421,29 @@ pub(crate) fn queue_rescan(
 /// it: the spanning tree's dominance rule exists to stop a merge from *lowering* the
 /// priority of a queued range, which is precisely what pruning must do.
 ///
-/// With `Some(priority)`, entries at or above that priority are retained whole (even where
-/// they straddle `height`), as are the `Scanned`/`Ignored` bookkeeping entries — those
-/// record which regions the store has already covered or deliberately skips. With `None`,
-/// nothing below `height` is retained, irrespective of priority.
+/// With `Some(priority)`, the following entries are retained whole, even where they straddle
+/// `height`:
+///
+/// - entries at or above that priority;
+/// - `Ignored` entries, which record the regions that the store deliberately skips;
+/// - `Scanned` entries that end at or above `height`.
+///
+/// Any other `Scanned` entry covers only blocks below the wallet birthday, and is relabelled as
+/// [`ScanPriority::Ignored`].
+///
+/// With `None`, nothing below `height` is retained, irrespective of priority.
 ///
 /// Pruned coverage is only ever *relabelled*, never removed, wherever a retained entry
 /// still sits below it: such regions are rewritten as [`ScanPriority::Ignored`] and
 /// coalesced with their neighbours. Deleting them instead would leave a hole that
 /// [`replace_queue_entries`] refills as [`ScanPriority::Historic`] the next time a
-/// spanning-tree merge covers it, resurrecting the very work being pruned. Only coverage
-/// beneath the lowest retained entry is deleted outright, since raising the queue's floor
-/// cannot open an interior gap.
+/// spanning-tree merge covers it, resurrecting the very work being pruned.
+///
+/// With `Some(_)`, the same holds above a relabelled `Scanned` entry. The end of the queue is
+/// the store's only record of the chain tip, and the wallet can be rewound to any block that it
+/// has scanned, so the queue must keep covering those blocks. Only coverage beneath the lowest
+/// entry that must remain covered is deleted outright, since raising the queue's floor cannot
+/// open an interior gap.
 ///
 /// `height` must not exceed the wallet birthday. Every `Ignored` range and every removed range
 /// then lies below the wallet birthday, so the queue keeps covering every block from the
@@ -455,9 +466,18 @@ pub(crate) fn prune_scan_queue_below(
         });
     }
 
-    let is_retained = |priority: ScanPriority| {
-        retain_with_priority
-            .is_some_and(|retain| priority <= ScanPriority::Scanned || priority >= retain)
+    let is_retained = |entry: &ScanRange| {
+        let priority = entry.priority();
+        let range_end = entry.block_range().end;
+        retain_with_priority.is_some_and(|retain| {
+            priority >= retain
+                || priority == ScanPriority::Ignored
+                || (priority == ScanPriority::Scanned && range_end >= height)
+        })
+    };
+    let must_remain_covered = |entry: &ScanRange| {
+        let is_scanned = entry.priority() == ScanPriority::Scanned;
+        is_retained(entry) || (retain_with_priority.is_some() && is_scanned)
     };
 
     // Every entry this operation can touch starts below `height`; the queue's non-overlap
@@ -478,17 +498,17 @@ pub(crate) fn prune_scan_queue_below(
         .collect::<Result<Vec<_>, _>>()?
     };
 
-    // The lowest retained entry is the floor of the region that must remain covered.
+    // The lowest entry that must remain covered is the floor of the region that does.
     let fill_from = existing
         .iter()
-        .find(|entry| is_retained(entry.priority()))
+        .find(|entry| must_remain_covered(entry))
         .map(|entry| entry.block_range().start);
 
     let replacement = existing
         .iter()
         .flat_map(|entry| {
             let range = entry.block_range();
-            if is_retained(entry.priority()) {
+            if is_retained(entry) {
                 vec![entry.clone()]
             } else {
                 // Only the part below `height` is pruned; any remainder keeps its priority.
@@ -2913,7 +2933,7 @@ pub(crate) mod tests {
             [
                 scan_range(419_200..450_000, ScanPriority::Ignored), // bookkeeping: kept
                 scan_range(450_000..460_000, ScanPriority::FoundNote), // retained priority: kept
-                scan_range(460_000..500_000, ScanPriority::Scanned), // bookkeeping: kept
+                scan_range(460_000..500_000, ScanPriority::Scanned), // ends below height: pruned
                 scan_range(500_000..700_000, ScanPriority::Historic), // straddler: split
                 scan_range(700_000..710_000, ScanPriority::ChainTip), // above height: untouched
             ]
@@ -2926,19 +2946,19 @@ pub(crate) mod tests {
             .prune_scan_queue_below(floor, Some(ScanPriority::OpenAdjacent))
             .unwrap();
         assert_eq!(
-            changed, 1,
-            "only the straddling `Historic` entry is altered"
+            changed, 2,
+            "the `Scanned` entry below the floor and the straddling `Historic` entry are altered"
         );
 
-        // The `Historic` entry's coverage below the floor is demoted rather than deleted:
-        // the `FoundNote` witness range still sits below it, so deleting would leave a gap.
+        // The `Scanned` entry and the `Historic` entry's coverage below the floor are demoted
+        // rather than deleted, and coalesce: the `FoundNote` witness range still sits below
+        // them, so deleting would leave a gap.
         assert_eq!(
             queue_contents(&st),
             vec![
                 (419_200, 450_000, priority_code(&ScanPriority::Ignored)),
                 (450_000, 460_000, priority_code(&ScanPriority::FoundNote)),
-                (460_000, 500_000, priority_code(&ScanPriority::Scanned)),
-                (500_000, 663_150, priority_code(&ScanPriority::Ignored)),
+                (460_000, 663_150, priority_code(&ScanPriority::Ignored)),
                 (663_150, 700_000, priority_code(&ScanPriority::Historic)),
                 (700_000, 710_000, priority_code(&ScanPriority::ChainTip)),
             ]
@@ -3054,8 +3074,8 @@ pub(crate) mod tests {
             .build();
         let entries = [
             scan_range(419_200..450_000, ScanPriority::Ignored),
-            scan_range(450_000..460_000, ScanPriority::Scanned),
-            scan_range(460_000..700_000, ScanPriority::FoundNote),
+            scan_range(450_000..460_000, ScanPriority::FoundNote),
+            scan_range(460_000..700_000, ScanPriority::Scanned),
         ];
         insert_queue_entries(st.wallet().conn(), entries.iter()).unwrap();
         let before = queue_contents(&st);
@@ -3070,6 +3090,94 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(queue_contents(&st), before);
+    }
+
+    /// A `Scanned` entry below the retained priorities is relabelled as `Ignored` if it ends below
+    /// `height`. The queue still ends at the chain tip, even where the entry that holds the chain
+    /// tip is itself pruned. Where no priority is retained, the `Scanned` entry is deleted.
+    #[test]
+    fn prune_scan_queue_below_scanned_entries() {
+        let height = 663_150;
+        let ends_below_height = vec![
+            scan_range(419_200..450_000, ScanPriority::Ignored),
+            scan_range(450_000..460_000, ScanPriority::Scanned),
+            scan_range(460_000..700_000, ScanPriority::FoundNote),
+        ];
+        let ends_at_height = vec![
+            scan_range(450_000..height, ScanPriority::Scanned),
+            scan_range(height..700_000, ScanPriority::Historic),
+        ];
+        let straddles_height = vec![
+            scan_range(450_000..680_000, ScanPriority::Scanned),
+            scan_range(680_000..700_000, ScanPriority::Historic),
+        ];
+        let scanned_chain_tip = vec![
+            scan_range(450_000..455_000, ScanPriority::Historic),
+            scan_range(455_000..460_000, ScanPriority::Scanned),
+        ];
+        let historic_chain_tip = vec![
+            scan_range(450_000..455_000, ScanPriority::Scanned),
+            scan_range(455_000..460_000, ScanPriority::Historic),
+        ];
+        let pruned = vec![
+            scan_range(419_200..460_000, ScanPriority::Ignored),
+            scan_range(460_000..700_000, ScanPriority::FoundNote),
+        ];
+        let ignored_from_scanned_chain_tip =
+            vec![scan_range(455_000..460_000, ScanPriority::Ignored)];
+        let ignored_to_historic_chain_tip =
+            vec![scan_range(450_000..460_000, ScanPriority::Ignored)];
+
+        let only_above_height = vec![scan_range(height..700_000, ScanPriority::FoundNote)];
+
+        // Each case is the initial queue, the lowest retained priority, and the expected queue.
+        let cases = [
+            (&ends_below_height, Some(OpenAdjacent), &pruned),
+            (&ends_below_height, Some(Historic), &pruned),
+            (&ends_below_height, Some(Scanned), &ends_below_height),
+            (&ends_below_height, Some(Ignored), &ends_below_height),
+            (&ends_below_height, None, &only_above_height),
+            (&ends_at_height, Some(OpenAdjacent), &ends_at_height),
+            (&straddles_height, Some(OpenAdjacent), &straddles_height),
+            (
+                &scanned_chain_tip,
+                Some(OpenAdjacent),
+                &ignored_from_scanned_chain_tip,
+            ),
+            (
+                &historic_chain_tip,
+                Some(OpenAdjacent),
+                &ignored_to_historic_chain_tip,
+            ),
+        ];
+
+        for (entries, retain, exp_entries) in cases {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .build();
+            insert_queue_entries(st.wallet().conn(), entries.iter()).unwrap();
+            let exp_chain_tip = entries.last().map(|entry| entry.block_range().end - 1);
+            assert_eq!(st.wallet().chain_height().unwrap(), exp_chain_tip);
+
+            st.wallet_mut()
+                .prune_scan_queue_below(BlockHeight::from_u32(height), retain)
+                .unwrap();
+
+            let exp_contents = exp_entries
+                .iter()
+                .map(|entry| {
+                    let range = entry.block_range();
+                    let priority = priority_code(&entry.priority());
+                    (u32::from(range.start), u32::from(range.end), priority)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                queue_contents(&st),
+                exp_contents,
+                "retaining {retain:?} and above in {entries:?}",
+            );
+            assert_eq!(st.wallet().chain_height().unwrap(), exp_chain_tip);
+        }
     }
 
     /// `block_range_end` is exclusive: an entry ending exactly at `height` covers only
@@ -4105,5 +4213,149 @@ pub(crate) mod tests {
         assert_eq!(summary.chain_tip_height(), exp_height);
         assert_eq!(summary.fully_scanned_height(), exp_height);
         assert!(summary.is_synced());
+    }
+
+    /// Deleting the account with the earliest birthday relabels the `Scanned` range that it leaves
+    /// below the new birthday as `Ignored`, and changes no other entry.
+    #[test]
+    fn delete_account_prunes_scanned_range_below_new_birthday() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let sapling_activation = st.sapling_activation_height();
+        let scanned_end = sapling_activation + PARTIAL_SCAN;
+        let scanned_start = u32::from(sapling_activation);
+        let scanned_end = u32::from(scanned_end);
+        let mut exp_queue = scan_queue(st.wallet().conn());
+        assert_eq!(
+            exp_queue.first(),
+            Some(&(scanned_start, scanned_end, priority_code(&Scanned)))
+        );
+        exp_queue[0] = (scanned_start, scanned_end, priority_code(&Ignored));
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+
+        assert_eq!(st.wallet().get_wallet_birthday().unwrap(), Some(birthday));
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+    }
+
+    /// Deleting an account that does not have the earliest birthday leaves the wallet birthday,
+    /// and with it the scan queue, unchanged.
+    #[test]
+    fn delete_account_keeps_scan_queue_when_wallet_birthday_is_unchanged() {
+        let (mut st, first_account, _) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let second_account = st
+            .wallet()
+            .get_account_ids()
+            .unwrap()
+            .into_iter()
+            .find(|account| *account != first_account)
+            .unwrap();
+        let exp_queue = scan_queue(st.wallet().conn());
+
+        st.wallet_mut().delete_account(second_account).unwrap();
+
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+    }
+
+    /// A reorg can leave the chain tip below the birthday of an account that was created at the
+    /// previous chain tip. The `Scanned` range that ends at the chain tip then ends below the
+    /// birthday that remains once the older account is deleted, and is the wallet's only record of
+    /// the chain tip.
+    #[test]
+    fn delete_account_keeps_chain_tip_below_new_birthday() {
+        let (mut st, first_account, birthday, exp_tip) =
+            wallet_with_chain_tip_below_second_birthday();
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(exp_tip));
+
+        st.wallet_mut()
+            .prune_scan_queue_below(birthday, Some(OpenAdjacent))
+            .unwrap();
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(exp_tip));
+
+        // The wallet reaches the new chain tip once the chain grows past the birthday.
+        for _ in 0..PRE_REORG_CHAIN_LENGTH {
+            st.generate_empty_block();
+        }
+        let new_tip = chain_tip_of(&st);
+        st.wallet_mut().update_chain_tip(new_tip).unwrap();
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// The first block that the wallet scans after an account deletion can reveal a reorg, and the
+    /// wallet is then rewound to a block that only the deleted account needed. The scan queue must
+    /// still cover that block, or the rewind removes every entry, and with them the chain tip.
+    #[test]
+    fn rewind_into_deleted_account_history_keeps_chain_tip() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let scanned_end = st.sapling_activation_height() + PARTIAL_SCAN;
+        let exp_tip = scanned_end - REORG_DEPTH;
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        st.truncate_to_height(exp_tip);
+        let summary = st
+            .wallet()
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap();
+
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(exp_tip));
+        assert_eq!(summary.map(|s| s.chain_tip_height()), Some(exp_tip));
+
+        // The wallet reaches the new chain tip once the chain grows past the birthday.
+        for _ in 0..UNLIMITED_BATCH {
+            st.generate_empty_block();
+        }
+        let new_tip = chain_tip_of(&st);
+        assert!(new_tip > birthday);
+        st.wallet_mut().update_chain_tip(new_tip).unwrap();
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// `delete_account` removes the account and rewrites the scan queue. An error returned later
+    /// in the same transaction must leave neither change in place.
+    #[test]
+    fn delete_account_rolls_back_on_error() {
+        let (mut st, first_account, _) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let exp_accounts = st.wallet().get_account_ids().unwrap();
+        let exp_queue = scan_queue(st.wallet().conn());
+
+        let result: Result<(), SqliteClientError> =
+            st.wallet_mut().db_mut().transactionally(|wdb| {
+                wdb.delete_account(first_account)?;
+                // Fail after the account and queue writes; all of them must roll back.
+                Err(SqliteClientError::ChainHeightUnknown)
+            });
+        assert_matches!(result, Err(SqliteClientError::ChainHeightUnknown));
+        assert_eq!(st.wallet().get_account_ids().unwrap(), exp_accounts);
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+
+        // The same deletion, committed, changes both.
+        st.wallet_mut().delete_account(first_account).unwrap();
+        assert_ne!(st.wallet().get_account_ids().unwrap(), exp_accounts);
+        assert_ne!(scan_queue(st.wallet().conn()), exp_queue);
+    }
+
+    /// `prune_scan_queue_below` deletes queue entries and then inserts their replacements. An
+    /// error returned later in the same transaction must leave the original queue in place.
+    #[test]
+    fn prune_scan_queue_below_rolls_back_on_error() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        st.wallet_mut().delete_account(first_account).unwrap();
+        let exp_queue = scan_queue(st.wallet().conn());
+
+        let result: Result<(), SqliteClientError> =
+            st.wallet_mut().db_mut().transactionally(|wdb| {
+                wdb.prune_scan_queue_below(birthday, Some(OpenAdjacent))?;
+                // Fail after the queue rewrite; all of it must roll back.
+                Err(SqliteClientError::ChainHeightUnknown)
+            });
+        assert_matches!(result, Err(SqliteClientError::ChainHeightUnknown));
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+
+        // The same operation, committed, does rewrite the queue.
+        st.wallet_mut()
+            .prune_scan_queue_below(birthday, Some(OpenAdjacent))
+            .unwrap();
+        assert_ne!(scan_queue(st.wallet().conn()), exp_queue);
     }
 }

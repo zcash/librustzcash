@@ -4420,6 +4420,16 @@ pub trait WalletWrite:
     ///   that block was later un-mined in a chain reorg and the transaction was either invalidated
     ///   or was never re-mined.
     ///
+    /// If the deleted account had the earliest birthday in the wallet, [`ScanPriority::Scanned`]
+    /// scan queue entries that end below the new wallet birthday are demoted to
+    /// [`ScanPriority::Ignored`], as by [`WalletWrite::prune_scan_queue_below`] retaining
+    /// [`ScanPriority::Historic`] and greater. Other entries below the new wallet birthday are
+    /// left in place.
+    ///
+    /// The operation is atomic: implementations must apply the whole update, including the change
+    /// to the scan queue, or none of it. After an error the caller may assume that nothing was
+    /// changed, and that the call may be retried.
+    ///
     /// [`OvkPolicy::Discard`]: crate::wallet::OvkPolicy::Discard
     /// [`OvkPolicy::Custom`]: crate::wallet::OvkPolicy::Custom
     fn delete_account(
@@ -4630,36 +4640,45 @@ pub trait WalletWrite:
     /// `retain_with_priority`. Returns the number of queue entries removed or altered.
     ///
     /// If `retain_with_priority` is `None`, no entries below `height` are retained,
-    /// irrespective of their priority. If it is `Some(priority)`, entries with that
-    /// priority and greater are retained (left untouched, even where they straddle
-    /// `height`), as are entries with the bookkeeping priorities
-    /// [`ScanPriority::Scanned`] and [`ScanPriority::Ignored`] — those record which
-    /// regions of the chain the backend has already covered or deliberately skips, and
-    /// removing them would cause the backend to forget coverage state it maintains
-    /// itself (use the `None` form when that full reset is the intent). Entries with
-    /// priorities between the bookkeeping ones and the retained threshold are pruned.
+    /// irrespective of their priority. If it is `Some(priority)`, the following entries are
+    /// retained (left untouched, even where they straddle `height`), and all others are pruned:
+    ///
+    /// - entries with that priority and greater;
+    /// - [`ScanPriority::Ignored`] entries;
+    /// - [`ScanPriority::Scanned`] entries that end at or above `height`.
+    ///
+    /// The `Ignored` and `Scanned` entries record which regions of the chain the backend
+    /// deliberately skips or has already covered, and removing them would cause the backend to
+    /// forget coverage state it maintains itself (use the `None` form when that full reset is
+    /// the intent). A `Scanned` entry that ends below `height` covers only blocks below the
+    /// wallet birthday, so unless its priority is retained, it is demoted to `Ignored`.
     ///
     /// Pruning must not leave a gap in the queue's coverage: implementations are required
     /// to preserve contiguity across whatever remains below `height`, which in general
     /// means demoting pruned ranges to [`ScanPriority::Ignored`] rather than deleting them
     /// outright. Only coverage below the lowest retained entry may be deleted, since that
-    /// merely raises the floor of the queue. A caller may therefore observe that the total
-    /// span of the queue is unchanged and that the pruned region is now `Ignored`.
+    /// merely raises the floor of the queue. If `retain_with_priority` is `Some(_)`, coverage
+    /// at or above the lowest `Scanned` entry must not be deleted either, so that pruning, and
+    /// a later rewind to a scanned block, leave the wallet with a chain tip. A caller may
+    /// therefore observe that the total span of the queue is unchanged and that the pruned
+    /// region is now `Ignored`.
     ///
     /// This is a queue-hygiene operation. The primary use case is discarding historic scan
-    /// ranges that no remaining account justifies: [`WalletWrite::delete_account`] does not
-    /// modify the scan queue, so the deep ranges queued for a since-deleted account's
-    /// birthday would otherwise still be scanned even though no remaining account can have
-    /// notes below its own birthday. In that case, pass the wallet birthday
-    /// ([`WalletRead::get_wallet_birthday`]) as `height` and retain
-    /// [`ScanPriority::OpenAdjacent`] and greater — the priorities that may legitimately
-    /// reach below the wallet birthday in service of note witnesses.
+    /// ranges that no remaining account justifies: [`WalletWrite::delete_account`] demotes only
+    /// `Scanned` entries, so the deep ranges queued for a since-deleted account's birthday would
+    /// otherwise still be scanned even though no remaining account can have notes below its own
+    /// birthday. In that case, pass the wallet birthday ([`WalletRead::get_wallet_birthday`]) as
+    /// `height` and retain [`ScanPriority::OpenAdjacent`] and greater — the priorities that may
+    /// legitimately reach below the wallet birthday in service of note witnesses.
     ///
     /// `height` must not exceed the wallet birthday. Blocks at or above the wallet birthday may
     /// hold an account's notes, or the note commitments that the witnesses for those notes
     /// require. An implementation therefore returns an error, and leaves the queue unchanged,
     /// when `height` is above the wallet birthday. A wallet with no accounts has no birthday,
     /// and accepts any `height`.
+    ///
+    /// The operation is atomic: implementations must apply the whole update or none of it. After
+    /// an error the caller may assume that the scan queue is unchanged.
     fn prune_scan_queue_below(
         &mut self,
         height: BlockHeight,
