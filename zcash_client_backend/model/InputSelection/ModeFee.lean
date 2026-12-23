@@ -251,19 +251,19 @@ theorem modeFeeUnder?_addOne_isSome {lctx : LayoutContext} {rule : FeeRule}
 
 /-- With at most as many grace actions as the least logical actions of the bundle of the change, the
 mode fee of shielded change outside the second stage of closure is the marginal fee times the total
-logical actions. Let the rule be the ZIP 317 rule with the marginal fee `marginalFee` and the grace
-actions `graceActions`. Let `graceActions ≤ max 1 (lctx.padding y).minimum` when a builder takes a
-padding argument for the style of the bundle of `y`, and `graceActions ≤ defaultPaddingMinimum`
-otherwise. Let the value pool `y` not be in the second stage of closure. Then, for the change
-outputs `outputs` in `y`, the mode fee is `marginalFee` times the total logical actions of the
-transaction. -/
+logical actions. Let the rule be the ZIP 317 rule with the marginal fee `marginalFee`, the grace
+actions `graceActions` and the rates `rates`. Let `graceActions ≤ max 1 (lctx.padding y).minimum`
+when a builder takes a padding argument for the style of the bundle of `y`, and
+`graceActions ≤ defaultPaddingMinimum` otherwise. Let the value pool `y` not be in the second stage
+of closure. Then, for the change outputs `outputs` in `y`, the mode fee is `marginalFee` times the
+total logical actions of the transaction. -/
 theorem modeFeeUnder_zip317_of_graceActions_le {marginalFee graceActions : Nat}
-    {ctx : RuleContext} {lctx : LayoutContext} {y : Pool}
+    (rates : TransparentRates) {ctx : RuleContext} {lctx : LayoutContext} {y : Pool}
     (hgrace : (lctx.style y).takesPadding = true →
       graceActions ≤ max 1 (lctx.padding y).minimum)
     (hgraceDefault : (lctx.style y).takesPadding = false → graceActions ≤ defaultPaddingMinimum)
     (hclosure : ctx.closures y ≠ .secondStage) (outputs : ChangeOutputs) (counts : SpendCounts) :
-    lctx.modeFeeUnder (.zip317 marginalFee graceActions) ctx (.shielded y outputs) counts =
+    lctx.modeFeeUnder (.zip317 marginalFee graceActions rates) ctx (.shielded y outputs) counts =
       marginalFee * (lctx.layout ctx (.shielded y outputs) counts).totalLogicalActions := by
   have hpad := padding_le_logicalActions_layout hclosure lctx outputs counts
   have hle : graceActions ≤ max 1 ((lctx.style y).paddingMinimum (lctx.padding y)) := by
@@ -286,16 +286,17 @@ total logical actions stay the same or stay within the grace actions. Let `0 < m
 fee for `counts` exactly when the total logical actions of the layout with `counts'` equal those
 with `counts`, or are at most `graceActions`. -/
 theorem modeFeeUnder_zip317_eq_iff {marginalFee : Nat} (hpos : 0 < marginalFee)
-    (graceActions : Nat) {counts counts' : SpendCounts} (hcounts : ∀ k, counts k ≤ counts' k)
-    (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :
-    lctx.modeFeeUnder (.zip317 marginalFee graceActions) ctx m counts' =
-        lctx.modeFeeUnder (.zip317 marginalFee graceActions) ctx m counts ↔
+    (graceActions : Nat) (rates : TransparentRates) {counts counts' : SpendCounts}
+    (hcounts : ∀ k, counts k ≤ counts' k) (lctx : LayoutContext) (ctx : RuleContext)
+    (m : ChangeMode) :
+    lctx.modeFeeUnder (.zip317 marginalFee graceActions rates) ctx m counts' =
+        lctx.modeFeeUnder (.zip317 marginalFee graceActions rates) ctx m counts ↔
       (lctx.layout ctx m counts').totalLogicalActions =
           (lctx.layout ctx m counts).totalLogicalActions ∨
         (lctx.layout ctx m counts').totalLogicalActions ≤ graceActions :=
   FeeRule.fee_zip317_eq_iff hpos
     (TransactionLayout.totalLogicalActions_le (layout_numbersLe_of_counts_le hcounts lctx ctx m))
-    graceActions
+    graceActions rates
 
 end LayoutContext
 

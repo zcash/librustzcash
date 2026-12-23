@@ -345,7 +345,7 @@ example :
 /-- Eligible notes over the floor 5,000 of the standard ZIP 317 rule with the marginal fee
 5,000, of an attempt with the source value pool Ironwood: the notes 10,000 at the position 0,
 20,000 at 1, 30,000 at 2 and 6,000 at 3. -/
-def zip317Notes : EligibleNotes (FeeRule.standard 5_000).floor :=
+def zip317Notes : EligibleNotes (FeeRule.standard 5_000 .standardBeforeNU8).floor :=
   { attemptSources := PoolSet.ofBools false false true
     notes := fun
       | .ironwood => [note 10_000 0, note 20_000 1, note 30_000 2, note 6_000 3]
@@ -381,7 +381,8 @@ example :
       ¬ Sufficient fee5000Context (zip317Family.member 2).candidate ironwoodOne ∧
       fee5000Context.surplus (zip317Family.member 3).candidate ironwoodOne = 5_000 ∧
       fee5000Context.surplus (zip317Family.member 4).candidate ironwoodOne = 6_000 ∧
-      zip317Family.leastCount nu8Layout (.standard 5_000) fee5000Context ironwoodOne 4 =
+      zip317Family.leastCount nu8Layout (.standard 5_000 .standardBeforeNU8) fee5000Context
+          ironwoodOne 4 =
         some 3 := by
   decide
 
@@ -389,16 +390,18 @@ example :
 member with the count 3. -/
 example : Sufficient fee5000Context (zip317Family.member 4).candidate ironwoodOne :=
   Family.sufficient_member_of_le (a := 3)
-    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000)) (by decide) (by decide)
+    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) (by decide)
+        (by decide)
     (by decide) (by decide) (by decide)
 
 /-- Every member has a checked mode fee, by `Family.modeFeeUnder?_isSome_member`: the member with
 the count 3 is sufficient. -/
 example (a : Nat) :
-    (nu8Layout.modeFeeUnder? (.standard 5_000) fee5000Context ironwoodOne
+    (nu8Layout.modeFeeUnder? (.standard 5_000 .standardBeforeNU8) fee5000Context ironwoodOne
       (zip317Family.member a).candidate.counts).isSome :=
   Family.modeFeeUnder?_isSome_member (b := 3)
-    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000)) (by decide) (by decide)
+    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) (by decide)
+        (by decide)
     (by decide) (by decide) a
 
 /-! ## A checked mode fee that is absent -/

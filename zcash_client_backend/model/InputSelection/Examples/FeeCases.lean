@@ -31,15 +31,17 @@ def actionCounts : List Nat := [0, 1, 2, 3, 10]
 ZIP 2009. Up to the 2 grace actions, the fee is 10,000. Each further logical action adds
 5,000, which is the floor. -/
 example :
-    actionCounts.map (FeeRule.standard 5_000).fee = [10_000, 10_000, 10_000, 15_000, 50_000] ∧
-      (FeeRule.standard 5_000).floor = 5_000 := by
+    actionCounts.map (FeeRule.standard 5_000 .standardBeforeNU8).fee = [10_000, 10_000, 10_000,
+        15_000, 50_000] ∧
+      (FeeRule.standard 5_000 .standardBeforeNU8).floor = 5_000 := by
   decide
 
 /-- The standard ZIP 317 rule with the marginal fee 1,000, from the fee reduction of
 ZIP 2009. -/
 example :
-    actionCounts.map (FeeRule.standard 1_000).fee = [2_000, 2_000, 2_000, 3_000, 10_000] ∧
-      (FeeRule.standard 1_000).floor = 1_000 := by
+    actionCounts.map (FeeRule.standard 1_000 .standardFromNU8).fee = [2_000, 2_000, 2_000, 3_000,
+        10_000] ∧
+      (FeeRule.standard 1_000 .standardFromNU8).floor = 1_000 := by
   decide
 
 /-- A fixed rule with the fee 7,000: the fee is the same for every number of logical
@@ -51,8 +53,8 @@ example :
 
 /-- A ZIP 317 rule with the marginal fee 0: the fee is 0 for every number of logical
 actions, and the floor is 0. -/
-example : actionCounts.map (FeeRule.zip317 0 2).fee = [0, 0, 0, 0, 0] ∧
-    (FeeRule.zip317 0 2).floor = 0 := by
+example : actionCounts.map (FeeRule.zip317 0 2 .standardFromNU8).fee = [0, 0, 0, 0, 0] ∧
+    (FeeRule.zip317 0 2 .standardFromNU8).floor = 0 := by
   decide
 
 /-! ## The minimum fee and the cap `maxSurplusToFee` -/
@@ -61,10 +63,10 @@ example : actionCounts.map (FeeRule.zip317 0 2).fee = [0, 0, 0, 0, 0] ∧
 cap on a surplus that the wallet adds to the fee is 100,000. With the marginal fee 1,000,
 the two values are 2,000 and 20,000. -/
 example :
-    (FeeRule.standard 5_000).minimumFee = 10_000 ∧
-      (FeeRule.standard 5_000).maxSurplusToFee = 100_000 ∧
-      (FeeRule.standard 1_000).minimumFee = 2_000 ∧
-      (FeeRule.standard 1_000).maxSurplusToFee = 20_000 := by
+    (FeeRule.standard 5_000 .standardBeforeNU8).minimumFee = 10_000 ∧
+      (FeeRule.standard 5_000 .standardBeforeNU8).maxSurplusToFee = 100_000 ∧
+      (FeeRule.standard 1_000 .standardFromNU8).minimumFee = 2_000 ∧
+      (FeeRule.standard 1_000 .standardFromNU8).maxSurplusToFee = 20_000 := by
   decide
 
 /-! ## A context with the closure states from NU8 -/
@@ -83,22 +85,25 @@ def ironwoodModeFees (rule : FeeRule) (m : ChangeMode) : List Nat :=
 the payment and the change output, so it has at least 2 actions. With one or two spends,
 the logical actions are 2; with three spends, they are 3. -/
 example :
-    ironwoodModeFees (.standard 5_000) ironwoodOne = [10_000, 10_000, 15_000] := by
+    ironwoodModeFees (.standard 5_000 .standardBeforeNU8) ironwoodOne = [10_000, 10_000, 15_000] :=
+        by
   decide
 
 /-- Two change outputs in Ironwood, with the marginal fee 5,000. The Ironwood bundle has 3
 real outputs, so with one, two or three spends, the logical actions are 3. -/
 example :
-    ironwoodModeFees (.standard 5_000) ironwoodSplit = [15_000, 15_000, 15_000] := by
+    ironwoodModeFees (.standard 5_000 .standardBeforeNU8) ironwoodSplit = [15_000, 15_000,
+        15_000] := by
   decide
 
 /-- The mode fee does not depend on the ZIP 233 amount. A context with the ZIP 233 amount
 1,000,000 has the same mode fee as `nu8Context`. -/
 example :
-    nu8Layout.modeFeeUnder (.standard 5_000)
+    nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8)
         { nu8Context with payouts := { nu8Context.payouts with zip233Amount := 1_000_000 } }
         ironwoodOne (ironwoodCounts 3) =
-      nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (ironwoodCounts 3) := by
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
+          (ironwoodCounts 3) := by
   decide
 
 /-! ## One more spend -/
@@ -109,11 +114,12 @@ actions, because the builder pads the Sapling outputs to 2: the mode fee is 10,0
 twice the floor. A fourth Ironwood spend adds 1 logical action: the mode fee is 5,000
 more, the floor. -/
 example :
-    nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (ironwoodCounts 3) =
+    nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
+        (ironwoodCounts 3) =
         15_000 ∧
-      nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         ((ironwoodCounts 3).addOne (.notes .sapling)) = 25_000 ∧
-      nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         ((ironwoodCounts 3).addOne (.notes .ironwood)) = 20_000 := by
   decide
 
@@ -122,9 +128,10 @@ one Sapling spend and no Ironwood spend, the Ironwood bundle holds the payment a
 change output. A first Ironwood spend shares an action with an output, and the mode fee
 does not change. -/
 example :
-    nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (countsOf 1 0 0) =
+    nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne (countsOf 1 0
+        0) =
         20_000 ∧
-      nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         ((countsOf 1 0 0).addOne (.notes .ironwood)) = 20_000 := by
   decide
 
@@ -136,7 +143,8 @@ example :
         (nu8Layout.layout nu8Context ironwoodOne (ironwoodCounts n)).totalLogicalActions) =
         [2, 2, 3, 4] ∧
       ([1, 2, 3, 4].map fun n =>
-        nu8Layout.modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne (ironwoodCounts n)) =
+        nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
+            (ironwoodCounts n)) =
         [5_000, 5_000, 5_000, 5_000] := by
   decide
 
@@ -147,13 +155,14 @@ With 3 logical actions outside the shielded bundles, the same transaction has 5 
 actions. A first Sapling spend then adds 2 logical actions, and the mode fee is 2,000
 more, twice the floor. -/
 example :
-    nu8Layout.modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne (ironwoodCounts 1) =
+    nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne (ironwoodCounts
+        1) =
         5_000 ∧
-      nu8Layout.modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne
+      nu8Layout.modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .sapling)) = 5_000 ∧
-      (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne
+      (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
         (ironwoodCounts 1) = 5_000 ∧
-      (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5) nu8Context ironwoodOne
+      (nu8LayoutWith 3).modeFeeUnder (.zip317 1_000 5 .standardFromNU8) nu8Context ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .sapling)) = 7_000 := by
   decide
 
@@ -161,10 +170,10 @@ example :
 outside the second stage of closure is never below the grace actions. Its mode fee is the
 marginal fee times its total logical actions. -/
 example (counts : SpendCounts) :
-    nu8Layout.modeFeeUnder (.standard 1_000) nu8Context ironwoodOne counts =
+    nu8Layout.modeFeeUnder (.standard 1_000 .standardFromNU8) nu8Context ironwoodOne counts =
       1_000 * (nu8Layout.layout nu8Context ironwoodOne counts).totalLogicalActions :=
-  LayoutContext.modeFeeUnder_zip317_of_graceActions_le (lctx := nu8Layout) (y := .ironwood)
-    (fun _ => Nat.le_refl _) (fun _ => Nat.le_refl _) (by decide) .one counts
+  LayoutContext.modeFeeUnder_zip317_of_graceActions_le .standardFromNU8 (lctx := nu8Layout)
+    (y := .ironwood) (fun _ => Nat.le_refl _) (fun _ => Nat.le_refl _) (by decide) .one counts
 
 /-- A fixed rule with the fee 7,000: one more spend never changes the mode fee, also the
 first Sapling spend. -/
@@ -178,7 +187,7 @@ example :
 /-! ## The checked mode fee and `balanceInModeUnder` -/
 
 /-- The standard rule with the marginal fee 1,050,000,000,000,000, half of `MAX_MONEY`. -/
-def halfMaxRule : FeeRule := .standard 1_050_000_000_000_000
+def halfMaxRule : FeeRule := .standard 1_050_000_000_000_000 .standardFromNU8
 
 /-- The inputs of a candidate with `n` Ironwood notes worth 100,000 in all. -/
 def ironwoodInputs (n : Nat) : BalanceInputs :=
@@ -211,11 +220,11 @@ example :
 /-- An admissible candidate, with the marginal fee 1,000. One Ironwood note of 60,000 pays
 the payment of 40,000 and the mode fee of 2,000. The change output is worth 18,000. -/
 example :
-    balanceInModeUnder nu8Layout (.standard 1_000)
-        (nu8Context.withModeFee nu8Layout (.standard 1_000)) ironwoodOne
+    balanceInModeUnder nu8Layout (.standard 1_000 .standardFromNU8)
+        (nu8Context.withModeFee nu8Layout (.standard 1_000 .standardFromNU8)) ironwoodOne
         (oneNoteInputs .ironwood (zat 60_000)) =
       .ok { changeValues := [zat 18_000], feePaid := zat 2_000 } ∧
-      Admissible (nu8Context.withModeFee nu8Layout (.standard 1_000))
+      Admissible (nu8Context.withModeFee nu8Layout (.standard 1_000 .standardFromNU8))
         (oneNoteInputs .ironwood (zat 60_000)).toCandidate ironwoodOne := by
   decide
 
@@ -237,9 +246,10 @@ exceeds the cap, and the change output is worth 25,000. With the cap of the fixe
 (70,000), the wallet would add the surplus to the fee, and the transaction would pay
 32,000. Only the first context has the cap of the standard rule. -/
 example :
-    (fixedFeeContext (FeeRule.standard 1_000).maxSurplusToFee).MaxSurplusToFeeStandard 1_000 ∧
+    (fixedFeeContext (FeeRule.standard 1_000
+        .standardFromNU8).maxSurplusToFee).MaxSurplusToFeeStandard 1_000 ∧
       balanceInModeUnder nu8Layout (.fixed 7_000)
-          (fixedFeeContext (FeeRule.standard 1_000).maxSurplusToFee) ironwoodOne
+          (fixedFeeContext (FeeRule.standard 1_000 .standardFromNU8).maxSurplusToFee) ironwoodOne
           (oneNoteInputs .ironwood (zat 72_000)) =
         .ok { changeValues := [zat 25_000], feePaid := zat 7_000 } ∧
       ¬ (fixedFeeContext (FeeRule.fixed 7_000).maxSurplusToFee).MaxSurplusToFeeStandard
@@ -277,7 +287,8 @@ example :
       (ironwoodCandidate 3 56_000).totals k = (ironwoodCandidate 2 50_000).totals k := by
     decide
   obtain ⟨_, hlt⟩ := surplus_lt_of_addNote (v := 6_000)
-    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000)) ⟨hcounts, rfl, hother⟩
+    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) ⟨hcounts,
+        rfl, hother⟩
     (by decide) (by decide)
     (by decide : RuleV0 fee5000Context (ironwoodCandidate 2 50_000) ironwoodOne)
   exact hlt

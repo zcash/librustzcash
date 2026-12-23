@@ -61,9 +61,11 @@ def saplingLimitOne : Limits :=
 /-- The mode fees of a candidate with one Ironwood note: 20,000 with the change in Sapling, and
 10,000 with the change in Ironwood. -/
 example :
-    nu8Layout.modeFeeUnder (.standard 5_000) (evalSearch.attemptContext ironwoodAttempt)
+    nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) (evalSearch.attemptContext
+        ironwoodAttempt)
         saplingOne (ironwoodCounts 1) = 20_000 ∧
-      nu8Layout.modeFeeUnder (.standard 5_000) (evalSearch.attemptContext ironwoodAttempt)
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) (evalSearch.attemptContext
+          ironwoodAttempt)
         ironwoodOne (ironwoodCounts 1) = 10_000 := by
   decide
 

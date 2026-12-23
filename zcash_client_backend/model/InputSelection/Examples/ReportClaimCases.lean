@@ -198,7 +198,7 @@ example :
 /-- The fixed context `requestSearch` with the standard ZIP 317 rule with the marginal fee 5,000 and
 the policy `exclude`. -/
 def fundsSearch : SearchContext :=
-  { requestSearch with feeRule := .standard 5_000, policy := .exclude }
+  { requestSearch with feeRule := .standard 5_000 .standardBeforeNU8, policy := .exclude }
 
 /-- The fixed context `fundsSearch` has the guarantees, by `decide`. -/
 theorem fundsSearch_guarantees : fundsSearch.Guarantees where
@@ -241,7 +241,7 @@ def firstSpendSearch : SearchContext :=
         transparentPayments := []
         ephemeralOutput := none
         zip233Amount := 0 }
-    feeRule := .standard 5_000
+    feeRule := .standard 5_000 .standardBeforeNU8
     policy := .exclude
     changeModes := fun _ U => if U .ironwood then [saplingOne] else [] }
 

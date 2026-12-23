@@ -140,17 +140,19 @@ theorem HasModeFee.withDustAction {ctx : RuleContext} {lctx : LayoutContext} {ru
 /-- The cap of rule V1 comes from the standard ZIP 317 rule. The argument `ctx` is the
 context of the rules, and `marginalFee` is the marginal fee of the standard ZIP 317
 schedule at the target height. The proposition is that `ctx.settings.maxSurplusToFee`
-equals `(FeeRule.standard marginalFee).maxSurplusToFee`. The wallet takes this cap from
+equals `dustToFeeCapMinimumFees * (marginalFee * zip317GraceActions)`: the cap
+`FeeRule.maxSurplusToFee` of the standard ZIP 317 rule at the target height, for its rates before
+NU8 and from NU8 (`FeeRule.maxSurplusToFee_standard`). The wallet takes this cap from
 the standard ZIP 317 rule, whatever fee rule its change strategy uses, also for a fixed
 fee. -/
 def MaxSurplusToFeeStandard (ctx : RuleContext) (marginalFee : Nat) : Prop :=
-  ctx.settings.maxSurplusToFee = (FeeRule.standard marginalFee).maxSurplusToFee
+  ctx.settings.maxSurplusToFee = dustToFeeCapMinimumFees * (marginalFee * zip317GraceActions)
 
 /-- `MaxSurplusToFeeStandard` is decidable. -/
 instance (ctx : RuleContext) (marginalFee : Nat) :
     Decidable (ctx.MaxSurplusToFeeStandard marginalFee) :=
-  inferInstanceAs
-    (Decidable (ctx.settings.maxSurplusToFee = (FeeRule.standard marginalFee).maxSurplusToFee))
+  inferInstanceAs (Decidable
+    (ctx.settings.maxSurplusToFee = dustToFeeCapMinimumFees * (marginalFee * zip317GraceActions)))
 
 /-- `ctx.withModeFee lctx rule` has the cap of the standard rule exactly when `ctx` has
 it. -/

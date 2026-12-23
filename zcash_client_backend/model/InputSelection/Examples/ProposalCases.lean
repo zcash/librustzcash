@@ -162,7 +162,7 @@ def maxNoteSearch : SearchContext :=
   { requestSearch with
     payouts := { payments := fun | .ironwood => [10_000] | _ => [], transparentPayments := [],
                  ephemeralOutput := none, zip233Amount := 0 }
-    feeRule := .zip317 (MAX_MONEY / 2 - 10_000) 2
+    feeRule := .zip317 (MAX_MONEY / 2 - 10_000) 2 .standardFromNU8
     limits := { bundleLimit := fun _ => 3, globalLimit := 3, sizeBound := 320_000 } }
 
 /-- The fixed context `maxNoteSearch` has the guarantees, by `decide`. -/

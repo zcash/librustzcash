@@ -271,7 +271,7 @@ example :
 grace actions. The floor is the marginal fee. With one Ironwood spend, the mode fee is
 1,050,000,000,000,002 with the change in Ironwood, and 2,100,000,000,000,004 with the change in
 Sapling, which exceeds `MAX_MONEY`. -/
-def quarterRule : FeeRule := .zip317 (MAX_MONEY / 4 + 1) 2
+def quarterRule : FeeRule := .zip317 (MAX_MONEY / 4 + 1) 2 .standardFromNU8
 
 /-- The change modes of `quarterSearch`. For the attempt in the value pool of the payments, the
 change strategy lists one change output in its only source value pool. For every other attempt, it

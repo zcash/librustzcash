@@ -47,7 +47,7 @@ def orchardSearch : SearchContext :=
     payouts := { payments := fun _ => [], transparentPayments := [40_000], ephemeralOutput := none,
                  zip233Amount := 0 }
     layout := { requestSearch.layout with transparentActions := 1 }
-    feeRule := .zip317 1_000 2
+    feeRule := .zip317 1_000 2 .standardFromNU8
     changeModes := fun _ _ => [orchardOne] }
 
 /-- The fixed context `orchardSearch` has the guarantees, by `decide`. -/
@@ -166,7 +166,8 @@ example :
       (by decide)).mp h) (by decide)
 
 /-- The fixed context `orchardSearch` with five grace actions. -/
-def orchardGraceSearch : SearchContext := { orchardSearch with feeRule := .zip317 1_000 5 }
+def orchardGraceSearch : SearchContext := { orchardSearch with
+    feeRule := .zip317 1_000 5 .standardFromNU8 }
 
 /-- The fixed context `orchardGraceSearch` has the guarantees, by `decide`. -/
 theorem orchardGraceSearch_guarantees : orchardGraceSearch.Guarantees where
@@ -199,7 +200,7 @@ example :
       orchardGraceSearch.layout.modeFeeUnder orchardGraceSearch.feeRule
         (orchardGraceSearch.attemptContext generalOrchard) orchardOne
         (Candidate.ofNotes orchardNotes).counts :=
-  (LayoutContext.modeFeeUnder_zip317_eq_iff (by decide) 5 (by decide) _ _ _).mpr
+  (LayoutContext.modeFeeUnder_zip317_eq_iff (by decide) 5 _ (by decide) _ _ _).mpr
     (Or.inr (by decide))
 
 /-- The fixed context `orchardSearch` with the padding of the caller with the minimum three for
@@ -234,7 +235,7 @@ example :
 /-! ## Two value pools share the grace actions -/
 
 /-- The fixed context `paySearch` with five grace actions. -/
-def twoPoolSearch : SearchContext := { paySearch with feeRule := .zip317 1_000 5 }
+def twoPoolSearch : SearchContext := { paySearch with feeRule := .zip317 1_000 5 .standardFromNU8 }
 
 /-- The fixed context `twoPoolSearch` has the guarantees, by `decide`. -/
 theorem twoPoolSearch_guarantees : twoPoolSearch.Guarantees where

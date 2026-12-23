@@ -301,8 +301,9 @@ action outside the shielded bundles. -/
 def nu8Layout : LayoutContext := partialContext stylesFromNU6_3
 
 /-- The context `nu8Context` with the mode fee under the standard rule with the marginal
-fee 5,000. -/
-def fee5000Context : RuleContext := nu8Context.withModeFee nu8Layout (.standard 5_000)
+fee 5,000 and the rates before NU8. -/
+def fee5000Context : RuleContext := nu8Context.withModeFee nu8Layout (.standard 5_000
+    .standardBeforeNU8)
 
 /-! ## Limits -/
 
@@ -339,7 +340,7 @@ def note (value position : Nat) : Note := { value := value, position := position
 
 /-- A ZIP 317 rule with the marginal fee `MAX_MONEY / 3`, which is 700,000,000,000,000, and 2 grace
 actions. -/
-def thirdRule : FeeRule := .zip317 (MAX_MONEY / 3) 2
+def thirdRule : FeeRule := .zip317 (MAX_MONEY / 3) 2 .standardFromNU8
 
 /-! ## A fixed context of a search, an attempt and note lists -/
 
@@ -359,7 +360,7 @@ def evalSearch : SearchContext :=
     policy := .preferUnlocked
     noteSelection := .accumulate
     layout := nu8Layout
-    feeRule := .standard 5_000
+    feeRule := .standard 5_000 .standardBeforeNU8
     limits := defaultLimits
     changeModes := fun _ _ => [saplingOne, ironwoodOne] }
 
@@ -456,7 +457,7 @@ def errorSearch : SearchContext :=
                  ephemeralOutput := none, zip233Amount := 0 }
     settings := { rejectSettings with
       dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
-    feeRule := .zip317 1 2
+    feeRule := .zip317 1 2 .standardFromNU8
     layout := { nu8Layout with transparentActions := MAX_MONEY - 5 }
     changeModes := fun k U => match k with
       | .general => if U = PoolSet.single .sapling then [orchardOne] else [ironwoodOne]
@@ -482,7 +483,7 @@ actions, and a change strategy that lists one change output in Sapling for every
 pools with Sapling, and one change output in Ironwood for every other set. -/
 def paySearch : SearchContext :=
   { requestSearch with
-    feeRule := .zip317 1_000 2
+    feeRule := .zip317 1_000 2 .standardFromNU8
     changeModes := fun _ U => if U .sapling then [saplingOne] else [ironwoodOne] }
 
 /-- The fixed context `paySearch` has the guarantees, by `decide`. -/

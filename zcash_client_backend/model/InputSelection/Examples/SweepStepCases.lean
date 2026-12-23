@@ -106,7 +106,7 @@ def edgeSearch : SearchContext :=
                  ephemeralOutput := none, zip233Amount := 0 }
     settings := { rejectSettings with
       dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
-    feeRule := .zip317 1_000 2
+    feeRule := .zip317 1_000 2 .standardFromNU8
     layout := { nu8Layout with transparentActions := MAX_MONEY / 1_000 - 4 } }
 
 /-- The fixed context `edgeSearch` has the guarantees, by `decide`. -/
@@ -199,7 +199,7 @@ def otherSearch : SearchContext :=
                  ephemeralOutput := none, zip233Amount := 0 }
     settings := { rejectSettings with
       dustPolicy := { action := .reject, dustThreshold := 1_000 } }
-    feeRule := .zip317 1_000 2
+    feeRule := .zip317 1_000 2 .standardFromNU8
     changeModes := fun k _ => match k with
       | .paymentPool => [saplingOne]
       | .general => [saplingOne, ironwoodOne] }

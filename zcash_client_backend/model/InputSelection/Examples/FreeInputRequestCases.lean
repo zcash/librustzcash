@@ -50,7 +50,7 @@ open InputSelection.Examples.SplitFixtures
 actions, and the dust action `reject` with the policy dust threshold 1,000. -/
 def rejectSearch : SearchContext :=
   { requestSearch with
-    feeRule := .zip317 1_000 10
+    feeRule := .zip317 1_000 10 .standardFromNU8
     settings :=
       { rejectSettings with dustPolicy := { action := .reject, dustThreshold := 1_000 } } }
 
@@ -303,7 +303,7 @@ example :
 actions, and the dust action `addDustToFee` with the policy dust threshold 1,000. -/
 def twoPoolDustSearch : SearchContext :=
   { paySearch with
-    feeRule := .zip317 1_000 5
+    feeRule := .zip317 1_000 5 .standardFromNU8
     settings := { rejectSettings with
       dustPolicy := { action := .addDustToFee, dustThreshold := 1_000 } } }
 

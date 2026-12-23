@@ -64,7 +64,7 @@ def nu8Search : SearchContext :=
     policy := .preferUnlocked
     noteSelection := .accumulate
     layout := nu8Layout
-    feeRule := .standard 1_000
+    feeRule := .standard 1_000 .standardFromNU8
     limits := defaultLimits
     changeModes := nu8Modes }
 
@@ -109,7 +109,7 @@ def untilNU6_3Search : SearchContext :=
     policy := .preferUnlocked
     noteSelection := .accumulate
     layout := partialContext stylesUntilNU6_3
-    feeRule := .standard 5_000
+    feeRule := .standard 5_000 .standardBeforeNU8
     limits := defaultLimits
     changeModes := untilNU6_3Modes }
 

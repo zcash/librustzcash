@@ -194,7 +194,7 @@ def twoModeSearch (modes : List ChangeMode) : SearchContext :=
     policy := .preferUnlocked
     noteSelection := .accumulate
     layout := partialContext stylesUntilNU6_3
-    feeRule := .standard 5_000
+    feeRule := .standard 5_000 .standardBeforeNU8
     limits := defaultLimits
     changeModes := fun
       | .paymentPool, U =>
@@ -351,7 +351,7 @@ fee 450,000,000,000,000 and 2 grace actions, and the limit 3 on the Sapling bund
 Sapling is then 1. -/
 def halfSearch : SearchContext :=
   { twoModeSearch [orchardOne, saplingOne] with
-    feeRule := .zip317 450_000_000_000_000 2
+    feeRule := .zip317 450_000_000_000_000 2 .standardFromNU8
     limits := { defaultLimits with
       bundleLimit := fun
         | .sapling => 3

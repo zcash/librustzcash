@@ -26,7 +26,8 @@ open InputSelection.Examples.Fixtures (zat note unlockedLists notesOf requestSea
 marginal fee 1,000 and 2 grace actions. The request pays 40,000 in Ironwood, the dust action is
 `reject` with the policy dust threshold 5,000, and the change strategy lists one change output in
 Ironwood for every attempt. -/
-def sweepSearch : SearchContext := { requestSearch with feeRule := .zip317 1_000 2 }
+def sweepSearch : SearchContext := { requestSearch with
+    feeRule := .zip317 1_000 2 .standardFromNU8 }
 
 /-- The fixed context `sweepSearch` has the guarantees, by `decide`. -/
 theorem sweepSearch_guarantees : sweepSearch.Guarantees where

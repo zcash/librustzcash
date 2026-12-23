@@ -298,7 +298,8 @@ theorem ironwoodCandidate_addsNote (n total v : Nat) :
 
 /-- The same candidates. The larger candidate is sufficient by `sufficient_of_addNote`. -/
 example : Sufficient fee5000Context (ironwoodCandidate 3 66_000) ironwoodOne :=
-  sufficient_of_addNote (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000))
+  sufficient_of_addNote (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000
+      .standardBeforeNU8))
     (by decide) (by decide) (ironwoodCandidate_addsNote 2 60_000 6_000) (by decide) (by decide)
     (by decide) (by decide)
 
@@ -306,7 +307,8 @@ example : Sufficient fee5000Context (ironwoodCandidate 3 66_000) ironwoodOne :=
 grows by 5,000, and the surplus stays 10,000. The larger candidate is sufficient by
 `sufficient_of_addNote`, whose hypothesis on the value of the note is `rule.floor ≤ v`. -/
 example : Sufficient fee5000Context (ironwoodCandidate 3 65_000) ironwoodOne :=
-  sufficient_of_addNote (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000))
+  sufficient_of_addNote (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000
+      .standardBeforeNU8))
     (by decide) (by decide) (ironwoodCandidate_addsNote 2 60_000 5_000) (by decide) (by decide)
     (by decide) (by decide)
 
@@ -364,9 +366,11 @@ example :
       c.AddsNote c' (.notes x) v → 0 < c.counts (.notes x) → rule.floor ≤ v → Sufficient ctx c m →
       Sufficient ctx c' m := by
   intro h
-  have hsuff := h fee5000Context nu8Layout (.standard 5_000) (ironwoodCandidate 2 MAX_MONEY)
+  have hsuff := h fee5000Context nu8Layout (.standard 5_000 .standardBeforeNU8) (ironwoodCandidate 2
+      MAX_MONEY)
     (ironwoodCandidate 3 (MAX_MONEY + 6_000)) ironwoodOne .ironwood 6_000
-    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000)) (by decide) (by decide)
+    (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) (by decide)
+        (by decide)
     (ironwoodCandidate_addsNote 2 MAX_MONEY 6_000) (by decide) (by decide) (by decide)
   exact absurd hsuff.admissible.inRange (by decide)
 

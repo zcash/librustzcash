@@ -303,7 +303,7 @@ example :
 /-- The fixed context `requestSearch` with the ZIP 317 rule with the marginal fee 5,000 and 2 grace
 actions. -/
 def zip317Search : SearchContext :=
-  { requestSearch with feeRule := .zip317 5_000 2 }
+  { requestSearch with feeRule := .zip317 5_000 2 .standardFromNU8 }
 
 /-- The fixed context `zip317Search` has the guarantees, by `decide`. -/
 theorem zip317Search_guarantees : zip317Search.Guarantees where
@@ -336,7 +336,7 @@ actions outside the shielded bundles is not a realistic value: it places the mod
 boundary of the range. -/
 def boundarySearch : SearchContext :=
   { requestSearch with
-    feeRule := .zip317 1 2
+    feeRule := .zip317 1 2 .standardFromNU8
     layout := { requestSearch.layout with transparentActions := MAX_MONEY - 5 } }
 
 /-- The fixed context `boundarySearch` has the guarantees, by `decide`. -/

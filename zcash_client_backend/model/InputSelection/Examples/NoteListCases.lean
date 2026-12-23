@@ -43,7 +43,7 @@ open InputSelection.Examples.NoteListFixtures (view)
 
 /-- The floor 1,000 of the examples is the floor of the standard ZIP 317 rule with the marginal
 fee 1,000. -/
-example : (FeeRule.standard 1_000).floor = 1_000 := rfl
+example : (FeeRule.standard 1_000 .standardFromNU8).floor = 1_000 := rfl
 
 /-- The eligible notes and the dust notes of each lock class over the floor 1,000. The note
 worth 0 is in neither list. The note worth exactly the floor is a dust note. -/

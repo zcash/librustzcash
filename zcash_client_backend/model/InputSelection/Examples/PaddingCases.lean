@@ -131,9 +131,10 @@ example :
     numbers (L'.shielded .orchard) = [0, 0, 2, 2, 2] ∧
       L.logicalActions = 2 ∧ L.zip218Total = 2 ∧
       L'.logicalActions = 4 ∧ L'.zip218Total = 4 ∧
-      nu8Layout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (ironwoodCounts 1) =
+      nu8Layout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
+          (ironwoodCounts 1) =
         10_000 ∧
-      orchardRequiredLayout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+      orchardRequiredLayout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         (ironwoodCounts 1) = 20_000 := by
   decide
 
@@ -160,10 +161,11 @@ example :
       { nu8Layout with padding := fun
           | .orchard => minimumOf 4
           | _ => .default }
-    lctx.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne (ironwoodCounts 1) = 10_000 ∧
-      lctx.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+    lctx.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne (ironwoodCounts
+        1) = 10_000 ∧
+      lctx.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .orchard)) = 30_000 ∧
-      orchardRequiredLayout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+      orchardRequiredLayout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
         ((ironwoodCounts 1).addOne (.notes .orchard)) = 20_000 := by
   decide
 
@@ -262,9 +264,9 @@ example :
     L.logicalActions + defaultPaddingMinimum < L'.logicalActions ∧
       L.totalLogicalActions + defaultPaddingMinimum < L'.totalLogicalActions ∧
       L.zip218Total + (1 + defaultPaddingMinimum) < L'.zip218Total ∧
-      orchardFourLayout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+      orchardFourLayout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
           (ironwoodCounts 1) + defaultPaddingMinimum * 5_000 <
-        orchardFourLayout.modeFeeUnder (.standard 5_000) nu8Context ironwoodOne
+        orchardFourLayout.modeFeeUnder (.standard 5_000 .standardBeforeNU8) nu8Context ironwoodOne
           ((ironwoodCounts 1).addOne (.notes .orchard)) := by
   decide
 
@@ -322,7 +324,8 @@ example :
           | _ => .default }
     let ctx : RuleContext := { nu8Context with payouts := noPayment }
     (lctx.layout ctx ironwoodOne (countsOf 0 0 0)).totalLogicalActions = 1 ∧
-      lctx.modeFeeUnder (.standard 1_000) ctx ironwoodOne (countsOf 0 0 0) = 2_000 := by
+      lctx.modeFeeUnder (.standard 1_000 .standardFromNU8) ctx ironwoodOne (countsOf 0 0 0) =
+          2_000 := by
   decide
 
 /-- The layout context `nu8Layout` with the minimum 0 for Ironwood. -/
@@ -342,14 +345,16 @@ total logical actions, with one change output in Ironwood and no payment. Withou
 transaction has 1 logical action and the mode fee 1,000. -/
 example (counts : SpendCounts) :
     ¬ 1 ≤ (minimumOf 0).minimum ∧
-      ironwoodZeroLayout.modeFeeUnder (.zip317 1_000 1) noPaymentContext ironwoodOne counts =
+      ironwoodZeroLayout.modeFeeUnder (.zip317 1_000 1 .standardFromNU8) noPaymentContext
+          ironwoodOne counts =
         1_000 *
           (ironwoodZeroLayout.layout noPaymentContext ironwoodOne counts).totalLogicalActions ∧
-      ironwoodZeroLayout.modeFeeUnder (.zip317 1_000 1) noPaymentContext ironwoodOne
+      ironwoodZeroLayout.modeFeeUnder (.zip317 1_000 1 .standardFromNU8) noPaymentContext
+          ironwoodOne
         (countsOf 0 0 0) = 1_000 :=
   ⟨by decide,
-    LayoutContext.modeFeeUnder_zip317_of_graceActions_le (y := .ironwood) (fun _ => by decide)
-      (fun h => absurd h (by decide)) (by decide) .one counts,
+    LayoutContext.modeFeeUnder_zip317_of_graceActions_le .standardFromNU8 (y := .ironwood)
+      (fun _ => by decide) (fun h => absurd h (by decide)) (by decide) .one counts,
     by decide⟩
 
 /-- The first spend of a bundle that the padding requires, in a value pool where the transaction
@@ -368,7 +373,7 @@ example (rule : FeeRule) :
 /-- The fixed context `requestSearch` with the standard ZIP 317 rule with the marginal fee
 5,000. -/
 def zip317Search : SearchContext :=
-  { requestSearch with feeRule := .standard 5_000 }
+  { requestSearch with feeRule := .standard 5_000 .standardBeforeNU8 }
 
 /-- The fixed context `zip317Search` with the minimum 4 for Ironwood. -/
 def paddedSearch : SearchContext :=
@@ -439,7 +444,7 @@ def notActiveSearch : SearchContext :=
     canReceiveChange := notIronwood
     permitted := notIronwood
     layout := partialContext stylesUntilNU6_3
-    feeRule := .standard 5_000
+    feeRule := .standard 5_000 .standardBeforeNU8
     changeModes := fun _ _ => [orchardOne] }
 
 /-- The fixed context `notActiveSearch` with a padding that requires the Ironwood bundle, with

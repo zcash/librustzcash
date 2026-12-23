@@ -118,7 +118,7 @@ example :
 
 /-- The fixed context `requestSearch` with the standard ZIP 317 rule with the marginal fee 5,000. -/
 def zip317Search : SearchContext :=
-  { requestSearch with feeRule := .standard 5_000 }
+  { requestSearch with feeRule := .standard 5_000 .standardBeforeNU8 }
 
 /-- The fixed context `zip317Search` with a padding that requires the Orchard bundle, Orchard and
 Ironwood the usable value pools and the value pools in which the account can receive change, and

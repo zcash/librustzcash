@@ -44,7 +44,7 @@ def closedSourcesSearch : SearchContext :=
     settings := { rejectSettings with
       dustPolicy := { action := .reject, dustThreshold := 11_000 } }
     canReceiveChange := PoolSet.ofBools true true false
-    feeRule := .standard 5_000
+    feeRule := .standard 5_000 .standardBeforeNU8
     changeModes := fun _ U =>
       (if U .orchard then [orchardOne] else []) ++ (if U .sapling then [saplingOne] else []) }
 

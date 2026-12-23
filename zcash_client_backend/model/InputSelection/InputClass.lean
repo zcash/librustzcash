@@ -4,9 +4,9 @@ import InputSelection.ListSum
 /-!
 # Input classes
 
-This module defines the kinds of transparent output, the size slots, the transparent input classes,
-the input classes with their list, and the functions on the input classes from functions on the
-value pools.
+This module defines the kinds of transparent output, the size of a P2PKH output, the size slots, the
+transparent input classes, the input classes with their list, and the functions on the input classes
+from functions on the value pools.
 
 An input class is a set of inputs of a transaction. The layout of a transaction depends on its
 inputs only through the number of inputs in each input class. The input classes are the notes of
@@ -28,6 +28,9 @@ inductive TransparentKind where
   /-- A post-quantum output: an output to a post-quantum P2SH receiver of ZIP 273. -/
   | postQuantum
   deriving DecidableEq, Repr
+
+/-- The serialized size in bytes of a P2PKH output: 34 (`P2PKH_STANDARD_OUTPUT_SIZE`). -/
+def p2pkhOutputSize : Nat := 34
 
 /-- The number of size slots of each kind of transparent output: 2. Each size slot stands for one
 serialized input size. The model has two size slots for each kind; each size slot has one

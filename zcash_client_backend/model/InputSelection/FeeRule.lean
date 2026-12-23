@@ -1,13 +1,13 @@
-import InputSelection.Basic
+import InputSelection.InputClass
 
 /-!
 # Fee rules, the floor and the minimum fee
 
-This module defines the two fee rules of the model (`FeeRule`): the ZIP 317 rule and the
-fixed rule. For each fee rule, it defines the fee for a number of logical actions
-(`FeeRule.fee`), the floor (`FeeRule.floor`), the least fee of any transaction
-(`FeeRule.minimumFee`), and the cap on a surplus that the wallet adds to the fee
-(`FeeRule.maxSurplusToFee`).
+This module defines the rates of the transparent part of a ZIP 317 rule (`TransparentRates`) and the
+two fee rules of the model (`FeeRule`): the ZIP 317 rule and the fixed rule. For each fee rule, it
+defines the fee for a number of logical actions (`FeeRule.fee`), the floor (`FeeRule.floor`), the
+least fee of any transaction (`FeeRule.minimumFee`), and the cap on a surplus that the wallet adds
+to the fee (`FeeRule.maxSurplusToFee`).
 
 ## Terms of ZIP 317
 
@@ -52,16 +52,49 @@ a natural number exceeds `MAX_MONEY`.
 
 namespace InputSelection
 
+/-! ## The rates of the transparent part -/
+
+/-- The numbers with which a ZIP 317 rule counts the transparent part of a transaction, at one
+target height. The field `inputBytesPerAction` is the number of legacy input bytes for one logical
+action, `outputBytesPerAction` the number of output bytes for one logical action, and
+`legacyByteWeight` the number of post-quantum input bytes that count as one legacy input byte. -/
+structure TransparentRates where
+  /-- The number of legacy input bytes for one logical action: `legacy_input_bytes_per_action` of
+  `zip317::FeeRule`. For the standard rule, 160 from NU8 and 150 before. -/
+  inputBytesPerAction : Nat
+  /-- The number of output bytes for one logical action: `p2pkh_standard_output_size` of
+  `zip317::FeeRule`. For the standard rule, the size of a P2PKH output (`p2pkhOutputSize`). -/
+  outputBytesPerAction : Nat
+  /-- The number of post-quantum input bytes that count as one legacy input byte: 5 from NU8
+  (`PQ_INPUT_BYTES_PER_LEGACY_INPUT_BYTE`), and 1 before NU8. The number depends on the target
+  height alone, also for a rule from `FeeRule::non_standard`. -/
+  legacyByteWeight : Nat
+  deriving DecidableEq, Repr
+
+namespace TransparentRates
+
+/-- The rates of the standard ZIP 317 rule before NU8: 150 legacy input bytes and 34 output bytes
+for one logical action, and the weight 1. -/
+def standardBeforeNU8 : TransparentRates :=
+  { inputBytesPerAction := 150, outputBytesPerAction := p2pkhOutputSize, legacyByteWeight := 1 }
+
+/-- The rates of the standard ZIP 317 rule from NU8: 160 legacy input bytes and 34 output bytes for
+one logical action, and the weight 5. -/
+def standardFromNU8 : TransparentRates :=
+  { inputBytesPerAction := 160, outputBytesPerAction := p2pkhOutputSize, legacyByteWeight := 5 }
+
+end TransparentRates
+
 /-! ## Fee rules -/
 
 /-- A fee rule: the rule under which the wallet computes the fee of a transaction from the
 logical actions of the transaction. -/
 inductive FeeRule where
   /-- The ZIP 317 rule with the marginal fee `marginalFee` in zatoshis for each logical
-  action and `graceActions` grace actions. The fee for `n` logical actions is
-  `marginalFee * max graceActions n`. The rule is `zip317::FeeRule` of
+  action, `graceActions` grace actions, and the rates `rates` of its transparent part. The fee for
+  `n` logical actions is `marginalFee * max graceActions n`. The rule is `zip317::FeeRule` of
   `zcash_primitives`, at one target height. -/
-  | zip317 (marginalFee graceActions : Nat)
+  | zip317 (marginalFee graceActions : Nat) (rates : TransparentRates)
   /-- The fixed rule with the fee `fee` in zatoshis for every transaction. The rule is
   `fixed::FeeRule` of `zcash_primitives`. -/
   | fixed (fee : Nat)
@@ -78,38 +111,39 @@ def dustToFeeCapMinimumFees : Nat := 10
 namespace FeeRule
 
 /-- The standard ZIP 317 rule at one target height. The argument `marginalFee` is the
-marginal fee of the standard schedule in zatoshis at the target height. The result is
-`zip317 marginalFee zip317GraceActions`. The rule is `zip317::FeeRule::standard` of
-`zcash_primitives`, at one target height. -/
-def standard (marginalFee : Nat) : FeeRule :=
-  zip317 marginalFee zip317GraceActions
+marginal fee of the standard schedule in zatoshis at the target height, and `rates` is the rates
+of the standard rule at the target height (`TransparentRates.standardBeforeNU8` or
+`TransparentRates.standardFromNU8`). The result is `zip317 marginalFee zip317GraceActions rates`.
+The rule is `zip317::FeeRule::standard` of `zcash_primitives`, at one target height. -/
+def standard (marginalFee : Nat) (rates : TransparentRates) : FeeRule :=
+  zip317 marginalFee zip317GraceActions rates
 
 /-- The fee for a number of logical actions. The argument `rule` is the fee rule, and `n`
 is the number of logical actions of the transaction. The result in zatoshis is
-`marginalFee * max graceActions n` for the rule `zip317 marginalFee graceActions`, and
+`marginalFee * max graceActions n` for the rule `zip317 marginalFee graceActions rates`, and
 `fee` for the rule `fixed fee`. -/
 def fee (rule : FeeRule) (n : Nat) : Nat :=
   match rule with
-  | zip317 marginalFee graceActions => marginalFee * max graceActions n
+  | zip317 marginalFee graceActions _ => marginalFee * max graceActions n
   | fixed fee => fee
 
 /-- The floor of a fee rule: the greatest difference in zatoshis between the fee for
 `n + 1` logical actions and the fee for `n` logical actions, over all `n`. The argument
 `rule` is the fee rule. The result is `marginalFee` for the rule
-`zip317 marginalFee graceActions`, and 0 for a fixed rule. -/
+`zip317 marginalFee graceActions rates`, and 0 for a fixed rule. -/
 def floor (rule : FeeRule) : Nat :=
   match rule with
-  | zip317 marginalFee _ => marginalFee
+  | zip317 marginalFee _ _ => marginalFee
   | fixed _ => 0
 
 /-- The minimum fee of a fee rule: the least fee in zatoshis under the rule for any
 number of logical actions. The argument `rule` is the fee rule. The result is
-`marginalFee * graceActions` for the rule `zip317 marginalFee graceActions`, and `fee` for
+`marginalFee * graceActions` for the rule `zip317 marginalFee graceActions rates`, and `fee` for
 the rule `fixed fee`. For the standard ZIP 317 rule, the result is
 `zip317::minimum_fee` of `zcash_primitives`. -/
 def minimumFee (rule : FeeRule) : Nat :=
   match rule with
-  | zip317 marginalFee graceActions => marginalFee * graceActions
+  | zip317 marginalFee graceActions _ => marginalFee * graceActions
   | fixed fee => fee
 
 /-- The cap on a surplus that the wallet adds to the fee, for a fee rule. The argument
@@ -125,8 +159,8 @@ def maxSurplusToFee (rule : FeeRule) : Nat :=
 /-- The fee under the ZIP 317 rule for `n` logical actions is
 `marginalFee * max graceActions n`. -/
 @[simp]
-theorem fee_zip317 (marginalFee graceActions n : Nat) :
-    (zip317 marginalFee graceActions).fee n = marginalFee * max graceActions n :=
+theorem fee_zip317 (marginalFee graceActions : Nat) (rates : TransparentRates) (n : Nat) :
+    (zip317 marginalFee graceActions rates).fee n = marginalFee * max graceActions n :=
   rfl
 
 /-- The fee under the fixed rule `fixed f` is `f` for every number of logical actions. -/
@@ -136,8 +170,8 @@ theorem fee_fixed (f n : Nat) : (fixed f).fee n = f :=
 
 /-- The floor of the ZIP 317 rule is its marginal fee. -/
 @[simp]
-theorem floor_zip317 (marginalFee graceActions : Nat) :
-    (zip317 marginalFee graceActions).floor = marginalFee :=
+theorem floor_zip317 (marginalFee graceActions : Nat) (rates : TransparentRates) :
+    (zip317 marginalFee graceActions rates).floor = marginalFee :=
   rfl
 
 /-- The floor of a fixed rule is 0. -/
@@ -147,8 +181,8 @@ theorem floor_fixed (f : Nat) : (fixed f).floor = 0 :=
 
 /-- The minimum fee of the ZIP 317 rule is the marginal fee times the grace actions. -/
 @[simp]
-theorem minimumFee_zip317 (marginalFee graceActions : Nat) :
-    (zip317 marginalFee graceActions).minimumFee = marginalFee * graceActions :=
+theorem minimumFee_zip317 (marginalFee graceActions : Nat) (rates : TransparentRates) :
+    (zip317 marginalFee graceActions rates).minimumFee = marginalFee * graceActions :=
   rfl
 
 /-- The minimum fee of the fixed rule `fixed f` is `f`. -/
@@ -159,15 +193,15 @@ theorem minimumFee_fixed (f : Nat) : (fixed f).minimumFee = f :=
 /-- Below the grace actions. If `n` is at most the grace actions `graceActions`, then the
 fee under the ZIP 317 rule for `n` logical actions is `marginalFee * graceActions`. -/
 theorem fee_zip317_of_le_graceActions {n graceActions : Nat} (h : n ≤ graceActions)
-    (marginalFee : Nat) :
-    (zip317 marginalFee graceActions).fee n = marginalFee * graceActions := by
+    (marginalFee : Nat) (rates : TransparentRates) :
+    (zip317 marginalFee graceActions rates).fee n = marginalFee * graceActions := by
   rw [fee_zip317, Nat.max_eq_left h]
 
 /-- From the grace actions. If the grace actions `graceActions` are at most `n`, then the
 fee under the ZIP 317 rule for `n` logical actions is `marginalFee * n`. -/
 theorem fee_zip317_of_graceActions_le {n graceActions : Nat} (h : graceActions ≤ n)
-    (marginalFee : Nat) :
-    (zip317 marginalFee graceActions).fee n = marginalFee * n := by
+    (marginalFee : Nat) (rates : TransparentRates) :
+    (zip317 marginalFee graceActions rates).fee n = marginalFee * n := by
   rw [fee_zip317, Nat.max_eq_right h]
 
 /-! ### The fee does not fall when the logical actions grow -/
@@ -176,7 +210,7 @@ theorem fee_zip317_of_graceActions_le {n graceActions : Nat} (h : graceActions �
 the fee for `n` logical actions is at most the fee for `n'` logical actions. -/
 theorem fee_le_fee {n n' : Nat} (h : n ≤ n') (rule : FeeRule) : rule.fee n ≤ rule.fee n' := by
   cases rule with
-  | zip317 marginalFee graceActions =>
+  | zip317 marginalFee graceActions _ =>
     have hmax : max graceActions n ≤ max graceActions n' := by omega
     exact Nat.mul_le_mul_left marginalFee hmax
   | fixed f => exact Nat.le_refl f
@@ -186,8 +220,8 @@ stay the same or stay within the grace actions. Let `0 < marginalFee` and `n ≤
 for `n'` logical actions equals the fee for `n` logical actions exactly when `n' = n` or `n'` is at
 most the grace actions. -/
 theorem fee_zip317_eq_iff {marginalFee n n' : Nat} (hpos : 0 < marginalFee) (hle : n ≤ n')
-    (graceActions : Nat) :
-    (zip317 marginalFee graceActions).fee n' = (zip317 marginalFee graceActions).fee n ↔
+    (graceActions : Nat) (rates : TransparentRates) :
+    (zip317 marginalFee graceActions rates).fee n' = (zip317 marginalFee graceActions rates).fee n ↔
       n' = n ∨ n' ≤ graceActions := by
   rw [fee_zip317, fee_zip317]
   constructor
@@ -206,7 +240,7 @@ the fee for `n` logical actions plus `k * rule.floor`. -/
 theorem fee_add_le (rule : FeeRule) (n k : Nat) :
     rule.fee (n + k) ≤ rule.fee n + k * rule.floor := by
   cases rule with
-  | zip317 marginalFee graceActions =>
+  | zip317 marginalFee graceActions _ =>
     have hmax : max graceActions (n + k) ≤ max graceActions n + k := by omega
     have hmul : marginalFee * max graceActions (n + k) ≤
         marginalFee * (max graceActions n + k) :=
@@ -241,7 +275,7 @@ grace actions. -/
 theorem exists_fee_succ_eq (rule : FeeRule) :
     ∃ n, rule.fee (n + 1) = rule.fee n + rule.floor := by
   cases rule with
-  | zip317 marginalFee graceActions =>
+  | zip317 marginalFee graceActions _ =>
     refine ⟨graceActions, ?_⟩
     rw [fee_zip317_of_graceActions_le (Nat.le_succ graceActions),
       fee_zip317_of_graceActions_le (Nat.le_refl graceActions), floor_zip317, Nat.mul_succ]
@@ -261,7 +295,7 @@ theorem floor_le_of_fee_succ_le {rule : FeeRule} {b : Nat}
 /-- The minimum fee is at most the fee for every number of logical actions `n`. -/
 theorem minimumFee_le_fee (rule : FeeRule) (n : Nat) : rule.minimumFee ≤ rule.fee n := by
   cases rule with
-  | zip317 marginalFee graceActions =>
+  | zip317 marginalFee graceActions _ =>
     have hmax : graceActions ≤ max graceActions n := Nat.le_max_left graceActions n
     exact Nat.mul_le_mul_left marginalFee hmax
   | fixed f => exact Nat.le_refl f
@@ -269,28 +303,28 @@ theorem minimumFee_le_fee (rule : FeeRule) (n : Nat) : rule.minimumFee ≤ rule.
 /-- The minimum fee is the fee for 0 logical actions. -/
 theorem fee_zero (rule : FeeRule) : rule.fee 0 = rule.minimumFee := by
   cases rule with
-  | zip317 marginalFee graceActions => rw [fee_zip317, Nat.max_zero, minimumFee_zip317]
+  | zip317 marginalFee graceActions _ => rw [fee_zip317, Nat.max_zero, minimumFee_zip317]
   | fixed f => rfl
 
 /-- The cap on a surplus that the wallet adds to the fee, for the ZIP 317 rule with the
 marginal fee `marginalFee` and the grace actions `graceActions`, is
 `dustToFeeCapMinimumFees * (marginalFee * graceActions)`. -/
-theorem maxSurplusToFee_zip317 (marginalFee graceActions : Nat) :
-    (zip317 marginalFee graceActions).maxSurplusToFee =
+theorem maxSurplusToFee_zip317 (marginalFee graceActions : Nat) (rates : TransparentRates) :
+    (zip317 marginalFee graceActions rates).maxSurplusToFee =
       dustToFeeCapMinimumFees * (marginalFee * graceActions) :=
   rfl
 
 /-- For the standard ZIP 317 rule with the marginal fee `marginalFee`, the minimum fee is
 `marginalFee * zip317GraceActions`. -/
-theorem minimumFee_standard (marginalFee : Nat) :
-    (standard marginalFee).minimumFee = marginalFee * zip317GraceActions :=
+theorem minimumFee_standard (marginalFee : Nat) (rates : TransparentRates) :
+    (standard marginalFee rates).minimumFee = marginalFee * zip317GraceActions :=
   rfl
 
 /-- For the standard ZIP 317 rule with the marginal fee `marginalFee`, the cap on a
 surplus that the wallet adds to the fee is
 `dustToFeeCapMinimumFees * (marginalFee * zip317GraceActions)`. -/
-theorem maxSurplusToFee_standard (marginalFee : Nat) :
-    (standard marginalFee).maxSurplusToFee =
+theorem maxSurplusToFee_standard (marginalFee : Nat) (rates : TransparentRates) :
+    (standard marginalFee rates).maxSurplusToFee =
       dustToFeeCapMinimumFees * (marginalFee * zip317GraceActions) :=
   rfl
 
