@@ -4,6 +4,7 @@ import InputSelection.Amounts
 import InputSelection.Sums
 import InputSelection.Closure
 import InputSelection.Payouts
+import InputSelection.PayoutsRange
 import InputSelection.RuleV2
 import InputSelection.ListNat
 import InputSelection.ListSum

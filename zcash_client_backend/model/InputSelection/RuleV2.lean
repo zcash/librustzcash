@@ -1,5 +1,5 @@
 import InputSelection.Closure
-import InputSelection.Payouts
+import InputSelection.PayoutsRange
 
 /-!
 # Rule V2
