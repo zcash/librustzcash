@@ -1,4 +1,5 @@
 import InputSelection.ListPrefix
+import InputSelection.ListSum
 
 /-!
 # Value pools, sums, spend counts, input totals and amounts
@@ -326,17 +327,13 @@ def sumExcept (f : Pool → Nat) (x : Pool) : Nat :=
 /-- The sum of `f` over all value pools equals `f x` plus the sum of `f` over the value
 pools other than `x`. -/
 theorem sumPools_eq_add_sumExcept (f : Pool → Nat) (x : Pool) :
-    sumPools f = f x + sumExcept f x := by
-  cases x <;>
-    simp only [sumPools, sumExcept, Pool.all, List.map_cons, List.map_nil, List.sum_cons,
-      List.sum_nil, reduceCtorEq, ↓reduceIte] <;>
-    omega
+    sumPools f = f x + sumExcept f x :=
+  ListSum.sum_map_eq_add_sum_map_ite f Pool.all_nodup (Pool.mem_all x)
 
 /-- The sum of `f x + g x` over all value pools is the sum of `f` plus the sum of `g`. -/
 theorem sumPools_add (f g : Pool → Nat) :
-    sumPools (fun x => f x + g x) = sumPools f + sumPools g := by
-  simp only [sumPools, Pool.all, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]
-  omega
+    sumPools (fun x => f x + g x) = sumPools f + sumPools g :=
+  ListSum.sum_map_add f g Pool.all
 
 /-- The value of `f` at one value pool is at most the sum of `f` over all value pools. -/
 theorem le_sumPools (f : Pool → Nat) (x : Pool) : f x ≤ sumPools f := by
@@ -346,31 +343,20 @@ theorem le_sumPools (f : Pool → Nat) (x : Pool) : f x ≤ sumPools f := by
 /-- If `f x ≤ g x` for every value pool `x`, then the sum of `f` over all value pools is at
 most the sum of `g` over all value pools. -/
 theorem sumPools_le_sumPools {f g : Pool → Nat} (h : ∀ x, f x ≤ g x) :
-    sumPools f ≤ sumPools g := by
-  have hs := h Pool.sapling
-  have ho := h Pool.orchard
-  have hi := h Pool.ironwood
-  simp only [sumPools, Pool.all, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]
-  omega
+    sumPools f ≤ sumPools g :=
+  ListSum.sum_map_le_sum_map h Pool.all
 
 /-- If `f y = g y` for every value pool `y` other than `x`, then the sum of `f` over the
 value pools other than `x` equals the sum of `g` over those value pools. -/
 theorem sumExcept_congr {f g : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → f y = g y) :
-    sumExcept f x = sumExcept g x := by
-  unfold sumExcept
-  have hfun : (fun p => if p = x then 0 else f p) = (fun p => if p = x then 0 else g p) := by
-    funext p
-    by_cases hp : p = x
-    · rw [ite_eq_left hp, ite_eq_left hp]
-    · rw [ite_eq_right hp, ite_eq_right hp, h p hp]
-  rw [hfun]
+    sumExcept f x = sumExcept g x :=
+  ListSum.sum_map_ite_congr h Pool.all
 
 /-- If `f y = 0` for every value pool `y` other than `x`, then the sum of `f` over the value
 pools other than `x` is 0. -/
 theorem sumExcept_eq_zero {f : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → f y = 0) :
-    sumExcept f x = 0 := by
-  rw [sumExcept_congr (g := fun _ => 0) h]
-  cases x <;> rfl
+    sumExcept f x = 0 :=
+  ListSum.sum_map_ite_eq_zero h Pool.all
 
 /-- If `g` equals `f` at every value pool other than `x`, and `g x = f x + v`, then the sum
 of `g` over all value pools is the sum of `f` over all value pools plus `v`. -/

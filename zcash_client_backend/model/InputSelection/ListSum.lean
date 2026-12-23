@@ -1,16 +1,91 @@
 /-!
 # The sum of a function over a list
 
-This module holds lemmas about the sum of a function over a list, which the model of notes uses: the
-sum over a list without duplicates is at most the sum over a list that holds its elements; the first
-elements of a list ordered by the function from the greatest value have the greatest sum among as
-many distinct elements of the list; and two such lists that are permutations of each other have the
+This module holds lemmas about the sum of a function over a list. The lemmas about the sums over
+the value pools follow from six of them: the sum of a sum of two functions; the sum of a function
+that is 0 everywhere; the sum of a smaller function; the sum over a list without duplicates that
+holds an element `x`, which is the value at `x` plus the sum with the value 0 at `x`; and the sum
+with the value 0 at `x`, for two functions that agree at every other element, and for a function
+that is 0 at every other element. The lemmas about notes follow from the others: the sum over a
+list without duplicates is at most the sum over a list that holds its elements; the first elements
+of a list ordered by the function from the greatest value have the greatest sum among as many
+distinct elements of the list; and two such lists that are permutations of each other have the
 same values in the same order. Core Lean has no equivalent of these items.
 -/
 
 /-! ## The sum of a function over a list -/
 
 namespace InputSelection.ListSum
+
+/-- The sum of `fun a => f a + g a` over the list `l` is the sum of `f` over `l` plus the sum of
+`g` over `l`. -/
+theorem sum_map_add {α : Type} (f g : α → Nat) :
+    ∀ l : List α, (l.map fun a => f a + g a).sum = (l.map f).sum + (l.map g).sum
+  | [] => rfl
+  | a :: rest => by
+    rw [List.map_cons, List.map_cons, List.map_cons, List.sum_cons, List.sum_cons, List.sum_cons,
+      sum_map_add f g rest]
+    omega
+
+/-- Let `f a = 0` for every `a`. Then the sum of `f` over the list `l` is 0. -/
+theorem sum_map_eq_zero {α : Type} {f : α → Nat} (h : ∀ a, f a = 0) :
+    ∀ l : List α, (l.map f).sum = 0
+  | [] => rfl
+  | a :: rest => by
+    rw [List.map_cons, List.sum_cons, h a, sum_map_eq_zero h rest]
+
+/-- Let `f y = g y` for every `y` other than `x`. Then the sum over the list `l` of the function
+with the value 0 at `x` and the value of `f` at every other element equals the same sum for `g`. -/
+theorem sum_map_ite_congr {α : Type} [DecidableEq α] {f g : α → Nat} {x : α}
+    (h : ∀ y, y ≠ x → f y = g y) (l : List α) :
+    (l.map fun p => if p = x then 0 else f p).sum =
+      (l.map fun p => if p = x then 0 else g p).sum :=
+  congrArg List.sum (List.map_congr_left fun p _ => by
+    by_cases hp : p = x
+    · rw [ite_eq_left hp, ite_eq_left hp]
+    · rw [ite_eq_right hp, ite_eq_right hp, h p hp])
+
+/-- Let `f y = 0` for every `y` other than `x`. Then the sum over the list `l` of the function with
+the value 0 at `x` and the value of `f` at every other element is 0. -/
+theorem sum_map_ite_eq_zero {α : Type} [DecidableEq α] {f : α → Nat} {x : α}
+    (h : ∀ y, y ≠ x → f y = 0) (l : List α) :
+    (l.map fun p => if p = x then 0 else f p).sum = 0 :=
+  sum_map_eq_zero (f := fun p => if p = x then 0 else f p) (fun p => by
+    by_cases hp : p = x
+    · rw [ite_eq_left hp]
+    · rw [ite_eq_right hp]
+      exact h p hp) l
+
+/-- Let `f a ≤ g a` for every `a`. Then the sum of `f` over the list `l` is at most the sum of `g`
+over `l`. -/
+theorem sum_map_le_sum_map {α : Type} {f g : α → Nat} (h : ∀ a, f a ≤ g a) :
+    ∀ l : List α, (l.map f).sum ≤ (l.map g).sum
+  | [] => Nat.le_refl 0
+  | a :: rest => by
+    have ha := h a
+    have ih := sum_map_le_sum_map h rest
+    rw [List.map_cons, List.map_cons, List.sum_cons, List.sum_cons]
+    omega
+
+/-- Let the list `l` have no duplicates and hold `x`. Then the sum of `f` over `l` is `f x` plus the
+sum over `l` of the function with the value 0 at `x` and the value of `f` at every other
+element. -/
+theorem sum_map_eq_add_sum_map_ite {α : Type} [DecidableEq α] (f : α → Nat) {x : α} :
+    ∀ {l : List α}, l.Nodup → x ∈ l →
+      (l.map f).sum = f x + (l.map fun p => if p = x then 0 else f p).sum
+  | [], _, hx => absurd hx List.not_mem_nil
+  | a :: rest, hnd, hx => by
+    obtain ⟨ha, hrest⟩ := List.nodup_cons.mp hnd
+    rw [List.map_cons, List.sum_cons, List.map_cons, List.sum_cons]
+    by_cases hax : a = x
+    · subst hax
+      have hsame : (rest.map fun p => if p = a then 0 else f p) = rest.map f :=
+        List.map_congr_left fun p hp => ite_eq_right fun hpa : p = a => ha (hpa ▸ hp)
+      rw [ite_eq_left rfl, hsame]
+      omega
+    · have hxr : x ∈ rest := (List.mem_cons.mp hx).resolve_left (Ne.symm hax)
+      rw [ite_eq_right hax, sum_map_eq_add_sum_map_ite f hrest hxr]
+      omega
 
 /-- Let `f` be positive at every element of the list `l`. Then the sum of `f` over `l` is 0
 exactly when `l` is empty. -/
