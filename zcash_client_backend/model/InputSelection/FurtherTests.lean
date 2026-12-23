@@ -128,19 +128,18 @@ theorem Note.appendIn_nil (notes : Pool → List Note) (x : Pool) :
     Note.appendIn notes x [] = notes := by
   rw [Note.appendIn, List.append_nil, Pool.update_eq_self]
 
-/-- The spend counts of the candidate with further notes `extra` in `x` are those of the candidate
-of `notes`, with `extra.length` more spends in `x`. -/
-theorem Candidate.counts_ofNotes_appendIn (notes : Pool → List Note) (x : Pool)
-    (extra : List Note) :
-    (Candidate.ofNotes (Note.appendIn notes x extra)).counts =
-      Pool.update (Candidate.ofNotes notes).counts x
-        ((Candidate.ofNotes notes).counts x + extra.length) := by
+/-- The note counts of `notes` with further notes `extra` in `x` are those of `notes`, with
+`extra.length` more notes in `x`. -/
+theorem NoteCounts.ofNotes_appendIn (notes : Pool → List Note) (x : Pool) (extra : List Note) :
+    NoteCounts.ofNotes (Note.appendIn notes x extra) =
+      Pool.update (NoteCounts.ofNotes notes) x (NoteCounts.ofNotes notes x + extra.length) := by
   funext y
+  show (Note.appendIn notes x extra y).length = _
   by_cases hy : y = x
-  · rw [hy, Pool.update_self, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
-      Note.appendIn_self, List.length_append]
-  · rw [Pool.update_of_ne hy, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
-      Note.appendIn_of_ne hy]
+  · rw [hy, Pool.update_self, Note.appendIn_self, List.length_append]
+    rfl
+  · rw [Pool.update_of_ne hy, Note.appendIn_of_ne hy]
+    rfl
 
 /-- Further notes in a value pool that already has a note. If `notes x` is not empty, the candidate
 with the further notes `extra` in `x` has the source value pools of the candidate of `notes`. -/
@@ -149,11 +148,13 @@ theorem Candidate.sources_ofNotes_appendIn {notes : Pool → List Note} {x : Poo
     (Candidate.ofNotes (Note.appendIn notes x extra)).sources =
       (Candidate.ofNotes notes).sources := by
   funext y
-  rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff, Candidate.sources_eq_true_iff,
-    Candidate.counts_ofNotes_appendIn]
+  rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff, Candidate.sources_eq_true_iff]
+  change 0 < NoteCounts.ofNotes (Note.appendIn notes x extra) y ↔ 0 < NoteCounts.ofNotes notes y
+  rw [NoteCounts.ofNotes_appendIn]
   have hpos : 0 < (notes x).length := List.length_pos_iff.mpr hx
   by_cases hy : y = x
-  · rw [hy, Pool.update_self, Candidate.ofNotes_counts]
+  · rw [hy, Pool.update_self]
+    show 0 < (notes x).length + extra.length ↔ 0 < (notes x).length
     omega
   · rw [Pool.update_of_ne hy]
 

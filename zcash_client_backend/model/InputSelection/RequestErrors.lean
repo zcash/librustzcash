@@ -36,7 +36,7 @@ for lists that agree with the view and pass the test of the range, and a source 
 the attempt as the last value pool of the family. -/
 theorem sumPools_memberNotes_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
-    {x : Pool} (hx : a.sources x = true) (n : SpendCounts) (o : FamilyOrder) (k : Nat) :
+    {x : Pool} (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder) (k : Nat) :
     sumPools (Candidate.ofNotes
       (lists.memberNotes sc.params a.sources a.locks n x o k)).totals ≤ MAX_MONEY := by
   cases o with
@@ -73,8 +73,8 @@ inductive FeeErrorCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) 
       (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes) m)
       (hcall : sc.balanceCall a (Candidate.ofNotes notes) m = .ends .feeUnavailable)
   /-- A step of a search for the least count of a family of the search within `a`. -/
-  | leastCountStep {x : Pool} {n : SpendCounts} {o : FamilyOrder} {m : ChangeMode} {k : Nat}
-      {ppre ppost : List (SpendCounts × FamilyOrder)} {mpre mpost : List ChangeMode}
+  | leastCountStep {x : Pool} {n : NoteCounts} {o : FamilyOrder} {m : ChangeMode} {k : Nat}
+      {ppre ppost : List (NoteCounts × FamilyOrder)} {mpre mpost : List ChangeMode}
       {kpre kpost : List Nat} (hlast : a.lastPool? = some x) (hearlier : a.earlierPools ≠ [])
       (hpairs : sc.familyPairs lists a x = ppre ++ (n, o) :: ppost)
       (hppre : ∀ p ∈ ppre, ∃ results, sc.familyLeastCounts lists a p.1 x p.2 = .ok results ∧
@@ -129,8 +129,8 @@ results with no member for which a change mode passes, and let the searches for 
 returned it. -/
 theorem feeErrorCall_of_familyLeastCounts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
-    {x : Pool} (hlast : a.lastPool? = some x) (hearlier : a.earlierPools ≠ []) {n : SpendCounts}
-    {o : FamilyOrder} {ppre ppost : List (SpendCounts × FamilyOrder)}
+    {x : Pool} (hlast : a.lastPool? = some x) (hearlier : a.earlierPools ≠ []) {n : NoteCounts}
+    {o : FamilyOrder} {ppre ppost : List (NoteCounts × FamilyOrder)}
     (hpairs : sc.familyPairs lists a x = ppre ++ (n, o) :: ppost)
     (hppre : ∀ p ∈ ppre, ∃ results, sc.familyLeastCounts lists a p.1 x p.2 = .ok results ∧
       ∀ notes ∈ sc.familyCandidates lists a p.1 x p.2 results,

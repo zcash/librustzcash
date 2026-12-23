@@ -3,10 +3,10 @@ import InputSelection.ListSum
 import InputSelection.Amounts
 
 /-!
-# Sums over the value pools, spend counts and input totals
+# Sums over the value pools, spend counts, input totals and note counts
 
-This module defines the sums over the value pools, spend counts and input totals, and holds the
-bound on each value of a function whose sum over the value pools is at most `MAX_MONEY`.
+This module defines the sums over the value pools, spend counts, input totals and note counts, and
+holds the bound on each value of a function whose sum over the value pools is at most `MAX_MONEY`.
 -/
 
 namespace InputSelection
@@ -96,9 +96,23 @@ theorem le_addOne (counts : SpendCounts) (x y : Pool) : counts y ≤ counts.addO
   unfold addOne
   split <;> omega
 
-/-- More spends in one value pool. Let `i ≤ j`. Then each spend count of `n` with `n x + i` spends
-in `x` is at most the spend count of `n` with `n x + j` spends in `x`, in the same value pool. -/
-theorem update_add_le_update_add (n : SpendCounts) (x : Pool) {i j : Nat} (h : i ≤ j) (y : Pool) :
+end SpendCounts
+
+/-- The input totals of a set of notes: for each value pool, the total value in zatoshis
+of the notes of the set in that value pool. -/
+abbrev InputTotals := Pool → Nat
+
+/-! ## Note counts -/
+
+/-- Note counts: for each value pool, a number of notes. In its search, the wallet uses note counts
+for the number of notes that it takes from the list of each value pool. -/
+abbrev NoteCounts := Pool → Nat
+
+namespace NoteCounts
+
+/-- More notes in one value pool. Let `i ≤ j`. Then each count of `n` with `n x + i` notes in `x`
+is at most the count of `n` with `n x + j` notes in `x`, in the same value pool. -/
+theorem update_add_le_update_add (n : NoteCounts) (x : Pool) {i j : Nat} (h : i ≤ j) (y : Pool) :
     Pool.update n x (n x + i) y ≤ Pool.update n x (n x + j) y := by
   by_cases hy : y = x
   · rw [hy, Pool.update_self, Pool.update_self]
@@ -106,19 +120,15 @@ theorem update_add_le_update_add (n : SpendCounts) (x : Pool) {i j : Nat} (h : i
   · rw [Pool.update_of_ne hy, Pool.update_of_ne hy]
     exact Nat.le_refl _
 
-/-- The spend counts `n` with the value at `y` replaced by 0 and then by `n y` are `n`. -/
-theorem update_update_zero_self (n : SpendCounts) (y : Pool) :
+/-- The note counts `n` with the value at `y` replaced by 0 and then by `n y` are `n`. -/
+theorem update_update_zero_self (n : NoteCounts) (y : Pool) :
     Pool.update (Pool.update n y 0) y (n y) = n := by
   funext z
   by_cases hz : z = y
   · rw [hz, Pool.update_self]
   · rw [Pool.update_of_ne hz, Pool.update_of_ne hz]
 
-end SpendCounts
-
-/-- The input totals of a set of notes: for each value pool, the total value in zatoshis
-of the notes of the set in that value pool. -/
-abbrev InputTotals := Pool → Nat
+end NoteCounts
 
 /-- If the sum of `f` over all value pools is at most `MAX_MONEY`, then the value of `f`
 at each value pool `x` is at most `MAX_MONEY`. For `f` equal to the input totals, the

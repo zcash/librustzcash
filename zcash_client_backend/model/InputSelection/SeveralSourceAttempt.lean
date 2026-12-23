@@ -103,7 +103,7 @@ theorem byValue_mem_familyOrders (sc : SearchContext) : .byValue ∈ sc.familyOr
 /-- The steps of a choice of earlier counts. The argument `sc` is the fixed context, `lists` is the
 note lists of the search, `a` is the attempt, `n` is the choice, and `x` is the last value pool. The
 result holds the step of each family of `sc.familyOrders`, in that order. -/
-def choiceSteps (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : SpendCounts)
+def choiceSteps (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
     (x : Pool) : List AttemptStep :=
   sc.familyOrders.map (sc.familyStep lists a n x)
 
@@ -111,7 +111,7 @@ def choiceSteps (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : Sp
 `SearchContext.choiceSteps`, and `record` is the record before the choice. The result is the
 sequence (`AttemptRun.seq`) of the searches within the families of `sc.familyOrders`, in that
 order, from `record`. -/
-def choiceSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : SpendCounts)
+def choiceSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
     (x : Pool) (record : Option DustRecord) : AttemptRun :=
   AttemptRun.seq (sc.familyOrders.map (sc.familySearch lists a n x)) record
 
@@ -219,7 +219,7 @@ theorem severalSourceSearch_eq (sc : SearchContext) (lists : SearchLists) (a : A
   rfl
 
 /-- The step of each family of a kept choice is a step of the search. -/
-theorem familyStep_mem_severalSourceSteps {n : SpendCounts} {o : FamilyOrder}
+theorem familyStep_mem_severalSourceSteps {n : NoteCounts} {o : FamilyOrder}
     (hn : n ∈ sc.keptChoices lists a x) (ho : o ∈ sc.familyOrders) :
     sc.familyStep lists a n x o ∈ sc.severalSourceSteps lists a x :=
   List.mem_append_left _ (List.mem_flatMap.mpr ⟨n, hn, List.mem_map.mpr ⟨o, ho, rfl⟩⟩)
@@ -234,7 +234,7 @@ theorem allNotesStep_mem_severalSourceSteps (sc : SearchContext) (lists : Search
 its last value pool. For each choice `n` of `sc.keptChoices lists a x`, in order, the result holds
 the pair of `n` and each order of `sc.familyOrders`, in order. -/
 def familyPairs (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) :
-    List (SpendCounts × FamilyOrder) :=
+    List (NoteCounts × FamilyOrder) :=
   (sc.keptChoices lists a x).flatMap fun n => sc.familyOrders.map fun o => (n, o)
 
 /-- The steps of the search within an attempt with several source value pools are the steps of the

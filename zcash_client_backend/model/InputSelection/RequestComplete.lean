@@ -164,7 +164,7 @@ theorem counts_le_capCounts_of_passesLimitTest (hvalid : sc.layout.ValidEstimate
 /-- The members of the families of an attempt of the list have spend counts at most
 `sc.capCounts a`, for lists that agree with the view and the last value pool `x` of `a`. -/
 theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) {a : Attempt}
-    (ha : a ∈ sc.attempts lists) {x : Pool} (hlast : a.lastPool? = some x) (n : SpendCounts)
+    (ha : a ∈ sc.attempts lists) {x : Pool} (hlast : a.lastPool? = some x) (n : NoteCounts)
     (o : FamilyOrder) (k : Nat) (y : Pool) :
     (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).counts y ≤
       sc.capCounts a y := by

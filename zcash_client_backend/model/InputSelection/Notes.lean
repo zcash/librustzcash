@@ -198,11 +198,16 @@ end EligibleNotes
 
 /-! ## The candidate of a list of notes for each value pool -/
 
+/-- The note counts of a list of notes for each value pool. The argument `notes` holds the list of
+notes of each value pool. The result is `(notes x).length` in each value pool `x`. -/
+def NoteCounts.ofNotes (notes : Pool → List Note) : NoteCounts :=
+  fun x => (notes x).length
+
 /-- The candidate of a list of notes for each value pool. The argument `notes` holds the
 list of notes of each value pool. The candidate has, in each value pool `x`, the spend count
 `(notes x).length` and the input total `Note.valueSum (notes x)`. -/
 def Candidate.ofNotes (notes : Pool → List Note) : Candidate :=
-  { counts := fun x => (notes x).length
+  { counts := NoteCounts.ofNotes notes
     totals := fun x => Note.valueSum (notes x) }
 
 /-- The spend count of `Candidate.ofNotes notes` in the value pool `x` is the length of

@@ -53,7 +53,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
 attempt. The hypotheses are that the lists agree with the view, that `a` is an attempt of the list,
 and that `x` is a source value pool of `a`. -/
 theorem exists_selection_memberNotes (hagree : lists.AgreesWith v sc.params)
-    (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (n : SpendCounts) (o : FamilyOrder)
+    (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder)
     (k : Nat) :
     ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
       s.notes = lists.memberNotes sc.params a.sources a.locks n x o k := by
@@ -78,7 +78,7 @@ value pools of the attempt. The hypotheses are those of
 `SearchContext.exists_selection_memberNotes`, `1 ≤ n y` for every source value pool `y` other than
 `x`, and `1 ≤ k`. -/
 theorem sources_memberNotes (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists)
-    (hx : a.sources x = true) {n : SpendCounts} (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y)
+    (hx : a.sources x = true) {n : NoteCounts} (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y)
     {k : Nat} (hk : 1 ≤ k) (o : FamilyOrder) :
     (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).sources =
       a.sources := by
@@ -323,7 +323,7 @@ the steps `pre` from `record` has no result, so the wallet reaches the family.
 Conclusion: the search within `a` ends with `e`, and its record is the record after the steps
 `pre`, which is the record when the wallet enters the family. The candidates of the search are the
 candidates of `pre`: the wallet evaluates no member of the family and no candidate after it. -/
-theorem severalSourceSearch_of_familyError {record : Option DustRecord} {n : SpendCounts}
+theorem severalSourceSearch_of_familyError {record : Option DustRecord} {n : NoteCounts}
     {o : FamilyOrder} {e : SearchError} {pre post : List AttemptStep}
     (hsplit : sc.severalSourceSteps lists a x = pre ++ sc.familyStep lists a n x o :: post)
     (herr : sc.familyLeastCounts lists a n x o = .error e)
@@ -375,7 +375,7 @@ theorem severalSourceSearch_error_cases {record : Option DustRecord} {e : Search
       Option.or_none] at hfe
     obtain ⟨pre, ⟨n, o⟩, post, hsplit, hpre, hp⟩ :=
       AttemptStep.exists_of_firstError?_map_eq_some
-        (fun p : SpendCounts × FamilyOrder => sc.familyStep lists a p.1 x p.2) hfe
+        (fun p : NoteCounts × FamilyOrder => sc.familyStep lists a p.1 x p.2) hfe
     have herr : sc.familyLeastCounts lists a n x o = .error e := by
       cases hfl : sc.familyLeastCounts lists a n x o with
       | error e' =>

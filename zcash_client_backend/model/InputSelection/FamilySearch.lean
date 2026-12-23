@@ -56,7 +56,7 @@ context of the rules `ctx`, and the change mode `m`. The result is
 `lists.ageLeastCountErr params U L n x lctx rule ctx m` for the family by age, and
 `lists.valueLeastCountErr params U L n x lctx rule ctx m` for the family by value. -/
 def familyLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : SpendCounts) (x : Pool) (o : FamilyOrder) (lctx : LayoutContext)
+    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (o : FamilyOrder) (lctx : LayoutContext)
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
   match o with
   | .byAge => lists.ageLeastCountErr params U L n x lctx rule ctx m
@@ -66,7 +66,7 @@ def familyLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolS
 the wallet (`Candidate.searchStep`) for the candidates of the notes of the members, over the counts
 from 1 to the length of the list of the family. -/
 theorem familyLeastCountErr_eq (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : SpendCounts) (x : Pool) (o : FamilyOrder) (lctx : LayoutContext)
+    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (o : FamilyOrder) (lctx : LayoutContext)
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
     lists.familyLeastCountErr params U L n x o lctx rule ctx m =
       LeastCount.leastErr
@@ -78,7 +78,7 @@ theorem familyLeastCountErr_eq (lists : SearchLists) (params : SearchParams) (U 
 /-- A count that the search for the least count of a family returns is from 1 to the length of the
 list of the family. -/
 theorem familyLeastCountErr_sound {lists : SearchLists} {params : SearchParams} {U : PoolSet}
-    {L : AttemptLocks} {n : SpendCounts} {x : Pool} {o : FamilyOrder} {lctx : LayoutContext}
+    {L : AttemptLocks} {n : NoteCounts} {x : Pool} {o : FamilyOrder} {lctx : LayoutContext}
     {rule : FeeRule} {ctx : RuleContext} {m : ChangeMode} {k : Nat}
     (h : lists.familyLeastCountErr params U L n x o lctx rule ctx m = .ok (some k)) :
     1 ≤ k ∧ k ≤ (lists.familyList params L x o).length := by
@@ -147,7 +147,7 @@ with the parameters of the call, the source value pools and the lock classes of 
 `n`, the last value pool `x`, the order `o`, the layout context and the fee rule of `sc`, and the
 rule context of `a`. The result is the first error of these searches, or the list of their
 results in the same order (`List.mapM`). -/
-def familyLeastCounts (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : SpendCounts)
+def familyLeastCounts (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
     (x : Pool) (o : FamilyOrder) : Except SearchError (List (Option Nat)) :=
   (sc.lowerBoundModes a).mapM fun m =>
     lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout sc.feeRule
@@ -158,7 +158,7 @@ def familyLeastCounts (sc : SearchContext) (lists : SearchLists) (a : Attempt) (
 least counts. The result holds the notes of the member with each count of
 `LeastCount.ascending hi results`, in that order, with `hi` the length of the list of the family
 `lists.familyList sc.params a.locks x o`. -/
-def familyCandidates (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : SpendCounts)
+def familyCandidates (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
     (x : Pool) (o : FamilyOrder) (results : List (Option Nat)) : List (Pool → List Note) :=
   (LeastCount.ascending (lists.familyList sc.params a.locks x o).length results).map
     (lists.memberNotes sc.params a.sources a.locks n x o)
@@ -166,7 +166,7 @@ def familyCandidates (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n
 /-- The step of a family. The arguments are those of `SearchContext.familyLeastCounts`. The result
 is `.error e` when the searches for the least counts return the error `e`, and
 `.ok (sc.familyCandidates lists a n x o results)` when they return `results`. -/
-def familyStep (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : SpendCounts)
+def familyStep (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
     (x : Pool) (o : FamilyOrder) : AttemptStep :=
   (sc.familyLeastCounts lists a n x o).map (sc.familyCandidates lists a n x o)
 
@@ -175,11 +175,11 @@ def familyStep (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : Spe
 (`SearchContext.runStep`). When a search for a least count returns an error, the search ends with
 that error and keeps `record`. Otherwise the wallet runs over the members of
 `SearchContext.familyCandidates` with `record`. -/
-def familySearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : SpendCounts)
+def familySearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
     (x : Pool) (o : FamilyOrder) (record : Option DustRecord) : AttemptRun :=
   sc.runStep a (sc.familyStep lists a n x o) record
 
-variable {sc : SearchContext} {lists : SearchLists} {a : Attempt} {n : SpendCounts} {x : Pool}
+variable {sc : SearchContext} {lists : SearchLists} {a : Attempt} {n : NoteCounts} {x : Pool}
   {o : FamilyOrder}
 
 /-- The step of a family whose searches for the least counts return an error is that error. -/

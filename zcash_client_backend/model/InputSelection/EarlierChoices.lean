@@ -7,15 +7,15 @@ The source value pools of an attempt are in the pool order (`PoolSet.members`). 
 the last value pool of the attempt (`Attempt.lastPool?`), and the others are its earlier value pools
 (`Attempt.earlierPools`). In an attempt with several source value pools, the wallet takes the most
 valuable notes of each earlier value pool, and goes through every choice of their counts. A choice
-of earlier counts is a spend counts with a count from 1 to the length of the list by value
+of earlier counts is note counts with a count from 1 to the length of the list by value
 in each earlier value pool, and 0 in every other value pool. The wallet goes through the choices
 from the greatest down: the counts of the first earlier value pool downward, and for each of them
-the choices of the other earlier value pools in the same order (`SpendCounts.choicesFrom`,
+the choices of the other earlier value pools in the same order (`NoteCounts.choicesFrom`,
 `SearchContext.earlierChoices`).
 
 The wallet leaves out a choice if every listed change mode breaks the limits with the earlier
 counts of the choice and one note of the last value pool (`SearchContext.ChoiceLeftOut`). The test
-is `SearchContext.BreaksAllAt` of the module `OneSourceAttempt` for those spend counts. The choices
+is `SearchContext.BreaksAllAt` of the module `OneSourceAttempt` for those counts. The choices
 that the wallet does not leave out are `SearchContext.keptChoices`. The arguments of every
 definition are the note lists, the fixed context and the attempt; no argument is the view.
 
@@ -25,11 +25,11 @@ The module holds these theorems:
   (`Attempt.members_eq_earlierPools_append`, `Attempt.mem_earlierPools_iff`,
   `Attempt.nodup_earlierPools`), and an attempt with an earlier value pool has at least two source
   value pools (`Attempt.two_le_card_of_earlierPools_ne_nil`);
-* the choices for a list of value pools without duplicates: a spend counts is a choice exactly when
+* the choices for a list of value pools without duplicates: note counts are a choice exactly when
   its count is from 1 to the bound in each value pool of the list and 0 elsewhere
-  (`SpendCounts.mem_choicesFrom_iff`); of two choices, the one that comes first has the greater
-  count at the first value pool of the list where they differ (`SpendCounts.pairwise_choicesFrom`);
-  no choice comes twice (`SpendCounts.nodup_choicesFrom`);
+  (`NoteCounts.mem_choicesFrom_iff`); of two choices, the one that comes first has the greater
+  count at the first value pool of the list where they differ (`NoteCounts.pairwise_choicesFrom`);
+  no choice comes twice (`NoteCounts.nodup_choicesFrom`);
 * the same for the choices of earlier counts of an attempt of the list, with the bound the lesser of
   the cap and the number of eligible notes, for lists that agree with the view
   (`SearchContext.mem_earlierChoices_iff`, `SearchContext.pairwise_earlierChoices`,
@@ -106,30 +106,30 @@ end Attempt
 
 /-! ## The choices of counts for a list of value pools -/
 
-namespace SpendCounts
+namespace NoteCounts
 
 /-- The choices of counts for a list of value pools. The argument `bounds` holds the greatest count
-of each value pool, and `pools` is the list of value pools. The result holds every spend counts
-with a count from 1 to `bounds y` in each value pool `y` of `pools` and 0 in every other value
+of each value pool, and `pools` is the list of value pools. The result holds all note counts with
+a count from 1 to `bounds y` in each value pool `y` of `pools` and 0 in every other value
 pool. The result lists them from the greatest down: the counts of the first value pool of `pools`
 from `bounds` of it down to 1, and for each of these counts the choices for the rest of `pools` in
-the same order. For the empty list, the result holds the spend counts 0 alone. -/
-def choicesFrom (bounds : Pool → Nat) : List Pool → List SpendCounts
+the same order. For the empty list, the result holds the note counts 0 alone. -/
+def choicesFrom (bounds : Pool → Nat) : List Pool → List NoteCounts
   | [] => [fun _ => 0]
   | y :: rest => (List.range' 1 (bounds y)).reverse.flatMap fun k =>
       (choicesFrom bounds rest).map fun n => Pool.update n y k
 
 /-- The order of the choices for a list of value pools. The argument `pools` is the list, and `n`
-and `n'` are spend counts. The proposition is that `n'` has a smaller count than `n` at the first
+and `n'` are note counts. The proposition is that `n'` has a smaller count than `n` at the first
 value pool of `pools` at which the two differ: `pools` is `pre ++ y :: post`, `n` and `n'` have the
 same count in each value pool of `pre`, and `n' y < n y`. -/
-def GreaterFirst (pools : List Pool) (n n' : SpendCounts) : Prop :=
+def GreaterFirst (pools : List Pool) (n n' : NoteCounts) : Prop :=
   ∃ pre y post, pools = pre ++ y :: post ∧ (∀ z ∈ pre, n z = n' z) ∧ n' y < n y
 
-/-- A spend counts is a choice for a list of value pools without duplicates exactly when its count
+/-- Note counts are a choice for a list of value pools without duplicates exactly when its count
 is from 1 to `bounds y` in each value pool `y` of the list, and 0 in every other value pool. -/
 theorem mem_choicesFrom_iff (bounds : Pool → Nat) :
-    ∀ {pools : List Pool}, pools.Nodup → ∀ n : SpendCounts,
+    ∀ {pools : List Pool}, pools.Nodup → ∀ n : NoteCounts,
       n ∈ choicesFrom bounds pools ↔
         (∀ y ∈ pools, 1 ≤ n y ∧ n y ≤ bounds y) ∧ ∀ y, y ∉ pools → n y = 0
   | [], _, n => by
@@ -218,7 +218,7 @@ theorem nodup_choicesFrom (bounds : Pool → Nat) {pools : List Pool} (hnd : poo
     rw [heq] at hlt
     exact Nat.lt_irrefl _ hlt
 
-end SpendCounts
+end NoteCounts
 
 /-! ## The choices of earlier counts of an attempt -/
 
@@ -226,12 +226,12 @@ namespace SearchContext
 
 /-- The choices of earlier counts of an attempt. The argument `sc` is the fixed context, `lists` is
 the note lists of the search, and `a` is the attempt. The result is
-`SpendCounts.choicesFrom bounds a.earlierPools` with the bound
-`(lists.eligibleByValue sc.params a.locks y).length` for each value pool `y`. It holds every spend
+`NoteCounts.choicesFrom bounds a.earlierPools` with the bound
+`(lists.eligibleByValue sc.params a.locks y).length` for each value pool `y`. It holds all note
 counts with a count from 1 to the length of the list by value of each earlier value pool and
 0 in every other value pool, from the greatest down. -/
-def earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) : List SpendCounts :=
-  SpendCounts.choicesFrom (fun y => (lists.eligibleByValue sc.params a.locks y).length)
+def earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) : List NoteCounts :=
+  NoteCounts.choicesFrom (fun y => (lists.eligibleByValue sc.params a.locks y).length)
     a.earlierPools
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attempt} {x : Pool}
@@ -241,18 +241,18 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
 Hypotheses: the lists agree with the view, `a` is an attempt of the list, and `x` is its last value
 pool.
 
-Conclusion: a spend counts `n` is a choice of earlier counts of `a` exactly when, in each source
+Conclusion: the note counts `n` are a choice of earlier counts of `a` exactly when, in each source
 value pool `y` of `a` other than `x`, the count `n y` is from 1 to the lesser of the cap of `y` and
 the number of eligible notes of `a` in `y`, and `n` has the count 0 in `x` and in every value pool
 that is not a source value pool of `a`. -/
 theorem mem_earlierChoices_iff (hagree : lists.AgreesWith v sc.params)
-    (ha : a ∈ sc.attempts lists) (hlast : a.lastPool? = some x) (n : SpendCounts) :
+    (ha : a ∈ sc.attempts lists) (hlast : a.lastPool? = some x) (n : NoteCounts) :
     n ∈ sc.earlierChoices lists a ↔
       (∀ y, a.sources y = true → y ≠ x →
         1 ≤ n y ∧ n y ≤ min (sc.cap y) ((v.attemptEligible sc.params.floor a.sources a.locks).notes
           y).length) ∧
       ∀ y, (a.sources y = false ∨ y = x) → n y = 0 := by
-  rw [earlierChoices, SpendCounts.mem_choicesFrom_iff _ a.nodup_earlierPools]
+  rw [earlierChoices, NoteCounts.mem_choicesFrom_iff _ a.nodup_earlierPools]
   constructor
   · intro ⟨hin, hout⟩
     refine ⟨fun y hy hne => ?_, fun y hy => hout y fun hmem => ?_⟩
@@ -276,13 +276,13 @@ theorem mem_earlierChoices_iff (hagree : lists.AgreesWith v sc.params)
 /-- The choices of earlier counts come from the greatest down: of two choices, the one that comes
 first has the greater count at the first earlier value pool at which they differ. -/
 theorem pairwise_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
-    (sc.earlierChoices lists a).Pairwise (SpendCounts.GreaterFirst a.earlierPools) :=
-  SpendCounts.pairwise_choicesFrom _ a.nodup_earlierPools
+    (sc.earlierChoices lists a).Pairwise (NoteCounts.GreaterFirst a.earlierPools) :=
+  NoteCounts.pairwise_choicesFrom _ a.nodup_earlierPools
 
 /-- The choices of earlier counts hold no choice twice. -/
 theorem nodup_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
     (sc.earlierChoices lists a).Nodup :=
-  SpendCounts.nodup_choicesFrom _ a.nodup_earlierPools
+  NoteCounts.nodup_choicesFrom _ a.nodup_earlierPools
 
 /-! ## The test that leaves out a choice -/
 
@@ -290,11 +290,11 @@ theorem nodup_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Att
 `a` is the attempt, `n` is the choice of earlier counts, and `x` is the last value pool. The
 proposition is that every change mode that the change strategy lists for `a` breaks the limits with
 the earlier counts of `n` and one note of `x`: `sc.BreaksAllAt a (Pool.update n x 1)`. -/
-def ChoiceLeftOut (sc : SearchContext) (a : Attempt) (n : SpendCounts) (x : Pool) : Prop :=
+def ChoiceLeftOut (sc : SearchContext) (a : Attempt) (n : NoteCounts) (x : Pool) : Prop :=
   sc.BreaksAllAt a (Pool.update n x 1)
 
 /-- `ChoiceLeftOut` is decidable. -/
-instance (sc : SearchContext) (a : Attempt) (n : SpendCounts) (x : Pool) :
+instance (sc : SearchContext) (a : Attempt) (n : NoteCounts) (x : Pool) :
     Decidable (sc.ChoiceLeftOut a n x) :=
   inferInstanceAs (Decidable (sc.BreaksAllAt a (Pool.update n x 1)))
 
@@ -303,13 +303,13 @@ context, `lists` is the note lists of the search, `a` is the attempt, and `x` is
 pool. The result is the list `sc.earlierChoices lists a` without the choices `n` with
 `sc.ChoiceLeftOut a n x`, in the same order. -/
 def keptChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) :
-    List SpendCounts :=
+    List NoteCounts :=
   (sc.earlierChoices lists a).filter fun n => !decide (sc.ChoiceLeftOut a n x)
 
-/-- A spend counts is a kept choice exactly when it is a choice of earlier counts and the wallet
+/-- Note counts are a kept choice exactly when it is a choice of earlier counts and the wallet
 does not leave it out. -/
 theorem mem_keptChoices_iff (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool)
-    (n : SpendCounts) :
+    (n : NoteCounts) :
     n ∈ sc.keptChoices lists a x ↔ n ∈ sc.earlierChoices lists a ∧ ¬ sc.ChoiceLeftOut a n x := by
   rw [keptChoices, List.mem_filter, Bool.not_eq_true', decide_eq_false_iff_not]
 
@@ -321,7 +321,7 @@ Hypotheses: the size estimate of the layout context does not fall as the numbers
 least 1 in `x`; and the change strategy lists `m` for `a`.
 
 Conclusion: the layout of `m` with `counts` is not within the limits. -/
-theorem not_withinLimits_of_choiceLeftOut (hmono : sc.layout.EstimateMonotone) {n : SpendCounts}
+theorem not_withinLimits_of_choiceLeftOut (hmono : sc.layout.EstimateMonotone) {n : NoteCounts}
     (h : sc.ChoiceLeftOut a n x) {counts : SpendCounts} (hcounts : ∀ y, y ≠ x → counts y = n y)
     (hx : 1 ≤ counts x) {m : ChangeMode} (hm : m ∈ sc.changeModes a.kind a.sources) :
     ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts) := by

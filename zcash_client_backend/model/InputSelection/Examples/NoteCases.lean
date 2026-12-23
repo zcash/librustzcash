@@ -267,7 +267,7 @@ example :
 valuable notes for four Sapling spends are the three Sapling notes, and their candidate has
 the spend count 3 in Sapling. -/
 example :
-    (¬ ∃ s : Selection twoPoolNotes, s.candidate.counts = countsOf 4 0 0) ∧
+    (¬ ∃ s : Selection twoPoolNotes, NoteCounts.ofNotes s.notes = countsOf 4 0 0) ∧
       (twoPoolByValue.mostValuable (countsOf 4 0 0)).candidate.counts .sapling = 3 := by
   rw [EligibleNotes.exists_selection_counts_iff]
   decide

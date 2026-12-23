@@ -9,7 +9,7 @@ every note after it (`MostValuableFirst`). An arrangement of the eligible notes 
 valuable first holds, for each value pool, a permutation of the eligible notes of that
 value pool that is ordered most valuable first (`MostValuableArrangement`). Notes of equal
 value can be in either order in such a list, so several such arrangements can exist. The
-most valuable notes for spend counts `n` are, in each value pool `x`, the first `n x` notes
+most valuable notes for note counts `n` are, in each value pool `x`, the first `n x` notes
 of such an arrangement (`MostValuableArrangement.mostValuable`). Storage lists the notes of one
 lock class of equal value in the order of their positions (`EligibleNotes.byValue`).
 
@@ -17,9 +17,9 @@ The module holds these theorems:
 
 * the spend count of the most valuable notes for `n` in a value pool `x` is the lesser of
   `n x` and the number of eligible notes of `x` (`MostValuableArrangement.counts_mostValuable`);
-  the most valuable notes for `n` are a selection with the spend counts `n` when `n` does
+  the most valuable notes for `n` are a selection with the note counts `n` when `n` does
   not exceed the number of eligible notes in any value pool
-  (`MostValuableArrangement.counts_mostValuable_candidate`), and a selection with the spend
+  (`MostValuableArrangement.counts_mostValuable_candidate`), and a selection with the note
   counts `n` exists exactly then (`EligibleNotes.exists_selection_counts_iff`);
 * in a list ordered most valuable first, the first `k` notes have the greatest total value
   among all sets of `k` distinct notes of the list
@@ -32,7 +32,7 @@ The module holds these theorems:
 * the dominance of the most valuable notes (`MostValuableArrangement.dominance`), and its
   consequences for a search (`MostValuableArrangement.sufficient_and_withinLimits_of_exists`,
   `MostValuableArrangement.exists_sufficient_iff`);
-* the all-notes candidate is the candidate of the most valuable notes for its own spend
+* the all-notes candidate is the candidate of the most valuable notes for its own note
   counts (`MostValuableArrangement.candidate_mostValuable_allNotes`).
 
 The dominance of the most valuable notes: let the total value of the eligible notes be at
@@ -113,11 +113,11 @@ theorem length_notes (a : MostValuableArrangement e) (x : Pool) :
     (a.notes x).length = (e.notes x).length :=
   (a.perm x).length_eq
 
-/-- The most valuable notes for spend counts. The argument `a` is an arrangement of the
-eligible notes ordered most valuable first, and `n` is the spend counts. The selection holds,
+/-- The most valuable notes for note counts. The argument `a` is an arrangement of the
+eligible notes ordered most valuable first, and `n` is the note counts. The selection holds,
 in each value pool `x`, the first `n x` notes of `a.notes x`, or all of them when the value
 pool has fewer than `n x` eligible notes. -/
-def mostValuable (a : MostValuableArrangement e) (n : SpendCounts) : Selection e :=
+def mostValuable (a : MostValuableArrangement e) (n : NoteCounts) : Selection e :=
   { notes := fun x => (a.notes x).take (n x)
     distinctPositions := fun x =>
       Note.DistinctPositions.sublist (List.take_sublist (n x) (a.notes x))
@@ -126,13 +126,13 @@ def mostValuable (a : MostValuableArrangement e) (n : SpendCounts) : Selection e
 
 /-- The most valuable notes for `n` in the value pool `x` are the first `n x` notes of
 `a.notes x`. -/
-theorem mostValuable_notes (a : MostValuableArrangement e) (n : SpendCounts) (x : Pool) :
+theorem mostValuable_notes (a : MostValuableArrangement e) (n : NoteCounts) (x : Pool) :
     (a.mostValuable n).notes x = (a.notes x).take (n x) :=
   rfl
 
 /-- The spend count of the candidate of the most valuable notes for `n` in the value pool
 `x` is the lesser of `n x` and the number of eligible notes of `x`. -/
-theorem counts_mostValuable (a : MostValuableArrangement e) (n : SpendCounts) (x : Pool) :
+theorem counts_mostValuable (a : MostValuableArrangement e) (n : NoteCounts) (x : Pool) :
     (a.mostValuable n).candidate.counts x = min (n x) (e.notes x).length := by
   show ((a.notes x).take (n x)).length = min (n x) (e.notes x).length
   rw [List.length_take, a.length_notes x]
@@ -140,25 +140,25 @@ theorem counts_mostValuable (a : MostValuableArrangement e) (n : SpendCounts) (x
 /-- Existence of the most valuable notes. Let `n x` be at most the number of eligible notes
 of each value pool `x`. Then the candidate of the most valuable notes for `n` has the spend
 counts `n`. -/
-theorem counts_mostValuable_candidate (a : MostValuableArrangement e) {n : SpendCounts}
+theorem counts_mostValuable_candidate (a : MostValuableArrangement e) {n : NoteCounts}
     (hn : ∀ x, n x ≤ (e.notes x).length) : (a.mostValuable n).candidate.counts = n := by
   funext x
   rw [a.counts_mostValuable n x]
   exact Nat.min_eq_left (hn x)
 
-/-- The most valuable notes exist for the spend counts of the candidate of every selection:
-the candidate of the most valuable notes for those spend counts has the same spend
-counts. -/
+/-- The most valuable notes exist for the note counts of every selection: the candidate of the
+most valuable notes for those note counts has the spend counts of the candidate of the
+selection. -/
 theorem counts_mostValuable_candidate_counts (a : MostValuableArrangement e) (s : Selection e) :
-    (a.mostValuable s.candidate.counts).candidate.counts = s.candidate.counts :=
+    (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate.counts = s.candidate.counts :=
   a.counts_mostValuable_candidate s.counts_le
 
 /-- Maximality for a candidate. For every selection `s`, the candidate of the most valuable
-notes with the spend counts of `s` has the same spend counts as the candidate of `s`, and
+notes with the note counts of `s` has the spend counts of the candidate of `s`, and
 each of its input totals is at least the input total of the candidate of `s` in the same
 value pool. -/
 theorem totalsLe_mostValuable (a : MostValuableArrangement e) (s : Selection e) :
-    s.candidate.TotalsLe (a.mostValuable s.candidate.counts).candidate :=
+    s.candidate.TotalsLe (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate :=
   { counts_eq := (a.counts_mostValuable_candidate_counts s).symm
     totals_le := fun x =>
       MostValuableFirst.valueSum_le_valueSum_take (a.mostValuableFirst x)
@@ -166,9 +166,9 @@ theorem totalsLe_mostValuable (a : MostValuableArrangement e) (s : Selection e) 
         (fun note h => (a.perm x).mem_iff.mpr (s.mem_eligible x note h)) rfl }
 
 /-- Notes of equal value. Two arrangements of the eligible notes ordered most valuable first
-have, for every spend counts `n`, the same candidate of the most valuable notes for `n`:
+have, for all note counts `n`, the same candidate of the most valuable notes for `n`:
 the same spend counts and the same input totals. -/
-theorem candidate_mostValuable_eq (a b : MostValuableArrangement e) (n : SpendCounts) :
+theorem candidate_mostValuable_eq (a b : MostValuableArrangement e) (n : NoteCounts) :
     (a.mostValuable n).candidate = (b.mostValuable n).candidate := by
   have hperm : ∀ x, (a.notes x).Perm (b.notes x) := fun x => (a.perm x).trans (b.perm x).symm
   have hcounts : (a.mostValuable n).candidate.counts = (b.mostValuable n).candidate.counts := by
@@ -188,22 +188,22 @@ theorem candidate_mostValuable_eq (a b : MostValuableArrangement e) (n : SpendCo
 /-- The candidate of the most valuable notes is sufficient. Let the total value of the
 eligible notes be at most `MAX_MONEY`. Let `s` be a selection whose candidate is sufficient
 in the change mode `m`, and let `m` be a lower-bound mode for that candidate. Then the
-candidate of the most valuable notes with the spend counts of `s` is sufficient in `m`. -/
+candidate of the most valuable notes with the note counts of `s` is sufficient in `m`. -/
 theorem sufficient_mostValuable {ctx : RuleContext} {m : ChangeMode} {s : Selection e}
     (hrange : e.totalValue ≤ MAX_MONEY) (hlb : LowerBoundMode ctx s.candidate m)
     (h : Sufficient ctx s.candidate m) (a : MostValuableArrangement e) :
-    Sufficient ctx (a.mostValuable s.candidate.counts).candidate m :=
+    Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m :=
   sufficient_of_totals_le s.countsAgree_candidate hlb (a.totalsLe_mostValuable s)
     (Selection.countsAgree_candidate _) (Selection.sumPools_totals_le_maxMoney hrange _) h
 
 /-- The candidate of the most valuable notes and the candidate of a selection with the same
 spend counts are within the limits together. For every selection `s`, the layout of the
-candidate of the most valuable notes with the spend counts of `s` is within the limits
+candidate of the most valuable notes with the note counts of `s` is within the limits
 exactly when the layout of the candidate of `s` is within the limits. -/
 theorem withinLimits_mostValuable_iff (a : MostValuableArrangement e) (s : Selection e)
     (limits : Limits) (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode) :
     limits.WithinLimits lctx
-        (lctx.layout ctx m (a.mostValuable s.candidate.counts).candidate.counts) ↔
+        (lctx.layout ctx m (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate.counts) ↔
       limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts) :=
   Limits.withinLimits_layout_iff_of_counts_eq (a.totalsLe_mostValuable s).counts_eq limits lctx
     ctx m
@@ -211,62 +211,66 @@ theorem withinLimits_mostValuable_iff (a : MostValuableArrangement e) (s : Selec
 /-- The dominance of the most valuable notes. Let the total value of the eligible notes be
 at most `MAX_MONEY`. Let `s` be a selection whose candidate is sufficient in the change mode
 `m`, and let `m` be a lower-bound mode for that candidate. Then two facts hold for the
-candidate of the most valuable notes with the spend counts of `s`. First, the candidate is
+candidate of the most valuable notes with the note counts of `s`. First, the candidate is
 sufficient in `m`. Second, for all limits and every layout context, its layout is within
 the limits exactly when the layout of the candidate of `s` is within the limits. -/
 theorem dominance {ctx : RuleContext} {m : ChangeMode} {s : Selection e}
     (hrange : e.totalValue ≤ MAX_MONEY) (hlb : LowerBoundMode ctx s.candidate m)
     (h : Sufficient ctx s.candidate m) (a : MostValuableArrangement e) (limits : Limits)
     (lctx : LayoutContext) :
-    Sufficient ctx (a.mostValuable s.candidate.counts).candidate m ∧
+    Sufficient ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m ∧
       (limits.WithinLimits lctx
-          (lctx.layout ctx m (a.mostValuable s.candidate.counts).candidate.counts) ↔
+          (lctx.layout ctx m (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate.counts) ↔
         limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :=
   ⟨sufficient_mostValuable hrange hlb h a, a.withinLimits_mostValuable_iff s limits lctx ctx m⟩
 
 /-- The most valuable notes suffice for a search. Let the total value of the eligible notes
 be at most `MAX_MONEY`. Let `m` be a lower-bound mode for the candidate of the most valuable
-notes for `n`. Let some selection have a candidate with the spend counts `n` that is
+notes for `n`. Let some selection with the note counts `n` have a candidate that is
 sufficient in `m`, and let the layout for `n` be within the limits. Then the candidate of
 the most valuable notes for `n` is sufficient in `m`, and the layout for its spend counts
 is within the limits. -/
 theorem sufficient_and_withinLimits_of_exists {a : MostValuableArrangement e} {ctx : RuleContext}
-    {m : ChangeMode} {n : SpendCounts} {limits : Limits} {lctx : LayoutContext}
+    {m : ChangeMode} {n : NoteCounts} {limits : Limits} {lctx : LayoutContext}
     (hrange : e.totalValue ≤ MAX_MONEY) (hlb : LowerBoundMode ctx (a.mostValuable n).candidate m)
-    (hex : ∃ s : Selection e, s.candidate.counts = n ∧ Sufficient ctx s.candidate m ∧
+    (hex : ∃ s : Selection e, NoteCounts.ofNotes s.notes = n ∧ Sufficient ctx s.candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m n)) :
     Sufficient ctx (a.mostValuable n).candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m (a.mostValuable n).candidate.counts) := by
   obtain ⟨s, hcounts, hsuff, hwithin⟩ := hex
   have hmv : (a.mostValuable n).candidate.counts = s.candidate.counts := by
-    rw [hcounts]
-    exact a.counts_mostValuable_candidate (fun x => hcounts ▸ s.counts_le x)
+    rw [← hcounts]
+    exact a.counts_mostValuable_candidate_counts s
   have hlb' : LowerBoundMode ctx s.candidate m :=
     (lowerBoundMode_iff_of_counts_eq hmv ctx m).mp hlb
   obtain ⟨hsuff', hiff⟩ := dominance hrange hlb' hsuff a limits lctx
+  have hsc : s.candidate.counts = n := by
+    rw [← hcounts]
+    rfl
   rw [hcounts] at hsuff' hiff
+  rw [hsc] at hiff
   exact ⟨hsuff', hiff.mpr hwithin⟩
 
 /-- The test of a search. Let the total value of the eligible notes be at most `MAX_MONEY`,
 and let `n x` be at most the number of eligible notes of each value pool `x`. Let `m` be a
 lower-bound mode for the candidate of the most valuable notes for `n`. Then some selection
-with the spend counts `n` has a candidate that is sufficient in `m` exactly when the
+with the note counts `n` has a candidate that is sufficient in `m` exactly when the
 candidate of the most valuable notes for `n` is sufficient in `m`.
 
 Without the bound on `n`, the converse direction is false: the most valuable notes for `n`
 then hold fewer notes than `n` in some value pool, and their candidate can be sufficient
-while no selection with the spend counts `n` exists. -/
+while no selection with the note counts `n` exists. -/
 theorem exists_sufficient_iff {a : MostValuableArrangement e} {ctx : RuleContext}
-    {m : ChangeMode} {n : SpendCounts} (hrange : e.totalValue ≤ MAX_MONEY)
+    {m : ChangeMode} {n : NoteCounts} (hrange : e.totalValue ≤ MAX_MONEY)
     (hn : ∀ x, n x ≤ (e.notes x).length)
     (hlb : LowerBoundMode ctx (a.mostValuable n).candidate m) :
-    (∃ s : Selection e, s.candidate.counts = n ∧ Sufficient ctx s.candidate m) ↔
+    (∃ s : Selection e, NoteCounts.ofNotes s.notes = n ∧ Sufficient ctx s.candidate m) ↔
       Sufficient ctx (a.mostValuable n).candidate m := by
   constructor
   · intro ⟨s, hcounts, hsuff⟩
     have hmv : (a.mostValuable n).candidate.counts = s.candidate.counts := by
-      rw [hcounts]
-      exact a.counts_mostValuable_candidate hn
+      rw [← hcounts]
+      exact a.counts_mostValuable_candidate_counts s
     have hlb' : LowerBoundMode ctx s.candidate m :=
       (lowerBoundMode_iff_of_counts_eq hmv ctx m).mp hlb
     have h := sufficient_mostValuable hrange hlb' hsuff a
@@ -277,10 +281,10 @@ theorem exists_sufficient_iff {a : MostValuableArrangement e} {ctx : RuleContext
 
 /-! ## The all-notes candidate -/
 
-/-- The all-notes candidate is the candidate of the most valuable notes for its own spend
+/-- The all-notes candidate is the candidate of the most valuable notes for its own note
 counts. -/
 theorem candidate_mostValuable_allNotes (a : MostValuableArrangement e) :
-    (a.mostValuable e.allNotes.candidate.counts).candidate = e.allNotes.candidate :=
+    (a.mostValuable (NoteCounts.ofNotes e.allNotes.notes)).candidate = e.allNotes.candidate :=
   Candidate.ofNotes_eq_of_perm fun x => by
     show ((a.notes x).take ((e.notes x).length)).Perm (e.notes x)
     rw [← a.length_notes x, List.take_length]
@@ -342,10 +346,10 @@ theorem byValue_notes (e : EligibleNotes floor) (x : Pool) :
     e.byValue.notes x = (e.notes x).mergeSort Note.mostValuableBefore :=
   rfl
 
-/-- A selection with the spend counts `n` exists exactly when `n x` is at most the number
+/-- A selection with the note counts `n` exists exactly when `n x` is at most the number
 of eligible notes of each value pool `x`. -/
-theorem exists_selection_counts_iff (e : EligibleNotes floor) (n : SpendCounts) :
-    (∃ s : Selection e, s.candidate.counts = n) ↔ ∀ x, n x ≤ (e.notes x).length := by
+theorem exists_selection_counts_iff (e : EligibleNotes floor) (n : NoteCounts) :
+    (∃ s : Selection e, NoteCounts.ofNotes s.notes = n) ↔ ∀ x, n x ≤ (e.notes x).length := by
   constructor
   · intro ⟨s, hs⟩ x
     rw [← hs]

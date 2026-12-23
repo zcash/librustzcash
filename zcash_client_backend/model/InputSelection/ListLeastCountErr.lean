@@ -53,12 +53,12 @@ namespace SearchLists
 
 /-- The step of the binary search for the family from the list by value. The argument
 `lists` is the note lists of the search, `params` is its parameters, `U` is the source value pools
-of the attempt, `L` is its lock classes, `n` is the spend counts of the earlier value pools, `x` is
+of the attempt, `L` is its lock classes, `n` is the note counts of the earlier value pools, `x` is
 the last value pool, `lctx` is the layout context, `rule` is the fee rule, `ctx` is the context of
 the rules, and `m` is the change mode. For the count `a`, the result is
 `(lists.valueMember params U L n x a).searchStep lctx rule ctx m`. -/
 def valueStep (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
-    (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
+    (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) : Nat → Except SearchError Bool :=
   fun a => (lists.valueMember params U L n x a).searchStep lctx rule ctx m
 
@@ -66,7 +66,7 @@ def valueStep (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : A
 those of `SearchLists.valueStep`. For the count `a`, the result is
 `(lists.ageMember params U L n x a).searchStep lctx rule ctx m`. -/
 def ageStep (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
-    (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
+    (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) : Nat → Except SearchError Bool :=
   fun a => (lists.ageMember params U L n x a).searchStep lctx rule ctx m
 
@@ -75,7 +75,7 @@ end a search. The arguments are those of `SearchLists.valueStep`. The result is 
 `LeastCount.leastErr` over the step `lists.valueStep params U L n x lctx rule ctx m`, for a count
 from 1 to the length of `lists.eligibleByValue params L x`. -/
 def valueLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
+    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
   LeastCount.leastErr (lists.valueStep params U L n x lctx rule ctx m) 1
     (lists.eligibleByValue params L x).length
@@ -85,18 +85,18 @@ a search. The arguments are those of `SearchLists.valueStep`. The result is the 
 `LeastCount.leastErr` over the step `lists.ageStep params U L n x lctx rule ctx m`, for a count from
 1 to the length of `lists.eligibleByAge L x`. -/
 def ageLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
+    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
   LeastCount.leastErr (lists.ageStep params U L n x lctx rule ctx m) 1
     (lists.eligibleByAge L x).length
 
 variable {lists : SearchLists} {params : SearchParams} {U : PoolSet} {L : AttemptLocks}
-  {n : SpendCounts} {x : Pool} {lctx : LayoutContext} {rule : FeeRule} {ctx : RuleContext}
+  {n : NoteCounts} {x : Pool} {lctx : LayoutContext} {rule : FeeRule} {ctx : RuleContext}
   {m : ChangeMode}
 
 /-- The value `true` of the step by value is the probe by value. -/
 theorem okTrue_valueStep (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
+    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) :
     (fun a => LeastCount.okTrue (lists.valueStep params U L n x lctx rule ctx m a)) =
       lists.valueProbe params U L n x lctx rule ctx m :=
@@ -104,7 +104,7 @@ theorem okTrue_valueStep (lists : SearchLists) (params : SearchParams) (U : Pool
 
 /-- The value `true` of the step by age is the probe by age. -/
 theorem okTrue_ageStep (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : SpendCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
+    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
     (ctx : RuleContext) (m : ChangeMode) :
     (fun a => LeastCount.okTrue (lists.ageStep params U L n x lctx rule ctx m a)) =
       lists.ageProbe params U L n x lctx rule ctx m :=
@@ -135,7 +135,7 @@ end SearchLists
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attempt}
-  {n : SpendCounts} {x : Pool} {m : ChangeMode} {b : Nat}
+  {n : NoteCounts} {x : Pool} {m : ChangeMode} {b : Nat}
 
 /-! ### The members from the lists of an attempt -/
 
@@ -353,7 +353,7 @@ mode `m`. A search for another change mode of the same family can still end with
 Hypotheses: those of `SearchContext.valueLeastCount_cap_of_mem_attempts`. The lists `lists` agree
 with the view and pass the test of the range; `a` is an attempt of the list; the size estimate of
 the layout context of the fixed context satisfies `LayoutContext.ValidEstimate`; and the selection
-`s` of the eligible notes of `a`, with the spend counts `Pool.update n x b` and `1 ≤ b`, is
+`s` of the eligible notes of `a`, with the note counts `Pool.update n x b` and `1 ≤ b`, is
 sufficient and within the limits in `m`, a lower-bound mode for its candidate, in the rule context
 of `a`.
 
@@ -363,7 +363,7 @@ theorem valueLeastCountErr_cap_of_mem_attempts
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)}
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
-    (hcounts : s.candidate.counts = Pool.update n x b) (hb : 1 ≤ b)
+    (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b) (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a) s.candidate m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -381,6 +381,7 @@ theorem valueLeastCountErr_cap_of_mem_attempts
       (lists.valueMember sc.params a.sources a.locks n x c) m := by
     refine hlb.of_counts_le fun y => ?_
     have hle := SearchLists.valueMember_counts_le lists sc.params a.sources a.locks n x c y
+    show _ ≤ NoteCounts.ofNotes s.notes y
     rw [hcounts]
     by_cases hy : y = x
     · rw [hy, Pool.update_self] at hle ⊢

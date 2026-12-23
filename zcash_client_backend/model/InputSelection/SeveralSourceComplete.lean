@@ -173,14 +173,14 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
   have hpos : ∀ y, a.sources y = true → 1 ≤ s.candidate.counts y :=
     fun y hy => List.length_pos_iff.mpr (hnote y hy)
   have hb := hpos x hx
-  have hcounts : s.candidate.counts =
-      Pool.update (Pool.update s.candidate.counts x 0) x (s.candidate.counts x) :=
-    (SpendCounts.update_update_zero_self _ x).symm
+  have hcounts : NoteCounts.ofNotes s.notes =
+      Pool.update (Pool.update (NoteCounts.ofNotes s.notes) x 0) x (s.candidate.counts x) :=
+    (NoteCounts.update_update_zero_self _ x).symm
   have hearlier : ∀ y, y ≠ x → a.sources y = true →
-      1 ≤ Pool.update s.candidate.counts x 0 y := fun y hy hsy => by
+      1 ≤ Pool.update (NoteCounts.ofNotes s.notes) x 0 y := fun y hy hsy => by
     rw [Pool.update_of_ne hy]
     exact hpos y hsy
-  have hchoice : Pool.update s.candidate.counts x 0 ∈ sc.earlierChoices lists a := by
+  have hchoice : Pool.update (NoteCounts.ofNotes s.notes) x 0 ∈ sc.earlierChoices lists a := by
     refine (mem_earlierChoices_iff hagree ha hlast _).mpr ⟨fun y hy hne => ?_, fun y hy => ?_⟩
     · have hcap : s.candidate.counts y ≤ sc.cap y :=
         Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hwithin
@@ -191,9 +191,9 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
       · rw [hyx, Pool.update_self]
       · rw [Pool.update_of_ne hyx]
         exact s.counts_eq_zero_of_not_source (hy.resolve_right hyx)
-  have hkept : ¬ sc.ChoiceLeftOut a (Pool.update s.candidate.counts x 0) x := fun hleft =>
+  have hkept : ¬ sc.ChoiceLeftOut a (Pool.update (NoteCounts.ofNotes s.notes) x 0) x := fun hleft =>
     not_withinLimits_of_choiceLeftOut hvalid.monotone hleft
-      (fun y hy => by rw [Pool.update_of_ne hy]) hb hm hwithin
+      (fun y hy => (Pool.update_of_ne hy (NoteCounts.ofNotes s.notes) 0).symm) hb hm hwithin
   obtain ⟨c, hcErr, _, hsuffc, hwithinc⟩ :=
     valueLeastCountErr_cap_of_mem_attempts hagree hpass ha hvalid hcounts hb hlbC hsuff hwithin
   obtain ⟨hc1, _, _⟩ := LeastCount.leastErr_sound hcErr

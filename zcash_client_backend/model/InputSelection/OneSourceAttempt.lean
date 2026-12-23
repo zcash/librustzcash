@@ -70,12 +70,12 @@ theorem prefixIn_self (l : List Note) (x : Pool) (k : Nat) : prefixIn l x k x = 
 theorem prefixIn_of_ne {y x : Pool} (h : y ≠ x) (l : List Note) (k : Nat) : prefixIn l x k y = [] :=
   Pool.update_of_ne h _ _
 
-/-- The candidate of `prefixIn l x k` has the spend count `min k l.length` in `x` and 0 in every
-other value pool. -/
+/-- The note counts of `prefixIn l x k` are `min k l.length` in `x` and 0 in every other value
+pool. -/
 theorem counts_ofNotes_prefixIn (l : List Note) (x : Pool) (k : Nat) :
-    (Candidate.ofNotes (prefixIn l x k)).counts = Pool.update (fun _ => 0) x (min k l.length) := by
+    NoteCounts.ofNotes (prefixIn l x k) = Pool.update (fun _ => 0) x (min k l.length) := by
   funext y
-  rw [Candidate.ofNotes_counts]
+  show (prefixIn l x k y).length = _
   by_cases hy : y = x
   · rw [hy, prefixIn_self, Pool.update_self, List.length_take]
   · rw [prefixIn_of_ne hy, Pool.update_of_ne hy, List.length_nil]

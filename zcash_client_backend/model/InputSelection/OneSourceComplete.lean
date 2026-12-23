@@ -99,7 +99,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
   have hcand : Candidate.ofNotes
       (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x (s.candidate.counts x)) =
       ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
-        s.candidate.counts).candidate := by
+        (NoteCounts.ofNotes s.notes)).candidate := by
     rw [hnotes]
     rfl
   obtain ⟨hsuff', hiff⟩ := MostValuableArrangement.dominance
@@ -257,6 +257,8 @@ theorem exists_allNotes_mem_valueSequence_iff (hagree : lists.AgreesWith v sc.pa
         ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length := by
       rw [hcand]
       rfl
+    change NoteCounts.ofNotes (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k) x =
+      _ at hcx
     rw [Note.counts_ofNotes_prefixIn, Pool.update_self] at hcx
     have hkB' : k ≤ sc.valueBound lists a x := hkB
     unfold valueBound at hkB'

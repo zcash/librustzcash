@@ -575,13 +575,13 @@ namespace MostValuableArrangement
 variable {floor : Nat} {e : EligibleNotes floor}
 
 /-- The family of the most valuable notes. The argument `A` is an arrangement of the eligible
-notes ordered most valuable first, `n` is the spend counts of the earlier value pools, and `x`
+notes ordered most valuable first, `n` is the note counts of the earlier value pools, and `x`
 is the last value pool. The family holds the most valuable notes for `n` (`A.mostValuable n`) as
 the notes of the earlier value pools, and the list `A.notes x` of every eligible note of `x`,
 most valuable first. The value `n x` is not part of any member. The member with the count `b`
 has the candidate of the most valuable notes for `Pool.update n x b`
 (`MostValuableArrangement.member_family_candidate`). -/
-def family (A : MostValuableArrangement e) (n : SpendCounts) (x : Pool) : Family e :=
+def family (A : MostValuableArrangement e) (n : NoteCounts) (x : Pool) : Family e :=
   { earlier := A.mostValuable n
     last := x
     order := A.notes x
@@ -589,8 +589,8 @@ def family (A : MostValuableArrangement e) (n : SpendCounts) (x : Pool) : Family
     mem_eligible := fun _ h => (A.perm x).mem_iff.mp h }
 
 /-- The member of the family of the most valuable notes with the count `b` holds the most
-valuable notes for the spend counts `Pool.update n x b`. -/
-theorem member_family_notes (A : MostValuableArrangement e) (n : SpendCounts) (x : Pool)
+valuable notes for the note counts `Pool.update n x b`. -/
+theorem member_family_notes (A : MostValuableArrangement e) (n : NoteCounts) (x : Pool)
     (b : Nat) : ((A.family n x).member b).notes = (A.mostValuable (Pool.update n x b)).notes := by
   funext y
   by_cases hy : y = x
@@ -604,8 +604,8 @@ theorem member_family_notes (A : MostValuableArrangement e) (n : SpendCounts) (x
     rfl
 
 /-- The member of the family of the most valuable notes with the count `b` has the candidate of
-the most valuable notes for the spend counts `Pool.update n x b`. -/
-theorem member_family_candidate (A : MostValuableArrangement e) (n : SpendCounts) (x : Pool)
+the most valuable notes for the note counts `Pool.update n x b`. -/
+theorem member_family_candidate (A : MostValuableArrangement e) (n : NoteCounts) (x : Pool)
     (b : Nat) :
     ((A.family n x).member b).candidate = (A.mostValuable (Pool.update n x b)).candidate := by
   unfold Selection.candidate
@@ -615,18 +615,18 @@ theorem member_family_candidate (A : MostValuableArrangement e) (n : SpendCounts
 
 Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over the floor of
 `rule` and worth at most `MAX_MONEY` in all. The size estimate of `lctx` satisfies
-`EstimateMonotone`. The witness `s` is a selection of the same eligible notes with the spend
-counts `Pool.update n x b` and `1 ≤ b ≤ hi`: the spend count `n y` in every value pool `y` other
-than `x`, and `b` in `x`. Its candidate is sufficient in `m`, `m` is a lower-bound mode for it,
+`EstimateMonotone`. The witness `s` is a selection of the same eligible notes with the note
+counts `Pool.update n x b` and `1 ≤ b ≤ hi`: the count `n y` in every value pool `y` other than
+`x`, and `b` in `x`. Its candidate is sufficient in `m`, `m` is a lower-bound mode for it,
 and its layout in `m` is within the limits.
 
 Conclusion: `(A.family n x).leastCount lctx rule ctx m hi` returns a count `a` with `a ≤ b`. The
 member with the count `a` is sufficient in `m`, and its layout in `m` is within the limits. -/
 theorem leastCount_family {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {limits : Limits} {e : EligibleNotes rule.floor} {A : MostValuableArrangement e}
-    {m : ChangeMode} {s : Selection e} {n : SpendCounts} {x : Pool} {b hi : Nat}
+    {m : ChangeMode} {s : Selection e} {n : NoteCounts} {x : Pool} {b hi : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
-    (hmono : lctx.EstimateMonotone) (hcounts : s.candidate.counts = Pool.update n x b)
+    (hmono : lctx.EstimateMonotone) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
     (hb : 1 ≤ b) (hbhi : b ≤ hi) (hlb : LowerBoundMode ctx s.candidate m)
     (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
@@ -634,10 +634,11 @@ theorem leastCount_family {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
       Sufficient ctx ((A.family n x).member a).candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m ((A.family n x).member a).candidate.counts) := by
   obtain ⟨hsuffmv, hiff⟩ := A.dominance hrange hlb hsuff limits lctx
-  have hmember :
-      ((A.family n x).member b).candidate = (A.mostValuable s.candidate.counts).candidate := by
+  have hmember : ((A.family n x).member b).candidate =
+      (A.mostValuable (NoteCounts.ofNotes s.notes)).candidate := by
     rw [member_family_candidate, hcounts]
-  have hmvcounts : (A.mostValuable s.candidate.counts).candidate.counts = s.candidate.counts :=
+  have hmvcounts :
+      (A.mostValuable (NoteCounts.ofNotes s.notes)).candidate.counts = s.candidate.counts :=
     A.counts_mostValuable_candidate_counts s
   have hlbb : LowerBoundMode ctx ((A.family n x).member b).candidate m := by
     rw [hmember]
@@ -665,9 +666,9 @@ Conclusion: the conclusion of `MostValuableArrangement.leastCount_family` for
 `hi = min (limits.cap lctx ctx.closures x) (e.notes x).length`. -/
 theorem leastCount_family_cap {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {limits : Limits} {e : EligibleNotes rule.floor} {A : MostValuableArrangement e}
-    {m : ChangeMode} {s : Selection e} {n : SpendCounts} {x : Pool} {b : Nat}
+    {m : ChangeMode} {s : Selection e} {n : NoteCounts} {x : Pool} {b : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
-    (hvalid : lctx.ValidEstimate) (hcounts : s.candidate.counts = Pool.update n x b)
+    (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
     (hb : 1 ≤ b) (hlb : LowerBoundMode ctx s.candidate m) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
     ∃ a, (A.family n x).leastCount lctx rule ctx m
@@ -675,6 +676,7 @@ theorem leastCount_family_cap {ctx : RuleContext} {lctx : LayoutContext} {rule :
       Sufficient ctx ((A.family n x).member a).candidate m ∧
       limits.WithinLimits lctx (lctx.layout ctx m ((A.family n x).member a).candidate.counts) := by
   have hbx : s.candidate.counts x = b := by
+    show NoteCounts.ofNotes s.notes x = b
     rw [hcounts, Pool.update_self]
   have hcap := Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin
   have hlen := s.counts_le x

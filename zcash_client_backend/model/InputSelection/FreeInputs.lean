@@ -119,7 +119,7 @@ theorem FreeInputsFold.trial {P : Proposal} (hk : sc.FreeInputsFold lists splits
     {p : Pool} (hfresh : P.notes p = notes p) {j : Nat} (hj1 : 1 ≤ j)
     (hjk : j ≤ sc.freeCount a m
       (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
-      (Candidate.ofNotes P.notes).counts p (sc.freeInputLists lists a m p).length) :
+      (NoteCounts.ofNotes P.notes) p (sc.freeInputLists lists a m p).length) :
     (∀ Q : Proposal, Q.notes = Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j) →
       Q.ExtendsNotes notes (sc.freeInputLists lists a m)) ∧
     Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j) ≠ notes ∧
@@ -130,7 +130,7 @@ theorem FreeInputsFold.trial {P : Proposal} (hk : sc.FreeInputsFold lists splits
         (Candidate.ofNotes notes).counts := by
   have hkn := sc.freeCount_le a m
     (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
-    (Candidate.ofNotes P.notes).counts p (sc.freeInputLists lists a m p).length
+    (NoteCounts.ofNotes P.notes) p (sc.freeInputLists lists a m p).length
   have hjn : j ≤ (sc.freeInputLists lists a m p).length := by omega
   have hlen : ((sc.freeInputLists lists a m p).take j).length = j := List.length_take_of_le hjn
   refine ⟨fun Q hQ x => ?_, fun heq => ?_, ?_⟩
@@ -145,11 +145,13 @@ theorem FreeInputsFold.trial {P : Proposal} (hk : sc.FreeInputsFold lists splits
     omega
   · have hkF := sameModeFee_freeCount_of_pos (Nat.lt_of_lt_of_le hj1 hjk)
     obtain ⟨_, hFle⟩ := (sc.sameModeFee_eq_true_iff ..).mp hkF
-    have h0 := (sc.sameModeFee_zero_iff a m _ (Candidate.ofNotes P.notes).counts p).mpr
+    have h0 := (sc.sameModeFee_zero_iff a m _ (NoteCounts.ofNotes P.notes) p).mpr
       ⟨hk.kept.modeFee_eq, hFle⟩
     obtain ⟨hfeeEq, _⟩ := (sc.sameModeFee_eq_true_iff ..).mp
       ((sameModeFee_iff_le_freeCount h0 hjn).mpr hjk)
-    rw [Candidate.counts_ofNotes_appendIn, hlen]
+    change sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (NoteCounts.ofNotes (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j))) = _
+    rw [NoteCounts.ofNotes_appendIn, hlen]
     exact hfeeEq
 
 /-- The facts of a proposal in the procedure hold after the step of a value pool. Let `P` have the
