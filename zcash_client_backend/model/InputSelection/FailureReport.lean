@@ -102,10 +102,13 @@ end SearchContext
 
 /-! ## The function for a request with its report -/
 
-/-- The outcome of the function for a request with its report, when the request has no error. -/
+/-- The outcome of the function for a request with its report, and of the proposal of a request,
+when the request has no error. -/
 inductive RequestOutcome where
-  /-- A result, as a proposal: the result of the search. The candidate of the notes of `proposal`
-  passes the evaluation in the change mode of `proposal`, with its balance. -/
+  /-- A result, as a proposal. For the function for a request with its report, `proposal` is the
+  result of the search: the candidate of its notes passes the evaluation in its change mode, with
+  its balance. For the proposal of a request (`SearchContext.proposeRequest`), `proposal` is the
+  finished proposal, after the choice of the change mode and with any further notes. -/
   | result (proposal : Proposal)
   /-- The search has no result, and the report holds the reason `reason`, or no reason when
   `reason` is `none`. -/

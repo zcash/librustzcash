@@ -103,3 +103,8 @@ import InputSelection.FreeInputs
 import InputSelection.FreeInputSound
 import InputSelection.FreeInputFee
 import InputSelection.FreeInputValue
+import InputSelection.SweepPlan
+import InputSelection.SweepStep
+import InputSelection.SweepSound
+import InputSelection.SweepFacts
+import InputSelection.RequestProposal

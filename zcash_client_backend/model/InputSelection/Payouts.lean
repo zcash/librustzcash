@@ -253,6 +253,16 @@ theorem changeCountIn_of_ne {dest : ChangeDestination} {y : Pool} (h : changePoo
     changeCountIn dest y = 0 :=
   ite_eq_right h
 
+/-- The number of shielded change outputs in `y` is positive exactly when the change goes to
+`y`. -/
+theorem changeCountIn_pos_iff (dest : ChangeDestination) (y : Pool) :
+    0 < changeCountIn dest y ↔ changePool dest = some y := by
+  by_cases h : changePool dest = some y
+  · rw [changeCountIn_of_eq h]
+    exact ⟨fun _ => h, fun _ => changeCount_pos h⟩
+  · rw [changeCountIn_of_ne h]
+    exact ⟨fun hlt => absurd hlt (Nat.lt_irrefl 0), fun h' => absurd h' h⟩
+
 /-! ## Outputs in a value pool -/
 
 /-- The value of the outputs of a transaction in one value pool. The argument `po` is the

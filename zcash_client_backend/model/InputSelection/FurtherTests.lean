@@ -142,6 +142,31 @@ theorem Candidate.counts_ofNotes_appendIn (notes : Pool → List Note) (x : Pool
   · rw [Pool.update_of_ne hy, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
       Note.appendIn_of_ne hy]
 
+/-- Further notes in a value pool that already has a note. If `notes x` is not empty, the candidate
+with the further notes `extra` in `x` has the source value pools of the candidate of `notes`. -/
+theorem Candidate.sources_ofNotes_appendIn {notes : Pool → List Note} {x : Pool}
+    (hx : notes x ≠ []) (extra : List Note) :
+    (Candidate.ofNotes (Note.appendIn notes x extra)).sources =
+      (Candidate.ofNotes notes).sources := by
+  funext y
+  rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff, Candidate.sources_eq_true_iff,
+    Candidate.counts_ofNotes_appendIn]
+  have hpos : 0 < (notes x).length := List.length_pos_iff.mpr hx
+  by_cases hy : y = x
+  · rw [hy, Pool.update_self, Candidate.ofNotes_counts]
+    omega
+  · rw [Pool.update_of_ne hy]
+
+/-- The attempt with further notes in a source value pool of the result. Let the candidate of
+`notes` have the source value pools of `a`, and let `notes x` not be empty. Then the attempt of a
+proposal with the further notes `extra` in `x` is `a`. -/
+theorem Attempt.withSources_ofNotes_appendIn {a : Attempt} {notes : Pool → List Note} {x : Pool}
+    (hsrc : (Candidate.ofNotes notes).sources = a.sources) (hx : notes x ≠ [])
+    (extra : List Note) :
+    a.withSources (Candidate.ofNotes (Note.appendIn notes x extra)).sources = a := by
+  rw [Candidate.sources_ofNotes_appendIn hx extra, hsrc]
+  exact a.withSources_self
+
 /-! ## Proposals -/
 
 /-- The proposal of a candidate with further notes. The argument `a` is the attempt of the result,
@@ -199,6 +224,15 @@ def SplitsFor (sc : SearchContext) (splits? : Option (AttemptKind → PoolSet �
   ∀ f, splits? = some f → ∀ k U, ListWithSplits (sc.changeModes k U) (f k U)
 
 variable {sc : SearchContext} {splits? : Option (AttemptKind → PoolSet → List ChangeMode)}
+
+/-- For lists with splits `splits?`, every list of `splits?.map fun f => f k U` is a list with
+splits for `sc.changeModes k U`, for every kind `k` and set of source value pools `U`. -/
+theorem listWithSplits_of_mem_map (hs : sc.SplitsFor splits?) (k : AttemptKind) (U : PoolSet) :
+    ∀ modes ∈ splits?.map (fun f => f k U), ListWithSplits (sc.changeModes k U) modes := by
+  intro modes hmem
+  obtain ⟨f, hf, hfm⟩ := Option.map_eq_some_iff.mp (Option.mem_def.mp hmem)
+  rw [← hfm]
+  exact hs f hf k U
 
 /-- The list of the unswept proposal. The list
 `(splits?.map fun f => f k U).getD (sc.changeModes k U)`, which the unswept proposal of an attempt

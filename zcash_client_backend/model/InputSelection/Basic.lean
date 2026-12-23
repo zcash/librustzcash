@@ -152,6 +152,16 @@ theorem update_eq_self {α : Type} (f : Pool → α) (x : Pool) : update f x (f 
   · rw [hy, update_self]
   · rw [update_of_ne hy]
 
+/-- An element of the list at `y` of the lists that are empty except for the list `l` at `x`: if
+`e` is in `Pool.update (fun _ => []) x l y`, then `y = x` and `e` is in `l`. -/
+theorem mem_update_nil {α : Type} {x y : Pool} {l : List α} {e : α}
+    (h : e ∈ update (fun _ => []) x l y) : y = x ∧ e ∈ l := by
+  by_cases hy : y = x
+  · rw [hy, update_self] at h
+    exact ⟨hy, h⟩
+  · rw [update_of_ne hy] at h
+    exact absurd h List.not_mem_nil
+
 end Pool
 
 /-! ## Sets of value pools -/

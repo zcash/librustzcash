@@ -12,7 +12,8 @@ attempt. This module defines the facts of a sound proposal with further notes
 (`SearchContext.FurtherNotesSound`), for further notes from given lists, and holds the facts that
 follow from them once for every kind of further notes. The structure takes two optional lists with
 splits: the lists of the unswept proposal, and the lists of the tests of the proposal. It also
-defines the total value of the further notes of a proposal (`Proposal.freeValue`).
+defines the total value of the further notes of a proposal (`Proposal.freeValue`), and the further
+notes of a proposal in one value pool (`Proposal.furtherNotes`).
 
 The module holds these theorems:
 
@@ -43,6 +44,12 @@ result in each value pool, and `P` is the proposal. The result is the sum, over 
 of the total value of the notes of `P.notes x` after its first `(notes x).length` notes. -/
 def Proposal.freeValue (notes : Pool → List Note) (P : Proposal) : Nat :=
   sumPools fun x => Note.valueSum ((P.notes x).drop (notes x).length)
+
+/-- The further notes of a proposal in one value pool. The argument `notes` holds the notes of the
+result in each value pool, `P` is the proposal, and `x` is the value pool. The result is the notes
+of `P.notes x` after its first `(notes x).length` notes. -/
+def Proposal.furtherNotes (notes : Pool → List Note) (P : Proposal) (x : Pool) : List Note :=
+  (P.notes x).drop (notes x).length
 
 namespace Proposal.ExtendsNotes
 

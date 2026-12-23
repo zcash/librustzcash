@@ -7,7 +7,8 @@ This module holds the facts of a sound proposal (`SearchContext.ProposalSound` o
 `RunResults`) that follow from the structure alone.
 
 * A sound proposal from a call of the balance function that returns a balance
-  (`SearchContext.ProposalSound.of_balanceCall`).
+  (`SearchContext.ProposalSound.of_balanceCall`), and a sound proposal has a note in each source
+  value pool of its attempt (`SearchContext.ProposalSound.notes_ne_nil`).
 * The facts that follow from the balance: rule V1 for the mode fee and the surplus returns the
   change values and the fee of the balance (`SearchContext.applyRuleV1_of_balanceCall`,
   `SearchContext.ProposalSound.ruleV1`); each change output of a change mode with two or more
@@ -52,6 +53,18 @@ theorem ProposalSound.of_balanceCall {modes : List ChangeMode} {notes : Pool →
     balance := hb
     conservation := conservation_of_balanceCall hb
     ruleV2 := ruleV2_of_balanceCall hb }
+
+/-- A sound proposal has a note in each source value pool of its attempt: if
+`sc.ProposalSound v a modes notes m b` holds and `x` is a source value pool of `a`, then `notes x`
+is not empty. -/
+theorem ProposalSound.notes_ne_nil {modes : List ChangeMode} {notes : Pool → List Note}
+    {m : ChangeMode} {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b) {x : Pool}
+    (hx : a.sources x = true) : notes x ≠ [] := by
+  have hpos : 0 < (Candidate.ofNotes notes).counts x := by
+    rw [← Candidate.sources_eq_true_iff, hs.sources]
+    exact hx
+  rw [Candidate.ofNotes_counts] at hpos
+  exact List.ne_nil_of_length_pos hpos
 
 /-- Rule V1 for a call that returns a balance. If the call of the balance function for the candidate
 `c` in the change mode `m`, in the rule context of the attempt `a`, returns `b`, then rule V1 for

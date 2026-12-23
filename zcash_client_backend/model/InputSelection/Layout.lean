@@ -296,6 +296,36 @@ theorem layout_congr {ctx ctx' : RuleContext} (hclosures : ctx.closures = ctx'.c
     rw [hpay x]
   · rfl
 
+/-- The bundle of a value pool is a function of its spends and its real outputs. For the change
+modes `m` and `m'` and the spend counts `counts` and `counts'`, let the bundles of `y` in the two
+layouts have the same spends and the same real outputs. Then the two bundles of `y` are equal: they
+also have the same dummy outputs, logical actions and ZIP 218 number. -/
+theorem layout_shielded_eq_of_spends_eq (lctx : LayoutContext) (ctx : RuleContext)
+    {m m' : ChangeMode} {counts counts' : SpendCounts} {y : Pool}
+    (hspends : ((lctx.layout ctx m' counts').shielded y).spends =
+      ((lctx.layout ctx m counts).shielded y).spends)
+    (houtputs : ((lctx.layout ctx m' counts').shielded y).realOutputs =
+      ((lctx.layout ctx m counts).shielded y).realOutputs) :
+    (lctx.layout ctx m' counts').shielded y = (lctx.layout ctx m counts).shielded y := by
+  rw [layout_spends, layout_spends] at hspends
+  rw [layout_apply, layout_apply, BundleLayout.realOutputs_ofCounts,
+    BundleLayout.realOutputs_ofCounts] at houtputs
+  rw [layout_apply, layout_apply, hspends, houtputs]
+
+/-- The real outputs of a bundle and the change outputs in its value pool. For the change modes
+`m` and `m'` and the spend counts `counts` and `counts'`, the bundles of `y` in the two layouts have
+the same real outputs exactly when `m` and `m'` have the same number of change outputs in `y`
+(`changeCountIn`). -/
+theorem realOutputs_eq_iff_changeCountIn_eq (lctx : LayoutContext) (ctx : RuleContext)
+    (m m' : ChangeMode) (counts counts' : SpendCounts) (y : Pool) :
+    ((lctx.layout ctx m' counts').shielded y).realOutputs =
+        ((lctx.layout ctx m counts).shielded y).realOutputs ↔
+      changeCountIn m'.destination y = changeCountIn m.destination y := by
+  rw [layout_apply, layout_apply, BundleLayout.realOutputs_ofCounts,
+    BundleLayout.realOutputs_ofCounts, Payouts.outputCountIn_eq_add_changeCountIn,
+    Payouts.outputCountIn_eq_add_changeCountIn]
+  exact Nat.add_left_cancel_iff
+
 /-! ### The numbers do not fall when the counts grow -/
 
 /-- The numbers of the layout do not fall when the spend counts or the number of change
