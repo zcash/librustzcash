@@ -1,4 +1,4 @@
-import InputSelection.Mode
+import InputSelection.RuleContext
 import InputSelection.RuleV2
 import InputSelection.ChangeThreshold
 

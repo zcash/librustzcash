@@ -1,5 +1,5 @@
 import InputSelection.ModeFeeContext
-import InputSelection.Limits
+import InputSelection.Cap
 
 /-!
 # Lower-bound modes, and candidates with more value
@@ -24,10 +24,6 @@ The module holds these theorems:
 * a sufficient candidate stays sufficient with more value, and candidates with the same
   spend counts are within the limits together
   (`sufficient_and_withinLimits_iff_of_totals_le`);
-* a sufficient candidate stays sufficient with one more note in a source value pool, in a
-  lower-bound mode and under a fee rule (`sufficient_of_addNote`);
-* an admissible candidate stays admissible with more value when every admissible
-  candidate in the change mode is sufficient (`admissible_of_totals_le`);
 * a lower-bound mode stays a lower-bound mode for a candidate with spend counts that are no
   greater (`LowerBoundMode.of_counts_le`).
 
@@ -390,149 +386,5 @@ theorem sufficient_and_withinLimits_iff_of_totals_le {ctx : RuleContext} {c c' :
         limits.WithinLimits lctx (lctx.layout ctx m c.counts)) :=
   ⟨sufficient_of_totals_le hagree hlb hle hagree' hmax' h,
     Limits.withinLimits_layout_iff_of_counts_eq hle.counts_eq limits lctx ctx m⟩
-
-/-! ## A sufficient candidate stays sufficient with one more note -/
-
-/-- Rule V2 with one more note. Let `ctx` have the mode fee under `rule`, and let the spend counts
-and the input totals of `c` agree. Let `c.AddsNote c' (.notes x) v` hold: `c'` is `c` with one more
-note worth `v` in the value pool `x`. Let `x` be a source value pool of `c`
-(`0 < c.counts (.notes x)`), and let `rule.floor ≤ v`. Let `x` be the value pool of the change
-whenever the change goes to a value pool in the first stage of closure. If rules V0 and V2 hold for
-`c` in `m`, then rule V2 holds for `c'` in `m`. The context need not satisfy `ctx.Guarantees`, and
-the theorem has no hypothesis on rule V3. -/
-theorem ruleV2Holds_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
-    {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
-    (hagree : c.CountsAgree) (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x))
-    (hv : rule.floor ≤ v)
-    (hnote : ∀ y, changePool m.destination = some y → ctx.closures y = .firstStage → x = y)
-    (hv0 : RuleV0 ctx c m) (hv2 : ctx.RuleV2Holds c m) : ctx.RuleV2Holds c' m := by
-  have hbal := ruleV0_balance hv0
-  have hbal' := ruleV0_balance (ruleV0_of_addNote hfee hadd hpos hv hv0)
-  have hF : ctx.modeFee m c.counts ≤ ctx.modeFee m c'.counts := by
-    rw [hadd.counts_eq]
-    exact hfee.modeFee_le_addOne m c.counts (.notes x)
-  intro y
-  have hy : RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination
-      (ctx.surplus c m) y := hv2 y
-  show RuleV2At ctx.closures c'.counts c'.totals ctx.payouts m.destination
-    (ctx.surplus c' m) y
-  by_cases hstate : ctx.closures y = .firstStage
-  · by_cases hd : changePool m.destination = some y
-    · have hxy := hnote y hd hstate
-      have hsource : 0 < c.totals (.notes y) := by
-        rw [← hxy]
-        exact (hagree.totals_pos_iff (.notes x)).mpr hpos
-      have hsource' : 0 < c'.totals (.notes y) := Nat.lt_of_lt_of_le hsource
-          (hadd.totals_le (.notes y))
-      have hrest : ∀ j, j ≠ .notes y → c'.totals j = c.totals j := by
-        intro j hj
-        apply hadd.total_of_ne j
-        rw [hxy]
-        exact hj
-      have hlt := (ruleV2At_forms2and3_iff hstate hd hsource hbal).mp hy
-      have hmono : ctx.payouts.outflowExcept (ctx.modeFee m c.counts) y ≤
-          ctx.payouts.outflowExcept (ctx.modeFee m c'.counts) y := by
-        unfold Payouts.outflowExcept
-        omega
-      rw [ruleV2At_forms2and3_iff hstate hd hsource' hbal', sumClassesExcept_congr hrest]
-      omega
-    · exact ruleV2At_form1_of_totals_le hstate hd (hadd.totals_le (.notes y)) hy
-  · refine ruleV2At_of_ne_firstStage hstate (fun hn => ?_) hy
-    have hyx : y ≠ x := by
-      intro hyx
-      rw [hyx] at hn
-      omega
-    rw [hadd.counts_eq, SpendCounts.addOne_of_ne (InputClass.notes_ne_notes hyx)]
-    exact hn
-
-/-- A sufficient candidate stays sufficient with one more note in the value pool of the
-change, in every change mode.
-
-Hypotheses: `ctx` has the mode fee under `rule`, and the spend counts and the input totals
-of `c` agree. `c.AddsNote c' (.notes x) v` holds: `c'` is `c` with one more note worth `v` in the
-value pool `x`, which is a source value pool of `c` (`0 < c.counts (.notes x)`). The note is worth
-at least the floor: `rule.floor ≤ v`. The sum of the input totals of `c'` is at most
-`MAX_MONEY`. The value pool `x` is the value pool of the change whenever the change goes
-to a value pool in the first stage of closure.
-
-Conclusion: if `c` is sufficient in `m`, then `c'` is sufficient in `m`. -/
-theorem sufficient_of_addNote_of_changePool {ctx : RuleContext} {lctx : LayoutContext}
-    {rule : FeeRule} {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat}
-    (hfee : ctx.HasModeFee lctx rule) (hagree : c.CountsAgree) (hadd : c.AddsNote c' (.notes x) v)
-    (hpos : 0 < c.counts (.notes x)) (hv : rule.floor ≤ v)
-    (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
-    (hnote : ∀ y, changePool m.destination = some y → ctx.closures y = .firstStage → x = y)
-    (h : Sufficient ctx c m) : Sufficient ctx c' m :=
-  have ha := h.admissible
-  have hthreshold := Nat.le_trans h.changeThreshold_le (surplus_le_of_addNote hfee hadd hpos hv m)
-  { admissible :=
-      { v3 := (ruleV3_iff_of_sources_eq (hadd.sources_eq hpos).symm ctx m).mp ha.v3
-        inRange := hmax'
-        v0 := ruleV0_of_addNote hfee hadd hpos hv ha.v0
-        v2 := ruleV2Holds_of_addNote hfee hagree hadd hpos hv hnote ha.v0 ha.v2
-        v1 := (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mpr (Or.inl hthreshold) }
-    changeThreshold_le := hthreshold }
-
-/-- A sufficient candidate stays sufficient with one more note, in a lower-bound mode.
-
-Hypotheses: `ctx` has the mode fee under `rule`, the spend counts and the input totals of
-`c` agree, and `m` is a lower-bound mode for `c`. `c.AddsNote c' (.notes x) v` holds: `c'` is `c`
-with one more note worth `v` in the value pool `x`, which is a source value pool of `c`
-(`0 < c.counts (.notes x)`). The note is worth at least the floor: `rule.floor ≤ v`. The sum of the
-input totals of `c'` is at most `MAX_MONEY`.
-
-Conclusion: if `c` is sufficient in `m`, then `c'` is sufficient in `m`. The change mode
-`m` is a lower-bound mode for `c'` too (`lowerBoundMode_iff_of_counts_eq_addOne`).
-
-Under the fee rule, two facts about the mode fee hold. First, the mode fee of `c'` is at
-least the mode fee of `c` (`RuleContext.HasModeFee.modeFee_le_addOne`). Form 2 holds for
-`c'` by the first fact. Second, the mode fee of `c'` is at most the mode fee of `c` plus
-the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). With `rule.floor ≤ v`, the
-surplus of `c'` is then at least the surplus of `c` (`surplus_le_of_addNote`): the surplus
-does not fall. When the note is worth more than the floor, the surplus of `c'` is greater
-than the surplus of `c` (`surplus_lt_of_addNote`). Rule V0, rule V1 and the change
-threshold hold for `c'` by the second fact. -/
-theorem sufficient_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
-    {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
-    (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hadd : c.AddsNote c' (.notes x) v)
-    (hpos : 0 < c.counts (.notes x)) (hv : rule.floor ≤ v)
-    (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
-    (h : Sufficient ctx c m) : Sufficient ctx c' m :=
-  sufficient_of_addNote_of_changePool hfee hagree hadd hpos hv hmax'
-    (hlb.eq_of_counts_pos hpos) h
-
-/-! ## Admissible candidates with more value -/
-
-/-- An admissible candidate stays admissible with more value when every admissible
-candidate in the change mode is sufficient.
-
-Hypotheses: those of `sufficient_of_totals_le`, with `c` admissible in `m` in place of
-sufficient. In addition, the change threshold of `m` is 0, or `m` has two or more change
-outputs. One change output under `allowDustChange` or `addDustToFee` has the change
-threshold 0.
-
-Conclusion: `c'` is admissible in `m`.
-
-Under `reject` with a positive policy dust threshold, one change output, and the surplus
-0, an admissible candidate is not sufficient. With more value, its surplus can be positive
-and less than the policy dust threshold. -/
-theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
-    (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hle : c.TotalsLe c')
-    (hagree' : c'.CountsAgree) (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
-    (hthreshold : m.changeThreshold ctx.settings.dustPolicy = 0 ∨ ¬ m.IsOneOutput)
-    (h : Admissible ctx c m) : Admissible ctx c' m := by
-  have hs : Sufficient ctx c m := by
-    refine ⟨h, ?_⟩
-    cases hthreshold with
-    | inl hzero =>
-      rw [hzero]
-      exact Nat.zero_le _
-    | inr hnotOne =>
-      cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mp h.v1 with
-      | inl hle' => exact hle'
-      | inr hsurplus =>
-        obtain ⟨_, hone⟩ := hsurplus
-        exact absurd hone hnotOne
-  exact (sufficient_of_totals_le hagree hlb hle hagree' hmax' hs).admissible
 
 end InputSelection

@@ -1,6 +1,6 @@
 import InputSelection.ModeFeeContext
 import InputSelection.Balance
-import InputSelection.Limits
+import InputSelection.Cap
 import InputSelection.Notes
 import InputSelection.Attempts
 

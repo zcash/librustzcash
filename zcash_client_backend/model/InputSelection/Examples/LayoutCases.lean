@@ -1,4 +1,4 @@
-import InputSelection.Limits
+import InputSelection.Cap
 import InputSelection.Examples.Fixtures
 
 /-!

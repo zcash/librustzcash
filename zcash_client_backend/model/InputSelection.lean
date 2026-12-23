@@ -14,6 +14,7 @@ import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.ChangeThreshold
 import InputSelection.Mode
+import InputSelection.RuleContext
 import InputSelection.Surplus
 import InputSelection.Admissible
 import InputSelection.AdmissibleFacts
@@ -28,15 +29,18 @@ import InputSelection.Layout
 import InputSelection.LayoutSpend
 import InputSelection.PaddingFacts
 import InputSelection.Limits
+import InputSelection.Cap
 import InputSelection.FeeRule
 import InputSelection.ModeFee
 import InputSelection.ModeFeeContext
 import InputSelection.ModeFeeBalance
 import InputSelection.LowerBound
+import InputSelection.LowerBoundFacts
 import InputSelection.Notes
 import InputSelection.MostValuable
 import InputSelection.LeastCount
 import InputSelection.Family
+import InputSelection.FamilyLeastCount
 import InputSelection.NoteOrder
 import InputSelection.LockClasses
 import InputSelection.NoteListRemainder
@@ -52,6 +56,7 @@ import InputSelection.ListTotals
 import InputSelection.RangeTest
 import InputSelection.ListMembers
 import InputSelection.ListFamilies
+import InputSelection.ListFamilyFacts
 import InputSelection.AgreeingLists
 import InputSelection.SearchContext
 import InputSelection.Attempts

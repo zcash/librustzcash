@@ -1,4 +1,4 @@
-import InputSelection.Family
+import InputSelection.FamilyLeastCount
 import InputSelection.Examples.Fixtures
 
 /-!

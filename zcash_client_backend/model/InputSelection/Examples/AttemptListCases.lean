@@ -1,4 +1,4 @@
-import InputSelection.ListFamilies
+import InputSelection.ListFamilyFacts
 import InputSelection.Examples.Fixtures
 import InputSelection.Examples.AttemptListFixtures
 

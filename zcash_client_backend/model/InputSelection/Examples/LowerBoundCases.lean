@@ -1,4 +1,4 @@
-import InputSelection.LowerBound
+import InputSelection.LowerBoundFacts
 import InputSelection.Examples.Fixtures
 
 /-!

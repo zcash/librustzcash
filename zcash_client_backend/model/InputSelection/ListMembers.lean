@@ -25,7 +25,7 @@ pools, of the last value pool and of the lock classes of the attempt
 (`SearchLists.valueMember_counts_le`), and the source value pools of a member with a note in each
 source value pool of the attempt (`SearchLists.valueMember_sources_eq`,
 `SearchLists.ageMember_sources_eq`). The theorems that relate them to the families of the
-eligible notes of the attempt are in the module `ListFamilies`.
+eligible notes of the attempt are in the modules `ListFamilies` and `ListFamilyFacts`.
 
 No definition or theorem of this module names a particular value pool.
 -/

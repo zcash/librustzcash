@@ -1,5 +1,5 @@
 import InputSelection.Notes
-import InputSelection.LowerBound
+import InputSelection.LowerBoundFacts
 
 /-!
 # The most valuable notes, and their dominance
