@@ -15,6 +15,7 @@
 use rusqlite::{OptionalExtension, named_params};
 
 use zcash_client_backend::{
+    DecryptionOperation,
     data_api::ll::{ReceivedShieldedOutput, wallet::shielded_sent_output_recipient},
     decrypt_transaction,
 };
@@ -373,7 +374,14 @@ fn attribute_shielded_outputs<P: consensus::Parameters>(
         return Ok(());
     }
 
-    let d_tx = decrypt_transaction(params, mined_height, chain_tip_height(conn)?, tx, &ufvks);
+    let d_tx = decrypt_transaction(
+        params,
+        mined_height,
+        chain_tip_height(conn)?,
+        tx,
+        &ufvks,
+        DecryptionOperation::ALL,
+    );
 
     put_missing_sent_outputs(
         conn,

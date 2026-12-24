@@ -29,6 +29,7 @@ use {
     shardtree::error::ShardTreeError,
     std::collections::HashMap,
     zcash_client_backend::{
+        DecryptionOperation,
         data_api::{
             Account as _, SentTransaction, SentTransactionOutput,
             anchor_retention::PoolMigrationParams, zip318::classify_decrypted_tx,
@@ -537,6 +538,7 @@ where
             Some(row.scheduled_height().saturating_sub(1)),
             &tx,
             &ufvks,
+            DecryptionOperation::ALL,
         );
         let outputs = decrypted
             .orchard_outputs()

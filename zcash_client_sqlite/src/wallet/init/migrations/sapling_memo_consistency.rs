@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, named_params};
 use schemerz_rusqlite::RusqliteMigration;
 use uuid::Uuid;
 
-use zcash_client_backend::decrypt_transaction;
+use zcash_client_backend::{DecryptionOperation, decrypt_transaction};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::Transaction;
 use zcash_protocol::{
@@ -111,8 +111,14 @@ impl<P: consensus::Parameters> RusqliteMigration for Migration<P> {
                     ))
                 })?;
 
-            let decrypted_outputs =
-                decrypt_transaction(&self.params, Some(block_height), None, &tx, &ufvks);
+            let decrypted_outputs = decrypt_transaction(
+                &self.params,
+                Some(block_height),
+                None,
+                &tx,
+                &ufvks,
+                DecryptionOperation::ALL,
+            );
 
             // Orchard outputs were not supported as of the wallet states that could require this
             // migration.
