@@ -7,9 +7,10 @@ import InputSelection.TransparentChange
 
 This module defines change modes (`ChangeMode`), shielded or transparent, with the change
 destination (`ChangeMode.destination`), the number of change outputs (`ChangeMode.outputCount`) and
-two predicates: a split change mode (`ChangeMode.IsSplit`) and a change mode with one shielded
-change output (`ChangeMode.IsOneShieldedOutput`). The change mode without a split is
-`ChangeMode.withoutSplit`. The sizes of the transparent change outputs of a change mode are
+three predicates: a change mode with a change output (`ChangeMode.HasChangeOutput`), a split change
+mode (`ChangeMode.IsSplit`) and a change mode with one shielded change output
+(`ChangeMode.IsOneShieldedOutput`). The change mode without a split is `ChangeMode.withoutSplit`.
+The sizes of the transparent change outputs of a change mode are
 `ChangeMode.transparentOutputSizes`. The kind of the record that the wallet sets for a change mode
 is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in the module
 `ModeRuleV1`.
@@ -64,6 +65,19 @@ def outputCount (m : ChangeMode) : Nat :=
   match m with
   | shielded _ outputs => outputs.count
   | transparent _ => 1
+
+/-- A change mode with a change output, shielded or transparent. The argument `m` is the change
+mode. The proposition is true for shielded change and for transparent change. -/
+def HasChangeOutput (m : ChangeMode) : Prop :=
+  match m with
+  | shielded _ _ => True
+  | transparent _ => True
+
+/-- `HasChangeOutput` is decidable. The instance is defined by cases on the change mode, so `decide`
+can evaluate it. -/
+instance instDecidableHasChangeOutput : (m : ChangeMode) → Decidable m.HasChangeOutput
+  | shielded _ _ => instDecidableTrue
+  | transparent _ => instDecidableTrue
 
 /-- A split change mode: a change mode with two or more change outputs. The argument `m` is the
 change mode. For the change outputs `outputs` in a value pool, the proposition is `outputs ≠ .one`.

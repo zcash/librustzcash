@@ -53,7 +53,7 @@ def transparentChangeSearch : SearchContext :=
 /-- The fixed context `transparentChangeSearch` has the guarantees, by `decide`. -/
 theorem transparentChangeSearch_guarantees : transparentChangeSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -150,7 +150,7 @@ def ironwoodPaymentSearch : SearchContext :=
 /-- The fixed context `ironwoodPaymentSearch` has the guarantees, by `decide`. -/
 theorem ironwoodPaymentSearch_guarantees : ironwoodPaymentSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -187,7 +187,7 @@ def twoSizeSearch : SearchContext :=
 a list with two transparent change modes. -/
 theorem twoSizeSearch_guarantees : twoSizeSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

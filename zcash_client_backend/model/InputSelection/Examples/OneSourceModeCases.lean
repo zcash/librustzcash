@@ -42,10 +42,10 @@ example :
         { ironwoodAttempt with sources := PoolSet.ofBools false true true } ironwoodOne := by
   decide
 
-/-- Under the guarantees, every change mode that the change strategy lists for an attempt with one
-source value pool is a lower-bound mode for it. -/
+/-- Under the guarantees, every change mode with a change output that the change strategy lists for
+an attempt with one source value pool is a lower-bound mode for it. -/
 example : oneSearch.LowerBoundModeFor ironwoodAttempt saplingOne :=
-  lowerBoundModeFor_of_mem_of_single oneSearch_guarantees rfl (by decide)
+  lowerBoundModeFor_of_mem_of_single oneSearch_guarantees rfl (by decide) trivial
 
 /-! ## A size estimate that falls when a spend is added -/
 

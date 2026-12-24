@@ -38,7 +38,7 @@ open InputSelection.Examples.RequestFixtures
 /-- The fixed context `errorSearch` has the guarantees, by `decide`. -/
 theorem errorSearch_guarantees : errorSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

@@ -4,16 +4,15 @@ import InputSelection.Cap
 /-!
 # Lower-bound modes, and candidates with more value
 
-A change mode is a lower-bound mode on a set of source value pools unless two conditions hold:
-the change goes to a value pool in the first stage of closure, and some other value pool is in
-the set (`LowerBoundModeOn`). A change mode is a lower-bound mode for a candidate when it is a
-lower-bound mode on the source value pools of the candidate (`LowerBoundMode`, with its form in
-terms of the spend counts `lowerBoundMode_iff`). In a lower-bound mode, rule V2 has two
-cases for a value pool in the first stage of closure. For such a value pool that does not
-receive the change, the condition of rule V2 is a lower bound on the input total of that
-value pool. For such a value pool to which the change goes, with its notes as the only source
-class, the condition does not depend on the input totals, when the spend counts and the input
-totals agree.
+A change mode with a change output is a lower-bound mode on a set of source value pools unless two
+conditions hold: the change goes to a value pool in the first stage of closure, and some other value
+pool is in the set (`LowerBoundModeOn`). A change mode is a lower-bound mode for a candidate when it
+is a lower-bound mode on the source value pools of the candidate (`LowerBoundMode`, with its form in
+terms of the spend counts `lowerBoundMode_iff`). In a lower-bound mode, rule V2 has two cases for a
+value pool in the first stage of closure. For such a value pool that does not receive the change,
+the condition of rule V2 is a lower bound on the input total of that value pool. For such a value
+pool to which the change goes, with its notes as the only source class, the condition does not
+depend on the input totals, when the spend counts and the input totals agree.
 
 The module holds these theorems:
 
@@ -48,42 +47,43 @@ namespace InputSelection
 /-! ## Lower-bound modes -/
 
 /-- A lower-bound mode on a set of source value pools. The argument `closures` is the closure
-states, `U` is the set of source value pools, and `m` is the change mode. A change mode is a
-lower-bound mode on `U` unless the change goes to a value pool in the first stage of closure and
-some other value pool is in `U`. The proposition is that, for every value pool `x` in the first
-stage of closure under `closures` that the change of `m` goes to, every value pool `y` other than
-`x` is not in `U`: `U y = false`. -/
+states, `U` is the set of source value pools, and `m` is the change mode. A change mode with a
+change output is a lower-bound mode on `U` unless the change goes to a value pool in the first stage
+of closure and some other value pool is in `U`. The proposition is that `m` has a change output
+(`ChangeMode.HasChangeOutput`), and that, for every value pool `x` in the first stage of closure
+under `closures` that the change of `m` goes to, every value pool `y` other than `x` is not in `U`:
+`U y = false`. -/
 def LowerBoundModeOn (closures : PoolClosures) (U : PoolSet) (m : ChangeMode) : Prop :=
-  ∀ x, changePool m.destination = some x → closures x = .firstStage →
+  m.HasChangeOutput ∧ ∀ x, changePool m.destination = some x → closures x = .firstStage →
     ∀ y, y ≠ x → U y = false
 
 /-- `LowerBoundModeOn` is decidable. -/
 instance (closures : PoolClosures) (U : PoolSet) (m : ChangeMode) :
     Decidable (LowerBoundModeOn closures U m) :=
-  inferInstanceAs (Decidable (∀ x, changePool m.destination = some x →
+  inferInstanceAs (Decidable (m.HasChangeOutput ∧ ∀ x, changePool m.destination = some x →
     closures x = .firstStage → ∀ y, y ≠ x → U y = false))
 
-/-- A lower-bound mode. The argument `ctx` is the context, `c` is the candidate, and `m` is
-the change mode. A change mode is a lower-bound mode for a candidate unless the change goes
-to a value pool in the first stage of closure and some other value pool is a source value
-pool of the candidate. The proposition is `LowerBoundModeOn ctx.closures c.sources m`: for
-every value pool `x` in the first stage of closure that the change of `m` goes to, every
-value pool `y` other than `x` is not a source value pool of `c`. In terms of the spend
-counts, `c.counts (.notes y) = 0` (`lowerBoundMode_iff`).
+/-- A lower-bound mode. The argument `ctx` is the context, `c` is the candidate, and `m` is the
+change mode. A change mode with a change output is a lower-bound mode for a candidate unless the
+change goes to a value pool in the first stage of closure and some other value pool is a source
+value pool of the candidate. The proposition is `LowerBoundModeOn ctx.closures c.sources m`: `m` has
+a change output, and for every value pool `x` in the first stage of closure that the change of `m`
+goes to, every value pool `y` other than `x` is not a source value pool of `c`. In terms of the
+spend counts, `c.counts (.notes y) = 0` (`lowerBoundMode_iff`).
 
 A change mode whose change goes to a value pool that is not in the first stage of closure is a
 lower-bound mode for every candidate. Let `ctx.Guarantees` hold, and let rule V3 hold for `c` in
 `m`. Then the change goes to a value pool in the first stage of closure only if that value pool is a
-source value pool of `c`. Under these two conditions, `m` is not a lower-bound mode for `c` exactly
-when the change goes to a source value pool in the first stage of closure and `c` has another source
-value pool. A transparent input class is not a source value pool: beside a transparent input, a
-lower-bound mode can have rule V2 in its third form. For a candidate of notes
-(`Candidate.NotesOnly`) whose spend counts and input totals agree, `m` is not a lower-bound mode for
-`c` exactly when rule V2 has its third form for `c` in `m`. The definition also covers change modes
-that rule V3 excludes. If the change goes to a value pool in the first stage of closure that is not
-a source value pool, and another value pool is a source value pool, then `m` is not a lower-bound
-mode. Transparent change goes to no value pool, so a change mode with transparent change is a
-lower-bound mode for every candidate. -/
+source value pool of `c`. Under these two conditions, a change mode `m` with a change output is not
+a lower-bound mode for `c` exactly when the change goes to a source value pool in the first stage of
+closure and `c` has another source value pool. A transparent input class is not a source value pool:
+beside a transparent input, a lower-bound mode can have rule V2 in its third form. For a candidate
+of notes (`Candidate.NotesOnly`) whose spend counts and input totals agree, a change mode `m` with a
+change output is not a lower-bound mode for `c` exactly when rule V2 has its third form for `c` in
+`m`. The definition also covers change modes that rule V3 excludes. If the change goes to a value
+pool in the first stage of closure that is not a source value pool, and another value pool is a
+source value pool, then `m` is not a lower-bound mode. Transparent change goes to no value pool, so
+a change mode with transparent change is a lower-bound mode for every candidate. -/
 def LowerBoundMode (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
   LowerBoundModeOn ctx.closures c.sources m
 
@@ -92,43 +92,47 @@ instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Decidable (LowerBoundMode ctx c m) :=
   inferInstanceAs (Decidable (LowerBoundModeOn ctx.closures c.sources m))
 
-/-- A change mode is a lower-bound mode for a candidate exactly when, for every value pool `x`
-in the first stage of closure that the change of `m` goes to, every value pool `y` other than
-`x` has the spend count 0: `c.counts (.notes y) = 0`. -/
+/-- A change mode is a lower-bound mode for a candidate exactly when it has a change output and, for
+every value pool `x` in the first stage of closure that the change of `m` goes to, every value pool
+`y` other than `x` has the spend count 0: `c.counts (.notes y) = 0`. -/
 theorem lowerBoundMode_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     LowerBoundMode ctx c m ↔
-      ∀ x, changePool m.destination = some x → ctx.closures x = .firstStage →
-        ∀ y, y ≠ x → c.counts (.notes y) = 0 := by
+      (m.HasChangeOutput ∧
+        ∀ x, changePool m.destination = some x → ctx.closures x = .firstStage →
+          ∀ y, y ≠ x → c.counts (.notes y) = 0) := by
   have hzero : ∀ y, c.sources y = false ↔ c.counts (.notes y) = 0 := by
     intro y
     rw [← Bool.not_eq_true, Candidate.sources_eq_true_iff]
     omega
   constructor
-  · intro h x hdest hx y hy
-    exact (hzero y).mp (h x hdest hx y hy)
-  · intro h x hdest hx y hy
-    exact (hzero y).mpr (h x hdest hx y hy)
+  · intro ⟨hchange, h⟩
+    exact ⟨hchange, fun x hdest hx y hy => (hzero y).mp (h x hdest hx y hy)⟩
+  · intro ⟨hchange, h⟩
+    exact ⟨hchange, fun x hdest hx y hy => (hzero y).mpr (h x hdest hx y hy)⟩
 
-/-- A change mode is not a lower-bound mode for a candidate exactly when the change goes to
-a value pool `x` in the first stage of closure, and some value pool `y` other than `x` has
-a positive spend count: `0 < c.counts (.notes y)`. -/
+/-- A change mode is not a lower-bound mode for a candidate exactly when it has no change output, or
+the change goes to a value pool `x` in the first stage of closure, and some value pool `y` other
+than `x` has a positive spend count: `0 < c.counts (.notes y)`. -/
 theorem not_lowerBoundMode_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     ¬ LowerBoundMode ctx c m ↔
-      ∃ x, changePool m.destination = some x ∧ ctx.closures x = .firstStage ∧
-        ∃ y, y ≠ x ∧ 0 < c.counts (.notes y) := by
+      (¬ m.HasChangeOutput ∨
+        ∃ x, changePool m.destination = some x ∧ ctx.closures x = .firstStage ∧
+          ∃ y, y ≠ x ∧ 0 < c.counts (.notes y)) := by
   rw [lowerBoundMode_iff]
   constructor
   · intro h
-    apply Decidable.byContradiction
-    intro hnone
-    apply h
-    intro x hdest hx y hy
-    by_cases hpos : 0 < c.counts (.notes y)
-    · exact (hnone ⟨x, hdest, hx, y, hy, hpos⟩).elim
-    · omega
-  · intro ⟨x, hdest, hx, y, hy, hpos⟩ h
-    have hzero := h x hdest hx y hy
-    omega
+    by_cases hchange : m.HasChangeOutput
+    · refine Or.inr (Decidable.byContradiction fun hnone => h ⟨hchange, ?_⟩)
+      intro x hdest hx y hy
+      by_cases hpos : 0 < c.counts (.notes y)
+      · exact (hnone ⟨x, hdest, hx, y, hy, hpos⟩).elim
+      · omega
+    · exact Or.inl hchange
+  · intro h ⟨hchange, hzero⟩
+    rcases h with hnot | ⟨x, hdest, hx, y, hy, hpos⟩
+    · exact hnot hchange
+    · have hz := hzero x hdest hx y hy
+      omega
 
 /-- The lower-bound mode depends on a candidate only through its source value pools. If
 `c.sources = c'.sources`, then `m` is a lower-bound mode for `c` exactly when `m` is a
@@ -153,8 +157,9 @@ lower-bound mode for `c'`. -/
 theorem LowerBoundMode.of_counts_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
     (h : LowerBoundMode ctx c m) (hle : ∀ j, c'.counts j ≤ c.counts j) :
     LowerBoundMode ctx c' m := by
-  refine (lowerBoundMode_iff ctx c' m).mpr fun x hdest hx y hy => ?_
-  have hzero := (lowerBoundMode_iff ctx c m).mp h x hdest hx y hy
+  obtain ⟨hchange, h⟩ := (lowerBoundMode_iff ctx c m).mp h
+  refine (lowerBoundMode_iff ctx c' m).mpr ⟨hchange, fun x hdest hx y hy => ?_⟩
+  have hzero := h x hdest hx y hy
   have hley := hle (.notes y)
   omega
 
@@ -179,7 +184,7 @@ theorem LowerBoundMode.sumClassesExcept_totals_eq_zero {ctx : RuleContext} {c : 
     (hx : ctx.closures x = .firstStage) : sumClassesExcept c.totals (.notes x) = 0 :=
   sumClassesExcept_eq_zero fun j =>
     InputClass.of_notes_of_pool?_eq_none (P := fun j => j ≠ .notes x → c.totals j = 0)
-      (fun y hy => (hagree (.notes y)).mp ((lowerBoundMode_iff ctx c m).mp hlb x hdest hx y
+      (fun y hy => (hagree (.notes y)).mp (((lowerBoundMode_iff ctx c m).mp hlb).2 x hdest hx y
         fun hyx => hy (congrArg InputClass.notes hyx)))
       (fun _ hp _ => hnotes.totals_eq_zero hagree hp) j
 
@@ -193,7 +198,7 @@ theorem LowerBoundMode.eq_of_counts_pos {ctx : RuleContext} {c : Candidate} {m :
   intro y hd hy
   by_cases hxy : x = y
   · exact hxy
-  · have hzero := (lowerBoundMode_iff ctx c m).mp hlb y hd hy x hxy
+  · have hzero := ((lowerBoundMode_iff ctx c m).mp hlb).2 y hd hy x hxy
     omega
 
 /-! ## Rules V3 and V1 with more value -/
@@ -289,7 +294,7 @@ theorem ruleV2Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Cha
   · by_cases hd : changePool m.destination = some y
     · have hrest : ∀ j, j ≠ .notes y → c'.totals j = c.totals j := by
         refine InputClass.of_notes_of_pool?_eq_none (fun z hz => ?_) (fun j hp _ => hfixed j hp)
-        have hzero := (lowerBoundMode_iff ctx c m).mp hlb y hd hstate z
+        have hzero := ((lowerBoundMode_iff ctx c m).mp hlb).2 y hd hstate z
           fun hzy => hz (congrArg InputClass.notes hzy)
         have hzero' : c'.counts (.notes z) = 0 := by
           rw [← hc]

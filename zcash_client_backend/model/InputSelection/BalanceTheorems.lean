@@ -292,10 +292,9 @@ theorem balanceInMode_isOk_of_changeThreshold?_le {ctx : RuleContext} {m : Chang
     (hz : m.changeThreshold? ctx.settings.dustPolicy = some z)
     (hle : z.val ≤ ctx.surplus inputs.toCandidate m) :
     ∃ b, balanceInMode ctx m inputs fee? aux? = .ok b := by
-  have hval : z.val = m.changeThreshold ctx.settings.dustPolicy :=
-    Zatoshis.val_of_ofNat?_eq_some hz
   have hmeets : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus inputs.toCandidate m) :=
-    Nat.le_trans (Nat.le_of_eq hval.symm) hle
+    (ChangeMode.meetsThreshold_iff ..).mpr
+      ⟨z.val, ChangeMode.changeThreshold?_eq_some_iff.mp hz, hle⟩
   exact (balanceInMode_isOk_iff hfee haux).mpr
     ⟨hsome, hv3, hmax, hv0, hv2, hmeets.ruleV1Admits _ _⟩
 

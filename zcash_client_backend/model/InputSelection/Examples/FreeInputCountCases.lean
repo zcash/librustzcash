@@ -55,7 +55,7 @@ def orchardSearch : SearchContext :=
 /-- The fixed context `orchardSearch` has the guarantees, by `decide`. -/
 theorem orchardSearch_guarantees : orchardSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -174,7 +174,7 @@ def orchardGraceSearch : SearchContext := { orchardSearch with
 /-- The fixed context `orchardGraceSearch` has the guarantees, by `decide`. -/
 theorem orchardGraceSearch_guarantees : orchardGraceSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -215,7 +215,7 @@ def orchardPadSearch : SearchContext :=
 /-- The fixed context `orchardPadSearch` has the guarantees, by `decide`. -/
 theorem orchardPadSearch_guarantees : orchardPadSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -242,7 +242,7 @@ def twoPoolSearch : SearchContext := { paySearch with feeRule := .zip317 1_000 5
 /-- The fixed context `twoPoolSearch` has the guarantees, by `decide`. -/
 theorem twoPoolSearch_guarantees : twoPoolSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

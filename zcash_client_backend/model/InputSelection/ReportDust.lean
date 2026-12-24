@@ -163,7 +163,7 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
     rw [Candidate.ofNotes_counts, hnil] at hpos
     exact Nat.lt_irrefl 0 hpos
   rw [← hcand] at hlim hv3 hmax hv0 hv2 hv1 hs
-  have hns := hg.noListedSplit rec.attempt.kind rec.attempt.sources rec.record.changeMode hm
+  have hns := (hg.baseLists rec.attempt.kind rec.attempt.sources).noSplit rec.record.changeMode hm
   have hallow : rec.record.changeMode.IsOneShieldedOutput →
       Admissible ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
         rec.record.candidate rec.record.changeMode ∧

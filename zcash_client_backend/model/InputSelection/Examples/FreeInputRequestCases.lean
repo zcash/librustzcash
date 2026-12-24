@@ -57,7 +57,7 @@ def rejectSearch : SearchContext :=
 /-- The fixed context `rejectSearch` has the guarantees, by `decide`. -/
 theorem rejectSearch_guarantees : rejectSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -103,7 +103,7 @@ def addDustSearch : SearchContext :=
 /-- The fixed context `addDustSearch` has the guarantees, by `decide`. -/
 theorem addDustSearch_guarantees : addDustSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -227,7 +227,7 @@ def limitDustSearch : SearchContext :=
 /-- The fixed context `limitDustSearch` has the guarantees, by `decide`. -/
 theorem limitDustSearch_guarantees : limitDustSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -268,7 +268,7 @@ def capSearch : SearchContext :=
 /-- The fixed context `capSearch` has the guarantees, by `decide`. -/
 theorem capSearch_guarantees : capSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -310,7 +310,7 @@ def twoPoolDustSearch : SearchContext :=
 /-- The fixed context `twoPoolDustSearch` has the guarantees, by `decide`. -/
 theorem twoPoolDustSearch_guarantees : twoPoolDustSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

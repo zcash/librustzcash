@@ -35,14 +35,14 @@ def paddedSearch : SearchContext :=
 /-- The fixed context `zip317Search` has the guarantees, by `decide`. -/
 theorem zip317Search_guarantees : zip317Search.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
 /-- The fixed context `paddedSearch` has the guarantees, by `decide`. -/
 theorem paddedSearch_guarantees : paddedSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -111,14 +111,14 @@ def requiredNotActiveSearch : SearchContext :=
 /-- The fixed context `notActiveSearch` has the guarantees, by `decide`. -/
 theorem notActiveSearch_guarantees : notActiveSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
 /-- The fixed context `requiredNotActiveSearch` has the guarantees, by `decide`. -/
 theorem requiredNotActiveSearch_guarantees : requiredNotActiveSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

@@ -109,7 +109,7 @@ def edgeSearch : SearchContext :=
 /-- The fixed context `edgeSearch` has the guarantees, by `decide`. -/
 theorem edgeSearch_guarantees : edgeSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -204,7 +204,7 @@ def otherSearch : SearchContext :=
 /-- The fixed context `otherSearch` has the guarantees, by `decide`. -/
 theorem otherSearch_guarantees : otherSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

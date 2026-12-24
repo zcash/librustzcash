@@ -16,9 +16,11 @@ This module holds the theorems about the search within an attempt with one sourc
   witness of the proof is the candidate of the most valuable notes with the spend counts of the
   selection (`SearchContext.witness_of_sufficient`): it is in the sequence by value, it is
   sufficient in the change mode by the dominance of the most valuable notes, and it is within the
-  limits. Every change mode that the change strategy lists for the attempt is a lower-bound mode for
-  it under the guarantees (`SearchContext.lowerBoundModeFor_of_mem_of_single`), so the theorems have
-  no hypothesis on lower-bound modes.
+  limits. Under the guarantees, every change mode with a change output that the change strategy
+  lists for the attempt is a lower-bound mode for the attempt
+  (`SearchContext.lowerBoundModeFor_of_mem_of_single`). A change mode with a sufficient candidate
+  has a change output (`Sufficient.hasChangeOutput`). So the theorems have no hypothesis on
+  lower-bound modes.
 * The fewest notes: under `preferFewest`, a result holds no more notes than any non-empty selection
   of eligible notes of the attempt that is sufficient and within the limits in a change mode that is
   not a split (`SearchContext.oneSourceSearch_fewest`).
@@ -78,7 +80,8 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
   have hm : m ∈ sc.changeModes a.kind a.sources :=
     (ruleV3_attemptContext_iff_mem hsources hns).mp hsuff.admissible.v3
   have hlb : LowerBoundMode (sc.attemptContext a) s.candidate m :=
-    (lowerBoundModeFor_iff sc hsources m).mp (lowerBoundModeFor_of_mem_of_single hg hsrc hm)
+    (lowerBoundModeFor_iff sc hsources m).mp
+      (lowerBoundModeFor_of_mem_of_single hg hsrc hm hsuff.hasChangeOutput)
   have hcounts := s.counts_eq_update_of_single hsrcE
   have hk1 : 1 ≤ s.candidate.counts (.notes x) := by
     rw [Selection.candidate, Candidate.ofNotes_counts]

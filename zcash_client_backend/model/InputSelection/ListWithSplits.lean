@@ -206,7 +206,7 @@ namespace SearchContext
 itself. -/
 theorem listWithSplits_changeModes {sc : SearchContext} (hg : sc.Guarantees) (a : Attempt) :
     ListWithSplits (sc.changeModes a.kind a.sources) (sc.changeModes a.kind a.sources) :=
-  listWithSplits_self (hg.noListedSplit a.kind a.sources)
+  listWithSplits_self (hg.baseLists a.kind a.sources).noSplit
 
 /-- Rule V3 for a change mode of a list with splits. Let `modes` be a list with splits for the list
 of the change strategy for the attempt `a`, let the candidate `c` have the source value pools of

@@ -209,11 +209,11 @@ the change in Orchard, by `decide`. -/
 example : (twoModeSearch [saplingOne, orchardOne]).Guarantees ∧
     (twoModeSearch [orchardOne, saplingOne]).Guarantees :=
   ⟨{ rules := fun k => by cases k <;> decide
-     noListedSplit := fun k => by cases k <;> decide
+     baseLists := fun k => by cases k <;> decide
      paymentPoolChange := by decide
      paymentPoolFallback := by decide },
    { rules := fun k => by cases k <;> decide
-     noListedSplit := fun k => by cases k <;> decide
+     baseLists := fun k => by cases k <;> decide
      paymentPoolChange := by decide
      paymentPoolFallback := by decide }⟩
 
@@ -365,7 +365,7 @@ def halfSearch : SearchContext :=
 /-- The fixed context `halfSearch` has the guarantees, by `decide`. -/
 theorem halfSearch_guarantees : halfSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -442,7 +442,7 @@ def nonLowerBoundSearch : SearchContext :=
 /-- The fixed context `nonLowerBoundSearch` has the guarantees, by `decide`. -/
 theorem nonLowerBoundSearch_guarantees : nonLowerBoundSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

@@ -229,7 +229,7 @@ def quarterSearch : SearchContext :=
 /-- The fixed context `quarterSearch` has the guarantees, by `decide`. -/
 theorem quarterSearch_guarantees : quarterSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

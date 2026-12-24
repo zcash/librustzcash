@@ -52,7 +52,7 @@ def outOfRangeSearch : SearchContext :=
 /-- The fixed context `outOfRangeSearch` has the guarantees, by `decide`. -/
 theorem outOfRangeSearch_guarantees : outOfRangeSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

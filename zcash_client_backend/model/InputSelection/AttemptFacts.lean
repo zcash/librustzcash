@@ -34,11 +34,11 @@ This module defines the value pools of each group from the view of the wallet
   value pool of an attempt of the kind `paymentPool`
   (`SearchContext.sources_eq_false_of_cap_eq_zero`,
   `SearchContext.kind_eq_general_of_cap_eq_zero`).
-* Under the guarantees of the fixed context, the attempt in the value pool of the payments has
-  shielded change in that value pool when the account can receive change there
-  (`SearchContext.changePool_of_mem_attempts_of_paymentPool`). When the account cannot, the attempt
-  has the change modes of the attempt of the kind `general` with the same source value pools, and
-  its shielded change goes to another value pool
+* Under the guarantees of the fixed context, every listed change mode with a change output of the
+  attempt in the value pool of the payments has shielded change in that value pool, when the account
+  can receive change there (`SearchContext.changePool_of_mem_attempts_of_paymentPool`). When the
+  account cannot, the attempt has the change modes of the attempt of the kind `general` with the
+  same source value pools, and its shielded change goes to another value pool
   (`SearchContext.changeModes_of_mem_attempts_of_paymentPool`).
 
 No definition or theorem of this module names a particular value pool.
@@ -348,12 +348,14 @@ theorem kind_eq_general_of_cap_eq_zero (ha : a ∈ sc.attempts lists) {x : Pool}
 
 /-- Under the guarantees of the fixed context, the attempt of the list in the value pool of the
 payments, when the account can receive change in its source value pools, has one source value pool
-`x`, and every change mode that the change strategy lists for it has shielded change in `x`. -/
+`x`, and every change mode with a change output that the change strategy lists for it has shielded
+change in `x`. -/
 theorem changePool_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool)
     (hrecv : ∀ x, a.sources x = true → sc.canReceiveChange x = true) :
     ∃ x, a.sources = PoolSet.single x ∧
-      ∀ m ∈ sc.changeModes a.kind a.sources, changePool m.destination = some x := by
+      ∀ m ∈ sc.changeModes a.kind a.sources, m.HasChangeOutput →
+        changePool m.destination = some x := by
   obtain ⟨x, hpay, _, hsrc⟩ := sources_eq_single_of_mem_attempts ha hk
   have hx : sc.canReceiveChange x = true := hrecv x (by rw [hsrc]; exact PoolSet.single_self x)
   refine ⟨x, hsrc, ?_⟩

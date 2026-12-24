@@ -147,14 +147,15 @@ theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Chan
     (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hle : c.TotalsLe c')
     (hagree' : c'.CountsAgree) (hfixed : ∀ k, k.pool? = none → c'.totals k = c.totals k)
     (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
-    (hthreshold : m.changeThreshold ctx.settings.dustPolicy = 0 ∨ ¬ m.IsOneShieldedOutput)
+    (hthreshold : m.changeThreshold ctx.settings.dustPolicy = some 0 ∨
+      ¬ m.IsOneShieldedOutput)
     (h : Admissible ctx c m) : Admissible ctx c' m := by
   have hs : Sufficient ctx c m := by
     refine ⟨h, ?_⟩
     cases hthreshold with
-    | inl hzero => exact Nat.le_trans (Nat.le_of_eq hzero) (Nat.zero_le _)
+    | inl hzero => exact (ChangeMode.meetsThreshold_iff ..).mpr ⟨0, hzero, Nat.zero_le _⟩
     | inr hnotOne =>
-      cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _ _ _).mp h.v1 with
+      cases (ChangeMode.ruleV1Admits_iff_changeThreshold hlb.1 _ _ _ _).mp h.v1 with
       | inl hle' => exact hle'
       | inr hsurplus =>
         obtain ⟨_, hone⟩ := hsurplus

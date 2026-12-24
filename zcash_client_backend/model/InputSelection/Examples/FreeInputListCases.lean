@@ -136,7 +136,7 @@ def otherListSearch : SearchContext :=
 /-- The fixed context `otherListSearch` has the guarantees, by `decide`. -/
 theorem otherListSearch_guarantees : otherListSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -237,7 +237,7 @@ def requiredSearch : SearchContext :=
 /-- The fixed context `requiredSearch` has the guarantees, by `decide`. -/
 theorem requiredSearch_guarantees : requiredSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -287,7 +287,7 @@ def splitSearch : SearchContext :=
 /-- The fixed context `splitSearch` has the guarantees, by `decide`. -/
 theorem splitSearch_guarantees : splitSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

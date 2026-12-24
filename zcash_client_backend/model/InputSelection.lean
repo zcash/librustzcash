@@ -23,6 +23,7 @@ import InputSelection.ChangeThreshold
 import InputSelection.Candidate
 import InputSelection.Records
 import InputSelection.Mode
+import InputSelection.BaseList
 import InputSelection.ModeRuleV1
 import InputSelection.RuleContext
 import InputSelection.Surplus

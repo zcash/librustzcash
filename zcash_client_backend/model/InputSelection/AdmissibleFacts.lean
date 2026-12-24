@@ -74,7 +74,8 @@ theorem admissible_one_of_surplus_eq_zero {ctx : RuleContext} {c : Candidate} {x
     (hzero : ctx.surplus c (.shielded x .one) = 0) :
     Admissible ctx c (.shielded x .one) := by
   exact ⟨hv3, hmax, hv0, hv2,
-    (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _ _ _).mpr (Or.inr ⟨hzero, rfl⟩)⟩
+    (ChangeMode.ruleV1Admits_iff_changeThreshold (m := .shielded x .one) trivial _ _ _ _).mpr
+      (Or.inr ⟨hzero, rfl⟩)⟩
 
 /-! ## Sufficient candidates -/
 
@@ -88,19 +89,27 @@ the surplus of the candidate is at least the change threshold and at most `MAX_M
 theorem changeThreshold?_isSome_of_sufficient {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (h : Sufficient ctx c m) : (m.changeThreshold? ctx.settings.dustPolicy).isSome := by
   have hsurplus := admissible_modeFee_add_surplus_le_maxMoney h.admissible
-  have hle : m.changeThreshold ctx.settings.dustPolicy ≤ MAX_MONEY :=
-    Nat.le_trans h.meetsThreshold (Nat.le_trans (Nat.le_add_left _ _) hsurplus)
+  obtain ⟨threshold, hthreshold, hle⟩ := (ChangeMode.meetsThreshold_iff ..).mp h.meetsThreshold
   unfold ChangeMode.changeThreshold?
-  exact (Zatoshis.ofNat?_isSome_iff _).mpr hle
+  rw [hthreshold]
+  exact (Zatoshis.ofNat?_isSome_iff _).mpr
+    (Nat.le_trans hle (Nat.le_trans (Nat.le_add_left _ _) hsurplus))
 
 /-- An admissible candidate is sufficient, or its surplus is 0 and the change mode has one shielded
-change output. -/
+change output, or the change mode has no change output. -/
 theorem admissible_sufficient_or_surplus_eq_zero {ctx : RuleContext} {c : Candidate}
     {m : ChangeMode} (h : Admissible ctx c m) :
-    Sufficient ctx c m ∨ (ctx.surplus c m = 0 ∧ m.IsOneShieldedOutput) := by
-  cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _ _ _).mp h.v1 with
-  | inl hle => exact Or.inl ⟨h, hle⟩
-  | inr hzero => exact Or.inr hzero
+    Sufficient ctx c m ∨ (ctx.surplus c m = 0 ∧ m.IsOneShieldedOutput) ∨ ¬ m.HasChangeOutput := by
+  by_cases hchange : m.HasChangeOutput
+  · cases (ChangeMode.ruleV1Admits_iff_changeThreshold hchange _ _ _ _).mp h.v1 with
+    | inl hle => exact Or.inl ⟨h, hle⟩
+    | inr hzero => exact Or.inr (Or.inl hzero)
+  · exact Or.inr (Or.inr hchange)
+
+/-- A change mode with a sufficient candidate has a change output. -/
+theorem Sufficient.hasChangeOutput {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
+    (h : Sufficient ctx c m) : m.HasChangeOutput :=
+  h.meetsThreshold.hasChangeOutput
 
 /-- One shielded change output under `allowDustChange` or `addDustToFee`. Every candidate that is
 admissible in one change output in the value pool `x` is sufficient in it. -/

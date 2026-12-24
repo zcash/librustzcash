@@ -32,7 +32,7 @@ def sweepSearch : SearchContext := { requestSearch with
 /-- The fixed context `sweepSearch` has the guarantees, by `decide`. -/
 theorem sweepSearch_guarantees : sweepSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

@@ -460,7 +460,7 @@ def paySearch : SearchContext :=
 /-- The fixed context `paySearch` has the guarantees, by `decide`. -/
 theorem paySearch_guarantees : paySearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

@@ -62,7 +62,7 @@ example :
 /-- With the policy dust threshold 0, the change threshold is the relay dust threshold 54 under
 every dust action. The wallet does not admit the surplus 0. -/
 example (action : DustAction) :
-    p2pkhMode.changeThreshold (settings action 0).dustPolicy = 54 ∧
+    p2pkhMode.changeThreshold (settings action 0).dustPolicy = some 54 ∧
       resultAt (settings action 0) 0 = none ∧
       resultAt (settings action 0) 54 = some ([54], 3_000) := by
   cases action <;> decide
@@ -154,7 +154,7 @@ example (c : Candidate) :
 pools. -/
 example (closures : PoolClosures) (sources : PoolSet) :
     LowerBoundModeOn closures sources p2pkhMode :=
-  fun _ h => (nomatch h)
+  ⟨trivial, fun _ h => (nomatch h)⟩
 
 /-- The balance function with transparent change. One Ironwood note pays the payouts of 50,000 and
 the fee 3,000 with the policy dust threshold 5,000 under `reject`. With 58,000 the change output is

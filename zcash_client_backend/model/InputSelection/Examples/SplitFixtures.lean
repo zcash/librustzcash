@@ -51,7 +51,7 @@ def closedSourcesSearch : SearchContext :=
 /-- The fixed context `closedSourcesSearch` has the guarantees, by `decide`. -/
 theorem closedSourcesSearch_guarantees : closedSourcesSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  noListedSplit := fun k => by cases k <;> decide
+  baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
