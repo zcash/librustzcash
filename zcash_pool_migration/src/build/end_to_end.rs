@@ -24,6 +24,7 @@ use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIO
 
 use crate::denomination::{MIGRATION_MAX_PREPARED_NOTES_PER_RUN, plan_denominations};
 use crate::preparation::{PREP_TX_ACTIONS, PrepInput, plan_preparation};
+use crate::testing::preparation_rules;
 
 /// denomination plan -> preparation plan -> build + sign a preparation transaction -> build + sign a
 /// pool-crossing transfer, for a typical single-note wallet.
@@ -40,13 +41,14 @@ fn migration_pipeline_end_to_end() {
 
     // 1. Denomination planning: decompose the balance into canonical self-funding denominations, accounting
     //    the true preparation cost (via the real preparation planner) at each step.
-    let prep_fee = Zatoshis::const_from_u64(PREP_TX_ACTIONS as u64 * MARGINAL_FEE.into_u64());
+    let rules = preparation_rules();
+    let prep_fee = rules.fee();
     let buffer = Zatoshis::const_from_u64(
         (CROSSING_SOURCE_ACTIONS + CROSSING_DESTINATION_ACTIONS) as u64 * MARGINAL_FEE.into_u64(),
     );
     let balance_zats = [Zatoshis::const_from_u64(balance)];
     let prep_tx_count = |funding: &[Zatoshis]| {
-        plan_preparation(&balance_zats, funding, prep_fee)
+        plan_preparation(&balance_zats, funding, rules)
             .ok()
             .map(|p| p.transaction_count())
     };
@@ -57,7 +59,7 @@ fn migration_pipeline_end_to_end() {
             balance_zats.len(),
             MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
             buffer,
-            prep_fee,
+            rules,
             &prep_tx_count,
             &mut rng,
         )
@@ -67,7 +69,7 @@ fn migration_pipeline_end_to_end() {
 
     // 2. Preparation: plan the send-to-self transactions that mint those funding notes. A typical
     //    wallet (one note, a handful of funding notes) prepares in a single transaction.
-    let prep = plan_preparation(&balance_zats, &funding, prep_fee)
+    let prep = plan_preparation(&balance_zats, &funding, rules)
         .expect("the balance funds the preparation");
     assert_eq!(prep.layer_count(), 1);
     assert_eq!(prep.transaction_count(), 1);

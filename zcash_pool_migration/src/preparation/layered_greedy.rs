@@ -1,13 +1,13 @@
 //! The largest-first layered greedy [`PreparationStrategy`].
 //!
 //! In each layer it feeds each output transaction from the largest available note it can (one big
-//! note funds up to [`FUNDING_OUTPUTS_PER_TX`] funding notes), routes every leftover forward as an
-//! intermediate ("feeder") note, and consolidates sub-quantum notes (too small to fund anything on
-//! their own) into feeder notes. Once all funding notes are scheduled it consolidates the feeders
-//! that no layer spent into a single residual note, matching [ZIP 318]'s "one note per part plus at
-//! most one residual note". For a typical wallet (a few notes, a handful of funding notes) this is a
-//! single layer; extra layers appear only for a lone large note fanning out into many funding notes,
-//! or a sub-quantum-heavy balance.
+//! note funds up to [`PreparationLimit::max_funding_outputs`] funding notes), routes every leftover
+//! forward as an intermediate ("feeder") note, and consolidates sub-quantum notes (too small to
+//! fund anything on their own) into feeder notes. Once all funding notes are scheduled it
+//! consolidates the feeders that no layer spent into a single residual note, matching [ZIP 318]'s
+//! "one note per part plus at most one residual note". For a typical wallet (a few notes, a handful
+//! of funding notes) this is a single layer; extra layers appear only for a lone large note fanning
+//! out into many funding notes, or a sub-quantum-heavy balance.
 //!
 //! The single-residual goal is only reachable above the fee threshold. When several transactions each
 //! strand a remainder smaller than a transaction fee and those remainders together are still worth
@@ -16,17 +16,18 @@
 //! a fee; any further residue is sub-fee dust.
 //!
 //! When a single note can produce every funding note, the planner takes a fan-out fast path: it
-//! splits that note through a BALANCED tree (fanning out by [`FUNDING_OUTPUTS_PER_TX`] per layer), so
-//! the depth is logarithmic in the funding-note count rather than linear in it. The balanced tree
-//! uses more transactions, and so more fee, than a linear feeder chain would; it trades that for
-//! fewer layers, which dominate the wall-clock. Every other shape (many notes, mixed sizes,
-//! sub-quantum) uses the layered greedy above.
+//! splits that note through a BALANCED tree (fanning out by
+//! [`PreparationLimit::max_funding_outputs`] per layer), so the depth is logarithmic in the
+//! funding-note count rather than linear in it. The balanced tree uses more transactions, and so
+//! more fee, than a linear feeder chain would; it trades that for fewer layers, which dominate the
+//! wall-clock. Every other shape (many notes, mixed sizes, sub-quantum) uses the layered greedy
+//! above.
 //!
 //! Every SPLITTING transaction it builds has exactly one input; several inputs appear only in a
 //! consolidation, which produces exactly one output. It therefore reaches only the two extreme
-//! shapes of the `spends + outputs <= PREP_TX_ACTIONS` budget, never its interior, and reports a set
-//! of funding notes unfundable whenever minting them would need a transaction spending more than one
-//! note while producing more than one.
+//! shapes of the [`PreparationLimit`], never its interior, and reports a set
+//! of funding notes unfundable whenever minting them would need a transaction spending more than
+//! one note while producing more than one.
 //!
 //! [ZIP 318]: https://zips.z.cash/zip-0318
 
@@ -35,8 +36,8 @@ use alloc::vec::Vec;
 use zcash_protocol::value::Zatoshis;
 
 use super::{
-    CONSOLIDATION_INPUTS_PER_TX, FUNDING_OUTPUTS_PER_TX, PrepError, PrepInput, PrepOutput,
-    PrepTransaction, PreparationPlan, PreparationStrategy, validate_instance, zat,
+    PrepError, PrepInput, PrepOutput, PrepTransaction, PreparationLimit, PreparationPlan,
+    PreparationRules, PreparationStrategy, validate_instance, zat,
 };
 
 /// The largest-first layered greedy described in the [module docs](self).
@@ -52,16 +53,16 @@ impl PreparationStrategy for LayeredGreedy {
         &self,
         available: &[Zatoshis],
         funding: &[Zatoshis],
-        fee_per_tx: Zatoshis,
+        rules: PreparationRules,
     ) -> Result<PreparationPlan, PrepError> {
-        plan_layered(available, funding, fee_per_tx)
+        plan_layered(available, funding, rules)
     }
 }
 
 fn plan_layered(
     available: &[Zatoshis],
     funding: &[Zatoshis],
-    fee_per_tx: Zatoshis,
+    rules: PreparationRules,
 ) -> Result<PreparationPlan, PrepError> {
     // Bounds every value the plan constructs by the validated available total, which is what makes
     // the internal `zat` conversions infallible. `plan_preparation` checks this too, but a strategy
@@ -69,7 +70,7 @@ fn plan_layered(
     validate_instance(available, funding)?;
     // The partition arithmetic below runs in the u64 domain.
     let available: Vec<u64> = available.iter().map(|&v| u64::from(v)).collect();
-    let fee_per_tx = u64::from(fee_per_tx);
+    let fee_per_tx = u64::from(rules.fee());
 
     // Funding values still to produce, largest first (so `last()` is the smallest).
     let mut remaining: Vec<u64> = funding
@@ -119,7 +120,7 @@ fn plan_layered(
         .filter(|(i, _)| !used[*i])
         .map(|(i, &v)| (i, v))
         .max_by_key(|&(_, v)| v)
-        && big >= subtree_cost(&remaining, fee_per_tx).1
+        && big >= subtree_cost(&remaining, rules).1
     {
         build_split(
             PrepInput::Wallet {
@@ -128,7 +129,7 @@ fn plan_layered(
             },
             big,
             &remaining,
-            fee_per_tx,
+            rules,
             0,
             &mut layers,
         );
@@ -175,7 +176,7 @@ fn plan_layered(
             let mut assigned = Vec::new();
             let mut used = 0u64;
             let mut i = 0;
-            while i < remaining.len() && assigned.len() < FUNDING_OUTPUTS_PER_TX {
+            while i < remaining.len() && assigned.len() < rules.limit().max_funding_outputs() {
                 if used + remaining[i] <= budget {
                     used += remaining[i];
                     assigned.push(remaining.remove(i));
@@ -213,13 +214,7 @@ fn plan_layered(
         }
 
         // Consolidate notes too small to fund anything into feeders for a later layer.
-        consolidate(
-            consolidatable,
-            layers.len(),
-            fee_per_tx,
-            &mut txs,
-            &mut next,
-        );
+        consolidate(consolidatable, layers.len(), rules, &mut txs, &mut next);
 
         if txs.is_empty() {
             // No note in this layer could fund or usefully consolidate: the balance is insufficient.
@@ -239,7 +234,7 @@ fn plan_layered(
         }
         let mut txs: Vec<PrepTransaction> = Vec::new();
         let mut next: Vec<PrepInput> = Vec::new();
-        consolidate(pool, layers.len(), fee_per_tx, &mut txs, &mut next);
+        consolidate(pool, layers.len(), rules, &mut txs, &mut next);
         if txs.is_empty() {
             break; // the remainder is sub-fee dust; leave it as change
         }
@@ -283,10 +278,11 @@ fn plan_layered(
     })
 }
 
-/// Split `n` notes into consolidation batches of at most [`CONSOLIDATION_INPUTS_PER_TX`], never
-/// leaving a batch of one (which would waste a fee without reducing the note count). Assumes `n >= 2`.
-fn consolidation_batch_sizes(mut n: usize) -> Vec<usize> {
-    let max = CONSOLIDATION_INPUTS_PER_TX;
+/// Split `n` notes into consolidation batches of at most [`PreparationLimit::max_merged_inputs`],
+/// never leaving a batch of one (which would waste a fee without reducing the note count). Assumes
+/// `n >= 2`.
+fn consolidation_batch_sizes(mut n: usize, limit: PreparationLimit) -> Vec<usize> {
+    let max = limit.max_merged_inputs();
     let mut sizes = Vec::new();
     while n > 0 {
         let take = if n <= max {
@@ -303,12 +299,13 @@ fn consolidation_batch_sizes(mut n: usize) -> Vec<usize> {
 }
 
 /// Consolidate `pool` into feeder notes: append one consolidation transaction per batch (of at most
-/// [`CONSOLIDATION_INPUTS_PER_TX`] inputs) to `txs` in layer `layer`, with its feeder pushed to
-/// `next`. Returns any notes whose batch could not cover the fee (too small to consolidate).
+/// [`PreparationLimit::max_merged_inputs`] inputs) to `txs` in layer `layer`, with its feeder
+/// pushed to `next`. Returns any notes whose batch could not cover the fee (too small to
+/// consolidate).
 fn consolidate(
     mut pool: Vec<PrepInput>,
     layer: usize,
-    fee: u64,
+    rules: PreparationRules,
     txs: &mut Vec<PrepTransaction>,
     next: &mut Vec<PrepInput>,
 ) -> Vec<PrepInput> {
@@ -316,8 +313,10 @@ fn consolidate(
         return pool;
     }
     pool.sort_unstable_by_key(|n| core::cmp::Reverse(u64::from(n.value())));
+    let fee = u64::from(rules.fee());
+    let limit = rules.limit();
     let mut leftover = Vec::new();
-    for size in consolidation_batch_sizes(pool.len()) {
+    for size in consolidation_batch_sizes(pool.len(), limit) {
         let batch: Vec<PrepInput> = pool.drain(..size).collect();
         let sum: u64 = batch.iter().map(|n| u64::from(n.value())).sum();
         if sum <= fee {
@@ -378,21 +377,22 @@ fn unconsumed_feeders(layers: &[Vec<PrepTransaction>]) -> Vec<PrepInput> {
     out
 }
 
-/// The most funding notes a balanced split subtree of the given `depth` can produce: each level fans
-/// out by [`FUNDING_OUTPUTS_PER_TX`] (one input, the rest outputs), so a depth-`d` subtree holds up to
-/// `FUNDING_OUTPUTS_PER_TX^d` funding notes (a depth-1 leaf holds one full transaction of them).
-fn subtree_capacity(depth: usize) -> usize {
-    FUNDING_OUTPUTS_PER_TX.pow(depth as u32)
+/// The most funding notes a balanced split subtree of the given `depth` can produce: each level
+/// fans out by [`PreparationLimit::max_funding_outputs`] (one input, the rest outputs), so a
+/// depth-`d` subtree holds up to `max_funding_outputs^d` funding notes (a depth-1 leaf holds one
+/// full transaction of them).
+fn subtree_capacity(depth: usize, limit: PreparationLimit) -> usize {
+    limit.max_funding_outputs().pow(depth as u32)
 }
 
-/// The fewest balanced-split layers that produce `n` funding notes from one source note (the depth `d`
-/// with `subtree_capacity(d) >= n`). Zero for `n == 0`.
-fn split_depth(n: usize) -> usize {
+/// The fewest balanced-split layers that produce `n` funding notes from one source note (the depth
+/// `d` with `subtree_capacity(d) >= n`). Zero for `n == 0`.
+fn split_depth(n: usize, limit: PreparationLimit) -> usize {
     if n == 0 {
         return 0;
     }
     let mut depth = 1;
-    while subtree_capacity(depth) < n {
+    while subtree_capacity(depth, limit) < n {
         depth += 1;
     }
     depth
@@ -407,20 +407,23 @@ fn even_group_sizes(len: usize, g: usize) -> Vec<usize> {
 }
 
 /// The transaction count and the value a single source note must carry to produce exactly `targets`
-/// (the funding notes) through a balanced split tree: each transaction costs one `fee`, and the tree
-/// fans out by [`FUNDING_OUTPUTS_PER_TX`] until each leaf holds at most that many funding notes.
-fn subtree_cost(targets: &[u64], fee: u64) -> (u64, u64) {
-    let depth = split_depth(targets.len());
+/// (the funding notes) through a balanced split tree: each transaction costs one `fee`, and the
+/// tree fans out by [`PreparationLimit::max_funding_outputs`] until each leaf holds at most that
+/// many funding notes.
+fn subtree_cost(targets: &[u64], rules: PreparationRules) -> (u64, u64) {
+    let fee = u64::from(rules.fee());
+    let limit = rules.limit();
+    let depth = split_depth(targets.len(), limit);
     if depth <= 1 {
         return (1, targets.iter().sum::<u64>() + fee);
     }
-    let child_cap = subtree_capacity(depth - 1);
+    let child_cap = subtree_capacity(depth - 1, limit);
     let g = targets.len().div_ceil(child_cap);
     let mut start = 0;
     let mut txs = 1u64;
     let mut value = fee;
     for size in even_group_sizes(targets.len(), g) {
-        let (t, v) = subtree_cost(&targets[start..start + size], fee);
+        let (t, v) = subtree_cost(&targets[start..start + size], rules);
         txs += t;
         value += v;
         start += size;
@@ -428,25 +431,28 @@ fn subtree_cost(targets: &[u64], fee: u64) -> (u64, u64) {
     (txs, value)
 }
 
-/// Build a balanced split of `source` (a note reference worth `source_value`) into the funding notes
-/// `targets`, appending transactions to `layers` from `layer` downwards. Each transaction funds up to
-/// [`FUNDING_OUTPUTS_PER_TX`] notes directly at a leaf, or fans out into up to that many feeder notes
-/// (one per child subtree) at an internal node, so the depth is [`split_depth`] of the target count
-/// rather than linear in it. Only the top call (the whole source note) carries a leftover; it is
-/// emitted as an intermediate feeder so the residual pass merges it. The internal feeders are exact.
+/// Build a balanced split of `source` (a note reference worth `source_value`) into the funding
+/// notes `targets`, appending transactions to `layers` from `layer` downwards. Each transaction
+/// funds up to [`PreparationLimit::max_funding_outputs`] notes directly at a leaf, or fans out into
+/// up to that many feeder notes (one per child subtree) at an internal node, so the depth is
+/// [`split_depth`] of the target count rather than linear in it. Only the top call (the whole
+/// source note) carries a leftover; it is emitted as an intermediate feeder so the residual pass
+/// merges it. The internal feeders are exact.
 fn build_split(
     source: PrepInput,
     source_value: u64,
     targets: &[u64],
-    fee: u64,
+    rules: PreparationRules,
     layer: usize,
     layers: &mut Vec<Vec<PrepTransaction>>,
 ) {
+    let fee = u64::from(rules.fee());
+    let limit = rules.limit();
     while layers.len() <= layer {
         layers.push(Vec::new());
     }
     let tx_index = layers[layer].len();
-    let depth = split_depth(targets.len());
+    let depth = split_depth(targets.len(), limit);
 
     if depth <= 1 {
         // Leaf: fund every target directly, with any leftover as an intermediate (residual) note.
@@ -467,7 +473,7 @@ fn build_split(
     }
 
     // Internal node: fan out into one feeder per child subtree.
-    let child_cap = subtree_capacity(depth - 1);
+    let child_cap = subtree_capacity(depth - 1, limit);
     let g = targets.len().div_ceil(child_cap);
     let sizes = even_group_sizes(targets.len(), g);
 
@@ -475,7 +481,7 @@ fn build_split(
     let mut child_values: Vec<u64> = Vec::new();
     let mut start = 0;
     for size in sizes {
-        child_values.push(subtree_cost(&targets[start..start + size], fee).1);
+        child_values.push(subtree_cost(&targets[start..start + size], rules).1);
         groups.push((start, size));
         start += size;
     }
@@ -505,7 +511,7 @@ fn build_split(
             child,
             cv,
             &targets[*gstart..*gstart + *gsize],
-            fee,
+            rules,
             layer + 1,
             layers,
         );
@@ -517,14 +523,24 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    use crate::preparation::{PREP_TX_ACTIONS, Portfolio};
-    use crate::testing::{Fundability, PREPARATION_VECTORS, preparation_fee_per_tx, zats};
+    use crate::pools::crossing::{OrchardToIronwood, Preparable};
+    use crate::preparation::Portfolio;
+    use crate::testing::{
+        Fundability, PREPARATION_VECTORS, arb_preparation_limit, preparation_fee_per_tx,
+        preparation_rules, preparation_rules_with_fee, zats,
+    };
 
-    /// A representative padded [`PREP_TX_ACTIONS`]-action ZIP-317 fee reserve for the tests (each
+    /// A representative padded `PREP_TX_ACTIONS`-action ZIP-317 fee reserve for the tests (each
     /// action costs one ZIP-317 marginal fee). The planner treats it opaquely.
     fn fee_per_tx() -> u64 {
         preparation_fee_per_tx().into_u64()
     }
+
+    /// The limit of the Orchard to Ironwood crossing, which these tests plan with.
+    const LIMIT: PreparationLimit = OrchardToIronwood::PREPARATION_LIMIT;
+
+    /// The most funding notes one of their transactions creates.
+    const FUNDING_OUTPUTS_PER_TX: usize = LIMIT.max_funding_outputs();
 
     /// This strategy's plan over the tests' u64 values.
     fn plan_prep(
@@ -532,7 +548,10 @@ mod tests {
         funding: &[u64],
         fee_per_tx: u64,
     ) -> Result<PreparationPlan, PrepError> {
-        LayeredGreedy.plan(&zats(available), &zats(funding), zat(fee_per_tx))
+        let (available, funding) = (zats(available), zats(funding));
+        let fee = zat(fee_per_tx);
+        let rules = preparation_rules_with_fee(fee);
+        LayeredGreedy.plan(&available, &funding, rules)
     }
 
     /// The funding values a plan mints, sorted, for multiset comparison against the request.
@@ -544,17 +563,28 @@ mod tests {
 
     /// Assert every structural invariant of a plan against its inputs.
     fn assert_plan_valid(plan: &PreparationPlan, available: &[u64], funding: &[u64], fee: u64) {
+        assert_plan_valid_within(plan, available, funding, fee, LIMIT);
+    }
+
+    /// Assert every structural invariant of a plan made with `limit` against its inputs.
+    fn assert_plan_valid_within(
+        plan: &PreparationPlan,
+        available: &[u64],
+        funding: &[u64],
+        fee: u64,
+        limit: PreparationLimit,
+    ) {
         // Every requested funding note is minted exactly once.
         let mut want: Vec<u64> = funding.iter().copied().filter(|&v| v > 0).collect();
         want.sort_unstable();
         assert_eq!(sorted_funding(plan), want, "funding multiset");
 
         // A k-ary lower bound: a transaction has at least one spend, so it emits at most
-        // `PREP_TX_ACTIONS - 1` outputs and thus at most that many funding notes; minting `l` of them
+        // `limit - 1` outputs and thus at most that many funding notes; minting `l` of them
         // (the funding notes not used directly) needs at least `ceil(l / (A - 1))` transactions.
         let minted = want.len() - plan.direct_funding_notes().len();
         if minted > 0 {
-            let min_txs = minted.div_ceil(PREP_TX_ACTIONS - 1);
+            let min_txs = minted.div_ceil(limit.notes() - 1);
             assert!(
                 plan.transaction_count() >= min_txs,
                 "transaction count {} below the k-ary lower bound {min_txs}",
@@ -572,7 +602,7 @@ mod tests {
             for (ti, tx) in layer.iter().enumerate() {
                 // Action budget.
                 assert!(
-                    tx.action_count() <= PREP_TX_ACTIONS,
+                    tx.action_count() <= limit.notes(),
                     "layer {li} tx {ti}: {} actions",
                     tx.action_count()
                 );
@@ -792,18 +822,66 @@ mod tests {
         );
     }
 
-    /// The consolidation batching never leaves a lone note and never exceeds the input budget.
-    #[test]
-    fn consolidation_batches_avoid_singletons() {
-        for n in 2..200usize {
-            let sizes = consolidation_batch_sizes(n);
-            assert_eq!(sizes.iter().sum::<usize>(), n);
-            for s in sizes {
-                assert!(
-                    (2..=CONSOLIDATION_INPUTS_PER_TX).contains(&s),
-                    "n={n} size={s}"
-                );
+    /// The most notes that [`consolidation_batches_avoid_singletons`] merges: enough for several
+    /// batches of the largest limit.
+    const MAX_MERGED_NOTES: usize = 200;
+
+    /// The bounds of the requests that [`a_lone_note_splits_in_the_fewest_layers_of_any_limit`]
+    /// draws: enough funding notes for several layers.
+    const MAX_FUNDING_VALUE: u64 = 500_000;
+    const MAX_FUNDING_NOTES: usize = 100;
+
+    proptest! {
+        /// The consolidation batching never leaves a lone note and never exceeds the input budget,
+        /// whatever the limit.
+        #[test]
+        fn consolidation_batches_avoid_singletons(
+            n in 2..MAX_MERGED_NOTES,
+            limit in arb_preparation_limit(),
+        ) {
+            let sizes = consolidation_batch_sizes(n, limit);
+
+            prop_assert_eq!(sizes.iter().sum::<usize>(), n);
+            for size in sizes {
+                prop_assert!((2..=limit.max_merged_inputs()).contains(&size), "size={}", size);
             }
+        }
+
+        /// With one note large enough to fund everything, the planner succeeds within any limit.
+        #[test]
+        fn plans_within_any_limit(
+            (available, funding) in arb_sufficient(),
+            limit in arb_preparation_limit(),
+        ) {
+            let fee = preparation_fee_per_tx();
+            let rules = PreparationRules::new(limit, fee);
+
+            let plan = LayeredGreedy
+                .plan(&zats(&available), &zats(&funding), rules)
+                .expect("amply funded input must plan");
+
+            assert_plan_valid_within(&plan, &available, &funding, fee_per_tx(), limit);
+            prop_assert!(plan.is_valid(&zats(&available), &zats(&funding), rules));
+        }
+
+        /// A note worth exactly the cost of its split funds it, in the fewest layers that the limit
+        /// allows.
+        #[test]
+        fn a_lone_note_splits_in_the_fewest_layers_of_any_limit(
+            funding in prop::collection::vec(1..MAX_FUNDING_VALUE, 1..MAX_FUNDING_NOTES),
+            limit in arb_preparation_limit(),
+        ) {
+            let fee = preparation_fee_per_tx();
+            let rules = PreparationRules::new(limit, fee);
+            let (exp_transactions, cost) = subtree_cost(&funding, rules);
+
+            let plan = LayeredGreedy
+                .plan(&zats(&[cost]), &zats(&funding), rules)
+                .expect("the note pays for its split");
+
+            assert_plan_valid_within(&plan, &[cost], &funding, fee_per_tx(), limit);
+            prop_assert_eq!(plan.layer_count(), split_depth(funding.len(), limit));
+            prop_assert_eq!(plan.transaction_count() as u64, exp_transactions);
         }
     }
 
@@ -837,7 +915,7 @@ mod tests {
                 .map(|tx| tx.inputs().len())
                 .collect();
             got.sort_unstable();
-            let mut want = consolidation_batch_sizes(n);
+            let mut want = consolidation_batch_sizes(n, LIMIT);
             want.sort_unstable();
             assert_eq!(got, want, "n={n}");
         }
@@ -952,11 +1030,13 @@ mod tests {
     fn whale_fan_out_layer_counts() {
         for p in [1usize, 14, 15, 28, 100, 196, 197, 500] {
             let funding = vec![100u64; p];
-            // The balanced tree costs more than a linear chain; fund exactly that plus a small residual.
-            let whale = subtree_cost(&funding, fee_per_tx()).1 + 9_999;
+            // The balanced tree costs more than a linear chain; fund exactly that plus a small
+            // residual.
+            let rules = preparation_rules();
+            let whale = subtree_cost(&funding, rules).1 + 9_999;
             let plan = plan_prep(&[whale], &funding, fee_per_tx()).unwrap();
             assert_plan_valid(&plan, &[whale], &funding, fee_per_tx());
-            assert_eq!(plan.layer_count(), split_depth(p), "p={p} layers");
+            assert_eq!(plan.layer_count(), split_depth(p, LIMIT), "p={p} layers");
         }
     }
 
@@ -967,30 +1047,33 @@ mod tests {
         fn whale_fan_out_is_balanced_and_valid(
             funding in prop::collection::vec(1u64..10_000_000, 1..300),
         ) {
-            let whale = subtree_cost(&funding, fee_per_tx()).1 + 12_345;
+            let rules = preparation_rules();
+            let whale = subtree_cost(&funding, rules).1 + 12_345;
             let plan = plan_prep(&[whale], &funding, fee_per_tx()).unwrap();
             assert_plan_valid(&plan, &[whale], &funding, fee_per_tx());
-            prop_assert_eq!(plan.layer_count(), split_depth(funding.len()));
+            prop_assert_eq!(plan.layer_count(), split_depth(funding.len(), LIMIT));
         }
     }
 
     /// `split_depth` capacity thresholds and `subtree_cost` accounting.
     #[test]
     fn split_helpers() {
-        assert_eq!(split_depth(0), 0);
-        assert_eq!(split_depth(1), 1);
-        assert_eq!(split_depth(FUNDING_OUTPUTS_PER_TX), 1);
-        assert_eq!(split_depth(FUNDING_OUTPUTS_PER_TX + 1), 2);
+        assert_eq!(split_depth(0, LIMIT), 0);
+        assert_eq!(split_depth(1, LIMIT), 1);
+        assert_eq!(split_depth(FUNDING_OUTPUTS_PER_TX, LIMIT), 1);
+        assert_eq!(split_depth(FUNDING_OUTPUTS_PER_TX + 1, LIMIT), 2);
         assert_eq!(
-            split_depth(FUNDING_OUTPUTS_PER_TX * FUNDING_OUTPUTS_PER_TX),
+            split_depth(FUNDING_OUTPUTS_PER_TX * FUNDING_OUTPUTS_PER_TX, LIMIT),
             2
         );
         assert_eq!(
-            split_depth(FUNDING_OUTPUTS_PER_TX * FUNDING_OUTPUTS_PER_TX + 1),
+            split_depth(FUNDING_OUTPUTS_PER_TX * FUNDING_OUTPUTS_PER_TX + 1, LIMIT),
             3
         );
         // A single leaf: one transaction, value = sum of the funding notes plus one fee.
-        assert_eq!(subtree_cost(&[100, 200], 7), (1, 307));
+        let fee = zat(7);
+        let rules = preparation_rules_with_fee(fee);
+        assert_eq!(subtree_cost(&[100, 200], rules), (1, 307));
     }
 
     /// A whale worth exactly the balanced-tree cost leaves no residual: every transaction's value goes
@@ -998,10 +1081,11 @@ mod tests {
     #[test]
     fn exact_split_no_residual() {
         let funding = vec![100u64; 15];
-        let whale = subtree_cost(&funding, fee_per_tx()).1; // exact cost, no leftover
+        let rules = preparation_rules();
+        let whale = subtree_cost(&funding, rules).1; // exact cost, no leftover
         let plan = plan_prep(&[whale], &funding, fee_per_tx()).unwrap();
         assert_plan_valid(&plan, &[whale], &funding, fee_per_tx());
-        assert_eq!(plan.layer_count(), split_depth(15));
+        assert_eq!(plan.layer_count(), split_depth(15, LIMIT));
         assert_eq!(plan.residual_count(), 0, "exact split leaves no residual");
     }
 
@@ -1158,7 +1242,7 @@ mod tests {
     /// can will fund them, and the diff to this list is what will show it.
     #[test]
     fn which_shape_dependent_instances_the_greedy_funds() {
-        let fee = preparation_fee_per_tx();
+        let rules = preparation_rules();
         let mut funded = Vec::new();
         let mut turned_away = Vec::new();
         for vector in PREPARATION_VECTORS
@@ -1166,7 +1250,7 @@ mod tests {
             .filter(|v| v.fundability == Fundability::Depends)
         {
             let planned = LayeredGreedy
-                .plan(&zats(vector.available), &zats(vector.funding), fee)
+                .plan(&zats(vector.available), &zats(vector.funding), rules)
                 .is_ok();
             if planned {
                 funded.push(vector.label);
@@ -1187,20 +1271,22 @@ mod tests {
         /// discards a real plan on a technicality.
         #[test]
         fn planned_plans_carry_a_valid_certificate((available, funding) in arb_input()) {
-            let (available, funding, fee) = (zats(&available), zats(&funding), zat(fee_per_tx()));
-            if let Ok(plan) = LayeredGreedy.plan(&available, &funding, fee) {
-                prop_assert!(plan.is_valid(&available, &funding, fee));
+            let (available, funding) = (zats(&available), zats(&funding));
+            let rules = preparation_rules();
+            if let Ok(plan) = LayeredGreedy.plan(&available, &funding, rules) {
+                prop_assert!(plan.is_valid(&available, &funding, rules));
             }
         }
 
         /// A one-strategy portfolio is exactly that strategy: the seam adds no behaviour.
         #[test]
         fn a_singleton_portfolio_is_the_strategy((available, funding) in arb_input()) {
-            let (available, funding, fee) = (zats(&available), zats(&funding), zat(fee_per_tx()));
+            let (available, funding) = (zats(&available), zats(&funding));
+            let rules = preparation_rules();
             prop_assert_eq!(
-                (LayeredGreedy, ()).best_plan(&available, &funding, fee),
+                (LayeredGreedy, ()).best_plan(&available, &funding, rules),
                 LayeredGreedy
-                    .plan(&available, &funding, fee)
+                    .plan(&available, &funding, rules)
                     .ok()
                     .map(|plan| ("layered-greedy", plan))
             );

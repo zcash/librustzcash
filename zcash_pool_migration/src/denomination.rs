@@ -124,6 +124,8 @@ use rand_core::{CryptoRng, Rng};
 
 use zcash_protocol::value::{BalanceError, Zatoshis};
 
+use crate::preparation::PreparationRules;
+
 pub mod strategies;
 
 pub use strategies::CanonicalOneTwoFive;
@@ -305,22 +307,22 @@ pub trait DenominationStrategy {
     /// balance of exactly one denomination plus its buffer is certain to fund that crossing
     /// directly with no preparation fee, while with two or more notes no note can equal that
     /// funding value and the fee reserve is mandatory. Beyond that bit, the published values must
-    /// remain a function of the balance alone. `prep_tx_fee_zatoshi` is the ZIP-317 fee of one
-    /// canonical (padded) preparation transaction, computed by the caller from the canonical
-    /// shape. `prep_tx_count` is the capability that answers, for a candidate multiset of
-    /// prepared-note values (each `crossing + buffer`), how many preparation transactions minting
-    /// them will take — `None` when the wallet's notes cannot mint that multiset at all. The
-    /// engine backs it with the preparation planner. A strategy must use it only to RECONCILE a
-    /// split it computed as above — dropping parts the wallet cannot fund, never substituting
-    /// different denominations — so the published values cannot otherwise depend on the wallet's
-    /// note shape. `rng` is used by randomized strategies and ignored by deterministic ones; it is
-    /// bound as [`CryptoRng`] because a randomized strategy's draws decide the on-chain crossing
-    /// values, which are privacy-relevant.
+    /// remain a function of the balance alone. `rules` holds the ZIP-317 fee of one
+    /// canonical (padded) preparation transaction and the most notes it can hold, computed by the
+    /// caller from the canonical shape. `prep_tx_count` is the capability that answers, for a
+    /// candidate multiset of prepared-note values (each `crossing + buffer`), how many preparation
+    /// transactions minting them will take — `None` when the wallet's notes cannot mint that
+    /// multiset at all. The engine backs it with the preparation planner. A strategy must use it
+    /// only to RECONCILE a split it computed as above — dropping parts the wallet cannot fund,
+    /// never substituting different denominations — so the published values cannot otherwise depend
+    /// on the wallet's note shape. `rng` is used by randomized strategies and ignored by
+    /// deterministic ones; it is bound as [`CryptoRng`] because a randomized strategy's draws
+    /// decide the on-chain crossing values, which are privacy-relevant.
     fn plan<R: Rng + CryptoRng>(
         &self,
         total_input: Zatoshis,
         spendable_note_count: usize,
-        prep_tx_fee: Zatoshis,
+        rules: PreparationRules,
         prep_tx_count: &dyn Fn(&[Zatoshis]) -> Option<usize>,
         rng: &mut R,
     ) -> DenominationPlan;
@@ -345,7 +347,7 @@ pub fn plan_denominations<R>(
     spendable_note_count: usize,
     max_notes: NonZeroUsize,
     transfer_fee_buffer: Zatoshis,
-    prep_tx_fee: Zatoshis,
+    rules: PreparationRules,
     prep_tx_count: &dyn Fn(&[Zatoshis]) -> Option<usize>,
     rng: &mut R,
 ) -> DenominationPlan
@@ -355,7 +357,7 @@ where
     CanonicalOneTwoFive::with_max_notes(max_notes, transfer_fee_buffer).plan(
         total_input,
         spendable_note_count,
-        prep_tx_fee,
+        rules,
         prep_tx_count,
         rng,
     )
@@ -379,13 +381,9 @@ pub(crate) fn balance_has_canonical_split(
     spendable_note_count: usize,
     max_notes: NonZeroUsize,
     transfer_fee_buffer: Zatoshis,
-    prep_tx_fee: Zatoshis,
+    rules: PreparationRules,
 ) -> bool {
     !CanonicalOneTwoFive::with_max_notes(max_notes, transfer_fee_buffer)
-        .unconstrained_split(
-            u64::from(total_input),
-            spendable_note_count,
-            u64::from(prep_tx_fee),
-        )
+        .unconstrained_split(u64::from(total_input), spendable_note_count, rules)
         .is_empty()
 }

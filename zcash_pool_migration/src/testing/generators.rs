@@ -23,7 +23,9 @@ use crate::engine::{
     MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
 use crate::pools::crossing::{Crossing, OrchardToIronwood};
-use crate::preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan};
+use crate::preparation::{
+    PREP_TX_ACTIONS, PrepInput, PrepOutput, PrepTransaction, PreparationLimit, PreparationPlan,
+};
 use crate::satisfiability::{ReplanThreshold, UnsatisfiableKind};
 use crate::scheduling::AnchorBucketInterval;
 use crate::signing_rounds::{PlannedTx, RunSigningCapacity, SigningRoundBudget};
@@ -39,6 +41,15 @@ use super::scenarios::planned_txs;
 /// An arbitrary [`MigrationTransferId`] row key.
 pub fn arb_migration_transfer_id() -> impl Strategy<Value = MigrationTransferId> {
     (0u32..1000).prop_map(MigrationTransferId::new)
+}
+
+/// The largest limit [`arb_preparation_limit`] draws: twice what an Orchard transaction holds.
+const MAX_PREPARATION_LIMIT: usize = 2 * PREP_TX_ACTIONS;
+
+/// An arbitrary [`PreparationLimit`], from the smallest the planner supports.
+pub fn arb_preparation_limit() -> impl Strategy<Value = PreparationLimit> {
+    (PreparationLimit::MIN..=MAX_PREPARATION_LIMIT)
+        .prop_map(|notes| PreparationLimit::new(notes).expect("the limit is supported"))
 }
 
 // --- preparation-plan strategies (moved from `preparation`'s codec tests) ---

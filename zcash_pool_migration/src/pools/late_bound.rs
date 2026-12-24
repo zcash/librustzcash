@@ -11,7 +11,7 @@ use orchard::{
 use rand_core::{CryptoRng, Rng};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::{
-    builder::{DeferredPcztBuilder, Error as BuilderError, PcztResult},
+    builder::{BundlePadding, DeferredPcztBuilder, Error as BuilderError, PcztResult},
     fees::zip317::FeeError as Zip317FeeError,
 };
 use zcash_protocol::{
@@ -22,24 +22,31 @@ use zcash_protocol::{
 use super::{
     Pool, Spendable,
     binding::BindingTime,
-    crossing::{Crossing, OrchardToIronwood, Preparable},
+    crossing::{
+        Crossing, ExternallySignable, OrchardToIronwood, Preparable, const_limit,
+        orchard_preparation_padding,
+    },
     orchard_family::{Ironwood, Orchard},
     sealed::{CrossingOps, Internal, PoolOps, PreparableOps, RealSpend, Sealed, SpendableOps},
     shape::BundleShape,
 };
-use crate::{build::BuildError, pczt_spends::RealSpendError};
+use crate::{build::BuildError, pczt_spends::RealSpendError, preparation::PreparationLimit};
 
 /// Orchard, except that its nullifiers are declared fixed only once the spent notes are mined.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LateBoundOrchard;
 
-/// The Orchard -> Ironwood crossing, with [`LateBoundOrchard`] as its source pool.
+/// The actions of an Orchard -> Ironwood preparation transaction.
+const ORCHARD_ACTIONS: u32 = OrchardToIronwood::PREPARATION_SHAPE.orchard_actions();
+
+/// The Orchard -> Ironwood crossing, with [`LateBoundOrchard`] as its source pool and preparation
+/// transactions of `ACTIONS` actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LateBoundCrossing;
+pub(crate) struct LateBoundCrossing<const ACTIONS: u32 = ORCHARD_ACTIONS>;
 
 impl Sealed for LateBoundOrchard {}
 
-impl Sealed for LateBoundCrossing {}
+impl<const ACTIONS: u32> Sealed for LateBoundCrossing<ACTIONS> {}
 
 impl Pool for LateBoundOrchard {
     type ViewingKey = FullViewingKey;
@@ -142,7 +149,7 @@ impl SpendableOps for LateBoundOrchard {
     }
 }
 
-impl Crossing for LateBoundCrossing {
+impl<const ACTIONS: u32> Crossing for LateBoundCrossing<ACTIONS> {
     const TRANSFER_SHAPE: BundleShape = OrchardToIronwood::TRANSFER_SHAPE;
 
     type Nullifier = Nullifier;
@@ -160,11 +167,15 @@ impl Crossing for LateBoundCrossing {
     }
 }
 
-impl Preparable for LateBoundCrossing {
-    const PREPARATION_SHAPE: BundleShape = OrchardToIronwood::PREPARATION_SHAPE;
+impl<const ACTIONS: u32> Preparable for LateBoundCrossing<ACTIONS> {
+    const PREPARATION_SHAPE: BundleShape = BundleShape::orchard(ACTIONS);
+
+    const PREPARATION_LIMIT: PreparationLimit = const_limit(PreparationLimit::of_actions(ACTIONS));
 }
 
-impl CrossingOps for LateBoundCrossing {
+impl ExternallySignable for LateBoundCrossing {}
+
+impl<const ACTIONS: u32> CrossingOps for LateBoundCrossing<ACTIONS> {
     fn transfer_builder<P>(
         token: Internal,
         params: P,
@@ -177,15 +188,20 @@ impl CrossingOps for LateBoundCrossing {
     }
 }
 
-impl PreparableOps for LateBoundCrossing {
+impl<const ACTIONS: u32> PreparableOps for LateBoundCrossing<ACTIONS> {
     fn preparation_builder<P>(
-        token: Internal,
+        _: Internal,
         params: P,
         target_height: BlockHeight,
     ) -> Result<DeferredPcztBuilder<P>, BuilderError<Zip317FeeError>>
     where
         P: Parameters,
     {
-        OrchardToIronwood::preparation_builder(token, params, target_height)
+        DeferredPcztBuilder::new(
+            params,
+            target_height,
+            const { orchard_preparation_padding(Self::PREPARATION_SHAPE) },
+            BundlePadding::DEFAULT,
+        )
     }
 }

@@ -1,19 +1,19 @@
 //! Note-preparation transaction planning: how to restructure a wallet's spendable source-pool notes
-//! into the exact self-funding notes a migration run needs, using transactions that each stay within
-//! the [ZIP 318] action budget.
+//! into the exact self-funding notes a migration run needs, using transactions that each stay
+//! within the limit of the crossing.
 //!
 //! # The problem
 //!
 //! The [`denomination`](super::denomination) planner decides the *values* of the self-funding
-//! notes to mint. This module decides the *transactions* that mint them. [ZIP 318] requires each
-//! note-preparation transaction to be padded to exactly [`PREP_TX_ACTIONS`] Orchard actions (a
-//! mobile-proving-time and on-chain-uniformity constraint). Under NU6.3 a bundle's action count is
-//! its spends plus its outputs, so one transaction can consume and produce at most
-//! [`PREP_TX_ACTIONS`] notes in total (for example 15 spends and one output when consolidating, or
-//! one spend and 15 outputs when splitting). A splitting transaction therefore mints MANY funding
-//! notes at once, one output per scheduled part (up to [`FUNDING_OUTPUTS_PER_TX`]); the number of
-//! funding notes in a preparation transaction is not one. The one-transaction-per-part shape belongs
-//! to the phase-2 crossing transfers (each spends a single funding note), not to preparation.
+//! notes to mint. This module decides the *transactions* that mint them. Each crossing pads its
+//! preparation transactions to one shape, so that they look alike and can be proven on a phone, and
+//! that shape bounds the notes that one transaction consumes and produces in total: its
+//! [`PreparationLimit`]. For Orchard, [ZIP 318] fixes [`PREP_TX_ACTIONS`] (16) actions, so a
+//! transaction has at most 15 spends and one output when consolidating, or one spend and 15 outputs
+//! when splitting. A splitting transaction therefore mints MANY funding notes at once, one output
+//! per scheduled part (up to [`PreparationLimit::max_funding_outputs`]); the number of funding
+//! notes in a preparation transaction is not one. The one-transaction-per-part shape belongs to the
+//! phase-2 crossing transfers (each spends a single funding note), not to preparation.
 //!
 //! A single transaction therefore cannot always turn the wallet's notes into every funding note: a
 //! note that must fan out into more outputs than one transaction holds, or a balance spread across
@@ -34,10 +34,9 @@
 //! [`plan_preparation`], the entry point the wallet calls, runs every strategy the crate ships and
 //! returns the best plan any of them found, ranked by [`PlanQuality`].
 //!
-//! This is a pure planner: it works in note *values* (in zatoshi) and does no cryptography or I/O. It
-//! reserves a fixed per-transaction fee (the caller passes the ZIP-317 fee of a padded
-//! [`PREP_TX_ACTIONS`]-action transaction) out of each transaction's inputs; the builder later
-//! absorbs the real fee into the change.
+//! This is a pure planner: it works in note *values* (in zatoshi) and does no cryptography or I/O.
+//! It reserves the fee of its [`PreparationRules`] out of each transaction's inputs; the builder
+//! later absorbs the real fee into the change.
 //!
 //! [ZIP 318]: https://zips.z.cash/zip-0318
 
@@ -62,16 +61,91 @@ pub use layered_greedy::LayeredGreedy;
 /// [ZIP 318]: https://zips.z.cash/zip-0318
 pub use zcash_protocol::zip318::PREP_TX_ACTIONS;
 
-/// The most funding (or feeder) outputs one transaction produces from a single input: the action
-/// budget less that one input and one change/feeder slot (`16 - 1 - 1`).
-pub const FUNDING_OUTPUTS_PER_TX: usize = PREP_TX_ACTIONS - 2;
+/// The most notes that the planner lets one preparation transaction spend and create in total.
+///
+/// Every transaction spends and creates at least one note, so a limit of `n` allows between 1 spend
+/// with `n - 1` outputs and `n - 1` spends with 1 output. The shape of the crossing must fit each
+/// of these. A shape that counts spends and outputs apart can therefore hold more notes than its
+/// limit, but only in some splits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PreparationLimit(usize);
 
-/// The most notes one transaction consolidates: the action budget less the single output it produces
-/// (`16 - 1`).
-pub const CONSOLIDATION_INPUTS_PER_TX: usize = PREP_TX_ACTIONS - 1;
+impl PreparationLimit {
+    /// The smallest limit that the planner supports: below it, a transaction cannot both split a
+    /// note in two and keep the change, or merge three notes.
+    pub const MIN: usize = 4;
 
-/// A note a preparation transaction spends: either one of the wallet's original spendable notes, or a
-/// note an earlier layer produced. Each variant carries the note's `value` (in zatoshi).
+    /// A limit of `notes` notes, or `None` if `notes` is less than [`Self::MIN`].
+    pub const fn new(notes: usize) -> Option<Self> {
+        if notes < Self::MIN {
+            None
+        } else {
+            Some(Self(notes))
+        }
+    }
+
+    /// The limit of a transaction whose bundle has `actions` actions, each of which holds one spend
+    /// or one output, or `None` if it is less than [`Self::MIN`].
+    pub const fn of_actions(actions: u32) -> Option<Self> {
+        Self::new(actions as usize)
+    }
+
+    /// The limit of a transaction whose bundle holds `spends` spends and, apart from them,
+    /// `outputs` outputs, or `None` if it is less than [`Self::MIN`].
+    ///
+    /// It is one more than the smaller count, so that every split of the limit into spends and
+    /// outputs fits the bundle.
+    pub const fn of_spends_and_outputs(spends: u32, outputs: u32) -> Option<Self> {
+        let smaller = if spends < outputs { spends } else { outputs };
+        let notes = (smaller as usize).saturating_add(1);
+        Self::new(notes)
+    }
+
+    /// The most notes one transaction spends and creates in total.
+    pub const fn notes(self) -> usize {
+        self.0
+    }
+
+    /// The most notes one transaction merges into one.
+    pub const fn max_merged_inputs(self) -> usize {
+        self.0 - 1
+    }
+
+    /// The most funding notes one transaction creates from one note, with an output left for the
+    /// change.
+    pub const fn max_funding_outputs(self) -> usize {
+        self.0 - 2
+    }
+}
+
+/// What the planner needs to know about a preparation transaction: how many notes it can hold, and
+/// what it costs. Both follow from the shape that the crossing pads it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparationRules {
+    limit: PreparationLimit,
+    fee: Zatoshis,
+}
+
+impl PreparationRules {
+    /// The rules of a transaction that holds at most `limit` notes and pays `fee`, the ZIP 317 fee
+    /// of its padded shape.
+    pub const fn new(limit: PreparationLimit, fee: Zatoshis) -> Self {
+        Self { limit, fee }
+    }
+
+    /// The most notes one transaction spends and creates in total.
+    pub const fn limit(&self) -> PreparationLimit {
+        self.limit
+    }
+
+    /// The fee of one transaction.
+    pub const fn fee(&self) -> Zatoshis {
+        self.fee
+    }
+}
+
+/// A note a preparation transaction spends: either one of the wallet's original spendable notes, or
+/// a note an earlier layer produced. Each variant carries the note's `value` (in zatoshi).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrepInput {
     /// The wallet note at this `index` in the caller-supplied `available` slice, worth `value`.
@@ -149,9 +223,9 @@ impl fmt::Display for ParsePrepOutputError {
     }
 }
 
-/// One note-preparation transaction: a same-pool send-to-self, padded at build time to
-/// [`PREP_TX_ACTIONS`] actions. Its logical action count (`inputs.len() + outputs.len()`) never
-/// exceeds that budget.
+/// One note-preparation transaction: a same-pool send-to-self, padded at build time to the
+/// preparation shape of the crossing. The notes it spends and creates (`inputs.len() +
+/// outputs.len()`) never exceed the [`PreparationLimit`] it was planned with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrepTransaction {
     inputs: Vec<PrepInput>,
@@ -273,14 +347,14 @@ impl PreparationPlan {
 
     /// Whether this plan is a valid solution of the preparation problem for the given inputs: it
     /// mints exactly the requested `funding` multiset, zero-valued requests excluded; no
-    /// transaction exceeds the [`PREP_TX_ACTIONS`] budget; every transaction conserves value net of
-    /// `fee_per_tx`; and every note it spends exists, carries the value claimed for it, comes from a
+    /// transaction exceeds the limit of `rules`; every transaction conserves value net of the fee
+    /// of `rules`; and every note it spends exists, carries the value claimed for it, comes from a
     /// strictly earlier layer when it is a [`PrepInput::Prior`], and is spent at most once.
     pub fn is_valid(
         &self,
         available: &[Zatoshis],
         funding: &[Zatoshis],
-        fee_per_tx: Zatoshis,
+        rules: PreparationRules,
     ) -> bool {
         // Mints exactly the requested funding notes, as a multiset. Zero-valued requests are
         // dropped, matching `plan_preparation`, which never mints a note worth nothing.
@@ -296,7 +370,7 @@ impl PreparationPlan {
             return false;
         }
 
-        let fee = u64::from(fee_per_tx);
+        let fee = u64::from(rules.fee());
         // Which source notes and which earlier-layer outputs have been consumed, so a plan that
         // spends one note twice is rejected rather than ranked.
         let mut spent_source = vec![false; available.len()];
@@ -306,7 +380,7 @@ impl PreparationPlan {
             for tx in layer {
                 if tx.inputs.is_empty()
                     || tx.outputs.is_empty()
-                    || tx.action_count() > PREP_TX_ACTIONS
+                    || tx.action_count() > rules.limit().notes()
                 {
                     return false;
                 }
@@ -377,13 +451,13 @@ pub trait PreparationStrategy {
     /// A stable identifier for this rule, unique among the strategies a caller runs together.
     fn name(&self) -> &'static str;
 
-    /// Plan the transactions that mint `funding` from `available`, reserving `fee_per_tx` per
-    /// transaction. Same contract as [`plan_preparation`].
+    /// Plan the transactions that mint `funding` from `available`, each within the limit of `rules`
+    /// and reserving its fee. Same contract as [`plan_preparation`].
     fn plan(
         &self,
         available: &[Zatoshis],
         funding: &[Zatoshis],
-        fee_per_tx: Zatoshis,
+        rules: PreparationRules,
     ) -> Result<PreparationPlan, PrepError>;
 }
 
@@ -494,13 +568,13 @@ pub trait Portfolio {
         &self,
         available: &[Zatoshis],
         funding: &[Zatoshis],
-        fee_per_tx: Zatoshis,
+        rules: PreparationRules,
     ) -> Ranked;
 }
 
 /// The empty portfolio produces no plan.
 impl Portfolio for () {
-    fn best_plan(&self, _: &[Zatoshis], _: &[Zatoshis], _: Zatoshis) -> Ranked {
+    fn best_plan(&self, _: &[Zatoshis], _: &[Zatoshis], _: PreparationRules) -> Ranked {
         None
     }
 }
@@ -514,12 +588,12 @@ where
         &self,
         available: &[Zatoshis],
         funding: &[Zatoshis],
-        fee_per_tx: Zatoshis,
+        rules: PreparationRules,
     ) -> Ranked {
         let (head, tail) = self;
         join(
-            evaluate(head, available, funding, fee_per_tx),
-            tail.best_plan(available, funding, fee_per_tx),
+            evaluate(head, available, funding, rules),
+            tail.best_plan(available, funding, rules),
         )
     }
 }
@@ -529,13 +603,13 @@ fn evaluate<S>(
     strategy: &S,
     available: &[Zatoshis],
     funding: &[Zatoshis],
-    fee_per_tx: Zatoshis,
+    rules: PreparationRules,
 ) -> Ranked
 where
     S: PreparationStrategy + ?Sized,
 {
-    let plan = strategy.plan(available, funding, fee_per_tx).ok()?;
-    plan.is_valid(available, funding, fee_per_tx)
+    let plan = strategy.plan(available, funding, rules).ok()?;
+    plan.is_valid(available, funding, rules)
         .then(|| (strategy.name(), plan))
 }
 
@@ -583,9 +657,8 @@ const STRATEGIES: (FirstFitDecreasing, (LayeredGreedy, ())) =
     (FirstFitDecreasing, (LayeredGreedy, ()));
 
 /// Plan the note-preparation transactions that mint `funding` (the self-funding note values, in
-/// zatoshi) from `available` (the wallet's spendable source-pool note values, in zatoshi), reserving
-/// `fee_per_tx` zatoshi for each transaction (the ZIP-317 fee of a padded [`PREP_TX_ACTIONS`]-action
-/// transaction).
+/// zatoshi) from `available` (the wallet's spendable source-pool note values, in zatoshi), with
+/// transactions that each stay within the limit of `rules` and reserve its fee.
 ///
 /// Returns the best plan, ranked by [`PlanQuality`], that any of the strategies the crate ships
 /// produces; which strategy that is may change between releases. Call [`Portfolio::best_plan`] to
@@ -597,9 +670,9 @@ const STRATEGIES: (FirstFitDecreasing, (LayeredGreedy, ())) =
 pub fn plan_preparation(
     available: &[Zatoshis],
     funding: &[Zatoshis],
-    fee_per_tx: Zatoshis,
+    rules: PreparationRules,
 ) -> Result<PreparationPlan, PrepError> {
-    plan_preparation_with(&default_portfolio(), available, funding, fee_per_tx)
+    plan_preparation_with(&default_portfolio(), available, funding, rules)
 }
 
 /// The strategies [`plan_preparation`] runs, for a caller that wants to plan against a different
@@ -614,13 +687,13 @@ pub fn plan_preparation_with<P: Portfolio>(
     portfolio: &P,
     available: &[Zatoshis],
     funding: &[Zatoshis],
-    fee_per_tx: Zatoshis,
+    rules: PreparationRules,
 ) -> Result<PreparationPlan, PrepError> {
     // A property of the INPUTS, not of any strategy, so it is settled once and reported the same way
     // however the strategy set changes.
     validate_instance(available, funding)?;
     portfolio
-        .best_plan(available, funding, fee_per_tx)
+        .best_plan(available, funding, rules)
         .map(|(_, plan)| plan)
         .ok_or(PrepError::InsufficientFunds)
 }
@@ -649,6 +722,7 @@ fn validate_instance(available: &[Zatoshis], funding: &[Zatoshis]) -> Result<(),
 pub(crate) mod tests {
     use super::*;
 
+    use proptest::prelude::*;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
 
@@ -658,7 +732,10 @@ pub(crate) mod tests {
         tests::{MockBackend, test_net},
     };
     use crate::signing_rounds::SigningRoundBudget;
-    use crate::testing::{MIGRATION_SCENARIOS, PREPARATION_VECTORS, preparation_fee_per_tx, zats};
+    use crate::testing::{
+        MIGRATION_SCENARIOS, PREPARATION_VECTORS, arb_preparation_limit, preparation_fee_per_tx,
+        preparation_rules, zats,
+    };
 
     /// Replay a strategy module's scenario table through a whole migration planned under
     /// `portfolio` alone: for each row, plan the named `MIGRATION_SCENARIOS` wallet with
@@ -733,12 +810,12 @@ pub(crate) mod tests {
             &self,
             available: &[Zatoshis],
             funding: &[Zatoshis],
-            fee_per_tx: Zatoshis,
+            rules: PreparationRules,
         ) -> Result<PreparationPlan, PrepError> {
             let ([note], [want]) = (available, funding) else {
                 return Err(PrepError::InsufficientFunds);
             };
-            let (note, want, fee) = (u64::from(*note), u64::from(*want), u64::from(fee_per_tx));
+            let (note, want, fee) = (u64::from(*note), u64::from(*want), u64::from(rules.fee()));
             let feeder = note.checked_sub(fee).ok_or(PrepError::InsufficientFunds)?;
             let change = feeder
                 .checked_sub(fee + want)
@@ -784,13 +861,13 @@ pub(crate) mod tests {
             &self,
             available: &[Zatoshis],
             _funding: &[Zatoshis],
-            fee_per_tx: Zatoshis,
+            rules: PreparationRules,
         ) -> Result<PreparationPlan, PrepError> {
             let [note] = available else {
                 return Err(PrepError::InsufficientFunds);
             };
             let minted = u64::from(*note)
-                .checked_sub(u64::from(fee_per_tx))
+                .checked_sub(u64::from(rules.fee()))
                 .ok_or(PrepError::InsufficientFunds)?;
             // One output, worth whatever is left: value-conserving, but not what was asked for.
             Ok(PreparationPlan::from_parts(
@@ -818,7 +895,7 @@ pub(crate) mod tests {
             &self,
             _available: &[Zatoshis],
             _funding: &[Zatoshis],
-            _fee_per_tx: Zatoshis,
+            _rules: PreparationRules,
         ) -> Result<PreparationPlan, PrepError> {
             Err(PrepError::InsufficientFunds)
         }
@@ -827,25 +904,25 @@ pub(crate) mod tests {
     /// The one-note instance the portfolio tests share: a single source note worth the funding note
     /// plus three fees, so both the greedy (one layer) and the `Detour` (two layers, the second
     /// leaving a fee-sized change note) can fund it.
-    fn portfolio_instance() -> (Vec<Zatoshis>, Vec<Zatoshis>, Zatoshis) {
+    fn portfolio_instance() -> (Vec<Zatoshis>, Vec<Zatoshis>, PreparationRules) {
         let fee = fee_per_tx();
         let want = 100_000u64;
-        (zats(&[want + 3 * fee]), zats(&[want]), zat(fee))
+        (zats(&[want + 3 * fee]), zats(&[want]), preparation_rules())
     }
 
     /// The portfolio ranks PLANS, not strategies: the greedy's one-layer plan beats the `Detour`'s
     /// two-layer plan, whichever order the two are listed in.
     #[test]
     fn best_plan_prefers_the_shallower_plan() {
-        let (available, funding, fee) = portfolio_instance();
-        let greedy = plan_preparation(&available, &funding, fee).expect("the greedy plans");
+        let (available, funding, rules) = portfolio_instance();
+        let greedy = plan_preparation(&available, &funding, rules).expect("the greedy plans");
         let detour = Detour
-            .plan(&available, &funding, fee)
+            .plan(&available, &funding, rules)
             .expect("the detour plans");
         assert_eq!(greedy.layer_count(), 1);
         assert_eq!(detour.layer_count(), 2);
         assert!(
-            detour.is_valid(&available, &funding, fee),
+            detour.is_valid(&available, &funding, rules),
             "the detour is valid, just worse"
         );
         assert!(PlanQuality::of(&greedy) < PlanQuality::of(&detour));
@@ -853,11 +930,11 @@ pub(crate) mod tests {
         // The two nestings are DIFFERENT TYPES, so this also exercises both monomorphisations.
         let expected = Some(("layered-greedy", greedy));
         assert_eq!(
-            (LayeredGreedy, (Detour, ())).best_plan(&available, &funding, fee),
+            (LayeredGreedy, (Detour, ())).best_plan(&available, &funding, rules),
             expected,
         );
         assert_eq!(
-            (Detour, (LayeredGreedy, ())).best_plan(&available, &funding, fee),
+            (Detour, (LayeredGreedy, ())).best_plan(&available, &funding, rules),
             expected,
         );
     }
@@ -869,17 +946,17 @@ pub(crate) mod tests {
     /// monomorphisation rather than against one function walking a slice.
     #[test]
     fn best_plan_is_a_semilattice_join() {
-        let (available, funding, fee) = portfolio_instance();
+        let (available, funding, rules) = portfolio_instance();
         // Each portfolio below is a distinct TYPE, so a closure cannot stand in for `best` here: a
         // closure is monomorphic and would fix itself to whichever one it saw first. A generic
         // function is what lets one name run every one of them, still statically dispatched.
         fn best<P: Portfolio>(
             portfolio: P,
-            instance: &(Vec<Zatoshis>, Vec<Zatoshis>, Zatoshis),
+            instance: &(Vec<Zatoshis>, Vec<Zatoshis>, PreparationRules),
         ) -> Ranked {
             portfolio.best_plan(&instance.0, &instance.1, instance.2)
         }
-        let i = &(available, funding, fee);
+        let i = &(available, funding, rules);
 
         // Bottom: the empty portfolio, and a strategy that never plans, are both the identity.
         assert_eq!(best((), i), None);
@@ -936,19 +1013,21 @@ pub(crate) mod tests {
     /// the certificate, and cannot displace a valid plan by looking cheaper.
     #[test]
     fn best_plan_rejects_an_invalid_plan() {
-        let (available, funding, fee) = portfolio_instance();
-        let bogus = Bogus.plan(&available, &funding, fee).expect("bogus plans");
+        let (available, funding, rules) = portfolio_instance();
+        let bogus = Bogus
+            .plan(&available, &funding, rules)
+            .expect("bogus plans");
         // It would otherwise WIN: one layer, one transaction, no residual.
         assert!(
             PlanQuality::of(&bogus)
-                < PlanQuality::of(&Detour.plan(&available, &funding, fee).unwrap())
+                < PlanQuality::of(&Detour.plan(&available, &funding, rules).unwrap())
         );
-        assert!(!bogus.is_valid(&available, &funding, fee));
+        assert!(!bogus.is_valid(&available, &funding, rules));
 
-        assert_eq!((Bogus, ()).best_plan(&available, &funding, fee), None);
+        assert_eq!((Bogus, ()).best_plan(&available, &funding, rules), None);
         assert_eq!(
             (Bogus, (LayeredGreedy, ()))
-                .best_plan(&available, &funding, fee)
+                .best_plan(&available, &funding, rules)
                 .map(|(name, _)| name),
             Some("layered-greedy"),
         );
@@ -957,11 +1036,11 @@ pub(crate) mod tests {
     /// The certificate has teeth: each way of corrupting a valid plan is caught.
     #[test]
     fn is_valid_rejects_a_tampered_plan() {
-        let fee = zat(fee_per_tx());
+        let rules = preparation_rules();
         let available = zats(&[1_000_000]);
         let funding = zats(&[100_000, 50_000]);
-        let plan = plan_preparation(&available, &funding, fee).expect("plans");
-        assert!(plan.is_valid(&available, &funding, fee));
+        let plan = plan_preparation(&available, &funding, rules).expect("plans");
+        assert!(plan.is_valid(&available, &funding, rules));
 
         // A funding note that is not minted.
         let mut short = plan.clone();
@@ -969,7 +1048,7 @@ pub(crate) mod tests {
             .outputs
             .retain(|o| !matches!(o, PrepOutput::Funding(_)));
         assert!(
-            !short.is_valid(&available, &funding, fee),
+            !short.is_valid(&available, &funding, rules),
             "missing funding output"
         );
 
@@ -979,7 +1058,7 @@ pub(crate) mod tests {
             .outputs
             .push(PrepOutput::Change(zat(1)));
         assert!(
-            !inflated.is_valid(&available, &funding, fee),
+            !inflated.is_valid(&available, &funding, rules),
             "value not conserved"
         );
 
@@ -988,7 +1067,10 @@ pub(crate) mod tests {
             vec![vec![plan.layers[0][0].clone(), plan.layers[0][0].clone()]],
             Vec::new(),
         );
-        assert!(!doubled.is_valid(&available, &funding, fee), "double spend");
+        assert!(
+            !doubled.is_valid(&available, &funding, rules),
+            "double spend"
+        );
 
         // A source note that does not exist at that index.
         let mut off_index = plan.clone();
@@ -997,7 +1079,7 @@ pub(crate) mod tests {
             value: available[0],
         }];
         assert!(
-            !off_index.is_valid(&available, &funding, fee),
+            !off_index.is_valid(&available, &funding, rules),
             "unknown source note"
         );
 
@@ -1016,7 +1098,7 @@ pub(crate) mod tests {
             Vec::new(),
         );
         assert!(
-            !self_referential.is_valid(&available, &funding, fee),
+            !self_referential.is_valid(&available, &funding, rules),
             "a transaction cannot spend its own layer",
         );
 
@@ -1034,7 +1116,7 @@ pub(crate) mod tests {
             Vec::new(),
         );
         assert!(
-            !oversized.is_valid(&available, &funding, fee),
+            !oversized.is_valid(&available, &funding, rules),
             "over the action budget"
         );
     }
@@ -1043,11 +1125,11 @@ pub(crate) mod tests {
     /// `STRATEGIES` reaches every caller without one of them changing.
     #[test]
     fn plan_preparation_is_the_portfolio() {
-        let (available, funding, fee) = portfolio_instance();
+        let (available, funding, rules) = portfolio_instance();
         assert_eq!(
-            plan_preparation(&available, &funding, fee).ok(),
+            plan_preparation(&available, &funding, rules).ok(),
             STRATEGIES
-                .best_plan(&available, &funding, fee)
+                .best_plan(&available, &funding, rules)
                 .map(|(_, plan)| plan),
         );
     }
@@ -1061,13 +1143,13 @@ pub(crate) mod tests {
     #[test]
     fn the_entry_point_is_never_worse_than_any_single_strategy() {
         fn assert_never_worse<S: PreparationStrategy>(strategy: &S) {
-            let fee = preparation_fee_per_tx();
+            let rules = preparation_rules();
             for vector in PREPARATION_VECTORS {
                 let (available, funding) = (zats(vector.available), zats(vector.funding));
-                let Ok(alone) = strategy.plan(&available, &funding, fee) else {
+                let Ok(alone) = strategy.plan(&available, &funding, rules) else {
                     continue;
                 };
-                let best = plan_preparation(&available, &funding, fee).unwrap_or_else(|e| {
+                let best = plan_preparation(&available, &funding, rules).unwrap_or_else(|e| {
                     panic!(
                         "[{}] `{}`: the entry point must plan what a rule plans, got {e:?}",
                         strategy.name(),
@@ -1092,12 +1174,54 @@ pub(crate) mod tests {
     fn an_unrepresentable_total_is_rejected_on_the_inputs() {
         let half = Zatoshis::const_from_u64(zcash_protocol::value::MAX_MONEY / 2 + 1);
         assert_eq!(
-            plan_preparation(&[half, half], &zats(&[1]), zat(fee_per_tx())),
+            plan_preparation(&[half, half], &zats(&[1]), preparation_rules()),
             Err(PrepError::BalanceInvalid),
         );
         assert_eq!(
             validate_instance(&[half, half], &[]),
             Err(PrepError::BalanceInvalid)
         );
+    }
+
+    /// The bounds of the wallets and requests that
+    /// [`the_portfolio_plans_within_any_limit`] draws: up to about twice as many notes as the
+    /// largest limit holds, some worth less than a fee and some enough for several funding notes.
+    const MAX_NOTE_VALUE: u64 = 2_000_000;
+    const MAX_NOTES: usize = 40;
+    const MAX_FUNDING_VALUE: u64 = 500_000;
+    const MAX_FUNDING_NOTES: usize = 20;
+
+    proptest! {
+        /// Within any limit, the portfolio funds what each strategy funds alone, with a plan that
+        /// is valid for that limit and for no limit below the largest transaction of the plan.
+        #[test]
+        fn the_portfolio_plans_within_any_limit(
+            available in prop::collection::vec(1..MAX_NOTE_VALUE, 1..MAX_NOTES),
+            funding in prop::collection::vec(1..MAX_FUNDING_VALUE, 1..MAX_FUNDING_NOTES),
+            limit in arb_preparation_limit(),
+        ) {
+            let (available, funding) = (zats(&available), zats(&funding));
+            let fee = preparation_fee_per_tx();
+            let rules = PreparationRules::new(limit, fee);
+
+            let plan = plan_preparation(&available, &funding, rules);
+
+            for alone in [
+                LayeredGreedy.plan(&available, &funding, rules),
+                FirstFitDecreasing.plan(&available, &funding, rules),
+            ].into_iter().flatten() {
+                prop_assert!(alone.is_valid(&available, &funding, rules));
+                prop_assert!(plan.is_ok());
+            }
+            if let Ok(plan) = plan {
+                prop_assert!(plan.is_valid(&available, &funding, rules));
+                let transactions = plan.layers().iter().flatten();
+                let largest = transactions.map(PrepTransaction::action_count).max();
+                if let Some(smaller) = largest.and_then(|n| PreparationLimit::new(n - 1)) {
+                    let smaller = PreparationRules::new(smaller, fee);
+                    prop_assert!(!plan.is_valid(&available, &funding, smaller));
+                }
+            }
+        }
     }
 }

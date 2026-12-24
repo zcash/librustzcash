@@ -7,7 +7,7 @@
 //! are exhausted, and the next one starts on the source notes that remain.
 //!
 //! Transactions therefore take the shapes in the interior of the
-//! `spends + outputs <= PREP_TX_ACTIONS` budget, not only its two extremes, and a funding note whose
+//! [`PreparationLimit`], not only its two extremes, and a funding note whose
 //! value spans several source notes is minted directly instead of through a merge and a split.
 //!
 //! Every transaction it builds spends source notes only, so they are independent and form a single
@@ -20,8 +20,8 @@ use alloc::vec::Vec;
 use zcash_protocol::value::Zatoshis;
 
 use super::{
-    PREP_TX_ACTIONS, PrepError, PrepInput, PrepOutput, PrepTransaction, PreparationPlan,
-    PreparationStrategy, validate_instance, zat,
+    PrepError, PrepInput, PrepOutput, PrepTransaction, PreparationLimit, PreparationPlan,
+    PreparationRules, PreparationStrategy, validate_instance, zat,
 };
 
 /// The slot every transaction holds back for the change note its packing may leave, so a
@@ -41,9 +41,9 @@ impl PreparationStrategy for FirstFitDecreasing {
         &self,
         available: &[Zatoshis],
         funding: &[Zatoshis],
-        fee_per_tx: Zatoshis,
+        rules: PreparationRules,
     ) -> Result<PreparationPlan, PrepError> {
-        plan_first_fit(available, funding, fee_per_tx)
+        plan_first_fit(available, funding, rules)
     }
 }
 
@@ -72,8 +72,8 @@ impl OpenTransaction {
     }
 
     /// Whether one more note, spent or minted, still leaves room for a change note.
-    fn has_room(&self) -> bool {
-        self.slots() + 1 + CHANGE_SLOT <= PREP_TX_ACTIONS
+    fn has_room(&self, limit: PreparationLimit) -> bool {
+        self.slots() + 1 + CHANGE_SLOT <= limit.notes()
     }
 
     /// What its inputs can still mint, after the fee and what it has already committed to mint.
@@ -110,10 +110,11 @@ impl OpenTransaction {
 fn plan_first_fit(
     available: &[Zatoshis],
     funding: &[Zatoshis],
-    fee_per_tx: Zatoshis,
+    rules: PreparationRules,
 ) -> Result<PreparationPlan, PrepError> {
     validate_instance(available, funding)?;
-    let fee = u64::from(fee_per_tx);
+    let fee = u64::from(rules.fee());
+    let limit = rules.limit();
     let available: Vec<u64> = available.iter().map(|&v| u64::from(v)).collect();
 
     // Largest first, so the transaction open at any moment is working on the funding note that
@@ -158,13 +159,13 @@ fn plan_first_fit(
 
     for target in targets {
         loop {
-            if !open.inputs.is_empty() && open.has_room() && open.unassigned(fee) >= target {
+            if !open.inputs.is_empty() && open.has_room(limit) && open.unassigned(fee) >= target {
                 open.output_total += target;
                 open.outputs.push(target);
                 break;
             }
             // Not enough value, or no room: spend another note if both allow it.
-            if open.has_room() && next_spend < spendable.len() {
+            if open.has_room(limit) && next_spend < spendable.len() {
                 let index = spendable[next_spend];
                 next_spend += 1;
                 open.input_total += available[index];
@@ -192,7 +193,8 @@ fn plan_first_fit(
 mod tests {
     use super::*;
 
-    use crate::testing::{PREPARATION_VECTORS, preparation_fee_per_tx, zats};
+    use crate::preparation::PREP_TX_ACTIONS;
+    use crate::testing::{PREPARATION_VECTORS, preparation_rules, zats};
 
     /// Everything the shared corpus requires of any strategy holds for this one.
     #[test]
@@ -204,7 +206,7 @@ mod tests {
     /// note-shape instances is minted by ONE transaction in ONE layer, spending both source notes.
     #[test]
     fn a_single_transaction_mints_the_canonical_set_from_either_note_shape() {
-        let fee = preparation_fee_per_tx();
+        let rules = preparation_rules();
         for label in [
             "one note funds the 10 ZEC canonical set",
             "10 ZEC as 1 + 9",
@@ -217,7 +219,7 @@ mod tests {
                 .expect("the note-shape vectors exist");
             let (available, funding) = (zats(vector.available), zats(vector.funding));
             let plan = FirstFitDecreasing
-                .plan(&available, &funding, fee)
+                .plan(&available, &funding, rules)
                 .unwrap_or_else(|e| panic!("`{label}` must plan, got {e:?}"));
 
             assert_eq!(plan.layer_count(), 1, "`{label}`: layers");
@@ -227,7 +229,10 @@ mod tests {
                 vector.funding.len(),
                 "`{label}`: mints every funding note",
             );
-            assert!(plan.is_valid(&available, &funding, fee), "`{label}`: valid");
+            assert!(
+                plan.is_valid(&available, &funding, rules),
+                "`{label}`: valid"
+            );
         }
     }
 
@@ -244,11 +249,11 @@ mod tests {
     /// portfolio falls back to a rule that does.
     #[test]
     fn it_declines_a_fan_out_that_needs_layers() {
-        let fee = preparation_fee_per_tx();
+        let rules = preparation_rules();
         let funding = zats(&[1_000_000; PREP_TX_ACTIONS]);
-        let available = zats(&[1_000_000 * PREP_TX_ACTIONS as u64 + 10 * u64::from(fee)]);
+        let available = zats(&[1_000_000 * PREP_TX_ACTIONS as u64 + 10 * u64::from(rules.fee())]);
         assert_eq!(
-            FirstFitDecreasing.plan(&available, &funding, fee),
+            FirstFitDecreasing.plan(&available, &funding, rules),
             Err(PrepError::InsufficientFunds),
         );
     }
