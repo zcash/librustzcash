@@ -833,6 +833,40 @@ pub(crate) mod tests {
         testing::pool::proposal_to_pq_p2sh_only_address_is_unsupported()
     }
 
+    #[test]
+    fn zip233_donation_via_propose_transfer() {
+        zcash_client_backend::data_api::testing::pool::zip233::zip233_donation_via_propose_transfer(
+            crate::testing::db::TestDbFactory::default(),
+            crate::testing::BlockCache::new(),
+        )
+    }
+
+    #[test]
+    fn zip233_donation_before_nu8_is_rejected() {
+        zcash_client_backend::data_api::testing::pool::zip233::zip233_donation_before_nu8_is_rejected(
+            crate::testing::db::TestDbFactory::default(),
+            crate::testing::BlockCache::new(),
+        )
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn zip233_amount_is_removed_by_the_first_transaction_of_a_zip320_pair() {
+        zcash_client_backend::data_api::testing::pool::zip233::zip233_amount_is_removed_by_the_first_transaction_of_a_zip320_pair(
+            crate::testing::db::TestDbFactory::default(),
+            crate::testing::BlockCache::new(),
+        )
+    }
+
+    #[cfg(feature = "pczt-tests")]
+    #[test]
+    fn zip233_amount_is_set_on_the_pczt() {
+        zcash_client_backend::data_api::testing::pool::zip233::zip233_amount_is_set_on_the_pczt(
+            crate::testing::db::TestDbFactory::default(),
+            crate::testing::BlockCache::new(),
+        )
+    }
+
     #[cfg(feature = "transparent-inputs")]
     mod pq_transfer {
         use zcash_client_backend::data_api::testing::pool::pq_p2sh::transfer;
