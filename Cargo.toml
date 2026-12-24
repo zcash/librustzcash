@@ -151,12 +151,9 @@ secrecy = "0.8"
 subtle = { version = "2.2.3", default-features = false }
 
 # SQLite databases
-# - Warning: One of the downstream consumers requires that SQLite be available through
-#   CocoaPods, due to being bound to React Native. We need to ensure that the SQLite
-#   version required for `rusqlite` is a version that is available through CocoaPods.
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.42", features = ["bundled", "fallible_uint"] }
 schemerz = "0.3"
-schemerz-rusqlite = "0.371"
+schemerz-rusqlite = "0.420"
 time = { version = "0.3.22", default-features = false }
 uuid = "1.1"
 
@@ -173,8 +170,9 @@ rand_xorshift = "0.5"
 incrementalmerkletree-testing = "0.4"
 
 # Tor
-# - `arti-client` depends on `rusqlite`, and a version mismatch there causes a compilation
-#   failure due to incompatible `libsqlite3-sys` versions.
+# - `arti-client` depends on `rusqlite` through `tor-dirmgr`, which accepts a range of
+#   `rusqlite` versions. A `rusqlite` version outside that range causes a compilation failure
+#   due to incompatible `libsqlite3-sys` versions.
 arti-client = { version = "0.49", default-features = false, features = ["compression", "rustls", "tokio"] }
 dynosaur = "0.3"
 fs-mistrust = "0.16"

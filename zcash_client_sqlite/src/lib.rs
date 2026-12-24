@@ -72,6 +72,10 @@ use std::{
     num::NonZeroU32,
     ops::Range,
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use subtle::ConditionallySelectable;
 use tracing::warn;
@@ -189,7 +193,7 @@ use {crate::wallet::encoding::KeyScope, zcash_keys::address::Address};
 #[cfg(any(test, feature = "test-dependencies", not(feature = "orchard")))]
 use zcash_protocol::PoolType;
 
-use rusqlite::hooks::{AuthAction, Authorization};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 #[cfg(feature = "unstable")]
 use {
     crate::chain::{BlockMeta, fsblockdb_with_blocks},
@@ -484,8 +488,8 @@ const EXTENSION_SCHEMA_PREFIX: &str = "ext_";
 ///
 /// # Authorization policy
 ///
-/// Every statement executed through this type runs under a SQLite authorizer that is
-/// installed only for the duration of that single statement. The authorizer:
+/// Every statement executed through this type runs under a SQLite authorizer that restricts
+/// only the statements executed through this type. The authorizer:
 ///
 /// - **allows** reads (`SELECT`, and reads of individual rows and columns) against any
 ///   table, so that extension statements may reference wallet data (for example, to
@@ -508,24 +512,60 @@ const EXTENSION_SCHEMA_PREFIX: &str = "ext_";
 /// [`WalletMigrator::with_external_migrations`]: crate::wallet::init::WalletMigrator::with_external_migrations
 pub struct ExtensionTransaction<'conn> {
     conn: &'conn rusqlite::Connection,
+    restricted: &'conn AtomicBool,
 }
 
-/// Removes the extension authorizer from a connection when dropped, ensuring the wallet's
-/// own statements are never subject to it (including when an extension statement fails).
+/// A connection with an authorizer that applies [`extension_authorizer`] while `restricted` is
+/// set, and allows every statement otherwise.
+///
+/// Dropping this value removes the authorizer from the connection.
 struct AuthorizerGuard<'conn> {
-    conn: &'conn rusqlite::Connection,
+    conn: &'conn mut rusqlite::Connection,
+    restricted: Arc<AtomicBool>,
+}
+
+impl<'conn> AuthorizerGuard<'conn> {
+    /// Installs the authorizer on `conn`, with `restricted` not set.
+    ///
+    /// Replaces any authorizer that `conn` has. Returns an error if SQLite refuses the
+    /// authorizer.
+    fn install(conn: &'conn mut rusqlite::Connection) -> Result<Self, rusqlite::Error> {
+        let restricted = Arc::new(AtomicBool::new(false));
+        let authorizer_restricted = Arc::clone(&restricted);
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if authorizer_restricted.load(Ordering::Relaxed) {
+                extension_authorizer(ctx)
+            } else {
+                Authorization::Allow
+            }
+        }))?;
+        Ok(Self { conn, restricted })
+    }
 }
 
 impl Drop for AuthorizerGuard<'_> {
     fn drop(&mut self) {
-        self.conn.authorizer(
-            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
-        );
+        // If the removal fails, the authorizer stays, and allows every statement.
+        let _ = self
+            .conn
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    }
+}
+
+/// Lifts the restriction of an [`AuthorizerGuard`] when dropped, so that the wallet's own
+/// statements are never subject to it (including when an extension statement fails).
+struct Restriction<'conn> {
+    restricted: &'conn AtomicBool,
+}
+
+impl Drop for Restriction<'_> {
+    fn drop(&mut self) {
+        self.restricted.store(false, Ordering::Relaxed);
     }
 }
 
 /// The authorizer callback enforcing the [`ExtensionTransaction`] policy.
-fn extension_authorizer(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+fn extension_authorizer(ctx: AuthContext<'_>) -> Authorization {
     let allow_if_extension = |table: &str| {
         if table.starts_with(EXTENSION_SCHEMA_PREFIX) {
             Authorization::Allow
@@ -553,14 +593,17 @@ fn extension_authorizer(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hook
 }
 
 impl<'conn> ExtensionTransaction<'conn> {
-    /// Runs `f` with the extension authorizer installed on the connection, removing it
-    /// again (even on error or panic) before returning.
+    /// Runs `f` with the statements of the connection restricted to those that
+    /// [`extension_authorizer`] allows, and lifts the restriction (even on error or panic)
+    /// before returning.
     fn with_authorizer<T>(
         &self,
         f: impl FnOnce() -> Result<T, rusqlite::Error>,
     ) -> Result<T, rusqlite::Error> {
-        self.conn.authorizer(Some(extension_authorizer));
-        let _guard = AuthorizerGuard { conn: self.conn };
+        self.restricted.store(true, Ordering::Relaxed);
+        let _restriction = Restriction {
+            restricted: self.restricted,
+        };
         f()
     }
 
@@ -802,6 +845,9 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
     /// [`ExtensionTransaction`] for the exact authorization policy. In particular, writes
     /// are permitted only against tables whose names begin with the `ext_` prefix.
     ///
+    /// This method replaces any SQLite authorizer that the application installed on the
+    /// connection, and does not restore that authorizer when it returns.
+    ///
     /// # Examples
     ///
     /// ```ignore
@@ -832,7 +878,8 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
             &ExtensionTransaction<'_>,
         ) -> Result<A, E>,
     {
-        let tx = self.conn.borrow_mut().transaction()?;
+        let guard = AuthorizerGuard::install(self.conn.borrow_mut())?;
+        let tx = guard.conn.transaction()?;
         let mut wdb = WalletDb {
             conn: SqlTransaction(&tx),
             params: &self.params,
@@ -843,7 +890,10 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
             gap_limits: self.gap_limits,
         };
         // Both handles hold shared references to the same transaction, so aliasing is fine.
-        let ext = ExtensionTransaction { conn: &tx };
+        let ext = ExtensionTransaction {
+            conn: &tx,
+            restricted: &guard.restricted,
+        };
         let result = f(&mut wdb, &ext)?;
         tx.commit()?;
         Ok(result)
@@ -5149,6 +5199,26 @@ mod tests {
             .unwrap();
         assert_eq!(accounts_before, accounts_after);
         assert!(!st.wallet().get_account_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn denied_extension_statement_does_not_restrict_later_wallet_writes() {
+        let mut st = ext_test_state();
+        let (seed, birthday) = account_creation_inputs(&st);
+
+        let (denied, exp_account) = st
+            .wallet_mut()
+            .db_mut()
+            .transactionally_with_extension::<_, _, SqliteClientError>(|wdb, ext| {
+                let denied = ext.execute("DELETE FROM accounts", []);
+                let (account_id, _usk) = wdb.create_account("second", &seed, &birthday, None)?;
+                Ok((denied, account_id))
+            })
+            .unwrap();
+        let accounts = st.wallet().get_account_ids().unwrap();
+
+        assert!(denied.is_err());
+        assert!(accounts.contains(&exp_account));
     }
 
     #[test]
