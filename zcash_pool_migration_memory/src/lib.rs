@@ -4,14 +4,15 @@
 //! This crate provides in-memory implementations of the pool-migration engine traits
 //! ([`MigrationBackend`], [`PoolMigrationRead`], [`PoolMigrationWrite`], and [`MigrationCrypto`]) for
 //! TESTING ONLY; it is not intended for production use. The mock backends hold their notes and
-//! migration state in memory, sign with a hand-held Orchard spend-authorizing key, and
+//! migration state in memory, hold the account's spending key, and
 //! deterministically derive keys and note-commitment-tree witnesses from a seed. None of this is a
 //! substitute for a real wallet backend.
 //!
 //! Two mocks are provided: [`MockBackend`], a note-values-and-store backend for the planning and
 //! store tests, and [`CommitMock`], which additionally holds the account's key and note plaintexts
-//! so it can sign, for the commit tests. The seed-derived witness helpers ([`single_note_witness`],
-//! [`shared_anchor_witnesses`]) build single-leaf and shared-anchor Orchard witnesses.
+//! so a test can sign, for the commit tests. The seed-derived witness helpers
+//! ([`single_note_witness`], [`shared_anchor_witnesses`]) build single-leaf and shared-anchor
+//! Orchard witnesses.
 //!
 //! It mirrors how [`zcash_client_memory`] relates to `zcash_client_backend`: a shared, test-support
 //! crate so several test suites can reuse the same mock implementations.
@@ -36,18 +37,19 @@
 use core::cell::Cell;
 use std::collections::BTreeMap;
 
-use incrementalmerkletree::{Hashable, Level};
-use orchard::keys::{FullViewingKey, Scope, SpendAuthorizingKey, SpendingKey};
+use incrementalmerkletree::{Hashable, Level, Position};
+use orchard::keys::{FullViewingKey, Scope, SpendingKey};
 use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
 use orchard::tree::{MerkleHashOrchard, MerklePath};
 use orchard::value::NoteValue;
 use orchard::{Anchor, NOTE_COMMITMENT_TREE_DEPTH};
 use rand_chacha::ChaCha8Rng;
 use rand_core::{Rng, SeedableRng};
+use sapling::{Rseed, value::NoteValue as SaplingNoteValue};
 use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem};
-use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
 use zcash_protocol::TxId;
-use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, ZIP212_GRACE_PERIOD};
 use zcash_protocol::local_consensus::{LocalNetwork, testing::one_upgrade_per_height};
 use zcash_protocol::value::Zatoshis;
 
@@ -57,10 +59,15 @@ use zcash_pool_migration::engine::{
     MigrationTransferId, MigrationTxState, MintedNoteObservation, PoolMigrationRead,
     PoolMigrationWrite, ProvedTransaction, plan_migration,
 };
-use zcash_pool_migration::pools::crossing::OrchardToIronwood;
+use zcash_pool_migration::pools::Spendable;
+use zcash_pool_migration::pools::crossing::{
+    Crossing, OrchardToIronwood, SaplingToIronwood, SourceNote, SourceSpendingKey,
+};
+use zcash_pool_migration::pools::orchard_family::Orchard;
+use zcash_pool_migration::pools::sapling::{Sapling, SaplingNote};
 use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use zcash_pool_migration::scheduling::SchedulingParams;
-use zcash_pool_migration::testing::minted_orchard_note;
+use zcash_pool_migration::testing::{minted_orchard_note, minted_sapling_note};
 
 /// A post-NU6.3 height (past the regtest NU6.3 activation) at which the migration transactions are
 /// built and their fees computed.
@@ -117,6 +124,17 @@ pub fn regtest_network(nu6_3_active: bool) -> LocalNetwork {
         NetworkUpgrade::Nu6_2
     };
     one_upgrade_per_height(last)
+}
+
+/// The activation height of NU8 on [`nu8_regtest_network`], past the ZIP 212 grace period, within
+/// which a PCZT cannot hold Sapling outputs.
+pub const NU8_HEIGHT: u32 = TARGET_HEIGHT + ZIP212_GRACE_PERIOD;
+
+/// A regtest network on which NU8, and with it V7, is active from [`NU8_HEIGHT`].
+pub fn nu8_regtest_network() -> LocalNetwork {
+    regtest_network(true)
+        .activating_through(NetworkUpgrade::Nu8, BlockHeight::from_u32(NU8_HEIGHT))
+        .expect("NU8 activates after NU6.3")
 }
 
 /// An Orchard note of `value` owned by `fvk`, with its randomness drawn from `rng`.
@@ -251,12 +269,14 @@ pub fn shared_anchor_witnesses(
 /// A state that disagrees with whether the transaction is built (a built row moved to
 /// [`Planned`](MigrationTxState::Planned), or a planned row to any other state) leaves it
 /// unchanged: building a planned transaction replaces the migration rather than updating a row.
-fn set_transaction_state(
-    stored: &mut MigrationState<OrchardToIronwood>,
+fn set_transaction_state<C>(
+    stored: &mut MigrationState<C>,
     id: MigrationTransferId,
     state: MigrationTxState,
-) {
-    let transactions: Vec<MigrationTransaction<OrchardToIronwood>> = stored
+) where
+    C: Crossing,
+{
+    let transactions: Vec<MigrationTransaction<C>> = stored
         .transactions()
         .iter()
         .map(|t| {
@@ -430,33 +450,86 @@ impl PoolMigrationWrite for MockBackend {
 /// satisfiability answers rest on).
 const COMMIT_MOCK_TIP: u32 = 2_000_000;
 
+/// A source pool whose notes a [`CommitMock`] can hold.
+pub trait MockPool: Spendable {
+    /// The value of `note`.
+    fn value_of(note: &Self::Note) -> Zatoshis;
+
+    /// The note that the output `position` of the built transaction `txid` of `state` mints, as
+    /// the wallet holds it once that transaction is mined. `None` if `state` has no such output.
+    fn minted_note<C>(state: &MigrationState<C>, txid: TxId, position: u32) -> Option<Self::Note>
+    where
+        C: Crossing;
+}
+
+impl MockPool for Orchard {
+    fn value_of(note: &Note) -> Zatoshis {
+        let value = note.value().inner();
+        Zatoshis::from_u64(value).expect("test note values are valid")
+    }
+
+    fn minted_note<C>(state: &MigrationState<C>, txid: TxId, position: u32) -> Option<Note>
+    where
+        C: Crossing,
+    {
+        minted_orchard_note(state, txid, position)
+    }
+}
+
+/// The leaves of the modelled Sapling note commitment tree that each transaction of a migration
+/// has for its outputs. The notes that the wallet starts with come first, in as many leaves.
+const LEAVES_PER_TRANSACTION: u64 = 1 << 16;
+
+impl MockPool for Sapling {
+    fn value_of(note: &SaplingNote) -> Zatoshis {
+        let value = note.note().value().inner();
+        Zatoshis::from_u64(value).expect("test note values are valid")
+    }
+
+    /// Every output of the migration gets a leaf of its own, since a nullifier depends on it.
+    fn minted_note<C>(state: &MigrationState<C>, txid: TxId, position: u32) -> Option<SaplingNote>
+    where
+        C: Crossing,
+    {
+        let note = minted_sapling_note(state, txid, position)?;
+        let row = state
+            .transactions()
+            .iter()
+            .position(|tx| tx.txid() == Some(txid))?;
+        let leaf = (row as u64 + 1) * LEAVES_PER_TRANSACTION + u64::from(position);
+        let position = Position::from(leaf);
+        Some(SaplingNote::mined(note, position))
+    }
+}
+
 /// A wallet mock holding the account's key and its spendable notes' PLAINTEXTS, nothing more: with
 /// anchors and witnesses deferred to proving time (ZIP 374), building and signing an entire
-/// migration needs no tree access at all. It signs with its own spend-authorizing key and stores the
-/// migration in memory. All fields are public so a test can construct it directly for a specific
+/// migration needs no tree access at all. It stores the migration in memory, and migrates along the
+/// crossing `C`. All fields are public so a test can construct it directly for a specific
 /// scenario.
-pub struct CommitMock {
-    /// The wallet's spendable Orchard note plaintexts (their values are reported to the planner and
-    /// resolved by index at build time).
-    pub wallet_notes: Vec<Note>,
-    /// The account's Orchard full viewing key.
-    pub fvk: FullViewingKey,
-    /// The account's unified full viewing key, holding [`Self::fvk`] as its only component.
+pub struct CommitMock<C = OrchardToIronwood>
+where
+    C: Crossing,
+{
+    /// The wallet's spendable source-pool note plaintexts (their values are reported to the planner
+    /// and resolved by index at build time).
+    pub wallet_notes: Vec<SourceNote<C>>,
+    /// The account's unified full viewing key, holding its key in each pool of the crossing.
     pub ufvk: UnifiedFullViewingKey,
-    /// The account's Orchard spend-authorizing key. The mock does NOT sign with it: the engine
+    /// The account's spending key in the source pool. The mock does NOT sign with it: the engine
     /// takes the spend authority as an argument to the calls that sign, so a test passes this to
     /// `commit_preparation` / `rebuild_expired_transfer` (and uses it to play the external signer)
     /// rather than the backend signing on its own behalf.
-    pub ask: SpendAuthorizingKey,
+    pub sk: SourceSpendingKey<C>,
     /// The ZIP 32 account the notes belong to, as a seeded wallet would report it. `None` models a
     /// wallet that knows no derivation for the account (an imported viewing key).
     pub account_derivation: Option<AccountDerivation>,
     /// The in-memory migration state (`None` until a migration is committed).
-    pub stored: Option<MigrationState<OrchardToIronwood>>,
+    pub stored: Option<MigrationState<C>>,
     /// Configured per-transaction answers for
     /// [`check_step_satisfiability`](PoolMigrationRead::check_step_satisfiability); a transaction
     /// with no entry answers `Satisfiable` at the mock's chain tip.
-    pub satisfiability: BTreeMap<MigrationTransferId, StepSatisfiability<OrchardToIronwood>>,
+    pub satisfiability: BTreeMap<MigrationTransferId, StepSatisfiability<C>>,
     /// How many times `check_step_satisfiability` has been called, for tests asserting that a
     /// consumer queries the oracle lazily.
     pub satisfiability_queries: Cell<usize>,
@@ -496,8 +569,7 @@ impl CommitMock {
         CommitMock {
             wallet_notes,
             ufvk: orchard_ufvk(&fvk),
-            fvk,
-            ask: SpendAuthorizingKey::from(&sk),
+            sk,
             account_derivation: Some(account_derivation(seed)),
             stored: None,
             satisfiability: BTreeMap::new(),
@@ -506,7 +578,60 @@ impl CommitMock {
             sched_params: SchedulingParams::ZIP_318,
         }
     }
+}
 
+impl CommitMock<SaplingToIronwood> {
+    /// A mock wallet holding single Sapling notes of the given values, derived from `seed`, on
+    /// [`nu8_regtest_network`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are more values than the leaves that the modelled note commitment tree has
+    /// for them, since a note of the migration would then share a leaf with one of them.
+    pub fn new_sapling(seed: u64, values: &[u64]) -> Self {
+        assert!(
+            values.len() as u64 <= LEAVES_PER_TRANSACTION,
+            "the initial notes fit their leaves"
+        );
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let network = nu8_regtest_network();
+        let account_seed = draw_bytes(&mut rng);
+        let usk = UnifiedSpendingKey::from_seed(&network, &account_seed, zip32::AccountId::ZERO)
+            .expect("the seed yields a valid key");
+        let sk = usk.sapling().expect("the key has a Sapling part").clone();
+        let (_, address) = sk.default_address();
+        let wallet_notes = values
+            .iter()
+            .zip(0u64..)
+            .map(|(&value, leaf)| {
+                let randomness = draw_bytes(&mut rng);
+                let rseed = Rseed::AfterZip212(randomness);
+                let value = SaplingNoteValue::from_raw(value);
+                let note = sapling::Note::from_parts(address, value, rseed);
+                let position = Position::from(leaf);
+                SaplingNote::mined(note, position)
+            })
+            .collect();
+        let ufvk = usk.to_unified_full_viewing_key();
+        let derivation = account_derivation(seed);
+        CommitMock {
+            wallet_notes,
+            ufvk,
+            sk,
+            account_derivation: Some(derivation),
+            stored: None,
+            satisfiability: BTreeMap::new(),
+            satisfiability_queries: Cell::new(0),
+            mined: BTreeMap::new(),
+            sched_params: SchedulingParams::ZIP_318,
+        }
+    }
+}
+
+impl<C> CommitMock<C>
+where
+    C: Crossing,
+{
     /// Models a wallet that knows no ZIP 32 derivation for the account, so the migration's spends
     /// carry no derivation metadata and only an in-process signer can authorize them.
     pub fn without_account_derivation(mut self) -> Self {
@@ -523,17 +648,17 @@ impl CommitMock {
     }
 }
 
-impl MigrationBackend for CommitMock {
+impl<C> MigrationBackend for CommitMock<C>
+where
+    C: Crossing,
+    C::Source: MockPool,
+{
     type Error = core::convert::Infallible;
 
-    type Crossing = OrchardToIronwood;
+    type Crossing = C;
 
     fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
-        Ok(self
-            .wallet_notes
-            .iter()
-            .map(|n| Zatoshis::from_u64(n.value().inner()).expect("test note values are valid"))
-            .collect())
+        Ok(self.wallet_notes.iter().map(C::Source::value_of).collect())
     }
 
     fn chain_tip_height(&self) -> Result<BlockHeight, Self::Error> {
@@ -545,10 +670,14 @@ impl MigrationBackend for CommitMock {
     }
 }
 
-impl PoolMigrationRead for CommitMock {
+impl<C> PoolMigrationRead for CommitMock<C>
+where
+    C: Crossing,
+    C::Source: MockPool,
+{
     type Error = core::convert::Infallible;
 
-    type Crossing = OrchardToIronwood;
+    type Crossing = C;
 
     fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         // Pending-only, per the trait contract: a terminal state is history.
@@ -580,7 +709,11 @@ impl PoolMigrationRead for CommitMock {
     }
 }
 
-impl PoolMigrationWrite for CommitMock {
+impl<C> PoolMigrationWrite for CommitMock<C>
+where
+    C: Crossing,
+    C::Source: MockPool,
+{
     fn replace_migration(
         &mut self,
         state: &MigrationState<Self::Crossing>,
@@ -612,7 +745,11 @@ impl PoolMigrationWrite for CommitMock {
     }
 }
 
-impl MigrationCrypto for CommitMock {
+impl<C> MigrationCrypto for CommitMock<C>
+where
+    C: Crossing,
+    C::Source: MockPool,
+{
     fn ufvk(&self) -> &UnifiedFullViewingKey {
         &self.ufvk
     }
@@ -621,8 +758,8 @@ impl MigrationCrypto for CommitMock {
         Ok(self.account_derivation.clone())
     }
 
-    fn resolve_wallet_note(&self, index: usize) -> Result<Note, Self::Error> {
-        Ok(self.wallet_notes[index])
+    fn resolve_wallet_note(&self, index: usize) -> Result<SourceNote<C>, Self::Error> {
+        Ok(self.wallet_notes[index].clone())
     }
 
     /// The note as the stored migration's producer built it: this wallet scans every transaction
@@ -631,11 +768,11 @@ impl MigrationCrypto for CommitMock {
         &self,
         txid: TxId,
         position: u32,
-    ) -> Result<MintedNoteObservation<Note>, Self::Error> {
+    ) -> Result<MintedNoteObservation<SourceNote<C>>, Self::Error> {
         let note = self
             .stored
             .as_ref()
-            .and_then(|state| minted_orchard_note(state, txid, position));
+            .and_then(|state| C::Source::minted_note(state, txid, position));
         Ok(match note {
             Some(note) => MintedNoteObservation::Unspent(note),
             None => MintedNoteObservation::NotUnspent { as_of: None },
