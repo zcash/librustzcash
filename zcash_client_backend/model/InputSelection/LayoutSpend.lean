@@ -33,7 +33,7 @@ theorem layout_transparent_addOne_notes (lctx : LayoutContext) (ctx : RuleContex
       (lctx.layout ctx m counts).transparent :=
   layout_transparent_eq
     (fun _ hk => SpendCounts.addOne_of_ne (InputClass.ne_notes_of_pool?_eq_none hk x) counts)
-    lctx ctx m m
+    rfl lctx ctx
 
 /-- With one more spend in the value pool `x`, the shielded bundle of `x` is the bundle
 with `counts (.notes x) + 1` spends. -/

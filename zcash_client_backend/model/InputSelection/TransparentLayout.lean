@@ -138,6 +138,15 @@ theorem totalInputBytes_le_of_numbersLe {tl tl' : TransparentLayout} (h : Number
     tl.totalInputBytes ≤ tl'.totalInputBytes :=
   weightedInputBytes_le_of_numbersLe h 1
 
+/-- The input bytes without a weight do not depend on the outputs, and do not fall when the inputs
+grow. Let `tl.inputs t ≤ tl'.inputs t` for every transparent input class `t`, and let `tl` and `tl'`
+have the same input sizes. Then `tl.totalInputBytes ≤ tl'.totalInputBytes`. -/
+theorem totalInputBytes_le_of_inputs_le {tl tl' : TransparentLayout}
+    (h : ∀ t, tl.inputs t ≤ tl'.inputs t) (hsize : tl.inputSize = tl'.inputSize) :
+    tl.totalInputBytes ≤ tl'.totalInputBytes :=
+  totalInputBytes_le_of_numbersLe (tl := { tl with outputSizes := [] })
+    (tl' := { tl' with outputSizes := [] }) (numbersLe_of_inputs_le h hsize rfl)
+
 /-- The transparent part with one more input in one class. The argument `tl` is the transparent
 part, and `t` is the class. The result has `tl.inputs t + 1` inputs in `t`, and the inputs of `tl`
 in every other class, the input sizes of `tl` and the output sizes of `tl`. -/

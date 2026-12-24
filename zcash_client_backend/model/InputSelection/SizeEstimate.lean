@@ -107,7 +107,7 @@ theorem counts_mul_le_sizeEstimate {lctx : LayoutContext} (hcover : lctx.Estimat
     (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) (x : Pool) :
     counts (.notes x) * lctx.spendSize x ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
   hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination)
-    (lctx.transparentPart ctx counts) x
+    (lctx.transparentPart ctx m counts) x
 
 /-- The size estimate of `lctx` has at least the input bytes of each transparent input class. For
 all closure states `closures`, spends `spends`, real outputs `outputs`, transparent parts
@@ -129,7 +129,7 @@ theorem counts_mul_classSize_le_sizeEstimate {lctx : LayoutContext}
     (counts : SpendCounts) (t : TransparentClass) :
     counts (.transparent t) * lctx.classSize t ≤ lctx.sizeEstimate (lctx.layout ctx m counts) :=
   hcover ctx.closures (fun y => counts (.notes y)) (ctx.payouts.outputCountIn m.destination)
-    (lctx.transparentPart ctx counts) t
+    (lctx.transparentPart ctx m counts) t
 
 /-! ### The size estimate does not fall when the counts grow -/
 

@@ -7,8 +7,9 @@ import InputSelection.Records
 This module defines change modes (`ChangeMode`), with the change destination
 (`ChangeMode.destination`) and two predicates: a split change mode (`ChangeMode.IsSplit`) and a
 change mode with one shielded change output (`ChangeMode.IsOneShieldedOutput`). The change mode
-without a split is `ChangeMode.withoutSplit`. The kind of the record that the wallet sets for a
-change mode is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in
+without a split is `ChangeMode.withoutSplit`. The sizes of the transparent change outputs of a
+change mode are `ChangeMode.transparentOutputSizes`. The kind of the record that the wallet sets for
+a change mode is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in
 the module `ModeRuleV1`.
 -/
 
@@ -117,6 +118,19 @@ theorem outputCountIn_withoutSplit_le (m : ChangeMode) (po : Payouts) (x : Pool)
     refine ChangeOutputs.outputCountIn_toShieldedChange_le po ?_ y x
     rw [ChangeOutputs.count_one]
     exact ChangeOutputs.count_pos outputs
+
+/-- The serialized sizes in bytes of the transparent change outputs of a change mode. The argument
+`m` is the change mode. Shielded change has no transparent output, so the result is the empty list.
+-/
+def transparentOutputSizes (m : ChangeMode) : List Nat :=
+  match m with
+  | shielded _ _ => []
+
+/-- `m.withoutSplit` has the transparent change outputs of `m`. -/
+theorem transparentOutputSizes_withoutSplit (m : ChangeMode) :
+    m.withoutSplit.transparentOutputSizes = m.transparentOutputSizes :=
+  match m with
+  | shielded _ _ => rfl
 
 /-- The kind of the record that the wallet sets for a change mode in which the change of a candidate
 would be dust. The argument `m` is the change mode. Shielded change has a change output, so the

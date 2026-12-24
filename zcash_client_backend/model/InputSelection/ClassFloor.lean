@@ -156,9 +156,9 @@ theorem modeFeeUnder_addOne_le_classFloor {counts : SpendCounts} {k : InputClass
 every transparent input class `t`, some spend counts with a positive spend count of `t` have the
 property that the mode fee with one more input of `t` is the mode fee before plus exactly
 `lctx.classFloor rule (.transparent t)`. Under the ZIP 317 rule with the rates `rates`, write
-`H = rates.inputDivisor` and `a` for the weighted size of an input of `t`. When `0 < H` and
-`0 < a`, the spend counts have `j * H` inputs of `t` and no other input, with
-`j = ceilDiv O U + graceActions + 1` for the output bytes `O` of the payouts and
+`H = rates.inputDivisor` and `a` for the weighted size of an input of `t`. When `0 < H` and `0 < a`,
+the spend counts have `j * H` inputs of `t` and no other input, with
+`j = ceilDiv O U + graceActions + 1` for the output bytes `O` of the layout and
 `U = rates.outputBytesPerAction`: the input actions are then `j * a`, more than the output actions
 and the grace actions. Otherwise the floor is 0, and one input of `t` serves. The spend counts are
 not those of a candidate of notes. -/
@@ -177,7 +177,8 @@ theorem exists_modeFeeUnder_addOne_eq_classFloor (lctx : LayoutContext) (rule : 
     by_cases hpos : 0 < rates.inputDivisor ∧
         0 < t.byteWeight rates.legacyByteWeight * lctx.classSize t
     · obtain ⟨hH, ha⟩ := hpos
-      let j := ceilDiv (ctx.payouts.transparentOutputSizes.sum) rates.outputBytesPerAction +
+      let j := ceilDiv ((ctx.payouts.transparentOutputSizes ++ m.transparentOutputSizes).sum)
+          rates.outputBytesPerAction +
         graceActions + 1
       let counts : SpendCounts := .single (.transparent t) (j * rates.inputDivisor)
       have hzero : ∀ u, u ≠ t → (lctx.layout ctx m counts).transparent.inputs u = 0 := by
@@ -197,7 +198,8 @@ theorem exists_modeFeeUnder_addOne_eq_classFloor (lctx : LayoutContext) (rule : 
       have hout : ceilDiv (lctx.layout ctx m counts).transparent.outputBytes
           rates.outputBytesPerAction ≤
           j * (t.byteWeight rates.legacyByteWeight * lctx.classSize t) := by
-        show ceilDiv ctx.payouts.transparentOutputSizes.sum rates.outputBytesPerAction ≤ _
+        show ceilDiv (ctx.payouts.transparentOutputSizes ++ m.transparentOutputSizes).sum
+          rates.outputBytesPerAction ≤ _
         omega
       obtain ⟨hact, hact'⟩ := TransparentRates.actions_addOne_eq hH hw hout t
       refine ⟨counts, ?_, ?_⟩

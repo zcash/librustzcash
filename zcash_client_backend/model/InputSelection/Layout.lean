@@ -13,10 +13,11 @@ about the layout that use the rules and the guarantees of the context.
 
 The transparent part of the layout holds the number of inputs of each transparent input class, read
 from the spend counts, the serialized size of one input of each class, from the layout context
-(`LayoutContext.classSize`), and the sizes of the transparent outputs of the payouts
-(`LayoutContext.transparentPart`). The layout context also holds the padding that the caller passes
-for the bundle of each value pool (`LayoutContext.padding`). The layout of the bundle of each value
-pool depends on that padding when a builder takes a padding argument for the style of the bundle.
+(`LayoutContext.classSize`), and the sizes of the transparent outputs: those of the payouts, and
+those of the change mode (`LayoutContext.transparentPart`). The layout context also holds the
+padding that the caller passes for the bundle of each value pool (`LayoutContext.padding`). The
+layout of the bundle of each value pool depends on that padding when a builder takes a padding
+argument for the style of the bundle.
 
 The layout holds the number of inputs of each transparent input class. Under a ZIP 317 rule, the
 wallet computes the mode fee `LayoutContext.modeFeeUnder` from the layout, these numbers included;
@@ -237,27 +238,29 @@ def classSize (lctx : LayoutContext) (t : TransparentClass) : Nat :=
   lctx.inputSize t.kind t.slot
 
 /-- The transparent part of the layout of a transaction. The argument `lctx` is the layout context,
-`ctx` is the context of the rules, and `counts` is the spend counts. The result has
-`counts (.transparent t)` inputs in each transparent input class `t`, the input sizes
-`lctx.classSize`, and the output sizes `ctx.payouts.transparentOutputSizes`. -/
-def transparentPart (lctx : LayoutContext) (ctx : RuleContext) (counts : SpendCounts) :
-    TransparentLayout :=
+`ctx` is the context of the rules, `m` is the change mode, and `counts` is the spend counts. The
+result has `counts (.transparent t)` inputs in each transparent input class `t`, the input sizes
+`lctx.classSize`, and the sizes of the transparent outputs of the payouts
+(`ctx.payouts.transparentOutputSizes`) followed by those of the change mode
+(`m.transparentOutputSizes`). -/
+def transparentPart (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
+    (counts : SpendCounts) : TransparentLayout :=
   { inputs := fun t => counts (.transparent t)
     inputSize := lctx.classSize
-    outputSizes := ctx.payouts.transparentOutputSizes }
+    outputSizes := ctx.payouts.transparentOutputSizes ++ m.transparentOutputSizes }
 
-/-- The layout of a transaction. The argument `lctx` is the layout context, `ctx` is the
-context of the rules, `m` is the change mode, and `counts` is the spend counts. For each
-value pool `x`, the shielded bundle of the result has the style `lctx.style x`, the
-closure state `ctx.closures x`, the padding `lctx.padding x`, `counts (.notes x)` spends, and
-`ctx.payouts.outputCountIn m.destination x` real outputs. The real outputs in `x` are the
-payments in `x`, and the change outputs of `m` when its change goes to `x`. The transparent part
-of the result is `lctx.transparentPart ctx counts`: the inputs of each transparent input class from
-`counts`, their sizes from `lctx`, and the transparent outputs of the payouts. -/
+/-- The layout of a transaction. The argument `lctx` is the layout context, `ctx` is the context of
+the rules, `m` is the change mode, and `counts` is the spend counts. For each value pool `x`, the
+shielded bundle of the result has the style `lctx.style x`, the closure state `ctx.closures x`, the
+padding `lctx.padding x`, `counts (.notes x)` spends, and
+`ctx.payouts.outputCountIn m.destination x` real outputs. The real outputs in `x` are the payments
+in `x`, and the change outputs of `m` when its change goes to `x`. The transparent part of the
+result is `lctx.transparentPart ctx m counts`: the inputs of each transparent input class from
+`counts`, their sizes from `lctx`, and the transparent outputs of the payouts and of `m`. -/
 def layout (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) : TransactionLayout :=
   TransactionLayout.ofCounts lctx.style ctx.closures lctx.padding (fun x => counts (.notes x))
-    (ctx.payouts.outputCountIn m.destination) (lctx.transparentPart ctx counts)
+    (ctx.payouts.outputCountIn m.destination) (lctx.transparentPart ctx m counts)
 
 /-! ### The layout is a function of the change mode and the spend counts -/
 
@@ -278,10 +281,10 @@ theorem layout_spends (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode
     ((lctx.layout ctx m counts).shielded x).spends = counts (.notes x) :=
   BundleLayout.spends_ofCounts _ _ _ _ _
 
-/-- The transparent part of the layout is `lctx.transparentPart ctx counts`. -/
+/-- The transparent part of the layout is `lctx.transparentPart ctx m counts`. -/
 theorem layout_transparent (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) :
-    (lctx.layout ctx m counts).transparent = lctx.transparentPart ctx counts :=
+    (lctx.layout ctx m counts).transparent = lctx.transparentPart ctx m counts :=
   rfl
 
 /-- The layout holds the spend count of each transparent input class: the transparent part of the
@@ -298,23 +301,27 @@ theorem layout_transparent_inputSize (lctx : LayoutContext) (ctx : RuleContext) 
     (lctx.layout ctx m counts).transparent.inputSize t = lctx.classSize t :=
   rfl
 
-/-- The transparent part of the layout has the transparent outputs of the payouts:
-`ctx.payouts.transparentOutputSizes`. -/
+/-- The transparent part of the layout has the transparent outputs of the payouts, followed by those
+of the change mode: `ctx.payouts.transparentOutputSizes ++ m.transparentOutputSizes`. -/
 theorem layout_transparent_outputSizes (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) :
-    (lctx.layout ctx m counts).transparent.outputSizes = ctx.payouts.transparentOutputSizes :=
+    (lctx.layout ctx m counts).transparent.outputSizes =
+      ctx.payouts.transparentOutputSizes ++ m.transparentOutputSizes :=
   rfl
 
 /-- The transparent part of the layout depends on the spend counts only through the input classes
-without a value pool. Let `counts' k = counts k` for every input class `k` with `k.pool? = none`.
-Then the layouts with `counts` in the change mode `m` and with `counts'` in the change mode `m'`
-have the same transparent part. -/
+without a value pool, and on the change mode only through its transparent outputs. Let
+`counts' k = counts k` for every input class `k` with `k.pool? = none`, and let `m` and `m'` have
+the same sizes of transparent change outputs. Then the layouts with `counts` in the change mode `m`
+and with `counts'` in the change mode `m'` have the same transparent part. -/
 theorem layout_transparent_eq {counts counts' : SpendCounts}
-    (h : ∀ k, k.pool? = none → counts' k = counts k) (lctx : LayoutContext) (ctx : RuleContext)
-    (m m' : ChangeMode) :
+    (h : ∀ k, k.pool? = none → counts' k = counts k) {m m' : ChangeMode}
+    (hout : m'.transparentOutputSizes = m.transparentOutputSizes) (lctx : LayoutContext)
+    (ctx : RuleContext) :
     (lctx.layout ctx m' counts').transparent = (lctx.layout ctx m counts).transparent := by
   rw [layout_transparent, layout_transparent]
   unfold transparentPart
+  rw [hout]
   congr 1
   funext t
   exact h (.transparent t) rfl
@@ -412,8 +419,7 @@ theorem totalInputBytes_layout_le {counts counts' : SpendCounts}
     (m m' : ChangeMode) :
     (lctx.layout ctx m counts).transparent.totalInputBytes ≤
       (lctx.layout ctx m' counts').transparent.totalInputBytes :=
-  TransparentLayout.totalInputBytes_le_of_numbersLe
-    (TransparentLayout.numbersLe_of_inputs_le (fun t => hcounts (.transparent t)) rfl rfl)
+  TransparentLayout.totalInputBytes_le_of_inputs_le (fun t => hcounts (.transparent t)) rfl
 
 /-- In a fixed change mode, the numbers of the layout do not fall when the spend counts
 grow. If `counts k ≤ counts' k` for every input class `k`, then the numbers of the layout
@@ -445,7 +451,8 @@ theorem layout_withoutSplit_numbersLe (lctx : LayoutContext) (ctx : RuleContext)
       (lctx.layout ctx m counts) :=
   TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
     (fun _ => Nat.le_refl _) (m.outputCountIn_withoutSplit_le ctx.payouts)
-    (TransparentLayout.numbersLe_of_inputs_le (fun _ => Nat.le_refl _) rfl rfl)
+    (TransparentLayout.numbersLe_of_inputs_le (fun _ => Nat.le_refl _) rfl
+      (congrArg (ctx.payouts.transparentOutputSizes ++ ·) m.transparentOutputSizes_withoutSplit))
 
 end LayoutContext
 

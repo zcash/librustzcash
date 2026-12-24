@@ -45,8 +45,9 @@ keep.
 
 The module holds these theorems:
 
-* the layout of every new candidate has the transparent part of the layout of the unswept proposal,
-  in every change mode (`SearchContext.layout_transparent_appendIn`);
+* the layout of a new candidate has the transparent part of the layout of the unswept proposal
+  exactly when the two change modes have the same sizes of transparent change outputs
+  (`SearchContext.layout_transparent_appendIn_iff`);
 * the wallet keeps the new candidate with the further notes `extra` exactly when it passes the
   test of the range, the choice returns a change mode with a balance, the conditions on the layout
   hold, and the two conditions on the fee hold (`SearchContext.sweepBalance?_eq_some_iff`);
@@ -124,19 +125,28 @@ def sweepBalance? (sc : SearchContext)
     | .error _ => none
   else none
 
-/-- The transparent part of the layout of a new candidate. For every change mode `m`, the layout of
-the candidate of `Note.appendIn notes x extra` in `m` has the transparent part of the layout of the
-candidate of `notes` in `mu`, both in the rule context of `a`: neither candidate has a transparent
-input. So the condition of a sweep plan on the transparent part (`SweepPlan.LayoutHolds`) holds for
-every outcome of the choice for a new candidate of a sweep. -/
-theorem layout_transparent_appendIn (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
-    (mu m : ChangeMode) (x : Pool) (extra : List Note) :
+/-- The transparent part of the layout of a new candidate. The layout of the candidate of
+`Note.appendIn notes x extra` in `m` has the transparent part of the layout of the candidate of
+`notes` in `mu`, both in the rule context of `a`, exactly when `m` and `mu` have the same sizes of
+transparent change outputs: neither candidate has a transparent input. So the condition of a sweep
+plan on the transparent part (`SweepPlan.LayoutHolds`) is a condition on the change mode that the
+choice returns. -/
+theorem layout_transparent_appendIn_iff (sc : SearchContext) (a : Attempt)
+    (notes : Pool → List Note) (mu m : ChangeMode) (x : Pool) (extra : List Note) :
     (sc.layout.layout (sc.attemptContext a) m
         (Candidate.ofNotes (Note.appendIn notes x extra)).counts).transparent =
-      (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts).transparent :=
-  LayoutContext.layout_transparent_eq
-    (fun _ hk => Candidate.NotesOnly.counts_eq (Candidate.notesOnly_ofNotes _)
-      (Candidate.notesOnly_ofNotes _) hk) sc.layout _ _ _
+      (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts).transparent ↔
+      m.transparentOutputSizes = mu.transparentOutputSizes := by
+  constructor
+  · intro h
+    have hout := congrArg TransparentLayout.outputSizes h
+    rw [LayoutContext.layout_transparent_outputSizes,
+      LayoutContext.layout_transparent_outputSizes] at hout
+    exact List.append_cancel_left hout
+  · intro hout
+    exact LayoutContext.layout_transparent_eq
+      (fun _ hk => Candidate.NotesOnly.counts_eq (Candidate.notesOnly_ofNotes _)
+        (Candidate.notesOnly_ofNotes _) hk) hout sc.layout _
 
 variable {sc : SearchContext}
   {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
