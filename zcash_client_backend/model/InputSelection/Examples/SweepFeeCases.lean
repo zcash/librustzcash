@@ -53,7 +53,7 @@ def dustToFeeSearch : SearchContext :=
 /-- The fixed context `dustToFeeSearch` has the guarantees, by `decide`. -/
 theorem dustToFeeSearch_guarantees : dustToFeeSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -175,7 +175,7 @@ def lowDustSearch : SearchContext :=
 /-- The fixed context `lowDustSearch` has the guarantees, by `decide`. -/
 theorem lowDustSearch_guarantees : lowDustSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -218,7 +218,7 @@ def allowSearch : SearchContext :=
 /-- The fixed context `allowSearch` has the guarantees, by `decide`. -/
 theorem allowSearch_guarantees : allowSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

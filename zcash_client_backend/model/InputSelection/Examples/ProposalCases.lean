@@ -168,7 +168,7 @@ def maxNoteSearch : SearchContext :=
 /-- The fixed context `maxNoteSearch` has the guarantees, by `decide`. -/
 theorem maxNoteSearch_guarantees : maxNoteSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -218,7 +218,7 @@ def limitTwoSearch : SearchContext :=
 /-- The fixed context `limitTwoSearch` has the guarantees, by `decide`. -/
 theorem limitTwoSearch_guarantees : limitTwoSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -277,7 +277,7 @@ def orderSearch : SearchContext :=
 /-- The fixed context `orderSearch` has the guarantees, by `decide`. -/
 theorem orderSearch_guarantees : orderSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -314,7 +314,7 @@ def closedOrchardSearch : SearchContext :=
 /-- The fixed context `closedOrchardSearch` has the guarantees, by `decide`. -/
 theorem closedOrchardSearch_guarantees : closedOrchardSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

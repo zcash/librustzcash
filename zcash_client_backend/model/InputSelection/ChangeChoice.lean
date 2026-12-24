@@ -7,14 +7,14 @@ import InputSelection.EvaluationRecord
 This module defines the choice of the change mode for a candidate of an attempt over a list of
 change modes (`SearchContext.chooseChangeMode`). The wallet goes through the list in order, and
 applies the limit test and then the balance test to each change mode, as in the evaluation of a
-candidate (`SearchContext.evaluateFrom`). The first change mode that passes both tests is the
-change mode of the choice, with the balance of its call. A change mode with two or more change
-outputs whose call ends with the error of the fee rule does not end the choice: the wallet skips it
-(`SearchContext.SkipsSplit`), and goes on to the next change mode. Every other call that ends the
-search ends the choice with its error. The wallet sets no record. The value of the choice is
-an outcome of an evaluation (`EvaluationOutcome`): a change mode with its balance, no change mode,
-or an error. The wallet goes past a change mode when the change mode fails a test without an error
-that ends the search, or when the wallet skips it (`SearchContext.GoesPast`).
+candidate (`SearchContext.evaluateFrom`). The first change mode that passes both tests is the change
+mode of the choice, with the balance of its call. A split whose call ends with the error of the fee
+rule does not end the choice: the wallet skips it (`SearchContext.SkipsSplit`), and goes on to the
+next change mode. Every other call that ends the search ends the choice with its error. The wallet
+sets no record. The value of the choice is an outcome of an evaluation (`EvaluationOutcome`): a
+change mode with its balance, no change mode, or an error. The wallet goes past a change mode when
+the change mode fails a test without an error that ends the search, or when the wallet skips it
+(`SearchContext.GoesPast`).
 
 The module holds these theorems:
 
@@ -25,10 +25,10 @@ The module holds these theorems:
   `SearchContext.not_goesPast_of_balanceCall_eq_ok`);
 * the value of the choice for each first change mode of the list
   (`SearchContext.chooseChangeMode_nil` and the lemmas after it);
-* the choice over a list is the outcome of the evaluation over the change modes of the list that
-  the wallet does not skip (`SearchContext.chooseChangeMode_eq_evaluateFrom`), so the choice over a
-  list in which every change mode has one change output is the evaluation over the list
-  (`SearchContext.chooseChangeMode_eq_evaluateFrom_of_isOneOutput`), and under the guarantees the
+* the choice over a list is the outcome of the evaluation over the change modes of the list that the
+  wallet does not skip (`SearchContext.chooseChangeMode_eq_evaluateFrom`), so the choice over a list
+  without a split is the evaluation over the list
+  (`SearchContext.chooseChangeMode_eq_evaluateFrom_of_not_isSplit`), and under the guarantees the
   choice over the list of an attempt is the evaluation of the candidate
   (`SearchContext.chooseChangeMode_changeModes`);
 * the outcome of the choice: a change mode with its balance, an error, or no change mode, each
@@ -38,8 +38,8 @@ The module holds these theorems:
 * a change mode of a choice is in the list, the candidate passes the limit test in it and is
   admissible in it, and for no change mode before it is the candidate both within the limits and
   admissible (`SearchContext.chooseChangeMode_passes_facts`); for a list with splits, a change mode
-  of a choice with two or more change outputs comes before the change mode with one change output
-  and the same change target (`SearchContext.chooseChangeMode_passes_split`).
+  of a choice that is a split comes before the change mode that is not a split and has the same
+  change target (`SearchContext.chooseChangeMode_passes_split`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -52,15 +52,15 @@ namespace SearchContext
 
 /-- The wallet skips a change mode in the choice. The argument `sc` is the fixed context, `a` is the
 attempt, `c` is the candidate, and `m` is the change mode. The proposition is that `m` passes the
-limit test, `m` does not have one change output, and the call of the balance function for `m` ends
-the search with `.feeUnavailable`. -/
+limit test, `m` is a split, and the call of the balance function for `m` ends the search with
+`.feeUnavailable`. -/
 def SkipsSplit (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode) : Prop :=
-  sc.PassesLimitTest a c m ∧ ¬ m.IsOneOutput ∧ sc.balanceCall a c m = .ends .feeUnavailable
+  sc.PassesLimitTest a c m ∧ m.IsSplit ∧ sc.balanceCall a c m = .ends .feeUnavailable
 
 /-- `SkipsSplit` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode) :
     Decidable (sc.SkipsSplit a c m) :=
-  inferInstanceAs (Decidable (sc.PassesLimitTest a c m ∧ ¬ m.IsOneOutput ∧
+  inferInstanceAs (Decidable (sc.PassesLimitTest a c m ∧ m.IsSplit ∧
     sc.balanceCall a c m = .ends .feeUnavailable))
 
 /-- The wallet goes past a change mode in the choice. The argument `sc` is the fixed context, `a` is
@@ -117,16 +117,16 @@ theorem not_skipsSplit_of_balanceCall_eq_fails {err : ModeError}
   rw [hf] at he
   nomatch he
 
-/-- A change mode with one change output is not skipped. -/
-theorem not_skipsSplit_of_isOneOutput (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (h : m.IsOneOutput) : ¬ sc.SkipsSplit a c m :=
-  fun ⟨_, hsplit, _⟩ => hsplit h
+/-- A change mode that is not a split is not skipped. -/
+theorem not_skipsSplit_of_not_isSplit (sc : SearchContext) (a : Attempt) (c : Candidate)
+    (h : ¬ m.IsSplit) : ¬ sc.SkipsSplit a c m :=
+  fun ⟨_, hsplit, _⟩ => h hsplit
 
-/-- A list in which every change mode has one change output is its own `withoutSkipped`. -/
+/-- A list without a split is its own `withoutSkipped`. -/
 theorem withoutSkipped_eq_self (sc : SearchContext) (a : Attempt) (c : Candidate)
-    {l : List ChangeMode} (h : ∀ m ∈ l, m.IsOneOutput) : sc.withoutSkipped a c l = l :=
+    {l : List ChangeMode} (h : ∀ m ∈ l, ¬ m.IsSplit) : sc.withoutSkipped a c l = l :=
   List.filter_eq_self.mpr fun m hm => by
-    rw [decide_eq_false (not_skipsSplit_of_isOneOutput sc a c (h m hm))]
+    rw [decide_eq_false (not_skipsSplit_of_not_isSplit sc a c (h m hm))]
     rfl
 
 /-- A change mode that the wallet goes past does not pass both tests: the candidate is not both
@@ -158,8 +158,8 @@ wallet goes through them. For the empty list, the result is `.noChangeMode`. For
 * if `m` does not pass the limit test, the result is the choice over `rest`;
 * if the call returns the balance `b`, the result is `.passes m b`;
 * if the call returns a failed test, the result is the choice over `rest`;
-* if the call ends the search with `e`, `m` does not have one change output, and `e` is
-  `.feeUnavailable`, the result is the choice over `rest`;
+* if the call ends the search with `e`, `m` is a split, and `e` is `.feeUnavailable`, the result is
+  the choice over `rest`;
 * if the call ends the search with `e` in every other case, the result is `.error e`. -/
 def chooseChangeMode (sc : SearchContext) (a : Attempt) (c : Candidate) :
     List ChangeMode → EvaluationOutcome
@@ -170,7 +170,7 @@ def chooseChangeMode (sc : SearchContext) (a : Attempt) (c : Candidate) :
       | .ok b => .passes m b
       | .fails _ => chooseChangeMode sc a c rest
       | .ends e =>
-        if ¬ m.IsOneOutput ∧ e = .feeUnavailable then chooseChangeMode sc a c rest else .error e
+        if m.IsSplit ∧ e = .feeUnavailable then chooseChangeMode sc a c rest else .error e
     else
       chooseChangeMode sc a c rest
 
@@ -246,10 +246,10 @@ theorem chooseChangeMode_eq_evaluateFrom (sc : SearchContext) (a : Attempt) (c :
         evaluateFrom_cons_of_not_passesLimitTest hlim]
       exact chooseChangeMode_eq_evaluateFrom sc a c rest record
 
-/-- The choice over a list in which every change mode has one change output is the outcome of the
-evaluation over the list, for every record before the evaluation. -/
-theorem chooseChangeMode_eq_evaluateFrom_of_isOneOutput (sc : SearchContext) (a : Attempt)
-    (c : Candidate) {l : List ChangeMode} (h : ∀ m ∈ l, m.IsOneOutput)
+/-- The choice over a list without a split is the outcome of the evaluation over the list, for every
+record before the evaluation. -/
+theorem chooseChangeMode_eq_evaluateFrom_of_not_isSplit (sc : SearchContext) (a : Attempt)
+    (c : Candidate) {l : List ChangeMode} (h : ∀ m ∈ l, ¬ m.IsSplit)
     (record : Option DustRecord) :
     sc.chooseChangeMode a c l = (sc.evaluateFrom a c l record).outcome := by
   rw [chooseChangeMode_eq_evaluateFrom sc a c l record, withoutSkipped_eq_self sc a c h]
@@ -261,7 +261,7 @@ mode. -/
 theorem chooseChangeMode_changeModes (hg : sc.Guarantees) (a : Attempt) (c : Candidate)
     (record : Option DustRecord) :
     sc.chooseChangeMode a c (sc.changeModes a.kind a.sources) = (sc.evaluate a c record).outcome :=
-  chooseChangeMode_eq_evaluateFrom_of_isOneOutput sc a c (hg.oneOutput a.kind a.sources) record
+  chooseChangeMode_eq_evaluateFrom_of_not_isSplit sc a c (hg.noListedSplit a.kind a.sources) record
 
 /-! ### The outcome of the choice -/
 
@@ -379,12 +379,12 @@ theorem chooseChangeMode_passes_facts {l : List ChangeMode} {b : TransactionBala
     (Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee a.kind) c m).mp ⟨b, hb⟩⟩
 
 /-- The order of preference. Let `modes` be a list with splits for `base`, and let the choice over
-`modes` return a change mode `m` with two or more change outputs. Then `modes` is
-`pre ++ m :: post`; for no change mode of `pre` is the candidate both within the limits and
-admissible; and the change mode of `base` with the change target of `m` is in `post`. -/
+`modes` return a split `m`. Then `modes` is `pre ++ m :: post`; for no change mode of `pre` is the
+candidate both within the limits and admissible; and the change mode of `base` with the change
+target of `m` is in `post`. -/
 theorem chooseChangeMode_passes_split {base modes : List ChangeMode} {b : TransactionBalance}
     (hmodes : ListWithSplits base modes) (h : sc.chooseChangeMode a c modes = .passes m b)
-    (hsplit : ¬ m.IsOneOutput) :
+    (hsplit : m.IsSplit) :
     ∃ pre post, modes = pre ++ m :: post ∧
       (∀ m' ∈ pre, ¬ (sc.PassesLimitTest a c m' ∧ Admissible (sc.attemptContext a) c m')) ∧
       ∃ m₀ ∈ post, m₀ ∈ base ∧ m₀.target = m.target := by

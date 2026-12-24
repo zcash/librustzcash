@@ -14,10 +14,9 @@ The module holds the laws of the mode fee:
 
 * the mode fee depends on a candidate only through its spend counts;
 * the mode fee does not fall when a spend count grows, in a fixed change mode;
-* the mode fee does not fall when the number of change outputs grows, for fixed spend
-  counts and a fixed value pool of the change, also from a change mode with one change output
-  to another change mode with the same change target
-  (`LayoutContext.modeFeeUnder_le_of_target_eq`);
+* the mode fee does not fall when the number of change outputs grows, for fixed spend counts and a
+  fixed value pool of the change, also from a change mode that is not a split to another change mode
+  with the same change target (`LayoutContext.modeFeeUnder_le_of_target_eq`);
 * one more spend costs at most the floor, in a value pool that is already a source.
 
 It also holds the mode fee with the grace actions and the padding, the mode fee with the
@@ -161,15 +160,15 @@ theorem modeFeeUnder_le_of_count_le {a b : ChangeOutputs} (hab : a.count ≤ b.c
   rule.fee_le_fee (TransactionLayout.totalLogicalActions_le
     (layout_numbersLe_of_count_le hab lctx ctx y counts) rule)
 
-/-- The mode fee with one change output is at most the mode fee of another change mode with the
-same change target. Let `m` have one change output, and let `m'` have the change target of `m`.
+/-- The mode fee of a change mode that is not a split is at most the mode fee of another change mode
+with the same change target. Let `m` not be a split, and let `m'` have the change target of `m`.
 Then the mode fee in `m` is at most the mode fee in `m'`, for the same spend counts. -/
-theorem modeFeeUnder_le_of_target_eq {m m' : ChangeMode} (hone : m.IsOneOutput)
+theorem modeFeeUnder_le_of_target_eq {m m' : ChangeMode} (hns : ¬ m.IsSplit)
     (htarget : m'.target = m.target) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (counts : SpendCounts) :
     lctx.modeFeeUnder rule ctx m counts ≤ lctx.modeFeeUnder rule ctx m' counts :=
   rule.fee_le_fee (TransactionLayout.totalLogicalActions_le
-    (layout_numbersLe_of_target_eq hone htarget lctx ctx counts) rule)
+    (layout_numbersLe_of_target_eq hns htarget lctx ctx counts) rule)
 
 /-- The checked mode fee for larger spend counts holds an amount only if the checked mode
 fee for smaller spend counts holds one. Let `counts k ≤ counts' k` for every input class

@@ -67,7 +67,7 @@ def dustSearch : SearchContext :=
 /-- The fixed context `dustSearch` has the guarantees, by `decide`. -/
 theorem dustSearch_guarantees : dustSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -133,7 +133,7 @@ def limitSearch : SearchContext :=
 /-- The fixed context `limitSearch` has the guarantees, by `decide`. -/
 theorem limitSearch_guarantees : limitSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -169,7 +169,7 @@ def closedSearch : SearchContext :=
 /-- The fixed context `closedSearch` has the guarantees, by `decide`. -/
 theorem closedSearch_guarantees : closedSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -198,7 +198,7 @@ def excludeSearch : SearchContext :=
 /-- The fixed context `excludeSearch` has the guarantees, by `decide`. -/
 theorem excludeSearch_guarantees : excludeSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -313,7 +313,7 @@ def zip317Search : SearchContext :=
 /-- The fixed context `zip317Search` has the guarantees, by `decide`. -/
 theorem zip317Search_guarantees : zip317Search.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -346,7 +346,7 @@ def boundarySearch : SearchContext :=
 /-- The fixed context `boundarySearch` has the guarantees, by `decide`. -/
 theorem boundarySearch_guarantees : boundarySearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

@@ -133,7 +133,7 @@ def orchardRequiredSearch : SearchContext :=
 /-- The fixed context `orchardRequiredSearch` has the guarantees, by `decide`. -/
 theorem orchardRequiredSearch_guarantees : orchardRequiredSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

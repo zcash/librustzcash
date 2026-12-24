@@ -18,10 +18,10 @@ The module holds these theorems:
   (`surplus_lt_of_addNote`). Without rule V0, the claim holds in the form with sums: the
   sum of the input totals minus the mode fee, as an integer, is greater
   (`sumClasses_add_modeFeeUnder_add_le_of_addNote`);
-* if rule V0 holds in a change mode with more change outputs in one value pool, then rule V0
-  holds in the change mode with one change output in that value pool (`ruleV0_of_target_eq`),
-  and the surplus in a change mode with the change target of a change mode with one change output
-  is at most the surplus with one change output (`RuleContext.surplus_le_of_target_eq`).
+* if rule V0 holds in a change mode with more change outputs in one value pool, then rule V0 holds
+  in the change mode that is not a split in that value pool (`ruleV0_of_target_eq`), and the surplus
+  in a change mode with the change target of a change mode that is not a split is at most the
+  surplus in that change mode (`RuleContext.surplus_le_of_target_eq`).
 -/
 
 namespace InputSelection
@@ -219,27 +219,26 @@ theorem ruleV0_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
   rw [hF] at hv0 ⊢
   omega
 
-/-- Rule V0 with fewer change outputs to the same value pool. Let `ctx` have the mode fee
-under `rule`, let the change mode `m` have one change output, and let the change mode `m'`
-have the change target of `m`. If rule V0 holds for `c` in `m'`, then rule V0 holds for `c`
-in `m`. -/
+/-- Rule V0 with fewer change outputs to the same value pool. Let `ctx` have the mode fee under
+`rule`, let the change mode `m` not be a split, and let the change mode `m'` have the change target
+of `m`. If rule V0 holds for `c` in `m'`, then rule V0 holds for `c` in `m`. -/
 theorem ruleV0_of_target_eq {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {c : Candidate} {m m' : ChangeMode} (hfee : ctx.HasModeFee lctx rule)
-    (hone : m.IsOneOutput) (htarget : m'.target = m.target) (hv0 : RuleV0 ctx c m') :
+    (hns : ¬ m.IsSplit) (htarget : m'.target = m.target) (hv0 : RuleV0 ctx c m') :
     RuleV0 ctx c m := by
-  have hle := LayoutContext.modeFeeUnder_le_of_target_eq hone htarget lctx rule ctx c.counts
+  have hle := LayoutContext.modeFeeUnder_le_of_target_eq hns htarget lctx rule ctx c.counts
   have hF : ctx.modeFee = lctx.modeFeeUnder rule ctx := hfee
   unfold RuleV0 at hv0 ⊢
   rw [hF] at hv0 ⊢
   omega
 
 /-- The surplus with more change outputs to the same value pool. Let `ctx` have the mode fee under
-`rule`, let the change mode `m` have one change output, and let the change mode `m'` have the change
-target of `m`. Then the surplus of `c` in `m'` is at most the surplus of `c` in `m`. -/
+`rule`, let the change mode `m` not be a split, and let the change mode `m'` have the change target
+of `m`. Then the surplus of `c` in `m'` is at most the surplus of `c` in `m`. -/
 theorem RuleContext.surplus_le_of_target_eq {ctx : RuleContext} {lctx : LayoutContext}
-    {rule : FeeRule} {m m' : ChangeMode} (hfee : ctx.HasModeFee lctx rule) (hone : m.IsOneOutput)
+    {rule : FeeRule} {m m' : ChangeMode} (hfee : ctx.HasModeFee lctx rule) (hns : ¬ m.IsSplit)
     (htarget : m'.target = m.target) (c : Candidate) : ctx.surplus c m' ≤ ctx.surplus c m := by
-  have hle := LayoutContext.modeFeeUnder_le_of_target_eq hone htarget lctx rule ctx c.counts
+  have hle := LayoutContext.modeFeeUnder_le_of_target_eq hns htarget lctx rule ctx c.counts
   unfold RuleContext.surplus
   rw [hfee.modeFee_eq, hfee.modeFee_eq]
   omega

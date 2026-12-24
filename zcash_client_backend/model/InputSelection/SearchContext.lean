@@ -251,8 +251,7 @@ theorem params_withDustAction (sc : SearchContext) (action : DustAction) :
 
 * the rule context of each kind of attempt has the guarantees of a context of the rules
   (`RuleContext.Guarantees`);
-* every change mode that the change strategy lists when it is asked for one change output has
-  one change output;
+* no change mode that the change strategy lists when it is asked for one change output is a split;
 * for a request whose payments are all in the value pool `x`, when the account can receive
   change in `x`, every change mode that the change strategy lists for the attempt in `x` has its
   change in `x`;
@@ -266,9 +265,9 @@ a transparent change output. The model has no transparent change output. -/
 structure Guarantees (sc : SearchContext) : Prop where
   /-- The rule context of each kind of attempt has the guarantees of a context of the rules. -/
   rules : ∀ k, (sc.ruleContext k).Guarantees
-  /-- Every change mode that the change strategy lists when it is asked for one change output
-  has one change output. -/
-  oneOutput : ∀ k U, ∀ m ∈ sc.changeModes k U, m.IsOneOutput
+  /-- No change mode that the change strategy lists when it is asked for one change output is a
+  split. -/
+  noListedSplit : ∀ k U, ∀ m ∈ sc.changeModes k U, ¬ m.IsSplit
   /-- For a request whose payments are all in the value pool `x`, and an account that can
   receive change in `x`, every change mode that the change strategy lists for the attempt in `x`
   has its change in `x`. -/
@@ -288,7 +287,7 @@ theorem Guarantees.withDustAction {sc : SearchContext} (h : sc.Guarantees)
   rules := fun k => by
     rw [ruleContext_withDustAction]
     exact (h.rules k).withDustAction action
-  oneOutput := h.oneOutput
+  noListedSplit := h.noListedSplit
   paymentPoolChange := h.paymentPoolChange
   paymentPoolFallback := h.paymentPoolFallback
 

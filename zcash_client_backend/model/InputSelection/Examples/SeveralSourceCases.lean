@@ -207,11 +207,11 @@ the change in Orchard, by `decide`. -/
 example : (twoModeSearch [saplingOne, orchardOne]).Guarantees ∧
     (twoModeSearch [orchardOne, saplingOne]).Guarantees :=
   ⟨{ rules := fun k => by cases k <;> decide
-     oneOutput := fun k => by cases k <;> decide
+     noListedSplit := fun k => by cases k <;> decide
      paymentPoolChange := by decide
      paymentPoolFallback := by decide },
    { rules := fun k => by cases k <;> decide
-     oneOutput := fun k => by cases k <;> decide
+     noListedSplit := fun k => by cases k <;> decide
      paymentPoolChange := by decide
      paymentPoolFallback := by decide }⟩
 
@@ -363,7 +363,7 @@ def halfSearch : SearchContext :=
 /-- The fixed context `halfSearch` has the guarantees, by `decide`. -/
 theorem halfSearch_guarantees : halfSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -440,7 +440,7 @@ def nonLowerBoundSearch : SearchContext :=
 /-- The fixed context `nonLowerBoundSearch` has the guarantees, by `decide`. -/
 theorem nonLowerBoundSearch_guarantees : nonLowerBoundSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -457,7 +457,7 @@ count, and the all-notes candidate fails rule V2: its change 120,000 exceeds 30,
 no result. -/
 example :
     orchardOne ∈ nonLowerBoundSearch.changeModes saplingOrchard.kind saplingOrchard.sources ∧
-      orchardOne.IsOneOutput ∧
+      ¬ orchardOne.IsSplit ∧
       ¬ nonLowerBoundSearch.LowerBoundModeFor saplingOrchard orchardOne ∧
       nonLowerBoundSearch.lowerBoundModes saplingOrchard = [] ∧
       Sufficient (nonLowerBoundSearch.attemptContext saplingOrchard)

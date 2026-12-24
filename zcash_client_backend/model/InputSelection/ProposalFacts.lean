@@ -108,14 +108,14 @@ theorem ProposalSound.leastValues {modes : List ChangeMode} {notes : Pool → Li
 /-- The condition for listing a split. Let `sc.ProposalSound v a modes notes m b` hold, let every
 change mode `.shielded x outputs` of `modes` satisfy the condition for listing its change outputs
 under the dust output policy of `sc` (`ChangeOutputs.Listable`), let the dust action not be
-`allowDustChange`, and let `m` not have one change output. Then each change value of `b` is at least
-the policy dust threshold. -/
+`allowDustChange`, and let `m` be a split. Then each change value of `b` is at least the policy dust
+threshold. -/
 theorem ProposalSound.dustThreshold_le_of_listable {modes : List ChangeMode}
     {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
     (hs : sc.ProposalSound v a modes notes m b)
     (hlist : ∀ x outputs, ChangeMode.shielded x outputs ∈ modes →
       ChangeOutputs.Listable sc.settings.dustPolicy outputs)
-    (haction : sc.settings.dustPolicy.action ≠ .allowDustChange) (hsplit : ¬ m.IsOneOutput) :
+    (haction : sc.settings.dustPolicy.action ≠ .allowDustChange) (hsplit : m.IsSplit) :
     ∀ val ∈ b.changeValues.map Zatoshis.val, sc.settings.dustPolicy.dustThreshold ≤ val := by
   have hv1 := hs.ruleV1
   have hmem := hs.listed
@@ -146,7 +146,7 @@ structure FeeFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m : Chang
   dust action `addDustToFee`. -/
   modeFee_lt_iff : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts <
       b.feePaid.val ↔
-    (m.IsOneOutput ∧ sc.settings.dustPolicy.action = .addDustToFee ∧
+    (m.IsOneShieldedOutput ∧ sc.settings.dustPolicy.action = .addDustToFee ∧
       0 < (sc.attemptContext a).surplus c m ∧
       (sc.attemptContext a).surplus c m < sc.settings.dustPolicy.dustThreshold ∧
       (sc.attemptContext a).surplus c m ≤ sc.settings.maxSurplusToFee)

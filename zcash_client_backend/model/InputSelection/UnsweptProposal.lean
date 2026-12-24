@@ -7,24 +7,23 @@ import InputSelection.ReportDust
 This module defines the change mode and the balance of the unswept proposal of a result of the
 function for a request (`SearchContext.unsweptProposal`). The unswept proposal is the proposal of
 the wallet before the wallet adds further notes to it. After the search has a result, the wallet
-asks storage for the data from which the change strategy lists change modes with two or more change
-outputs. When storage gives the answer, the change strategy lists its change modes for the attempt
-of the result with two or more change outputs: a list with splits (`ListWithSplits`). The wallet
-then chooses the change mode for the candidate of the result over that list
-(`SearchContext.chooseChangeMode`). When storage gives no answer, the wallet keeps the change mode
-and the balance of the result. The unswept proposal is the attempt and the notes of the result with
-the change mode and the balance that the wallet keeps or chooses.
+asks storage for the data from which the change strategy lists splits. When storage gives the
+answer, the change strategy lists its change modes for the attempt of the result with two or more
+change outputs: a list with splits (`ListWithSplits`). The wallet then chooses the change mode for
+the candidate of the result over that list (`SearchContext.chooseChangeMode`). When storage gives no
+answer, the wallet keeps the change mode and the balance of the result. The unswept proposal is the
+attempt and the notes of the result with the change mode and the balance that the wallet keeps or
+chooses.
 
 The module holds these theorems:
 
-* the choice for the candidate of a passing evaluation always returns a change mode, over every
-  list with splits for the list of the attempt: the change mode of the evaluation with its balance,
-  or a change mode with two or more change outputs before it
-  (`SearchContext.chooseChangeMode_of_evaluate_passes`); so the unswept proposal of a result always
-  has a change mode (`SearchContext.runRequest_chooseChangeMode`,
+* the choice for the candidate of a passing evaluation always returns a change mode, over every list
+  with splits for the list of the attempt: the change mode of the evaluation with its balance, or a
+  split before it (`SearchContext.chooseChangeMode_of_evaluate_passes`); so the unswept proposal of
+  a result always has a change mode (`SearchContext.runRequest_chooseChangeMode`,
   `SearchContext.runRequest_unsweptProposal_passes`);
-* when the wallet goes past every change mode with two or more change outputs, the choice returns
-  the change mode and the balance of the evaluation, and no other change mode with one change output
+* when the wallet goes past every split, the choice returns the change mode and the balance of the
+  evaluation, and no other change mode that is not a split
   (`SearchContext.chooseChangeMode_eq_of_goesPast_splits`);
 * without an answer from storage, and over the list of the attempt itself under the guarantees, the
   unswept proposal has the change mode and the balance of the result
@@ -50,15 +49,14 @@ Hypotheses: the evaluation of the candidate `c` in the attempt `a` returns the c
 the balance `b`; and `modes` is a list with splits for the list of the change strategy for `a`.
 
 Conclusion: the choice over `modes` returns a change mode `m'` with a balance `b'`. Either `m'` is
-`m` and `b'` is `b`, or `m'` does not have one change output and `modes` is
-`pre ++ m' :: post` with `m` in `post`. -/
+`m` and `b'` is `b`, or `m'` is a split and `modes` is `pre ++ m' :: post` with `m` in `post`. -/
 theorem chooseChangeMode_of_evaluate_passes {record : Option DustRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
     (hev : (sc.evaluate a c record).outcome = .passes m b)
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes) :
     ∃ m' b', sc.chooseChangeMode a c modes = .passes m' b' ∧
       ((m' = m ∧ b' = b) ∨
-        (¬ m'.IsOneOutput ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) := by
+        (m'.IsSplit ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) := by
   obtain ⟨lpre, lpost, hl, hlpre, hlim, hb, _, _⟩ := evaluate_passes hev
   have hsum : sumClasses c.totals ≤ MAX_MONEY := (evaluate_passes_admissible hev).inRange
   have hfilter := hmodes.baseModes
@@ -66,7 +64,7 @@ theorem chooseChangeMode_of_evaluate_passes {record : Option DustRecord} {m : Ch
   obtain ⟨l₁, l₂, hl12, hf1, hf2⟩ := List.filter_eq_append_iff.mp hfilter
   obtain ⟨k₁, k₂, hk, hk1, _, _⟩ := List.filter_eq_cons_iff.mp hf2
   have hPQ : modes = (l₁ ++ k₁) ++ m :: k₂ := by rw [hl12, hk, List.append_assoc]
-  have hone : ∀ x ∈ l₁ ++ k₁, x.IsOneOutput → sc.FailsTests a c x := by
+  have hns : ∀ x ∈ l₁ ++ k₁, ¬ x.IsSplit → sc.FailsTests a c x := by
     intro x hx hxone
     rcases List.mem_append.mp hx with h1 | h2
     · refine hlpre x ?_
@@ -89,7 +87,8 @@ theorem chooseChangeMode_of_evaluate_passes {record : Option DustRecord} {m : Ch
     have hxmem : x ∈ l₁ ++ k₁ := by
       rw [hP12]
       exact List.mem_append_right P1 List.mem_cons_self
-    have hsplit : ¬ x.IsOneOutput := fun hxone => hnot (Or.inl (hone x hxmem hxone))
+    have hsplit : x.IsSplit :=
+      Decidable.byContradiction fun hxone => hnot (Or.inl (hns x hxmem hxone))
     have hpre : ∀ y ∈ P1, sc.GoesPast a c y := fun y hy => by
       have hy' := hP1 y hy
       rw [Bool.not_not] at hy'
@@ -106,13 +105,13 @@ theorem chooseChangeMode_of_evaluate_passes {record : Option DustRecord} {m : Ch
 
 /-- The order of preference when every split is gone past. Let the evaluation of the candidate `c`
 in the attempt `a` return the change mode `m` and the balance `b`, let `modes` be a list with splits
-for the list of the change strategy for `a`, and let the wallet go past every change mode of `modes`
-with two or more change outputs. Then the choice over `modes` returns `m` and `b`. -/
+for the list of the change strategy for `a`, and let the wallet go past every split of `modes`. Then
+the choice over `modes` returns `m` and `b`. -/
 theorem chooseChangeMode_eq_of_goesPast_splits {record : Option DustRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
     (hev : (sc.evaluate a c record).outcome = .passes m b)
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes)
-    (hsplits : ∀ m' ∈ modes, ¬ m'.IsOneOutput → sc.GoesPast a c m') :
+    (hsplits : ∀ m' ∈ modes, m'.IsSplit → sc.GoesPast a c m') :
     sc.chooseChangeMode a c modes = .passes m b := by
   obtain ⟨m', b', hch, hcases⟩ := chooseChangeMode_of_evaluate_passes hev hmodes
   rcases hcases with ⟨hm, hb⟩ | ⟨hsplit, _⟩
@@ -168,15 +167,15 @@ Hypotheses: the function for a request returns the value `r` of a search; the ou
 `a`.
 
 Conclusion: the choice over `modes` for the candidate `Candidate.ofNotes notes` returns a change
-mode `m'` with a balance `b'`. Either `m'` is `m` and `b'` is `b`, or `m'` does not have one change
-output and `modes` is `pre ++ m' :: post` with `m` in `post`. -/
+mode `m'` with a balance `b'`. Either `m'` is `m` and `b'` is `b`, or `m'` is a split and `modes` is
+`pre ++ m' :: post` with `m` in `post`. -/
 theorem runRequest_chooseChangeMode {r : SearchRun} {notes : Pool → List Note} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode} (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes) :
     ∃ m' b', sc.chooseChangeMode a (Candidate.ofNotes notes) modes = .passes m' b' ∧
       ((m' = m ∧ b' = b) ∨
-        (¬ m'.IsOneOutput ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) :=
+        (m'.IsSplit ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) :=
   chooseChangeMode_of_evaluate_passes (runRequest_result_candidateOutcome h hr) hmodes
 
 /-- The unswept proposal of a result has a change mode.
@@ -185,14 +184,14 @@ Hypotheses: the function for a request returns the value `r` of a search; the ou
 `.result a notes m b`; and `modes?` is `none`, or a list with splits for the list of the change
 strategy for `a`.
 
-Conclusion: the unswept proposal is `.passes m' b'`. Either `m'` is `m` and `b'` is `b`, or `m'`
-does not have one change output, and `modes?` is a list `pre ++ m' :: post` with `m` in `post`. -/
+Conclusion: the unswept proposal is `.passes m' b'`. Either `m'` is `m` and `b'` is `b`, or `m'` is
+a split, and `modes?` is a list `pre ++ m' :: post` with `m` in `post`. -/
 theorem runRequest_unsweptProposal_passes {r : SearchRun} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} {modes? : Option (List ChangeMode)}
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b)
     (hmodes : ∀ modes ∈ modes?, ListWithSplits (sc.changeModes a.kind a.sources) modes) :
     ∃ m' b', sc.unsweptProposal a notes m b modes? = .passes m' b' ∧
-      ((m' = m ∧ b' = b) ∨ (¬ m'.IsOneOutput ∧
+      ((m' = m ∧ b' = b) ∨ (m'.IsSplit ∧
         ∃ modes pre post, modes? = some modes ∧ modes = pre ++ m' :: post ∧ m ∈ post)) := by
   cases modes? with
   | none => exact ⟨m, b, rfl, Or.inl ⟨rfl, rfl⟩⟩

@@ -44,7 +44,7 @@ def dustIronwoodSearch : SearchContext :=
 /-- The fixed context `dustIronwoodSearch` has the guarantees, by `decide`. -/
 theorem dustIronwoodSearch_guarantees : dustIronwoodSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -94,7 +94,7 @@ def twoModeDustSearch : SearchContext :=
 /-- The fixed context `twoModeDustSearch` has the guarantees, by `decide`. -/
 theorem twoModeDustSearch_guarantees : twoModeDustSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -210,11 +210,11 @@ def tightClosedSearch : SearchContext :=
 /-- The fixed contexts `tightSearch` and `tightClosedSearch` have the guarantees, by `decide`. -/
 theorem tightSearch_guarantees : tightSearch.Guarantees ∧ tightClosedSearch.Guarantees :=
   ⟨{ rules := fun k => by cases k <;> decide
-     oneOutput := fun k => by cases k <;> decide
+     noListedSplit := fun k => by cases k <;> decide
      paymentPoolChange := by decide
      paymentPoolFallback := by decide },
    { rules := fun k => by cases k <;> decide
-     oneOutput := fun k => by cases k <;> decide
+     noListedSplit := fun k => by cases k <;> decide
      paymentPoolChange := by decide
      paymentPoolFallback := by decide }⟩
 

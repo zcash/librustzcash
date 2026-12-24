@@ -57,7 +57,7 @@ def ironwoodLimitSearch : SearchContext :=
 /-- The fixed context `ironwoodLimitSearch` has the guarantees, by `decide`. -/
 theorem ironwoodLimitSearch_guarantees : ironwoodLimitSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -101,7 +101,7 @@ def closedPaymentSearch : SearchContext :=
 /-- The fixed context `closedPaymentSearch` has the guarantees, by `decide`. -/
 theorem closedPaymentSearch_guarantees : closedPaymentSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -159,7 +159,7 @@ def closedChangeSearch : SearchContext :=
 /-- The fixed context `closedChangeSearch` has the guarantees, by `decide`. -/
 theorem closedChangeSearch_guarantees : closedChangeSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -199,7 +199,7 @@ def fundsSearch : SearchContext :=
 /-- The fixed context `fundsSearch` has the guarantees, by `decide`. -/
 theorem fundsSearch_guarantees : fundsSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -244,7 +244,7 @@ def firstSpendSearch : SearchContext :=
 /-- The fixed context `firstSpendSearch` has the guarantees, by `decide`. -/
 theorem firstSpendSearch_guarantees : firstSpendSearch.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

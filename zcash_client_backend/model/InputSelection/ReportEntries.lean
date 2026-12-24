@@ -7,8 +7,8 @@ import InputSelection.RequestComplete
 This module holds the facts of the entries that the wallet keeps when the all-notes calls return no
 error (`SearchContext.allNotesCalls`).
 
-* The entries and the pairs: every entry holds an attempt of the list and a change mode with one
-  change output that the change strategy lists for that attempt
+* The entries and the pairs: every entry holds an attempt of the list and a change mode that is not
+  a split that the change strategy lists for that attempt
   (`SearchContext.entry_pair_of_mem_allNotesCalls`), and every pair has an entry
   (`SearchContext.exists_entry_of_mem_allNotesPairs`). The order of the entries is the order of the
   pairs (`SearchContext.allNotesCalls_eq_ok_iff` of the module `ReportCalls`). The result of an
@@ -44,13 +44,13 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 /-! ## The entries and the pairs -/
 
 /-- The pair of an entry. If the all-notes calls return the entries `entries`, then every entry `e`
-of `entries` holds an attempt of the list, and a change mode with one change output that the change
+of `entries` holds an attempt of the list, and a change mode that is not a split that the change
 strategy lists for the kind and the source value pools of that attempt. -/
 theorem entry_pair_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) :
     e.attempt ∈ sc.attempts lists ∧
       e.changeMode ∈ sc.changeModes e.attempt.kind e.attempt.sources ∧
-      e.changeMode.IsOneOutput := by
+      ¬ e.changeMode.IsSplit := by
   obtain ⟨hpairs, _⟩ := (sc.allNotesCalls_eq_ok_iff lists entries).mp h
   have hp : e.pair ∈ sc.allNotesPairs lists := by
     rw [← hpairs]

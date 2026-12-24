@@ -4,8 +4,9 @@ import InputSelection.ChangeOutputs
 # Change modes
 
 This module defines change targets (`ChangeTarget`) and change modes (`ChangeMode`), with the change
-target (`ChangeMode.target`), the change destination (`ChangeMode.destination`) and the condition of
-one change output (`ChangeMode.IsOneOutput`) of a change mode. Rule V1 for a change mode is in the
+target (`ChangeMode.target`), the change destination (`ChangeMode.destination`) and two
+predicates: a split change mode (`ChangeMode.IsSplit`) and a change mode with one shielded change
+output (`ChangeMode.IsOneShieldedOutput`). Rule V1 for a change mode is in the
 module `ModeRuleV1`.
 -/
 
@@ -87,28 +88,40 @@ theorem changePool_destination_shielded (x : Pool) (outputs : ChangeOutputs) :
     changePool (shielded x outputs).destination = some x :=
   rfl
 
-/-- A change mode with one change output. The argument `m` is the change mode. For the
+/-- A split change mode: a change mode with two or more change outputs. The argument `m` is the
+change mode. For the change outputs `outputs` in a value pool, the proposition is
+`outputs ≠ .one`. -/
+def IsSplit (m : ChangeMode) : Prop :=
+  match m with
+  | shielded _ outputs => outputs ≠ .one
+
+/-- `IsSplit` is decidable. The instance is defined by cases on the change mode, so
+`decide` can evaluate it. -/
+instance instDecidableIsSplit : (m : ChangeMode) → Decidable m.IsSplit
+  | shielded _ outputs => inferInstanceAs (Decidable (outputs ≠ .one))
+
+/-- A change mode with one shielded change output. The argument `m` is the change mode. For the
 change outputs `outputs` in a value pool, the proposition is `outputs = .one`. -/
-def IsOneOutput (m : ChangeMode) : Prop :=
+def IsOneShieldedOutput (m : ChangeMode) : Prop :=
   match m with
   | shielded _ outputs => outputs = .one
 
-/-- `IsOneOutput` is decidable. The instance is defined by cases on the change mode, so
+/-- `IsOneShieldedOutput` is decidable. The instance is defined by cases on the change mode, so
 `decide` can evaluate it. -/
-instance instDecidableIsOneOutput : (m : ChangeMode) → Decidable m.IsOneOutput
+instance instDecidableIsOneShieldedOutput : (m : ChangeMode) → Decidable m.IsOneShieldedOutput
   | shielded _ outputs => inferInstanceAs (Decidable (outputs = .one))
 
-/-- Two change modes with the same change target and one change output each are equal: if
-`m'.target = m.target`, `m.IsOneOutput` and `m'.IsOneOutput`, then `m' = m`. -/
-theorem eq_of_target_eq_of_isOneOutput {m m' : ChangeMode} (htarget : m'.target = m.target)
-    (hm : m.IsOneOutput) (hm' : m'.IsOneOutput) : m' = m := by
+/-- Two change modes with the same change target that are not splits are equal: if
+`m'.target = m.target`, `¬ m.IsSplit` and `¬ m'.IsSplit`, then `m' = m`. -/
+theorem eq_of_target_eq_of_not_isSplit {m m' : ChangeMode} (htarget : m'.target = m.target)
+    (hm : ¬ m.IsSplit) (hm' : ¬ m'.IsSplit) : m' = m := by
   cases m with
   | shielded x outputs =>
     cases m' with
     | shielded y outputs' =>
       have hxy : y = x := ChangeTarget.shielded.inj htarget
-      have ho : outputs = .one := hm
-      have ho' : outputs' = .one := hm'
+      have ho : outputs = .one := Decidable.of_not_not hm
+      have ho' : outputs' = .one := Decidable.of_not_not hm'
       rw [hxy, ho, ho']
 
 end ChangeMode

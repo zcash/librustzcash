@@ -36,14 +36,14 @@ both; in the last case the size bound comes first.
 
 ## The numbers with a limit do not fall when the counts grow
 
-In a fixed change mode, each number with a limit does not fall when a spend count grows.
-For fixed spend counts and a fixed value pool of the change, each number with a limit
-does not fall when the number of change outputs grows. For the size estimate, both facts
-hold under `LayoutContext.EstimateMonotone`. The transparent input bytes do not depend on the change
-mode, and do not fall when a spend count grows. So, in a fixed change mode, if spend counts break a
-limit, then all spend counts at least as large in each input class break that limit too. If the
-layout in a change mode is within the limits, then the layout in the change mode with one change
-output and the same change target is within the limits (`Limits.withinLimits_of_target_eq`).
+In a fixed change mode, each number with a limit does not fall when a spend count grows. For fixed
+spend counts and a fixed value pool of the change, each number with a limit does not fall when the
+number of change outputs grows. For the size estimate, both facts hold under
+`LayoutContext.EstimateMonotone`. The transparent input bytes do not depend on the change mode, and
+do not fall when a spend count grows. So, in a fixed change mode, if spend counts break a limit,
+then all spend counts at least as large in each input class break that limit too. If the layout in a
+change mode is within the limits, then the layout in the change mode that is not a split and has the
+same change target is within the limits (`Limits.withinLimits_of_target_eq`).
 
 ## Spend counts without a transparent input
 
@@ -348,16 +348,16 @@ theorem not_withinLimits_of_counts_le {limits : Limits} {lctx : LayoutContext}
     (LayoutContext.layout_numbersLe_of_counts_le hcounts lctx ctx m)
     (LayoutContext.sizeEstimate_layout_le_of_counts_le hmono hcounts ctx m) (h k)
 
-/-- Let the size estimate satisfy `EstimateMonotone`, let `m` have one change output, and let `m'`
-have the change target of `m`. If the layout in `m'` with the spend counts `counts` is within the
-limits, then the layout in `m` with `counts` is within the limits. -/
+/-- Let the size estimate satisfy `EstimateMonotone`, let `m` not be a split, and let `m'` have the
+change target of `m`. If the layout in `m'` with the spend counts `counts` is within the limits,
+then the layout in `m` with `counts` is within the limits. -/
 theorem withinLimits_of_target_eq {limits : Limits} {lctx : LayoutContext} {ctx : RuleContext}
     {m m' : ChangeMode} {counts : SpendCounts} (hmono : lctx.EstimateMonotone)
-    (hone : m.IsOneOutput) (htarget : m'.target = m.target)
+    (hns : ¬ m.IsSplit) (htarget : m'.target = m.target)
     (h : limits.WithinLimits lctx (lctx.layout ctx m' counts)) :
     limits.WithinLimits lctx (lctx.layout ctx m counts) :=
-  fun k => respects_of_numbersLe (LayoutContext.layout_numbersLe_of_target_eq hone htarget lctx ctx
-    counts) (hmono _ _ (LayoutContext.layout_numbersLe_of_target_eq hone htarget lctx ctx counts))
+  fun k => respects_of_numbersLe (LayoutContext.layout_numbersLe_of_target_eq hns htarget lctx ctx
+    counts) (hmono _ _ (LayoutContext.layout_numbersLe_of_target_eq hns htarget lctx ctx counts))
     (h k)
 
 end Limits

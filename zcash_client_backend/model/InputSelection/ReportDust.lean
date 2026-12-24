@@ -8,15 +8,15 @@ reports the reason from the record of the search, and makes no all-notes call.
 
 * A request with the dust action "allow dust change": let a selection of eligible notes of an
   attempt of the list, with a note in each source value pool, pass the limit test in a change mode
-  with one change output, and let it be sufficient there with that dust action. Then the function
-  for a request for the fixed context `sc.withDustAction .allowDustChange` returns a result or an
-  error that ends the search, when the change mode is a lower-bound mode for an attempt with two or
-  more source value pools (`SearchContext.runRequest_allowDustChange`).
-* The record: the record of the search holds an attempt of the list, the candidate of a selection
-  of its eligible notes with a note in each source value pool, which the wallet evaluated in that
-  attempt, and a listed change mode with one change output in which the candidate passes the limit
-  test and rules V3, V0 and V2, and rule V1 does not admit the surplus
-  (`SearchContext.DustRecordFacts`, `SearchContext.record_facts_of_runRequest`).
+  that is not a split, and let it be sufficient there with that dust action. Then the function for a
+  request for the fixed context `sc.withDustAction .allowDustChange` returns a result or an error
+  that ends the search, when the change mode is a lower-bound mode for an attempt with two or more
+  source value pools (`SearchContext.runRequest_allowDustChange`).
+* The record: the record of the search holds an attempt of the list, the candidate of a selection of
+  its eligible notes with a note in each source value pool, which the wallet evaluated in that
+  attempt, and a listed change mode that is not a split in which the candidate passes the limit test
+  and rules V3, V0 and V2, and rule V1 does not admit the surplus (`SearchContext.DustRecordFacts`,
+  `SearchContext.record_facts_of_runRequest`).
 * The report: when the function for a request with its report returns "change would be dust", the
   values of the report are the surplus of the record and the change threshold of its change mode,
   and, for a candidate of the record that is sufficient in the change mode of the record with the
@@ -40,9 +40,9 @@ Hypotheses: the fixed context `sc` has the guarantees; every value pool whose bu
 the caller requires is usable; the lists agree with the view and pass the test of the range; the
 size estimate satisfies `LayoutContext.ValidEstimate`; `a` is an attempt of the list; the selection
 `s` of the eligible notes of `a` holds a note in each source value pool of `a`; the change mode `m`
-has one change output; in the rule context of `a`, the candidate of `s` passes the limit test in
-`m`; in that rule context with the dust action `.allowDustChange`, the candidate is sufficient in
-`m`; and `m` is a lower-bound mode for `a` when `a` has two or more source value pools.
+is not a split; in the rule context of `a`, the candidate of `s` passes the limit test in `m`; in
+that rule context with the dust action `.allowDustChange`, the candidate is sufficient in `m`; and
+`m` is a lower-bound mode for `a` when `a` has two or more source value pools.
 
 Conclusion: the function for a request for the fixed context `sc.withDustAction .allowDustChange`
 returns the value `r` of a search, and the outcome of `r` is not `.noResult`. If no call of the
@@ -53,7 +53,7 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hreq : sc.RequiredBundl
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : a ∈ sc.attempts lists)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) {m : ChangeMode} (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) {m : ChangeMode} (hns : ¬ m.IsSplit)
     (hlim : sc.PassesLimitTest a s.candidate m)
     (hsuff : Sufficient ((sc.attemptContext a).withDustAction .allowDustChange) s.candidate m)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m) :
@@ -85,8 +85,8 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hreq : sc.RequiredBundl
       Sufficient ((sc.withDustAction .allowDustChange).attemptContext a) s.candidate m := by
     rw [attemptContext_eq, ruleContext_withDustAction]
     exact hsuff
-  exact ⟨runRequest_ne_noResult hg' hreq' hagree' hpass' hvalid ha' hnote hone hlb hsuff hwithin,
-    runRequest_result_of_searched hg' hreq' hagree' hpass' hvalid ha' hnote hone hlb hsuff
+  exact ⟨runRequest_ne_noResult hg' hreq' hagree' hpass' hvalid ha' hnote hns hlb hsuff hwithin,
+    runRequest_result_of_searched hg' hreq' hagree' hpass' hvalid ha' hnote hns hlb hsuff
       hwithin⟩
 
 /-! ## The record -/
@@ -101,8 +101,8 @@ structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   attemptMem : rec.attempt ∈ sc.attempts lists
   /-- The change strategy lists `m` for `a`. -/
   listed : rec.record.changeMode ∈ sc.changeModes rec.attempt.kind rec.attempt.sources
-  /-- The change mode `m` has one change output. -/
-  oneOutput : rec.record.changeMode.IsOneOutput
+  /-- The change mode `m` is not a split. -/
+  notSplit : ¬ rec.record.changeMode.IsSplit
   /-- Some selection `s` of the eligible notes of `a` in the view holds a note in each source value
   pool of `a`. The wallet evaluated the notes of `s` in the search within `a`, the evaluation of the
   candidate of `s` with no record before it sets the record of `rec`, and `c` is the candidate of
@@ -130,14 +130,14 @@ structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   notRuleV1 : ¬ rec.record.changeMode.RuleV1Admits
     (sc.attemptContext rec.attempt).settings.dustPolicy
     ((sc.attemptContext rec.attempt).surplus rec.record.candidate rec.record.changeMode)
-  /-- When `m` has one change output, `c` is admissible in `m` in the rule context of `a` with the
-  dust action `.allowDustChange`. -/
-  admissibleAllowDust : rec.record.changeMode.IsOneOutput →
+  /-- When `m` has one shielded change output, `c` is admissible in `m` in the rule context of `a`
+  with the dust action `.allowDustChange`. -/
+  admissibleAllowDust : rec.record.changeMode.IsOneShieldedOutput →
     Admissible ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
       rec.record.candidate rec.record.changeMode
-  /-- When `m` has one change output, `c` is sufficient in `m` in the rule context of `a` with the
-  dust action `.allowDustChange`. -/
-  sufficientAllowDust : rec.record.changeMode.IsOneOutput →
+  /-- When `m` has one shielded change output, `c` is sufficient in `m` in the rule context of `a`
+  with the dust action `.allowDustChange`. -/
+  sufficientAllowDust : rec.record.changeMode.IsOneShieldedOutput →
     Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
       rec.record.candidate rec.record.changeMode
 
@@ -162,8 +162,8 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
     rw [Candidate.ofNotes_counts, hnil] at hpos
     exact Nat.lt_irrefl 0 hpos
   rw [← hcand] at hlim hv3 hmax hv0 hv2 hv1 hs
-  have hone := hg.oneOutput rec.attempt.kind rec.attempt.sources rec.record.changeMode hm
-  have hallow : rec.record.changeMode.IsOneOutput →
+  have hns := hg.noListedSplit rec.attempt.kind rec.attempt.sources rec.record.changeMode hm
+  have hallow : rec.record.changeMode.IsOneShieldedOutput →
       Admissible ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
         rec.record.candidate rec.record.changeMode ∧
       Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
@@ -179,7 +179,7 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
   exact
     { attemptMem := ha
       listed := hm
-      oneOutput := hone
+      notSplit := hns
       selection := ⟨s, hnote, hmem, hev, hcand⟩
       limitTest := hlim
       ruleV3 := hv3
@@ -215,9 +215,9 @@ structure DustReportFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   record : sc.DustRecordFacts lists v rec
   /-- A request with the dust action `.allowDustChange`. Let the candidate of `rec` be sufficient in
   the change mode of `rec` in the rule context of the attempt of `rec` with that dust action, which
-  `SearchContext.DustRecordFacts.sufficientAllowDust` states for one change output. Let the change
-  mode of `rec` be a lower-bound mode for the attempt of `rec` when that attempt has two or more
-  source value pools. Then the function for a request for `sc.withDustAction .allowDustChange`
+  `SearchContext.DustRecordFacts.sufficientAllowDust` states for one shielded change output. Let the
+  change mode of `rec` be a lower-bound mode for the attempt of `rec` when that attempt has two or
+  more source value pools. Then the function for a request for `sc.withDustAction .allowDustChange`
   returns a result or an error that ends the search, and a result when no call of the wallet in the
   search within an attempt that the wallet searches for that fixed context returns the error of the
   fee rule. -/
@@ -277,7 +277,7 @@ theorem runRequestReport_changeWouldBeDust_facts (hg : sc.Guarantees)
     have hlim := hfacts.limitTest
     rw [hcand] at hlim hsuff
     exact runRequest_allowDustChange hg hc.requiredBundlesUsable hagree hpass hvalid
-      hfacts.attemptMem hnote hfacts.oneOutput hlim hsuff hlb
+      hfacts.attemptMem hnote hfacts.notSplit hlim hsuff hlb
 
 end SearchContext
 

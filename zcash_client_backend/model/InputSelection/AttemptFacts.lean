@@ -21,14 +21,14 @@ This module defines the value pools of each group from the view of the wallet
   `SearchContext.exists_selection_of_mem_attempts`).
 * For lists that agree with the view and pass the test of the range, the eligible notes of an
   attempt of the list are worth at most `MAX_MONEY` in all
-  (`SearchContext.totalValue_le_of_mem_attempts`), and the least count that the wallet computes
-  from the lists is within the limits under the hypotheses of
-  `WalletView.valueLeastCount_cap_of_agreeOn` that do not follow from the fixed context
-  (`SearchContext.valueLeastCount_cap_of_mem_attempts`). A candidate with the source value pools
-  of the attempt has usable sources (`SearchContext.sourcesUsable_of_mem_attempts`). Rule V3 for
-  it holds exactly when the change strategy lists a change mode with the same change target
-  (`SearchContext.ruleV3_attemptContext_iff`). Under the guarantees, for a change mode with one
-  change output, rule V3 holds exactly when the change strategy lists that change mode
+  (`SearchContext.totalValue_le_of_mem_attempts`), and the least count that the wallet computes from
+  the lists is within the limits under the hypotheses of `WalletView.valueLeastCount_cap_of_agreeOn`
+  that do not follow from the fixed context (`SearchContext.valueLeastCount_cap_of_mem_attempts`). A
+  candidate with the source value pools of the attempt has usable sources
+  (`SearchContext.sourcesUsable_of_mem_attempts`). Rule V3 for it holds exactly when the change
+  strategy lists a change mode with the same change target
+  (`SearchContext.ruleV3_attemptContext_iff`). Under the guarantees, for a change mode that is not a
+  split, rule V3 holds exactly when the change strategy lists that change mode
   (`SearchContext.ruleV3_attemptContext_iff_mem`).
 * A value pool with the cap 0 is a source value pool of no attempt of the list, and is not the
   value pool of an attempt of the kind `paymentPool`
@@ -312,17 +312,17 @@ theorem ruleV3_attemptContext_iff (sc : SearchContext) {a : Attempt} {c : Candid
   unfold RuleV3
   rw [ruleContext_changeModes, hc]
 
-/-- Under the guarantees, rule V3 for a change mode with one change output is membership. Let the
-candidate `c` have the source value pools of the attempt `a`, and let `m` have one change output.
-Then rule V3 holds for `c` and `m` in the rule context of `a` exactly when `m` is in the list of
-the change strategy for the kind and the source value pools of `a`. -/
+/-- Under the guarantees, rule V3 for a change mode that is not a split is membership. Let the
+candidate `c` have the source value pools of the attempt `a`, and let `m` not be a split. Then rule
+V3 holds for `c` and `m` in the rule context of `a` exactly when `m` is in the list of the change
+strategy for the kind and the source value pools of `a`. -/
 theorem ruleV3_attemptContext_iff_mem (hg : sc.Guarantees) {c : Candidate}
-    (hc : c.sources = a.sources) {m : ChangeMode} (hm : m.IsOneOutput) :
+    (hc : c.sources = a.sources) {m : ChangeMode} (hm : ¬ m.IsSplit) :
     RuleV3 (sc.attemptContext a) c m ↔ m ∈ sc.changeModes a.kind a.sources := by
   rw [sc.ruleV3_attemptContext_iff hc m]
   constructor
   · intro ⟨m', hmem, htarget⟩
-    rw [← ChangeMode.eq_of_target_eq_of_isOneOutput htarget hm (hg.oneOutput _ _ m' hmem)]
+    rw [← ChangeMode.eq_of_target_eq_of_not_isSplit htarget hm (hg.noListedSplit _ _ m' hmem)]
     exact hmem
   · intro hmem
     exact ⟨m, hmem, rfl⟩

@@ -113,7 +113,8 @@ theorem change_sum (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
 /-- The change with one change output. If `m` has one change output, then the balance of the
 unswept proposal has one change value `c`, and the balance of the proposal has the one change value
 `c` plus the total value of the free inputs and the fee saved. -/
-theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P) (hone : m.IsOneOutput) :
+theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P)
+    (hone : m.IsOneShieldedOutput) :
     ∃ c, b.changeValues.map Zatoshis.val = [c] ∧
       P.balance.changeValues.map Zatoshis.val = [c + P.freeValue notes + P.feeSaved b] := by
   have hcount : changeCount m.destination = 1 := by

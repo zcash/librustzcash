@@ -8,8 +8,8 @@ This module holds the theorems about the search within an attempt with one sourc
 (`SearchContext.oneSourceSearch`) on the existence of a result.
 
 * Completeness: let a selection of eligible notes of an attempt of the list, with a note in `x`, be
-  sufficient in a change mode with one change output, and let its layout in that change mode be
-  within the limits. Then the search returns a result or an error
+  sufficient in a change mode that is not a split, and let its layout in that change mode be within
+  the limits. Then the search returns a result or an error
   (`SearchContext.oneSourceSearch_result_or_error`). If the checked mode fee is present for every
   call of the balance function that the run makes, the search returns a result
   (`SearchContext.oneSourceSearch_result_of_calls`). Both hold under both note selections. The
@@ -20,8 +20,8 @@ This module holds the theorems about the search within an attempt with one sourc
   it under the guarantees (`SearchContext.lowerBoundModeFor_of_mem_of_single`), so the theorems have
   no hypothesis on lower-bound modes.
 * The fewest notes: under `preferFewest`, a result holds no more notes than any non-empty selection
-  of eligible notes of the attempt that is sufficient and within the limits in a change mode with
-  one change output (`SearchContext.oneSourceSearch_fewest`).
+  of eligible notes of the attempt that is sufficient and within the limits in a change mode that is
+  not a split (`SearchContext.oneSourceSearch_fewest`).
 * Let a candidate of the list, such as a candidate with the surplus 0, be within the limits and
   admissible in a listed change mode. Then the search returns a result or ends with an error
   (`SearchContext.oneSourceSearch_ne_noResult_of_mem`). The result need not be that candidate, and
@@ -58,7 +58,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : s.notes x ≠ []) (hone : m.IsOneOutput)
+    (hnote : s.notes x ≠ []) (hns : ¬ m.IsSplit)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
@@ -76,7 +76,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     rw [hy]
     exact hnote
   have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem hg hsources hone).mp hsuff.admissible.v3
+    (ruleV3_attemptContext_iff_mem hg hsources hns).mp hsuff.admissible.v3
   have hlb : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp (lowerBoundModeFor_of_mem_of_single hg hsrc hm)
   have hcounts := s.counts_eq_update_of_single hsrcE
@@ -113,7 +113,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     (v.attemptByValue sc.params.floor a.sources a.locks) sc.limits sc.layout
   obtain ⟨_, _, _, _, hsrcC, _⟩ := selection_of_mem_oneSourceCandidates hagree ha hsrc hmemC
   rw [hcand] at hsrcC
-  have hev := evaluate_passes_or_error_of_sufficient hg hsrcC hone none (hiff.mpr hwithin) hsuff'
+  have hev := evaluate_passes_or_error_of_sufficient hg hsrcC hns none (hiff.mpr hwithin) hsuff'
   rw [← hcand] at hev
   refine ⟨hk1, hkB, fun hnc => ?_⟩
   rcases hev with ⟨m', b, hpassC⟩ | ⟨e, herr⟩
@@ -125,7 +125,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
 Hypotheses: the fixed context has the guarantees; the lists agree with the view and pass the test of
 the range; `a` is an attempt of the list with the only source value pool `x`; the size estimate
 satisfies `LayoutContext.ValidEstimate`; the selection `s` of the eligible notes of `a` has a note
-in `x`, is sufficient in the change mode `m` with one change output in the rule context of `a`, and
+in `x`, is sufficient in the change mode `m`, which is not a split, in the rule context of `a`, and
 its layout in `m` is within the limits.
 
 Conclusion: for every record, the search within `a` returns a result or an error. -/
@@ -133,7 +133,7 @@ theorem oneSourceSearch_result_or_error (hg : sc.Guarantees) (hagree : lists.Agr
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : s.notes x ≠ []) (hone : m.IsOneOutput)
+    (hnote : s.notes x ≠ []) (hns : ¬ m.IsSplit)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
@@ -141,7 +141,7 @@ theorem oneSourceSearch_result_or_error (hg : sc.Guarantees) (hagree : lists.Agr
     (∃ notes m' b, (sc.oneSourceSearch lists a x record).outcome = .result notes m' b) ∨
       ∃ e, (sc.oneSourceSearch lists a x record).outcome = .error e := by
   obtain ⟨hk1, hkB, hne⟩ :=
-    witness_of_sufficient hg hagree hpass ha hvalid hsrc hnote hone hsuff hwithin
+    witness_of_sufficient hg hagree hpass ha hvalid hsrc hnote hns hsuff hwithin
   have hmemC := (prefixIn_mem_oneSourceCandidates_of_le sc lists a x hk1).1 hkB
   rw [oneSourceSearch]
   cases hout : (sc.runCandidates a (sc.oneSourceCandidates lists a x) record).outcome with
@@ -160,7 +160,7 @@ theorem oneSourceSearch_result_of_calls (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
     (hsrc : a.sources = PoolSet.single x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : s.notes x ≠ []) (hone : m.IsOneOutput)
+    (hnote : s.notes x ≠ []) (hns : ¬ m.IsSplit)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
@@ -170,7 +170,7 @@ theorem oneSourceSearch_result_of_calls (hg : sc.Guarantees)
         (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m'
           (Candidate.ofNotes notes).counts).isSome) :
     ∃ notes m' b, (sc.oneSourceSearch lists a x record).outcome = .result notes m' b := by
-  rcases oneSourceSearch_result_or_error hg hagree hpass ha hvalid hsrc hnote hone hsuff hwithin
+  rcases oneSourceSearch_result_or_error hg hagree hpass ha hvalid hsrc hnote hns hsuff hwithin
     record with hres | ⟨e, herr⟩
   · exact hres
   · rw [oneSourceSearch] at herr
@@ -367,7 +367,7 @@ theorem oneSourceSearch_noResult_allNotes_of_withinLimits (hagree : lists.Agrees
 /-- The fewest notes under `preferFewest`. Let the hypotheses of
 `SearchContext.oneSourceSearch_result_or_error` hold for the selection `s` and the change mode `m`:
 `s` is a non-empty selection of eligible notes of the attempt, sufficient and within the limits in
-`m`, which has one change output. Let the note selection be `preferFewest`. If the search within `a`
+`m`, which is not a split. Let the note selection be `preferFewest`. If the search within `a`
 returns `.result notes m' b`, then `notes` holds at most as many notes in `x` as `s`. The comparison
 is with every such selection. -/
 theorem oneSourceSearch_fewest (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
@@ -377,13 +377,13 @@ theorem oneSourceSearch_fewest (hg : sc.Guarantees) (hagree : lists.AgreesWith v
     {notes : Pool → List Note} {m' : ChangeMode} {b : TransactionBalance}
     (h : (sc.oneSourceSearch lists a x record).outcome = .result notes m' b)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : s.notes x ≠ []) (hone : m.IsOneOutput)
+    (hnote : s.notes x ≠ []) (hns : ¬ m.IsSplit)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
     (notes x).length ≤ s.candidate.counts (.notes x) := by
   obtain ⟨hk1, hkB, hne⟩ :=
-    witness_of_sufficient hg hagree hpass ha hvalid hsrc hnote hone hsuff hwithin
+    witness_of_sufficient hg hagree hpass ha hvalid hsrc hnote hns hsuff hwithin
   rw [oneSourceSearch, oneSourceCandidates_of_preferFewest hsel] at h
   obtain ⟨pre, post, hl, hpre, _, _⟩ := runCandidates_result h
   have hBlen := sc.sizeBound_le a x (lists.eligibleByValue sc.params a.locks x).length

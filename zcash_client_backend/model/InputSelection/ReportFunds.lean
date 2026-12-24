@@ -20,10 +20,10 @@ theorem that the report is exact.
   the wallet made no all-notes call, the report holds the sum 0 and the required amount of the case
   without a pair, and under the guarantees the list of the attempts is empty; or every entry has the
   error `ModeError.valueTooLow`, and the report holds the sum of the input totals and the required
-  amount of the first entry with the least excess of the required amount over the sum. In both
-  cases no selection of eligible notes of an attempt of the list, with a note in each source value
-  pool, passes rule V0 in a listed change mode with one change output
-  (`SearchContext.FundsReportFacts`, `SearchContext.runRequestReport_insufficientFunds_facts`).
+  amount of the first entry with the least excess of the required amount over the sum. In both cases
+  no selection of eligible notes of an attempt of the list, with a note in each source value pool,
+  passes rule V0 in a listed change mode that is not a split (`SearchContext.FundsReportFacts`,
+  `SearchContext.runRequestReport_insufficientFunds_facts`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -172,10 +172,10 @@ theorem not_ruleV0_of_valueTooLow (hagree : lists.AgreesWith v sc.params)
     (hsome : ∀ y, e.attempt.sources y = true → s.notes y ≠ []) {m' : ChangeMode}
     (htarget : m'.target = e.changeMode.target) :
     ¬ RuleV0 (sc.attemptContext e.attempt) s.candidate m' := by
-  obtain ⟨_, _, hone⟩ := entry_pair_of_mem_allNotesCalls h he
+  obtain ⟨_, _, hns⟩ := entry_pair_of_mem_allNotesCalls h he
   have hfee := sc.ruleContext_hasModeFee e.attempt.kind
   intro hv0
-  have hv0m := ruleV0_of_target_eq hfee hone htarget hv0
+  have hv0m := ruleV0_of_target_eq hfee hns htarget hv0
   have hv0A := Selection.ruleV0_allNotes hfee hsome hv0m
   have hfails := balanceCall_eq_fails_of_mem_allNotesCalls h he hr
   rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he] at hfails
@@ -215,11 +215,11 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
     (required = none → ∀ e' ∈ entries, ∀ a' r', e'.shortfall? = some (a', r') → r' = none) ∧
     ∀ e' ∈ pre, ∀ a' r', e'.shortfall? = some (a', r') →
       r'.map (fun z => z.val - a'.val) ≠ required.map (fun z => z.val - available.val)
-  /-- Exactness: for every attempt `a` of the list and every change mode `m` with one change output
+  /-- Exactness: for every attempt `a` of the list and every change mode `m` that is not a split
   that the change strategy lists for `a`, no selection of the eligible notes of `a` in the view,
   with a note in each source value pool of `a`, passes rule V0 in the rule context of `a`, in a
   change mode with the change target of `m`. -/
-  exact : ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources, m.IsOneOutput →
+  exact : ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources, ¬ m.IsSplit →
     ∀ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
       (∀ y, a.sources y = true → s.notes y ≠ []) →
       ∀ m' : ChangeMode, m'.target = m.target →
@@ -268,9 +268,9 @@ theorem runRequestReport_insufficientFunds_facts (hagree : lists.AgreesWith v sc
       chooseReason_insufficientFunds_facts hne hchoice
     obtain ⟨hr, hav⟩ := (e.shortfall?_eq_some_iff available required).mp hs
     exact ⟨pre, e, post, hl, hr, hav, hexcess, habsent, hpre⟩
-  · intro a ha m hm hone s hsome m' htarget
+  · intro a ha m hm hns s hsome m' htarget
     have hp : (a, m) ∈ sc.allNotesPairs lists :=
-      (sc.mem_allNotesPairs_iff lists (a, m)).mpr ⟨ha, hm, hone⟩
+      (sc.mem_allNotesPairs_iff lists (a, m)).mpr ⟨ha, hm, hns⟩
     obtain ⟨e, he, hep⟩ := exists_entry_of_mem_allNotesPairs hcalls hp
     have hea : e.attempt = a := congrArg Prod.fst hep
     have hem : e.changeMode = m := congrArg Prod.snd hep

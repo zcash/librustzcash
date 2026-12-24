@@ -18,8 +18,8 @@ existence of a result.
   mode passes for it (`SearchContext.ofNotes_allByValueNotes`,
   `SearchContext.severalSourceSearch_noResult_allNotes`).
 * Completeness: let a selection of eligible notes of an attempt of the list, with a note in each
-  source value pool, be sufficient in a change mode with one change output that is a lower-bound
-  mode for the attempt, and let its layout in that change mode be within the limits. Then the search
+  source value pool, be sufficient in a change mode that is not a split that is a lower-bound mode
+  for the attempt, and let its layout in that change mode be within the limits. Then the search
   within the attempt returns a result or an error
   (`SearchContext.severalSourceSearch_result_or_error`,
   `SearchContext.attemptSearch_result_or_error`). The witness of the proof
@@ -154,7 +154,7 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate) (hlast : a.lastPool? = some x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : sc.LowerBoundModeFor a m) (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
@@ -167,7 +167,7 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
   have hx := Attempt.source_of_lastPool? hlast
   have hsources : s.candidate.sources = a.sources := Selection.sources_candidate_eq_of_ne_nil hnote
   have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem hg hsources hone).mp hsuff.admissible.v3
+    (ruleV3_attemptContext_iff_mem hg hsources hns).mp hsuff.admissible.v3
   have hlbC : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp hlb
   have hpos : ∀ y, a.sources y = true → 1 ≤ s.candidate.counts (.notes y) :=
@@ -200,7 +200,7 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
   obtain ⟨hc1, _, _⟩ := LeastCount.leastErr_sound hcErr
   have hsrcc := valueMember_sources_of_mem_attempts hagree ha hx hearlier hc1
   refine ⟨_, c, hchoice, hkept, (mem_lowerBoundModes_iff ..).mpr ⟨hm, hlb⟩, hcErr, fun hnc => ?_⟩
-  rcases evaluate_passes_or_error_of_sufficient hg hsrcc hone none hwithinc hsuffc with
+  rcases evaluate_passes_or_error_of_sufficient hg hsrcc hns none hwithinc hsuffc with
     ⟨m', b, hpassC⟩ | ⟨e, herr⟩
   · exact EvaluationOutcome.noConfusion (hnc.symm.trans hpassC)
   · exact EvaluationOutcome.noConfusion (hnc.symm.trans herr)
@@ -210,7 +210,7 @@ theorem severalSourceSearch_witness_of_sufficient (hg : sc.Guarantees)
 Hypotheses: the fixed context has the guarantees; the lists agree with the view and pass the test of
 the range; `a` is an attempt of the list with the last value pool `x`; the size estimate satisfies
 `LayoutContext.ValidEstimate`; the selection `s` of the eligible notes of `a` has a note in each
-source value pool of `a`, is sufficient in the change mode `m` with one change output in the rule
+source value pool of `a`, is sufficient in the change mode `m`, which is not a split, in the rule
 context of `a`, and its layout in `m` is within the limits; and `m` is a lower-bound mode for `a`.
 
 Conclusion: for every record, the search within `a` returns a result or an error. -/
@@ -218,7 +218,7 @@ theorem severalSourceSearch_result_or_error (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate) (hlast : a.lastPool? = some x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : sc.LowerBoundModeFor a m) (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
@@ -226,7 +226,7 @@ theorem severalSourceSearch_result_or_error (hg : sc.Guarantees)
     (∃ notes m' b, (sc.severalSourceSearch lists a x record).outcome = .result notes m' b) ∨
       ∃ e, (sc.severalSourceSearch lists a x record).outcome = .error e := by
   obtain ⟨n, c, hchoice, hkept, hmlb, hcErr, hne⟩ :=
-    severalSourceSearch_witness_of_sufficient hg hagree hpass ha hvalid hlast hnote hone hlb hsuff
+    severalSourceSearch_witness_of_sufficient hg hagree hpass ha hvalid hlast hnote hns hlb hsuff
       hwithin
   cases hout : (sc.severalSourceSearch lists a x record).outcome with
   | result notes m' b => exact Or.inl ⟨notes, m', b, rfl⟩
@@ -243,18 +243,18 @@ theorem severalSourceSearch_result_or_error (hg : sc.Guarantees)
 
 Hypotheses: those of `SearchContext.severalSourceSearch_result_or_error`, without the last value
 pool: the fixed context has the guarantees; the lists agree with the view and pass the test of the
-range; `a` is an attempt of the list; the size estimate satisfies `LayoutContext.ValidEstimate`;
-the selection `s` of the eligible notes of `a` has a note in each source value pool of `a`, is
-sufficient in the change mode `m` with one change output in the rule context of `a`, and its layout
-in `m` is within the limits; and, when `a` has at least two source value pools, `m` is a
-lower-bound mode for `a`.
+range; `a` is an attempt of the list; the size estimate satisfies `LayoutContext.ValidEstimate`; the
+selection `s` of the eligible notes of `a` has a note in each source value pool of `a`, is
+sufficient in the change mode `m`, which is not a split, in the rule context of `a`, and its layout
+in `m` is within the limits; and, when `a` has at least two source value pools, `m` is a lower-bound
+mode for `a`.
 
 Conclusion: for every record, the search within `a` returns a result or an error. -/
 theorem attemptSearch_result_or_error (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -272,10 +272,10 @@ theorem attemptSearch_result_or_error (hg : sc.Guarantees)
     have hy : a.sources y = true := by
       rw [hsrc]
       exact PoolSet.single_self y
-    exact oneSourceSearch_result_or_error hg hagree hpass ha hvalid hsrc (hnote y hy) hone hsuff
+    exact oneSourceSearch_result_or_error hg hagree hpass ha hvalid hsrc (hnote y hy) hns hsuff
       hwithin record
   · rw [hs]
-    exact severalSourceSearch_result_or_error hg hagree hpass ha hvalid hlast hnote hone
+    exact severalSourceSearch_result_or_error hg hagree hpass ha hvalid hlast hnote hns
       (hlb (Attempt.two_le_card_of_earlierPools_ne_nil hlast hne)) hsuff hwithin record
 
 end SearchContext

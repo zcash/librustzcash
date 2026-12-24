@@ -379,7 +379,7 @@ theorem balanceInMode_changeBelowThreshold_consequences {ctx : RuleContext}
     (h : balanceInMode ctx m inputs fee? = .error (.changeBelowThreshold s)) :
     RuleV3 ctx inputs.toCandidate m ∧ sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧
       RuleV0 ctx inputs.toCandidate m ∧ ctx.RuleV2Holds inputs.toCandidate m ∧
-      (m.IsOneOutput →
+      (m.IsOneShieldedOutput →
         ∃ b, balanceInMode (ctx.withDustAction .allowDustChange) m inputs fee? = .ok b) := by
   obtain ⟨hv3, hsome, hmax, hv0, hv2, _, _⟩ :=
     (balanceInMode_eq_changeBelowThreshold_iff hfee s).mp h

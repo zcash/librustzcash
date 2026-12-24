@@ -56,7 +56,7 @@ def nu8Search : SearchContext :=
 context of each kind, and the three facts about the change modes, by `decide`. -/
 theorem nu8Search_guarantees : nu8Search.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
@@ -100,7 +100,7 @@ def untilNU6_3Search : SearchContext :=
 /-- The fixed context `untilNU6_3Search` has the guarantees, by `decide`. -/
 theorem untilNU6_3Search_guarantees : untilNU6_3Search.Guarantees where
   rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
+  noListedSplit := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 

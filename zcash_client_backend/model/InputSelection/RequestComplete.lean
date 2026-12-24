@@ -7,14 +7,13 @@ import InputSelection.SeveralSourceComplete
 This module holds the theorems about the completeness of the function for a request
 (`SearchContext.runRequest`), and the preference of the order of the attempts.
 
-* Completeness: let every value pool whose bundle the padding of the caller requires be usable,
-  and let some attempt that the wallet makes in the view have a selection of eligible
-  notes with a note in each source value pool, sufficient in a change mode with one change output
-  and within the limits there, with a lower-bound mode when the attempt has two or more source
-  value pools. Let the lists agree with the view and pass the test of the range. Then the function
-  for a request returns a result or an error that ends the search, not "no result"
-  (`SearchContext.runRequest_ne_noResult`). The result need not be for that attempt: an earlier
-  attempt can have a result.
+* Completeness: let every value pool whose bundle the padding of the caller requires be usable, and
+  let some attempt that the wallet makes in the view have a selection of eligible notes with a note
+  in each source value pool, sufficient in a change mode that is not a split and within the limits
+  there, with a lower-bound mode when the attempt has two or more source value pools. Let the lists
+  agree with the view and pass the test of the range. Then the function for a request returns a
+  result or an error that ends the search, not "no result" (`SearchContext.runRequest_ne_noResult`).
+  The result need not be for that attempt: an earlier attempt can have a result.
 * An error of the fee rule: the checked mode fee at the caps (`SearchContext.capCounts`,
   `SearchContext.FeeAtCaps`) is a condition that the wallet can check, and under it no call of the
   wallet returns the error of the fee rule (`SearchContext.not_feeErrorCall`). The checked mode fee
@@ -55,7 +54,7 @@ caller requires is usable (`SearchContext.RequiredBundlesUsable`); the lists agr
 pass the test of the range; the size estimate satisfies `LayoutContext.ValidEstimate`; the attempt
 `a` satisfies the conditions for an attempt in the view (`sc.AttemptOf (sc.viewPools v) a`); the
 selection `s` of the eligible notes of `a` has a note in each source value pool of `a`, is
-sufficient in the change mode `m` with one change output in the rule context of `a`, and its layout
+sufficient in the change mode `m`, which is not a split, in the rule context of `a`, and its layout
 in `m` is within the limits; and, when `a` has two or more source value pools, `m` is a lower-bound
 mode for `a`.
 
@@ -67,7 +66,7 @@ theorem runRequest_ne_noResult (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUs
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -78,7 +77,7 @@ theorem runRequest_ne_noResult (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUs
     runRequest_of_passesRange (passesChecks_of_mem_attempts hg hreq ha') hpass, fun hno => ?_⟩
   obtain ⟨hall, _⟩ := search_noResult hno
   have hnone : sc.attemptOutcome lists a = .noResult := hall a ha'
-  rcases attemptSearch_result_or_error hg hagree hpass ha' hvalid hnote hone hlb hsuff hwithin none
+  rcases attemptSearch_result_or_error hg hagree hpass ha' hvalid hnote hns hlb hsuff hwithin none
     with ⟨notes, m', b, hres⟩ | ⟨e, herr⟩
   · exact AttemptOutcome.noConfusion (hnone.symm.trans hres)
   · exact AttemptOutcome.noConfusion (hnone.symm.trans herr)
@@ -241,7 +240,7 @@ theorem runRequest_result_of_searched (hg : sc.Guarantees) (hreq : sc.RequiredBu
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -250,7 +249,7 @@ theorem runRequest_result_of_searched (hg : sc.Guarantees) (hreq : sc.RequiredBu
     ∃ r, sc.runRequest lists = .ok r ∧
       ∃ a' notes m' b, r.outcome = .result a' notes m' b := by
   obtain ⟨r, hr, hne⟩ :=
-    runRequest_ne_noResult hg hreq hagree hpass hvalid ha hnote hone hlb hsuff hwithin
+    runRequest_ne_noResult hg hreq hagree hpass hvalid ha hnote hns hlb hsuff hwithin
   refine ⟨r, hr, ?_⟩
   cases ho : r.outcome with
   | result a' notes m' b => exact ⟨a', notes, m', b, rfl⟩
@@ -274,7 +273,7 @@ theorem runRequest_result_of_not_feeErrorCall (hg : sc.Guarantees)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -282,7 +281,7 @@ theorem runRequest_result_of_not_feeErrorCall (hg : sc.Guarantees)
     (hnoerr : ∀ a' ∈ sc.attempts lists, ¬ sc.FeeErrorCall lists a') :
     ∃ r, sc.runRequest lists = .ok r ∧
       ∃ a' notes m' b, r.outcome = .result a' notes m' b :=
-  runRequest_result_of_searched hg hreq hagree hpass hvalid ha hnote hone hlb hsuff hwithin
+  runRequest_result_of_searched hg hreq hagree hpass hvalid ha hnote hns hlb hsuff hwithin
     fun a' ha' => hnoerr a' (mem_of_mem_searchedFrom ha')
 
 /-- Completeness of the function for a request without an error of the fee rule.
@@ -298,7 +297,7 @@ theorem runRequest_result (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUsable)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
-    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hone : m.IsOneOutput)
+    (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -306,7 +305,7 @@ theorem runRequest_result (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUsable)
     (hfee : sc.FeeAtCaps lists) :
     ∃ r, sc.runRequest lists = .ok r ∧
       ∃ a' notes m' b, r.outcome = .result a' notes m' b :=
-  runRequest_result_of_not_feeErrorCall hg hreq hagree hpass hvalid ha hnote hone hlb hsuff hwithin
+  runRequest_result_of_not_feeErrorCall hg hreq hagree hpass hvalid ha hnote hns hlb hsuff hwithin
     fun _ ha' => not_feeErrorCall hagree hvalid ha' hfee
 
 /-! ## The preference of the order -/

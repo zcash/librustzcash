@@ -269,7 +269,7 @@ theorem listWithSplits_modesFor (hg : sc.Guarantees) (hs : sc.SplitsFor splits?)
   cases h : splits? with
   | none =>
     rw [modesFor_none]
-    exact listWithSplits_self (hg.oneOutput k U)
+    exact listWithSplits_self (hg.noListedSplit k U)
   | some f =>
     rw [modesFor_some]
     exact hs f h k U

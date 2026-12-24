@@ -268,7 +268,7 @@ theorem potentialValue?_eq_some_iff (sc : SearchContext) (p : PotentialAttempt) 
     exact ⟨_, Zatoshis.ofNat?_of_le hle, hv.symm⟩
 
 /-- A value is in `sc.potentialValues` exactly when it is `sc.potentialValue? p m` for a potential
-attempt `p` and a change mode `m` with one change output that the change strategy lists for the kind
+attempt `p` and a change mode `m` that is not a split that the change strategy lists for the kind
 and the source value pools of `p`. -/
 theorem mem_potentialValues_iff (sc : SearchContext) (v : Nat) :
     v ∈ sc.potentialValues ↔

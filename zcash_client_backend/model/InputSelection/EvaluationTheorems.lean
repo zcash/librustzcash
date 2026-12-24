@@ -20,7 +20,7 @@ the attempt. The theorems about the record of an evaluation are in the module `E
   `SearchContext.evaluate_noChangeMode_or_error`).
 * Exactness without an error of the fee rule (`SearchContext.evaluate_ne_error_of_le`,
   `SearchContext.evaluate_ne_error_of_calls`, `SearchContext.evaluate_passes_iff_of_le`), and the
-  form for one change output and a sufficient candidate
+  form for a change mode that is not a split and a sufficient candidate
   (`SearchContext.evaluate_passes_or_error_of_sufficient`,
   `SearchContext.evaluate_passes_of_sufficient`).
 * An error (`SearchContext.evaluate_error`): the change mode of the error passes the limit test.
@@ -305,15 +305,15 @@ theorem evaluate_ne_error_of_calls (record : Option DustRecord)
   exact Candidate.balanceCall_ne_ends e hsum hle he
 
 /-- Sufficient and within the limits. Let the fixed context have the guarantees, let `c` have the
-source value pools of the attempt, and let `m` have one change output. If `c` is within the limits
-and sufficient in `m`, then the evaluation returns a change mode, or it ends with an error. -/
+source value pools of the attempt, and let `m` not be a split. If `c` is within the limits and
+sufficient in `m`, then the evaluation returns a change mode, or it ends with an error. -/
 theorem evaluate_passes_or_error_of_sufficient (hg : sc.Guarantees) (hc : c.sources = a.sources)
-    (hone : m.IsOneOutput) (record : Option DustRecord) (hlim : sc.PassesLimitTest a c m)
+    (hns : ¬ m.IsSplit) (record : Option DustRecord) (hlim : sc.PassesLimitTest a c m)
     (hsuff : Sufficient (sc.attemptContext a) c m) :
     (∃ m' b, (sc.evaluate a c record).outcome = .passes m' b) ∨
       ∃ e, (sc.evaluate a c record).outcome = .error e := by
   have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem hg hc hone).mp hsuff.admissible.v3
+    (ruleV3_attemptContext_iff_mem hg hc hns).mp hsuff.admissible.v3
   cases hout : (sc.evaluate a c record).outcome with
   | passes m' b => exact Or.inl ⟨m', b, rfl⟩
   | noChangeMode =>
@@ -326,11 +326,11 @@ theorem evaluate_passes_or_error_of_sufficient (hg : sc.Guarantees) (hc : c.sour
 `SearchContext.evaluate_passes_or_error_of_sufficient`, if the evaluation does not end with an
 error, then the evaluation returns a change mode. -/
 theorem evaluate_passes_of_sufficient (hg : sc.Guarantees) (hc : c.sources = a.sources)
-    (hone : m.IsOneOutput) (record : Option DustRecord) (hlim : sc.PassesLimitTest a c m)
+    (hns : ¬ m.IsSplit) (record : Option DustRecord) (hlim : sc.PassesLimitTest a c m)
     (hsuff : Sufficient (sc.attemptContext a) c m)
     (hnoerr : ∀ e, (sc.evaluate a c record).outcome ≠ .error e) :
     ∃ m' b, (sc.evaluate a c record).outcome = .passes m' b := by
-  cases evaluate_passes_or_error_of_sufficient hg hc hone record hlim hsuff with
+  cases evaluate_passes_or_error_of_sufficient hg hc hns record hlim hsuff with
   | inl hpass => exact hpass
   | inr herr =>
     obtain ⟨e, he⟩ := herr

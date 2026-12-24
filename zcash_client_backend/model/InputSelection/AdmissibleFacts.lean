@@ -75,7 +75,7 @@ theorem sufficient_admissible {ctx : RuleContext} {c : Candidate} {m : ChangeMod
 change output. -/
 theorem admissible_sufficient_or_surplus_eq_zero {ctx : RuleContext} {c : Candidate}
     {m : ChangeMode} (h : Admissible ctx c m) :
-    Sufficient ctx c m ∨ (ctx.surplus c m = 0 ∧ m.IsOneOutput) := by
+    Sufficient ctx c m ∨ (ctx.surplus c m = 0 ∧ m.IsOneShieldedOutput) := by
   have h1 := h.v1
   rw [ChangeMode.ruleV1Admits_iff_changeThreshold] at h1
   cases h1 with

@@ -103,7 +103,7 @@ theorem applyRuleV1_fee_lt_feePaid_iff {settings : ChangeSettings} {m : ChangeMo
     {fee surplus : Nat} {res : RuleV1Result}
     (hres : m.applyRuleV1 settings fee surplus = some res) :
     fee < res.feePaid ↔
-      (m.IsOneOutput ∧ settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
+      (m.IsOneShieldedOutput ∧ settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
         surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee) := by
   cases m with
   | shielded _ outputs => exact ruleV1_fee_lt_feePaid_iff hres
@@ -153,7 +153,7 @@ threshold, or the surplus is 0 and the change mode has one change output. -/
 theorem ruleV1Admits_iff_changeThreshold (policy : DustOutputPolicy) (m : ChangeMode)
     (surplus : Nat) :
     m.RuleV1Admits policy surplus ↔
-      (m.changeThreshold policy ≤ surplus ∨ (surplus = 0 ∧ m.IsOneOutput)) :=
+      (m.changeThreshold policy ≤ surplus ∨ (surplus = 0 ∧ m.IsOneShieldedOutput)) :=
   match m with
   | shielded _ outputs => InputSelection.ruleV1Admits_iff_changeThreshold policy outputs surplus
 
