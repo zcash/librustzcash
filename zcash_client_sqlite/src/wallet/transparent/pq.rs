@@ -86,22 +86,25 @@ pub(crate) fn provisioned_len(
     let prefix_len = if is_prefix {
         count
     } else if pq_policy::is_policy_account(conn, account_id)? {
-        // A stored key index is in the prefix exactly when it equals the number of stored key
-        // indices below it.
-        conn.query_row(
-            "SELECT COUNT(*) FROM addresses a
-             WHERE a.account_id = :account_id AND a.key_scope = :key_scope
-             AND a.pq_key_index = (
-                 SELECT COUNT(*) FROM addresses below
-                 WHERE below.account_id = a.account_id AND below.key_scope = a.key_scope
-                 AND below.pq_key_index < a.pq_key_index
-             )",
-            named_params![
-                ":account_id": account_id.0,
-                ":key_scope": KeyScope::PqExternal.encode(),
-            ],
-            |row| row.get::<_, i64>(0),
-        )?
+        let mut stmt = conn.prepare_cached(
+            "SELECT pq_key_index FROM addresses
+             WHERE account_id = :account_id AND key_scope = :key_scope
+             ORDER BY pq_key_index",
+        )?;
+        let mut rows = stmt.query(named_params![
+            ":account_id": account_id.0,
+            ":key_scope": KeyScope::PqExternal.encode(),
+        ])?;
+        // The prefix ends at the first stored key index that differs from the number of stored
+        // key indices below it.
+        let mut len = 0i64;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, i64>(0)? != len {
+                break;
+            }
+            len += 1;
+        }
+        len
     } else {
         return Err(SqliteClientError::CorruptedData(format!(
             "The {count} post-quantum P2SH receivers of an account do not occupy the key indices \
