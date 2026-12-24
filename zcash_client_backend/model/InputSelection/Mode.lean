@@ -4,10 +4,10 @@ import InputSelection.ChangeOutputs
 # Change modes
 
 This module defines change targets (`ChangeTarget`) and change modes (`ChangeMode`), with the change
-target (`ChangeMode.target`), the change destination (`ChangeMode.destination`) and two
-predicates: a split change mode (`ChangeMode.IsSplit`) and a change mode with one shielded change
-output (`ChangeMode.IsOneShieldedOutput`). Rule V1 for a change mode is in the
-module `ModeRuleV1`.
+target (`ChangeMode.target`), the change destination (`ChangeMode.destination`) and two predicates:
+a split change mode (`ChangeMode.IsSplit`) and a change mode with one shielded change output
+(`ChangeMode.IsOneShieldedOutput`). The change mode without a split is `ChangeMode.withoutSplit`.
+Rule V1 for a change mode is in the module `ModeRuleV1`.
 -/
 
 namespace InputSelection
@@ -110,6 +110,31 @@ def IsOneShieldedOutput (m : ChangeMode) : Prop :=
 `decide` can evaluate it. -/
 instance instDecidableIsOneShieldedOutput : (m : ChangeMode) → Decidable m.IsOneShieldedOutput
   | shielded _ outputs => inferInstanceAs (Decidable (outputs = .one))
+
+/-- The change mode without a split. The argument `m` is the change mode. For change outputs in the
+value pool `x`, the result is one change output in `x`. -/
+def withoutSplit (m : ChangeMode) : ChangeMode :=
+  match m with
+  | shielded x _ => shielded x .one
+
+/-- A change mode that is not a split is its own `withoutSplit`: if `¬ m.IsSplit`, then
+`m.withoutSplit = m`. -/
+theorem withoutSplit_eq_self {m : ChangeMode} (h : ¬ m.IsSplit) : m.withoutSplit = m := by
+  cases m with
+  | shielded x outputs =>
+    have ho : outputs = .one := Decidable.of_not_not h
+    rw [ho]
+    rfl
+
+/-- `m.withoutSplit` is not a split. -/
+theorem not_isSplit_withoutSplit (m : ChangeMode) : ¬ m.withoutSplit.IsSplit :=
+  match m with
+  | shielded _ _ => fun h => h rfl
+
+/-- `m.withoutSplit` has the change target of `m`. -/
+theorem target_withoutSplit (m : ChangeMode) : m.withoutSplit.target = m.target :=
+  match m with
+  | shielded _ _ => rfl
 
 /-- Two change modes with the same change target that are not splits are equal: if
 `m'.target = m.target`, `¬ m.IsSplit` and `¬ m'.IsSplit`, then `m' = m`. -/

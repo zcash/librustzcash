@@ -14,8 +14,7 @@ theorem that the report is exact.
   eligible notes (`Selection.ruleV0_allNotes`).
 * Exactness: an entry whose result is the error `ModeError.valueTooLow` excludes every selection of
   eligible notes of its attempt, with a note in each source value pool, that passes rule V0 in its
-  change mode or in a change mode with the same change target
-  (`SearchContext.not_ruleV0_of_valueTooLow`).
+  change mode or in a split in the same value pool (`SearchContext.not_ruleV0_of_valueTooLow`).
 * The report: when the function for a request with its report returns "insufficient funds", either
   the wallet made no all-notes call, the report holds the sum 0 and the required amount of the case
   without a pair, and under the guarantees the list of the attempts is empty; or every entry has the
@@ -163,19 +162,20 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 test of the range, let the all-notes calls return the entries `entries`, and let the result of an
 entry `e` of `entries` be the error `.valueTooLow r`. Let `s` be a selection of the eligible notes
 of the attempt of `e` in the view, with a note in each source value pool of the attempt. Then rule
-V0 fails for the candidate of `s`, in the rule context of the attempt of `e`, in the change mode of
-`e` and in every change mode with the same change target. -/
+V0 fails for the candidate of `s`, in the rule context of the attempt of `e`, in every change mode
+`m'` with `m'.withoutSplit = e.changeMode`: the change mode of `e`, and every split in the same
+value pool. -/
 theorem not_ruleV0_of_valueTooLow (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) {r : Option Zatoshis} (hr : e.result = .error (.valueTooLow r))
     {s : Selection (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks)}
     (hsome : ∀ y, e.attempt.sources y = true → s.notes y ≠ []) {m' : ChangeMode}
-    (htarget : m'.target = e.changeMode.target) :
+    (hmode : m'.withoutSplit = e.changeMode) :
     ¬ RuleV0 (sc.attemptContext e.attempt) s.candidate m' := by
-  obtain ⟨_, _, hns⟩ := entry_pair_of_mem_allNotesCalls h he
   have hfee := sc.ruleContext_hasModeFee e.attempt.kind
   intro hv0
-  have hv0m := ruleV0_of_target_eq hfee hns htarget hv0
+  have hv0m := ruleV0_withoutSplit hfee hv0
+  rw [hmode] at hv0m
   have hv0A := Selection.ruleV0_allNotes hfee hsome hv0m
   have hfails := balanceCall_eq_fails_of_mem_allNotesCalls h he hr
   rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he] at hfails
@@ -215,15 +215,16 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
     (required = none → ∀ e' ∈ entries, ∀ a' r', e'.shortfall? = some (a', r') → r' = none) ∧
     ∀ e' ∈ pre, ∀ a' r', e'.shortfall? = some (a', r') →
       r'.map (fun z => z.val - a'.val) ≠ required.map (fun z => z.val - available.val)
-  /-- Exactness: for every attempt `a` of the list and every change mode `m` that is not a split
-  that the change strategy lists for `a`, no selection of the eligible notes of `a` in the view,
-  with a note in each source value pool of `a`, passes rule V0 in the rule context of `a`, in a
-  change mode with the change target of `m`. -/
-  exact : ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources, ¬ m.IsSplit →
+  /-- Exactness: for every attempt `a` of the list and every change mode `m` whose `m.withoutSplit`
+  the change strategy lists for `a`, no selection of the eligible notes of `a` in the view, with a
+  note in each source value pool of `a`, passes rule V0 in `m`, in the rule context of `a`. So no
+  selection passes rule V0 in a listed change mode that is not a split, or in a split in the same
+  value pool. -/
+  exact : ∀ a ∈ sc.attempts lists, ∀ m : ChangeMode,
+    m.withoutSplit ∈ sc.changeModes a.kind a.sources →
     ∀ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
       (∀ y, a.sources y = true → s.notes y ≠ []) →
-      ∀ m' : ChangeMode, m'.target = m.target →
-        ¬ RuleV0 (sc.attemptContext a) s.candidate m'
+        ¬ RuleV0 (sc.attemptContext a) s.candidate m
 
 /-- The reason "insufficient funds".
 
@@ -268,15 +269,16 @@ theorem runRequestReport_insufficientFunds_facts (hagree : lists.AgreesWith v sc
       chooseReason_insufficientFunds_facts hne hchoice
     obtain ⟨hr, hav⟩ := (e.shortfall?_eq_some_iff available required).mp hs
     exact ⟨pre, e, post, hl, hr, hav, hexcess, habsent, hpre⟩
-  · intro a ha m hm hns s hsome m' htarget
-    have hp : (a, m) ∈ sc.allNotesPairs lists :=
-      (sc.mem_allNotesPairs_iff lists (a, m)).mpr ⟨ha, hm, hns⟩
+  · intro a ha m hm s hsome
+    have hp : (a, m.withoutSplit) ∈ sc.allNotesPairs lists :=
+      (sc.mem_allNotesPairs_iff lists (a, m.withoutSplit)).mpr
+        ⟨ha, hm, m.not_isSplit_withoutSplit⟩
     obtain ⟨e, he, hep⟩ := exists_entry_of_mem_allNotesPairs hcalls hp
     have hea : e.attempt = a := congrArg Prod.fst hep
-    have hem : e.changeMode = m := congrArg Prod.snd hep
+    have hem : e.changeMode = m.withoutSplit := congrArg Prod.snd hep
     obtain ⟨r, hr⟩ := htooLow (List.ne_nil_of_mem he) e he
-    subst hea hem
-    exact not_ruleV0_of_valueTooLow hagree hpass hcalls he hr hsome htarget
+    subst hea
+    exact not_ruleV0_of_valueTooLow hagree hpass hcalls he hr hsome hem.symm
 
 end SearchContext
 

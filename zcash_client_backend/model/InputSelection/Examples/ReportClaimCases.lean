@@ -281,7 +281,7 @@ Sapling has an Ironwood bundle of two actions and a Sapling bundle of two action
 is 20,000. So a note of 55,000 passes rule V0 with two change outputs in Ironwood, and fails it with
 one change output in Sapling. A change mode with more change outputs has a mode fee at least as high
 only for the same value pool of the change (`LayoutContext.modeFeeUnder_le_of_count_le`,
-`ruleV0_of_target_eq`). -/
+`ruleV0_withoutSplit`). -/
 example :
     fundsSearch.layout.modeFeeUnder fundsSearch.feeRule (fundsSearch.ruleContext .general)
         ironwoodSplit oneIronwoodNote.counts = 15_000 ∧

@@ -40,10 +40,10 @@ The examples of the module:
 * for one candidate in one attempt, a split in a value pool in the first stage of closure whose
   change mode with one change output fails rule V2, so that the change of the choice goes to another
   value pool than the change of the evaluation (`closedOrchardSearch`);
-* a full request with Sapling and Orchard in the first stage of closure, whose result has its
-  change in Sapling and whose unswept proposal has its change in Orchard, split
-  (`closedSourcesSearch`), with the theorems `SearchContext.chooseChangeMode_passes_split` and
-  `SearchContext.exists_after_passesLimitTest` applied to it;
+* a full request with Sapling and Orchard in the first stage of closure, whose result has its change
+  in Sapling and whose unswept proposal has its change in Orchard, split (`closedSourcesSearch`),
+  with the theorems `SearchContext.chooseChangeMode_passes_split` and
+  `SearchContext.withoutSplit_after_passesLimitTest` applied to it;
 * a list without the change mode of the result, which is not a list with splits, and over which
   the choice returns no change mode.
 
@@ -398,25 +398,28 @@ example :
           seventyThirtyCandidate m' ∧
         Admissible (closedSourcesSearch.attemptContext saplingOrchardAttempt)
           seventyThirtyCandidate m')) ∧
-      ∃ m₀ ∈ post, m₀ ∈ [orchardOne, saplingOne] ∧ m₀.target = orchardSplitEleven.target :=
+      orchardSplitEleven.withoutSplit ∈ post ∧
+      orchardSplitEleven.withoutSplit ∈ [orchardOne, saplingOne] :=
   SearchContext.chooseChangeMode_passes_split (sc := closedSourcesSearch)
     (a := saplingOrchardAttempt) (c := seventyThirtyCandidate)
     (b := { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 })
     (by decide) (by decide) (by decide)
 
 /-- The change mode with one change output after the split, by
-`SearchContext.exists_after_passesLimitTest`: one change output in Orchard passes the limit test,
-and its surplus is at least the surplus 25,000 of the split. Rule V2 still fails for one change
-output in Orchard, as the previous example shows. -/
+`SearchContext.withoutSplit_after_passesLimitTest`: one change output in Orchard passes the limit
+test, and its surplus is at least the surplus 25,000 of the split. The first two facts of the
+example are the same, because the list after the split is here also the list without splits. Rule V2
+still fails for one change output in Orchard, as the previous example shows. -/
 example :
-    ∃ m₀ ∈ [orchardOne, saplingOne], m₀ ∈ [orchardOne, saplingOne] ∧
-      m₀.target = orchardSplitEleven.target ∧
-      closedSourcesSearch.PassesLimitTest saplingOrchardAttempt seventyThirtyCandidate m₀ ∧
+    orchardSplitEleven.withoutSplit ∈ [orchardOne, saplingOne] ∧
+      orchardSplitEleven.withoutSplit ∈ [orchardOne, saplingOne] ∧
+      closedSourcesSearch.PassesLimitTest saplingOrchardAttempt seventyThirtyCandidate
+        orchardSplitEleven.withoutSplit ∧
       (closedSourcesSearch.attemptContext saplingOrchardAttempt).surplus seventyThirtyCandidate
           orchardSplitEleven ≤
         (closedSourcesSearch.attemptContext saplingOrchardAttempt).surplus seventyThirtyCandidate
-          m₀ :=
-  SearchContext.exists_after_passesLimitTest (pre := [])
+          orchardSplitEleven.withoutSplit :=
+  SearchContext.withoutSplit_after_passesLimitTest (pre := [])
     (modes := [orchardSplitEleven, orchardOne, saplingOne]) (by decide) rfl (by decide)
     (partialContext_validEstimate stylesFromNU6_3).monotone (by decide)
 

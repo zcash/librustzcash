@@ -38,8 +38,8 @@ The module holds these theorems:
 * a change mode of a choice is in the list, the candidate passes the limit test in it and is
   admissible in it, and for no change mode before it is the candidate both within the limits and
   admissible (`SearchContext.chooseChangeMode_passes_facts`); for a list with splits, a change mode
-  of a choice that is a split comes before the change mode that is not a split and has the same
-  change target (`SearchContext.chooseChangeMode_passes_split`).
+  of a choice that is a split comes before the change mode with one change output in the same value
+  pool (`SearchContext.chooseChangeMode_passes_split`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -380,16 +380,16 @@ theorem chooseChangeMode_passes_facts {l : List ChangeMode} {b : TransactionBala
 
 /-- The order of preference. Let `modes` be a list with splits for `base`, and let the choice over
 `modes` return a split `m`. Then `modes` is `pre ++ m :: post`; for no change mode of `pre` is the
-candidate both within the limits and admissible; and the change mode of `base` with the change
-target of `m` is in `post`. -/
+candidate both within the limits and admissible; and `m.withoutSplit` is a change mode of `post` and
+of `base`. -/
 theorem chooseChangeMode_passes_split {base modes : List ChangeMode} {b : TransactionBalance}
     (hmodes : ListWithSplits base modes) (h : sc.chooseChangeMode a c modes = .passes m b)
     (hsplit : m.IsSplit) :
     ∃ pre post, modes = pre ++ m :: post ∧
       (∀ m' ∈ pre, ¬ (sc.PassesLimitTest a c m' ∧ Admissible (sc.attemptContext a) c m')) ∧
-      ∃ m₀ ∈ post, m₀ ∈ base ∧ m₀.target = m.target := by
+      m.withoutSplit ∈ post ∧ m.withoutSplit ∈ base := by
   obtain ⟨pre, post, hl, hpre, _⟩ := chooseChangeMode_passes_facts h
-  exact ⟨pre, post, hl, hpre, hmodes.exists_after hl hsplit⟩
+  exact ⟨pre, post, hl, hpre, hmodes.withoutSplit_mem_after hl hsplit⟩
 
 end SearchContext
 
