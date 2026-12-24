@@ -15,7 +15,8 @@ The examples of the module:
 * the choice of the change mode for a list that is not a list with splits: the wallet keeps the
   change mode and the balance of the result, and finishes the proposal as it does without lists
   with splits;
-* the proposal of a request on the lists of a view, with the theorems of soundness.
+* the proposal of a request on the lists of a view, with the theorems of soundness and the bound on
+  its change.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -117,7 +118,7 @@ view are swept. -/
   .ok (.result
     { attempt := payIronwood, notes := notesOf [] [] (note 50_000 0 :: viewList),
       changeMode := ironwoodOne,
-      balance := { changeValues := [zat 7_200], feePaid := zat 4_000 } }))
+      balance := { changeValues := [zat 8_100], feePaid := zat 4_000 } }))
 
 /-- The proposal of the request with `viewPlan` on the lists of `sweepView`, for the change mode `m`
 and the balance `b` of the result. -/
@@ -152,5 +153,25 @@ example (r : SearchRun) (m : ChangeMode) (b : TransactionBalance)
   exact ⟨hs.ruleV3_of_listed sweepSearch_guarantees (noSplits_splitsFor sweepSearch _),
     hs.closureRules sweepSearch_guarantees,
     hs.noBundle_of_notUsable sweepSearch_guarantees (by decide)⟩
+
+/-- The change on the lists of the view, by `SearchContext.sweep_change_le`. For the result on the
+lists of `sweepView` with the balance `b`, the values of the change outputs of the proposal of the
+request with `viewPlan` sum to at least those of `b`. -/
+example (r : SearchRun) (m : ChangeMode) (b : TransactionBalance)
+    (h : sweepSearch.runRequest (sweepView.searchLists sweepSearch.params) = .ok r)
+    (hr : r.outcome = .result payIronwood resultNotes m b) :
+    (b.changeValues.map Zatoshis.val).sum ≤
+      ((viewProposal m b).balance.changeValues.map Zatoshis.val).sum := by
+  obtain ⟨heq, _⟩ :=
+    SearchContext.runRequest_finishProposal_sound_of_some (splitsOf := noSplits)
+      (sweep? := some viewPlan) (plan := viewPlan) (v' := sweepView) sweepView_agreesWith h hr
+      (SearchContext.unsweptProposal_none ..) (by decide) (by decide)
+  obtain ⟨_, _, ha, hs, _⟩ :=
+    SearchContext.runRequest_unsweptProposal_sound (modes? := none) sweepView_agreesWith h hr
+      (SearchContext.unsweptProposal_none ..)
+  unfold viewProposal
+  rw [heq]
+  exact SearchContext.sweep_change_le (splitsOf := noSplits) (v' := sweepView) hs ha (by decide)
+    (by decide)
 
 end InputSelection.Examples.SweepRequestCases

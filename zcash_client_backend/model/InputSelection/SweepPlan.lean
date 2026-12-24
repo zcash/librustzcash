@@ -23,9 +23,14 @@ a sweep, and the conditions on its outcome:
   the spends and the real outputs that it has in the unswept proposal. The bound is on the layout of
   the candidate, which can have fewer logical actions than the layout of the unswept proposal: the
   choice can return a change mode with fewer change outputs for the candidate;
-* the test of the fee (`TransactionBalance.ExcessAtMost`): the amount that a transaction pays above
-  its mode fee is the fee that it pays less its mode fee, and the transaction of the candidate pays
-  at most as much above its mode fee as the transaction of the unswept proposal above its own.
+* the condition on the amount above the mode fee (`TransactionBalance.ExcessAtMost`): the amount
+  that a transaction pays above its mode fee is the fee that it pays less its mode fee, and the
+  transaction of the candidate pays at most as much above its mode fee as the transaction of the
+  unswept proposal above its own.
+
+The other condition on the fee of a candidate is `TransactionBalance.PaysAtMost` of the module
+`Balance`, with the fee that the unswept proposal pays plus the total value of the notes of the
+sweep as the amount. The module `SweepStep` states both conditions for a candidate.
 
 The two failures of storage are two different inputs. When storage gives no answer to the request to
 storage before the choice of the change mode of the unswept proposal, the change strategy lists no

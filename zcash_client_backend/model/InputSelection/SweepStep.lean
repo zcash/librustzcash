@@ -18,33 +18,43 @@ result with the first `j` notes of `l` after the notes of `x`. For it, the walle
 * tests that the transaction of the outcome pays at most as much above its mode fee as the
   transaction of the unswept proposal pays above its own mode fee
   (`TransactionBalance.ExcessAtMost`). The amount that a transaction pays above its mode fee is the
-  fee that it pays less the mode fee of its change mode for its spend counts.
+  fee that it pays less the mode fee of its change mode for its spend counts;
+* tests that the transaction of the outcome pays at most the fee that the transaction of the unswept
+  proposal pays plus the total value of the first `j` notes of `l`
+  (`TransactionBalance.PaysAtMost`).
 
-A new candidate passes when it passes these four tests. When the choice ends with an error or with
-no change mode, or when its outcome fails the conditions on the layout or the test of the fee, the
-wallet does not keep the candidate, tries no other change mode for it, and goes on to the next
-count. With the test of the fee, the amount above the mode fee does not grow: neither the change nor
-the value of the swept notes goes to it. The test does not bound the rise of the mode fee. The
-bundle of the managed value pool has at most the logical actions of the plan
-(`SweepPlan.LayoutHolds`), so the rise of the mode fee has a bound
-(`SearchContext.sweep_modeFee_le`). The wallet keeps the first new candidate that passes
-(`SearchContext.sweepBalance?`), with the greatest count of its list (`SearchContext.sweepList?`),
-and the wallet keeps the first list with such a candidate (`SearchContext.sweepLists?`). When no new
-candidate passes, the value of the procedure is the unswept proposal. A new candidate is never built
-on one that the wallet did not keep.
+A new candidate passes when it passes these five tests. When the choice ends with an error or with
+no change mode, or when its outcome fails the conditions on the layout or a condition on the fee,
+the wallet does not keep the candidate, tries no other change mode for it, and goes on to the next
+count.
+
+The last two tests are the two conditions on the fee. Neither implies the other. By the first, the
+amount above the mode fee does not grow. By the second, the fee that the transaction pays rises by
+at most the value of the whole part of the list, not of each note. The total value of the change of
+a candidate that the wallet keeps is then at least that of the unswept proposal
+(`SearchContext.sweep_change_le`). The mode fee can rise by more than the value of the part, when
+the amount above the mode fee falls. The bundle of the managed value pool has at most the logical
+actions of the plan (`SweepPlan.LayoutHolds`), so the rise of the mode fee has a bound of its own
+(`SearchContext.sweep_modeFee_le`).
+
+The wallet keeps the first new candidate that passes (`SearchContext.sweepBalance?`), with the
+greatest count of its list (`SearchContext.sweepList?`), and the wallet keeps the first list with
+such a candidate (`SearchContext.sweepLists?`). When no new candidate passes, the value of the
+procedure is the unswept proposal. A new candidate is never built on one that the wallet did not
+keep.
 
 The module holds these theorems:
 
 * the wallet keeps the new candidate with the further notes `extra` exactly when it passes the
   test of the range, the choice returns a change mode with a balance, the conditions on the layout
-  hold, and the test of the fee holds (`SearchContext.sweepBalance?_eq_some_iff`);
+  hold, and the two conditions on the fee hold (`SearchContext.sweepBalance?_eq_some_iff`);
 * the count that the wallet keeps for one list, and no count of a list
   (`SearchContext.sweepList?_eq_some_iff`, `SearchContext.sweepList?_eq_none_iff`);
 * the list that the wallet keeps: the first list with a count that passes, and no list
   (`SearchContext.sweepLists?_eq_some_iff`, `SearchContext.sweepLists?_eq_none_iff`);
 * the value of the procedure in each case (`SearchContext.sweep_of_some`,
   `SearchContext.sweep_of_none`): it is the unswept proposal or has more notes in the managed value
-  pool and passes the conditions of the plan on the layout and the test of the fee
+  pool and passes the conditions of the plan on the layout and the two conditions on the fee
   (`SearchContext.sweep_eq_or_kept`, with the corollaries `SearchContext.sweep_eq_or_lt` and
   `SearchContext.sweep_eq_or_passes`).
 
@@ -65,7 +75,7 @@ change output (`SearchContext.modesFor`). The argument `a` is
 the attempt of the result, `notes` holds the notes of the result in each value pool, `mu` is the
 change mode of the unswept proposal, `bu` is its balance, `plan` is the sweep plan, and `extra`
 is the further notes. Write `notes'` for `Note.appendIn notes plan.pool extra`, and `c` for
-`Candidate.ofNotes notes'`. The result is `some (m, b)` when four conditions hold:
+`Candidate.ofNotes notes'`. The result is `some (m, b)` when five conditions hold:
 
 * `c` passes the test of the range (`Candidate.InRange`);
 * the choice over `sc.modesFor (splitsOf extra) a.kind a.sources` for `c` in the attempt `a`
@@ -74,9 +84,12 @@ is the further notes. Write `notes'` for `Note.appendIn notes plan.pool extra`, 
   the layout of `c` in `m` (`SweepPlan.LayoutHolds`);
 * the transaction of `b` pays at most as much above its mode fee as the transaction of `bu` pays
   above its own mode fee (`TransactionBalance.ExcessAtMost`), each mode fee taken for its own
-  change mode and spend counts, in the rule context of `a`.
+  change mode and spend counts, in the rule context of `a`;
+* the transaction of `b` pays at most `bu.feePaid.val + Note.valueSum extra`
+  (`TransactionBalance.PaysAtMost`): the fee that the transaction of `bu` pays plus the total value
+  of the further notes.
 
-The wallet tests the last two conditions on the change mode that the choice returns, and tries no
+The wallet tests the last three conditions on the change mode that the choice returns, and tries no
 other change mode. The result is `none` otherwise. The choice is over the change modes for the kind
 and the source value pools of `a`. These are the kind and the source value pools of the attempt of
 the proposal when the managed value pool is a source value pool of `a`
@@ -101,7 +114,8 @@ def sweepBalance? (sc : SearchContext)
             (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
               (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts)
             bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-              (Candidate.ofNotes notes).counts) then
+              (Candidate.ofNotes notes).counts) ∧
+          b.PaysAtMost (bu.feePaid.val + Note.valueSum extra) then
         some (m, b)
       else none
     | .noChangeMode => none
@@ -114,8 +128,9 @@ variable {sc : SearchContext}
 
 /-- The wallet keeps the new candidate with the further notes `extra`, with the change mode `m`
 and the balance `b`, exactly when the new candidate passes the test of the range, the choice for it
-returns `.passes m b`, the conditions of the plan on the layout hold, and the transaction of `b`
-pays at most as much above its mode fee as the transaction of `bu` above its own. -/
+returns `.passes m b`, the conditions of the plan on the layout hold, the transaction of `b` pays at
+most as much above its mode fee as the transaction of `bu` above its own, and the transaction of `b`
+pays at most the fee of `bu` plus the total value of `extra`. -/
 theorem sweepBalance?_eq_some_iff (sc : SearchContext)
     (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
@@ -133,7 +148,8 @@ theorem sweepBalance?_eq_some_iff (sc : SearchContext)
           (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
             (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts)
           bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-            (Candidate.ofNotes notes).counts) := by
+            (Candidate.ofNotes notes).counts) ∧
+        b.PaysAtMost (bu.feePaid.val + Note.valueSum extra) := by
   unfold sweepBalance?
   by_cases hrange : (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).InRange
   · rw [ite_eq_left hrange]
@@ -148,7 +164,8 @@ theorem sweepBalance?_eq_some_iff (sc : SearchContext)
             (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m'
               (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts)
             bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-              (Candidate.ofNotes notes).counts)
+              (Candidate.ofNotes notes).counts) ∧
+          b'.PaysAtMost (bu.feePaid.val + Note.valueSum extra)
       · dsimp only
         rw [ite_eq_left hkeep, Option.some.injEq, Prod.mk.injEq, EvaluationOutcome.passes.injEq]
         constructor
@@ -163,10 +180,10 @@ theorem sweepBalance?_eq_some_iff (sc : SearchContext)
         constructor
         · intro h
           nomatch h
-        · intro ⟨_, hmb, hl, he⟩
+        · intro ⟨_, hmb, hkept⟩
           obtain ⟨hm, hb⟩ := EvaluationOutcome.passes.inj hmb
           rw [hm, hb] at hkeep
-          exact absurd ⟨hl, he⟩ hkeep
+          exact absurd hkept hkeep
     | noChangeMode =>
       exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
     | error e =>
@@ -314,13 +331,15 @@ theorem exists_of_sweepLists?_eq_some {extra : List Note} {m : ChangeMode}
   · rw [he]
     exact hbal
 
-/-- The proposal `P` of a sweep is the unswept proposal, or three facts hold for it. The first fact
+/-- The proposal `P` of a sweep is the unswept proposal, or four facts hold for it. The first fact
 is that `P` has more notes than the result in the managed value pool. The second fact is that the
 conditions of the plan on the layout hold (`SweepPlan.LayoutHolds`) for the layout of the unswept
 proposal in `mu` and the layout of the candidate of `P` in the change mode of `P`. The third fact is
 that the transaction of `P` pays at most as much above its mode fee as the transaction of `bu` pays
-above its own mode fee (`TransactionBalance.ExcessAtMost`). Each layout and each mode fee is for its
-own change mode and spend counts, in the rule context of `a`. -/
+above its own mode fee (`TransactionBalance.ExcessAtMost`). The fourth fact is that the transaction
+of `P` pays at most the fee of `bu` plus the total value of the further notes of `P` in the managed
+value pool (`TransactionBalance.PaysAtMost`, `Proposal.furtherNotes`). Each layout and each mode fee
+is for its own change mode and spend counts, in the rule context of `a`. -/
 theorem sweep_eq_or_kept (sc : SearchContext)
     (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
@@ -337,18 +356,22 @@ theorem sweep_eq_or_kept (sc : SearchContext)
             (sc.sweep splitsOf a notes mu bu plan).changeMode
             (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts)
           bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-            (Candidate.ofNotes notes).counts)) := by
+            (Candidate.ofNotes notes).counts) ∧
+        (sc.sweep splitsOf a notes mu bu plan).balance.PaysAtMost (bu.feePaid.val + Note.valueSum
+          ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool))) := by
   cases h : sc.sweepLists? splitsOf a notes mu bu plan with
   | none => exact Or.inl (sweep_of_none h)
   | some r =>
     obtain ⟨extra, m, b⟩ := r
     obtain ⟨l, _, j, hj1, hjl, he, hbal⟩ := exists_of_sweepLists?_eq_some h
-    obtain ⟨_, _, hkeep⟩ := (sweepBalance?_eq_some_iff ..).mp hbal
+    obtain ⟨_, _, hlay, hex, hpays⟩ := (sweepBalance?_eq_some_iff ..).mp hbal
     rw [sweep_of_some h]
-    refine Or.inr ⟨?_, hkeep⟩
-    show (notes plan.pool).length < (Note.appendIn notes plan.pool extra plan.pool).length
-    rw [Note.appendIn_self, List.length_append, he, List.length_take_of_le hjl]
-    omega
+    refine Or.inr ⟨?_, hlay, hex, ?_⟩
+    · show (notes plan.pool).length < (Note.appendIn notes plan.pool extra plan.pool).length
+      rw [Note.appendIn_self, List.length_append, he, List.length_take_of_le hjl]
+      omega
+    · rw [Proposal.furtherNotes_eq_of_append (Note.appendIn_self notes plan.pool extra)]
+      exact hpays
 
 /-- The proposal of a sweep is the unswept proposal, or it has more notes than the result in the
 managed value pool (`SearchContext.sweep_eq_or_kept`). -/
@@ -362,7 +385,7 @@ theorem sweep_eq_or_lt (sc : SearchContext)
   (sweep_eq_or_kept sc splitsOf a notes mu bu plan).imp_right And.left
 
 /-- The proposal `P` of a sweep is the unswept proposal, or it passes the conditions of the plan on
-the layout and the test of the fee (`SearchContext.sweep_eq_or_kept`). -/
+the layout and the two conditions on the fee (`SearchContext.sweep_eq_or_kept`). -/
 theorem sweep_eq_or_passes (sc : SearchContext)
     (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
@@ -377,7 +400,9 @@ theorem sweep_eq_or_passes (sc : SearchContext)
             (sc.sweep splitsOf a notes mu bu plan).changeMode
             (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts)
           bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-            (Candidate.ofNotes notes).counts)) :=
+            (Candidate.ofNotes notes).counts) ∧
+        (sc.sweep splitsOf a notes mu bu plan).balance.PaysAtMost (bu.feePaid.val + Note.valueSum
+          ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool))) :=
   (sweep_eq_or_kept sc splitsOf a notes mu bu plan).imp_right And.right
 
 end SearchContext

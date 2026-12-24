@@ -14,7 +14,7 @@ procedure of a sweep and its parts on these values.
 The examples of the module:
 
 * a sweep in which the wallet keeps three notes of the first list, with the fee 4,000 in place of
-  2,000 and the change 7,200 in place of 8,000 (`threePlan`);
+  2,000 and the change 8,100 in place of 8,000 (`threePlan`);
 * a list whose whole fails and whose shorter part passes: because the bundle of the managed value
   pool would have more logical actions than the policy allows (`threeActionsPlan`), and because the
   fee rule returns an error for the longer part (`edgeSearch`);
@@ -24,7 +24,7 @@ The examples of the module:
   wallet does not keep that candidate (`otherSearch`);
 * the theorems of the layout, applied to these values.
 
-The examples of the test of the fee are in the module `SweepFeeCases`.
+The examples of the two conditions on the fee are in the module `SweepFeeCases`.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -57,16 +57,16 @@ example :
 list. -/
 def threeProposal : Proposal :=
   { attempt := payIronwood, notes := notesOf [] [] (note 50_000 0 :: threeNotes),
-    changeMode := ironwoodOne, balance := { changeValues := [zat 7_200], feePaid := zat 4_000 } }
+    changeMode := ironwoodOne, balance := { changeValues := [zat 8_100], feePaid := zat 4_000 } }
 
 /-- The wallet keeps three notes of the first list. With the three notes, the Ironwood bundle has
 four spends and four logical actions, which the policy allows. The fee is 4,000 in place of 2,000,
-and the change is 7,200 in place of 8,000: the further notes are worth 1,200, and the fee is 2,000
-higher. The value is conserved: 51,200 is 40,000 plus 4,000 plus 7,200. -/
+and the change is 8,100 in place of 8,000: the further notes are worth 2,100, and the fee is 2,000
+higher. The value is conserved: 52,100 is 40,000 plus 4,000 plus 8,100. -/
 example :
     sweepSearch.sweepList? noSplits payIronwood resultNotes ironwoodOne resultBalance threePlan
         threeNotes =
-        some (3, ironwoodOne, { changeValues := [zat 7_200], feePaid := zat 4_000 }) ∧
+        some (3, ironwoodOne, { changeValues := [zat 8_100], feePaid := zat 4_000 }) ∧
       sweepSearch.proposeRequest resultLists noSplits (some threePlan) =
         .ok (.result threeProposal) ∧
       sweepSearch.layout.modeFeeUnder sweepSearch.feeRule (sweepSearch.attemptContext payIronwood)
@@ -86,12 +86,12 @@ example :
     sweepSearch.chooseChangeMode payIronwood
         (Candidate.ofNotes (Note.appendIn resultNotes .ironwood threeNotes))
         (sweepSearch.modesFor (noSplits threeNotes) payIronwood.kind payIronwood.sources) =
-      .passes ironwoodOne { changeValues := [zat 7_200], feePaid := zat 4_000 } ∧
+      .passes ironwoodOne { changeValues := [zat 8_100], feePaid := zat 4_000 } ∧
       sweepSearch.sweepBalance? noSplits payIronwood resultNotes ironwoodOne resultBalance
         threeActionsPlan threeNotes = none ∧
       sweepSearch.sweepList? noSplits payIronwood resultNotes ironwoodOne resultBalance
           threeActionsPlan threeNotes =
-        some (2, ironwoodOne, { changeValues := [zat 7_700], feePaid := zat 3_000 }) := by
+        some (2, ironwoodOne, { changeValues := [zat 8_300], feePaid := zat 3_000 }) := by
   decide
 
 /-- The fixed context `requestSearch` with one payment of the value zero in Ironwood, the dust

@@ -147,8 +147,9 @@ example :
   decide
 
 /-- A sweep plan whose managed value pool, Sapling, is not a source value pool of the result, with
-one Sapling note of 300 and at most 10 logical actions. -/
-def saplingPlan : SweepPlan := { pool := .sapling, maxActions := 10, lists := [[note 300 1]] }
+one Sapling note of 2,500 and at most 10 logical actions. With the note, the transaction has a
+Sapling bundle with two logical actions, and the mode fee rises by 2,000. -/
+def saplingPlan : SweepPlan := { pool := .sapling, maxActions := 10, lists := [[note 2_500 1]] }
 
 /-- The managed value pool must be a source value pool of the result. The procedure of a sweep
 tests a new candidate in the rule context of the attempt of the result. With a note in a value pool
@@ -183,20 +184,21 @@ example :
   decide
 
 /-- A list with two copies of one note. The lists of the plan fail only the fact of distinct
-positions: the note of 300 at position 2 is a spendable note of the view, worth more than 0, and not
-a note of the result. The wallet sweeps both copies, and the proposal would have one note twice. -/
+positions: the note of 600 at position 2 is a spendable note of the view, worth more than 0, and not
+a note of the result. The wallet sweeps both copies, worth 1,200 together for a rise of 1,000 in the
+fee, and the proposal would have one note twice. -/
 example :
-    ¬ ({ pool := .ironwood, maxActions := 4, lists := [[note 300 2, note 300 2]] } :
+    ¬ ({ pool := .ironwood, maxActions := 4, lists := [[note 600 2, note 600 2]] } :
         SweepPlan).ListsValid sweepView payIronwood resultNotes ∧
-      ({ pool := .ironwood, maxActions := 4, lists := [[note 300 2]] } : SweepPlan).ListsValid
+      ({ pool := .ironwood, maxActions := 4, lists := [[note 600 2]] } : SweepPlan).ListsValid
         sweepView payIronwood resultNotes ∧
       sweepSearch.proposeRequest resultLists noSplits
-          (some { pool := .ironwood, maxActions := 4, lists := [[note 300 2, note 300 2]] }) =
+          (some { pool := .ironwood, maxActions := 4, lists := [[note 600 2, note 600 2]] }) =
         .ok (.result
-          { attempt := payIronwood, notes := notesOf [] [] [note 50_000 0, note 300 2, note 300 2],
+          { attempt := payIronwood, notes := notesOf [] [] [note 50_000 0, note 600 2, note 600 2],
             changeMode := ironwoodOne,
-            balance := { changeValues := [zat 7_600], feePaid := zat 3_000 } }) ∧
-      ¬ Note.DistinctPositions [note 50_000 0, note 300 2, note 300 2] := by
+            balance := { changeValues := [zat 8_200], feePaid := zat 3_000 } }) ∧
+      ¬ Note.DistinctPositions [note 50_000 0, note 600 2, note 600 2] := by
   decide
 
 /-- A list with a note worth 0, and a list with a note that is not a spendable note of the view. The

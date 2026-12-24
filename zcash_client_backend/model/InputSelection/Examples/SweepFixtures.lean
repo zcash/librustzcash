@@ -57,24 +57,24 @@ def resultLists : SearchLists := unlockedLists resultNotes resultNotes
 /-- The balance of the result and of the unswept proposal: the change 8,000 and the fee 2,000. -/
 def resultBalance : TransactionBalance := { changeValues := [zat 8_000], feePaid := zat 2_000 }
 
-/-- Three Ironwood dust notes of 300, 400 and 500, each worth no more than the floor 1,000. -/
-def threeNotes : List Note := [note 300 1, note 400 2, note 500 3]
+/-- Three Ironwood dust notes of 600, 700 and 800, each worth no more than the floor 1,000. -/
+def threeNotes : List Note := [note 600 1, note 700 2, note 800 3]
 
 /-- A sweep plan with the list `threeNotes` and at most 4 logical actions. -/
 def threePlan : SweepPlan := { pool := .ironwood, maxActions := 4, lists := [threeNotes] }
 
-/-- The view of the sweep: unlocked Ironwood notes of 50,000, 2,000, 300, 400 and 500, and no note
+/-- The view of the sweep: unlocked Ironwood notes of 50,000, 2,000, 600, 700 and 800, and no note
 in Sapling and Orchard. -/
 def sweepView : WalletView
   | .ironwood =>
     { notes := fun
-        | .unlocked => [note 50_000 0, note 2_000 1, note 300 2, note 400 3, note 500 4]
+        | .unlocked => [note 50_000 0, note 2_000 1, note 600 2, note 700 3, note 800 4]
         | .admittedLocked => []
       distinctPositions := by decide }
   | _ => { notes := fun _ => [], distinctPositions := by decide }
 
-/-- A list of the view: the dust notes of 300, 400 and 500. -/
-def viewList : List Note := [note 300 2, note 400 3, note 500 4]
+/-- A list of the view: the dust notes of 600, 700 and 800. -/
+def viewList : List Note := [note 600 2, note 700 3, note 800 4]
 
 /-- A sweep plan with the list `viewList` and at most 4 logical actions. -/
 def viewPlan : SweepPlan := { pool := .ironwood, maxActions := 4, lists := [viewList] }
