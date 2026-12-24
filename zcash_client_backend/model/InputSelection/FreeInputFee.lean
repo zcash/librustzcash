@@ -68,6 +68,7 @@ theorem ProposalSound.modeFee_le_feePaid_le (hu : sc.ProposalSound v a modes not
             (Candidate.ofNotes notes).counts +
           (sc.attemptContext a).surplus (Candidate.ofNotes notes) m := by
   have hv1 := hu.ruleV1
+  rw [RuleContext.ruleV1Result?_eq] at hv1
   rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq] at hv1
   have h : (b.changeValues.map Zatoshis.val).sum + b.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts +
@@ -145,8 +146,10 @@ theorem ruleV1_pair_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq,
       sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hmode]
   have hv1₀ := hu.ruleV1
+  rw [RuleContext.ruleV1Result?_eq] at hv1₀
   rw [hF₀] at hv1₀
-  have hv1 := applyRuleV1_of_balanceCall hbal
+  have hv1 := ruleV1Result?_of_balanceCall hbal
+  rw [RuleContext.ruleV1Result?_eq] at hv1
   rw [hF, surplus_of_extendsNotes hu hext hmode] at hv1
   exact ⟨hv1₀, hv1⟩
 
@@ -331,6 +334,7 @@ theorem feeSaved_eq_zero_of_split (hs : sc.FreeInputsSound v lists splits? a not
   apply hs.feeSaved_eq_zero_of_feePaid_eq
   obtain ⟨hge, _⟩ := hs.further.unswept.modeFee_le_feePaid_le
   have hv1₀ := hs.further.unswept.ruleV1
+  rw [RuleContext.ruleV1Result?_eq] at hv1₀
   rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq] at hv1₀
   have hnot :
       ¬ sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m

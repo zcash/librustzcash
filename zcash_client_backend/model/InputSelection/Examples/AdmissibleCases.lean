@@ -23,13 +23,6 @@ open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 rejectSettings onlyPool ironwoodOne orchardOne saplingOne ironwoodSplit oneNote
     twoNotes nu8Context orchardChangeContext countsOf saplingPayment FormsHold)
 
-/-! ## Values used by several examples -/
-
-/-- Rule V1 at the surplus, for the candidate `c` in the change mode `m` under the context
-`ctx`. -/
-abbrev RuleV1AtSurplus (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
-  m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)
-
 /-! ## A context with the closure states from NU8 -/
 
 /-- `nu8Context.Guarantees` holds. -/
@@ -49,7 +42,7 @@ example :
     ¬ RuleV3 nu8Context (oneNote .orchard 60_000) orchardOne ∧
       RuleV0 nu8Context (oneNote .orchard 60_000) orchardOne ∧
       nu8Context.RuleV2Holds (oneNote .orchard 60_000) orchardOne ∧
-      RuleV1AtSurplus nu8Context (oneNote .orchard 60_000) orchardOne ∧
+      nu8Context.RuleV1Holds (oneNote .orchard 60_000) orchardOne ∧
       ¬ Admissible nu8Context (oneNote .orchard 60_000) orchardOne := by
   decide
 
@@ -61,7 +54,7 @@ example :
       ¬ RuleV0 nu8Context (oneNote .ironwood 45_000) ironwoodOne ∧
       nu8Context.surplus (oneNote .ironwood 45_000) ironwoodOne = 0 ∧
       nu8Context.RuleV2Holds (oneNote .ironwood 45_000) ironwoodOne ∧
-      RuleV1AtSurplus nu8Context (oneNote .ironwood 45_000) ironwoodOne ∧
+      nu8Context.RuleV1Holds (oneNote .ironwood 45_000) ironwoodOne ∧
       ¬ Admissible nu8Context (oneNote .ironwood 45_000) ironwoodOne := by
   decide
 
@@ -72,7 +65,7 @@ example :
       RuleV0 nu8Context (oneNote .ironwood 52_000) ironwoodOne ∧
       nu8Context.surplus (oneNote .ironwood 52_000) ironwoodOne = 2_000 ∧
       nu8Context.RuleV2Holds (oneNote .ironwood 52_000) ironwoodOne ∧
-      ¬ RuleV1AtSurplus nu8Context (oneNote .ironwood 52_000) ironwoodOne ∧
+      ¬ nu8Context.RuleV1Holds (oneNote .ironwood 52_000) ironwoodOne ∧
       ¬ Admissible nu8Context (oneNote .ironwood 52_000) ironwoodOne := by
   decide
 
@@ -119,7 +112,7 @@ example :
       RuleV0 nu8SaplingPaymentContext c ironwoodOne ∧
       nu8SaplingPaymentContext.surplus c ironwoodOne = 10_000 ∧
       ¬ nu8SaplingPaymentContext.RuleV2Holds c ironwoodOne ∧
-      RuleV1AtSurplus nu8SaplingPaymentContext c ironwoodOne ∧
+      nu8SaplingPaymentContext.RuleV1Holds c ironwoodOne ∧
       ¬ Admissible nu8SaplingPaymentContext c ironwoodOne := by
   decide
 
@@ -172,17 +165,15 @@ example :
     let ctx := nu8Context.withDustAction .addDustToFee
     let c := oneNote .ironwood 52_000
     Admissible ctx c ironwoodOne ∧
-      ironwoodOne.applyRuleV1 ctx.settings (ctx.modeFee ironwoodOne c.counts)
-          (ctx.surplus c ironwoodOne) =
+      ctx.ruleV1Result? c ironwoodOne =
         some { changeValues := [0], feePaid := 12_000 } := by
   decide
 
-/-- The same candidate. Rule V1 returns a result, by `admissible_applyRuleV1_isSome`. -/
+/-- The same candidate. Rule V1 returns a result, by `admissible_ruleV1Result?_isSome`. -/
 example :
-    (ironwoodOne.applyRuleV1 (nu8Context.withDustAction .addDustToFee).settings 10_000
-      ((nu8Context.withDustAction .addDustToFee).surplus (oneNote .ironwood 52_000)
-        ironwoodOne)).isSome :=
-  admissible_applyRuleV1_isSome (by decide)
+    ((nu8Context.withDustAction .addDustToFee).ruleV1Result? (oneNote .ironwood 52_000)
+      ironwoodOne).isSome :=
+  admissible_ruleV1Result?_isSome (by decide)
 
 /-- The context `nu8Context` with a change strategy that lists two change outputs in
 Ironwood, with the least values 5,000 and 5,000, before one change output in Ironwood. -/
@@ -198,8 +189,7 @@ change output is worth 10,000, and the transaction pays 10,000. -/
 example :
     let c := oneNote .ironwood 70_000
     Sufficient splitContext c ironwoodSplit ∧
-      ironwoodSplit.applyRuleV1 splitContext.settings
-          (splitContext.modeFee ironwoodSplit c.counts) (splitContext.surplus c ironwoodSplit) =
+      splitContext.ruleV1Result? c ironwoodSplit =
         some { changeValues := [10_000, 10_000], feePaid := 10_000 } := by
   decide
 
@@ -216,7 +206,7 @@ example :
       sumClasses c.totals ≤ MAX_MONEY ∧
       RuleV0 splitContext c ironwoodSplit ∧
       splitContext.RuleV2Holds c ironwoodSplit ∧
-      ¬ RuleV1AtSurplus splitContext c ironwoodSplit ∧
+      ¬ splitContext.RuleV1Holds c ironwoodSplit ∧
       ¬ Admissible splitContext c ironwoodSplit := by
   decide
 
@@ -232,7 +222,7 @@ example :
       MAX_MONEY < sumClasses c.totals ∧
       RuleV0 nu8Context c ironwoodOne ∧
       nu8Context.RuleV2Holds c ironwoodOne ∧
-      RuleV1AtSurplus nu8Context c ironwoodOne ∧
+      nu8Context.RuleV1Holds c ironwoodOne ∧
       MAX_MONEY < nu8Context.surplus c ironwoodOne ∧
       ¬ Admissible nu8Context c ironwoodOne := by
   decide

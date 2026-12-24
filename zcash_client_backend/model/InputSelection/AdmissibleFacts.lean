@@ -13,7 +13,7 @@ This module holds facts about admissible and sufficient candidates, defined in t
   `admissible_one_of_surplus_eq_zero`);
 * sufficient candidates: their relation to admissible candidates for one change output and
   for a split (`sufficient_admissible` and the theorems after it);
-* rule V1 for an admissible candidate (`admissible_applyRuleV1_isSome`);
+* rule V1 for an admissible candidate (`admissible_ruleV1Result?_isSome`);
 * where an admissible candidate has outputs and spends (`admissible_changePool`,
   `admissible_outputCountIn_eq_zero`, `admissible_counts_eq_zero_of_notActive`).
 -/
@@ -28,7 +28,7 @@ surplus. -/
 theorem admissible_iff_ruleV1 {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (hv3 : RuleV3 ctx c m) (hmax : sumClasses c.totals ≤ MAX_MONEY) (hv0 : RuleV0 ctx c m)
     (hv2 : ctx.RuleV2Holds c m) :
-    Admissible ctx c m ↔ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m) :=
+    Admissible ctx c m ↔ ctx.RuleV1Holds c m :=
   ⟨fun h => h.v1, fun h1 => ⟨hv3, hmax, hv0, hv2, h1⟩⟩
 
 /-- One change output under `allowDustChange`. Let rule V3 hold for one change output in
@@ -60,9 +60,8 @@ theorem admissible_one_of_surplus_eq_zero {ctx : RuleContext} {c : Candidate} {x
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one))
     (hzero : ctx.surplus c (.shielded x .one) = 0) :
     Admissible ctx c (.shielded x .one) := by
-  refine ⟨hv3, hmax, hv0, hv2, ?_⟩
-  rw [ChangeMode.ruleV1Admits_iff_changeThreshold]
-  exact Or.inr ⟨hzero, rfl⟩
+  exact ⟨hv3, hmax, hv0, hv2,
+    (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mpr (Or.inr ⟨hzero, rfl⟩)⟩
 
 /-! ## Sufficient candidates -/
 
@@ -76,9 +75,7 @@ change output. -/
 theorem admissible_sufficient_or_surplus_eq_zero {ctx : RuleContext} {c : Candidate}
     {m : ChangeMode} (h : Admissible ctx c m) :
     Sufficient ctx c m ∨ (ctx.surplus c m = 0 ∧ m.IsOneShieldedOutput) := by
-  have h1 := h.v1
-  rw [ChangeMode.ruleV1Admits_iff_changeThreshold] at h1
-  cases h1 with
+  cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mp h.v1 with
   | inl hle => exact Or.inl ⟨h, hle⟩
   | inr hzero => exact Or.inr hzero
 
@@ -88,6 +85,7 @@ theorem sufficient_of_admissible_one_of_ne_reject {ctx : RuleContext} {c : Candi
     {x : Pool} (haction : ctx.settings.dustPolicy.action ≠ .reject)
     (h : Admissible ctx c (.shielded x .one)) : Sufficient ctx c (.shielded x .one) := by
   refine ⟨h, ?_⟩
+  unfold ChangeMode.MeetsThreshold
   rw [ChangeMode.changeThreshold_one_of_ne_reject haction x]
   exact Nat.zero_le _
 
@@ -99,7 +97,9 @@ theorem sufficient_iff_one_reject {ctx : RuleContext} {c : Candidate} {x : Pool}
     (h : Admissible ctx c (.shielded x .one)) :
     Sufficient ctx c (.shielded x .one) ↔
       ctx.settings.dustPolicy.dustThreshold ≤ ctx.surplus c (.shielded x .one) := by
-  rw [sufficient_iff, ChangeMode.changeThreshold_one_of_reject haction x]
+  rw [sufficient_iff]
+  unfold ChangeMode.MeetsThreshold
+  rw [ChangeMode.changeThreshold_one_of_reject haction x]
   exact ⟨fun hs => hs.2, fun hle => ⟨h, hle⟩⟩
 
 /-- One change output with the surplus 0. A candidate that is admissible in one change
@@ -132,10 +132,10 @@ theorem sufficient_iff_admissible_split (ctx : RuleContext) (c : Candidate) (x :
 
 /-- For an admissible candidate, rule V1 returns a result for the mode fee and the
 surplus. -/
-theorem admissible_applyRuleV1_isSome {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
+theorem admissible_ruleV1Result?_isSome {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     (h : Admissible ctx c m) :
-    (m.applyRuleV1 ctx.settings (ctx.modeFee m c.counts) (ctx.surplus c m)).isSome :=
-  (ChangeMode.applyRuleV1_isSome_iff ctx.settings m _ _).mpr h.v1
+    (ctx.ruleV1Result? c m).isSome :=
+  (ctx.ruleV1Result?_isSome_iff c m).mpr h.v1
 
 /-! ## Where an admissible candidate has outputs and spends -/
 

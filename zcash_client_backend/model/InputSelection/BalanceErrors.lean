@@ -180,7 +180,7 @@ theorem balanceInMode_eq_changeBelowThreshold_iff {ctx : RuleContext} {m : Chang
       (RuleV3 ctx inputs.toCandidate m ∧ fee?.isSome ∧
         sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧ RuleV0 ctx inputs.toCandidate m ∧
         ctx.RuleV2Holds inputs.toCandidate m ∧
-        ¬ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus inputs.toCandidate m) ∧
+        ¬ ctx.RuleV1Holds inputs.toCandidate m ∧
         s.val = ctx.surplus inputs.toCandidate m) := by
   constructor
   · intro h
@@ -188,8 +188,8 @@ theorem balanceInMode_eq_changeBelowThreshold_iff {ctx : RuleContext} {m : Chang
     rw [h] at ho
     cases ho with
     | @changeBelowThreshold fee _ hv3 hmax hv0 hv2 hv1 hs =>
-      have hv1' : ¬ m.RuleV1Admits ctx.settings.dustPolicy
-          (ctx.surplus inputs.toCandidate m) := by
+      have hv1' : ¬ ctx.RuleV1Holds inputs.toCandidate m := by
+        unfold RuleContext.RuleV1Holds
         rw [← ChangeMode.applyRuleV1_isSome_iff ctx.settings m fee.val,
           RuleContext.surplus_eq_surplusWith hfee, hv1]
         exact Bool.false_ne_true
@@ -202,6 +202,7 @@ theorem balanceInMode_eq_changeBelowThreshold_iff {ctx : RuleContext} {m : Chang
     | some fee =>
       rw [RuleContext.ruleV0_iff_of_feeAgrees hfee] at hv0
       rw [RuleContext.ruleV2Holds_iff_of_feeAgrees hfee] at hv2
+      unfold RuleContext.RuleV1Holds at hv1
       rw [← ChangeMode.applyRuleV1_isSome_iff ctx.settings m fee.val,
         RuleContext.surplus_eq_surplusWith hfee] at hv1
       rw [RuleContext.surplus_eq_surplusWith hfee] at hs

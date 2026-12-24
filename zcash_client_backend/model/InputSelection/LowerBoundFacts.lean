@@ -89,14 +89,14 @@ theorem sufficient_of_addNote_of_changePool {ctx : RuleContext} {lctx : LayoutCo
     (hnote : ∀ y, changePool m.destination = some y → ctx.closures y = .firstStage → x = y)
     (h : Sufficient ctx c m) : Sufficient ctx c' m :=
   have ha := h.admissible
-  have hthreshold := Nat.le_trans h.changeThreshold_le (surplus_le_of_addNote hfee hadd hpos hv m)
+  have hthreshold := h.meetsThreshold.mono (surplus_le_of_addNote hfee hadd hpos hv m)
   { admissible :=
       { v3 := (ruleV3_iff_of_sources_eq (hadd.sources_eq hpos).symm ctx m).mp ha.v3
         inRange := hmax'
         v0 := ruleV0_of_addNote hfee hadd hpos hv ha.v0
         v2 := ruleV2Holds_of_addNote hfee hagree hadd hpos hv hnote ha.v0 ha.v2
-        v1 := (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mpr (Or.inl hthreshold) }
-    changeThreshold_le := hthreshold }
+        v1 := hthreshold.ruleV1Admits }
+    meetsThreshold := hthreshold }
 
 /-- A sufficient candidate stays sufficient with one more note, in a lower-bound mode.
 
@@ -153,9 +153,7 @@ theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Chan
   have hs : Sufficient ctx c m := by
     refine ⟨h, ?_⟩
     cases hthreshold with
-    | inl hzero =>
-      rw [hzero]
-      exact Nat.zero_le _
+    | inl hzero => exact Nat.le_trans (Nat.le_of_eq hzero) (Nat.zero_le _)
     | inr hnotOne =>
       cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mp h.v1 with
       | inl hle' => exact hle'

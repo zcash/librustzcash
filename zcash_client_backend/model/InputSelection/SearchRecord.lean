@@ -143,10 +143,8 @@ theorem search_record_facts {rec : AttemptRecord} (h : (sc.search lists).record 
         RuleV0 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes) rec.record.changeMode ∧
         (sc.attemptContext rec.attempt).RuleV2Holds (Candidate.ofNotes notes)
           rec.record.changeMode ∧
-        ¬ rec.record.changeMode.RuleV1Admits
-          (sc.attemptContext rec.attempt).settings.dustPolicy
-          ((sc.attemptContext rec.attempt).surplus (Candidate.ofNotes notes)
-            rec.record.changeMode) ∧
+        ¬ (sc.attemptContext rec.attempt).RuleV1Holds (Candidate.ofNotes notes)
+          rec.record.changeMode ∧
         rec.record.surplus.val =
           (sc.attemptContext rec.attempt).surplus (Candidate.ofNotes notes)
             rec.record.changeMode := by

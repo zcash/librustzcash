@@ -215,21 +215,20 @@ theorem ruleV3_iff_of_counts_eq {c c' : Candidate} (h : c.counts = c'.counts)
 /-- The change threshold with more value. Let `c.TotalsLe c'` hold. If the surplus of `c`
 is at least the change threshold of `m`, then the surplus of `c'` is at least the change
 threshold of `m`. -/
-theorem changeThreshold_le_surplus_of_totals_le {ctx : RuleContext} {c c' : Candidate}
+theorem meetsThreshold_of_totals_le {ctx : RuleContext} {c c' : Candidate}
     {m : ChangeMode} (hle : c.TotalsLe c')
-    (hthreshold : m.changeThreshold ctx.settings.dustPolicy ≤ ctx.surplus c m) :
-    m.changeThreshold ctx.settings.dustPolicy ≤ ctx.surplus c' m :=
-  Nat.le_trans hthreshold (RuleContext.surplus_le_of_totals_le hle.counts_eq hle.totals_le ctx m)
+    (hthreshold : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)) :
+    m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c' m) :=
+  hthreshold.mono (RuleContext.surplus_le_of_totals_le hle.counts_eq hle.totals_le ctx m)
 
 /-- Rule V1 with more value, above the change threshold. Let `c.TotalsLe c'` hold. If the
 surplus of `c` is at least the change threshold of `m`, then rule V1 holds at the surplus
 of `c'`. -/
-theorem ruleV1Admits_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
+theorem ruleV1Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
     (hle : c.TotalsLe c')
-    (hthreshold : m.changeThreshold ctx.settings.dustPolicy ≤ ctx.surplus c m) :
-    m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c' m) :=
-  (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mpr
-    (Or.inl (changeThreshold_le_surplus_of_totals_le hle hthreshold))
+    (hthreshold : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)) :
+    ctx.RuleV1Holds c' m :=
+  (meetsThreshold_of_totals_le hle hthreshold).ruleV1Admits
 
 /-! ## Rule V2 with more value -/
 
@@ -347,8 +346,8 @@ theorem sufficient_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Chan
         inRange := hmax'
         v0 := ruleV0_of_totals_le hle.counts_eq hle.totals_le ha.v0
         v2 := ruleV2Holds_of_totals_le hagree hlb hle hagree' hfixed ha.v0 ha.v2
-        v1 := ruleV1Admits_of_totals_le hle h.changeThreshold_le }
-    changeThreshold_le := changeThreshold_le_surplus_of_totals_le hle h.changeThreshold_le }
+        v1 := ruleV1Holds_of_totals_le hle h.meetsThreshold }
+    meetsThreshold := meetsThreshold_of_totals_le hle h.meetsThreshold }
 
 /-! ## Candidates with the same spend counts have the same layout -/
 

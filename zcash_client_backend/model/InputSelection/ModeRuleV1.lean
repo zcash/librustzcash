@@ -4,9 +4,12 @@ import InputSelection.ChangeThreshold
 /-!
 # Rule V1 and the change threshold of a change mode
 
-This module defines rule V1 for a change mode (`ChangeMode.RuleV1Admits`,
-`ChangeMode.applyRuleV1`) and the change threshold of a change mode (`ChangeMode.changeThreshold`),
-also as an amount of type `Zatoshis` (`ChangeMode.changeThreshold?`).
+This module defines rule V1 for a change mode (`ChangeMode.RuleV1Admits`, `ChangeMode.applyRuleV1`)
+and the change threshold of a change mode (`ChangeMode.changeThreshold`), also as an amount of type
+`Zatoshis` (`ChangeMode.changeThreshold?`), and the condition that a surplus is at least the change
+threshold (`ChangeMode.MeetsThreshold`). That condition implies rule V1
+(`ChangeMode.MeetsThreshold.ruleV1Admits`), and holds for every greater surplus
+(`ChangeMode.MeetsThreshold.mono`).
 
 The module also holds the sums, the ranges and the number of the values of a result of rule V1, the
 conditions under which the fee of a result exceeds the fee argument
@@ -148,14 +151,37 @@ threshold exceeds `MAX_MONEY`, so the change threshold has no value of type
 def changeThreshold? (policy : DustOutputPolicy) (m : ChangeMode) : Option Zatoshis :=
   Zatoshis.ofNat? (m.changeThreshold policy)
 
+/-- A surplus is at least the change threshold of a change mode. The argument `policy` is the dust
+output policy, `m` is the change mode, and `surplus` is the surplus. The proposition is
+`m.changeThreshold policy ≤ surplus`. -/
+def MeetsThreshold (policy : DustOutputPolicy) (m : ChangeMode) (surplus : Nat) : Prop :=
+  m.changeThreshold policy ≤ surplus
+
+/-- `MeetsThreshold` is decidable. -/
+instance (policy : DustOutputPolicy) (m : ChangeMode) (surplus : Nat) :
+    Decidable (m.MeetsThreshold policy surplus) :=
+  inferInstanceAs (Decidable (m.changeThreshold policy ≤ surplus))
+
+/-- A greater surplus is also at least the change threshold: if `m.MeetsThreshold policy surplus`
+and `surplus ≤ surplus'`, then `m.MeetsThreshold policy surplus'`. -/
+theorem MeetsThreshold.mono {policy : DustOutputPolicy} {m : ChangeMode} {surplus surplus' : Nat}
+    (h : m.MeetsThreshold policy surplus) (hle : surplus ≤ surplus') :
+    m.MeetsThreshold policy surplus' :=
+  Nat.le_trans h hle
+
 /-- Rule V1 holds for a change mode exactly when the surplus is at least the change
 threshold, or the surplus is 0 and the change mode has one change output. -/
 theorem ruleV1Admits_iff_changeThreshold (policy : DustOutputPolicy) (m : ChangeMode)
     (surplus : Nat) :
     m.RuleV1Admits policy surplus ↔
-      (m.changeThreshold policy ≤ surplus ∨ (surplus = 0 ∧ m.IsOneShieldedOutput)) :=
+      (m.MeetsThreshold policy surplus ∨ (surplus = 0 ∧ m.IsOneShieldedOutput)) :=
   match m with
   | shielded _ outputs => InputSelection.ruleV1Admits_iff_changeThreshold policy outputs surplus
+
+/-- Rule V1 holds for every surplus that is at least the change threshold. -/
+theorem MeetsThreshold.ruleV1Admits {policy : DustOutputPolicy} {m : ChangeMode} {surplus : Nat}
+    (h : m.MeetsThreshold policy surplus) : m.RuleV1Admits policy surplus :=
+  (ruleV1Admits_iff_changeThreshold policy m surplus).mpr (Or.inl h)
 
 /-- One change output under a dust action other than `reject` has the change threshold
 0. -/

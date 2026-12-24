@@ -127,9 +127,8 @@ structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   surplusEq : rec.record.surplus.val =
     (sc.attemptContext rec.attempt).surplus rec.record.candidate rec.record.changeMode
   /-- Rule V1 does not admit the surplus of `c` in `m`. -/
-  notRuleV1 : ¬ rec.record.changeMode.RuleV1Admits
-    (sc.attemptContext rec.attempt).settings.dustPolicy
-    ((sc.attemptContext rec.attempt).surplus rec.record.candidate rec.record.changeMode)
+  notRuleV1 : ¬ (sc.attemptContext rec.attempt).RuleV1Holds rec.record.candidate
+    rec.record.changeMode
   /-- When `m` has one shielded change output, `c` is admissible in `m` in the rule context of `a`
   with the dust action `.allowDustChange`. -/
   admissibleAllowDust : rec.record.changeMode.IsOneShieldedOutput →

@@ -268,7 +268,7 @@ theorem balanceCall_eq_fails_changeBelowThreshold {s : Zatoshis}
     (hfee : ctx.HasModeFee lctx rule)
     (h : c.balanceCall lctx rule ctx m = .fails (.changeBelowThreshold s)) :
     RuleV3 ctx c m ∧ sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧ ctx.RuleV2Holds c m ∧
-      ¬ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m) ∧ s.val = ctx.surplus c m := by
+      ¬ ctx.RuleV1Holds c m ∧ s.val = ctx.surplus c m := by
   obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
   rw [balanceInMode_eq_changeBelowThreshold_iff hagree, hcand] at hb
   obtain ⟨hv3, _, hmax, hv0, hv2, hv1, hs⟩ := hb

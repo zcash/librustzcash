@@ -180,6 +180,7 @@ theorem balanceInMode_isOk_iff {ctx : RuleContext} {m : ChangeMode} {inputs : Ba
     | ok hv3 hmax hv0 hv2 hv1 _ _ =>
       refine ⟨rfl, hv3, hmax, (RuleContext.ruleV0_iff_of_feeAgrees hfee).mpr hv0,
         (RuleContext.ruleV2Holds_iff_of_feeAgrees hfee).mpr hv2, ?_⟩
+      unfold RuleContext.RuleV1Holds
       rw [← ChangeMode.applyRuleV1_isSome_iff ctx.settings m (ctx.modeFee m inputs.counts),
         RuleContext.surplus_eq_surplusWith hfee, ← hfee _ rfl, hv1]
       rfl
@@ -208,14 +209,15 @@ theorem balanceInMode_ok_applyRuleV1 {ctx : RuleContext} {m : ChangeMode}
     {inputs : BalanceInputs} {fee? : Option Zatoshis} {b : TransactionBalance}
     (hfee : ctx.FeeAgrees m inputs.counts fee?)
     (h : balanceInMode ctx m inputs fee? = .ok b) :
-    m.applyRuleV1 ctx.settings (ctx.modeFee m inputs.counts)
-        (ctx.surplus inputs.toCandidate m) =
+    ctx.ruleV1Result? inputs.toCandidate m =
       some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } := by
   have ho := BalanceInMode.outcome ctx m inputs fee?
   rw [h] at ho
   cases ho with
   | @ok fee res _ _ _ _ _ hv1 hvalues hfeePaid =>
-    rw [RuleContext.surplus_eq_surplusWith hfee, ← hfee fee rfl, hv1, hvalues, hfeePaid]
+    have hF : ctx.modeFee m inputs.toCandidate.counts = fee.val := (hfee fee rfl).symm
+    rw [RuleContext.ruleV1Result?_eq, RuleContext.surplus_eq_surplusWith hfee, hF, hv1, hvalues,
+      hfeePaid]
 
 /-- Conservation. If `balanceInMode` returns `.ok b`, then the sum of the input totals
 equals the payouts with the ZIP 233 amount (`ctx.payouts.total`), plus the fee that the
@@ -280,8 +282,8 @@ theorem balanceInMode_isOk_of_changeThreshold?_le {ctx : RuleContext} {m : Chang
     ∃ b, balanceInMode ctx m inputs fee? = .ok b := by
   have hval : z.val = m.changeThreshold ctx.settings.dustPolicy :=
     Zatoshis.val_of_ofNat?_eq_some hz
-  have hv1 : m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus inputs.toCandidate m) :=
-    (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mpr (Or.inl (hval ▸ hle))
-  exact (balanceInMode_isOk_iff hfee).mpr ⟨hsome, hv3, hmax, hv0, hv2, hv1⟩
+  have hmeets : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus inputs.toCandidate m) :=
+    Nat.le_trans (Nat.le_of_eq hval.symm) hle
+  exact (balanceInMode_isOk_iff hfee).mpr ⟨hsome, hv3, hmax, hv0, hv2, hmeets.ruleV1Admits⟩
 
 end InputSelection

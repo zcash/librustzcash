@@ -198,8 +198,7 @@ example :
     let inputs := oneNoteInputs .ironwood (zat 72)
     ¬ RuleV3 noModesContext inputs.toCandidate ironwoodOne ∧
       noModesContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
-      ¬ ironwoodOne.RuleV1Admits noModesContext.settings.dustPolicy
-        (noModesContext.surplus inputs.toCandidate ironwoodOne) ∧
+      ¬ noModesContext.RuleV1Holds inputs.toCandidate ironwoodOne ∧
       balanceInMode noModesContext ironwoodOne inputs fee10 =
         .error .changeModeNotPermitted := by
   decide
@@ -238,8 +237,7 @@ Sapling. -/
 example :
     let inputs := twoNotes .sapling (zat 20) .ironwood (zat 72)
     ¬ saplingPaymentContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
-      ¬ ironwoodOne.RuleV1Admits saplingPaymentContext.settings.dustPolicy
-        (saplingPaymentContext.surplus inputs.toCandidate ironwoodOne) ∧
+      ¬ saplingPaymentContext.RuleV1Holds inputs.toCandidate ironwoodOne ∧
       balanceInMode saplingPaymentContext ironwoodOne inputs fee10 =
         .error (.closedPoolDeposit .sapling (some (zat 21))) := by
   decide
@@ -268,8 +266,7 @@ example :
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
     MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       highThresholdContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
-      ¬ ironwoodOne.RuleV1Admits highThresholdContext.settings.dustPolicy
-        (highThresholdContext.surplus inputs.toCandidate ironwoodOne) ∧
+      ¬ highThresholdContext.RuleV1Holds inputs.toCandidate ironwoodOne ∧
       balanceInMode highThresholdContext ironwoodOne inputs fee10 =
         .error .inputTotalOutOfRange := by
   decide
@@ -279,8 +276,7 @@ less than the sum 15 of the least values of the split. -/
 example :
     let inputs := oneNoteInputs .ironwood (zat 50)
     ¬ RuleV0 nu8Context inputs.toCandidate ironwoodSplit ∧
-      ¬ ironwoodSplit.RuleV1Admits nu8Context.settings.dustPolicy
-        (nu8Context.surplus inputs.toCandidate ironwoodSplit) ∧
+      ¬ nu8Context.RuleV1Holds inputs.toCandidate ironwoodSplit ∧
       balanceInMode nu8Context ironwoodSplit inputs fee10 =
         .error (.valueTooLow (some (zat 70))) := by
   decide

@@ -150,6 +150,7 @@ theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x 
         sc.settings.splitDivision.divide s.leastValues (e + P.freeValue notes) := by
   have hv1₀ := hs.further.unswept.ruleV1
   have hv1 := hs.further.ruleV1
+  rw [RuleContext.ruleV1Result?_eq] at hv1
   rw [hs.kept.changeMode_eq, hs.surplus_eq] at hv1
   rw [hm] at hv1₀ hv1
   obtain ⟨hle₀, hval₀⟩ := ruleV1_split_changeValues hv1₀

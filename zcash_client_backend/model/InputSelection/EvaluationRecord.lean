@@ -228,8 +228,7 @@ theorem evaluate_record_facts {d : DustRecord} (h : (sc.evaluate a c none).recor
       sc.PassesLimitTest a c d.changeMode ∧ RuleV3 (sc.attemptContext a) c d.changeMode ∧
       sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 (sc.attemptContext a) c d.changeMode ∧
       (sc.attemptContext a).RuleV2Holds c d.changeMode ∧
-      ¬ d.changeMode.RuleV1Admits (sc.attemptContext a).settings.dustPolicy
-        ((sc.attemptContext a).surplus c d.changeMode) ∧
+      ¬ (sc.attemptContext a).RuleV1Holds c d.changeMode ∧
       d.surplus.val = (sc.attemptContext a).surplus c d.changeMode := by
   obtain ⟨pre, m, post, s, hl, _, hlim, hcm, hd⟩ := (evaluate_record_eq_some_iff ..).mp h
   obtain ⟨hv3, hmax, hv0, hv2, hv1, hs⟩ :=

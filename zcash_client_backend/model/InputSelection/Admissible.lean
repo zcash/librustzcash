@@ -31,7 +31,7 @@ V2 for a candidate that passes rule V3 fails only at a value pool in the first s
 
 namespace InputSelection
 
-/-! ## Rule V2 at the surplus -/
+/-! ## Rules V2 and V1 at the surplus -/
 
 /-- Rule V2 at the surplus, for a candidate in a change mode. The argument `ctx` is the
 context, `c` is the candidate, and `m` is the change mode. The proposition is rule V2
@@ -46,6 +46,37 @@ instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Decidable (ctx.RuleV2Holds c m) :=
   inferInstanceAs (Decidable
     (RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m)))
+
+/-- Rule V1 at the surplus, for a candidate in a change mode. The argument `ctx` is the context,
+`c` is the candidate, and `m` is the change mode. The proposition is that rule V1 for `m` admits the
+surplus `ctx.surplus c m` under the dust output policy of `ctx`. -/
+def RuleContext.RuleV1Holds (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
+  m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)
+
+/-- Rule V1 at the surplus is decidable. -/
+instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
+    Decidable (ctx.RuleV1Holds c m) :=
+  inferInstanceAs (Decidable (m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)))
+
+/-- The result of rule V1 at the mode fee and the surplus. The argument `ctx` is the context, `c` is
+the candidate, and `m` is the change mode. The result is that of `m.applyRuleV1` for the settings of
+`ctx`, the mode fee `ctx.modeFee m c.counts` and the surplus `ctx.surplus c m`. -/
+def RuleContext.ruleV1Result? (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
+    Option RuleV1Result :=
+  m.applyRuleV1 ctx.settings (ctx.modeFee m c.counts) (ctx.surplus c m)
+
+/-- `ctx.ruleV1Result? c m` is the result of `m.applyRuleV1` for the settings of `ctx`, the mode fee
+and the surplus. -/
+theorem RuleContext.ruleV1Result?_eq (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
+    ctx.ruleV1Result? c m =
+      m.applyRuleV1 ctx.settings (ctx.modeFee m c.counts) (ctx.surplus c m) :=
+  rfl
+
+/-- Rule V1 at the mode fee and the surplus returns a result exactly when rule V1 holds at the
+surplus. -/
+theorem RuleContext.ruleV1Result?_isSome_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
+    (ctx.ruleV1Result? c m).isSome ↔ ctx.RuleV1Holds c m :=
+  ChangeMode.applyRuleV1_isSome_iff ctx.settings m _ _
 
 /-- The first value pool in the pool order at which rule V2 fails. The argument `ctx` is
 the context, `c` is the candidate, `m` is the change mode, and `r` is the surplus. The
@@ -90,7 +121,7 @@ They are listed in the order in which the wallet tests them:
 * the sum of the input totals is at most `MAX_MONEY`: `sumClasses c.totals ≤ MAX_MONEY`;
 * rule V0: `RuleV0 ctx c m`;
 * rule V2 at the surplus: `ctx.RuleV2Holds c m`;
-* rule V1 at the surplus: `m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)`. -/
+* rule V1 at the surplus: `ctx.RuleV1Holds c m`. -/
 structure Admissible (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop where
   /-- Rule V3 holds. -/
   v3 : RuleV3 ctx c m
@@ -101,14 +132,14 @@ structure Admissible (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop
   /-- Rule V2 holds at the surplus. -/
   v2 : ctx.RuleV2Holds c m
   /-- Rule V1 holds at the surplus. -/
-  v1 : m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)
+  v1 : ctx.RuleV1Holds c m
 
 /-- A candidate is admissible exactly when rule V3 holds, the sum of the input totals is
 at most `MAX_MONEY`, and rules V0, V2 and V1 hold. -/
 theorem admissible_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Admissible ctx c m ↔
       (RuleV3 ctx c m ∧ sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧
-        ctx.RuleV2Holds c m ∧ m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)) := by
+        ctx.RuleV2Holds c m ∧ ctx.RuleV1Holds c m) := by
   constructor
   · intro h
     exact ⟨h.v3, h.inRange, h.v0, h.v2, h.v1⟩
@@ -134,24 +165,23 @@ theorem admissible_modeFee_le_maxMoney {ctx : RuleContext} {c : Candidate}
   have hle := admissible_modeFee_add_surplus_le_maxMoney h
   omega
 
-/-- A candidate is sufficient in a change mode. The argument `ctx` is the context, `c` is
-the candidate, and `m` is the change mode. The proposition is that `c` is admissible in
-`m`, and the surplus `ctx.surplus c m` is at least the change threshold
-`m.changeThreshold ctx.settings.dustPolicy`. -/
+/-- A candidate is sufficient in a change mode. The argument `ctx` is the context, `c` is the
+candidate, and `m` is the change mode. The proposition is that `c` is admissible in `m`, and the
+surplus `ctx.surplus c m` is at least the change threshold of `m` (`ChangeMode.MeetsThreshold`). -/
 structure Sufficient (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop where
   /-- The candidate is admissible in the change mode. -/
   admissible : Admissible ctx c m
   /-- The surplus is at least the change threshold. -/
-  changeThreshold_le : m.changeThreshold ctx.settings.dustPolicy ≤ ctx.surplus c m
+  meetsThreshold : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)
 
 /-- A candidate is sufficient exactly when the candidate is admissible and the surplus is
 at least the change threshold. -/
 theorem sufficient_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Sufficient ctx c m ↔
-      (Admissible ctx c m ∧ m.changeThreshold ctx.settings.dustPolicy ≤ ctx.surplus c m) := by
+      (Admissible ctx c m ∧ m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)) := by
   constructor
   · intro h
-    exact ⟨h.admissible, h.changeThreshold_le⟩
+    exact ⟨h.admissible, h.meetsThreshold⟩
   · intro ⟨ha, hle⟩
     exact ⟨ha, hle⟩
 

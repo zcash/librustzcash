@@ -166,8 +166,8 @@ theorem evaluate_eq_some_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeR
 `rule` is at least the change threshold of `m`. -/
 def meetsThreshold (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) : Bool :=
-  decide (m.changeThreshold ctx.settings.dustPolicy ≤
-    ctx.surplusWith c (lctx.modeFeeUnder rule ctx m c.counts))
+  decide (m.MeetsThreshold ctx.settings.dustPolicy
+    (ctx.surplusWith c (lctx.modeFeeUnder rule ctx m c.counts)))
 
 /-- The probe of a binary search for a candidate. The arguments are those of
 `Candidate.evaluate`. The result is `true` when the evaluation of `c` returns a balance
@@ -212,7 +212,7 @@ theorem probe_eq_true_iff {ctx : RuleContext} {lctx : LayoutContext} {rule : Fee
     obtain ⟨res, hb⟩ := (balanceInModeUnder_isOk_iff hfee m inputs).mpr hadm
     simp only [probe, evaluate, hin, Option.map_some, hb, meetsThreshold, decide_eq_true_eq]
     rw [hs]
-    exact hsuff.changeThreshold_le
+    exact hsuff.meetsThreshold
 
 end Candidate
 

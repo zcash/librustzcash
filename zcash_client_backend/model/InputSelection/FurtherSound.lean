@@ -220,13 +220,11 @@ theorem ruleV2 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m 
 /-- Rule V1 for the mode fee and the surplus of the candidate of the proposal, in the rule context
 of its attempt, returns the change values and the fee of its balance. -/
 theorem ruleV1 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    P.changeMode.applyRuleV1 sc.settings
-        ((sc.attemptContext P.attempt).modeFee P.changeMode (Candidate.ofNotes P.notes).counts)
-        ((sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) P.changeMode) =
+    (sc.attemptContext P.attempt).ruleV1Result? (Candidate.ofNotes P.notes) P.changeMode =
       some
         { changeValues := P.balance.changeValues.map Zatoshis.val
           feePaid := P.balance.feePaid.val } :=
-  applyRuleV1_of_balanceCall hs.balance
+  ruleV1Result?_of_balanceCall hs.balance
 
 /-- The facts of the fee hold for the proposal (`SearchContext.FeeFacts`). -/
 theorem fee (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
