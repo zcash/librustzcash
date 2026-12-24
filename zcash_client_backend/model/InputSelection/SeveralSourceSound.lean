@@ -351,8 +351,9 @@ the search within `a` with the last value pool `x` returns `.error e`, then one 
   without an error and no change mode passes for any member that the wallet evaluates for them; and
   the searches for the least counts of the family `o` of the choice `n` return `.error e`. The
   candidates of the search are the members of the families of `pre`. Within that family, the first
-  listed lower-bound mode whose search returns an error, and the count of its binary search at which
-  the step returns `e`, are those of `SearchContext.exists_probe_of_familyLeastCounts_eq_error`. -/
+  change mode of `sc.lowerBoundModes a` whose search returns an error, and the count of its binary
+  search at which the step returns `e`, are those of
+  `SearchContext.exists_probe_of_familyLeastCounts_eq_error`. -/
 theorem severalSourceSearch_error_cases {records : Records DustRecord} {e : SearchError}
     (h : (sc.severalSourceSearch lists a x records).outcome = .error e) :
     (∃ pre notes post, sc.severalSourceCandidates lists a x = pre ++ notes :: post ∧

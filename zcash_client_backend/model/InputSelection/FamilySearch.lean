@@ -18,9 +18,10 @@ The search within a family (`SearchContext.familySearch`) has two parts.
 
 * The wallet runs the binary search with errors for the least count
   (`SearchLists.familyLeastCountErr`) for each change mode that the change strategy lists for the
-  attempt and that is a lower-bound mode for it (`SearchContext.lowerBoundModes`), in the order of
-  the strategy (`SearchContext.familyLeastCounts`). The first search that returns an error ends the
-  search within the attempt with that error, before the wallet evaluates any member of the family.
+  attempt, that is a lower-bound mode for it, and whose change threshold is an amount
+  (`SearchContext.lowerBoundModes`), in the order of the strategy
+  (`SearchContext.familyLeastCounts`). The first search that returns an error ends the search within
+  the attempt with that error, before the wallet evaluates any member of the family.
 * Otherwise the wallet evaluates the members with the counts that the searches returned, in
   increasing order and each once (`LeastCount.ascending`, `SearchContext.familyCandidates`), with
   the run over candidates.
@@ -34,8 +35,8 @@ The module holds these theorems: the value of the search within a family in each
 (`SearchContext.familySearch_of_error`, `SearchContext.familySearch_of_ok`); the counts in
 increasing order and each once are exactly the counts that the searches returned
 (`LeastCount.mem_ascending_iff`, `LeastCount.pairwise_ascending`,
-`SearchContext.mem_ascending_familyLeastCounts_iff`); each listed lower-bound mode has a search
-with a result when no search returns an error
+`SearchContext.mem_ascending_familyLeastCounts_iff`); each change mode of
+`SearchContext.lowerBoundModes` has a search with a result when no search returns an error
 (`SearchContext.exists_mem_of_familyLeastCounts_eq_ok`); and an error is the error of the first
 search with one, at the first count of its binary search at which the step returns an error
 (`SearchContext.exists_of_familyLeastCounts_eq_error`,
@@ -125,18 +126,23 @@ end LeastCount
 
 namespace SearchContext
 
-/-- The change modes that the change strategy lists for an attempt and that are lower-bound modes
-for it. The argument `sc` is the fixed context, and `a` is the attempt. The result holds the change
-modes `m` of `sc.changeModes a.kind a.sources` with `sc.LowerBoundModeFor a m`, in the order of
-the strategy. -/
+/-- The change modes for which the wallet makes a binary search in an attempt: the change modes that
+the change strategy lists for the attempt, that are lower-bound modes for it, and whose change
+threshold is an amount. No surplus of a candidate whose input totals sum to at most `MAX_MONEY`
+reaches a change threshold above `MAX_MONEY`, so a binary search for such a change mode finds no
+count. The argument `sc` is the fixed context, and `a` is the attempt. The result holds the change
+modes `m` of `sc.changeModes a.kind a.sources` with `sc.LowerBoundModeFor a m` and
+`(m.changeThreshold? sc.settings.dustPolicy).isSome`, in the order of the strategy. -/
 def lowerBoundModes (sc : SearchContext) (a : Attempt) : List ChangeMode :=
-  (sc.changeModes a.kind a.sources).filter fun m => decide (sc.LowerBoundModeFor a m)
+  (sc.changeModes a.kind a.sources).filter fun m =>
+    decide (sc.LowerBoundModeFor a m ∧ (m.changeThreshold? sc.settings.dustPolicy).isSome)
 
-/-- A change mode is in `sc.lowerBoundModes a` exactly when the change strategy lists it for `a`
-and it is a lower-bound mode for `a`. -/
+/-- A change mode is in `sc.lowerBoundModes a` exactly when the change strategy lists it for `a`, it
+is a lower-bound mode for `a`, and its change threshold is an amount. -/
 theorem mem_lowerBoundModes_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) :
     m ∈ sc.lowerBoundModes a ↔
-      m ∈ sc.changeModes a.kind a.sources ∧ sc.LowerBoundModeFor a m := by
+      m ∈ sc.changeModes a.kind a.sources ∧ sc.LowerBoundModeFor a m ∧
+        (m.changeThreshold? sc.settings.dustPolicy).isSome := by
   rw [lowerBoundModes, List.mem_filter, decide_eq_true_iff]
 
 /-- The searches for the least counts of a family. The argument `sc` is the fixed context, `lists`
@@ -213,8 +219,8 @@ theorem familySearch_of_ok {results : List (Option Nat)}
   rw [familySearch, familyStep_of_ok h]
   rfl
 
-/-- When no search for the least count of a family returns an error, each listed lower-bound mode
-`m` has the result `.ok r` of its search, with `r` an element of `results`. -/
+/-- When no search for the least count of a family returns an error, each change mode `m` of
+`sc.lowerBoundModes a` has the result `.ok r` of its search, with `r` an element of `results`. -/
 theorem exists_mem_of_familyLeastCounts_eq_ok {results : List (Option Nat)}
     (h : sc.familyLeastCounts lists a n x o = .ok results) {m : ChangeMode}
     (hm : m ∈ sc.lowerBoundModes a) :
@@ -225,7 +231,7 @@ theorem exists_mem_of_familyLeastCounts_eq_ok {results : List (Option Nat)}
 /-- The counts that the wallet evaluates are exactly the counts that the searches returned. When no
 search for the least count of a family returns an error, a count `k` is in
 `LeastCount.ascending hi results`, with `hi` the length of the list of the family, exactly when the
-search for some listed lower-bound mode returns `.ok (some k)`. -/
+search for some change mode of `sc.lowerBoundModes a` returns `.ok (some k)`. -/
 theorem mem_ascending_familyLeastCounts_iff {results : List (Option Nat)}
     (h : sc.familyLeastCounts lists a n x o = .ok results) (k : Nat) :
     k ∈ LeastCount.ascending (lists.familyList sc.params a.locks x o).length results ↔

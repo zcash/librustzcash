@@ -55,10 +55,10 @@ proposition holds in two cases.
 * A step of a search for a least count. The attempt `a` has the last value pool `x` and an earlier
   value pool, so two or more source value pools. The pairs of `sc.familyPairs lists a x` are
   `ppre ++ (n, o) :: ppost`: for every pair of `ppre`, the searches for the least counts return
-  results and no change mode passes for any member that the wallet evaluates for them. The listed
-  lower-bound modes are `mpre ++ m :: mpost`, and the search for the least count of each change mode
-  of `mpre` in the family of `(n, o)` returns no error. The counts at which the binary search
-  without errors evaluates the predicate `LeastCount.okTrue` of the step in `m` are
+  results and no change mode passes for any member that the wallet evaluates for them. The change
+  modes `sc.lowerBoundModes a` are `mpre ++ m :: mpost`, and the search for the least count of each
+  change mode of `mpre` in the family of `(n, o)` returns no error. The counts at which the binary
+  search without errors evaluates the predicate `LeastCount.okTrue` of the step in `m` are
   `kpre ++ k :: kpost`, and the step returns no error at the counts of `kpre`. The step of the
   wallet for the member with the count `k` in `m` returns `.error .feeUnavailable`.
 
