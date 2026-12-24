@@ -52,13 +52,12 @@ The module holds these theorems:
   (`SweepPlan.LayoutHolds.changeCountIn_eq`); and the change of the candidate goes to `y` exactly
   when the change of the unswept proposal goes to `y`, with the same number of change outputs
   (`SweepPlan.LayoutHolds.changePool_eq_some_iff`);
-* with the conditions on the layout, and when the layouts of the candidate and of the unswept
-  proposal have the same transparent part, the total logical actions of the candidate are at most
-  those of the unswept proposal plus the logical actions of the plan beyond those of the bundle of
-  the managed value pool of the unswept proposal, and no more when that bundle has at least the
-  logical actions of the plan (`SweepPlan.LayoutHolds.totalLogicalActions_le`). Under the same two
-  hypotheses, the mode fee of the candidate is at most that of the unswept proposal plus the floor
-  of the fee rule for each of those logical actions (`SweepPlan.LayoutHolds.modeFeeUnder_le`).
+* with the conditions on the layout, the total logical actions of the candidate are at most those of
+  the unswept proposal plus the logical actions of the plan beyond those of the bundle of the
+  managed value pool of the unswept proposal, and no more when that bundle has at least the logical
+  actions of the plan (`SweepPlan.LayoutHolds.totalLogicalActions_le`). Under the same conditions,
+  the mode fee of the candidate is at most that of the unswept proposal plus the floor of the fee
+  rule for each of those logical actions (`SweepPlan.LayoutHolds.modeFeeUnder_le`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -151,11 +150,12 @@ theorem ListsValid.of_mem_take (h : plan.ListsValid v a notes) (hl : l ∈ plan.
 
 /-- The conditions of a sweep plan on the layout of a candidate. The argument `plan` is the sweep
 plan, `Lu` is the layout of the unswept proposal, and `L` is the layout of the candidate. Write `x`
-for the managed value pool `plan.pool`. The structure holds two facts:
+for the managed value pool `plan.pool`. The structure holds three facts:
 
 * the bundle of `x` in `L` has at most `plan.maxActions` logical actions, with its padding;
 * for every value pool `y` other than `x`, the bundle of `y` in `L` has the spends and the real
-  outputs of the bundle of `y` in `Lu`.
+  outputs of the bundle of `y` in `Lu`;
+* the transparent part of `L` is the transparent part of `Lu`.
 
 For two layouts in one layout context and one context of the rules, every value pool other than `x`
 then also has the same number of change outputs as in the unswept proposal, and each bundle other
@@ -168,15 +168,18 @@ structure LayoutHolds (plan : SweepPlan) (Lu L : TransactionLayout) : Prop where
   otherBundles : ∀ y, y ≠ plan.pool →
     (L.shielded y).spends = (Lu.shielded y).spends ∧
       (L.shielded y).realOutputs = (Lu.shielded y).realOutputs
+  /-- The transparent part is the transparent part of the unswept proposal. -/
+  transparentPart : L.transparent = Lu.transparent
 
-/-- `SweepPlan.LayoutHolds` holds exactly when its two facts hold. -/
+/-- `SweepPlan.LayoutHolds` holds exactly when its three facts hold. -/
 theorem layoutHolds_iff (plan : SweepPlan) (Lu L : TransactionLayout) :
     plan.LayoutHolds Lu L ↔
       ((L.shielded plan.pool).logicalActions ≤ plan.maxActions ∧
-        ∀ y, y ≠ plan.pool →
+        (∀ y, y ≠ plan.pool →
           (L.shielded y).spends = (Lu.shielded y).spends ∧
-            (L.shielded y).realOutputs = (Lu.shielded y).realOutputs) :=
-  ⟨fun h => ⟨h.actionsLe, h.otherBundles⟩, fun ⟨h1, h2⟩ => ⟨h1, h2⟩⟩
+            (L.shielded y).realOutputs = (Lu.shielded y).realOutputs) ∧
+        L.transparent = Lu.transparent) :=
+  ⟨fun h => ⟨h.actionsLe, h.otherBundles, h.transparentPart⟩, fun ⟨h1, h2, h3⟩ => ⟨h1, h2, h3⟩⟩
 
 /-- `SweepPlan.LayoutHolds` is decidable. -/
 instance (plan : SweepPlan) (Lu L : TransactionLayout) : Decidable (plan.LayoutHolds Lu L) :=
@@ -232,41 +235,38 @@ actions of the bundle of the managed value pool in `Lu`. Then the total logical 
 at most those of `Lu` plus `plan.maxActions - A_u` if `A_u < plan.maxActions`, and at most those of
 `Lu` otherwise: `plan.maxActions - A_u` is a subtraction of natural numbers. With
 `plan.maxActions < A_u`, `L` can have fewer logical actions than `Lu`. The bound holds under every
-fee rule `rule`, when `L` and `Lu` have the same transparent part. The hypothesis on the plan holds
-for the layout of a part of a list that the wallet keeps (`SearchContext.sweep_layoutHolds`). When
-the wallet keeps no part, the proposal is the unswept proposal, whose bundle of the managed value
-pool can have more logical actions than `plan.maxActions`. -/
+fee rule `rule`. The hypothesis on the plan holds for the layout of a part of a list that the wallet
+keeps (`SearchContext.sweep_layoutHolds`). When the wallet keeps no part, the proposal is the
+unswept proposal, whose bundle of the managed value pool can have more logical actions than
+`plan.maxActions`. -/
 theorem LayoutHolds.totalLogicalActions_le
     (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
-    (htransparent :
-      (lctx.layout ctx m counts').transparent = (lctx.layout ctx mu counts).transparent)
     (rule : FeeRule) :
     (lctx.layout ctx m counts').totalLogicalActions rule ≤
       (lctx.layout ctx mu counts).totalLogicalActions rule +
         (plan.maxActions - ((lctx.layout ctx mu counts).shielded plan.pool).logicalActions) := by
   have hle := h.actionsLe
   unfold TransactionLayout.totalLogicalActions TransactionLayout.logicalActions
-  rw [htransparent, sumPools_eq_add_sumExcept _ plan.pool, sumPools_eq_add_sumExcept _ plan.pool,
+  rw [h.transparentPart, sumPools_eq_add_sumExcept _ plan.pool,
+    sumPools_eq_add_sumExcept _ plan.pool,
     sumExcept_congr (fun y hy => congrArg BundleLayout.logicalActions (h.shielded_eq hy))]
   omega
 
 /-- The rise of the mode fee under the conditions of the plan. Under the hypotheses of
-`SweepPlan.LayoutHolds.totalLogicalActions_le`, with the same transparent part, for every fee rule
-`rule`, the mode fee of `m` for `counts'` is at most the mode fee of `mu` for `counts` plus
-`plan.maxActions - A_u` times the floor of `rule` (`FeeRule.floor`), with the subtraction of natural
-numbers of that theorem: the mode fee does not rise when `plan.maxActions ≤ A_u`. With
-`plan.maxActions < A_u` the mode fee need not fall. Under the ZIP 317 fee rule the floor is the
-marginal fee, and under a fixed fee the floor is 0, so that the mode fee does not rise. -/
+`SweepPlan.LayoutHolds.totalLogicalActions_le`, for every fee rule `rule`, the mode fee of `m` for
+`counts'` is at most the mode fee of `mu` for `counts` plus `plan.maxActions - A_u` times the floor
+of `rule` (`FeeRule.floor`), with the subtraction of natural numbers of that theorem: the mode fee
+does not rise when `plan.maxActions ≤ A_u`. With `plan.maxActions < A_u` the mode fee need not fall.
+Under the ZIP 317 fee rule the floor is the marginal fee, and under a fixed fee the floor is 0, so
+that the mode fee does not rise. -/
 theorem LayoutHolds.modeFeeUnder_le
     (h : plan.LayoutHolds (lctx.layout ctx mu counts) (lctx.layout ctx m counts'))
-    (htransparent :
-      (lctx.layout ctx m counts').transparent = (lctx.layout ctx mu counts).transparent)
     (rule : FeeRule) :
     lctx.modeFeeUnder rule ctx m counts' ≤
       lctx.modeFeeUnder rule ctx mu counts +
         (plan.maxActions - ((lctx.layout ctx mu counts).shielded plan.pool).logicalActions) *
           rule.floor :=
-  FeeRule.fee_le_add_floor (h.totalLogicalActions_le htransparent rule) rule
+  FeeRule.fee_le_add_floor (h.totalLogicalActions_le rule) rule
 
 end SweepPlan
 

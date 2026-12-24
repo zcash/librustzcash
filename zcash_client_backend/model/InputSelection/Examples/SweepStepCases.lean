@@ -292,4 +292,28 @@ example :
   exact ⟨(hl.changePool_eq_some_iff (by decide)).1,
     hl.changeCountIn_eq (by decide)⟩
 
+/-- The transparent part, by `SearchContext.layout_transparent_appendIn`: for the candidate of the
+result with both notes of `otherPlan`, the layout in the split of the choice has the transparent
+part of the layout of the unswept proposal, although the wallet does not keep the candidate. -/
+example :
+    (otherSearch.layout.layout (otherSearch.attemptContext ironwoodAttempt)
+        (splitOf .sapling [2_000, 2_000])
+        (Candidate.ofNotes (Note.appendIn resultNotes .ironwood
+          [note 1_000 1, note 1_000 2])).counts).transparent =
+      (otherSearch.layout.layout (otherSearch.attemptContext ironwoodAttempt) saplingOne
+        (Candidate.ofNotes resultNotes).counts).transparent :=
+  SearchContext.layout_transparent_appendIn ..
+
+/-- The condition of a sweep plan on the transparent part. For the layout of the unswept proposal of
+the previous example, the conditions of `otherPlan` hold for that layout itself, and fail for the
+same bundles with a transparent output of 34 bytes in addition. -/
+example :
+    let Lu := otherSearch.layout.layout (otherSearch.attemptContext ironwoodAttempt) saplingOne
+      (Candidate.ofNotes resultNotes).counts
+    otherPlan.LayoutHolds Lu Lu ∧
+      ¬ otherPlan.LayoutHolds Lu
+        { Lu with transparent := { Lu.transparent with outputSizes := [34] } } :=
+  ⟨by decide, fun h => absurd (congrArg TransparentLayout.outputSizes h.transparentPart)
+    (by decide)⟩
+
 end InputSelection.Examples.SweepStepCases

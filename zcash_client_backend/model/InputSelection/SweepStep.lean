@@ -45,6 +45,8 @@ keep.
 
 The module holds these theorems:
 
+* the layout of every new candidate has the transparent part of the layout of the unswept proposal,
+  in every change mode (`SearchContext.layout_transparent_appendIn`);
 * the wallet keeps the new candidate with the further notes `extra` exactly when it passes the
   test of the range, the choice returns a change mode with a balance, the conditions on the layout
   hold, and the two conditions on the fee hold (`SearchContext.sweepBalance?_eq_some_iff`);
@@ -121,6 +123,20 @@ def sweepBalance? (sc : SearchContext)
     | .noChangeMode => none
     | .error _ => none
   else none
+
+/-- The transparent part of the layout of a new candidate. For every change mode `m`, the layout of
+the candidate of `Note.appendIn notes x extra` in `m` has the transparent part of the layout of the
+candidate of `notes` in `mu`, both in the rule context of `a`: neither candidate has a transparent
+input. So the condition of a sweep plan on the transparent part (`SweepPlan.LayoutHolds`) holds for
+every outcome of the choice for a new candidate of a sweep. -/
+theorem layout_transparent_appendIn (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
+    (mu m : ChangeMode) (x : Pool) (extra : List Note) :
+    (sc.layout.layout (sc.attemptContext a) m
+        (Candidate.ofNotes (Note.appendIn notes x extra)).counts).transparent =
+      (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts).transparent :=
+  LayoutContext.layout_transparent_eq
+    (fun _ hk => Candidate.NotesOnly.counts_eq (Candidate.notesOnly_ofNotes _)
+      (Candidate.notesOnly_ofNotes _) hk) sc.layout _ _ _
 
 variable {sc : SearchContext}
   {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
