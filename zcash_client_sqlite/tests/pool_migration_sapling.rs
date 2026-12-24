@@ -396,3 +396,493 @@ proptest! {
         prop_assert_eq!(note, exp_note);
     }
 }
+
+/// Whole migrations, from the plan to the last mined transfer, over the wallet's own notes, trees
+/// and store, with real proofs.
+#[cfg(feature = "expensive-tests")]
+mod whole_migration {
+    use std::{collections::BTreeSet, convert::Infallible};
+
+    use rand_chacha::ChaCha8Rng;
+    use rand_core::SeedableRng;
+    use rusqlite::{Connection, named_params};
+    use zcash_client_backend::data_api::{
+        Account, WalletRead,
+        testing::{AddressType, pool::ShieldedPoolTester, sapling::SaplingPoolTester},
+        wallet::{ConfirmationsPolicy, TargetHeight},
+    };
+    use zcash_client_sqlite::{
+        AccountUuid, pool_migration::sapling_ironwood::PoolMigrations, util::SystemClock,
+    };
+    use zcash_pool_migration::{
+        engine::{
+            BuildOutcome, MigrationPlan, MigrationState, MigrationStatus, MigrationTransaction,
+            MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
+            PoolMigrationWrite, ProveOutcome, ProvedTransaction, build_planned_transaction,
+            commit_preparation, plan_migration, prove_preparation, prove_transfer,
+        },
+        pools::crossing::SaplingToIronwood,
+        satisfiability::{
+            AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold, StepSatisfiability,
+            advance_migration,
+        },
+        scheduling::BlockSpacing,
+        state::{AdvanceStep, ProveTarget},
+        wallet::{WalletMigration, WalletMigrationProver, prover::SaplingProver},
+    };
+    use zcash_primitives::{block::BlockHash, transaction::Transaction};
+    use zcash_proofs::prover::LocalTxProver;
+    use zcash_protocol::{
+        TxId,
+        consensus::BlockHeight,
+        local_consensus::LocalNetwork,
+        value::{BalanceError, COIN, Zatoshis},
+        zip318::Zip318Classification,
+    };
+
+    use super::{State, account_ufvk, chain_tip, other_account, wallet_with_notes};
+
+    /// The hash of the block before the first one of the wallets. Any value works.
+    const PRIOR_HASH: BlockHash = BlockHash([0; 32]);
+    /// Derives every random choice of a migration. Any value works.
+    const SEED: u64 = 71;
+    /// The blocks after which the wallet takes an observation as final.
+    const SETTLE_DEPTH: u32 = 10;
+    /// The most empty blocks that a migration may wait for: more than any schedule needs. It makes a
+    /// migration that is stuck fail.
+    const MAX_WAITING_BLOCKS: u32 = 5_000;
+
+    /// A store that holds one migration in memory.
+    ///
+    /// [`WalletMigration`] borrows the wallet for as long as it exists, and [`PoolMigrations`] needs
+    /// the connection of the same wallet mutably. So the adapter gets a copy of the migration, and
+    /// the test persists the result.
+    struct MemoryStore(Option<MigrationState<SaplingToIronwood>>);
+
+    impl PoolMigrationRead for MemoryStore {
+        type Error = Infallible;
+
+        type Crossing = SaplingToIronwood;
+
+        fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
+            Ok(self.0.clone())
+        }
+
+        fn check_step_satisfiability(
+            &self,
+            _tx: &MigrationTransaction<Self::Crossing>,
+            _settle: ReorgSettleDepth,
+        ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
+            panic!("the wallet's store decides the steps")
+        }
+
+        fn mined_height(&self, _txid: TxId) -> Result<Option<BlockHeight>, Self::Error> {
+            panic!("the wallet's store decides the steps")
+        }
+    }
+
+    impl PoolMigrationWrite for MemoryStore {
+        fn replace_migration(
+            &mut self,
+            state: &MigrationState<Self::Crossing>,
+        ) -> Result<(), Self::Error> {
+            self.0 = Some(state.clone());
+            Ok(())
+        }
+
+        fn update_transaction(
+            &mut self,
+            _id: MigrationTransferId,
+            _state: MigrationTxState,
+        ) -> Result<(), Self::Error> {
+            panic!("the wallet's store records the steps")
+        }
+
+        fn store_proved_transaction(
+            &mut self,
+            _state: &mut MigrationState<Self::Crossing>,
+            _proven: ProvedTransaction,
+        ) -> Result<(), Self::Error> {
+            panic!("the wallet's store records the steps")
+        }
+    }
+
+    /// A wallet that migrates its Sapling notes, and the chain that it scans.
+    struct Run {
+        st: State,
+        parameters: LocalTxProver,
+        rng: ChaCha8Rng,
+        plan: MigrationPlan,
+        state: MigrationState<SaplingToIronwood>,
+        /// The transactions that the wallet broadcast.
+        broadcast: Vec<Transaction>,
+        /// The times that the user signed: once at the commit, then once for each build step.
+        signing_sessions: usize,
+    }
+
+    impl Run {
+        /// Commits the migration of notes of the given values.
+        fn commit(values: &[Zatoshis]) -> Self {
+            let notes: Vec<_> = values
+                .iter()
+                .map(|value| (AddressType::DefaultExternal, *value))
+                .collect();
+            let st = wallet_with_notes(PRIOR_HASH, &notes);
+            let account = st.test_account().expect("the test account exists");
+            let sk = account
+                .usk()
+                .sapling()
+                .expect("the account has a Sapling key");
+            let ufvk = account_ufvk(&st);
+            let target_height = TargetHeight::from(chain_tip(&st) + 1);
+            let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+            let mut adapter =
+                WalletMigration::new(st.wallet(), account.id(), ufvk, MemoryStore(None));
+            let plan = plan_migration(st.network(), &adapter, &mut rng).expect("the wallet plans");
+            let state = commit_preparation(
+                st.network(),
+                target_height,
+                &mut adapter,
+                sk,
+                &plan,
+                &mut rng,
+                ReplanThreshold::DEFAULT,
+            )
+            .expect("the migration commits");
+
+            let mut run = Self {
+                st,
+                parameters: LocalTxProver::bundled(),
+                rng,
+                plan,
+                state,
+                broadcast: vec![],
+                signing_sessions: 1,
+            };
+            run.persist();
+            run
+        }
+
+        fn account(&self) -> AccountUuid {
+            self.st
+                .test_account()
+                .expect("the test account exists")
+                .id()
+        }
+
+        /// The wallet's store of Sapling migrations.
+        fn store(&mut self) -> PoolMigrations<&mut Connection, LocalNetwork, SystemClock> {
+            let account = self.account();
+            let network = *self.st.network();
+            let conn = self.st.wallet_mut().conn_mut();
+            PoolMigrations::for_account(network, SystemClock, conn, account)
+                .expect("the account exists")
+        }
+
+        /// Writes the migration to the wallet's store, and checks that it reads back unchanged.
+        fn persist(&mut self) {
+            let state = self.state.clone();
+            let mut store = self.store();
+            store
+                .replace_migration(&state)
+                .expect("the migration persists");
+            let stored = store.get_migration().expect("the migration reads");
+            assert_eq!(stored, Some(state));
+        }
+
+        fn transaction(&self, id: MigrationTransferId) -> &MigrationTransaction<SaplingToIronwood> {
+            self.state
+                .transactions()
+                .iter()
+                .find(|tx| tx.id() == id)
+                .expect("the migration has the transaction")
+        }
+
+        /// The next step of the migration, which the engine decides from the wallet's store.
+        fn next_step(&mut self) -> AdvanceStep {
+            let spacing = BlockSpacing::for_network(self.st.network());
+            let config = AdvanceConfig::new(ReorgSettleDepth::new(SETTLE_DEPTH), spacing);
+            let targets = DuenessTargets::at(TargetHeight::from(chain_tip(&self.st) + 1));
+            let mut state = self.state.clone();
+            let mut rng = self.rng.clone();
+            let step = advance_migration(&mut self.store(), &mut state, targets, &config, &mut rng)
+                .expect("the store answers")
+                .step()
+                .clone();
+            self.state = state;
+            self.rng = rng;
+            step
+        }
+
+        /// Builds and signs the transactions `ids`, whose inputs are now mined.
+        fn build(&mut self, ids: &[MigrationTransferId]) {
+            let account = self.st.test_account().expect("the test account exists");
+            let sk = account
+                .usk()
+                .sapling()
+                .expect("the account has a Sapling key");
+            let ufvk = account_ufvk(&self.st);
+            let store = MemoryStore(Some(self.state.clone()));
+            let adapter = WalletMigration::new(self.st.wallet(), account.id(), ufvk, store);
+            for id in ids {
+                let network = self.st.network();
+                let outcome = build_planned_transaction(
+                    network,
+                    &adapter,
+                    sk,
+                    &mut self.state,
+                    *id,
+                    &mut self.rng,
+                )
+                .expect("the transaction builds");
+                assert!(matches!(outcome, BuildOutcome::Built(())));
+            }
+            self.signing_sessions += 1;
+            self.persist();
+        }
+
+        /// Proves the transaction `target` against the wallet's trees.
+        fn prove(&mut self, target: &ProveTarget) {
+            let account = self.account();
+            let network = *self.st.network();
+            let tip = chain_tip(&self.st);
+            let fvk = SaplingPoolTester::test_account_fvk(&self.st);
+            let source = SaplingProver::new(&self.parameters, &self.parameters);
+            let mut prover_rng = self.rng.clone();
+            prover_rng.set_stream(u64::from(u32::from(target.id())) + 1);
+            let mut prover = WalletMigrationProver::new_sapling(
+                self.st.wallet_mut(),
+                prover_rng,
+                account,
+                fvk,
+                source,
+            );
+            let outcome = match target.kind() {
+                MigrationTxKind::Preparation { .. } => {
+                    prove_preparation(&mut prover, &mut self.state, target.id(), tip)
+                }
+                MigrationTxKind::Transfer { .. } => prove_transfer(
+                    &network,
+                    &mut prover,
+                    &mut self.state,
+                    target.id(),
+                    tip,
+                    &mut self.rng,
+                ),
+            }
+            .expect("the transaction is provable");
+            let ProveOutcome::Proved(proved) = outcome else {
+                panic!("the transaction is proved, got {outcome:?}");
+            };
+            let mut state = self.state.clone();
+            self.store()
+                .store_proved_transaction(&mut state, proved)
+                .expect("the proof persists");
+            self.state = state;
+        }
+
+        /// Broadcasts the transaction `id`, and returns it. No block contains it yet.
+        fn broadcast(&mut self, id: MigrationTransferId) -> Transaction {
+            let exp_txid = self.transaction(id).txid();
+            let (spend_vk, output_vk) = self.parameters.verifying_keys();
+            let state = self.state.clone();
+            let mut rng = self.rng.clone();
+            let tx = self
+                .store()
+                .take_transaction_for_broadcast(&mut rng, &spend_vk, &output_vk, &state, id)
+                .expect("the transaction is valid");
+            self.rng = rng;
+            assert_eq!(Some(tx.txid()), exp_txid);
+            self.state.mark_broadcast(id);
+            self.persist();
+            tx
+        }
+
+        /// Mines `tx` in the next block, which the wallet scans. The engine finds it there.
+        fn mine(&mut self, tx: &Transaction) -> BlockHeight {
+            /// The index of the transaction in its block, after the coinbase transaction.
+            const TX_INDEX: usize = 1;
+            let (height, _) = self.st.generate_next_block_from_tx(TX_INDEX, tx);
+            self.st.scan_cached_blocks(height, 1);
+            height
+        }
+
+        /// Does what the engine asks for, until `is_last` accepts a step, which it returns without
+        /// doing it.
+        fn drive_until(&mut self, is_last: impl Fn(&AdvanceStep) -> bool) -> AdvanceStep {
+            let mut waited = 0;
+            loop {
+                let step = self.next_step();
+                if is_last(&step) {
+                    return step;
+                }
+                match step {
+                    AdvanceStep::Build { ids } => self.build(&ids),
+                    AdvanceStep::Prove { transactions } => {
+                        for target in &transactions {
+                            self.prove(target);
+                        }
+                    }
+                    AdvanceStep::Broadcast { id } => {
+                        let tx = self.broadcast(id);
+                        self.mine(&tx);
+                        self.broadcast.push(tx);
+                    }
+                    AdvanceStep::Waiting => {
+                        assert!(waited < MAX_WAITING_BLOCKS, "the migration is stuck");
+                        waited += 1;
+                        self.st.generate_and_scan_empty_blocks(1);
+                    }
+                    step => panic!("no step of this migration is {step:?}"),
+                }
+            }
+        }
+
+        /// The classification against ZIP 318 that the wallet's history reports for `txid`.
+        fn classification(&self, txid: TxId) -> i64 {
+            self.st
+                .wallet()
+                .conn()
+                .query_row(
+                    "SELECT zip318_kind FROM v_transactions WHERE txid = :txid",
+                    named_params! {":txid": txid.as_ref()},
+                    |row| row.get(0),
+                )
+                .expect("the history has the transaction")
+        }
+
+        /// Drives the migration to its end, and checks that the wallet then holds in Ironwood the
+        /// value that the plan migrates, and that it lost nothing but the fees.
+        fn complete(mut self, funded: Zatoshis) -> Self {
+            self.drive_until(|step| matches!(step, AdvanceStep::Complete));
+
+            let latest = self
+                .store()
+                .latest_migration()
+                .expect("the history reads")
+                .expect("the migration is stored");
+            assert_eq!(latest.status(), MigrationStatus::Complete);
+            assert_eq!(self.broadcast.len(), self.state.transactions().len());
+            let mut fees = Zatoshis::ZERO;
+            for tx in &self.broadcast {
+                let fee = tx
+                    .fee_paid(|_| Ok::<_, BalanceError>(None))
+                    .expect("the transaction balances")
+                    .expect("the transaction has no transparent input");
+                fees = (fees + fee).expect("a valid amount");
+                let exp_classification = Zip318Classification::Nonconforming.to_code();
+                assert_eq!(self.classification(tx.txid()), exp_classification);
+            }
+            let crossed: Zatoshis = self
+                .broadcast
+                .iter()
+                .filter_map(|tx| tx.ironwood_bundle())
+                .map(|bundle| Zatoshis::try_from(-*bundle.value_balance()).expect("value enters"))
+                .sum::<Option<_>>()
+                .expect("a valid amount");
+            let exp_migrated = self.plan.denominations().total_migratable();
+            let exp_total = (funded - fees).expect("the notes pay the fees");
+            let account = self.account();
+            let summary = self
+                .st
+                .wallet()
+                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .expect("the balances read")
+                .expect("the wallet is scanned");
+            let balance = &summary.account_balances()[&account];
+            assert_eq!(crossed, exp_migrated);
+            assert_eq!(balance.ironwood_balance().total(), exp_migrated);
+            assert_eq!(balance.total(), exp_total);
+            self
+        }
+
+        /// The nullifiers of the transfers that are signed.
+        fn signed_transfer_nullifiers(&self) -> BTreeSet<sapling::Nullifier> {
+            self.state
+                .transactions()
+                .iter()
+                .filter(|tx| matches!(tx.kind(), MigrationTxKind::Transfer { .. }))
+                .filter(|tx| tx.state() == MigrationTxState::Signed)
+                .flat_map(|tx| tx.spend_nullifiers().clone())
+                .collect()
+        }
+    }
+
+    /// The sum of `values`.
+    fn total(values: &[Zatoshis]) -> Zatoshis {
+        values
+            .iter()
+            .copied()
+            .sum::<Option<_>>()
+            .expect("a valid amount")
+    }
+
+    /// More notes than one transaction can spend are merged in layers. A layer is signed only once
+    /// the notes that it spends are mined, so the user signs several times.
+    #[test]
+    fn a_preparation_in_layers_is_signed_in_several_sessions() {
+        const NOTES: usize = 40;
+        const NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN / 200);
+        let values = [NOTE_VALUE; NOTES];
+
+        let run = Run::commit(&values).complete(total(&values));
+
+        let layers = run.plan.preparation_layer_count();
+        assert!(layers >= 2, "the preparation has layers");
+        // Each layer after the first, and then the transfers, wait for the layer before them.
+        assert!(run.signing_sessions > layers);
+    }
+
+    /// A reorg after the transfers are signed mines the preparation again, behind an output of
+    /// somebody else. The funding notes move in the commitment tree, which changes their nullifiers,
+    /// so the signed transfers are void. The engine asks to build them again, and the migration ends
+    /// as planned.
+    #[test]
+    fn a_reorg_that_moves_the_funding_notes_rebuilds_the_transfers() {
+        const VALUE: Zatoshis = Zatoshis::const_from_u64(COIN / 2);
+
+        // Setup: the only preparation is mined, and the transfers that spend its notes are signed.
+        let mut run = Run::commit(&[VALUE]);
+        let AdvanceStep::Build { ids } =
+            run.drive_until(|step| matches!(step, AdvanceStep::Build { .. }))
+        else {
+            unreachable!("the drive stops at a build")
+        };
+        let mined_height = chain_tip(&run.st);
+        run.build(&ids);
+        let old_nullifiers = run.signed_transfer_nullifiers();
+        assert_eq!(old_nullifiers.len(), ids.len());
+        let [preparation] = run.broadcast.as_slice() else {
+            panic!("the preparation is one transaction");
+        };
+        let preparation = preparation.clone();
+
+        // The reorg.
+        run.st.truncate_to_height(mined_height - 1);
+        run.state = run
+            .store()
+            .get_migration()
+            .expect("the migration reads")
+            .expect("the migration is in progress");
+        for id in &ids {
+            assert_eq!(run.transaction(*id).state(), MigrationTxState::Planned);
+        }
+        let other_ufvk = other_account().to_unified_full_viewing_key();
+        let other_fvk = other_ufvk.sapling().expect("the account has a Sapling key");
+        let (height, _, _) =
+            run.st
+                .generate_next_block(other_fvk, AddressType::DefaultExternal, VALUE);
+        run.st.scan_cached_blocks(height, 1);
+        run.mine(&preparation);
+
+        let AdvanceStep::Build { ids: exp_ids } = run.next_step() else {
+            panic!("the engine asks to build the transfers again");
+        };
+        assert_eq!(exp_ids, ids);
+        run.build(&ids);
+        let new_nullifiers = run.signed_transfer_nullifiers();
+        assert_eq!(new_nullifiers.len(), ids.len());
+        assert!(new_nullifiers.is_disjoint(&old_nullifiers));
+        run.complete(VALUE);
+    }
+}
