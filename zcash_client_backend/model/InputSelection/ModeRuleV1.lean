@@ -358,4 +358,26 @@ theorem applyRuleV1_transparent {settings : ChangeSettings} {o : TransparentChan
 
 end ChangeMode
 
+/-- Rule V1 of the change mode of a successor holds for every surplus that is at least its dust
+cutoff, under every dust action, for every auxiliary fee and every fee. -/
+theorem Successor.ruleV1Admits_of_dustCutoff_le {settings : ChangeSettings} {s : Successor}
+    {surplus : Nat} (h : settings.dustPolicy.dustCutoff s ≤ surplus) (aux? : Option Zatoshis)
+    (fee : Nat) : s.toMode.RuleV1Admits settings aux? fee surplus := by
+  cases s with
+  | shielded x =>
+    refine (InputSelection.ruleV1Admits_iff_changeThreshold settings.dustPolicy .one surplus).mpr
+      (Or.inl (Nat.le_trans ?_ h))
+    unfold InputSelection.changeThreshold
+    cases settings.dustPolicy.action with
+    | reject => exact Nat.le_refl _
+    | allowDustChange => exact Nat.zero_le _
+    | addDustToFee => exact Nat.zero_le _
+  | transparent o =>
+    refine Nat.le_trans ?_ h
+    unfold transparentChangeThreshold
+    cases settings.dustPolicy.action with
+    | reject => exact Nat.le_refl _
+    | allowDustChange => exact Nat.le_max_left _ _
+    | addDustToFee => exact Nat.le_refl _
+
 end InputSelection

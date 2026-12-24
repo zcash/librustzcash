@@ -57,7 +57,9 @@ the context, `m` is the change mode, and `counts` is the spend counts. The resul
 (`ChangeMode.successor?`): `none` when that mode fee exceeds `MAX_MONEY`. Without a successor, the
 result is `none`. The definition has no condition on the dust action or on the surplus, and applies
 whenever `m` has a successor. The auxiliary fee is an argument of rule V1, and the model has no
-notion of when the wallet asks the fee rule for it. -/
+notion of when the wallet asks the fee rule for it. Whether the wallet admits a surplus depends on
+the auxiliary fee only under the dust action `addDustToFee`, for a positive surplus of at most
+`maxSurplusToFee` (`ChangeMode.ruleV1Admits_iff_of_auxiliaryFee`). -/
 def auxiliaryFee? (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) : Option Zatoshis :=
   m.successor?.bind fun s => Zatoshis.ofNat? (ctx.modeFee s.toMode counts)
 

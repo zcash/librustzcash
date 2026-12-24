@@ -28,11 +28,12 @@ The layout of a transaction is a function of the change mode and the spend count
 layout context and context of the rules. The numbers of the layout do not fall when the spend counts
 grow, in a fixed change mode. They also do not fall when the number of change outputs grows, for
 fixed spend counts and a fixed value pool of the change, also from the change mode without a split
-(`ChangeMode.withoutSplit`) to the change mode (`LayoutContext.layout_withoutSplit_numbersLe`). The
-dummy outputs alone can fall when a real output is added. The transparent input bytes do not depend
-on the change mode, and do not fall when the spend counts grow
-(`LayoutContext.totalInputBytes_layout_le`). Spend counts without a transparent input have no
-transparent input bytes (`LayoutContext.layout_totalInputBytes_eq_zero`).
+(`ChangeMode.withoutSplit`) to the change mode (`LayoutContext.layout_withoutSplit_numbersLe`).
+Without a change output, they are at most those of every other change mode
+(`LayoutContext.layout_numbersLe_of_not_hasChangeOutput`). The dummy outputs alone can fall when a
+real output is added. The transparent input bytes do not depend on the change mode, and do not fall
+when the spend counts grow (`LayoutContext.totalInputBytes_layout_le`). Spend counts without a
+transparent input have no transparent input bytes (`LayoutContext.layout_totalInputBytes_eq_zero`).
 -/
 
 namespace InputSelection
@@ -453,6 +454,26 @@ theorem layout_withoutSplit_numbersLe (lctx : LayoutContext) (ctx : RuleContext)
     (fun _ => Nat.le_refl _) (m.outputCountIn_withoutSplit_le ctx.payouts)
     (TransparentLayout.numbersLe_of_inputs_le (fun _ => Nat.le_refl _) rfl
       (congrArg (ctx.payouts.transparentOutputSizes ++ ·) m.transparentOutputSizes_withoutSplit))
+
+/-- Without a change output, the numbers of the layout are at most those of the layout in any change
+mode `m'`, in each value pool and in the transparent part, for the same spend counts. The change
+mode `m` has no change output. -/
+theorem layout_numbersLe_of_not_hasChangeOutput {m : ChangeMode} (h : ¬ m.HasChangeOutput)
+    (lctx : LayoutContext) (ctx : RuleContext) (m' : ChangeMode) (counts : SpendCounts) :
+    TransactionLayout.NumbersLe (lctx.layout ctx m counts) (lctx.layout ctx m' counts) := by
+  obtain ⟨successor?, hm⟩ := ChangeMode.exists_eq_of_not_hasChangeOutput h
+  subst hm
+  refine TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+    (fun _ => Nat.le_refl _) (fun x => ?_)
+    ⟨fun _ => Nat.le_refl _, fun _ => Nat.le_refl _, ?_, ?_⟩
+  · rw [Payouts.outputCountIn_eq_add_changeCountIn, Payouts.outputCountIn_eq_add_changeCountIn]
+    exact Nat.add_le_add_left (Nat.zero_le _) _
+  · unfold TransparentLayout.outputBytes transparentPart
+    rw [List.sum_append, List.sum_append]
+    exact Nat.add_le_add_left (Nat.zero_le _) _
+  · unfold transparentPart
+    rw [List.length_append, List.length_append]
+    exact Nat.add_le_add_left (Nat.zero_le _) _
 
 end LayoutContext
 

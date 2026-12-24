@@ -3,13 +3,16 @@ import InputSelection.RequestProposal
 /-!
 # The tests of the proposal of a request
 
-This module holds two theorems about every change mode and every proposal, with and without a sweep:
+This module holds three theorems about every change mode and every proposal, with and without a
+sweep:
 
 * the proposal with further notes passes the tests of a candidate with further notes
   (`SearchContext.addFurtherNotes_tested`);
 * so does every proposal of a request (`SearchContext.proposeRequest_tested`), when the lists agree
   with a view. The theorem has no hypothesis on the lists with splits, on the sweep plan or on the
-  guarantees of the fixed context.
+  guarantees of the fixed context;
+* the facts of the fee hold for every proposal of a request
+  (`SearchContext.proposeRequest_feeFacts`), when the lists agree with a view.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -75,6 +78,18 @@ theorem proposeRequest_tested (hagree : lists.AgreesWith v sc.params) {P : Propo
     obtain ⟨splits?, ht⟩ := addFurtherNotes_tested (lists := lists) (sweep? := sweep?)
       (splitsOf := fun _ => none) hsound
     exact ⟨splits?, a, ht⟩
+
+/-- The facts of the fee hold for every proposal of a request (`SearchContext.FeeFacts`): its
+transaction pays at least the mode fee, and at most `maxSurplusToFee` above it. The hypotheses are
+that the lists agree with the view `v`, and that the function for the proposal of a request returns
+the result `P`. -/
+theorem proposeRequest_feeFacts (hagree : lists.AgreesWith v sc.params) {P : Proposal}
+    (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    sc.FeeFacts P.attempt (Candidate.ofNotes P.notes) P.changeMode P.balance := by
+  obtain ⟨splits?, a, htested⟩ := proposeRequest_tested hagree h
+  have hb := htested.tests.balance
+  rw [← htested.attempt_eq] at hb
+  exact feeFacts_of_balanceCall hb
 
 end SearchContext
 

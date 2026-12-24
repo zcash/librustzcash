@@ -41,7 +41,9 @@ context, `rule` is the fee rule, `ctx` is the context of the rules, `m` is the c
 `rule`, `(ctx.withModeFee lctx rule).auxiliaryFee? m inputs.counts`. The auxiliary fee is an
 argument whenever `m` has a successor, whatever the dust action and the surplus. The model has the
 effect of the auxiliary fee on the result, and has no notion of when the wallet asks the fee rule
-for it. -/
+for it. Whether the wallet admits a surplus depends on the auxiliary fee only under the dust action
+`addDustToFee`, for a positive surplus of at most `maxSurplusToFee`
+(`ChangeMode.ruleV1Admits_iff_of_auxiliaryFee`). -/
 def balanceInModeUnder (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) (inputs : BalanceInputs) : Except ModeError TransactionBalance :=
   balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts)

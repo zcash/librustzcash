@@ -1,0 +1,151 @@
+import InputSelection.NoChangeFacts
+import InputSelection.FreeInputFee
+import InputSelection.ProposalTests
+
+/-!
+# Reports and proposals without a change output
+
+This module holds the theorems about a change mode without a change output in the report of a search
+and in the proposal of a request:
+
+* the record of the kind `RecordKind.withoutChange` has a change mode without a change output and a
+  positive surplus, and the inputs of its candidate are worth the payouts, the mode fee and that
+  surplus (`SearchContext.RecordFacts.noChangeOutput`), also for the reason "the surplus has no
+  destination" (`SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`);
+* the wallet makes no binary search for a change mode without a change output
+  (`SearchContext.hasChangeOutput_of_mem_lowerBoundModes`);
+* a balance without a change output has no change value, and its fee is the mode fee plus the
+  surplus (`SearchContext.noChangeOutput_of_balanceCall`); the same holds for the balance of every
+  proposal without a change output (`SearchContext.proposeRequest_noChangeOutput`);
+* without a sweep, a proposal without a change output has no free input
+  (`SearchContext.runRequest_finishProposal_of_not_hasChangeOutput`).
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+namespace SearchContext
+
+variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attempt}
+
+/-! ## The record and the report -/
+
+/-- The record of the kind `RecordKind.withoutChange`. Let the facts of `SearchContext.RecordFacts`
+hold for that kind and the record `rec`. Then the change mode of `rec` is
+`noChangeOutput successor?` for some `successor?`; the surplus of `rec` is positive; and the input
+totals of the candidate of `rec` sum to the payouts with the ZIP 233 amount, plus the mode fee, plus
+that surplus. -/
+theorem RecordFacts.noChangeOutput {rec : AttemptRecord}
+    (h : sc.RecordFacts lists v .withoutChange rec) :
+    (∃ successor?, rec.record.changeMode = .noChangeOutput successor?) ∧
+      0 < rec.record.surplus.val ∧
+      sumClasses rec.record.candidate.totals =
+        sc.payouts.total +
+          sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext rec.attempt) rec.record.changeMode
+            rec.record.candidate.counts +
+          rec.record.surplus.val := by
+  obtain ⟨successor?, hm⟩ := ChangeMode.exists_eq_of_not_hasChangeOutput
+    ((ChangeMode.recordKind_eq_withoutChange_iff _).mp h.kindEq)
+  refine ⟨⟨successor?, hm⟩, Nat.pos_of_ne_zero fun hzero => h.notRuleV1 ?_, ?_⟩
+  · rw [h.surplusEq] at hzero
+    rw [hm] at hzero ⊢
+    exact ruleV1Holds_noChangeOutput_of_surplus_eq_zero hzero
+  · have hbal := ruleV0_balance h.ruleV0
+    rw [(sc.ruleContext_hasModeFee rec.attempt.kind).modeFee_eq, ruleContext_payouts] at hbal
+    rw [h.surplusEq]
+    exact hbal
+
+/-- The reason "the surplus has no destination" is about a change mode without a change output.
+
+Hypotheses: the fixed context has the guarantees; the lists agree with the view; and the function
+for a request with its report returns a failure with that reason and the surplus `surplus`.
+
+Conclusion: the surplus is positive, and some record `rec` with the surplus `surplus` has the facts
+of `SearchContext.RecordFacts` for the kind `RecordKind.withoutChange`. Its change mode is
+`noChangeOutput successor?` for some `successor?`. The input totals of its candidate sum to the
+payouts with the ZIP 233 amount, plus the mode fee without a change output, plus `surplus`. -/
+theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarantees)
+    (hagree : lists.AgreesWith v sc.params) {surplus : Zatoshis}
+    (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
+    0 < surplus.val ∧ ∃ rec, sc.RecordFacts lists v .withoutChange rec ∧
+      (∃ successor?, rec.record.changeMode = .noChangeOutput successor?) ∧
+      sumClasses rec.record.candidate.totals =
+        sc.payouts.total +
+          sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext rec.attempt) rec.record.changeMode
+            rec.record.candidate.counts +
+          surplus.val := by
+  obtain ⟨_, rec, _, _, _, _, hs, hfacts⟩ :=
+    runRequestReport_surplusHasNoDestination_facts hg hagree h
+  obtain ⟨hm, hpos, hsum⟩ := hfacts.noChangeOutput
+  rw [hs]
+  exact ⟨hpos, rec, hfacts, hm, hsum⟩
+
+/-- Every change mode for which the wallet makes a binary search has a change output. -/
+theorem hasChangeOutput_of_mem_lowerBoundModes {m : ChangeMode} (h : m ∈ sc.lowerBoundModes a) :
+    m.HasChangeOutput :=
+  ((mem_lowerBoundModes_iff ..).mp h).2.1.1
+
+/-! ## The balance and the fee of a proposal -/
+
+/-- The balance without a change output. If the call of the balance function for the candidate `c`
+in a change mode `m` without a change output, in the rule context of the attempt `a`, returns `b`,
+then `b` has no change value, and the fee of `b` is the mode fee of `c` plus its surplus. -/
+theorem noChangeOutput_of_balanceCall {c : Candidate} {m : ChangeMode} {b : TransactionBalance}
+    (hchange : ¬ m.HasChangeOutput) (hb : sc.balanceCall a c m = .ok b) :
+    b.changeValues = [] ∧
+      b.feePaid.val = sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts +
+        (sc.attemptContext a).surplus c m := by
+  obtain ⟨successor?, hm⟩ := ChangeMode.exists_eq_of_not_hasChangeOutput hchange
+  subst hm
+  have hv1 := ruleV1Result?_of_balanceCall hb
+  rw [RuleContext.ruleV1Result?_eq, (sc.ruleContext_hasModeFee a.kind).modeFee_eq] at hv1
+  obtain ⟨hvalues, hfee⟩ := RuleV1Result.mk.inj (eq_of_noChangeRuleV1_eq_some hv1)
+  exact ⟨List.map_eq_nil_iff.mp hvalues, hfee⟩
+
+variable {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)}
+  {sweep? : Option SweepPlan}
+
+/-- A proposal without a change output. Let the lists agree with the view `v`, let the function for
+the proposal of a request return the result `P`, and let the change mode of `P` have no change
+output. Then the balance of `P` has no change value, and the transaction of `P` pays the mode fee
+plus the surplus. -/
+theorem proposeRequest_noChangeOutput (hagree : lists.AgreesWith v sc.params) {P : Proposal}
+    (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P))
+    (hchange : ¬ P.changeMode.HasChangeOutput) :
+    P.balance.changeValues = [] ∧
+      P.balance.feePaid.val =
+        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext P.attempt) P.changeMode
+            (Candidate.ofNotes P.notes).counts +
+          (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) P.changeMode := by
+  obtain ⟨splits?, a, htested⟩ := proposeRequest_tested hagree h
+  have hb := htested.tests.balance
+  rw [← htested.attempt_eq] at hb
+  exact noChangeOutput_of_balanceCall hchange hb
+
+/-! ## No free input -/
+
+/-- A proposal without a change output has no free input.
+
+Hypotheses: the fixed context has the guarantees; the lists agree with the view `v`; the function
+for a request returns the value `r` of a search; the outcome of `r` is `.result a notes m b`; the
+unswept proposal is `.passes mu bu`; the change mode `mu` has no change output; and the wallet does
+not sweep (`Attempt.sweepPlan?`).
+
+Conclusion: the proposal of the result is the unswept proposal, with the attempt `a`, the notes
+`notes`, the change mode `mu` and the balance `bu`. -/
+theorem runRequest_finishProposal_of_not_hasChangeOutput {r : SearchRun} {notes : Pool → List Note}
+    {m mu : ChangeMode} {b bu : TransactionBalance} (hg : sc.Guarantees)
+    (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
+    (hr : r.outcome = .result a notes m b)
+    (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) =
+      .passes mu bu)
+    (hchange : ¬ mu.HasChangeOutput) (hplan : a.sweepPlan? sweep? = none) :
+    sc.finishProposal lists splitsOf sweep? a notes m b =
+      { attempt := a, notes := notes, changeMode := mu, balance := bu } :=
+  FreeInputsSound.eq_unswept_of_not_hasChangeOutput
+    (runRequest_finishProposal_sound_of_none hg hagree h hr hp hplan) hchange
+
+end SearchContext
+
+end InputSelection

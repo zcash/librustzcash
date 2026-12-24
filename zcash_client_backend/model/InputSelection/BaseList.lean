@@ -41,6 +41,21 @@ structure BaseList (l : List ChangeMode) : Prop where
   and the last change mode of the list has none. -/
   successorsFollow : SuccessorsFollow l
 
+/-- The successor of a change mode of a list is directly after it. Let `SuccessorsFollow l` hold,
+let `l` be `pre ++ m :: post`, and let `m` have the successor `s`. Then `post` starts with
+`s.toMode`. -/
+theorem SuccessorsFollow.head?_eq {l pre post : List ChangeMode} {m : ChangeMode} {s : Successor}
+    (h : SuccessorsFollow l) (hl : l = pre ++ m :: post) (hs : m.successor? = some s) :
+    post.head? = some s.toMode := by
+  subst hl
+  induction pre with
+  | nil =>
+    rcases h.1 with hchange | heq
+    · exact absurd hchange (ChangeMode.not_hasChangeOutput_of_successor? hs)
+    · rw [hs] at heq
+      exact heq.symm
+  | cons _ _ ih => exact ih h.2
+
 /-- `BaseList` is decidable. -/
 instance (l : List ChangeMode) : Decidable (BaseList l) :=
   decidable_of_iff ((∀ m ∈ l, ¬ m.IsSplit) ∧ SuccessorsFollow l)

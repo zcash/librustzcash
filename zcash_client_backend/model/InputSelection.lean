@@ -51,6 +51,7 @@ import InputSelection.DefaultThresholds
 import InputSelection.ModeFeeContext
 import InputSelection.ModeFeeBalance
 import InputSelection.LowerBound
+import InputSelection.NoChangeFacts
 import InputSelection.LowerBoundFacts
 import InputSelection.Notes
 import InputSelection.MostValuable
@@ -143,3 +144,4 @@ import InputSelection.SweepFacts
 import InputSelection.RequestProposal
 import InputSelection.ProposalTests
 import InputSelection.TransparentProposal
+import InputSelection.NoChangeProposal

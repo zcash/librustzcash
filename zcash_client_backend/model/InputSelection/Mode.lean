@@ -230,6 +230,28 @@ def recordKind (m : ChangeMode) : RecordKind :=
   | transparent _ => .withChange
   | noChangeOutput _ => .withoutChange
 
+/-- A change mode has the kind `RecordKind.withoutChange` exactly when it has no change output. -/
+theorem recordKind_eq_withoutChange_iff (m : ChangeMode) :
+    m.recordKind = .withoutChange ↔ ¬ m.HasChangeOutput :=
+  match m with
+  | shielded _ _ => ⟨fun h => (nomatch h), fun h => absurd trivial h⟩
+  | transparent _ => ⟨fun h => (nomatch h), fun h => absurd trivial h⟩
+  | noChangeOutput _ => ⟨fun _ => id, fun _ => rfl⟩
+
+/-- A change mode without a change output is `noChangeOutput successor?` for some `successor?`. -/
+theorem exists_eq_of_not_hasChangeOutput {m : ChangeMode} (h : ¬ m.HasChangeOutput) :
+    ∃ successor?, m = noChangeOutput successor? :=
+  match m, h with
+  | shielded _ _, h => absurd trivial h
+  | transparent _, h => absurd trivial h
+  | noChangeOutput successor?, _ => ⟨successor?, rfl⟩
+
+/-- A change mode with a successor has no change output. -/
+theorem not_hasChangeOutput_of_successor? {m : ChangeMode} {s : Successor}
+    (h : m.successor? = some s) : ¬ m.HasChangeOutput :=
+  match m, h with
+  | noChangeOutput _, _ => id
+
 end ChangeMode
 
 /-- The change mode of a successor. The argument `s` is the successor. The result has the one change

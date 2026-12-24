@@ -37,6 +37,7 @@ surplus in `m` (`RuleContext.surplus_le_surplus_withoutSplit`). If the layout in
 limits, then the layout in `m.withoutSplit` is within the limits
 (`Limits.withinLimits_withoutSplit`).
 
+A list with splits keeps the successors of the list without splits (`ListWithSplits.successor_mem`).
 No definition or theorem of this module names a particular value pool.
 -/
 
@@ -195,6 +196,24 @@ theorem withoutSplit_mem_base (h : ListWithSplits base modes) (hm : m ∈ modes)
     exact (h.withoutSplit_mem_after hl hsplit).2
   · rw [ChangeMode.withoutSplit_eq_self hsplit]
     exact h.mem_base_of_not_isSplit hm hsplit
+
+/-- A list with splits keeps the successors of the list without splits. Let `base` be a list without
+splits (`BaseList`), and let `m` be a change mode of `modes` with the successor `s`. Then `m` is in
+`base` with `s.toMode` directly after it, and `s.toMode` is a change mode of `modes`. A split that
+stands between the two in `modes` is not the successor. -/
+theorem successor_mem (h : ListWithSplits base modes) (hbase : BaseList base) (hm : m ∈ modes)
+    {s : Successor} (hs : m.successor? = some s) :
+    ∃ pre post, base = pre ++ m :: s.toMode :: post ∧ s.toMode ∈ modes := by
+  have hns : ¬ m.IsSplit := fun hsplit => by
+    obtain ⟨x, sp, heq⟩ := hsplit.exists_eq
+    rw [heq] at hs
+    nomatch hs
+  obtain ⟨pre, post, hl⟩ := List.append_of_mem (h.mem_base_of_not_isSplit hm hns)
+  obtain ⟨post', hpost⟩ := List.head?_eq_some_iff.mp (hbase.successorsFollow.head?_eq hl hs)
+  rw [hpost] at hl
+  refine ⟨pre, post', hl, h.mem_of_mem_base ?_⟩
+  rw [hl]
+  exact List.mem_append_right pre (List.mem_cons_of_mem m List.mem_cons_self)
 
 end ListWithSplits
 

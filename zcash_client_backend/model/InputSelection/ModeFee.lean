@@ -17,6 +17,8 @@ The module holds the laws of the mode fee:
 * the mode fee does not fall when the number of change outputs grows, for fixed spend counts and a
   fixed value pool of the change, also from the change mode without a split
   (`ChangeMode.withoutSplit`) to the change mode (`LayoutContext.modeFeeUnder_withoutSplit_le`);
+* the mode fee without a change output is at most the mode fee of every change mode, for the same
+  spend counts (`LayoutContext.modeFeeUnder_le_of_not_hasChangeOutput`);
 * one more spend costs at most the floor, in a value pool that is already a source.
 
 It also holds the mode fee with the grace actions and the padding, the mode fee with the
@@ -167,6 +169,16 @@ theorem modeFeeUnder_withoutSplit_le (lctx : LayoutContext) (rule : FeeRule) (ct
     lctx.modeFeeUnder rule ctx m.withoutSplit counts ≤ lctx.modeFeeUnder rule ctx m counts :=
   rule.fee_le_fee (TransactionLayout.totalLogicalActions_le
     (layout_withoutSplit_numbersLe lctx ctx m counts) rule)
+
+/-- The mode fee without a change output is at most the mode fee of every change mode `m'`, for the
+same spend counts, in particular that of its successor. The change mode `m` has no change output.
+The two mode fees are natural numbers, and can exceed `MAX_MONEY`. -/
+theorem modeFeeUnder_le_of_not_hasChangeOutput {m : ChangeMode} (h : ¬ m.HasChangeOutput)
+    (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m' : ChangeMode)
+    (counts : SpendCounts) :
+    lctx.modeFeeUnder rule ctx m counts ≤ lctx.modeFeeUnder rule ctx m' counts :=
+  rule.fee_le_fee (TransactionLayout.totalLogicalActions_le
+    (layout_numbersLe_of_not_hasChangeOutput h lctx ctx m' counts) rule)
 
 /-- The checked mode fee for larger spend counts holds an amount only if the checked mode
 fee for smaller spend counts holds one. Let `counts k ≤ counts' k` for every input class
