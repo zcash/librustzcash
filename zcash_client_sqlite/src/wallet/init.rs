@@ -323,7 +323,15 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         | SqliteClientError::PqSpendingKeyModeMismatch(_)
         | SqliteClientError::PqReceiverConflict(_)
         | SqliteClientError::PqReceiversNotProvisioned(_)
-        | SqliteClientError::PqWindowFull(_)) => WalletMigrationError::Other(Box::new(e)),
+        | SqliteClientError::PqWindowFull(_)
+        | SqliteClientError::PqPolicyNetworkMismatch { .. }
+        | SqliteClientError::PqPolicyChildZeroUndefined
+        | SqliteClientError::PqPolicyNotAnExtension(_)
+        | SqliteClientError::NotAPqPolicyAccount(_)
+        | SqliteClientError::PqReceiversOfPolicyAccount(_)
+        | SqliteClientError::PqPolicyAddressIssuance(_)) => {
+            WalletMigrationError::Other(Box::new(e))
+        }
     }
 }
 
@@ -914,6 +922,9 @@ mod tests {
             db::TABLE_ORCHARD_TREE_CHECKPOINTS,
             db::TABLE_ORCHARD_TREE_RETAINED_CHECKPOINTS,
             db::TABLE_ORCHARD_TREE_SHARDS,
+            db::TABLE_PQ_POLICY_ACCOUNTS,
+            db::TABLE_PQ_POLICY_COSIGNERS,
+            db::TABLE_PQ_POLICY_KEYS,
             db::TABLE_SAPLING_RECEIVED_NOTE_SPENDS,
             db::TABLE_SAPLING_RECEIVED_NOTES,
             db::TABLE_SAPLING_TREE_CAP,

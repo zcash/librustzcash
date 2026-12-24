@@ -478,6 +478,27 @@ pub(crate) fn max_zip32_account_index(
     )
 }
 
+/// Whether the wallet records the default address of a new account as exposed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DefaultAddressExposure {
+    /// The wallet records the default address as exposed at the birthday height of the account.
+    AtBirthday,
+    /// The wallet stores the default address without an exposure height.
+    #[cfg(feature = "transparent-inputs")]
+    Unexposed,
+}
+
+/// Adds an account to the wallet, and records its default address as exposed at the birthday
+/// height of the account.
+///
+/// Preconditions: None.
+///
+/// Inputs: those of [`add_account_with_exposure`], which this function calls with
+/// [`DefaultAddressExposure::AtBirthday`].
+///
+/// Outputs: the result of [`add_account_with_exposure`].
+///
+/// Side effects: those of [`add_account_with_exposure`].
 pub(crate) fn add_account<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
@@ -485,6 +506,56 @@ pub(crate) fn add_account<P: consensus::Parameters>(
     kind: &AccountSource,
     viewing_key: ViewingKey,
     birthday: &AccountBirthday,
+    #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
+) -> Result<Account, SqliteClientError> {
+    add_account_with_exposure(
+        conn,
+        params,
+        account_name,
+        kind,
+        viewing_key,
+        birthday,
+        DefaultAddressExposure::AtBirthday,
+        #[cfg(feature = "transparent-inputs")]
+        gap_limits,
+    )
+}
+
+/// Adds an account to the wallet, or adds the items of `viewing_key` to the account that
+/// already holds one of them.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `conn`: the transaction that holds every write, so that a caller can make this operation
+///   atomic with others.
+/// - `params`: the network parameters of the wallet.
+/// - `account_name`, `kind`, `viewing_key`: the name, the source and the viewing key of the
+///   account.
+/// - `birthday`: the first block to scan for the account, and the preceding chain state.
+/// - `default_address_exposure`: whether the wallet records the default address of a new
+///   account as exposed. The function ignores this value when it changes an existing account.
+/// - `gap_limits`: the gap limits of the wallet.
+///
+/// Outputs: the new or changed account, or an error in these cases:
+/// - [`SqliteClientError::AccountBirthdayAfterKeyBirthday`], if the birthday of the account is
+///   later than the birthday of `viewing_key`.
+/// - [`SqliteClientError::AccountCollision`], if an existing account conflicts with
+///   `viewing_key`.
+/// - The errors of the functions that derive and store the addresses of the account, and
+///   [`SqliteClientError::DbError`] if a statement fails.
+///
+/// Side effects: stores the account, its scan ranges and its addresses. After an error, some
+/// rows may remain in `conn`; the caller must roll the transaction back.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_account_with_exposure<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    account_name: &str,
+    kind: &AccountSource,
+    viewing_key: ViewingKey,
+    birthday: &AccountBirthday,
+    default_address_exposure: DefaultAddressExposure,
     #[cfg(feature = "transparent-inputs")] gap_limits: &GapLimits,
 ) -> Result<Account, SqliteClientError> {
     let uivk = viewing_key.uivk();
@@ -715,13 +786,18 @@ pub(crate) fn add_account<P: consensus::Parameters>(
     // key has fewer components than the wallet supports (most likely due to this being an
     // imported viewing key), derive an address containing the common subset of receivers.
     let (address, d_idx) = account.default_address(UnifiedAddressRequest::AllAvailableKeys)?;
+    let exposed_at_height = match default_address_exposure {
+        DefaultAddressExposure::AtBirthday => Some(birthday.height()),
+        #[cfg(feature = "transparent-inputs")]
+        DefaultAddressExposure::Unexposed => None,
+    };
     upsert_address(
         conn,
         params,
         account_id,
         d_idx,
         &address,
-        Some(birthday.height()),
+        exposed_at_height,
         false,
     )?;
 
@@ -1373,6 +1449,9 @@ pub(crate) fn get_next_available_address<P: consensus::Parameters, C: Clock>(
             return Ok(None);
         }
     };
+
+    #[cfg(feature = "transparent-inputs")]
+    transparent::pq_policy::check_issuance(conn, &account)?;
 
     #[cfg(feature = "transparent-inputs")]
     if let Some(req) = pq_requirements(&account, request) {

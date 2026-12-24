@@ -54,7 +54,7 @@ use {
         keys::transparent::{
             TransparentKeyScope,
             gap_limits::GapLimits,
-            pq::{PqKeyIndex, PqKeyOrigin},
+            pq::{PqKeyIndex, PqKeyOrigin, zip48::PqWalletPolicy},
         },
     },
     zcash_protocol::value::BalanceError,
@@ -3559,6 +3559,14 @@ impl WalletRead for MockWalletDb {
         Ok(None)
     }
 
+    #[cfg(feature = "transparent-inputs")]
+    fn get_account_pq_policy(
+        &self,
+        _account: Self::AccountId,
+    ) -> Result<Option<PqWalletPolicy>, Self::Error> {
+        Ok(None)
+    }
+
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         Ok(self
             .addresses_by_account
@@ -3873,6 +3881,28 @@ impl WalletWrite for MockWalletDb {
         _key_source: Option<&str>,
         _cosigner: Option<&Zip48Cosigner>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        // The mock wallet stores no accounts.
+        Err(())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn import_account_pq_policy(
+        &mut self,
+        _account_name: &str,
+        _policy: &PqWalletPolicy,
+        _birthday: &AccountBirthday,
+        _key_source: Option<&str>,
+    ) -> Result<Self::Account, <Self as WalletRead>::Error> {
+        // The mock wallet stores no accounts.
+        Err(())
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    fn extend_account_pq_policy(
+        &mut self,
+        _account: <Self as WalletRead>::AccountId,
+        _policy: &PqWalletPolicy,
+    ) -> Result<(), <Self as WalletRead>::Error> {
         // The mock wallet stores no accounts.
         Err(())
     }

@@ -4,6 +4,10 @@
 //! The stored key indices of an account form a prefix `[0, N)` of the [ZIP 333] index space:
 //! [`store_receivers`] admits a receiver only at a key index that is already stored or at `N`.
 //!
+//! A policy account is the exception. Its receivers are the receivers of the defined children
+//! of its policy, which [`pq_policy`] stores with [`store_receiver`] at the key index equal to
+//! the child, so its stored key indices can have gaps.
+//!
 //! [ZIP 333]: https://zips.z.cash/zip-0333
 
 use std::{collections::BTreeSet, num::NonZeroU32, ops::RangeInclusive};
@@ -35,7 +39,7 @@ use zcash_keys::{
 use zcash_protocol::consensus::{self, BlockHeight, NetworkType, NetworkUpgrade};
 use zip32::DiversifierIndex;
 
-use super::{decode_key_index, settled_at_or_below, used_key_indices};
+use super::{decode_key_index, pq_policy, settled_at_or_below, used_key_indices};
 use crate::{
     AccountRef, AccountUuid,
     error::SqliteClientError,
@@ -45,16 +49,18 @@ use crate::{
     },
 };
 
-/// Returns the number of key indices, counted from 0, at which the account stores a
-/// post-quantum P2SH receiver.
+/// Returns the number of consecutive key indices, counted from 0, at which the account stores
+/// a post-quantum P2SH receiver.
 ///
 /// Preconditions: None.
 ///
 /// Inputs: `account_id`: the account.
 ///
-/// Outputs: `N`, where the stored key indices of the account are `[0, N)`. Returns
-/// [`SqliteClientError::CorruptedData`] if the stored key indices do not form such a prefix, and
-/// [`SqliteClientError::DbError`] if the query fails.
+/// Outputs: `N`, where the account stores a receiver at each key index of `[0, N)`, and none
+/// at `N`. A policy account can store receivers at key indices above `N`. For any other
+/// account, `[0, N)` are all of the stored key indices: the function returns
+/// [`SqliteClientError::CorruptedData`] if the stored key indices of such an account do not
+/// form a prefix. Returns [`SqliteClientError::DbError`] if a query fails.
 ///
 /// Side effects: None.
 pub(crate) fn provisioned_len(
@@ -77,14 +83,36 @@ pub(crate) fn provisioned_len(
         None => count == 0,
         Some(max_index) => max_index.checked_add(1) == Some(count),
     };
-    if !is_prefix {
+    let prefix_len = if is_prefix {
+        count
+    } else if pq_policy::is_policy_account(conn, account_id)? {
+        let mut stmt = conn.prepare_cached(
+            "SELECT pq_key_index FROM addresses
+             WHERE account_id = :account_id AND key_scope = :key_scope
+             ORDER BY pq_key_index",
+        )?;
+        let mut rows = stmt.query(named_params![
+            ":account_id": account_id.0,
+            ":key_scope": KeyScope::PqExternal.encode(),
+        ])?;
+        // The prefix ends at the first stored key index that differs from the number of stored
+        // key indices below it.
+        let mut len = 0i64;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, i64>(0)? != len {
+                break;
+            }
+            len += 1;
+        }
+        len
+    } else {
         return Err(SqliteClientError::CorruptedData(format!(
             "The {count} post-quantum P2SH receivers of an account do not occupy the key indices \
              from 0"
         )));
-    }
-    u32::try_from(count).map_err(|_| {
-        SqliteClientError::CorruptedData(format!("Post-quantum P2SH receiver count {count}"))
+    };
+    u32::try_from(prefix_len).map_err(|_| {
+        SqliteClientError::CorruptedData(format!("Post-quantum P2SH receiver count {prefix_len}"))
     })
 }
 
@@ -119,9 +147,10 @@ pub(crate) fn watch_window(
 /// Inputs: `account_id`, `size`: the account and the size of its watch window in the external
 /// post-quantum key scope.
 ///
-/// Outputs: `Some(N..=last)`, where `[0, N)` are the stored key indices of the account and
-/// `last` is the last index of its [`watch_window`], if `N <= last`; `None` otherwise. Returns
-/// the errors of [`provisioned_len`] and [`watch_window`].
+/// Outputs: `Some(N..=last)`, where `N` is the [`provisioned_len`] of the account and `last`
+/// is the last index of its [`watch_window`], if `N <= last`; `None` otherwise. `None` for a
+/// policy account: its receivers come from its policy, and no key derives them. Returns the
+/// errors of [`provisioned_len`], [`watch_window`] and [`pq_policy::is_policy_account`].
 ///
 /// Side effects: None.
 pub(crate) fn receiver_request(
@@ -129,6 +158,9 @@ pub(crate) fn receiver_request(
     account_id: AccountRef,
     size: NonZeroU32,
 ) -> Result<Option<RangeInclusive<PqKeyIndex>>, SqliteClientError> {
+    if pq_policy::is_policy_account(conn, account_id)? {
+        return Ok(None);
+    }
     let Some(window) = watch_window(conn, account_id, size)? else {
         return Ok(None);
     };
@@ -453,22 +485,16 @@ pub(crate) fn complete_history_request<P: consensus::Parameters>(
 /// - `receivers`: the receivers at consecutive key indices from `start`.
 ///
 /// Outputs: `Ok(())`, or one of these errors:
-/// - [`SqliteClientError::PqReceiverGap`], if `start` lies after the first key index of the
-///   account without a stored receiver.
-/// - [`SqliteClientError::PqReceiverMismatch`], if a receiver differs from the one stored at its
-///   key index.
-/// - [`SqliteClientError::PqReceiverConflict`], if a receiver is already stored at another key
-///   index or for another account, including a receiver that `receivers` holds twice.
+/// - [`SqliteClientError::PqReceiverGap`], if `start` lies after the [`provisioned_len`] of the
+///   account, the first key index from 0 without a stored receiver.
 /// - [`SqliteClientError::AddressGeneration`] with
 ///   [`AddressGenerationError::DiversifierSpaceExhausted`], if the key indices of `receivers` run
 ///   past [`PqKeyIndex::MAX`].
-/// - The errors of [`provisioned_len`], and [`SqliteClientError::DbError`] if a statement fails.
+/// - The errors of [`provisioned_len`] and of [`store_receiver`]. A receiver that `receivers`
+///   holds twice is a [`SqliteClientError::PqReceiverConflict`].
 ///
-/// Side effects: inserts an unexposed row in [`KeyScope::PqExternal`] for each receiver at a
-/// key index without a stored receiver. After an error, some rows may remain in `conn`; the
-/// caller must roll the transaction back.
-///
-/// [ZIP 333]: https://zips.z.cash/zip-0333
+/// Side effects: those of [`store_receiver`] for each receiver. After an error, some rows may
+/// remain in `conn`; the caller must roll the transaction back.
 ///
 /// [`WalletWrite::store_pq_p2sh_receivers`]: zcash_client_backend::data_api::WalletWrite::store_pq_p2sh_receivers
 pub(crate) fn store_receivers<P: consensus::Parameters>(
@@ -491,22 +517,6 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
         });
     }
 
-    let mut stmt_stored = conn.prepare_cached(
-        "SELECT cached_pq_p2sh_receiver FROM addresses
-         WHERE account_id = :account_id AND key_scope = :key_scope AND pq_key_index = :key_index",
-    )?;
-    let mut stmt_conflict =
-        conn.prepare_cached("SELECT 1 FROM addresses WHERE cached_pq_p2sh_receiver = :receiver")?;
-    let mut stmt_insert = conn.prepare_cached(
-        "INSERT INTO addresses (
-            account_id, key_scope, diversifier_index_be, address, receiver_flags,
-            pq_key_index, cached_pq_p2sh_receiver
-         ) VALUES (
-            :account_id, :key_scope, :diversifier_index_be, :address, :receiver_flags,
-            :key_index, :receiver
-         )",
-    )?;
-
     for (offset, receiver) in receivers.iter().enumerate() {
         let key_index = u32::try_from(offset)
             .ok()
@@ -515,48 +525,102 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
             .ok_or(SqliteClientError::AddressGeneration(
                 AddressGenerationError::DiversifierSpaceExhausted,
             ))?;
-        let receiver_bytes = receiver.to_bytes();
-
-        let stored: Option<Vec<u8>> = stmt_stored
-            .query_row(
-                named_params![
-                    ":account_id": account_id.0,
-                    ":key_scope": KeyScope::PqExternal.encode(),
-                    ":key_index": key_index.to_u32(),
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match stored {
-            Some(stored) if stored == receiver_bytes => continue,
-            Some(_) => return Err(SqliteClientError::PqReceiverMismatch(key_index)),
-            None => {}
-        }
-
-        let conflict = stmt_conflict
-            .query_row(named_params![":receiver": &receiver_bytes[..]], |_| Ok(()))
-            .optional()?;
-        if conflict.is_some() {
-            return Err(SqliteClientError::PqReceiverConflict(key_index));
-        }
-
-        let address = UnifiedAddress::from_pq_p2sh_receiver(
-            #[cfg(feature = "orchard")]
-            None,
-            *receiver,
-            None,
-            None,
-        );
-        stmt_insert.execute(named_params![
-            ":account_id": account_id.0,
-            ":key_scope": KeyScope::PqExternal.encode(),
-            ":diversifier_index_be": encode_diversifier_index_be(DiversifierIndex::from(key_index.to_u32())),
-            ":address": address.encode(params),
-            ":receiver_flags": ReceiverFlags::from(&address).bits(),
-            ":key_index": key_index.to_u32(),
-            ":receiver": &receiver_bytes[..],
-        ])?;
+        store_receiver(conn, params, account_id, key_index, receiver)?;
     }
+    Ok(())
+}
+
+/// Stores a post-quantum P2SH receiver of an account at a key index.
+///
+/// The function does not require that the stored key indices of the account form a prefix.
+/// [`store_receivers`] adds that rule for the receivers of [ZIP 333], and [`pq_policy`] stores
+/// the receivers of a policy account without it.
+///
+/// Preconditions: None.
+///
+/// Inputs:
+/// - `conn`: the transaction that holds the write, so that a caller can make this operation
+///   atomic with others.
+/// - `params`: the network parameters used to encode the address of the receiver.
+/// - `account_id`: the account.
+/// - `key_index`: the key index of `receiver`.
+/// - `receiver`: the receiver.
+///
+/// Outputs: `Ok(())`, or one of these errors:
+/// - [`SqliteClientError::PqReceiverMismatch`], if `receiver` differs from the receiver that
+///   the account stores at `key_index`.
+/// - [`SqliteClientError::PqReceiverConflict`], if the wallet stores `receiver` at another key
+///   index or for another account.
+/// - [`SqliteClientError::DbError`], if a statement fails.
+///
+/// Side effects: inserts an unexposed row in [`KeyScope::PqExternal`] for `receiver`, unless
+/// the account stores `receiver` at `key_index` already. The function writes nothing when it
+/// returns an error.
+///
+/// [ZIP 333]: https://zips.z.cash/zip-0333
+pub(crate) fn store_receiver<P: consensus::Parameters>(
+    conn: &rusqlite::Transaction,
+    params: &P,
+    account_id: AccountRef,
+    key_index: PqKeyIndex,
+    receiver: &PqP2shReceiver,
+) -> Result<(), SqliteClientError> {
+    let receiver_bytes = receiver.to_bytes();
+
+    let stored: Option<Vec<u8>> = conn
+        .prepare_cached(
+            "SELECT cached_pq_p2sh_receiver FROM addresses
+             WHERE account_id = :account_id AND key_scope = :key_scope
+             AND pq_key_index = :key_index",
+        )?
+        .query_row(
+            named_params![
+                ":account_id": account_id.0,
+                ":key_scope": KeyScope::PqExternal.encode(),
+                ":key_index": key_index.to_u32(),
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match stored {
+        Some(stored) if stored == receiver_bytes => return Ok(()),
+        Some(_) => return Err(SqliteClientError::PqReceiverMismatch(key_index)),
+        None => {}
+    }
+
+    let conflict = conn
+        .prepare_cached("SELECT 1 FROM addresses WHERE cached_pq_p2sh_receiver = :receiver")?
+        .query_row(named_params![":receiver": &receiver_bytes[..]], |_| Ok(()))
+        .optional()?;
+    if conflict.is_some() {
+        return Err(SqliteClientError::PqReceiverConflict(key_index));
+    }
+
+    let address = UnifiedAddress::from_pq_p2sh_receiver(
+        #[cfg(feature = "orchard")]
+        None,
+        *receiver,
+        None,
+        None,
+    );
+    conn.prepare_cached(
+        "INSERT INTO addresses (
+            account_id, key_scope, diversifier_index_be, address, receiver_flags,
+            pq_key_index, cached_pq_p2sh_receiver
+         ) VALUES (
+            :account_id, :key_scope, :diversifier_index_be, :address, :receiver_flags,
+            :key_index, :receiver
+         )",
+    )?
+    .execute(named_params![
+        ":account_id": account_id.0,
+        ":key_scope": KeyScope::PqExternal.encode(),
+        ":diversifier_index_be": encode_diversifier_index_be(DiversifierIndex::from(key_index.to_u32())),
+        ":address": address.encode(params),
+        ":receiver_flags": ReceiverFlags::from(&address).bits(),
+        ":key_index": key_index.to_u32(),
+        ":receiver": &receiver_bytes[..],
+    ])?;
     Ok(())
 }
 
@@ -1340,8 +1404,8 @@ pub(crate) fn expose_stored_address<P: consensus::Parameters>(
         )
         .optional()?;
     let Some((row_id, receiver_bytes)) = stored else {
-        // The stored key indices form a prefix `[0, N)` and `key_index` lies outside it, so
-        // `N <= key_index`, and `N` is a key index.
+        // The account stores a receiver at each key index of `[0, N)` and none at `key_index`,
+        // so `N <= key_index`, and `N` is a key index.
         let first_missing =
             PqKeyIndex::from_u32(provisioned_len(conn, account_id)?).unwrap_or(key_index);
         return Err(SqliteClientError::PqReceiversNotProvisioned(
@@ -1377,7 +1441,7 @@ pub(super) fn decode_receiver(bytes: &[u8]) -> Result<PqP2shReceiver, SqliteClie
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeSet, HashMap};
 
     use assert_matches::assert_matches;
@@ -1511,7 +1575,7 @@ mod tests {
         zcash_protocol::constants::V7_TX_VERSION,
     };
 
-    type TestStateT = TestState<BlockCache, TestDb, LocalNetwork>;
+    pub(crate) type TestStateT = TestState<BlockCache, TestDb, LocalNetwork>;
 
     /// The sequence number of an input that does not use a relative lock time.
     const FINAL_SEQUENCE: u32 = u32::MAX;
@@ -1529,7 +1593,7 @@ mod tests {
     const SAPLING_ACTIVATION: BlockHeight = BlockHeight::from_u32(100_000);
 
     /// A network on which every network upgrade through NU8 activates at [`SAPLING_ACTIVATION`].
-    const NU8_NETWORK: LocalNetwork =
+    pub(crate) const NU8_NETWORK: LocalNetwork =
         match LocalNetwork::new(&[(NetworkUpgrade::Nu8, SAPLING_ACTIVATION)]) {
             Ok(network) => network,
             Err(_) => panic!("the network's upgrades activate in order"),
@@ -1552,13 +1616,13 @@ mod tests {
     /// A wallet on [`TestBuilder::DEFAULT_NETWORK`], on which NU8 does not activate, with one
     /// account derived from a seed, whose UIVK has no post-quantum list, and with one scanned
     /// block.
-    fn setup() -> TestStateT {
+    pub(crate) fn setup() -> TestStateT {
         setup_on(TestBuilder::DEFAULT_NETWORK)
     }
 
     /// A wallet on `network` with one account derived from a seed and born at the Sapling
     /// activation height, whose UIVK has no post-quantum list, and with one scanned block.
-    fn setup_on(network: LocalNetwork) -> TestStateT {
+    pub(crate) fn setup_on(network: LocalNetwork) -> TestStateT {
         let mut st = TestBuilder::new()
             .with_network(network)
             .with_data_store_factory(TestDbFactory::default())
@@ -1594,7 +1658,10 @@ mod tests {
             .unwrap()
     }
 
-    fn stored_receivers(st: &TestStateT, account_id: AccountUuid) -> Vec<PqP2shReceiver> {
+    pub(crate) fn stored_receivers(
+        st: &TestStateT,
+        account_id: AccountUuid,
+    ) -> Vec<PqP2shReceiver> {
         let conn = &st.wallet().db().conn;
         let mut stmt = conn
             .prepare(
@@ -1619,7 +1686,7 @@ mod tests {
 
     /// Imports a view-only account with the given UIVK, or upgrades the account whose UIVK it
     /// subsumes, in one transaction.
-    fn try_import_uivk_account(
+    pub(crate) fn try_import_uivk_account(
         st: &mut TestStateT,
         uivk: UnifiedIncomingViewingKey,
     ) -> Result<AccountUuid, SqliteClientError> {
@@ -3218,7 +3285,7 @@ mod tests {
     }
 
     /// The height of the block after the chain tip.
-    fn next_height(st: &TestStateT) -> TargetHeight {
+    pub(crate) fn next_height(st: &TestStateT) -> TargetHeight {
         TargetHeight::from(st.wallet().chain_height().unwrap().unwrap() + 1)
     }
 
@@ -3253,13 +3320,17 @@ mod tests {
     const MAX_ECONOMIC_EXCESS: u64 = MAX_MONEY / 8;
 
     /// Generates the amount by which a value exceeds the fee threshold.
-    fn arb_economic_excess() -> impl Strategy<Value = Zatoshis> {
+    pub(crate) fn arb_economic_excess() -> impl Strategy<Value = Zatoshis> {
         (1..=MAX_ECONOMIC_EXCESS).prop_map(|excess| Zatoshis::from_u64(excess).unwrap())
     }
 
     /// Returns the value `excess` above the fee threshold at `target_height`, which is
     /// economically relevant.
-    fn economic_value(st: &TestStateT, target_height: TargetHeight, excess: Zatoshis) -> Zatoshis {
+    pub(crate) fn economic_value(
+        st: &TestStateT,
+        target_height: TargetHeight,
+        excess: Zatoshis,
+    ) -> Zatoshis {
         let threshold = zip317::marginal_fee(st.network(), BlockHeight::from(target_height));
         (threshold + excess).unwrap()
     }
@@ -3401,7 +3472,7 @@ mod tests {
             })
     }
 
-    fn pq_history(st: &TestStateT) -> Vec<TransactionsInvolvingAddress> {
+    pub(crate) fn pq_history(st: &TestStateT) -> Vec<TransactionsInvolvingAddress> {
         st.wallet()
             .transaction_data_requests()
             .unwrap()

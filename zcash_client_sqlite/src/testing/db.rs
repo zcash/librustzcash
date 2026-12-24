@@ -67,7 +67,7 @@ use {
         keys::transparent::{
             NonHardenedChildIndex, TransparentKeyScope,
             gap_limits::GapLimits,
-            pq::{PqKeyIndex, PqKeyOrigin},
+            pq::{PqKeyIndex, PqKeyOrigin, zip48::PqWalletPolicy},
         },
     },
 };

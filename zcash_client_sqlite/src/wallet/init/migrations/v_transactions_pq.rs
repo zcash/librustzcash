@@ -298,7 +298,7 @@ mod tests {
     use {
         crate::{
             testing::{BlockCache, db::TestDbFactory},
-            wallet::init::WalletMigrator,
+            wallet::init::{WalletMigrator, migrations::pq_policy_accounts},
         },
         proptest::prelude::*,
         rusqlite::named_params,
@@ -329,7 +329,12 @@ mod tests {
                 arb_zatoshis().prop_filter("nonzero gross value", |v| *v > Zatoshis::ZERO)
             ),
         ) {
-            let factory = TestDbFactory::for_migrations(vec![super::pq_transparent_coins::MIGRATION_ID]);
+            // The schema before this migration, with the tables that the wallet API reads to
+            // store a receiver.
+            let factory = TestDbFactory::for_migrations(vec![
+                super::pq_transparent_coins::MIGRATION_ID,
+                pq_policy_accounts::MIGRATION_ID,
+            ]);
             let mut st = TestBuilder::new()
                 .with_data_store_factory(factory)
                 .with_block_cache(BlockCache::new())
