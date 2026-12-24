@@ -20,15 +20,13 @@ free inputs. This module defines:
   their dust notes (`SearchContext.dustIn`), and the list of the free inputs of each value pool
   (`SearchContext.freeInputLists`): its dust notes, when the wallet looks for free inputs in it, and
   no note otherwise;
-* the condition on the fee that a candidate with free inputs pays (`TransactionBalance.PaysAtMost`):
-  at most the fee of the unswept proposal;
 * whether the mode fee with a number of further spends in a value pool is the mode fee of the
   unswept proposal (`SearchContext.sameModeFee`), and the number `k` of further spends
   (`SearchContext.freeCount`): the greatest such count up to the number of dust notes;
 * the search of one value pool (`SearchContext.keptSearch`) and its step
   (`SearchContext.freeInputStep`) on a proposal: the wallet goes through the counts from `k` down to
   1, and keeps the first new candidate that passes the tests and pays at most the fee of the
-  unswept proposal.
+  unswept proposal (`TransactionBalance.PaysAtMost`).
 
 The module holds these theorems:
 
@@ -49,16 +47,6 @@ No definition or theorem of this module names a particular value pool.
 -/
 
 namespace InputSelection
-
-/-- The condition on the fee that a candidate with free inputs pays. The argument `b` is the balance
-of the candidate, and `fee` is the fee that the unswept proposal pays. The proposition is
-`b.feePaid.val ≤ fee.val`: the transaction pays at most `fee`. -/
-def TransactionBalance.PaysAtMost (b : TransactionBalance) (fee : Zatoshis) : Prop :=
-  b.feePaid.val ≤ fee.val
-
-/-- `TransactionBalance.PaysAtMost` is decidable. -/
-instance (b : TransactionBalance) (fee : Zatoshis) : Decidable (b.PaysAtMost fee) :=
-  inferInstanceAs (Decidable (b.feePaid.val ≤ fee.val))
 
 namespace SearchContext
 
@@ -295,7 +283,7 @@ def freeInputBalance? (sc : SearchContext)
     (fee : Zatoshis) (notes : Pool → List Note) (p : Pool) (dust : List Note) (j : Nat) :
     Option TransactionBalance :=
   (sc.furtherBalance? splits? a m (Note.appendIn notes p (dust.take j))).filter
-    fun b => decide (b.PaysAtMost fee)
+    fun b => decide (b.PaysAtMost fee.val)
 
 /-- The search of one value pool. The argument `sc` is the fixed context, `lists` is the note lists
 of the search, `splits?` is the optional lists with splits, `a` is the attempt of the result, `m`
@@ -370,7 +358,8 @@ theorem keptSearch_eq_some_iff (sc : SearchContext) (lists : SearchLists)
         j ≤ sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
           (sc.freeInputLists lists a m p).length ∧
         (sc.PassesFurtherTests splits? a m
-          (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j)) b ∧ b.PaysAtMost fee) ∧
+          (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j)) b ∧
+          b.PaysAtMost fee.val) ∧
         ∀ i, j < i →
           i ≤ sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
             (sc.freeInputLists lists a m p).length →

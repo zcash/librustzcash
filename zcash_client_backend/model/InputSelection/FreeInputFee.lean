@@ -393,7 +393,7 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
     have hTF := feePaid_eq_or_of_extendsNotes hu hText hmode hTbal
     have hTD : 0 < T.freeValue notes := Nat.pos_of_ne_zero fun h0 =>
       hne (hText.notes_eq_of_freeValue_eq_zero hpos h0)
-    have hiff : b'.PaysAtMost b.feePaid ↔ b'.PaysAtMost Q.balance.feePaid := by
+    have hiff : b'.PaysAtMost b.feePaid.val ↔ b'.PaysAtMost Q.balance.feePaid.val := by
       have hTF' : b'.feePaid.val =
             sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
               (Candidate.ofNotes notes).counts ∨

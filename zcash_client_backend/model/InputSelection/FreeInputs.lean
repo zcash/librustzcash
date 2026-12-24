@@ -72,7 +72,7 @@ structure FreeInputsKept (sc : SearchContext) (a : Attempt) (notes : Pool → Li
       (Candidate.ofNotes P.notes).counts =
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts
   /-- The transaction pays at most the fee of the unswept proposal. -/
-  paysAtMost : P.balance.PaysAtMost b.feePaid
+  paysAtMost : P.balance.PaysAtMost b.feePaid.val
 
 /-- The facts of a proposal in the procedure. The argument `sc` is the fixed context, `lists` is the
 note lists of the search, `splits?` is the optional lists with splits, `a` and `notes` are the

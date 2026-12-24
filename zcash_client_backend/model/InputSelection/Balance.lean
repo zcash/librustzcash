@@ -25,6 +25,9 @@ holds equals the mode fee of the context (`RuleContext.FeeAgrees`).
 
 The result of `balanceInMode` does not include the dummy outputs of the layout of the
 transaction.
+
+The module also defines the comparison of the fee that a transaction pays with an amount
+(`TransactionBalance.PaysAtMost`).
 -/
 
 namespace InputSelection
@@ -107,6 +110,15 @@ structure TransactionBalance where
   /-- The fee that the transaction pays. -/
   feePaid : Zatoshis
   deriving DecidableEq, Repr
+
+/-- The transaction of a balance pays at most an amount. The argument `b` is the balance, and `n` is
+the amount in zatoshis, a natural number. The proposition is `b.feePaid.val ≤ n`. -/
+def TransactionBalance.PaysAtMost (b : TransactionBalance) (n : Nat) : Prop :=
+  b.feePaid.val ≤ n
+
+/-- `TransactionBalance.PaysAtMost` is decidable. -/
+instance (b : TransactionBalance) (n : Nat) : Decidable (b.PaysAtMost n) :=
+  inferInstanceAs (Decidable (b.feePaid.val ≤ n))
 
 /-- Conversion of a result of rule V1 to amounts. The argument `res` is the result of rule
 V1. The argument `hfee` is a proof that `res.feePaid` is at most `MAX_MONEY`, and
