@@ -175,11 +175,11 @@ incrementalmerkletree-testing = "0.4"
 # Tor
 # - `arti-client` depends on `rusqlite`, and a version mismatch there causes a compilation
 #   failure due to incompatible `libsqlite3-sys` versions.
-arti-client = { version = "0.44", default-features = false, features = ["compression", "rustls", "tokio"] }
+arti-client = { version = "0.49", default-features = false, features = ["compression", "rustls", "tokio"] }
 dynosaur = "0.3"
-fs-mistrust = "0.15"
+fs-mistrust = "0.16"
 tokio = "1"
-tor-rtcompat = "0.44"
+tor-rtcompat = "0.49"
 tower = "0.5"
 trait-variant = "0.1"
 

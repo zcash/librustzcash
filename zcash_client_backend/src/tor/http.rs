@@ -21,7 +21,7 @@ use tokio_rustls::{
 use tor_rtcompat::PreferredRuntime;
 use tracing::{debug, error};
 
-use super::{Client, Error, Timeouts};
+use super::{Client, Error, Timeouts, crypto_provider};
 
 pub mod cryptex;
 
@@ -375,7 +375,9 @@ where
             let root_store = RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
-            let config = ClientConfig::builder()
+            let config = ClientConfig::builder_with_provider(crypto_provider())
+                .with_safe_default_protocol_versions()
+                .map_err(|e| HttpError::Tls(io::Error::other(e)))?
                 .with_root_certificates(root_store)
                 .with_no_client_auth();
             let connector = TlsConnector::from(Arc::new(config));
