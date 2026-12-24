@@ -17,7 +17,7 @@
 //! view of the chain.
 
 use alloc::vec::Vec;
-use core::fmt;
+use core::{fmt, str::FromStr};
 
 use rand_core::{CryptoRng, Rng};
 use zcash_protocol::consensus::BlockHeight;
@@ -229,7 +229,7 @@ impl AsRef<str> for UnsatisfiableKind {
 }
 
 /// The error returned when a string does not name an [`UnsatisfiableKind`] (its
-/// [`TryFrom<&str>`] impl).
+/// [`FromStr`] impl).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseUnsatisfiableKindError;
 
@@ -239,8 +239,8 @@ impl fmt::Display for ParseUnsatisfiableKindError {
     }
 }
 
-impl TryFrom<&str> for UnsatisfiableKind {
-    type Error = ParseUnsatisfiableKindError;
+impl FromStr for UnsatisfiableKind {
+    type Err = ParseUnsatisfiableKindError;
 
     /// Parses the lowercase wire name produced by [`AsRef<str>`](AsRef).
     ///
@@ -252,7 +252,7 @@ impl TryFrom<&str> for UnsatisfiableKind {
     /// reported rather than smoothed over.
     ///
     /// [`MigrationStatus`]: crate::engine::MigrationStatus
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s {
             "inputs_spent" => UnsatisfiableKind::InputsSpent,
             "inputs_invalidated" => UnsatisfiableKind::InputsInvalidated,
