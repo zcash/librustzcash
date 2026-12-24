@@ -9653,19 +9653,15 @@ mod commit_tests {
         );
     }
 
-    /// The nullifier of the one real spend (the action with no witness; ZIP 374 deferral leaves
-    /// the padding dummy its arbitrary witness) of a stored transfer PCZT.
-    fn real_spend_nullifier(pczt_bytes: &[u8]) -> [u8; 32] {
+    /// The nullifier of the one real spend of a stored transfer PCZT.
+    fn real_spend_nullifier(pczt_bytes: &[u8]) -> orchard::note::Nullifier {
         let parsed = pczt::Pczt::parse(pczt_bytes).expect("the stored PCZT parses");
-        let real: Vec<[u8; 32]> = parsed
-            .orchard()
-            .actions()
-            .iter()
-            .filter(|a| a.spend().witness().is_none())
-            .map(|a| *a.spend().nullifier())
-            .collect();
-        assert_eq!(real.len(), 1, "a transfer has exactly one real spend");
-        real[0]
+        let real_spends = crate::pczt_spends::real_spend_nullifiers(&parsed)
+            .expect("an unproven transfer has a real spend");
+        let [(_, nullifier)] = real_spends[..] else {
+            panic!("a transfer has exactly one real spend, got {real_spends:?}");
+        };
+        nullifier
     }
 
     /// Rebuilding re-funds the transfer with EXACTLY the note its expired PCZT spends (matched by
