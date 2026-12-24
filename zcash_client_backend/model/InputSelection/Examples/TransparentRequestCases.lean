@@ -1,6 +1,7 @@
 import InputSelection.TransparentProposal
 import InputSelection.Examples.Fixtures
 import InputSelection.Examples.TransparentFixtures
+import InputSelection.Examples.RequestFixtures
 import InputSelection.Examples.SweepFixtures
 
 /-!
@@ -24,13 +25,11 @@ namespace InputSelection.Examples.TransparentRequestCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (zat note unlockedLists notesOf requestSearch payIronwood ironwoodOne)
+  (zat note notesOf requestSearch payIronwood ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
   (p2pkhMode p2pkhChange pqChange v7Layout fromNU8Rule)
-open InputSelection.Examples.SweepFixtures (noSplits)
-
-/-- The attempt of the kind `general` in Ironwood with the unlocked lock class alone. -/
-def generalIronwood : Attempt := { payIronwood with kind := .general }
+open InputSelection.Examples.SweepFixtures (noSplits onePlan)
+open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
 
 /-- The fixed context `requestSearch` with one transparent payment of 40,000 with an output of 34
 bytes, the policy `exclude`, the layout context `v7Layout`, the standard ZIP 317 rule from NU8, an
@@ -57,10 +56,6 @@ theorem transparentChangeSearch_guarantees : transparentChangeSearch.Guarantees 
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
-/-- One unlocked Ironwood note of the value `value`. -/
-def oneNote (value : Nat) : SearchLists :=
-  unlockedLists (notesOf [] [] [note value 0]) (notesOf [] [] [note value 0])
-
 /-- The proposal with one Ironwood note of `value`, one P2PKH change output of `change`, and the fee
 4,000. -/
 def proposalWith (value : Nat) (change : Zatoshis) : Proposal :=
@@ -71,7 +66,7 @@ def proposalWith (value : Nat) (change : Zatoshis) : Proposal :=
 and two transparent output actions, the payment and the change, so the mode fee is 4,000. The note
 of 49,000 pays the payment, the fee, and a change output of 5,000, the policy dust threshold. -/
 example :
-    transparentChangeSearch.proposeRequest (oneNote 49_000) noSplits none =
+    transparentChangeSearch.proposeRequest (oneIronwood 49_000) noSplits none =
       .ok (.result (proposalWith 49_000 (zat 5_000))) := by
   decide
 
@@ -80,13 +75,15 @@ example :
 `allowDustChange` the request has no result either, and the report has the change threshold 54. The
 proof is `decide +kernel`, because plain `decide` reaches the maximum recursion depth. -/
 example :
-    transparentChangeSearch.runRequestReport (oneNote 44_000) =
+    transparentChangeSearch.runRequestReport (oneIronwood 44_000) =
         .ok (.failure (some (.changeWouldBeDust (zat 0) (some (zat 5_000))))) ∧
-      transparentChangeSearch.runRequestReport (oneNote 44_053) =
+      transparentChangeSearch.runRequestReport (oneIronwood 44_053) =
         .ok (.failure (some (.changeWouldBeDust (zat 53) (some (zat 5_000))))) ∧
-      (transparentChangeSearch.withDustAction .allowDustChange).runRequestReport (oneNote 44_000) =
+      (transparentChangeSearch.withDustAction .allowDustChange).runRequestReport
+          (oneIronwood 44_000) =
         .ok (.failure (some (.changeWouldBeDust (zat 0) (some (zat 54))))) ∧
-      (transparentChangeSearch.withDustAction .allowDustChange).runRequestReport (oneNote 44_053) =
+      (transparentChangeSearch.withDustAction .allowDustChange).runRequestReport
+          (oneIronwood 44_053) =
         .ok (.failure (some (.changeWouldBeDust (zat 53) (some (zat 54))))) := by
   decide +kernel
 
@@ -95,13 +92,13 @@ The notes of 44,054 and 46,000 leave the surpluses 54 and 2,000. Under `allowDus
 request has a result, with a change output of the whole surplus. The proof is `decide +kernel`,
 because plain `decide` reaches the maximum recursion depth. -/
 example :
-    transparentChangeSearch.runRequestReport (oneNote 44_054) =
+    transparentChangeSearch.runRequestReport (oneIronwood 44_054) =
         .ok (.failure (some (.changeWouldBeDust (zat 54) (some (zat 5_000))))) ∧
-      transparentChangeSearch.runRequestReport (oneNote 46_000) =
+      transparentChangeSearch.runRequestReport (oneIronwood 46_000) =
         .ok (.failure (some (.changeWouldBeDust (zat 2_000) (some (zat 5_000))))) ∧
-      (transparentChangeSearch.withDustAction .allowDustChange).proposeRequest (oneNote 44_054)
+      (transparentChangeSearch.withDustAction .allowDustChange).proposeRequest (oneIronwood 44_054)
         noSplits none = .ok (.result (proposalWith 44_054 (zat 54))) ∧
-      (transparentChangeSearch.withDustAction .allowDustChange).proposeRequest (oneNote 46_000)
+      (transparentChangeSearch.withDustAction .allowDustChange).proposeRequest (oneIronwood 46_000)
         noSplits none = .ok (.result (proposalWith 46_000 (zat 2_000))) := by
   decide +kernel
 
@@ -112,7 +109,7 @@ example :
     { transparentChangeSearch with
         settings := { transparentChangeSearch.settings with
           dustPolicy := { action := .reject, dustThreshold := MAX_MONEY + 1 } } }.runRequestReport
-        (oneNote 49_000) =
+        (oneIronwood 49_000) =
       .ok (.failure (some (.changeWouldBeDust (zat 5_000) none))) := by
   decide
 
@@ -160,7 +157,7 @@ receive change in Ironwood, so the list of this attempt is the list of the attem
 the mode fee is 3,000. The note of 48,000 pays the payment, the fee, and a change output of 5,000.
 -/
 example :
-    ironwoodPaymentSearch.proposeRequest (oneNote 48_000) noSplits none =
+    ironwoodPaymentSearch.proposeRequest (oneIronwood 48_000) noSplits none =
       .ok (.result
         { attempt := payIronwood, notes := notesOf [] [] [note 48_000 0], changeMode := p2pkhMode
           balance := { changeValues := [zat 5_000], feePaid := zat 3_000 } }) := by
@@ -191,10 +188,6 @@ theorem twoSizeSearch_guarantees : twoSizeSearch.Guarantees where
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
-/-- The sweep plan for Ironwood with one list of one note of `value`. -/
-def onePlan (value : Nat) : SweepPlan :=
-  { pool := .ironwood, maxActions := 4, lists := [[note value 1]] }
-
 /-- A test of the condition of a sweep on the transparent part, for an arbitrary list of change
 modes. The example shows no cost of a list that a change strategy of the wallet gives. The result
 has the P2PKH change output of 5,000. With a further note of 50, the choice returns that change
@@ -203,7 +196,7 @@ the threshold of the post-quantum change output, so the choice returns a change 
 in the place of 34. The transparent parts of the layouts then differ, the candidate fails the
 conditions of the plan on the layout, and the proposal is the unswept proposal. -/
 example :
-    twoSizeSearch.proposeRequest (oneNote 49_000) noSplits (some (onePlan 50)) =
+    twoSizeSearch.proposeRequest (oneIronwood 49_000) noSplits (some (onePlan 50)) =
         .ok (.result
           { proposalWith 49_000 (zat 5_050) with
             notes := notesOf [] [] [note 49_000 0, note 50 1] }) ∧
@@ -212,7 +205,7 @@ example :
           [.transparent pqChange, p2pkhMode]) =
         .passes (.transparent pqChange)
           { changeValues := [zat 5_200], feePaid := zat 4_000 } ∧
-      twoSizeSearch.proposeRequest (oneNote 49_000) noSplits (some (onePlan 200)) =
+      twoSizeSearch.proposeRequest (oneIronwood 49_000) noSplits (some (onePlan 200)) =
         .ok (.result (proposalWith 49_000 (zat 5_000))) := by
   decide
 
@@ -240,7 +233,7 @@ example :
     mixedSearch.chooseChangeMode generalIronwood
         (Candidate.ofNotes (notesOf [] [] [note 49_000 0, note 200 1])) [ironwoodOne, p2pkhMode] =
         .passes ironwoodOne { changeValues := [zat 5_200], feePaid := zat 4_000 } ∧
-      mixedSearch.proposeRequest (oneNote 49_000) noSplits (some (onePlan 200)) =
+      mixedSearch.proposeRequest (oneIronwood 49_000) noSplits (some (onePlan 200)) =
         .ok (.result (proposalWith 49_000 (zat 5_000))) := by
   decide
 

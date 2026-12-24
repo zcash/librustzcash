@@ -1,5 +1,6 @@
 import InputSelection.RequestProposal
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.RequestFixtures
 import InputSelection.Examples.SplitFixtures
 import InputSelection.Examples.SweepFixtures
 
@@ -39,6 +40,7 @@ open InputSelection.Examples.Fixtures
   (ironwoodOne zat note unlockedLists notesOf payIronwood rejectSettings)
 open InputSelection.Examples.SweepFixtures
   (sweepSearch noSplits resultNotes smallNotes smallBalance firstList)
+open InputSelection.Examples.RequestFixtures (oneIronwood)
 open InputSelection.Examples.SplitFixtures (splitOf splitOutputs)
 
 /-! ## The amount above the mode fee under `addDustToFee` -/
@@ -87,10 +89,6 @@ example :
 
 /-! ## The amount above the mode fee, equal, lower and higher -/
 
-/-- The lists of one unlocked Ironwood note of `n`. -/
-def oneIronwoodLists (n : Nat) : SearchLists :=
-  unlockedLists (notesOf [] [] [note n 0]) (notesOf [] [] [note n 0])
-
 /-- A sweep plan for Ironwood with the lists `ls` and at most 4 logical actions. -/
 def ironwoodPlan (ls : List (List Note)) : SweepPlan :=
   { pool := .ironwood, maxActions := 4, lists := ls }
@@ -100,12 +98,12 @@ the unswept proposal pays 2,300, 300 above its mode fee 2,000, with a change out
 two notes of 500, the mode fee is 3,000 and the surplus is again 300: the transaction pays 3,300,
 300 above its mode fee, and the wallet keeps the candidate. -/
 example :
-    dustToFeeSearch.proposeRequest (oneIronwoodLists 42_300) noSplits none =
+    dustToFeeSearch.proposeRequest (oneIronwood 42_300) noSplits none =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_300 0],
             changeMode := ironwoodOne,
             balance := { changeValues := [zat 0], feePaid := zat 2_300 } }) ∧
-      dustToFeeSearch.proposeRequest (oneIronwoodLists 42_300) noSplits
+      dustToFeeSearch.proposeRequest (oneIronwood 42_300) noSplits
           (some (ironwoodPlan [[note 500 1, note 500 2]])) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_300 0, note 500 1, note 500 2],
@@ -119,12 +117,12 @@ goes to the fee, and the transaction pays 3,200, 200 above its mode fee. The wal
 candidate: the rise of 1,000 in the mode fee comes from the swept notes, worth 400, and from 600 of
 the amount above the mode fee. -/
 example :
-    dustToFeeSearch.proposeRequest (oneIronwoodLists 42_800) noSplits none =
+    dustToFeeSearch.proposeRequest (oneIronwood 42_800) noSplits none =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_800 0],
             changeMode := ironwoodOne,
             balance := { changeValues := [zat 0], feePaid := zat 2_800 } }) ∧
-      dustToFeeSearch.proposeRequest (oneIronwoodLists 42_800) noSplits
+      dustToFeeSearch.proposeRequest (oneIronwood 42_800) noSplits
           (some (ironwoodPlan [[note 200 1, note 200 2]])) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_800 0, note 200 1, note 200 2],
@@ -157,7 +155,7 @@ example :
         (2_300 + 100) ∧
       ¬ ({ changeValues := [zat 0], feePaid := zat 2_400 } : TransactionBalance).ExcessAtMost 2_000
         { changeValues := [zat 0], feePaid := zat 2_300 } 2_000 ∧
-      dustToFeeSearch.proposeRequest (oneIronwoodLists 42_300) noSplits
+      dustToFeeSearch.proposeRequest (oneIronwood 42_300) noSplits
           (some (ironwoodPlan [[note 100 1]])) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_300 0],
@@ -195,12 +193,12 @@ keeps the candidate. -/
 example :
     ChangeOutputs.Listable lowDustSearch.settings.dustPolicy (splitOutputs [3_000, 3_000]) ∧
       ¬ ChangeOutputs.Listable sweepSearch.settings.dustPolicy (splitOutputs [3_000, 3_000]) ∧
-      lowDustSearch.proposeRequest (oneIronwoodLists 50_000) splitWithoutSweep none =
+      lowDustSearch.proposeRequest (oneIronwood 50_000) splitWithoutSweep none =
         .ok (.result
           { attempt := payIronwood, notes := resultNotes,
             changeMode := splitOf .ironwood [3_000, 3_000],
             balance := { changeValues := [zat 3_500, zat 3_500], feePaid := zat 3_000 } }) ∧
-      lowDustSearch.proposeRequest (oneIronwoodLists 50_000) splitWithoutSweep
+      lowDustSearch.proposeRequest (oneIronwood 50_000) splitWithoutSweep
           (some (ironwoodPlan [[note 300 1]])) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 50_000 0, note 300 1],
@@ -258,7 +256,7 @@ example :
       allowSearch.sweepList? noSplits payIronwood smallNotes ironwoodOne smallBalance sixOnesPlan
           sixOnes =
         some (1, ironwoodOne, { changeValues := [zat 5_501], feePaid := zat 2_000 }) ∧
-      allowSearch.proposeRequest (oneIronwoodLists 47_500) noSplits (some sixOnesPlan) =
+      allowSearch.proposeRequest (oneIronwood 47_500) noSplits (some sixOnesPlan) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 47_500 0, note 1 1],
             changeMode := ironwoodOne,
@@ -281,7 +279,7 @@ logical actions, within the 7 of `sixThousandsPlan`: the mode fee is 7,000, and 
 it. The fee rises by 5,000 for notes worth 6,000 together, and the change is 6,500. The wallet keeps
 the candidate. -/
 example :
-    allowSearch.proposeRequest (oneIronwoodLists 47_500) noSplits (some sixThousandsPlan) =
+    allowSearch.proposeRequest (oneIronwood 47_500) noSplits (some sixThousandsPlan) =
       .ok (.result
         { attempt := payIronwood, notes := notesOf [] [] (note 47_500 0 :: sixThousands),
           changeMode := ironwoodOne,

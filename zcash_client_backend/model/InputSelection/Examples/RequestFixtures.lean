@@ -4,10 +4,11 @@ import InputSelection.Examples.Fixtures
 /-!
 # Values for the examples of the function for a request
 
-Written-out note lists with notes of both lock classes (`classNotes`, `twoClassLists`), and the
-attempts in Ironwood with both lock classes and in Sapling and Ironwood (`payIronwoodBoth`,
-`generalSaplingIronwood`). The modules `SearchCases`, `FeeErrorCases`,
-`ReportClaimCases` and `ReportDustCases` use these values.
+Written-out note lists with notes of both lock classes (`classNotes`, `twoClassLists`), the lists of
+one unlocked Ironwood note (`oneIronwood`), and attempts: of the kind `general` in Ironwood
+(`generalIronwood`), in Ironwood with both lock classes (`payIronwoodBoth`), and in Sapling and
+Ironwood (`generalSaplingIronwood`). The example modules of searches, reports, sweeps and requests
+with transparent change or without a change output use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -17,7 +18,7 @@ namespace InputSelection.Examples.RequestFixtures
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (listWith payIronwood generalSapling)
+  (listWith payIronwood generalSapling unlockedLists notesOf note)
 
 /-! ## Note lists with notes of both lock classes, and attempts -/
 
@@ -45,6 +46,13 @@ def twoClassLists (unlocked locked : Pool → List Note) : SearchLists :=
         NoteOrder.mostValuableFirst.mergeLists (classNotes unlocked locked y L.preferred)
           (classNotes unlocked locked y L.preferred.other)
       else classNotes unlocked locked y L.preferred }
+
+/-- One unlocked Ironwood note of the value `value`. -/
+def oneIronwood (value : Nat) : SearchLists :=
+  unlockedLists (notesOf [] [] [note value 0]) (notesOf [] [] [note value 0])
+
+/-- The attempt of the kind `general` in Ironwood with the unlocked lock class alone. -/
+def generalIronwood : Attempt := { payIronwood with kind := .general }
 
 /-- The attempt of the kind `paymentPool` in Ironwood with both lock classes, the unlocked lock
 class first. -/
