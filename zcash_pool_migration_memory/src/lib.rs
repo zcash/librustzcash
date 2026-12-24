@@ -583,7 +583,16 @@ impl CommitMock {
 impl CommitMock<SaplingToIronwood> {
     /// A mock wallet holding single Sapling notes of the given values, derived from `seed`, on
     /// [`nu8_regtest_network`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are more values than the leaves that the modelled note commitment tree has
+    /// for them, since a note of the migration would then share a leaf with one of them.
     pub fn new_sapling(seed: u64, values: &[u64]) -> Self {
+        assert!(
+            values.len() as u64 <= LEAVES_PER_TRANSACTION,
+            "the initial notes fit their leaves"
+        );
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let network = nu8_regtest_network();
         let account_seed = draw_bytes(&mut rng);
