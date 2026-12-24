@@ -1242,6 +1242,16 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
             }
         }
 
+        // ZIP 219: from NU8 activation, wallets must not create a transaction with Sapling outputs
+        // and any input from outside the Sapling pool. When a payment needs a Sapling output, only
+        // Sapling notes may fund the transaction; without enough of them, input selection reports
+        // `InsufficientFunds` here rather than proposing a transaction the builder would reject.
+        let sapling_inputs_only = !sapling_outputs.is_empty()
+            && params.is_nu_active(
+                consensus::NetworkUpgrade::Nu8,
+                BlockHeight::from(target_height),
+            );
+
         let base_tx_version = proposed_version
             .or(pays_pq_receiver.then_some(TxVersion::V7))
             .unwrap_or_else(|| {
@@ -1255,10 +1265,12 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         #[cfg(feature = "transparent-inputs")]
         let legacy_source = spend_policy
             .transparent()
+            .filter(|_| !sapling_inputs_only)
             .and_then(|policy| policy.receivers(false).map(|receivers| (policy, receivers)));
         #[cfg(feature = "transparent-inputs")]
         let pq_source = spend_policy
             .transparent()
+            .filter(|_| !sapling_inputs_only)
             .filter(|_| pq_supported && proposed_version.is_none_or(|v| v == TxVersion::V7))
             .and_then(|policy| policy.receivers(true).map(|receivers| (policy, receivers)));
         #[cfg(feature = "transparent-inputs")]
@@ -1327,6 +1339,9 @@ impl<DbT: InputSource> InputSelector for GreedyInputSelector<DbT> {
         // upon — not even as a fallback when the permitted pools cannot cover the request, in
         // which case input selection reports `InsufficientFunds`.
         pool_preference.retain(|pool| spend_policy.permits_shielded(*pool));
+        if sapling_inputs_only {
+            pool_preference.retain(|pool| *pool == ShieldedPool::Sapling);
+        }
 
         // Set when a balanced selection breaks a ZIP 218 shielded action limit or the transaction
         // size bound. From then on, select notes most valuable first, from one scope of pools and
@@ -5489,6 +5504,179 @@ mod greedy_selection_tests {
                 prop_assert_eq!(selection.total_value().unwrap() >= target, exp_reachable);
             }
 
+        }
+
+        /// ZIP 219: from NU8 activation, a wallet MUST NOT create a Sapling output together with
+        /// inputs from outside the Sapling pool. A payment to a Unified Address whose most
+        /// preferred supported receiver is Sapling (here Sapling + P2PKH, no Orchard), funded
+        /// only from Ironwood notes, must not be proposed with a Sapling output: the builder
+        /// would reject it with `SaplingPoolDeposit`.
+        #[cfg(all(feature = "orchard", feature = "transparent-inputs"))]
+        #[test]
+        fn zip219_ua_sapling_receiver_is_not_funded_from_ironwood_after_nu8() {
+            use zcash_keys::keys::ReceiverRequirement::{Omit, Require};
+            let params = Network::TestNetwork;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let usk =
+                UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+            let (ua, _) = usk
+                .to_unified_full_viewing_key()
+                .default_address(UnifiedAddressRequest::unsafe_custom(Omit, Require, Require))
+                .unwrap();
+            assert!(ua.has_sapling() && ua.has_transparent() && !ua.has_orchard());
+            let recipient = Address::from(ua).to_zcash_address(&params);
+            let request = TransactionRequest::new(vec![Payment::without_memo(
+                recipient,
+                Zatoshis::const_from_u64(1_000_000),
+            )])
+            .unwrap();
+            let wallet = FixedNotes::new(&[(
+                ShieldedPool::Ironwood,
+                0,
+                Zatoshis::const_from_u64(10_000_000),
+            )]);
+            let policy = SpendPolicy::shielded_pools([ShieldedPool::Ironwood]);
+            let result = propose_request(&wallet, request, nu8, &policy, &standard_strategy());
+            if let Ok(p) = &result {
+                assert!(
+                    p.steps().iter().all(|s| s
+                        .payment_pools()
+                        .values()
+                        .all(|pool| *pool != PoolType::SAPLING)),
+                    "a Sapling output funded from Ironwood notes after NU8 violates ZIP 219"
+                );
+            }
+        }
+
+        /// The same rule for a bare Sapling address: after NU8 it can't be paid from Ironwood
+        /// notes, so the proposal should be refused rather than fail later in the builder.
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn zip219_sapling_address_is_not_funded_from_ironwood_after_nu8() {
+            let params = Network::TestNetwork;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let usk =
+                UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+            let (ua, _) = usk
+                .to_unified_full_viewing_key()
+                .default_address(UnifiedAddressRequest::unsafe_custom(
+                    zcash_keys::keys::ReceiverRequirement::Omit,
+                    zcash_keys::keys::ReceiverRequirement::Require,
+                    zcash_keys::keys::ReceiverRequirement::Omit,
+                ))
+                .unwrap();
+            let sapling = *ua
+                .sapling()
+                .expect("the request requires a Sapling receiver");
+            let recipient = Address::Sapling(Box::new(sapling)).to_zcash_address(&params);
+            let request = TransactionRequest::new(vec![Payment::without_memo(
+                recipient,
+                Zatoshis::const_from_u64(1_000_000),
+            )])
+            .unwrap();
+            let wallet = FixedNotes::new(&[(
+                ShieldedPool::Ironwood,
+                0,
+                Zatoshis::const_from_u64(10_000_000),
+            )]);
+            let policy = SpendPolicy::shielded_pools([ShieldedPool::Ironwood]);
+            let result = propose_request(&wallet, request, nu8, &policy, &standard_strategy());
+            assert!(
+                result.is_err(),
+                "a Sapling output funded from Ironwood notes after NU8 violates ZIP 219"
+            );
+        }
+
+        /// With both Sapling and Ironwood notes and a policy that permits both, a payment to a
+        /// Sapling address after NU8 is funded from the Sapling notes alone.
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn zip219_sapling_address_is_funded_from_sapling_notes_only_after_nu8() {
+            let params = Network::TestNetwork;
+            let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+            let usk =
+                UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+            let (ua, _) = usk
+                .to_unified_full_viewing_key()
+                .default_address(UnifiedAddressRequest::unsafe_custom(
+                    zcash_keys::keys::ReceiverRequirement::Omit,
+                    zcash_keys::keys::ReceiverRequirement::Require,
+                    zcash_keys::keys::ReceiverRequirement::Omit,
+                ))
+                .unwrap();
+            let sapling = *ua
+                .sapling()
+                .expect("the request requires a Sapling receiver");
+            let recipient = Address::Sapling(Box::new(sapling)).to_zcash_address(&params);
+            let request = TransactionRequest::new(vec![Payment::without_memo(
+                recipient,
+                Zatoshis::const_from_u64(1_000_000),
+            )])
+            .unwrap();
+            let wallet = FixedNotes::new(&[
+                (
+                    ShieldedPool::Ironwood,
+                    0,
+                    Zatoshis::const_from_u64(10_000_000),
+                ),
+                (
+                    ShieldedPool::Sapling,
+                    1,
+                    Zatoshis::const_from_u64(10_000_000),
+                ),
+            ]);
+            let policy =
+                SpendPolicy::shielded_pools([ShieldedPool::Ironwood, ShieldedPool::Sapling]);
+            let proposal = propose_request(&wallet, request, nu8, &policy, &standard_strategy())
+                .expect("the Sapling notes cover the payment");
+            let pools = proposal
+                .steps()
+                .iter()
+                .flat_map(|step| step.shielded_inputs())
+                .flat_map(|inputs| inputs.notes().iter().map(|n| n.note().pool()))
+                .collect::<Vec<_>>();
+            assert!(!pools.is_empty());
+            assert!(
+                pools.iter().all(|pool| *pool == ShieldedPool::Sapling),
+                "spent {pools:?}"
+            );
+        }
+
+        /// Before NU8, ZIP 219 does not apply: the same Ironwood-funded payment to a Sapling
+        /// address is still proposed.
+        #[cfg(feature = "orchard")]
+        #[test]
+        fn sapling_address_is_funded_from_ironwood_before_nu8() {
+            let params = Network::TestNetwork;
+            let before_nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap() - 1;
+            let usk =
+                UnifiedSpendingKey::from_seed(&params, &[0; 32], zip32::AccountId::ZERO).unwrap();
+            let (ua, _) = usk
+                .to_unified_full_viewing_key()
+                .default_address(UnifiedAddressRequest::unsafe_custom(
+                    zcash_keys::keys::ReceiverRequirement::Omit,
+                    zcash_keys::keys::ReceiverRequirement::Require,
+                    zcash_keys::keys::ReceiverRequirement::Omit,
+                ))
+                .unwrap();
+            let sapling = *ua
+                .sapling()
+                .expect("the request requires a Sapling receiver");
+            let recipient = Address::Sapling(Box::new(sapling)).to_zcash_address(&params);
+            let request = TransactionRequest::new(vec![Payment::without_memo(
+                recipient,
+                Zatoshis::const_from_u64(1_000_000),
+            )])
+            .unwrap();
+            let wallet = FixedNotes::new(&[(
+                ShieldedPool::Ironwood,
+                0,
+                Zatoshis::const_from_u64(10_000_000),
+            )]);
+            let policy = SpendPolicy::shielded_pools([ShieldedPool::Ironwood]);
+            let result =
+                propose_request(&wallet, request, before_nu8, &policy, &standard_strategy());
+            assert!(result.is_ok(), "{:?}", result.err());
         }
     }
 
