@@ -6903,7 +6903,7 @@ mod commit_tests {
         },
         denomination::DenominationPlan,
         preparation::{FUNDING_OUTPUTS_PER_TX, PREP_TX_ACTIONS, plan_preparation},
-        scheduling::{AnchorBucketInterval, SchedulingParams},
+        scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParams},
     };
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
@@ -7668,6 +7668,47 @@ mod commit_tests {
             let (orchard_backend, plan) = fanout_setup(seed, &crossings, direct);
             let (late_backend, _) = fanout_setup(seed, &crossings, direct);
             check_late_bound_commit(seed, orchard_backend, late_backend, &plan)?;
+        }
+    }
+
+    /// Scheduling parameters under which every height is an anchor boundary and about half of the
+    /// drawn delays are zero, so that a schedule reaches both of its lower limits: a transaction
+    /// at the first height of its schedule, and a transfer scheduled exactly on a boundary.
+    fn finest_grid_params() -> SchedulingParams {
+        let one_block = NonZeroU32::MIN;
+        let delay =
+            DelayDistribution::new(one_block, one_block).expect("the cap is not below the mean");
+        let interval = AnchorBucketInterval::custom(one_block);
+        SchedulingParams::new(interval, delay, delay)
+    }
+
+    proptest! {
+        // Each case derives a wallet and plans a whole migration.
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// A plan schedules nothing at or below the chain tip: those heights are already mined.
+        #[test]
+        fn a_plan_schedules_every_transaction_above_the_tip(
+            notes in proptest::collection::vec(arb_wallet_note(), 1..=6),
+            tip in 1_000u32..3_000_000,
+            seed in any::<u64>(),
+        ) {
+            let mut backend = CommitMock::new(seed, &notes);
+            backend.tip = BlockHeight::from_u32(tip);
+            backend.sched_params = finest_grid_params();
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+
+            let plan = plan_migration(&regtest_network(true), &backend, &mut rng);
+            prop_assume!(plan.is_ok());
+            let plan = plan.expect("checked above");
+
+            let exp_earliest = TargetHeight::from(backend.tip + 1);
+            for scheduled in plan.prep_schedule().iter().flatten() {
+                prop_assert!(*scheduled >= exp_earliest);
+            }
+            for slot in plan.schedule() {
+                prop_assert!(slot.scheduled_height() >= exp_earliest);
+            }
         }
     }
 
