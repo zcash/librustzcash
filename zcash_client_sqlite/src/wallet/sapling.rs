@@ -970,6 +970,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn metadata_queries_exclude_notes_mined_at_or_above_target_height() {
+        testing::pool::metadata_queries_exclude_notes_mined_at_or_above_target_height::<
+            SaplingPoolTester,
+        >()
+    }
+
+    #[test]
     #[cfg(feature = "orchard")]
     fn pool_crossing_required() {
         testing::pool::pool_crossing_required::<SaplingPoolTester, OrchardPoolTester>()
