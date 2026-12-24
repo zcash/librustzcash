@@ -113,7 +113,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     (v.attemptByValue sc.params.floor a.sources a.locks) sc.limits sc.layout
   obtain ⟨_, _, _, _, hsrcC, _⟩ := selection_of_mem_oneSourceCandidates hagree ha hsrc hmemC
   rw [hcand] at hsrcC
-  have hev := evaluate_passes_or_error_of_sufficient hsrcC hns none (hiff.mpr hwithin) hsuff'
+  have hev := evaluate_passes_or_error_of_sufficient hsrcC hns .empty (hiff.mpr hwithin) hsuff'
   rw [← hcand] at hev
   refine ⟨hk1, hkB, fun hnc => ?_⟩
   rcases hev with ⟨m', b, hpassC⟩ | ⟨e, herr⟩
@@ -128,7 +128,8 @@ satisfies `LayoutContext.ValidEstimate`; the selection `s` of the eligible notes
 in `x`, is sufficient in the change mode `m`, which is not a split, in the rule context of `a`, and
 its layout in `m` is within the limits.
 
-Conclusion: for every record, the search within `a` returns a result or an error. -/
+Conclusion: whatever the records before the search, the search within `a` returns a result or an
+error. -/
 theorem oneSourceSearch_result_or_error (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
@@ -137,14 +138,14 @@ theorem oneSourceSearch_result_or_error (hg : sc.Guarantees) (hagree : lists.Agr
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
-    (record : Option DustRecord) :
-    (∃ notes m' b, (sc.oneSourceSearch lists a x record).outcome = .result notes m' b) ∨
-      ∃ e, (sc.oneSourceSearch lists a x record).outcome = .error e := by
+    (records : Records DustRecord) :
+    (∃ notes m' b, (sc.oneSourceSearch lists a x records).outcome = .result notes m' b) ∨
+      ∃ e, (sc.oneSourceSearch lists a x records).outcome = .error e := by
   obtain ⟨hk1, hkB, hne⟩ :=
     witness_of_sufficient hg hagree hpass ha hvalid hsrc hnote hns hsuff hwithin
   have hmemC := (prefixIn_mem_oneSourceCandidates_of_le sc lists a x hk1).1 hkB
   rw [oneSourceSearch]
-  cases hout : (sc.runCandidates a (sc.oneSourceCandidates lists a x) record).outcome with
+  cases hout : (sc.runCandidates a (sc.oneSourceCandidates lists a x) records).outcome with
   | result notes m' b => exact Or.inl ⟨notes, m', b, rfl⟩
   | error e => exact Or.inr ⟨e, rfl⟩
   | noResult =>
@@ -164,14 +165,14 @@ theorem oneSourceSearch_result_of_calls (hg : sc.Guarantees)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
-    (record : Option DustRecord)
+    (records : Records DustRecord)
     (hfee : ∀ notes ∈ sc.runEvaluated a (sc.oneSourceCandidates lists a x),
       ∀ m' ∈ sc.calls a (Candidate.ofNotes notes),
         (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m'
           (Candidate.ofNotes notes).counts).isSome) :
-    ∃ notes m' b, (sc.oneSourceSearch lists a x record).outcome = .result notes m' b := by
+    ∃ notes m' b, (sc.oneSourceSearch lists a x records).outcome = .result notes m' b := by
   rcases oneSourceSearch_result_or_error hg hagree hpass ha hvalid hsrc hnote hns hsuff hwithin
-    record with hres | ⟨e, herr⟩
+    records with hres | ⟨e, herr⟩
   · exact hres
   · rw [oneSourceSearch] at herr
     obtain ⟨pre, notes, _, _, _, herrN, hevald⟩ := runCandidates_error herr
@@ -180,7 +181,7 @@ theorem oneSourceSearch_result_of_calls (hg : sc.Guarantees)
       exact List.mem_append_right pre (List.mem_singleton.mpr rfl)
     have hsum := sumClasses_le_of_mem_oneSourceCandidates hagree hpass ha hsrc
       (mem_of_mem_runEvaluated hmemE)
-    exact absurd herrN (evaluate_ne_error_of_calls none hsum (hfee notes hmemE) e)
+    exact absurd herrN (evaluate_ne_error_of_calls .empty hsum (hfee notes hmemE) e)
 
 /-- A candidate of the list that is within the limits and admissible in a listed change mode. Let
 `notes` be a candidate of `sc.oneSourceCandidates lists a x`, and let `Candidate.ofNotes notes` pass
@@ -194,8 +195,8 @@ theorem oneSourceSearch_ne_noResult_of_mem {notes : Pool → List Note}
     (hm : m ∈ sc.changeModes a.kind a.sources)
     (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes) m)
     (hadm : Admissible (sc.attemptContext a) (Candidate.ofNotes notes) m)
-    (record : Option DustRecord) :
-    (sc.oneSourceSearch lists a x record).outcome ≠ .noResult := by
+    (records : Records DustRecord) :
+    (sc.oneSourceSearch lists a x records).outcome ≠ .noResult := by
   intro h
   rw [oneSourceSearch] at h
   obtain ⟨hall, _⟩ := runCandidates_noResult h
@@ -208,8 +209,8 @@ theorem oneSourceSearch_ne_noResult_of_mem {notes : Pool → List Note}
 /-- No result. If the search within an attempt with the only source value pool `x` returns
 `.noResult`, then the wallet evaluates every candidate of `sc.oneSourceCandidates lists a x`, and no
 change mode passes for any of them. -/
-theorem oneSourceSearch_noResult {record : Option DustRecord}
-    (h : (sc.oneSourceSearch lists a x record).outcome = .noResult) :
+theorem oneSourceSearch_noResult {records : Records DustRecord}
+    (h : (sc.oneSourceSearch lists a x records).outcome = .noResult) :
     sc.runEvaluated a (sc.oneSourceCandidates lists a x) = sc.oneSourceCandidates lists a x ∧
       ∀ notes ∈ sc.oneSourceCandidates lists a x, sc.candidateOutcome a notes = .noChangeMode := by
   rw [oneSourceSearch] at h
@@ -221,8 +222,8 @@ returns `.noResult`, then for every count `k` from 1 to the bound of the sequenc
 wallet evaluates the candidate with the first `k` notes of the list by value, and no change
 mode passes for it. Under `accumulate`, the same holds for every count from 1 to the bound of the
 sequence by age and the list by age. -/
-theorem oneSourceSearch_noResult_sizes {record : Option DustRecord}
-    (h : (sc.oneSourceSearch lists a x record).outcome = .noResult)
+theorem oneSourceSearch_noResult_sizes {records : Records DustRecord}
+    (h : (sc.oneSourceSearch lists a x records).outcome = .noResult)
     {k : Nat} (hk1 : 1 ≤ k) :
     (k ≤ sc.valueBound lists a x →
       Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k ∈
@@ -293,7 +294,7 @@ change mode passes for it. The hypotheses are those of
 `SearchContext.exists_allNotes_mem_valueSequence_iff`. -/
 theorem oneSourceSearch_noResult_allNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x)
-    {record : Option DustRecord} (h : (sc.oneSourceSearch lists a x record).outcome = .noResult)
+    {records : Records DustRecord} (h : (sc.oneSourceSearch lists a x records).outcome = .noResult)
     (hB : sc.valueBound lists a x =
       ((v.attemptEligible sc.params.floor a.sources a.locks).notes x).length) :
     ∃ notes ∈ sc.runEvaluated a (sc.oneSourceCandidates lists a x),
@@ -328,8 +329,8 @@ the wallet evaluates the all-notes candidate, no change mode passes for it, and 
 balance function for it in every listed change mode in which it is within the limits. -/
 theorem oneSourceSearch_noResult_allNotes_of_withinLimits (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
-    (hsrc : a.sources = PoolSet.single x) {record : Option DustRecord}
-    (h : (sc.oneSourceSearch lists a x record).outcome = .noResult) {m : ChangeMode}
+    (hsrc : a.sources = PoolSet.single x) {records : Records DustRecord}
+    (h : (sc.oneSourceSearch lists a x records).outcome = .noResult) {m : ChangeMode}
     (hm : m ∈ sc.changeModes a.kind a.sources)
     (hwithin : sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m
       (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts)) :
@@ -373,9 +374,9 @@ is with every such selection. -/
 theorem oneSourceSearch_fewest (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
-    (hsel : sc.noteSelection = .preferFewest) {record : Option DustRecord}
+    (hsel : sc.noteSelection = .preferFewest) {records : Records DustRecord}
     {notes : Pool → List Note} {m' : ChangeMode} {b : TransactionBalance}
-    (h : (sc.oneSourceSearch lists a x record).outcome = .result notes m' b)
+    (h : (sc.oneSourceSearch lists a x records).outcome = .result notes m' b)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
     (hnote : s.notes x ≠ []) (hns : ¬ m.IsSplit)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)

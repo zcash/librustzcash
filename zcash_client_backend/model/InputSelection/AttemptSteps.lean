@@ -3,23 +3,23 @@ import InputSelection.AttemptSequence
 /-!
 # The steps of a search within an attempt
 
-A search within an attempt goes through steps (`AttemptStep`). A step is the error of a search for
-a least count, with which the wallet ends the search within the attempt, or a list of candidates,
-each as its notes in each value pool, that the wallet evaluates in order (`SearchContext.runStep`).
-The candidates of a list of steps are the candidates of its steps up to the first error
+A search within an attempt goes through steps (`AttemptStep`). A step is the error of a search for a
+least count, with which the wallet ends the search within the attempt, or a list of candidates, each
+as its notes in each value pool, that the wallet evaluates in order (`SearchContext.runStep`). The
+candidates of a list of steps are the candidates of its steps up to the first error
 (`AttemptStep.candidatesOf`), and the first error is `AttemptStep.firstError?`. The steps do not
-depend on the record: the wallet computes a step from the note lists, the fixed context and the
-attempt, and the record enters only the run of the step.
+depend on the records: the wallet computes a step from the note lists, the fixed context and the
+attempt, and the records enter only the run of the step.
 
 The module holds these theorems:
 
 * the sequence of the runs of a list of steps is the run over the candidates of the steps, followed
   by the first error if the run has no result (`SearchContext.seq_map_runStep`);
-* so the outcome of the sequence does not depend on the record
-  (`SearchContext.seq_map_runStep_outcome_eq`); the record after the sequence is the record given
-  to it when it holds one, and otherwise the first record that an evaluated candidate sets
-  (`SearchContext.seq_map_runStep_record`); the
-  sequence has a result exactly when the run over the candidates has one
+* so the outcome of the sequence does not depend on the records
+  (`SearchContext.seq_map_runStep_outcome_eq`); the record of a kind after the sequence is the
+  record of that kind given to it, if any, and otherwise the first record of that kind that an
+  evaluated candidate sets (`SearchContext.seq_map_runStep_record`); the sequence has a result
+  exactly when the run over the candidates has one
   (`SearchContext.seq_map_runStep_outcome_eq_result_iff`); it has no result exactly when the run
   over the candidates has none and no step is an error
   (`SearchContext.seq_map_runStep_outcome_eq_noResult_iff`); and it ends with an error exactly when
@@ -198,27 +198,28 @@ namespace SearchContext
 variable {sc : SearchContext} {a : Attempt}
 
 /-- The run of a step. The argument `sc` is the fixed context, `a` is the attempt, the step is the
-second argument, and `record` is the record before the step. For the step `.error e`, the result is
-`AttemptRun.ofError e record`: the search ends with `e` and keeps the record. For the step `.ok l`,
-the result is the run over the candidates `l` with `record` (`SearchContext.runCandidates`). -/
-def runStep (sc : SearchContext) (a : Attempt) : AttemptStep → Option DustRecord → AttemptRun
-  | .error e, record => AttemptRun.ofError e record
-  | .ok l, record => sc.runCandidates a l record
+second argument, and `records` holds the records before the step. For the step `.error e`, the
+result is `AttemptRun.ofError e records`: the search ends with `e` and keeps the records. For the
+step `.ok l`, the result is the run over the candidates `l` with `records`
+(`SearchContext.runCandidates`). -/
+def runStep (sc : SearchContext) (a : Attempt) : AttemptStep → Records DustRecord → AttemptRun
+  | .error e, records => AttemptRun.ofError e records
+  | .ok l, records => sc.runCandidates a l records
 
 /-- The sequence of the runs of a list of steps is the run over the candidates of the steps,
 followed by the first error of the steps when that run has no result. The run is over
-`AttemptStep.candidatesOf steps` with `record`, and the further search after it
+`AttemptStep.candidatesOf steps` with `records`, and the further search after it
 (`AttemptRun.andThen`) is `AttemptRun.ofError? (AttemptStep.firstError? steps)`. -/
 theorem seq_map_runStep (sc : SearchContext) (a : Attempt) :
-    ∀ (steps : List AttemptStep) (record : Option DustRecord),
-      AttemptRun.seq (steps.map (sc.runStep a)) record =
-        (sc.runCandidates a (AttemptStep.candidatesOf steps) record).andThen
+    ∀ (steps : List AttemptStep) (records : Records DustRecord),
+      AttemptRun.seq (steps.map (sc.runStep a)) records =
+        (sc.runCandidates a (AttemptStep.candidatesOf steps) records).andThen
           (AttemptRun.ofError? (AttemptStep.firstError? steps))
   | [], _ => rfl
-  | .error e :: rest, record => by
+  | .error e :: rest, records => by
     rw [List.map_cons, AttemptRun.seq_cons, runStep, AttemptRun.ofError_andThen]
     rfl
-  | .ok l :: rest, record => by
+  | .ok l :: rest, records => by
     have hrest : AttemptRun.seq (rest.map (sc.runStep a)) = fun r =>
         (sc.runCandidates a (AttemptStep.candidatesOf rest) r).andThen
           (AttemptRun.ofError? (AttemptStep.firstError? rest)) :=
@@ -226,10 +227,10 @@ theorem seq_map_runStep (sc : SearchContext) (a : Attempt) :
     rw [List.map_cons, AttemptRun.seq_cons, runStep, hrest, AttemptStep.candidatesOf,
       AttemptStep.firstError?, runCandidates_append, AttemptRun.andThen_assoc]
 
-/-- The outcome of the sequence of the runs of a list of steps does not depend on the record that
-it is given: the sequences from `r` and from `r'` have the same outcome. -/
+/-- The outcome of the sequence of the runs of a list of steps does not depend on the records before
+the first step: the sequences from `r` and from `r'` have the same outcome. -/
 theorem seq_map_runStep_outcome_eq (sc : SearchContext) (a : Attempt) (steps : List AttemptStep)
-    (r r' : Option DustRecord) :
+    (r r' : Records DustRecord) :
     (AttemptRun.seq (steps.map (sc.runStep a)) r).outcome =
       (AttemptRun.seq (steps.map (sc.runStep a)) r').outcome := by
   rw [seq_map_runStep, seq_map_runStep]
@@ -242,25 +243,27 @@ theorem seq_map_runStep_outcome_eq (sc : SearchContext) (a : Attempt) (steps : L
   · rw [AttemptRun.andThen_of_ne hn, AttemptRun.andThen_of_ne (fun h' => hn (h.trans h'))]
     exact h
 
-/-- The record after the sequence of the runs of a list of steps that starts with `record` is
-`record` when `record` holds a record. Otherwise it is the record of the first candidate that the
-wallet evaluates, in the order of the candidates of the steps, whose evaluation sets one. -/
+/-- The record of the kind `k` after the sequence of the runs of a list of steps that starts with
+`records` is that of `records` when `records` has one. Otherwise it is the record of the kind `k` of
+the first candidate that the wallet evaluates, in the order of the candidates of the steps, whose
+evaluation sets one. -/
 theorem seq_map_runStep_record (sc : SearchContext) (a : Attempt) (steps : List AttemptStep)
-    (record : Option DustRecord) :
-    (AttemptRun.seq (steps.map (sc.runStep a)) record).record =
-      record.or ((sc.runEvaluated a (AttemptStep.candidatesOf steps)).findSome?
-        (sc.candidateRecord a)) := by
-  rw [seq_map_runStep, AttemptRun.andThen_ofError?_record, runCandidates_record]
+    (records : Records DustRecord) (k : RecordKind) :
+    (AttemptRun.seq (steps.map (sc.runStep a)) records).records.get k =
+      (records.get k).or ((sc.runEvaluated a (AttemptStep.candidatesOf steps)).findSome?
+        fun notes => (sc.candidateRecords a notes).get k) := by
+  rw [seq_map_runStep, AttemptRun.andThen_ofError?_records, runCandidates_record]
 
 /-- The sequence of the runs of a list of steps has the outcome `.result notes m b` exactly when the
 run over the candidates of the steps has it. -/
 theorem seq_map_runStep_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
-    (steps : List AttemptStep) (record : Option DustRecord) (notes : Pool → List Note)
+    (steps : List AttemptStep) (records : Records DustRecord) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) :
-    (AttemptRun.seq (steps.map (sc.runStep a)) record).outcome = .result notes m b ↔
-      (sc.runCandidates a (AttemptStep.candidatesOf steps) record).outcome = .result notes m b := by
+    (AttemptRun.seq (steps.map (sc.runStep a)) records).outcome = .result notes m b ↔
+      (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome =
+        .result notes m b := by
   rw [seq_map_runStep]
-  by_cases h : (sc.runCandidates a (AttemptStep.candidatesOf steps) record).outcome = .noResult
+  by_cases h : (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .noResult
   · rw [AttemptRun.andThen_of_noResult h, h]
     cases AttemptStep.firstError? steps with
     | none => exact ⟨fun h' => (nomatch h'), fun h' => (nomatch h')⟩
@@ -270,12 +273,12 @@ theorem seq_map_runStep_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
 /-- The sequence of the runs of a list of steps has no result exactly when the run over the
 candidates of the steps has no result and no step is an error. -/
 theorem seq_map_runStep_outcome_eq_noResult_iff (sc : SearchContext) (a : Attempt)
-    (steps : List AttemptStep) (record : Option DustRecord) :
-    (AttemptRun.seq (steps.map (sc.runStep a)) record).outcome = .noResult ↔
-      (sc.runCandidates a (AttemptStep.candidatesOf steps) record).outcome = .noResult ∧
+    (steps : List AttemptStep) (records : Records DustRecord) :
+    (AttemptRun.seq (steps.map (sc.runStep a)) records).outcome = .noResult ↔
+      (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .noResult ∧
         AttemptStep.firstError? steps = none := by
   rw [seq_map_runStep]
-  by_cases h : (sc.runCandidates a (AttemptStep.candidatesOf steps) record).outcome = .noResult
+  by_cases h : (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .noResult
   · rw [AttemptRun.andThen_of_noResult h]
     cases AttemptStep.firstError? steps with
     | none => exact ⟨fun _ => ⟨h, rfl⟩, fun _ => rfl⟩
@@ -287,13 +290,13 @@ theorem seq_map_runStep_outcome_eq_noResult_iff (sc : SearchContext) (a : Attemp
 the candidates of the steps ends with `e`, or that run has no result and the first error of the
 steps is `e`. -/
 theorem seq_map_runStep_outcome_eq_error_iff (sc : SearchContext) (a : Attempt)
-    (steps : List AttemptStep) (record : Option DustRecord) (e : SearchError) :
-    (AttemptRun.seq (steps.map (sc.runStep a)) record).outcome = .error e ↔
-      (sc.runCandidates a (AttemptStep.candidatesOf steps) record).outcome = .error e ∨
-        ((sc.runCandidates a (AttemptStep.candidatesOf steps) record).outcome = .noResult ∧
+    (steps : List AttemptStep) (records : Records DustRecord) (e : SearchError) :
+    (AttemptRun.seq (steps.map (sc.runStep a)) records).outcome = .error e ↔
+      (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .error e ∨
+        ((sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .noResult ∧
           AttemptStep.firstError? steps = some e) := by
   rw [seq_map_runStep]
-  by_cases h : (sc.runCandidates a (AttemptStep.candidatesOf steps) record).outcome = .noResult
+  by_cases h : (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .noResult
   · rw [AttemptRun.andThen_of_noResult h, h]
     cases AttemptStep.firstError? steps with
     | none =>

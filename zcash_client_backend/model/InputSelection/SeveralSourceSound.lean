@@ -1,12 +1,12 @@
 import InputSelection.SeveralSourceAttempt
 
 /-!
-# The candidates of an attempt with several source value pools, soundness, and the record
+# The candidates of an attempt with several source value pools, soundness, and the records
 
-This module holds the facts about the candidates of the search within an attempt with several
-source value pools (`SearchContext.severalSourceCandidates`) for note lists that agree with the
-view, the soundness of the search within any attempt, the record after the search, and the end of
-the search at an error of a search for a least count.
+This module holds the facts about the candidates of the search within an attempt with several source
+value pools (`SearchContext.severalSourceCandidates`) for note lists that agree with the view, the
+soundness of the search within any attempt, the records after the search, and the end of the search
+at an error of a search for a least count.
 
 * The notes of every member of a family, and the notes of the all-notes candidate, are the notes of
   a selection of eligible notes of the attempt (`SearchContext.exists_selection_memberNotes`,
@@ -21,22 +21,22 @@ the search at an error of a search for a least count.
   search within any attempt, is sound (`SearchContext.ResultSound`), and its notes hold a note in
   each source value pool of the attempt (`SearchContext.severalSourceSearch_result_sound`,
   `SearchContext.attemptSearch_result_sound`).
-* The search within any attempt: its outcome does not depend on the record that it is given
-  (`SearchContext.attemptSearch_outcome_eq`); the record after it is the record given to it when it
-  holds one, and otherwise the first record that an evaluated candidate sets, in the order of the
-  candidates (`SearchContext.severalSourceSearch_record`, `SearchContext.attemptSearch_record`);
-  and it has a result, an error, or no result exactly in the cases of
-  `SearchContext.attemptSearch_outcome_eq_result_iff`,
+* The search within any attempt: its outcome does not depend on the records before the search
+  (`SearchContext.attemptSearch_outcome_eq`); the record of a kind after it is the record of that
+  kind given to it, if any, and otherwise the first record of that kind that an evaluated candidate
+  sets, in the order of the candidates (`SearchContext.severalSourceSearch_record`,
+  `SearchContext.attemptSearch_record`); and it has a result, an error, or no result exactly in the
+  cases of `SearchContext.attemptSearch_outcome_eq_result_iff`,
   `SearchContext.attemptSearch_outcome_eq_error_iff` and
   `SearchContext.attemptSearch_outcome_eq_noResult_iff`. A caller needs no unfolding of
   `SearchContext.attemptSearch`.
 * A family whose searches for the least counts return an error ends the search with that error and
-  the record before the family, when the wallet reaches the family; the candidates of the search are
-  the candidates before the family (`SearchContext.severalSourceSearch_of_familyError`, a statement
-  about the value of the search). An error of the search within an attempt with several source
-  value pools comes from an evaluation, or from the family of a pair of a kept choice and a family
-  order that the wallet reached after the families of the pairs before it had no result and no
-  error (`SearchContext.severalSourceSearch_error_cases`).
+  the records before the family, when the wallet reaches the family; the candidates of the search
+  are the candidates before the family (`SearchContext.severalSourceSearch_of_familyError`, a
+  statement about the value of the search). An error of the search within an attempt with several
+  source value pools comes from an evaluation, or from the family of a pair of a kept choice and a
+  family order that the wallet reached after the families of the pairs before it had no result and
+  no error (`SearchContext.severalSourceSearch_error_cases`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -195,10 +195,10 @@ Hypotheses: the lists agree with the view, `a` is an attempt of the list with th
 
 Conclusion: the result is sound (`SearchContext.ResultSound`), and `notes` holds a note in each
 source value pool of `a`. -/
-theorem severalSourceSearch_result_sound {record : Option DustRecord} {notes : Pool → List Note}
+theorem severalSourceSearch_result_sound {records : Records DustRecord} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hlast : a.lastPool? = some x)
-    (h : (sc.severalSourceSearch lists a x record).outcome = .result notes m b) :
+    (h : (sc.severalSourceSearch lists a x records).outcome = .result notes m b) :
     sc.ResultSound v a notes m b ∧ ∀ y, a.sources y = true → notes y ≠ [] := by
   rw [severalSourceSearch_eq_seq, seq_map_runStep_outcome_eq_result_iff] at h
   obtain ⟨pre, post, hl, _, _, _⟩ := runCandidates_result h
@@ -217,12 +217,12 @@ returns `.result notes m b`.
 
 Conclusion: the result is sound (`SearchContext.ResultSound`), and `notes` holds a note in each
 source value pool of `a`. -/
-theorem attemptSearch_result_sound {record : Option DustRecord} {notes : Pool → List Note}
+theorem attemptSearch_result_sound {records : Records DustRecord} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists)
-    (h : (sc.attemptSearch lists a record).outcome = .result notes m b) :
+    (h : (sc.attemptSearch lists a records).outcome = .result notes m b) :
     sc.ResultSound v a notes m b ∧ ∀ y, a.sources y = true → notes y ≠ [] := by
-  rcases sc.attemptSearch_cases lists a record with ⟨_, hs, _⟩ | ⟨x, hsrc, hs, _⟩ |
+  rcases sc.attemptSearch_cases lists a records with ⟨_, hs, _⟩ | ⟨x, hsrc, hs, _⟩ |
     ⟨x, hlast, _, hs, _⟩
   · rw [hs] at h
     nomatch h
@@ -235,59 +235,60 @@ theorem attemptSearch_result_sound {record : Option DustRecord} {notes : Pool �
   · rw [hs] at h
     exact severalSourceSearch_result_sound hagree ha hlast h
 
-/-! ## The record and the errors of a family -/
+/-! ## The records and the errors of a family -/
 
-/-- The record after the search within an attempt with several source value pools that starts with
-`record` is `record` when `record` holds a record. Otherwise it is the record of the first candidate
-that the wallet evaluates, in the order of `sc.severalSourceCandidates lists a x`, whose evaluation
-sets one. -/
+/-- The record of the kind `k` after the search within an attempt with several source value pools
+that starts with `records` is that of `records` when `records` has one. Otherwise it is the record
+of the kind `k` of the first candidate that the wallet evaluates, in the order of
+`sc.severalSourceCandidates lists a x`, whose evaluation sets one. -/
 theorem severalSourceSearch_record (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (x : Pool) (record : Option DustRecord) :
-    (sc.severalSourceSearch lists a x record).record =
-      record.or ((sc.runEvaluated a (sc.severalSourceCandidates lists a x)).findSome?
-        (sc.candidateRecord a)) := by
+    (x : Pool) (records : Records DustRecord) (k : RecordKind) :
+    (sc.severalSourceSearch lists a x records).records.get k =
+      (records.get k).or ((sc.runEvaluated a (sc.severalSourceCandidates lists a x)).findSome?
+        fun notes => (sc.candidateRecords a notes).get k) := by
   rw [severalSourceSearch_eq_seq]
-  exact seq_map_runStep_record sc a _ record
+  exact seq_map_runStep_record sc a _ records k
 
 /-! ## The search within any attempt -/
 
-/-- The outcome of the search within an attempt does not depend on the record that it is given: the
-searches from `r` and from `r'` have the same outcome. -/
+/-- The outcome of the search within an attempt does not depend on the records before the search:
+the searches from `r` and from `r'` have the same outcome. -/
 theorem attemptSearch_outcome_eq (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (r r' : Option DustRecord) :
+    (r r' : Records DustRecord) :
     (sc.attemptSearch lists a r).outcome = (sc.attemptSearch lists a r').outcome := by
   rw [attemptSearch_eq_seq, attemptSearch_eq_seq]
   exact seq_map_runStep_outcome_eq sc a _ r r'
 
-/-- The record after the search within an attempt that starts with `record` is `record` when
-`record` holds a record. Otherwise it is the record of the first candidate that the wallet
-evaluates, in the order of `sc.attemptCandidates lists a`, whose evaluation sets one. -/
+/-- The record of the kind `k` after the search within an attempt that starts with `records` is that
+of `records` when `records` has one. Otherwise it is the record of the kind `k` of the first
+candidate that the wallet evaluates, in the order of `sc.attemptCandidates lists a`, whose
+evaluation sets one. -/
 theorem attemptSearch_record (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (record : Option DustRecord) :
-    (sc.attemptSearch lists a record).record =
-      record.or ((sc.runEvaluated a (sc.attemptCandidates lists a)).findSome?
-        (sc.candidateRecord a)) := by
+    (records : Records DustRecord) (k : RecordKind) :
+    (sc.attemptSearch lists a records).records.get k =
+      (records.get k).or ((sc.runEvaluated a (sc.attemptCandidates lists a)).findSome?
+        fun notes => (sc.candidateRecords a notes).get k) := by
   rw [attemptSearch_eq_seq]
-  exact seq_map_runStep_record sc a _ record
+  exact seq_map_runStep_record sc a _ records k
 
 /-- A result of the search within an attempt. The search returns `.result notes m b` exactly when
 the candidates of the search are `pre ++ notes :: post`, no change mode passes for any candidate of
 `pre`, and the evaluation of `Candidate.ofNotes notes` passes in `m` with the balance `b`. -/
 theorem attemptSearch_outcome_eq_result_iff (sc : SearchContext) (lists : SearchLists)
-    (a : Attempt) (record : Option DustRecord) (notes : Pool → List Note) (m : ChangeMode)
+    (a : Attempt) (records : Records DustRecord) (notes : Pool → List Note) (m : ChangeMode)
     (b : TransactionBalance) :
-    (sc.attemptSearch lists a record).outcome = .result notes m b ↔
+    (sc.attemptSearch lists a records).outcome = .result notes m b ↔
       ∃ pre post, sc.attemptCandidates lists a = pre ++ notes :: post ∧
         (∀ n ∈ pre, sc.candidateOutcome a n = .noChangeMode) ∧
         sc.candidateOutcome a notes = .passes m b := by
   rw [attemptSearch_eq_seq, seq_map_runStep_outcome_eq_result_iff]
-  exact runCandidates_outcome_eq_result_iff sc a _ record notes m b
+  exact runCandidates_outcome_eq_result_iff sc a _ records notes m b
 
 /-- No result of the search within an attempt. The search returns `.noResult` exactly when no change
 mode passes for any candidate of the search and no step of the search is an error. -/
 theorem attemptSearch_outcome_eq_noResult_iff (sc : SearchContext) (lists : SearchLists)
-    (a : Attempt) (record : Option DustRecord) :
-    (sc.attemptSearch lists a record).outcome = .noResult ↔
+    (a : Attempt) (records : Records DustRecord) :
+    (sc.attemptSearch lists a records).outcome = .noResult ↔
       (∀ n ∈ sc.attemptCandidates lists a, sc.candidateOutcome a n = .noChangeMode) ∧
         AttemptStep.firstError? (sc.attemptSteps lists a) = none := by
   rw [attemptSearch_eq_seq, seq_map_runStep_outcome_eq_noResult_iff,
@@ -300,8 +301,8 @@ passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes note
 the second, no change mode passes for any candidate of the search, and the first error of the steps
 of the search, the error of a search for a least count, is `e`. -/
 theorem attemptSearch_outcome_eq_error_iff (sc : SearchContext) (lists : SearchLists)
-    (a : Attempt) (record : Option DustRecord) (e : SearchError) :
-    (sc.attemptSearch lists a record).outcome = .error e ↔
+    (a : Attempt) (records : Records DustRecord) (e : SearchError) :
+    (sc.attemptSearch lists a records).outcome = .error e ↔
       (∃ pre notes post, sc.attemptCandidates lists a = pre ++ notes :: post ∧
         (∀ n ∈ pre, sc.candidateOutcome a n = .noChangeMode) ∧
         sc.candidateOutcome a notes = .error e) ∨
@@ -318,20 +319,20 @@ reached; `SearchContext.severalSourceSearch_error_cases` states which family ret
 
 Hypotheses: the steps of the search within `a` are `pre ++ sc.familyStep lists a n x o :: post`;
 the searches for the least counts of that family return `.error e`; and the sequence of the runs of
-the steps `pre` from `record` has no result, so the wallet reaches the family.
+the steps `pre` from `records` has no result, so the wallet reaches the family.
 
-Conclusion: the search within `a` ends with `e`, and its record is the record after the steps
-`pre`, which is the record when the wallet enters the family. The candidates of the search are the
+Conclusion: the search within `a` ends with `e`. The records after the search are the records after
+the steps `pre`, with which the wallet enters the family. The candidates of the search are the
 candidates of `pre`: the wallet evaluates no member of the family and no candidate after it. -/
-theorem severalSourceSearch_of_familyError {record : Option DustRecord} {n : NoteCounts}
+theorem severalSourceSearch_of_familyError {records : Records DustRecord} {n : NoteCounts}
     {o : FamilyOrder} {e : SearchError} {pre post : List AttemptStep}
     (hsplit : sc.severalSourceSteps lists a x = pre ++ sc.familyStep lists a n x o :: post)
     (herr : sc.familyLeastCounts lists a n x o = .error e)
-    (hpre : (AttemptRun.seq (pre.map (sc.runStep a)) record).outcome = .noResult) :
-    sc.severalSourceSearch lists a x record =
-        AttemptRun.ofError e (AttemptRun.seq (pre.map (sc.runStep a)) record).record ∧
+    (hpre : (AttemptRun.seq (pre.map (sc.runStep a)) records).outcome = .noResult) :
+    sc.severalSourceSearch lists a x records =
+        AttemptRun.ofError e (AttemptRun.seq (pre.map (sc.runStep a)) records).records ∧
       sc.severalSourceCandidates lists a x = AttemptStep.candidatesOf pre := by
-  obtain ⟨_, hnone⟩ := (seq_map_runStep_outcome_eq_noResult_iff sc a pre record).mp hpre
+  obtain ⟨_, hnone⟩ := (seq_map_runStep_outcome_eq_noResult_iff sc a pre records).mp hpre
   refine ⟨?_, ?_⟩
   · rw [severalSourceSearch_eq_seq, hsplit, List.map_append, List.map_cons, AttemptRun.seq_append,
       AttemptRun.andThen_of_noResult hpre, AttemptRun.seq_cons, familyStep_of_error herr]
@@ -352,8 +353,8 @@ the search within `a` with the last value pool `x` returns `.error e`, then one 
   candidates of the search are the members of the families of `pre`. Within that family, the first
   listed lower-bound mode whose search returns an error, and the count of its binary search at which
   the step returns `e`, are those of `SearchContext.exists_probe_of_familyLeastCounts_eq_error`. -/
-theorem severalSourceSearch_error_cases {record : Option DustRecord} {e : SearchError}
-    (h : (sc.severalSourceSearch lists a x record).outcome = .error e) :
+theorem severalSourceSearch_error_cases {records : Records DustRecord} {e : SearchError}
+    (h : (sc.severalSourceSearch lists a x records).outcome = .error e) :
     (∃ pre notes post, sc.severalSourceCandidates lists a x = pre ++ notes :: post ∧
       (∀ n ∈ pre, sc.candidateOutcome a n = .noChangeMode) ∧
       sc.candidateOutcome a notes = .error e) ∨

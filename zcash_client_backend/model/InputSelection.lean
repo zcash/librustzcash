@@ -19,6 +19,7 @@ import InputSelection.RuleV1
 import InputSelection.RuleV1Facts
 import InputSelection.ChangeThreshold
 import InputSelection.Candidate
+import InputSelection.Records
 import InputSelection.Mode
 import InputSelection.ModeRuleV1
 import InputSelection.RuleContext

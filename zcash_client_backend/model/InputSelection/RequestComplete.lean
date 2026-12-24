@@ -77,7 +77,7 @@ theorem runRequest_ne_noResult (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUs
     runRequest_of_passesRange (passesChecks_of_mem_attempts hg hreq ha') hpass, fun hno => ?_⟩
   obtain ⟨hall, _⟩ := search_noResult hno
   have hnone : sc.attemptOutcome lists a = .noResult := hall a ha'
-  rcases attemptSearch_result_or_error hg hagree hpass ha' hvalid hnote hns hlb hsuff hwithin none
+  rcases attemptSearch_result_or_error hg hagree hpass ha' hvalid hnote hns hlb hsuff hwithin .empty
     with ⟨notes, m', b, hres⟩ | ⟨e, herr⟩
   · exact AttemptOutcome.noConfusion (hnone.symm.trans hres)
   · exact AttemptOutcome.noConfusion (hnone.symm.trans herr)

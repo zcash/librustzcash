@@ -61,10 +61,11 @@ def ironwoodLists (byAge byValue : List Note) : SearchLists :=
 notes. -/
 def ironwoodOnly (l : List Note) : Pool → List Note := Pool.update (fun _ => []) .ironwood l
 
-/-- The record after a search as values that `decide` compares. The argument `r` is the value of
-the search. The result holds the change mode and the surplus of the record, if any. -/
+/-- The record after a search as values that `decide` compares. The argument `r` is the value of the
+search. The result holds the change mode and the surplus of the record of the kind
+`RecordKind.withChange`, if any. -/
 def recordOf (r : AttemptRun) : Option (ChangeMode × Zatoshis) :=
-  r.record.map fun d => (d.changeMode, d.surplus)
+  r.records.withChange.map fun d => (d.changeMode, d.surplus)
 
 /-- The notes in Ironwood of each candidate of a list. The argument `l` is the list. -/
 def ironwoodNotes (l : List (Pool → List Note)) : List (List Note) :=

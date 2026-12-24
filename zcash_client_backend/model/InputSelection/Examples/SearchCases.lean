@@ -161,11 +161,12 @@ example :
     ({ requestSearch with policy := .exclude }.runRequest dustLists).map SearchRun.outcome =
         .ok .noResult ∧
       ({ requestSearch with policy := .exclude }.runRequest dustLists).map
-        (fun r : SearchRun => r.record.map AttemptRecord.attempt) = .ok (some payIronwood) ∧
+        (fun r : SearchRun => r.records.withChange.map AttemptRecord.attempt) =
+        .ok (some payIronwood) ∧
       { requestSearch with policy := .exclude }.searched dustLists =
         [payIronwood, ironwoodAttempt] ∧
       ({ requestSearch with policy := .exclude }.attemptSearch dustLists ironwoodAttempt
-        none).record.isSome := by
+        .empty).records.withChange.isSome := by
   decide
 
 /-! ## The potential attempts -/

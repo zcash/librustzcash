@@ -4,7 +4,8 @@ import InputSelection.ReportEntries
 # The reason "change would be dust"
 
 This module holds the theorems about a report with the reason "change would be dust". The wallet
-reports the reason from the record of the search, and makes no all-notes call.
+reports the reason from the record of the kind `RecordKind.withChange` of the search, and makes no
+all-notes call.
 
 * A request with the dust action "allow dust change": let a selection of eligible notes of an
   attempt of the list, with a note in each source value pool, pass the limit test in a change mode
@@ -12,7 +13,7 @@ reports the reason from the record of the search, and makes no all-notes call.
   request for the fixed context `sc.withDustAction .allowDustChange` returns a result or an error
   that ends the search, when the change mode is a lower-bound mode for an attempt with two or more
   source value pools (`SearchContext.runRequest_allowDustChange`).
-* The record: the record of the search holds an attempt of the list, the candidate of a selection of
+* The record: the record of that kind holds an attempt of the list, the candidate of a selection of
   its eligible notes with a note in each source value pool, which the wallet evaluated in that
   attempt, and a listed change mode that is not a split in which the candidate passes the limit test
   and rules V3, V0 and V2, and rule V1 does not admit the surplus (`SearchContext.DustRecordFacts`,
@@ -105,13 +106,13 @@ structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   notSplit : ¬ rec.record.changeMode.IsSplit
   /-- Some selection `s` of the eligible notes of `a` in the view holds a note in each source value
   pool of `a`. The wallet evaluated the notes of `s` in the search within `a`, the evaluation of the
-  candidate of `s` with no record before it sets the record of `rec`, and `c` is the candidate of
-  `s`. -/
+  candidate of `s` that starts with no record ends with the record `rec.record` of the kind
+  `RecordKind.withChange`, and `c` is the candidate of `s`. -/
   selection : ∃ s : Selection (v.attemptEligible sc.params.floor rec.attempt.sources
       rec.attempt.locks),
     (∀ y, rec.attempt.sources y = true → s.notes y ≠ []) ∧
     s.notes ∈ sc.runEvaluated rec.attempt (sc.attemptCandidates lists rec.attempt) ∧
-    (sc.evaluate rec.attempt s.candidate none).record = some rec.record ∧
+    (sc.evaluate rec.attempt s.candidate .empty).records.withChange = some rec.record ∧
     rec.record.candidate = s.candidate
   /-- The candidate `c` passes the limit test in `m`. -/
   limitTest : sc.PassesLimitTest rec.attempt rec.record.candidate rec.record.changeMode
@@ -141,15 +142,16 @@ structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
       rec.record.candidate rec.record.changeMode
 
 /-- The facts of the record. Let the fixed context have the guarantees, let the lists agree with the
-view, and let the function for a request return the value `run` of a search with the record `rec`.
-Then the facts of `SearchContext.DustRecordFacts` hold for `rec`. -/
+view, and let the function for a request return the value `run` of a search with the record `rec` of
+the kind `RecordKind.withChange`. Then the facts of `SearchContext.DustRecordFacts` hold for `rec`.
+-/
 theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
     {run : SearchRun} (hrun : sc.runRequest lists = .ok run) {rec : AttemptRecord}
-    (hrec : run.record = some rec) : sc.DustRecordFacts lists v rec := by
+    (hrec : run.records.withChange = some rec) : sc.DustRecordFacts lists v rec := by
   obtain ⟨_, _, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
   rw [← hsearch] at hrec
-  obtain ⟨_, ha, _, notes, hmem, hev, hcand, hm, hlim, hv3, hmax, hv0, hv2, hv1, hs⟩ :=
-    search_record_facts hrec
+  obtain ⟨_, ha, _, notes, hmem, hev, hcand, _, hm, hlim, hv3, hmax, hv0, hv2, hv1, hs⟩ :=
+    search_record_facts (k := .withChange) hrec
   obtain ⟨s, hsnotes, hsrc⟩ :=
     selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
   subst hsnotes
@@ -189,9 +191,10 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
 
 /-! ## The report -/
 
-/-- The facts of a report "change would be dust" with the surplus `surplus` and the change
-threshold `threshold`. The arguments are the fixed context `sc`, the note lists `lists`, the view
-`v`, the value `run` of the search, its record `rec`, and the two values of the report. -/
+/-- The facts of a report "change would be dust" with the surplus `surplus` and the change threshold
+`threshold`. The arguments are the fixed context `sc`, the note lists `lists`, the view `v`, the
+value `run` of the search, its record `rec` of the kind `RecordKind.withChange`, and the two values
+of the report. -/
 structure DustReportFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView)
     (run : SearchRun) (rec : AttemptRecord) (surplus : Zatoshis) (threshold : Option Zatoshis) :
     Prop where
@@ -199,8 +202,8 @@ structure DustReportFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   runEq : sc.runRequest lists = .ok run
   /-- The search has no result. -/
   noResult : run.outcome = .noResult
-  /-- The record of the search is `rec`. -/
-  recordEq : run.record = some rec
+  /-- The record of the kind `RecordKind.withChange` of the search is `rec`. -/
+  recordEq : run.records.withChange = some rec
   /-- The surplus of the report is the surplus of `rec`. -/
   surplusEq : surplus = rec.record.surplus
   /-- The change threshold of the report is the change threshold of the change mode of `rec`, as
@@ -237,11 +240,11 @@ failure with the reason "change would be dust", with the surplus `surplus` and t
 `threshold`.
 
 Conclusion: the function for a request returns a value `run` of a search without a result, whose
-record `rec` has the facts of `SearchContext.DustReportFacts`: the values of the report are the
-surplus of `rec` and the change threshold of its change mode; the facts of
-`SearchContext.DustRecordFacts` hold for `rec`; and the claims about a request with the dust action
-`.allowDustChange` hold when the candidate of `rec` is sufficient in the change mode of `rec` with
-that dust action. -/
+record `rec` of the kind `RecordKind.withChange` has the facts of `SearchContext.DustReportFacts`:
+the values of the report are the surplus of `rec` and the change threshold of its change mode; the
+facts of `SearchContext.DustRecordFacts` hold for `rec`; and the claims about a request with the
+dust action `.allowDustChange` hold when the candidate of `rec` is sufficient in the change mode of
+`rec` with that dust action. -/
 theorem runRequestReport_changeWouldBeDust_facts (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hvalid : sc.layout.ValidEstimate)
     {surplus : Zatoshis} {threshold : Option Zatoshis}
@@ -249,13 +252,13 @@ theorem runRequestReport_changeWouldBeDust_facts (hg : sc.Guarantees)
     ∃ run rec, sc.DustReportFacts lists v run rec surplus threshold := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
   obtain ⟨hc, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
-  cases hrec : run.record with
+  cases hrec : run.records.withChange with
   | none =>
-    rw [hrec, failureReport_none_eq_ok_iff] at hrep
+    rw [failureReport_eq_ok_iff_of_withChange_eq_none hrec] at hrep
     obtain ⟨entries, _, hchoice⟩ := hrep
     exact absurd hchoice (sc.chooseReason_ne_changeWouldBeDust entries surplus threshold)
   | some rec =>
-    rw [hrec, failureReport_some] at hrep
+    rw [failureReport_of_withChange_eq_some hrec] at hrep
     have hreason : sc.dustReason rec = .changeWouldBeDust surplus threshold :=
       Option.some.inj (Except.ok.inj hrep)
     rw [dustReason, FailureReason.changeWouldBeDust.injEq] at hreason

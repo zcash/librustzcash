@@ -62,7 +62,7 @@ def oldBig : SearchLists :=
 /-- The first candidate by age passes: the note of 100,000 alone, with the fee 10,000 and the
 change 50,000. -/
 example :
-    (oneSearch.oneSourceSearch oldBig paymentIronwood .ironwood none).outcome =
+    (oneSearch.oneSourceSearch oldBig paymentIronwood .ironwood .empty).outcome =
       .result (ironwoodOnly [note 100_000 0]) ironwoodOne
         { changeValues := [zat 50_000], feePaid := zat 10_000 } := by
   decide
@@ -86,7 +86,7 @@ example :
       { oneSearch with limits := globalThree }.valueBound youngBig paymentIronwood .ironwood = 4 ∧
       oneSearch.cap .ironwood = 101 ∧
       ({ oneSearch with limits := globalThree }.oneSourceSearch youngBig paymentIronwood .ironwood
-        none).outcome =
+        .empty).outcome =
         .result (ironwoodOnly [note 60_000 3]) ironwoodOne
           { changeValues := [zat 10_000], feePaid := zat 10_000 } := by
   decide
@@ -103,11 +103,11 @@ def exactPair : SearchLists :=
 payment and the fee 10,000, and the change is 0. Under `preferFewest`, the wallet takes the second
 candidate by value, with the change 25,000. -/
 example :
-    (oneSearch.oneSourceSearch exactPair paymentIronwood .ironwood none).outcome =
+    (oneSearch.oneSourceSearch exactPair paymentIronwood .ironwood .empty).outcome =
         .result (ironwoodOnly [note 30_000 0, note 20_000 1]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 } ∧
       ({ oneSearch with noteSelection := .preferFewest }.oneSourceSearch exactPair
-        paymentIronwood .ironwood none).outcome =
+        paymentIronwood .ironwood .empty).outcome =
         .result (ironwoodOnly [note 45_000 2, note 30_000 0]) ironwoodOne
           { changeValues := [zat 25_000], feePaid := zat 10_000 } := by
   decide
@@ -136,11 +136,11 @@ candidates. The note of 50,000 alone has an exact total and is admissible, and t
 `accumulate` takes it. Under `preferFewest`, the note of 51,000 alone has the surplus 1,000, below
 the policy dust threshold, and the search takes both notes. -/
 example :
-    (oneSearch.oneSourceSearch fewestPair paymentIronwood .ironwood none).outcome =
+    (oneSearch.oneSourceSearch fewestPair paymentIronwood .ironwood .empty).outcome =
         .result (ironwoodOnly [note 50_000 0]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 } ∧
       ({ oneSearch with noteSelection := .preferFewest }.oneSourceSearch fewestPair paymentIronwood
-        .ironwood none).outcome =
+        .ironwood .empty).outcome =
         .result (ironwoodOnly [note 51_000 1, note 50_000 0]) ironwoodOne
           { changeValues := [zat 51_000], feePaid := zat 10_000 } ∧
       Admissible (oneSearch.attemptContext paymentIronwood)
@@ -159,8 +159,8 @@ the policy dust threshold, and the record holds the change in Ironwood and the s
 two sequences hold the same candidates, and the wallet evaluates each of them twice. Both bounds are
 2, the number of eligible notes, so the wallet evaluates the all-notes candidate. -/
 example :
-    (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood none).outcome = .noResult ∧
-      recordOf (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood none) =
+    (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood .empty).outcome = .noResult ∧
+      recordOf (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood .empty) =
         some (ironwoodOne, zat 2_000) ∧
       ironwoodNotes (oneSearch.oneSourceCandidates twoEqual paymentIronwood .ironwood) =
         [[note 26_000 0], [note 26_000 0, note 26_000 1], [note 26_000 0],
@@ -174,32 +174,34 @@ example :
 
 /-- The record holds the candidate with both notes, from the sequence by age. -/
 example :
-    ((oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood none).record.map fun d =>
+    ((oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood
+        .empty).records.withChange.map fun d =>
       (d.candidate.counts (.notes .ironwood), d.candidate.totals (.notes
           .ironwood))) = some (2, 52_000) := by
   decide
 
 /-- A second evaluation of the same candidate changes nothing: the evaluation of the candidate with
-both notes, with the record that its first evaluation returns, has the value of the first. -/
+both notes, with the records that its first evaluation returns, has the value of the first. -/
 example :
     oneSearch.evaluate paymentIronwood
         (Candidate.ofNotes (ironwoodOnly [note 26_000 0, note 26_000 1]))
         (oneSearch.evaluate paymentIronwood
-          (Candidate.ofNotes (ironwoodOnly [note 26_000 0, note 26_000 1])) none).record =
+          (Candidate.ofNotes (ironwoodOnly [note 26_000 0, note 26_000 1])) .empty).records =
       oneSearch.evaluate paymentIronwood
-        (Candidate.ofNotes (ironwoodOnly [note 26_000 0, note 26_000 1])) none :=
-  SearchContext.evaluate_evaluate_record ..
+        (Candidate.ofNotes (ironwoodOnly [note 26_000 0, note 26_000 1])) .empty :=
+  SearchContext.evaluate_evaluate_records ..
 
 /-- The wallet can leave out the second occurrence of the same notes. The run over the first three
 candidates of the list, without the second candidate with both notes, has the outcome and the
 record of the run over the whole list. -/
 example :
     (oneSearch.runCandidates paymentIronwood
-        ((oneSearch.oneSourceCandidates twoEqual paymentIronwood .ironwood).take 3) none).outcome =
-      (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood none).outcome ∧
+        ((oneSearch.oneSourceCandidates twoEqual paymentIronwood .ironwood).take 3)
+        .empty).outcome =
+      (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood .empty).outcome ∧
     recordOf (oneSearch.runCandidates paymentIronwood
-        ((oneSearch.oneSourceCandidates twoEqual paymentIronwood .ironwood).take 3) none) =
-      recordOf (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood none) := by
+        ((oneSearch.oneSourceCandidates twoEqual paymentIronwood .ironwood).take 3) .empty) =
+      recordOf (oneSearch.oneSourceSearch twoEqual paymentIronwood .ironwood .empty) := by
   decide
 
 /-! ## An error of the fee rule at a candidate that the result does not need -/
@@ -251,17 +253,17 @@ most `MAX_MONEY` in all. The example is one run within one attempt. The attempt 
 notes. -/
 example :
     MAX_MONEY / 4 + 2 + quarterValue ≤ MAX_MONEY ∧
-      (quarterSearch.oneSourceSearch quarterNotes ironwoodAttempt .ironwood none).outcome =
+      (quarterSearch.oneSourceSearch quarterNotes ironwoodAttempt .ironwood .empty).outcome =
         .error .feeUnavailable ∧
       ({ quarterSearch with noteSelection := .preferFewest }.oneSourceSearch quarterNotes
-        ironwoodAttempt .ironwood none).outcome =
+        ironwoodAttempt .ironwood .empty).outcome =
         .result (ironwoodOnly [note quarterValue 1]) ironwoodOne
           { changeValues := [zat 10_000], feePaid := zat 1_050_000_000_000_002 } ∧
       Sufficient (quarterSearch.attemptContext ironwoodAttempt)
         (Candidate.ofNotes (Note.prefixIn [note quarterValue 1] .ironwood 1)) ironwoodOne ∧
       quarterSearch.PassesLimitTest ironwoodAttempt
         (Candidate.ofNotes (Note.prefixIn [note quarterValue 1] .ironwood 1)) ironwoodOne ∧
-      (quarterSearch.oneSourceSearch quarterNotes paymentIronwood .ironwood none).outcome =
+      (quarterSearch.oneSourceSearch quarterNotes paymentIronwood .ironwood .empty).outcome =
         .result (ironwoodOnly [note (MAX_MONEY / 4 + 2) 0, note quarterValue 1]) ironwoodOne
           { changeValues := [zat 525_000_000_010_002], feePaid := zat 1_050_000_000_000_002 } := by
   decide
@@ -293,7 +295,7 @@ example :
       ({ oneSearch with limits := capTwo }.oneSourceCandidates capped paymentIronwood
         .ironwood).length = 4 ∧
       ({ oneSearch with limits := capTwo }.oneSourceSearch capped paymentIronwood .ironwood
-        none).outcome =
+        .empty).outcome =
         .result (ironwoodOnly [note 45_000 2, note 30_000 1]) ironwoodOne
           { changeValues := [zat 25_000], feePaid := zat 10_000 } := by
   decide
@@ -312,7 +314,7 @@ and no candidate of the list holds all 5 notes. The all-notes candidate is worth
 the fee 25,000, and it breaks the limit too. -/
 example :
     ({ oneSearch with limits := globalThree }.oneSourceSearch fiveNotes paymentIronwood .ironwood
-      none).outcome = .noResult ∧
+      .empty).outcome = .noResult ∧
       { oneSearch with limits := globalThree }.valueBound fiveNotes paymentIronwood .ironwood = 4 ∧
       (∀ notes ∈ { oneSearch with limits := globalThree }.oneSourceCandidates fiveNotes
           paymentIronwood .ironwood, (notes .ironwood).length < 5) ∧
@@ -333,10 +335,10 @@ and the change in Sapling, the first listed change mode: the fee is 20,000 and t
 candidate is admissible and not sufficient with the change in Sapling, and sufficient with the
 change in Ironwood. -/
 example :
-    (oneSearch.oneSourceSearch kindNotes paymentIronwood .ironwood none).outcome =
+    (oneSearch.oneSourceSearch kindNotes paymentIronwood .ironwood .empty).outcome =
         .result (ironwoodOnly [note 30_000 0, note 30_000 1]) ironwoodOne
           { changeValues := [zat 10_000], feePaid := zat 10_000 } ∧
-      (oneSearch.oneSourceSearch kindNotes ironwoodAttempt .ironwood none).outcome =
+      (oneSearch.oneSourceSearch kindNotes ironwoodAttempt .ironwood .empty).outcome =
         .result (ironwoodOnly [note 30_000 0, note 30_000 1]) saplingOne
           { changeValues := [zat 0], feePaid := zat 20_000 } ∧
       ¬ Sufficient (oneSearch.attemptContext ironwoodAttempt)
@@ -361,11 +363,11 @@ neither the first two notes by age nor the first two by value, and the wallet do
 their candidate. -/
 example :
     ({ oneSearch with limits := globalTwo }.oneSourceSearch hiddenPair paymentIronwood .ironwood
-      none).outcome = .noResult ∧
+      .empty).outcome = .noResult ∧
       ({ oneSearch with limits := globalTwo, noteSelection := .preferFewest
-        }.oneSourceSearch hiddenPair paymentIronwood .ironwood none).outcome = .noResult ∧
+        }.oneSourceSearch hiddenPair paymentIronwood .ironwood .empty).outcome = .noResult ∧
       recordOf ({ oneSearch with limits := globalTwo }.oneSourceSearch hiddenPair paymentIronwood
-        .ironwood none) = some (ironwoodOne, zat 4_000) ∧
+        .ironwood .empty) = some (ironwoodOne, zat 4_000) ∧
       { oneSearch with limits := globalTwo }.PassesLimitTest paymentIronwood
         (Candidate.ofNotes (Note.prefixIn [note 26_000 2, note 24_000 3] .ironwood 2)) ironwoodOne ∧
       Admissible ({ oneSearch with limits := globalTwo }.attemptContext paymentIronwood)

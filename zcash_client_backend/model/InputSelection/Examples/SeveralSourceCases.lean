@@ -127,7 +127,8 @@ example :
       ¬ transparentSearch.PassesLimitTest saplingIronwood (Candidate.ofNotes
         (notesOf [note 6_000 0, note 6_000 1] [] [note 20_000 0, note 20_000 1, note 20_000 2]))
         ironwoodOne ∧
-      (transparentSearch.severalSourceSearch smallerLists saplingIronwood .ironwood none).outcome =
+      (transparentSearch.severalSourceSearch smallerLists saplingIronwood .ironwood
+        .empty).outcome =
         .result (notesOf [note 6_000 0] [] [note 20_000 0, note 20_000 1, note 20_000 2])
           ironwoodOne { changeValues := [zat 6_000], feePaid := zat 10_000 } := by
   decide
@@ -144,7 +145,8 @@ example :
       { transparentSearch with limits := { defaultLimits with globalLimit := 5 } }.keptChoices
         smallerLists saplingIronwood .ironwood = [noteCountsOf 1 0 0] ∧
       ({ transparentSearch with limits := { defaultLimits with globalLimit := 5 }
-        }.severalSourceSearch smallerLists saplingIronwood .ironwood none).outcome = .noResult := by
+        }.severalSourceSearch smallerLists saplingIronwood .ironwood
+          .empty).outcome = .noResult := by
   decide
 
 /-- A size estimate that falls when a spend is added. The argument `L` is the layout. The result is
@@ -240,11 +242,11 @@ example :
         (noteCountsOf 1 0 0) .orchard .byAge [some 2, some 1]).map noteCounts =
         [(1, 1, 0), (1, 2, 0)] ∧
       ((twoModeSearch [saplingOne, orchardOne]).severalSourceSearch twoModeLists saplingOrchard
-        .orchard none).outcome =
+        .orchard .empty).outcome =
         .result (notesOf [note 20_000 0] [note 52_000 0] []) orchardOne
           { changeValues := [zat 2_000], feePaid := zat 20_000 } ∧
       ((twoModeSearch [orchardOne, saplingOne]).severalSourceSearch twoModeLists saplingOrchard
-        .orchard none).outcome =
+        .orchard .empty).outcome =
         .result (notesOf [note 20_000 0] [note 52_000 0] []) orchardOne
           { changeValues := [zat 2_000], feePaid := zat 20_000 } := by
   decide
@@ -264,7 +266,7 @@ example :
     (transparentSearch.severalSourceCandidates youngBigLists saplingIronwood .ironwood).map
         noteCounts = [(1, 0, 4), (1, 0, 1), (1, 0, 4)] ∧
       (transparentSearch.severalSourceSearch youngBigLists saplingIronwood .ironwood
-        none).outcome =
+        .empty).outcome =
         .result (notesOf [note 6_000 0] [] [note 60_000 3]) ironwoodOne
           { changeValues := [zat 6_000], feePaid := zat 10_000 } := by
   decide
@@ -276,12 +278,12 @@ example :
 alone, and the member with the note of 60,000 passes. -/
 example :
     ({ transparentSearch with limits := defaultLimits }.severalSourceSearch youngBigLists
-        saplingIronwood .ironwood none).outcome =
+        saplingIronwood .ironwood .empty).outcome =
         .result
           (notesOf [note 6_000 0] [] [note 7_000 0, note 7_000 1, note 7_000 2, note 60_000 3])
           ironwoodOne { changeValues := [zat 27_000], feePaid := zat 10_000 } ∧
       ({ transparentSearch with limits := defaultLimits, noteSelection := .preferFewest
-        }.severalSourceSearch youngBigLists saplingIronwood .ironwood none).outcome =
+        }.severalSourceSearch youngBigLists saplingIronwood .ironwood .empty).outcome =
         .result (notesOf [note 6_000 0] [] [note 60_000 3]) ironwoodOne
           { changeValues := [zat 6_000], feePaid := zat 10_000 } := by
   decide
@@ -304,7 +306,7 @@ example :
         }.severalSourceCandidates exactLists saplingIronwood .ironwood).map noteCounts =
         [(1, 0, 2)] ∧
       ({ transparentSearch with settings := rejectSettings, limits := defaultLimits
-        }.severalSourceSearch exactLists saplingIronwood .ironwood none).outcome =
+        }.severalSourceSearch exactLists saplingIronwood .ironwood .empty).outcome =
         .result (notesOf [note 20_000 0] [] [note 20_000 0, note 20_000 1]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 } := by
   decide
@@ -340,7 +342,7 @@ example :
       (threeSearch.runEvaluated threePools
           (threeSearch.severalSourceCandidates threeLists threePools .ironwood)).map noteCounts =
         [(2, 2, 3), (2, 2, 3), (2, 1, 3), (2, 1, 3), (1, 2, 3)] ∧
-      (threeSearch.severalSourceSearch threeLists threePools .ironwood none).outcome =
+      (threeSearch.severalSourceSearch threeLists threePools .ironwood .empty).outcome =
         .result (notesOf [note 6_000 0] [note 6_000 0, note 6_000 1]
             [note 20_000 0, note 20_000 1, note 20_000 2]) ironwoodOne
           { changeValues := [zat 8_000], feePaid := zat 10_000 } := by
@@ -401,18 +403,18 @@ example :
       halfSearch.familyLeastCounts bigLists saplingOrchard (noteCountsOf 1 0 0) .orchard .byAge =
         .error .feeUnavailable ∧
       halfSearch.severalSourceCandidates bigLists saplingOrchard .orchard = [] ∧
-      (halfSearch.severalSourceSearch bigLists saplingOrchard .orchard none).outcome =
+      (halfSearch.severalSourceSearch bigLists saplingOrchard .orchard .empty).outcome =
         .error .feeUnavailable ∧
-      (halfSearch.evaluate saplingOrchard (Candidate.ofNotes bigMember) none).outcome =
+      (halfSearch.evaluate saplingOrchard (Candidate.ofNotes bigMember) .empty).outcome =
         .passes orchardOne
           { changeValues := [zat 99_999_999_950_000], feePaid := zat 1_800_000_000_000_000 } := by
   decide
 
 /-- The search keeps every record that it is given: it ends with the error of the fee rule and the
-record `record`. -/
-example (record : Option DustRecord) :
-    halfSearch.severalSourceSearch bigLists saplingOrchard .orchard record =
-      AttemptRun.ofError .feeUnavailable record := by
+records `records`. -/
+example (records : Records DustRecord) :
+    halfSearch.severalSourceSearch bigLists saplingOrchard .orchard records =
+      AttemptRun.ofError .feeUnavailable records := by
   have hcand : halfSearch.severalSourceCandidates bigLists saplingOrchard .orchard = [] := by
     decide
   have herr : AttemptStep.firstError? (halfSearch.severalSourceSteps bigLists saplingOrchard
@@ -467,7 +469,7 @@ example :
       (nonLowerBoundSearch.severalSourceCandidates nonLowerBoundLists saplingOrchard
         .orchard).map noteCounts = [(2, 1, 0)] ∧
       (nonLowerBoundSearch.severalSourceSearch nonLowerBoundLists saplingOrchard .orchard
-        none).outcome = .noResult := by
+        .empty).outcome = .noResult := by
   decide
 
 /-! ## The search within any attempt -/
@@ -476,14 +478,14 @@ example :
 search within an attempt with one source value pool. For the attempt in Sapling and Ironwood, it is
 the search within an attempt with several source value pools and the last value pool Ironwood. -/
 example :
-    (transparentSearch.attemptSearch smallerLists ironwoodAttempt none).outcome =
-        (transparentSearch.oneSourceSearch smallerLists ironwoodAttempt .ironwood none).outcome ∧
-      (transparentSearch.attemptSearch smallerLists ironwoodAttempt none).outcome =
+    (transparentSearch.attemptSearch smallerLists ironwoodAttempt .empty).outcome =
+        (transparentSearch.oneSourceSearch smallerLists ironwoodAttempt .ironwood .empty).outcome ∧
+      (transparentSearch.attemptSearch smallerLists ironwoodAttempt .empty).outcome =
         .result (notesOf [] [] [note 20_000 0, note 20_000 1, note 20_000 2]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 } ∧
-      (transparentSearch.attemptSearch smallerLists saplingIronwood none).outcome =
+      (transparentSearch.attemptSearch smallerLists saplingIronwood .empty).outcome =
         (transparentSearch.severalSourceSearch smallerLists saplingIronwood .ironwood
-          none).outcome ∧
+          .empty).outcome ∧
       saplingIronwood.lastPool? = some .ironwood ∧ saplingIronwood.earlierPools = [.sapling] := by
   decide
 

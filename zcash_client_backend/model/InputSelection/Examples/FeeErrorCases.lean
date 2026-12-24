@@ -156,7 +156,7 @@ theorem swapped_searched_not_feeErrorCall :
   intro a ha h
   rw [hs, List.mem_singleton] at ha
   rw [ha] at h
-  exact absurd (hres.symm.trans (h.attemptSearch_outcome none)) (fun h' => nomatch h')
+  exact absurd (hres.symm.trans (h.attemptSearch_outcome .empty)) (fun h' => nomatch h')
 
 /-- The hypothesis over every attempt of the list fails for `swappedErrorLists`. In the attempt in
 Sapling with both lock classes, which the wallet does not search, the wallet would evaluate the
@@ -178,7 +178,7 @@ theorem boundarySapling_not_feeErrorCall :
       .result (notesOf [note (4 * (MAX_MONEY / 5) + 1) 0] [] []) ironwoodOne
         { changeValues := [zat 1], feePaid := zat (4 * (MAX_MONEY / 5)) } := by
     decide
-  exact absurd (hres.symm.trans (h.attemptSearch_outcome none)) (fun h' => nomatch h')
+  exact absurd (hres.symm.trans (h.attemptSearch_outcome .empty)) (fun h' => nomatch h')
 
 /-- The family of the choice of no earlier note is a pair of the attempt in Sapling alone, and the
 searches for its least counts end with the error of the fee rule: the search for change in Orchard,

@@ -7,16 +7,18 @@ import InputSelection.AttemptFacts
 
 This module defines the evaluation of a candidate of an attempt (`SearchContext.evaluate`): the
 wallet goes through the change modes that the change strategy lists for the attempt, most preferred
-first. For each change mode, the wallet applies the limit test (`SearchContext.PassesLimitTest`)
-and then the balance test, a call of the balance function (`SearchContext.balanceCall`). The wallet
+first. For each change mode, the wallet applies the limit test (`SearchContext.PassesLimitTest`) and
+then the balance test, a call of the balance function (`SearchContext.balanceCall`). The wallet
 calls the balance function only for a change mode that passes the limit test. The wallet stops at
 the first change mode that passes both tests, and at the first call that ends the search. The value
-of an evaluation (`Evaluation`) holds its outcome (`EvaluationOutcome`) and the record of a
-candidate whose change would be dust (`DustRecord`, module `DustRecord`). The wallet sets the record
-at the first change mode that it reaches that passes the limit test and fails the balance test with
-`ModeError.changeBelowThreshold`, if the record is empty. The wallet keeps a record that it holds
-before the evaluation. The change modes for which the wallet calls the balance function are
-`SearchContext.calls`.
+of an evaluation (`Evaluation`) holds its outcome (`EvaluationOutcome`) and the records of the
+candidates whose change would be dust: one optional record (`DustRecord`, module `DustRecord`) for
+each kind of record (`Records`, module `Records`). Each change mode has one kind
+(`ChangeMode.recordKind`). For each kind of record, the wallet sets the record at the first change
+mode of that kind that it reaches, that passes the limit test, and that fails the balance test with
+`ModeError.changeBelowThreshold`. The wallet keeps a record that it has before the evaluation, and
+then sets no other record of the same kind. The change modes for which the wallet calls the balance
+function are `SearchContext.calls`.
 
 The module holds these theorems:
 
@@ -34,7 +36,7 @@ The module holds these theorems:
 * the evaluation without an error of the fee rule (`SearchContext.evaluate_ne_error_of_le`,
   `SearchContext.evaluate_passes_iff_of_le`, `SearchContext.evaluate_passes_of_sufficient`);
 * an evaluation that ends with an error (`SearchContext.evaluate_error`);
-* the record (`SearchContext.evaluate_record_of_some`, `SearchContext.evaluate_record_eq_some_iff`,
+* the records (`SearchContext.evaluate_records_eq_or`, `SearchContext.evaluate_record_eq_some_iff`,
   `SearchContext.evaluate_record_facts`).
 
 No definition or theorem of this module names a particular value pool.
@@ -55,12 +57,14 @@ inductive EvaluationOutcome where
   | error (err : SearchError)
   deriving DecidableEq, Repr
 
-/-- The value of an evaluation: its outcome and the record after it. -/
+/-- The value of an evaluation: its outcome, and the records that the wallet has after the
+evaluation. -/
 structure Evaluation where
   /-- The outcome of the evaluation. -/
   outcome : EvaluationOutcome
-  /-- The record of a candidate whose change would be dust, after the evaluation. -/
-  record : Option DustRecord
+  /-- The records of the candidates whose change would be dust, after the evaluation: one optional
+  record for each kind. -/
+  records : Records DustRecord
 
 namespace SearchContext
 
@@ -96,12 +100,14 @@ instance (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode) :
   inferInstanceAs (Decidable (¬ sc.PassesLimitTest a c m ∨
     (sc.PassesLimitTest a c m ∧ (sc.balanceCall a c m).isFails = true)))
 
-/-- The change mode sets a record. The argument `sc` is the fixed context, `a` is the attempt, `c`
-is the candidate, and `m` is the change mode. The proposition is that `m` passes the limit test and
-the call of the balance function returns the failed test `.changeBelowThreshold s` for some
-amount `s`. -/
-def SetsRecord (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode) : Prop :=
-  sc.PassesLimitTest a c m ∧ ∃ s, sc.balanceCall a c m = .fails (.changeBelowThreshold s)
+/-- The change mode sets a record of a kind. The argument `sc` is the fixed context, `a` is the
+attempt, `c` is the candidate, `k` is the kind, and `m` is the change mode. The proposition is that
+`m` has the kind `k` (`ChangeMode.recordKind`), that `m` passes the limit test, and that the call of
+the balance function returns the failed test `.changeBelowThreshold s` for some amount `s`. -/
+def SetsRecord (sc : SearchContext) (a : Attempt) (c : Candidate) (k : RecordKind)
+    (m : ChangeMode) : Prop :=
+  m.recordKind = k ∧ sc.PassesLimitTest a c m ∧
+    ∃ s, sc.balanceCall a c m = .fails (.changeBelowThreshold s)
 
 variable {sc : SearchContext} {a : Attempt} {c : Candidate} {m : ChangeMode}
 
@@ -165,29 +171,31 @@ theorem balanceCall_ne_changeModeNotPermitted (hns : ¬ m.IsSplit)
 
 /-- The evaluation of a candidate over a list of change modes. The argument `sc` is the fixed
 context, `a` is the attempt, `c` is the candidate, the list holds the change modes in the order in
-which the wallet goes through them, and `record` is the record before the evaluation. For the
-empty list, the outcome is `.noChangeMode`, and the record is `record`. For a list `m :: rest`:
+which the wallet goes through them, and `records` holds the records before the evaluation. For the
+empty list, the outcome is `.noChangeMode`, and the records are `records`. For a list `m :: rest`:
 
-* if `m` does not pass the limit test, the result is the evaluation over `rest` with `record`;
-* if the call returns the balance `b`, the outcome is `.passes m b`, and the record is `record`;
-* if the call ends the search with `e`, the outcome is `.error e`, and the record is `record`;
+* if `m` does not pass the limit test, the result is the evaluation over `rest` with `records`;
+* if the call returns the balance `b`, the outcome is `.passes m b`, and the records are `records`;
+* if the call ends the search with `e`, the outcome is `.error e`, and the records are `records`;
 * if the call returns the failed test `err`, the result is the evaluation over `rest` with the
-  record `record.or (DustRecord.ofError? c m err)`: `record` when it holds a record, and otherwise
-  the record of `c`, `m` and `s` for the error `.changeBelowThreshold s`. -/
+  records `records.or (.single m.recordKind (DustRecord.ofError? c m err))`: for the error
+  `.changeBelowThreshold s`, these are the records of `records`, completed with the record of `c`,
+  `m` and `s` as the record of the kind of `m`; for every other error, these are `records`. -/
 def evaluateFrom (sc : SearchContext) (a : Attempt) (c : Candidate) :
-    List ChangeMode → Option DustRecord → Evaluation
-  | [], record => { outcome := .noChangeMode, record := record }
-  | m :: rest, record =>
+    List ChangeMode → Records DustRecord → Evaluation
+  | [], records => { outcome := .noChangeMode, records := records }
+  | m :: rest, records =>
     if sc.PassesLimitTest a c m then
       match sc.balanceCall a c m with
-      | .ok b => { outcome := .passes m b, record := record }
-      | .ends e => { outcome := .error e, record := record }
-      | .fails err => evaluateFrom sc a c rest (record.or (DustRecord.ofError? c m err))
+      | .ok b => { outcome := .passes m b, records := records }
+      | .ends e => { outcome := .error e, records := records }
+      | .fails err =>
+        evaluateFrom sc a c rest (records.or (.single m.recordKind (DustRecord.ofError? c m err)))
     else
-      evaluateFrom sc a c rest record
+      evaluateFrom sc a c rest records
 
 /-- The change modes for which the wallet calls the balance function, in an evaluation over a list
-of change modes. The arguments are those of `SearchContext.evaluateFrom` without the record. For
+of change modes. The arguments are those of `SearchContext.evaluateFrom` without the records. For
 the empty list, the result is empty. For a list `m :: rest`: if `m` does not pass the limit test,
 the result is the result for `rest`; if the call returns a failed test, the result is `m` followed
 by the result for `rest`; otherwise the result is `[m]`. -/
@@ -203,12 +211,12 @@ def calledModes (sc : SearchContext) (a : Attempt) (c : Candidate) :
       calledModes sc a c rest
 
 /-- The evaluation of a candidate of an attempt. The argument `sc` is the fixed context, `a` is the
-attempt, `c` is the candidate, and `record` is the record before the evaluation. The result is the
-evaluation over the change modes `sc.changeModes a.kind a.sources` that the change strategy lists
-for the attempt when it is asked for one change output (`SearchContext.evaluateFrom`). -/
-def evaluate (sc : SearchContext) (a : Attempt) (c : Candidate) (record : Option DustRecord) :
+attempt, `c` is the candidate, and `records` holds the records before the evaluation. The result is
+the evaluation over the change modes `sc.changeModes a.kind a.sources` that the change strategy
+lists for the attempt when it is asked for one change output (`SearchContext.evaluateFrom`). -/
+def evaluate (sc : SearchContext) (a : Attempt) (c : Candidate) (records : Records DustRecord) :
     Evaluation :=
-  sc.evaluateFrom a c (sc.changeModes a.kind a.sources) record
+  sc.evaluateFrom a c (sc.changeModes a.kind a.sources) records
 
 /-- The change modes for which the wallet calls the balance function in the evaluation of a
 candidate of an attempt. The argument `sc` is the fixed context, `a` is the attempt, and `c` is
@@ -218,37 +226,39 @@ def calls (sc : SearchContext) (a : Attempt) (c : Candidate) : List ChangeMode :
 
 /-! ### The value for each first change mode -/
 
-/-- For the empty list, the outcome is `.noChangeMode`, and the record is unchanged. -/
+/-- For the empty list, the outcome is `.noChangeMode`, and the records are unchanged. -/
 theorem evaluateFrom_nil (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (record : Option DustRecord) :
-    sc.evaluateFrom a c [] record = { outcome := .noChangeMode, record := record } :=
+    (records : Records DustRecord) :
+    sc.evaluateFrom a c [] records = { outcome := .noChangeMode, records := records } :=
   rfl
 
 /-- A change mode that does not pass the limit test: the wallet goes on with the rest of the
 list. -/
 theorem evaluateFrom_cons_of_not_passesLimitTest (h : ¬ sc.PassesLimitTest a c m)
-    (rest : List ChangeMode) (record : Option DustRecord) :
-    sc.evaluateFrom a c (m :: rest) record = sc.evaluateFrom a c rest record := by
+    (rest : List ChangeMode) (records : Records DustRecord) :
+    sc.evaluateFrom a c (m :: rest) records = sc.evaluateFrom a c rest records := by
   rw [evaluateFrom, ite_eq_right h]
 
 /-- A change mode that passes both tests: the outcome is `.passes m b`. -/
 theorem evaluateFrom_cons_of_ok {b : TransactionBalance} (h : sc.PassesLimitTest a c m)
-    (hc : sc.balanceCall a c m = .ok b) (rest : List ChangeMode) (record : Option DustRecord) :
-    sc.evaluateFrom a c (m :: rest) record = { outcome := .passes m b, record := record } := by
+    (hc : sc.balanceCall a c m = .ok b) (rest : List ChangeMode) (records : Records DustRecord) :
+    sc.evaluateFrom a c (m :: rest) records = { outcome := .passes m b, records := records } := by
   rw [evaluateFrom, ite_eq_left h, hc]
 
 /-- A change mode whose call ends the search with `e`: the outcome is `.error e`. -/
 theorem evaluateFrom_cons_of_ends {e : SearchError} (h : sc.PassesLimitTest a c m)
-    (hc : sc.balanceCall a c m = .ends e) (rest : List ChangeMode) (record : Option DustRecord) :
-    sc.evaluateFrom a c (m :: rest) record = { outcome := .error e, record := record } := by
+    (hc : sc.balanceCall a c m = .ends e) (rest : List ChangeMode) (records : Records DustRecord) :
+    sc.evaluateFrom a c (m :: rest) records = { outcome := .error e, records := records } := by
   rw [evaluateFrom, ite_eq_left h, hc]
 
 /-- A change mode that fails the balance test with `err`: the wallet goes on with the rest of the
-list, and the record `record.or (DustRecord.ofError? c m err)`. -/
+list, and the records `records.or (.single m.recordKind (DustRecord.ofError? c m err))`. -/
 theorem evaluateFrom_cons_of_fails {err : ModeError} (h : sc.PassesLimitTest a c m)
-    (hc : sc.balanceCall a c m = .fails err) (rest : List ChangeMode) (record : Option DustRecord) :
-    sc.evaluateFrom a c (m :: rest) record =
-      sc.evaluateFrom a c rest (record.or (DustRecord.ofError? c m err)) := by
+    (hc : sc.balanceCall a c m = .fails err) (rest : List ChangeMode)
+    (records : Records DustRecord) :
+    sc.evaluateFrom a c (m :: rest) records =
+      sc.evaluateFrom a c rest
+        (records.or (.single m.recordKind (DustRecord.ofError? c m err))) := by
   rw [evaluateFrom, ite_eq_left h, hc]
 
 /-- A change mode that does not pass the limit test: no call for it. -/
@@ -277,13 +287,13 @@ theorem calledModes_cons_of_not_isFails (h : sc.PassesLimitTest a c m)
 
 /-! ### Change modes that fail a test without an error that ends the search -/
 
-/-- The evaluation of `pre ++ l`, when every change mode of `pre` fails a test without an error
-that ends the search, is the evaluation of `l` with the record after the evaluation of `pre`. -/
+/-- The evaluation of `pre ++ l`, when every change mode of `pre` fails a test without an error that
+ends the search, is the evaluation of `l` with the records after the evaluation of `pre`. -/
 theorem evaluateFrom_append {pre : List ChangeMode} (hpre : ∀ m ∈ pre, sc.FailsTests a c m)
-    (l : List ChangeMode) (record : Option DustRecord) :
-    sc.evaluateFrom a c (pre ++ l) record =
-      sc.evaluateFrom a c l (sc.evaluateFrom a c pre record).record := by
-  induction pre generalizing record with
+    (l : List ChangeMode) (records : Records DustRecord) :
+    sc.evaluateFrom a c (pre ++ l) records =
+      sc.evaluateFrom a c l (sc.evaluateFrom a c pre records).records := by
+  induction pre generalizing records with
   | nil => rfl
   | cons m pre ih =>
     have hpre' : ∀ m' ∈ pre, sc.FailsTests a c m' :=
@@ -292,7 +302,7 @@ theorem evaluateFrom_append {pre : List ChangeMode} (hpre : ∀ m ∈ pre, sc.Fa
     cases hpre m List.mem_cons_self with
     | inl hn =>
       rw [evaluateFrom_cons_of_not_passesLimitTest hn, evaluateFrom_cons_of_not_passesLimitTest hn]
-      exact ih hpre' record
+      exact ih hpre' records
     | inr hr =>
       obtain ⟨hlim, hf⟩ := hr
       obtain ⟨err, herr⟩ := (BalanceCall.isFails_eq_true_iff _).mp hf
@@ -354,8 +364,8 @@ theorem failsTests_or_exists_first (sc : SearchContext) (a : Attempt) (c : Candi
 `pre ++ m :: post`, every change mode of `pre` fails a test without an error that ends the search,
 `m` passes the limit test, and the call for `m` returns `b`. -/
 theorem evaluateFrom_outcome_eq_passes_iff (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (l : List ChangeMode) (record : Option DustRecord) (m : ChangeMode) (b : TransactionBalance) :
-    (sc.evaluateFrom a c l record).outcome = .passes m b ↔
+    (l : List ChangeMode) (records : Records DustRecord) (m : ChangeMode) (b : TransactionBalance) :
+    (sc.evaluateFrom a c l records).outcome = .passes m b ↔
       ∃ pre post, l = pre ++ m :: post ∧ (∀ m' ∈ pre, sc.FailsTests a c m') ∧
         sc.PassesLimitTest a c m ∧ sc.balanceCall a c m = .ok b := by
   constructor
@@ -382,8 +392,8 @@ theorem evaluateFrom_outcome_eq_passes_iff (sc : SearchContext) (a : Attempt) (c
 `pre ++ m :: post`, every change mode of `pre` fails a test without an error that ends the search,
 `m` passes the limit test, and the call for `m` ends the search with `e`. -/
 theorem evaluateFrom_outcome_eq_error_iff (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (l : List ChangeMode) (record : Option DustRecord) (e : SearchError) :
-    (sc.evaluateFrom a c l record).outcome = .error e ↔
+    (l : List ChangeMode) (records : Records DustRecord) (e : SearchError) :
+    (sc.evaluateFrom a c l records).outcome = .error e ↔
       ∃ pre m post, l = pre ++ m :: post ∧ (∀ m' ∈ pre, sc.FailsTests a c m') ∧
         sc.PassesLimitTest a c m ∧ sc.balanceCall a c m = .ends e := by
   constructor
@@ -408,8 +418,8 @@ theorem evaluateFrom_outcome_eq_error_iff (sc : SearchContext) (a : Attempt) (c 
 /-- The evaluation over a list has the outcome `.noChangeMode` exactly when every change mode of the
 list fails a test without an error that ends the search. -/
 theorem evaluateFrom_outcome_eq_noChangeMode_iff (sc : SearchContext) (a : Attempt)
-    (c : Candidate) (l : List ChangeMode) (record : Option DustRecord) :
-    (sc.evaluateFrom a c l record).outcome = .noChangeMode ↔ ∀ m ∈ l, sc.FailsTests a c m := by
+    (c : Candidate) (l : List ChangeMode) (records : Records DustRecord) :
+    (sc.evaluateFrom a c l records).outcome = .noChangeMode ↔ ∀ m ∈ l, sc.FailsTests a c m := by
   constructor
   · intro h
     cases failsTests_or_exists_first sc a c l with

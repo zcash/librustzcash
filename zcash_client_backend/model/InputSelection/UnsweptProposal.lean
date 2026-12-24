@@ -50,9 +50,9 @@ the balance `b`; and `modes` is a list with splits for the list of the change st
 
 Conclusion: the choice over `modes` returns a change mode `m'` with a balance `b'`. Either `m'` is
 `m` and `b'` is `b`, or `m'` is a split and `modes` is `pre ++ m' :: post` with `m` in `post`. -/
-theorem chooseChangeMode_of_evaluate_passes {record : Option DustRecord} {m : ChangeMode}
+theorem chooseChangeMode_of_evaluate_passes {records : Records DustRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
-    (hev : (sc.evaluate a c record).outcome = .passes m b)
+    (hev : (sc.evaluate a c records).outcome = .passes m b)
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes) :
     ∃ m' b', sc.chooseChangeMode a c modes = .passes m' b' ∧
       ((m' = m ∧ b' = b) ∨
@@ -107,9 +107,9 @@ theorem chooseChangeMode_of_evaluate_passes {record : Option DustRecord} {m : Ch
 in the attempt `a` return the change mode `m` and the balance `b`, let `modes` be a list with splits
 for the list of the change strategy for `a`, and let the wallet go past every split of `modes`. Then
 the choice over `modes` returns `m` and `b`. -/
-theorem chooseChangeMode_eq_of_goesPast_splits {record : Option DustRecord} {m : ChangeMode}
+theorem chooseChangeMode_eq_of_goesPast_splits {records : Records DustRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
-    (hev : (sc.evaluate a c record).outcome = .passes m b)
+    (hev : (sc.evaluate a c records).outcome = .passes m b)
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes)
     (hsplits : ∀ m' ∈ modes, m'.IsSplit → sc.GoesPast a c m') :
     sc.chooseChangeMode a c modes = .passes m b := by
@@ -209,7 +209,7 @@ theorem runRequest_unsweptProposal_changeModes {r : SearchRun} {notes : Pool →
     {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b) :
     sc.unsweptProposal a notes m b (some (sc.changeModes a.kind a.sources)) = .passes m b := by
-  rw [unsweptProposal_some, chooseChangeMode_changeModes hg a _ none]
+  rw [unsweptProposal_some, chooseChangeMode_changeModes hg a _ .empty]
   exact runRequest_result_candidateOutcome h hr
 
 /-! ## The reason "change would be dust" -/

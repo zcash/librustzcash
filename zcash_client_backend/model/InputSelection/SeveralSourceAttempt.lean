@@ -108,12 +108,12 @@ def choiceSteps (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : No
   sc.familyOrders.map (sc.familyStep lists a n x)
 
 /-- The search within a choice of earlier counts. The arguments are those of
-`SearchContext.choiceSteps`, and `record` is the record before the choice. The result is the
-sequence (`AttemptRun.seq`) of the searches within the families of `sc.familyOrders`, in that
-order, from `record`. -/
+`SearchContext.choiceSteps`, and `records` holds the records before the choice. The result is the
+sequence (`AttemptRun.seq`) of the searches within the families of `sc.familyOrders`, in that order,
+from `records`. -/
 def choiceSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
-    (x : Pool) (record : Option DustRecord) : AttemptRun :=
-  AttemptRun.seq (sc.familyOrders.map (sc.familySearch lists a n x)) record
+    (x : Pool) (records : Records DustRecord) : AttemptRun :=
+  AttemptRun.seq (sc.familyOrders.map (sc.familySearch lists a n x)) records
 
 /-! ## The all-notes candidate -/
 
@@ -137,11 +137,11 @@ def allNotesStep (sc : SearchContext) (lists : SearchLists) (a : Attempt) : Atte
   .ok (if sc.AllNotesFit lists a then [lists.allByValueNotes sc.params a.sources a.locks] else [])
 
 /-- The search of the all-notes candidate. The arguments are those of `SearchContext.allNotesStep`,
-and `record` is the record before the search. The result is the run of
-`sc.allNotesStep lists a` with `record`. -/
+and `records` holds the records before the search. The result is the run of
+`sc.allNotesStep lists a` with `records`. -/
 def allNotesSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (record : Option DustRecord) : AttemptRun :=
-  sc.runStep a (sc.allNotesStep lists a) record
+    (records : Records DustRecord) : AttemptRun :=
+  sc.runStep a (sc.allNotesStep lists a) records
 
 variable {sc : SearchContext} {lists : SearchLists} {a : Attempt} {x : Pool}
 
@@ -184,24 +184,24 @@ def severalSourceCandidates (sc : SearchContext) (lists : SearchLists) (a : Atte
 
 /-- The search within an attempt with several source value pools. The argument `sc` is the fixed
 context, `lists` is the note lists of the search, `a` is the attempt, `x` is its last value pool,
-and `record` is the record before the search. The result is the sequence (`AttemptRun.seq`) of the
-searches within the kept choices (`SearchContext.choiceSearch`), in the order of
+and `records` holds the records before the search. The result is the sequence (`AttemptRun.seq`) of
+the searches within the kept choices (`SearchContext.choiceSearch`), in the order of
 `sc.keptChoices lists a x`, followed by the search of the all-notes candidate
 (`SearchContext.allNotesSearch`). -/
 def severalSourceSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool)
-    (record : Option DustRecord) : AttemptRun :=
+    (records : Records DustRecord) : AttemptRun :=
   AttemptRun.seq ((sc.keptChoices lists a x).map (fun n => sc.choiceSearch lists a n x) ++
-    [sc.allNotesSearch lists a]) record
+    [sc.allNotesSearch lists a]) records
 
 /-- The search within an attempt with several source value pools is the sequence of the runs of its
 steps. -/
 theorem severalSourceSearch_eq_seq (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (x : Pool) (record : Option DustRecord) :
-    sc.severalSourceSearch lists a x record =
-      AttemptRun.seq ((sc.severalSourceSteps lists a x).map (sc.runStep a)) record := by
+    (x : Pool) (records : Records DustRecord) :
+    sc.severalSourceSearch lists a x records =
+      AttemptRun.seq ((sc.severalSourceSteps lists a x).map (sc.runStep a)) records := by
   have hchoice : (fun n => sc.choiceSearch lists a n x) =
       fun n => AttemptRun.seq ((sc.choiceSteps lists a n x).map (sc.runStep a)) := by
-    funext n record
+    funext n records
     rw [choiceSearch, choiceSteps, List.map_map]
     rfl
   rw [severalSourceSearch, severalSourceSteps, hchoice, List.map_append, List.map_flatMap,
@@ -211,9 +211,9 @@ theorem severalSourceSearch_eq_seq (sc : SearchContext) (lists : SearchLists) (a
 /-- The search within an attempt with several source value pools is the run over its candidates,
 followed by the first error of its steps when that run has no result. -/
 theorem severalSourceSearch_eq (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool)
-    (record : Option DustRecord) :
-    sc.severalSourceSearch lists a x record =
-      (sc.runCandidates a (sc.severalSourceCandidates lists a x) record).andThen
+    (records : Records DustRecord) :
+    sc.severalSourceSearch lists a x records =
+      (sc.runCandidates a (sc.severalSourceCandidates lists a x) records).andThen
         (AttemptRun.ofError? (AttemptStep.firstError? (sc.severalSourceSteps lists a x))) := by
   rw [severalSourceSearch_eq_seq, seq_map_runStep]
   rfl
@@ -257,24 +257,24 @@ theorem severalSourceSteps_eq_familyPairs (sc : SearchContext) (lists : SearchLi
 /-! ## The search within an attempt -/
 
 /-- The search within an attempt. The argument `sc` is the fixed context, `lists` is the note lists
-of the search, `a` is the attempt, and `record` is the record before the search. The result depends
-on the last value pool of `a` (`Attempt.lastPool?`) and its earlier value pools
+of the search, `a` is the attempt, and `records` holds the records before the search. The result
+depends on the last value pool of `a` (`Attempt.lastPool?`) and its earlier value pools
 (`Attempt.earlierPools`). Without a last value pool, the attempt has no source value pool, and the
-result is `AttemptRun.start record`. With the last value pool `x` and no earlier value pool, the
-result is `sc.oneSourceSearch lists a x record`. With the last value pool `x` and an earlier value
-pool, the result is `sc.severalSourceSearch lists a x record`. -/
+result is `AttemptRun.start records`. With the last value pool `x` and no earlier value pool, the
+result is `sc.oneSourceSearch lists a x records`. With the last value pool `x` and an earlier value
+pool, the result is `sc.severalSourceSearch lists a x records`. -/
 def attemptSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (record : Option DustRecord) : AttemptRun :=
+    (records : Records DustRecord) : AttemptRun :=
   match a.lastPool?, a.earlierPools with
-  | none, _ => AttemptRun.start record
-  | some x, [] => sc.oneSourceSearch lists a x record
-  | some x, _ :: _ => sc.severalSourceSearch lists a x record
+  | none, _ => AttemptRun.start records
+  | some x, [] => sc.oneSourceSearch lists a x records
+  | some x, _ :: _ => sc.severalSourceSearch lists a x records
 
 /-- The steps of the search within an attempt. The arguments are those of
-`SearchContext.attemptSearch` without the record. Without a last value pool, the result is the empty
-list. With the last value pool `x` and no earlier value pool, the result is the one step that holds
-the candidates `sc.oneSourceCandidates lists a x`. With the last value pool `x` and an earlier value
-pool, the result is `sc.severalSourceSteps lists a x`.
+`SearchContext.attemptSearch` without the records. Without a last value pool, the result is the
+empty list. With the last value pool `x` and no earlier value pool, the result is the one step that
+holds the candidates `sc.oneSourceCandidates lists a x`. With the last value pool `x` and an earlier
+value pool, the result is `sc.severalSourceSteps lists a x`.
 
 The wallet does not compute this list. It computes each step only when the steps before it have no
 result (`SearchContext.attemptSearch`). The list is the form in which the theorems describe the
@@ -294,21 +294,21 @@ def attemptCandidates (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
 
 /-- The three cases of the search within an attempt.
 
-* The attempt has no source value pool, the search is `AttemptRun.start record`, and it has no
+* The attempt has no source value pool, the search is `AttemptRun.start records`, and it has no
   step.
 * The attempt has the only source value pool `x`; the search is the search within an attempt with
   one source value pool `x`, and its one step holds the candidates of that search.
 * The attempt has the last value pool `x` and an earlier value pool; the search and its steps are
   those of the search within an attempt with several source value pools. -/
 theorem attemptSearch_cases (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (record : Option DustRecord) :
-    (a.sources.members = [] ∧ sc.attemptSearch lists a record = AttemptRun.start record ∧
+    (records : Records DustRecord) :
+    (a.sources.members = [] ∧ sc.attemptSearch lists a records = AttemptRun.start records ∧
         sc.attemptSteps lists a = []) ∨
       (∃ x, a.sources = PoolSet.single x ∧
-        sc.attemptSearch lists a record = sc.oneSourceSearch lists a x record ∧
+        sc.attemptSearch lists a records = sc.oneSourceSearch lists a x records ∧
         sc.attemptSteps lists a = [.ok (sc.oneSourceCandidates lists a x)]) ∨
       ∃ x, a.lastPool? = some x ∧ a.earlierPools ≠ [] ∧
-        sc.attemptSearch lists a record = sc.severalSourceSearch lists a x record ∧
+        sc.attemptSearch lists a records = sc.severalSourceSearch lists a x records ∧
         sc.attemptSteps lists a = sc.severalSourceSteps lists a x := by
   unfold attemptSearch attemptSteps
   cases hl : a.lastPool? with
@@ -324,24 +324,24 @@ theorem attemptSearch_cases (sc : SearchContext) (lists : SearchLists) (a : Atte
 
 /-- The search within an attempt is the sequence of the runs of its steps. -/
 theorem attemptSearch_eq_seq (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (record : Option DustRecord) :
-    sc.attemptSearch lists a record =
-      AttemptRun.seq ((sc.attemptSteps lists a).map (sc.runStep a)) record := by
-  rcases sc.attemptSearch_cases lists a record with ⟨_, hs, hsteps⟩ | ⟨x, _, hs, hsteps⟩ |
+    (records : Records DustRecord) :
+    sc.attemptSearch lists a records =
+      AttemptRun.seq ((sc.attemptSteps lists a).map (sc.runStep a)) records := by
+  rcases sc.attemptSearch_cases lists a records with ⟨_, hs, hsteps⟩ | ⟨x, _, hs, hsteps⟩ |
     ⟨x, _, _, hs, hsteps⟩
   · rw [hs, hsteps]
     rfl
   · rw [hs, hsteps, List.map_cons, List.map_nil, AttemptRun.seq_cons]
     exact (AttemptRun.andThen_start _).symm
   · rw [hs, hsteps]
-    exact severalSourceSearch_eq_seq sc lists a x record
+    exact severalSourceSearch_eq_seq sc lists a x records
 
 /-- The search within an attempt is the run over its candidates, followed by the first error of its
 steps when that run has no result. -/
 theorem attemptSearch_eq (sc : SearchContext) (lists : SearchLists) (a : Attempt)
-    (record : Option DustRecord) :
-    sc.attemptSearch lists a record =
-      (sc.runCandidates a (sc.attemptCandidates lists a) record).andThen
+    (records : Records DustRecord) :
+    sc.attemptSearch lists a records =
+      (sc.runCandidates a (sc.attemptCandidates lists a) records).andThen
         (AttemptRun.ofError? (AttemptStep.firstError? (sc.attemptSteps lists a))) := by
   rw [attemptSearch_eq_seq, seq_map_runStep]
   rfl

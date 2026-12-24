@@ -80,7 +80,7 @@ the change in Ironwood: 60,000 pays the payment, the fee 15,000 and the change 5
 example :
     { oneSearch with layout := bumpyLayout }.valueBound threeSmall paymentIronwood .ironwood = 2 ∧
       ({ oneSearch with layout := bumpyLayout }.oneSourceSearch threeSmall paymentIronwood .ironwood
-        none).outcome = .noResult ∧
+        .empty).outcome = .noResult ∧
       Sufficient ({ oneSearch with layout := bumpyLayout }.attemptContext paymentIronwood)
         (Candidate.ofNotes (Note.prefixIn threeNotes .ironwood 3)) ironwoodOne ∧
       { oneSearch with layout := bumpyLayout }.PassesLimitTest paymentIronwood
@@ -111,7 +111,7 @@ threshold. One Ironwood spend with the change in Sapling breaks the limit 2 on t
 ZIP 218 numbers, and the search within the attempt in Ironwood has no result. -/
 example :
     (emptySearch.oneSourceSearch (ironwoodLists [note 10_000 0] [note 10_000 0])
-      ironwoodAttempt .ironwood none).outcome = .noResult ∧
+      ironwoodAttempt .ironwood .empty).outcome = .noResult ∧
       Sufficient (emptySearch.attemptContext ironwoodAttempt) (Candidate.ofNotes fun _ => [])
         saplingOne ∧
       emptySearch.PassesLimitTest ironwoodAttempt (Candidate.ofNotes fun _ => []) saplingOne := by

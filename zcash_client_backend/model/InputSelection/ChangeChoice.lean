@@ -218,12 +218,12 @@ theorem chooseChangeMode_cons_of_ends {e : SearchError} (h : sc.PassesLimitTest 
 /-! ### The choice and the evaluation -/
 
 /-- The choice over a list is the outcome of the evaluation over the change modes of the list that
-the wallet does not skip, for every record before the evaluation. -/
+the wallet does not skip, whatever the records before the evaluation. -/
 theorem chooseChangeMode_eq_evaluateFrom (sc : SearchContext) (a : Attempt) (c : Candidate) :
-    ∀ (l : List ChangeMode) (record : Option DustRecord),
-      sc.chooseChangeMode a c l = (sc.evaluateFrom a c (sc.withoutSkipped a c l) record).outcome
+    ∀ (l : List ChangeMode) (records : Records DustRecord),
+      sc.chooseChangeMode a c l = (sc.evaluateFrom a c (sc.withoutSkipped a c l) records).outcome
   | [], _ => rfl
-  | m :: rest, record => by
+  | m :: rest, records => by
     by_cases hlim : sc.PassesLimitTest a c m
     · cases hc : sc.balanceCall a c m with
       | ok b =>
@@ -238,30 +238,30 @@ theorem chooseChangeMode_eq_evaluateFrom (sc : SearchContext) (a : Attempt) (c :
       | ends e =>
         by_cases hskip : sc.SkipsSplit a c m
         · rw [chooseChangeMode_cons_of_skipsSplit hskip, withoutSkipped_cons_of_skipsSplit hskip]
-          exact chooseChangeMode_eq_evaluateFrom sc a c rest record
+          exact chooseChangeMode_eq_evaluateFrom sc a c rest records
         · rw [chooseChangeMode_cons_of_ends hlim hc hskip, withoutSkipped_cons_of_not hskip,
             evaluateFrom_cons_of_ends hlim hc]
     · rw [chooseChangeMode_cons_of_not_passesLimitTest hlim,
         withoutSkipped_cons_of_not fun ⟨h, _⟩ => hlim h,
         evaluateFrom_cons_of_not_passesLimitTest hlim]
-      exact chooseChangeMode_eq_evaluateFrom sc a c rest record
+      exact chooseChangeMode_eq_evaluateFrom sc a c rest records
 
-/-- The choice over a list without a split is the outcome of the evaluation over the list, for every
-record before the evaluation. -/
+/-- The choice over a list without a split is the outcome of the evaluation over the list, whatever
+the records before the evaluation. -/
 theorem chooseChangeMode_eq_evaluateFrom_of_not_isSplit (sc : SearchContext) (a : Attempt)
     (c : Candidate) {l : List ChangeMode} (h : ∀ m ∈ l, ¬ m.IsSplit)
-    (record : Option DustRecord) :
-    sc.chooseChangeMode a c l = (sc.evaluateFrom a c l record).outcome := by
-  rw [chooseChangeMode_eq_evaluateFrom sc a c l record, withoutSkipped_eq_self sc a c h]
+    (records : Records DustRecord) :
+    sc.chooseChangeMode a c l = (sc.evaluateFrom a c l records).outcome := by
+  rw [chooseChangeMode_eq_evaluateFrom sc a c l records, withoutSkipped_eq_self sc a c h]
 
 /-- The choice without splits is the evaluation. Under the guarantees, the choice over the list of
-the change strategy for the attempt is the outcome of the evaluation of the candidate, for every
-record before the evaluation: the same change mode and balance, the same error, or no change
-mode. -/
+the change strategy for the attempt is the outcome of the evaluation of the candidate, whatever the
+records before the evaluation: the same change mode and balance, the same error, or no change mode.
+-/
 theorem chooseChangeMode_changeModes (hg : sc.Guarantees) (a : Attempt) (c : Candidate)
-    (record : Option DustRecord) :
-    sc.chooseChangeMode a c (sc.changeModes a.kind a.sources) = (sc.evaluate a c record).outcome :=
-  chooseChangeMode_eq_evaluateFrom_of_not_isSplit sc a c (hg.noListedSplit a.kind a.sources) record
+    (records : Records DustRecord) :
+    sc.chooseChangeMode a c (sc.changeModes a.kind a.sources) = (sc.evaluate a c records).outcome :=
+  chooseChangeMode_eq_evaluateFrom_of_not_isSplit sc a c (hg.noListedSplit a.kind a.sources) records
 
 /-! ### The outcome of the choice -/
 
@@ -314,7 +314,7 @@ theorem chooseChangeMode_eq_passes_iff (sc : SearchContext) (a : Attempt) (c : C
     sc.chooseChangeMode a c l = .passes m b ↔
       ∃ pre post, l = pre ++ m :: post ∧ (∀ m' ∈ pre, sc.GoesPast a c m') ∧
         sc.PassesLimitTest a c m ∧ sc.balanceCall a c m = .ok b := by
-  rw [chooseChangeMode_eq_evaluateFrom sc a c l none]
+  rw [chooseChangeMode_eq_evaluateFrom sc a c l .empty]
   constructor
   · intro h
     obtain ⟨pre', post', hl, hpre', hlim, hb⟩ := (evaluateFrom_outcome_eq_passes_iff ..).mp h
@@ -334,7 +334,7 @@ theorem chooseChangeMode_eq_error_iff (sc : SearchContext) (a : Attempt) (c : Ca
     sc.chooseChangeMode a c l = .error e ↔
       ∃ pre m post, l = pre ++ m :: post ∧ (∀ m' ∈ pre, sc.GoesPast a c m') ∧
         sc.PassesLimitTest a c m ∧ sc.balanceCall a c m = .ends e ∧ ¬ sc.SkipsSplit a c m := by
-  rw [chooseChangeMode_eq_evaluateFrom sc a c l none]
+  rw [chooseChangeMode_eq_evaluateFrom sc a c l .empty]
   constructor
   · intro h
     obtain ⟨pre', m, post', hl, hpre', hlim, he⟩ := (evaluateFrom_outcome_eq_error_iff ..).mp h
@@ -350,7 +350,7 @@ list. -/
 theorem chooseChangeMode_eq_noChangeMode_iff (sc : SearchContext) (a : Attempt) (c : Candidate)
     (l : List ChangeMode) :
     sc.chooseChangeMode a c l = .noChangeMode ↔ ∀ m ∈ l, sc.GoesPast a c m := by
-  rw [chooseChangeMode_eq_evaluateFrom sc a c l none, evaluateFrom_outcome_eq_noChangeMode_iff]
+  rw [chooseChangeMode_eq_evaluateFrom sc a c l .empty, evaluateFrom_outcome_eq_noChangeMode_iff]
   constructor
   · intro h m hm
     by_cases hs : sc.SkipsSplit a c m

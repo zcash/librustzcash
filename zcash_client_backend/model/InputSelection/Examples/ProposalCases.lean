@@ -203,7 +203,7 @@ example :
           (some [splitFiveThousand, ironwoodOne]) =
         .passes ironwoodOne { changeValues := [zat 10_000], feePaid := zat (MAX_MONEY - 20_000) } ∧
       (maxNoteSearch.evaluateFrom payIronwood maxNoteCandidate [splitFiveThousand, ironwoodOne]
-        none).outcome = .error .feeUnavailable := by
+        .empty).outcome = .error .feeUnavailable := by
   decide
 
 /-! ## A split that breaks a limit -/
@@ -288,7 +288,7 @@ in Sapling. With one change output in Sapling, the Sapling bundle adds two logic
 fee is above `MAX_MONEY`. The list with the two change modes in the other order is not a list with
 splits for the list of the attempt, and the choice over it ends with the error of the fee rule. -/
 example :
-    (orderSearch.evaluate ironwoodAttempt maxNoteCandidate none).outcome =
+    (orderSearch.evaluate ironwoodAttempt maxNoteCandidate .empty).outcome =
         .passes ironwoodOne
           { changeValues := [zat 10_000], feePaid := zat (MAX_MONEY - 20_000) } ∧
       ¬ ListWithSplits [ironwoodOne, saplingOne] [saplingOne, ironwoodOne] ∧
@@ -344,7 +344,7 @@ payments already has a result in Ironwood. The fixture lists Orchard, a value po
 stage of closure, before Ironwood, an open value pool in which the account can receive change.
 The full request after this example has its result in the attempt with both source value pools. -/
 example :
-    (closedOrchardSearch.evaluate orchardIronwood orchardIronwoodCandidate none).outcome =
+    (closedOrchardSearch.evaluate orchardIronwood orchardIronwoodCandidate .empty).outcome =
         .passes ironwoodOne { changeValues := [zat 30_000], feePaid := zat 20_000 } ∧
       closedOrchardSearch.balanceCall orchardIronwood orchardIronwoodCandidate orchardOne =
         .fails (.closedPoolDeposit .orchard none) ∧

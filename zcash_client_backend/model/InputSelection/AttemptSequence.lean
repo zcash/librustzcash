@@ -3,21 +3,21 @@ import InputSelection.RunResults
 /-!
 # Sequences of searches
 
-This module defines a search without a result that keeps the record (`AttemptRun.start`), the end
+This module defines a search without a result that keeps the records (`AttemptRun.start`), the end
 of a search with an error when one is given (`AttemptRun.ofError?`), and a sequence of searches
-(`AttemptRun.seq`): the wallet runs each search with the record after the searches before it, and
+(`AttemptRun.seq`): the wallet runs each search with the records after the searches before it, and
 stops at the first search with a result or an error.
 
 The module holds the theorems about a sequence of searches:
 
-* its value for no search, for a first search and for two lists of
-  searches, and the sequence of sequences (`AttemptRun.seq_nil`, `AttemptRun.seq_cons`,
-  `AttemptRun.seq_append`, `AttemptRun.seq_map_seq`); it has no result exactly when every search
-  has no result when it runs (`AttemptRun.seq_outcome_eq_noResult_iff`); a result or an error is
-  that of one search, run with the record after the searches before it, which have no result
+* its value for no search, for a first search and for two lists of searches, and the sequence of
+  sequences (`AttemptRun.seq_nil`, `AttemptRun.seq_cons`, `AttemptRun.seq_append`,
+  `AttemptRun.seq_map_seq`); it has no result exactly when every search has no result when it runs
+  (`AttemptRun.seq_outcome_eq_noResult_iff`); a result or an error is that of one search, run with
+  the records after the searches before it, which have no result
   (`AttemptRun.seq_eq_of_ne_noResult`, `AttemptRun.seq_result`, `AttemptRun.seq_error`); and the
-  record after it, for searches whose outcome does not depend on the record and that keep a record
-  they are given (`AttemptRun.seq_record_eq_or`).
+  records after it, for searches whose outcome does not depend on the records and that keep each
+  record that they are given (`AttemptRun.seq_records_eq_or`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -28,14 +28,14 @@ namespace AttemptRun
 
 /-! ## A search without a result, and a sequence of searches -/
 
-/-- The value of a search without a result that keeps the record. The argument `record` is the
-record before the search. The outcome is `.noResult`, and the record is `record`. -/
-def start (record : Option DustRecord) : AttemptRun :=
-  { outcome := .noResult, record := record }
+/-- The value of a search without a result that keeps the records. The argument `records` holds the
+records before the search. The outcome is `.noResult`, and the records are `records`. -/
+def start (records : Records DustRecord) : AttemptRun :=
+  { outcome := .noResult, records := records }
 
-/-- The value `start record` followed by a further search is the further search with `record`. -/
-theorem start_andThen (record : Option DustRecord) (k : Option DustRecord → AttemptRun) :
-    (start record).andThen k = k record :=
+/-- The value `start records` followed by a further search is the further search with `records`. -/
+theorem start_andThen (records : Records DustRecord) (k : Records DustRecord → AttemptRun) :
+    (start records).andThen k = k records :=
   rfl
 
 /-- A search followed by `start` has the value of the search. -/
@@ -47,16 +47,16 @@ theorem andThen_start (r : AttemptRun) : r.andThen start = r := by
     exact ⟨h.symm, rfl⟩
   · exact andThen_of_ne h start
 
-/-- The value of a search that ends with an error when an error is given. The argument `e?` is
-the error, if any, and `record` is the record before the search. The result is `start record` for
-`none`, and `ofError e record` for `some e`. -/
-def ofError? : Option SearchError → Option DustRecord → AttemptRun
-  | none, record => start record
-  | some e, record => ofError e record
+/-- The value of a search that ends with an error when an error is given. The argument `e?` is the
+error, if any, and `records` holds the records before the search. The result is `start records` for
+`none`, and `ofError e records` for `some e`. -/
+def ofError? : Option SearchError → Records DustRecord → AttemptRun
+  | none, records => start records
+  | some e, records => ofError e records
 
-/-- The record after a search followed by `ofError? e?` is the record after the search. -/
-theorem andThen_ofError?_record (r : AttemptRun) (e? : Option SearchError) :
-    (r.andThen (ofError? e?)).record = r.record := by
+/-- The records after a search followed by `ofError? e?` are the records after the search. -/
+theorem andThen_ofError?_records (r : AttemptRun) (e? : Option SearchError) :
+    (r.andThen (ofError? e?)).records = r.records := by
   by_cases h : r.outcome = .noResult
   · rw [andThen_of_noResult h]
     cases e? with
@@ -65,16 +65,16 @@ theorem andThen_ofError?_record (r : AttemptRun) (e? : Option SearchError) :
   · rw [andThen_of_ne h]
 
 /-- A sequence of searches. The argument `steps` holds the searches, each as a function of the
-record before it, in order, and `record` is the record before the first search. The result is the
-left fold of `andThen` over `steps` from `start record`. The wallet runs each search with the record
-after the searches before it, and stops at the first search with a result or an error. -/
-def seq (steps : List (Option DustRecord → AttemptRun)) (record : Option DustRecord) :
+records before it, in order, and `records` holds the records before the first search. The result is
+the left fold of `andThen` over `steps` from `start records`. The wallet runs each search with the
+records after the searches before it, and stops at the first search with a result or an error. -/
+def seq (steps : List (Records DustRecord → AttemptRun)) (records : Records DustRecord) :
     AttemptRun :=
-  steps.foldl andThen (start record)
+  steps.foldl andThen (start records)
 
 /-- The fold of `andThen` over `steps` from a value `r` is `r` followed by the sequence of the
 searches of `steps`. -/
-theorem foldl_andThen (steps : List (Option DustRecord → AttemptRun)) :
+theorem foldl_andThen (steps : List (Records DustRecord → AttemptRun)) :
     ∀ r : AttemptRun, steps.foldl andThen r = r.andThen (seq steps) := by
   induction steps with
   | nil =>
@@ -83,51 +83,51 @@ theorem foldl_andThen (steps : List (Option DustRecord → AttemptRun)) :
     exact (andThen_start r).symm
   | cons k rest ih =>
     intro r
-    have hseq : (fun record => (k record).andThen (seq rest)) = seq (k :: rest) := by
-      funext record
+    have hseq : (fun records => (k records).andThen (seq rest)) = seq (k :: rest) := by
+      funext records
       rw [seq, List.foldl_cons, start_andThen, ih]
     rw [List.foldl_cons, ih, andThen_assoc, hseq]
 
-/-- The sequence of no search is `start record`. -/
-theorem seq_nil (record : Option DustRecord) : seq [] record = start record :=
+/-- The sequence of no search is `start records`. -/
+theorem seq_nil (records : Records DustRecord) : seq [] records = start records :=
   rfl
 
-/-- The sequence of `k :: steps` is the search `k` with the record, followed by the sequence of
+/-- The sequence of `k :: steps` is the search `k` with `records`, followed by the sequence of
 `steps`. -/
-theorem seq_cons (k : Option DustRecord → AttemptRun)
-    (steps : List (Option DustRecord → AttemptRun)) (record : Option DustRecord) :
-    seq (k :: steps) record = (k record).andThen (seq steps) := by
+theorem seq_cons (k : Records DustRecord → AttemptRun)
+    (steps : List (Records DustRecord → AttemptRun)) (records : Records DustRecord) :
+    seq (k :: steps) records = (k records).andThen (seq steps) := by
   rw [seq, List.foldl_cons, start_andThen, foldl_andThen]
 
 /-- The sequence of `l₁ ++ l₂` is the sequence of `l₁`, followed by the sequence of `l₂`. -/
-theorem seq_append (l₁ l₂ : List (Option DustRecord → AttemptRun)) (record : Option DustRecord) :
-    seq (l₁ ++ l₂) record = (seq l₁ record).andThen (seq l₂) := by
+theorem seq_append (l₁ l₂ : List (Records DustRecord → AttemptRun)) (records : Records DustRecord) :
+    seq (l₁ ++ l₂) records = (seq l₁ records).andThen (seq l₂) := by
   rw [seq, List.foldl_append, ← seq, foldl_andThen]
 
 /-- A sequence of sequences is the sequence of their searches in order. For a list `l` and a list of
 searches `f i` for each element `i` of `l`, the sequence of the sequences `seq (f i)` is the
 sequence of `l.flatMap f`. -/
-theorem seq_map_seq {ι : Type} (f : ι → List (Option DustRecord → AttemptRun)) :
-    ∀ (l : List ι) (record : Option DustRecord),
-      seq (l.map fun i => seq (f i)) record = seq (l.flatMap f) record
+theorem seq_map_seq {ι : Type} (f : ι → List (Records DustRecord → AttemptRun)) :
+    ∀ (l : List ι) (records : Records DustRecord),
+      seq (l.map fun i => seq (f i)) records = seq (l.flatMap f) records
   | [], _ => rfl
-  | i :: rest, record => by
+  | i :: rest, records => by
     have hrest : seq (rest.map fun i => seq (f i)) = seq (rest.flatMap f) :=
       funext (seq_map_seq f rest)
     rw [List.map_cons, seq_cons, List.flatMap_cons, seq_append, hrest]
 
 /-- The sequence has no result exactly when every search has no result when it runs: for every
-search `k` of `steps`, with the searches `pre` before it, `k` with the record after the sequence of
+search `k` of `steps`, with the searches `pre` before it, `k` with the records after the sequence of
 `pre` has the outcome `.noResult`. -/
 theorem seq_outcome_eq_noResult_iff :
-    ∀ (steps : List (Option DustRecord → AttemptRun)) (record : Option DustRecord),
-      (seq steps record).outcome = .noResult ↔
-        ∀ pre k post, steps = pre ++ k :: post → (k (seq pre record).record).outcome = .noResult
+    ∀ (steps : List (Records DustRecord → AttemptRun)) (records : Records DustRecord),
+      (seq steps records).outcome = .noResult ↔
+        ∀ pre k post, steps = pre ++ k :: post → (k (seq pre records).records).outcome = .noResult
   | [], _ => ⟨fun _ pre k post h => absurd h.symm
       (List.append_ne_nil_of_right_ne_nil pre (List.cons_ne_nil k post)), fun _ => rfl⟩
-  | k :: rest, record => by
+  | k :: rest, records => by
     rw [seq_cons]
-    by_cases hk : (k record).outcome = .noResult
+    by_cases hk : (k records).outcome = .noResult
     · rw [andThen_of_noResult hk, seq_outcome_eq_noResult_iff rest]
       constructor
       · intro h pre k' post hsplit
@@ -147,23 +147,23 @@ theorem seq_outcome_eq_noResult_iff :
     · rw [andThen_of_ne hk]
       exact ⟨fun h => absurd h hk, fun h => absurd (h [] k rest rfl) hk⟩
 
-/-- A sequence with a result or an error has the value of one of its searches. If the outcome of
-the sequence is not `.noResult`, then `steps` is `pre ++ k :: post`, the sequence of `pre` has no
-result, and the sequence has the value of `k` with the record after the sequence of `pre`, whose
+/-- A sequence with a result or an error has the value of one of its searches. If the outcome of the
+sequence is not `.noResult`, then `steps` is `pre ++ k :: post`, the sequence of `pre` has no
+result, and the sequence has the value of `k` with the records after the sequence of `pre`, whose
 outcome is not `.noResult`. -/
 theorem seq_eq_of_ne_noResult :
-    ∀ (steps : List (Option DustRecord → AttemptRun)) (record : Option DustRecord),
-      (seq steps record).outcome ≠ .noResult →
-        ∃ pre k post, steps = pre ++ k :: post ∧ (seq pre record).outcome = .noResult ∧
-          (k (seq pre record).record).outcome ≠ .noResult ∧
-          seq steps record = k (seq pre record).record
+    ∀ (steps : List (Records DustRecord → AttemptRun)) (records : Records DustRecord),
+      (seq steps records).outcome ≠ .noResult →
+        ∃ pre k post, steps = pre ++ k :: post ∧ (seq pre records).outcome = .noResult ∧
+          (k (seq pre records).records).outcome ≠ .noResult ∧
+          seq steps records = k (seq pre records).records
   | [], _, h => absurd rfl h
-  | k :: rest, record, h => by
+  | k :: rest, records, h => by
     rw [seq_cons] at h ⊢
-    by_cases hk : (k record).outcome = .noResult
+    by_cases hk : (k records).outcome = .noResult
     · rw [andThen_of_noResult hk] at h ⊢
       obtain ⟨pre, k', post, hsplit, hpre, hk', heq⟩ := seq_eq_of_ne_noResult rest _ h
-      have hseq : seq (k :: pre) record = seq pre (k record).record := by
+      have hseq : seq (k :: pre) records = seq pre (k records).records := by
         rw [seq_cons, andThen_of_noResult hk]
       refine ⟨k :: pre, k', post, by rw [hsplit]; rfl, ?_, ?_, ?_⟩
       · rw [hseq]
@@ -177,55 +177,57 @@ theorem seq_eq_of_ne_noResult :
 
 /-- A result of the sequence is a result of one of its searches. If the sequence returns
 `.result notes m b`, then `steps` is `pre ++ k :: post`, the sequence of `pre` has no result, and
-`k` with the record after the sequence of `pre` returns `.result notes m b`. -/
-theorem seq_result {steps : List (Option DustRecord → AttemptRun)} {record : Option DustRecord}
+`k` with the records after the sequence of `pre` returns `.result notes m b`. -/
+theorem seq_result {steps : List (Records DustRecord → AttemptRun)} {records : Records DustRecord}
     {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
-    (h : (seq steps record).outcome = .result notes m b) :
-    ∃ pre k post, steps = pre ++ k :: post ∧ (seq pre record).outcome = .noResult ∧
-      (k (seq pre record).record).outcome = .result notes m b := by
+    (h : (seq steps records).outcome = .result notes m b) :
+    ∃ pre k post, steps = pre ++ k :: post ∧ (seq pre records).outcome = .noResult ∧
+      (k (seq pre records).records).outcome = .result notes m b := by
   obtain ⟨pre, k, post, hsplit, hpre, _, heq⟩ :=
-    seq_eq_of_ne_noResult steps record (fun h' => AttemptOutcome.noConfusion (h.symm.trans h'))
+    seq_eq_of_ne_noResult steps records (fun h' => AttemptOutcome.noConfusion (h.symm.trans h'))
   rw [heq] at h
   exact ⟨pre, k, post, hsplit, hpre, h⟩
 
-/-- An error of the sequence is an error of one of its searches. If the sequence returns
-`.error e`, then `steps` is `pre ++ k :: post`, the sequence of `pre` has no result, and `k` with
-the record after the sequence of `pre` returns `.error e`, with the record of the sequence. -/
-theorem seq_error {steps : List (Option DustRecord → AttemptRun)} {record : Option DustRecord}
-    {e : SearchError} (h : (seq steps record).outcome = .error e) :
-    ∃ pre k post, steps = pre ++ k :: post ∧ (seq pre record).outcome = .noResult ∧
-      (k (seq pre record).record).outcome = .error e ∧
-      (seq steps record).record = (k (seq pre record).record).record := by
+/-- An error of the sequence is an error of one of its searches. If the sequence returns `.error e`,
+then `steps` is `pre ++ k :: post`, the sequence of `pre` has no result, and `k` with the records
+after the sequence of `pre` returns `.error e`, with the records of the sequence. -/
+theorem seq_error {steps : List (Records DustRecord → AttemptRun)} {records : Records DustRecord}
+    {e : SearchError} (h : (seq steps records).outcome = .error e) :
+    ∃ pre k post, steps = pre ++ k :: post ∧ (seq pre records).outcome = .noResult ∧
+      (k (seq pre records).records).outcome = .error e ∧
+      (seq steps records).records = (k (seq pre records).records).records := by
   obtain ⟨pre, k, post, hsplit, hpre, _, heq⟩ :=
-    seq_eq_of_ne_noResult steps record (fun h' => AttemptOutcome.noConfusion (h.symm.trans h'))
+    seq_eq_of_ne_noResult steps records (fun h' => AttemptOutcome.noConfusion (h.symm.trans h'))
   rw [heq] at h ⊢
   exact ⟨pre, k, post, hsplit, hpre, h, rfl⟩
 
-/-- The record after the sequence. Let every search of `steps` have an outcome that does not depend
-on the record it is given, and keep the record it is given when it holds one: the record after `k`
-with `r` is `r.or` the record after `k` with no record. Then the record after the sequence with
-`record` is `record.or` the record after the sequence with no record. -/
-theorem seq_record_eq_or :
-    ∀ (steps : List (Option DustRecord → AttemptRun)),
-      (∀ k ∈ steps, ∀ r r' : Option DustRecord, (k r).outcome = (k r').outcome) →
-      (∀ k ∈ steps, ∀ r : Option DustRecord, (k r).record = r.or (k none).record) →
-      ∀ record : Option DustRecord, (seq steps record).record = record.or (seq steps none).record
-  | [], _, _, record => by rw [seq_nil, seq_nil, start, start, Option.or_none]
-  | k :: rest, hout, hrec, record => by
-    have hout' : ∀ k' ∈ rest, ∀ r r' : Option DustRecord, (k' r).outcome = (k' r').outcome :=
+/-- The records after the sequence. Let every search of `steps` have an outcome that does not depend
+on the records before the search, and keep each record before the search: the records after `k` with
+`r` are those of `r`, completed with the records after `k` with no record (`Records.or`). Then the
+records after the sequence with `records` are those of `records`, completed with the records after
+the sequence with no record. -/
+theorem seq_records_eq_or :
+    ∀ (steps : List (Records DustRecord → AttemptRun)),
+      (∀ k ∈ steps, ∀ r r' : Records DustRecord, (k r).outcome = (k r').outcome) →
+      (∀ k ∈ steps, ∀ r : Records DustRecord, (k r).records = r.or (k .empty).records) →
+      ∀ records : Records DustRecord,
+        (seq steps records).records = records.or (seq steps .empty).records
+  | [], _, _, records => by rw [seq_nil, seq_nil, start, start, Records.or_empty]
+  | k :: rest, hout, hrec, records => by
+    have hout' : ∀ k' ∈ rest, ∀ r r' : Records DustRecord, (k' r).outcome = (k' r').outcome :=
       fun k' hk' => hout k' (List.mem_cons_of_mem k hk')
-    have hrec' : ∀ k' ∈ rest, ∀ r : Option DustRecord, (k' r).record = r.or (k' none).record :=
+    have hrec' : ∀ k' ∈ rest, ∀ r : Records DustRecord, (k' r).records = r.or (k' .empty).records :=
       fun k' hk' => hrec k' (List.mem_cons_of_mem k hk')
-    have hk := hrec k List.mem_cons_self record
+    have hk := hrec k List.mem_cons_self records
     rw [seq_cons, seq_cons]
-    by_cases hnone : (k none).outcome = .noResult
-    · have hrecord : (k record).outcome = .noResult :=
-        (hout k List.mem_cons_self record none).trans hnone
+    by_cases hnone : (k .empty).outcome = .noResult
+    · have hrecord : (k records).outcome = .noResult :=
+        (hout k List.mem_cons_self records .empty).trans hnone
       rw [andThen_of_noResult hrecord, andThen_of_noResult hnone,
-        seq_record_eq_or rest hout' hrec' (k record).record,
-        seq_record_eq_or rest hout' hrec' (k none).record, hk, Option.or_assoc]
-    · have hrecord : (k record).outcome ≠ .noResult := fun h =>
-        hnone ((hout k List.mem_cons_self none record).trans h)
+        seq_records_eq_or rest hout' hrec' (k records).records,
+        seq_records_eq_or rest hout' hrec' (k .empty).records, hk, Records.or_assoc]
+    · have hrecord : (k records).outcome ≠ .noResult := fun h =>
+        hnone ((hout k List.mem_cons_self .empty records).trans h)
       rw [andThen_of_ne hrecord, andThen_of_ne hnone]
       exact hk
 

@@ -8,16 +8,17 @@ This module defines the search over the attempts of a request (`SearchContext.se
 in order, and runs the search within each attempt (`SearchContext.attemptSearch`). The wallet stops
 at the first attempt whose search returns a result or ends with an error. The outcome of the search
 over the attempts (`SearchOutcome`) is a result with its attempt, no result, or an error that ends
-the search. The record of the search over the attempts (`AttemptRecord`) is
-the first record in the order of the search, together with the attempt whose search set it. The
-value of the search over the attempts (`SearchRun`) holds the outcome and the record. The attempts
-that the wallet searches are `SearchContext.searchedFrom`.
+the search. A record of the search over the attempts (`AttemptRecord`) is a record of a candidate
+whose change would be dust, together with the attempt whose search set it. For each kind of record,
+the wallet keeps the first record in the order of the search. The value of the search over the
+attempts (`SearchRun`) holds the outcome and the records. The attempts that the wallet searches are
+`SearchContext.searchedFrom`.
 
-The outcome of the search within an attempt does not depend on the record that it is given
+The outcome of the search within an attempt does not depend on the records before the search
 (`SearchContext.attemptSearch_outcome_eq`). So the wallet searches each attempt with no record given
-and keeps the first record with its attempt. The value is the value of the searches within the
-attempts with the record carried through (`SearchContext.seq_map_attemptSearch` of the module
-`SearchRecord`).
+and keeps the first record of each kind with its attempt. The value is the value of the searches
+within the attempts with the records carried through (`SearchContext.seq_map_attemptSearch` of the
+module `SearchRecord`).
 
 The module holds these theorems:
 
@@ -38,15 +39,15 @@ The module holds these theorems:
   `SearchContext.search_noResult`); every attempt that the wallet searches is an attempt of the list
   (`SearchContext.mem_of_mem_searchedFrom`).
 
-The record of the search over the attempts, and its relation to the sequence of the searches within
-the attempts with the record carried through, are in the module `SearchRecord`.
+The records of the search over the attempts, and their relation to the sequence of the searches
+within the attempts with the records carried through, are in the module `SearchRecord`.
 
 No definition or theorem of this module names a particular value pool.
 -/
 
 namespace InputSelection
 
-/-! ## The outcome, the record and the value of the search over the attempts -/
+/-! ## The outcome, the records and the value of the search over the attempts -/
 
 /-- The outcome of the search over the attempts of a request. -/
 inductive SearchOutcome where
@@ -131,65 +132,66 @@ theorem ofAttempt_eq_noResult_iff (a : Attempt) (o : AttemptOutcome) :
 
 end SearchOutcome
 
-/-- The record of the search over the attempts: the record of a candidate whose change would be
-dust (`record`), together with the attempt whose search set it (`attempt`). -/
+/-- A record of the search over the attempts: the record of a candidate whose change would be dust
+(`record`), together with the attempt whose search set it (`attempt`). -/
 structure AttemptRecord where
   /-- The attempt whose search set the record. -/
   attempt : Attempt
   /-- The record of a candidate whose change would be dust. -/
   record : DustRecord
 
-/-- The value of the search over the attempts: its outcome and its record. -/
+/-- The value of the search over the attempts: its outcome and its records. -/
 structure SearchRun where
   /-- The outcome of the search over the attempts. -/
   outcome : SearchOutcome
-  /-- The first record in the order of the search, with the attempt whose search set it. -/
-  record : Option AttemptRecord
+  /-- For each kind, the first record in the order of the search, with the attempt whose search set
+  it. -/
+  records : Records AttemptRecord
 
-/-- The value `s` of a search over later attempts after an earlier record. The argument `earlier`
-is the record of the earlier attempts, and `s` is the value of the search over the later attempts.
-The outcome is the outcome of `s`. The record is `earlier` when `earlier` holds a record, and the
-record of `s` otherwise. -/
-def SearchRun.afterRecord (earlier : Option AttemptRecord) (s : SearchRun) : SearchRun :=
-  { outcome := s.outcome, record := earlier.or s.record }
+/-- The value `s` of a search over later attempts after earlier records. The argument `earlier`
+holds the records of the earlier attempts, and `s` is the value of the search over the later
+attempts. The outcome is the outcome of `s`. The records are those of `earlier`, completed with
+those of `s`. -/
+def SearchRun.afterRecords (earlier : Records AttemptRecord) (s : SearchRun) : SearchRun :=
+  { outcome := s.outcome, records := earlier.or s.records }
 
 namespace SearchContext
 
 /-! ## The search over the attempts -/
 
-/-- The outcome of the search within an attempt with no record given. The argument `sc` is the
-fixed context, `lists` is the note lists, and `a` is the attempt. The result is the outcome of
-`sc.attemptSearch lists a none`. The outcome does not depend on the record
+/-- The outcome of the search within an attempt with no record given. The argument `sc` is the fixed
+context, `lists` is the note lists, and `a` is the attempt. The result is the outcome of
+`sc.attemptSearch lists a .empty`. The outcome does not depend on the records before the search
 (`SearchContext.attemptSearch_outcome_eq`). -/
 abbrev attemptOutcome (sc : SearchContext) (lists : SearchLists) (a : Attempt) : AttemptOutcome :=
-  (sc.attemptSearch lists a none).outcome
+  (sc.attemptSearch lists a .empty).outcome
 
-/-- The record that the search within an attempt with no record given sets, with that attempt. The
-argument `sc` is the fixed context, `lists` is the note lists, and `a` is the attempt. The result is
-the record of `sc.attemptSearch lists a none`, with the attempt `a`. -/
-def attemptRecord (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
-    Option AttemptRecord :=
-  (sc.attemptSearch lists a none).record.map (AttemptRecord.mk a)
+/-- The records that the search within an attempt with no record given sets, each with that attempt.
+The argument `sc` is the fixed context, `lists` is the note lists, and `a` is the attempt. The
+result holds the records of `sc.attemptSearch lists a .empty`, each with the attempt `a`. -/
+def attemptRecords (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
+    Records AttemptRecord :=
+  (sc.attemptSearch lists a .empty).records.map (AttemptRecord.mk a)
 
 /-- The search over a list of attempts. The argument `sc` is the fixed context, `lists` is the note
 lists, and the list holds the attempts in the order of the search. For the empty list, the outcome
-is `.noResult` and the record is `none`. For a list `a :: rest`, the wallet runs the search within
-`a` with no record given:
+is `.noResult` and there is no record. For a list `a :: rest`, the wallet runs the search within `a`
+with no record given:
 
 * if it returns the result `.result notes m b`, the outcome is `.result a notes m b`;
 * if it ends with the error `e`, the outcome is `.error e`;
-* in both cases the record is the record of the search within `a`, with `a`;
-* if it returns no result, the result is the search over `rest`, after the record of the search
-  within `a` with `a` (`SearchRun.afterRecord`). -/
+* in both cases the records are those of the search within `a`, each with `a`;
+* if it returns no result, the result is the search over `rest`, after the records of the search
+  within `a`, each with `a` (`SearchRun.afterRecords`). -/
 def searchFrom (sc : SearchContext) (lists : SearchLists) : List Attempt → SearchRun
-  | [] => { outcome := .noResult, record := none }
+  | [] => { outcome := .noResult, records := .empty }
   | a :: rest =>
-    let r := sc.attemptSearch lists a none
+    let r := sc.attemptSearch lists a .empty
     match r.outcome with
     | .result notes m b =>
-      { outcome := .result a notes m b, record := r.record.map (AttemptRecord.mk a) }
-    | .error e => { outcome := .error e, record := r.record.map (AttemptRecord.mk a) }
-    | .noResult => (searchFrom sc lists rest).afterRecord (r.record.map (AttemptRecord.mk a))
+      { outcome := .result a notes m b, records := r.records.map (AttemptRecord.mk a) }
+    | .error e => { outcome := .error e, records := r.records.map (AttemptRecord.mk a) }
+    | .noResult => (searchFrom sc lists rest).afterRecords (r.records.map (AttemptRecord.mk a))
 
 /-- The attempts that the wallet searches in the search over a list of attempts. The arguments are
 those of `SearchContext.searchFrom`. For the empty list, the result is empty. For a list
@@ -228,31 +230,31 @@ variable {sc : SearchContext} {lists : SearchLists}
 
 /-! ### The value for each first attempt -/
 
-/-- For the empty list, the outcome is `.noResult`, and the record is `none`. -/
+/-- For the empty list, the outcome is `.noResult`, and there is no record. -/
 theorem searchFrom_nil (sc : SearchContext) (lists : SearchLists) :
-    sc.searchFrom lists [] = { outcome := .noResult, record := none } :=
+    sc.searchFrom lists [] = { outcome := .noResult, records := .empty } :=
   rfl
 
 /-- A first attempt whose search returns no result: the value is the search over the rest of the
-list, after the record of the first attempt. -/
+list, after the records of the first attempt. -/
 theorem searchFrom_cons_of_noResult {a : Attempt} (h : sc.attemptOutcome lists a = .noResult)
     (rest : List Attempt) :
     sc.searchFrom lists (a :: rest) =
-      (sc.searchFrom lists rest).afterRecord (sc.attemptRecord lists a) := by
+      (sc.searchFrom lists rest).afterRecords (sc.attemptRecords lists a) := by
   unfold attemptOutcome at h
   rw [searchFrom, h]
   rfl
 
 /-- A first attempt whose search returns a result or ends with an error: the outcome is that of the
-search within the attempt, with the attempt, and the record is the record of the first attempt. -/
+search within the attempt, with the attempt, and the records are those of the first attempt. -/
 theorem searchFrom_cons_of_ne {a : Attempt} (h : sc.attemptOutcome lists a ≠ .noResult)
     (rest : List Attempt) :
     sc.searchFrom lists (a :: rest) =
       { outcome := .ofAttempt a (sc.attemptOutcome lists a)
-        record := sc.attemptRecord lists a } := by
+        records := sc.attemptRecords lists a } := by
   unfold attemptOutcome at h ⊢
   rw [searchFrom]
-  cases ho : (sc.attemptSearch lists a none).outcome with
+  cases ho : (sc.attemptSearch lists a .empty).outcome with
   | result notes m b => rfl
   | error e => rfl
   | noResult => exact absurd ho h

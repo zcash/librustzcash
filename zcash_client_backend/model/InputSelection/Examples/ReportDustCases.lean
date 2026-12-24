@@ -120,7 +120,7 @@ example :
     twoModeDustSearch.runRequestReport twoModeLists =
         .ok (.failure (some (.changeWouldBeDust (zat 2_000) (some (zat 5_000))))) ∧
       (twoModeDustSearch.runRequest twoModeLists).map
-          (fun r : SearchRun => r.record.map fun rec => rec.record.changeMode) =
+          (fun r : SearchRun => r.records.withChange.map fun rec => rec.record.changeMode) =
         .ok (some saplingOne) ∧
       twoModeDustSearch.balanceCall generalSaplingIronwood twoModeCandidate saplingOne =
         .fails (.changeBelowThreshold (zat 2_000)) ∧

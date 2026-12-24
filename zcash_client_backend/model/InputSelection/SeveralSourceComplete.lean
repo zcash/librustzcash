@@ -47,8 +47,8 @@ then:
 * when every source value pool has at most as many eligible notes as its cap, by the counts from the
   lists, the all-notes candidate from the note lists of the attempt is a candidate of the search,
   and no change mode passes for it. -/
-theorem severalSourceSearch_noResult {record : Option DustRecord}
-    (h : (sc.severalSourceSearch lists a x record).outcome = .noResult) :
+theorem severalSourceSearch_noResult {records : Records DustRecord}
+    (h : (sc.severalSourceSearch lists a x records).outcome = .noResult) :
     sc.runEvaluated a (sc.severalSourceCandidates lists a x) =
         sc.severalSourceCandidates lists a x ∧
       (∀ n ∈ sc.earlierChoices lists a, sc.ChoiceLeftOut a n x ∨
@@ -127,8 +127,8 @@ attempt as its cap. If the search within `a` with the last value pool `x` return
 the wallet evaluates a candidate whose candidate is the all-notes candidate of `a`, and no change
 mode passes for it. -/
 theorem severalSourceSearch_noResult_allNotes (hagree : lists.AgreesWith v sc.params)
-    (ha : a ∈ sc.attempts lists) {record : Option DustRecord}
-    (h : (sc.severalSourceSearch lists a x record).outcome = .noResult)
+    (ha : a ∈ sc.attempts lists) {records : Records DustRecord}
+    (h : (sc.severalSourceSearch lists a x records).outcome = .noResult)
     (hfit : ∀ y, a.sources y = true →
       ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length ≤ sc.cap y) :
     ∃ notes ∈ sc.runEvaluated a (sc.severalSourceCandidates lists a x),
@@ -200,7 +200,7 @@ theorem severalSourceSearch_witness_of_sufficient
   obtain ⟨hc1, _, _⟩ := LeastCount.leastErr_sound hcErr
   have hsrcc := valueMember_sources_of_mem_attempts hagree ha hx hearlier hc1
   refine ⟨_, c, hchoice, hkept, (mem_lowerBoundModes_iff ..).mpr ⟨hm, hlb⟩, hcErr, fun hnc => ?_⟩
-  rcases evaluate_passes_or_error_of_sufficient hsrcc hns none hwithinc hsuffc with
+  rcases evaluate_passes_or_error_of_sufficient hsrcc hns .empty hwithinc hsuffc with
     ⟨m', b, hpassC⟩ | ⟨e, herr⟩
   · exact EvaluationOutcome.noConfusion (hnc.symm.trans hpassC)
   · exact EvaluationOutcome.noConfusion (hnc.symm.trans herr)
@@ -213,7 +213,8 @@ selection `s` of the eligible notes of `a` has a note in each source value pool 
 sufficient in the change mode `m`, which is not a split, in the rule context of `a`, and its layout
 in `m` is within the limits; and `m` is a lower-bound mode for `a`.
 
-Conclusion: for every record, the search within `a` returns a result or an error. -/
+Conclusion: whatever the records before the search, the search within `a` returns a result or an
+error. -/
 theorem severalSourceSearch_result_or_error
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate) (hlast : a.lastPool? = some x)
@@ -222,13 +223,13 @@ theorem severalSourceSearch_result_or_error
     (hlb : sc.LowerBoundModeFor a m) (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
-    (record : Option DustRecord) :
-    (∃ notes m' b, (sc.severalSourceSearch lists a x record).outcome = .result notes m' b) ∨
-      ∃ e, (sc.severalSourceSearch lists a x record).outcome = .error e := by
+    (records : Records DustRecord) :
+    (∃ notes m' b, (sc.severalSourceSearch lists a x records).outcome = .result notes m' b) ∨
+      ∃ e, (sc.severalSourceSearch lists a x records).outcome = .error e := by
   obtain ⟨n, c, hchoice, hkept, hmlb, hcErr, hne⟩ :=
     severalSourceSearch_witness_of_sufficient hagree hpass ha hvalid hlast hnote hns hlb hsuff
       hwithin
-  cases hout : (sc.severalSourceSearch lists a x record).outcome with
+  cases hout : (sc.severalSourceSearch lists a x records).outcome with
   | result notes m' b => exact Or.inl ⟨notes, m', b, rfl⟩
   | error e => exact Or.inr ⟨e, rfl⟩
   | noResult =>
@@ -248,7 +249,8 @@ sufficient in the change mode `m`, which is not a split, in the rule context of 
 in `m` is within the limits; and, when `a` has at least two source value pools, `m` is a lower-bound
 mode for `a`.
 
-Conclusion: for every record, the search within `a` returns a result or an error. -/
+Conclusion: whatever the records before the search, the search within `a` returns a result or an
+error. -/
 theorem attemptSearch_result_or_error (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
@@ -258,10 +260,10 @@ theorem attemptSearch_result_or_error (hg : sc.Guarantees)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
-    (record : Option DustRecord) :
-    (∃ notes m' b, (sc.attemptSearch lists a record).outcome = .result notes m' b) ∨
-      ∃ e, (sc.attemptSearch lists a record).outcome = .error e := by
-  rcases sc.attemptSearch_cases lists a record with ⟨hnil, _⟩ | ⟨y, hsrc, hs, _⟩ |
+    (records : Records DustRecord) :
+    (∃ notes m' b, (sc.attemptSearch lists a records).outcome = .result notes m' b) ∨
+      ∃ e, (sc.attemptSearch lists a records).outcome = .error e := by
+  rcases sc.attemptSearch_cases lists a records with ⟨hnil, _⟩ | ⟨y, hsrc, hs, _⟩ |
     ⟨y, hlast, hne, hs, _⟩
   · obtain ⟨y, hy⟩ := sc.exists_source_of_mem_attempts ha
     have hmem := (PoolSet.mem_members_iff a.sources y).mpr hy
@@ -272,10 +274,10 @@ theorem attemptSearch_result_or_error (hg : sc.Guarantees)
       rw [hsrc]
       exact PoolSet.single_self y
     exact oneSourceSearch_result_or_error hg hagree hpass ha hvalid hsrc (hnote y hy) hns hsuff
-      hwithin record
+      hwithin records
   · rw [hs]
     exact severalSourceSearch_result_or_error hagree hpass ha hvalid hlast hnote hns
-      (hlb (Attempt.two_le_card_of_earlierPools_ne_nil hlast hne)) hsuff hwithin record
+      (hlb (Attempt.two_le_card_of_earlierPools_ne_nil hlast hne)) hsuff hwithin records
 
 end SearchContext
 

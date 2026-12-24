@@ -256,7 +256,7 @@ theorem selection_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.param
     ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
       s.notes = notes ∧ (Candidate.ofNotes notes).sources = a.sources := by
   rw [attemptCandidates] at hmem
-  rcases sc.attemptSearch_cases lists a none with ⟨_, _, hsteps⟩ | ⟨x, hsrc, _, hsteps⟩ |
+  rcases sc.attemptSearch_cases lists a .empty with ⟨_, _, hsteps⟩ | ⟨x, hsrc, _, hsteps⟩ |
     ⟨x, hlast, _, _, hsteps⟩
   · rw [hsteps] at hmem
     exact absurd hmem List.not_mem_nil

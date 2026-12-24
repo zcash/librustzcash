@@ -1,4 +1,5 @@
 import InputSelection.ChangeOutputs
+import InputSelection.Records
 
 /-!
 # Change modes
@@ -6,8 +7,9 @@ import InputSelection.ChangeOutputs
 This module defines change modes (`ChangeMode`), with the change destination
 (`ChangeMode.destination`) and two predicates: a split change mode (`ChangeMode.IsSplit`) and a
 change mode with one shielded change output (`ChangeMode.IsOneShieldedOutput`). The change mode
-without a split is `ChangeMode.withoutSplit`. Rule V1 for a change mode is in the module
-`ModeRuleV1`.
+without a split is `ChangeMode.withoutSplit`. The kind of the record that the wallet sets for a
+change mode is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in
+the module `ModeRuleV1`.
 -/
 
 namespace InputSelection
@@ -115,6 +117,18 @@ theorem outputCountIn_withoutSplit_le (m : ChangeMode) (po : Payouts) (x : Pool)
     refine ChangeOutputs.outputCountIn_toShieldedChange_le po ?_ y x
     rw [ChangeOutputs.count_one]
     exact ChangeOutputs.count_pos outputs
+
+/-- The kind of the record that the wallet sets for a change mode in which the change of a candidate
+would be dust. The argument `m` is the change mode. Shielded change has a change output, so the
+result is `RecordKind.withChange`. -/
+def recordKind (m : ChangeMode) : RecordKind :=
+  match m with
+  | shielded _ _ => .withChange
+
+/-- Every change mode has the kind `RecordKind.withChange`. -/
+theorem recordKind_eq (m : ChangeMode) : m.recordKind = .withChange :=
+  match m with
+  | shielded _ _ => rfl
 
 end ChangeMode
 

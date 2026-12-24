@@ -182,7 +182,8 @@ note passes rule V0 and rule V2: in this case a selection with fewer notes passe
 claim of the other two cases does not hold. -/
 example :
     (closedChangeSearch.runRequest saplingIronwoodLists).map
-        (fun r : SearchRun => (r.outcome == .noResult, r.record.isSome)) = .ok (true, false) ∧
+        (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
+        .ok (true, false) ∧
       closedChangeSearch.runRequestReport saplingIronwoodLists =
         .ok (.failure (some (.closedValuePool .ironwood))) ∧
       RuleV0 (closedChangeSearch.ruleContext .general) fewerNotes ironwoodOne ∧

@@ -210,18 +210,19 @@ theorem exists_entries_of_runRequestReport_eq_failure {reason : FailureReason}
     (hne : ∀ s t, reason ≠ .changeWouldBeDust s t)
     (h : sc.runRequestReport lists = .ok (.failure (some reason))) :
     ∃ run entries, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
-      run.record = none ∧ lists.passesRange sc.params = true ∧
+      run.records = .empty ∧ lists.passesRange sc.params = true ∧
       sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason entries = some reason := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
-  cases hrec : run.record with
+  cases hrec : run.records.withChange with
   | some rec =>
-    rw [hrec, failureReport_some] at hrep
+    rw [failureReport_of_withChange_eq_some hrec] at hrep
     exact absurd (Option.some.inj (Except.ok.inj hrep)).symm (hne _ _)
   | none =>
-    rw [hrec, failureReport_none_eq_ok_iff] at hrep
+    rw [failureReport_eq_ok_iff_of_withChange_eq_none hrec] at hrep
     obtain ⟨entries, hcalls, hchoice⟩ := hrep
-    obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
-    exact ⟨run, entries, hrun, hno, hrec, hpass, hcalls, hchoice⟩
+    obtain ⟨_, hpass, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+    subst hsearch
+    exact ⟨_, entries, hrun, hno, search_records_eq_empty hrec, hpass, hcalls, hchoice⟩
 
 end SearchContext
 

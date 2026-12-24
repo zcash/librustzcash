@@ -75,7 +75,7 @@ example :
 Sapling: the fee is 20,000 and the change is 40,000. The wallet calls the balance function for
 that change mode alone. -/
 example :
-    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 100_000) none).outcome =
+    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 100_000) .empty).outcome =
         .passes saplingOne { changeValues := [zat 40_000], feePaid := zat 20_000 } ∧
       evalSearch.calls ironwoodAttempt (ironwoodCandidate 1 100_000) = [saplingOne] := by
   decide
@@ -85,7 +85,7 @@ the change in Sapling breaks the limit on the Sapling bundle, and the wallet mak
 The change in Ironwood passes with the fee 10,000 and the change 50,000. -/
 example :
     ({ evalSearch with limits := saplingLimitOne }.evaluate ironwoodAttempt
-        (ironwoodCandidate 1 100_000) none).outcome =
+        (ironwoodCandidate 1 100_000) .empty).outcome =
         .passes ironwoodOne { changeValues := [zat 50_000], feePaid := zat 10_000 } ∧
       { evalSearch with limits := saplingLimitOne }.calls ironwoodAttempt
         (ironwoodCandidate 1 100_000) = [ironwoodOne] := by
@@ -97,11 +97,11 @@ Sapling. With the change in Ironwood, the surplus is 5,000, the policy dust thre
 example :
     evalSearch.balanceCall ironwoodAttempt (ironwoodCandidate 1 55_000) saplingOne =
         .fails (.valueTooLow (some (zat 60_000))) ∧
-      (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 55_000) none).outcome =
+      (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 55_000) .empty).outcome =
         .passes ironwoodOne { changeValues := [zat 5_000], feePaid := zat 10_000 } ∧
       evalSearch.calls ironwoodAttempt (ironwoodCandidate 1 55_000) = [saplingOne, ironwoodOne] ∧
-      ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 55_000) none).record.map
-        DustRecord.changeMode) = none := by
+      ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 55_000)
+        .empty).records.withChange.map DustRecord.changeMode) = none := by
   decide
 
 /-- The first change mode that passes, with a candidate that is admissible and not sufficient in
@@ -111,7 +111,7 @@ sufficient in that change mode, and is sufficient with the change in Ironwood, w
 10,000. The evaluation passes with the change in Sapling, and the step of a binary search for the
 change in Sapling returns `.ok false`. -/
 example :
-    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 60_000) none).outcome =
+    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 60_000) .empty).outcome =
         .passes saplingOne { changeValues := [zat 0], feePaid := zat 20_000 } ∧
       ¬ Sufficient (evalSearch.attemptContext ironwoodAttempt) (ironwoodCandidate 1 60_000)
         saplingOne ∧
@@ -125,10 +125,11 @@ example :
 in Sapling. With the change in Ironwood, the surplus 1,000 is below the policy dust threshold. The
 record holds the change in Ironwood and the surplus 1,000. -/
 example :
-    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 51_000) none).outcome =
+    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 51_000) .empty).outcome =
         .noChangeMode ∧
-      ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 51_000) none).record.map
-        fun d => (d.changeMode, d.surplus)) = some (ironwoodOne, zat 1_000) := by
+      ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 51_000)
+        .empty).records.withChange.map fun d => (d.changeMode, d.surplus)) =
+        some (ironwoodOne, zat 1_000) := by
   decide
 
 /-- A record is set, and a later change mode passes. One Ironwood note of 62,000 has the surplus
@@ -136,19 +137,35 @@ example :
 change in Ironwood. The evaluation passes with the change in Ironwood, and the record holds the
 change in Sapling and the surplus 2,000. -/
 example :
-    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 62_000) none).outcome =
+    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 62_000) .empty).outcome =
         .passes ironwoodOne { changeValues := [zat 12_000], feePaid := zat 10_000 } ∧
-      ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 62_000) none).record.map
-        fun d => (d.changeMode, d.surplus)) = some (saplingOne, zat 2_000) := by
+      ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 62_000)
+        .empty).records.withChange.map fun d => (d.changeMode, d.surplus)) =
+        some (saplingOne, zat 2_000) := by
   decide
 
 /-- A record that the evaluation is given is kept. With a record of the change in Orchard and the
 surplus 7, the evaluation of one Ironwood note of 51,000 returns that record. -/
 example :
     ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 51_000)
-        (some { candidate := ironwoodCandidate 1 7, changeMode := orchardOne,
-                surplus := zat 7 })).record.map fun d => (d.changeMode, d.surplus)) =
+        (.single .withChange (some
+          { candidate := ironwoodCandidate 1 7, changeMode := orchardOne
+            surplus := zat 7 }))).records.withChange.map fun d => (d.changeMode, d.surplus)) =
       some (orchardOne, zat 7) := by
+  decide
+
+/-- A record of one kind does not take the place of a record of the other kind. With a record of the
+kind `RecordKind.withoutChange` alone, with the surplus 7, the evaluation of one Ironwood note of
+51,000 returns that record, and also the record of the change in Ironwood with the surplus 1,000 as
+its record of the kind `RecordKind.withChange`. -/
+example :
+    let records := (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 51_000)
+      (.single .withoutChange (some
+        { candidate := ironwoodCandidate 1 7, changeMode := orchardOne
+          surplus := zat 7 }))).records
+    records.withChange.map (fun d => (d.changeMode, d.surplus)) = some (ironwoodOne, zat 1_000) ∧
+      records.withoutChange.map (fun d => (d.changeMode, d.surplus)) =
+        some (orchardOne, zat 7) := by
   decide
 
 /-! ## An unavailable fee -/
@@ -181,7 +198,7 @@ example compares one evaluation with one step. It is not a run of a search: the 
 source value pool, and the wallet makes no binary search for such an attempt. -/
 example :
     ({ thirdSearch with limits := saplingLimitOne }.evaluate ironwoodAttempt
-        (ironwoodCandidate 1 thirdValue) none).outcome =
+        (ironwoodCandidate 1 thirdValue) .empty).outcome =
         .passes ironwoodOne
           { changeValues := [zat 10_000], feePaid := zat 1_400_000_000_000_000 } ∧
       { thirdSearch with limits := saplingLimitOne }.calls ironwoodAttempt
@@ -194,7 +211,7 @@ example :
 Sapling passes the limit test, and the call for it ends the search with the error of an unavailable
 fee. The wallet makes no call for the change in Ironwood, in which the candidate passes. -/
 example :
-    (thirdSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 thirdValue) none).outcome =
+    (thirdSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 thirdValue) .empty).outcome =
         .error .feeUnavailable ∧
       thirdSearch.calls ironwoodAttempt (ironwoodCandidate 1 thirdValue) = [saplingOne] ∧
       thirdSearch.balanceCall ironwoodAttempt (ironwoodCandidate 1 thirdValue) ironwoodOne =
@@ -213,7 +230,7 @@ limit test and its mode fee exceeds `MAX_MONEY`, so the hypothesis of
 `SearchContext.evaluate_ne_error_of_le` fails. The checked mode fee is present for every change mode
 of the calls, the hypothesis of `SearchContext.evaluate_ne_error_of_calls`. -/
 example :
-    (thirdIronwoodFirst.evaluate ironwoodAttempt (ironwoodCandidate 1 thirdValue) none).outcome =
+    (thirdIronwoodFirst.evaluate ironwoodAttempt (ironwoodCandidate 1 thirdValue) .empty).outcome =
         .passes ironwoodOne
           { changeValues := [zat 10_000], feePaid := zat 1_400_000_000_000_000 } ∧
       thirdIronwoodFirst.calls ironwoodAttempt (ironwoodCandidate 1 thirdValue) = [ironwoodOne] ∧

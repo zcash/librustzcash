@@ -8,8 +8,8 @@ a search (`AttemptRun`), and the run over a list of candidates (`SearchContext.r
 wallet holds each candidate as its notes in each value pool, and evaluates the candidates of the
 list in order (`SearchContext.evaluate`). The wallet stops at the first candidate that passes the
 evaluation, and at the first evaluation that ends with an error. Otherwise it goes on with the
-record that the evaluation returns. The candidates that the wallet evaluates are
-`SearchContext.runEvaluated`. A search that ends with an error and keeps the record is
+records that the evaluation returns. The candidates that the wallet evaluates are
+`SearchContext.runEvaluated`. A search that ends with an error and keeps the records is
 `AttemptRun.ofError`, and a search followed by a further search after no result is
 `AttemptRun.andThen`.
 
@@ -23,7 +23,7 @@ The module holds these theorems:
   have the outcome "no change mode passes" (`SearchContext.runCandidates_append_of_noChangeMode`,
   `SearchContext.runEvaluated_append`).
 
-The outcomes of a run are in the module `CandidateOutcomes`. The record after a run, and a sound
+The outcomes of a run are in the module `CandidateOutcomes`. The records after a run, and a sound
 result of a search within an attempt, are in the module `RunResults`.
 
 No definition or theorem of this module names a particular value pool.
@@ -59,39 +59,39 @@ instance : DecidableEq AttemptOutcome
   | .error _, .result _ _ _ => isFalse fun h => nomatch h
   | .error _, .noResult => isFalse fun h => nomatch h
 
-/-- The value of a search within an attempt: its outcome and the record of a candidate whose
-change would be dust after it. -/
+/-- The value of a search within an attempt: its outcome, and the records that the wallet has after
+the search. -/
 structure AttemptRun where
   /-- The outcome of the search. -/
   outcome : AttemptOutcome
-  /-- The record of a candidate whose change would be dust, after the search. -/
-  record : Option DustRecord
+  /-- The records of the candidates whose change would be dust, after the search. -/
+  records : Records DustRecord
 
 namespace AttemptRun
 
-/-- The value of a search that ends with an error and keeps the record. The argument `e` is the
-error, and `record` is the record before the search. The outcome is `.error e`, and the record is
-`record`. The wallet builds such a value when a search for the least count returns an error. -/
-def ofError (e : SearchError) (record : Option DustRecord) : AttemptRun :=
-  { outcome := .error e, record := record }
+/-- The value of a search that ends with an error and keeps the records. The argument `e` is the
+error, and `records` holds the records before the search. The outcome is `.error e`, and the records
+are `records`. The wallet builds such a value when a search for the least count returns an error. -/
+def ofError (e : SearchError) (records : Records DustRecord) : AttemptRun :=
+  { outcome := .error e, records := records }
 
 /-- The value of a search followed by a further search. The argument `r` is the value of the first
-search, and `k` is the value of the further search as a function of the record before it. When the
-outcome of `r` is `.noResult`, the result is `k r.record`. Otherwise the result is `r`: a result or
+search, and `k` is the value of the further search as a function of the records before it. When the
+outcome of `r` is `.noResult`, the result is `k r.records`. Otherwise the result is `r`: a result or
 an error ends the search. -/
-def andThen (r : AttemptRun) (k : Option DustRecord → AttemptRun) : AttemptRun :=
+def andThen (r : AttemptRun) (k : Records DustRecord → AttemptRun) : AttemptRun :=
   match r.outcome with
-  | .noResult => k r.record
+  | .noResult => k r.records
   | _ => r
 
-/-- After a search without a result, the further search runs with its record. -/
+/-- After a search without a result, the further search runs with the records of the first. -/
 theorem andThen_of_noResult {r : AttemptRun} (h : r.outcome = .noResult)
-    (k : Option DustRecord → AttemptRun) : r.andThen k = k r.record := by
+    (k : Records DustRecord → AttemptRun) : r.andThen k = k r.records := by
   rw [andThen, h]
 
 /-- After a search with a result or an error, the further search does not run. -/
 theorem andThen_of_ne {r : AttemptRun} (h : r.outcome ≠ .noResult)
-    (k : Option DustRecord → AttemptRun) : r.andThen k = r := by
+    (k : Records DustRecord → AttemptRun) : r.andThen k = r := by
   unfold andThen
   cases hout : r.outcome with
   | result notes m b => rfl
@@ -99,14 +99,14 @@ theorem andThen_of_ne {r : AttemptRun} (h : r.outcome ≠ .noResult)
   | error e => rfl
 
 /-- A search that ends with an error is not followed by a further search. -/
-theorem ofError_andThen (e : SearchError) (record : Option DustRecord)
-    (k : Option DustRecord → AttemptRun) : (ofError e record).andThen k = ofError e record :=
+theorem ofError_andThen (e : SearchError) (records : Records DustRecord)
+    (k : Records DustRecord → AttemptRun) : (ofError e records).andThen k = ofError e records :=
   andThen_of_ne (fun h => AttemptOutcome.noConfusion h) k
 
 /-- `andThen` is associative: a search followed by two further searches, in either grouping, has
 the same value. -/
-theorem andThen_assoc (r : AttemptRun) (k k' : Option DustRecord → AttemptRun) :
-    (r.andThen k).andThen k' = r.andThen fun record => (k record).andThen k' := by
+theorem andThen_assoc (r : AttemptRun) (k k' : Records DustRecord → AttemptRun) :
+    (r.andThen k).andThen k' = r.andThen fun records => (k records).andThen k' := by
   by_cases h : r.outcome = .noResult
   · rw [andThen_of_noResult h, andThen_of_noResult h]
   · rw [andThen_of_ne h, andThen_of_ne h, andThen_of_ne h]
@@ -119,43 +119,43 @@ namespace SearchContext
 
 /-- The outcome of the evaluation of the candidate of a list of notes for each value pool. The
 argument `sc` is the fixed context, `a` is the attempt, and `notes` holds the notes of the candidate
-in each value pool. The result is the outcome of `sc.evaluate a (Candidate.ofNotes notes) none`. The
-outcome does not depend on the record (`SearchContext.evaluate_outcome_eq`). -/
+in each value pool. The result is the outcome of `sc.evaluate a (Candidate.ofNotes notes) .empty`.
+The outcome does not depend on the records before the evaluation
+(`SearchContext.evaluate_outcome_eq`). -/
 abbrev candidateOutcome (sc : SearchContext) (a : Attempt) (notes : Pool → List Note) :
     EvaluationOutcome :=
-  (sc.evaluate a (Candidate.ofNotes notes) none).outcome
+  (sc.evaluate a (Candidate.ofNotes notes) .empty).outcome
 
-/-- The record after the evaluation, with no record before it, of the candidate of a list of notes
-for each value pool. The arguments are those of `SearchContext.candidateOutcome`. The result is the
-record of `sc.evaluate a (Candidate.ofNotes notes) none`. -/
-abbrev candidateRecord (sc : SearchContext) (a : Attempt) (notes : Pool → List Note) :
-    Option DustRecord :=
-  (sc.evaluate a (Candidate.ofNotes notes) none).record
+/-- The records after the evaluation, with no record before it, of the candidate of a list of notes
+for each value pool. The arguments are those of `SearchContext.candidateOutcome`. The result holds
+the records of `sc.evaluate a (Candidate.ofNotes notes) .empty`. -/
+abbrev candidateRecords (sc : SearchContext) (a : Attempt) (notes : Pool → List Note) :
+    Records DustRecord :=
+  (sc.evaluate a (Candidate.ofNotes notes) .empty).records
 
 /-- The run over a list of candidates. The argument `sc` is the fixed context, `a` is the attempt,
 the list holds the notes of each candidate in each value pool, in the order of the search, and
-`record` is the record before the run. For the empty list, the outcome is `.noResult`, and the
-record is `record`. For a list `notes :: rest`, the wallet evaluates `Candidate.ofNotes notes` with
-`record`:
+`records` holds the records before the run. For the empty list, the outcome is `.noResult`, and the
+records are `records`. For a list `notes :: rest`, the wallet evaluates `Candidate.ofNotes notes`
+with `records`:
 
 * if the evaluation passes in the change mode `m` with the balance `b`, the outcome is
-  `.result notes m b`, and the record is the record of the evaluation;
-* if the evaluation ends with the error `e`, the outcome is `.error e`, and the record is the record
-  of the evaluation;
-* if no change mode passes, the result is the run over `rest` with the record of the
-  evaluation. -/
+  `.result notes m b`, and the records are those of the evaluation;
+* if the evaluation ends with the error `e`, the outcome is `.error e`, and the records are those of
+  the evaluation;
+* if no change mode passes, the result is the run over `rest` with the records of the evaluation. -/
 def runCandidates (sc : SearchContext) (a : Attempt) :
-    List (Pool → List Note) → Option DustRecord → AttemptRun
-  | [], record => { outcome := .noResult, record := record }
-  | notes :: rest, record =>
-    match (sc.evaluate a (Candidate.ofNotes notes) record).outcome with
+    List (Pool → List Note) → Records DustRecord → AttemptRun
+  | [], records => { outcome := .noResult, records := records }
+  | notes :: rest, records =>
+    match (sc.evaluate a (Candidate.ofNotes notes) records).outcome with
     | .passes m b =>
       { outcome := .result notes m b
-        record := (sc.evaluate a (Candidate.ofNotes notes) record).record }
+        records := (sc.evaluate a (Candidate.ofNotes notes) records).records }
     | .error e =>
-      { outcome := .error e, record := (sc.evaluate a (Candidate.ofNotes notes) record).record }
+      { outcome := .error e, records := (sc.evaluate a (Candidate.ofNotes notes) records).records }
     | .noChangeMode =>
-      runCandidates sc a rest (sc.evaluate a (Candidate.ofNotes notes) record).record
+      runCandidates sc a rest (sc.evaluate a (Candidate.ofNotes notes) records).records
 
 /-- The candidates that the wallet evaluates in the run over a list. The argument `sc` is the fixed
 context, `a` is the attempt, and the list holds the notes of each candidate in each value pool. For
@@ -174,38 +174,38 @@ variable {sc : SearchContext} {a : Attempt}
 
 /-! ### The value for each first candidate -/
 
-/-- For the empty list, the outcome is `.noResult`, and the record is unchanged. -/
-theorem runCandidates_nil (sc : SearchContext) (a : Attempt) (record : Option DustRecord) :
-    sc.runCandidates a [] record = { outcome := .noResult, record := record } :=
+/-- For the empty list, the outcome is `.noResult`, and the records are unchanged. -/
+theorem runCandidates_nil (sc : SearchContext) (a : Attempt) (records : Records DustRecord) :
+    sc.runCandidates a [] records = { outcome := .noResult, records := records } :=
   rfl
 
 /-- A first candidate that passes the evaluation in `m` with the balance `b`: the outcome is
 `.result notes m b`. -/
-theorem runCandidates_cons_of_passes {notes : Pool → List Note} {record : Option DustRecord}
+theorem runCandidates_cons_of_passes {notes : Pool → List Note} {records : Records DustRecord}
     {m : ChangeMode} {b : TransactionBalance}
-    (h : (sc.evaluate a (Candidate.ofNotes notes) record).outcome = .passes m b)
+    (h : (sc.evaluate a (Candidate.ofNotes notes) records).outcome = .passes m b)
     (rest : List (Pool → List Note)) :
-    sc.runCandidates a (notes :: rest) record =
+    sc.runCandidates a (notes :: rest) records =
       { outcome := .result notes m b
-        record := (sc.evaluate a (Candidate.ofNotes notes) record).record } := by
+        records := (sc.evaluate a (Candidate.ofNotes notes) records).records } := by
   rw [runCandidates, h]
 
 /-- A first candidate whose evaluation ends with the error `e`: the outcome is `.error e`. -/
-theorem runCandidates_cons_of_error {notes : Pool → List Note} {record : Option DustRecord}
-    {e : SearchError} (h : (sc.evaluate a (Candidate.ofNotes notes) record).outcome = .error e)
+theorem runCandidates_cons_of_error {notes : Pool → List Note} {records : Records DustRecord}
+    {e : SearchError} (h : (sc.evaluate a (Candidate.ofNotes notes) records).outcome = .error e)
     (rest : List (Pool → List Note)) :
-    sc.runCandidates a (notes :: rest) record =
+    sc.runCandidates a (notes :: rest) records =
       { outcome := .error e
-        record := (sc.evaluate a (Candidate.ofNotes notes) record).record } := by
+        records := (sc.evaluate a (Candidate.ofNotes notes) records).records } := by
   rw [runCandidates, h]
 
 /-- A first candidate for which no change mode passes: the wallet goes on with the rest of the list
-and the record of the evaluation. -/
-theorem runCandidates_cons_of_noChangeMode {notes : Pool → List Note} {record : Option DustRecord}
-    (h : (sc.evaluate a (Candidate.ofNotes notes) record).outcome = .noChangeMode)
+and the records of the evaluation. -/
+theorem runCandidates_cons_of_noChangeMode {notes : Pool → List Note} {records : Records DustRecord}
+    (h : (sc.evaluate a (Candidate.ofNotes notes) records).outcome = .noChangeMode)
     (rest : List (Pool → List Note)) :
-    sc.runCandidates a (notes :: rest) record =
-      sc.runCandidates a rest (sc.evaluate a (Candidate.ofNotes notes) record).record := by
+    sc.runCandidates a (notes :: rest) records =
+      sc.runCandidates a rest (sc.evaluate a (Candidate.ofNotes notes) records).records := by
   rw [runCandidates, h]
 
 /-- The wallet evaluates no candidate of the empty list. -/
@@ -245,24 +245,24 @@ theorem mem_of_mem_runEvaluated {notes : Pool → List Note} :
 
 /-! ### Candidates for which no change mode passes -/
 
-/-- The outcome of an evaluation with any record is the outcome of the evaluation that starts with
+/-- The outcome of an evaluation with any records is the outcome of the evaluation that starts with
 no record. -/
 theorem evaluate_outcome_eq_candidateOutcome (sc : SearchContext) (a : Attempt)
-    (notes : Pool → List Note) (record : Option DustRecord) :
-    (sc.evaluate a (Candidate.ofNotes notes) record).outcome = sc.candidateOutcome a notes :=
-  evaluate_outcome_eq sc a _ record none
+    (notes : Pool → List Note) (records : Records DustRecord) :
+    (sc.evaluate a (Candidate.ofNotes notes) records).outcome = sc.candidateOutcome a notes :=
+  evaluate_outcome_eq sc a _ records .empty
 
 /-- The run over two lists is the run over the first, followed by the run over the second when the
-first has no result: `sc.runCandidates a (l₁ ++ l₂) record` is
-`(sc.runCandidates a l₁ record).andThen (sc.runCandidates a l₂)`. -/
+first has no result: `sc.runCandidates a (l₁ ++ l₂) records` is
+`(sc.runCandidates a l₁ records).andThen (sc.runCandidates a l₂)`. -/
 theorem runCandidates_append (sc : SearchContext) (a : Attempt) :
-    ∀ (l₁ l₂ : List (Pool → List Note)) (record : Option DustRecord),
-      sc.runCandidates a (l₁ ++ l₂) record =
-        (sc.runCandidates a l₁ record).andThen (sc.runCandidates a l₂)
+    ∀ (l₁ l₂ : List (Pool → List Note)) (records : Records DustRecord),
+      sc.runCandidates a (l₁ ++ l₂) records =
+        (sc.runCandidates a l₁ records).andThen (sc.runCandidates a l₂)
   | [], _, _ => rfl
-  | n :: rest, l₂, record => by
+  | n :: rest, l₂, records => by
     rw [List.cons_append]
-    cases hout : (sc.evaluate a (Candidate.ofNotes n) record).outcome with
+    cases hout : (sc.evaluate a (Candidate.ofNotes n) records).outcome with
     | passes m b =>
       rw [runCandidates_cons_of_passes hout, runCandidates_cons_of_passes hout,
         AttemptRun.andThen_of_ne (fun h => AttemptOutcome.noConfusion h)]
@@ -276,24 +276,24 @@ theorem runCandidates_append (sc : SearchContext) (a : Attempt) :
 /-- A run over a list for whose candidates no change mode passes has no result. -/
 theorem runCandidates_outcome_of_forall_noChangeMode :
     ∀ {l : List (Pool → List Note)}, (∀ n ∈ l, sc.candidateOutcome a n = .noChangeMode) →
-      ∀ record : Option DustRecord, (sc.runCandidates a l record).outcome = .noResult
+      ∀ records : Records DustRecord, (sc.runCandidates a l records).outcome = .noResult
   | [], _, _ => rfl
-  | n :: rest, hall, record => by
-    have h0 : (sc.evaluate a (Candidate.ofNotes n) record).outcome = .noChangeMode :=
-      (evaluate_outcome_eq_candidateOutcome sc a n record).trans (hall n List.mem_cons_self)
+  | n :: rest, hall, records => by
+    have h0 : (sc.evaluate a (Candidate.ofNotes n) records).outcome = .noChangeMode :=
+      (evaluate_outcome_eq_candidateOutcome sc a n records).trans (hall n List.mem_cons_self)
     rw [runCandidates_cons_of_noChangeMode h0]
     exact runCandidates_outcome_of_forall_noChangeMode
       (fun n' hn' => hall n' (List.mem_cons_of_mem n hn')) _
 
 /-- The run over `pre ++ l`, when no change mode passes for any candidate of `pre`, is the run over
-`l` with the record after the run over `pre`. -/
+`l` with the records after the run over `pre`. -/
 theorem runCandidates_append_of_noChangeMode {pre : List (Pool → List Note)}
     (hpre : ∀ n ∈ pre, sc.candidateOutcome a n = .noChangeMode) (l : List (Pool → List Note))
-    (record : Option DustRecord) :
-    sc.runCandidates a (pre ++ l) record =
-      sc.runCandidates a l (sc.runCandidates a pre record).record := by
+    (records : Records DustRecord) :
+    sc.runCandidates a (pre ++ l) records =
+      sc.runCandidates a l (sc.runCandidates a pre records).records := by
   rw [runCandidates_append,
-    AttemptRun.andThen_of_noResult (runCandidates_outcome_of_forall_noChangeMode hpre record)]
+    AttemptRun.andThen_of_noResult (runCandidates_outcome_of_forall_noChangeMode hpre records)]
 
 /-- The candidates that the wallet evaluates in the run over `pre ++ l`, when no change mode passes
 for any candidate of `pre`, are the candidates of `pre` followed by those of the run over `l`. -/

@@ -51,13 +51,13 @@ theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v s
       Candidate.ofNotes notes =
           (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate ∧
         sc.candidateOutcome a notes = .noChangeMode := by
-  rcases sc.attemptSearch_cases lists a none with ⟨hmembers, _, _⟩ |
+  rcases sc.attemptSearch_cases lists a .empty with ⟨hmembers, _, _⟩ |
     ⟨x, hsrc, hsearch, hsteps⟩ | ⟨x, hlast, _, hsearch, hsteps⟩
   · obtain ⟨y, hy⟩ := exists_source_of_mem_attempts ha
     have hy' := (PoolSet.mem_members_iff a.sources y).mpr hy
     rw [hmembers] at hy'
     exact absurd hy' List.not_mem_nil
-  · have h : (sc.oneSourceSearch lists a x none).outcome = .noResult := by
+  · have h : (sc.oneSourceSearch lists a x .empty).outcome = .noResult := by
       rw [← hsearch]
       exact hno
     have hcands : sc.attemptCandidates lists a = sc.oneSourceCandidates lists a x := by
@@ -67,7 +67,7 @@ theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v s
       oneSourceSearch_noResult_allNotes_of_withinLimits hagree ha hvalid hsrc h hm hwithin
     rw [hcands]
     exact ⟨notes, hmem, hcand, hnc⟩
-  · have h : (sc.severalSourceSearch lists a x none).outcome = .noResult := by
+  · have h : (sc.severalSourceSearch lists a x .empty).outcome = .noResult := by
       rw [← hsearch]
       exact hno
     have hcands : sc.attemptCandidates lists a = sc.severalSourceCandidates lists a x := by
@@ -113,7 +113,7 @@ no result and no record; and the all-notes calls return the entries `entries`.
 Conclusion: the layout of every entry of `entries` that covers the payouts breaks a limit. -/
 theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {run : SearchRun} (hrun : sc.runRequest lists = .ok run)
-    (hno : run.outcome = .noResult) (hrec : run.record = none)
+    (hno : run.outcome = .noResult) (hrec : run.records = .empty)
     (h : sc.allNotesCalls lists = .ok entries) {e : AllNotesEntry} (he : e ∈ entries)
     (hcov : e.CoversPayouts) : ¬ sc.limits.WithinLimits sc.layout (sc.entryLayout e) := by
   obtain ⟨_, hpass, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
@@ -138,11 +138,12 @@ theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
     · rw [balanceCall_eq_ok_of_mem_allNotesCalls h he hb] at hf
       nomatch hf
   · have hcbt := balanceCall_eq_fails_of_mem_allNotesCalls h he hs
-    have hset : sc.SetsRecord e.attempt (Candidate.ofNotes notes) e.changeMode := by
+    have hset : sc.SetsRecord e.attempt (Candidate.ofNotes notes) e.changeMode.recordKind
+        e.changeMode := by
       rw [hnotes, ← hcand]
-      exact ⟨hwithin, s, hcbt⟩
+      exact ⟨rfl, hwithin, s, hcbt⟩
     have hsome := search_record_isSome_of_setsRecord hno ha hmem hnc hm hset
-    rw [hrec] at hsome
+    rw [hrec, Records.get_empty] at hsome
     nomatch hsome
 
 /-- The facts of a report "limit exceeded" with the limit `k`. The arguments are the fixed context

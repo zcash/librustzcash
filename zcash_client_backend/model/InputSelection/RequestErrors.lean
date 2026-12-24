@@ -149,17 +149,17 @@ theorem feeErrorCall_of_familyLeastCounts (hagree : lists.AgreesWith v sc.params
 /-- An error of the search within an attempt of the list.
 
 Hypotheses: the lists agree with the view and pass the test of the range; `a` is an attempt of the
-list; and the search within `a` ends with the error `e`, for some record before it.
+list; and the search within `a` ends with the error `e`, for some records before it.
 
 Conclusion: `e` is `.feeUnavailable`, and the wallet made a call that returned it
 (`SearchContext.FeeErrorCall`). The two errors of the range, `.inputTotalOutOfRange` and
 `.poolTotalOutOfRange`, do not occur. -/
 theorem attemptSearch_error (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
-    {record : Option DustRecord} {e : SearchError}
-    (h : (sc.attemptSearch lists a record).outcome = .error e) :
+    {records : Records DustRecord} {e : SearchError}
+    (h : (sc.attemptSearch lists a records).outcome = .error e) :
     e = .feeUnavailable ∧ sc.FeeErrorCall lists a := by
-  rcases sc.attemptSearch_cases lists a record with ⟨_, hs, _⟩ | ⟨x, _, _, hsteps⟩ |
+  rcases sc.attemptSearch_cases lists a records with ⟨_, hs, _⟩ | ⟨x, _, _, hsteps⟩ |
     ⟨x, hlast, hearlier, hs, hsteps⟩
   · rw [hs] at h
     nomatch h
@@ -178,15 +178,15 @@ theorem attemptSearch_error (hagree : lists.AgreesWith v sc.params)
     · exact feeErrorCall_of_familyLeastCounts hagree hpass ha hlast hearlier hsplit hppre herr
 
 /-- The converse: a call that returns the error of the fee rule ends the search within the attempt.
-If `sc.FeeErrorCall lists a` holds, then the search within `a` ends with `.feeUnavailable`, for
-every record before it. The theorem has no other hypothesis. -/
+If `sc.FeeErrorCall lists a` holds, then the search within `a` ends with `.feeUnavailable`, whatever
+the records before it. The theorem has no other hypothesis. -/
 theorem FeeErrorCall.attemptSearch_outcome {a : Attempt} (h : sc.FeeErrorCall lists a)
-    (record : Option DustRecord) :
-    (sc.attemptSearch lists a record).outcome = .error .feeUnavailable := by
+    (records : Records DustRecord) :
+    (sc.attemptSearch lists a records).outcome = .error .feeUnavailable := by
   cases h with
   | evaluation hmem hcalled _ _ hcall =>
     have hrun := runCandidates_outcome_of_mem_runEvaluated hmem
-      (evaluate_outcome_of_mem_calls hcalled hcall) record
+      (evaluate_outcome_of_mem_calls hcalled hcall) records
     rw [attemptSearch_eq, AttemptRun.andThen_of_ne (fun h => nomatch hrun.symm.trans h), hrun]
   | @leastCountStep x n o m k ppre ppost mpre mpost kpre kpost hlast hearlier hpairs hppre hmodes
       hmpre hprobes hkpre hstep =>
@@ -195,8 +195,8 @@ theorem FeeErrorCall.attemptSearch_outcome {a : Attempt} (h : sc.FeeErrorCall li
       refine ListExcept.mapM_append_cons_of_error ?_ hmpre mpost
       rw [SearchLists.familyLeastCountErr_eq]
       exact (LeastCount.leastErr_eq_error_iff ..).mpr ⟨kpre, k, kpost, hprobes, hkpre, hstep⟩
-    have hs : sc.attemptSearch lists a record = sc.severalSourceSearch lists a x record := by
-      rcases sc.attemptSearch_cases lists a record with ⟨hnil, _, _⟩ | ⟨y, hsrc, _, _⟩ |
+    have hs : sc.attemptSearch lists a records = sc.severalSourceSearch lists a x records := by
+      rcases sc.attemptSearch_cases lists a records with ⟨hnil, _, _⟩ | ⟨y, hsrc, _, _⟩ |
         ⟨y, hlast', _, hs, _⟩
       · rw [Attempt.lastPool?, hnil] at hlast
         nomatch hlast
@@ -212,7 +212,7 @@ theorem FeeErrorCall.attemptSearch_outcome {a : Attempt} (h : sc.FeeErrorCall li
       rw [severalSourceSteps_eq_familyPairs, hpairs, List.map_append, List.map_cons,
         List.append_assoc, List.cons_append]
     have hpre : (AttemptRun.seq ((ppre.map (fun p => sc.familyStep lists a p.1 x p.2)).map
-        (sc.runStep a)) record).outcome = .noResult := by
+        (sc.runStep a)) records).outcome = .noResult := by
       rw [seq_map_runStep_outcome_eq_noResult_iff, runCandidates_outcome_eq_noResult_iff]
       refine ⟨fun notes hnotes => ?_, (AttemptStep.firstError?_eq_none_iff _).mpr fun s hs => ?_⟩
       · obtain ⟨l, hl, hn⟩ := AttemptStep.exists_of_mem_candidatesOf hnotes
@@ -238,7 +238,7 @@ ends with `.feeUnavailable`. -/
 theorem feeErrorCall_iff (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists) :
     sc.FeeErrorCall lists a ↔ sc.attemptOutcome lists a = .error .feeUnavailable := by
-  refine ⟨fun h => h.attemptSearch_outcome none, fun h => ?_⟩
+  refine ⟨fun h => h.attemptSearch_outcome .empty, fun h => ?_⟩
   obtain ⟨_, hcall⟩ := attemptSearch_error hagree hpass ha h
   exact hcall
 

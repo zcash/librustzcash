@@ -96,7 +96,8 @@ be dust" with the surplus 1 and the change threshold 2, and the wallet makes no 
 although the call for change in Orchard would end with the error of the fee rule. The search of the
 attempt with both lock classes uses `List.merge`, so `#guard` runs the function for a request. -/
 #guard (dustSearch.runRequest boundarySaplingLists).map
-    (fun r : SearchRun => (r.outcome == .noResult, r.record.map AttemptRecord.attempt)) ==
+    (fun r : SearchRun =>
+        (r.outcome == .noResult, r.records.withChange.map AttemptRecord.attempt)) ==
   .ok (true, some generalSapling)
 #guard dustSearch.runRequestReport boundarySaplingLists ==
   .ok (.failure (some (.changeWouldBeDust (zat 1) (some (zat 2)))))
@@ -120,7 +121,7 @@ rule V0, and with change in Orchard it breaks the limit, so the search has no re
 The all-notes call for change in Orchard ends with the error of the fee rule, and the function for a
 request returns that error. -/
 #guard (dustSearch.runRequest shortLists).map
-    (fun r : SearchRun => (r.outcome == .noResult, r.record.isSome)) ==
+    (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) ==
   .ok (true, false)
 #guard dustSearch.runRequestReport shortLists == .ok (.error .feeUnavailable)
 
@@ -148,7 +149,8 @@ layout breaks the limit on the Orchard bundle, which is the first limit that the
 example :
     limitSearch.cap .orchard = 1 ∧
       (limitSearch.runRequest orchardLists).map
-        (fun r : SearchRun => (r.outcome == .noResult, r.record.isSome)) = .ok (true, false) ∧
+        (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
+        .ok (true, false) ∧
       (limitSearch.allNotesCalls orchardLists).map (List.map AllNotesEntry.pair) =
         .ok [({ generalSapling with sources := PoolSet.single .orchard }, ironwoodOne)] ∧
       limitSearch.runRequestReport orchardLists =
@@ -184,7 +186,8 @@ that does not receive the change. The search has no result and no record, and th
 fails with the error `closedPoolDeposit` for Ironwood. -/
 example :
     (closedSearch.runRequest saplingLists).map
-        (fun r : SearchRun => (r.outcome == .noResult, r.record.isSome)) = .ok (true, false) ∧
+        (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
+        .ok (true, false) ∧
       closedSearch.allNotesCall saplingLists generalSapling saplingOne =
         .fails (.closedPoolDeposit .ironwood (some (zat 40_001))) ∧
       closedSearch.runRequestReport saplingLists =
@@ -211,7 +214,8 @@ def smallIronwoodLists : SearchLists :=
 50,000. Both entries have the rank 20,000, and the wallet reads the first. -/
 example :
     (excludeSearch.runRequest smallIronwoodLists).map
-        (fun r : SearchRun => (r.outcome == .noResult, r.record.isSome)) = .ok (true, false) ∧
+        (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
+        .ok (true, false) ∧
       (excludeSearch.allNotesCalls smallIronwoodLists).map
           (List.map fun e => (e.pair, e.rank)) =
         .ok [((payIronwood, ironwoodOne), 20_000), ((ironwoodAttempt, ironwoodOne), 20_000)] ∧

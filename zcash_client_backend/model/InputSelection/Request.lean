@@ -19,7 +19,7 @@ up to the end of the search over the attempts. The wallet checks the request in 
 The error of the request (`RequestError`) is the error of the first check that fails. When every
 check passes, the wallet applies the test of the range (`SearchLists.passesRange`), and its failure
 is the error `.inputsOutOfRange`. When the test passes, the wallet runs the search over the attempts
-(`SearchContext.search`), and the value is the outcome of the search with its record.
+(`SearchContext.search`), and the value is the outcome of the search with its records.
 
 The module holds the value of the function in each case
 (`SearchContext.runRequest_of_checkError?_eq_some`,

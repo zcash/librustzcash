@@ -40,7 +40,7 @@ no result and no record; and the all-notes calls return the entries `entries`.
 Conclusion: the choice of the reason from `entries` is not `none`. -/
 theorem chooseReason_ne_none (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {run : SearchRun} (hrun : sc.runRequest lists = .ok run)
-    (hno : run.outcome = .noResult) (hrec : run.record = none)
+    (hno : run.outcome = .noResult) (hrec : run.records = .empty)
     (h : sc.allNotesCalls lists = .ok entries) : sc.chooseReason entries ≠ none := by
   obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
   intro hnone
@@ -62,14 +62,17 @@ theorem runRequestReport_ne_failure_none (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) : sc.runRequestReport lists ≠ .ok (.failure none) := by
   intro h
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists none).mp h
-  cases hrec : run.record with
+  cases hrec : run.records.withChange with
   | some rec =>
-    rw [hrec, failureReport_some] at hrep
+    rw [failureReport_of_withChange_eq_some hrec] at hrep
     nomatch hrep
   | none =>
-    rw [hrec, failureReport_none_eq_ok_iff] at hrep
+    rw [failureReport_eq_ok_iff_of_withChange_eq_none hrec] at hrep
     obtain ⟨entries, hcalls, hchoice⟩ := hrep
-    exact chooseReason_ne_none hagree hvalid hrun hno hrec hcalls hchoice
+    obtain ⟨_, _, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+    subst hsearch
+    exact chooseReason_ne_none hagree hvalid hrun hno (search_records_eq_empty hrec) hcalls
+      hchoice
 
 /-- An error of the function for a request with its report.
 
@@ -85,7 +88,7 @@ theorem runRequestReport_error_facts (hagree : lists.AgreesWith v sc.params) {e 
     (h : sc.runRequestReport lists = .ok (.error e)) :
     e = .feeUnavailable ∧ ∃ run, sc.runRequest lists = .ok run ∧
       (run.outcome = .error e ∨
-        (run.outcome = .noResult ∧ run.record = none ∧
+        (run.outcome = .noResult ∧ run.records = .empty ∧
           ∃ pre p post, sc.allNotesPairs lists = pre ++ p :: post ∧
             (∀ q ∈ pre, ∀ e', sc.allNotesCall lists q.1 q.2 ≠ .ends e') ∧
             sc.allNotesCall lists p.1 p.2 = .ends e)) := by
@@ -93,14 +96,15 @@ theorem runRequestReport_error_facts (hagree : lists.AgreesWith v sc.params) {e 
   rcases hcases with herr | ⟨hno, hrec, hcalls⟩
   · obtain ⟨hfee, _⟩ := runRequest_error hagree hrun herr
     exact ⟨hfee, run, hrun, Or.inl herr⟩
-  · obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+  · obtain ⟨_, hpass, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+    subst hsearch
     obtain ⟨pre, p, post, hl, hpre, hp⟩ := (sc.allNotesCalls_eq_error_iff lists e).mp hcalls
     have hmem : p ∈ sc.allNotesPairs lists := by
       rw [hl]
       exact List.mem_append_cons_self
     obtain ⟨ha, _, _⟩ := (sc.mem_allNotesPairs_iff lists p).mp hmem
-    exact ⟨eq_feeUnavailable_of_allNotesCall_eq_ends hagree hpass ha hp, run, hrun,
-      Or.inr ⟨hno, hrec, pre, p, post, hl, hpre, hp⟩⟩
+    exact ⟨eq_feeUnavailable_of_allNotesCall_eq_ends hagree hpass ha hp, _, hrun,
+      Or.inr ⟨hno, search_records_eq_empty hrec, pre, p, post, hl, hpre, hp⟩⟩
 
 end SearchContext
 

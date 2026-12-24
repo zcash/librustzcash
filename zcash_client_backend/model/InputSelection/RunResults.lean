@@ -1,17 +1,17 @@
 import InputSelection.CandidateOutcomes
 
 /-!
-# The record after a run over candidates, and a sound result
+# The records after a run over candidates, and a sound result
 
-This module holds the theorems about the record after the run over a list of candidates
+This module holds the theorems about the records after the run over a list of candidates
 (`SearchContext.runCandidates`), and defines a sound proposal for a list of change modes
 (`SearchContext.ProposalSound`) and a sound result of a search within an attempt
 (`SearchContext.ResultSound`): a sound proposal for the list of change modes that the change
 strategy lists for the attempt.
 
-* The record after the run that starts with a record is that record, and otherwise the record of
-  the first evaluated candidate whose evaluation sets one (`SearchContext.runCandidates_record`).
-  The outcome does not depend on the record that the run is given
+* The record of a kind after the run is the record of that kind that the run starts with, if any,
+  and otherwise the record of that kind of the first evaluated candidate whose evaluation sets one
+  (`SearchContext.runCandidates_record`). The outcome does not depend on the records before the run
   (`SearchContext.runCandidates_outcome_eq`).
 * A result of a run over candidates that are selections of the attempt with its source value pools
   is sound (`SearchContext.runCandidates_result_sound`).
@@ -25,16 +25,16 @@ namespace SearchContext
 
 variable {sc : SearchContext} {a : Attempt}
 
-/-! ## The record and the outcome -/
+/-! ## The records and the outcome -/
 
-/-- A first candidate whose evaluation passes or ends with an error: the record after the run is the
-record of its evaluation. -/
-theorem runCandidates_cons_record_of_ne {notes : Pool → List Note}
+/-- A first candidate whose evaluation passes or ends with an error: the records after the run are
+those of its evaluation. -/
+theorem runCandidates_cons_records_of_ne {notes : Pool → List Note}
     (h : sc.candidateOutcome a notes ≠ .noChangeMode) (rest : List (Pool → List Note))
-    (record : Option DustRecord) :
-    (sc.runCandidates a (notes :: rest) record).record =
-      (sc.evaluate a (Candidate.ofNotes notes) record).record := by
-  have hout := evaluate_outcome_eq_candidateOutcome sc a notes record
+    (records : Records DustRecord) :
+    (sc.runCandidates a (notes :: rest) records).records =
+      (sc.evaluate a (Candidate.ofNotes notes) records).records := by
+  have hout := evaluate_outcome_eq_candidateOutcome sc a notes records
   cases hn : sc.candidateOutcome a notes with
   | passes m b =>
     rw [hn] at hout
@@ -44,38 +44,42 @@ theorem runCandidates_cons_record_of_ne {notes : Pool → List Note}
     rw [runCandidates_cons_of_error hout]
   | noChangeMode => exact absurd hn h
 
-/-- The record after the run. The record after the run that starts with `record` is `record` when
-`record` holds a record. Otherwise it is the record of the first candidate that the wallet
-evaluates, in the order of the list, whose evaluation sets one:
-`record.or ((sc.runEvaluated a l).findSome? (sc.candidateRecord a))`. -/
-theorem runCandidates_record (sc : SearchContext) (a : Attempt) :
-    ∀ (l : List (Pool → List Note)) (record : Option DustRecord),
-      (sc.runCandidates a l record).record =
-        record.or ((sc.runEvaluated a l).findSome? (sc.candidateRecord a))
-  | [], record => by
+/-- The record of a kind after the run. The record of the kind `k` after the run that starts with
+`records` is that of `records` when `records` has one. Otherwise it is the record of the kind `k` of
+the first candidate that the wallet evaluates, in the order of the list, whose evaluation sets
+one. -/
+theorem runCandidates_record (sc : SearchContext) (a : Attempt) (k : RecordKind) :
+    ∀ (l : List (Pool → List Note)) (records : Records DustRecord),
+      (sc.runCandidates a l records).records.get k =
+        (records.get k).or
+          ((sc.runEvaluated a l).findSome? fun notes => (sc.candidateRecords a notes).get k)
+  | [], records => by
     rw [runCandidates_nil, runEvaluated_nil, List.findSome?_nil, Option.or_none]
-  | n :: rest, record => by
-    have hrec := evaluate_record_eq_or sc a (Candidate.ofNotes n) record
+  | n :: rest, records => by
+    have hrec : (sc.evaluate a (Candidate.ofNotes n) records).records.get k =
+        (records.get k).or ((sc.candidateRecords a n).get k) := by
+      rw [evaluate_records_eq_or, Records.get_or]
     have hfirst : ∀ l : List (Pool → List Note),
-        (n :: l).findSome? (sc.candidateRecord a) =
-          (sc.candidateRecord a n).or (l.findSome? (sc.candidateRecord a)) := by
+        (n :: l).findSome? (fun notes => (sc.candidateRecords a notes).get k) =
+          ((sc.candidateRecords a n).get k).or
+            (l.findSome? fun notes => (sc.candidateRecords a notes).get k) := by
       intro l
       rw [List.findSome?_cons]
-      cases sc.candidateRecord a n with
+      cases (sc.candidateRecords a n).get k with
       | none => rfl
       | some d => rfl
     by_cases hn : sc.candidateOutcome a n = .noChangeMode
-    · have hout := (evaluate_outcome_eq_candidateOutcome sc a n record).trans hn
+    · have hout := (evaluate_outcome_eq_candidateOutcome sc a n records).trans hn
       rw [runCandidates_cons_of_noChangeMode hout, runEvaluated_cons_of_noChangeMode hn, hfirst,
-        runCandidates_record sc a rest, hrec, Option.or_assoc]
-    · rw [runCandidates_cons_record_of_ne hn, runEvaluated_cons_of_ne hn, hfirst,
+        runCandidates_record sc a k rest, hrec, Option.or_assoc]
+    · rw [runCandidates_cons_records_of_ne hn, runEvaluated_cons_of_ne hn, hfirst,
         List.findSome?_nil, Option.or_none]
       exact hrec
 
-/-- The outcome of the run does not depend on the record that the run is given: the runs over `l`
-with the records `r` and `r'` have the same outcome. -/
+/-- The outcome of the run does not depend on the records before the run: the runs over `l` with the
+records `r` and `r'` have the same outcome. -/
 theorem runCandidates_outcome_eq (sc : SearchContext) (a : Attempt) (l : List (Pool → List Note))
-    (r r' : Option DustRecord) :
+    (r r' : Records DustRecord) :
     (sc.runCandidates a l r).outcome = (sc.runCandidates a l r').outcome := by
   rcases runCandidates_outcome_cases sc a l r with
     ⟨hall, hrun⟩ | ⟨pre, n, post, m, b, hl, hpre, hn, hrun⟩ | ⟨pre, n, post, e, hl, hpre, hn, hrun⟩
@@ -133,12 +137,12 @@ abbrev ResultSound (sc : SearchContext) (v : WalletView) (a : Attempt) (notes : 
 eligible notes of the attempt `a` in the view `v`, with the source value pools of `a`. If the run
 returns `.result notes m b`, then `sc.ResultSound v a notes m b` holds. -/
 theorem runCandidates_result_sound {v : WalletView} {l : List (Pool → List Note)}
-    {record : Option DustRecord} {notes : Pool → List Note} {m : ChangeMode}
+    {records : Records DustRecord} {notes : Pool → List Note} {m : ChangeMode}
     {b : TransactionBalance}
     (hl : ∀ n ∈ l,
       (∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks), s.notes = n) ∧
         (Candidate.ofNotes n).sources = a.sources)
-    (h : (sc.runCandidates a l record).outcome = .result notes m b) :
+    (h : (sc.runCandidates a l records).outcome = .result notes m b) :
     sc.ResultSound v a notes m b := by
   obtain ⟨pre, post, hlist, _, hpass, _⟩ := runCandidates_result h
   have hmem : notes ∈ l := by
