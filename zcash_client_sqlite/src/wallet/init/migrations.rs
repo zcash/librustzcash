@@ -202,6 +202,7 @@ migration_modules!(
     witness_stabilized_notes,
     zip318_classification,
     zip48_account_descriptors,
+    zip48_cosigners,
 );
 
 #[cfg(all(test, feature = "transparent-inputs"))]
@@ -356,6 +357,8 @@ pub(super) fn all_migrations<
     //                                                                                                                             \   /
     //                                                                                                           orchard_ironwood_migration_minted_outputs
     //
+    // zip48_cosigners (<- zip48_account_descriptors)
+    //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
     let rng = Rc::new(Mutex::new(rng));
@@ -481,6 +484,7 @@ pub(super) fn all_migrations<
         Box::new(standalone_address::Migration),
         Box::new(fix_v_transactions_multi_account_totals::Migration),
         Box::new(zip48_account_descriptors::Migration),
+        Box::new(zip48_cosigners::Migration),
         Box::new(restore_ua_transparent_receivers::Migration {
             params: params.clone(),
         }),

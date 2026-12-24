@@ -146,6 +146,10 @@ pub(super) const INDEX_ACCOUNTS_P2SH_IVK: &str =
 ///   descriptor, as produced by `zip48::FullViewingKey::multipath_descriptor`. Arbitrary BIP 389
 ///   multipath descriptors are not supported, only the subset accepted by
 ///   `zip48::FullViewingKey::parse_multipath_descriptor`.
+/// - `cosigner_index`: the position in `multipath_descriptor` of the participant's key that the
+///   wallet holds, or NULL if the wallet has no record of holding one.
+/// - `cosigner_seed_fingerprint`: the ZIP 32 fingerprint of the seed from which the key at
+///   `cosigner_index` is derived. NULL if and only if `cosigner_index` is NULL.
 ///
 /// [ZIP 48]: https://zips.z.cash/zip-0048
 /// [BIP 389]: https://github.com/bitcoin/bips/blob/master/bip-0389.mediawiki
@@ -153,7 +157,15 @@ pub(super) const TABLE_ZIP48_ACCOUNT_DESCRIPTORS: &str = r#"
 CREATE TABLE zip48_account_descriptors (
     account_id INTEGER NOT NULL PRIMARY KEY
         REFERENCES accounts(id) ON DELETE CASCADE,
-    multipath_descriptor TEXT NOT NULL
+    multipath_descriptor TEXT NOT NULL,
+    cosigner_index INTEGER
+        CHECK (cosigner_index >= 0),
+    cosigner_seed_fingerprint BLOB
+        CHECK ((cosigner_seed_fingerprint IS NULL) = (cosigner_index IS NULL)
+            AND (cosigner_seed_fingerprint IS NULL OR (
+                typeof(cosigner_seed_fingerprint) = 'blob'
+                AND length(cosigner_seed_fingerprint) = 32
+            )))
 )"#;
 
 /// Stores addresses that have been generated from accounts in the wallet.
