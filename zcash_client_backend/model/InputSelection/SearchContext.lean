@@ -262,10 +262,11 @@ theorem params_withDustAction (sc : SearchContext) (action : DustAction) :
   with the only source value pool `x`.
 
 The change strategies of `zcash_client_backend` have the last two properties. In the model, they are
-fields of the guarantees. The list of an attempt of the kind `general` can hold transparent change.
-By the third property, the list of the attempt of the kind `paymentPool` in `x` cannot, when the
-account can receive change in `x`. When the account cannot, that list is the list of the attempt of
-the kind `general`, which can be transparent change alone. -/
+fields of the guarantees. The list of an attempt of the kind `general` can hold transparent change,
+and every list can hold a change mode without a change output. By the third property, the list of
+the attempt of the kind `paymentPool` in `x` holds no transparent change when the account can
+receive change in `x`. When the account cannot receive change in `x`, that list is the list of the
+attempt of the kind `general`, which can be transparent change alone. -/
 structure Guarantees (sc : SearchContext) : Prop where
   /-- The rule context of each kind of attempt has the guarantees of a context of the rules. -/
   rules : ∀ k, (sc.ruleContext k).Guarantees

@@ -365,8 +365,9 @@ theorem changePool_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
 /-- Under the guarantees of the fixed context, the attempt of the list in the value pool of the
 payments, when the account cannot receive change in its source value pools, has the change modes of
 the attempt of the kind `general` with the same source value pools. When the change of such a change
-mode goes to a value pool, the account can receive change there, so it is not a source value pool of
-the attempt. Transparent change goes to no value pool. -/
+mode goes to a value pool, the account can receive change there, so that value pool is not a source
+value pool of the attempt. With transparent change and without a change output, no change goes to a
+value pool. -/
 theorem changeModes_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool)
     (hnot : ∀ x, a.sources x = true → sc.canReceiveChange x = false) :

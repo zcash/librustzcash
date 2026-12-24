@@ -37,7 +37,7 @@ theorem sweepSearch_guarantees : sweepSearch.Guarantees where
   paymentPoolFallback := by decide
 
 /-- Lists with splits for no further note: the function returns `none` for every list of further
-notes, and the change strategy lists its change modes with one change output for every candidate
+notes, and the change strategy lists its change modes that are not splits for every candidate
 (`SearchContext.modesFor`). With a sweep plan, storage gave an answer to the request to storage
 before the choice of the change mode, so this function does not stand for a failed read: it returns
 the base list of the change strategy for every candidate. -/

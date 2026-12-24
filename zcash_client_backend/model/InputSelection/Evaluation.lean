@@ -12,10 +12,10 @@ then the balance test, a call of the balance function (`SearchContext.balanceCal
 calls the balance function only for a change mode that passes the limit test. The wallet stops at
 the first change mode that passes both tests, and at the first call that ends the search. The value
 of an evaluation (`Evaluation`) holds its outcome (`EvaluationOutcome`) and the records of the
-candidates whose change would be dust: one optional record (`DustRecord`, module `DustRecord`) for
-each kind of record (`Records`, module `Records`). Each change mode has one kind
-(`ChangeMode.recordKind`). For each kind of record, the wallet sets the record at the first change
-mode of that kind that it reaches, that passes the limit test, and that fails the balance test with
+candidates that fail rule V1: one optional record (`DustRecord`, module `DustRecord`) for each kind
+of record (`Records`, module `Records`). Each change mode has one kind (`ChangeMode.recordKind`).
+For each kind of record, the wallet sets the record at the first change mode of that kind that it
+reaches, that passes the limit test, and that fails the balance test with
 `ModeError.changeBelowThreshold`. The wallet keeps a record that it has before the evaluation, and
 then sets no other record of the same kind. The change modes for which the wallet calls the balance
 function are `SearchContext.calls`.
@@ -62,8 +62,8 @@ evaluation. -/
 structure Evaluation where
   /-- The outcome of the evaluation. -/
   outcome : EvaluationOutcome
-  /-- The records of the candidates whose change would be dust, after the evaluation: one optional
-  record for each kind. -/
+  /-- The records of the candidates that fail rule V1, after the evaluation: one optional record for
+  each kind. -/
   records : Records DustRecord
 
 namespace SearchContext

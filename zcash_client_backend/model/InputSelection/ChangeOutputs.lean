@@ -4,11 +4,10 @@ import InputSelection.Payouts
 /-!
 # The change outputs of a change mode
 
-This module defines the shielded change outputs of a change mode (`ChangeOutputs`). A
-change mode has one change output, or a split into two or more change outputs (`Split`).
-A split has a least value for each of its outputs, largest first. The module also
-defines how the wallet divides an amount among the outputs of a split
-(`SplitDivision`).
+This module defines the shielded change outputs of a change mode (`ChangeOutputs`). A change mode
+with shielded change has one change output, or a split into two or more change outputs (`Split`). A
+split has a least value for each of its outputs, largest first. The module also defines how the
+wallet divides an amount among the outputs of a split (`SplitDivision`).
 
 The order of the least values of a split is the order of the outputs. The first output
 of a split is the output with the largest least value.

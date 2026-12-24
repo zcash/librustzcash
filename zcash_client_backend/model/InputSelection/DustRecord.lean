@@ -1,7 +1,7 @@
 import InputSelection.Balance
 
 /-!
-# The record of a candidate whose change would be dust
+# The record of a candidate that fails rule V1
 
 This module defines the record that the wallet keeps of a candidate that passes the limit test in a
 change mode and fails the balance test there with `ModeError.changeBelowThreshold` (`DustRecord`),
@@ -13,8 +13,8 @@ No definition or theorem of this module names a particular value pool.
 
 namespace InputSelection
 
-/-- The record of a candidate whose change would be dust. The structure holds the candidate, the
-change mode in which the candidate passes the limit test and fails the balance test with
+/-- The record of a candidate that fails rule V1. The structure holds the candidate, the change mode
+in which the candidate passes the limit test and fails the balance test with
 `ModeError.changeBelowThreshold`, and the surplus that the error carries: the surplus of the
 candidate in that change mode. -/
 structure DustRecord where

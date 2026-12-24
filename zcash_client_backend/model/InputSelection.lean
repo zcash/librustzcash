@@ -24,6 +24,7 @@ import InputSelection.Candidate
 import InputSelection.Records
 import InputSelection.Mode
 import InputSelection.BaseList
+import InputSelection.NoChangeRuleV1
 import InputSelection.ModeRuleV1
 import InputSelection.RuleContext
 import InputSelection.Surplus

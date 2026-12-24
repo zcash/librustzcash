@@ -73,12 +73,12 @@ namespace SearchContext
 /-- The change mode and the balance of a new candidate of a sweep, when the wallet keeps it. The
 argument `sc` is the fixed context. The argument `splitsOf` is the function that returns, for the
 further notes of a candidate, the optional lists with splits that the change strategy lists when the
-further notes count as spent; with `none`, the change strategy lists its change modes with one
-change output (`SearchContext.modesFor`). The argument `a` is
-the attempt of the result, `notes` holds the notes of the result in each value pool, `mu` is the
-change mode of the unswept proposal, `bu` is its balance, `plan` is the sweep plan, and `extra`
-is the further notes. Write `notes'` for `Note.appendIn notes plan.pool extra`, and `c` for
-`Candidate.ofNotes notes'`. The result is `some (m, b)` when five conditions hold:
+further notes count as spent; with `none`, the change strategy lists its change modes that are not
+splits (`SearchContext.modesFor`). The argument `a` is the attempt of the result, `notes` holds the
+notes of the result in each value pool, `mu` is the change mode of the unswept proposal, `bu` is its
+balance, `plan` is the sweep plan, and `extra` is the further notes. Write `notes'` for
+`Note.appendIn notes plan.pool extra`, and `c` for `Candidate.ofNotes notes'`. The result is
+`some (m, b)` when five conditions hold:
 
 * `c` passes the test of the range (`Candidate.InRange`);
 * the choice over `sc.modesFor (splitsOf extra) a.kind a.sources` for `c` in the attempt `a`

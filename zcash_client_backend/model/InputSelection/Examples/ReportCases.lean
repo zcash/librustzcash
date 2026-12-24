@@ -108,16 +108,17 @@ destination" with the surplus 7. With a record of the kind `RecordKind.withChang
 surplus 1, the report is "change would be dust". The wallet makes no all-notes call, although the
 call for change in Orchard would end with the error of the fee rule. -/
 example :
-    let record (s : Zatoshis) : AttemptRecord :=
+    let record (m : ChangeMode) (s : Zatoshis) : AttemptRecord :=
       { attempt := generalSapling
         record :=
           { candidate := Candidate.ofNotes (notesOf [note 100 0] [] [])
-            changeMode := ironwoodOne, surplus := s } }
+            changeMode := m, surplus := s } }
     dustSearch.failureReport boundarySaplingLists
-        { withChange := none, withoutChange := some (record (zat 7)) } =
+        { withChange := none, withoutChange := some (record (.noChangeOutput none) (zat 7)) } =
         .ok (some (.surplusHasNoDestination (zat 7))) ∧
       dustSearch.failureReport boundarySaplingLists
-          { withChange := some (record (zat 1)), withoutChange := some (record (zat 7)) } =
+          { withChange := some (record ironwoodOne (zat 1))
+            withoutChange := some (record (.noChangeOutput none) (zat 7)) } =
         .ok (some (.changeWouldBeDust (zat 1) (some (zat 2)))) := by
   decide
 

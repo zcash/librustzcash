@@ -1,6 +1,6 @@
 import InputSelection.Mode
 import InputSelection.ChangeThreshold
-import InputSelection.TransparentRuleV1
+import InputSelection.NoChangeRuleV1
 
 /-!
 # Rule V1 and the change threshold of a change mode
@@ -30,12 +30,15 @@ mode, `aux?` is the auxiliary fee (`RuleContext.auxiliaryFee?`), `fee` is the fe
 rule, and `surplus` is the surplus. For the change outputs `outputs` in a value pool, the
 proposition is `RuleV1Admits settings.dustPolicy outputs surplus`. For the transparent change output
 `o`, it is `transparentChangeThreshold settings.dustPolicy o ≤ surplus`. Neither depends on `aux?`
-or `fee`. -/
+or `fee`. For `noChangeOutput successor?`, the proposition is that the surplus is 0, or that the
+wallet adds it to the fee: `SurplusToFee settings successor? aux? fee surplus`. -/
 def RuleV1Admits (settings : ChangeSettings) (m : ChangeMode) (aux? : Option Zatoshis)
     (fee surplus : Nat) : Prop :=
-  match m, aux?, fee with
-  | shielded _ outputs, _, _ => InputSelection.RuleV1Admits settings.dustPolicy outputs surplus
-  | transparent o, _, _ => transparentChangeThreshold settings.dustPolicy o ≤ surplus
+  match m with
+  | shielded _ outputs => InputSelection.RuleV1Admits settings.dustPolicy outputs surplus
+  | transparent o => transparentChangeThreshold settings.dustPolicy o ≤ surplus
+  | noChangeOutput successor? =>
+    surplus = 0 ∨ SurplusToFee settings successor? aux? fee surplus
 
 /-- Rule V1 for a change mode is decidable. The instance is defined by cases on the change
 mode, so `decide` can evaluate it. -/
@@ -46,17 +49,22 @@ instance instDecidableRuleV1Admits :
     InputSelection.instDecidableRuleV1Admits settings.dustPolicy outputs surplus
   | settings, transparent o, _, _, surplus =>
     inferInstanceAs (Decidable (transparentChangeThreshold settings.dustPolicy o ≤ surplus))
+  | settings, noChangeOutput successor?, aux?, fee, surplus =>
+    inferInstanceAs
+      (Decidable (surplus = 0 ∨ SurplusToFee settings successor? aux? fee surplus))
 
 /-- The result of rule V1 for a change mode. The argument `settings` is the settings of rule V1, `m`
 is the change mode, `aux?` is the auxiliary fee (`RuleContext.auxiliaryFee?`), `fee` is the fee
 under the fee rule, and `surplus` is the surplus. For the change outputs `outputs` in a value pool,
 the result is `ruleV1 settings outputs fee surplus`. For the transparent change output `o`, it is
-`transparentRuleV1 settings.dustPolicy o fee surplus`. Neither depends on `aux?`. -/
+`transparentRuleV1 settings.dustPolicy o fee surplus`. Neither depends on `aux?`. For
+`noChangeOutput successor?`, the result is `noChangeRuleV1 settings successor? aux? fee surplus`. -/
 def applyRuleV1 (settings : ChangeSettings) (m : ChangeMode) (aux? : Option Zatoshis)
     (fee surplus : Nat) : Option RuleV1Result :=
-  match m, aux? with
-  | shielded _ outputs, _ => ruleV1 settings outputs fee surplus
-  | transparent o, _ => transparentRuleV1 settings.dustPolicy o fee surplus
+  match m with
+  | shielded _ outputs => ruleV1 settings outputs fee surplus
+  | transparent o => transparentRuleV1 settings.dustPolicy o fee surplus
+  | noChangeOutput successor? => noChangeRuleV1 settings successor? aux? fee surplus
 
 /-- `m.applyRuleV1 settings aux? fee surplus` returns a result exactly when
 `m.RuleV1Admits settings aux? fee surplus` holds. -/
@@ -66,6 +74,8 @@ theorem applyRuleV1_isSome_iff (settings : ChangeSettings) (m : ChangeMode)
   match m with
   | shielded _ outputs => ruleV1_isSome_iff settings outputs fee surplus
   | transparent o => transparentRuleV1_isSome_iff settings.dustPolicy o fee surplus
+  | noChangeOutput successor? =>
+    noChangeRuleV1_isSome_iff settings successor? aux? fee surplus
 
 /-- The values of a result of `m.applyRuleV1 settings aux? fee surplus` plus the fee that the
 transaction pays equal `fee + surplus`. -/
@@ -77,6 +87,8 @@ theorem applyRuleV1_sum_add_feePaid {settings : ChangeSettings} {m : ChangeMode}
   | shielded _ outputs => exact ruleV1_sum_add_feePaid hres
   | transparent o =>
     rw [eq_of_transparentRuleV1_eq_some hres, List.sum_singleton, Nat.add_comm]
+  | noChangeOutput _ =>
+    rw [eq_of_noChangeRuleV1_eq_some hres, List.sum_nil, Nat.zero_add]
 
 /-- The values of a result of `m.applyRuleV1 settings aux? fee surplus` sum to at most
 `surplus`. -/
@@ -89,6 +101,9 @@ theorem applyRuleV1_sum_changeValues_le {settings : ChangeSettings} {m : ChangeM
   | transparent o =>
     rw [eq_of_transparentRuleV1_eq_some hres, List.sum_singleton]
     exact Nat.le_refl _
+  | noChangeOutput _ =>
+    rw [eq_of_noChangeRuleV1_eq_some hres, List.sum_nil]
+    exact Nat.zero_le _
 
 /-- A result of `m.applyRuleV1 settings aux? fee surplus` has one value for each change output of
 `m`: the number of its values is `m.outputCount`. -/
@@ -100,6 +115,9 @@ theorem applyRuleV1_length_changeValues {settings : ChangeSettings} {m : ChangeM
   | shielded x outputs => exact ruleV1_length_changeValues hres
   | transparent o =>
     rw [eq_of_transparentRuleV1_eq_some hres]
+    rfl
+  | noChangeOutput _ =>
+    rw [eq_of_noChangeRuleV1_eq_some hres]
     rfl
 
 /-- Range lemma for the fee that the transaction pays. If `fee + surplus ≤ MAX_MONEY`, then
@@ -114,6 +132,9 @@ theorem applyRuleV1_feePaid_le_maxMoney {settings : ChangeSettings} {m : ChangeM
   | transparent o =>
     rw [eq_of_transparentRuleV1_eq_some hres]
     exact Nat.le_trans (Nat.le_add_right _ _) hmax
+  | noChangeOutput _ =>
+    rw [eq_of_noChangeRuleV1_eq_some hres]
+    exact hmax
 
 /-- Range lemma for the values of the change outputs. If `fee + surplus ≤ MAX_MONEY`, then
 each value of a result of `m.applyRuleV1 settings aux? fee surplus` is at most `MAX_MONEY`. -/
@@ -129,24 +150,36 @@ theorem applyRuleV1_le_maxMoney_of_mem_changeValues {settings : ChangeSettings}
     rw [eq_of_transparentRuleV1_eq_some hres] at hv
     rw [List.mem_singleton.mp hv]
     exact Nat.le_trans (Nat.le_add_left _ _) hmax
+  | noChangeOutput _ =>
+    rw [eq_of_noChangeRuleV1_eq_some hres]
+    exact fun _ hv => absurd hv List.not_mem_nil
 
-/-- The transaction pays more than `fee` exactly when `m` has one shielded change output, the dust
-action is `addDustToFee`, `0 < surplus`, `surplus < settings.dustPolicy.dustThreshold` and
-`surplus ≤ settings.maxSurplusToFee`, for a result of `m.applyRuleV1 settings aux? fee surplus`. -/
+/-- The transaction pays more than `fee` exactly in one of two cases, for a result of
+`m.applyRuleV1 settings aux? fee surplus`. In the first, `m` has one shielded change output, the
+dust action is `addDustToFee`, `0 < surplus`, `surplus < settings.dustPolicy.dustThreshold` and
+`surplus ≤ settings.maxSurplusToFee`. In the second, `m` has no change output and `0 < surplus`. -/
 theorem applyRuleV1_fee_lt_feePaid_iff {settings : ChangeSettings} {m : ChangeMode}
     {aux? : Option Zatoshis} {fee surplus : Nat} {res : RuleV1Result}
     (hres : m.applyRuleV1 settings aux? fee surplus = some res) :
     fee < res.feePaid ↔
-      (m.IsOneShieldedOutput ∧ settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
-        surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee) := by
+      ((m.IsOneShieldedOutput ∧ settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
+          surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee) ∨
+        (¬ m.HasChangeOutput ∧ 0 < surplus)) := by
   cases m with
-  | shielded _ outputs => exact ruleV1_fee_lt_feePaid_iff hres
+  | shielded _ outputs =>
+    exact (ruleV1_fee_lt_feePaid_iff hres).trans
+      ⟨Or.inl, fun h => h.elim id fun ⟨hnot, _⟩ => absurd trivial hnot⟩
   | transparent o =>
     rw [eq_of_transparentRuleV1_eq_some hres]
-    exact ⟨fun hlt => absurd hlt (Nat.lt_irrefl _), fun h => h.1.elim⟩
+    exact ⟨fun hlt => absurd hlt (Nat.lt_irrefl _),
+      fun h => h.elim (fun hone => hone.1.elim) fun ⟨hnot, _⟩ => absurd trivial hnot⟩
+  | noChangeOutput _ =>
+    rw [eq_of_noChangeRuleV1_eq_some hres]
+    exact ⟨fun hlt => Or.inr ⟨id, Nat.pos_of_lt_add_right hlt⟩,
+      fun h => h.elim (fun hone => hone.1.elim) fun ⟨_, hpos⟩ => Nat.lt_add_of_pos_right hpos⟩
 
 /-- When the transaction pays more than `fee`, it pays `fee + surplus`, for a result of
-`m.applyRuleV1 settings aux? fee surplus`: the change output is worth 0. -/
+`m.applyRuleV1 settings aux? fee surplus`: the whole surplus goes to the fee. -/
 theorem applyRuleV1_feePaid_eq_of_fee_lt {settings : ChangeSettings} {m : ChangeMode}
     {aux? : Option Zatoshis} {fee surplus : Nat} {res : RuleV1Result}
     (hres : m.applyRuleV1 settings aux? fee surplus = some res) (hlt : fee < res.feePaid) :
@@ -163,6 +196,7 @@ theorem applyRuleV1_feePaid_eq_of_fee_lt {settings : ChangeSettings} {m : Change
   | transparent o =>
     rw [eq_of_transparentRuleV1_eq_some hres] at hlt
     exact absurd hlt (Nat.lt_irrefl _)
+  | noChangeOutput _ => rw [eq_of_noChangeRuleV1_eq_some hres]
 
 /-- The excess of the fee that a result of `m.applyRuleV1 settings aux? fee surplus` holds over
 `fee` is at most `settings.maxSurplusToFee`. -/
@@ -175,16 +209,26 @@ theorem applyRuleV1_feePaid_sub_fee_le {settings : ChangeSettings} {m : ChangeMo
   | transparent o =>
     rw [eq_of_transparentRuleV1_eq_some hres, Nat.sub_self]
     exact Nat.zero_le _
+  | noChangeOutput _ =>
+    obtain ⟨hadm, hr⟩ := (noChangeRuleV1_eq_some_iff ..).mp hres
+    rw [hr, Nat.add_sub_cancel_left]
+    rcases hadm with hzero | hfee
+    · rw [hzero]
+      exact Nat.zero_le _
+    · obtain ⟨_, _, _, _, _, hle, _⟩ := (surplusToFee_iff ..).mp hfee
+      exact hle
 
 /-- The change threshold of a change mode. The argument `policy` is the dust output policy, and `m`
 is the change mode. For the change outputs `outputs` in a value pool, the result is
 `some (changeThreshold policy outputs)`. For the transparent change output `o`, it is
-`some (transparentChangeThreshold policy o)`. The value `none` means that a change mode has no
-change threshold. A change threshold is a natural number, and can exceed `MAX_MONEY`. -/
+`some (transparentChangeThreshold policy o)`. For a change mode without a change output, the result
+is `none`: such a change mode has no change threshold. A change threshold is a natural number, and
+can exceed `MAX_MONEY`. -/
 def changeThreshold (policy : DustOutputPolicy) (m : ChangeMode) : Option Nat :=
   match m with
   | shielded _ outputs => some (InputSelection.changeThreshold policy outputs)
   | transparent o => some (transparentChangeThreshold policy o)
+  | noChangeOutput _ => none
 
 /-- The change threshold of a change mode as an amount of type `Zatoshis`. The argument
 `policy` is the dust output policy, and `m` is the change mode. The value `none` means that `m` has

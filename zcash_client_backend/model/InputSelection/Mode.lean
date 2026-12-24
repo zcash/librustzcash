@@ -5,12 +5,14 @@ import InputSelection.TransparentChange
 /-!
 # Change modes
 
-This module defines change modes (`ChangeMode`), shielded or transparent, with the change
-destination (`ChangeMode.destination`), the number of change outputs (`ChangeMode.outputCount`) and
-three predicates: a change mode with a change output (`ChangeMode.HasChangeOutput`), a split change
-mode (`ChangeMode.IsSplit`) and a change mode with one shielded change output
-(`ChangeMode.IsOneShieldedOutput`). The change mode without a split is `ChangeMode.withoutSplit`.
-The sizes of the transparent change outputs of a change mode are
+This module defines change modes (`ChangeMode`): shielded change, transparent change, and a change
+mode without a change output. It defines the change destination (`ChangeMode.destination`), the
+number of change outputs (`ChangeMode.outputCount`) and three predicates: a change mode with a
+change output (`ChangeMode.HasChangeOutput`), a split change mode (`ChangeMode.IsSplit`) and a
+change mode with one shielded change output (`ChangeMode.IsOneShieldedOutput`). The change mode
+without a split is `ChangeMode.withoutSplit`. A change mode without a change output holds its
+successor (`Successor`, `ChangeMode.successor?`), a change mode with one change output
+(`Successor.toMode`). The sizes of the transparent change outputs of a change mode are
 `ChangeMode.transparentOutputSizes`. The kind of the record that the wallet sets for a change mode
 is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in the module
 `ModeRuleV1`.
@@ -28,23 +30,30 @@ inductive Successor where
   deriving DecidableEq, Repr
 
 /-- A change mode: where the change of a transaction goes, and in how many change outputs. The
-change goes to shielded change outputs in one value pool, or to one transparent change output. -/
+change goes to shielded change outputs in one value pool, or to one transparent change output, or
+the transaction has no change output. Two change modes without a change output and with different
+successors are different change modes. -/
 inductive ChangeMode where
   /-- Shielded change: the change outputs `outputs` in the value pool `pool`. -/
   | shielded (pool : Pool) (outputs : ChangeOutputs)
   /-- Transparent change: the one transparent change output `output`. -/
   | transparent (output : TransparentChange)
+  /-- No change output. The value `successor?` is the successor: the change mode with one change
+  output directly after this one in the list of the change strategy without splits, and `none` when
+  this change mode is the last of that list. -/
+  | noChangeOutput (successor? : Option Successor)
   deriving DecidableEq, Repr
 
 namespace ChangeMode
 
 /-- The change destination of a change mode. The argument `m` is the change mode. For the change
 outputs `outputs` in the value pool `x`, the result is `some (outputs.toShieldedChange x)`. For
-transparent change, the result is `none`. -/
+transparent change and for a change mode without a change output, the result is `none`. -/
 def destination (m : ChangeMode) : ChangeDestination :=
   match m with
   | shielded x outputs => some (outputs.toShieldedChange x)
   | transparent _ => none
+  | noChangeOutput _ => none
 
 /-- The change destination of the change outputs `outputs` in the value pool `x` is
 `some (outputs.toShieldedChange x)`. -/
@@ -59,53 +68,61 @@ theorem changePool_destination_shielded (x : Pool) (outputs : ChangeOutputs) :
   rfl
 
 /-- The number of change outputs of a change mode, shielded or transparent. The argument `m` is the
-change mode. The result is `outputs.count` for the shielded change outputs `outputs`, and 1 for
-transparent change. -/
+change mode. The result is `outputs.count` for the shielded change outputs `outputs`, 1 for
+transparent change, and 0 for a change mode without a change output. -/
 def outputCount (m : ChangeMode) : Nat :=
   match m with
   | shielded _ outputs => outputs.count
   | transparent _ => 1
+  | noChangeOutput _ => 0
 
 /-- A change mode with a change output, shielded or transparent. The argument `m` is the change
-mode. The proposition is true for shielded change and for transparent change. -/
+mode. The proposition is true for shielded change and for transparent change, and false for a change
+mode without a change output. -/
 def HasChangeOutput (m : ChangeMode) : Prop :=
   match m with
   | shielded _ _ => True
   | transparent _ => True
+  | noChangeOutput _ => False
 
 /-- `HasChangeOutput` is decidable. The instance is defined by cases on the change mode, so `decide`
 can evaluate it. -/
 instance instDecidableHasChangeOutput : (m : ChangeMode) → Decidable m.HasChangeOutput
   | shielded _ _ => instDecidableTrue
   | transparent _ => instDecidableTrue
+  | noChangeOutput _ => instDecidableFalse
 
 /-- A split change mode: a change mode with two or more change outputs. The argument `m` is the
 change mode. For the change outputs `outputs` in a value pool, the proposition is `outputs ≠ .one`.
-Transparent change is not a split. -/
+Transparent change is not a split, and neither is a change mode without a change output. -/
 def IsSplit (m : ChangeMode) : Prop :=
   match m with
   | shielded _ outputs => outputs ≠ .one
   | transparent _ => False
+  | noChangeOutput _ => False
 
 /-- `IsSplit` is decidable. The instance is defined by cases on the change mode, so
 `decide` can evaluate it. -/
 instance instDecidableIsSplit : (m : ChangeMode) → Decidable m.IsSplit
   | shielded _ outputs => inferInstanceAs (Decidable (outputs ≠ .one))
   | transparent _ => instDecidableFalse
+  | noChangeOutput _ => instDecidableFalse
 
 /-- A change mode with one shielded change output. The argument `m` is the change mode. For the
-change outputs `outputs` in a value pool, the proposition is `outputs = .one`. It is false for
-transparent change. -/
+change outputs `outputs` in a value pool, the proposition is `outputs = .one`. The proposition is
+false for transparent change and for a change mode without a change output. -/
 def IsOneShieldedOutput (m : ChangeMode) : Prop :=
   match m with
   | shielded _ outputs => outputs = .one
   | transparent _ => False
+  | noChangeOutput _ => False
 
 /-- `IsOneShieldedOutput` is decidable. The instance is defined by cases on the change mode, so
 `decide` can evaluate it. -/
 instance instDecidableIsOneShieldedOutput : (m : ChangeMode) → Decidable m.IsOneShieldedOutput
   | shielded _ outputs => inferInstanceAs (Decidable (outputs = .one))
   | transparent _ => instDecidableFalse
+  | noChangeOutput _ => instDecidableFalse
 
 /-- A change mode with one shielded change output is `shielded x .one` for some value pool `x`. -/
 theorem IsOneShieldedOutput.exists_eq {m : ChangeMode} (h : m.IsOneShieldedOutput) :
@@ -115,6 +132,7 @@ theorem IsOneShieldedOutput.exists_eq {m : ChangeMode} (h : m.IsOneShieldedOutpu
     have ho : outputs = .one := h
     exact ⟨x, by rw [ho]⟩
   | transparent _ => exact h.elim
+  | noChangeOutput _ => exact h.elim
 
 /-- A split is `shielded x (.split s)` for some value pool `x` and some `s`. -/
 theorem IsSplit.exists_eq {m : ChangeMode} (h : m.IsSplit) : ∃ x s, m = shielded x (.split s) := by
@@ -124,14 +142,17 @@ theorem IsSplit.exists_eq {m : ChangeMode} (h : m.IsSplit) : ∃ x s, m = shield
     | one => exact absurd rfl h
     | split s => exact ⟨x, s, rfl⟩
   | transparent _ => exact h.elim
+  | noChangeOutput _ => exact h.elim
 
 /-- The change mode without a split. The argument `m` is the change mode. For change outputs in the
-value pool `x`, the result is one change output in `x`. For transparent change, the result is
-`m`. -/
+value pool `x`, the result is one change output in `x`. For transparent change and for a change mode
+without a change output, the result is `m`: a change mode without a change output keeps its
+successor. -/
 def withoutSplit (m : ChangeMode) : ChangeMode :=
   match m with
   | shielded x _ => shielded x .one
   | transparent o => transparent o
+  | noChangeOutput successor? => noChangeOutput successor?
 
 /-- A change mode that is not a split is its own `withoutSplit`: if `¬ m.IsSplit`, then
 `m.withoutSplit = m`. -/
@@ -142,12 +163,14 @@ theorem withoutSplit_eq_self {m : ChangeMode} (h : ¬ m.IsSplit) : m.withoutSpli
     rw [ho]
     rfl
   | transparent _ => rfl
+  | noChangeOutput _ => rfl
 
 /-- `m.withoutSplit` is not a split. -/
 theorem not_isSplit_withoutSplit (m : ChangeMode) : ¬ m.withoutSplit.IsSplit :=
   match m with
   | shielded _ _ => fun h => h rfl
   | transparent _ => id
+  | noChangeOutput _ => id
 
 /-- The change of `m.withoutSplit` goes to the value pool of the change of `m`. -/
 theorem changePool_withoutSplit (m : ChangeMode) :
@@ -155,6 +178,7 @@ theorem changePool_withoutSplit (m : ChangeMode) :
   match m with
   | shielded _ _ => rfl
   | transparent _ => rfl
+  | noChangeOutput _ => rfl
 
 /-- In each value pool, a transaction with the change mode `m.withoutSplit` has at most the outputs
 of a transaction with the change mode `m`, for the payouts `po`. -/
@@ -166,22 +190,27 @@ theorem outputCountIn_withoutSplit_le (m : ChangeMode) (po : Payouts) (x : Pool)
     rw [ChangeOutputs.count_one]
     exact ChangeOutputs.count_pos outputs
   | transparent _ => exact Nat.le_refl _
+  | noChangeOutput _ => exact Nat.le_refl _
 
-/-- The successor of a change mode without a change output: a change mode with one change output
-that the wallet compares with it. The argument `m` is the change mode. Shielded change and
-transparent change have a change output, so the result is `none`. -/
+/-- The successor of a change mode without a change output: a change mode with one change output,
+whose mode fee and dust cutoff the wallet uses in rule V1 (`SurplusToFee`). The argument `m` is the
+change mode. For `noChangeOutput successor?`, the result is `successor?`. Shielded change and
+transparent change have a change output, so the result is `none` for them. -/
 def successor? (m : ChangeMode) : Option Successor :=
   match m with
   | shielded _ _ => none
   | transparent _ => none
+  | noChangeOutput successor? => successor?
 
 /-- The serialized sizes in bytes of the transparent change outputs of a change mode. The argument
-`m` is the change mode. Shielded change has no transparent output, so the result is the empty list.
-For transparent change, the list has the size of the change output. -/
+`m` is the change mode. Shielded change and a change mode without a change output have no
+transparent change output, so the result is the empty list for them. For transparent change, the
+list has the size of the change output. -/
 def transparentOutputSizes (m : ChangeMode) : List Nat :=
   match m with
   | shielded _ _ => []
   | transparent o => [o.size]
+  | noChangeOutput _ => []
 
 /-- `m.withoutSplit` has the transparent change outputs of `m`. -/
 theorem transparentOutputSizes_withoutSplit (m : ChangeMode) :
@@ -189,14 +218,17 @@ theorem transparentOutputSizes_withoutSplit (m : ChangeMode) :
   match m with
   | shielded _ _ => rfl
   | transparent _ => rfl
+  | noChangeOutput _ => rfl
 
-/-- The kind of the record that the wallet sets for a change mode in which the change of a candidate
-would be dust. The argument `m` is the change mode. Shielded change and transparent change have a
-change output, so the result is `RecordKind.withChange`. -/
+/-- The kind of the record that the wallet sets for a change mode in which a candidate fails rule
+V1. The argument `m` is the change mode. The result is `RecordKind.withChange` for shielded change
+and for transparent change, and `RecordKind.withoutChange` for a change mode without a change
+output. -/
 def recordKind (m : ChangeMode) : RecordKind :=
   match m with
   | shielded _ _ => .withChange
   | transparent _ => .withChange
+  | noChangeOutput _ => .withoutChange
 
 end ChangeMode
 

@@ -7,18 +7,19 @@ import InputSelection.Payouts
 
 Rule V1 is the rule by which the wallet decides what to do with the surplus of a transaction. This
 module defines rule V1 for shielded change outputs. Rule V1 for a transparent change output is in
-the module `TransparentRuleV1`. For a surplus that the wallet admits, the result of rule V1 is the
-value of each change output and the fee that the transaction pays.
+the module `TransparentRuleV1`, and rule V1 without a change output is in the module
+`NoChangeRuleV1`. For a surplus that the wallet admits, the result of rule V1 is the value of each
+change output and the fee that the transaction pays.
 
 The settings of rule V1 (`ChangeSettings`) are these:
 
 * the dust output policy: the dust action and the policy dust thresholds: `dustPolicy.dustThreshold`
   for a shielded change output, and `dustPolicy.transparentDustThreshold` for a transparent change
   output. The policy dust thresholds are settings of the wallet, and can be zero;
-* the cap `maxSurplusToFee`. The wallet adds a surplus to the fee only if the surplus is
-  at most `maxSurplusToFee`. The surplus that the wallet adds to the fee is also less
-  than the policy dust threshold. The wallet sets `maxSurplusToFee` to ten times the
-  least ZIP 317 fee of any transaction at the target height;
+* the cap `maxSurplusToFee`. The wallet adds a surplus to the fee only if the surplus is at most
+  `maxSurplusToFee`. With one shielded change output, the surplus that the wallet adds to the fee is
+  also less than the policy dust threshold. The wallet sets `maxSurplusToFee` to ten times the least
+  ZIP 317 fee of any transaction at the target height;
 * the way in which the wallet divides an amount among the outputs of a split
   (`splitDivision`).
 
@@ -65,8 +66,9 @@ open ListNat (PointwiseLe)
 /-- What the wallet does with a surplus that is positive and less than the policy dust threshold,
 when the change mode has one shielded change output. The result for a split does not depend on the
 dust action. For a transparent change output, `reject` and `addDustToFee` have the same result, and
-`allowDustChange` has a change threshold that is no greater (`transparentChangeThreshold`). The
-constructors are the three actions of `DustAction` of the crate `zcash_client_backend`. -/
+`allowDustChange` has a change threshold that is no greater (`transparentChangeThreshold`). Without
+a change output, the wallet admits a positive surplus only under `addDustToFee` (`SurplusToFee`).
+The constructors are the three actions of `DustAction` of the crate `zcash_client_backend`. -/
 inductive DustAction where
   /-- For one shielded change output, the wallet does not admit such a surplus. -/
   | reject

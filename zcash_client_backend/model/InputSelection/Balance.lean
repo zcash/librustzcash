@@ -99,7 +99,8 @@ inductive ModeError where
   `valuePool` is in the first stage of closure, the change does not go to `valuePool`,
   and that value is at most `MAX_MONEY`. Otherwise `required` is `none`. -/
   | closedPoolDeposit (valuePool : Pool) (required : Option Zatoshis)
-  /-- Rule V1 fails: the wallet does not admit the surplus `surplus`. -/
+  /-- Rule V1 fails: the wallet does not admit the surplus `surplus`, for a change mode with or
+  without a change output. -/
   | changeBelowThreshold (surplus : Zatoshis)
   deriving DecidableEq, Repr
 
@@ -242,8 +243,9 @@ The argument `ctx` is the context, and `m` is the change mode. The argument `inp
 counts and the input totals of the candidate. The argument `fee?` is the result of the fee rule of
 the wallet for `m` and `inputs.counts`: `some fee` for the fee `fee`, and `none` when the wallet
 could not compute the fee. The argument `aux?` is the auxiliary fee: the result of the fee rule for
-the successor of `m` and `inputs.counts`, and `none` without a successor. Write `c` for
-`inputs.toCandidate`, and `r` for `ctx.surplusWith c fee.val`.
+the successor of `m` and `inputs.counts`, and `none` without a successor or when the wallet could
+not compute that fee. An auxiliary fee that is `none` never gives the error `.feeUnavailable`. Write
+`c` for `inputs.toCandidate`, and `r` for `ctx.surplusWith c fee.val`.
 
 The result is the value of the first of these cases whose condition holds:
 

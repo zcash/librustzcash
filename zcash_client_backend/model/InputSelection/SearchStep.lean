@@ -6,10 +6,9 @@ import InputSelection.BalanceCallFacts
 
 This module defines the step of a binary search of the wallet for a candidate
 (`Candidate.searchStep`). The step calls the balance function without a limit test
-(`Candidate.balanceCall`). The step returns the error that ends the search, `.ok false` for a
-failed test, and for a balance `.ok true` exactly when the surplus is at least the change threshold.
-The step holds no record of a candidate whose change would be dust: its type is
-`Except SearchError Bool`.
+(`Candidate.balanceCall`). The step returns the error that ends the search, `.ok false` for a failed
+test, and for a balance `.ok true` exactly when the surplus is at least the change threshold. The
+step holds no record of a candidate that fails rule V1: its type is `Except SearchError Bool`.
 
 The module holds these theorems:
 
@@ -42,7 +41,7 @@ the change mode. The wallet calls the balance function without a limit test
 * `.ok false` when the call returns a failed test;
 * `.error e` when the call ends the search with the error `e`.
 
-The result holds no record of a candidate whose change would be dust. -/
+The result holds no record of a candidate that fails rule V1. -/
 def searchStep (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) : Except SearchError Bool :=
   match c.balanceCall lctx rule ctx m with

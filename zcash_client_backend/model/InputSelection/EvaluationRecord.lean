@@ -4,8 +4,8 @@ import InputSelection.EvaluationTheorems
 # The records of an evaluation of a candidate of an attempt
 
 This module holds the theorems about the records of the evaluation `SearchContext.evaluate` of a
-candidate of an attempt: for each kind of record, one optional record of a candidate whose change
-would be dust.
+candidate of an attempt: for each kind of record, one optional record of a candidate that fails rule
+V1.
 
 * The records over a list of change modes: an evaluation keeps each record that it starts with
   (`SearchContext.evaluateFrom_records_eq_or`); the record of a kind for a first change mode that

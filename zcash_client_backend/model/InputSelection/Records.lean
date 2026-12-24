@@ -17,8 +17,7 @@ namespace InputSelection
 
 /-- The kinds of the records that the wallet keeps of a candidate that fails rule V1: `withChange`
 for a change mode with a change output, and `withoutChange` for a change mode without a change
-output. In this model every change mode has a change output, so the wallet sets no record of the
-kind `withoutChange`. -/
+output. -/
 inductive RecordKind where
   /-- The record of a change mode with a change output. -/
   | withChange

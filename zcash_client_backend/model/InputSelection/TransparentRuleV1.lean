@@ -77,11 +77,7 @@ theorem transparentRuleV1_eq_some_iff (policy : DustOutputPolicy) (o : Transpare
       (transparentChangeThreshold policy o ≤ surplus ∧
         res = { changeValues := [surplus], feePaid := fee }) := by
   unfold transparentRuleV1
-  by_cases h : transparentChangeThreshold policy o ≤ surplus
-  · rw [ite_eq_left h, Option.some.injEq]
-    exact ⟨fun heq => ⟨h, heq.symm⟩, fun ⟨_, heq⟩ => heq.symm⟩
-  · rw [ite_eq_right h]
-    exact ⟨fun hn => (nomatch hn), fun ⟨hle, _⟩ => absurd hle h⟩
+  rw [Option.ite_none_right_eq_some, Option.some.injEq, eq_comm (a := res)]
 
 /-- A result of rule V1 for a transparent change output has the one change value `surplus` and the
 fee `fee`. -/
@@ -97,8 +93,7 @@ theorem transparentRuleV1_isSome_iff (policy : DustOutputPolicy) (o : Transparen
     (fee surplus : Nat) :
     (transparentRuleV1 policy o fee surplus).isSome ↔
       transparentChangeThreshold policy o ≤ surplus := by
-  rw [Option.isSome_iff_exists]
-  exact ⟨fun ⟨res, h⟩ => ((transparentRuleV1_eq_some_iff ..).mp h).1,
-    fun h => ⟨_, (transparentRuleV1_eq_some_iff ..).mpr ⟨h, rfl⟩⟩⟩
+  unfold transparentRuleV1
+  exact Option.isSome_ite
 
 end InputSelection

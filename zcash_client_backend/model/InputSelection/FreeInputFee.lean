@@ -23,12 +23,13 @@ The module holds these theorems:
 * for a sound proposal with free inputs: the input totals and the surplus
   (`SearchContext.FreeInputsSound.sumClasses_totals`, `SearchContext.FreeInputsSound.surplus_eq`);
   it is the unswept proposal when its notes are the notes of the result
-  (`SearchContext.FreeInputsSound.eq_unswept_of_notes_eq`); its transaction pays at least `F`
-  (`SearchContext.FreeInputsSound.modeFee_le_feePaid`), and exactly `F` when the proposal has a free
-  input (`SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_notes_ne`); it pays less than the
-  unswept proposal exactly when the proposal has a free input and the unswept proposal pays more
-  than `F` (`SearchContext.FreeInputsSound.feePaid_lt_iff`), and then the surplus with the free
-  inputs is at least the policy dust threshold or above the cap
+  (`SearchContext.FreeInputsSound.eq_unswept_of_notes_eq`), and when the unswept proposal has no
+  change output (`SearchContext.FreeInputsSound.eq_unswept_of_not_hasChangeOutput`); its transaction
+  pays at least `F` (`SearchContext.FreeInputsSound.modeFee_le_feePaid`), and exactly `F` when the
+  proposal has a free input (`SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_notes_ne`); it
+  pays less than the unswept proposal exactly when the proposal has a free input and the unswept
+  proposal pays more than `F` (`SearchContext.FreeInputsSound.feePaid_lt_iff`), and then the surplus
+  with the free inputs is at least the policy dust threshold or above the cap
   (`SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt`); the fee saved is 0 when
   the unswept proposal pays `F`, in particular for a split
   (`SearchContext.FreeInputsSound.feeSaved_eq_zero_of_feePaid_eq`,
@@ -273,12 +274,33 @@ theorem feePaid_eq_modeFee_of_notes_ne (hs : sc.FreeInputsSound v lists splits? 
     hs.kept.modeFee_eq hs.balanceCall_eq_ok (fun _ _ hmem => value_pos_of_mem_freeInputLists hmem)
     hs.kept.paysAtMost hne
 
+/-- No free input without a change output. If `m` has no change output, then the proposal is the
+unswept proposal: it has the attempt `a`, the notes `notes`, the change mode `m` and the balance
+`b`. -/
+theorem eq_unswept_of_not_hasChangeOutput (hs : sc.FreeInputsSound v lists splits? a notes m b P)
+    (hchange : ¬ m.HasChangeOutput) :
+    P = { attempt := a, notes := notes, changeMode := m, balance := b } := by
+  refine hs.eq_unswept_of_notes_eq (Decidable.byContradiction fun hne => hne ?_)
+  have hP := hs.feePaid_eq_modeFee_of_notes_ne hne
+  obtain ⟨_, hv1⟩ := ruleV1_pair_of_extendsNotes hs.further.unswept hs.further.extendsNotes
+    hs.kept.modeFee_eq hs.balanceCall_eq_ok
+  refine hs.further.extendsNotes.notes_eq_of_freeValue_eq_zero hs.further.positive ?_
+  apply Decidable.byContradiction
+  intro hfree
+  have hlt := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1).mpr
+    (Or.inr ⟨hchange, Nat.add_pos_right _ (Nat.pos_of_ne_zero hfree)⟩)
+  have hlt' : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes notes).counts < P.balance.feePaid.val := hlt
+  omega
+
 /-- The fee falls exactly when the surplus with the free inputs no longer goes to the fee. The
 transaction of the proposal pays less than the transaction of the unswept proposal exactly when the
 proposal has a free input and the unswept proposal pays more than `F`. The unswept proposal pays
-more than `F` exactly under the conditions of `ChangeMode.applyRuleV1_fee_lt_feePaid_iff`: one
-shielded change output, the dust action `addDustToFee`, and the surplus of the unswept proposal
-above 0, below the policy dust threshold and at most the cap. -/
+more than `F` exactly under the conditions of `ChangeMode.applyRuleV1_fee_lt_feePaid_iff`. A
+proposal without a change output has no free input
+(`SearchContext.FreeInputsSound.eq_unswept_of_not_hasChangeOutput`), so the unswept proposal then
+has one shielded change output, the dust action is `addDustToFee`, and the surplus of the unswept
+proposal is above 0, below the policy dust threshold and at most the cap. -/
 theorem feePaid_lt_iff (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     P.balance.feePaid.val < b.feePaid.val ↔
       P.notes ≠ notes ∧
@@ -310,11 +332,13 @@ theorem threshold_le_or_cap_lt_of_feePaid_lt (hs : sc.FreeInputsSound v lists sp
   have hP := hs.feePaid_eq_modeFee_of_notes_ne hne
   obtain ⟨hv1₀, hv1⟩ := ruleV1_pair_of_extendsNotes hs.further.unswept hs.further.extendsNotes
     hs.kept.modeFee_eq hs.balanceCall_eq_ok
-  obtain ⟨hone, hadd, hpos, _, _⟩ := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1₀).mp hF
   apply Decidable.byContradiction
   intro hnot
-  have hP' := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1).mpr
-    ⟨hone, hadd, by omega, by omega, by omega⟩
+  have hP' := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1).mpr <| by
+    rcases (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1₀).mp hF with
+      ⟨hone, hadd, hpos, _, _⟩ | ⟨hchange, hpos⟩
+    · exact Or.inl ⟨hone, hadd, by omega, by omega, by omega⟩
+    · exact Or.inr ⟨hchange, by omega⟩
   have hP'' : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
       (Candidate.ofNotes notes).counts < P.balance.feePaid.val := hP'
   omega
@@ -342,9 +366,11 @@ theorem feeSaved_eq_zero_of_split (hs : sc.FreeInputsSound v lists splits? a not
       ¬ sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes).counts <
         b.feePaid.val := fun hlt => by
-    obtain ⟨hone, _⟩ := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1₀).mp hlt
-    rw [hm] at hone
-    nomatch hone
+    rcases (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1₀).mp hlt with ⟨hone, _⟩ | ⟨hchange, _⟩
+    · rw [hm] at hone
+      nomatch hone
+    · rw [hm] at hchange
+      exact hchange trivial
   omega
 
 end FreeInputsSound

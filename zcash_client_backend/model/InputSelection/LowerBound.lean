@@ -83,7 +83,9 @@ change output is not a lower-bound mode for `c` exactly when rule V2 has its thi
 `m`. The definition also covers change modes that rule V3 excludes. If the change goes to a value
 pool in the first stage of closure that is not a source value pool, and another value pool is a
 source value pool, then `m` is not a lower-bound mode. Transparent change goes to no value pool, so
-a change mode with transparent change is a lower-bound mode for every candidate. -/
+a change mode with transparent change is a lower-bound mode for every candidate. A change mode
+without a change output is a lower-bound mode for no candidate: the wallet admits no greater surplus
+than the cap, so more value can make a candidate inadmissible. -/
 def LowerBoundMode (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
   LowerBoundModeOn ctx.closures c.sources m
 

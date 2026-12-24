@@ -64,7 +64,7 @@ the search. -/
 structure AttemptRun where
   /-- The outcome of the search. -/
   outcome : AttemptOutcome
-  /-- The records of the candidates whose change would be dust, after the search. -/
+  /-- The records of the candidates that fail rule V1, after the search. -/
   records : Records DustRecord
 
 namespace AttemptRun

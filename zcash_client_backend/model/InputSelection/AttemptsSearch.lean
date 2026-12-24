@@ -9,9 +9,9 @@ in order, and runs the search within each attempt (`SearchContext.attemptSearch`
 at the first attempt whose search returns a result or ends with an error. The outcome of the search
 over the attempts (`SearchOutcome`) is a result with its attempt, no result, or an error that ends
 the search. A record of the search over the attempts (`AttemptRecord`) is a record of a candidate
-whose change would be dust, together with the attempt whose search set it. For each kind of record,
-the wallet keeps the first record in the order of the search. The value of the search over the
-attempts (`SearchRun`) holds the outcome and the records. The attempts that the wallet searches are
+that fails rule V1, together with the attempt whose search set it. For each kind of record, the
+wallet keeps the first record in the order of the search. The value of the search over the attempts
+(`SearchRun`) holds the outcome and the records. The attempts that the wallet searches are
 `SearchContext.searchedFrom`.
 
 The outcome of the search within an attempt does not depend on the records before the search
@@ -132,12 +132,12 @@ theorem ofAttempt_eq_noResult_iff (a : Attempt) (o : AttemptOutcome) :
 
 end SearchOutcome
 
-/-- A record of the search over the attempts: the record of a candidate whose change would be dust
+/-- A record of the search over the attempts: the record of a candidate that fails rule V1
 (`record`), together with the attempt whose search set it (`attempt`). -/
 structure AttemptRecord where
   /-- The attempt whose search set the record. -/
   attempt : Attempt
-  /-- The record of a candidate whose change would be dust. -/
+  /-- The record of a candidate that fails rule V1. -/
   record : DustRecord
 
 /-- The value of the search over the attempts: its outcome and its records. -/
