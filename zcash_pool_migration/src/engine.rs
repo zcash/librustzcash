@@ -2644,7 +2644,8 @@ where
     estimate_migration_runs_within(portfolio, sizing, params, backend, rng)
 }
 
-/// Estimates the runs of a migration as [`estimate_migration_runs_sized_with`] does, for any crossing that can prepare.
+/// Estimates the runs of a migration as [`estimate_migration_runs_sized_with`] does, for any
+/// crossing that can prepare.
 ///
 /// `sizing` must be [`RunSizing::Notes`] unless the crossing is [`ExternallySignable`]: the weights
 /// that size a run to a signer are those of such a crossing.

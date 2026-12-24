@@ -61,10 +61,12 @@ pub use layered_greedy::LayeredGreedy;
 /// [ZIP 318]: https://zips.z.cash/zip-0318
 pub use zcash_protocol::zip318::PREP_TX_ACTIONS;
 
-/// The most notes that one preparation transaction spends and creates in total.
+/// The most notes that the planner lets one preparation transaction spend and create in total.
 ///
 /// Every transaction spends and creates at least one note, so a limit of `n` allows between 1 spend
-/// with `n - 1` outputs and `n - 1` spends with 1 output.
+/// with `n - 1` outputs and `n - 1` spends with 1 output. The shape of the crossing must fit each
+/// of these. A shape that counts spends and outputs apart can therefore hold more notes than its
+/// limit, but only in some splits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PreparationLimit(usize);
 
