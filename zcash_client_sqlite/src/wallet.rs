@@ -6672,7 +6672,8 @@ pub(crate) fn get_received_outputs(
              vto.value,
              vto.tx_mined_height,
              IFNULL(vto.tx_trust_status, 0) AS tx_trust_status,
-             ({}) AS sent_by_wallet_to_self,
+             -- only transparent outputs (pool 0) use this, so skip the lookup for the others
+             CASE WHEN vto.output_pool = 0 THEN ({}) ELSE 0 END AS sent_by_wallet_to_self,
              MAX(tt.mined_height) AS max_shielding_input_height,
              MIN(IFNULL(tt.trust_status, 0)) AS min_shielding_input_trust
          FROM v_tx_outputs vto
@@ -6711,9 +6712,7 @@ pub(crate) fn get_received_outputs(
                     .map(KeyScope::decode)
                     .transpose()?;
                 let tx_trusted = row.get::<_, bool>("tx_trust_status")?;
-                // `confirmations_until_spendable` reads this fact only for transparent outputs.
-                let sent_by_wallet_to_self = pool_type == PoolType::Transparent
-                    && row.get::<_, bool>("sent_by_wallet_to_self")?;
+                let sent_by_wallet_to_self = row.get::<_, bool>("sent_by_wallet_to_self")?;
 
                 let confirmations_until_spendable = confirmations_policy
                     .confirmations_until_spendable(
