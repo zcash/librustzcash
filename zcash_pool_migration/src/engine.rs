@@ -6903,7 +6903,9 @@ mod commit_tests {
         },
         denomination::DenominationPlan,
         preparation::{FUNDING_OUTPUTS_PER_TX, PREP_TX_ACTIONS, plan_preparation},
-        scheduling::{AnchorBucketInterval, SchedulingParams},
+        scheduling::{
+            AnchorBucketInterval, AnchorGrid, BlockSpacing, DelayDistribution, SchedulingParams,
+        },
     };
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
@@ -7668,6 +7670,205 @@ mod commit_tests {
             let (orchard_backend, plan) = fanout_setup(seed, &crossings, direct);
             let (late_backend, _) = fanout_setup(seed, &crossings, direct);
             check_late_bound_commit(seed, orchard_backend, late_backend, &plan)?;
+        }
+    }
+
+    /// Scheduling parameters under which every height is an anchor boundary and about half of the
+    /// drawn delays are zero, so that a schedule reaches both of its lower limits: a transaction
+    /// at the first height of its schedule, and a transfer scheduled exactly on a boundary.
+    fn finest_grid_params() -> SchedulingParams {
+        let one_block = NonZeroU32::MIN;
+        let delay =
+            DelayDistribution::new(one_block, one_block).expect("the cap is not below the mean");
+        let interval = AnchorBucketInterval::custom(one_block);
+        SchedulingParams::new(interval, delay, delay)
+    }
+
+    proptest! {
+        // Each case derives a wallet and plans a whole migration.
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// A plan schedules nothing at or below the chain tip: those heights are already mined.
+        #[test]
+        fn a_plan_schedules_every_transaction_above_the_tip(
+            notes in proptest::collection::vec(arb_wallet_note(), 1..=6),
+            tip in 1_000u32..3_000_000,
+            seed in any::<u64>(),
+        ) {
+            let mut backend = CommitMock::new(seed, &notes);
+            backend.tip = BlockHeight::from_u32(tip);
+            backend.sched_params = finest_grid_params();
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+
+            let plan = plan_migration(&regtest_network(true), &backend, &mut rng);
+            prop_assume!(plan.is_ok());
+            let plan = plan.expect("checked above");
+
+            let exp_earliest = TargetHeight::from(backend.tip + 1);
+            for scheduled in plan.prep_schedule().iter().flatten() {
+                prop_assert!(*scheduled >= exp_earliest);
+            }
+            for slot in plan.schedule() {
+                prop_assert!(slot.scheduled_height() >= exp_earliest);
+            }
+        }
+    }
+
+    /// Check that every transfer of `state` has an anchor at least one boundary older than the
+    /// most recent boundary at the tip it is broadcast from, one below its scheduled height.
+    fn check_transfer_anchor_ages(state: &MigrationState) -> Result<(), TestCaseError> {
+        let grid = AnchorGrid::new(state.anchor_bucket_interval(), BlockSpacing::UNIFORM);
+        for tx in &state.transactions {
+            if let MigrationTxKind::Transfer { .. } = tx.kind {
+                let anchor = tx.anchor_boundary.expect("a transfer carries its boundary");
+                let broadcast_tip = tx.scheduled_height.saturating_sub(1);
+                let most_recent = grid.boundary_at_or_below(broadcast_tip);
+                prop_assert!(
+                    anchor < most_recent,
+                    "transfer {:?} has anchor {}, but the most recent boundary at its broadcast \
+                     tip {} is {}",
+                    tx.id,
+                    anchor,
+                    broadcast_tip,
+                    most_recent,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    proptest! {
+        // Each case plans a migration and commits it twice, building its transactions.
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        /// A commit draws no age-0 anchor, for a transfer that it builds and for one whose build
+        /// it defers.
+        #[test]
+        fn a_commit_never_draws_an_age_zero_anchor(
+            notes in proptest::collection::vec(arb_wallet_note(), 1..=3),
+            seed in 0u64..1_000,
+        ) {
+            let mut backend = CommitMock::new(seed, &notes);
+            backend.sched_params = finest_grid_params();
+            let mut late_backend = CommitMock::new(seed, &notes);
+            late_backend.sched_params = finest_grid_params();
+            let mut late_backend = LateBoundMock(late_backend);
+            let params = regtest_network(true);
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            let plan = plan_migration(&params, &backend, &mut rng);
+            prop_assume!(plan.is_ok());
+            let plan = plan.expect("checked above");
+
+            let state = commit_preparation(
+                &params,
+                TargetHeight::from(TARGET_HEIGHT),
+                &mut backend,
+                &sk(seed),
+                &plan,
+                &mut rng,
+                ReplanThreshold::DEFAULT,
+            )
+            .expect("the migration commits");
+            let late_output = commit_late_bound(&mut late_backend, &plan, seed)
+                .expect("the late-bound migration commits");
+
+            check_transfer_anchor_ages(&state)?;
+            check_transfer_anchor_ages(&late_output.state)?;
+        }
+    }
+
+    proptest! {
+        // Each case commits and rebuilds a transfer, building a transaction for each.
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        /// Rebuilding an expired transfer draws no age-0 anchor for its new schedule.
+        #[test]
+        fn a_rebuild_never_draws_an_age_zero_anchor(seed in 0u64..1_000) {
+            let params = regtest_network(true);
+            let (prep_fee, transfer_fee) = commit_test_fees();
+            // One note that funds a crossing directly, and one that covers the preparation fee
+            // the planner reserves.
+            let notes = [COIN + u64::from(transfer_fee), u64::from(prep_fee)];
+            let mut backend = CommitMock::new(seed, &notes);
+            backend.sched_params = finest_grid_params();
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            let plan =
+                plan_migration(&params, &backend, &mut rng).expect("a fundable balance plans");
+            let mut state = commit_preparation(
+                &params,
+                TargetHeight::from(TARGET_HEIGHT),
+                &mut backend,
+                &sk(seed),
+                &plan,
+                &mut rng,
+                ReplanThreshold::DEFAULT,
+            )
+            .expect("the migration commits");
+            prop_assert_eq!(state.transactions.len(), 1);
+            let expired = state.transactions[0].clone();
+            backend.tip = expired.expiry_height + 1;
+
+            rebuild_expired_transfer(
+                &params,
+                &backend,
+                &sk(seed),
+                &mut state,
+                expired.id,
+                &mut rng,
+            )
+            .map(expect_built)
+            .expect("the expired transfer is rebuilt");
+
+            let rebuilt = &state.transactions[0];
+            prop_assert!(rebuilt.scheduled_height > expired.scheduled_height);
+            check_transfer_anchor_ages(&state)?;
+        }
+    }
+
+    proptest! {
+        // Each case plans and commits a whole migration, building every transaction.
+        #![proptest_config(ProptestConfig::with_cases(8))]
+
+        /// The proving-time re-draw takes a boundary only once the wallet has scanned the boundary
+        /// after it. With the funding note mined after the drawn boundary, the next boundary is
+        /// the lowest candidate: there is nothing to draw one block before the boundary that
+        /// follows it, and it is the only candidate at that boundary.
+        #[test]
+        fn the_proving_redraw_waits_for_the_boundary_after_its_anchor(
+            funding_offset in 1..=AnchorBucketInterval::ZIP_318.block_count().get(),
+            seed in 0u64..1_000,
+        ) {
+            let (mut backend, mut state, transfer_id, producer_id, drawn_boundary) =
+                committed_with_prep_funded_transfer(seed);
+            let params = regtest_network(true);
+            let interval = state.anchor_bucket_interval().block_count().get();
+            let exp_anchor = drawn_boundary + interval;
+            let following_boundary = exp_anchor + interval;
+            state.mark_mined(producer_id, drawn_boundary + funding_offset);
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+
+            let before = prove_transfer(
+                &params,
+                &mut backend,
+                &mut state,
+                transfer_id,
+                following_boundary - 1,
+                &mut rng,
+            )
+            .expect("nothing to draw is a retry, not an error");
+            let at = prove_transfer(
+                &params,
+                &mut backend,
+                &mut state,
+                transfer_id,
+                following_boundary,
+                &mut rng,
+            )
+            .expect("proves the transfer against the re-drawn boundary");
+
+            prop_assert_eq!(before, ProveOutcome::NotYetProvable);
+            prop_assert!(matches!(at, ProveOutcome::Proved(_)));
+            prop_assert_eq!(backend.prove_anchors, vec![exp_anchor]);
         }
     }
 
