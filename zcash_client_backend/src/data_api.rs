@@ -4510,12 +4510,18 @@ pub trait WalletWrite:
     /// before the wallet has verified the threshold and the number of cosigners, and the user
     /// has confirmed a backup of the policy. The wallet does not record these facts.
     ///
+    /// The receiver of child 0 identifies the policy account, so the wallet cannot store a
+    /// policy before child 0 is a defined child. [ZIP 48] permits cosigners to contribute
+    /// keys at other children first. The caller must keep such a policy until every position
+    /// has a contribution at child 0.
+    ///
     /// The [`WalletWrite`] trait documentation has more details about account creation and
     /// import.
     ///
-    /// Preconditions: the caller authenticated every contribution of `policy`, and
-    /// [`PqWalletPolicy::check_own_keys`] returned `Ok` for `policy`. The wallet can check
-    /// neither.
+    /// Preconditions: the caller authenticated every contribution of `policy`. If the user
+    /// holds the seed of a cosigner of `policy`, [`PqWalletPolicy::check_own_keys`] returned
+    /// `Ok` for `policy` with that seed. A coordinator without such a seed has no own keys to
+    /// check. The wallet cannot check these preconditions.
     ///
     /// Inputs:
     /// - `account_name`: a human-readable name for the account.
@@ -4554,8 +4560,11 @@ pub trait WalletWrite:
     /// and a policy account.
     ///
     /// Preconditions: the caller authenticated every contribution of `policy` that the
-    /// account lacks, and [`PqWalletPolicy::check_own_keys`] returned `Ok` for `policy` with
-    /// the stored policy as `previous`. The wallet can check neither.
+    /// account lacks. If the user holds the seed of a cosigner of `policy`,
+    /// [`PqWalletPolicy::check_own_keys`] returned `Ok` for `policy` with that seed. The call
+    /// can pass the stored policy as `previous` only if an earlier call returned `Ok` for the
+    /// stored policy with the same seed. A coordinator without such a seed has no own keys to
+    /// check. The wallet cannot check these preconditions.
     ///
     /// Inputs:
     /// - `account`: the policy account.
