@@ -122,16 +122,6 @@ pub enum SqliteClientError {
         wallet_birthday: BlockHeight,
     },
 
-    /// A request to prioritize a note commitment tree shard for recovery named a shard whose
-    /// block range the wallet does not know. The caller must store the subtree roots of the
-    /// pool, and for the shard that is not yet complete the chain tip, before the request.
-    RecoveryShardUnknown {
-        /// The pool of the note commitment tree.
-        pool: ShieldedPool,
-        /// The index of the shard in that tree.
-        shard_index: u64,
-    },
-
     /// An error occurred in generating a Zcash address.
     AddressGeneration(AddressGenerationError),
 
@@ -605,11 +595,6 @@ impl fmt::Display for SqliteClientError {
             } => write!(
                 f,
                 "The scan queue may only be pruned below the wallet birthday {wallet_birthday}; the requested height was {requested_height}."
-            ),
-            SqliteClientError::RecoveryShardUnknown { pool, shard_index } => write!(
-                f,
-                "The block range of {} shard {shard_index} is not known to the wallet.",
-                PoolType::Shielded(*pool)
             ),
             SqliteClientError::DecodingError(e) => write!(f, "{e}"),
             #[cfg(feature = "transparent-inputs")]
