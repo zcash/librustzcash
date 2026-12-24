@@ -3,7 +3,8 @@
 //!
 //! Use [`PoolMigrations`] to persist a migration and to resume it. It implements
 //! [`PoolMigrationRead`] and [`PoolMigrationWrite`], so the engine can drive a migration over it,
-//! and [`PoolMigrations::take_transaction_for_broadcast`] gives each proved transaction to submit.
+//! and, with the `orchard` feature, its `take_transaction_for_broadcast` gives each proved
+//! transaction to submit.
 //!
 //! [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite

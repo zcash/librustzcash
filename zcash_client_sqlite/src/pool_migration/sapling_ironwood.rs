@@ -2,7 +2,8 @@
 //!
 //! Use [`PoolMigrations`] to persist a migration and to resume it. It implements
 //! [`PoolMigrationRead`] and [`PoolMigrationWrite`], so the engine can drive a migration over it,
-//! and [`PoolMigrations::take_transaction_for_broadcast`] gives each proved transaction to submit.
+//! and, with the `orchard` feature, its `take_transaction_for_broadcast` gives each proved
+//! transaction to submit.
 //!
 //! The nullifier of a Sapling note depends on the position of the note in the note commitment
 //! tree. A transaction that spends a note of the migration itself is thus stored without a PCZT
