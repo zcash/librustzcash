@@ -217,6 +217,11 @@ pub(crate) fn extend_account<P: consensus::Parameters>(
 
 /// Returns the policy that an account stores.
 ///
+/// Every query of this function reads the same database snapshot, so a concurrent write on
+/// another connection cannot change the policy during the read. If `conn` is in a transaction,
+/// the function reads in that transaction. Otherwise the function reads in a transaction of its
+/// own.
+///
 /// Preconditions: None.
 ///
 /// Inputs: `params`: the network parameters of the wallet. `account_uuid`: the account.
@@ -236,6 +241,12 @@ pub(crate) fn get_policy<P: consensus::Parameters>(
     params: &P,
     account_uuid: AccountUuid,
 ) -> Result<Option<PqWalletPolicy>, SqliteClientError> {
+    // SQLite does not nest transactions, and a connection is in autocommit mode exactly when it
+    // is not in a transaction.
+    let _snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     let loaded = load_policy(conn, params, account_uuid)?;
     Ok(loaded.map(|(_, policy)| policy))
 }
@@ -293,6 +304,8 @@ pub(crate) fn check_issuance(
 
 /// Returns the internal identifier of an account and the policy that the account stores, or
 /// `None` if the account is not a policy account.
+///
+/// Preconditions: `conn` is in a transaction, so that every query reads the same snapshot.
 ///
 /// The inputs, the errors and the side effects are those of [`get_policy`].
 fn load_policy<P: consensus::Parameters>(
@@ -531,11 +544,14 @@ fn store_child_receivers<P: consensus::Parameters>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, sync::mpsc};
 
     use assert_matches::assert_matches;
     use proptest::prelude::*;
-    use rusqlite::named_params;
+    use rusqlite::{
+        hooks::{AuthAction, AuthContext, Authorization},
+        named_params,
+    };
     use transparent::bundle::{OutPoint, testing::arb_outpoint};
     use zcash_address::unified::{PqP2shReceiver, PqP2shReceivers};
     use zcash_client_backend::{
@@ -612,6 +628,10 @@ mod tests {
     /// The first key index at which a stage of [`arb_policy_stages`] has no receiver: child 0 is
     /// defined, and the next defined child is at or above [`MIN_HIGHER_CHILD`].
     const FIRST_GAP: u32 = 1;
+
+    /// The position, counted from 1, of the query for the contributions of the second cosigner
+    /// among the queries for contributions that one read of a policy makes.
+    const SECOND_COSIGNER_QUERY: usize = 2;
 
     /// A policy in two stages, where the second stage extends the first stage.
     #[derive(Clone, Debug)]
@@ -1161,6 +1181,82 @@ mod tests {
             );
             prop_assert_eq!(st.wallet().get_account_ids().unwrap(), exp_accounts);
             prop_assert_eq!(st.wallet().get_account_pq_policy(exp_account).unwrap(), exp_policy);
+        }
+
+        /// Another connection commits an extension after the read has loaded the contributions
+        /// of the first cosigner, and before it loads those of the second cosigner.
+        #[test]
+        fn policy_read_during_an_extension_returns_the_policy_before_the_extension(
+            stages in arb_policy_stages(),
+            prior_block_hash in arb_block_hash(),
+        ) {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::file_backed())
+                .build();
+            let network = *st.network();
+            let birthday = AccountBirthday::from_sapling_activation(&network, prior_block_hash);
+            let account = st
+                .wallet_mut()
+                .import_account_pq_policy("policy", &stages.first, &birthday, None)
+                .unwrap()
+                .id();
+            let data_file = st.wallet().data_file_path().to_owned();
+            let conn = &st.wallet().db().conn;
+            // In WAL mode, a connection can commit while another connection reads.
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            // Without a statement cache, SQLite calls the authorizer each time that the read
+            // prepares the query for the contributions of one cosigner.
+            conn.set_prepared_statement_cache_capacity(0);
+            let (extended, extension_result) = mpsc::channel();
+            let extension = stages.second.clone();
+            let mut contribution_queries = 0;
+            conn.authorizer(Some(move |context: AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name: "pq_policy_keys",
+                    column_name: "public_key",
+                } = context.action
+                {
+                    contribution_queries += 1;
+                    if contribution_queries == SECOND_COSIGNER_QUERY {
+                        let result =
+                            WalletDb::for_path(&data_file, network, test_clock(), test_rng())
+                                .map_err(SqliteClientError::from)
+                                .and_then(|mut writer| {
+                                    writer.extend_account_pq_policy(account, &extension)
+                                });
+                        extended.send(result).unwrap();
+                    }
+                }
+                Authorization::Allow
+            }));
+
+            let policy_during_extension = st.wallet().get_account_pq_policy(account).unwrap();
+            let extension_result = extension_result.try_recv();
+            let policy_after_extension = st.wallet().get_account_pq_policy(account).unwrap();
+
+            assert_matches!(extension_result, Ok(Ok(())));
+            prop_assert_eq!(policy_during_extension, Some(stages.first));
+            prop_assert_eq!(policy_after_extension, Some(stages.second));
+        }
+
+        #[test]
+        fn policy_read_in_a_transaction_returns_the_uncommitted_extension(
+            stages in arb_policy_stages(),
+            prior_block_hash in arb_block_hash(),
+        ) {
+            let mut st = setup();
+            let account = try_import_policy(&mut st, &stages.first, prior_block_hash).unwrap();
+
+            let policy = st
+                .wallet_mut()
+                .db_mut()
+                .transactionally::<_, _, SqliteClientError>(|wdb| {
+                    wdb.extend_account_pq_policy(account, &stages.second)?;
+                    wdb.get_account_pq_policy(account)
+                })
+                .unwrap();
+
+            prop_assert_eq!(policy, Some(stages.second));
         }
 
         /// The import stores the account, the policy and the receiver of child 0 before it
