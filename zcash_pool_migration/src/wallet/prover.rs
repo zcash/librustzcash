@@ -25,7 +25,7 @@ use crate::pools::{
     crossing::{Crossing, OrchardToIronwood, SaplingToIronwood},
     orchard_family::Orchard,
     sapling::Sapling,
-    sealed::Internal,
+    sealed::{Internal, SpendableOps},
 };
 
 use sealed::ResolvedSpend;
@@ -58,14 +58,14 @@ pub(crate) mod sealed {
         ///
         /// Returns an error if `wallet` has no root or no witness at `anchor_height`, or if the
         /// PCZT rejects them.
-        fn install_witnesses<W>(
+        fn install_witnesses<W, NF>(
             &self,
             _: Internal,
             wallet: &mut W,
             updater: Updater,
             anchor_height: BlockHeight,
             spends: &[ResolvedSpend],
-        ) -> Result<Updater, ProverError<W>>
+        ) -> Result<Updater, ProverError<W, NF>>
         where
             W: WalletCommitmentTrees + InputSource + WalletRead + OutputLockStore;
 
@@ -88,16 +88,16 @@ pub trait SourceProver: sealed::SourceProverOps {
     type Source: WalletSource;
 
     /// The crossing whose transactions this proves.
-    type Crossing: Crossing<Source = Self::Source>;
+    type Crossing: Crossing<Source = Self::Source, Nullifier = <Self::Source as SpendableOps>::Nullifier>;
 }
 
 /// The root of `tree` at `anchor_height`, and the witness at that height of each of `spends`.
 #[allow(clippy::type_complexity)]
-fn anchor_and_witnesses<S, H, const DEPTH: u8, const SHARD_HEIGHT: u8, NE, RE, LE>(
+fn anchor_and_witnesses<S, H, const DEPTH: u8, const SHARD_HEIGHT: u8, NE, RE, LE, NF>(
     tree: &mut ShardTree<S, DEPTH, SHARD_HEIGHT>,
     anchor_height: BlockHeight,
     spends: &[ResolvedSpend],
-) -> Result<(H, Vec<(usize, MerklePath<H, DEPTH>)>), WalletProveError<S::Error, NE, RE, LE>>
+) -> Result<(H, Vec<(usize, MerklePath<H, DEPTH>)>), WalletProveError<S::Error, NE, RE, LE, NF>>
 where
     S: ShardStore<H = H, CheckpointId = BlockHeight>,
     H: Hashable + Clone + PartialEq,
@@ -113,7 +113,7 @@ where
                 .ok_or(WalletProveError::WitnessNotFound(anchor_height))?;
             Ok((spend.index, path))
         })
-        .collect::<Result<Vec<_>, WalletProveError<S::Error, NE, RE, LE>>>()?;
+        .collect::<Result<Vec<_>, WalletProveError<S::Error, NE, RE, LE, NF>>>()?;
     Ok((root, witnesses))
 }
 
@@ -128,20 +128,21 @@ impl SourceProver for OrchardProver {
 }
 
 impl sealed::SourceProverOps for OrchardProver {
-    fn install_witnesses<W>(
+    fn install_witnesses<W, NF>(
         &self,
         _: Internal,
         wallet: &mut W,
         updater: Updater,
         anchor_height: BlockHeight,
         spends: &[ResolvedSpend],
-    ) -> Result<Updater, ProverError<W>>
+    ) -> Result<Updater, ProverError<W, NF>>
     where
         W: WalletCommitmentTrees + InputSource + WalletRead + OutputLockStore,
     {
-        let (root, witnesses) = wallet.with_orchard_tree_mut::<_, _, ProverError<W>>(|tree| {
-            anchor_and_witnesses(tree, anchor_height, spends)
-        })?;
+        let (root, witnesses) =
+            wallet.with_orchard_tree_mut::<_, _, ProverError<W, NF>>(|tree| {
+                anchor_and_witnesses(tree, anchor_height, spends)
+            })?;
         let witnesses = witnesses
             .into_iter()
             .map(|(index, path)| (index, OrchardMerklePath::from(path)));
@@ -198,20 +199,21 @@ where
     S: SpendProver,
     O: OutputProver,
 {
-    fn install_witnesses<W>(
+    fn install_witnesses<W, NF>(
         &self,
         _: Internal,
         wallet: &mut W,
         updater: Updater,
         anchor_height: BlockHeight,
         spends: &[ResolvedSpend],
-    ) -> Result<Updater, ProverError<W>>
+    ) -> Result<Updater, ProverError<W, NF>>
     where
         W: WalletCommitmentTrees + InputSource + WalletRead + OutputLockStore,
     {
-        let (root, witnesses) = wallet.with_sapling_tree_mut::<_, _, ProverError<W>>(|tree| {
-            anchor_and_witnesses(tree, anchor_height, spends)
-        })?;
+        let (root, witnesses) =
+            wallet.with_sapling_tree_mut::<_, _, ProverError<W, NF>>(|tree| {
+                anchor_and_witnesses(tree, anchor_height, spends)
+            })?;
         let anchor = SaplingAnchor::from(root);
         updater
             .set_sapling_anchor(anchor)

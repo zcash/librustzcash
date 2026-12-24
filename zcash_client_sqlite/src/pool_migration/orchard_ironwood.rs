@@ -199,7 +199,7 @@ pub(crate) fn truncate_to_height(
     tx: &rusqlite::Transaction,
     height: zcash_protocol::consensus::BlockHeight,
 ) -> Result<(), SqliteClientError> {
-    store::truncate_to_height(tx, &TABLES, height).map_err(lift_store_error)
+    store::truncate_to_height::<OrchardToIronwood>(tx, &TABLES, height).map_err(lift_store_error)
 }
 
 /// A store failure as the wallet's own error type reports it: a database error surfaces as itself,
@@ -229,7 +229,7 @@ fn lift_store_error(e: Error) -> SqliteClientError {
 ///
 /// [`store_proved_transaction`]: zcash_pool_migration::engine::PoolMigrationWrite::store_proved_transaction
 pub struct PoolMigrations<C, P, CL> {
-    store: Store<C>,
+    store: Store<C, OrchardToIronwood>,
     // The wallet context `PoolMigrationWrite::store_proved_transaction` (an `orchard`-gated capability)
     // finalizes under; carried unconditionally so the store's type does not change with the
     // feature.
@@ -299,7 +299,7 @@ impl<C: Borrow<Connection>, P, CL> PoolMigrations<C, P, CL> {
     ///
     /// Inherent rather than on [`PoolMigrationRead`]: the engine never reads history, so the
     /// trait would tax every store implementation with a method the engine never calls.
-    pub fn latest_migration(&self) -> Result<Option<MigrationState>, Error> {
+    pub fn latest_migration(&self) -> Result<Option<MigrationState<OrchardToIronwood>>, Error> {
         self.store.latest_migration()
     }
 
@@ -315,7 +315,7 @@ impl<C: Borrow<Connection>, P, CL> PoolMigrations<C, P, CL> {
     pub fn get_migration_by_id(
         &self,
         id: crate::pool_migration::MigrationUuid,
-    ) -> Result<Option<MigrationState>, Error> {
+    ) -> Result<Option<MigrationState<OrchardToIronwood>>, Error> {
         self.store.get_migration_by_id(id)
     }
 }
@@ -356,15 +356,15 @@ impl<C: Borrow<Connection>, P, CL> PoolMigrationRead for PoolMigrations<C, P, CL
 
     type Crossing = OrchardToIronwood;
 
-    fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         self.store.get_migration()
     }
 
     fn check_step_satisfiability(
         &self,
-        tx: &MigrationTransaction,
+        tx: &MigrationTransaction<Self::Crossing>,
         settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability, Self::Error> {
+    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
         self.store
             .check_step_satisfiability(tx, settle, SOURCE_ROOT_AT)
     }
@@ -382,7 +382,10 @@ where
     P: zcash_protocol::consensus::Parameters,
     CL: crate::util::Clock,
 {
-    fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+    fn replace_migration(
+        &mut self,
+        state: &MigrationState<Self::Crossing>,
+    ) -> Result<(), Self::Error> {
         self.store.replace_migration(state)
     }
 
@@ -410,7 +413,7 @@ where
     #[cfg(feature = "orchard")]
     fn store_proved_transaction(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<Self::Crossing>,
         proven: zcash_pool_migration::engine::ProvedTransaction,
     ) -> Result<(), Self::Error> {
         proven.apply(state);
@@ -425,7 +428,7 @@ where
     #[cfg(not(feature = "orchard"))]
     fn store_proved_transaction(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<Self::Crossing>,
         proven: zcash_pool_migration::engine::ProvedTransaction,
     ) -> Result<(), Self::Error> {
         proven.apply(state);
@@ -483,7 +486,7 @@ where
     pub fn take_transaction_for_broadcast<R: rand_core::Rng + rand_core::CryptoRng>(
         &mut self,
         rng: R,
-        state: &MigrationState,
+        state: &MigrationState<OrchardToIronwood>,
         proved: MigrationTransferId,
     ) -> Result<zcash_primitives::transaction::Transaction, Error> {
         let row = state
@@ -638,7 +641,7 @@ mod retention_follows_the_committed_migration {
     };
     use zcash_pool_migration::{
         denomination::DenominationPlan,
-        engine::{MigrationState, MigrationStatus, PoolMigrationRead, PoolMigrationWrite},
+        engine::{MigrationStatus, PoolMigrationRead, PoolMigrationWrite},
         preparation::PreparationPlan,
         satisfiability::ReplanThreshold,
         scheduling::AnchorBucketInterval,
@@ -649,6 +652,10 @@ mod retention_follows_the_committed_migration {
     use super::PoolMigrations;
     use crate::testing::{BlockCache, db::TestDbFactory};
     use crate::util::SystemClock;
+    use zcash_pool_migration::pools::crossing::OrchardToIronwood;
+
+    // These tests migrate from Orchard to Ironwood.
+    type MigrationState = zcash_pool_migration::engine::MigrationState<OrchardToIronwood>;
 
     /// A migration carrying no transactions, recorded as committed under `interval`. Only the
     /// recorded grid matters here; the retention decision does not look at the transfers.
@@ -804,15 +811,12 @@ mod check_step_satisfiability {
     use zcash_client_backend::data_api::{Account as _, WalletRead};
     use zcash_pool_migration::denomination::DenominationPlan;
     use zcash_pool_migration::engine::{
-        BuiltTransaction, MigrationState, MigrationStatus, MigrationTransaction,
-        MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
-        PoolMigrationWrite,
+        BuiltTransaction, MigrationStatus, MigrationTransferId, MigrationTxKind, MigrationTxState,
+        PoolMigrationRead, PoolMigrationWrite,
     };
     use zcash_pool_migration::pools::binding::BindingTime;
     use zcash_pool_migration::preparation::PreparationPlan;
-    use zcash_pool_migration::satisfiability::{
-        ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableCause,
-    };
+    use zcash_pool_migration::satisfiability::{ReorgSettleDepth, ReplanThreshold};
     use zcash_pool_migration::scheduling::AnchorBucketInterval;
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::TxId;
@@ -825,6 +829,16 @@ mod check_step_satisfiability {
     use crate::AccountUuid;
     use crate::testing::{BlockCache, db::TestDb, db::TestDbFactory};
     use crate::util::SystemClock;
+    use zcash_pool_migration::pools::crossing::OrchardToIronwood;
+
+    // These tests migrate from Orchard to Ironwood.
+    type MigrationState = zcash_pool_migration::engine::MigrationState<OrchardToIronwood>;
+    type MigrationTransaction =
+        zcash_pool_migration::engine::MigrationTransaction<OrchardToIronwood>;
+    type StepSatisfiability =
+        zcash_pool_migration::satisfiability::StepSatisfiability<OrchardToIronwood>;
+    type UnsatisfiableCause =
+        zcash_pool_migration::satisfiability::UnsatisfiableCause<OrchardToIronwood>;
 
     /// The settle depth the anchor-validity tests hold the oracle to; the input-level tests do not
     /// consult it.
@@ -956,12 +970,6 @@ mod check_step_satisfiability {
         (st, account)
     }
 
-    /// The real-spend nullifier cache a [`MigrationTransaction`] carries: the engine's persisted
-    /// shape is pool-agnostic bytes, so the typed nullifiers a test names are encoded here.
-    fn cache(nfs: Vec<Nullifier>) -> Vec<[u8; 32]> {
-        nfs.into_iter().map(|nf| nf.to_bytes()).collect()
-    }
-
     /// A pre-signed transfer caching `nfs` as its real-spend nullifiers, in the `Signed` state,
     /// with expiry height `expiry` (`0` disables expiry, per ZIP 203).
     ///
@@ -987,7 +995,7 @@ mod check_step_satisfiability {
             MigrationTxState::Signed,
             None,
             None,
-            cache(nfs),
+            nfs,
             None,
             None,
         )
@@ -1088,7 +1096,7 @@ mod check_step_satisfiability {
             state,
             None,
             None,
-            cache(nfs),
+            nfs,
             None,
             None,
         )
@@ -1210,7 +1218,7 @@ mod check_step_satisfiability {
                 .expect("the oracle answers"),
             StepSatisfiability::Unsatisfiable {
                 cause: UnsatisfiableCause::InputsSpent {
-                    nullifiers: vec![nf.to_bytes()]
+                    nullifiers: vec![nf]
                 },
                 as_of_height,
             },
@@ -1266,7 +1274,7 @@ mod check_step_satisfiability {
                 .expect("the oracle answers"),
             StepSatisfiability::Unsatisfiable {
                 cause: UnsatisfiableCause::InputsSpent {
-                    nullifiers: vec![nf.to_bytes()]
+                    nullifiers: vec![nf]
                 },
                 as_of_height: h3,
             },
@@ -1735,7 +1743,7 @@ mod check_step_satisfiability {
                 .expect("the oracle answers"),
             StepSatisfiability::Unsatisfiable {
                 cause: UnsatisfiableCause::InputsSpent {
-                    nullifiers: vec![nf.to_bytes()]
+                    nullifiers: vec![nf]
                 },
                 as_of_height,
             },
@@ -1823,8 +1831,8 @@ mod mined_height {
     use zcash_client_backend::data_api::Account as _;
     use zcash_client_backend::data_api::WalletRead as _;
     use zcash_client_backend::data_api::testing::TestState;
-    use zcash_pool_migration::engine::{MigrationState, MigrationTransaction, PoolMigrationRead};
-    use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
+    use zcash_pool_migration::engine::PoolMigrationRead;
+    use zcash_pool_migration::satisfiability::ReorgSettleDepth;
     use zcash_pool_migration::wallet::WalletMigration;
     use zcash_protocol::TxId;
     use zcash_protocol::consensus::BlockHeight;
@@ -1835,6 +1843,13 @@ mod mined_height {
     use crate::AccountUuid;
     use crate::testing::{BlockCache, db::TestDb};
     use crate::util::SystemClock;
+
+    // These tests migrate from Orchard to Ironwood.
+    type MigrationState = zcash_pool_migration::engine::MigrationState<OrchardToIronwood>;
+    type MigrationTransaction =
+        zcash_pool_migration::engine::MigrationTransaction<OrchardToIronwood>;
+    type StepSatisfiability =
+        zcash_pool_migration::satisfiability::StepSatisfiability<OrchardToIronwood>;
 
     /// A store that refuses every question, so a [`WalletMigration`] built over it can only answer
     /// from the WALLET. That is what makes [`store_and_adapter_agree`] a real comparison: an
@@ -2113,9 +2128,8 @@ mod truncation_follows_the_wallet {
     use zcash_client_backend::data_api::{Account as _, WalletRead, WalletWrite};
     use zcash_pool_migration::denomination::DenominationPlan;
     use zcash_pool_migration::engine::{
-        BuiltTransaction, MigrationState, MigrationStatus, MigrationTransaction,
-        MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
-        PoolMigrationWrite,
+        BuiltTransaction, MigrationStatus, MigrationTransferId, MigrationTxKind, MigrationTxState,
+        PoolMigrationRead, PoolMigrationWrite,
     };
     use zcash_pool_migration::preparation::PreparationPlan;
     use zcash_pool_migration::satisfiability::{ReplanThreshold, UnsatisfiableKind};
@@ -2129,6 +2143,13 @@ mod truncation_follows_the_wallet {
     use super::PoolMigrations;
     use crate::testing::{BlockCache, db::TestDbFactory};
     use crate::util::SystemClock;
+    use zcash_pool_migration::pools::crossing::OrchardToIronwood;
+    use zcash_pool_migration::testing::orchard_nullifier;
+
+    // These tests migrate from Orchard to Ironwood.
+    type MigrationState = zcash_pool_migration::engine::MigrationState<OrchardToIronwood>;
+    type MigrationTransaction =
+        zcash_pool_migration::engine::MigrationTransaction<OrchardToIronwood>;
 
     /// A migration transaction in `state`, marked at `unsatisfiable_at`; the plan-shaped fields are
     /// immaterial to truncation. A mark is a stamp and a kind together, and truncation treats every
@@ -2162,7 +2183,7 @@ mod truncation_follows_the_wallet {
             state,
             None,
             unsatisfiable_at.map(|at| (at, UnsatisfiableKind::InputsSpent)),
-            vec![[id as u8; 32]],
+            vec![orchard_nullifier(id as u8)],
             None,
             None,
         )
@@ -2364,21 +2385,17 @@ mod tests {
     use zcash_pool_migration::{
         denomination::DenominationPlan,
         engine::{
-            BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus,
-            MigrationTransaction, MigrationTransferId, MigrationTxKind, MigrationTxState,
-            PoolMigrationRead, PoolMigrationWrite,
+            BuiltTransaction, MigrationLockOwner, MigrationStatus, MigrationTransferId,
+            MigrationTxKind, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
         },
         pools::binding::BindingTime,
         preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan},
-        satisfiability::{
-            DuenessTargets, ReorgSettleDepth, ReplanThreshold, StepSatisfiability,
-            UnsatisfiableCause, UnsatisfiableKind,
-        },
+        satisfiability::{DuenessTargets, ReorgSettleDepth, ReplanThreshold, UnsatisfiableKind},
         scheduling::AnchorBucketInterval,
         testing::{
             arb_migration_state, arb_migration_tx_state, assert_empty_is_none,
             assert_put_get_roundtrip, assert_put_replaces, assert_update_transaction,
-            first_transaction_id,
+            first_transaction_id, orchard_nullifier,
         },
     };
 
@@ -2389,8 +2406,18 @@ mod tests {
     use std::collections::BTreeSet;
     use zcash_client_backend::data_api::testing::TestBuilder;
     use zcash_client_backend::wallet::LockOwner;
+    use zcash_pool_migration::pools::crossing::OrchardToIronwood;
     use zcash_protocol::local_consensus::LocalNetwork;
     use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
+
+    // These tests migrate from Orchard to Ironwood.
+    type MigrationState = zcash_pool_migration::engine::MigrationState<OrchardToIronwood>;
+    type MigrationTransaction =
+        zcash_pool_migration::engine::MigrationTransaction<OrchardToIronwood>;
+    type StepSatisfiability =
+        zcash_pool_migration::satisfiability::StepSatisfiability<OrchardToIronwood>;
+    type UnsatisfiableCause =
+        zcash_pool_migration::satisfiability::UnsatisfiableCause<OrchardToIronwood>;
 
     /// Consensus parameters for stores whose wallet context is carried but never consulted: no
     /// test in this module finalizes a proved transaction.
@@ -2574,7 +2601,7 @@ mod tests {
                     tx_state,
                     None,
                     None,
-                    vec![[9; 32]],
+                    vec![orchard_nullifier(9)],
                     None,
                     None,
                 )
@@ -2845,7 +2872,8 @@ mod tests {
         let height = PREPARATION_MINED_AT - 1;
 
         let tx = conn.transaction().expect("opens a transaction");
-        store::truncate_to_height(&tx, &LATE_BOUND_TABLES, height).expect("truncates");
+        store::truncate_to_height::<OrchardToIronwood>(&tx, &LATE_BOUND_TABLES, height)
+            .expect("truncates");
         tx.commit().expect("commits");
 
         let migration = load_migration(&mut conn, account);
@@ -2853,7 +2881,7 @@ mod tests {
         assert_eq!(transfer.state(), MigrationTxState::Planned);
         assert_eq!(transfer.built(), None);
         assert_eq!(transfer.lock_owner(), None);
-        assert_eq!(transfer.spend_nullifiers(), &Vec::<[u8; 32]>::new());
+        assert_eq!(transfer.spend_nullifiers(), &Vec::new());
         assert_eq!(locked_owners(&conn), vec![OTHER_LOCK]);
     }
 
@@ -2866,7 +2894,7 @@ mod tests {
         let exp_migration = funded_transfer_migration();
 
         let tx = conn.transaction().expect("opens a transaction");
-        store::truncate_to_height(&tx, &TABLES, height).expect("truncates");
+        store::truncate_to_height::<OrchardToIronwood>(&tx, &TABLES, height).expect("truncates");
         tx.commit().expect("commits");
 
         let migration = load_migration(&mut conn, account);
@@ -2889,7 +2917,7 @@ mod tests {
 
         for tables in [&TABLES, &LATE_BOUND_TABLES] {
             let tx = conn.transaction().expect("opens a transaction");
-            store::truncate_to_height(&tx, tables, height).expect("truncates");
+            store::truncate_to_height::<OrchardToIronwood>(&tx, tables, height).expect("truncates");
             tx.rollback().expect("rolls back");
 
             assert_eq!(load_migration(&mut conn, account), exp_migration);
@@ -3308,7 +3336,7 @@ mod tests {
         let depends_on: Vec<MigrationTransferId> = Vec::new();
         let anchor_boundary: Option<BlockHeight> = None;
         let unsatisfiable: Option<(BlockHeight, UnsatisfiableKind)> = None;
-        let spend_nullifiers: Vec<[u8; 32]> = Vec::new();
+        let spend_nullifiers = Vec::new();
         let broadcast_failure_at: Option<BlockHeight> = None;
 
         let owner = MigrationLockOwner::from_bytes([7u8; 32]);
@@ -3525,7 +3553,7 @@ mod tests {
                     MigrationTxState::Signed,
                     None,
                     None,
-                    vec![[7u8; 32]],
+                    vec![orchard_nullifier(7)],
                     None,
                     None,
                 )
@@ -3556,6 +3584,30 @@ mod tests {
             .is_err(),
             "the stride CHECK refuses a nullifier that is not 32 bytes",
         );
+    }
+
+    /// The `CHECK` does not constrain the bytes: a row that encodes no nullifier of the source pool
+    /// is corruption, reported when the migration is read.
+    #[test]
+    fn a_cached_nullifier_that_is_not_canonical_is_corrupt() {
+        let mut conn = fresh_conn();
+        let account = insert_account(&conn);
+        PoolMigrations::for_account(NET, SystemClock, &mut conn, account)
+            .expect("account exists")
+            .replace_migration(&single_transfer_state())
+            .expect("write succeeds");
+        conn.execute(
+            "UPDATE orchard_ironwood_migration_spend_nullifiers SET nullifier = ?",
+            [[0xff_u8; 32]],
+        )
+        .expect("the schema accepts any 32 bytes");
+
+        let store =
+            PoolMigrations::for_account(NET, SystemClock, &conn, account).expect("account exists");
+        assert!(matches!(
+            store.get_migration(),
+            Err(Error::Corrupt("spend_nullifiers")),
+        ));
     }
 
     /// What the schema can still lose is the cache itself: a transaction whose nullifier rows are
@@ -3622,7 +3674,7 @@ mod tests {
                 MigrationTxState::Signed,
                 None,
                 None,
-                vec![[id as u8; 32]],
+                vec![orchard_nullifier(id as u8)],
                 None,
                 None,
             )
@@ -3654,7 +3706,7 @@ mod tests {
                 MigrationTransferId::new(0),
                 StepSatisfiability::Unsatisfiable {
                     cause: UnsatisfiableCause::InputsSpent {
-                        nullifiers: vec![[9u8; 32]],
+                        nullifiers: vec![orchard_nullifier(9)],
                     },
                     as_of_height,
                 },

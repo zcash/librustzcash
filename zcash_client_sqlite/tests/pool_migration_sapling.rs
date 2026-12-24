@@ -13,6 +13,7 @@ use pczt::roles::tx_extractor::TransactionExtractor;
 use proptest::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
+use sapling::Nullifier;
 use zcash_client_backend::data_api::{
     Account, InputSource, NullifierQuery, WalletRead,
     chain::ChainState,
@@ -71,15 +72,15 @@ impl PoolMigrationRead for EmptyStore {
 
     type Crossing = SaplingToIronwood;
 
-    fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         Ok(None)
     }
 
     fn check_step_satisfiability(
         &self,
-        _tx: &MigrationTransaction,
+        _tx: &MigrationTransaction<Self::Crossing>,
         _settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability, Self::Error> {
+    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
         panic!("a store with no migration is asked about no step")
     }
 
@@ -131,12 +132,12 @@ fn wallet_with_notes(prior_hash: BlockHash, values: &[(AddressType, Zatoshis)]) 
 }
 
 /// The nullifiers of the unspent Sapling notes, as the wallet's scan recorded them.
-fn scanned_nullifiers(st: &State) -> BTreeSet<[u8; 32]> {
+fn scanned_nullifiers(st: &State) -> BTreeSet<Nullifier> {
     st.wallet()
         .get_sapling_nullifiers(NullifierQuery::Unspent)
         .expect("the nullifiers read")
         .into_iter()
-        .map(|(_, nullifier)| nullifier.0)
+        .map(|(_, nullifier)| nullifier)
         .collect()
 }
 
@@ -153,13 +154,13 @@ fn adapter(st: &State, ufvk: UnifiedFullViewingKey) -> WalletMigration<'_, TestD
 }
 
 /// The nullifier of `note` under the key `fvk` of the account that holds it.
-fn nullifier(fvk: &SaplingFvk, note: &SaplingNote) -> [u8; 32] {
+fn nullifier(fvk: &SaplingFvk, note: &SaplingNote) -> Nullifier {
     let recipient = note.note().recipient();
     let (_, scope) = fvk
         .decrypt_diversifier(&recipient)
         .expect("the note is the account's");
     let position = note.position().expect("the note is mined");
-    note.note().nf(&fvk.to_nk(scope), u64::from(position)).0
+    note.note().nf(&fvk.to_nk(scope), u64::from(position))
 }
 
 /// The height of the wallet's chain tip.
@@ -354,10 +355,10 @@ proptest! {
             .expect("the locks read");
 
         let sapling_bundle = tx.sapling_bundle().expect("the transfer spends from Sapling");
-        let nullifiers: Vec<[u8; 32]> = sapling_bundle
+        let nullifiers: Vec<Nullifier> = sapling_bundle
             .shielded_spends()
             .iter()
-            .map(|spend| spend.nullifier().0)
+            .map(|spend| *spend.nullifier())
             .collect();
         let ironwood_bundle = tx.ironwood_bundle().expect("the transfer pays Ironwood");
         let exp_balance = -ZatBalance::from(CROSSING_VALUE);

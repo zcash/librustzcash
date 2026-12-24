@@ -105,7 +105,7 @@ pub(crate) mod sealed {
     #[cfg(feature = "orchard")]
     pub trait SpendableOps {
         /// The nullifier of a note of this pool.
-        type Nullifier: Copy + Debug + Eq;
+        type Nullifier: Copy + Debug + Ord;
 
         /// The viewing key of the account `sk` spends for.
         fn derive_viewing_key(
@@ -209,13 +209,6 @@ pub(crate) mod sealed {
         ) -> Option<Self::Nullifier>
         where
             Self: Spendable;
-
-        /// The encoding of `nullifier` in a transaction.
-        fn nullifier_bytes(_: Internal, nullifier: Self::Nullifier) -> [u8; 32];
-
-        /// The nullifier that `bytes` encode, as [`Self::nullifier_bytes`] does, or `None` if they
-        /// encode none.
-        fn nullifier_from_bytes(_: Internal, bytes: &[u8; 32]) -> Option<Self::Nullifier>;
 
         /// The real spends of `pczt` in this pool, the ones whose witness is deferred, in bundle
         /// order.

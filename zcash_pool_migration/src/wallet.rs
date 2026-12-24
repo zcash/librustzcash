@@ -435,15 +435,15 @@ where
 
     type Crossing = St::Crossing;
 
-    fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         self.store.get_migration().map_err(Error::Store)
     }
 
     fn check_step_satisfiability(
         &self,
-        tx: &MigrationTransaction,
+        tx: &MigrationTransaction<Self::Crossing>,
         settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability, Self::Error> {
+    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
         self.store
             .check_step_satisfiability(tx, settle)
             .map_err(Error::Store)
@@ -489,7 +489,10 @@ where
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationWrite,
 {
-    fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+    fn replace_migration(
+        &mut self,
+        state: &MigrationState<Self::Crossing>,
+    ) -> Result<(), Self::Error> {
         self.store.replace_migration(state).map_err(Error::Store)
     }
 
@@ -508,7 +511,7 @@ where
     /// transaction tables).
     fn store_proved_transaction(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<Self::Crossing>,
         proven: crate::engine::ProvedTransaction,
     ) -> Result<(), Self::Error> {
         self.store
@@ -520,17 +523,17 @@ where
 /// Why proving a migration transaction through the wallet-backed prover failed. `TE` is the
 /// wallet's commitment-tree error type ([`WalletCommitmentTrees::Error`]); `NE` is its note-source
 /// error type ([`InputSource::Error`]); `RE` is its chain-state error type
-/// ([`WalletRead::Error`]).
+/// ([`WalletRead::Error`]); `LE` is its lock-store error type ([`OutputLockStore::Error`]); `NF` is
+/// the nullifier type of the source pool ([`Crossing::Nullifier`]).
 #[derive(Debug)]
-pub enum WalletProveError<TE, NE, RE, LE> {
+pub enum WalletProveError<TE, NE, RE, LE, NF> {
     /// The PCZT presents no well-formed set of deferred-witness source-pool spends, so it is not a
     /// deferred-anchor migration transaction awaiting proof. See [`RealSpendError`].
     RealSpends(RealSpendError),
     /// No spendable source-pool note in the wallet matches a spend's revealed nullifier, so its
     /// tree position is unknown: the note the transaction spends is not among the account's
-    /// unspent notes (it was never scanned, or has already been spent). Holds the encoding of the
-    /// nullifier in a transaction.
-    UnknownSpentNote([u8; 32]),
+    /// unspent notes (it was never scanned, or has already been spent).
+    UnknownSpentNote(NF),
     /// No note matches a spend's revealed nullifier, but the prover's viewing key gives no
     /// nullifier for this unspent note of the account, so the note may be the one that the
     /// transaction spends. The key is not the one of the account. This says nothing about whether
@@ -585,14 +588,19 @@ pub enum WalletProveError<TE, NE, RE, LE> {
     Lock(LockError<LE>),
 }
 
-impl<TE, NE, RE, LE> From<ShardTreeError<TE>> for WalletProveError<TE, NE, RE, LE> {
+impl<TE, NE, RE, LE, NF> From<ShardTreeError<TE>> for WalletProveError<TE, NE, RE, LE, NF> {
     fn from(e: ShardTreeError<TE>) -> Self {
         WalletProveError::Tree(e)
     }
 }
 
-impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> fmt::Display
-    for WalletProveError<TE, NE, RE, LE>
+impl<TE, NE, RE, LE, NF> fmt::Display for WalletProveError<TE, NE, RE, LE, NF>
+where
+    TE: fmt::Debug,
+    NE: fmt::Debug,
+    RE: fmt::Debug,
+    LE: fmt::Debug,
+    NF: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -600,13 +608,7 @@ impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> fmt::Displa
                 write!(f, "the PCZT has no spends to prove: {e}")
             }
             WalletProveError::UnknownSpentNote(nf) => {
-                write!(
-                    f,
-                    "no spendable note matches spend nullifier {}",
-                    nf.iter()
-                        .map(|byte| alloc::format!("{byte:02x}"))
-                        .collect::<alloc::string::String>()
-                )
+                write!(f, "no spendable note matches spend nullifier {nf:?}")
             }
             WalletProveError::ViewingKeyMismatch(output) => {
                 write!(
@@ -661,18 +663,27 @@ impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> fmt::Displa
     }
 }
 
-impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> core::error::Error
-    for WalletProveError<TE, NE, RE, LE>
+impl<TE, NE, RE, LE, NF> core::error::Error for WalletProveError<TE, NE, RE, LE, NF>
+where
+    TE: fmt::Debug,
+    NE: fmt::Debug,
+    RE: fmt::Debug,
+    LE: fmt::Debug,
+    NF: fmt::Debug,
 {
 }
 
-/// The wallet-backed prover's error for a wallet `W`: a [`WalletProveError`] over the wallet's
-/// commitment-tree, note-source, and chain-state error types.
-type ProverError<W> = WalletProveError<
+/// The nullifier of a note that the source prover `S` proves a spend of.
+type SourceNullifier<S> = <<S as SourceProver>::Crossing as Crossing>::Nullifier;
+
+/// The wallet-backed prover's error for a wallet `W` and nullifiers `NF`: a [`WalletProveError`]
+/// over the wallet's commitment-tree, note-source, and chain-state error types.
+type ProverError<W, NF> = WalletProveError<
     <W as WalletCommitmentTrees>::Error,
     <W as InputSource>::Error,
     <W as WalletRead>::Error,
     <W as OutputLockStore>::Error,
+    NF,
 >;
 
 /// A wallet-backed prover for migration transactions: the mutable counterpart to [`WalletMigration`].
@@ -823,7 +834,10 @@ where
     /// Lock state is deliberately NOT filtered ([`LockFilter::Unfiltered`]): this resolves notes
     /// the transaction already commits to spending rather than choosing new ones, so a note locked
     /// by this very transaction's earlier proof attempt, or by any other flow, must still be found.
-    fn resolve_spends(&self, pczt: &::pczt::Pczt) -> Result<Vec<ResolvedSpend>, ProverError<W>> {
+    fn resolve_spends(
+        &self,
+        pczt: &::pczt::Pczt,
+    ) -> Result<Vec<ResolvedSpend>, ProverError<W, SourceNullifier<S>>> {
         // Every spend whose witness is still deferred is a real spend to witness; the padded dummy
         // spends keep their (arbitrary) witnesses from build time (ZIP 374).
         let real_spends =
@@ -844,13 +858,12 @@ where
                 LockFilter::Unfiltered,
             )
             .map_err(WalletProveError::Notes)?;
-        let mut by_nullifier: BTreeMap<[u8; 32], HeldNote<_>> = BTreeMap::new();
+        let mut by_nullifier: BTreeMap<SourceNullifier<S>, HeldNote<_>> = BTreeMap::new();
         // A note of the account that `self.key` gives no nullifier for.
         let mut unrecognized: Option<OutputRef> = None;
         for held in S::Source::received_notes(INTERNAL, &received) {
             match S::Source::nullifier(INTERNAL, &self.key, &held.note) {
                 Some(nullifier) => {
-                    let nullifier = S::Source::nullifier_bytes(INTERNAL, nullifier);
                     by_nullifier.insert(nullifier, held);
                 }
                 None => unrecognized = Some(held.output),
@@ -859,18 +872,17 @@ where
 
         real_spends
             .into_iter()
-            .map(|spend| {
-                let nullifier = S::Source::nullifier_bytes(INTERNAL, spend.nullifier);
-                match (by_nullifier.get(&nullifier), unrecognized) {
+            .map(
+                |spend| match (by_nullifier.get(&spend.nullifier), unrecognized) {
                     (Some(held), _) => Ok(ResolvedSpend {
                         index: spend.index,
                         position: held.position,
                         output: held.output,
                     }),
                     (None, Some(output)) => Err(WalletProveError::ViewingKeyMismatch(output)),
-                    (None, None) => Err(WalletProveError::UnknownSpentNote(nullifier)),
-                }
-            })
+                    (None, None) => Err(WalletProveError::UnknownSpentNote(spend.nullifier)),
+                },
+            )
             .collect()
     }
 
@@ -888,7 +900,7 @@ where
         &mut self,
         pczt: ::pczt::Pczt,
         anchor_height: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProverError<W>> {
+    ) -> Result<::pczt::Pczt, ProverError<W, SourceNullifier<S>>> {
         let spends = self.resolve_spends(&pczt)?;
 
         // A transfer carries an Ironwood output bundle; a preparation transaction has only
@@ -914,7 +926,7 @@ where
         if has_ironwood {
             let ironwood_anchor = self
                 .wallet
-                .with_ironwood_tree_mut::<_, Anchor, ProverError<W>>(|tree| {
+                .with_ironwood_tree_mut::<_, Anchor, ProverError<W, SourceNullifier<S>>>(|tree| {
                     Ok(tree
                         .root_at_checkpoint_id(&anchor_height)?
                         .ok_or(WalletProveError::AnchorNotFound(anchor_height))?
@@ -968,11 +980,12 @@ where
     /// [`ProveFailure::Other`], and a wallet whose height lookup FAILED reports that failure
     /// ([`WalletProveError::ScannedHeight`]) — but only in this corner, since a proof that
     /// succeeded never needed the height.
+    #[allow(clippy::type_complexity)]
     fn prove_classified(
         &mut self,
         pczt: ::pczt::Pczt,
         anchor_height: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProveFailure<ProverError<W>>> {
+    ) -> Result<::pczt::Pczt, ProveFailure<ProverError<W, SourceNullifier<S>>, S::Crossing>> {
         let as_of = self
             .wallet
             .block_fully_scanned()
@@ -997,7 +1010,7 @@ where
     R: Rng + CryptoRng,
     S: SourceProver,
 {
-    type Error = ProverError<W>;
+    type Error = ProverError<W, SourceNullifier<S>>;
 
     type Crossing = S::Crossing;
 
@@ -1005,7 +1018,7 @@ where
         &mut self,
         pczt: ::pczt::Pczt,
         anchor_boundary: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error>> {
+    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error, Self::Crossing>> {
         self.prove_classified(pczt, anchor_boundary)
     }
 
@@ -1013,7 +1026,7 @@ where
         &mut self,
         pczt: ::pczt::Pczt,
         anchor: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error>> {
+    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error, Self::Crossing>> {
         self.prove_classified(pczt, anchor)
     }
 
@@ -1081,15 +1094,15 @@ mod tests {
 
         type Crossing = OrchardToIronwood;
 
-        fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+        fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
             Ok(None)
         }
 
         fn check_step_satisfiability(
             &self,
-            _tx: &MigrationTransaction,
+            _tx: &MigrationTransaction<Self::Crossing>,
             _settle: ReorgSettleDepth,
-        ) -> Result<StepSatisfiability, Self::Error> {
+        ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
             Ok(StepSatisfiability::NotYetSatisfiable {
                 as_of_height: BlockHeight::from_u32(TARGET_HEIGHT),
             })

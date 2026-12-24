@@ -1,6 +1,8 @@
 //! A migration crossing: the pair of pools a migration moves value between, and the canonical
 //! shapes of the transactions that move it.
 
+use core::fmt::Debug;
+
 use zcash_protocol::zip318::{CROSSING_DESTINATION_ACTIONS, CROSSING_SOURCE_ACTIONS};
 
 use super::{
@@ -26,18 +28,28 @@ use {
 
 /// A pair of pools a migration moves value between, from its source pool to its destination
 /// pool.
-pub trait Crossing: Sealed + CrossingOps {
+pub trait Crossing: Sealed + CrossingOps + Clone + Debug + Eq {
     /// The shape of a canonical transfer: one funding note spent in the source pool, one
     /// denomination output in the destination pool, padding included.
     const TRANSFER_SHAPE: BundleShape;
 
+    /// The nullifier of a note of the source pool.
+    type Nullifier: Copy + Debug + Ord;
+
     /// The pool value moves out of.
     #[cfg(feature = "orchard")]
-    type Source: Spendable;
+    type Source: Spendable<Nullifier = Self::Nullifier>;
 
     /// The pool value moves into.
     #[cfg(feature = "orchard")]
     type Destination: Receivable;
+
+    /// The encoding of `nullifier` in a transaction.
+    fn nullifier_to_bytes(nullifier: &Self::Nullifier) -> [u8; 32];
+
+    /// The nullifier that `bytes` encode, as [`Self::nullifier_to_bytes`] does, or `None` if they
+    /// encode none.
+    fn nullifier_from_bytes(bytes: &[u8; 32]) -> Option<Self::Nullifier>;
 }
 
 /// A crossing whose migrations can prepare: transactions that stay in the source pool restructure
@@ -66,7 +78,7 @@ pub type DestinationKey<C> = <<C as Crossing>::Destination as Pool>::ViewingKey;
 /// The Orchard -> Ironwood crossing of [ZIP 318].
 ///
 /// [ZIP 318]: https://zips.z.cash/zip-0318
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OrchardToIronwood;
 
 impl Sealed for OrchardToIronwood {}
@@ -77,11 +89,21 @@ impl Crossing for OrchardToIronwood {
             CROSSING_DESTINATION_ACTIONS,
         )));
 
+    type Nullifier = orchard::note::Nullifier;
+
     #[cfg(feature = "orchard")]
     type Source = Orchard;
 
     #[cfg(feature = "orchard")]
     type Destination = Ironwood;
+
+    fn nullifier_to_bytes(nullifier: &Self::Nullifier) -> [u8; 32] {
+        nullifier.to_bytes()
+    }
+
+    fn nullifier_from_bytes(bytes: &[u8; 32]) -> Option<Self::Nullifier> {
+        orchard::note::Nullifier::from_bytes(bytes).into()
+    }
 }
 
 impl Preparable for OrchardToIronwood {
@@ -141,7 +163,7 @@ const SAPLING_TRANSFER_OUTPUTS: u32 = 2;
 /// amount is not a [ZIP 318] denomination.
 ///
 /// [ZIP 318]: https://zips.z.cash/zip-0318
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SaplingToIronwood;
 
 impl Sealed for SaplingToIronwood {}
@@ -152,11 +174,22 @@ impl Crossing for SaplingToIronwood {
             BundleShape::ironwood(const_count(CROSSING_DESTINATION_ACTIONS)),
         );
 
+    type Nullifier = ::sapling::Nullifier;
+
     #[cfg(feature = "orchard")]
     type Source = Sapling;
 
     #[cfg(feature = "orchard")]
     type Destination = Ironwood;
+
+    fn nullifier_to_bytes(nullifier: &Self::Nullifier) -> [u8; 32] {
+        nullifier.0
+    }
+
+    /// Any 32 bytes encode a Sapling nullifier.
+    fn nullifier_from_bytes(bytes: &[u8; 32]) -> Option<Self::Nullifier> {
+        Some(::sapling::Nullifier(*bytes))
+    }
 }
 
 impl CrossingOps for SaplingToIronwood {

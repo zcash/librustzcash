@@ -34,7 +34,7 @@ use crate::{build::BuildError, pczt_spends::RealSpendError};
 pub(crate) struct LateBoundOrchard;
 
 /// The Orchard -> Ironwood crossing, with [`LateBoundOrchard`] as its source pool.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LateBoundCrossing;
 
 impl Sealed for LateBoundOrchard {}
@@ -134,14 +134,6 @@ impl SpendableOps for LateBoundOrchard {
         Orchard::nullifier(token, key, note)
     }
 
-    fn nullifier_bytes(token: Internal, nullifier: Nullifier) -> [u8; 32] {
-        Orchard::nullifier_bytes(token, nullifier)
-    }
-
-    fn nullifier_from_bytes(token: Internal, bytes: &[u8; 32]) -> Option<Nullifier> {
-        Orchard::nullifier_from_bytes(token, bytes)
-    }
-
     fn real_spends(
         token: Internal,
         pczt: &pczt::Pczt,
@@ -153,9 +145,19 @@ impl SpendableOps for LateBoundOrchard {
 impl Crossing for LateBoundCrossing {
     const TRANSFER_SHAPE: BundleShape = OrchardToIronwood::TRANSFER_SHAPE;
 
+    type Nullifier = Nullifier;
+
     type Source = LateBoundOrchard;
 
     type Destination = Ironwood;
+
+    fn nullifier_to_bytes(nullifier: &Nullifier) -> [u8; 32] {
+        OrchardToIronwood::nullifier_to_bytes(nullifier)
+    }
+
+    fn nullifier_from_bytes(bytes: &[u8; 32]) -> Option<Nullifier> {
+        OrchardToIronwood::nullifier_from_bytes(bytes)
+    }
 }
 
 impl Preparable for LateBoundCrossing {

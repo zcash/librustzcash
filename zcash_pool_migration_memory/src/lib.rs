@@ -252,11 +252,11 @@ pub fn shared_anchor_witnesses(
 /// [`Planned`](MigrationTxState::Planned), or a planned row to any other state) leaves it
 /// unchanged: building a planned transaction replaces the migration rather than updating a row.
 fn set_transaction_state(
-    stored: &mut MigrationState,
+    stored: &mut MigrationState<OrchardToIronwood>,
     id: MigrationTransferId,
     state: MigrationTxState,
 ) {
-    let transactions: Vec<MigrationTransaction> = stored
+    let transactions: Vec<MigrationTransaction<OrchardToIronwood>> = stored
         .transactions()
         .iter()
         .map(|t| {
@@ -298,12 +298,12 @@ fn set_transaction_state(
 pub struct MockBackend {
     notes: Vec<Zatoshis>,
     tip: BlockHeight,
-    stored: Option<MigrationState>,
+    stored: Option<MigrationState<OrchardToIronwood>>,
     sched_params: SchedulingParams,
     /// Configured per-transaction answers for
     /// [`check_step_satisfiability`](PoolMigrationRead::check_step_satisfiability); a transaction
     /// with no entry answers `Satisfiable` at the mock's chain tip.
-    pub satisfiability: BTreeMap<MigrationTransferId, StepSatisfiability>,
+    pub satisfiability: BTreeMap<MigrationTransferId, StepSatisfiability<OrchardToIronwood>>,
     /// How many times `check_step_satisfiability` has been called, for tests asserting that a
     /// consumer queries the oracle lazily.
     pub satisfiability_queries: Cell<usize>,
@@ -364,16 +364,16 @@ impl PoolMigrationRead for MockBackend {
 
     type Crossing = OrchardToIronwood;
 
-    fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         // Pending-only, per the trait contract: a terminal state is history.
         Ok(self.stored.clone().filter(|s| !s.is_terminal()))
     }
 
     fn check_step_satisfiability(
         &self,
-        tx: &MigrationTransaction,
+        tx: &MigrationTransaction<Self::Crossing>,
         _settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability, Self::Error> {
+    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
         self.satisfiability_queries
             .set(self.satisfiability_queries.get() + 1);
         // The empty-cache-is-corruption contract cannot be honored here: this mock's `Error` is
@@ -395,7 +395,10 @@ impl PoolMigrationRead for MockBackend {
 }
 
 impl PoolMigrationWrite for MockBackend {
-    fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+    fn replace_migration(
+        &mut self,
+        state: &MigrationState<Self::Crossing>,
+    ) -> Result<(), Self::Error> {
         self.stored = Some(state.clone());
         Ok(())
     }
@@ -415,7 +418,7 @@ impl PoolMigrationWrite for MockBackend {
     /// records, so it applies the proof to the state and persists that alone.
     fn store_proved_transaction(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<Self::Crossing>,
         proven: ProvedTransaction,
     ) -> Result<(), Self::Error> {
         proven.apply(state);
@@ -449,11 +452,11 @@ pub struct CommitMock {
     /// wallet that knows no derivation for the account (an imported viewing key).
     pub account_derivation: Option<AccountDerivation>,
     /// The in-memory migration state (`None` until a migration is committed).
-    pub stored: Option<MigrationState>,
+    pub stored: Option<MigrationState<OrchardToIronwood>>,
     /// Configured per-transaction answers for
     /// [`check_step_satisfiability`](PoolMigrationRead::check_step_satisfiability); a transaction
     /// with no entry answers `Satisfiable` at the mock's chain tip.
-    pub satisfiability: BTreeMap<MigrationTransferId, StepSatisfiability>,
+    pub satisfiability: BTreeMap<MigrationTransferId, StepSatisfiability<OrchardToIronwood>>,
     /// How many times `check_step_satisfiability` has been called, for tests asserting that a
     /// consumer queries the oracle lazily.
     pub satisfiability_queries: Cell<usize>,
@@ -547,16 +550,16 @@ impl PoolMigrationRead for CommitMock {
 
     type Crossing = OrchardToIronwood;
 
-    fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         // Pending-only, per the trait contract: a terminal state is history.
         Ok(self.stored.clone().filter(|s| !s.is_terminal()))
     }
 
     fn check_step_satisfiability(
         &self,
-        tx: &MigrationTransaction,
+        tx: &MigrationTransaction<Self::Crossing>,
         _settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability, Self::Error> {
+    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
         self.satisfiability_queries
             .set(self.satisfiability_queries.get() + 1);
         // The empty-cache-is-corruption contract cannot be honored here: this mock's `Error` is
@@ -578,7 +581,10 @@ impl PoolMigrationRead for CommitMock {
 }
 
 impl PoolMigrationWrite for CommitMock {
-    fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+    fn replace_migration(
+        &mut self,
+        state: &MigrationState<Self::Crossing>,
+    ) -> Result<(), Self::Error> {
         self.stored = Some(state.clone());
         Ok(())
     }
@@ -598,7 +604,7 @@ impl PoolMigrationWrite for CommitMock {
     /// records, so it applies the proof to the state and persists that alone.
     fn store_proved_transaction(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<Self::Crossing>,
         proven: ProvedTransaction,
     ) -> Result<(), Self::Error> {
         proven.apply(state);

@@ -293,15 +293,6 @@ impl SpendableOps for Sapling {
         Some(note.note.nf(&nk, position))
     }
 
-    fn nullifier_bytes(_: Internal, nullifier: Nullifier) -> [u8; 32] {
-        nullifier.0
-    }
-
-    /// Any 32 bytes encode a Sapling nullifier.
-    fn nullifier_from_bytes(_: Internal, bytes: &[u8; 32]) -> Option<Nullifier> {
-        Some(Nullifier(*bytes))
-    }
-
     fn real_spends(
         _: Internal,
         pczt: &pczt::Pczt,
