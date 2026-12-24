@@ -437,6 +437,7 @@ impl UnifiedSpendingKey {
             expiry_height: None,
             expiry_time: None,
             unknown_metadata: vec![],
+            min_revision: Revision::R0,
         }
     }
 
@@ -1176,6 +1177,13 @@ pub struct UnifiedFullViewingKey {
     expiry_height: Option<consensus::BlockHeight>,
     expiry_time: Option<u64>,
     unknown_metadata: Vec<(u32, Vec<u8>)>,
+    /// The minimum ZIP 316 revision that [`UnifiedFullViewingKey::encode`] may choose.
+    ///
+    /// A decoder sets it to the revision of the decoded container, so re-encoding never
+    /// downgrades a Revision 2 key, which may hold items whose typecodes this build does
+    /// not recognize, to Revision 0. A constructor sets it to Revision 0, and
+    /// [`UnifiedFullViewingKey::to_unified_incoming_viewing_key`] carries it over.
+    min_revision: Revision,
 }
 
 /// The transparent component of a [`UnifiedFullViewingKey`].
@@ -1364,6 +1372,7 @@ impl UnifiedFullViewingKey {
             expiry_height,
             expiry_time,
             unknown_metadata,
+            min_revision: Revision::R0,
         })
     }
 
@@ -1492,7 +1501,7 @@ impl UnifiedFullViewingKey {
         #[cfg(not(feature = "transparent-inputs"))]
         let transparent_typecode = Typecode::P2PKH;
 
-        Self::from_checked_parts(
+        let mut key = Self::from_checked_parts(
             #[cfg(feature = "transparent-inputs")]
             transparent,
             #[cfg(feature = "sapling")]
@@ -1508,7 +1517,9 @@ impl UnifiedFullViewingKey {
             birthday_height,
             ..ufvk
         })
-        .map_err(|_| transparent_typecode)
+        .map_err(|_| transparent_typecode)?;
+        key.min_revision = ufvk.revision();
+        Ok(key)
     }
 
     /// Returns the [ZIP 316] string encoding of this `UnifiedFullViewingKey` for the given
@@ -1541,8 +1552,12 @@ impl UnifiedFullViewingKey {
         &self,
         params: &P,
     ) -> Result<String, UnifiedEncodingError> {
-        self.encode_revision(params, Revision::R0)
-            .or_else(|_| self.encode_revision(params, Revision::R2))
+        if self.min_revision <= Revision::R0
+            && let Ok(encoded) = self.encode_revision(params, Revision::R0)
+        {
+            return Ok(encoded);
+        }
+        self.encode_revision(params, Revision::R2)
     }
 
     /// Converts this key to a unified container at the given revision.
@@ -1632,6 +1647,7 @@ impl UnifiedFullViewingKey {
             unknown: Vec::new(),
             unconverted_typecodes: self.unknown.iter().map(|(typecode, _)| *typecode).collect(),
             unknown_metadata: vec![],
+            min_revision: self.min_revision,
         }
     }
 
@@ -1936,6 +1952,15 @@ pub struct UnifiedIncomingViewingKey {
     expiry_height: Option<consensus::BlockHeight>,
     expiry_time: Option<u64>,
     unknown_metadata: Vec<(u32, Vec<u8>)>,
+    /// The minimum ZIP 316 revision that [`UnifiedIncomingViewingKey::encode`] may choose.
+    ///
+    /// A decoder sets it to the revision of the decoded container, so re-encoding never
+    /// downgrades a Revision 2 key, which may hold items whose typecodes this build does
+    /// not recognize, to Revision 0. A constructor sets it to Revision 0.
+    ///
+    /// It is excluded from equality and subsumption: it records how a value was encoded,
+    /// not which keys and metadata it holds.
+    min_revision: Revision,
 }
 
 impl core::fmt::Debug for UnifiedIncomingViewingKey {
@@ -2014,6 +2039,7 @@ impl UnifiedIncomingViewingKey {
             expiry_height,
             expiry_time,
             unknown_metadata,
+            min_revision: Revision::R0,
         }
     }
 
@@ -2206,6 +2232,7 @@ impl UnifiedIncomingViewingKey {
             expiry_height,
             expiry_time,
             unknown_metadata,
+            min_revision: uivk.revision(),
         })
     }
 
@@ -2239,8 +2266,12 @@ impl UnifiedIncomingViewingKey {
         &self,
         params: &P,
     ) -> Result<String, UnifiedEncodingError> {
-        self.encode_revision(params, Revision::R0)
-            .or_else(|_| self.encode_revision(params, Revision::R2))
+        if self.min_revision <= Revision::R0
+            && let Ok(encoded) = self.encode_revision(params, Revision::R0)
+        {
+            return Ok(encoded);
+        }
+        self.encode_revision(params, Revision::R2)
     }
 
     /// Converts this unified incoming viewing key to a unified container at the given
@@ -3124,8 +3155,8 @@ mod tests {
 
     /// A viewing key has a Revision 0 encoding exactly when it has a shielded item and no
     /// item that Revision 0 does not define (expiry metadata or a P2SH viewing key item).
-    /// That encoding decodes to the same key, and is the compatible encoding; otherwise
-    /// the compatible encoding is the Revision 2 encoding.
+    /// A key decoded from Revision 2 preserves Revision 2 on default `encode`; a key
+    /// decoded from the Revision 0 encoding uses Revision 0 on default `encode`.
     #[test]
     #[cfg(all(
         feature = "orchard",
@@ -3150,40 +3181,50 @@ mod tests {
             let ufvk_compatible = ufvk.encode(&MAIN_NETWORK).unwrap();
             let uivk_compatible = uivk.encode(&MAIN_NETWORK).unwrap();
 
+            // Keys decoded from Revision 2 never downgrade to Revision 0 on default `encode`.
+            assert_eq!(ufvk_compatible, tv.unified_fvk);
+            assert_eq!(uivk_compatible, tv.unified_ivk);
+
             if r0_representable {
                 representable += 1;
 
                 let ufvk_r0 = ufvk_r0.unwrap();
-                assert_eq!(ufvk_compatible, ufvk_r0);
                 assert!(
                     ufvk_r0
                         .starts_with(zcash_address::constants::hrp_unified_fvk(NetworkType::Main))
                 );
+                let decoded_ufvk_r0 =
+                    UnifiedFullViewingKey::decode(&MAIN_NETWORK, &ufvk_r0).unwrap();
                 assert_eq!(
-                    UnifiedFullViewingKey::decode(&MAIN_NETWORK, &ufvk_r0)
-                        .unwrap()
+                    decoded_ufvk_r0.encode(&MAIN_NETWORK).as_deref(),
+                    Ok(ufvk_r0.as_str()),
+                );
+                assert_eq!(
+                    decoded_ufvk_r0
                         .encode_revision(&MAIN_NETWORK, Revision::R2)
                         .as_deref(),
                     Ok(tv.unified_fvk),
                 );
 
                 let uivk_r0 = uivk_r0.unwrap();
-                assert_eq!(uivk_compatible, uivk_r0);
                 assert!(
                     uivk_r0
                         .starts_with(zcash_address::constants::hrp_unified_ivk(NetworkType::Main))
                 );
+                let decoded_uivk_r0 =
+                    UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &uivk_r0).unwrap();
                 assert_eq!(
-                    UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &uivk_r0)
-                        .unwrap()
+                    decoded_uivk_r0.encode(&MAIN_NETWORK).as_deref(),
+                    Ok(uivk_r0.as_str()),
+                );
+                assert_eq!(
+                    decoded_uivk_r0
                         .encode_revision(&MAIN_NETWORK, Revision::R2)
                         .as_deref(),
                     Ok(tv.unified_ivk),
                 );
             } else {
                 unrepresentable += 1;
-                assert_eq!(ufvk_compatible, tv.unified_fvk);
-                assert_eq!(uivk_compatible, tv.unified_ivk);
                 assert_matches!(
                     ufvk_r0,
                     Err(UnifiedEncodingError::NotRepresentable {
@@ -4377,13 +4418,58 @@ mod tests {
                     ],
                 )
                 .expect("a UFVK may hold an unknown item with this typecode");
-                let encoded = container.encode(&NetworkType::Main);
+                let exp_encoding = container.encode(&NetworkType::Main);
 
-                let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &encoded)
+                let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &exp_encoding)
                     .expect("the decoder keeps the item as an unknown item");
+                let reencoded_at_revision = ufvk.encode_revision(&MAIN_NETWORK, revision);
+                let reencoded = ufvk.encode(&MAIN_NETWORK);
+                let derived_uivk_encoding = ufvk
+                    .to_unified_incoming_viewing_key()
+                    .encode(&MAIN_NETWORK)
+                    .expect("the derived UIVK has an encoding");
+
                 assert!(ufvk.unknown.contains(&unknown_item));
-                assert_eq!(ufvk.encode_revision(&MAIN_NETWORK, revision), Ok(encoded));
+                assert_eq!(reencoded_at_revision.as_ref(), Ok(&exp_encoding));
+                // The default encoding never chooses a lower revision than the source.
+                assert_eq!(reencoded, Ok(exp_encoding));
+                // The derived UIVK keeps the source revision of the UFVK.
+                let (_, derived_uivk_revision, _) =
+                    unified::Uivk::decode(&derived_uivk_encoding).unwrap();
+                assert_eq!(derived_uivk_revision, revision);
             }
+        }
+
+        /// A data typecode in the range that ZIP 316 leaves unassigned, so that the decoder
+        /// keeps an item with it as an unknown item in every build.
+        const UNASSIGNED_DATA_TYPECODE: u32 = 0x7f;
+
+        /// The length of the unknown item's data. Any length is valid for an unknown
+        /// item; this one matches the length of a shielded IVK item.
+        const UNKNOWN_ITEM_LEN: usize = 32;
+
+        /// A Revision 2 UIVK whose unknown item Revision 0 would also accept is re-encoded
+        /// at Revision 2 by default, not at Revision 0.
+        #[test]
+        fn decoded_r2_uivk_with_unknown_item_does_not_downgrade_to_r0_on_encode() {
+            let container = unified::Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(orchard_ivk_item()),
+                    Uitem::Data(Ivk::Unknown {
+                        typecode: UNASSIGNED_DATA_TYPECODE,
+                        data: vec![0; UNKNOWN_ITEM_LEN],
+                    }),
+                ],
+            )
+            .expect("a Revision 2 UIVK may hold an unknown item");
+            let exp_encoding = container.encode(&NetworkType::Main);
+
+            let reencoded = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &exp_encoding)
+                .expect("the decoder keeps the unknown item")
+                .encode(&MAIN_NETWORK);
+
+            assert_eq!(reencoded, Ok(exp_encoding));
         }
 
         #[test]

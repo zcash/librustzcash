@@ -132,7 +132,7 @@ impl From<unified::PqP2shReceiver> for TransparentReceiver {
 }
 
 /// A Unified Address.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct UnifiedAddress {
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::Address>,
@@ -143,7 +143,38 @@ pub struct UnifiedAddress {
     expiry_height: Option<consensus::BlockHeight>,
     expiry_time: Option<u64>,
     unknown_metadata: Vec<(u32, Vec<u8>)>,
+    /// The minimum ZIP 316 revision that [`UnifiedAddress::to_zcash_address`] and
+    /// [`UnifiedAddress::encode`] may choose for this address.
+    ///
+    /// A decoder sets it to the revision of the decoded container, so re-encoding never
+    /// downgrades a Revision 2 address, which may hold items whose typecodes this build
+    /// does not recognize, to Revision 0. A constructor sets it to Revision 0.
+    ///
+    /// It is excluded from `PartialEq`: it records how a value was encoded, not which
+    /// receivers and metadata the address holds, so the same address decoded from its
+    /// Revision 0 and Revision 2 encodings compares equal.
+    min_revision: Revision,
 }
+
+impl PartialEq for UnifiedAddress {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "orchard")]
+        if self.orchard != other.orchard {
+            return false;
+        }
+        #[cfg(feature = "sapling")]
+        if self.sapling != other.sapling {
+            return false;
+        }
+        self.transparent == other.transparent
+            && self.unknown == other.unknown
+            && self.expiry_height == other.expiry_height
+            && self.expiry_time == other.expiry_time
+            && self.unknown_metadata == other.unknown_metadata
+    }
+}
+
+impl Eq for UnifiedAddress {}
 
 impl TryFrom<unified::Address> for UnifiedAddress {
     type Error = &'static str;
@@ -241,6 +272,7 @@ impl UnifiedAddress {
             }
         }
 
+        let min_revision = ua.revision();
         Ok(Self {
             #[cfg(feature = "orchard")]
             orchard,
@@ -251,6 +283,7 @@ impl UnifiedAddress {
             expiry_height,
             expiry_time,
             unknown_metadata,
+            min_revision,
         })
     }
 
@@ -292,6 +325,7 @@ impl UnifiedAddress {
                 expiry_height,
                 expiry_time,
                 unknown_metadata: vec![],
+                min_revision: Revision::R0,
             })
         } else {
             None
@@ -336,6 +370,7 @@ impl UnifiedAddress {
             expiry_height,
             expiry_time,
             unknown_metadata: vec![],
+            min_revision: Revision::R0,
         }
     }
 
@@ -480,6 +515,7 @@ impl UnifiedAddress {
                 .filter(|(typecode, _)| is_requested(*typecode))
                 .cloned()
                 .collect(),
+            min_revision: self.min_revision,
         };
 
         let has_receiver = pruned.has_orchard()
@@ -533,8 +569,12 @@ impl UnifiedAddress {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
-        self.to_zcash_address_revision(net, Revision::R0)
-            .or_else(|_| self.to_zcash_address_revision(net, Revision::R2))
+        if self.min_revision <= Revision::R0
+            && let Ok(addr) = self.to_zcash_address_revision(net, Revision::R0)
+        {
+            return addr;
+        }
+        self.to_zcash_address_revision(net, Revision::R2)
             // Every `UnifiedAddress` has at least one data item, and every unknown item
             // or metadata item it holds was accepted by a decoder. `prune_retaining`
             // returns an address only if Revision 2 can encode it. So Revision 2 can
@@ -1762,5 +1802,34 @@ mod tests {
         // Revision 2 is the only revision that can represent this address.
         assert_eq!(ua.encode(&MAIN_NETWORK), encoded);
         assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &encoded), Ok(ua));
+    }
+
+    /// An address decoded from its Revision 2 encoding keeps Revision 2 on default
+    /// encoding, also after `prune_retaining`, and compares equal to the same address
+    /// decoded from its Revision 0 encoding, which keeps Revision 0.
+    #[test]
+    fn decoded_r2_address_preserves_revision_on_default_encode_and_prune() {
+        // A published Revision 0 test vector, so that the address has both encodings.
+        let tv = &test_vectors::UNIFIED[0];
+        let exp_ua = UnifiedAddress::decode(&MAIN_NETWORK, tv.unified_addr).unwrap();
+        let exp_r2_encoding = exp_ua
+            .encode_revision(&MAIN_NETWORK, Revision::R2)
+            .expect("every address has a Revision 2 encoding");
+
+        let decoded_r2 = UnifiedAddress::decode(&MAIN_NETWORK, &exp_r2_encoding).unwrap();
+        let reencoded = decoded_r2.encode(&MAIN_NETWORK);
+        let pruned_encoding = decoded_r2
+            .prune_retaining(&[Typecode::ORCHARD, Typecode::SAPLING])
+            .unwrap()
+            .expect("shielded receivers remain")
+            .encode(&MAIN_NETWORK);
+        let r0_reencoded = exp_ua.encode(&MAIN_NETWORK);
+
+        assert_eq!(decoded_r2, exp_ua);
+        assert_eq!(reencoded, exp_r2_encoding);
+        let (_, pruned_revision, _) = unified::Address::decode(&pruned_encoding).unwrap();
+        assert_eq!(pruned_revision, Revision::R2);
+        let (_, r0_revision, _) = unified::Address::decode(&r0_reencoded).unwrap();
+        assert_eq!(r0_revision, Revision::R0);
     }
 }
