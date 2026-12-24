@@ -676,6 +676,41 @@ impl Zip32Derivation {
     }
 }
 
+/// The key of a [ZIP 48] transparent multisig account that a wallet holds, as one of the
+/// participants of the account.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+#[cfg(feature = "zip-48")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Zip48Cosigner {
+    key: zip48::AccountPubKey,
+    seed_fingerprint: SeedFingerprint,
+}
+
+#[cfg(feature = "zip-48")]
+impl Zip48Cosigner {
+    /// Constructs a [`Zip48Cosigner`] from the participant's key and the [ZIP 32] fingerprint
+    /// of the seed from which that key is derived.
+    ///
+    /// [ZIP 32]: https://zips.z.cash/zip-0032
+    pub fn new(key: zip48::AccountPubKey, seed_fingerprint: SeedFingerprint) -> Self {
+        Self {
+            key,
+            seed_fingerprint,
+        }
+    }
+
+    /// Returns the participant's key.
+    pub fn key(&self) -> &zip48::AccountPubKey {
+        &self.key
+    }
+
+    /// Returns the fingerprint of the seed from which the participant's key is derived.
+    pub fn seed_fingerprint(&self) -> &SeedFingerprint {
+        &self.seed_fingerprint
+    }
+}
+
 /// An enumeration used to control what information is tracked by the wallet for
 /// notes received by a given account.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -2517,6 +2552,23 @@ pub trait WalletRead {
         &self,
         account: Self::AccountId,
     ) -> Result<Option<zip48::FullViewingKey>, Self::Error>;
+
+    /// Returns the key of the given [ZIP 48] account that the wallet holds, as recorded by
+    /// [`WalletWrite::import_account_zip48`].
+    ///
+    /// The returned key is one of the keys of [`Self::get_zip48_full_viewing_key`], with the
+    /// master key fingerprint that it has there.
+    ///
+    /// Returns `Ok(None)` if the account was not imported with
+    /// [`WalletWrite::import_account_zip48`], or was imported without a cosigner, and an error
+    /// if the account is not known to the wallet.
+    ///
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    #[cfg(feature = "zip-48")]
+    fn get_zip48_cosigner(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Option<Zip48Cosigner>, Self::Error>;
 
     /// Returns information about every address tracked for this account.
     ///
@@ -4380,6 +4432,9 @@ pub trait WalletWrite:
     /// viewing key equivalent to `fvk` (see [`zip48::FullViewingKey::is_equivalent`]). An
     /// existing account is never extended with `fvk`.
     ///
+    /// Returns an error if `fvk` has no key with the chain code, public key and derivation path
+    /// of the key of `cosigner`. The master key fingerprints of the two may differ.
+    ///
     /// Implementations must apply the import atomically: if an error is returned, the wallet
     /// is left unchanged.
     ///
@@ -4393,6 +4448,9 @@ pub trait WalletWrite:
     /// - `key_source`: A string identifier or other metadata describing the source of the key.
     ///   This is treated as opaque metadata by the wallet backend; it is provided for use by
     ///   applications which need to track additional identifying information for an account.
+    /// - `cosigner`: The key of `fvk` that the wallet holds, or `None` if the wallet only
+    ///   watches the account. It is available from [`WalletRead::get_zip48_cosigner`], and does
+    ///   not make the account a spending account: a participant signs a PCZT with its own key.
     ///
     /// [ZIP 48]: https://zips.z.cash/zip-0048
     /// [ZIP 316]: https://zips.z.cash/zip-0316
@@ -4403,6 +4461,7 @@ pub trait WalletWrite:
         fvk: &zip48::FullViewingKey,
         birthday: &AccountBirthday,
         key_source: Option<&str>,
+        cosigner: Option<&Zip48Cosigner>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error>;
 
     /// Deletes the specified account, and all transactions that exclusively involve it, from the

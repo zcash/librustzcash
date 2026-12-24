@@ -356,6 +356,19 @@ impl FullViewingKey {
         &self.key_info
     }
 
+    /// Returns the position in [`Self::key_info`] of the key with the chain code, public key
+    /// and derivation path of `participant`, or `None` if this account has no such key.
+    ///
+    /// The master key fingerprints of the key origins are not compared, so the key at the
+    /// returned position may carry a different fingerprint than `participant`.
+    pub fn participant_index(&self, participant: &AccountPubKey) -> Option<usize> {
+        let participant_key = participant.to_p2sh_key();
+        self.key_info.iter().position(|key| {
+            key.to_p2sh_key() == participant_key
+                && key.origin.derivation() == participant.origin.derivation()
+        })
+    }
+
     /// Returns the ZIP 48 coin type and account ID for this full viewing key.
     fn coin_type_and_account(&self) -> (u32, AccountId) {
         // By construction of `Self`, all keys in `key_info` have the same derivation
@@ -1199,7 +1212,7 @@ mod tests {
     use zip32::AccountId;
 
     use zcash_script::{
-        descriptor::{sh, sortedmulti},
+        descriptor::{KeyOrigin, sh, sortedmulti},
         script::{self, Evaluable as _},
     };
     use zip32::fingerprint::SeedFingerprint;
@@ -1343,6 +1356,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn participant_index_compares_the_derivation_path_but_not_the_fingerprint() {
+        let fvk = cosigner_account();
+        for (exp_index, seed) in COSIGNER_SEEDS.iter().enumerate() {
+            let participant = cosigner_pubkey(seed);
+            let with_origin = |fingerprint, derivation| AccountPubKey {
+                origin: KeyOrigin::from_parts(fingerprint, derivation),
+                key: participant.key.clone(),
+            };
+            let path = participant.origin.derivation().to_vec();
+            let mut other_account_path = path.clone();
+            other_account_path[2] = ChildNumber::new(1, true).unwrap();
+            assert_ne!(other_account_path, path);
+            let other_fingerprint = with_origin([0; 4], path);
+            let other_account = with_origin(*participant.origin.fingerprint(), other_account_path);
+
+            assert_eq!(fvk.participant_index(&participant), Some(exp_index));
+            assert_eq!(fvk.participant_index(&other_fingerprint), Some(exp_index));
+            assert_eq!(fvk.participant_index(&other_account), None);
+        }
+
+        let outsider = cosigner_pubkey(&OUTSIDER_SEED);
+        assert_eq!(fvk.participant_index(&outsider), None);
     }
 
     #[test]

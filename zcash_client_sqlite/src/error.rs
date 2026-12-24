@@ -472,6 +472,11 @@ pub enum Zip48Error {
     /// The stored descriptor of the account does not match the account's unified full viewing
     /// key.
     DescriptorMismatch(AccountUuid),
+    /// The full viewing key to import has no key with the chain code, public key and derivation
+    /// path of the given cosigner's key.
+    CosignerNotParticipant,
+    /// The stored cosigner of the account is not a key of the account's stored descriptor.
+    InvalidStoredCosigner(AccountUuid),
 }
 
 #[cfg(feature = "zip-48")]
@@ -494,6 +499,14 @@ impl fmt::Display for Zip48Error {
                 f,
                 "The stored ZIP 48 descriptor of account {account:?} does not match its viewing key"
             ),
+            Zip48Error::CosignerNotParticipant => write!(
+                f,
+                "The ZIP 48 full viewing key does not hold the key of the cosigner at its derivation path"
+            ),
+            Zip48Error::InvalidStoredCosigner(account) => write!(
+                f,
+                "The stored cosigner of account {account:?} is not a key of its ZIP 48 descriptor"
+            ),
         }
     }
 }
@@ -505,7 +518,9 @@ impl error::Error for Zip48Error {
             Zip48Error::ForeignNetwork(e) => Some(e),
             Zip48Error::ViewingKey(e) => Some(e),
             Zip48Error::UnparsableDescriptor(_, e) => Some(e),
-            Zip48Error::DescriptorMismatch(_) => None,
+            Zip48Error::DescriptorMismatch(_)
+            | Zip48Error::CosignerNotParticipant
+            | Zip48Error::InvalidStoredCosigner(_) => None,
         }
     }
 }

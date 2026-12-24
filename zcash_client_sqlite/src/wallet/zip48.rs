@@ -4,11 +4,12 @@
 
 use rusqlite::{OptionalExtension, named_params};
 use zcash_client_backend::data_api::{
-    Account as _, AccountBirthday, AccountPurpose, AccountSource,
+    Account as _, AccountBirthday, AccountPurpose, AccountSource, Zip48Cosigner,
 };
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_keys::keys::transparent::zip48;
 use zcash_protocol::consensus;
+use zip32::fingerprint::SeedFingerprint;
 
 use crate::{
     AccountUuid, GapLimits,
@@ -17,11 +18,13 @@ use crate::{
 };
 
 /// Adds a view-only account whose UFVK has the P2SH viewing key item of `fvk` as its only
-/// item, and records the key origins of `fvk` for it.
+/// item, and records the key origins of `fvk` and the key of `cosigner` for it.
 ///
-/// Returns [`Zip48Error::ForeignNetwork`] if `fvk` is not for the network of `params`, and
+/// Returns [`Zip48Error::ForeignNetwork`] if `fvk` is not for the network of `params`,
+/// [`Zip48Error::CosignerNotParticipant`] if `cosigner` does not hold a key of `fvk`, and
 /// [`SqliteClientError::AccountCollision`] if any viewing key item of an existing account
 /// matches the P2SH viewing key item of `fvk`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn import_account<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
@@ -29,6 +32,7 @@ pub(crate) fn import_account<P: consensus::Parameters>(
     fvk: &zip48::FullViewingKey,
     birthday: &AccountBirthday,
     key_source: Option<&str>,
+    cosigner: Option<&Zip48Cosigner>,
     gap_limits: &GapLimits,
 ) -> Result<Account, SqliteClientError> {
     // The descriptor encodes the network through its key prefixes and ZIP 48 coin type, so it
@@ -36,6 +40,15 @@ pub(crate) fn import_account<P: consensus::Parameters>(
     let descriptor = fvk.multipath_descriptor(params);
     zip48::FullViewingKey::parse_multipath_descriptor(&descriptor, params)
         .map_err(|e| SqliteClientError::Zip48(Zip48Error::ForeignNetwork(e)))?;
+
+    let cosigner_index = cosigner
+        .map(|cosigner| {
+            fvk.participant_index(cosigner.key())
+                .ok_or(SqliteClientError::Zip48(Zip48Error::CosignerNotParticipant))
+        })
+        .transpose()?
+        .map(|index| u8::try_from(index).expect("a ZIP 48 account has at most 15 keys"));
+    let cosigner_seed_fingerprint = cosigner.map(|cosigner| cosigner.seed_fingerprint().to_bytes());
 
     let ufvk = UnifiedFullViewingKey::from_p2sh(fvk.to_p2sh_full_viewing_key())
         .map_err(|e| SqliteClientError::Zip48(Zip48Error::ViewingKey(e)))?;
@@ -59,11 +72,17 @@ pub(crate) fn import_account<P: consensus::Parameters>(
     )?;
 
     conn.execute(
-        "INSERT INTO zip48_account_descriptors (account_id, multipath_descriptor)
-         VALUES (:account_id, :multipath_descriptor)",
+        "INSERT INTO zip48_account_descriptors (
+             account_id, multipath_descriptor, cosigner_index, cosigner_seed_fingerprint
+         )
+         VALUES (
+             :account_id, :multipath_descriptor, :cosigner_index, :cosigner_seed_fingerprint
+         )",
         named_params![
             ":account_id": account.internal_id().0,
             ":multipath_descriptor": descriptor,
+            ":cosigner_index": cosigner_index,
+            ":cosigner_seed_fingerprint": cosigner_seed_fingerprint,
         ],
     )?;
 
@@ -115,6 +134,51 @@ pub(crate) fn get_full_viewing_key<P: consensus::Parameters>(
     Ok(Some(fvk))
 }
 
+/// Returns the key of the given account that the wallet holds, or `None` if the account was not
+/// imported with [`import_account`], or was imported without a cosigner.
+///
+/// Returns [`SqliteClientError::AccountUnknown`] if the account does not exist, and
+/// [`Zip48Error::InvalidStoredCosigner`] if the stored cosigner is not a key of the account.
+pub(crate) fn get_cosigner<P: consensus::Parameters>(
+    conn: &rusqlite::Connection,
+    params: &P,
+    account_uuid: AccountUuid,
+) -> Result<Option<Zip48Cosigner>, SqliteClientError> {
+    let Some(fvk) = get_full_viewing_key(conn, params, account_uuid)? else {
+        return Ok(None);
+    };
+    let (cosigner_index, seed_fingerprint) = conn.query_row(
+        "SELECT d.cosigner_index, d.cosigner_seed_fingerprint
+         FROM zip48_account_descriptors d
+         JOIN accounts a ON a.id = d.account_id
+         WHERE a.uuid = :account_uuid",
+        named_params![":account_uuid": account_uuid.0],
+        |row| {
+            Ok((
+                row.get::<_, Option<u8>>(0)?,
+                row.get::<_, Option<[u8; 32]>>(1)?,
+            ))
+        },
+    )?;
+
+    match (cosigner_index, seed_fingerprint) {
+        (None, None) => Ok(None),
+        (Some(index), Some(seed_fingerprint)) => fvk
+            .key_info()
+            .get(usize::from(index))
+            .map(|key| {
+                let seed_fingerprint = SeedFingerprint::from_bytes(seed_fingerprint);
+                Some(Zip48Cosigner::new(key.clone(), seed_fingerprint))
+            })
+            .ok_or(SqliteClientError::Zip48(Zip48Error::InvalidStoredCosigner(
+                account_uuid,
+            ))),
+        (Some(_), None) | (None, Some(_)) => Err(SqliteClientError::Zip48(
+            Zip48Error::InvalidStoredCosigner(account_uuid),
+        )),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{
@@ -136,7 +200,7 @@ pub(crate) mod tests {
     use zcash_client_backend::{
         data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, TransactionExpiry,
-            WalletRead, WalletWrite,
+            WalletRead, WalletWrite, Zip48Cosigner,
             chain::ChainState,
             error::Error,
             testing::{
@@ -193,6 +257,7 @@ pub(crate) mod tests {
         local_consensus::LocalNetwork,
         value::{ZatBalance, Zatoshis},
     };
+    use zip32::fingerprint::SeedFingerprint;
     use zip321::{Payment, TransactionRequest};
 
     use crate::{
@@ -258,7 +323,6 @@ pub(crate) mod tests {
             script::{self as zs_script, Evaluable as _},
             signature::{HashType, SignedOutputs},
         },
-        zip32::fingerprint::SeedFingerprint,
     };
 
     #[cfg(any(feature = "pczt-tests", feature = "transparent-key-import"))]
@@ -270,6 +334,10 @@ pub(crate) mod tests {
         "[831865be/48'/1'/0'/133000']tpubDFPibc5SNFJaFdwvqLni6PKE6YMLGYdhgHLb5e1b6ffYDXtQzZXmexaTwYgL2Fw9MPbM3HBvnvrREbZMcWfFwmgVX11jVfyvpPhqiabNFGv",
         "[608a0a46/48'/1'/0'/133000']tpubDEXMyRMoyoLPXdS8FwG8a9Yw9uLE616eyBdAdBmFR8fw8bDnWSFHXDWuUwaCWCMWRXP35UTXw4haHmvQNsHBDvQTLW9H7t9b1JNXBiXr6df",
     ];
+
+    /// The seed fingerprint recorded for the cosigner of the account of [`TESTNET_KEY_INFO`],
+    /// whose seeds are not known.
+    const COSIGNER_SEED_FINGERPRINT: [u8; 32] = [7; 32];
 
     /// The external (`/0/0`) address of the account of [`TESTNET_KEY_INFO`].
     const TESTNET_EXTERNAL_ADDRESS_0: &str = "t298oLtyAScXcjbJHQYmLyA9ogqvqjarEWt";
@@ -396,7 +464,7 @@ pub(crate) mod tests {
 
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, Some("cosigner"))
+            .import_account_zip48("multisig", &fvk, &birthday, Some("cosigner"), None)
             .unwrap();
 
         assert_matches!(
@@ -436,7 +504,7 @@ pub(crate) mod tests {
         let (mut st, birthday) = test_state();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None, None)
             .unwrap();
         let external_0 = testnet_address(TESTNET_EXTERNAL_ADDRESS_0);
         let is_external_0 = |source: &TransparentAddressSource| {
@@ -532,7 +600,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
         let gap_limits = KeysGapLimits::default();
 
@@ -602,7 +670,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
         let gap_limits = KeysGapLimits::default();
 
@@ -699,7 +767,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
         let account = account.id();
         let gap_limits = KeysGapLimits::default();
@@ -781,7 +849,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
 
@@ -848,7 +916,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
 
@@ -882,7 +950,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
         let internal_limit = KeysGapLimits::default().internal().get();
@@ -1161,7 +1229,7 @@ pub(crate) mod tests {
         let (mut st, birthday) = test_state();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None, None)
             .unwrap();
 
         assert_matches!(
@@ -1232,7 +1300,7 @@ pub(crate) mod tests {
         let birthday = AccountBirthday::from_parts(initial_chain_state(st.network()), None);
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", fvk, &birthday, None)
+            .import_account_zip48("multisig", fvk, &birthday, None, None)
             .unwrap();
 
         // Scan a block paying someone else, so that the wallet knows the chain tip.
@@ -2940,7 +3008,7 @@ pub(crate) mod tests {
         let [a, b, c] = TESTNET_KEY_INFO;
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None, None)
             .unwrap();
 
         // The same keys in another order.
@@ -2950,7 +3018,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_matches!(
-            st.wallet_mut().import_account_zip48("permuted", &permuted, &birthday, None),
+            st.wallet_mut().import_account_zip48("permuted", &permuted, &birthday, None, None),
             Err(SqliteClientError::AccountCollision(id)) if id == account.id()
         );
         // The collision is detected through the account's P2SH viewing key item.
@@ -2969,7 +3037,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_matches!(
-            st.wallet_mut().import_account_zip48("other origin", &other_origin, &birthday, None),
+            st.wallet_mut().import_account_zip48("other origin", &other_origin, &birthday, None, None),
             Err(SqliteClientError::AccountCollision(id)) if id == account.id()
         );
 
@@ -3006,10 +3074,146 @@ pub(crate) mod tests {
 
         assert_matches!(
             st.wallet_mut()
-                .import_account_zip48("mainnet", &mainnet_fvk, &birthday, None),
+                .import_account_zip48("mainnet", &mainnet_fvk, &birthday, None, None),
             Err(SqliteClientError::Zip48(Zip48Error::ForeignNetwork(_)))
         );
         assert_eq!(account_count(&st), 0);
+    }
+
+    /// Returns the cosigner that holds `key`, with [`COSIGNER_SEED_FINGERPRINT`].
+    fn testnet_cosigner(key: zip48::AccountPubKey) -> Zip48Cosigner {
+        Zip48Cosigner::new(key, SeedFingerprint::from_bytes(COSIGNER_SEED_FINGERPRINT))
+    }
+
+    #[test]
+    fn import_account_zip48_records_the_cosigner() {
+        let fvk = testnet_2_of_3_fvk();
+        let [a, b, c] = TESTNET_KEY_INFO;
+        for (index, (key, key_info)) in fvk.key_info().iter().zip([a, b, c]).enumerate() {
+            let (mut st, birthday) = test_state();
+            let exp_cosigner = testnet_cosigner(key.clone());
+
+            // An import succeeds when the wallet and the descriptor disagree about the
+            // fingerprint of the master key.
+            let (_, xpub) = key_info.split_once('/').unwrap();
+            let other_origin = zip48::AccountPubKey::parse_key_info_expression(
+                &format!("[00000000/{xpub}"),
+                &TestNetwork,
+            )
+            .unwrap();
+            assert_ne!(&other_origin, key);
+            let given = testnet_cosigner(other_origin);
+
+            let account = st
+                .wallet_mut()
+                .import_account_zip48("multisig", &fvk, &birthday, None, Some(&given))
+                .unwrap();
+
+            let cosigner = st.wallet().get_zip48_cosigner(account.id()).unwrap();
+            assert_eq!(cosigner, Some(exp_cosigner), "cosigner {index}");
+            assert_eq!(account.purpose(), AccountPurpose::ViewOnly);
+        }
+    }
+
+    #[test]
+    fn get_zip48_cosigner_without_a_recorded_cosigner() {
+        let (mut st, birthday) = test_state();
+        let ufvk = UnifiedSpendingKey::from_seed(st.network(), &HD_SEED, zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let other_account = st
+            .wallet_mut()
+            .import_account_ufvk("ufvk", &ufvk, &birthday, AccountPurpose::ViewOnly, None)
+            .unwrap();
+        let watched = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None, None)
+            .unwrap();
+
+        assert_matches!(st.wallet().get_zip48_cosigner(other_account.id()), Ok(None));
+        assert_matches!(st.wallet().get_zip48_cosigner(watched.id()), Ok(None));
+        assert_matches!(
+            st.wallet()
+                .get_zip48_cosigner(AccountUuid::from_uuid(Uuid::nil())),
+            Err(SqliteClientError::AccountUnknown)
+        );
+    }
+
+    #[test]
+    fn import_account_zip48_rejects_a_cosigner_outside_the_account() {
+        let (mut st, birthday) = test_state();
+        let outsider = AccountPrivKey::from_seed(&TestNetwork, &HD_SEED, zip32::AccountId::ZERO)
+            .unwrap()
+            .to_account_pubkey();
+        let cosigner = testnet_cosigner(outsider);
+
+        assert_matches!(
+            st.wallet_mut().import_account_zip48(
+                "multisig",
+                &testnet_2_of_3_fvk(),
+                &birthday,
+                None,
+                Some(&cosigner)
+            ),
+            Err(SqliteClientError::Zip48(Zip48Error::CosignerNotParticipant))
+        );
+        assert_eq!(account_count(&st), 0);
+    }
+
+    /// A descriptor can claim a derivation path from which its keys are not derived. A signer
+    /// that followed that path would not find the wallet's key.
+    #[test]
+    fn import_account_zip48_rejects_a_cosigner_at_another_derivation_path() {
+        let (mut st, birthday) = test_state();
+        let own_key = testnet_2_of_3_fvk().key_info().first().clone();
+        let cosigner = testnet_cosigner(own_key);
+        let other_account = TESTNET_KEY_INFO.map(|key| key.replacen("/0'/", "/1'/", 1));
+        let [a, b, c] = other_account.each_ref().map(String::as_str);
+        let fvk = zip48::FullViewingKey::parse_multipath_descriptor(
+            &descriptor_2_of(&[a, b, c]),
+            &TestNetwork,
+        )
+        .unwrap();
+        assert!(fvk.is_equivalent(&testnet_2_of_3_fvk()));
+
+        assert_matches!(
+            st.wallet_mut().import_account_zip48(
+                "multisig",
+                &fvk,
+                &birthday,
+                None,
+                Some(&cosigner)
+            ),
+            Err(SqliteClientError::Zip48(Zip48Error::CosignerNotParticipant))
+        );
+        assert_eq!(account_count(&st), 0);
+    }
+
+    #[test]
+    fn get_zip48_cosigner_detects_corruption() {
+        let (mut st, birthday) = test_state();
+        let fvk = testnet_2_of_3_fvk();
+        let cosigner = testnet_cosigner(fvk.key_info().first().clone());
+        let account = st
+            .wallet_mut()
+            .import_account_zip48("multisig", &fvk, &birthday, None, Some(&cosigner))
+            .unwrap();
+
+        // The index after the last key of the account.
+        st.wallet()
+            .db()
+            .conn
+            .execute(
+                "UPDATE zip48_account_descriptors SET cosigner_index = ?1",
+                [fvk.key_info().len()],
+            )
+            .unwrap();
+
+        assert_matches!(
+            st.wallet().get_zip48_cosigner(account.id()),
+            Err(SqliteClientError::Zip48(Zip48Error::InvalidStoredCosigner(id)))
+                if id == account.id()
+        );
     }
 
     #[test]
@@ -3030,6 +3234,7 @@ pub(crate) mod tests {
                 "multisig",
                 &testnet_2_of_3_fvk(),
                 &birthday,
+                None,
                 None
             ),
             Err(SqliteClientError::DbError(_))
@@ -3069,7 +3274,7 @@ pub(crate) mod tests {
         // A ZIP 48 account can be imported alongside them.
         let zip48_account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None, None)
             .unwrap();
         assert_matches!(stored_descriptor(&st, zip48_account.id()), Ok(Some(_)));
         assert_eq!(account_count(&st), 3);
@@ -3120,7 +3325,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
 
         // A UFVK carrying the account's P2SH viewing key item and a Sapling item.
@@ -3190,7 +3395,7 @@ pub(crate) mod tests {
         assert_eq!(p2sh_ivk_cached, Some(p2sh_ivk));
 
         assert_matches!(
-            st.wallet_mut().import_account_zip48("multisig", &fvk, &birthday, None),
+            st.wallet_mut().import_account_zip48("multisig", &fvk, &birthday, None, None),
             Err(SqliteClientError::AccountCollision(id)) if id == account.id()
         );
         let stored = st.wallet().get_account(account.id()).unwrap().unwrap();
@@ -3203,7 +3408,7 @@ pub(crate) mod tests {
         let (mut st, birthday) = test_state();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None, None)
             .unwrap();
         let [a, b, _] = TESTNET_KEY_INFO;
 
@@ -3250,7 +3455,7 @@ pub(crate) mod tests {
         let (mut st, birthday) = test_state();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None)
+            .import_account_zip48("multisig", &testnet_2_of_3_fvk(), &birthday, None, None)
             .unwrap();
         st.wallet_mut().delete_account(account.id()).unwrap();
 
@@ -3275,7 +3480,7 @@ pub(crate) mod tests {
         let fvk = testnet_2_of_3_fvk();
         let account = st
             .wallet_mut()
-            .import_account_zip48("multisig", &fvk, &birthday, None)
+            .import_account_zip48("multisig", &fvk, &birthday, None, None)
             .unwrap();
         st.wallet_mut().update_chain_tip(birthday.height()).unwrap();
         check_transparent_only_issuance(&st, account.id(), |index| {

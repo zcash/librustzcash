@@ -157,7 +157,10 @@ use crate::{
 };
 
 #[cfg(feature = "zip-48")]
-use zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48};
+use {
+    super::Zip48Cosigner,
+    zcash_keys::keys::transparent::{NonHardenedChildIndex, zip48},
+};
 
 pub mod pool;
 pub mod sapling;
@@ -3548,6 +3551,14 @@ impl WalletRead for MockWalletDb {
         Ok(None)
     }
 
+    #[cfg(feature = "zip-48")]
+    fn get_zip48_cosigner(
+        &self,
+        _account: Self::AccountId,
+    ) -> Result<Option<Zip48Cosigner>, Self::Error> {
+        Ok(None)
+    }
+
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         Ok(self
             .addresses_by_account
@@ -3860,6 +3871,7 @@ impl WalletWrite for MockWalletDb {
         _fvk: &zip48::FullViewingKey,
         _birthday: &AccountBirthday,
         _key_source: Option<&str>,
+        _cosigner: Option<&Zip48Cosigner>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
         // The mock wallet stores no accounts.
         Err(())
