@@ -7497,6 +7497,72 @@ macro_rules! insufficient_funds_available {
     };
 }
 
+/// Checks that `propose_shielding_to_pool` reports insufficient funds when the selected UTXO is
+/// worth exactly the fee of a transaction without change, or one zatoshi less or more. At exactly
+/// that fee the change strategy balances the transaction with no change output at all, which
+/// must not be mistaken for the destination pool being unavailable.
+#[cfg(feature = "transparent-inputs")]
+pub fn shield_transparent_to_pool_refuses_changeless_fee<T: ShieldedPoolTester, Dsf, C>(
+    ds_factory: impl Fn() -> Dsf,
+    cache: impl Fn() -> C,
+) where
+    Dsf: DataStoreFactory,
+    C: TestCache,
+{
+    let one_zatoshi = Zatoshis::const_from_u64(1);
+    let lock_owner = crate::data_api::locking::LockOwner::new([0x44; 32]);
+    let lock = crate::data_api::locking::LockRequest::new(lock_owner, SHIELD_TO_POOL_LOCK_BLOCKS);
+
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+    let sapling_activation = network
+        .activation_height(NetworkUpgrade::Sapling)
+        .expect("the default test network activates Sapling");
+    let changeless_fee =
+        (marginal_fee(&network, sapling_activation + 1) * zip317::GRACE_ACTIONS).unwrap();
+
+    for exp_available in [
+        (changeless_fee - one_zatoshi).unwrap(),
+        changeless_fee,
+        (changeless_fee + one_zatoshi).unwrap(),
+    ] {
+        let (mut st, taddr, h) = wallet_with_shieldable_utxo::<T, _, _>(
+            ds_factory(),
+            cache(),
+            TestBuilder::<(), ()>::DEFAULT_NETWORK,
+        );
+        let account_id = st.test_account().unwrap().id();
+        macro_rules! propose {
+            ($lock_inputs:expr) => {
+                st.propose_shielding_to_pool(
+                    &GreedyInputSelector::new(),
+                    &StandardFeeRule::Zip317,
+                    Zatoshis::ZERO,
+                    &[TransparentReceiver::from(taddr)],
+                    account_id,
+                    T::SHIELDED_PROTOCOL,
+                    MaxSpendMode::MaxSpendable,
+                    ConfirmationsPolicy::MIN,
+                    CoinbaseFilter::AllTransparentOutputs,
+                    $lock_inputs,
+                )
+            };
+        }
+
+        // Lock the UTXO the wallet was built with, so that only the one below is selectable.
+        propose!(Some(lock)).unwrap();
+        receive_utxo(st.wallet_mut(), account_id, taddr, exp_available, h, 1);
+
+        let result = propose!(None);
+        assert_matches!(
+            result,
+            Err(Error::Change(crate::fees::ChangeError::InsufficientFunds {
+                available,
+                ..
+            })) if available == exp_available
+        );
+    }
+}
+
 /// Drains UTXOs spread over two source addresses, more than one transaction can spend, as a
 /// wallet holding many small receipts (mining payouts, exchange withdrawals) does: each call
 /// with [`MaxSpendMode::MaxSpendable`] shields what fits, and once the rest fits,
@@ -8087,6 +8153,13 @@ const MODEL_MAX_UTXOS_PER_ADDRESS: usize = 3;
 #[cfg(feature = "transparent-inputs")]
 const MODEL_MAX_UTXO_VALUE: u64 = 60_000;
 
+/// The largest multiple of the marginal fee around which
+/// [`shield_transparent_to_pool_matches_model`] concentrates UTXO values: the least value of a
+/// single P2PKH UTXO that can be shielded, which pays for its input, a change note padded to
+/// two actions, and a note worth the marginal fee.
+#[cfg(feature = "transparent-inputs")]
+const MODEL_MAX_FEE_MULTIPLE: u64 = 4;
+
 /// One address of the account in [`shield_transparent_to_pool_matches_model`]: whether it is
 /// passed as a source address, whether another proposal locks its UTXOs first, and its UTXOs,
 /// each a value and whether it has the confirmations the proposals under test require.
@@ -8098,14 +8171,18 @@ struct ModelAddress {
     utxos: Vec<(Zatoshis, bool)>,
 }
 
-/// A UTXO value: worth no more than `marginal_fee` (dust the wallet does not consider
-/// spendable) one time in five, and more than it otherwise.
+/// A UTXO value: one time in five, any value worth no more than `marginal_fee` (dust the wallet
+/// does not consider spendable); two times in five, a value within one zatoshi of a small multiple
+/// of `marginal_fee`, where the outcome of a proposal changes and which a uniform draw almost
+/// never hits; otherwise, any value worth more than `marginal_fee`.
 #[cfg(feature = "transparent-inputs")]
 fn arb_model_utxo_value(marginal_fee: Zatoshis) -> impl Strategy<Value = Zatoshis> {
     let marginal_fee = u64::from(marginal_fee);
     prop_oneof![
         1 => 1..=marginal_fee,
-        4 => (marginal_fee + 1)..=MODEL_MAX_UTXO_VALUE,
+        2 => (1..=MODEL_MAX_FEE_MULTIPLE, 0..=2u64)
+            .prop_map(move |(multiple, offset)| multiple * marginal_fee - 1 + offset),
+        2 => (marginal_fee + 1)..=MODEL_MAX_UTXO_VALUE,
     ]
     .prop_map(|value| Zatoshis::from_u64(value).unwrap())
 }
