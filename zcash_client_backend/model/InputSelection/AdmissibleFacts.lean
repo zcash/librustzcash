@@ -13,8 +13,7 @@ This module holds facts about admissible and sufficient candidates, defined in t
   `admissible_one_of_surplus_eq_zero`);
 * sufficient candidates: their relation to admissible candidates for one change output and
   for a split (`sufficient_admissible` and the theorems after it);
-* rule V1 for an admissible candidate (`admissible_applyRuleV1_isSome`,
-  `admissible_ruleV2_of_applyRuleV1`);
+* rule V1 for an admissible candidate (`admissible_applyRuleV1_isSome`);
 * where an admissible candidate has outputs and spends (`admissible_changePool`,
   `admissible_outputCountIn_eq_zero`, `admissible_counts_eq_zero_of_notActive`).
 -/
@@ -137,18 +136,6 @@ theorem admissible_applyRuleV1_isSome {ctx : RuleContext} {c : Candidate} {m : C
     (h : Admissible ctx c m) :
     (m.applyRuleV1 ctx.settings (ctx.modeFee m c.counts) (ctx.surplus c m)).isSome :=
   (ChangeMode.applyRuleV1_isSome_iff ctx.settings m _ _).mpr h.v1
-
-/-- For an admissible candidate, let `res` be the result of rule V1 for the mode fee and
-the surplus. Then rule V2 holds when the change outputs together are worth
-`res.changeValues.sum`. For every value pool, the rule of its closure state then holds for
-the spends and the outputs in that value pool, with change outputs worth
-`res.changeValues.sum`. -/
-theorem admissible_ruleV2_of_applyRuleV1 {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
-    {res : RuleV1Result} (h : Admissible ctx c m)
-    (hres : m.applyRuleV1 ctx.settings (ctx.modeFee m c.counts) (ctx.surplus c m) = some res) :
-    RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination res.changeValues.sum := by
-  cases m with
-  | shielded x outputs => exact ruleV1_preserves_ruleV2 h.v2 hres
 
 /-! ## Where an admissible candidate has outputs and spends -/
 

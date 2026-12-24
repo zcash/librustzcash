@@ -113,19 +113,6 @@ theorem ofError_andThen (e : SearchError) (record : Option DustRecord)
     (k : Option DustRecord → AttemptRun) : (ofError e record).andThen k = ofError e record :=
   andThen_of_ne (fun h => AttemptOutcome.noConfusion h) k
 
-/-- The outcome and the record of `r.andThen k`: those of `k r.record` when the outcome of `r` is
-`.noResult`, and those of `r` otherwise. -/
-theorem andThen_outcome_record (r : AttemptRun) (k : Option DustRecord → AttemptRun) :
-    (r.outcome = .noResult ∧ (r.andThen k).outcome = (k r.record).outcome ∧
-        (r.andThen k).record = (k r.record).record) ∨
-      (r.outcome ≠ .noResult ∧ (r.andThen k).outcome = r.outcome ∧
-        (r.andThen k).record = r.record) := by
-  by_cases h : r.outcome = .noResult
-  · rw [andThen_of_noResult h]
-    exact Or.inl ⟨h, rfl, rfl⟩
-  · rw [andThen_of_ne h]
-    exact Or.inr ⟨h, rfl, rfl⟩
-
 /-- `andThen` is associative: a search followed by two further searches, in either grouping, has
 the same value. -/
 theorem andThen_assoc (r : AttemptRun) (k k' : Option DustRecord → AttemptRun) :

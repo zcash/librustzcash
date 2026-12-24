@@ -13,8 +13,7 @@ strategy lists for the kind and the source value pools of the attempt, with one 
 in the order of the change strategy. The call for a pair is in the module `ReportCalls`.
 
 The module holds these theorems: membership (`SearchContext.mem_allNotesPairs_iff`), the order
-(`SearchContext.allNotesPairs_eq_of_attempts_eq`), the pairs of an attempt under the guarantees
-(`SearchContext.oneOutputModes_of_guarantees`), and the condition for no pair
+(`SearchContext.allNotesPairs_eq_of_attempts_eq`), and the condition for no pair
 (`SearchContext.allNotesPairs_eq_nil_iff`, and under the guarantees
 `SearchContext.allNotesPairs_eq_nil_iff_of_guarantees`).
 
@@ -54,12 +53,6 @@ theorem mem_oneOutputModes_iff (sc : SearchContext) (k : AttemptKind) (U : PoolS
     (m : ChangeMode) :
     m ∈ sc.oneOutputModes k U ↔ m ∈ sc.changeModes k U ∧ m.IsOneOutput := by
   rw [oneOutputModes, List.mem_filter, decide_eq_true_iff]
-
-/-- Under the guarantees, every listed change mode has one change output, so
-`sc.oneOutputModes k U` is the list `sc.changeModes k U`. -/
-theorem oneOutputModes_of_guarantees (hg : sc.Guarantees) (k : AttemptKind) (U : PoolSet) :
-    sc.oneOutputModes k U = sc.changeModes k U :=
-  List.filter_eq_self.mpr fun m hm => decide_eq_true (hg.oneOutput k U m hm)
 
 /-- The pairs of `a :: l` are the pairs of `a`, in the order of the change strategy, followed by the
 pairs of `l`. -/
