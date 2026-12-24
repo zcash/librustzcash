@@ -76,6 +76,10 @@ use zcash_pool_migration::satisfiability::{
 use zcash_pool_migration::state::{AdvanceStep, Blocker};
 use zcash_pool_migration::wallet::{WalletMigration, WalletMigrationProver, WalletProveError};
 
+mod common;
+
+use common::MemoryStore;
+
 /// The drive policy every scenario here uses: a ten-block reorg settle depth, the caller policy
 /// the satisfiability oracle judges anchor displacements under.
 /// The test network does not activate NU7, so its block spacing is uniform.
@@ -92,90 +96,6 @@ const MAX_WAITING_BLOCKS: u32 = 5_000;
 /// Empty blocks scanned after a note is received so its commitment-tree shard completes and an
 /// anchor at that height is available.
 const SHARD_COMPLETION_BLOCKS: usize = 5;
-
-/// The store the [`WalletMigration`] adapter is handed for PLANNING and COMMITTING, holding one
-/// migration state in memory.
-///
-/// The drive itself runs against the real SQLite store ([`PoolMigrations`]); this exists only
-/// because the adapter borrows the wallet immutably for its whole lifetime while a `PoolMigrations`
-/// over the same wallet database needs that database's connection mutably, and one `TestDb` handle
-/// cannot lend both at once. What the adapter actually reads from its store is the COMMIT GUARD's
-/// question — is a non-terminal migration already in progress? — so a commit whose guard must see
-/// persisted state seeds this with exactly what the SQLite store holds
-/// ([`Self::holding`]), and the committed result is written straight back there.
-#[derive(Default)]
-struct MigrationTestStore {
-    state: Option<MigrationState<OrchardToIronwood>>,
-}
-
-impl MigrationTestStore {
-    /// A store presenting `state` — what the SQLite store was last read to hold — so the commit
-    /// guard is put to the migration a wallet has actually persisted.
-    fn holding(state: Option<MigrationState<OrchardToIronwood>>) -> Self {
-        Self { state }
-    }
-}
-
-impl PoolMigrationRead for MigrationTestStore {
-    type Error = Infallible;
-
-    type Crossing = OrchardToIronwood;
-
-    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
-        Ok(self.state.clone())
-    }
-
-    fn check_step_satisfiability(
-        &self,
-        _tx: &engine::MigrationTransaction<Self::Crossing>,
-        _settle: satisfiability::ReorgSettleDepth,
-    ) -> Result<satisfiability::StepSatisfiability<Self::Crossing>, Self::Error> {
-        // Not exercised: this store is only ever handed to the plan-and-commit path, which never
-        // consults the oracle. Every drive in this file runs against the SQLite store, whose
-        // oracle answers from the wallet's own tables.
-        Ok(satisfiability::StepSatisfiability::Satisfiable {
-            as_of_height: BlockHeight::from_u32(0),
-        })
-    }
-
-    /// Not exercised, for the same reason as the oracle above: the drives in this file promote
-    /// mined transactions through the SQLite store, which reads the wallet's `transactions` table.
-    fn mined_height(&self, _txid: TxId) -> Result<Option<BlockHeight>, Self::Error> {
-        Ok(None)
-    }
-}
-
-impl PoolMigrationWrite for MigrationTestStore {
-    fn replace_migration(
-        &mut self,
-        state: &MigrationState<Self::Crossing>,
-    ) -> Result<(), Self::Error> {
-        self.state = Some(state.clone());
-        Ok(())
-    }
-
-    fn update_transaction(
-        &mut self,
-        _id: MigrationTransferId,
-        _state: MigrationTxState,
-    ) -> Result<(), Self::Error> {
-        // Not exercised: the commit path replaces the whole migration; per-transaction lifecycle
-        // updates all happen against the SQLite store during the drive.
-        Ok(())
-    }
-
-    /// The contract's no-wallet-tables form; not exercised, for the same reason as
-    /// `update_transaction` — every prove in this file discharges its proof through the SQLite
-    /// store.
-    fn store_proved_transaction(
-        &mut self,
-        state: &mut MigrationState<Self::Crossing>,
-        proven: engine::ProvedTransaction,
-    ) -> Result<(), Self::Error> {
-        proven.apply(state);
-        self.replace_migration(state)
-    }
-}
 
 /// An end-to-end migration proving scenario, built fluently: [`Scenario::funded`] /
 /// [`Scenario::funded_notes`] set the source note shape, the `expect_*` setters declare the
@@ -765,7 +685,7 @@ impl Run {
                 self.st.wallet(),
                 self.account_id,
                 self.usk.to_unified_full_viewing_key(),
-                MigrationTestStore::holding(stored),
+                MemoryStore(stored),
             );
             let plan = engine::plan_migration(&self.network, &adapter, &mut rng)
                 .expect("plans the migration");
@@ -1596,7 +1516,7 @@ fn migration_anchors_to_the_wallets_configured_retention_grid() {
         st.wallet(),
         account_id,
         usk.to_unified_full_viewing_key(),
-        MigrationTestStore::default(),
+        MemoryStore(None),
     );
 
     // The adapter reports the wallet's grid, not the ZIP 318 default, and scales the delays to it
@@ -2166,7 +2086,7 @@ fn cancel_returns_the_balance_and_retains_the_record() {
             run.st.wallet(),
             run.account_id,
             run.usk.to_unified_full_viewing_key(),
-            MigrationTestStore::holding(stored),
+            MemoryStore(stored),
         );
         let mut rng = ChaCha8Rng::seed_from_u64(0xCA);
         let plan = engine::plan_migration(&run.network, &adapter, &mut rng)
@@ -2310,7 +2230,7 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
             run.st.wallet(),
             run.account_id,
             run.usk.to_unified_full_viewing_key(),
-            MigrationTestStore::holding(stored),
+            MemoryStore(stored),
         );
         assert!(
             matches!(
@@ -2343,7 +2263,7 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
             run.st.wallet(),
             run.account_id,
             run.usk.to_unified_full_viewing_key(),
-            MigrationTestStore::holding(stored),
+            MemoryStore(stored),
         );
         let plan = engine::plan_migration(&run.network, &adapter, &mut rng)
             .expect("plans the fresh balance");
@@ -2385,7 +2305,7 @@ fn a_send_max_sweep_marks_the_migration_and_forces_a_replan() {
         run.st.wallet(),
         run.account_id,
         run.usk.to_unified_full_viewing_key(),
-        MigrationTestStore::holding(stored),
+        MemoryStore(stored),
     );
     let plan =
         engine::plan_migration(&run.network, &adapter, &mut rng).expect("plans the fresh balance");

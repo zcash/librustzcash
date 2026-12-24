@@ -908,6 +908,137 @@ CREATE UNIQUE INDEX idx_orchard_ironwood_migrations_account ON orchard_ironwood_
     account_id
 ) WHERE status NOT IN ('complete', 'failed', 'superseded', 'cancelled')";
 
+// The in-progress Sapling -> Ironwood pool migration. The store is the one of the Orchard -> Ironwood
+// migration, over tables of the same shape: see the constants above for what they hold.
+
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATIONS`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATIONS: &str = "
+CREATE TABLE sapling_ironwood_migrations (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    note_split_fee_buffer INTEGER NOT NULL,
+    note_split_change INTEGER,
+    note_split_prep_fees INTEGER NOT NULL,
+    note_split_total_input INTEGER NOT NULL,
+    note_split_total_migratable INTEGER NOT NULL,
+    anchor_bucket_interval INTEGER NOT NULL DEFAULT 144,
+    replan_threshold INTEGER NOT NULL DEFAULT 20,
+    uuid BLOB NOT NULL DEFAULT X'',
+    committed_height INTEGER
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_CROSSING_VALUES`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_CROSSING_VALUES: &str = "
+CREATE TABLE sapling_ironwood_migration_crossing_values (
+    migration_id INTEGER NOT NULL REFERENCES sapling_ironwood_migrations(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY (migration_id, ordinal)
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_PREP_INPUTS`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_INPUTS: &str = "
+CREATE TABLE sapling_ironwood_migration_prep_inputs (
+    migration_id INTEGER NOT NULL REFERENCES sapling_ironwood_migrations(id) ON DELETE CASCADE,
+    layer INTEGER NOT NULL,
+    tx_index INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    wallet_index INTEGER,
+    prior_layer INTEGER,
+    prior_transaction INTEGER,
+    prior_output INTEGER,
+    value INTEGER NOT NULL,
+    PRIMARY KEY (migration_id, layer, tx_index, ordinal)
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_PREP_OUTPUTS`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_OUTPUTS: &str = "
+CREATE TABLE sapling_ironwood_migration_prep_outputs (
+    migration_id INTEGER NOT NULL REFERENCES sapling_ironwood_migrations(id) ON DELETE CASCADE,
+    layer INTEGER NOT NULL,
+    tx_index INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY (migration_id, layer, tx_index, ordinal)
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_PREP_DIRECT_FUNDING`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_DIRECT_FUNDING: &str = "
+CREATE TABLE sapling_ironwood_migration_prep_direct_funding (
+    migration_id INTEGER NOT NULL REFERENCES sapling_ironwood_migrations(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    wallet_index INTEGER NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY (migration_id, ordinal)
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_TRANSACTIONS`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_TRANSACTIONS: &str = "
+CREATE TABLE sapling_ironwood_migration_transactions (
+    migration_id INTEGER NOT NULL REFERENCES sapling_ironwood_migrations(id) ON DELETE CASCADE,
+    transfer_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    kind_layer INTEGER,
+    kind_index INTEGER,
+    kind_crossing INTEGER,
+    pczt BLOB,
+    scheduled_height INTEGER NOT NULL,
+    expiry_height INTEGER NOT NULL,
+    anchor_boundary INTEGER,
+    state TEXT NOT NULL,
+    txid BLOB,
+    mined_height INTEGER,
+    lock_owner BLOB,
+    unsatisfiable_at INTEGER,
+    unsatisfiable_kind TEXT,
+    broadcast_failure_at INTEGER,
+    source_change INTEGER,
+    PRIMARY KEY (migration_id, transfer_id),
+    CHECK ((state = 'planned') = (pczt IS NULL)),
+    CHECK (state <> 'planned' OR txid IS NULL)
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_TRANSACTION_DEPS`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_TRANSACTION_DEPS: &str = "
+CREATE TABLE sapling_ironwood_migration_transaction_deps (
+    migration_id INTEGER NOT NULL,
+    transfer_id INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    depends_on_transfer_id INTEGER NOT NULL,
+    PRIMARY KEY (migration_id, transfer_id, ordinal),
+    FOREIGN KEY (migration_id, transfer_id)
+        REFERENCES sapling_ironwood_migration_transactions(migration_id, transfer_id) ON DELETE CASCADE
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_SPEND_NULLIFIERS`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_SPEND_NULLIFIERS: &str = "
+CREATE TABLE sapling_ironwood_migration_spend_nullifiers (
+    migration_id INTEGER NOT NULL,
+    transfer_id INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    nullifier BLOB NOT NULL CHECK (length(nullifier) = 32),
+    PRIMARY KEY (migration_id, transfer_id, ordinal),
+    FOREIGN KEY (migration_id, transfer_id)
+        REFERENCES sapling_ironwood_migration_transactions(migration_id, transfer_id) ON DELETE CASCADE
+)";
+/// The [`TABLE_ORCHARD_IRONWOOD_MIGRATION_MINTED_OUTPUTS`] of the Sapling -> Ironwood migration.
+pub(super) const TABLE_SAPLING_IRONWOOD_MIGRATION_MINTED_OUTPUTS: &str = "
+CREATE TABLE sapling_ironwood_migration_minted_outputs (
+    migration_id INTEGER NOT NULL,
+    transfer_id INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (migration_id, transfer_id, ordinal),
+    FOREIGN KEY (migration_id, transfer_id)
+        REFERENCES sapling_ironwood_migration_transactions(migration_id, transfer_id) ON DELETE CASCADE
+)";
+/// The [`INDEX_ORCHARD_IRONWOOD_MIGRATION_TX_DUE`] of the Sapling -> Ironwood migration.
+pub(super) const INDEX_SAPLING_IRONWOOD_MIGRATION_TX_DUE: &str = "
+CREATE INDEX idx_sapling_ironwood_migration_tx_due ON sapling_ironwood_migration_transactions (
+    state, scheduled_height
+)";
+/// The [`INDEX_ORCHARD_IRONWOOD_MIGRATIONS_ACCOUNT`] of the Sapling -> Ironwood migration.
+pub(super) const INDEX_SAPLING_IRONWOOD_MIGRATIONS_ACCOUNT: &str = "
+CREATE UNIQUE INDEX idx_sapling_ironwood_migrations_account ON sapling_ironwood_migrations (
+    account_id
+) WHERE status NOT IN ('complete', 'failed', 'superseded', 'cancelled')";
+
 /// Stores the transparent outputs received by the wallet.
 ///
 /// Originally this table only stored the current UTXO set (as of latest refresh), and the
@@ -1643,7 +1774,7 @@ JOIN transparent_received_outputs rn ON rn.id = s.transparent_received_output_id
 /// counts, and its ZIP 318 classification code. Generated from the pool-migration store's
 /// tables; see `pool_migration::store::create_migration_tx_view_sql`.
 pub(super) fn view_migration_transactions() -> String {
-    crate::pool_migration::orchard_ironwood::migration_tx_view_sql()
+    crate::pool_migration::migration_tx_view_sql()
 }
 
 /// `v_transactions` plus the scheduled pool-migration transactions of
