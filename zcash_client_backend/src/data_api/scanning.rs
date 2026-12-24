@@ -21,6 +21,11 @@ pub enum ScanPriority {
     OpenAdjacent,
     /// Blocks that must be scanned to complete note commitment tree shards adjacent to found notes.
     FoundNote,
+    /// Blocks that should be scanned first to find the notes of a gift card or a paper wallet.
+    /// [`WalletWrite::queue_recovery`] assigns this priority.
+    ///
+    /// [`WalletWrite::queue_recovery`]: super::WalletWrite::queue_recovery
+    PriorityRecovery,
     /// Blocks that must be scanned to complete the latest note commitment tree shard.
     ChainTip,
     /// Blocks within the chain-tip pruning window that must be scanned for any value reported as

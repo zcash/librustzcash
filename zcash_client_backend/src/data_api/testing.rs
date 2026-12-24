@@ -3958,6 +3958,15 @@ impl WalletWrite for MockWalletDb {
         Ok(())
     }
 
+    fn queue_recovery(
+        &mut self,
+        _pool: ShieldedPool,
+        _from: BlockHeight,
+        _to: Option<BlockHeight>,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        Ok(())
+    }
+
     fn store_decrypted_tx(
         &mut self,
         _received_tx: DecryptedTransaction<Transaction, <Self as WalletRead>::AccountId>,
