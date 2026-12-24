@@ -55,6 +55,7 @@ use zcash_protocol::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip315::TargetHeight;
+use zcash_protocol::zip318::{Zip318Classification, Zip318TxKind};
 
 use crate::AccountRef;
 
@@ -112,6 +113,11 @@ pub struct Tables {
     pub source_tree_checkpoints: &'static str,
     /// When the source pool fixes the nullifiers of the notes the migration mints.
     pub nullifier_binding: BindingTime,
+    /// The anchor of the source pool's bundle in a PCZT, or `None` if none has been installed.
+    pub source_anchor: fn(&pczt::Pczt) -> Option<[u8; 32]>,
+    /// How the wallet classifies a transaction of the migration against ZIP 318 once it stores
+    /// the transaction itself, so that a scheduled transaction is reported as the same kind.
+    pub classification: fn(Zip318TxKind) -> Zip318Classification,
 }
 
 /// Resolve the SOURCE pool's note-commitment-tree root at the checkpoint `height`, as a concrete
@@ -362,11 +368,18 @@ pub(crate) fn create_tx_due_index_sql(t: &Tables) -> String {
 /// receives the crossing plus whatever of that buffer it returns as change, so its fee is
 /// the buffer net of that change; a preparation's values are the sums of its input and output
 /// rows. Every wire name, classification code, and the terminal-status list are generated from
-/// their defining types.
-pub(crate) fn create_migration_tx_view_sql(t: &Tables) -> String {
-    use zcash_pool_migration::engine::{MigrationTxKind, MigrationTxState};
-    use zcash_protocol::zip318::{Zip318Classification, Zip318TxKind};
+/// their defining types. The view reads the migrations of every crossing in `crossings`.
+pub(crate) fn create_migration_tx_view_sql(crossings: &[&Tables]) -> String {
+    let selects: Vec<String> = crossings
+        .iter()
+        .map(|t| migration_tx_select_sql(t))
+        .collect();
+    let rows = selects.join("\n        UNION ALL\n        ");
+    format!("CREATE VIEW v_migration_transactions AS\n        {rows}")
+}
 
+/// The rows of [`create_migration_tx_view_sql`] that come from the migrations in `t`.
+fn migration_tx_select_sql(t: &Tables) -> String {
     let transfer = MigrationTxKind::Transfer { crossing: 0 };
     let pending_states = [
         MigrationTxState::AwaitingSignature,
@@ -378,8 +391,7 @@ pub(crate) fn create_migration_tx_view_sql(t: &Tables) -> String {
     .collect::<Vec<_>>()
     .join(", ");
     format!(
-        "CREATE VIEW v_migration_transactions AS
-        SELECT accounts.uuid AS account_uuid,
+        "SELECT accounts.uuid AS account_uuid,
                m.uuid AS migration_uuid,
                mt.txid AS txid,
                mt.kind AS kind,
@@ -420,8 +432,8 @@ pub(crate) fn create_migration_tx_view_sql(t: &Tables) -> String {
           AND mt.state IN ({pending_states})
           AND NOT EXISTS (SELECT 1 FROM transactions tt WHERE tt.txid = mt.txid)",
         transfer = transfer.as_ref(),
-        transfer_code = Zip318Classification::Conforms(Zip318TxKind::Transfer).to_code(),
-        prep_code = Zip318Classification::Conforms(Zip318TxKind::Preparation).to_code(),
+        transfer_code = (t.classification)(Zip318TxKind::Transfer).to_code(),
+        prep_code = (t.classification)(Zip318TxKind::Preparation).to_code(),
         change = "change",
         tx = t.transactions,
         migrations = t.migrations,
@@ -1831,7 +1843,7 @@ where
     let Some(pczt) = tx.pczt() else {
         return Ok(false);
     };
-    let Some(installed) = installed_source_anchor(pczt)? else {
+    let Some(installed) = installed_source_anchor(t, pczt)? else {
         return Ok(false);
     };
     let Some(at_boundary) = root_at(view, boundary)? else {
@@ -1861,15 +1873,9 @@ where
 
 /// The SOURCE-pool anchor installed in a stored PCZT, or `None` if none has been installed (the
 /// PCZT was never proven).
-///
-/// The `orchard` bundle of the PCZT data model is the SOURCE bundle of every pool migration this
-/// store serves: a ZIP 318 crossing spends Orchard notes and creates destination-pool ones, which
-/// occupy the separate `ironwood` bundle. The same assumption backs the `spend_nullifiers` cache
-/// the schema migration backfills from these bytes. Reading it needs only the base PCZT data
-/// model, no protocol feature.
-fn installed_source_anchor(pczt: &[u8]) -> Result<Option<[u8; 32]>, Error> {
+fn installed_source_anchor(t: &Tables, pczt: &[u8]) -> Result<Option<[u8; 32]>, Error> {
     let parsed = pczt::Pczt::parse(pczt).map_err(|_| Error::Corrupt("pczt"))?;
-    Ok(*parsed.orchard().anchor())
+    Ok((t.source_anchor)(&parsed))
 }
 
 /// The checkpoint heights at which the source pool's tree takes each DISTINCT state at or below

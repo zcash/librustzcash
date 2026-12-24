@@ -7,7 +7,10 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension};
-use zcash_client_backend::wallet::LockOwner;
+use shardtree::error::ShardTreeError;
+use zcash_client_backend::{
+    data_api::anchor_retention::AnchorRetentionInterval, wallet::LockOwner,
+};
 use zcash_pool_migration::{
     engine::{
         MigrationState, MigrationTransaction, MigrationTransferId, MigrationTxState,
@@ -17,8 +20,11 @@ use zcash_pool_migration::{
 };
 use zcash_protocol::{TxId, consensus::BlockHeight};
 
-use super::{error::Error, store::Store};
-use crate::{AccountRef, AccountUuid};
+use super::{
+    error::Error,
+    store::{self, Store},
+};
+use crate::{AccountRef, AccountUuid, error::SqliteClientError, wallet::commitment_tree};
 
 #[cfg(feature = "orchard")]
 use {
@@ -28,8 +34,7 @@ use {
         DecryptedOutput,
         data_api::{
             Account as _, SentTransaction, SentTransactionOutput,
-            anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
-            zip318::classify_decrypted_tx,
+            anchor_retention::PoolMigrationParams, zip318::classify_decrypted_tx,
         },
         decrypt_transaction,
         wallet::{Note, Recipient},
@@ -37,6 +42,81 @@ use {
     zcash_primitives::transaction::Transaction,
     zcash_protocol::value::Zatoshis,
 };
+
+/// The anchor bucket grids, in blocks, of every migration of the crossing `X` in this database that
+/// is not yet complete.
+///
+/// A wallet must keep retaining the boundaries of the grid each in-flight migration was committed
+/// under, whatever it is currently configured to retain, or that migration's transfers become
+/// unprovable. Reading the grids back from the migrations themselves is what makes that
+/// independent of the application remembering to reapply a setting. See
+/// [`store::active_anchor_bucket_intervals`].
+pub(super) fn active_anchor_bucket_intervals<X>(
+    conn: &Connection,
+) -> Result<BTreeSet<AnchorRetentionInterval>, SqliteClientError>
+where
+    X: StoredCrossing,
+{
+    store::active_anchor_bucket_intervals(conn, X::tables())
+        .map(|blocks| {
+            blocks
+                .into_iter()
+                .map(AnchorRetentionInterval::custom)
+                .collect()
+        })
+        .map_err(lift_store_error)
+}
+
+/// Roll every stored migration of the crossing `X` back to `height`, which the wallet's own
+/// truncation calls so that a migration's chain-derived state cannot outlive the chain state it
+/// was derived from. See [`store::truncate_to_height`].
+pub(super) fn truncate_to_height<X>(
+    tx: &rusqlite::Transaction,
+    height: BlockHeight,
+) -> Result<(), SqliteClientError>
+where
+    X: StoredCrossing,
+{
+    store::truncate_to_height::<X>(tx, X::tables(), height).map_err(lift_store_error)
+}
+
+/// A store failure as the wallet's own error type reports it: a database error surfaces as itself,
+/// and everything else is data the store could not reconstruct.
+fn lift_store_error(e: Error) -> SqliteClientError {
+    match e {
+        Error::Db(e) => SqliteClientError::DbError(e),
+        other => SqliteClientError::CorruptedData(other.to_string()),
+    }
+}
+
+/// A failure to read a source pool's note commitment tree that is NOT "no root here": a database
+/// error surfaces as itself, and anything else, reported as `what`, means the stored tree cannot be
+/// read back as it was written.
+fn lift_tree_error(e: ShardTreeError<commitment_tree::Error>, what: &'static str) -> Error {
+    match e {
+        ShardTreeError::Storage(commitment_tree::Error::Query(e)) => Error::Db(e),
+        _ => Error::Corrupt(what),
+    }
+}
+
+/// The root that a source pool's note commitment tree gives for a checkpoint, as the
+/// anchor-validity judgment consumes it: `None` when the tree can produce no root there.
+///
+/// `None` covers both "no checkpoint at that height" (never created, or pruned without being
+/// retained) and a tree too incomplete to compute one from the shard data actually held, both of
+/// which leave the judgment unable to conclude, which is exactly what `None` tells it. Only a
+/// genuine database or deserialization failure is an error; those are conditions the caller cannot
+/// act on by waiting.
+pub(super) fn root_or_none<H>(
+    root: Result<Option<H>, ShardTreeError<commitment_tree::Error>>,
+    what: &'static str,
+) -> Result<Option<H>, Error> {
+    match root {
+        // The tree reports that it cannot answer for this height.
+        Err(ShardTreeError::Query(_)) => Ok(None),
+        root => root.map_err(|e| lift_tree_error(e, what)),
+    }
+}
 
 pub(super) mod sealed {
     use zcash_pool_migration::pools::crossing::Crossing;

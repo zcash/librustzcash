@@ -27,15 +27,18 @@
 //! as bytes), rather than through a blob codec. Each pool migration is a public submodule that
 //! instantiates the store with its own table names and exposes the concrete API; the generic store
 //! type never appears in the public surface. This lets future pool migrations reuse the same
-//! machinery under their own tables. Currently the only such submodule is [`orchard_ironwood`]
-//! (the Orchard -> Ironwood migration), whose tables are all prefixed
-//! `orchard_ironwood_migration[s]_`.
+//! machinery under their own tables. The submodules are:
+//!
+//! - [`orchard_ironwood`], the Orchard -> Ironwood migration, whose tables are all prefixed
+//!   `orchard_ironwood_migration[s]_`;
+//! - [`sapling_ironwood`], the Sapling -> Ironwood migration, whose tables are all prefixed
+//!   `sapling_ironwood_migration[s]_`.
 //!
 //! # Schema registration
 //!
 //! The pool-migration tables live in the same `wallet.db` as everything else and share its schema
-//! versioning: a `schemerz` migration in `crate::wallet::init::migrations` (for Orchard ->
-//! Ironwood, `orchard_ironwood_migration_tables`) creates them, and later migrations evolve them.
+//! versioning: a `schemerz` migration in `crate::wallet::init::migrations` (`orchard_ironwood_migration_tables` and
+//! `sapling_ironwood_migration_tables`) creates them, and later migrations evolve them.
 //!
 //! Each pool submodule also exposes its tables' CURRENT shape as an idempotent
 //! `init_migration_tables`. That is the shape a wallet has once every migration has run — not the
@@ -86,12 +89,50 @@ mod facade;
 mod store;
 
 pub mod orchard_ironwood;
+pub mod sapling_ironwood;
 
 pub use facade::{PoolMigrations, StoredCrossing};
 
+use std::collections::BTreeSet;
+
+use rusqlite::Connection;
 use uuid::Uuid;
-use zcash_pool_migration::engine::{MigrationStatus, MigrationTransferId};
+use zcash_client_backend::data_api::anchor_retention::AnchorRetentionInterval;
+use zcash_pool_migration::{
+    engine::{MigrationStatus, MigrationTransferId},
+    pools::crossing::{OrchardToIronwood, SaplingToIronwood},
+};
 use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
+
+use crate::error::SqliteClientError;
+use facade::sealed::StoredCrossingOps;
+
+/// The `v_migration_transactions` view DDL over the migrations of every crossing, from the store's
+/// one generator: the current definition, which the schema migrations converge on.
+pub(crate) fn migration_tx_view_sql() -> String {
+    store::create_migration_tx_view_sql(&[OrchardToIronwood::tables(), SaplingToIronwood::tables()])
+}
+
+/// The anchor bucket grids, in blocks, of every migration in this database that is not yet
+/// complete, whatever its crossing. The wallet retains the checkpoints of all of them.
+pub(crate) fn active_anchor_bucket_intervals(
+    conn: &Connection,
+) -> Result<BTreeSet<AnchorRetentionInterval>, SqliteClientError> {
+    let mut intervals = facade::active_anchor_bucket_intervals::<OrchardToIronwood>(conn)?;
+    let sapling = facade::active_anchor_bucket_intervals::<SaplingToIronwood>(conn)?;
+    intervals.extend(sapling);
+    Ok(intervals)
+}
+
+/// Roll every stored migration, whatever its crossing, back to `height`, as part of the wallet's
+/// own truncation in `tx`.
+pub(crate) fn truncate_to_height(
+    tx: &rusqlite::Transaction,
+    height: BlockHeight,
+) -> Result<(), SqliteClientError> {
+    facade::truncate_to_height::<OrchardToIronwood>(tx, height)?;
+    facade::truncate_to_height::<SaplingToIronwood>(tx, height)
+}
 
 /// The stable external identity of one pool-migration record, following the
 /// [`AccountUuid`](crate::AccountUuid) precedent: random per record, preserved across every

@@ -9,31 +9,27 @@
 //! [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
 
-use std::collections::BTreeSet;
-
 use rusqlite::Connection;
-use zcash_client_backend::data_api::anchor_retention::AnchorRetentionInterval;
 use zcash_pool_migration::pools::{binding::BindingTime, crossing::OrchardToIronwood};
+use zcash_protocol::zip318::Zip318Classification;
 
 use super::{
     facade::{self, StoredCrossing, sealed::StoredCrossingOps},
     store::{self, SourceRootAt, Tables},
 };
-use crate::error::SqliteClientError;
 
 #[cfg(feature = "orchard")]
 use {
     crate::util::Clock,
     pczt::roles::tx_extractor::TransactionExtractor,
     rand_core::{CryptoRng, Rng},
-    shardtree::error::ShardTreeError,
     std::borrow::BorrowMut,
     zcash_pool_migration::{
         engine::{MigrationState, MigrationTransferId},
         pools::{Spendable, orchard_family::Orchard},
     },
     zcash_primitives::transaction::Transaction,
-    zcash_protocol::consensus::Parameters,
+    zcash_protocol::consensus::{BlockHeight, Parameters},
 };
 
 /// A failure reading or writing the pool-migration store.
@@ -60,6 +56,8 @@ static TABLES: Tables = Tables {
     source_note_spends_note_fk: "orchard_received_note_id",
     source_tree_checkpoints: "orchard_tree_checkpoints",
     nullifier_binding: BindingTime::Plan,
+    source_anchor: |pczt| *pczt.orchard().anchor(),
+    classification: Zip318Classification::Conforms,
 };
 
 // `Spendable` exists only under the `orchard` feature, so `TABLES` repeats its value.
@@ -69,54 +67,21 @@ const _: () = assert!(matches!(
     BindingTime::Plan
 ));
 
-/// The Orchard note commitment tree anchor at the checkpoint `height`, as the anchor-validity
-/// judgment consumes it: `None` when the tree can produce no root there.
-///
-/// `None` covers both "no checkpoint at that height" (never created, or pruned without being
-/// retained) and a tree too incomplete to compute one from the shard data actually held — both of
-/// which leave the judgment unable to conclude, which is exactly what `None` tells it. Only a
-/// genuine database or deserialization failure is an error; those are conditions the caller cannot
-/// act on by waiting.
+/// The root of the Orchard note commitment tree at the checkpoint `height`; see
+/// [`facade::root_or_none`].
 ///
 /// This reads the tree through the same `rusqlite::Transaction` the rest of the satisfiability
 /// answer is computed in, so every root compared and the `as_of_height` it is compared under come
 /// from one database snapshot.
 #[cfg(feature = "orchard")]
-fn orchard_anchor_at(
-    view: &rusqlite::Transaction<'_>,
-    height: zcash_protocol::consensus::BlockHeight,
-) -> Result<Option<::orchard::Anchor>, Error> {
-    /// A tree failure that is NOT "no root here": a database error surfaces as itself, and
-    /// anything else means the stored tree cannot be read back as it was written.
-    fn lift(e: ShardTreeError<crate::wallet::commitment_tree::Error>) -> Error {
-        match e {
-            ShardTreeError::Storage(crate::wallet::commitment_tree::Error::Query(e)) => {
-                Error::Db(e)
-            }
-            _ => Error::Corrupt("orchard commitment tree"),
-        }
-    }
-
-    let tree = crate::orchard_tree(view).map_err(lift)?;
-    match tree.root_at_checkpoint_id(&height) {
-        Ok(root) => Ok(root.map(::orchard::Anchor::from)),
-        // A QUERY-level failure is the tree reporting that it cannot answer for this height — the
-        // shard data it holds does not complete a root, or the checkpoint has been pruned — which
-        // is what `None` already expresses: the judgment cannot conclude.
-        Err(ShardTreeError::Query(_)) => Ok(None),
-        Err(e) => Err(lift(e)),
-    }
-}
-
-/// [`orchard_anchor_at`] in the byte encoding the pool-agnostic store compares roots in: a shard
-/// tree is typed by its hash, so the generic store cannot name [`orchard::Anchor`] and the
-/// conversion happens here, at the facade boundary.
-#[cfg(feature = "orchard")]
 fn orchard_root_at(
     view: &rusqlite::Transaction<'_>,
-    height: zcash_protocol::consensus::BlockHeight,
+    height: BlockHeight,
 ) -> Result<Option<[u8; 32]>, Error> {
-    orchard_anchor_at(view, height).map(|anchor| anchor.map(|anchor| anchor.to_bytes()))
+    const TREE: &str = "orchard commitment tree";
+
+    let root = crate::orchard_tree(view).and_then(|tree| tree.root_at_checkpoint_id(&height));
+    facade::root_or_none(root, TREE).map(|root| root.map(|root| root.to_bytes()))
 }
 
 impl StoredCrossingOps for OrchardToIronwood {
@@ -167,52 +132,6 @@ pub(crate) fn account_index_sql() -> String {
 /// `orchard_ironwood_migration_txid_blob` schema migration's table rebuild.
 pub(crate) fn tx_due_index_sql() -> String {
     store::create_tx_due_index_sql(&TABLES)
-}
-
-/// The `v_migration_transactions` view DDL over the Orchard -> Ironwood tables, from the store's
-/// one generator: the current definition, which the schema migrations converge on.
-pub(crate) fn migration_tx_view_sql() -> String {
-    store::create_migration_tx_view_sql(&TABLES)
-}
-
-/// The anchor bucket grids, in blocks, of every Orchard -> Ironwood migration in this database
-/// that is not yet complete.
-///
-/// A wallet must keep retaining the boundaries of the grid each in-flight migration was committed
-/// under, whatever it is currently configured to retain, or that migration's transfers become
-/// unprovable. Reading the grids back from the migrations themselves is what makes that
-/// independent of the application remembering to reapply a setting. See
-/// [`store::active_anchor_bucket_intervals`].
-pub(crate) fn active_anchor_bucket_intervals(
-    conn: &Connection,
-) -> Result<BTreeSet<AnchorRetentionInterval>, SqliteClientError> {
-    store::active_anchor_bucket_intervals(conn, &TABLES)
-        .map(|blocks| {
-            blocks
-                .into_iter()
-                .map(AnchorRetentionInterval::custom)
-                .collect()
-        })
-        .map_err(lift_store_error)
-}
-
-/// Roll every stored Orchard -> Ironwood migration back to `height`, which the wallet's own
-/// truncation calls so that a migration's chain-derived state cannot outlive the chain state it
-/// was derived from. See [`store::truncate_to_height`].
-pub(crate) fn truncate_to_height(
-    tx: &rusqlite::Transaction,
-    height: zcash_protocol::consensus::BlockHeight,
-) -> Result<(), SqliteClientError> {
-    store::truncate_to_height::<OrchardToIronwood>(tx, &TABLES, height).map_err(lift_store_error)
-}
-
-/// A store failure as the wallet's own error type reports it: a database error surfaces as itself,
-/// and everything else is data the store could not reconstruct.
-fn lift_store_error(e: Error) -> SqliteClientError {
-    match e {
-        Error::Db(e) => SqliteClientError::DbError(e),
-        other => SqliteClientError::CorruptedData(other.to_string()),
-    }
 }
 
 /// The Orchard -> Ironwood pool-migration store.
@@ -2939,11 +2858,12 @@ mod tests {
             }
         }
 
-        let active: BTreeSet<u32> = super::active_anchor_bucket_intervals(&conn)
-            .expect("reads the active grids")
-            .into_iter()
-            .map(|interval| interval.block_count().get())
-            .collect();
+        let active: BTreeSet<u32> =
+            super::facade::active_anchor_bucket_intervals::<OrchardToIronwood>(&conn)
+                .expect("reads the active grids")
+                .into_iter()
+                .map(|interval| interval.block_count().get())
+                .collect();
 
         assert_eq!(
             active, expected,
