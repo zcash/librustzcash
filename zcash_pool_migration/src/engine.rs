@@ -12,12 +12,14 @@
 //! fees (dropping the smallest denominations when the fees do not fit the balance), producing a
 //! [`MigrationPlan`] preview for the user to consent to (ZIP 318 requires consent before any funds leave
 //! the pool). After consent, [`commit_preparation`] builds and pre-signs EVERY transaction in one
-//! pass, reading the account's note plaintexts through the backend traits, signing with the spend
-//! authority the CALLER passes to it, and persisting each transaction through the store traits.
-//! Spend authority is an argument to the two operations that sign — this one and
-//! [`rebuild_expired_transfer`] — and to nothing else, so a backend is never asked to hold it: an
-//! account whose key is on a hardware wallet uses [`build_preparation_unsigned`] and signs off
-//! device. The concrete durable store, proving, and reconciliation-on-launch are grown by a later
+//! pass (except, when the source pool fixes nullifiers only once notes are mined, those that spend
+//! notes the migration mints, which [`build_planned_transaction`] builds later), reading the
+//! account's note plaintexts through the backend traits, signing with the spend authority the
+//! CALLER passes to it, and persisting each transaction through the store traits.
+//! Spend authority is an argument to the operations that sign — this one,
+//! [`build_planned_transaction`] and [`rebuild_expired_transfer`] — and to nothing else, so a
+//! backend is never asked to hold it: an account whose key is on a hardware wallet uses
+//! [`build_preparation_unsigned`] and signs off device. The concrete durable store, proving, and reconciliation-on-launch are grown by a later
 //! slice.
 //!
 //! # The committed migration is stored as its transactions' PCZTs
@@ -48,6 +50,7 @@
     not(feature = "orchard"),
     doc = "",
     doc = "[`batch_unsigned_by_action_budget`]: self",
+    doc = "[`build_planned_transaction`]: self",
     doc = "[`build_preparation_unsigned`]: self",
     doc = "[`commit_preparation`]: self",
     doc = "[`rebuild_expired_transfer`]: self"
@@ -4523,6 +4526,12 @@ struct MintedNote<N> {
 /// which the state machine walks by dependencies and scheduled heights; nothing is ever signed in
 /// a second session because of on-chain state.
 ///
+/// That holds when the source pool fixes a note's nullifier before the note is mined, as Orchard
+/// does. When it does not ([`BindingTime::InputsMined`]), a transaction that spends a note this
+/// migration mints cannot be built yet: it is committed as [`Planned`](MigrationTxState::Planned),
+/// and [`build_planned_transaction`] builds and signs it once the transactions it depends on are
+/// mined.
+///
 /// For an EXTERNAL signer (a hardware wallet), use [`build_preparation_unsigned`] instead, which
 /// builds the same transactions but leaves them unsigned for the device.
 ///
@@ -4541,10 +4550,11 @@ struct MintedNote<N> {
 /// a plan whose transfer fee buffer is not the canonical crossing fee at `target_height` is
 /// [`CommitError::StalePlan`].
 ///
-/// `sk` is the account's spending key in the source pool, and every transaction of the run is
-/// signed with its spend authority before this returns. It is an argument rather than something
-/// `backend` holds so that a wallet need not keep the key reachable in order to plan, build or
-/// store a migration: the key is live for this call. A caller holding the account's
+/// `sk` is the account's spending key in the source pool, and every transaction that this builds is
+/// signed with its spend authority before this returns. A transaction left
+/// [`Planned`](MigrationTxState::Planned) needs the key again when it is built. It is an argument
+/// rather than something `backend` holds so that a wallet need not keep the key reachable in order
+/// to plan or store a migration: the key is live for this call. A caller holding the account's
 /// `UnifiedSpendingKey` passes its component in the source pool, such as `usk.orchard()`; a caller
 /// that has no key (a watch-only account, or one whose key is on a device) uses
 /// [`build_preparation_unsigned`], which takes none and hands the unsigned transactions out to be
@@ -4700,8 +4710,9 @@ where
 /// `replan_threshold` is the policy stamped on the committed migration (see
 /// [`MigrationState::replan_threshold`]) — pass [`ReplanThreshold::DEFAULT`] absent a specific
 /// policy; the other parameters are as [`commit_preparation`]'s, including `sk`, the account's
-/// spending key in the source pool, with whose authority every transaction of the run is signed
-/// before this returns, and which is checked against the account's viewing key first.
+/// spending key in the source pool, with whose authority every transaction that this builds is
+/// signed before this returns, and which is checked against the account's viewing key first. As
+/// there, a transaction left [`Planned`](MigrationTxState::Planned) needs the key again.
 #[cfg(all(feature = "orchard", any(test, feature = "test-dependencies")))]
 pub fn commit_preparation_with_funding<P, B, R>(
     params: &P,
@@ -6886,6 +6897,89 @@ pub(crate) mod tests {
                 assert_update_transaction(&mut backend, &state, id, new_state);
             }
         });
+    }
+}
+
+/// Tests that a crossing the signer weights do not describe is refused.
+#[cfg(all(test, feature = "orchard"))]
+mod signer_weight_tests {
+    use zcash_primitives::transaction::builder::{DeferredPcztBuilder, Error as BuilderError};
+
+    use super::*;
+    use crate::pools::{
+        crossing::OrchardToIronwood,
+        orchard_family::{Ironwood, Orchard},
+        sealed::{CrossingOps, Internal, PreparableOps, Sealed},
+        shape::BundleShape,
+    };
+
+    /// The Orchard -> Ironwood crossing, with `PREPARATION` more Orchard actions in a preparation,
+    /// and `TRANSFER` more Orchard actions and `SAPLING` Sapling spends in a transfer.
+    struct Heavier<const PREPARATION: u32, const TRANSFER: u32, const SAPLING: u32>;
+
+    impl<const P: u32, const T: u32, const S: u32> Sealed for Heavier<P, T, S> {}
+
+    impl<const P: u32, const T: u32, const S: u32> Crossing for Heavier<P, T, S> {
+        const TRANSFER_SHAPE: BundleShape = OrchardToIronwood::TRANSFER_SHAPE
+            .plus(BundleShape::orchard(T))
+            .plus(BundleShape::sapling(S, 0));
+
+        type Source = Orchard;
+
+        type Destination = Ironwood;
+    }
+
+    impl<const P: u32, const T: u32, const S: u32> Preparable for Heavier<P, T, S> {
+        const PREPARATION_SHAPE: BundleShape =
+            OrchardToIronwood::PREPARATION_SHAPE.plus(BundleShape::orchard(P));
+    }
+
+    impl<const P: u32, const T: u32, const S: u32> CrossingOps for Heavier<P, T, S> {
+        fn transfer_builder<N: Parameters>(
+            token: Internal,
+            params: N,
+            target_height: BlockHeight,
+        ) -> Result<DeferredPcztBuilder<N>, BuilderError<zip317::FeeError>> {
+            OrchardToIronwood::transfer_builder(token, params, target_height)
+        }
+    }
+
+    impl<const P: u32, const T: u32, const S: u32> PreparableOps for Heavier<P, T, S> {
+        fn preparation_builder<N: Parameters>(
+            token: Internal,
+            params: N,
+            target_height: BlockHeight,
+        ) -> Result<DeferredPcztBuilder<N>, BuilderError<zip317::FeeError>> {
+            OrchardToIronwood::preparation_builder(token, params, target_height)
+        }
+    }
+
+    // The planning functions evaluate the assertion at compile time. It is called at run time here,
+    // where its failure is a panic that a test can expect.
+
+    #[test]
+    fn canonical_weights_are_accepted() {
+        assert_signer_weights::<OrchardToIronwood>();
+        assert_signer_weights::<Heavier<0, 0, 0>>();
+    }
+
+    #[test]
+    #[should_panic(expected = "PREPARATION_SHAPE.orchard_family_actions()")]
+    fn a_heavier_preparation_is_refused() {
+        assert_signer_weights::<Heavier<1, 0, 0>>();
+    }
+
+    #[test]
+    #[should_panic(expected = "TRANSFER_SHAPE.orchard_family_actions()")]
+    fn a_heavier_transfer_is_refused() {
+        assert_signer_weights::<Heavier<0, 1, 0>>();
+    }
+
+    /// The signer weights do not count Sapling spends.
+    #[test]
+    #[should_panic(expected = "TRANSFER_SHAPE.logical_actions()")]
+    fn a_transfer_with_uncounted_spends_is_refused() {
+        assert_signer_weights::<Heavier<0, 0, 1>>();
     }
 }
 
