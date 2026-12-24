@@ -154,10 +154,10 @@ theorem dustView_agreesWith :
   fun _ _ _ _ => ⟨rfl, rfl⟩
 
 /-- The theorem about a request with the dust action `allowDustChange`, instantiated on the lists of
-the view. The selection of the note in the attempt `payIronwood` passes the limit test and rules V3,
-V0 and V2 with change in Ironwood. So the function for a request for `dustAllowedSearch` on the same
-lists returns a result or an error that ends the search, by
-`SearchContext.runRequest_allowDustChange`. The attempt has one source value pool, and the
+the view. The selection of the note in the attempt `payIronwood` passes the limit test with change
+in Ironwood, and is sufficient there with the dust action `allowDustChange`. So the function for a
+request for `dustAllowedSearch` on the same lists returns a result or an error that ends the search,
+by `SearchContext.runRequest_allowDustChange`. The attempt has one source value pool, and the
 hypothesis about a lower-bound mode concerns an attempt with two or more source value pools, so it
 holds trivially. -/
 example :
@@ -171,8 +171,7 @@ example :
     (partialContext_validEstimate stylesFromNU6_3)
     ((SearchContext.mem_attempts_iff_of_agreesWith dustView_agreesWith payIronwood).mpr
       (.paymentPool (by decide) (by decide) (by decide) (by decide)))
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (fun h => absurd h (by decide))).1
+    (by decide) (by decide) (by decide) (by decide) (fun h => absurd h (by decide))).1
 
 /-- The fixed context `requestSearch` with one payment of 100 in Ironwood, the dust action `reject`
 with the policy dust threshold 2, the account able to receive change in Ironwood alone, the policy

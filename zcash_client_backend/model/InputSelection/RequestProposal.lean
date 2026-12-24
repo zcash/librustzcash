@@ -444,6 +444,8 @@ theorem runRequest_finishProposal_fallback_sound_of_some {r : SearchRun} {plan :
 theorem DustReportFacts.proposeRequest_result {run : SearchRun} {rec : AttemptRecord}
     {surplus : Zatoshis} {threshold : Option Zatoshis}
     (hfacts : sc.DustReportFacts lists v run rec surplus threshold)
+    (hsuff : Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
+      rec.record.candidate rec.record.changeMode)
     (hlb : 2 ≤ rec.attempt.sources.card →
       sc.LowerBoundModeFor rec.attempt rec.record.changeMode)
     (hnofee : ∀ a' ∈ (sc.withDustAction .allowDustChange).searched lists,
@@ -452,7 +454,7 @@ theorem DustReportFacts.proposeRequest_result {run : SearchRun} {rec : AttemptRe
     (sweep? : Option SweepPlan) :
     ∃ P, (sc.withDustAction .allowDustChange).proposeRequest lists splitsOf sweep? =
       .ok (.result P) := by
-  obtain ⟨r, a, notes, m, b, hrun, hr, _⟩ := hfacts.unsweptProposal_passes hlb hnofee
+  obtain ⟨r, a, notes, m, b, hrun, hr, _⟩ := hfacts.unsweptProposal_passes hsuff hlb hnofee
   exact ⟨_, runRequest_proposeRequest hrun hr splitsOf sweep?⟩
 
 end SearchContext
