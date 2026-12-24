@@ -43,15 +43,17 @@ The module holds these theorems:
 * for layouts in one layout context and one context of the rules, with the conditions on the layout,
   every bundle outside the managed value pool is the bundle of the unswept proposal, with all its
   numbers (`SweepPlan.LayoutHolds.shielded_eq`); every value pool `y` other than the managed value
-  pool has the change outputs of the unswept proposal (`SweepPlan.LayoutHolds.changeCountIn_eq`);
-  and the change of the candidate goes to `y` exactly when the change of the unswept proposal goes
-  to `y`, with the same number of change outputs (`SweepPlan.LayoutHolds.changePool_eq_some_iff`);
-* with the conditions on the layout, the total logical actions of the candidate are at most those of
-  the unswept proposal plus the logical actions of the plan beyond those of the bundle of the
-  managed value pool of the unswept proposal, and no more when that bundle has at least the logical
-  actions of the plan (`SweepPlan.LayoutHolds.totalLogicalActions_le`); the mode fee of the
-  candidate is at most that of the unswept proposal plus the floor of the fee rule for each of those
-  logical actions (`SweepPlan.LayoutHolds.modeFeeUnder_le`).
+  pool has the same number of change outputs as in the unswept proposal
+  (`SweepPlan.LayoutHolds.changeCountIn_eq`); and the change of the candidate goes to `y` exactly
+  when the change of the unswept proposal goes to `y`, with the same number of change outputs
+  (`SweepPlan.LayoutHolds.changePool_eq_some_iff`);
+* with the conditions on the layout, and when the layouts of the candidate and of the unswept
+  proposal have the same transparent part, the total logical actions of the candidate are at most
+  those of the unswept proposal plus the logical actions of the plan beyond those of the bundle of
+  the managed value pool of the unswept proposal, and no more when that bundle has at least the
+  logical actions of the plan (`SweepPlan.LayoutHolds.totalLogicalActions_le`). Under the same two
+  hypotheses, the mode fee of the candidate is at most that of the unswept proposal plus the floor
+  of the fee rule for each of those logical actions (`SweepPlan.LayoutHolds.modeFeeUnder_le`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -151,9 +153,9 @@ for the managed value pool `plan.pool`. The structure holds two facts:
   outputs of the bundle of `y` in `Lu`.
 
 For two layouts in one layout context and one context of the rules, every value pool other than `x`
-then also has the change outputs of the unswept proposal, and each bundle other than that of `x`
-has all the numbers of the unswept proposal (`SweepPlan.LayoutHolds.changeCountIn_eq`,
-`SweepPlan.LayoutHolds.shielded_eq`). -/
+then also has the same number of change outputs as in the unswept proposal, and each bundle other
+than that of `x` has all the numbers of the unswept proposal
+(`SweepPlan.LayoutHolds.changeCountIn_eq`, `SweepPlan.LayoutHolds.shielded_eq`). -/
 structure LayoutHolds (plan : SweepPlan) (Lu L : TransactionLayout) : Prop where
   /-- The bundle of the managed value pool has at most the logical actions of the plan. -/
   actionsLe : (L.shielded plan.pool).logicalActions ≤ plan.maxActions

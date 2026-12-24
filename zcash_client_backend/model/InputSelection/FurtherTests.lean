@@ -17,6 +17,7 @@ and the tests that the wallet applies to a candidate with further notes.
 * the notes of each value pool with further notes in one value pool (`Note.appendIn`), and a
   proposal whose notes are the notes of the result followed, in each value pool, by the first notes
   of a given list (`Proposal.ExtendsNotes`);
+* the further notes of a proposal in one value pool (`Proposal.furtherNotes`);
 * the lists of change modes for every kind and set of source value pools
   (`SearchContext.modesFor`), with the hypothesis that each is a list with splits
   (`SearchContext.SplitsFor`);
@@ -30,6 +31,8 @@ and the tests that the wallet applies to a candidate with further notes.
 
 The module holds these theorems:
 
+* the further notes of a proposal in a value pool are `e` when its notes there are the notes of the
+  result followed by `e` (`Proposal.furtherNotes_eq_of_append`);
 * the attempt with the source value pools of the result is the attempt of the result
   (`Attempt.withSources_self`);
 * the list of the unswept proposal is `SearchContext.modesFor` for the attempt of the result
@@ -180,6 +183,19 @@ def Proposal.withNotes (a : Attempt) (notes : Pool → List Note) (m : ChangeMod
     notes := notes
     changeMode := m
     balance := b }
+
+/-- The further notes of a proposal in one value pool. The argument `notes` holds the notes of the
+result in each value pool, `P` is the proposal, and `x` is the value pool. The result is the notes
+of `P.notes x` after its first `(notes x).length` notes. -/
+def Proposal.furtherNotes (notes : Pool → List Note) (P : Proposal) (x : Pool) : List Note :=
+  (P.notes x).drop (notes x).length
+
+/-- When the notes of a proposal in a value pool are the notes of the result followed by `e`, the
+further notes of the proposal there are `e`: if `P.notes x = notes x ++ e`, then
+`P.furtherNotes notes x = e`. -/
+theorem Proposal.furtherNotes_eq_of_append {notes : Pool → List Note} {P : Proposal} {x : Pool}
+    {e : List Note} (h : P.notes x = notes x ++ e) : P.furtherNotes notes x = e := by
+  rw [Proposal.furtherNotes, h, List.drop_left]
 
 /-- A proposal extends the notes of the result by first notes of given lists. The argument `notes`
 holds the notes of the result in each value pool, `extra` holds a list of notes for each value pool,

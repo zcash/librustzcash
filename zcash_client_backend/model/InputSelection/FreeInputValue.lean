@@ -180,14 +180,14 @@ theorem netValue (hs : sc.FreeInputsSound v lists splits? a notes m b P) (x : Po
         Int) - (Candidate.ofNotes P.notes).totals (.notes x) =
       (sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x : Int) -
           (Candidate.ofNotes notes).totals (.notes x) -
-        (Note.valueSum ((P.notes x).drop (notes x).length) : Int) +
+        (Note.valueSum (P.furtherNotes notes x) : Int) +
         (if changePool m.destination = some x then ((P.freeValue notes + P.feeSaved b : Nat) : Int)
           else 0) := by
   obtain ⟨j, hx⟩ := hs.further.extendsNotes x
   have hout := sc.payouts.outputValueIn_add_change m.destination
     (b.changeValues.map Zatoshis.val).sum (P.freeValue notes + P.feeSaved b) x
-  rw [hs.change_sum, Nat.add_assoc, hout, Candidate.ofNotes_totals, Candidate.ofNotes_totals, hx,
-    List.drop_left, Note.valueSum_append]
+  rw [hs.change_sum, Nat.add_assoc, hout, Candidate.ofNotes_totals, Candidate.ofNotes_totals,
+    Proposal.furtherNotes_eq_of_append hx, hx, Note.valueSum_append]
   split <;> omega
 
 end FreeInputsSound

@@ -89,12 +89,12 @@ theorem usable_of_mem_freeInputLists (hs : sc.FreeInputsSound v lists splits? a 
     hs.further.unswept.admissible.v3
 
 /-- Every free input is a dust note of the view. Let the fixed context have the guarantees, and let
-the lists agree with the view. Then every note of the proposal in the value pool `x` after the notes
-of the result is a dust note of a lock class of the attempt of the result in the spendable notes
-`v x`. -/
+the lists agree with the view. Then every further note of the proposal in the value pool `x`
+(`P.furtherNotes notes x`) is a dust note of a lock class of the attempt of the result in the
+spendable notes `v x`. -/
 theorem mem_dust (hs : sc.FreeInputsSound v lists splits? a notes m b P) (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) {x : Pool} {note : Note}
-    (hmem : note ∈ (P.notes x).drop (notes x).length) :
+    (hmem : note ∈ P.furtherNotes notes x) :
     ∃ c, c ∈ a.locks.classes ∧ note ∈ (v x).dust c sc.params.floor := by
   have hsrc : ∀ y, a.sources y = true → sc.usable y = true := fun y hy => by
     obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff y).mp

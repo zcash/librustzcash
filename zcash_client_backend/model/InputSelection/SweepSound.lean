@@ -81,9 +81,7 @@ theorem SweepPlan.SweptNotes.of_append {plan : SweepPlan} {v : WalletView} {a : 
     (hx : P.notes plan.pool = notes plan.pool ++ e)
     (he : e = [] ∨ ∃ l ∈ plan.lists, ∃ j, 1 ≤ j ∧ j ≤ l.length ∧ e = l.take j) :
     plan.SweptNotes v a notes P := by
-  have hfurther : P.furtherNotes notes plan.pool = e := by
-    unfold Proposal.furtherNotes
-    rw [hx, List.drop_left]
+  have hfurther : P.furtherNotes notes plan.pool = e := Proposal.furtherNotes_eq_of_append hx
   have hfacts : Note.DistinctPositions e ∧ ∀ note ∈ e,
       (∃ c ∈ a.locks.classes, note ∈ (v plan.pool).notes c) ∧ 0 < note.value ∧
         note.position ∉ (notes plan.pool).map Note.position := by
@@ -223,10 +221,7 @@ theorem sweep_sound
       obtain ⟨extra, m, b⟩ := r
       obtain ⟨_, _, _, _, _, _, hbal⟩ := exists_of_sweepLists?_eq_some h
       rw [sweep_of_some h]
-      show sc.TestedProposal
-        (splitsOf ((Note.appendIn notes plan.pool extra plan.pool).drop (notes plan.pool).length))
-        a _
-      rw [Note.appendIn_self, List.drop_left]
+      rw [Proposal.furtherNotes_eq_of_append (Note.appendIn_self notes plan.pool extra)]
       exact testedProposal_of_sweepBalance? hu.sources (hu.notes_ne_nil hx) hbal
   · obtain ⟨_, hmem'⟩ := Pool.mem_update_nil hmem
     exact hs.positive note hmem'

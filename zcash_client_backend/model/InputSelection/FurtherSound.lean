@@ -11,9 +11,8 @@ in the sense of `SearchContext.ProposalSound`, whose notes are a selection of el
 attempt. This module defines the facts of a sound proposal with further notes
 (`SearchContext.FurtherNotesSound`), for further notes from given lists, and holds the facts that
 follow from them once for every kind of further notes. The structure takes two optional lists with
-splits: the lists of the unswept proposal, and the lists of the tests of the proposal. It also
-defines the total value of the further notes of a proposal (`Proposal.freeValue`), and the further
-notes of a proposal in one value pool (`Proposal.furtherNotes`).
+splits: the lists of the unswept proposal, and the lists of the tests of the proposal. The module
+also defines the total value of the further notes of a proposal (`Proposal.freeValue`).
 
 The module holds these theorems:
 
@@ -31,7 +30,9 @@ The module holds these theorems:
   input totals sum to those of the result plus the total value of the further notes
   (`Proposal.ExtendsNotes.sumClasses_totals`), and its notes are those of the result when that value
   is 0 and every further note is worth more than 0
-  (`Proposal.ExtendsNotes.notes_eq_of_freeValue_eq_zero`).
+  (`Proposal.ExtendsNotes.notes_eq_of_freeValue_eq_zero`);
+* the further notes of a proposal in one value pool are worth at most the total value of its further
+  notes (`Proposal.valueSum_furtherNotes_le_freeValue`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -40,17 +41,17 @@ namespace InputSelection
 
 /-! ## The total value of the further notes -/
 
-/-- The total value of the free inputs of a proposal. The argument `notes` holds the notes of the
+/-- The total value of the further notes of a proposal. The argument `notes` holds the notes of the
 result in each value pool, and `P` is the proposal. The result is the sum, over the value pools `x`,
-of the total value of the notes of `P.notes x` after its first `(notes x).length` notes. -/
+of the total value of the further notes of `P` in `x` (`P.furtherNotes notes x`). -/
 def Proposal.freeValue (notes : Pool → List Note) (P : Proposal) : Nat :=
-  sumPools fun x => Note.valueSum ((P.notes x).drop (notes x).length)
+  sumPools fun x => Note.valueSum (P.furtherNotes notes x)
 
-/-- The further notes of a proposal in one value pool. The argument `notes` holds the notes of the
-result in each value pool, `P` is the proposal, and `x` is the value pool. The result is the notes
-of `P.notes x` after its first `(notes x).length` notes. -/
-def Proposal.furtherNotes (notes : Pool → List Note) (P : Proposal) (x : Pool) : List Note :=
-  (P.notes x).drop (notes x).length
+/-- The further notes of a proposal in one value pool are worth at most all its further notes: for
+every value pool `x`, the total value of `P.furtherNotes notes x` is at most `P.freeValue notes`. -/
+theorem Proposal.valueSum_furtherNotes_le_freeValue (notes : Pool → List Note) (P : Proposal)
+    (x : Pool) : Note.valueSum (P.furtherNotes notes x) ≤ P.freeValue notes :=
+  le_sumPools (fun y => Note.valueSum (P.furtherNotes notes y)) x
 
 namespace Proposal.ExtendsNotes
 
@@ -66,7 +67,7 @@ theorem sumClasses_totals (h : P.ExtendsNotes notes extra) :
   congr 1
   funext x
   obtain ⟨j, hx⟩ := h x
-  rw [hx, List.drop_left, Note.valueSum_append]
+  rw [Proposal.furtherNotes_eq_of_append hx, hx, Note.valueSum_append]
 
 /-- With further notes worth 0 in all, the proposal has the notes of the result, when every note of
 the given lists is worth more than 0. -/
@@ -75,13 +76,9 @@ theorem notes_eq_of_freeValue_eq_zero (h : P.ExtendsNotes notes extra)
     P.notes = notes := by
   funext x
   obtain ⟨j, hx⟩ := h x
-  have hle := le_sumPools (fun y => Note.valueSum ((P.notes y).drop (notes y).length)) x
+  have hle := P.valueSum_furtherNotes_le_freeValue notes x
   have hsum : Note.valueSum ((extra x).take j) = 0 := by
-    have hdrop : (P.notes x).drop (notes x).length = (extra x).take j := by
-      rw [hx, List.drop_left]
-    rw [← hdrop]
-    have hz : P.freeValue notes = 0 := hzero
-    unfold Proposal.freeValue at hz
+    rw [← Proposal.furtherNotes_eq_of_append hx]
     omega
   have hnil : (extra x).take j = [] := by
     cases hl : (extra x).take j with
@@ -258,13 +255,13 @@ theorem ruleV3_of_listed
   exact ruleV3_of_mem_listWithSplits
     (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sources) hsrc hs.listed
 
-/-- Every further note of the proposal in the value pool `x`, after the notes of the result, is a
-note of `extra x`. -/
+/-- Every further note of the proposal in the value pool `x` (`P.furtherNotes notes x`) is a note of
+`extra x`. -/
 theorem mem_extra (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P)
-    {x : Pool} {note : Note} (hmem : note ∈ (P.notes x).drop (notes x).length) :
+    {x : Pool} {note : Note} (hmem : note ∈ P.furtherNotes notes x) :
     note ∈ extra x := by
   obtain ⟨j, hx⟩ := hs.extendsNotes x
-  rw [hx, List.drop_left] at hmem
+  rw [Proposal.furtherNotes_eq_of_append hx] at hmem
   exact List.mem_of_mem_take hmem
 
 /-- Every note of the proposal in the value pool `x` is a note of the result or a note of
