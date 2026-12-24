@@ -3914,7 +3914,8 @@ impl WalletWrite for MockWalletDb {
     fn queue_recovery(
         &mut self,
         _pool: ShieldedPool,
-        _shards: &[u64],
+        _from: BlockHeight,
+        _to: Option<BlockHeight>,
     ) -> Result<(), <Self as WalletRead>::Error> {
         Ok(())
     }

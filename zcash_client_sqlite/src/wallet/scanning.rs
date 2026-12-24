@@ -417,13 +417,14 @@ pub(crate) fn queue_rescan(
     )
 }
 
-/// Raises the unscanned blocks of the given `pool` shards to
-/// [`ScanPriority::PriorityRecovery`].
+/// Raises the unscanned blocks of the `pool` shards that hold the blocks from `from` up to,
+/// but not including, `to` to [`ScanPriority::PriorityRecovery`]. With `to` set to `None`, the
+/// blocks end at the chain tip.
 ///
 /// A shard starts in the block that completes the previous shard, or at the activation of
-/// the pool, and ends in the block that completes it. The first shard without an end height
-/// ends at the chain tip. Blocks below the wallet birthday are left out. Nothing is written
-/// unless the block range of every shard is known.
+/// the pool, and ends in the block that completes it. The shard that is not yet complete
+/// ends at the chain tip. Blocks below the wallet birthday and blocks above the chain tip are
+/// left out.
 ///
 /// The merge is performed without forced rescans, so [`ScanPriority::Scanned`] entries and
 /// entries of higher priority are preserved.
@@ -431,67 +432,72 @@ pub(crate) fn queue_recovery<P: consensus::Parameters>(
     conn: &rusqlite::Transaction<'_>,
     params: &P,
     pool: ShieldedPool,
-    shards: &[u64],
+    from: BlockHeight,
+    to: Option<BlockHeight>,
 ) -> Result<(), SqliteClientError> {
+    if to.is_some_and(|to| to <= from) {
+        return Ok(());
+    }
+
     let TableConstants { table_prefix, .. } = table_constants::<SqliteClientError>(pool)?;
     let activation = params.activation_height(match pool {
         ShieldedPool::Sapling => NetworkUpgrade::Sapling,
         ShieldedPool::Orchard => NetworkUpgrade::Nu5,
         ShieldedPool::Ironwood => NetworkUpgrade::Nu6_3,
     });
-    let wallet_birthday = wallet_birthday(conn)?;
-    let chain_tip = chain_tip_height(conn)?;
-
-    let ranges = {
-        let mut shard_end_stmt = conn.prepare_cached(&format!(
-            "SELECT subtree_end_height
-             FROM {table_prefix}_tree_shards
-             WHERE shard_index = :shard_index"
-        ))?;
-        let mut shard_end = |index: u64| -> Result<Option<BlockHeight>, rusqlite::Error> {
-            Ok(shard_end_stmt
-                .query_row(named_params![":shard_index": index], |row| {
-                    row.get::<_, Option<u32>>(0)
-                        .map(|opt| opt.map(BlockHeight::from))
-                })
-                .optional()?
-                .flatten())
-        };
-
-        shards
-            .iter()
-            .map(|&shard_index| {
-                let unknown = SqliteClientError::RecoveryShardUnknown { pool, shard_index };
-                let start = match shard_index.checked_sub(1) {
-                    Some(previous) => shard_end(previous)?,
-                    None => activation,
-                };
-                let Some(start) = start else {
-                    return Err(unknown);
-                };
-                // The scan queue ends at the chain tip that the wallet knows. The subtree roots
-                // can be newer than that chain tip, so a complete shard is cut at it. The next
-                // chain tip update queues the blocks above it.
-                let end = match (shard_end(shard_index)?, chain_tip) {
-                    (Some(end), Some(tip)) => end.min(tip),
-                    (Some(end), None) => end,
-                    (None, tip) => tip.ok_or(unknown)?,
-                };
-                Ok(wallet_birthday.map_or(start, |birthday| start.max(birthday))..(end + 1))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    };
-
-    for range in ranges.into_iter().filter(|range| !range.is_empty()) {
-        replace_queue_entries::<SqliteClientError>(
-            conn,
-            &range,
-            Some(ScanRange::from_parts(range.clone(), PriorityRecovery)).into_iter(),
-            false,
-        )?;
+    // The scan queue ends at the chain tip that the wallet knows. The subtree roots can be
+    // newer than that chain tip, so no shard is raised above it. The next chain tip update
+    // queues the blocks above it.
+    let chain_tip = chain_tip_height(conn)?.ok_or(SqliteClientError::ChainHeightUnknown)?;
+    if from > chain_tip {
+        return Ok(());
     }
 
-    Ok(())
+    // The shard that holds `from` starts in the block that completes the shard before it.
+    let start = conn
+        .query_row(
+            &format!(
+                "SELECT MAX(subtree_end_height)
+                 FROM {table_prefix}_tree_shards
+                 WHERE subtree_end_height < :from"
+            ),
+            named_params![":from": u32::from(from)],
+            |row| row.get::<_, Option<u32>>(0),
+        )?
+        .map(BlockHeight::from)
+        .or(activation);
+    let Some(start) = start else {
+        return Ok(());
+    };
+
+    // The shard that holds the last requested block ends in the block that completes it. A
+    // shard that is not yet complete has no such block.
+    let end = match to {
+        Some(to) => conn
+            .query_row(
+                &format!(
+                    "SELECT MIN(subtree_end_height)
+                     FROM {table_prefix}_tree_shards
+                     WHERE subtree_end_height >= :last"
+                ),
+                named_params![":last": u32::from(to) - 1],
+                |row| row.get::<_, Option<u32>>(0),
+            )?
+            .map_or(chain_tip, |end| BlockHeight::from(end).min(chain_tip)),
+        None => chain_tip,
+    };
+
+    let range = wallet_birthday(conn)?.map_or(start, |birthday| start.max(birthday))..(end + 1);
+    if range.is_empty() {
+        return Ok(());
+    }
+
+    replace_queue_entries::<SqliteClientError>(
+        conn,
+        &range,
+        Some(ScanRange::from_parts(range.clone(), PriorityRecovery)).into_iter(),
+        false,
+    )
 }
 
 /// Drops the scan work queued below `height`, leaving the queue's coverage contiguous.
@@ -2433,8 +2439,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// `queue_recovery` raises the lower-priority entries of the given shards, and leaves
-    /// `Scanned` entries and entries of higher priority untouched.
+    /// `queue_recovery` raises the lower-priority entries of the shards that hold the given
+    /// blocks, and leaves `Scanned` entries and entries of higher priority untouched.
     #[test]
     fn queue_recovery_raises_unscanned_shard_ranges_below_chain_tip_priority() {
         let mut st = TestBuilder::new()
@@ -2458,16 +2464,20 @@ pub(crate) mod tests {
         // Shards 0 to 2 are complete. Shard 3 is not, so it ends at the chain tip.
         put_sapling_shard_ends(st.wallet_mut().conn_mut(), &[149, 279, 419]);
 
-        // The order of the shards has no effect.
+        // Block 160 is in shard 1. No end is given, so the blocks end at the chain tip.
         st.wallet_mut()
-            .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[3, 1, 2])
+            .queue_recovery(
+                zcash_protocol::ShieldedPool::Sapling,
+                BlockHeight::from(160),
+                None,
+            )
             .unwrap();
 
         // Higher priority first, and the higher range first within a priority.
         let expected = vec![
             scan_range(400..450, ChainTip),
-            // Shards 1 to 3 start in block 149. Their `FoundNote` and `Historic` parts
-            // coalesce into a single entry.
+            // Shard 1 starts in block 149. The `FoundNote` and `Historic` parts coalesce
+            // into a single entry.
             scan_range(250..400, PriorityRecovery),
             scan_range(149..200, PriorityRecovery),
             scan_range(100..149, Historic),
@@ -2487,35 +2497,58 @@ pub(crate) mod tests {
         assert!(actual.contains(&scan_range(149..200, PriorityRecovery)));
     }
 
-    /// Shards that are not adjacent stay separate, and the later one is suggested first.
+    /// With an end, the raised blocks end in the block that completes the shard of the last
+    /// requested block. The end itself is not a requested block.
     #[test]
-    fn queue_recovery_keeps_separate_shards_apart() {
-        let mut st = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::default())
-            .build();
+    fn queue_recovery_ends_at_the_shard_of_the_last_requested_block() {
+        let shard_ends = [149, 279, 419];
+        let raised = |from: u32, to: u32| {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .build();
+            {
+                let tx = st.wallet_mut().conn_mut().transaction().unwrap();
+                insert_queue_entries(&tx, [scan_range(0..450, Historic)].iter()).unwrap();
+                tx.commit().unwrap();
+            }
+            put_sapling_shard_ends(st.wallet_mut().conn_mut(), &shard_ends);
+            st.wallet_mut()
+                .queue_recovery(
+                    zcash_protocol::ShieldedPool::Sapling,
+                    BlockHeight::from(from),
+                    Some(BlockHeight::from(to)),
+                )
+                .unwrap();
+            suggest_scan_ranges(st.wallet().conn(), PriorityRecovery).unwrap()
+        };
 
-        let ranges = [scan_range(0..450, Historic)];
-
-        {
-            let tx = st.wallet_mut().conn_mut().transaction().unwrap();
-            insert_queue_entries(&tx, ranges.iter()).unwrap();
-            tx.commit().unwrap();
-        }
-        put_sapling_shard_ends(st.wallet_mut().conn_mut(), &[149, 279, 419]);
-
-        st.wallet_mut()
-            .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[1, 3])
-            .unwrap();
-
-        let expected = vec![
-            scan_range(419..450, PriorityRecovery),
-            scan_range(149..280, PriorityRecovery),
-            scan_range(280..419, Historic),
-            scan_range(0..149, Historic),
-        ];
-
-        let actual = suggest_scan_ranges(st.wallet().conn(), Ignored).unwrap();
-        assert_eq!(actual, expected);
+        // Blocks 160 to 199 are in shard 1.
+        assert_eq!(
+            raised(160, 200),
+            vec![scan_range(149..280, PriorityRecovery)]
+        );
+        // Block 279 completes shard 1, and block 280 is in shard 2.
+        assert_eq!(
+            raised(160, 280),
+            vec![scan_range(149..280, PriorityRecovery)]
+        );
+        assert_eq!(
+            raised(160, 281),
+            vec![scan_range(149..420, PriorityRecovery)]
+        );
+        // Block 279 completes shard 1, so a request for it alone raises shard 1.
+        assert_eq!(
+            raised(279, 280),
+            vec![scan_range(149..280, PriorityRecovery)]
+        );
+        // Block 430 is in the shard that is not complete, which ends at the chain tip.
+        assert_eq!(
+            raised(430, 440),
+            vec![scan_range(419..450, PriorityRecovery)]
+        );
+        // An empty request and a request above the chain tip raise nothing.
+        assert_eq!(raised(200, 200), vec![]);
+        assert_eq!(raised(500, 600), vec![]);
     }
 
     /// The first shard starts at the activation of its pool.
@@ -2535,8 +2568,13 @@ pub(crate) mod tests {
         }
         put_sapling_shard_ends(st.wallet_mut().conn_mut(), &[sap_active + 50]);
 
+        // A start below the activation of the pool is the same as a start at it.
         st.wallet_mut()
-            .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[0])
+            .queue_recovery(
+                zcash_protocol::ShieldedPool::Sapling,
+                BlockHeight::from(0),
+                Some(BlockHeight::from(sap_active + 10)),
+            )
             .unwrap();
 
         let actual = suggest_scan_ranges(st.wallet().conn(), PriorityRecovery).unwrap();
@@ -2546,8 +2584,39 @@ pub(crate) mod tests {
         );
     }
 
-    /// No block below the wallet birthday is raised. A shard that ends below the birthday
-    /// queues nothing, and a shard that spans the birthday starts at it.
+    /// A wallet that has no subtree roots treats the blocks of the pool as one shard.
+    #[test]
+    fn queue_recovery_without_subtree_roots_raises_the_pool_up_to_the_chain_tip() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .build();
+        let sap_active = u32::from(st.sapling_activation_height());
+
+        let ranges = [scan_range(0..(sap_active + 100), Historic)];
+
+        {
+            let tx = st.wallet_mut().conn_mut().transaction().unwrap();
+            insert_queue_entries(&tx, ranges.iter()).unwrap();
+            tx.commit().unwrap();
+        }
+
+        st.wallet_mut()
+            .queue_recovery(
+                zcash_protocol::ShieldedPool::Sapling,
+                BlockHeight::from(sap_active + 20),
+                Some(BlockHeight::from(sap_active + 30)),
+            )
+            .unwrap();
+
+        let actual = suggest_scan_ranges(st.wallet().conn(), PriorityRecovery).unwrap();
+        assert_eq!(
+            actual,
+            vec![scan_range(sap_active..(sap_active + 100), PriorityRecovery)]
+        );
+    }
+
+    /// No block below the wallet birthday is raised. A shard that spans the birthday starts
+    /// at it.
     #[test]
     fn queue_recovery_leaves_out_blocks_below_the_wallet_birthday() {
         let mut st = TestBuilder::new()
@@ -2575,7 +2644,11 @@ pub(crate) mod tests {
         );
 
         st.wallet_mut()
-            .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[0, 1])
+            .queue_recovery(
+                zcash_protocol::ShieldedPool::Sapling,
+                BlockHeight::from(sap_active),
+                Some(BlockHeight::from(sap_active + 150)),
+            )
             .unwrap();
 
         let expected = vec![
@@ -2615,7 +2688,11 @@ pub(crate) mod tests {
         let chain_tip = crate::wallet::chain_tip_height(st.wallet().conn()).unwrap();
 
         st.wallet_mut()
-            .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[0, 1, 2])
+            .queue_recovery(
+                zcash_protocol::ShieldedPool::Sapling,
+                BlockHeight::from(sap_active),
+                Some(BlockHeight::from(sap_active + 300)),
+            )
             .unwrap();
 
         let expected = vec![scan_range(sap_active..(sap_active + 150), PriorityRecovery)];
@@ -2628,37 +2705,21 @@ pub(crate) mod tests {
         );
     }
 
-    /// A shard with an unknown block range is an error, and nothing is queued.
+    /// A wallet that does not know the chain tip returns an error.
     #[test]
-    fn queue_recovery_rejects_unknown_shards() {
+    fn queue_recovery_needs_the_chain_tip() {
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
             .build();
 
-        let ranges = [scan_range(0..450, Historic)];
-
-        {
-            let tx = st.wallet_mut().conn_mut().transaction().unwrap();
-            insert_queue_entries(&tx, ranges.iter()).unwrap();
-            tx.commit().unwrap();
-        }
-        put_sapling_shard_ends(st.wallet_mut().conn_mut(), &[149, 279, 419]);
-
-        // Shard 5 follows a shard that is not complete, so its first block is unknown.
         assert_matches!(
-            st.wallet_mut()
-                .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[1, 5]),
-            Err(SqliteClientError::RecoveryShardUnknown {
-                pool: zcash_protocol::ShieldedPool::Sapling,
-                shard_index: 5
-            })
+            st.wallet_mut().queue_recovery(
+                zcash_protocol::ShieldedPool::Sapling,
+                BlockHeight::from(100),
+                None
+            ),
+            Err(SqliteClientError::ChainHeightUnknown)
         );
-        st.wallet_mut()
-            .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[])
-            .unwrap();
-
-        let actual = suggest_scan_ranges(st.wallet().conn(), Ignored).unwrap();
-        assert_eq!(actual, ranges);
     }
 
     /// An empty range leaves the scan queue exactly as it was.

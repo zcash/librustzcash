@@ -2288,9 +2288,10 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
     fn queue_recovery(
         &mut self,
         pool: ShieldedPool,
-        shards: &[u64],
+        from: BlockHeight,
+        to: Option<BlockHeight>,
     ) -> Result<(), <Self as WalletRead>::Error> {
-        self.transactionally(|wdb| wdb.queue_recovery(pool, shards))
+        self.transactionally(|wdb| wdb.queue_recovery(pool, from, to))
     }
 
     #[tracing::instrument(skip_all, fields(height = blocks.first().map(|b| u32::from(b.height())), count = blocks.len()))]
@@ -2846,9 +2847,10 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
     fn queue_recovery(
         &mut self,
         pool: ShieldedPool,
-        shards: &[u64],
+        from: BlockHeight,
+        to: Option<BlockHeight>,
     ) -> Result<(), <Self as WalletRead>::Error> {
-        wallet::scanning::queue_recovery(self.conn.0, &self.params, pool, shards)
+        wallet::scanning::queue_recovery(self.conn.0, &self.params, pool, from, to)
     }
 
     #[allow(clippy::type_complexity)]
