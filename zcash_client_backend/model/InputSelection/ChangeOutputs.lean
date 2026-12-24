@@ -134,13 +134,6 @@ theorem toShieldedChange_pool (outputs : ChangeOutputs) (x : Pool) :
     (outputs.toShieldedChange x).pool = x :=
   rfl
 
-/-- The number of shielded change outputs of `outputs.toShieldedChange x` is
-`outputs.count`. -/
-@[simp]
-theorem toShieldedChange_outputCount (outputs : ChangeOutputs) (x : Pool) :
-    (outputs.toShieldedChange x).outputCount = outputs.count :=
-  rfl
-
 /-- The change of the change destination `some (outputs.toShieldedChange x)` goes to the
 value pool `x`. -/
 theorem changePool_toShieldedChange (outputs : ChangeOutputs) (x : Pool) :

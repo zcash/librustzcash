@@ -254,13 +254,12 @@ theorem balanceInMode_ok_ruleV2 {ctx : RuleContext} {m : ChangeMode}
     rw [hvalues]
     exact ruleV2_of_change_le hv2 hle
 
-/-- The number of change values. If `balanceInMode` returns `.ok b`, then `b` has one
-change value for each shielded change output of `m`: the length of `b.changeValues` is
-`changeCount m.destination`. -/
+/-- The number of change values. If `balanceInMode` returns `.ok b`, then `b` has one change value
+for each change output of `m`: the length of `b.changeValues` is `m.outputCount`. -/
 theorem balanceInMode_ok_length {ctx : RuleContext} {m : ChangeMode}
     {inputs : BalanceInputs} {fee? : Option Zatoshis} {b : TransactionBalance}
     (h : balanceInMode ctx m inputs fee? = .ok b) :
-    b.changeValues.length = changeCount m.destination := by
+    b.changeValues.length = m.outputCount := by
   have ho := BalanceInMode.outcome ctx m inputs fee?
   rw [h] at ho
   cases ho with

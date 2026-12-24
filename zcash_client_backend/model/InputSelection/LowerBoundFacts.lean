@@ -134,16 +134,15 @@ theorem sufficient_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule :
 /-- An admissible candidate stays admissible with more value when every admissible
 candidate in the change mode is sufficient.
 
-Hypotheses: those of `sufficient_of_totals_le`, with `c` admissible in `m` in place of
-sufficient. In addition, the change threshold of `m` is 0, or `m` has two or more change
-outputs. One change output under `allowDustChange` or `addDustToFee` has the change
-threshold 0.
+Hypotheses: those of `sufficient_of_totals_le`, with `c` admissible in `m` in place of sufficient.
+In addition, the change threshold of `m` is 0, or `m` does not have one shielded change output. One
+shielded change output under `allowDustChange` or `addDustToFee` has the change threshold 0.
 
 Conclusion: `c'` is admissible in `m`.
 
-Under `reject` with a positive policy dust threshold, one change output, and the surplus
-0, an admissible candidate is not sufficient. With more value, its surplus can be positive
-and less than the policy dust threshold. -/
+Under `reject` with a positive policy dust threshold, one shielded change output, and the surplus 0,
+an admissible candidate is not sufficient. With more value, its surplus can be positive and less
+than the policy dust threshold. -/
 theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
     (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hle : c.TotalsLe c')
     (hagree' : c'.CountsAgree) (hfixed : ∀ k, k.pool? = none → c'.totals k = c.totals k)

@@ -368,12 +368,11 @@ theorem balanceInMode_valueTooLow_of_not_ruleV0 {ctx : RuleContext} {m : ChangeM
     ∃ required, balanceInMode ctx m inputs fee? = .error (.valueTooLow required) :=
   ⟨_, (balanceInMode_eq_valueTooLow_iff hfee _).mpr ⟨hv3, hsome, hmax, hv0, rfl⟩⟩
 
-/-- A failure of rule V1. Let the fee argument agree with the mode fee, and let
-`balanceInMode` return `.error (.changeBelowThreshold s)`. Then rule V3 holds, the sum of
-the input totals is at most `MAX_MONEY`, and rules V0 and V2 hold. If `m` has one change
-output, then `balanceInMode` returns a result in the context
-`ctx.withDustAction .allowDustChange`, which differs from `ctx` only in the dust
-action. -/
+/-- A failure of rule V1. Let the fee argument agree with the mode fee, and let `balanceInMode`
+return `.error (.changeBelowThreshold s)`. Then rule V3 holds, the sum of the input totals is at
+most `MAX_MONEY`, and rules V0 and V2 hold. If `m` has one shielded change output, then
+`balanceInMode` returns a result in the context `ctx.withDustAction .allowDustChange`, which differs
+from `ctx` only in the dust action. -/
 theorem balanceInMode_changeBelowThreshold_consequences {ctx : RuleContext}
     {m : ChangeMode} {inputs : BalanceInputs} {fee? : Option Zatoshis} {s : Zatoshis}
     (hfee : ctx.FeeAgrees m inputs.counts fee?)

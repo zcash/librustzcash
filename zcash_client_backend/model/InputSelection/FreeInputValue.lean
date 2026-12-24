@@ -12,10 +12,10 @@ pool. In the model, the net value is an integer.
 The module holds these theorems:
 
 * the change values of a sound proposal with free inputs sum to those of the unswept proposal plus
-  the total value of the free inputs and the fee saved
-  (`SearchContext.FreeInputsSound.change_sum`); with one change output, the value of that output
-  grows by the same amount (`SearchContext.FreeInputsSound.change_one`); with a split, the amount
-  that the division of the settings divides grows by the total value of the free inputs
+  the total value of the free inputs and the fee saved (`SearchContext.FreeInputsSound.change_sum`);
+  with one shielded change output, the value of that output grows by the same amount
+  (`SearchContext.FreeInputsSound.change_one`); with a split, the amount that the division of the
+  settings divides grows by the total value of the free inputs
   (`SearchContext.FreeInputsSound.change_split`);
 * with one more note in a value pool `p` and the same fee paid before and after, the net value of
   `p` stays the same when the change goes to `p`, and falls by the value of the note otherwise
@@ -110,14 +110,14 @@ theorem change_sum (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
   unfold Proposal.feeSaved
   omega
 
-/-- The change with one change output. If `m` has one change output, then the balance of the
-unswept proposal has one change value `c`, and the balance of the proposal has the one change value
-`c` plus the total value of the free inputs and the fee saved. -/
+/-- The change with one shielded change output. If `m` has one shielded change output, then the
+balance of the unswept proposal has one change value `c`, and the balance of the proposal has the
+one change value `c` plus the total value of the free inputs and the fee saved. -/
 theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P)
     (hone : m.IsOneShieldedOutput) :
     ∃ c, b.changeValues.map Zatoshis.val = [c] ∧
       P.balance.changeValues.map Zatoshis.val = [c + P.freeValue notes + P.feeSaved b] := by
-  have hcount : changeCount m.destination = 1 := by
+  have hcount : m.outputCount = 1 := by
     obtain ⟨x, hm⟩ := hone.exists_eq
     rw [hm]
     rfl

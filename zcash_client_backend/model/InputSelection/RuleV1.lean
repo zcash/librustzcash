@@ -5,10 +5,10 @@ import InputSelection.Payouts
 /-!
 # Rule V1
 
-Rule V1 is the rule by which the wallet decides what to do with the surplus of a
-transaction whose change goes to shielded change outputs. For a surplus that the wallet
-admits, the result of rule V1 is the value of each change output and the fee that the
-transaction pays.
+Rule V1 is the rule by which the wallet decides what to do with the surplus of a transaction. This
+module defines rule V1 for shielded change outputs. Rule V1 for a transparent change output is in
+the module `TransparentRuleV1`. For a surplus that the wallet admits, the result of rule V1 is the
+value of each change output and the fee that the transaction pays.
 
 The settings of rule V1 (`ChangeSettings`) are these:
 
@@ -30,8 +30,8 @@ transaction, before the wallet adds any part of the surplus to the fee. The surp
 amount, minus `fee`. Rule V1 applies to every surplus that is at least zero, so the
 model represents the surplus as a natural number.
 
-For one change output, rule V1 is this table. Write `T` for the policy dust threshold,
-`K` for `maxSurplusToFee` and `r` for the surplus.
+For one shielded change output, rule V1 is this table. Write `T` for the policy dust threshold, `K`
+for `maxSurplusToFee` and `r` for the surplus.
 
 | Dust action | Admits | Value of the change output | Fee that the transaction pays |
 |---|---|---|---|
@@ -62,10 +62,11 @@ open ListNat (PointwiseLe)
 
 /-! ## The settings of rule V1 -/
 
-/-- What the wallet does with a surplus that is positive and less than the policy dust
-threshold, when the change mode has one shielded change output. The result for a split
-does not depend on the dust action. The constructors are the three actions of `DustAction` of
-the crate `zcash_client_backend`. -/
+/-- What the wallet does with a surplus that is positive and less than the policy dust threshold,
+when the change mode has one shielded change output. The result for a split does not depend on the
+dust action. For a transparent change output, `reject` and `addDustToFee` have the same result, and
+`allowDustChange` has a change threshold that is no greater (`transparentChangeThreshold`). The
+constructors are the three actions of `DustAction` of the crate `zcash_client_backend`. -/
 inductive DustAction where
   /-- For one shielded change output, the wallet does not admit such a surplus. -/
   | reject
@@ -123,13 +124,12 @@ structure RuleV1Result where
   feePaid : Nat
   deriving DecidableEq, Repr
 
-/-- Rule V1: what the wallet does with the surplus of a transaction.
+/-- Rule V1 for shielded change outputs: what the wallet does with the surplus of a transaction.
 
-The argument `settings` is the settings of the wallet for rule V1, and `outputs` is the
-change outputs of the change mode. The argument `fee` is the fee under the fee rule for
-the layout, before the wallet adds any part of the surplus to the fee. The argument
-`surplus` is the surplus. Write `T` for `settings.dustPolicy.dustThreshold` and `K` for
-`settings.maxSurplusToFee`.
+The argument `settings` is the settings of the wallet for rule V1, and `outputs` is the shielded
+change outputs of the change mode. The argument `fee` is the fee under the fee rule for the layout,
+before the wallet adds any part of the surplus to the fee. The argument `surplus` is the surplus.
+Write `T` for `settings.dustPolicy.dustThreshold` and `K` for `settings.maxSurplusToFee`.
 
 The result is `none` when the wallet does not admit the surplus. Otherwise the result is
 the values of the change outputs and the fee that the transaction pays:
@@ -168,8 +168,8 @@ def ruleV1 (settings : ChangeSettings) (outputs : ChangeOutputs) (fee surplus : 
     else
       none
 
-/-- The condition under which the wallet admits a surplus under rule V1. The argument
-`policy` is the dust output policy, `outputs` is the change outputs of the change mode,
+/-- The condition under which the wallet admits a surplus under rule V1 for shielded change outputs.
+The argument `policy` is the dust output policy, `outputs` is the change outputs of the change mode,
 and `surplus` is the surplus. The condition is:
 
 * one change output under `reject`: `surplus = 0` or `policy.dustThreshold ≤ surplus`;

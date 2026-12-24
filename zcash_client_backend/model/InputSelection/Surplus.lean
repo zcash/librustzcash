@@ -19,9 +19,9 @@ satisfies the balance equation `sumClasses c.totals = po.total + fee + r` of the
 `InputSelection.Payouts`, with `po` the payouts and `fee` the mode fee. The checked
 surplus `ctx.surplus? c m` is `none` exactly when rule V0 fails.
 
-For a list without a split, rule V3 holds exactly when a listed change mode has the value pool of
-the change mode (`ruleV3_iff_exists_withoutSplit_eq`). The module holds the theorems about rule V0
-and the surplus: rule V0 as an inequality (`ruleV0_iff`), the balance equation under rule V0
+For a list without a split, rule V3 holds exactly when some listed change mode is the same without a
+split (`ruleV3_iff_exists_withoutSplit_eq`). The module holds the theorems about rule V0 and the
+surplus: rule V0 as an inequality (`ruleV0_iff`), the balance equation under rule V0
 (`ruleV0_balance`, `ruleV0_of_balance`), the range of the mode fee plus the surplus
 (`ruleV0_modeFee_add_surplus_le_maxMoney`), and the surplus and rule V0 for larger input totals with
 the same spend counts (`RuleContext.surplus_le_of_totals_le`, `ruleV0_of_totals_le`).
@@ -54,7 +54,7 @@ theorem ruleV3_iff_mem {m : ChangeMode} (hns : ¬ m.IsSplit) (ctx : RuleContext)
 
 /-- Rule V3 for a list without a split. Let no change mode that the change strategy lists for the
 source value pools of `c` be a split. Then rule V3 holds for `m` exactly when some listed change
-mode `m'` has the value pool of `m`: `m'.withoutSplit = m.withoutSplit`. -/
+mode `m'` is the same without a split: `m'.withoutSplit = m.withoutSplit`. -/
 theorem ruleV3_iff_exists_withoutSplit_eq {ctx : RuleContext} {c : Candidate}
     (hns : ∀ m' ∈ ctx.changeModes c.sources, ¬ m'.IsSplit) (m : ChangeMode) :
     RuleV3 ctx c m ↔ ∃ m' ∈ ctx.changeModes c.sources, m'.withoutSplit = m.withoutSplit := by

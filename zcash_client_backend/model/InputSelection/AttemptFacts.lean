@@ -34,11 +34,11 @@ This module defines the value pools of each group from the view of the wallet
   value pool of an attempt of the kind `paymentPool`
   (`SearchContext.sources_eq_false_of_cap_eq_zero`,
   `SearchContext.kind_eq_general_of_cap_eq_zero`).
-* Under the guarantees of the fixed context, the attempt in the value pool of the payments has its
-  change in that value pool when the account can receive change there
-  (`SearchContext.changePool_of_mem_attempts_of_paymentPool`). When the account cannot, the
-  attempt has the change modes of the attempt of the kind `general` with the same source value
-  pools, and its change goes to another value pool
+* Under the guarantees of the fixed context, the attempt in the value pool of the payments has
+  shielded change in that value pool when the account can receive change there
+  (`SearchContext.changePool_of_mem_attempts_of_paymentPool`). When the account cannot, the attempt
+  has the change modes of the attempt of the kind `general` with the same source value pools, and
+  its shielded change goes to another value pool
   (`SearchContext.changeModes_of_mem_attempts_of_paymentPool`).
 
 No definition or theorem of this module names a particular value pool.
@@ -348,7 +348,7 @@ theorem kind_eq_general_of_cap_eq_zero (ha : a ∈ sc.attempts lists) {x : Pool}
 
 /-- Under the guarantees of the fixed context, the attempt of the list in the value pool of the
 payments, when the account can receive change in its source value pools, has one source value pool
-`x`, and every change mode that the change strategy lists for it has its change in `x`. -/
+`x`, and every change mode that the change strategy lists for it has shielded change in `x`. -/
 theorem changePool_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool)
     (hrecv : ∀ x, a.sources x = true → sc.canReceiveChange x = true) :
@@ -361,10 +361,10 @@ theorem changePool_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
   exact hg.paymentPoolChange x hpay hx
 
 /-- Under the guarantees of the fixed context, the attempt of the list in the value pool of the
-payments, when the account cannot receive change in its source value pools, has the change modes
-of the attempt of the kind `general` with the same source value pools. Each of these change modes
-has its change in a value pool in which the account can receive change, so in a value pool that is
-not a source value pool of the attempt. -/
+payments, when the account cannot receive change in its source value pools, has the change modes of
+the attempt of the kind `general` with the same source value pools. When the change of such a change
+mode goes to a value pool, the account can receive change there, so it is not a source value pool of
+the attempt. Transparent change goes to no value pool. -/
 theorem changeModes_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool)
     (hnot : ∀ x, a.sources x = true → sc.canReceiveChange x = false) :

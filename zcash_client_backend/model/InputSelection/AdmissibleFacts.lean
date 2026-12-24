@@ -11,7 +11,7 @@ This module holds facts about admissible and sufficient candidates, defined in t
   context with the dust action `allowDustChange` (`admissible_iff_ruleV1`,
   `admissible_withDustAction_allowDustChange`, `sufficient_withDustAction_allowDustChange`,
   `admissible_one_of_surplus_eq_zero`);
-* sufficient candidates: their relation to admissible candidates for one change output and
+* sufficient candidates: their relation to admissible candidates for one shielded change output and
   for a split (`sufficient_admissible` and the theorems after it);
 * rule V1 for an admissible candidate (`admissible_ruleV1Result?_isSome`);
 * where an admissible candidate has outputs and spends (`admissible_changePool`,
@@ -31,30 +31,29 @@ theorem admissible_iff_ruleV1 {ctx : RuleContext} {c : Candidate} {m : ChangeMod
     Admissible ctx c m ↔ ctx.RuleV1Holds c m :=
   ⟨fun h => h.v1, fun h1 => ⟨hv3, hmax, hv0, hv2, h1⟩⟩
 
-/-- One change output under `allowDustChange`. Let rule V3 hold for one change output in
-the value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, and let rules V0
-and V2 hold. Then the candidate is admissible in the context
-`ctx.withDustAction .allowDustChange`, which differs from `ctx` only in the dust action. -/
+/-- One shielded change output under `allowDustChange`. Let rule V3 hold for one change output in
+the value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, and let rules V0 and V2
+hold. Then the candidate is admissible in the context `ctx.withDustAction .allowDustChange`, which
+differs from `ctx` only in the dust action. -/
 theorem admissible_withDustAction_allowDustChange {ctx : RuleContext} {c : Candidate}
     {x : Pool} (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumClasses c.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one)) :
     Admissible (ctx.withDustAction .allowDustChange) c (.shielded x .one) :=
   ⟨hv3, hmax, hv0, hv2, trivial⟩
 
-/-- One change output under `allowDustChange`. Let rule V3 hold for one change output in
-the value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, and let rules V0
-and V2 hold. Then the candidate is sufficient in the context
-`ctx.withDustAction .allowDustChange`, which differs from `ctx` only in the dust action. -/
+/-- One shielded change output under `allowDustChange`. Let rule V3 hold for one change output in
+the value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, and let rules V0 and V2
+hold. Then the candidate is sufficient in the context `ctx.withDustAction .allowDustChange`, which
+differs from `ctx` only in the dust action. -/
 theorem sufficient_withDustAction_allowDustChange {ctx : RuleContext} {c : Candidate}
     {x : Pool} (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumClasses c.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one)) :
     Sufficient (ctx.withDustAction .allowDustChange) c (.shielded x .one) :=
   ⟨admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2, Nat.zero_le _⟩
 
-/-- One change output with the surplus 0. Let rule V3 hold for one change output in the
-value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, let rules V0 and V2
-hold, and let the surplus be 0. Then the candidate is admissible under every dust
-action. -/
+/-- One shielded change output with the surplus 0. Let rule V3 hold for one change output in the
+value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, let rules V0 and V2 hold,
+and let the surplus be 0. Then the candidate is admissible under every dust action. -/
 theorem admissible_one_of_surplus_eq_zero {ctx : RuleContext} {c : Candidate} {x : Pool}
     (hv3 : RuleV3 ctx c (.shielded x .one)) (hmax : sumClasses c.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one))
@@ -70,7 +69,7 @@ theorem sufficient_admissible {ctx : RuleContext} {c : Candidate} {m : ChangeMod
     (h : Sufficient ctx c m) : Admissible ctx c m :=
   h.admissible
 
-/-- An admissible candidate is sufficient, or its surplus is 0 and the change mode has one
+/-- An admissible candidate is sufficient, or its surplus is 0 and the change mode has one shielded
 change output. -/
 theorem admissible_sufficient_or_surplus_eq_zero {ctx : RuleContext} {c : Candidate}
     {m : ChangeMode} (h : Admissible ctx c m) :
@@ -79,7 +78,7 @@ theorem admissible_sufficient_or_surplus_eq_zero {ctx : RuleContext} {c : Candid
   | inl hle => exact Or.inl ⟨h, hle⟩
   | inr hzero => exact Or.inr hzero
 
-/-- One change output under `allowDustChange` or `addDustToFee`. Every candidate that is
+/-- One shielded change output under `allowDustChange` or `addDustToFee`. Every candidate that is
 admissible in one change output in the value pool `x` is sufficient in it. -/
 theorem sufficient_of_admissible_one_of_ne_reject {ctx : RuleContext} {c : Candidate}
     {x : Pool} (haction : ctx.settings.dustPolicy.action ≠ .reject)
@@ -89,9 +88,9 @@ theorem sufficient_of_admissible_one_of_ne_reject {ctx : RuleContext} {c : Candi
   rw [ChangeMode.changeThreshold_one_of_ne_reject haction x]
   exact Nat.zero_le _
 
-/-- One change output under `reject`. A candidate that is admissible in one change output
-in the value pool `x` is sufficient in it exactly when the surplus is at least the policy
-dust threshold. -/
+/-- One shielded change output under `reject`. A candidate that is admissible in one change output
+in the value pool `x` is sufficient in it exactly when the surplus is at least the policy dust
+threshold. -/
 theorem sufficient_iff_one_reject {ctx : RuleContext} {c : Candidate} {x : Pool}
     (haction : ctx.settings.dustPolicy.action = .reject)
     (h : Admissible ctx c (.shielded x .one)) :
@@ -102,9 +101,9 @@ theorem sufficient_iff_one_reject {ctx : RuleContext} {c : Candidate} {x : Pool}
   rw [ChangeMode.changeThreshold_one_of_reject haction x]
   exact ⟨fun hs => hs.2, fun hle => ⟨h, hle⟩⟩
 
-/-- One change output with the surplus 0. A candidate that is admissible in one change
-output in the value pool `x`, with the surplus 0, is sufficient exactly when the dust
-action is not `reject` or the policy dust threshold is 0. -/
+/-- One shielded change output with the surplus 0. A candidate that is admissible in one change
+output in the value pool `x`, with the surplus 0, is sufficient exactly when the dust action is not
+`reject` or the policy dust threshold is 0. -/
 theorem sufficient_one_of_surplus_eq_zero_iff {ctx : RuleContext} {c : Candidate} {x : Pool}
     (h : Admissible ctx c (.shielded x .one)) (hzero : ctx.surplus c (.shielded x .one) = 0) :
     Sufficient ctx c (.shielded x .one) ↔

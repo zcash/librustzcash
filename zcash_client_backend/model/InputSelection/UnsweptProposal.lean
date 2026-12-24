@@ -28,8 +28,10 @@ The module holds these theorems:
 * without an answer from storage, and over the list of the attempt itself under the guarantees, the
   unswept proposal has the change mode and the balance of the result
   (`SearchContext.unsweptProposal_none`, `SearchContext.runRequest_unsweptProposal_changeModes`);
-* for the reason "change would be dust", the request with only the dust action changed to
-  "allow dust change" has a result whose unswept proposal has a change mode
+* for the reason "change would be dust", when the candidate of the record is sufficient with the
+  dust action `allowDustChange` and its change mode is a lower-bound mode for an attempt with two or
+  more source value pools, the request with that dust action has a result whose unswept proposal has
+  a change mode, when the fee rule returns no error
   (`SearchContext.DustReportFacts.unsweptProposal_passes`).
 
 No definition or theorem of this module names a particular value pool.

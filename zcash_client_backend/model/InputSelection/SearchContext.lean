@@ -252,30 +252,32 @@ theorem params_withDustAction (sc : SearchContext) (action : DustAction) :
 * the rule context of each kind of attempt has the guarantees of a context of the rules
   (`RuleContext.Guarantees`);
 * no change mode that the change strategy lists when it is asked for one change output is a split;
-* for a request whose payments are all in the value pool `x`, when the account can receive
-  change in `x`, every change mode that the change strategy lists for the attempt in `x` has its
-  change in `x`;
-* for such a request, when the account cannot receive change in `x`, the change strategy lists
-  for the attempt in `x` the change modes of the attempt of the kind `general` with the only
-  source value pool `x`.
+* for a request whose payments are all in the value pool `x`, when the account can receive change in
+  `x`, every change mode that the change strategy lists for the attempt of the kind `paymentPool` in
+  `x` has shielded change in `x`;
+* for such a request, when the account cannot receive change in `x`, the change strategy lists for
+  the attempt of the kind `paymentPool` in `x` the change modes of the attempt of the kind `general`
+  with the only source value pool `x`.
 
-The change strategies of `zcash_client_backend` have the last two properties. In the model, they
-are fields of the guarantees. In the wallet, the list of an attempt of the kind `general` can hold
-a transparent change output. The model has no transparent change output. -/
+The change strategies of `zcash_client_backend` have the last two properties. In the model, they are
+fields of the guarantees. The list of an attempt of the kind `general` can hold transparent change.
+By the third property, the list of the attempt of the kind `paymentPool` in `x` cannot, when the
+account can receive change in `x`. When the account cannot, that list is the list of the attempt of
+the kind `general`, which can be transparent change alone. -/
 structure Guarantees (sc : SearchContext) : Prop where
   /-- The rule context of each kind of attempt has the guarantees of a context of the rules. -/
   rules : ∀ k, (sc.ruleContext k).Guarantees
   /-- No change mode that the change strategy lists when it is asked for one change output is a
   split. -/
   noListedSplit : ∀ k U, ∀ m ∈ sc.changeModes k U, ¬ m.IsSplit
-  /-- For a request whose payments are all in the value pool `x`, and an account that can
-  receive change in `x`, every change mode that the change strategy lists for the attempt in `x`
-  has its change in `x`. -/
+  /-- For a request whose payments are all in the value pool `x`, and an account that can receive
+  change in `x`, every change mode that the change strategy lists for the attempt of the kind
+  `paymentPool` in `x` has shielded change in `x`. -/
   paymentPoolChange : ∀ x, sc.payouts.InOnePool x → sc.canReceiveChange x = true →
     ∀ m ∈ sc.changeModes .paymentPool (PoolSet.single x), changePool m.destination = some x
-  /-- For a request whose payments are all in the value pool `x`, and an account that cannot
-  receive change in `x`, the change strategy lists for the attempt in `x` the change modes of the
-  attempt of the kind `general` with the only source value pool `x`. -/
+  /-- For a request whose payments are all in the value pool `x`, and an account that cannot receive
+  change in `x`, the change strategy lists for the attempt of the kind `paymentPool` in `x` the
+  change modes of the attempt of the kind `general` with the only source value pool `x`. -/
   paymentPoolFallback : ∀ x, sc.payouts.InOnePool x → sc.canReceiveChange x = false →
     sc.changeModes .paymentPool (PoolSet.single x) = sc.changeModes .general (PoolSet.single x)
 

@@ -18,6 +18,7 @@ import InputSelection.ListPerm
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.RuleV1Facts
+import InputSelection.TransparentRuleV1
 import InputSelection.ChangeThreshold
 import InputSelection.Candidate
 import InputSelection.Records

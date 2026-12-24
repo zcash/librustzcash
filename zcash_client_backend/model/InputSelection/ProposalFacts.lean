@@ -123,12 +123,12 @@ theorem ProposalSound.dustThreshold_le_of_listable {modes : List ChangeMode}
 
 /-- The facts of the fee of a balance. The argument `sc` is the fixed context, `a` is the attempt,
 `c` is the candidate, `m` is the change mode, and `b` is the balance. Write `F` for the mode fee
-`sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts`: the fee under the fee rule
-for the layout. Write `r` for the surplus of `c` in `m` in the rule context of `a`. The structure
-holds three facts: `F` is at most the fee of `b`; the fee of `b` exceeds `F` by at most
-`sc.settings.maxSurplusToFee`; and the fee of `b` exceeds `F` exactly when `m` has one change
-output, the dust action is `addDustToFee`, `0 < r`, `r` is less than the policy dust threshold, and
-`r ≤ sc.settings.maxSurplusToFee`. -/
+`sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts`: the fee under the fee rule for
+the layout. Write `r` for the surplus of `c` in `m` in the rule context of `a`. The structure holds
+three facts: `F` is at most the fee of `b`; the fee of `b` exceeds `F` by at most
+`sc.settings.maxSurplusToFee`; and the fee of `b` exceeds `F` exactly when `m` has one shielded
+change output, the dust action is `addDustToFee`, `0 < r`, `r` is less than the policy dust
+threshold, and `r ≤ sc.settings.maxSurplusToFee`. -/
 structure FeeFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode)
     (b : TransactionBalance) : Prop where
   /-- The mode fee is at most the fee of the balance. -/

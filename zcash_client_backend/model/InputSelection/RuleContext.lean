@@ -124,10 +124,10 @@ stage of closure: for every value pool `x`, if `ctx.canReceiveChange x = true`, 
 def ReceiveChangeUsable (ctx : RuleContext) : Prop :=
   ∀ x, ctx.canReceiveChange x = true → ctx.usable x = true ∧ ctx.closures x ≠ .secondStage
 
-/-- Every change mode that the change strategy lists has its change in a value pool in
-which the account can receive change. For every set of source value pools `sources`,
-every change mode `m` in `ctx.changeModes sources`, and every value pool `x`, if the
-change of `m` goes to `x`, then `ctx.canReceiveChange x = true`. -/
+/-- The change of a listed change mode goes only to a value pool in which the account can receive
+change. For every set of source value pools `sources`, every change mode `m` in
+`ctx.changeModes sources`, and every value pool `x`, if the change of `m` goes to `x`, then
+`ctx.canReceiveChange x = true`. -/
 def ListedCanReceiveChange (ctx : RuleContext) : Prop :=
   ∀ sources, ∀ m ∈ ctx.changeModes sources, ∀ x,
     changePool m.destination = some x → ctx.canReceiveChange x = true
@@ -177,8 +177,8 @@ V0 to V3:
 * no value pool in the second stage of closure holds a payment (`NoSecondStagePayment`);
 * the account can receive change only in a usable value pool that is not in the second
   stage of closure (`ReceiveChangeUsable`);
-* every change mode that the change strategy lists has its change in a value pool in
-  which the account can receive change (`ListedCanReceiveChange`);
+* the change of a listed change mode goes only to a value pool in which the account can receive
+  change (`ListedCanReceiveChange`);
 * a change mode that the change strategy lists has its change in a value pool in the
   first stage of closure only if that value pool is a source value pool
   (`ListedFirstStageSource`).
@@ -195,8 +195,8 @@ structure Guarantees (ctx : RuleContext) : Prop where
   /-- The account can receive change only in a usable value pool that is not in the
   second stage of closure. -/
   receiveChangeUsable : ctx.ReceiveChangeUsable
-  /-- Every listed change mode has its change in a value pool in which the account can
-  receive change. -/
+  /-- The change of a listed change mode goes only to a value pool in which the account can receive
+  change. Transparent change goes to no value pool. -/
   listedCanReceiveChange : ctx.ListedCanReceiveChange
   /-- A listed change mode has its change in a value pool in the first stage of closure
   only if that value pool is a source value pool. -/

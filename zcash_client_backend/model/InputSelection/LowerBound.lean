@@ -71,19 +71,19 @@ every value pool `x` in the first stage of closure that the change of `m` goes t
 value pool `y` other than `x` is not a source value pool of `c`. In terms of the spend
 counts, `c.counts (.notes y) = 0` (`lowerBoundMode_iff`).
 
-A change mode whose change goes to a value pool that is not in the first stage of closure
-is a lower-bound mode for every candidate. Let `ctx.Guarantees` hold, and let rule V3 hold
-for `c` in `m`. Then the change goes to a value pool in the first stage of closure only if
-that value pool is a source value pool of `c`. Under these two conditions, `m` is not a
-lower-bound mode for `c` exactly when the change goes to a source value pool in the first stage of
-closure and `c` has another source value pool. A transparent input class is not a source value
-pool: beside a transparent input, a lower-bound mode can have rule V2 in its third form. For a
-candidate of notes (`Candidate.NotesOnly`) whose spend counts and input totals agree, `m` is not a
-lower-bound mode for `c` exactly when rule V2 has its third form for `c` in `m`. The definition
-also covers change modes that rule V3 excludes. If the change goes to
-a value pool in the first stage of closure that is not a source value pool, and another
-value pool is a source value pool, then `m` is not a lower-bound mode. Every change mode of
-this model has shielded change outputs. -/
+A change mode whose change goes to a value pool that is not in the first stage of closure is a
+lower-bound mode for every candidate. Let `ctx.Guarantees` hold, and let rule V3 hold for `c` in
+`m`. Then the change goes to a value pool in the first stage of closure only if that value pool is a
+source value pool of `c`. Under these two conditions, `m` is not a lower-bound mode for `c` exactly
+when the change goes to a source value pool in the first stage of closure and `c` has another source
+value pool. A transparent input class is not a source value pool: beside a transparent input, a
+lower-bound mode can have rule V2 in its third form. For a candidate of notes
+(`Candidate.NotesOnly`) whose spend counts and input totals agree, `m` is not a lower-bound mode for
+`c` exactly when rule V2 has its third form for `c` in `m`. The definition also covers change modes
+that rule V3 excludes. If the change goes to a value pool in the first stage of closure that is not
+a source value pool, and another value pool is a source value pool, then `m` is not a lower-bound
+mode. Transparent change goes to no value pool, so a change mode with transparent change is a
+lower-bound mode for every candidate. -/
 def LowerBoundMode (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
   LowerBoundModeOn ctx.closures c.sources m
 

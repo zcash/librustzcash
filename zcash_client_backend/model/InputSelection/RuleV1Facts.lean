@@ -4,7 +4,8 @@ import InputSelection.RuleV2
 /-!
 # Properties of every result of rule V1
 
-This module holds the facts about a result of rule V1 (`ruleV1`) for every number of change outputs:
+This module holds the facts about a result of rule V1 (`ruleV1`) for every number of shielded change
+outputs:
 
 * the number of the change values (`ruleV1_length_changeValues`), their sum plus the fee that the
   transaction pays (`ruleV1_sum_add_feePaid`), and the bound on their sum
@@ -93,7 +94,7 @@ theorem ruleV1_feePaid_eq_of_ne_addDustToFee {settings : ChangeSettings}
   · exact absurd hadd haction
   · rw [hr]
 
-/-- The transaction pays more than `fee` exactly when the change mode has one change
+/-- The transaction pays more than `fee` exactly when the change mode has one shielded change
 output, the dust action is `addDustToFee`, `0 < surplus`,
 `surplus < settings.dustPolicy.dustThreshold` and `surplus ≤ settings.maxSurplusToFee`. -/
 theorem ruleV1_fee_lt_feePaid_iff {settings : ChangeSettings} {outputs : ChangeOutputs}
@@ -152,15 +153,6 @@ theorem ruleV1_feePaid_sub_fee_lt_of_fee_lt {settings : ChangeSettings}
   omega
 
 /-! ## Rule V2 for the values of the change outputs -/
-
-/-- The number of values of a result of rule V1 is the number of shielded change outputs
-of `outputs.toShieldedChange x`, for every value pool `x`. -/
-theorem ruleV1_length_changeValues_eq_outputCount {settings : ChangeSettings}
-    {outputs : ChangeOutputs} {fee surplus : Nat} {res : RuleV1Result}
-    (hres : ruleV1 settings outputs fee surplus = some res) (x : Pool) :
-    res.changeValues.length = (outputs.toShieldedChange x).outputCount := by
-  rw [ChangeOutputs.toShieldedChange_outputCount]
-  exact ruleV1_length_changeValues hres
 
 /-- Let rule V2 hold for the surplus `surplus`, with the change outputs `outputs` in the
 value pool `x`. If rule V1 gives a result for `surplus`, then rule V2 holds when the

@@ -56,8 +56,10 @@ The module holds these theorems:
   too, with no hypothesis on the lists with splits
   (`SearchContext.runRequest_finishProposal_fallback_sound_of_none`,
   `SearchContext.runRequest_finishProposal_fallback_sound_of_some`);
-* for the reason "change would be dust", the request with the dust action `allowDustChange` has a
-  result (`SearchContext.DustReportFacts.proposeRequest_result`).
+* for the reason "change would be dust", when the candidate of the record is sufficient with the
+  dust action `allowDustChange` and its change mode is a lower-bound mode for an attempt with two or
+  more source value pools, the request with that dust action has a result, when the fee rule returns
+  no error (`SearchContext.DustReportFacts.proposeRequest_result`).
 
 No definition or theorem of this module names a particular value pool.
 -/

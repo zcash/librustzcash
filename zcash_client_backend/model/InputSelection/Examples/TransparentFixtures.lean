@@ -46,6 +46,9 @@ def p2shChange : TransparentChange := { size := 32, kind := .legacy, slot := slo
 /-- A post-quantum change output: 42 bytes, spent by an input of the post-quantum size slot 0. -/
 def pqChange : TransparentChange := { size := 42, kind := .postQuantum, slot := slot0 }
 
+/-- One P2PKH change output. -/
+def p2pkhMode : ChangeMode := .transparent p2pkhChange
+
 /-! ## Input sizes and layout contexts -/
 
 /-- Input sizes of transaction version 7: 151 bytes for the legacy size slot 0 (a P2PKH input,

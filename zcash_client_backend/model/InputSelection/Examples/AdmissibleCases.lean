@@ -149,7 +149,7 @@ example :
 
 /-- Rule V3 for a list without a split, by `ruleV3_iff_exists_withoutSplit_eq`: `nu8Context` lists
 no split for a note in Ironwood, so rule V3 holds for a change mode exactly when some listed change
-mode has its value pool. -/
+mode is the same without a split. -/
 example (m : ChangeMode) :
     RuleV3 nu8Context (oneNote .ironwood 70_000) m ↔
       ∃ m' ∈ nu8Context.changeModes (oneNote .ironwood 70_000).sources,

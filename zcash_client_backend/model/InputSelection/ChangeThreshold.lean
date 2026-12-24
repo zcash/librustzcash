@@ -4,9 +4,10 @@ import InputSelection.RuleV1Facts
 # The change threshold and the condition for listing a change mode
 
 This module defines the change threshold of a change mode with shielded change outputs
-(`changeThreshold`, `changeThreshold?`). The wallet admits every surplus of at least the
-change threshold under rule V1. Below the change threshold, the wallet admits only the
-surplus 0, and only for one change output.
+(`changeThreshold`, `changeThreshold?`). The change threshold of a transparent change output is in
+the module `TransparentRuleV1`. The wallet admits every surplus of at least the change threshold
+under rule V1. Below the change threshold, the wallet admits only the surplus 0, and only for one
+shielded change output.
 
 The module also defines the condition under which the change strategy of the wallet
 lists a change mode (`ChangeOutputs.Listable`). The change strategy of the wallet is its
@@ -19,9 +20,9 @@ namespace InputSelection
 
 /-! ## The change threshold -/
 
-/-- The change threshold of a change mode. The wallet admits every surplus of at least the
-change threshold. Below the change threshold, the wallet admits only the surplus 0, and
-only for one change output.
+/-- The change threshold of shielded change outputs. The wallet admits every surplus of at least the
+change threshold. Below the change threshold, the wallet admits only the surplus 0, and only for one
+change output.
 
 The argument `policy` is the dust output policy, and `outputs` is the change outputs of
 the change mode. The result is:

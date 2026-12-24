@@ -275,8 +275,8 @@ theorem feePaid_eq_modeFee_of_notes_ne (hs : sc.FreeInputsSound v lists splits? 
 transaction of the proposal pays less than the transaction of the unswept proposal exactly when the
 proposal has a free input and the unswept proposal pays more than `F`. The unswept proposal pays
 more than `F` exactly under the conditions of `ChangeMode.applyRuleV1_fee_lt_feePaid_iff`: one
-change output, the dust action `addDustToFee`, and the surplus of the
-unswept proposal above 0, below the policy dust threshold and at most the cap. -/
+shielded change output, the dust action `addDustToFee`, and the surplus of the unswept proposal
+above 0, below the policy dust threshold and at most the cap. -/
 theorem feePaid_lt_iff (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     P.balance.feePaid.val < b.feePaid.val ↔
       P.notes ≠ notes ∧
