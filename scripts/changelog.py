@@ -39,6 +39,12 @@ LOG_DIR = CHANGES_DIR / "log"
 RELEASES_DIR = CHANGES_DIR / "releases"
 HEADER_FILE = "header.md"
 UNRELEASED_HEADING = "## [Unreleased]\n"
+# File names that two fragments of a project shared before `check` rejected this.
+# A merged fragment can't be renamed, so these stay.
+SHARED_NAMES = {
+    ("zcash_transparent", "20261212-170000-pqms.md"),
+    ("zcash_transparent", "20261214-211000-pqms.md"),
+}
 # The changelog sections, in the order that a release section lists them.
 KINDS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
 SECTION_HEADING = re.compile(r"^## \[([^\]]+)\]", re.MULTILINE)
@@ -119,7 +125,7 @@ class Fragment:
 
     project: str
     kind: str
-    # The file name. It identifies the fragment on every branch that the fragment reaches.
+    # The file name. With `kind`, it identifies the fragment on every branch that the fragment reaches.
     name: str
     body: str
 
@@ -251,20 +257,18 @@ def fragment_from_path(path: PurePosixPath, body: str) -> Fragment:
     return Fragment(project, kind, name, body)
 
 
-def fragments_at(revision: str, project: Project) -> dict[str, Fragment]:
-    """Returns the project's fragments in the tree of `revision`, by name."""
+def fragment_paths_at(revision: str, project: Project) -> set[PurePosixPath]:
+    """Returns the paths of the project's fragments in the tree of `revision`."""
     paths = git("ls-tree", "-r", "--name-only", revision, "--", str(project.log_dir)).split("\n")
-    fragments = {}
-    for path in filter(None, paths):
-        fragment = fragment_from_path(PurePosixPath(path), git("show", f"{revision}:{path}"))
-        fragments[fragment.name] = fragment
-    return fragments
+    return {PurePosixPath(path) for path in paths if path}
 
 
-def fragment_names_at(revision: str, project: Project) -> set[str]:
-    """Returns the names of the project's fragments in the tree of `revision`."""
-    paths = git("ls-tree", "-r", "--name-only", revision, "--", str(project.log_dir)).split("\n")
-    return {PurePosixPath(path).name for path in paths if path}
+def fragments_at(revision: str, project: Project) -> dict[PurePosixPath, Fragment]:
+    """Returns the project's fragments in the tree of `revision`, by path."""
+    return {
+        path: fragment_from_path(path, git("show", f"{revision}:{path}"))
+        for path in sorted(fragment_paths_at(revision, project))
+    }
 
 
 def render_draft(version: Version, date: str, fragments: list[Fragment]) -> str:
@@ -347,9 +351,9 @@ def pending_fragments(project: Project, target: Version, revision: str, since: s
     """Returns the predecessor release tag, and the fragments that a release of `target`
     from `revision` adds: those at `revision` that are not in the predecessor's tree."""
     base = since if since is not None else predecessor(project, target, revision)
-    released = fragment_names_at(base, project) if base is not None else set()
+    released = fragment_paths_at(base, project) if base is not None else set()
     current = fragments_at(revision, project)
-    return base, [fragment for name, fragment in current.items() if name not in released]
+    return base, [fragment for path, fragment in current.items() if path not in released]
 
 
 # Commands
@@ -448,11 +452,16 @@ def command_check(projects: dict[str, Project], base: str | None, cargo_metadata
     if cargo_metadata is not None:
         with open(sys.stdin.fileno() if cargo_metadata == "-" else cargo_metadata, closefd=cargo_metadata != "-") as file:
             problems.extend(unmaintained_crates(projects, json.load(file)))
+    names: dict[tuple[str, str], str] = {}
     for path in sorted(Path(LOG_DIR).rglob("*")):
         if path.is_file():
             try:
                 fragment = fragment_from_path(PurePosixPath(path.as_posix()), path.read_text())
                 project_named(projects, fragment.project)
+                key = (fragment.project, fragment.name)
+                other = names.setdefault(key, path.as_posix())
+                if other != path.as_posix() and key not in SHARED_NAMES:
+                    problems.append(f"{other} and {path.as_posix()} share a file name; rename the new fragment")
             except ChangelogError as error:
                 problems.append(str(error))
     for project in projects.values():
