@@ -1949,7 +1949,8 @@ mod tests {
     use crate::preparation::{PrepInput, PrepTransaction, PreparationPlan};
     use alloc::vec;
 
-    use crate::scheduling::WakeupParams;
+    use crate::scheduling::{BlockSpacing, WakeupParams};
+    use crate::testing::arb_anchor_bucket_interval;
     use proptest::prelude::*;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
@@ -2718,6 +2719,53 @@ mod tests {
         // The preparations never carry a boundary, before or after.
         assert_eq!(s.transactions[0].anchor_boundary, None);
         assert_eq!(s.transactions[1].anchor_boundary, None);
+    }
+
+    proptest! {
+        /// An overdue shift that moves an unproved transfer exactly onto a boundary re-draws an
+        /// anchor at least one boundary older than the most recent boundary at the tip the
+        /// transfer is broadcast from.
+        #[test]
+        fn shift_schedule_never_redraws_an_age_zero_anchor(
+            interval in arb_anchor_bucket_interval(),
+            target_boundaries in 3u32..200,
+            tx_state in prop_oneof![
+                Just(MigrationTxState::Planned),
+                Just(MigrationTxState::AwaitingSignature),
+                Just(MigrationTxState::Signed),
+            ],
+            seed in any::<u64>(),
+        ) {
+            let blocks = interval.block_count().get();
+            let prior_boundary = BlockHeight::from_u32(blocks);
+            let exp_scheduled = TargetHeight::from(target_boundaries * blocks);
+            let mut overdue = tx(0, transfer(0), tx_state);
+            overdue.anchor_boundary = Some(prior_boundary);
+            let original_schedule = overdue.scheduled_height;
+            let mut state = state_with(vec![overdue]);
+            state.anchor_bucket_interval = interval;
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+
+            state.shift_schedule(
+                &BlockSpacing::UNIFORM,
+                original_schedule,
+                exp_scheduled,
+                &mut rng,
+            );
+
+            let shifted = &state.transactions[0];
+            let anchor = shifted.anchor_boundary.expect("the transfer keeps a boundary");
+            // The broadcast tip is one block below the boundary the transfer is scheduled on.
+            let most_recent = BlockHeight::from_u32((target_boundaries - 1) * blocks);
+            prop_assert_eq!(shifted.scheduled_height, exp_scheduled);
+            prop_assert!(anchor >= prior_boundary);
+            prop_assert!(
+                anchor < most_recent,
+                "anchor {} is not older than the most recent boundary {}",
+                anchor,
+                most_recent,
+            );
+        }
     }
 
     #[test]
