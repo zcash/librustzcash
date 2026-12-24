@@ -412,7 +412,7 @@ example :
 
 /-- The search keeps every record that it is given: it ends with the error of the fee rule and the
 records `records`. -/
-example (records : Records DustRecord) :
+example (records : Records SurplusRecord) :
     halfSearch.severalSourceSearch bigLists saplingOrchard .orchard records =
       AttemptRun.ofError .feeUnavailable records := by
   have hcand : halfSearch.severalSourceCandidates bigLists saplingOrchard .orchard = [] := by

@@ -138,7 +138,7 @@ structure AttemptRecord where
   /-- The attempt whose search set the record. -/
   attempt : Attempt
   /-- The record of a candidate that fails rule V1. -/
-  record : DustRecord
+  record : SurplusRecord
 
 /-- The value of the search over the attempts: its outcome and its records. -/
 structure SearchRun where

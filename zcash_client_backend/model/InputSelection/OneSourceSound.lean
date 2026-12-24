@@ -264,7 +264,7 @@ pool `x`, and the search within `a` returns `.result notes m b`.
 
 Conclusion: the result is sound (`SearchContext.ResultSound`), and `notes` holds a note in `x` and
 none in any other value pool. -/
-theorem oneSourceSearch_result_sound {records : Records DustRecord} {notes : Pool → List Note}
+theorem oneSourceSearch_result_sound {records : Records SurplusRecord} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x)
     (h : (sc.oneSourceSearch lists a x records).outcome = .result notes m b) :

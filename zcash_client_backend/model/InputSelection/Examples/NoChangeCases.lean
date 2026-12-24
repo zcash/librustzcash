@@ -57,7 +57,7 @@ def evaluationOf (sc : SearchContext) (value : Nat) :
     EvaluationOutcome × Option (ChangeMode × Zatoshis) × Option Zatoshis :=
   let e := sc.evaluate generalIronwood (p2pkhInput value) .empty
   (e.outcome, e.records.withChange.map fun d => (d.changeMode, d.surplus),
-    e.records.withoutChange.map DustRecord.surplus)
+    e.records.withoutChange.map SurplusRecord.surplus)
 
 /-- The outcome that the candidate passes without a change output and pays `fee`. -/
 def paysWithoutChange (fee : Zatoshis) : EvaluationOutcome :=

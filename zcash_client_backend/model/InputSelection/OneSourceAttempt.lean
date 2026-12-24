@@ -327,7 +327,7 @@ def oneSourceCandidates (sc : SearchContext) (lists : SearchLists) (a : Attempt)
 `sc.oneSourceCandidates lists a x` with `records`. The wallet calls the function only for an attempt
 whose only source value pool is `x`: `a.sources = PoolSet.single x`. -/
 def oneSourceSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool)
-    (records : Records DustRecord) : AttemptRun :=
+    (records : Records SurplusRecord) : AttemptRun :=
   sc.runCandidates a (sc.oneSourceCandidates lists a x) records
 
 variable {sc : SearchContext} {lists : SearchLists} {a : Attempt} {x : Pool}

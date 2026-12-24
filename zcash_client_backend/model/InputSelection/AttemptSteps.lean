@@ -202,7 +202,7 @@ second argument, and `records` holds the records before the step. For the step `
 result is `AttemptRun.ofError e records`: the search ends with `e` and keeps the records. For the
 step `.ok l`, the result is the run over the candidates `l` with `records`
 (`SearchContext.runCandidates`). -/
-def runStep (sc : SearchContext) (a : Attempt) : AttemptStep → Records DustRecord → AttemptRun
+def runStep (sc : SearchContext) (a : Attempt) : AttemptStep → Records SurplusRecord → AttemptRun
   | .error e, records => AttemptRun.ofError e records
   | .ok l, records => sc.runCandidates a l records
 
@@ -211,7 +211,7 @@ followed by the first error of the steps when that run has no result. The run is
 `AttemptStep.candidatesOf steps` with `records`, and the further search after it
 (`AttemptRun.andThen`) is `AttemptRun.ofError? (AttemptStep.firstError? steps)`. -/
 theorem seq_map_runStep (sc : SearchContext) (a : Attempt) :
-    ∀ (steps : List AttemptStep) (records : Records DustRecord),
+    ∀ (steps : List AttemptStep) (records : Records SurplusRecord),
       AttemptRun.seq (steps.map (sc.runStep a)) records =
         (sc.runCandidates a (AttemptStep.candidatesOf steps) records).andThen
           (AttemptRun.ofError? (AttemptStep.firstError? steps))
@@ -230,7 +230,7 @@ theorem seq_map_runStep (sc : SearchContext) (a : Attempt) :
 /-- The outcome of the sequence of the runs of a list of steps does not depend on the records before
 the first step: the sequences from `r` and from `r'` have the same outcome. -/
 theorem seq_map_runStep_outcome_eq (sc : SearchContext) (a : Attempt) (steps : List AttemptStep)
-    (r r' : Records DustRecord) :
+    (r r' : Records SurplusRecord) :
     (AttemptRun.seq (steps.map (sc.runStep a)) r).outcome =
       (AttemptRun.seq (steps.map (sc.runStep a)) r').outcome := by
   rw [seq_map_runStep, seq_map_runStep]
@@ -248,7 +248,7 @@ theorem seq_map_runStep_outcome_eq (sc : SearchContext) (a : Attempt) (steps : L
 the first candidate that the wallet evaluates, in the order of the candidates of the steps, whose
 evaluation sets one. -/
 theorem seq_map_runStep_record (sc : SearchContext) (a : Attempt) (steps : List AttemptStep)
-    (records : Records DustRecord) (k : RecordKind) :
+    (records : Records SurplusRecord) (k : RecordKind) :
     (AttemptRun.seq (steps.map (sc.runStep a)) records).records.get k =
       (records.get k).or ((sc.runEvaluated a (AttemptStep.candidatesOf steps)).findSome?
         fun notes => (sc.candidateRecords a notes).get k) := by
@@ -257,7 +257,7 @@ theorem seq_map_runStep_record (sc : SearchContext) (a : Attempt) (steps : List 
 /-- The sequence of the runs of a list of steps has the outcome `.result notes m b` exactly when the
 run over the candidates of the steps has it. -/
 theorem seq_map_runStep_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
-    (steps : List AttemptStep) (records : Records DustRecord) (notes : Pool → List Note)
+    (steps : List AttemptStep) (records : Records SurplusRecord) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) :
     (AttemptRun.seq (steps.map (sc.runStep a)) records).outcome = .result notes m b ↔
       (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome =
@@ -273,7 +273,7 @@ theorem seq_map_runStep_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
 /-- The sequence of the runs of a list of steps has no result exactly when the run over the
 candidates of the steps has no result and no step is an error. -/
 theorem seq_map_runStep_outcome_eq_noResult_iff (sc : SearchContext) (a : Attempt)
-    (steps : List AttemptStep) (records : Records DustRecord) :
+    (steps : List AttemptStep) (records : Records SurplusRecord) :
     (AttemptRun.seq (steps.map (sc.runStep a)) records).outcome = .noResult ↔
       (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .noResult ∧
         AttemptStep.firstError? steps = none := by
@@ -290,7 +290,7 @@ theorem seq_map_runStep_outcome_eq_noResult_iff (sc : SearchContext) (a : Attemp
 the candidates of the steps ends with `e`, or that run has no result and the first error of the
 steps is `e`. -/
 theorem seq_map_runStep_outcome_eq_error_iff (sc : SearchContext) (a : Attempt)
-    (steps : List AttemptStep) (records : Records DustRecord) (e : SearchError) :
+    (steps : List AttemptStep) (records : Records SurplusRecord) (e : SearchError) :
     (AttemptRun.seq (steps.map (sc.runStep a)) records).outcome = .error e ↔
       (sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .error e ∨
         ((sc.runCandidates a (AttemptStep.candidatesOf steps) records).outcome = .noResult ∧

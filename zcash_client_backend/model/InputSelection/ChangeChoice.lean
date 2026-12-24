@@ -220,7 +220,7 @@ theorem chooseChangeMode_cons_of_ends {e : SearchError} (h : sc.PassesLimitTest 
 /-- The choice over a list is the outcome of the evaluation over the change modes of the list that
 the wallet does not skip, whatever the records before the evaluation. -/
 theorem chooseChangeMode_eq_evaluateFrom (sc : SearchContext) (a : Attempt) (c : Candidate) :
-    ∀ (l : List ChangeMode) (records : Records DustRecord),
+    ∀ (l : List ChangeMode) (records : Records SurplusRecord),
       sc.chooseChangeMode a c l = (sc.evaluateFrom a c (sc.withoutSkipped a c l) records).outcome
   | [], _ => rfl
   | m :: rest, records => by
@@ -250,7 +250,7 @@ theorem chooseChangeMode_eq_evaluateFrom (sc : SearchContext) (a : Attempt) (c :
 the records before the evaluation. -/
 theorem chooseChangeMode_eq_evaluateFrom_of_not_isSplit (sc : SearchContext) (a : Attempt)
     (c : Candidate) {l : List ChangeMode} (h : ∀ m ∈ l, ¬ m.IsSplit)
-    (records : Records DustRecord) :
+    (records : Records SurplusRecord) :
     sc.chooseChangeMode a c l = (sc.evaluateFrom a c l records).outcome := by
   rw [chooseChangeMode_eq_evaluateFrom sc a c l records, withoutSkipped_eq_self sc a c h]
 
@@ -259,7 +259,7 @@ the change strategy for the attempt is the outcome of the evaluation of the cand
 records before the evaluation: the same change mode and balance, the same error, or no change mode.
 -/
 theorem chooseChangeMode_changeModes (hg : sc.Guarantees) (a : Attempt) (c : Candidate)
-    (records : Records DustRecord) :
+    (records : Records SurplusRecord) :
     sc.chooseChangeMode a c (sc.changeModes a.kind a.sources) = (sc.evaluate a c records).outcome :=
   chooseChangeMode_eq_evaluateFrom_of_not_isSplit sc a c (hg.baseLists a.kind a.sources).noSplit
     records

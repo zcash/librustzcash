@@ -182,7 +182,7 @@ def familyStep (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : Not
 that error and keeps `records`. Otherwise the wallet runs over the members of
 `SearchContext.familyCandidates` with `records`. -/
 def familySearch (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
-    (x : Pool) (o : FamilyOrder) (records : Records DustRecord) : AttemptRun :=
+    (x : Pool) (o : FamilyOrder) (records : Records SurplusRecord) : AttemptRun :=
   sc.runStep a (sc.familyStep lists a n x o) records
 
 variable {sc : SearchContext} {lists : SearchLists} {a : Attempt} {n : NoteCounts} {x : Pool}
@@ -205,7 +205,7 @@ theorem familyStep_of_ok {results : List (Option Nat)}
 /-- A family whose searches for the least counts return the error `e`: the search within the family
 ends with `e` and keeps the records, and the wallet evaluates no member. -/
 theorem familySearch_of_error {e : SearchError}
-    (h : sc.familyLeastCounts lists a n x o = .error e) (records : Records DustRecord) :
+    (h : sc.familyLeastCounts lists a n x o = .error e) (records : Records SurplusRecord) :
     sc.familySearch lists a n x o records = AttemptRun.ofError e records := by
   rw [familySearch, familyStep_of_error h]
   rfl
@@ -213,7 +213,7 @@ theorem familySearch_of_error {e : SearchError}
 /-- A family whose searches for the least counts return `results`: the search within the family is
 the run over the members with the counts of `results`, in increasing order and each once. -/
 theorem familySearch_of_ok {results : List (Option Nat)}
-    (h : sc.familyLeastCounts lists a n x o = .ok results) (records : Records DustRecord) :
+    (h : sc.familyLeastCounts lists a n x o = .ok results) (records : Records SurplusRecord) :
     sc.familySearch lists a n x o records =
       sc.runCandidates a (sc.familyCandidates lists a n x o results) records := by
   rw [familySearch, familyStep_of_ok h]

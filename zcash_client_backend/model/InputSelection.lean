@@ -83,7 +83,7 @@ import InputSelection.BalanceCall
 import InputSelection.BalanceCallFacts
 import InputSelection.SearchStep
 import InputSelection.ListLeastCountErr
-import InputSelection.DustRecord
+import InputSelection.SurplusRecord
 import InputSelection.Evaluation
 import InputSelection.EvaluationTheorems
 import InputSelection.EvaluationRecord

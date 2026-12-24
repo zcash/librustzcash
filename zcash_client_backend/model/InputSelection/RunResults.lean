@@ -31,7 +31,7 @@ variable {sc : SearchContext} {a : Attempt}
 those of its evaluation. -/
 theorem runCandidates_cons_records_of_ne {notes : Pool → List Note}
     (h : sc.candidateOutcome a notes ≠ .noChangeMode) (rest : List (Pool → List Note))
-    (records : Records DustRecord) :
+    (records : Records SurplusRecord) :
     (sc.runCandidates a (notes :: rest) records).records =
       (sc.evaluate a (Candidate.ofNotes notes) records).records := by
   have hout := evaluate_outcome_eq_candidateOutcome sc a notes records
@@ -49,7 +49,7 @@ theorem runCandidates_cons_records_of_ne {notes : Pool → List Note}
 the first candidate that the wallet evaluates, in the order of the list, whose evaluation sets
 one. -/
 theorem runCandidates_record (sc : SearchContext) (a : Attempt) (k : RecordKind) :
-    ∀ (l : List (Pool → List Note)) (records : Records DustRecord),
+    ∀ (l : List (Pool → List Note)) (records : Records SurplusRecord),
       (sc.runCandidates a l records).records.get k =
         (records.get k).or
           ((sc.runEvaluated a l).findSome? fun notes => (sc.candidateRecords a notes).get k)
@@ -79,7 +79,7 @@ theorem runCandidates_record (sc : SearchContext) (a : Attempt) (k : RecordKind)
 /-- The outcome of the run does not depend on the records before the run: the runs over `l` with the
 records `r` and `r'` have the same outcome. -/
 theorem runCandidates_outcome_eq (sc : SearchContext) (a : Attempt) (l : List (Pool → List Note))
-    (r r' : Records DustRecord) :
+    (r r' : Records SurplusRecord) :
     (sc.runCandidates a l r).outcome = (sc.runCandidates a l r').outcome := by
   rcases runCandidates_outcome_cases sc a l r with
     ⟨hall, hrun⟩ | ⟨pre, n, post, m, b, hl, hpre, hn, hrun⟩ | ⟨pre, n, post, e, hl, hpre, hn, hrun⟩
@@ -137,7 +137,7 @@ abbrev ResultSound (sc : SearchContext) (v : WalletView) (a : Attempt) (notes : 
 eligible notes of the attempt `a` in the view `v`, with the source value pools of `a`. If the run
 returns `.result notes m b`, then `sc.ResultSound v a notes m b` holds. -/
 theorem runCandidates_result_sound {v : WalletView} {l : List (Pool → List Note)}
-    {records : Records DustRecord} {notes : Pool → List Note} {m : ChangeMode}
+    {records : Records SurplusRecord} {notes : Pool → List Note} {m : ChangeMode}
     {b : TransactionBalance}
     (hl : ∀ n ∈ l,
       (∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks), s.notes = n) ∧

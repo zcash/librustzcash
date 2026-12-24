@@ -52,7 +52,7 @@ the balance `b`; and `modes` is a list with splits for the list of the change st
 
 Conclusion: the choice over `modes` returns a change mode `m'` with a balance `b'`. Either `m'` is
 `m` and `b'` is `b`, or `m'` is a split and `modes` is `pre ++ m' :: post` with `m` in `post`. -/
-theorem chooseChangeMode_of_evaluate_passes {records : Records DustRecord} {m : ChangeMode}
+theorem chooseChangeMode_of_evaluate_passes {records : Records SurplusRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
     (hev : (sc.evaluate a c records).outcome = .passes m b)
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes) :
@@ -109,7 +109,7 @@ theorem chooseChangeMode_of_evaluate_passes {records : Records DustRecord} {m : 
 in the attempt `a` return the change mode `m` and the balance `b`, let `modes` be a list with splits
 for the list of the change strategy for `a`, and let the wallet go past every split of `modes`. Then
 the choice over `modes` returns `m` and `b`. -/
-theorem chooseChangeMode_eq_of_goesPast_splits {records : Records DustRecord} {m : ChangeMode}
+theorem chooseChangeMode_eq_of_goesPast_splits {records : Records SurplusRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
     (hev : (sc.evaluate a c records).outcome = .passes m b)
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes)

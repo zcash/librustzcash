@@ -92,7 +92,7 @@ searches `sc.attemptSearch lists a`, for `a` in `l`, has the outcome of `sc.sear
 without its attempt, and its records are those of `r`, completed with the records of
 `sc.searchFrom lists l` without their attempts. -/
 theorem seq_map_attemptSearch (sc : SearchContext) (lists : SearchLists) :
-    ∀ (l : List Attempt) (r : Records DustRecord),
+    ∀ (l : List Attempt) (r : Records SurplusRecord),
       (AttemptRun.seq (l.map (sc.attemptSearch lists)) r).outcome =
           (sc.searchFrom lists l).outcome.toAttemptOutcome ∧
         (AttemptRun.seq (l.map (sc.attemptSearch lists)) r).records =

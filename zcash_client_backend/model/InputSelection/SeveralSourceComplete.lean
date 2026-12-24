@@ -47,7 +47,7 @@ then:
 * when every source value pool has at most as many eligible notes as its cap, by the counts from the
   lists, the all-notes candidate from the note lists of the attempt is a candidate of the search,
   and no change mode passes for it. -/
-theorem severalSourceSearch_noResult {records : Records DustRecord}
+theorem severalSourceSearch_noResult {records : Records SurplusRecord}
     (h : (sc.severalSourceSearch lists a x records).outcome = .noResult) :
     sc.runEvaluated a (sc.severalSourceCandidates lists a x) =
         sc.severalSourceCandidates lists a x ∧
@@ -127,7 +127,7 @@ attempt as its cap. If the search within `a` with the last value pool `x` return
 the wallet evaluates a candidate whose candidate is the all-notes candidate of `a`, and no change
 mode passes for it. -/
 theorem severalSourceSearch_noResult_allNotes (hagree : lists.AgreesWith v sc.params)
-    (ha : a ∈ sc.attempts lists) {records : Records DustRecord}
+    (ha : a ∈ sc.attempts lists) {records : Records SurplusRecord}
     (h : (sc.severalSourceSearch lists a x records).outcome = .noResult)
     (hfit : ∀ y, a.sources y = true →
       ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length ≤ sc.cap y) :
@@ -226,7 +226,7 @@ theorem severalSourceSearch_result_or_error
     (hlb : sc.LowerBoundModeFor a m) (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
-    (records : Records DustRecord) :
+    (records : Records SurplusRecord) :
     (∃ notes m' b, (sc.severalSourceSearch lists a x records).outcome = .result notes m' b) ∨
       ∃ e, (sc.severalSourceSearch lists a x records).outcome = .error e := by
   obtain ⟨n, c, hchoice, hkept, hmlb, hcErr, hne⟩ :=
@@ -263,7 +263,7 @@ theorem attemptSearch_result_or_error (hg : sc.Guarantees)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts))
-    (records : Records DustRecord) :
+    (records : Records SurplusRecord) :
     (∃ notes m' b, (sc.attemptSearch lists a records).outcome = .result notes m' b) ∨
       ∃ e, (sc.attemptSearch lists a records).outcome = .error e := by
   rcases sc.attemptSearch_cases lists a records with ⟨hnil, _⟩ | ⟨y, hsrc, hs, _⟩ |

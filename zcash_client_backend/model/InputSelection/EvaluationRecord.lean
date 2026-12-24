@@ -39,7 +39,7 @@ variable {sc : SearchContext} {a : Attempt} {c : Candidate} {m : ChangeMode} {k 
 /-- The records after an evaluation over a list that starts with the records `r` are those of `r`,
 completed with the records of the evaluation that starts with no record. -/
 theorem evaluateFrom_records_eq_or (sc : SearchContext) (a : Attempt) (c : Candidate) :
-    ∀ (l : List ChangeMode) (r : Records DustRecord),
+    ∀ (l : List ChangeMode) (r : Records SurplusRecord),
       (sc.evaluateFrom a c l r).records = r.or (sc.evaluateFrom a c l .empty).records
   | [], r => (Records.or_empty r).symm
   | m :: rest, r => by
@@ -82,13 +82,13 @@ theorem evaluateFrom_cons_record_of_not_setsRecord (hfails : sc.FailsTests a c m
   | inr hr =>
     obtain ⟨hlim, hf⟩ := hr
     obtain ⟨err, herr⟩ := (BalanceCall.isFails_eq_true_iff _).mp hf
-    have hsingle : (Records.single m.recordKind (DustRecord.ofError? c m err)).get k = none := by
+    have hsingle : (Records.single m.recordKind (SurplusRecord.ofError? c m err)).get k = none := by
       by_cases hk : m.recordKind = k
       · rw [← hk, Records.get_single_self]
-        cases hof : DustRecord.ofError? c m err with
+        cases hof : SurplusRecord.ofError? c m err with
         | none => rfl
         | some d =>
-          obtain ⟨s, hs, _⟩ := (DustRecord.ofError?_eq_some_iff ..).mp hof
+          obtain ⟨s, hs, _⟩ := (SurplusRecord.ofError?_eq_some_iff ..).mp hof
           rw [hs] at herr
           exact absurd ⟨hk, hlim, s, herr⟩ hnot
       · exact Records.get_single_of_ne (fun h => hk h.symm) _
@@ -113,7 +113,7 @@ error that ends the search and sets no record of the kind `k`, `m` has the kind 
 (`ChangeMode.recordKind`) and passes the limit test, the call for `m` returns the failed test
 `.changeBelowThreshold s`, and `d` is the record of the candidate, `m` and `s`. -/
 theorem evaluateFrom_record_eq_some_iff (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (k : RecordKind) (d : DustRecord) : ∀ l : List ChangeMode,
+    (k : RecordKind) (d : SurplusRecord) : ∀ l : List ChangeMode,
       (sc.evaluateFrom a c l .empty).records.get k = some d ↔
       ∃ pre m post s, l = pre ++ m :: post ∧
         (∀ m' ∈ pre, sc.FailsTests a c m' ∧ ¬ sc.SetsRecord a c k m') ∧ m.recordKind = k ∧
@@ -122,7 +122,7 @@ theorem evaluateFrom_record_eq_some_iff (sc : SearchContext) (a : Attempt) (c : 
   | [] => by
     constructor
     · intro h
-      have h : (Records.empty : Records DustRecord).get k = some d := h
+      have h : (Records.empty : Records SurplusRecord).get k = some d := h
       rw [Records.get_empty] at h
       nomatch h
     · intro ⟨pre, _, _, _, hl, _⟩
@@ -139,7 +139,7 @@ theorem evaluateFrom_record_eq_some_iff (sc : SearchContext) (a : Attempt) (c : 
           (Option.some.inj h).symm⟩
       · have hfails : sc.FailsTests a c m0 := Decidable.byContradiction fun hnot => by
           obtain ⟨hlim, hcall⟩ := (not_failsTests_iff ..).mp hnot
-          have hnone : (Records.empty : Records DustRecord).get k = some d := by
+          have hnone : (Records.empty : Records SurplusRecord).get k = some d := by
             rcases hcall with ⟨b, hb⟩ | ⟨e, he⟩
             · rw [evaluateFrom_cons_of_ok hlim hb] at h
               exact h
@@ -161,7 +161,7 @@ theorem evaluateFrom_record_eq_some_iff (sc : SearchContext) (a : Attempt) (c : 
 
 /-- The outcome of an evaluation over a list does not depend on the records before it. -/
 theorem evaluateFrom_outcome_eq (sc : SearchContext) (a : Attempt) (c : Candidate) :
-    ∀ (l : List ChangeMode) (r r' : Records DustRecord),
+    ∀ (l : List ChangeMode) (r r' : Records SurplusRecord),
       (sc.evaluateFrom a c l r).outcome = (sc.evaluateFrom a c l r').outcome
   | [], _, _ => rfl
   | m :: rest, r, r' => by
@@ -179,13 +179,13 @@ theorem evaluateFrom_outcome_eq (sc : SearchContext) (a : Attempt) (c : Candidat
 /-- The outcome of an evaluation does not depend on the records before it: the evaluations of `c`
 with the records `r` and `r'` have the same outcome. -/
 theorem evaluate_outcome_eq (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (r r' : Records DustRecord) : (sc.evaluate a c r).outcome = (sc.evaluate a c r').outcome :=
+    (r r' : Records SurplusRecord) : (sc.evaluate a c r).outcome = (sc.evaluate a c r').outcome :=
   evaluateFrom_outcome_eq sc a c _ r r'
 
 /-- The records after an evaluation that starts with the records `r` are those of `r`, completed
 with the records of the evaluation that starts with no record. -/
 theorem evaluate_records_eq_or (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (r : Records DustRecord) :
+    (r : Records SurplusRecord) :
     (sc.evaluate a c r).records = r.or (sc.evaluate a c .empty).records :=
   evaluateFrom_records_eq_or sc a c _ r
 
@@ -193,7 +193,8 @@ theorem evaluate_records_eq_or (sc : SearchContext) (a : Attempt) (c : Candidate
 evaluation of `c` with `r` returns has the value of the evaluation of `c` with `r`: the same outcome
 and the same records. -/
 theorem evaluate_evaluate_records (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (r : Records DustRecord) : sc.evaluate a c (sc.evaluate a c r).records = sc.evaluate a c r := by
+    (r : Records SurplusRecord) :
+    sc.evaluate a c (sc.evaluate a c r).records = sc.evaluate a c r := by
   have ho := evaluate_outcome_eq sc a c (sc.evaluate a c r).records r
   have hr : (sc.evaluate a c (sc.evaluate a c r).records).records =
       (sc.evaluate a c r).records := by
@@ -212,7 +213,7 @@ the call for `m` returns the failed test `.changeBelowThreshold s`, and `d` hold
 So, among the change modes of the kind `k` that the wallet reaches, `m` is the first one that passes
 the limit test and fails rule V1. -/
 theorem evaluate_record_eq_some_iff (sc : SearchContext) (a : Attempt) (c : Candidate)
-    (k : RecordKind) (d : DustRecord) :
+    (k : RecordKind) (d : SurplusRecord) :
     (sc.evaluate a c .empty).records.get k = some d ↔
       ∃ pre m post s, sc.changeModes a.kind a.sources = pre ++ m :: post ∧
         (∀ m' ∈ pre, sc.FailsTests a c m' ∧ ¬ sc.SetsRecord a c k m') ∧ m.recordKind = k ∧
@@ -225,7 +226,7 @@ kind `k`, then `d` holds the candidate `c` and a listed change mode that has the
 the limit test. In the rule context of the attempt, rule V3 holds for `c` in that change mode, the
 sum of the input totals is at most `MAX_MONEY`, rules V0 and V2 hold, rule V1 does not admit the
 surplus, and the surplus of the record is the surplus of `c` in that change mode. -/
-theorem evaluate_record_facts {d : DustRecord}
+theorem evaluate_record_facts {d : SurplusRecord}
     (h : (sc.evaluate a c .empty).records.get k = some d) :
     d.candidate = c ∧ d.changeMode.recordKind = k ∧
       d.changeMode ∈ sc.changeModes a.kind a.sources ∧
@@ -267,7 +268,7 @@ theorem evaluateFrom_record_isSome_of_setsRecord (hs : sc.SetsRecord a c k m) :
 `.noChangeMode`, and a change mode `m` that the change strategy lists for the attempt sets a record
 of the kind `k` (`SearchContext.SetsRecord`), then the evaluation of `c` with no record ends with a
 record of the kind `k`. -/
-theorem evaluate_record_isSome_of_setsRecord {records : Records DustRecord}
+theorem evaluate_record_isSome_of_setsRecord {records : Records SurplusRecord}
     (h : (sc.evaluate a c records).outcome = .noChangeMode)
     (hm : m ∈ sc.changeModes a.kind a.sources) (hs : sc.SetsRecord a c k m) :
     ((sc.evaluate a c .empty).records.get k).isSome = true := by

@@ -33,7 +33,7 @@ outcome is `.noResult`; or the list is `pre ++ notes :: post`, no change mode pa
 candidate of `pre`, and the outcome of the run is the result or the error of the evaluation of
 `Candidate.ofNotes notes`. -/
 theorem runCandidates_outcome_cases (sc : SearchContext) (a : Attempt)
-    (l : List (Pool → List Note)) (records : Records DustRecord) :
+    (l : List (Pool → List Note)) (records : Records SurplusRecord) :
     ((∀ n ∈ l, sc.candidateOutcome a n = .noChangeMode) ∧
         (sc.runCandidates a l records).outcome = .noResult) ∨
       (∃ pre notes post m b, l = pre ++ notes :: post ∧
@@ -68,7 +68,7 @@ theorem runCandidates_outcome_cases (sc : SearchContext) (a : Attempt)
 change mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes`
 passes in `m` with the balance `b`. -/
 theorem runCandidates_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
-    (l : List (Pool → List Note)) (records : Records DustRecord) (notes : Pool → List Note)
+    (l : List (Pool → List Note)) (records : Records SurplusRecord) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) :
     (sc.runCandidates a l records).outcome = .result notes m b ↔
       ∃ pre post, l = pre ++ notes :: post ∧
@@ -91,7 +91,7 @@ theorem runCandidates_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
 mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes` ends with
 `e`. -/
 theorem runCandidates_outcome_eq_error_iff (sc : SearchContext) (a : Attempt)
-    (l : List (Pool → List Note)) (records : Records DustRecord) (e : SearchError) :
+    (l : List (Pool → List Note)) (records : Records SurplusRecord) (e : SearchError) :
     (sc.runCandidates a l records).outcome = .error e ↔
       ∃ pre notes post, l = pre ++ notes :: post ∧
         (∀ n ∈ pre, sc.candidateOutcome a n = .noChangeMode) ∧
@@ -111,7 +111,7 @@ theorem runCandidates_outcome_eq_error_iff (sc : SearchContext) (a : Attempt)
 /-- The run has the outcome `.noResult` exactly when no change mode passes for any candidate of the
 list. -/
 theorem runCandidates_outcome_eq_noResult_iff (sc : SearchContext) (a : Attempt)
-    (l : List (Pool → List Note)) (records : Records DustRecord) :
+    (l : List (Pool → List Note)) (records : Records SurplusRecord) :
     (sc.runCandidates a l records).outcome = .noResult ↔
       ∀ n ∈ l, sc.candidateOutcome a n = .noChangeMode := by
   constructor
@@ -128,7 +128,7 @@ theorem runCandidates_outcome_eq_noResult_iff (sc : SearchContext) (a : Attempt)
 change mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes`
 passes in `m` with the balance `b`. The wallet evaluates the candidates of `pre` and `notes`, and no
 candidate after `notes`. -/
-theorem runCandidates_result {l : List (Pool → List Note)} {records : Records DustRecord}
+theorem runCandidates_result {l : List (Pool → List Note)} {records : Records SurplusRecord}
     {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
     (h : (sc.runCandidates a l records).outcome = .result notes m b) :
     ∃ pre post, l = pre ++ notes :: post ∧
@@ -142,7 +142,7 @@ theorem runCandidates_result {l : List (Pool → List Note)} {records : Records 
 /-- An error. If the run returns `.error e`, then the list is `pre ++ notes :: post`, no change mode
 passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes` ends with `e`.
 The wallet evaluates the candidates of `pre` and `notes`, and no candidate after `notes`. -/
-theorem runCandidates_error {l : List (Pool → List Note)} {records : Records DustRecord}
+theorem runCandidates_error {l : List (Pool → List Note)} {records : Records SurplusRecord}
     {e : SearchError} (h : (sc.runCandidates a l records).outcome = .error e) :
     ∃ pre notes post, l = pre ++ notes :: post ∧
       (∀ n ∈ pre, sc.candidateOutcome a n = .noChangeMode) ∧
@@ -154,7 +154,7 @@ theorem runCandidates_error {l : List (Pool → List Note)} {records : Records D
 
 /-- No result. If the run returns `.noResult`, then no change mode passes for any candidate of the
 list, and the wallet evaluates every candidate of the list. -/
-theorem runCandidates_noResult {l : List (Pool → List Note)} {records : Records DustRecord}
+theorem runCandidates_noResult {l : List (Pool → List Note)} {records : Records SurplusRecord}
     (h : (sc.runCandidates a l records).outcome = .noResult) :
     (∀ n ∈ l, sc.candidateOutcome a n = .noChangeMode) ∧ sc.runEvaluated a l = l := by
   have hall := (runCandidates_outcome_eq_noResult_iff ..).mp h
@@ -166,7 +166,7 @@ wallet evaluates the candidate of `notes` in the run over `l` (`notes ∈ sc.run
 that evaluation ends with `e`, then the run returns `.error e`, whatever the records before it. -/
 theorem runCandidates_outcome_of_mem_runEvaluated {l : List (Pool → List Note)}
     {notes : Pool → List Note} {e : SearchError} (hmem : notes ∈ sc.runEvaluated a l)
-    (herr : sc.candidateOutcome a notes = .error e) (records : Records DustRecord) :
+    (herr : sc.candidateOutcome a notes = .error e) (records : Records SurplusRecord) :
     (sc.runCandidates a l records).outcome = .error e := by
   rcases runCandidates_outcome_cases sc a l records with ⟨hall, _⟩ |
     ⟨_, _, _, _, _, _, _, _, hrun⟩ | ⟨_, _, _, _, _, _, _, hrun⟩

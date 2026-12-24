@@ -101,7 +101,7 @@ example :
         .passes ironwoodOne { changeValues := [zat 5_000], feePaid := zat 10_000 } ∧
       evalSearch.calls ironwoodAttempt (ironwoodCandidate 1 55_000) = [saplingOne, ironwoodOne] ∧
       ((evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 55_000)
-        .empty).records.withChange.map DustRecord.changeMode) = none := by
+        .empty).records.withChange.map SurplusRecord.changeMode) = none := by
   decide
 
 /-- The first change mode that passes, with a candidate that is admissible and not sufficient in

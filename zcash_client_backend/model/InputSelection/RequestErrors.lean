@@ -156,7 +156,7 @@ Conclusion: `e` is `.feeUnavailable`, and the wallet made a call that returned i
 `.poolTotalOutOfRange`, do not occur. -/
 theorem attemptSearch_error (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
-    {records : Records DustRecord} {e : SearchError}
+    {records : Records SurplusRecord} {e : SearchError}
     (h : (sc.attemptSearch lists a records).outcome = .error e) :
     e = .feeUnavailable ∧ sc.FeeErrorCall lists a := by
   rcases sc.attemptSearch_cases lists a records with ⟨_, hs, _⟩ | ⟨x, _, _, hsteps⟩ |
@@ -181,7 +181,7 @@ theorem attemptSearch_error (hagree : lists.AgreesWith v sc.params)
 If `sc.FeeErrorCall lists a` holds, then the search within `a` ends with `.feeUnavailable`, whatever
 the records before it. The theorem has no other hypothesis. -/
 theorem FeeErrorCall.attemptSearch_outcome {a : Attempt} (h : sc.FeeErrorCall lists a)
-    (records : Records DustRecord) :
+    (records : Records SurplusRecord) :
     (sc.attemptSearch lists a records).outcome = .error .feeUnavailable := by
   cases h with
   | evaluation hmem hcalled _ _ hcall =>
