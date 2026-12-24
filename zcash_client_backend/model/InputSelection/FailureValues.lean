@@ -235,11 +235,11 @@ def potentialValue? (sc : SearchContext) (p : PotentialAttempt) (m : ChangeMode)
 
 /-- The values for the reason "insufficient funds" without a pair. The argument `sc` is the fixed
 context. The result holds `sc.potentialValue? p m` for each potential attempt `p` of
-`sc.potentialAttempts` and each change mode `m` of `sc.oneOutputModes p.kind p.sources` for which it
+`sc.potentialAttempts` and each change mode `m` of `sc.baseModes p.kind p.sources` for which it
 is not `none`. -/
 def potentialValues (sc : SearchContext) : List Nat :=
   sc.potentialAttempts.flatMap fun p =>
-    (sc.oneOutputModes p.kind p.sources).filterMap (sc.potentialValue? p)
+    (sc.baseModes p.kind p.sources).filterMap (sc.potentialValue? p)
 
 /-- The required amount of the reason "insufficient funds" without a pair. The argument `sc` is the
 fixed context. The result is the least value of `sc.potentialValues`, as an amount, when that value
@@ -272,7 +272,7 @@ attempt `p` and a change mode `m` with one change output that the change strateg
 and the source value pools of `p`. -/
 theorem mem_potentialValues_iff (sc : SearchContext) (v : Nat) :
     v ∈ sc.potentialValues ↔
-      ∃ p ∈ sc.potentialAttempts, ∃ m ∈ sc.oneOutputModes p.kind p.sources,
+      ∃ p ∈ sc.potentialAttempts, ∃ m ∈ sc.baseModes p.kind p.sources,
         sc.potentialValue? p m = some v := by
   rw [potentialValues, List.mem_flatMap]
   constructor

@@ -61,7 +61,7 @@ theorem chooseChangeMode_of_evaluate_passes {record : Option DustRecord} {m : Ch
         (¬ m'.IsOneOutput ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) := by
   obtain ⟨lpre, lpost, hl, hlpre, hlim, hb, _, _⟩ := evaluate_passes hev
   have hsum : sumClasses c.totals ≤ MAX_MONEY := (evaluate_passes_admissible hev).inRange
-  have hfilter := hmodes.oneOutputModes
+  have hfilter := hmodes.baseModes
   rw [hl] at hfilter
   obtain ⟨l₁, l₂, hl12, hf1, hf2⟩ := List.filter_eq_append_iff.mp hfilter
   obtain ⟨k₁, k₂, hk, hk1, _, _⟩ := List.filter_eq_cons_iff.mp hf2

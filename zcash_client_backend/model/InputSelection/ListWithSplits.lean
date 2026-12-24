@@ -143,7 +143,7 @@ with two or more change outputs. The condition under which the change strategy l
 `SearchContext.ProposalSound.dustThreshold_le_of_listable`. -/
 structure ListWithSplits (base modes : List ChangeMode) : Prop where
   /-- The change modes of `modes` with one change output are `base`, in the same order. -/
-  oneOutputModes : modes.filter (fun m => decide m.IsOneOutput) = base
+  baseModes : modes.filter (fun m => decide m.IsOneOutput) = base
   /-- The change modes of `modes` with two or more change outputs descend. -/
   splitsDescend : SplitsDescend modes
 
@@ -151,7 +151,7 @@ structure ListWithSplits (base modes : List ChangeMode) : Prop where
 theorem listWithSplits_iff (base modes : List ChangeMode) :
     ListWithSplits base modes ↔
       (modes.filter (fun m => decide m.IsOneOutput) = base ∧ SplitsDescend modes) :=
-  ⟨fun h => ⟨h.oneOutputModes, h.splitsDescend⟩, fun ⟨h1, h2⟩ => ⟨h1, h2⟩⟩
+  ⟨fun h => ⟨h.baseModes, h.splitsDescend⟩, fun ⟨h1, h2⟩ => ⟨h1, h2⟩⟩
 
 /-- `ListWithSplits` is decidable. -/
 instance (base modes : List ChangeMode) : Decidable (ListWithSplits base modes) :=
@@ -160,7 +160,7 @@ instance (base modes : List ChangeMode) : Decidable (ListWithSplits base modes) 
 /-- A list in which every change mode has one change output is a list with splits for itself. -/
 theorem listWithSplits_self {base : List ChangeMode} (h : ∀ m ∈ base, m.IsOneOutput) :
     ListWithSplits base base where
-  oneOutputModes := List.filter_eq_self.mpr fun m hm => decide_eq_true (h m hm)
+  baseModes := List.filter_eq_self.mpr fun m hm => decide_eq_true (h m hm)
   splitsDescend := SplitsDescend.of_forall_isOneOutput h
 
 namespace ListWithSplits
@@ -170,18 +170,18 @@ variable {base modes : List ChangeMode} {m : ChangeMode}
 /-- Every change mode of `base` has one change output. -/
 theorem isOneOutput_of_mem_base (h : ListWithSplits base modes) (hm : m ∈ base) :
     m.IsOneOutput := by
-  rw [← h.oneOutputModes] at hm
+  rw [← h.baseModes] at hm
   exact of_decide_eq_true (List.mem_filter.mp hm).2
 
 /-- A change mode of `modes` with one change output is a change mode of `base`. -/
 theorem mem_base_of_isOneOutput (h : ListWithSplits base modes) (hm : m ∈ modes)
     (hone : m.IsOneOutput) : m ∈ base := by
-  rw [← h.oneOutputModes]
+  rw [← h.baseModes]
   exact List.mem_filter.mpr ⟨hm, decide_eq_true hone⟩
 
 /-- Every change mode of `base` is a change mode of `modes`. -/
 theorem mem_of_mem_base (h : ListWithSplits base modes) (hm : m ∈ base) : m ∈ modes := by
-  rw [← h.oneOutputModes] at hm
+  rw [← h.baseModes] at hm
   exact (List.mem_filter.mp hm).1
 
 /-- After a change mode with two or more change outputs comes the change mode of `base` with its
