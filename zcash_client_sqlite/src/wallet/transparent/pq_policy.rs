@@ -633,7 +633,7 @@ mod tests {
     /// among the queries for contributions that one read of a policy makes.
     const SECOND_COSIGNER_QUERY: usize = 2;
 
-    /// A policy in two stages, where the second stage extends the first stage.
+    /// A policy in three stages, where each stage extends the stage before it.
     #[derive(Clone, Debug)]
     struct PolicyStages {
         /// The first stage. Every cosigner has a contribution at child 0, and the first
@@ -646,6 +646,13 @@ mod tests {
         /// The defined child of `second` above child 0. No cosigner has a contribution at a
         /// child between child 0 and this child.
         higher_child: PqKeyIndex,
+        /// The third stage: `second`, with a contribution of every other cosigner at
+        /// `highest_child`. Child 0, `higher_child` and `highest_child` are the only defined
+        /// children.
+        third: PqWalletPolicy,
+        /// The child above `higher_child` at which only the first cosigner has a contribution
+        /// in `second`.
+        highest_child: PqKeyIndex,
     }
 
     /// Generates key lists of `list_len` keys for each cosigner, and a threshold for a policy
@@ -664,7 +671,7 @@ mod tests {
         PqWalletPolicy::new(NetworkType::Test, required, &ids).unwrap()
     }
 
-    /// Generates a policy in two stages.
+    /// Generates a policy in three stages.
     fn arb_policy_stages() -> impl Strategy<Value = PolicyStages> {
         (
             arb_lists_and_threshold(STAGE_KEYS),
@@ -688,11 +695,19 @@ mod tests {
                     .extend(&first_batches)
                     .unwrap();
                 let second = first.extend(&second_batches).unwrap();
+                let third_batches = others
+                    .iter()
+                    .map(|(id, keys)| key_batch(*id, undefined_child, &keys[2..]))
+                    .collect::<Vec<_>>();
+                let third = second.extend(&third_batches).unwrap();
                 let higher_child = PqKeyIndex::from_u32(u32::try_from(higher_child).unwrap());
+                let highest_child = PqKeyIndex::from_u32(u32::try_from(undefined_child).unwrap());
                 PolicyStages {
                     first,
                     second,
                     higher_child: higher_child.unwrap(),
+                    third,
+                    highest_child: highest_child.unwrap(),
                 }
             })
     }
@@ -1284,6 +1299,37 @@ mod tests {
             );
             prop_assert_eq!(st.wallet().get_account_ids().unwrap(), exp_accounts);
             prop_assert_eq!(policy_row_count(&st), 0);
+            prop_assert_eq!(pq_address_row_count(&st), exp_address_rows);
+        }
+
+        /// The extension stores the new contributions and the receiver of the higher child before
+        /// it reaches the receiver of the highest child, which another account stores.
+        #[test]
+        fn extension_that_fails_after_its_first_writes_changes_nothing(
+            stages in arb_policy_stages(),
+            prior_block_hash in arb_block_hash(),
+        ) {
+            let mut st = setup();
+            let exp_child = stages.highest_child;
+            let conflicting = stages.third.receiver(exp_child).unwrap();
+            let list = PqP2shReceivers::from_receivers(&[conflicting]).unwrap();
+            let uivk = UnifiedIncomingViewingKey::from_pq_p2sh_receivers(list);
+            try_import_uivk_account(&mut st, uivk).unwrap();
+            let account = try_import_policy(&mut st, &stages.first, prior_block_hash).unwrap();
+            let exp_policy = Some(stages.first);
+            let exp_receivers = stored_receivers(&st, account);
+            let exp_policy_rows = policy_row_count(&st);
+            let exp_address_rows = pq_address_row_count(&st);
+
+            let result = st.wallet_mut().extend_account_pq_policy(account, &stages.third);
+
+            assert_matches!(
+                result,
+                Err(SqliteClientError::PqReceiverConflict(child)) if child == exp_child
+            );
+            prop_assert_eq!(st.wallet().get_account_pq_policy(account).unwrap(), exp_policy);
+            prop_assert_eq!(stored_receivers(&st, account), exp_receivers);
+            prop_assert_eq!(policy_row_count(&st), exp_policy_rows);
             prop_assert_eq!(pq_address_row_count(&st), exp_address_rows);
         }
 
