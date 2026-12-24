@@ -6,13 +6,13 @@ import InputSelection.Admissible
 This module holds facts about admissible and sufficient candidates, defined in the module
 `Admissible`:
 
-* rule V1 as the last rule: a candidate for which rules V3, V0 and V2 hold and whose input
-  totals sum to at most `MAX_MONEY` is admissible exactly when rule V1 holds, also in the
-  context with the dust action `allowDustChange` (`admissible_iff_ruleV1`,
+* rule V1 as the last rule: a candidate for which rules V3, V0 and V2 hold and whose input totals
+  sum to at most `MAX_MONEY` is admissible exactly when rule V1 holds, also in the context with the
+  dust action `allowDustChange` (`admissible_iff_ruleV1`,
   `admissible_withDustAction_allowDustChange`, `sufficient_withDustAction_allowDustChange`,
-  `admissible_one_of_surplus_eq_zero`);
-* sufficient candidates: their relation to admissible candidates for one shielded change output and
-  for a split (`sufficient_admissible` and the theorems after it);
+  `admissible_transparent_allowDustChange_iff`, `admissible_one_of_surplus_eq_zero`);
+* sufficient candidates: their relation to admissible candidates for one shielded change output, for
+  a split and for transparent change (`sufficient_admissible` and the theorems after it);
 * rule V1 for an admissible candidate (`admissible_ruleV1Result?_isSome`);
 * where an admissible candidate has outputs and spends (`admissible_changePool`,
   `admissible_outputCountIn_eq_zero`, `admissible_counts_eq_zero_of_notActive`).
@@ -50,6 +50,20 @@ theorem sufficient_withDustAction_allowDustChange {ctx : RuleContext} {c : Candi
     (hv0 : RuleV0 ctx c (.shielded x .one)) (hv2 : ctx.RuleV2Holds c (.shielded x .one)) :
     Sufficient (ctx.withDustAction .allowDustChange) c (.shielded x .one) :=
   ⟨admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2, Nat.zero_le _⟩
+
+/-- Transparent change under `allowDustChange`. Let rule V3 hold for the transparent change output
+`o`, let the sum of the input totals be at most `MAX_MONEY`, and let rules V0 and V2 hold. Then the
+candidate is admissible in the context `ctx.withDustAction .allowDustChange`, which differs from
+`ctx` only in the dust action, exactly when the surplus is at least the relay dust threshold of `o`.
+-/
+theorem admissible_transparent_allowDustChange_iff {ctx : RuleContext} {c : Candidate}
+    {o : TransparentChange} (hv3 : RuleV3 ctx c (.transparent o))
+    (hmax : sumClasses c.totals ≤ MAX_MONEY) (hv0 : RuleV0 ctx c (.transparent o))
+    (hv2 : ctx.RuleV2Holds c (.transparent o)) :
+    Admissible (ctx.withDustAction .allowDustChange) c (.transparent o) ↔
+      relayDustThreshold o.size ≤ ctx.surplus c (.transparent o) :=
+  ⟨fun h => ChangeMode.relayDustThreshold_le_of_ruleV1Admits h.v1,
+    fun hle => ⟨hv3, hmax, hv0, hv2, hle⟩⟩
 
 /-- One shielded change output with the surplus 0. Let rule V3 hold for one change output in the
 value pool `x`, let the sum of the input totals be at most `MAX_MONEY`, let rules V0 and V2 hold,
@@ -135,6 +149,13 @@ theorem sufficient_one_of_surplus_eq_zero_iff {ctx : RuleContext} {c : Candidate
 theorem sufficient_iff_admissible_split (ctx : RuleContext) (c : Candidate) (x : Pool)
     (s : Split) :
     Sufficient ctx c (.shielded x (.split s)) ↔ Admissible ctx c (.shielded x (.split s)) :=
+  ⟨sufficient_admissible, fun h => ⟨h, h.v1⟩⟩
+
+/-- Transparent change. A candidate is sufficient in the transparent change output `o` exactly when
+the candidate is admissible in it. -/
+theorem sufficient_iff_admissible_transparent (ctx : RuleContext) (c : Candidate)
+    (o : TransparentChange) :
+    Sufficient ctx c (.transparent o) ↔ Admissible ctx c (.transparent o) :=
   ⟨sufficient_admissible, fun h => ⟨h, h.v1⟩⟩
 
 /-! ## Rule V1 for an admissible candidate -/

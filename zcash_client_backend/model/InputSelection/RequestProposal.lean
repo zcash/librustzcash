@@ -61,7 +61,8 @@ The module holds these theorems:
   more source value pools, the request with that dust action has a result, when the fee rule returns
   no error (`SearchContext.DustReportFacts.proposeRequest_result`).
 
-No definition or theorem of this module names a particular value pool.
+The module `ProposalTests` holds the theorem that every proposal of a request passes the tests of a
+candidate with further notes. No definition or theorem of this module names a particular value pool.
 -/
 
 namespace InputSelection

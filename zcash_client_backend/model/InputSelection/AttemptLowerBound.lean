@@ -18,7 +18,9 @@ The module holds these theorems:
   goes to a value pool in the first stage of closure other than the source value pool
   (`SearchContext.lowerBoundModeFor_single_iff`), and under the guarantees every change mode that
   the change strategy lists for the attempt is a lower-bound mode
-  (`SearchContext.lowerBoundModeFor_of_mem_of_single`).
+  (`SearchContext.lowerBoundModeFor_of_mem_of_single`);
+* transparent change is a lower-bound mode for every attempt
+  (`SearchContext.lowerBoundModeFor_transparent`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -86,6 +88,11 @@ theorem lowerBoundModeFor_of_mem_of_single (hg : sc.Guarantees) {x : Pool}
       (by rw [ruleContext_changeModes]; exact hm) z hdest hz
   rw [hsrc, PoolSet.single_eq_true_iff] at hsz
   exact hsz
+
+/-- Transparent change is a lower-bound mode for every attempt: the change goes to no value pool. -/
+theorem lowerBoundModeFor_transparent (sc : SearchContext) (a : Attempt) (o : TransparentChange) :
+    sc.LowerBoundModeFor a (.transparent o) :=
+  fun _ hdest => nomatch hdest
 
 end SearchContext
 

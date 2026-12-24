@@ -138,3 +138,5 @@ import InputSelection.SweepStep
 import InputSelection.SweepSound
 import InputSelection.SweepFacts
 import InputSelection.RequestProposal
+import InputSelection.ProposalTests
+import InputSelection.TransparentProposal
