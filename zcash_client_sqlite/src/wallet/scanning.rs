@@ -469,9 +469,13 @@ pub(crate) fn queue_recovery<P: consensus::Parameters>(
                 let Some(start) = start else {
                     return Err(unknown);
                 };
-                let end = match shard_end(shard_index)? {
-                    Some(end) => end,
-                    None => chain_tip.ok_or(unknown)?,
+                // The scan queue ends at the chain tip that the wallet knows. The subtree roots
+                // can be newer than that chain tip, so a complete shard is cut at it. The next
+                // chain tip update queues the blocks above it.
+                let end = match (shard_end(shard_index)?, chain_tip) {
+                    (Some(end), Some(tip)) => end.min(tip),
+                    (Some(end), None) => end,
+                    (None, tip) => tip.ok_or(unknown)?,
                 };
                 Ok(wallet_birthday.map_or(start, |birthday| start.max(birthday))..(end + 1))
             })
@@ -2582,6 +2586,46 @@ pub(crate) mod tests {
 
         let actual = suggest_scan_ranges(st.wallet().conn(), Ignored).unwrap();
         assert_eq!(actual, expected);
+    }
+
+    /// The subtree roots can be newer than the chain tip of the wallet. No block above that
+    /// chain tip is queued, so the chain tip of the wallet does not move.
+    #[test]
+    fn queue_recovery_cuts_a_complete_shard_at_the_chain_tip() {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_account_from_sapling_activation(BlockHash([3; 32]))
+            .build();
+        let sap_active = u32::from(st.sapling_activation_height());
+
+        let ranges = [scan_range(sap_active..(sap_active + 150), Historic)];
+
+        {
+            let tx = st.wallet_mut().conn_mut().transaction().unwrap();
+            tx.execute("DELETE FROM scan_queue", []).unwrap();
+            insert_queue_entries(&tx, ranges.iter()).unwrap();
+            tx.commit().unwrap();
+        }
+        // Shard 1 is complete on the chain, in a block that the wallet has not heard of. Shard 2
+        // starts above the chain tip of the wallet.
+        put_sapling_shard_ends(
+            st.wallet_mut().conn_mut(),
+            &[sap_active + 50, sap_active + 200, sap_active + 400],
+        );
+        let chain_tip = crate::wallet::chain_tip_height(st.wallet().conn()).unwrap();
+
+        st.wallet_mut()
+            .queue_recovery(zcash_protocol::ShieldedPool::Sapling, &[0, 1, 2])
+            .unwrap();
+
+        let expected = vec![scan_range(sap_active..(sap_active + 150), PriorityRecovery)];
+
+        let actual = suggest_scan_ranges(st.wallet().conn(), Ignored).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            crate::wallet::chain_tip_height(st.wallet().conn()).unwrap(),
+            chain_tip
+        );
     }
 
     /// A shard with an unknown block range is an error, and nothing is queued.
