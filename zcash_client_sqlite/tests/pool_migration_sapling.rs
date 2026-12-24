@@ -19,8 +19,8 @@ use zcash_client_backend::data_api::{
     chain::ChainState,
     locking::OutputLockStore,
     testing::{
-        AddressType, InitialChainState, TestBuilder, TestState, pool::ShieldedPoolTester,
-        sapling::SaplingPoolTester,
+        AddressType, InitialChainState, TestBuilder, TestState, arb_received_note,
+        pool::ShieldedPoolTester, sapling::SaplingPoolTester,
     },
     wallet::{TargetHeight, input_selection::LockFilter},
 };
@@ -46,7 +46,7 @@ use zcash_protocol::{
     PoolType, ShieldedPool, TxId,
     consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
     local_consensus::LocalNetwork,
-    value::{COIN, ZatBalance, Zatoshis, testing::arb_zatoshis},
+    value::{COIN, MAX_MONEY, ZatBalance, Zatoshis},
     zip315::default_tx_expiry_delta,
 };
 
@@ -60,6 +60,8 @@ const CROSSING_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN / 2);
 const MAX_NOTES: usize = 4;
 /// The smallest generated note, which covers the fee of a transfer.
 const MIN_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN);
+/// The largest generated note: the total balance of a wallet must stay a valid amount.
+const MAX_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(MAX_MONEY / MAX_NOTES as u64);
 
 type State = TestState<BlockCache, TestDb, LocalNetwork>;
 type SaplingFvk = <SaplingPoolTester as ShieldedPoolTester>::Fvk;
@@ -224,18 +226,9 @@ fn signed_transfer(st: &State, rng: &mut ChaCha8Rng) -> pczt::Pczt {
     .expect("the transfer builds")
 }
 
-/// An address of the account and a value for a note sent to it.
+/// A note that the test account receives.
 fn arb_note() -> impl Strategy<Value = (AddressType, Zatoshis)> {
-    let address_type = prop_oneof![
-        Just(AddressType::DefaultExternal),
-        Just(AddressType::Internal)
-    ];
-    let value = arb_zatoshis().prop_filter_map("the note is large enough", |value| {
-        // A wallet's total balance must stay a valid amount.
-        let value = Zatoshis::from_u64(u64::from(value) / MAX_NOTES as u64).ok()?;
-        (value >= MIN_NOTE_VALUE).then_some(value)
-    });
-    (address_type, value)
+    arb_received_note(MIN_NOTE_VALUE, MAX_NOTE_VALUE)
 }
 
 /// The spending key of an account other than the test account.

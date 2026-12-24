@@ -2857,6 +2857,22 @@ pub enum AddressType {
     Internal,
 }
 
+/// An address and a value for a note that an account receives, as arguments of
+/// [`TestState::generate_next_block`]. The address is the default external address or the internal
+/// receiver, and the value is from `min_value` to `max_value`, both included.
+pub fn arb_received_note(
+    min_value: Zatoshis,
+    max_value: Zatoshis,
+) -> impl Strategy<Value = (AddressType, Zatoshis)> {
+    let address_type = prop_oneof![
+        Just(AddressType::DefaultExternal),
+        Just(AddressType::Internal)
+    ];
+    let value = (u64::from(min_value)..=u64::from(max_value))
+        .prop_map(|value| Zatoshis::from_u64(value).expect("the bounds are valid amounts"));
+    (address_type, value)
+}
+
 /// Creates a `CompactSaplingOutput` at the given height paying the given recipient.
 ///
 /// Returns the `CompactSaplingOutput` and the new note.
