@@ -845,6 +845,9 @@ impl<C: BorrowMut<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
     /// [`ExtensionTransaction`] for the exact authorization policy. In particular, writes
     /// are permitted only against tables whose names begin with the `ext_` prefix.
     ///
+    /// This method replaces any SQLite authorizer that the application installed on the
+    /// connection, and does not restore that authorizer when it returns.
+    ///
     /// # Examples
     ///
     /// ```ignore
