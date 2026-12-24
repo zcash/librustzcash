@@ -4504,6 +4504,12 @@ pub trait WalletWrite:
     /// receivers that holds the receiver of child 0. The wallet registers no spending key
     /// for the receivers of a policy account.
     ///
+    /// The wallet watches the address of each defined child, and issues none of them:
+    /// [`Self::get_next_available_address`] and [`Self::get_address_for_index`] return an
+    /// error for a policy account. [ZIP 48] forbids a wallet to show an address of a policy
+    /// before the wallet has verified the threshold and the number of cosigners, and the user
+    /// has confirmed a backup of the policy. The wallet does not record these facts.
+    ///
     /// The [`WalletWrite`] trait documentation has more details about account creation and
     /// import.
     ///
@@ -4529,8 +4535,8 @@ pub trait WalletWrite:
     ///
     /// Side effects: adds the policy account, stores every contribution of `policy`, and
     /// stores the receiver of each defined child in the external key scope, at the key index
-    /// equal to the child. Implementations must apply the import atomically: after an error,
-    /// the wallet is unchanged.
+    /// equal to the child. The import records no address as exposed. Implementations must
+    /// apply the import atomically: after an error, the wallet is unchanged.
     ///
     /// [ZIP 48]: https://zips.z.cash/zip-0048
     #[cfg(feature = "transparent-inputs")]
@@ -4725,6 +4731,9 @@ pub trait WalletWrite:
     /// confirmations. The implementation records the key index as issued before it returns
     /// the address, and returns an error if the window holds no such key index.
     ///
+    /// With the `transparent-inputs` feature, returns an error for a policy account, as
+    /// [`WalletWrite::import_account_pq_policy`] defines it.
+    ///
     /// Returns `Ok(None)` if the account identifier does not correspond to a known
     /// account.
     ///
@@ -4732,6 +4741,11 @@ pub trait WalletWrite:
     /// [ZIP 48]: https://zips.z.cash/zip-0048
     /// [ZIP 333]: https://zips.z.cash/zip-0333
     /// [`SETTLEMENT_DEPTH`]: zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH
+    #[cfg_attr(
+        not(feature = "transparent-inputs"),
+        doc = "",
+        doc = "[`WalletWrite::import_account_pq_policy`]: WalletWrite"
+    )]
     fn get_next_available_address(
         &mut self,
         account: <Self as WalletRead>::AccountId,
@@ -4761,6 +4775,9 @@ pub trait WalletWrite:
     /// account on key index 0, as the initial restrictions of [ZIP 333] require, and is
     /// responsible for the key indices that it asks for.
     ///
+    /// With the `transparent-inputs` feature, returns an error for a policy account, as
+    /// [`WalletWrite::import_account_pq_policy`] defines it.
+    ///
     /// # WARNINGS
     /// If an address generated using this method has a transparent receiver and the
     /// chosen diversifier index would be outside the wallet's internally-configured gap limit,
@@ -4775,7 +4792,8 @@ pub trait WalletWrite:
     #[cfg_attr(
         not(feature = "transparent-inputs"),
         doc = "",
-        doc = "[`WalletWrite::store_pq_p2sh_receivers`]: WalletWrite"
+        doc = "[`WalletWrite::store_pq_p2sh_receivers`]: WalletWrite",
+        doc = "[`WalletWrite::import_account_pq_policy`]: WalletWrite"
     )]
     fn get_address_for_index(
         &mut self,

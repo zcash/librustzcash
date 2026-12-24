@@ -429,6 +429,18 @@ pub enum SqliteClientError {
     #[cfg(feature = "transparent-inputs")]
     PqReceiversOfPolicyAccount(AccountUuid),
 
+    /// This account, given to [`WalletWrite::get_next_available_address`] or
+    /// [`WalletWrite::get_address_for_index`], is a policy account. The wallet issues no
+    /// address of a policy account. [ZIP 48] forbids a wallet to show an address of a policy
+    /// before the wallet has verified the threshold and the number of cosigners, and the user
+    /// has confirmed a backup of the policy. The wallet database holds no record of these facts.
+    ///
+    /// [`WalletWrite::get_next_available_address`]: zcash_client_backend::data_api::WalletWrite::get_next_available_address
+    /// [`WalletWrite::get_address_for_index`]: zcash_client_backend::data_api::WalletWrite::get_address_for_index
+    /// [ZIP 48]: https://zips.z.cash/zip-0048
+    #[cfg(feature = "transparent-inputs")]
+    PqPolicyAddressIssuance(AccountUuid),
+
     /// A `zcash_client_backend` error value carried a variant that this crate has no
     /// translation for; the wrapped value carries the error itself.
     ///
@@ -924,6 +936,12 @@ impl fmt::Display for SqliteClientError {
                 f,
                 "Account {account_uuid:?} is a policy account: the wallet stores only the \
                  receivers of its policy for it"
+            ),
+            #[cfg(feature = "transparent-inputs")]
+            SqliteClientError::PqPolicyAddressIssuance(account_uuid) => write!(
+                f,
+                "Account {account_uuid:?} is a policy account: the wallet does not issue \
+                 addresses for it"
             ),
             SqliteClientError::BackendError(e) => write!(
                 f,

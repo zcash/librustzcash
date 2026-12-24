@@ -328,7 +328,8 @@ fn sqlite_client_error_to_wallet_migration_error(e: SqliteClientError) -> Wallet
         | SqliteClientError::PqPolicyChildZeroUndefined
         | SqliteClientError::PqPolicyNotAnExtension(_)
         | SqliteClientError::NotAPqPolicyAccount(_)
-        | SqliteClientError::PqReceiversOfPolicyAccount(_)) => {
+        | SqliteClientError::PqReceiversOfPolicyAccount(_)
+        | SqliteClientError::PqPolicyAddressIssuance(_)) => {
             WalletMigrationError::Other(Box::new(e))
         }
     }

@@ -40,7 +40,10 @@ use super::{decode_key_index, pq};
 use crate::{
     AccountRef, AccountUuid, GapLimits,
     error::SqliteClientError,
-    wallet::{Account, ViewingKey, add_account, get_account_for_uivk},
+    wallet::{
+        Account, DefaultAddressExposure, ViewingKey, add_account_with_exposure,
+        get_account_for_uivk,
+    },
 };
 
 /// Adds a policy account for `policy`, stores `policy`, and stores the receiver of each defined
@@ -56,7 +59,7 @@ use crate::{
 ///   atomic with others.
 /// - `params`: the network parameters of the wallet.
 /// - `account_name`, `birthday`, `key_source`: the name, the birthday and the key source of the
-///   account, as [`add_account`] takes them.
+///   account, as [`add_account_with_exposure`] takes them.
 /// - `policy`: the policy.
 /// - `gap_limits`: the gap limits of the wallet.
 ///
@@ -69,12 +72,14 @@ use crate::{
 ///   key index 0.
 /// - [`SqliteClientError::PqReceiverConflict`], if an account stores the receiver of a defined
 ///   child at another key index or for another account.
-/// - The errors of [`add_account`], and [`SqliteClientError::DbError`] if a statement fails.
+/// - The errors of [`add_account_with_exposure`], and [`SqliteClientError::DbError`] if a
+///   statement fails.
 ///
-/// Side effects: those of [`add_account`], one row in `pq_policy_accounts`, one row in
-/// `pq_policy_cosigners` for each position, one row in `pq_policy_keys` for each contribution,
-/// and the side effects of [`pq::store_receiver`] for each defined child. After an error, some
-/// rows may remain in `conn`; the caller must roll the transaction back.
+/// Side effects: those of [`add_account_with_exposure`], one row in `pq_policy_accounts`, one
+/// row in `pq_policy_cosigners` for each position, one row in `pq_policy_keys` for each
+/// contribution, and the side effects of [`pq::store_receiver`] for each defined child. The
+/// function records no address of the account as exposed. After an error, some rows may remain
+/// in `conn`; the caller must roll the transaction back.
 ///
 /// [`WalletWrite::import_account_pq_policy`]: zcash_client_backend::data_api::WalletWrite::import_account_pq_policy
 pub(crate) fn import_account<P: consensus::Parameters>(
@@ -115,15 +120,17 @@ pub(crate) fn import_account<P: consensus::Parameters>(
         purpose: AccountPurpose::ViewOnly,
         key_source: key_source.map(|s| s.to_owned()),
     };
-    // `add_account` stores the receivers of the UIVK from key index 0, so it stores the
-    // receiver of child 0.
-    let account = add_account(
+    // `add_account_with_exposure` stores the receivers of the UIVK from key index 0, so it
+    // stores the receiver of child 0. The import shows no address to the user, so it records
+    // no address as exposed.
+    let account = add_account_with_exposure(
         conn,
         params,
         account_name,
         &source,
         ViewingKey::Incoming(Box::new(uivk)),
         birthday,
+        DefaultAddressExposure::Unexposed,
         gap_limits,
     )?;
     let account_id = account.internal_id();
@@ -253,6 +260,35 @@ pub(crate) fn is_policy_account(
         |row| row.get(0),
     )?;
     Ok(is_policy_account)
+}
+
+/// Checks that the wallet can issue addresses of an account.
+///
+/// [ZIP 48] forbids a wallet to show an address of a policy before the wallet has verified the
+/// threshold and the number of cosigners, and the user has confirmed a backup of the policy.
+/// The wallet database holds no record of these facts, so the wallet issues no address of a
+/// policy account.
+///
+/// Preconditions: None.
+///
+/// Inputs: `account`: the account.
+///
+/// Outputs: `Ok(())` if the account is not a policy account, or one of these errors:
+/// - [`SqliteClientError::PqPolicyAddressIssuance`], if the account is a policy account.
+/// - The errors of [`is_policy_account`].
+///
+/// Side effects: None.
+///
+/// [ZIP 48]: https://zips.z.cash/zip-0048
+pub(crate) fn check_issuance(
+    conn: &rusqlite::Connection,
+    account: &Account,
+) -> Result<(), SqliteClientError> {
+    if is_policy_account(conn, account.internal_id())? {
+        Err(SqliteClientError::PqPolicyAddressIssuance(account.id()))
+    } else {
+        Ok(())
+    }
 }
 
 /// Returns the internal identifier of an account and the policy that the account stores, or
@@ -514,7 +550,7 @@ mod tests {
     use zcash_keys::{
         address::TransparentReceiver,
         keys::{
-            UnifiedIncomingViewingKey,
+            UnifiedAddressRequest, UnifiedIncomingViewingKey,
             transparent::pq::{
                 PqKeyIndex, receiver_output,
                 zip48::{
@@ -532,6 +568,7 @@ mod tests {
         consensus::{NetworkType, Parameters as _},
         value::Zatoshis,
     };
+    use zip32::DiversifierIndex;
 
     use super::consecutive_batches;
     use crate::{
@@ -740,6 +777,20 @@ mod tests {
             .unwrap()
     }
 
+    /// Returns the number of rows of `account` in the `addresses` table, in any key scope, that
+    /// have an exposure height.
+    fn exposed_row_count(st: &TestStateT, account: AccountUuid) -> i64 {
+        let conn = &st.wallet().db().conn;
+        let account_ref = get_account_ref(conn, account).unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM addresses
+             WHERE account_id = :account_id AND exposed_at_height IS NOT NULL",
+            named_params![":account_id": account_ref.0],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
     proptest! {
         // Each case builds a wallet database.
         #![proptest_config(ProptestConfig::with_cases(8))]
@@ -892,6 +943,57 @@ mod tests {
             prop_assert_eq!(balance.pq_balance().spendable_value(), Zatoshis::ZERO);
             prop_assert_eq!(balance.total(), exp_total);
             prop_assert_eq!(selected, vec![]);
+        }
+
+        #[test]
+        fn imported_or_extended_policy_account_has_no_exposed_address(
+            stages in arb_policy_stages(),
+            prior_block_hash in arb_block_hash(),
+        ) {
+            let mut st = setup();
+            let account = try_import_policy(&mut st, &stages.first, prior_block_hash).unwrap();
+
+            let addresses_after_import = st.wallet().list_addresses(account).unwrap();
+            let exposed_after_import = exposed_row_count(&st, account);
+            st.wallet_mut().extend_account_pq_policy(account, &stages.second).unwrap();
+            let exposed_after_extension = exposed_row_count(&st, account);
+
+            prop_assert!(addresses_after_import.is_empty());
+            prop_assert_eq!(exposed_after_import, 0);
+            prop_assert_eq!(exposed_after_extension, 0);
+        }
+
+        #[test]
+        fn policy_account_refuses_to_issue_an_address(
+            stages in arb_policy_stages(),
+            prior_block_hash in arb_block_hash(),
+            request in prop::sample::select(vec![
+                UnifiedAddressRequest::AllAvailableKeys,
+                UnifiedAddressRequest::ALLOW_ALL,
+                UnifiedAddressRequest::PQ_P2SH_ONLY,
+            ]),
+        ) {
+            let mut st = setup();
+            let account = try_import_policy(&mut st, &stages.second, prior_block_hash).unwrap();
+            let children = [PqKeyIndex::ZERO, stages.higher_child];
+
+            let next = st.wallet_mut().get_next_available_address(account, request);
+            let by_index = children.map(|child| {
+                let index = DiversifierIndex::from(child.to_u32());
+                st.wallet_mut().get_address_for_index(account, index, request)
+            });
+
+            assert_matches!(
+                next,
+                Err(SqliteClientError::PqPolicyAddressIssuance(id)) if id == account
+            );
+            for result in by_index {
+                assert_matches!(
+                    result,
+                    Err(SqliteClientError::PqPolicyAddressIssuance(id)) if id == account
+                );
+            }
+            prop_assert_eq!(exposed_row_count(&st, account), 0);
         }
 
         #[test]

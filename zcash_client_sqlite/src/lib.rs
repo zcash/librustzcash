@@ -2846,6 +2846,9 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         request: UnifiedAddressRequest,
     ) -> Result<Option<UnifiedAddress>, <Self as WalletRead>::Error> {
         if let Some(account) = self.get_account(account)? {
+            #[cfg(feature = "transparent-inputs")]
+            wallet::transparent::pq_policy::check_issuance(self.conn.0, &account)?;
+
             match account.uivk().address(diversifier_index, request) {
                 Ok(address) => {
                     let chain_tip_height = wallet::chain_tip_height(self.conn.borrow())?;
