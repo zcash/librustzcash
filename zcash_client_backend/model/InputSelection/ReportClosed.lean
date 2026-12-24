@@ -191,7 +191,8 @@ theorem runRequestReport_closedValuePool_facts (hagree : lists.AgreesWith v sc.p
     (h : sc.runRequestReport lists = .ok (.failure (some (.closedValuePool x)))) :
     ∃ entries pre e post r, sc.ClosedReportFacts lists v x entries pre e post r := by
   obtain ⟨run, entries, hrun, hno, hrec, hpass, hcalls, hchoice⟩ :=
-    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h') h
+    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
+      (fun _ h' => FailureReason.noConfusion h') h
   obtain ⟨hwithin, pre, e, post, hl, hpre, r, hr⟩ :=
     (sc.chooseReason_eq_closedValuePool_iff entries x).mp hchoice
   have hnone : ∀ e' ∈ entries, ¬ e'.CoversPayouts := fun e' he' hcov =>

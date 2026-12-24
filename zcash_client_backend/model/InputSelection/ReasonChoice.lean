@@ -26,7 +26,8 @@ reason holds and the condition of no earlier reason holds
 reads the values of the reason "insufficient funds"
 (`SearchContext.chooseReason_insufficientFunds_facts`), the condition for `none`
 (`SearchContext.chooseReason_eq_none_iff`), and the cases
-(`SearchContext.chooseReason_ne_changeWouldBeDust`, `SearchContext.chooseReason_cases`).
+(`SearchContext.chooseReason_ne_changeWouldBeDust`,
+`SearchContext.chooseReason_ne_surplusHasNoDestination`, `SearchContext.chooseReason_cases`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -272,6 +273,19 @@ theorem chooseReason_ne_changeWouldBeDust (sc : SearchContext) (entries : List A
   · obtain ⟨_, _, heq⟩ := exists_of_fundsReason?_eq_some h
     nomatch heq
 
+/-- The choice never returns the reason "the surplus has no destination". -/
+theorem chooseReason_ne_surplusHasNoDestination (sc : SearchContext)
+    (entries : List AllNotesEntry) (s : Zatoshis) :
+    sc.chooseReason entries ≠ some (.surplusHasNoDestination s) := by
+  intro h
+  rcases (chooseReason_eq_some_iff sc entries _).mp h with h | ⟨_, h | ⟨_, h⟩⟩
+  · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
+    nomatch heq
+  · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
+    nomatch heq
+  · obtain ⟨_, _, heq⟩ := exists_of_fundsReason?_eq_some h
+    nomatch heq
+
 /-- The cases of the choice. The choice returns the reason "limit exceeded", the reason "closed
 value pool", the reason "insufficient funds", or `none`. These four cases exclude one another, and
 the condition of each is in a theorem of this module. -/
@@ -285,6 +299,8 @@ theorem chooseReason_cases (sc : SearchContext) (entries : List AllNotesEntry) :
   | some reason =>
     cases reason with
     | changeWouldBeDust s t => exact absurd h (sc.chooseReason_ne_changeWouldBeDust entries s t)
+    | surplusHasNoDestination s =>
+      exact absurd h (sc.chooseReason_ne_surplusHasNoDestination entries s)
     | limitExceeded k => exact Or.inl ⟨k, rfl⟩
     | closedValuePool x => exact Or.inr (Or.inl ⟨x, rfl⟩)
     | insufficientFunds a r => exact Or.inr (Or.inr (Or.inl ⟨a, r, rfl⟩))

@@ -185,7 +185,8 @@ theorem runRequestReport_limitExceeded_facts (hagree : lists.AgreesWith v sc.par
     (h : sc.runRequestReport lists = .ok (.failure (some (.limitExceeded k)))) :
     ∃ entries pre e post, sc.LimitReportFacts lists k entries pre e post := by
   obtain ⟨run, entries, hrun, hno, hrec, _, hcalls, hchoice⟩ :=
-    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h') h
+    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
+      (fun _ h' => FailureReason.noConfusion h') h
   have hbreak : ∀ e ∈ entries, e.CoversPayouts →
       ¬ sc.limits.WithinLimits sc.layout (sc.entryLayout e) :=
     fun _ he hcov => entryLayout_not_withinLimits hagree hvalid hrun hno hrec hcalls he hcov
@@ -215,7 +216,8 @@ theorem runRequestReport_limitExceeded_ne_transparentInputBytes {k : Limit}
     (h : sc.runRequestReport lists = .ok (.failure (some (.limitExceeded k)))) :
     k ≠ .transparentInputBytes := by
   obtain ⟨_, entries, _, _, _, _, hcalls, hchoice⟩ :=
-    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h') h
+    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
+      (fun _ h' => FailureReason.noConfusion h') h
   obtain ⟨pre, e, post, hl, _, _, hk⟩ := (sc.chooseReason_eq_limitExceeded_iff entries k).mp hchoice
   have he : e ∈ entries := by
     rw [hl]

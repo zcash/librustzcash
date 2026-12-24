@@ -11,9 +11,12 @@ has no result (`SearchContext.failureReport`), and the function for a request wi
 
 When the search has a record of the kind `RecordKind.withChange`, the wallet reports the reason
 "change would be dust" with the surplus of the record and the change threshold of the change mode of
-the record (`SearchContext.dustReason`), and makes no all-notes call. Otherwise the wallet makes the
-all-notes calls (`SearchContext.allNotesCalls`): an error of a call ends the reporting with that
-error, and otherwise the wallet chooses the reason from the entries (`SearchContext.chooseReason`).
+the record (`SearchContext.dustReason`), and makes no all-notes call. Otherwise, when the search has
+a record of the kind `RecordKind.withoutChange`, the wallet reports the reason "the surplus has no
+destination" with the surplus of that record, and makes no all-notes call. Without a record, the
+wallet makes the all-notes calls (`SearchContext.allNotesCalls`): an error of a call ends the
+reporting with that error, and otherwise the wallet chooses the reason from the entries
+(`SearchContext.chooseReason`).
 
 For an error of the request, a result of the search and an error that ends the search, the value of
 the function for a request with its report is that error or result, unchanged. For a search without
@@ -24,11 +27,13 @@ only when the search has no result.
 The module holds these theorems:
 
 * the report with a record of the kind `RecordKind.withChange` is the reason "change would be dust",
-  whatever the all-notes calls would return (`SearchContext.failureReport_of_withChange_eq_some`);
-  the report without such a record is the error of the calls or the choice from their entries
-  (`SearchContext.failureReport_of_withChange_eq_none`,
-  `SearchContext.failureReport_eq_error_iff_of_withChange_eq_none`,
-  `SearchContext.failureReport_eq_ok_iff_of_withChange_eq_none`);
+  whatever the record of the other kind is, and whatever the all-notes calls would return
+  (`SearchContext.failureReport_of_withChange_eq_some`); the report with a record of the kind
+  `RecordKind.withoutChange` alone is the reason "the surplus has no destination"
+  (`SearchContext.failureReport_of_withoutChange_eq_some`); and the report without a record is the
+  error of the calls or the choice from their entries (`SearchContext.failureReport_empty`,
+  `SearchContext.failureReport_eq_error_iff`, `SearchContext.failureReport_empty_eq_ok_iff`), with
+  the cases in `SearchContext.failureReport_cases`;
 * the function for a request returns an error of the request, a result, an error that ends the
   search, and a failure, each exactly in its case (`SearchContext.runRequestReport_eq_error_iff`,
   `SearchContext.runRequestReport_eq_result_iff`,
@@ -44,62 +49,116 @@ namespace InputSelection
 
 namespace SearchContext
 
-/-- The reason "change would be dust" for a record of the search. The argument `sc` is the fixed
-context, and `rec` is the record with its attempt. The result holds the surplus of the record, and
-the change threshold of the change mode of the record as an amount, for the dust output policy of
-the rule context of the attempt of the record: `none` when that change threshold exceeds
-`MAX_MONEY`. -/
+/-- The reason "change would be dust" for a record of the kind `RecordKind.withChange` of the
+search. The argument `sc` is the fixed context, and `rec` is the record with its attempt. The result
+holds the surplus of the record, and the change threshold of the change mode of the record as an
+amount, for the dust output policy of the rule context of the attempt of the record: `none` when
+that change threshold exceeds `MAX_MONEY`. -/
 def dustReason (sc : SearchContext) (rec : AttemptRecord) : FailureReason :=
   .changeWouldBeDust rec.record.surplus
     (rec.record.changeMode.changeThreshold? (sc.attemptContext rec.attempt).settings.dustPolicy)
 
 /-- The report of a search without a result. The argument `sc` is the fixed context, `lists` is the
 note lists of the search, and `records` holds the records of the search. With the record `rec` of
-the kind `RecordKind.withChange`, the result is `.ok (some (sc.dustReason rec))`, and the wallet
-makes no all-notes call. Without a record of that kind, the result is the error of the all-notes
-calls when a call ends the search, and otherwise `.ok` of the choice of the reason from their
-entries, which is `none` when no reason applies. -/
+the kind `RecordKind.withChange`, the result is `.ok (some (sc.dustReason rec))`. Without a record
+of that kind, and with the record `rec` of the kind `RecordKind.withoutChange`, the result is the
+reason "the surplus has no destination" with the surplus of `rec`. In both cases the wallet makes no
+all-notes call. Without a record, the result is the error of the all-notes calls when a call ends
+the search, and otherwise `.ok` of the choice of the reason from their entries, which is `none` when
+no reason applies. -/
 def failureReport (sc : SearchContext) (lists : SearchLists) (records : Records AttemptRecord) :
     Except SearchError (Option FailureReason) :=
   match records.withChange with
   | some rec => .ok (some (sc.dustReason rec))
-  | none => (sc.allNotesCalls lists).map sc.chooseReason
+  | none =>
+    match records.withoutChange with
+    | some rec => .ok (some (.surplusHasNoDestination rec.record.surplus))
+    | none => (sc.allNotesCalls lists).map sc.chooseReason
 
 variable {sc : SearchContext} {lists : SearchLists}
 
 /-- The report with the record `rec` of the kind `withChange` is the reason "change would be dust"
-with the values of `rec`, whatever the all-notes calls would return. -/
+with the values of `rec`, whatever the record of the other kind is, and whatever the all-notes calls
+would return. -/
 theorem failureReport_of_withChange_eq_some {records : Records AttemptRecord} {rec : AttemptRecord}
     (h : records.withChange = some rec) :
     sc.failureReport lists records = .ok (some (sc.dustReason rec)) := by
   rw [failureReport, h]
 
-/-- The report without a record of the kind `withChange` is the choice of the reason from the
-all-notes calls: `(sc.allNotesCalls lists).map sc.chooseReason`. -/
-theorem failureReport_of_withChange_eq_none {records : Records AttemptRecord}
-    (h : records.withChange = none) :
-    sc.failureReport lists records = (sc.allNotesCalls lists).map sc.chooseReason := by
+/-- The report without a record of the kind `withChange`, and with the record `rec` of the kind
+`withoutChange`, is the reason "the surplus has no destination" with the surplus of `rec`, whatever
+the all-notes calls would return. -/
+theorem failureReport_of_withoutChange_eq_some {records : Records AttemptRecord}
+    {rec : AttemptRecord} (h : records.withChange = none) (h' : records.withoutChange = some rec) :
+    sc.failureReport lists records =
+      .ok (some (.surplusHasNoDestination rec.record.surplus)) := by
   rw [failureReport, h]
+  dsimp only
+  rw [h']
 
-/-- The report without a record of the kind `withChange` is the error `e` exactly when the all-notes
-calls end with `e`. -/
-theorem failureReport_eq_error_iff_of_withChange_eq_none {records : Records AttemptRecord}
-    (hrec : records.withChange = none) (e : SearchError) :
-    sc.failureReport lists records = .error e ↔ sc.allNotesCalls lists = .error e := by
-  rw [failureReport_of_withChange_eq_none hrec]
-  cases sc.allNotesCalls lists with
-  | error e' =>
-    show (Except.error e' : Except SearchError (Option FailureReason)) = .error e ↔ _
-    rw [Except.error.injEq, Except.error.injEq]
-  | ok entries => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+/-- The report without a record is the choice of the reason from the all-notes calls:
+`(sc.allNotesCalls lists).map sc.chooseReason`. -/
+theorem failureReport_empty (sc : SearchContext) (lists : SearchLists) :
+    sc.failureReport lists .empty = (sc.allNotesCalls lists).map sc.chooseReason :=
+  rfl
 
-/-- The report without a record of the kind `withChange` is `.ok r` exactly when the all-notes calls
-return the entries `entries` and the choice of the reason from them is `r`. -/
-theorem failureReport_eq_ok_iff_of_withChange_eq_none {records : Records AttemptRecord}
-    (hrec : records.withChange = none) (r : Option FailureReason) :
-    sc.failureReport lists records = .ok r ↔
+/-- The three cases of the report. One of these facts holds for the records `records`:
+
+* some record `rec` is the record of the kind `withChange`, and the report is the reason "change
+  would be dust" with the values of `rec`;
+* there is no record of the kind `withChange`, some record `rec` is the record of the kind
+  `withoutChange`, and the report is the reason "the surplus has no destination" with the surplus of
+  `rec`;
+* there is no record. -/
+theorem failureReport_cases (sc : SearchContext) (lists : SearchLists)
+    (records : Records AttemptRecord) :
+    (∃ rec, records.withChange = some rec ∧
+        sc.failureReport lists records = .ok (some (sc.dustReason rec))) ∨
+      (records.withChange = none ∧ ∃ rec, records.withoutChange = some rec ∧
+        sc.failureReport lists records =
+          .ok (some (.surplusHasNoDestination rec.record.surplus))) ∨
+      records = .empty := by
+  cases h : records.withChange with
+  | some rec => exact Or.inl ⟨rec, rfl, failureReport_of_withChange_eq_some h⟩
+  | none =>
+    cases h' : records.withoutChange with
+    | some rec =>
+      exact Or.inr (Or.inl ⟨rfl, rec, rfl, failureReport_of_withoutChange_eq_some h h'⟩)
+    | none => exact Or.inr (Or.inr (Records.eq_empty_of_none h h'))
+
+/-- The report is the error `e` exactly when there is no record and the all-notes calls end with
+`e`. -/
+theorem failureReport_eq_error_iff (sc : SearchContext) (lists : SearchLists)
+    (records : Records AttemptRecord) (e : SearchError) :
+    sc.failureReport lists records = .error e ↔
+      records = .empty ∧ sc.allNotesCalls lists = .error e := by
+  constructor
+  · intro h
+    rcases failureReport_cases sc lists records with ⟨_, _, hr⟩ | ⟨_, _, _, hr⟩ | hrec
+    · rw [hr] at h
+      nomatch h
+    · rw [hr] at h
+      nomatch h
+    · rw [hrec, failureReport_empty] at h
+      refine ⟨hrec, ?_⟩
+      cases hc : sc.allNotesCalls lists with
+      | error e' =>
+        rw [hc] at h
+        exact congrArg _ (Except.error.inj h)
+      | ok entries =>
+        rw [hc] at h
+        nomatch h
+  · intro ⟨hrec, hc⟩
+    rw [hrec, failureReport_empty, hc]
+    rfl
+
+/-- The report without a record is `.ok r` exactly when the all-notes calls return the entries
+`entries` and the choice of the reason from them is `r`. -/
+theorem failureReport_empty_eq_ok_iff (sc : SearchContext) (lists : SearchLists)
+    (r : Option FailureReason) :
+    sc.failureReport lists .empty = .ok r ↔
       ∃ entries, sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason entries = r := by
-  rw [failureReport_of_withChange_eq_none hrec]
+  rw [failureReport_empty]
   cases sc.allNotesCalls lists with
   | error e => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
   | ok entries =>
@@ -316,28 +375,17 @@ theorem runRequestReport_eq_result_iff (sc : SearchContext) (lists : SearchLists
 
 /-- An error that ends the search. The function for a request with its report returns
 `.ok (.error e)` exactly when `sc.runRequest lists` returns a value of the search that ends with
-`e`, or a value without a result and without a record of the kind `RecordKind.withChange` whose
-all-notes calls end with `e`. -/
+`e`, or a value of the search with no result and no record, and the all-notes calls end with `e`. -/
 theorem runRequestReport_eq_searchError_iff (sc : SearchContext) (lists : SearchLists)
     (e : SearchError) :
     sc.runRequestReport lists = .ok (.error e) ↔
       ∃ run, sc.runRequest lists = .ok run ∧
         (run.outcome = .error e ∨
-          (run.outcome = .noResult ∧ run.records.withChange = none ∧
+          (run.outcome = .noResult ∧ run.records = .empty ∧
             sc.allNotesCalls lists = .error e)) := by
   rw [runRequestReport_eq_ok_iff]
   refine exists_congr fun run => and_congr_right fun _ => ?_
-  rw [reportOutcome_eq_error_iff sc lists]
-  refine or_congr_right ⟨fun ⟨ho, hr⟩ => ?_, fun ⟨ho, hrec, hcalls⟩ => ?_⟩
-  · cases hrec : run.records.withChange with
-    | some rec =>
-      rw [failureReport_of_withChange_eq_some hrec] at hr
-      nomatch hr
-    | none =>
-      rw [failureReport_eq_error_iff_of_withChange_eq_none hrec] at hr
-      exact ⟨ho, rfl, hr⟩
-  · rw [failureReport_eq_error_iff_of_withChange_eq_none hrec]
-    exact ⟨ho, hcalls⟩
+  rw [reportOutcome_eq_error_iff sc lists, failureReport_eq_error_iff]
 
 /-- A failure. The function for a request with its report returns `.ok (.failure r)` exactly when
 `sc.runRequest lists` returns a value of the search without a result whose report with its records

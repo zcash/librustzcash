@@ -242,7 +242,8 @@ theorem runRequestReport_insufficientFunds_facts (hagree : lists.AgreesWith v sc
       .ok (.failure (some (.insufficientFunds available required)))) :
     ∃ entries, sc.FundsReportFacts lists v available required entries := by
   obtain ⟨_, entries, _, _, _, hpass, hcalls, hchoice⟩ :=
-    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h') h
+    exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
+      (fun _ h' => FailureReason.noConfusion h') h
   obtain ⟨hpairs, _⟩ := (sc.allNotesCalls_eq_ok_iff lists entries).mp hcalls
   have htooLow : entries ≠ [] → ∀ e ∈ entries, ∃ r, e.result = .error (.valueTooLow r) := by
     intro hne e he

@@ -198,12 +198,6 @@ def recordKind (m : ChangeMode) : RecordKind :=
   | shielded _ _ => .withChange
   | transparent _ => .withChange
 
-/-- Every change mode has the kind `RecordKind.withChange`. -/
-theorem recordKind_eq (m : ChangeMode) : m.recordKind = .withChange :=
-  match m with
-  | shielded _ _ => rfl
-  | transparent _ => rfl
-
 end ChangeMode
 
 /-- The change mode of a successor. The argument `s` is the successor. The result has the one change

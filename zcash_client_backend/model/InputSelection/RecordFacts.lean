@@ -1,0 +1,132 @@
+import InputSelection.ReportEntries
+
+/-!
+# The facts of a record of a search
+
+The wallet has at most one record of each kind (`RecordKind`) after the search over the attempts of
+a request. This module holds the facts of such a record (`SearchContext.RecordFacts`,
+`SearchContext.record_facts_of_runRequest`). The record holds an attempt of the list, the candidate
+of a selection of the eligible notes of that attempt with a note in each source value pool, which
+the wallet evaluated in that attempt, and a listed change mode that is not a split. In that change
+mode the candidate passes the limit test, rules V3, V0 and V2 hold, and the wallet does not admit
+the surplus under rule V1.
+
+The module also holds the facts of a report from a record of the kind `RecordKind.withoutChange` and
+no record of the kind `RecordKind.withChange`
+(`SearchContext.runRequestReport_surplusHasNoDestination_facts`).
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+namespace SearchContext
+
+variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
+
+/-- The facts of a record of a search. The arguments are the fixed context `sc`, the note lists
+`lists`, the view `v`, the kind `k` of the record, and the record `rec`. Write `a` for the attempt
+of `rec`, `m` for the change mode of `rec`, and `c` for the candidate of `rec`. The facts in a rule
+context hold in the rule context of `a`. -/
+structure RecordFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView)
+    (k : RecordKind) (rec : AttemptRecord) : Prop where
+  /-- The attempt `a` is an attempt of the list. -/
+  attemptMem : rec.attempt ∈ sc.attempts lists
+  /-- The change strategy lists `m` for `a`. -/
+  listed : rec.record.changeMode ∈ sc.changeModes rec.attempt.kind rec.attempt.sources
+  /-- The change mode `m` has the kind `k`. -/
+  kindEq : rec.record.changeMode.recordKind = k
+  /-- The change mode `m` is not a split. -/
+  notSplit : ¬ rec.record.changeMode.IsSplit
+  /-- Some selection `s` of the eligible notes of `a` in the view holds a note in each source value
+  pool of `a`. The wallet evaluated the notes of `s` in the search within `a`, the evaluation of the
+  candidate of `s` that starts with no record ends with the record `rec.record` of the kind `k`, and
+  `c` is the candidate of `s`. -/
+  selection : ∃ s : Selection (v.attemptEligible sc.params.floor rec.attempt.sources
+      rec.attempt.locks),
+    (∀ y, rec.attempt.sources y = true → s.notes y ≠ []) ∧
+    s.notes ∈ sc.runEvaluated rec.attempt (sc.attemptCandidates lists rec.attempt) ∧
+    (sc.evaluate rec.attempt s.candidate .empty).records.get k = some rec.record ∧
+    rec.record.candidate = s.candidate
+  /-- The candidate `c` passes the limit test in `m`. -/
+  limitTest : sc.PassesLimitTest rec.attempt rec.record.candidate rec.record.changeMode
+  /-- Rule V3 holds for `c` in `m`. -/
+  ruleV3 : RuleV3 (sc.attemptContext rec.attempt) rec.record.candidate rec.record.changeMode
+  /-- The input totals of `c` sum to at most `MAX_MONEY`. -/
+  inRange : sumClasses rec.record.candidate.totals ≤ MAX_MONEY
+  /-- Rule V0 holds for `c` in `m`. -/
+  ruleV0 : RuleV0 (sc.attemptContext rec.attempt) rec.record.candidate rec.record.changeMode
+  /-- Rule V2 at the surplus holds for `c` in `m`. -/
+  ruleV2 : (sc.attemptContext rec.attempt).RuleV2Holds rec.record.candidate rec.record.changeMode
+  /-- The surplus of `rec` is the surplus of `c` in `m`. -/
+  surplusEq : rec.record.surplus.val =
+    (sc.attemptContext rec.attempt).surplus rec.record.candidate rec.record.changeMode
+  /-- Rule V1 does not hold for `c` in `m`. -/
+  notRuleV1 : ¬ (sc.attemptContext rec.attempt).RuleV1Holds rec.record.candidate
+    rec.record.changeMode
+
+/-- The facts of a record. Let the fixed context have the guarantees, let the lists agree with the
+view, and let the function for a request return the value `run` of a search with the record `rec` of
+the kind `k`. Then the facts of `SearchContext.RecordFacts` hold for `k` and `rec`. -/
+theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
+    {run : SearchRun} (hrun : sc.runRequest lists = .ok run) {k : RecordKind} {rec : AttemptRecord}
+    (hrec : run.records.get k = some rec) : sc.RecordFacts lists v k rec := by
+  obtain ⟨_, _, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+  rw [← hsearch] at hrec
+  obtain ⟨_, ha, _, notes, hmem, hev, hcand, hk, hm, hlim, hv3, hmax, hv0, hv2, hv1, hs⟩ :=
+    search_record_facts hrec
+  obtain ⟨s, hsnotes, hsrc⟩ :=
+    selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
+  subst hsnotes
+  have hnote : ∀ y, rec.attempt.sources y = true → s.notes y ≠ [] := by
+    intro y hy hnil
+    have hpos : 0 < (Candidate.ofNotes s.notes).counts (.notes y) := by
+      rw [← Candidate.sources_eq_true_iff, hsrc]
+      exact hy
+    rw [Candidate.ofNotes_counts, hnil] at hpos
+    exact Nat.lt_irrefl 0 hpos
+  rw [← hcand] at hlim hv3 hmax hv0 hv2 hv1 hs
+  exact
+    { attemptMem := ha
+      listed := hm
+      kindEq := hk
+      notSplit := (hg.baseLists rec.attempt.kind rec.attempt.sources).noSplit _ hm
+      selection := ⟨s, hnote, hmem, hev, hcand⟩
+      limitTest := hlim
+      ruleV3 := hv3
+      inRange := hmax
+      ruleV0 := hv0
+      ruleV2 := hv2
+      surplusEq := hs
+      notRuleV1 := hv1 }
+
+/-- The reason "the surplus has no destination".
+
+Hypotheses: the fixed context has the guarantees; the lists agree with the view; and the function
+for a request with its report returns a failure with that reason and the surplus `surplus`.
+
+Conclusion: the function for a request returns a value `run` of a search without a result and
+without a record of the kind `RecordKind.withChange`. The search has the record `rec` of the kind
+`RecordKind.withoutChange`, `surplus` is the surplus of `rec`, and the facts of
+`SearchContext.RecordFacts` hold for `rec`. -/
+theorem runRequestReport_surplusHasNoDestination_facts (hg : sc.Guarantees)
+    (hagree : lists.AgreesWith v sc.params) {surplus : Zatoshis}
+    (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
+    ∃ run rec, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
+      run.records.withChange = none ∧ run.records.withoutChange = some rec ∧
+      surplus = rec.record.surplus ∧ sc.RecordFacts lists v .withoutChange rec := by
+  obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
+  rcases failureReport_cases sc lists run.records with ⟨_, _, hr⟩ | ⟨hnone, rec, hrec, hr⟩ | hrec
+  · rw [hr] at hrep
+    nomatch hrep
+  · rw [hr] at hrep
+    have hs := FailureReason.surplusHasNoDestination.inj (Option.some.inj (Except.ok.inj hrep))
+    exact ⟨run, rec, hrun, hno, hnone, hrec, hs.symm,
+      record_facts_of_runRequest (k := .withoutChange) hg hagree hrun hrec⟩
+  · rw [hrec, failureReport_empty_eq_ok_iff] at hrep
+    obtain ⟨entries, _, hchoice⟩ := hrep
+    exact absurd hchoice (sc.chooseReason_ne_surplusHasNoDestination entries surplus)
+
+end SearchContext
+
+end InputSelection

@@ -202,27 +202,26 @@ theorem valueTooLow_facts_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .ok
 /-! ## The entries of a reason that the wallet reads from the calls -/
 
 /-- The entries of a reported reason. Let the function for a request with its report return a
-failure with a reason `reason` other than "change would be dust". Then the function for a request
-returns a value `run` of the search with no result and no record, the lists pass the test of the
-range, the all-notes calls return entries `entries`, and the choice of the reason from `entries` is
-`reason`. -/
+failure with a reason `reason` other than "change would be dust" and "the surplus has no
+destination". Then the function for a request returns a value `run` of the search with no result and
+no record, the lists pass the test of the range, the all-notes calls return entries `entries`, and
+the choice of the reason from `entries` is `reason`. -/
 theorem exists_entries_of_runRequestReport_eq_failure {reason : FailureReason}
-    (hne : ∀ s t, reason ≠ .changeWouldBeDust s t)
+    (hne : ∀ s t, reason ≠ .changeWouldBeDust s t) (hne' : ∀ s, reason ≠ .surplusHasNoDestination s)
     (h : sc.runRequestReport lists = .ok (.failure (some reason))) :
     ∃ run entries, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
       run.records = .empty ∧ lists.passesRange sc.params = true ∧
       sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason entries = some reason := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
-  cases hrec : run.records.withChange with
-  | some rec =>
-    rw [failureReport_of_withChange_eq_some hrec] at hrep
+  rcases failureReport_cases sc lists run.records with ⟨_, _, hr⟩ | ⟨_, _, _, hr⟩ | hrec
+  · rw [hr] at hrep
     exact absurd (Option.some.inj (Except.ok.inj hrep)).symm (hne _ _)
-  | none =>
-    rw [failureReport_eq_ok_iff_of_withChange_eq_none hrec] at hrep
+  · rw [hr] at hrep
+    exact absurd (Option.some.inj (Except.ok.inj hrep)).symm (hne' _)
+  · rw [hrec, failureReport_empty_eq_ok_iff] at hrep
     obtain ⟨entries, hcalls, hchoice⟩ := hrep
-    obtain ⟨_, hpass, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
-    subst hsearch
-    exact ⟨_, entries, hrun, hno, search_records_eq_empty hrec, hpass, hcalls, hchoice⟩
+    obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+    exact ⟨run, entries, hrun, hno, hrec, hpass, hcalls, hchoice⟩
 
 end SearchContext
 

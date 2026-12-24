@@ -102,6 +102,25 @@ attempt with both lock classes uses `List.merge`, so `#guard` runs the function 
 #guard dustSearch.runRequestReport boundarySaplingLists ==
   .ok (.failure (some (.changeWouldBeDust (zat 1) (some (zat 2)))))
 
+/-- The order of the two records in the report, for records written out. With a record of the kind
+`RecordKind.withoutChange` alone, with the surplus 7, the report is the reason "the surplus has no
+destination" with the surplus 7. With a record of the kind `RecordKind.withChange` too, with the
+surplus 1, the report is "change would be dust". The wallet makes no all-notes call, although the
+call for change in Orchard would end with the error of the fee rule. -/
+example :
+    let record (s : Zatoshis) : AttemptRecord :=
+      { attempt := generalSapling
+        record :=
+          { candidate := Candidate.ofNotes (notesOf [note 100 0] [] [])
+            changeMode := ironwoodOne, surplus := s } }
+    dustSearch.failureReport boundarySaplingLists
+        { withChange := none, withoutChange := some (record (zat 7)) } =
+        .ok (some (.surplusHasNoDestination (zat 7))) ∧
+      dustSearch.failureReport boundarySaplingLists
+          { withChange := some (record (zat 1)), withoutChange := some (record (zat 7)) } =
+        .ok (some (.changeWouldBeDust (zat 1) (some (zat 2)))) := by
+  decide
+
 /-- One unlocked Sapling note of `4 * (MAX_MONEY / 5) - 1`. -/
 def shortLists : SearchLists :=
   unlockedLists (notesOf [note (4 * (MAX_MONEY / 5) - 1) 0] [] [])

@@ -21,9 +21,7 @@ This module holds the theorems about the records of the search over the attempts
 * A record of the search over the attempts of a request names an attempt of the list that the wallet
   searched. The candidate of the record is a candidate that the wallet evaluated in that attempt,
   and the facts of `SearchContext.evaluate_record_facts` hold for the record in the rule context of
-  that attempt (`SearchContext.search_record_facts`). No record has the kind
-  `RecordKind.withoutChange` (`SearchContext.search_withoutChange_eq_none`,
-  `SearchContext.search_records_eq_empty`).
+  that attempt (`SearchContext.search_record_facts`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -193,28 +191,6 @@ theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .n
   rw [searched_eq] at hsearched
   rw [search_eq, searchFrom_record, hsearched]
   exact List.findSome?_isSome_iff.mpr ⟨a, ha, hatt⟩
-
-/-- The search over the attempts of a request sets no record of the kind `withoutChange`: every
-change mode has the kind `withChange` (`ChangeMode.recordKind`). -/
-theorem search_withoutChange_eq_none (sc : SearchContext) (lists : SearchLists) :
-    (sc.search lists).records.withoutChange = none := by
-  cases h : (sc.search lists).records.withoutChange with
-  | none => rfl
-  | some rec =>
-    have hget : (sc.search lists).records.get .withoutChange = some rec := h
-    obtain ⟨_, _, _, _, _, _, _, hk, _⟩ := search_record_facts hget
-    rw [ChangeMode.recordKind_eq] at hk
-    nomatch hk
-
-/-- A search over the attempts of a request without a record of the kind `withChange` has no
-record. -/
-theorem search_records_eq_empty (h : (sc.search lists).records.withChange = none) :
-    (sc.search lists).records = .empty :=
-  Records.ext_get fun k => by
-    rw [Records.get_empty]
-    cases k with
-    | withChange => exact h
-    | withoutChange => exact search_withoutChange_eq_none sc lists
 
 end SearchContext
 

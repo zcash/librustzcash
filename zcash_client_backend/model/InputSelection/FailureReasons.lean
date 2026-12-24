@@ -34,10 +34,14 @@ namespace InputSelection
 
 /-- The reason of a failure: why the search over the attempts of a request has no result. -/
 inductive FailureReason where
-  /-- Change would be dust: the wallet recorded a candidate whose surplus `surplus` rule V1 does not
-  admit. The amount `changeThreshold` is the change threshold of the change mode of the record, when
-  that change threshold is at most `MAX_MONEY`, and `none` otherwise. -/
+  /-- Change would be dust: the wallet recorded a candidate with the surplus `surplus` in a change
+  mode with a change output, and the wallet does not admit that surplus. The amount
+  `changeThreshold` is the change threshold of the change mode of the record, when that change
+  threshold is at most `MAX_MONEY`, and `none` otherwise. -/
   | changeWouldBeDust (surplus : Zatoshis) (changeThreshold : Option Zatoshis)
+  /-- The surplus has no destination: the wallet recorded a candidate with the surplus `surplus` in
+  a change mode without a change output, and the wallet does not admit that surplus. -/
+  | surplusHasNoDestination (surplus : Zatoshis)
   /-- Limit exceeded. The wallet takes the first entry that covers the payouts and whose layout
   breaks a limit. `limit` is the first limit that the layout of that entry breaks. -/
   | limitExceeded (limit : Limit)

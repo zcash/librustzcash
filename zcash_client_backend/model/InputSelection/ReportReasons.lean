@@ -62,17 +62,14 @@ theorem runRequestReport_ne_failure_none (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) : sc.runRequestReport lists ≠ .ok (.failure none) := by
   intro h
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists none).mp h
-  cases hrec : run.records.withChange with
-  | some rec =>
-    rw [failureReport_of_withChange_eq_some hrec] at hrep
+  rcases failureReport_cases sc lists run.records with ⟨_, _, hr⟩ | ⟨_, _, _, hr⟩ | hrec
+  · rw [hr] at hrep
     nomatch hrep
-  | none =>
-    rw [failureReport_eq_ok_iff_of_withChange_eq_none hrec] at hrep
+  · rw [hr] at hrep
+    nomatch hrep
+  · rw [hrec, failureReport_empty_eq_ok_iff] at hrep
     obtain ⟨entries, hcalls, hchoice⟩ := hrep
-    obtain ⟨_, _, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
-    subst hsearch
-    exact chooseReason_ne_none hagree hvalid hrun hno (search_records_eq_empty hrec) hcalls
-      hchoice
+    exact chooseReason_ne_none hagree hvalid hrun hno hrec hcalls hchoice
 
 /-- An error of the function for a request with its report.
 
@@ -96,15 +93,14 @@ theorem runRequestReport_error_facts (hagree : lists.AgreesWith v sc.params) {e 
   rcases hcases with herr | ⟨hno, hrec, hcalls⟩
   · obtain ⟨hfee, _⟩ := runRequest_error hagree hrun herr
     exact ⟨hfee, run, hrun, Or.inl herr⟩
-  · obtain ⟨_, hpass, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
-    subst hsearch
+  · obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
     obtain ⟨pre, p, post, hl, hpre, hp⟩ := (sc.allNotesCalls_eq_error_iff lists e).mp hcalls
     have hmem : p ∈ sc.allNotesPairs lists := by
       rw [hl]
       exact List.mem_append_cons_self
     obtain ⟨ha, _, _⟩ := (sc.mem_allNotesPairs_iff lists p).mp hmem
     exact ⟨eq_feeUnavailable_of_allNotesCall_eq_ends hagree hpass ha hp, _, hrun,
-      Or.inr ⟨hno, search_records_eq_empty hrec, pre, p, post, hl, hpre, hp⟩⟩
+      Or.inr ⟨hno, hrec, pre, p, post, hl, hpre, hp⟩⟩
 
 end SearchContext
 

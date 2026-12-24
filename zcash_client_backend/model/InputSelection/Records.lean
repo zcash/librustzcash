@@ -60,6 +60,14 @@ def empty : Records α :=
 theorem get_empty (k : RecordKind) : (empty : Records α).get k = none := by
   cases k <;> rfl
 
+/-- A pair without a record of either kind is `Records.empty`. -/
+theorem eq_empty_of_none {r : Records α} (h : r.withChange = none) (h' : r.withoutChange = none) :
+    r = empty :=
+  ext_get fun k => by
+    cases k with
+    | withChange => exact h
+    | withoutChange => exact h'
+
 /-- The pair with at most one record. The argument `k` is the kind, and `d?` is the record of that
 kind, if any. The pair has no record of the other kind. -/
 def single (k : RecordKind) (d? : Option α) : Records α :=
