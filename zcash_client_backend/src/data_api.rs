@@ -4703,8 +4703,10 @@ pub trait WalletWrite:
     /// takes the block range of each shard from the subtree roots that the caller stored
     /// earlier, for example with [`WalletCommitmentTrees::put_sapling_subtree_roots`]: a shard
     /// starts in the block that completes the previous shard and ends in the block that
-    /// completes it. The first shard that is not yet complete ends at the chain tip. The
-    /// blocks below the wallet birthday are left out.
+    /// completes it. The first shard that is not yet complete ends at the chain tip. No block
+    /// above the chain tip that the wallet knows is raised, also when the subtree roots are
+    /// newer than that chain tip: the next chain tip update queues those blocks. The blocks
+    /// below the wallet birthday are left out.
     ///
     /// [`WalletRead::suggest_scan_ranges`] offers the raised blocks ahead of
     /// [`ScanPriority::FoundNote`], [`ScanPriority::OpenAdjacent`] and
