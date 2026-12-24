@@ -1,5 +1,6 @@
 import InputSelection.Basic
 import InputSelection.InputClass
+import InputSelection.TransparentChange
 import InputSelection.CeilDiv
 import InputSelection.TransparentLayout
 import InputSelection.Amounts
@@ -43,6 +44,7 @@ import InputSelection.Cap
 import InputSelection.FeeRule
 import InputSelection.ModeFee
 import InputSelection.ClassFloor
+import InputSelection.DefaultThresholds
 import InputSelection.ModeFeeContext
 import InputSelection.ModeFeeBalance
 import InputSelection.LowerBound

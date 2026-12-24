@@ -1,14 +1,15 @@
 import InputSelection.ClassFloor
+import InputSelection.TransparentChange
 import InputSelection.Examples.Fixtures
 
 /-!
 # Values for the examples of the transparent part
 
-Transparent input classes, the input sizes of transaction versions 6 and 7, layout contexts with
-these sizes, transparent parts written out, the standard ZIP 317 rules with the marginal fee 1,000
-before NU8 and from NU8, a ZIP 317 rule with 17 output bytes for one logical action, and spend
-counts with transparent inputs. The root module `InputSelection` and the model modules import no
-example module. `lake build` checks every example module.
+Transparent input classes, transparent change outputs, the input sizes of transaction versions 6 and
+7, layout contexts with these sizes, transparent parts written out, the standard ZIP 317 rules with
+the marginal fee 1,000 before NU8 and from NU8, a ZIP 317 rule with 17 output bytes for one logical
+action, and spend counts with transparent inputs. The root module `InputSelection` and the model
+modules import no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.TransparentFixtures
@@ -33,6 +34,17 @@ def p2pkhCoinbase : TransparentClass := { kind := .legacy, slot := slot0, coinba
 
 /-- The post-quantum class of the size slot 0 whose outputs are not coinbase outputs. -/
 def pqSingle : TransparentClass := { kind := .postQuantum, slot := slot0, coinbase := false }
+
+/-! ## Transparent change outputs -/
+
+/-- A P2PKH change output: 34 bytes, spent by an input of the legacy size slot 0. -/
+def p2pkhChange : TransparentChange := { size := p2pkhOutputSize, kind := .legacy, slot := slot0 }
+
+/-- A P2SH change output: 32 bytes, spent by an input of the legacy size slot 1. -/
+def p2shChange : TransparentChange := { size := 32, kind := .legacy, slot := slot1 }
+
+/-- A post-quantum change output: 42 bytes, spent by an input of the post-quantum size slot 0. -/
+def pqChange : TransparentChange := { size := 42, kind := .postQuantum, slot := slot0 }
 
 /-! ## Input sizes and layout contexts -/
 

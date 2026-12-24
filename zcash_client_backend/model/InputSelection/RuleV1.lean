@@ -1,4 +1,5 @@
 import InputSelection.ChangeOutputs
+import InputSelection.InputClass
 import InputSelection.Payouts
 
 /-!
@@ -11,9 +12,9 @@ transaction pays.
 
 The settings of rule V1 (`ChangeSettings`) are these:
 
-* the dust output policy: the dust action and the policy dust threshold
-  `dustPolicy.dustThreshold`. The policy dust threshold is a setting of the wallet, and
-  it can be zero;
+* the dust output policy: the dust action and the policy dust thresholds: `dustPolicy.dustThreshold`
+  for a shielded change output, and `dustPolicy.transparentDustThreshold` for a transparent change
+  output. The policy dust thresholds are settings of the wallet, and can be zero;
 * the cap `maxSurplusToFee`. The wallet adds a surplus to the fee only if the surplus is
   at most `maxSurplusToFee`. The surplus that the wallet adds to the fee is also less
   than the policy dust threshold. The wallet sets `maxSurplusToFee` to ten times the
@@ -77,16 +78,22 @@ inductive DustAction where
   | addDustToFee
   deriving DecidableEq, Repr
 
-/-- The dust output policy of the wallet: a dust action and a policy dust threshold. The
-structure corresponds to `DustOutputPolicy` of the crate `zcash_client_backend`. Its
-field `dustThreshold` is the threshold that the wallet uses, also where the wallet
-supplies a default threshold. -/
+/-- The dust output policy of the wallet: a dust action, the policy dust threshold of a shielded
+change output, and that of a transparent change output for each input class of an input that spends
+the output. The structure corresponds to `DustOutputPolicy` of the crate `zcash_client_backend`. The
+thresholds are those that the wallet uses, also where the wallet supplies a default threshold
+(`DustOutputPolicy.withDefaults`). -/
 structure DustOutputPolicy where
   /-- The dust action. -/
   action : DustAction
-  /-- The policy dust threshold in zatoshis. The threshold can be zero. -/
+  /-- The policy dust threshold in zatoshis of a shielded change output. The threshold can be zero.
+  -/
   dustThreshold : Nat
-  deriving DecidableEq, Repr
+  /-- For each transparent input class, the policy dust threshold in zatoshis of a transparent
+  change output, when an input that spends the output is in the class. The threshold can be zero.
+  With one threshold of the caller for every change output, it is `dustThreshold`, the default value
+  of this field. -/
+  transparentDustThreshold : TransparentClass → Nat := fun _ => dustThreshold
 
 /-- The settings of the wallet for rule V1. -/
 structure ChangeSettings where
@@ -97,7 +104,6 @@ structure ChangeSettings where
   maxSurplusToFee : Nat
   /-- The way in which the wallet divides an amount among the outputs of a split. -/
   splitDivision : SplitDivision
-  deriving DecidableEq, Repr
 
 /-- The settings with another dust action. The argument `settings` is the settings of rule V1, and
 `action` is the dust action. The result has the dust action `action`, and every other value of
@@ -184,10 +190,10 @@ outputs and on the dust action, so `decide` can evaluate it. -/
 instance instDecidableRuleV1Admits :
     (policy : DustOutputPolicy) → (outputs : ChangeOutputs) → (surplus : Nat) →
       Decidable (RuleV1Admits policy outputs surplus)
-  | { action := .reject, dustThreshold := T }, .one, surplus =>
+  | ⟨.reject, T, _⟩, .one, surplus =>
     inferInstanceAs (Decidable (surplus = 0 ∨ T ≤ surplus))
-  | { action := .allowDustChange, dustThreshold := _ }, .one, _ => instDecidableTrue
-  | { action := .addDustToFee, dustThreshold := _ }, .one, _ => instDecidableTrue
+  | ⟨.allowDustChange, _, _⟩, .one, _ => instDecidableTrue
+  | ⟨.addDustToFee, _, _⟩, .one, _ => instDecidableTrue
   | _, .split s, surplus => inferInstanceAs (Decidable (s.leastValues.sum ≤ surplus))
 
 /-- Rule V1 returns a result exactly when the wallet admits the surplus:
