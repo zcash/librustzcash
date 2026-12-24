@@ -115,11 +115,9 @@ theorem ProposalSound.dustThreshold_le_of_listable {modes : List ChangeMode}
     ∀ val ∈ b.changeValues.map Zatoshis.val, sc.settings.dustPolicy.dustThreshold ≤ val := by
   have hv1 := hs.ruleV1
   have hmem := hs.listed
-  cases m with
-  | shielded x outputs =>
-    cases outputs with
-    | one => exact absurd rfl hsplit
-    | split s => exact ruleV1_dustThreshold_le_of_listable (hlist x (.split s) hmem) haction hv1
+  obtain ⟨x, s, hm⟩ := hsplit.exists_eq
+  subst hm
+  exact ruleV1_dustThreshold_le_of_listable (hlist x (.split s) hmem) haction hv1
 
 /-! ## The fee -/
 

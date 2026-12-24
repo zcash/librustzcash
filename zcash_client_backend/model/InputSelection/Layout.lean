@@ -421,9 +421,10 @@ with `counts'` are at least those with `counts`, in each value pool. -/
 theorem layout_numbersLe_of_counts_le {counts counts' : SpendCounts}
     (hcounts : ∀ k, counts k ≤ counts' k) (lctx : LayoutContext) (ctx : RuleContext)
     (m : ChangeMode) :
-    TransactionLayout.NumbersLe (lctx.layout ctx m counts) (lctx.layout ctx m counts') := by
-  cases m with
-  | shielded y outputs => exact layout_numbersLe hcounts (Nat.le_refl _) lctx ctx y
+    TransactionLayout.NumbersLe (lctx.layout ctx m counts) (lctx.layout ctx m counts') :=
+  TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+    (fun x => hcounts (.notes x)) (fun _ => Nat.le_refl _)
+    (TransparentLayout.numbersLe_of_inputs_le (fun t => hcounts (.transparent t)) rfl rfl)
 
 /-- For fixed spend counts and a fixed value pool of the change, the numbers of the layout
 do not fall when the number of change outputs grows. If `a.count ≤ b.count`, then the
@@ -441,13 +442,10 @@ are at least those in `m.withoutSplit`, in each value pool. -/
 theorem layout_withoutSplit_numbersLe (lctx : LayoutContext) (ctx : RuleContext) (m : ChangeMode)
     (counts : SpendCounts) :
     TransactionLayout.NumbersLe (lctx.layout ctx m.withoutSplit counts)
-      (lctx.layout ctx m counts) := by
-  cases m with
-  | shielded x outputs =>
-    have hle : ChangeOutputs.one.count ≤ outputs.count := by
-      rw [ChangeOutputs.count_one]
-      exact ChangeOutputs.count_pos outputs
-    exact layout_numbersLe_of_count_le hle lctx ctx x counts
+      (lctx.layout ctx m counts) :=
+  TransactionLayout.numbersLe_ofCounts lctx.style ctx.closures lctx.padding
+    (fun _ => Nat.le_refl _) (m.outputCountIn_withoutSplit_le ctx.payouts)
+    (TransparentLayout.numbersLe_of_inputs_le (fun _ => Nat.le_refl _) rfl rfl)
 
 end LayoutContext
 

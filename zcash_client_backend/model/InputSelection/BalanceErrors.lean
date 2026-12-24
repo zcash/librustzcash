@@ -388,11 +388,9 @@ theorem balanceInMode_changeBelowThreshold_consequences {ctx : RuleContext}
   intro hone
   have hfee' := (RuleContext.feeAgrees_withDustAction_iff ctx .allowDustChange m
     inputs.counts fee?).mpr hfee
-  cases m with
-  | shielded x outputs =>
-    have houtputs : outputs = .one := hone
-    subst houtputs
-    exact (balanceInMode_isOk_iff hfee').mpr
-      ⟨hsome, admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2⟩
+  obtain ⟨x, hm⟩ := hone.exists_eq
+  subst hm
+  exact (balanceInMode_isOk_iff hfee').mpr
+    ⟨hsome, admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2⟩
 
 end InputSelection

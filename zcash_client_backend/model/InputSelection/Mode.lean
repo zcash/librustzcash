@@ -64,6 +64,22 @@ def IsOneShieldedOutput (m : ChangeMode) : Prop :=
 instance instDecidableIsOneShieldedOutput : (m : ChangeMode) → Decidable m.IsOneShieldedOutput
   | shielded _ outputs => inferInstanceAs (Decidable (outputs = .one))
 
+/-- A change mode with one shielded change output is `shielded x .one` for some value pool `x`. -/
+theorem IsOneShieldedOutput.exists_eq {m : ChangeMode} (h : m.IsOneShieldedOutput) :
+    ∃ x, m = shielded x .one := by
+  cases m with
+  | shielded x outputs =>
+    have ho : outputs = .one := h
+    exact ⟨x, by rw [ho]⟩
+
+/-- A split is `shielded x (.split s)` for some value pool `x` and some `s`. -/
+theorem IsSplit.exists_eq {m : ChangeMode} (h : m.IsSplit) : ∃ x s, m = shielded x (.split s) := by
+  cases m with
+  | shielded x outputs =>
+    cases outputs with
+    | one => exact absurd rfl h
+    | split s => exact ⟨x, s, rfl⟩
+
 /-- The change mode without a split. The argument `m` is the change mode. For change outputs in the
 value pool `x`, the result is one change output in `x`. -/
 def withoutSplit (m : ChangeMode) : ChangeMode :=
@@ -89,6 +105,16 @@ theorem changePool_withoutSplit (m : ChangeMode) :
     changePool m.withoutSplit.destination = changePool m.destination :=
   match m with
   | shielded _ _ => rfl
+
+/-- In each value pool, a transaction with the change mode `m.withoutSplit` has at most the outputs
+of a transaction with the change mode `m`, for the payouts `po`. -/
+theorem outputCountIn_withoutSplit_le (m : ChangeMode) (po : Payouts) (x : Pool) :
+    po.outputCountIn m.withoutSplit.destination x ≤ po.outputCountIn m.destination x := by
+  cases m with
+  | shielded y outputs =>
+    refine ChangeOutputs.outputCountIn_toShieldedChange_le po ?_ y x
+    rw [ChangeOutputs.count_one]
+    exact ChangeOutputs.count_pos outputs
 
 end ChangeMode
 

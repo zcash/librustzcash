@@ -168,13 +168,10 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
       Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
         rec.record.candidate rec.record.changeMode := by
     intro hone
-    cases hmode : rec.record.changeMode with
-    | shielded x outputs =>
-      rw [hmode] at hone hv3 hv0 hv2
-      have houtputs : outputs = .one := hone
-      subst houtputs
-      exact ⟨admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2,
-        sufficient_withDustAction_allowDustChange hv3 hmax hv0 hv2⟩
+    obtain ⟨x, hmode⟩ := hone.exists_eq
+    rw [hmode] at hv3 hv0 hv2 ⊢
+    exact ⟨admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2,
+      sufficient_withDustAction_allowDustChange hv3 hmax hv0 hv2⟩
   exact
     { attemptMem := ha
       listed := hm

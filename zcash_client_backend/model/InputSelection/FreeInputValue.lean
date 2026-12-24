@@ -118,11 +118,9 @@ theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P)
     ∃ c, b.changeValues.map Zatoshis.val = [c] ∧
       P.balance.changeValues.map Zatoshis.val = [c + P.freeValue notes + P.feeSaved b] := by
   have hcount : changeCount m.destination = 1 := by
-    cases m with
-    | shielded x outputs =>
-      have ho : outputs = .one := hone
-      rw [ChangeMode.destination_shielded, ChangeOutputs.changeCount_toShieldedChange, ho]
-      rfl
+    obtain ⟨x, hm⟩ := hone.exists_eq
+    rw [hm]
+    rfl
   have hlen₀ := ChangeMode.applyRuleV1_length_changeValues hs.further.unswept.ruleV1
   have hv1 := hs.further.ruleV1
   rw [hs.kept.changeMode_eq] at hv1
