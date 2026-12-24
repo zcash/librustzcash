@@ -308,6 +308,10 @@ proptest! {
     /// transaction extracts, which verifies its proofs and signatures, spends the note, and moves
     /// the crossing value to Ironwood. The prover then locks that note and no other.
     #[test]
+    #[cfg_attr(
+        feature = "ignore-expensive-tests",
+        ignore = "covered by the expensive-test CI matrix"
+    )]
     fn a_sapling_transfer_is_proved_from_the_wallet(
         prior_hash in arb_block_hash(),
         notes in prop::collection::vec(arb_note(), 1..=MAX_NOTES),
