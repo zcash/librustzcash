@@ -36,10 +36,11 @@ use crate::fees::orchard as orchard_fees;
 
 #[cfg(feature = "transparent-inputs")]
 use {
+    crate::data_api::WalletRead,
     ::transparent::{builder::PqInputInfo, bundle::pq::bonsai},
     std::time::SystemTime,
     zcash_keys::keys::transparent::{NonHardenedChildIndex, pq::pq_receiver},
-    zcash_primitives::transaction::TxVersion,
+    zcash_primitives::transaction::{TxVersion, coinbase::is_coinbase},
     zcash_script::script,
 };
 
@@ -553,10 +554,23 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
         self
     }
 
-    /// Returns whether the funding transaction is known to be non-coinbase.
+    /// Returns whether the funding transaction is known to be non-coinbase: this output is
+    /// marked so, or `wallet_db` holds the funding transaction and it is not a coinbase
+    /// transaction.
     #[cfg(feature = "transparent-inputs")]
-    pub(crate) fn is_known_non_coinbase(&self) -> bool {
-        self.known_non_coinbase
+    pub(crate) fn funding_known_non_coinbase<DbT>(
+        &self,
+        wallet_db: &DbT,
+    ) -> Result<bool, <DbT as WalletRead>::Error>
+    where
+        DbT: WalletRead,
+    {
+        if self.known_non_coinbase {
+            return Ok(true);
+        }
+        let txid = TxId::from_bytes(*self.outpoint.hash());
+        let funding = wallet_db.get_transaction(txid)?;
+        Ok(funding.is_some_and(|tx| !is_coinbase(&tx)))
     }
 
     /// Returns the [`OutPoint`] corresponding to the output.
