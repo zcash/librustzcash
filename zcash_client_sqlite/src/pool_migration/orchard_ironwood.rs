@@ -13,7 +13,8 @@ use zcash_pool_migration::pools::{binding::BindingTime, crossing::OrchardToIronw
 use zcash_protocol::zip318::Zip318Classification;
 
 use super::{
-    facade::{self, StoredCrossing, sealed::StoredCrossingOps},
+    StoredCrossing,
+    sealed::StoredCrossingOps,
     store::{self, SourceRootAt, Tables},
 };
 
@@ -68,7 +69,7 @@ const _: () = assert!(matches!(
 ));
 
 /// The root of the Orchard note commitment tree at the checkpoint `height`, read through the
-/// transaction `view`; see [`facade::root_at`].
+/// transaction `view`; see [`super::root_at`].
 #[cfg(feature = "orchard")]
 fn orchard_root_at(
     view: &rusqlite::Transaction<'_>,
@@ -77,7 +78,7 @@ fn orchard_root_at(
     const TREE: &str = "orchard commitment tree";
 
     let tree = orchard_tree(view);
-    facade::root_at(tree, height, TREE, MerkleHashOrchard::to_bytes)
+    super::root_at(tree, height, TREE, MerkleHashOrchard::to_bytes)
 }
 
 impl StoredCrossingOps for OrchardToIronwood {
@@ -131,7 +132,7 @@ pub(crate) fn tx_due_index_sql() -> String {
 }
 
 /// The Orchard -> Ironwood pool-migration store.
-pub type PoolMigrations<C, P, CL> = facade::PoolMigrations<C, P, CL, OrchardToIronwood>;
+pub type PoolMigrations<C, P, CL> = super::PoolMigrations<C, P, CL, OrchardToIronwood>;
 
 #[cfg(feature = "orchard")]
 impl<C, P, CL> PoolMigrations<C, P, CL>
@@ -1946,7 +1947,9 @@ mod truncation_follows_the_wallet {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, PoolMigrations, TABLES, Tables, facade, init_migration_tables, store};
+    use super::{
+        Error, PoolMigrations, StoredCrossingOps, TABLES, Tables, init_migration_tables, store,
+    };
     use zcash_protocol::TxId;
     use zcash_protocol::zip315::TargetHeight;
 
@@ -2854,12 +2857,11 @@ mod tests {
             }
         }
 
-        let active: BTreeSet<u32> =
-            facade::active_anchor_bucket_intervals::<OrchardToIronwood>(&conn)
-                .expect("reads the active grids")
-                .into_iter()
-                .map(|interval| interval.block_count().get())
-                .collect();
+        let active: BTreeSet<u32> = OrchardToIronwood::active_anchor_bucket_intervals(&conn)
+            .expect("reads the active grids")
+            .into_iter()
+            .map(|interval| interval.block_count().get())
+            .collect();
 
         assert_eq!(
             active, expected,

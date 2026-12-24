@@ -17,7 +17,8 @@ use zcash_pool_migration::pools::{binding::BindingTime, crossing::SaplingToIronw
 use zcash_protocol::{consensus::BlockHeight, zip318::Zip318Classification};
 
 use super::{
-    facade::{self, StoredCrossing, sealed::StoredCrossingOps},
+    StoredCrossing,
+    sealed::StoredCrossingOps,
     store::{self, SourceRootAt, Tables},
 };
 use crate::sapling_tree;
@@ -74,7 +75,7 @@ const _: () = assert!(matches!(
 ));
 
 /// The root of the Sapling note commitment tree at the checkpoint `height`, read through the
-/// transaction `view`; see [`facade::root_at`].
+/// transaction `view`; see [`super::root_at`].
 fn sapling_root_at(
     view: &rusqlite::Transaction<'_>,
     height: BlockHeight,
@@ -82,7 +83,7 @@ fn sapling_root_at(
     const TREE: &str = "sapling commitment tree";
 
     let tree = sapling_tree(view);
-    facade::root_at(tree, height, TREE, Node::to_bytes)
+    super::root_at(tree, height, TREE, Node::to_bytes)
 }
 
 impl StoredCrossingOps for SaplingToIronwood {
@@ -107,7 +108,7 @@ pub(crate) fn init_migration_tables(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// The Sapling -> Ironwood pool-migration store.
-pub type PoolMigrations<C, P, CL> = facade::PoolMigrations<C, P, CL, SaplingToIronwood>;
+pub type PoolMigrations<C, P, CL> = super::PoolMigrations<C, P, CL, SaplingToIronwood>;
 
 #[cfg(feature = "orchard")]
 impl<C, P, CL> PoolMigrations<C, P, CL>
