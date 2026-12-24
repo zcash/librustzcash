@@ -22,6 +22,23 @@ pub mod http;
 // our minimal client API.
 pub use arti_client::DormantMode;
 
+/// Returns the `rustls` provider that uses `ring`.
+///
+/// `rustls` deprecates this provider because it has no post-quantum key exchange. The
+/// alternative that `rustls` supplies, `aws-lc-rs`, needs a C toolchain for each target.
+#[allow(deprecated)]
+fn ring_provider() -> CryptoProvider {
+    ring::default_provider()
+}
+
+/// Returns the `rustls` provider of the process, or the `ring` provider if the process has
+/// none.
+fn crypto_provider() -> Arc<CryptoProvider> {
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(ring_provider()))
+}
+
 /// Deadlines applied to network operations performed by a [`Client`].
 ///
 /// Without these, a server that accepts a connection and then goes silent would leave the
@@ -149,7 +166,7 @@ impl Client {
         if CryptoProvider::get_default().is_none() {
             // An error means that another thread installed a provider first. That
             // provider stays in place.
-            let _provider_already_installed = ring::default_provider().install_default();
+            let _provider_already_installed = ring_provider().install_default();
         }
 
         let runtime = PreferredRuntime::current()?;
