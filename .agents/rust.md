@@ -483,6 +483,30 @@ Type safety is paramount. This is a security-critical codebase.
   points to that section, and must not hold a copy of it. See
   [Where Functionality Belongs](../AGENTS.md#where-functionality-belongs) for the contents of the
   section, and for when to update the section.
+- **Module docs are for the caller.** Every module in `src/` that you add, or whose purpose
+  you change, starts with `//!` docs written for a reader who wants to use the module from
+  another one. They say:
+  * what the module offers: its main types, traits or functions, by name;
+  * what a caller uses them for, and when;
+  * what a caller must know before using them, such as which types implement a trait, or that
+    a trait is sealed.
+
+  Do not describe private items or how the module works. A few sentences are enough: do not
+  list every item, because `rustdoc` already does. Here "caller" includes other modules of
+  the same crate, so the rule also covers modules that are not public. It does not cover
+  test modules or files in `tests/`.
+
+  ```rust
+  // Bad: names the topic, but not what a caller can use.
+  //! The source pools whose notes the wallet adapter can read.
+
+  // Good: says what to use, what for, and with which types.
+  //! Reading the notes of one source pool from a wallet.
+  //!
+  //! Use [`WalletSource`] to select the notes of a pool among those that a wallet returns, as
+  //! the type that the migration engine spends, and to check that a note belongs to an
+  //! account. [`Orchard`] and [`Sapling`] implement it. The trait is sealed.
+  ```
 - Reference ZIP/BIP specs with markdown links: `/// [ZIP 316]: https://zips.z.cash/zip-0316`
 - Use backtick links for cross-references to other items.
 - `cargo doc` fails on a link to a feature-gated item, in the documentation of an item
