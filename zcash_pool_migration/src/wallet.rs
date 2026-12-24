@@ -37,6 +37,7 @@ use core::num::NonZeroU32;
 use ::orchard::Anchor;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
+use incrementalmerkletree::Position;
 use rand_core::{CryptoRng, Rng};
 use sapling::{
     prover::{OutputProver, SpendProver},
@@ -79,10 +80,7 @@ pub mod prover;
 pub mod source;
 
 use prover::{OrchardProver, SaplingProver, SourceProver, sealed::ResolvedSpend};
-use source::{
-    WalletSource,
-    sealed::{HeldNote, WalletSourceOps},
-};
+use source::{WalletSource, sealed::WalletSourceOps};
 
 /// A target height above every expiry height. At this target, a wallet counts a note as spent only
 /// if the transaction that spends it is mined, or never expires.
@@ -858,13 +856,13 @@ where
                 LockFilter::Unfiltered,
             )
             .map_err(WalletProveError::Notes)?;
-        let mut by_nullifier: BTreeMap<SourceNullifier<S>, HeldNote<_>> = BTreeMap::new();
+        let mut by_nullifier: BTreeMap<SourceNullifier<S>, (Position, OutputRef)> = BTreeMap::new();
         // A note of the account that `self.key` gives no nullifier for.
         let mut unrecognized: Option<OutputRef> = None;
         for held in S::Source::received_notes(INTERNAL, &received) {
             match S::Source::nullifier(INTERNAL, &self.key, &held.note) {
                 Some(nullifier) => {
-                    by_nullifier.insert(nullifier, held);
+                    by_nullifier.insert(nullifier, (held.position, held.output));
                 }
                 None => unrecognized = Some(held.output),
             }
@@ -874,10 +872,10 @@ where
             .into_iter()
             .map(
                 |spend| match (by_nullifier.get(&spend.nullifier), unrecognized) {
-                    (Some(held), _) => Ok(ResolvedSpend {
+                    (Some(&(position, output)), _) => Ok(ResolvedSpend {
                         index: spend.index,
-                        position: held.position,
-                        output: held.output,
+                        position,
+                        output,
                     }),
                     (None, Some(output)) => Err(WalletProveError::ViewingKeyMismatch(output)),
                     (None, None) => Err(WalletProveError::UnknownSpentNote(spend.nullifier)),
