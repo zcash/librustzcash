@@ -8,9 +8,10 @@ import InputSelection.ChangeThreshold
 This module defines rule V3, rule V0 and the surplus of a candidate in a change mode, and the
 surplus for a given fee.
 
-* Rule V3: the change strategy of the wallet lists, for the source value pools of the
-  candidate, a change mode with the change target of the change mode. Rule V3 depends on
-  the change target alone, not on the number of change outputs or their least values.
+* Rule V3: the change strategy of the wallet lists, for the source value pools of the candidate, the
+  change mode without a split (`ChangeMode.withoutSplit`). For a change mode that is not a split,
+  rule V3 is membership in the list (`ruleV3_iff_mem`). For a split, rule V3 does not depend on the
+  number of change outputs or their least values.
 * Rule V0: the payouts plus the mode fee are worth at most the sum of the input totals.
 
 The surplus `ctx.surplus c m` is a natural number. When rule V0 holds, the surplus
@@ -18,51 +19,60 @@ satisfies the balance equation `sumClasses c.totals = po.total + fee + r` of the
 `InputSelection.Payouts`, with `po` the payouts and `fee` the mode fee. The checked
 surplus `ctx.surplus? c m` is `none` exactly when rule V0 fails.
 
-Rule V3 depends on the change target alone (`ruleV3_iff_of_target_eq`). The module holds the
-theorems about rule V0 and the surplus: rule V0 as an inequality
-(`ruleV0_iff`), the balance equation under rule V0 (`ruleV0_balance`, `ruleV0_of_balance`), the
-range of the mode fee plus the surplus (`ruleV0_modeFee_add_surplus_le_maxMoney`), and the surplus
-and rule V0 for larger input totals with the same spend counts
-(`RuleContext.surplus_le_of_totals_le`, `ruleV0_of_totals_le`).
+For a list without a split, rule V3 holds exactly when a listed change mode has the value pool of
+the change mode (`ruleV3_iff_exists_withoutSplit_eq`). The module holds the theorems about rule V0
+and the surplus: rule V0 as an inequality (`ruleV0_iff`), the balance equation under rule V0
+(`ruleV0_balance`, `ruleV0_of_balance`), the range of the mode fee plus the surplus
+(`ruleV0_modeFee_add_surplus_le_maxMoney`), and the surplus and rule V0 for larger input totals with
+the same spend counts (`RuleContext.surplus_le_of_totals_le`, `ruleV0_of_totals_le`).
 -/
 
 namespace InputSelection
 
 /-! ## Rule V3 -/
 
-/-- Rule V3. The argument `ctx` is the context, `c` is the candidate, and `m` is the change
-mode. The proposition is that some element `m'` of `ctx.changeModes c.sources` has the
-change target of `m`: `m'.target = m.target`. The change strategy of the wallet lists `m'`
-for the source value pools of `c`. The numbers of change outputs and the least values of
-`m` and `m'` do not enter rule V3. -/
+/-- Rule V3. The argument `ctx` is the context, `c` is the candidate, and `m` is the change mode.
+The proposition is `m.withoutSplit ∈ ctx.changeModes c.sources`: the change strategy of the wallet
+lists, for the source value pools of `c`, the change mode without a split
+(`ChangeMode.withoutSplit`). For a change mode that is not a split, the change strategy lists `m`
+itself. For a split, it lists one change output in the value pool of the split. The number of change
+outputs of a split and their least values do not enter rule V3. -/
 def RuleV3 (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
-  ∃ m' ∈ ctx.changeModes c.sources, m'.target = m.target
+  m.withoutSplit ∈ ctx.changeModes c.sources
 
 /-- Rule V3 is decidable. -/
 instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Decidable (RuleV3 ctx c m) :=
-  inferInstanceAs (Decidable (∃ m' ∈ ctx.changeModes c.sources, m'.target = m.target))
+  inferInstanceAs (Decidable (m.withoutSplit ∈ ctx.changeModes c.sources))
 
-/-- If the change strategy of the wallet lists the change mode `m` for the source value
-pools of `c`, then rule V3 holds for `m`. -/
-theorem ruleV3_of_mem {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
-    (hmem : m ∈ ctx.changeModes c.sources) : RuleV3 ctx c m :=
-  ⟨m, hmem, rfl⟩
-
-/-- Rule V3 depends on the change target alone. If `m'.target = m.target`, then rule V3 holds for
-`m'` exactly when it holds for `m`. -/
-theorem ruleV3_iff_of_target_eq {m m' : ChangeMode} (htarget : m'.target = m.target)
-    (ctx : RuleContext) (c : Candidate) : RuleV3 ctx c m' ↔ RuleV3 ctx c m := by
+/-- Rule V3 for a change mode that is not a split is membership. If `¬ m.IsSplit`, then rule V3
+holds for `m` exactly when the change strategy of the wallet lists `m` for the source value pools of
+`c`. -/
+theorem ruleV3_iff_mem {m : ChangeMode} (hns : ¬ m.IsSplit) (ctx : RuleContext) (c : Candidate) :
+    RuleV3 ctx c m ↔ m ∈ ctx.changeModes c.sources := by
   unfold RuleV3
-  rw [htarget]
+  rw [ChangeMode.withoutSplit_eq_self hns]
+
+/-- Rule V3 for a list without a split. Let no change mode that the change strategy lists for the
+source value pools of `c` be a split. Then rule V3 holds for `m` exactly when some listed change
+mode `m'` has the value pool of `m`: `m'.withoutSplit = m.withoutSplit`. -/
+theorem ruleV3_iff_exists_withoutSplit_eq {ctx : RuleContext} {c : Candidate}
+    (hns : ∀ m' ∈ ctx.changeModes c.sources, ¬ m'.IsSplit) (m : ChangeMode) :
+    RuleV3 ctx c m ↔ ∃ m' ∈ ctx.changeModes c.sources, m'.withoutSplit = m.withoutSplit := by
+  constructor
+  · intro h
+    exact ⟨m.withoutSplit, h, ChangeMode.withoutSplit_eq_self m.not_isSplit_withoutSplit⟩
+  · intro ⟨m', hmem, heq⟩
+    unfold RuleV3
+    rw [← heq, ChangeMode.withoutSplit_eq_self (hns m' hmem)]
+    exact hmem
 
 /-- Let rule V3 hold, and let the change of `m` go to the value pool `x`. Then the change
 strategy of the wallet lists, for the source value pools of `c`, a change mode whose
 change goes to `x`. -/
 theorem ruleV3_listed {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {x : Pool}
     (hv3 : RuleV3 ctx c m) (hdest : changePool m.destination = some x) :
-    ∃ m' ∈ ctx.changeModes c.sources, changePool m'.destination = some x := by
-  obtain ⟨m', hmem, htarget⟩ := hv3
-  exact ⟨m', hmem, (ChangeMode.changePool_destination_eq_of_target_eq htarget).trans hdest⟩
+    ∃ m' ∈ ctx.changeModes c.sources, changePool m'.destination = some x :=
+  ⟨m.withoutSplit, hv3, m.changePool_withoutSplit.trans hdest⟩
 
 /-! ## Rule V0 and the surplus -/
 

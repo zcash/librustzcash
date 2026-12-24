@@ -140,20 +140,28 @@ example :
       Sufficient (nu8Context.withDustAction .addDustToFee) c ironwoodOne := by
   decide
 
-/-! ## Rule V3 depends on the change target alone -/
+/-! ## Rule V3 for a split -/
 
-/-- Rule V3 depends on the change target alone. The change strategy of `nu8Context` lists
-one change output in Ironwood, and does not list two change outputs in Ironwood. Two
-change outputs in Ironwood have the change target of a listed change mode, so rule V3
-holds for them. With a note of 70,000 in Ironwood, the surplus is 20,000, which is at
-least the sum 10,000 of the least values, and the candidate is admissible in the
-split. -/
+/-- Rule V3 for a split. The change strategy of `nu8Context` lists one change output in Ironwood,
+and does not list two change outputs in Ironwood. Without its split, that change mode is one change
+output in Ironwood, which the change strategy lists. So rule V3 holds for the split. With a note of
+70,000 in Ironwood, the surplus is 20,000, which is at least the sum 10,000 of the least values, and
+the candidate is admissible in the split. -/
 example :
     let c := oneNote .ironwood 70_000
     ironwoodSplit ∉ nu8Context.changeModes c.sources ∧
       RuleV3 nu8Context c ironwoodSplit ∧
       Admissible nu8Context c ironwoodSplit := by
   decide
+
+/-- Rule V3 for a list without a split, by `ruleV3_iff_exists_withoutSplit_eq`: `nu8Context` lists
+no split for a note in Ironwood, so rule V3 holds for a change mode exactly when some listed change
+mode has its value pool. -/
+example (m : ChangeMode) :
+    RuleV3 nu8Context (oneNote .ironwood 70_000) m ↔
+      ∃ m' ∈ nu8Context.changeModes (oneNote .ironwood 70_000).sources,
+        m'.withoutSplit = m.withoutSplit :=
+  ruleV3_iff_exists_withoutSplit_eq (by decide) m
 
 /-! ## Results of rule V1 for admissible candidates -/
 

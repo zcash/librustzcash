@@ -146,20 +146,20 @@ theorem FailsTests.not_admissible (h : sc.FailsTests a c m) :
     exact Candidate.not_admissible_of_balanceCall_eq_fails (sc.ruleContext_hasModeFee a.kind)
       herr hadm
 
-/-- A listed change mode never fails rule V3. Let `m` be a change mode that the change strategy
-lists for the attempt `a`, and let the candidate `c` have the source value pools of `a`. Then the
-call of the balance function does not return the failed test `.changeModeNotPermitted`. -/
-theorem balanceCall_ne_changeModeNotPermitted (hm : m ∈ sc.changeModes a.kind a.sources)
-    (hc : c.sources = a.sources) : sc.balanceCall a c m ≠ .fails .changeModeNotPermitted := by
+/-- A listed change mode never fails rule V3. Let `m` be a change mode that is not a split and that
+the change strategy lists for the attempt `a`, and let the candidate `c` have the source value pools
+of `a`. Then the call of the balance function does not return the failed test
+`.changeModeNotPermitted`. -/
+theorem balanceCall_ne_changeModeNotPermitted (hns : ¬ m.IsSplit)
+    (hm : m ∈ sc.changeModes a.kind a.sources) (hc : c.sources = a.sources) :
+    sc.balanceCall a c m ≠ .fails .changeModeNotPermitted := by
   intro h
   obtain ⟨hev, _⟩ := (Candidate.balanceCall_eq_fails_iff ..).mp h
   obtain ⟨inputs, hin, hb⟩ := (Candidate.evaluate_eq_some_iff ..).mp hev
   rw [balanceInModeUnder_eq, balanceInMode_eq_changeModeNotPermitted_iff,
     Candidate.toCandidate_of_inputs?_eq_some hin] at hb
   apply hb
-  apply ruleV3_of_mem
-  rw [ruleContext_changeModes, hc]
-  exact hm
+  exact (ruleV3_attemptContext_iff_mem hc hns).mpr hm
 
 /-! ## The evaluation -/
 

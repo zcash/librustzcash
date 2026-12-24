@@ -334,10 +334,11 @@ def noSplitWithIronwood : AttemptKind → PoolSet → List ChangeMode := fun _ U
   else [ironwoodOne]
 
 /-- Rule V3 and the test of the list for a split. With `noSplitWithIronwood`, the unswept proposal
-has the split, and the list for the source value pools Sapling and Ironwood has one change output
-in Sapling and no split. Rule V3 of the model holds for the split and the candidate with the free
-input, because it compares the change target alone. The test of the list fails, because the list
-does not have the split itself, and the wallet adds no free input. -/
+has the split, and the list for the source value pools Sapling and Ironwood has one change output in
+Sapling and no split. Rule V3 of the model holds for the split and the candidate with the free
+input, because the list for those source value pools has one change output in Sapling. The test of
+the list fails, because the list does not have the split itself, and the wallet adds no free input.
+-/
 example :
     (∀ U, ListWithSplits (splitSearch.changeModes .paymentPool U)
         (noSplitWithIronwood .paymentPool U)) ∧

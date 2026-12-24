@@ -125,14 +125,14 @@ example :
         [generalAttempt s unlockedAlone] := by
   decide
 
-/-! ## Rule V3 without the guarantee of one change output -/
+/-! ## Rule V3 for a list that has only a split -/
 
 /-- A change strategy that lists only two change outputs in Ironwood (`ironwoodSplit`) breaks the
-guarantee that every listed change mode has one change output. For the attempt with the kind
-`general` and Ironwood alone, and a candidate with one Ironwood note worth 5,000, above the floor
-1,000, rule V3 holds for one change output in Ironwood, which the change strategy does not list.
-The spend counts and the input totals of the candidate agree. So without the guarantee, rule V3
-for a change mode with one change output is not membership in the list. -/
+guarantee that no listed change mode is a split. For the attempt with the kind `general` and
+Ironwood alone, and a candidate with one Ironwood note worth 5,000, above the floor 1,000, rule V3
+fails for one change output in Ironwood, because the change strategy does not list it. Rule V3 fails
+for the listed split too: rule V3 for a split holds only when the change strategy lists one change
+output in its value pool. The spend counts and the input totals of the candidate agree. -/
 example :
     let sc : SearchContext := { nu8Search with changeModes := fun _ _ => [ironwoodSplit] }
     let a := generalAttempt i unlockedAlone
@@ -141,8 +141,9 @@ example :
         totals := fun k => if k = (.notes .ironwood) then 5_000 else 0 }
     c.CountsAgree ∧ sc.feeRule.floor < c.totals (.notes .ironwood) ∧ c.sources = a.sources ∧
       ironwoodSplit.IsSplit ∧ ¬ ironwoodOne.IsSplit ∧
-      RuleV3 (sc.attemptContext a) c ironwoodOne ∧
-      ironwoodOne ∉ sc.changeModes a.kind a.sources := by
+      ironwoodSplit ∈ sc.changeModes a.kind a.sources ∧
+      ¬ RuleV3 (sc.attemptContext a) c ironwoodOne ∧
+      ¬ RuleV3 (sc.attemptContext a) c ironwoodSplit := by
   decide
 
 /-! ## The list of a view -/

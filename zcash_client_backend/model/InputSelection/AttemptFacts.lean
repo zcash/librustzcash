@@ -26,9 +26,9 @@ This module defines the value pools of each group from the view of the wallet
   that do not follow from the fixed context (`SearchContext.valueLeastCount_cap_of_mem_attempts`). A
   candidate with the source value pools of the attempt has usable sources
   (`SearchContext.sourcesUsable_of_mem_attempts`). Rule V3 for it holds exactly when the change
-  strategy lists a change mode with the same change target
-  (`SearchContext.ruleV3_attemptContext_iff`). Under the guarantees, for a change mode that is not a
-  split, rule V3 holds exactly when the change strategy lists that change mode
+  strategy lists the change mode without a split (`ChangeMode.withoutSplit`,
+  `SearchContext.ruleV3_attemptContext_iff`). For a change mode that is not a split, rule V3 holds
+  exactly when the change strategy lists that change mode
   (`SearchContext.ruleV3_attemptContext_iff_mem`).
 * A value pool with the cap 0 is a source value pool of no attempt of the list, and is not the
   value pool of an attempt of the kind `paymentPool`
@@ -304,28 +304,21 @@ theorem sourcesUsable_of_mem_attempts (ha : a ∈ sc.attempts lists) {c : Candid
 
 /-- Rule V3 in the rule context of an attempt, for a candidate with the source value pools of the
 attempt, holds exactly when the change strategy lists, for the kind and the source value pools of
-the attempt, a change mode with the change target of `m`. -/
+the attempt, the change mode without a split (`ChangeMode.withoutSplit`). -/
 theorem ruleV3_attemptContext_iff (sc : SearchContext) {a : Attempt} {c : Candidate}
     (hc : c.sources = a.sources) (m : ChangeMode) :
-    RuleV3 (sc.attemptContext a) c m ↔
-      ∃ m' ∈ sc.changeModes a.kind a.sources, m'.target = m.target := by
+    RuleV3 (sc.attemptContext a) c m ↔ m.withoutSplit ∈ sc.changeModes a.kind a.sources := by
   unfold RuleV3
   rw [ruleContext_changeModes, hc]
 
-/-- Under the guarantees, rule V3 for a change mode that is not a split is membership. Let the
-candidate `c` have the source value pools of the attempt `a`, and let `m` not be a split. Then rule
-V3 holds for `c` and `m` in the rule context of `a` exactly when `m` is in the list of the change
-strategy for the kind and the source value pools of `a`. -/
-theorem ruleV3_attemptContext_iff_mem (hg : sc.Guarantees) {c : Candidate}
-    (hc : c.sources = a.sources) {m : ChangeMode} (hm : ¬ m.IsSplit) :
+/-- Rule V3 for a change mode that is not a split is membership. Let the candidate `c` have the
+source value pools of the attempt `a`, and let `m` not be a split. Then rule V3 holds for `c` and
+`m` in the rule context of `a` exactly when `m` is in the list of the change strategy for the kind
+and the source value pools of `a`. -/
+theorem ruleV3_attemptContext_iff_mem {c : Candidate} (hc : c.sources = a.sources) {m : ChangeMode}
+    (hm : ¬ m.IsSplit) :
     RuleV3 (sc.attemptContext a) c m ↔ m ∈ sc.changeModes a.kind a.sources := by
-  rw [sc.ruleV3_attemptContext_iff hc m]
-  constructor
-  · intro ⟨m', hmem, htarget⟩
-    rw [← ChangeMode.eq_of_target_eq_of_not_isSplit htarget hm (hg.noListedSplit _ _ m' hmem)]
-    exact hmem
-  · intro hmem
-    exact ⟨m, hmem, rfl⟩
+  rw [ruleV3_iff_mem hm, ruleContext_changeModes, hc]
 
 /-! ## A value pool with the cap 0 -/
 

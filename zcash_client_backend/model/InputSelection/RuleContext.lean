@@ -42,11 +42,11 @@ structure RuleContext where
   spend counts. The mode fee is the fee that rule V1 takes as its argument `fee`, and the
   fee of the balance equation. -/
   modeFee : ChangeMode → SpendCounts → Nat
-  /-- For a set of source value pools, the change modes that the change strategy of the
-  wallet lists, most preferred first. The change strategy has other inputs besides the
-  set of source value pools. This field holds the list that the change strategy returns
-  for one fixed choice of those other inputs, and every use of one context refers to that
-  one list. Rule V3 uses only the change targets of the listed change modes. -/
+  /-- For a set of source value pools, the change modes that the change strategy of the wallet
+  lists, most preferred first. The change strategy has other inputs besides the set of source value
+  pools. This field holds the list that the change strategy returns for one fixed choice of those
+  other inputs, and every use of one context refers to that one list. Rule V3 for a change mode `m`
+  is membership of `m.withoutSplit` in this list. -/
   changeModes : PoolSet → List ChangeMode
 
 namespace RuleContext

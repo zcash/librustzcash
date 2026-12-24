@@ -30,11 +30,12 @@ The module has these theorems:
 
 `ListWithSplits` has no condition on the least values of a split. The theorems that compare a change
 mode `m` with the change mode without a split (`ChangeMode.withoutSplit`) are in the modules of
-their subjects. Rule V3 depends on the change target alone (`ruleV3_iff_of_target_eq`). The mode fee
-of `m.withoutSplit` is at most the mode fee of `m` (`LayoutContext.modeFeeUnder_withoutSplit_le`),
-and the surplus in `m.withoutSplit` is at least the surplus in `m`
-(`RuleContext.surplus_le_surplus_withoutSplit`). If the layout in `m` is within the limits, then the
-layout in `m.withoutSplit` is within the limits (`Limits.withinLimits_withoutSplit`).
+their subjects. Rule V3 for `m` is membership of `m.withoutSplit` in the list of the change strategy
+(`RuleV3`). The mode fee of `m.withoutSplit` is at most the mode fee of `m`
+(`LayoutContext.modeFeeUnder_withoutSplit_le`), and the surplus in `m.withoutSplit` is at least the
+surplus in `m` (`RuleContext.surplus_le_surplus_withoutSplit`). If the layout in `m` is within the
+limits, then the layout in `m.withoutSplit` is within the limits
+(`Limits.withinLimits_withoutSplit`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -215,9 +216,7 @@ theorem ruleV3_of_mem_listWithSplits {sc : SearchContext} {a : Attempt} {c : Can
     {modes : List ChangeMode} {m : ChangeMode}
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes)
     (hc : c.sources = a.sources) (hm : m ∈ modes) : RuleV3 (sc.attemptContext a) c m := by
-  exact (ruleV3_iff_of_target_eq m.target_withoutSplit.symm (sc.attemptContext a) c).mpr
-    ((sc.ruleV3_attemptContext_iff hc m.withoutSplit).mpr
-      ⟨m.withoutSplit, hmodes.withoutSplit_mem_base hm, rfl⟩)
+  exact (sc.ruleV3_attemptContext_iff hc m).mpr (hmodes.withoutSplit_mem_base hm)
 
 /-- The change mode without the split after a split, within the limits. Let `modes` be a list with
 splits for `base`, let `modes` be `pre ++ m :: post`, let `m` be a split, and let the size estimate

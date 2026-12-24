@@ -80,8 +80,8 @@ theorem BalanceInputs.toCandidate_totals (inputs : BalanceInputs) (k : InputClas
 /-- The errors of `balanceInMode`. Each constructor stands for the failure of one test.
 The constructors are listed in the order in which the wallet applies the tests. -/
 inductive ModeError where
-  /-- Rule V3 fails: the change strategy of the wallet lists, for the source value pools
-  of the candidate, no change mode with the change target of the change mode. -/
+  /-- Rule V3 fails: the change strategy of the wallet does not list, for the source value pools of
+  the candidate, the change mode without a split (`ChangeMode.withoutSplit`). -/
   | changeModeNotPermitted
   /-- The wallet could not compute the fee under its fee rule. The model does not hold the
   reason. -/
