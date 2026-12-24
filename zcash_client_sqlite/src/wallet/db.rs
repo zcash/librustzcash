@@ -1349,10 +1349,12 @@ CREATE TABLE ironwood_tree_retained_checkpoints (
 /// Code that asks whether such a block is scanned can therefore check that no range above
 /// `Scanned` priority covers it. Below the wallet birthday the queue can differ:
 /// [`WalletWrite::prune_scan_queue_below`] can relabel ranges there as `Ignored` or remove
-/// them, and blocks below the wallet birthday never need a scan.
+/// them, [`WalletWrite::delete_account`] can relabel them, a `Scanned` range can end below the
+/// birthday, and blocks below the wallet birthday never need a scan.
 ///
 /// [`ScanPriority`]: zcash_client_backend::data_api::scanning::ScanPriority
 /// [`WalletWrite::prune_scan_queue_below`]: zcash_client_backend::data_api::WalletWrite::prune_scan_queue_below
+/// [`WalletWrite::delete_account`]: zcash_client_backend::data_api::WalletWrite::delete_account
 pub(super) const TABLE_SCAN_QUEUE: &str = "
 CREATE TABLE scan_queue (
     block_range_start INTEGER NOT NULL,
@@ -1384,12 +1386,11 @@ CREATE TABLE tx_locator_map (
 /// A map from nullifiers to the transaction they were observed in.
 ///
 /// The purpose of this map is to allow non-linear scanning. If the wallet scans a block
-/// range `Y..Z` that leaves a gap between the wallet's birthday height and `Y`, then the
-/// wallet must assume that any nullifier observed in `Y..Z` might be spending one of its
-/// notes (that it has not yet observed), otherwise it will fail to detect those spends
-/// and report a too-large balance. Once the wallet has scanned every block between its
-/// birthday height and `Y`, the nullifier map contents up to `Z` is no longer necessary
-/// and can be dropped.
+/// range `Y..Z` while blocks below `Y` are still queued for scanning, then the wallet must
+/// assume that any nullifier observed in `Y..Z` might be spending one of its notes (that it
+/// has not yet observed), otherwise it will fail to detect those spends and report a
+/// too-large balance. Once the wallet has scanned every queued block below `Y`, the
+/// nullifier map contents up to `Z` is no longer necessary and can be dropped.
 ///
 /// The map stores transaction locators instead of transaction IDs for efficiency. SQLite
 /// will represent the transaction locator in at most 6 bytes, so a transaction that only
@@ -1423,10 +1424,10 @@ pub(super) const INDEX_NF_MAP_LOCATOR_IDX: &str =
 /// no wallet involvement, for which no [`TABLE_TRANSACTIONS`] row exists or should be created,
 /// so the spending transaction is identified by its locator in [`TABLE_TX_LOCATOR_MAP`].
 ///
-/// Both it and [`TABLE_TRANSPARENT_SPEND_MAP`] are keyed by outpoint, and rows here do not
-/// survive below the fully scanned height; [`TABLE_TRANSPARENT_TX_ADDRESS_OBSERVATIONS`] completes
-/// the three by keying the wallet's stored transactions on the addresses they name, so that a key
-/// added later can be checked against them.
+/// Both it and [`TABLE_TRANSPARENT_SPEND_MAP`] are keyed by outpoint, and rows here are removed
+/// once no block below them is still to be scanned; [`TABLE_TRANSPARENT_TX_ADDRESS_OBSERVATIONS`]
+/// completes the three by keying the wallet's stored transactions on the addresses they name, so
+/// that a key added later can be checked against them.
 ///
 /// The `prevout_uniq` constraint holds because an outpoint can be spent at most once on a given
 /// chain; a competing spend belongs to a fork, and the entry for it is removed with the locator
@@ -1462,7 +1463,7 @@ pub(super) const INDEX_TRANSPARENT_SPEND_LOCATOR_IDX: &str = r#"CREATE INDEX tra
 /// It is the durable, address-keyed complement to the two outpoint-keyed spend maps.
 /// [`TABLE_TRANSPARENT_SPEND_MAP`] and [`TABLE_TRANSPARENT_SPEND_LOCATOR_MAP`] resolve
 /// out-of-order discovery of a spend whose output the wallet learns of later, and the latter is
-/// pruned below the fully-scanned height; neither can answer "which stored transactions name
+/// pruned as scanning progresses; neither can answer "which stored transactions name
 /// this address", which is the question a newly added key asks.
 ///
 /// Rows are written for a transaction only once the wallet has determined that the transaction

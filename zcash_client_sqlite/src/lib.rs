@@ -3219,10 +3219,7 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     fn block_fully_scanned_height(
         &self,
     ) -> Result<Option<zcash_protocol::consensus::BlockHeight>, Self::Error> {
-        Ok(
-            wallet::block_fully_scanned(self.conn.borrow(), &self.params)?
-                .map(|meta| meta.block_height()),
-        )
+        Ok(wallet::scan_frontier_height(self.conn.borrow())?)
     }
 
     fn select_receiving_address(
@@ -3659,11 +3656,9 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     }
 
     fn prune_tracked_spends(&mut self, pruning_depth: u32) -> Result<(), Self::Error> {
-        if let Some(meta) = wallet::block_fully_scanned(self.conn.borrow(), &self.params)? {
-            wallet::prune_spend_maps(
-                self.conn.borrow(),
-                meta.block_height().saturating_sub(pruning_depth),
-            )?;
+        if let Some(scan_frontier) = wallet::scan_frontier_height(self.conn.borrow())? {
+            let prune_below = scan_frontier.saturating_sub(pruning_depth);
+            wallet::prune_spend_maps(self.conn.borrow(), prune_below)?;
         }
 
         Ok(())

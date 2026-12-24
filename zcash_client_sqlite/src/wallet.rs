@@ -87,6 +87,7 @@
 //! - `memo` the shielded memo associated with the output, if any.
 
 use std::{
+    cmp::min,
     collections::{HashMap, HashSet},
     convert::TryFrom,
     io::{self, Cursor},
@@ -806,6 +807,8 @@ pub(crate) fn delete_account(
     conn: &rusqlite::Transaction,
     account_uuid: AccountUuid,
 ) -> Result<(), SqliteClientError> {
+    let prior_wallet_birthday = wallet_birthday(conn)?;
+
     // Update all `sent_notes` records where `to_account_id` refers to the account to be deleted to
     // have the `to_address` field set instead to the address at which the output was received.
     let mut to_account_tx = conn.prepare(
@@ -890,6 +893,14 @@ pub(crate) fn delete_account(
             ":account_uuid": account_uuid.0,
         ],
     )?;
+
+    // If the wallet birthday has moved up, `Scanned` coverage that ends below it belonged only to
+    // the deleted account. Relabel it as `Ignored`, and retain the entries that still await a scan.
+    if let (Some(prior), Some(current)) = (prior_wallet_birthday, wallet_birthday(conn)?)
+        && current > prior
+    {
+        scanning::prune_scan_queue_below(conn, current, Some(ScanPriority::Historic))?;
+    }
 
     Ok(())
 }
@@ -3047,7 +3058,11 @@ pub(crate) fn get_wallet_snapshot<P: consensus::Parameters>(
         }
     };
 
-    let fully_scanned_height = block_fully_scanned(tx, params)?.map(|m| m.block_height());
+    // Blocks below the wallet birthday need no scan, so a wallet with no fully-scanned block is
+    // scanned up to the birthday, or up to the chain tip if a reorg has left it below the birthday.
+    let unscanned_wallet_height = min(birthday_height - 1, chain_tip_height);
+    let fully_scanned_height =
+        block_fully_scanned(tx, params)?.map_or(unscanned_wallet_height, |m| m.block_height());
     let target_height = TargetHeight::from(chain_tip_height + 1);
     let anchor_height = get_anchor_height(tx, target_height, confirmations_policy.trusted())?;
 
@@ -3344,7 +3359,7 @@ pub(crate) fn get_wallet_snapshot<P: consensus::Parameters>(
     Ok(Some(crate::WalletSnapshot::new(
         account_balances,
         chain_tip_height,
-        fully_scanned_height.unwrap_or(birthday_height - 1),
+        fully_scanned_height,
         next_sapling_subtree_index,
         #[cfg(feature = "orchard")]
         next_orchard_subtree_index,
@@ -3922,7 +3937,10 @@ pub(crate) fn fully_scanned_height(
     // performance regression.
     //
     // The fully-scanned height is therefore the last height that falls within the first range in
-    // the scan queue with priority "Scanned".
+    // the scan queue with priority "Scanned" that ends at or above the wallet birthday. A "Scanned"
+    // range that ends below the birthday covers only blocks that no account needs, and an
+    // "Ignored" range can separate it from the birthday permanently. A range that ends exactly at
+    // the birthday counts: it leaves no unscanned block between the birthday and its last height.
     let calc_fully_scanned_height = |row: &rusqlite::Row| {
         let block_range_start = BlockHeight::from_u32(row.get(0)?);
         let block_range_end = BlockHeight::from_u32(row.get(1)?);
@@ -3943,13 +3961,39 @@ pub(crate) fn fully_scanned_height(
             "SELECT block_range_start, block_range_end
             FROM scan_queue
             WHERE priority = :priority
+            AND block_range_end >= :birthday_height
             ORDER BY block_range_start ASC
             LIMIT 1",
-            named_params![":priority": priority_code(&ScanPriority::Scanned)],
+            named_params![
+                ":priority": priority_code(&ScanPriority::Scanned),
+                ":birthday_height": u32::from(birthday_height),
+            ],
             calc_fully_scanned_height,
         )
         .optional()?
         .flatten())
+}
+
+/// Returns the greatest height such that no block at or below it is still to be scanned, or `None`
+/// if there is no such height.
+///
+/// This can be lower than [`fully_scanned_height`], because it takes into account the blocks below
+/// the wallet birthday that are queued for scanning. An account whose recorded birthday is too late
+/// can have received outputs in those blocks, so the spends observed above them must stay tracked
+/// until they are scanned.
+pub(crate) fn scan_frontier_height(
+    conn: &rusqlite::Connection,
+) -> Result<Option<BlockHeight>, rusqlite::Error> {
+    let lowest_unscanned: Option<u32> = conn.query_row(
+        "SELECT MIN(block_range_start) FROM scan_queue WHERE priority > :scanned",
+        named_params![":scanned": priority_code(&ScanPriority::Scanned)],
+        |row| row.get(0),
+    )?;
+
+    match lowest_unscanned {
+        Some(height) => Ok(height.checked_sub(1).map(BlockHeight::from)),
+        None => chain_tip_height(conn),
+    }
 }
 
 #[tracing::instrument(skip_all)]

@@ -160,9 +160,14 @@ pub trait LowLevelWalletRead {
     /// A wallet-internal transaction identifier.
     type TxRef: Copy + Eq + Hash;
 
-    /// Returns the height to which the wallet has been fully scanned: the greatest height
-    /// for which the wallet has trial-decrypted this and all preceding blocks above the
-    /// wallet's birthday height, or `Ok(None)` if no such height exists.
+    /// Returns the greatest height such that no block at or below it is still to be scanned, or
+    /// `Ok(None)` if there is no such height.
+    ///
+    /// This can be lower than the height of [`WalletRead::block_fully_scanned`], because it takes
+    /// into account the blocks below the wallet's birthday height that are queued for scanning.
+    /// An account whose recorded birthday is too late can have received outputs in those blocks.
+    ///
+    /// [`WalletRead::block_fully_scanned`]: super::WalletRead::block_fully_scanned
     fn block_fully_scanned_height(
         &self,
     ) -> Result<Option<zcash_protocol::consensus::BlockHeight>, Self::Error>;
@@ -618,14 +623,14 @@ pub trait LowLevelWalletWrite: LowLevelWalletRead {
     /// This function prunes the entries recorded by
     /// [`track_block_sapling_nullifiers`](Self::track_block_sapling_nullifiers) and its
     /// per-pool counterparts, and by [`track_block_transparent_spends`], that were
-    /// recorded at block heights less than `(fully_scanned_height - pruning_depth)`, where
-    /// `fully_scanned_height` is the height of the wallet's fully scanned chain state. These
-    /// entries are no longer needed because any wallet output they could have spent would
-    /// already have been discovered during scanning.
+    /// recorded at block heights less than `(height - pruning_depth)`, where `height` is the
+    /// result of [`LowLevelWalletRead::block_fully_scanned_height`]. These entries are no
+    /// longer needed because any wallet output they could have spent would already have been
+    /// discovered during scanning.
     ///
     /// # Parameters
-    /// - `pruning_depth`: The number of blocks below the fully scanned height at which to
-    ///   prune tracked spends.
+    /// - `pruning_depth`: The number of blocks below that height at which to prune tracked
+    ///   spends.
     #[cfg_attr(
         feature = "transparent-inputs",
         doc = "",

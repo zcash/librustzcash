@@ -421,18 +421,29 @@ pub(crate) fn queue_rescan(
 /// it: the spanning tree's dominance rule exists to stop a merge from *lowering* the
 /// priority of a queued range, which is precisely what pruning must do.
 ///
-/// With `Some(priority)`, entries at or above that priority are retained whole (even where
-/// they straddle `height`), as are the `Scanned`/`Ignored` bookkeeping entries — those
-/// record which regions the store has already covered or deliberately skips. With `None`,
-/// nothing below `height` is retained, irrespective of priority.
+/// With `Some(priority)`, the following entries are retained whole, even where they straddle
+/// `height`:
+///
+/// - entries at or above that priority;
+/// - `Ignored` entries, which record the regions that the store deliberately skips;
+/// - `Scanned` entries that end at or above `height`.
+///
+/// Any other `Scanned` entry covers only blocks below the wallet birthday, and is relabelled as
+/// [`ScanPriority::Ignored`].
+///
+/// With `None`, nothing below `height` is retained, irrespective of priority.
 ///
 /// Pruned coverage is only ever *relabelled*, never removed, wherever a retained entry
 /// still sits below it: such regions are rewritten as [`ScanPriority::Ignored`] and
 /// coalesced with their neighbours. Deleting them instead would leave a hole that
 /// [`replace_queue_entries`] refills as [`ScanPriority::Historic`] the next time a
-/// spanning-tree merge covers it, resurrecting the very work being pruned. Only coverage
-/// beneath the lowest retained entry is deleted outright, since raising the queue's floor
-/// cannot open an interior gap.
+/// spanning-tree merge covers it, resurrecting the very work being pruned.
+///
+/// With `Some(_)`, the same holds above a relabelled `Scanned` entry. The end of the queue is
+/// the store's only record of the chain tip, and the wallet can be rewound to any block that it
+/// has scanned, so the queue must keep covering those blocks. Only coverage beneath the lowest
+/// entry that must remain covered is deleted outright, since raising the queue's floor cannot
+/// open an interior gap.
 ///
 /// `height` must not exceed the wallet birthday. Every `Ignored` range and every removed range
 /// then lies below the wallet birthday, so the queue keeps covering every block from the
@@ -455,9 +466,18 @@ pub(crate) fn prune_scan_queue_below(
         });
     }
 
-    let is_retained = |priority: ScanPriority| {
-        retain_with_priority
-            .is_some_and(|retain| priority <= ScanPriority::Scanned || priority >= retain)
+    let is_retained = |entry: &ScanRange| {
+        let priority = entry.priority();
+        let range_end = entry.block_range().end;
+        retain_with_priority.is_some_and(|retain| {
+            priority >= retain
+                || priority == ScanPriority::Ignored
+                || (priority == ScanPriority::Scanned && range_end >= height)
+        })
+    };
+    let must_remain_covered = |entry: &ScanRange| {
+        let is_scanned = entry.priority() == ScanPriority::Scanned;
+        is_retained(entry) || (retain_with_priority.is_some() && is_scanned)
     };
 
     // Every entry this operation can touch starts below `height`; the queue's non-overlap
@@ -478,17 +498,17 @@ pub(crate) fn prune_scan_queue_below(
         .collect::<Result<Vec<_>, _>>()?
     };
 
-    // The lowest retained entry is the floor of the region that must remain covered.
+    // The lowest entry that must remain covered is the floor of the region that does.
     let fill_from = existing
         .iter()
-        .find(|entry| is_retained(entry.priority()))
+        .find(|entry| must_remain_covered(entry))
         .map(|entry| entry.block_range().start);
 
     let replacement = existing
         .iter()
         .flat_map(|entry| {
             let range = entry.block_range();
-            if is_retained(entry.priority()) {
+            if is_retained(entry) {
                 vec![entry.clone()]
             } else {
                 // Only the part below `height` is pruned; any remainder keeps its priority.
@@ -1186,24 +1206,25 @@ pub(crate) fn update_chain_tip<P: consensus::Parameters>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::num::NonZeroU8;
+    use std::{cmp::min, iter, num::NonZeroU8, ops::Range};
 
     use incrementalmerkletree::{Hashable, Position, frontier::Frontier};
 
     use rusqlite::named_params;
+    use sapling::Nullifier;
     use secrecy::{Secret, SecretVec};
     use tempfile::NamedTempFile;
     use zcash_client_backend::data_api::{
-        Account as _, AccountBirthday, Ratio, WalletRead, WalletWrite,
+        Account as _, AccountBirthday, AccountPurpose, Ratio, WalletRead, WalletWrite,
         chain::{ChainState, CommitmentTreeRoot},
-        scanning::{ScanPriority, spanning_tree::testing::scan_range},
+        scanning::{ScanPriority, ScanRange, spanning_tree::testing::scan_range},
         testing::{
             AddressType, FakeCompactOutput, InitialChainState, TestBuilder, TestState,
             pool::ShieldedPoolTester, sapling::SaplingPoolTester,
         },
         wallet::ConfirmationsPolicy,
     };
-    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::{
         consensus::{BlockHeight, Network, NetworkUpgrade, Parameters},
@@ -1212,7 +1233,7 @@ pub(crate) mod tests {
     };
 
     use crate::{
-        PRUNING_DEPTH, VERIFY_LOOKAHEAD, WalletDb,
+        AccountUuid, PRUNING_DEPTH, VERIFY_LOOKAHEAD, WalletDb,
         error::SqliteClientError,
         testing::{
             BlockCache,
@@ -2913,7 +2934,7 @@ pub(crate) mod tests {
             [
                 scan_range(419_200..450_000, ScanPriority::Ignored), // bookkeeping: kept
                 scan_range(450_000..460_000, ScanPriority::FoundNote), // retained priority: kept
-                scan_range(460_000..500_000, ScanPriority::Scanned), // bookkeeping: kept
+                scan_range(460_000..500_000, ScanPriority::Scanned), // ends below height: pruned
                 scan_range(500_000..700_000, ScanPriority::Historic), // straddler: split
                 scan_range(700_000..710_000, ScanPriority::ChainTip), // above height: untouched
             ]
@@ -2926,19 +2947,19 @@ pub(crate) mod tests {
             .prune_scan_queue_below(floor, Some(ScanPriority::OpenAdjacent))
             .unwrap();
         assert_eq!(
-            changed, 1,
-            "only the straddling `Historic` entry is altered"
+            changed, 2,
+            "the `Scanned` entry below the floor and the straddling `Historic` entry are altered"
         );
 
-        // The `Historic` entry's coverage below the floor is demoted rather than deleted:
-        // the `FoundNote` witness range still sits below it, so deleting would leave a gap.
+        // The `Scanned` entry and the `Historic` entry's coverage below the floor are demoted
+        // rather than deleted, and coalesce: the `FoundNote` witness range still sits below
+        // them, so deleting would leave a gap.
         assert_eq!(
             queue_contents(&st),
             vec![
                 (419_200, 450_000, priority_code(&ScanPriority::Ignored)),
                 (450_000, 460_000, priority_code(&ScanPriority::FoundNote)),
-                (460_000, 500_000, priority_code(&ScanPriority::Scanned)),
-                (500_000, 663_150, priority_code(&ScanPriority::Ignored)),
+                (460_000, 663_150, priority_code(&ScanPriority::Ignored)),
                 (663_150, 700_000, priority_code(&ScanPriority::Historic)),
                 (700_000, 710_000, priority_code(&ScanPriority::ChainTip)),
             ]
@@ -3054,8 +3075,8 @@ pub(crate) mod tests {
             .build();
         let entries = [
             scan_range(419_200..450_000, ScanPriority::Ignored),
-            scan_range(450_000..460_000, ScanPriority::Scanned),
-            scan_range(460_000..700_000, ScanPriority::FoundNote),
+            scan_range(450_000..460_000, ScanPriority::FoundNote),
+            scan_range(460_000..700_000, ScanPriority::Scanned),
         ];
         insert_queue_entries(st.wallet().conn(), entries.iter()).unwrap();
         let before = queue_contents(&st);
@@ -3070,6 +3091,94 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(queue_contents(&st), before);
+    }
+
+    /// A `Scanned` entry below the retained priorities is relabelled as `Ignored` if it ends below
+    /// `height`. The queue still ends at the chain tip, even where the entry that holds the chain
+    /// tip is itself pruned. Where no priority is retained, the `Scanned` entry is deleted.
+    #[test]
+    fn prune_scan_queue_below_scanned_entries() {
+        let height = 663_150;
+        let ends_below_height = vec![
+            scan_range(419_200..450_000, ScanPriority::Ignored),
+            scan_range(450_000..460_000, ScanPriority::Scanned),
+            scan_range(460_000..700_000, ScanPriority::FoundNote),
+        ];
+        let ends_at_height = vec![
+            scan_range(450_000..height, ScanPriority::Scanned),
+            scan_range(height..700_000, ScanPriority::Historic),
+        ];
+        let straddles_height = vec![
+            scan_range(450_000..680_000, ScanPriority::Scanned),
+            scan_range(680_000..700_000, ScanPriority::Historic),
+        ];
+        let scanned_chain_tip = vec![
+            scan_range(450_000..455_000, ScanPriority::Historic),
+            scan_range(455_000..460_000, ScanPriority::Scanned),
+        ];
+        let historic_chain_tip = vec![
+            scan_range(450_000..455_000, ScanPriority::Scanned),
+            scan_range(455_000..460_000, ScanPriority::Historic),
+        ];
+        let pruned = vec![
+            scan_range(419_200..460_000, ScanPriority::Ignored),
+            scan_range(460_000..700_000, ScanPriority::FoundNote),
+        ];
+        let ignored_from_scanned_chain_tip =
+            vec![scan_range(455_000..460_000, ScanPriority::Ignored)];
+        let ignored_to_historic_chain_tip =
+            vec![scan_range(450_000..460_000, ScanPriority::Ignored)];
+
+        let only_above_height = vec![scan_range(height..700_000, ScanPriority::FoundNote)];
+
+        // Each case is the initial queue, the lowest retained priority, and the expected queue.
+        let cases = [
+            (&ends_below_height, Some(OpenAdjacent), &pruned),
+            (&ends_below_height, Some(Historic), &pruned),
+            (&ends_below_height, Some(Scanned), &ends_below_height),
+            (&ends_below_height, Some(Ignored), &ends_below_height),
+            (&ends_below_height, None, &only_above_height),
+            (&ends_at_height, Some(OpenAdjacent), &ends_at_height),
+            (&straddles_height, Some(OpenAdjacent), &straddles_height),
+            (
+                &scanned_chain_tip,
+                Some(OpenAdjacent),
+                &ignored_from_scanned_chain_tip,
+            ),
+            (
+                &historic_chain_tip,
+                Some(OpenAdjacent),
+                &ignored_to_historic_chain_tip,
+            ),
+        ];
+
+        for (entries, retain, exp_entries) in cases {
+            let mut st = TestBuilder::new()
+                .with_data_store_factory(TestDbFactory::default())
+                .build();
+            insert_queue_entries(st.wallet().conn(), entries.iter()).unwrap();
+            let exp_chain_tip = entries.last().map(|entry| entry.block_range().end - 1);
+            assert_eq!(st.wallet().chain_height().unwrap(), exp_chain_tip);
+
+            st.wallet_mut()
+                .prune_scan_queue_below(BlockHeight::from_u32(height), retain)
+                .unwrap();
+
+            let exp_contents = exp_entries
+                .iter()
+                .map(|entry| {
+                    let range = entry.block_range();
+                    let priority = priority_code(&entry.priority());
+                    (u32::from(range.start), u32::from(range.end), priority)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                queue_contents(&st),
+                exp_contents,
+                "retaining {retain:?} and above in {entries:?}",
+            );
+            assert_eq!(st.wallet().chain_height().unwrap(), exp_chain_tip);
+        }
     }
 
     /// `block_range_end` is exclusive: an entry ending exactly at `height` covers only
@@ -3806,5 +3915,603 @@ pub(crate) mod tests {
             #[cfg(feature = "orchard")]
             check("orchard");
         }
+    }
+
+    /// The number of blocks from the birthday of the first account of
+    /// [`wallet_with_partially_scanned_account`] to the birthday of the second, and from there to
+    /// the chain tip. It exceeds [`PRUNING_DEPTH`], so the chain-tip pruning window lies above
+    /// both birthdays.
+    const BIRTHDAY_GAP: u32 = 300;
+
+    /// A number of blocks at the start of the first account's history that ends well below the
+    /// second account's birthday.
+    const PARTIAL_SCAN: u32 = 10;
+
+    /// A batch size that covers every range of a [`wallet_with_partially_scanned_account`] wallet
+    /// in one batch.
+    const UNLIMITED_BATCH: u32 = 2 * BIRTHDAY_GAP;
+
+    /// Builds a wallet whose first account has a birthday at Sapling activation, adds a view-only
+    /// account with a birthday [`BIRTHDAY_GAP`] blocks later, extends the chain by the same number
+    /// of blocks, and scans the first `scanned` blocks of the first account's history.
+    ///
+    /// Returns the state, the first account, and the second account's birthday height.
+    fn wallet_with_partially_scanned_account(
+        scanned: u32,
+    ) -> (
+        TestState<BlockCache, TestDb, LocalNetwork>,
+        AccountUuid,
+        BlockHeight,
+    ) {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let first_account = st.test_account().unwrap().account().id();
+        let sapling_activation = st.sapling_activation_height();
+
+        for _ in 0..BIRTHDAY_GAP {
+            st.generate_empty_block();
+        }
+        let prior_chain_state = st.latest_cached_block().unwrap().chain_state().clone();
+        let birthday = import_view_only_account(&mut st, prior_chain_state);
+        for _ in 0..BIRTHDAY_GAP {
+            st.generate_empty_block();
+        }
+        let chain_tip = chain_tip_of(&st);
+        st.wallet_mut().update_chain_tip(chain_tip).unwrap();
+        st.scan_cached_blocks(sapling_activation, usize::try_from(scanned).unwrap());
+
+        (st, first_account, birthday)
+    }
+
+    /// The number of blocks that [`wallet_with_chain_tip_below_second_birthday`] scans before the
+    /// reorg. It is less than [`PRUNING_DEPTH`], so the wallet can rewind to any of them.
+    const PRE_REORG_CHAIN_LENGTH: u32 = PRUNING_DEPTH / 2;
+
+    /// The number of blocks that a test reorg removes from the end of the scanned chain.
+    const REORG_DEPTH: u32 = 5;
+
+    /// Builds a wallet whose first account has a birthday at Sapling activation, scans it to the
+    /// chain tip, adds a view-only account whose birthday is the block after that chain tip, and
+    /// then removes the last [`REORG_DEPTH`] blocks of the chain.
+    ///
+    /// Returns the state, the first account, the second account's birthday height, and the height
+    /// of the chain tip after the reorg, which is below that birthday.
+    fn wallet_with_chain_tip_below_second_birthday() -> (
+        TestState<BlockCache, TestDb, LocalNetwork>,
+        AccountUuid,
+        BlockHeight,
+        BlockHeight,
+    ) {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let first_account = st.test_account().unwrap().account().id();
+        let sapling_activation = st.sapling_activation_height();
+        for _ in 0..PRE_REORG_CHAIN_LENGTH {
+            st.generate_empty_block();
+        }
+        let prior_tip = chain_tip_of(&st);
+        st.wallet_mut().update_chain_tip(prior_tip).unwrap();
+        let scan_limit = usize::try_from(PRE_REORG_CHAIN_LENGTH).unwrap();
+        st.scan_cached_blocks(sapling_activation, scan_limit);
+        let prior_chain_state = st.latest_cached_block().unwrap().chain_state().clone();
+        let birthday = import_view_only_account(&mut st, prior_chain_state);
+        let chain_tip = prior_tip - REORG_DEPTH;
+        st.truncate_to_height(chain_tip);
+
+        (st, first_account, birthday, chain_tip)
+    }
+
+    /// The viewing key of the account that [`import_view_only_account`] adds.
+    fn view_only_ufvk(network: &LocalNetwork) -> UnifiedFullViewingKey {
+        UnifiedSpendingKey::from_seed(network, &[7; 32], zip32::AccountId::ZERO)
+            .unwrap()
+            .to_unified_full_viewing_key()
+    }
+
+    /// Imports a view-only account whose birthday is the block after `prior_chain_state`, and
+    /// returns that birthday height.
+    fn import_view_only_account(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        prior_chain_state: ChainState,
+    ) -> BlockHeight {
+        let birthday = AccountBirthday::from_parts(prior_chain_state, None);
+        let ufvk = view_only_ufvk(st.network());
+        st.wallet_mut()
+            .import_account_ufvk(
+                "view-only",
+                &ufvk,
+                &birthday,
+                AccountPurpose::ViewOnly,
+                None,
+            )
+            .unwrap();
+
+        birthday.height()
+    }
+
+    /// Returns the height of the last block of the test chain.
+    fn chain_tip_of(st: &TestState<BlockCache, TestDb, LocalNetwork>) -> BlockHeight {
+        st.latest_cached_block().unwrap().height()
+    }
+
+    fn fully_scanned(st: &TestState<BlockCache, TestDb, LocalNetwork>) -> Option<BlockHeight> {
+        st.wallet()
+            .block_fully_scanned()
+            .unwrap()
+            .map(|meta| meta.block_height())
+    }
+
+    /// Scans the ranges that the wallet suggests, at most `batch` blocks at a time, until none
+    /// remain. Asserts that the wallet never reports a fully-scanned height below
+    /// `birthday - 1`, and that it is then synced to the chain tip.
+    fn assert_scans_to_chain_tip(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+        birthday: BlockHeight,
+        batch: u32,
+    ) {
+        while let Some(range) = st.wallet().suggest_scan_ranges().unwrap().first() {
+            let start = range.block_range().start;
+            let limit = min(batch, range.block_range().end - start);
+            st.scan_cached_blocks(start, usize::try_from(limit).unwrap());
+
+            let height = fully_scanned(st);
+            assert!(
+                height.is_none_or(|h| h >= birthday - 1),
+                "fully-scanned height {height:?} is below the wallet birthday {birthday:?}",
+            );
+        }
+
+        assert_eq!(fully_scanned(st), Some(chain_tip_of(st)));
+        let summary = st
+            .wallet()
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap()
+            .unwrap();
+        assert!(summary.is_synced());
+    }
+
+    /// Deleting the account with the earliest birthday, and then pruning the scan queue as the
+    /// documentation of `prune_scan_queue_below` recommends, leaves nothing below the new birthday
+    /// to scan. The wallet must still reach the chain tip.
+    #[test]
+    fn fully_scanned_height_reaches_tip_after_account_deletion_and_pruning() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        st.wallet_mut()
+            .prune_scan_queue_below(birthday, Some(OpenAdjacent))
+            .unwrap();
+        assert!(
+            st.wallet()
+                .suggest_scan_ranges()
+                .unwrap()
+                .iter()
+                .all(|r| r.block_range().start >= birthday)
+        );
+
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// Without pruning, the range between the deleted account's scanned blocks and the new
+    /// birthday remains queued. While it is scanned in batches, each batch leaves a `Scanned`
+    /// range that ends below the birthday.
+    #[test]
+    fn fully_scanned_height_is_not_below_birthday_while_scanning_deleted_account_history() {
+        // Small enough that several batches end below the birthday.
+        let batch = BIRTHDAY_GAP / 6;
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+
+        assert_scans_to_chain_tip(&mut st, birthday, batch);
+    }
+
+    /// Pruning retains witness work below the birthday. Completing that work creates a `Scanned`
+    /// range that an `Ignored` range separates from the birthday.
+    #[test]
+    fn fully_scanned_height_reaches_tip_after_scanning_retained_witness_range() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let witness_start = st.sapling_activation_height() + BIRTHDAY_GAP / 3;
+        let witness_range = witness_start..(witness_start + PARTIAL_SCAN);
+        let witness_entry = ScanRange::from_parts(witness_range.clone(), FoundNote);
+        {
+            let tx = st.wallet_mut().conn_mut().transaction().unwrap();
+            replace_queue_entries::<SqliteClientError>(
+                &tx,
+                &witness_range,
+                iter::once(witness_entry.clone()),
+                false,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        st.wallet_mut()
+            .prune_scan_queue_below(birthday, Some(OpenAdjacent))
+            .unwrap();
+        assert!(
+            st.wallet()
+                .suggest_scan_ranges()
+                .unwrap()
+                .contains(&witness_entry)
+        );
+
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// A wallet database can already hold a `Scanned` range that an `Ignored` range separates from
+    /// the birthday.
+    #[test]
+    fn fully_scanned_height_reaches_tip_with_existing_scanned_range_below_birthday() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let sapling_activation = st.sapling_activation_height();
+        let scanned_end = sapling_activation + PARTIAL_SCAN;
+        let chain_end = chain_tip_of(&st) + 1;
+        let entries = [
+            ScanRange::from_parts(sapling_activation..scanned_end, Scanned),
+            ScanRange::from_parts(scanned_end..birthday, Ignored),
+            ScanRange::from_parts(birthday..chain_end, Historic),
+        ];
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        let conn = st.wallet().conn();
+        conn.execute("DELETE FROM scan_queue", []).unwrap();
+        insert_queue_entries(conn, entries.iter()).unwrap();
+
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// Once every account is deleted, the wallet has no birthday. An account imported later can
+    /// have a birthday above the range that the deleted accounts scanned.
+    #[test]
+    fn fully_scanned_height_is_not_below_birthday_after_replacing_every_account() {
+        let (mut st, _, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+
+        for account in st.wallet().get_account_ids().unwrap() {
+            st.wallet_mut().delete_account(account).unwrap();
+        }
+        assert_eq!(st.wallet().get_wallet_birthday().unwrap(), None);
+        let prior_chain_state = ChainState::empty(birthday - 1, BlockHash([0; 32]));
+        import_view_only_account(&mut st, prior_chain_state);
+        assert_eq!(st.wallet().get_wallet_birthday().unwrap(), Some(birthday));
+        assert_eq!(fully_scanned(&st), None);
+
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// When a `Scanned` range ends exactly at the birthday, no block between the birthday and
+    /// `birthday - 1` is unscanned. That fully-scanned height lets the next `put_blocks` batch
+    /// derive its spend-tracking floor.
+    #[test]
+    fn fully_scanned_height_precedes_birthday_when_scanned_range_ends_at_birthday() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(BIRTHDAY_GAP);
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+
+        assert_eq!(fully_scanned(&st), Some(birthday - 1));
+    }
+
+    /// A reorg can leave the chain tip below the birthday of the only remaining account. The
+    /// wallet then has no block to scan, so it is synced, and the fully-scanned height that it
+    /// reports is the chain tip.
+    #[test]
+    fn wallet_is_synced_when_chain_tip_is_below_birthday() {
+        let (mut st, first_account, birthday, exp_height) =
+            wallet_with_chain_tip_below_second_birthday();
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        let summary = st
+            .wallet()
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(st.wallet().get_wallet_birthday().unwrap(), Some(birthday));
+        assert!(exp_height < birthday - 1);
+        assert_eq!(st.wallet().suggest_scan_ranges().unwrap(), vec![]);
+        assert_eq!(summary.chain_tip_height(), exp_height);
+        assert_eq!(summary.fully_scanned_height(), exp_height);
+        assert!(summary.is_synced());
+    }
+
+    /// Builds a wallet whose blocks are created by `generate_block`, which receives the offset of
+    /// each block from Sapling activation. The wallet has only a view-only account, with a birthday
+    /// at offset [`BIRTHDAY_GAP`]. The first [`PARTIAL_SCAN`] blocks were scanned for an earlier
+    /// account that was then deleted, and the rest of the [`UNLIMITED_BATCH`] blocks are still to be
+    /// scanned.
+    fn wallet_with_deleted_account_history(
+        mut generate_block: impl FnMut(&mut TestState<BlockCache, TestDb, LocalNetwork>, u32),
+    ) -> TestState<BlockCache, TestDb, LocalNetwork> {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let first_account = st.test_account().unwrap().account().id();
+        let sapling_activation = st.sapling_activation_height();
+
+        for offset in 0..BIRTHDAY_GAP {
+            generate_block(&mut st, offset);
+        }
+        let prior_chain_state = st.latest_cached_block().unwrap().chain_state().clone();
+        import_view_only_account(&mut st, prior_chain_state);
+        for offset in BIRTHDAY_GAP..UNLIMITED_BATCH {
+            generate_block(&mut st, offset);
+        }
+        let chain_tip = chain_tip_of(&st);
+        st.wallet_mut().update_chain_tip(chain_tip).unwrap();
+        let scanned = usize::try_from(PARTIAL_SCAN).unwrap();
+        st.scan_cached_blocks(sapling_activation, scanned);
+        st.wallet_mut().delete_account(first_account).unwrap();
+
+        st
+    }
+
+    /// Scans the blocks at the given offsets from Sapling activation.
+    fn scan_offsets(st: &mut TestState<BlockCache, TestDb, LocalNetwork>, offsets: Range<u32>) {
+        let start = st.sapling_activation_height() + offsets.start;
+        st.scan_cached_blocks(start, offsets.len());
+    }
+
+    /// The seed of a key that no account in the wallet holds.
+    const OUTSIDER_SEED: [u8; 32] = [9; 32];
+
+    /// An account can hold notes below its recorded birthday, and scanning a deleted account's
+    /// history finds them. The spend of such a note must be recognized when the wallet scans it
+    /// before the note.
+    #[test]
+    fn spend_of_note_below_birthday_is_detected_when_scanned_first() {
+        /// The offset of the note that is spent. It is above the partially scanned history.
+        const SPENT_NOTE: u32 = 2 * PARTIAL_SCAN;
+        const KEPT_NOTE: u32 = SPENT_NOTE + 1;
+        const SPEND_BELOW_BIRTHDAY: u32 = 4 * PARTIAL_SCAN;
+        const SPEND_ABOVE_BIRTHDAY: u32 = BIRTHDAY_GAP + 5 * PARTIAL_SCAN;
+        /// An offset between the notes and the spend below the birthday.
+        const SPLIT: u32 = 3 * PARTIAL_SCAN;
+        const ABOVE_BIRTHDAY_SPLIT: u32 = BIRTHDAY_GAP + PARTIAL_SCAN;
+
+        let spent_value = Zatoshis::const_from_u64(90_000);
+        let exp_balance = Zatoshis::const_from_u64(50_000);
+
+        for (spend, scan_order) in [
+            // The blocks above the birthday are scanned first, and the spend is then scanned
+            // before the note.
+            (
+                SPEND_BELOW_BIRTHDAY,
+                [
+                    BIRTHDAY_GAP..UNLIMITED_BATCH,
+                    SPLIT..BIRTHDAY_GAP,
+                    PARTIAL_SCAN..SPLIT,
+                ],
+            ),
+            // The second batch extends the blocks scanned above the birthday, and its spend lies
+            // further below the end of the batch than the blocks whose spends are always tracked.
+            (
+                SPEND_ABOVE_BIRTHDAY,
+                [
+                    BIRTHDAY_GAP..ABOVE_BIRTHDAY_SPLIT,
+                    ABOVE_BIRTHDAY_SPLIT..UNLIMITED_BATCH,
+                    PARTIAL_SCAN..BIRTHDAY_GAP,
+                ],
+            ),
+        ] {
+            let outsider =
+                SaplingPoolTester::sk_default_address(&SaplingPoolTester::sk(&OUTSIDER_SEED));
+            let mut spent_nullifier = None;
+            let mut st = wallet_with_deleted_account_history(|st, offset| {
+                let ufvk = view_only_ufvk(st.network());
+                let fvk = ufvk.sapling().unwrap();
+                if offset == SPENT_NOTE {
+                    let (_, _, nullifier) =
+                        st.generate_next_block(fvk, AddressType::DefaultExternal, spent_value);
+                    spent_nullifier = Some(nullifier);
+                } else if offset == KEPT_NOTE {
+                    st.generate_next_block(fvk, AddressType::DefaultExternal, exp_balance);
+                } else if offset == spend {
+                    let note = (spent_nullifier.unwrap(), spent_value);
+                    st.generate_next_block_spending(fvk, note, outsider.clone(), spent_value);
+                } else {
+                    st.generate_empty_block();
+                }
+            });
+
+            for offsets in scan_order {
+                scan_offsets(&mut st, offsets);
+            }
+
+            let account = st.wallet().get_account_ids().unwrap()[0];
+            let summary = st
+                .wallet()
+                .get_wallet_summary(ConfirmationsPolicy::MIN)
+                .unwrap()
+                .unwrap();
+            let balance = summary.account_balances()[&account].total();
+            assert_eq!(balance, exp_balance, "spend at offset {spend}");
+        }
+    }
+
+    /// While the wallet scans a deleted account's history below the remaining birthday, it keeps
+    /// only the spends that it can still need.
+    #[test]
+    fn tracked_spends_are_pruned_while_scanning_deleted_account_history() {
+        /// Longer than the part of a batch whose spends are always tracked.
+        const BATCH: u32 = 150;
+        /// Each batch leaves the spends of its last 101 blocks, and the next batch retains them.
+        /// The first batch also retains those of the [`PARTIAL_SCAN`] blocks.
+        const EXP_TRACKED: [u32; 4] = [111, 202, 202, 202];
+
+        let outsider = SaplingPoolTester::sk(&OUTSIDER_SEED);
+        let outsider_fvk = SaplingPoolTester::sk_to_fvk(&outsider);
+        let outsider_address = SaplingPoolTester::sk_default_address(&outsider);
+        let mut st = wallet_with_deleted_account_history(|st, offset| {
+            let mut nullifier = [0; 32];
+            nullifier[..4].copy_from_slice(&offset.to_le_bytes());
+            let note = (Nullifier(nullifier), Zatoshis::const_from_u64(10_000));
+            st.generate_next_block_spending(&outsider_fvk, note, outsider_address.clone(), note.1);
+        });
+
+        let mut tracked = vec![];
+        for start in (PARTIAL_SCAN..UNLIMITED_BATCH).step_by(BATCH.try_into().unwrap()) {
+            scan_offsets(&mut st, start..min(start + BATCH, UNLIMITED_BATCH));
+            let rows: u32 = st
+                .wallet()
+                .conn()
+                .query_row("SELECT COUNT(*) FROM nullifier_map", [], |row| row.get(0))
+                .unwrap();
+            tracked.push(rows);
+        }
+
+        assert_eq!(tracked, EXP_TRACKED);
+    }
+
+    /// Deleting the account with the earliest birthday relabels the `Scanned` range that it leaves
+    /// below the new birthday as `Ignored`, and changes no other entry.
+    #[test]
+    fn delete_account_prunes_scanned_range_below_new_birthday() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let sapling_activation = st.sapling_activation_height();
+        let scanned_end = sapling_activation + PARTIAL_SCAN;
+        let scanned_start = u32::from(sapling_activation);
+        let scanned_end = u32::from(scanned_end);
+        let mut exp_queue = scan_queue(st.wallet().conn());
+        assert_eq!(
+            exp_queue.first(),
+            Some(&(scanned_start, scanned_end, priority_code(&Scanned)))
+        );
+        exp_queue[0] = (scanned_start, scanned_end, priority_code(&Ignored));
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+
+        assert_eq!(st.wallet().get_wallet_birthday().unwrap(), Some(birthday));
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+    }
+
+    /// Deleting an account that does not have the earliest birthday leaves the wallet birthday,
+    /// and with it the scan queue, unchanged.
+    #[test]
+    fn delete_account_keeps_scan_queue_when_wallet_birthday_is_unchanged() {
+        let (mut st, first_account, _) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let second_account = st
+            .wallet()
+            .get_account_ids()
+            .unwrap()
+            .into_iter()
+            .find(|account| *account != first_account)
+            .unwrap();
+        let exp_queue = scan_queue(st.wallet().conn());
+
+        st.wallet_mut().delete_account(second_account).unwrap();
+
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+    }
+
+    /// A reorg can leave the chain tip below the birthday of an account that was created at the
+    /// previous chain tip. The `Scanned` range that ends at the chain tip then ends below the
+    /// birthday that remains once the older account is deleted, and is the wallet's only record of
+    /// the chain tip.
+    #[test]
+    fn delete_account_keeps_chain_tip_below_new_birthday() {
+        let (mut st, first_account, birthday, exp_tip) =
+            wallet_with_chain_tip_below_second_birthday();
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(exp_tip));
+
+        st.wallet_mut()
+            .prune_scan_queue_below(birthday, Some(OpenAdjacent))
+            .unwrap();
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(exp_tip));
+
+        // The wallet reaches the new chain tip once the chain grows past the birthday.
+        for _ in 0..PRE_REORG_CHAIN_LENGTH {
+            st.generate_empty_block();
+        }
+        let new_tip = chain_tip_of(&st);
+        st.wallet_mut().update_chain_tip(new_tip).unwrap();
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// The first block that the wallet scans after an account deletion can reveal a reorg, and the
+    /// wallet is then rewound to a block that only the deleted account needed. The scan queue must
+    /// still cover that block, or the rewind removes every entry, and with them the chain tip.
+    #[test]
+    fn rewind_into_deleted_account_history_keeps_chain_tip() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let scanned_end = st.sapling_activation_height() + PARTIAL_SCAN;
+        let exp_tip = scanned_end - REORG_DEPTH;
+
+        st.wallet_mut().delete_account(first_account).unwrap();
+        st.truncate_to_height(exp_tip);
+        let summary = st
+            .wallet()
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap();
+
+        assert_eq!(st.wallet().chain_height().unwrap(), Some(exp_tip));
+        assert_eq!(summary.map(|s| s.chain_tip_height()), Some(exp_tip));
+
+        // The wallet reaches the new chain tip once the chain grows past the birthday.
+        for _ in 0..UNLIMITED_BATCH {
+            st.generate_empty_block();
+        }
+        let new_tip = chain_tip_of(&st);
+        assert!(new_tip > birthday);
+        st.wallet_mut().update_chain_tip(new_tip).unwrap();
+        assert_scans_to_chain_tip(&mut st, birthday, UNLIMITED_BATCH);
+    }
+
+    /// `delete_account` removes the account and rewrites the scan queue. An error returned later
+    /// in the same transaction must leave neither change in place.
+    #[test]
+    fn delete_account_rolls_back_on_error() {
+        let (mut st, first_account, _) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        let exp_accounts = st.wallet().get_account_ids().unwrap();
+        let exp_queue = scan_queue(st.wallet().conn());
+
+        let result: Result<(), SqliteClientError> =
+            st.wallet_mut().db_mut().transactionally(|wdb| {
+                wdb.delete_account(first_account)?;
+                // Fail after the account and queue writes; all of them must roll back.
+                Err(SqliteClientError::ChainHeightUnknown)
+            });
+        assert_matches!(result, Err(SqliteClientError::ChainHeightUnknown));
+        assert_eq!(st.wallet().get_account_ids().unwrap(), exp_accounts);
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+
+        // The same deletion, committed, changes both.
+        st.wallet_mut().delete_account(first_account).unwrap();
+        assert_ne!(st.wallet().get_account_ids().unwrap(), exp_accounts);
+        assert_ne!(scan_queue(st.wallet().conn()), exp_queue);
+    }
+
+    /// `prune_scan_queue_below` deletes queue entries and then inserts their replacements. An
+    /// error returned later in the same transaction must leave the original queue in place.
+    #[test]
+    fn prune_scan_queue_below_rolls_back_on_error() {
+        let (mut st, first_account, birthday) = wallet_with_partially_scanned_account(PARTIAL_SCAN);
+        st.wallet_mut().delete_account(first_account).unwrap();
+        let exp_queue = scan_queue(st.wallet().conn());
+
+        let result: Result<(), SqliteClientError> =
+            st.wallet_mut().db_mut().transactionally(|wdb| {
+                wdb.prune_scan_queue_below(birthday, Some(OpenAdjacent))?;
+                // Fail after the queue rewrite; all of it must roll back.
+                Err(SqliteClientError::ChainHeightUnknown)
+            });
+        assert_matches!(result, Err(SqliteClientError::ChainHeightUnknown));
+        assert_eq!(scan_queue(st.wallet().conn()), exp_queue);
+
+        // The same operation, committed, does rewrite the queue.
+        st.wallet_mut()
+            .prune_scan_queue_below(birthday, Some(OpenAdjacent))
+            .unwrap();
+        assert_ne!(scan_queue(st.wallet().conn()), exp_queue);
     }
 }
