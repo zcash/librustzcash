@@ -1,20 +1,21 @@
 import InputSelection.OneSourceComplete
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.OneSourceFixtures
 
 /-!
 # Examples for the search within an attempt with one source value pool
 
 The examples use a fixed context with the closure states from NU6.3, one payment of 40,000 in
 Ironwood, the dust action `reject` with the policy dust threshold 5,000, and the standard ZIP 317
-rule with the marginal fee 5,000 (`oneSearch`). Its change strategy lists one change output in
-Ironwood for the attempt in the value pool of the payments, and one change output in Sapling and
-then one in Ironwood for every other attempt. The fixed context has the guarantees. With `k`
-Ironwood notes and the change in Ironwood, the mode fee is 10,000 for `k ≤ 2` and `5,000 * k`
-above. With the change in Sapling, it is 20,000 for `k ≤ 2`. The two attempts have the only source
-value pool Ironwood and the unlocked lock class alone. One has the kind `paymentPool`
-(`paymentIronwood`), and the other has the kind `general` (`ironwoodAttempt`). The note lists are
-written out (`ironwoodLists`): unlocked Ironwood notes, the oldest-first list by position, and the
-most-valuable list by value.
+rule with the marginal fee 5,000 (`oneSearch` of the module `OneSourceFixtures`). Its change
+strategy lists one change output in Ironwood for the attempt in the value pool of the payments, and
+one change output in Sapling and then one in Ironwood for every other attempt. The fixed context has
+the guarantees. With `k` Ironwood notes and the change in Ironwood, the mode fee is 10,000 for
+`k ≤ 2` and `5,000 * k` above. With the change in Sapling, it is 20,000 for `k ≤ 2`. The two
+attempts have the only source value pool Ironwood and the unlocked lock class alone. One has the
+kind `paymentPool` (`paymentIronwood`), and the other has the kind `general` (`ironwoodAttempt`).
+The note lists are written out (`ironwoodLists`): unlocked Ironwood notes, the oldest-first list by
+position, and the most-valuable list by value.
 
 The searches of the module:
 
@@ -35,86 +36,22 @@ The searches of the module:
   sufficient;
 * an exact total that is not the first notes of either order, which the wallet does not find;
 * the fewest notes under `preferFewest`, which are not the fewest among admissible candidates;
-* a second evaluation of the same candidate, which changes nothing;
-* lower-bound modes for an attempt;
-* a size estimate that falls when a spend is added, under which the sequence ends before a
-  sufficient candidate within the limits;
-* an empty selection that is sufficient and within the limits, while the search has no result.
+* a second evaluation of the same candidate, which changes nothing.
 
-Lean checks every search of the module by `decide` on the written-out lists. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every example
-module.
+Lean checks every search of the module by `decide` on the written-out lists.
+
+The root module `InputSelection` and the model modules import no example module. `lake build` checks
+every example module.
 -/
 
 namespace InputSelection.Examples.OneSourceCases
 
 open InputSelection
-open InputSelection.SearchContext (lowerBoundModeFor_of_mem_of_single)
 open InputSelection.Examples.Fixtures
-  (defaultLimits saplingOne ironwoodOne orchardOne note zat evalSearch ironwoodAttempt listWith
-    nu8Layout partialEstimate partialContext_validEstimate stylesFromNU6_3 ironwoodPayment
-    rejectSettings ironwoodCounts)
-
-/-! ## The fixed context, the attempts and the note lists -/
-
-/-- The change modes of `oneSearch`. For the attempt in the value pool of the payments, the change
-strategy lists one change output in Ironwood. For every other attempt, it lists one change output in
-Sapling and then one in Ironwood. -/
-def oneModes : AttemptKind → PoolSet → List ChangeMode
-  | .paymentPool, _ => [ironwoodOne]
-  | .general, _ => [saplingOne, ironwoodOne]
-
-/-- The fixed context `evalSearch` with the change modes `oneModes`. -/
-def oneSearch : SearchContext := { evalSearch with changeModes := oneModes }
-
-/-- The fixed context `oneSearch` has the guarantees, by `decide`. -/
-theorem oneSearch_guarantees : oneSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  oneOutput := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
-
-/-- The attempt of the kind `paymentPool` with the only source value pool Ironwood and the unlocked
-lock class alone. -/
-def paymentIronwood : Attempt := { ironwoodAttempt with kind := .paymentPool }
-
-/-- Note lists with unlocked Ironwood notes and no other note. The argument `byAge` is the
-oldest-first list of Ironwood and the unlocked lock class, and `byValue` is its most-valuable
-list. -/
-def ironwoodLists (byAge byValue : List Note) : SearchLists :=
-  { oldestFirst := fun
-      | .ironwood, ⟨.unlocked, _⟩ => listWith byAge
-      | _, _ => listWith []
-    mostValuable := fun
-      | .ironwood, ⟨.unlocked, _⟩ => listWith byValue
-      | _, _ => listWith [] }
-
-/-- The notes `l` in Ironwood and no note in any other value pool. The argument `l` is the list of
-notes. -/
-def ironwoodOnly (l : List Note) : Pool → List Note := Pool.update (fun _ => []) .ironwood l
-
-/-- The record after a search as values that `decide` compares. The argument `r` is the value of
-the search. The result holds the change mode and the surplus of the record, if any. -/
-def recordOf (r : AttemptRun) : Option (ChangeMode × Zatoshis) :=
-  r.record.map fun d => (d.changeMode, d.surplus)
-
-/-- The notes in Ironwood of each candidate of a list. The argument `l` is the list. -/
-def ironwoodNotes (l : List (Pool → List Note)) : List (List Note) :=
-  l.map fun notes => notes .ironwood
-
-/-- The limits `defaultLimits` with the limit 3 on the sum of the ZIP 218 numbers. -/
-def globalThree : Limits := { defaultLimits with globalLimit := 3 }
-
-/-- The limits `defaultLimits` with the limit 2 on the sum of the ZIP 218 numbers. -/
-def globalTwo : Limits := { defaultLimits with globalLimit := 2 }
-
-/-- The limits `defaultLimits` with the limit 2 on the Ironwood bundle. The cap of Ironwood is
-then 2. -/
-def capTwo : Limits :=
-  { defaultLimits with
-    bundleLimit := fun
-      | .ironwood => 2
-      | y => defaultLimits.bundleLimit y }
+  (saplingOne ironwoodOne note zat evalSearch ironwoodAttempt listWith)
+open InputSelection.Examples.OneSourceFixtures
+  (oneSearch paymentIronwood ironwoodLists ironwoodOnly recordOf ironwoodNotes globalThree globalTwo
+    capTwo)
 
 /-! ## The first candidate by age passes -/
 
@@ -437,97 +374,6 @@ example :
       [note 26_000 2, note 24_000 3] ∉ ironwoodNotes
         ({ oneSearch with limits := globalTwo }.oneSourceCandidates hiddenPair paymentIronwood
           .ironwood) := by
-  decide
-
-/-! ## Lower-bound modes for an attempt -/
-
-/-- Under the closure states from NU6.3, Orchard is in the first stage of closure. For the attempt
-with the only source value pool Ironwood, the change in Ironwood and the change in Sapling are
-lower-bound modes, and the change in Orchard is not. For an attempt with the source value pools
-Orchard and Ironwood, the change in Orchard is not a lower-bound mode either. -/
-example :
-    oneSearch.LowerBoundModeFor ironwoodAttempt ironwoodOne ∧
-      oneSearch.LowerBoundModeFor ironwoodAttempt saplingOne ∧
-      ¬ oneSearch.LowerBoundModeFor ironwoodAttempt orchardOne ∧
-      ¬ oneSearch.LowerBoundModeFor
-        { ironwoodAttempt with sources := PoolSet.ofBools false true true } orchardOne ∧
-      oneSearch.LowerBoundModeFor
-        { ironwoodAttempt with sources := PoolSet.ofBools false true true } ironwoodOne := by
-  decide
-
-/-- Under the guarantees, every change mode that the change strategy lists for an attempt with one
-source value pool is a lower-bound mode for it. -/
-example : oneSearch.LowerBoundModeFor ironwoodAttempt saplingOne :=
-  lowerBoundModeFor_of_mem_of_single oneSearch_guarantees rfl (by decide)
-
-/-! ## A size estimate that falls when a spend is added -/
-
-/-- A size estimate that falls when a spend is added. The argument `L` is the layout. The result is
-`partialEstimate L`, plus 1,000,000 bytes when the Ironwood bundle has exactly 2 spends. -/
-def bumpyEstimate (L : TransactionLayout) : Nat :=
-  partialEstimate L + (if (L.shielded .ironwood).spends = 2 then 1_000_000 else 0)
-
-/-- The layout context `nu8Layout` with the size estimate `bumpyEstimate`. -/
-def bumpyLayout : LayoutContext := { nu8Layout with sizeEstimate := bumpyEstimate }
-
-/-- The estimate `bumpyEstimate` has at least the bytes of each spend of `partialEstimate`, so it
-satisfies `LayoutContext.EstimateCoversSpends`. -/
-theorem bumpyLayout_coversSpends : bumpyLayout.EstimateCoversSpends :=
-  fun closures spends outputs transparent x =>
-    Nat.le_trans
-      ((partialContext_validEstimate stylesFromNU6_3).coversSpends closures spends outputs
-        transparent x)
-      (Nat.le_add_right _ _)
-
-/-- Three Ironwood notes of 20,000, at the positions 0 to 2. -/
-def threeNotes : List Note := [note 20_000 0, note 20_000 1, note 20_000 2]
-
-/-- The note lists of `threeNotes`, in the same order in both lists. -/
-def threeSmall : SearchLists := ironwoodLists threeNotes threeNotes
-
-/-- The stop at the bound needs a size estimate that does not fall as the numbers of a layout grow.
-Under `bumpyLayout`, the estimate with 3 Ironwood spends is less than with 2, so the estimate does
-not satisfy `LayoutContext.EstimateMonotone`. Two spends break the size bound, so both bounds are 2.
-The search has no result. The candidate of the three notes is sufficient and within the limits with
-the change in Ironwood: 60,000 pays the payment, the fee 15,000 and the change 5,000. -/
-example :
-    { oneSearch with layout := bumpyLayout }.valueBound threeSmall paymentIronwood .ironwood = 2 ∧
-      ({ oneSearch with layout := bumpyLayout }.oneSourceSearch threeSmall paymentIronwood .ironwood
-        none).outcome = .noResult ∧
-      Sufficient ({ oneSearch with layout := bumpyLayout }.attemptContext paymentIronwood)
-        (Candidate.ofNotes (Note.prefixIn threeNotes .ironwood 3)) ironwoodOne ∧
-      { oneSearch with layout := bumpyLayout }.PassesLimitTest paymentIronwood
-        (Candidate.ofNotes (Note.prefixIn threeNotes .ironwood 3)) ironwoodOne ∧
-      bumpyLayout.sizeEstimate (bumpyLayout.layout (oneSearch.attemptContext paymentIronwood)
-          ironwoodOne (ironwoodCounts 3)) <
-        bumpyLayout.sizeEstimate (bumpyLayout.layout (oneSearch.attemptContext paymentIronwood)
-          ironwoodOne (ironwoodCounts 2)) := by
-  decide
-
-/-! ## An empty selection -/
-
-/-- The fixed context `oneSearch` with no payout, the dust action `allowDustChange`, the fixed fee
-0, the limits `globalTwo`, and a change strategy that lists one change output in Sapling for every
-attempt. -/
-def emptySearch : SearchContext :=
-  { oneSearch with
-    payouts := { ironwoodPayment with payments := fun _ => [] }
-    settings :=
-      { rejectSettings with dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
-    feeRule := .fixed 0
-    limits := globalTwo
-    changeModes := fun _ _ => [saplingOne] }
-
-/-- Completeness needs a note in the source value pool. Under `emptySearch`, the candidate without a
-note is sufficient and within the limits with the change in Sapling: its surplus is 0, the change
-threshold. One Ironwood spend with the change in Sapling breaks the limit 2 on the sum of the
-ZIP 218 numbers, and the search within the attempt in Ironwood has no result. -/
-example :
-    (emptySearch.oneSourceSearch (ironwoodLists [note 10_000 0] [note 10_000 0])
-      ironwoodAttempt .ironwood none).outcome = .noResult ∧
-      Sufficient (emptySearch.attemptContext ironwoodAttempt) (Candidate.ofNotes fun _ => [])
-        saplingOne ∧
-      emptySearch.PassesLimitTest ironwoodAttempt (Candidate.ofNotes fun _ => []) saplingOne := by
   decide
 
 end InputSelection.Examples.OneSourceCases

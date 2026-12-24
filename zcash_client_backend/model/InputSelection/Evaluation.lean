@@ -1,4 +1,5 @@
 import InputSelection.SearchStep
+import InputSelection.DustRecord
 import InputSelection.AttemptFacts
 
 /-!
@@ -11,8 +12,8 @@ and then the balance test, a call of the balance function (`SearchContext.balanc
 calls the balance function only for a change mode that passes the limit test. The wallet stops at
 the first change mode that passes both tests, and at the first call that ends the search. The value
 of an evaluation (`Evaluation`) holds its outcome (`EvaluationOutcome`) and the record of a
-candidate whose change would be dust (`DustRecord`). The wallet sets the record at the first change
-mode that it reaches that passes the limit test and fails the balance test with
+candidate whose change would be dust (`DustRecord`, module `DustRecord`). The wallet sets the record
+at the first change mode that it reaches that passes the limit test and fails the balance test with
 `ModeError.changeBelowThreshold`, if the record is empty. The wallet keeps a record that it holds
 before the evaluation. The change modes for which the wallet calls the balance function are
 `SearchContext.calls`.
@@ -41,7 +42,7 @@ No definition or theorem of this module names a particular value pool.
 
 namespace InputSelection
 
-/-! ## The outcome, the record and the value of an evaluation -/
+/-! ## The outcome and the value of an evaluation -/
 
 /-- The outcome of the evaluation of a candidate of an attempt. -/
 inductive EvaluationOutcome where
@@ -53,46 +54,6 @@ inductive EvaluationOutcome where
   /-- A call of the balance function ends the search with the error `err`. -/
   | error (err : SearchError)
   deriving DecidableEq, Repr
-
-/-- The record of a candidate whose change would be dust. The structure holds the candidate, the
-change mode in which the candidate passes the limit test and fails the balance test with
-`ModeError.changeBelowThreshold`, and the surplus that the error carries: the surplus of the
-candidate in that change mode. -/
-structure DustRecord where
-  /-- The candidate. -/
-  candidate : Candidate
-  /-- The change mode in which the candidate fails rule V1. -/
-  changeMode : ChangeMode
-  /-- The surplus of the candidate in `changeMode`. -/
-  surplus : Zatoshis
-
-/-- The record of a failed balance test. The argument `c` is the candidate, `m` is the change mode,
-and `err` is the error of the balance function. The result is the record of `c`, `m` and `s` for
-the error `.changeBelowThreshold s`, and `none` for every other error. -/
-def DustRecord.ofError? (c : Candidate) (m : ChangeMode) : ModeError → Option DustRecord
-  | .changeBelowThreshold s => some { candidate := c, changeMode := m, surplus := s }
-  | _ => none
-
-/-- `DustRecord.ofError? c m err` is `some d` exactly when `err` is `.changeBelowThreshold s` and
-`d` is the record of `c`, `m` and `s`. -/
-theorem DustRecord.ofError?_eq_some_iff (c : Candidate) (m : ChangeMode) (err : ModeError)
-    (d : DustRecord) :
-    DustRecord.ofError? c m err = some d ↔
-      ∃ s, err = .changeBelowThreshold s ∧
-        d = { candidate := c, changeMode := m, surplus := s } := by
-  cases err with
-  | changeBelowThreshold s =>
-    constructor
-    · intro h
-      exact ⟨s, rfl, (Option.some.inj h).symm⟩
-    · intro ⟨s', hs, hd⟩
-      rw [ModeError.changeBelowThreshold.inj hs, hd]
-      rfl
-  | changeModeNotPermitted => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
-  | feeUnavailable => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
-  | inputTotalOutOfRange => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
-  | valueTooLow r => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
-  | closedPoolDeposit x r => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
 
 /-- The value of an evaluation: its outcome and the record after it. -/
 structure Evaluation where

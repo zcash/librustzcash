@@ -6,7 +6,8 @@ import InputSelection.Examples.Fixtures
 
 Written-out note lists with notes of both lock classes (`classNotes`, `twoClassLists`), and the
 attempts in Ironwood with both lock classes and in Sapling and Ironwood (`payIronwoodBoth`,
-`generalSaplingIronwood`). The modules `SearchCases` and `FeeErrorCases` use these values.
+`generalSaplingIronwood`). The modules `SearchCases`, `FeeErrorCases`,
+`ReportClaimCases` and `ReportDustCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

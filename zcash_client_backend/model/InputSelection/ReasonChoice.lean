@@ -1,4 +1,4 @@
-import InputSelection.FailureReasons
+import InputSelection.FailureValues
 
 /-!
 # The choice of the reason from the all-notes calls

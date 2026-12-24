@@ -464,4 +464,20 @@ theorem paySearch_guarantees : paySearch.Guarantees where
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
+/-! ## A payment in Sapling, and the forms of rule V2 -/
+
+/-- Payouts: one payment of 40,000 in Sapling, and nothing outside the value pools. -/
+def saplingPayment : Payouts :=
+  { payments := fun
+      | .sapling => [40_000]
+      | _ => []
+    transparentPayments := []
+    ephemeralOutput := none
+    zip233Amount := 0 }
+
+/-- The forms of rule V2 for the candidate `c` in the change mode `m` under the context
+`ctx`: the right side of the equivalence of `ruleV2_iff_forms_of_ruleV3`. -/
+abbrev FormsHold (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
+  RuleV2Forms ctx.closures c.totals ctx.payouts m.destination (ctx.modeFee m c.counts)
+
 end InputSelection.Examples.Fixtures

@@ -1,4 +1,4 @@
-import InputSelection.RuleV1
+import InputSelection.RuleV1Facts
 
 /-!
 # The change threshold and the condition for listing a change mode

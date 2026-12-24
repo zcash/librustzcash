@@ -1,4 +1,5 @@
-import InputSelection.Mode
+import InputSelection.Candidate
+import InputSelection.ModeRuleV1
 
 /-!
 # The context of rules V0 to V3

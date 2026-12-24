@@ -16,8 +16,11 @@ import InputSelection.ListMinOn
 import InputSelection.ListPerm
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
+import InputSelection.RuleV1Facts
 import InputSelection.ChangeThreshold
+import InputSelection.Candidate
 import InputSelection.Mode
+import InputSelection.ModeRuleV1
 import InputSelection.RuleContext
 import InputSelection.Surplus
 import InputSelection.Admissible
@@ -73,10 +76,12 @@ import InputSelection.BalanceCall
 import InputSelection.BalanceCallFacts
 import InputSelection.SearchStep
 import InputSelection.ListLeastCountErr
+import InputSelection.DustRecord
 import InputSelection.Evaluation
 import InputSelection.EvaluationTheorems
 import InputSelection.EvaluationRecord
 import InputSelection.CandidateRun
+import InputSelection.CandidateOutcomes
 import InputSelection.RunResults
 import InputSelection.ProposalFacts
 import InputSelection.AttemptLowerBound
@@ -84,6 +89,7 @@ import InputSelection.OneSourceAttempt
 import InputSelection.OneSourceSound
 import InputSelection.OneSourceComplete
 import InputSelection.EarlierChoices
+import InputSelection.AttemptSequence
 import InputSelection.AttemptSteps
 import InputSelection.FamilySearch
 import InputSelection.SeveralSourceAttempt
@@ -100,6 +106,7 @@ import InputSelection.RequestComplete
 import InputSelection.ReportPairs
 import InputSelection.ReportCalls
 import InputSelection.FailureReasons
+import InputSelection.FailureValues
 import InputSelection.ReasonChoice
 import InputSelection.Proposal
 import InputSelection.FailureReport

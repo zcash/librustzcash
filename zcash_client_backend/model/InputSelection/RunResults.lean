@@ -1,4 +1,4 @@
-import InputSelection.CandidateRun
+import InputSelection.CandidateOutcomes
 
 /-!
 # The record after a run over candidates, and a sound result

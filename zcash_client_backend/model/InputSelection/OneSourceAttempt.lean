@@ -1,4 +1,4 @@
-import InputSelection.CandidateRun
+import InputSelection.CandidateOutcomes
 
 /-!
 # The search within an attempt with one source value pool
