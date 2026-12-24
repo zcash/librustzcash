@@ -69,55 +69,55 @@ use super::error::Error;
 /// this crate cannot.
 pub struct Tables {
     /// The migration-state table (one row per account; holds the denomination scalars).
-    pub migrations: &'static str,
+    pub(crate) migrations: &'static str,
     /// The denomination crossing values (an ordered list).
-    pub crossing_values: &'static str,
+    pub(crate) crossing_values: &'static str,
     /// The inputs of each preparation transaction, keyed by the transaction's `(layer, tx_index)`
     /// grid coordinate.
-    pub prep_inputs: &'static str,
+    pub(crate) prep_inputs: &'static str,
     /// The outputs of each preparation transaction, keyed like the inputs.
-    pub prep_outputs: &'static str,
+    pub(crate) prep_outputs: &'static str,
     /// The preparation plan's direct-funding wallet notes (an ordered list).
-    pub prep_direct_funding: &'static str,
+    pub(crate) prep_direct_funding: &'static str,
     /// The per-migration-transaction table.
-    pub transactions: &'static str,
+    pub(crate) transactions: &'static str,
     /// The dependency edges between migration transactions.
-    pub transaction_deps: &'static str,
+    pub(crate) transaction_deps: &'static str,
     /// The cached real-spend nullifiers of each migration transaction (an ordered list per
     /// transaction, one nullifier per row).
-    pub spend_nullifiers: &'static str,
-    pub minted_outputs: &'static str,
+    pub(crate) spend_nullifiers: &'static str,
+    pub(crate) minted_outputs: &'static str,
     /// The index over `(state, scheduled_height)` on the transactions table.
-    pub tx_due_index: &'static str,
+    pub(crate) tx_due_index: &'static str,
     /// The unique index over `account_id` on the migrations table, enforcing at most one
     /// migration per account.
-    pub account_index: &'static str,
+    pub(crate) account_index: &'static str,
     /// The WALLET's received-note table for the migration's SOURCE pool — the pool whose notes
     /// the pre-signed transactions spend — holding each scanned note's nullifier in its `nf`
     /// column. Not created by [`init`]: unlike the tables above, this one belongs to the wallet
     /// schema, and the store only queries it (for
     /// [`check_step_satisfiability`](Store::check_step_satisfiability)'s spent-input
     /// observations).
-    pub source_notes: &'static str,
+    pub(crate) source_notes: &'static str,
     /// The wallet's junction table recording spends of source-pool received notes, joining note
     /// rows to the wallet's `transactions` table. Like `source_notes`, queried but never created
     /// here.
-    pub source_note_spends: &'static str,
+    pub(crate) source_note_spends: &'static str,
     /// The `source_note_spends` column referencing a `source_notes` row's `id` (the wallet
     /// schema names it per pool, so it cannot be interpolated from the table name).
-    pub source_note_spends_note_fk: &'static str,
+    pub(crate) source_note_spends_note_fk: &'static str,
     /// The WALLET's note-commitment-tree checkpoint table for the migration's SOURCE pool, whose
     /// `checkpoint_id` column is a block height and whose `position` column is that checkpoint's
     /// tree state. Like `source_notes`, queried but never created here: the anchor-validity
     /// judgment enumerates the checkpoints whose roots it must rule an installed anchor out of.
-    pub source_tree_checkpoints: &'static str,
+    pub(crate) source_tree_checkpoints: &'static str,
     /// When the source pool fixes the nullifiers of the notes the migration mints.
-    pub nullifier_binding: BindingTime,
+    pub(crate) nullifier_binding: BindingTime,
     /// The anchor of the source pool's bundle in a PCZT, or `None` if none has been installed.
-    pub source_anchor: fn(&pczt::Pczt) -> Option<[u8; 32]>,
+    pub(crate) source_anchor: fn(&pczt::Pczt) -> Option<[u8; 32]>,
     /// How the wallet classifies a transaction of the migration against ZIP 318 once it stores
     /// the transaction itself, so that a scheduled transaction is reported as the same kind.
-    pub classification: fn(Zip318TxKind) -> Zip318Classification,
+    pub(crate) classification: fn(Zip318TxKind) -> Zip318Classification,
 }
 
 /// Resolve the SOURCE pool's note-commitment-tree root at the checkpoint `height`, as a concrete

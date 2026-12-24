@@ -1,18 +1,18 @@
-//! The SQLite pool-migration store instantiated for the Sapling -> Ironwood migration; tables
-//! prefixed `sapling_ironwood_migration[s]_`.
+//! The store of the migrations of an account from Sapling to Ironwood, in the wallet database.
 //!
-//! It wraps the generic (private) store with this pool's table names, exposing a concrete
-//! [`PoolMigrations`] that implements [`PoolMigrationRead`] / [`PoolMigrationWrite`], as
-//! [`orchard_ironwood`](super::orchard_ironwood) does for the Orchard -> Ironwood migration.
+//! Use [`PoolMigrations`] to persist a migration and to resume it. It implements
+//! [`PoolMigrationRead`] and [`PoolMigrationWrite`], so the engine can drive a migration over it,
+//! and [`PoolMigrations::take_transaction_for_broadcast`] gives each proved transaction to submit.
 //!
-//! The nullifier of a Sapling note depends on the note's position in the note commitment tree, so
-//! a transaction that spends a note of the migration itself is stored without a PCZT until that
-//! note is mined.
+//! The nullifier of a Sapling note depends on the position of the note in the note commitment
+//! tree. A transaction that spends a note of the migration itself is thus stored without a PCZT
+//! until that note is mined, and the caller then needs the spending key to build it.
 //!
 //! [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
 
 use rusqlite::Connection;
+use sapling::Node;
 use zcash_pool_migration::pools::{binding::BindingTime, crossing::SaplingToIronwood};
 use zcash_protocol::{consensus::BlockHeight, zip318::Zip318Classification};
 
@@ -20,6 +20,7 @@ use super::{
     facade::{self, StoredCrossing, sealed::StoredCrossingOps},
     store::{self, SourceRootAt, Tables},
 };
+use crate::sapling_tree;
 
 #[cfg(feature = "orchard")]
 use {
@@ -73,15 +74,15 @@ const _: () = assert!(matches!(
 ));
 
 /// The root of the Sapling note commitment tree at the checkpoint `height`, read through the
-/// transaction `view`; see [`facade::root_or_none`].
+/// transaction `view`; see [`facade::root_at`].
 fn sapling_root_at(
     view: &rusqlite::Transaction<'_>,
     height: BlockHeight,
 ) -> Result<Option<[u8; 32]>, Error> {
     const TREE: &str = "sapling commitment tree";
 
-    let root = crate::sapling_tree(view).and_then(|tree| tree.root_at_checkpoint_id(&height));
-    facade::root_or_none(root, TREE).map(|root| root.map(|root| root.to_bytes()))
+    let tree = sapling_tree(view);
+    facade::root_at(tree, height, TREE, Node::to_bytes)
 }
 
 impl StoredCrossingOps for SaplingToIronwood {
@@ -129,6 +130,16 @@ where
     /// verified. `rng` provides the randomness for the binding signatures and for verifying the
     /// extracted transaction.
     ///
+    /// # Errors
+    ///
+    /// Nothing is written if this fails:
+    /// - [`Error::UnknownTransaction`] if `state` has no transaction `proved`;
+    /// - [`Error::NotProved`] if that transaction is not proved;
+    /// - [`Error::Finalize`] if its PCZT does not give a valid transaction;
+    /// - [`Error::AccountUnknown`] or [`Error::ViewingKeyUnavailable`] if the wallet cannot
+    ///   recognize the outputs of the transaction;
+    /// - [`Error::Wallet`] or [`Error::Db`] if the wallet database cannot be read or written.
+    ///
     /// [`orchard_ironwood::PoolMigrations::take_transaction_for_broadcast`]:
     ///     super::orchard_ironwood::PoolMigrations::take_transaction_for_broadcast
     pub fn take_transaction_for_broadcast<R>(
@@ -142,13 +153,11 @@ where
     where
         R: Rng + CryptoRng,
     {
-        let finalized = facade::finalize_spends(state, proved)?;
-        let tx = TransactionExtractor::new(finalized)
-            .with_sapling(spend_vk, output_vk)
-            .extract(rng)
-            .map_err(|e| Error::Finalize(FinalizeError::Extract(e)))?;
-        self.record_for_broadcast(state, proved, &tx)?;
-        Ok(tx)
+        self.take_for_broadcast(state, proved, |pczt| {
+            TransactionExtractor::new(pczt)
+                .with_sapling(spend_vk, output_vk)
+                .extract(rng)
+        })
     }
 }
 
@@ -159,7 +168,7 @@ mod tests {
 
     use pczt::roles::creator::Creator;
     use proptest::prelude::*;
-    use sapling::Nullifier;
+    use rusqlite::Connection;
     use shardtree::{error::ShardTreeError, store::ShardStore};
     use zcash_client_backend::data_api::{
         Account, NullifierQuery, WalletCommitmentTrees, WalletRead,
@@ -182,18 +191,25 @@ mod tests {
             ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableCause,
         },
         scheduling::AnchorBucketInterval,
-        testing::{arb_migration_state, assert_empty_is_none, assert_put_get_roundtrip},
+        testing::{
+            arb_migration_state, arb_sapling_migration_state, assert_empty_is_none,
+            assert_put_get_roundtrip,
+        },
     };
-    use zcash_primitives::block::BlockHash;
+    use zcash_primitives::{
+        block::{BlockHash, testing::arb_block_hash},
+        transaction::testing::arb_txid,
+    };
     use zcash_protocol::{
         TxId,
         consensus::{BlockHeight, BranchId, NetworkConstants, Parameters},
         local_consensus::LocalNetwork,
-        value::{COIN, Zatoshis},
+        value::{COIN, ZatBalance, Zatoshis},
         zip315::TargetHeight,
         zip318::{Zip318Classification, Zip318TxKind},
     };
 
+    use super::Error;
     use crate::{
         pool_migration::{self, PoolMigrations, StoredCrossing},
         testing::{
@@ -213,32 +229,31 @@ mod tests {
     const CROSSING_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN);
     /// The fee buffer of the migrations with one transfer. Any value works.
     const FEE_BUFFER: Zatoshis = Zatoshis::const_from_u64(20_000);
-    /// The id of the transaction of the migrations with one transfer. Any value works.
-    const TXID: TxId = TxId::from_bytes([7; 32]);
+    /// The encoding of a nullifier in both source pools.
+    const NULLIFIER: [u8; 32] = [0; 32];
     /// An encoding of a tree root that no wallet of these tests has. Any small value works.
     const UNKNOWN_ROOT: [u8; 32] = [1; 32];
 
     type State = TestState<BlockCache, TestDb, LocalNetwork>;
 
-    /// A wallet with an account and no notes.
-    fn wallet() -> State {
-        wallet_on(TestBuilder::<(), ()>::DEFAULT_NETWORK)
+    /// A wallet with an account and no notes. `prior_hash` is the hash of the block before its
+    /// first one.
+    fn wallet(prior_hash: BlockHash) -> State {
+        wallet_on(TestBuilder::<(), ()>::DEFAULT_NETWORK, prior_hash)
     }
 
-    /// A wallet of `network` with an account and no notes.
-    fn wallet_on(network: LocalNetwork) -> State {
+    /// A [`wallet`] of `network`.
+    fn wallet_on(network: LocalNetwork, prior_hash: BlockHash) -> State {
         TestBuilder::new()
             .with_network(network)
             .with_data_store_factory(TestDbFactory::default())
             .with_block_cache(BlockCache::new())
-            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .with_account_from_sapling_activation(prior_hash)
             .build()
     }
 
     /// The migrations of the crossing `X` that `st` stores for its test account.
-    fn store<X>(
-        st: &mut State,
-    ) -> PoolMigrations<&mut rusqlite::Connection, LocalNetwork, SystemClock, X>
+    fn store<X>(st: &mut State) -> PoolMigrations<&mut Connection, LocalNetwork, SystemClock, X>
     where
         X: StoredCrossing,
     {
@@ -259,52 +274,6 @@ mod tests {
             .expect("the history reads")
     }
 
-    /// `state` as a migration out of Sapling, with the same bytes as nullifiers.
-    fn from_sapling(
-        state: &MigrationState<OrchardToIronwood>,
-    ) -> MigrationState<SaplingToIronwood> {
-        let transactions = state
-            .transactions()
-            .iter()
-            .map(|tx| {
-                let nullifiers = tx
-                    .spend_nullifiers()
-                    .iter()
-                    .map(|nullifier| Nullifier(OrchardToIronwood::nullifier_to_bytes(nullifier)))
-                    .collect();
-                MigrationTransaction::from_parts(
-                    tx.id(),
-                    tx.kind(),
-                    tx.built().cloned(),
-                    tx.depends_on().clone(),
-                    tx.scheduled_height(),
-                    tx.expiry_height(),
-                    tx.anchor_boundary(),
-                    tx.state(),
-                    tx.lock_owner(),
-                    tx.unsatisfiable(),
-                    nullifiers,
-                    tx.broadcast_failure_at(),
-                    tx.source_change(),
-                )
-                .expect("the artifact still matches the state")
-            })
-            .collect();
-        MigrationState::from_parts(
-            state.status(),
-            state.denominations().clone(),
-            state.preparation().clone(),
-            transactions,
-            state.anchor_bucket_interval(),
-            state.replan_threshold(),
-        )
-    }
-
-    /// An arbitrary migration out of Sapling.
-    fn arb_sapling_migration() -> impl Strategy<Value = MigrationState<SaplingToIronwood>> {
-        arb_migration_state().prop_map(|state| from_sapling(&state))
-    }
-
     /// The plan of the migrations with one transfer.
     fn one_transfer_plan() -> DenominationPlan {
         let total = (CROSSING_VALUE + FEE_BUFFER).expect("a valid amount");
@@ -319,23 +288,28 @@ mod tests {
         .expect("the plan is consistent")
     }
 
-    /// A migration with one transfer, which stores `pczt` and spends the note of `nullifier`.
+    /// A migration with one transfer, the transaction `txid`, which stores `pczt` and spends the
+    /// note with the nullifier that `nullifier` encodes.
     fn one_transfer<X>(
         state: MigrationTxState,
         boundary: BlockHeight,
-        pczt: Vec<u8>,
-        nullifier: X::Nullifier,
+        pczt: &[u8],
+        txid: TxId,
+        nullifier: [u8; 32],
     ) -> MigrationState<X>
     where
         X: Crossing,
     {
-        let built = BuiltTransaction::from_parts(pczt, TXID, Vec::new());
+        let built = BuiltTransaction::from_parts(pczt.to_vec(), txid, Vec::new());
+        let nullifier = X::nullifier_from_bytes(&nullifier).expect("the encoding is canonical");
+        let target_height = TargetHeight::from(boundary + 1);
+        let preparation = PreparationPlan::from_parts(Vec::new(), Vec::new());
         let transfer = MigrationTransaction::from_parts(
             MigrationTransferId::new(0),
             MigrationTxKind::Transfer { crossing: 0 },
             Some(built),
             Vec::new(),
-            TargetHeight::from(boundary + 1),
+            target_height,
             BlockHeight::from_u32(0),
             Some(boundary),
             state,
@@ -346,207 +320,15 @@ mod tests {
             None,
         )
         .expect("the transfer is built");
+        let denominations = one_transfer_plan();
         MigrationState::from_parts(
             MigrationStatus::InProgress,
-            one_transfer_plan(),
-            PreparationPlan::from_parts(Vec::new(), Vec::new()),
+            denominations,
+            preparation,
             vec![transfer],
             AnchorBucketInterval::ZIP_318,
             ReplanThreshold::DEFAULT,
         )
-    }
-
-    #[test]
-    fn a_new_wallet_stores_no_migration() {
-        let mut st = wallet();
-        assert_empty_is_none(&store::<SaplingToIronwood>(&mut st));
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(CASES))]
-
-        #[test]
-        fn a_stored_migration_reads_back(state in arb_sapling_migration()) {
-            let mut st = wallet();
-            assert_put_get_roundtrip(&mut store::<SaplingToIronwood>(&mut st), &state);
-        }
-
-        /// An account can store a migration of each crossing. Neither changes the other, and the
-        /// wallet retains the anchors that the unfinished ones need.
-        #[test]
-        fn the_crossings_do_not_share_migrations(
-            orchard in arb_migration_state(),
-            sapling in arb_sapling_migration(),
-        ) {
-            let mut st = wallet();
-            let exp_intervals: BTreeSet<AnchorRetentionInterval> = [
-                (orchard.status(), orchard.anchor_bucket_interval()),
-                (sapling.status(), sapling.anchor_bucket_interval()),
-            ]
-            .into_iter()
-            .filter(|(status, _)| !status.is_terminal())
-            .map(|(_, interval)| AnchorRetentionInterval::custom(interval.block_count()))
-            .collect();
-
-            store(&mut st).replace_migration(&orchard).expect("the migration persists");
-            store(&mut st).replace_migration(&sapling).expect("the migration persists");
-
-            let intervals = pool_migration::active_anchor_bucket_intervals(&st.wallet().db().conn)
-                .expect("the intervals read");
-            prop_assert_eq!(latest(&mut st), Some(orchard));
-            prop_assert_eq!(latest(&mut st), Some(sapling));
-            prop_assert_eq!(intervals, exp_intervals);
-        }
-    }
-
-    /// A truncation of the wallet below the block of a mined transfer rolls back the migrations of
-    /// both crossings, in the database transaction of the caller: undoing it undoes both.
-    #[test]
-    fn a_truncation_rolls_back_the_migrations_of_both_crossings() {
-        const NULLIFIER: [u8; 32] = [0; 32];
-        const PCZT: [u8; 1] = [0xAB];
-        /// The boundary of both transfers. Any height works.
-        const BOUNDARY: BlockHeight = BlockHeight::from_u32(1_000);
-
-        let truncation_height = BOUNDARY + 1;
-        let mined = MigrationTxState::Mined {
-            txid: TXID,
-            height: truncation_height + 1,
-        };
-        let broadcast = MigrationTxState::Broadcast { txid: TXID };
-        let orchard_nullifier =
-            OrchardToIronwood::nullifier_from_bytes(&NULLIFIER).expect("zero is canonical");
-        let orchard = |state| {
-            one_transfer::<OrchardToIronwood>(state, BOUNDARY, PCZT.to_vec(), orchard_nullifier)
-        };
-        let sapling = |state| {
-            one_transfer::<SaplingToIronwood>(state, BOUNDARY, PCZT.to_vec(), Nullifier(NULLIFIER))
-        };
-        let mut st = wallet();
-        store(&mut st)
-            .replace_migration(&orchard(mined))
-            .expect("the migration persists");
-        store(&mut st)
-            .replace_migration(&sapling(mined))
-            .expect("the migration persists");
-
-        let conn = st.wallet_mut().conn_mut();
-        let undone = conn.transaction().expect("the transaction starts");
-        pool_migration::truncate_to_height(&undone, truncation_height)
-            .expect("the migrations truncate");
-        undone.rollback().expect("the transaction rolls back");
-        assert_eq!(latest(&mut st), Some(orchard(mined)));
-        assert_eq!(latest(&mut st), Some(sapling(mined)));
-
-        let conn = st.wallet_mut().conn_mut();
-        let kept = conn.transaction().expect("the transaction starts");
-        pool_migration::truncate_to_height(&kept, truncation_height)
-            .expect("the migrations truncate");
-        kept.commit().expect("the transaction commits");
-        assert_eq!(latest(&mut st), Some(orchard(broadcast)));
-        assert_eq!(latest(&mut st), Some(sapling(broadcast)));
-    }
-
-    /// The history of the wallet lists the scheduled transactions of both crossings, each with the
-    /// classification that the transaction gets once it is broadcast.
-    #[test]
-    fn the_history_lists_scheduled_transactions_of_both_crossings() {
-        const NULLIFIER: [u8; 32] = [0; 32];
-        const SIGNED_PCZT: [u8; 1] = [0xAB];
-        /// The boundary of both transfers. Any height works.
-        const BOUNDARY: BlockHeight = BlockHeight::from_u32(1_000);
-
-        let crossing_value = i64::from(zcash_protocol::value::ZatBalance::from(CROSSING_VALUE));
-        let exp_rows = HashSet::from([
-            (
-                crossing_value,
-                Zip318Classification::Conforms(Zip318TxKind::Transfer).to_code(),
-            ),
-            (
-                crossing_value,
-                Zip318Classification::Nonconforming.to_code(),
-            ),
-        ]);
-        let mut st = wallet();
-        let orchard_nullifier =
-            OrchardToIronwood::nullifier_from_bytes(&NULLIFIER).expect("zero is canonical");
-        let orchard = one_transfer::<OrchardToIronwood>(
-            MigrationTxState::Signed,
-            BOUNDARY,
-            SIGNED_PCZT.to_vec(),
-            orchard_nullifier,
-        );
-        let sapling = one_transfer::<SaplingToIronwood>(
-            MigrationTxState::Signed,
-            BOUNDARY,
-            SIGNED_PCZT.to_vec(),
-            Nullifier(NULLIFIER),
-        );
-
-        store(&mut st)
-            .replace_migration(&orchard)
-            .expect("the migration persists");
-        store(&mut st)
-            .replace_migration(&sapling)
-            .expect("the migration persists");
-
-        let conn = &st.wallet().db().conn;
-        let rows: Vec<(i64, i64)> = conn
-            .prepare(
-                "SELECT pool_crossing_value, zip318_kind
-                   FROM v_transactions_with_pending_migrations",
-            )
-            .expect("the view exists")
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .expect("the view reads")
-            .collect::<Result<_, _>>()
-            .expect("the rows read");
-        assert_eq!(rows.len(), exp_rows.len());
-        assert_eq!(HashSet::from_iter(rows), exp_rows);
-    }
-
-    /// The scan keeps the Sapling checkpoints on the grid of a stored migration, although the wallet
-    /// is configured with another grid. The transfers of the migration are proved against them.
-    #[test]
-    fn the_scan_retains_the_sapling_anchors_of_a_migration() {
-        const GRID: NonZeroU32 = NonZeroU32::new(12).expect("12 is not zero");
-        /// Enough blocks for more than one boundary of [`GRID`].
-        const BLOCKS: usize = 30;
-
-        let network = ironwood_active_network();
-        let mut st = wallet_on(network);
-        let state = MigrationState::<SaplingToIronwood>::from_parts(
-            MigrationStatus::Committed,
-            one_transfer_plan(),
-            PreparationPlan::from_parts(Vec::new(), Vec::new()),
-            Vec::new(),
-            AnchorBucketInterval::custom(GRID),
-            ReplanThreshold::DEFAULT,
-        );
-        store(&mut st)
-            .replace_migration(&state)
-            .expect("the migration persists");
-
-        let fvk = SaplingPoolTester::test_account_fvk(&st);
-        let (first, _, _) =
-            st.generate_next_block(&fvk, AddressType::DefaultExternal, CROSSING_VALUE);
-        st.scan_cached_blocks(first, 1);
-        let last = st.generate_and_scan_empty_blocks(BLOCKS);
-
-        let exp_retained: BTreeSet<BlockHeight> = (u32::from(first)..=u32::from(last))
-            .filter(|height| *height % GRID == 0)
-            .map(BlockHeight::from_u32)
-            .collect();
-        let retained = st
-            .wallet_mut()
-            .with_sapling_tree_mut::<_, _, ShardTreeError<_>>(|tree| {
-                tree.store()
-                    .retained_checkpoints()
-                    .map_err(ShardTreeError::Storage)
-            })
-            .expect("the tree reads");
-        assert!(exp_retained.len() > 1);
-        assert!(exp_retained.is_subset(&retained));
     }
 
     /// A PCZT whose Sapling bundle has the anchor `anchor`.
@@ -561,45 +343,269 @@ mod tests {
             .expect("the PCZT serializes")
     }
 
-    /// A broadcast transfer stays satisfiable while its Sapling anchor is a root of the wallet's
-    /// Sapling tree. Once its boundary is settled, an anchor that is no such root ends it.
-    #[test]
-    fn a_displaced_sapling_anchor_ends_a_broadcast_transfer() {
-        let mut st = wallet();
-        let fvk = SaplingPoolTester::test_account_fvk(&st);
-        let (height, _, _) =
-            st.generate_next_block(&fvk, AddressType::DefaultExternal, CROSSING_VALUE);
-        st.scan_cached_blocks(height, 1);
-        let as_of_height = st.generate_and_scan_empty_blocks(BLOCKS_AFTER_NOTE);
-        let (_, nullifier) = st
-            .wallet()
-            .get_sapling_nullifiers(NullifierQuery::Unspent)
-            .expect("the nullifiers read")[0];
-        let boundary = as_of_height - SETTLE.blocks();
-        let root = st
-            .wallet_mut()
-            .with_sapling_tree_mut::<_, _, ShardTreeError<_>>(|tree| {
-                tree.root_at_checkpoint_id(&boundary)
-            })
-            .expect("the tree reads")
-            .expect("the boundary has a checkpoint");
-        let network = *st.network();
-        let broadcast = MigrationTxState::Broadcast { txid: TXID };
-        let mut check = |anchor, boundary| {
-            let pczt = pczt_anchored_at(&network, anchor);
-            let state = one_transfer(broadcast, boundary, pczt, nullifier);
-            store::<SaplingToIronwood>(&mut st)
-                .check_step_satisfiability(&state.transactions()[0], SETTLE)
-                .expect("the store answers")
-        };
+    /// Stores `state` for the test account of `st`.
+    fn persist<X>(st: &mut State, state: &MigrationState<X>)
+    where
+        X: StoredCrossing,
+    {
+        store(st)
+            .replace_migration(state)
+            .expect("the migration persists");
+    }
 
-        let exp_satisfiable = StepSatisfiability::Satisfiable { as_of_height };
-        let exp_displaced = StepSatisfiability::Unsatisfiable {
-            cause: UnsatisfiableCause::AnchorInvalidated,
-            as_of_height,
-        };
-        assert_eq!(check(root.to_bytes(), boundary), exp_satisfiable);
-        assert_eq!(check(UNKNOWN_ROOT, boundary + 1), exp_satisfiable);
-        assert_eq!(check(UNKNOWN_ROOT, boundary), exp_displaced);
+    /// A height that leaves room for the later ones of a test.
+    fn arb_boundary() -> impl Strategy<Value = BlockHeight> {
+        (0..=u32::MAX / 2).prop_map(BlockHeight::from_u32)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+        #[test]
+        fn a_new_wallet_stores_no_migration(prior_hash in arb_block_hash()) {
+            let mut st = wallet(prior_hash);
+            let store = store::<SaplingToIronwood>(&mut st);
+            assert_empty_is_none(&store);
+        }
+
+        #[test]
+        fn a_stored_migration_reads_back(
+            prior_hash in arb_block_hash(),
+            state in arb_sapling_migration_state(),
+        ) {
+            let mut st = wallet(prior_hash);
+            let mut store = store::<SaplingToIronwood>(&mut st);
+            assert_put_get_roundtrip(&mut store, &state);
+        }
+
+        /// An error inside the database transaction that replaces a migration leaves the previous
+        /// one unchanged.
+        #[test]
+        fn a_failed_replacement_persists_nothing(
+            prior_hash in arb_block_hash(),
+            exp_state in arb_sapling_migration_state(),
+            replacement in arb_sapling_migration_state(),
+        ) {
+            const FAILURE: &str = "injected";
+            let mut st = wallet(prior_hash);
+            persist(&mut st, &exp_state);
+
+            let result = store::<SaplingToIronwood>(&mut st)
+                .store
+                .replace_migration_with(&replacement, |_| Err(Error::Corrupt(FAILURE)));
+
+            prop_assert!(matches!(result, Err(Error::Corrupt(FAILURE))));
+            prop_assert_eq!(latest(&mut st), Some(exp_state));
+        }
+
+        /// An account can store a migration of each crossing. Neither changes the other, and the
+        /// wallet retains the anchors that the unfinished ones need.
+        #[test]
+        fn the_crossings_do_not_share_migrations(
+            prior_hash in arb_block_hash(),
+            exp_orchard in arb_migration_state(),
+            exp_sapling in arb_sapling_migration_state(),
+        ) {
+            let mut st = wallet(prior_hash);
+            let exp_intervals: BTreeSet<AnchorRetentionInterval> = [
+                (exp_orchard.status(), exp_orchard.anchor_bucket_interval()),
+                (exp_sapling.status(), exp_sapling.anchor_bucket_interval()),
+            ]
+            .into_iter()
+            .filter(|(status, _)| !status.is_terminal())
+            .map(|(_, interval)| {
+                let blocks = interval.block_count();
+                AnchorRetentionInterval::custom(blocks)
+            })
+            .collect();
+
+            persist(&mut st, &exp_orchard);
+            persist(&mut st, &exp_sapling);
+
+            let intervals = pool_migration::active_anchor_bucket_intervals(&st.wallet().db().conn)
+                .expect("the intervals read");
+            prop_assert_eq!(latest(&mut st), Some(exp_orchard));
+            prop_assert_eq!(latest(&mut st), Some(exp_sapling));
+            prop_assert_eq!(intervals, exp_intervals);
+        }
+
+        /// A truncation of the wallet below the block of a mined transfer rolls back the migrations
+        /// of both crossings, in the database transaction of the caller: undoing it undoes both.
+        #[test]
+        fn a_truncation_rolls_back_the_migrations_of_both_crossings(
+            prior_hash in arb_block_hash(),
+            boundary in arb_boundary(),
+            pczt in any::<Vec<u8>>(),
+            txid in arb_txid(),
+        ) {
+            let truncation_height = boundary + 1;
+            let mined_height = truncation_height + 1;
+            let mined = MigrationTxState::Mined { txid, height: mined_height };
+            let broadcast = MigrationTxState::Broadcast { txid };
+            let orchard = |state| {
+                one_transfer::<OrchardToIronwood>(state, boundary, &pczt, txid, NULLIFIER)
+            };
+            let sapling = |state| {
+                one_transfer::<SaplingToIronwood>(state, boundary, &pczt, txid, NULLIFIER)
+            };
+            let (mined_orchard, mined_sapling) = (orchard(mined), sapling(mined));
+            let mut st = wallet(prior_hash);
+            persist(&mut st, &mined_orchard);
+            persist(&mut st, &mined_sapling);
+
+            let conn = st.wallet_mut().conn_mut();
+            let undone = conn.transaction().expect("the transaction starts");
+            pool_migration::truncate_to_height(&undone, truncation_height)
+                .expect("the migrations truncate");
+            undone.rollback().expect("the transaction rolls back");
+            prop_assert_eq!(latest(&mut st), Some(mined_orchard));
+            prop_assert_eq!(latest(&mut st), Some(mined_sapling));
+
+            let conn = st.wallet_mut().conn_mut();
+            let kept = conn.transaction().expect("the transaction starts");
+            pool_migration::truncate_to_height(&kept, truncation_height)
+                .expect("the migrations truncate");
+            kept.commit().expect("the transaction commits");
+            let (exp_orchard, exp_sapling) = (orchard(broadcast), sapling(broadcast));
+            prop_assert_eq!(latest(&mut st), Some(exp_orchard));
+            prop_assert_eq!(latest(&mut st), Some(exp_sapling));
+        }
+
+        /// The history of the wallet lists the scheduled transactions of both crossings, each with
+        /// the classification that the transaction gets once it is broadcast.
+        #[test]
+        fn the_history_lists_scheduled_transactions_of_both_crossings(
+            prior_hash in arb_block_hash(),
+            boundary in arb_boundary(),
+            pczt in any::<Vec<u8>>(),
+            txid in arb_txid(),
+        ) {
+            let signed = MigrationTxState::Signed;
+            let crossing_value = ZatBalance::from(CROSSING_VALUE);
+            let exp_rows = [
+                Zip318Classification::Conforms(Zip318TxKind::Transfer),
+                Zip318Classification::Nonconforming,
+            ]
+            .map(|classification| (i64::from(crossing_value), classification.to_code()));
+            let orchard =
+                one_transfer::<OrchardToIronwood>(signed, boundary, &pczt, txid, NULLIFIER);
+            let sapling =
+                one_transfer::<SaplingToIronwood>(signed, boundary, &pczt, txid, NULLIFIER);
+            let mut st = wallet(prior_hash);
+
+            persist(&mut st, &orchard);
+            persist(&mut st, &sapling);
+
+            let conn = &st.wallet().db().conn;
+            let rows: Vec<(i64, i64)> = conn
+                .prepare(
+                    "SELECT pool_crossing_value, zip318_kind
+                       FROM v_transactions_with_pending_migrations",
+                )
+                .expect("the view exists")
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .expect("the view reads")
+                .collect::<Result<_, _>>()
+                .expect("the rows read");
+            prop_assert_eq!(rows.len(), exp_rows.len());
+            let rows: HashSet<_> = rows.into_iter().collect();
+            prop_assert_eq!(rows, HashSet::from(exp_rows));
+        }
+
+        /// The scan keeps the Sapling checkpoints on the grid of a stored migration, although the wallet
+        /// is configured with another grid. The transfers of the migration are proved against them.
+        #[test]
+        fn the_scan_retains_the_sapling_anchors_of_a_migration(prior_hash in arb_block_hash()) {
+            const GRID: NonZeroU32 = NonZeroU32::new(12).expect("12 is not zero");
+            /// Enough blocks for more than one boundary of [`GRID`].
+            const BLOCKS: usize = 30;
+
+            let network = ironwood_active_network();
+            let mut st = wallet_on(network, prior_hash);
+            let state = MigrationState::<SaplingToIronwood>::from_parts(
+                MigrationStatus::Committed,
+                one_transfer_plan(),
+                PreparationPlan::from_parts(Vec::new(), Vec::new()),
+                Vec::new(),
+                AnchorBucketInterval::custom(GRID),
+                ReplanThreshold::DEFAULT,
+            );
+            persist(&mut st, &state);
+
+            let fvk = SaplingPoolTester::test_account_fvk(&st);
+            let (first, _, _) =
+                st.generate_next_block(&fvk, AddressType::DefaultExternal, CROSSING_VALUE);
+            st.scan_cached_blocks(first, 1);
+            let last = st.generate_and_scan_empty_blocks(BLOCKS);
+
+            let exp_retained: BTreeSet<BlockHeight> = (u32::from(first)..=u32::from(last))
+                .filter(|height| *height % GRID == 0)
+                .map(BlockHeight::from_u32)
+                .collect();
+            let retained = st
+                .wallet_mut()
+                .with_sapling_tree_mut::<_, _, ShardTreeError<_>>(|tree| {
+                    tree.store()
+                        .retained_checkpoints()
+                        .map_err(ShardTreeError::Storage)
+                })
+                .expect("the tree reads");
+            prop_assert!(exp_retained.len() > 1);
+            prop_assert!(exp_retained.is_subset(&retained));
+        }
+
+        /// A broadcast transfer stays satisfiable while its Sapling anchor is a root of the wallet's
+        /// Sapling tree. Once its boundary is settled, an anchor that is no such root ends it.
+        #[test]
+        fn a_displaced_sapling_anchor_ends_a_broadcast_transfer(
+            prior_hash in arb_block_hash(),
+            txid in arb_txid(),
+        ) {
+            let mut st = wallet(prior_hash);
+            let fvk = SaplingPoolTester::test_account_fvk(&st);
+            let (height, _, _) =
+                st.generate_next_block(&fvk, AddressType::DefaultExternal, CROSSING_VALUE);
+            st.scan_cached_blocks(height, 1);
+            let as_of_height = st.generate_and_scan_empty_blocks(BLOCKS_AFTER_NOTE);
+            let (_, nullifier) = st
+                .wallet()
+                .get_sapling_nullifiers(NullifierQuery::Unspent)
+                .expect("the nullifiers read")[0];
+            let boundary = as_of_height - SETTLE.blocks();
+            let root = st
+                .wallet_mut()
+                .with_sapling_tree_mut::<_, _, ShardTreeError<_>>(|tree| {
+                    tree.root_at_checkpoint_id(&boundary)
+                })
+                .expect("the tree reads")
+                .expect("the boundary has a checkpoint");
+            let network = *st.network();
+            let broadcast = MigrationTxState::Broadcast { txid };
+            let mut check = |anchor, boundary| {
+                let pczt = pczt_anchored_at(&network, anchor);
+                let state = one_transfer::<SaplingToIronwood>(
+                    broadcast,
+                    boundary,
+                    &pczt,
+                    txid,
+                    nullifier.0,
+                );
+                store::<SaplingToIronwood>(&mut st)
+                    .check_step_satisfiability(&state.transactions()[0], SETTLE)
+                    .expect("the store answers")
+            };
+
+            let exp_satisfiable = StepSatisfiability::Satisfiable { as_of_height };
+            let exp_displaced = StepSatisfiability::Unsatisfiable {
+                cause: UnsatisfiableCause::AnchorInvalidated,
+                as_of_height,
+            };
+            let rooted = check(root.to_bytes(), boundary);
+            let displaced_unsettled = check(UNKNOWN_ROOT, boundary + 1);
+            let displaced_settled = check(UNKNOWN_ROOT, boundary);
+            prop_assert_eq!(rooted, exp_satisfiable.clone());
+            prop_assert_eq!(displaced_unsettled, exp_satisfiable);
+            prop_assert_eq!(displaced_settled, exp_displaced);
+        }
     }
 }

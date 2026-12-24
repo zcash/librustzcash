@@ -2,7 +2,10 @@
 
 use std::fmt;
 
+use shardtree::error::ShardTreeError;
 use zcash_pool_migration::engine::MigrationTransferId;
+
+use crate::{error::SqliteClientError, wallet::commitment_tree};
 
 /// A failure reading or writing the pool-migration store.
 #[derive(Debug)]
@@ -43,7 +46,7 @@ pub enum Error {
     #[cfg(feature = "orchard")]
     Finalize(FinalizeError),
     /// Persisting a finalized migration transaction to the wallet's own transaction tables failed.
-    Wallet(Box<crate::error::SqliteClientError>),
+    Wallet(Box<SqliteClientError>),
 }
 
 /// Why a proven migration PCZT could not be finalized into the `Transaction` the wallet's
@@ -77,6 +80,29 @@ impl fmt::Display for FinalizeError {
             FinalizeError::Balance(e) => {
                 write!(f, "computing the transaction's fee failed: {e:?}")
             }
+        }
+    }
+}
+
+impl Error {
+    /// This failure as the wallet's own error type reports it: a database error surfaces as itself,
+    /// and everything else is data that the store could not reconstruct.
+    pub(super) fn into_wallet_error(self) -> SqliteClientError {
+        match self {
+            Error::Db(e) => SqliteClientError::DbError(e),
+            other => SqliteClientError::CorruptedData(other.to_string()),
+        }
+    }
+
+    /// A failure to read the note commitment tree `tree`: a database error surfaces as itself, and
+    /// anything else means that the stored tree cannot be read back as it was written.
+    pub(super) fn from_tree_error(
+        e: ShardTreeError<commitment_tree::Error>,
+        tree: &'static str,
+    ) -> Self {
+        match e {
+            ShardTreeError::Storage(commitment_tree::Error::Query(e)) => Error::Db(e),
+            _ => Error::Corrupt(tree),
         }
     }
 }

@@ -1,34 +1,48 @@
-//! The public store type that the migrations of every crossing share, and what each crossing
-//! supplies to it.
+//! The store of the migrations of one crossing.
+//!
+//! A pool submodule names [`PoolMigrations`] for its own crossing. To do that, it implements
+//! [`StoredCrossing`] for the crossing, with its tables and a way to read a root of its source
+//! tree. [`truncate_to_height`] and [`active_anchor_bucket_intervals`] are for the wallet, which
+//! calls them for each crossing.
 
 use std::{
     borrow::{Borrow, BorrowMut},
     collections::BTreeSet,
 };
 
+use incrementalmerkletree::Hashable;
 use rusqlite::{Connection, OptionalExtension};
-use shardtree::error::ShardTreeError;
+use shardtree::{ShardTree, error::ShardTreeError, store::ShardStore};
 use zcash_client_backend::{
     data_api::anchor_retention::AnchorRetentionInterval, wallet::LockOwner,
 };
 use zcash_pool_migration::{
     engine::{
         MigrationState, MigrationTransaction, MigrationTransferId, MigrationTxState,
-        PoolMigrationRead, PoolMigrationWrite,
+        PoolMigrationRead, PoolMigrationWrite, ProvedTransaction,
     },
     satisfiability::{ReorgSettleDepth, StepSatisfiability},
 };
-use zcash_protocol::{TxId, consensus::BlockHeight};
+use zcash_protocol::{
+    TxId,
+    consensus::{BlockHeight, Parameters},
+};
 
 use super::{
     error::Error,
     store::{self, Store},
 };
-use crate::{AccountRef, AccountUuid, error::SqliteClientError, wallet::commitment_tree};
+use crate::{
+    AccountRef, AccountUuid, error::SqliteClientError, util::Clock, wallet::commitment_tree,
+};
 
 #[cfg(feature = "orchard")]
 use {
     super::error::FinalizeError,
+    pczt::{
+        Pczt,
+        roles::{spend_finalizer::SpendFinalizer, tx_extractor},
+    },
     std::collections::HashMap,
     zcash_client_backend::{
         DecryptedOutput,
@@ -40,7 +54,7 @@ use {
         wallet::{Note, Recipient},
     },
     zcash_primitives::transaction::Transaction,
-    zcash_protocol::value::Zatoshis,
+    zcash_protocol::{value::Zatoshis, zip315::TargetHeight},
 };
 
 /// The anchor bucket grids, in blocks, of every migration of the crossing `X` in this database that
@@ -64,7 +78,7 @@ where
                 .map(AnchorRetentionInterval::custom)
                 .collect()
         })
-        .map_err(lift_store_error)
+        .map_err(Error::into_wallet_error)
 }
 
 /// Roll every stored migration of the crossing `X` back to `height`, which the wallet's own
@@ -77,44 +91,37 @@ pub(super) fn truncate_to_height<X>(
 where
     X: StoredCrossing,
 {
-    store::truncate_to_height::<X>(tx, X::tables(), height).map_err(lift_store_error)
+    store::truncate_to_height::<X>(tx, X::tables(), height).map_err(Error::into_wallet_error)
 }
 
-/// A store failure as the wallet's own error type reports it: a database error surfaces as itself,
-/// and everything else is data the store could not reconstruct.
-fn lift_store_error(e: Error) -> SqliteClientError {
-    match e {
-        Error::Db(e) => SqliteClientError::DbError(e),
-        other => SqliteClientError::CorruptedData(other.to_string()),
-    }
-}
-
-/// A failure to read a source pool's note commitment tree that is NOT "no root here": a database
-/// error surfaces as itself, and anything else, reported as `what`, means the stored tree cannot be
-/// read back as it was written.
-fn lift_tree_error(e: ShardTreeError<commitment_tree::Error>, what: &'static str) -> Error {
-    match e {
-        ShardTreeError::Storage(commitment_tree::Error::Query(e)) => Error::Db(e),
-        _ => Error::Corrupt(what),
-    }
-}
-
-/// The root that a source pool's note commitment tree gives for a checkpoint, as the
-/// anchor-validity judgment consumes it: `None` when the tree can produce no root there.
+/// The encoded root of `tree`, a source pool's note commitment tree, at the checkpoint `height`, as
+/// the anchor-validity judgment consumes it: `None` when the tree can produce no root there. `name`
+/// names the tree in an error, and `encode` encodes its root.
+///
+/// `tree` must read through the transaction that the rest of the satisfiability answer is computed
+/// in, so that every root compared, and the height it is compared under, come from one database
+/// snapshot.
 ///
 /// `None` covers both "no checkpoint at that height" (never created, or pruned without being
 /// retained) and a tree too incomplete to compute one from the shard data actually held, both of
 /// which leave the judgment unable to conclude, which is exactly what `None` tells it. Only a
 /// genuine database or deserialization failure is an error; those are conditions the caller cannot
 /// act on by waiting.
-pub(super) fn root_or_none<H>(
-    root: Result<Option<H>, ShardTreeError<commitment_tree::Error>>,
-    what: &'static str,
-) -> Result<Option<H>, Error> {
-    match root {
+pub(super) fn root_at<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
+    tree: Result<ShardTree<S, DEPTH, SHARD_HEIGHT>, ShardTreeError<commitment_tree::Error>>,
+    height: BlockHeight,
+    name: &'static str,
+    encode: fn(&S::H) -> [u8; 32],
+) -> Result<Option<[u8; 32]>, Error>
+where
+    S: ShardStore<CheckpointId = BlockHeight, Error = commitment_tree::Error>,
+    S::H: Hashable + Clone + PartialEq,
+{
+    match tree.and_then(|tree| tree.root_at_checkpoint_id(&height)) {
+        Ok(root) => Ok(root.as_ref().map(encode)),
         // The tree reports that it cannot answer for this height.
         Err(ShardTreeError::Query(_)) => Ok(None),
-        root => root.map_err(|e| lift_tree_error(e, what)),
+        Err(e) => Err(Error::from_tree_error(e, name)),
     }
 }
 
@@ -325,8 +332,8 @@ impl<C, P, CL, X> PoolMigrationWrite for PoolMigrations<C, P, CL, X>
 where
     C: BorrowMut<Connection>,
     X: StoredCrossing,
-    P: zcash_protocol::consensus::Parameters,
-    CL: crate::util::Clock,
+    P: Parameters,
+    CL: Clock,
 {
     fn replace_migration(
         &mut self,
@@ -355,26 +362,10 @@ where
     ///
     /// [`ProvedTransaction::lock_owner`]:
     ///     zcash_pool_migration::engine::ProvedTransaction::lock_owner
-    #[cfg(feature = "orchard")]
     fn store_proved_transaction(
         &mut self,
         state: &mut MigrationState<Self::Crossing>,
-        proven: zcash_pool_migration::engine::ProvedTransaction,
-    ) -> Result<(), Self::Error> {
-        proven.apply(state);
-        self.replace_migration(state)
-    }
-
-    /// Without the `orchard` feature this wallet tracks no Orchard (or Ironwood) notes at all:
-    /// there is nothing the wallet's transaction tables could record about a migration
-    /// transaction, and no wallet-side spend the input marks would protect against. The
-    /// contract's no-wallet-tables form is therefore COMPLETE here, not a degraded stand-in:
-    /// apply the proof and persist the migration state alone.
-    #[cfg(not(feature = "orchard"))]
-    fn store_proved_transaction(
-        &mut self,
-        state: &mut MigrationState<Self::Crossing>,
-        proven: zcash_pool_migration::engine::ProvedTransaction,
+        proven: ProvedTransaction,
     ) -> Result<(), Self::Error> {
         proven.apply(state);
         self.replace_migration(state)
@@ -404,64 +395,57 @@ fn sent_output<N>(
     ))
 }
 
-/// The transaction `id` of `state`.
-#[cfg(feature = "orchard")]
-fn transaction<X>(
-    state: &MigrationState<X>,
-    id: MigrationTransferId,
-) -> Result<&MigrationTransaction<X>, Error>
-where
-    X: StoredCrossing,
-{
-    state
-        .transactions()
-        .iter()
-        .find(|tx| tx.id() == id)
-        .ok_or(Error::UnknownTransaction(id))
-}
-
-/// The proved transaction `proved` of `state`, as a PCZT whose spend authorizations are in their
-/// final form, from which the transaction can be extracted.
-#[cfg(feature = "orchard")]
-pub(super) fn finalize_spends<X>(
-    state: &MigrationState<X>,
-    proved: MigrationTransferId,
-) -> Result<::pczt::Pczt, Error>
-where
-    X: StoredCrossing,
-{
-    let row = transaction(state, proved)?;
-    if !matches!(row.state(), MigrationTxState::Proved) {
-        return Err(Error::NotProved(proved));
-    }
-
-    // A proved row is built (the store's read path admits no other), so it has a PCZT.
-    let pczt = ::pczt::Pczt::parse(row.pczt().ok_or(Error::NotProved(proved))?)
-        .map_err(|e| Error::Finalize(FinalizeError::Parse(e)))?;
-    ::pczt::roles::spend_finalizer::SpendFinalizer::new(pczt)
-        .finalize_spends()
-        .map_err(|e| Error::Finalize(FinalizeError::Spends(e)))
-}
-
 #[cfg(feature = "orchard")]
 impl<C, P, CL, X> PoolMigrations<C, P, CL, X>
 where
     C: BorrowMut<Connection>,
-    P: zcash_protocol::consensus::Parameters,
-    CL: crate::util::Clock,
+    P: Parameters,
+    CL: Clock,
     X: StoredCrossing,
 {
-    /// Records `tx`, extracted from the proved transaction `proved` of `state`, in the wallet's own
-    /// transaction tables, and persists `state`, in one database transaction.
-    pub(super) fn record_for_broadcast(
+    /// Finalizes the proved transaction `proved` of `state`, extracts it with `extract`, records it
+    /// with [`Self::record_for_broadcast`], and returns it.
+    ///
+    /// `extract` must verify the proofs and the signatures, so that a transaction that would not
+    /// survive broadcast is not recorded.
+    pub(super) fn take_for_broadcast<F>(
         &mut self,
         state: &MigrationState<X>,
         proved: MigrationTransferId,
+        extract: F,
+    ) -> Result<Transaction, Error>
+    where
+        F: FnOnce(Pczt) -> Result<Transaction, tx_extractor::Error>,
+    {
+        let row = state
+            .transaction(proved)
+            .ok_or(Error::UnknownTransaction(proved))?;
+        if !matches!(row.state(), MigrationTxState::Proved) {
+            return Err(Error::NotProved(proved));
+        }
+
+        // A proved row is built (the store's read path admits no other), so it has a PCZT.
+        let bytes = row.pczt().ok_or(Error::NotProved(proved))?;
+        let pczt = Pczt::parse(bytes).map_err(|e| Error::Finalize(FinalizeError::Parse(e)))?;
+        let finalized = SpendFinalizer::new(pczt)
+            .finalize_spends()
+            .map_err(|e| Error::Finalize(FinalizeError::Spends(e)))?;
+        let tx = extract(finalized).map_err(|e| Error::Finalize(FinalizeError::Extract(e)))?;
+
+        // The scheduled height is the target height the transaction was built to be mined at.
+        let target_height = row.scheduled_height();
+        self.record_for_broadcast(state, target_height, &tx)?;
+        Ok(tx)
+    }
+
+    /// Records `tx`, a transaction of `state` built to be mined at `target_height`, in the wallet's
+    /// own transaction tables, and persists `state`, in one database transaction.
+    fn record_for_broadcast(
+        &mut self,
+        state: &MigrationState<X>,
+        target_height: TargetHeight,
         tx: &Transaction,
     ) -> Result<(), Error> {
-        // The scheduled height is the target height the transaction was built to be mined at.
-        let target_height = transaction(state, proved)?.scheduled_height();
-
         // The fee is fully determined by the shielded value balances: a migration transaction has
         // no transparent bundle, so the prevout lookup is never consulted.
         let fee = tx

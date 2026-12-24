@@ -1,10 +1,9 @@
 //! The SQLite pool-migration store instantiated for the Orchard -> Ironwood migration (ZIP 318);
 //! tables prefixed `orchard_ironwood_migration[s]_`.
 //!
-//! This is the only public surface of the pool-migration store: it wraps the generic (private)
-//! store with this pool's table names, exposing a concrete [`PoolMigrations`] that implements
-//! [`PoolMigrationRead`] / [`PoolMigrationWrite`], and the `init_migration_tables` DDL its schema
-//! migration runs. The generic store type never leaks into this API.
+//! Use [`PoolMigrations`] to persist a migration and to resume it. It implements
+//! [`PoolMigrationRead`] and [`PoolMigrationWrite`], so the engine can drive a migration over it,
+//! and [`PoolMigrations::take_transaction_for_broadcast`] gives each proved transaction to submit.
 //!
 //! [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
@@ -20,7 +19,8 @@ use super::{
 
 #[cfg(feature = "orchard")]
 use {
-    crate::util::Clock,
+    crate::{orchard_tree, util::Clock},
+    orchard::tree::MerkleHashOrchard,
     pczt::roles::tx_extractor::TransactionExtractor,
     rand_core::{CryptoRng, Rng},
     std::borrow::BorrowMut,
@@ -67,12 +67,8 @@ const _: () = assert!(matches!(
     BindingTime::Plan
 ));
 
-/// The root of the Orchard note commitment tree at the checkpoint `height`; see
-/// [`facade::root_or_none`].
-///
-/// This reads the tree through the same `rusqlite::Transaction` the rest of the satisfiability
-/// answer is computed in, so every root compared and the `as_of_height` it is compared under come
-/// from one database snapshot.
+/// The root of the Orchard note commitment tree at the checkpoint `height`, read through the
+/// transaction `view`; see [`facade::root_at`].
 #[cfg(feature = "orchard")]
 fn orchard_root_at(
     view: &rusqlite::Transaction<'_>,
@@ -80,8 +76,8 @@ fn orchard_root_at(
 ) -> Result<Option<[u8; 32]>, Error> {
     const TREE: &str = "orchard commitment tree";
 
-    let root = crate::orchard_tree(view).and_then(|tree| tree.root_at_checkpoint_id(&height));
-    facade::root_or_none(root, TREE).map(|root| root.map(|root| root.to_bytes()))
+    let tree = orchard_tree(view);
+    facade::root_at(tree, height, TREE, MerkleHashOrchard::to_bytes)
 }
 
 impl StoredCrossingOps for OrchardToIronwood {
@@ -160,11 +156,11 @@ where
     /// proving, which is what keeps the user's full balance spendable through the deliberately
     /// long prove-to-broadcast window.
     ///
-    /// The transaction named by `proved` must be [`Proved`] in `state`: its stored bytes are then a PCZT carrying both signatures (installed at commit)
-    /// and proofs, from which the final `Transaction` is extracted mechanically — the PCZT Spend
-    /// Finalizer and Transaction Extractor roles, the latter of which re-verifies the proofs and
-    /// signatures it assembles, so a PCZT that would not survive broadcast is rejected here
-    /// rather than recorded. The outputs are recovered by trial decryption under the account's
+    /// The transaction named by `proved` must be [`Proved`] in `state`: its stored bytes are then a
+    /// PCZT carrying both signatures (installed at commit) and proofs, from which the final
+    /// `Transaction` is extracted mechanically by the PCZT Spend Finalizer and Transaction
+    /// Extractor roles. The latter re-verifies the proofs and signatures it assembles, so a PCZT
+    /// that would not survive broadcast is rejected here rather than recorded. The outputs are recovered by trial decryption under the account's
     /// unified full viewing key (every real output of a migration transaction is internal to the
     /// migrating account; the padded dummies decrypt under no key). Idempotent: every write it
     /// makes upserts, so a consumer that crashed between obtaining these bytes and submitting
@@ -182,18 +178,18 @@ where
     /// [`MigrationState::mark_broadcast`]: zcash_pool_migration::engine::MigrationState::mark_broadcast
     /// [`MigrationState::report_broadcast_failure`]:
     ///     zcash_pool_migration::engine::MigrationState::report_broadcast_failure
-    pub fn take_transaction_for_broadcast<R: Rng + CryptoRng>(
+    pub fn take_transaction_for_broadcast<R>(
         &mut self,
         rng: R,
         state: &MigrationState<OrchardToIronwood>,
         proved: MigrationTransferId,
-    ) -> Result<Transaction, Error> {
-        let finalized = facade::finalize_spends(state, proved)?;
-        let tx = TransactionExtractor::new(finalized)
-            .extract(rng)
-            .map_err(|e| Error::Finalize(FinalizeError::Extract(e)))?;
-        self.record_for_broadcast(state, proved, &tx)?;
-        Ok(tx)
+    ) -> Result<Transaction, Error>
+    where
+        R: Rng + CryptoRng,
+    {
+        self.take_for_broadcast(state, proved, |pczt| {
+            TransactionExtractor::new(pczt).extract(rng)
+        })
     }
 }
 
@@ -1950,7 +1946,7 @@ mod truncation_follows_the_wallet {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, PoolMigrations, TABLES, Tables, init_migration_tables, store};
+    use super::{Error, PoolMigrations, TABLES, Tables, facade, init_migration_tables, store};
     use zcash_protocol::TxId;
     use zcash_protocol::zip315::TargetHeight;
 
@@ -2859,7 +2855,7 @@ mod tests {
         }
 
         let active: BTreeSet<u32> =
-            super::facade::active_anchor_bucket_intervals::<OrchardToIronwood>(&conn)
+            facade::active_anchor_bucket_intervals::<OrchardToIronwood>(&conn)
                 .expect("reads the active grids")
                 .into_iter()
                 .map(|interval| interval.block_count().get())

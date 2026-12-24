@@ -24,10 +24,10 @@
 //! a private `store` submodule, parameterized over the per-pool table names, with the error type
 //! in a private `error` submodule. Because the schema is normalized, the store maps the engine
 //! types to and from typed columns and child-table rows directly (only the opaque `pczt` is stored
-//! as bytes), rather than through a blob codec. Each pool migration is a public submodule that
-//! instantiates the store with its own table names and exposes the concrete API; the generic store
-//! type never appears in the public surface. This lets future pool migrations reuse the same
-//! machinery under their own tables. The submodules are:
+//! as bytes), rather than through a blob codec. [`PoolMigrations`] is the public type over that
+//! machinery, for every [`StoredCrossing`]. Each pool migration is a public submodule that supplies
+//! its own table names and names [`PoolMigrations`] for its crossing, which is the type to use. The
+//! submodules are:
 //!
 //! - [`orchard_ironwood`], the Orchard -> Ironwood migration, whose tables are all prefixed
 //!   `orchard_ironwood_migration[s]_`;
