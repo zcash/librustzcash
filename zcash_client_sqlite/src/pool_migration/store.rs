@@ -32,6 +32,7 @@
 
 use std::borrow::{Borrow, BorrowMut};
 use std::collections::BTreeSet;
+use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
@@ -43,7 +44,7 @@ use zcash_pool_migration::engine::{
     BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
     MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
-use zcash_pool_migration::pools::binding::BindingTime;
+use zcash_pool_migration::pools::{binding::BindingTime, crossing::Crossing};
 use zcash_pool_migration::preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan};
 use zcash_pool_migration::satisfiability::{
     InputObservation, ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableCause,
@@ -254,7 +255,7 @@ fn create_transactions_sql(t: &Tables) -> String {
     // wallet's own view. The three columns that migration adds are listed here in the order it adds
     // them, so the created and repaired schemas stay comparable.
     //
-    // `orchard_change` is the value the transaction returns to the source pool as change, `NULL`
+    // `source_change` is the value the transaction returns to the source pool as change, `NULL`
     // when it produces none; listed last, where its migration adds it, for the same reason.
     //
     // `pczt` is `NULL` exactly while the transaction is `planned` (not yet built), and a planned
@@ -278,7 +279,7 @@ fn create_transactions_sql(t: &Tables) -> String {
             unsatisfiable_at INTEGER,
             unsatisfiable_kind TEXT,
             broadcast_failure_at INTEGER,
-            orchard_change INTEGER,
+            source_change INTEGER,
             PRIMARY KEY (migration_id, transfer_id),
             CHECK ((state = 'planned') = (pczt IS NULL)),
             CHECK (state <> 'planned' OR txid IS NULL)
@@ -355,7 +356,7 @@ pub(crate) fn create_tx_due_index_sql(t: &Tables) -> String {
 /// transaction of a non-terminal migration that has not yet been broadcast (and so has no row in
 /// the wallet's `transactions` table). Values are projected from the migration store's typed
 /// columns: a transfer spends its funding note (crossing value plus the per-note fee buffer) and
-/// receives the crossing plus whatever of that buffer it returns as Orchard change, so its fee is
+/// receives the crossing plus whatever of that buffer it returns as change, so its fee is
 /// the buffer net of that change; a preparation's values are the sums of its input and output
 /// rows. Every wire name, classification code, and the terminal-status list are generated from
 /// their defining types.
@@ -384,15 +385,15 @@ pub(crate) fn create_migration_tx_view_sql(t: &Tables) -> String {
                mt.expiry_height AS expiry_height,
                CASE mt.kind WHEN '{transfer}' THEN cv.value + m.note_split_fee_buffer
                     ELSE pin.value_in END AS value_spent,
-               CASE mt.kind WHEN '{transfer}' THEN cv.value + COALESCE(mt.orchard_change, 0)
+               CASE mt.kind WHEN '{transfer}' THEN cv.value + COALESCE(mt.source_change, 0)
                     ELSE pout.value_out END AS value_received,
-               CASE mt.kind WHEN '{transfer}' THEN m.note_split_fee_buffer - COALESCE(mt.orchard_change, 0)
+               CASE mt.kind WHEN '{transfer}' THEN m.note_split_fee_buffer - COALESCE(mt.source_change, 0)
                     ELSE pin.value_in - pout.value_out END AS fee,
                CASE mt.kind WHEN '{transfer}' THEN cv.value END AS pool_crossing_value,
                CASE mt.kind WHEN '{transfer}' THEN 1 ELSE pin.input_count END AS spent_note_count,
                CASE mt.kind WHEN '{transfer}' THEN 1
                     ELSE pout.output_count - pout.change_count END AS received_note_count,
-               CASE mt.kind WHEN '{transfer}' THEN mt.orchard_change IS NOT NULL
+               CASE mt.kind WHEN '{transfer}' THEN mt.source_change IS NOT NULL
                     ELSE pout.change_count > 0 END AS has_change,
                CASE mt.kind WHEN '{transfer}' THEN {transfer_code}
                     ELSE {prep_code} END AS zip318_kind
@@ -483,25 +484,28 @@ pub(crate) fn init(conn: &Connection, t: &Tables) -> rusqlite::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// The generic pool-migration store: it carries the [`PoolMigrationRead`] / [`PoolMigrationWrite`]
-/// logic over a `rusqlite::Connection`, parameterized by the [`Tables`] names for a given pool and
-/// scoped to a single account's migration. Construct it with a connection borrow (`&Connection` for
-/// read-only access, `&mut Connection` to also write) plus the pool's table names and the account;
-/// a concrete facade wraps it so the generic type never appears in the public API.
+/// logic for the migrations of the crossing `X` over a `rusqlite::Connection`, parameterized by the
+/// [`Tables`] names for a given pool and scoped to a single account's migration. Construct it with a
+/// connection borrow (`&Connection` for read-only access, `&mut Connection` to also write) plus the
+/// pool's table names and the account; a concrete facade wraps it so the generic type never appears
+/// in the public API.
 ///
 /// [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
 /// [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
-pub(crate) struct Store<C> {
+pub(crate) struct Store<C, X> {
     conn: C,
     tables: &'static Tables,
     account_id: AccountRef,
+    crossing: PhantomData<X>,
 }
 
-impl<C> Store<C> {
+impl<C, X> Store<C, X> {
     pub(crate) fn new(conn: C, tables: &'static Tables, account_id: AccountRef) -> Self {
         Self {
             conn,
             tables,
             account_id,
+            crossing: PhantomData,
         }
     }
 
@@ -510,7 +514,11 @@ impl<C> Store<C> {
     }
 }
 
-impl<C: Borrow<Connection>> Store<C> {
+impl<C, X> Store<C, X>
+where
+    C: Borrow<Connection>,
+    X: Crossing,
+{
     /// The wallet database connection this store operates over, for reads a pool facade makes
     /// outside the store's own tables (for example resolving the account's viewing key when
     /// finalizing a proved migration transaction — an `orchard`-gated capability, hence the
@@ -520,7 +528,7 @@ impl<C: Borrow<Connection>> Store<C> {
         self.conn.borrow()
     }
 
-    pub(crate) fn get_migration(&self) -> Result<Option<MigrationState>, Error> {
+    pub(crate) fn get_migration(&self) -> Result<Option<MigrationState<X>>, Error> {
         read_migration(self.conn.borrow(), self.tables, self.account_id)
     }
 
@@ -529,7 +537,7 @@ impl<C: Borrow<Connection>> Store<C> {
     /// pending-only drive read) has moved on to `None`. Recency is row order: rows are only ever
     /// inserted, and the identity-preserving rewrite re-inserts a migration in place of itself,
     /// so a later row id is a later migration.
-    pub(crate) fn latest_migration(&self) -> Result<Option<MigrationState>, Error> {
+    pub(crate) fn latest_migration(&self) -> Result<Option<MigrationState<X>>, Error> {
         let conn = self.conn.borrow();
         let row: Option<i64> = conn
             .query_row(
@@ -550,7 +558,7 @@ impl<C: Borrow<Connection>> Store<C> {
     pub(crate) fn get_migration_by_id(
         &self,
         id: crate::pool_migration::MigrationUuid,
-    ) -> Result<Option<MigrationState>, Error> {
+    ) -> Result<Option<MigrationState<X>>, Error> {
         let conn = self.conn.borrow();
         let row: Option<i64> = conn
             .query_row(
@@ -662,10 +670,10 @@ impl<C: Borrow<Connection>> Store<C> {
     ///     zcash_pool_migration::engine::PoolMigrationRead::check_step_satisfiability
     pub(crate) fn check_step_satisfiability(
         &self,
-        tx: &MigrationTransaction,
+        tx: &MigrationTransaction<X>,
         settle: ReorgSettleDepth,
         source_root_at: Option<SourceRootAt>,
-    ) -> Result<StepSatisfiability, Error> {
+    ) -> Result<StepSatisfiability<X>, Error> {
         check_step_satisfiability(
             self.conn.borrow(),
             self.tables,
@@ -685,8 +693,12 @@ impl<C: Borrow<Connection>> Store<C> {
     }
 }
 
-impl<C: BorrowMut<Connection>> Store<C> {
-    pub(crate) fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Error> {
+impl<C, X> Store<C, X>
+where
+    C: BorrowMut<Connection>,
+    X: Crossing,
+{
+    pub(crate) fn replace_migration(&mut self, state: &MigrationState<X>) -> Result<(), Error> {
         self.replace_migration_with(state, |_| Ok(()))
     }
 
@@ -725,7 +737,7 @@ impl<C: BorrowMut<Connection>> Store<C> {
     /// transaction tables atomically with the migration state that says it is proved.
     pub(crate) fn replace_migration_with<F>(
         &mut self,
-        state: &MigrationState,
+        state: &MigrationState<X>,
         and_then: F,
     ) -> Result<(), Error>
     where
@@ -851,11 +863,14 @@ pub(crate) fn active_anchor_bucket_intervals(
 /// wallet that truncates without telling its migration has no other moment at which to notice.
 /// Runs inside the caller's transaction, so the wallet's truncation and the migration's are one
 /// atomic step; a migration the truncation does not change is left untouched rather than rewritten.
-pub(crate) fn truncate_to_height(
+pub(crate) fn truncate_to_height<X>(
     tx: &rusqlite::Transaction,
     t: &Tables,
     height: BlockHeight,
-) -> Result<(), Error> {
+) -> Result<(), Error>
+where
+    X: Crossing,
+{
     // The walk visits every migration ROW whose determinations chain state can still revise: the
     // pending rows, and the `Complete` ones — `Complete` is chain-derived and exactly as revocable
     // as the chain it was derived from, so a reorg can un-mine a PREVIOUS migration's transfers
@@ -885,7 +900,7 @@ pub(crate) fn truncate_to_height(
         rows.collect::<Result<_, _>>()?
     };
     for (migration_id, account_id) in rows {
-        let before = read_migration_row(tx, t, migration_id)?;
+        let before = read_migration_row::<X>(tx, t, migration_id)?;
         let mut truncated = before.clone();
         let released = truncated.truncate_to_height(height, t.nullifier_binding);
         release_lock_owners(tx, t, &released)?;
@@ -1025,11 +1040,14 @@ fn cancel_migration(
 /// The account's migration IN PROGRESS, if any: resolves the pending row (see
 /// [`resolve_migration_id`] for why the read is pending-only) and reads it back. Terminal rows are
 /// retained history, addressed by row through [`read_migration_row`] instead.
-fn read_migration(
+fn read_migration<X>(
     conn: &Connection,
     t: &Tables,
     account_id: AccountRef,
-) -> Result<Option<MigrationState>, Error> {
+) -> Result<Option<MigrationState<X>>, Error>
+where
+    X: Crossing,
+{
     match resolve_migration_id(conn, t, account_id)? {
         Some(migration_id) => read_migration_row(conn, t, migration_id).map(Some),
         None => Ok(None),
@@ -1040,11 +1058,14 @@ fn read_migration(
 /// that pending-only resolution and the truncation walk (which must revisit `Complete` rows —
 /// chain-derived, and exactly as revocable as the chain they were derived from) share. Erring on
 /// an absent row rather than returning an `Option`, because every caller has just SELECTed the id.
-fn read_migration_row(
+fn read_migration_row<X>(
     conn: &Connection,
     t: &Tables,
     migration_id: i64,
-) -> Result<MigrationState, Error> {
+) -> Result<MigrationState<X>, Error>
+where
+    X: Crossing,
+{
     let row = conn
         .query_row(
             &format!(
@@ -1272,17 +1293,20 @@ fn read_prep_outputs(
     Ok(out)
 }
 
-fn read_transactions(
+fn read_transactions<X>(
     conn: &Connection,
     t: &Tables,
     migration_id: i64,
-) -> Result<Vec<MigrationTransaction>, Error> {
+) -> Result<Vec<MigrationTransaction<X>>, Error>
+where
+    X: Crossing,
+{
     let rows: Vec<TxRow> = {
         let mut stmt = conn.prepare(&format!(
             "SELECT transfer_id, kind, kind_layer, kind_index, kind_crossing, pczt,
                     scheduled_height, expiry_height, anchor_boundary, state, txid, mined_height,
                     lock_owner, unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at,
-                    orchard_change
+                    source_change
                FROM {}
               WHERE migration_id = ?
               ORDER BY transfer_id",
@@ -1306,7 +1330,7 @@ fn read_transactions(
                 unsatisfiable_at: row.get(13)?,
                 unsatisfiable_kind: row.get(14)?,
                 broadcast_failure_at: row.get(15)?,
-                orchard_change: row.get(16)?,
+                source_change: row.get(16)?,
             })
         })?;
         mapped.collect::<Result<_, _>>()?
@@ -1343,7 +1367,7 @@ fn read_transactions(
             _ => return Err(Error::Corrupt("pczt / txid disagree with state")),
         };
         let depends_on = read_deps(conn, t, migration_id, r.transfer_id)?;
-        let spend_nullifiers = read_spend_nullifiers(conn, t, migration_id, r.transfer_id)?;
+        let spend_nullifiers = read_spend_nullifiers::<X>(conn, t, migration_id, r.transfer_id)?;
 
         // An unsatisfiability mark is ONE value spread over two columns: the height the
         // observation rests on and which observation it was. A name this build does not know is
@@ -1372,11 +1396,11 @@ fn read_transactions(
         };
         // `NULL` (every row written before the column existed) is a transaction that produces no
         // change; an out-of-range stored amount is corruption, like any other amount column's.
-        let orchard_change = r
-            .orchard_change
+        let source_change = r
+            .source_change
             .map(Zatoshis::from_u64)
             .transpose()
-            .map_err(|_| Error::Corrupt("orchard_change"))?;
+            .map_err(|_| Error::Corrupt("source_change"))?;
 
         out.push(
             MigrationTransaction::from_parts(
@@ -1392,7 +1416,7 @@ fn read_transactions(
                 unsatisfiable,
                 spend_nullifiers,
                 r.broadcast_failure_at.map(BlockHeight::from_u32),
-                orchard_change,
+                source_change,
             )
             .map_err(|_| Error::Corrupt("pczt / txid disagree with state"))?,
         );
@@ -1463,7 +1487,7 @@ struct TxRow {
     broadcast_failure_at: Option<u32>,
     /// The zatoshi value the transaction returns to the source pool as change; `NULL` for a
     /// transaction that produces none.
-    orchard_change: Option<u64>,
+    source_change: Option<u64>,
 }
 
 fn read_deps(
@@ -1493,18 +1517,22 @@ fn read_deps(
 /// Read like the dependency edges beside them: one child-table query per transaction, ordered by
 /// the `ordinal` that carries the list's order. A row whose `nullifier` is not exactly 32 bytes is
 /// rejected by `rusqlite`'s fixed-size-array `FromSql` impl (`InvalidBlobSize`), which is the
-/// read-side half of the `CHECK` the table carries — the write side cannot store one at all.
+/// read-side half of the `CHECK` the table carries — the write side cannot store one at all. A row
+/// whose bytes encode no nullifier of the source pool is [`Error::Corrupt`].
 ///
 /// A transaction with NO rows here reads back with an empty cache, which is not by itself
 /// corruption: a `mined` transaction is exempt from the backfill that populates it. The
 /// non-vacuity rule belongs to whoever asks a satisfiability question about the transaction; see
 /// [`check_step_satisfiability`].
-fn read_spend_nullifiers(
+fn read_spend_nullifiers<X>(
     conn: &Connection,
     t: &Tables,
     migration_id: i64,
     transfer_id: u32,
-) -> Result<Vec<[u8; 32]>, Error> {
+) -> Result<Vec<X::Nullifier>, Error>
+where
+    X: Crossing,
+{
     let mut stmt = conn.prepare(&format!(
         "SELECT nullifier FROM {}
           WHERE migration_id = ? AND transfer_id = ?
@@ -1516,7 +1544,8 @@ fn read_spend_nullifiers(
     })?;
     let mut out = Vec::new();
     for r in rows {
-        out.push(r?);
+        let nullifier = X::nullifier_from_bytes(&r?).ok_or(Error::Corrupt("spend_nullifiers"))?;
+        out.push(nullifier);
     }
     Ok(out)
 }
@@ -1607,14 +1636,17 @@ fn mined_height(conn: &Connection, txid: TxId) -> Result<Option<BlockHeight>, Er
     Ok(mined.filter(|height| *height <= as_of_height))
 }
 
-fn check_step_satisfiability(
+fn check_step_satisfiability<X>(
     conn: &Connection,
     t: &Tables,
     account_id: AccountRef,
-    tx: &MigrationTransaction,
+    tx: &MigrationTransaction<X>,
     settle: ReorgSettleDepth,
     source_root_at: Option<SourceRootAt>,
-) -> Result<StepSatisfiability, Error> {
+) -> Result<StepSatisfiability<X>, Error>
+where
+    X: Crossing,
+{
     // An empty nullifier cache on a non-mined transaction is corruption, never vacuous
     // satisfiability (see `classify_input_observations`): every validly committed transaction
     // caches its real-spend nullifiers, and only a mined row is exempt from the backfill that
@@ -1671,7 +1703,7 @@ fn check_step_satisfiability(
             let seen_spent: Option<bool> = stmt
                 .query_row(
                     named_params! {
-                        ":nf": nf,
+                        ":nf": X::nullifier_to_bytes(nf),
                         ":account_id": account_id.0,
                         ":as_of_height": u32::from(as_of_height),
                     },
@@ -1769,14 +1801,17 @@ fn check_step_satisfiability(
 /// the same height, and a reorg can invalidate that one alone; not judging it can only miss a
 /// death (answering satisfiable for a transaction that will not mine), never invent one, and the
 /// missed case self-heals at the transaction's own expiry.
-fn anchor_displaced(
+fn anchor_displaced<X>(
     view: &rusqlite::Transaction<'_>,
     t: &Tables,
-    tx: &MigrationTransaction,
+    tx: &MigrationTransaction<X>,
     as_of_height: BlockHeight,
     settle: ReorgSettleDepth,
     source_root_at: Option<SourceRootAt>,
-) -> Result<bool, Error> {
+) -> Result<bool, Error>
+where
+    X: Crossing,
+{
     if !matches!(tx.state(), MigrationTxState::Broadcast { .. }) {
         return Ok(false);
     }
@@ -1870,12 +1905,15 @@ fn source_tree_probe_heights(
 /// Replace `account_id`'s migration in the tables named by `t` with `state` (deletes that account's
 /// existing migration and its children first, if any). Runs inside the caller's transaction so the
 /// replacement is atomic.
-fn replace_migration(
+fn replace_migration<X>(
     tx: &rusqlite::Transaction,
     t: &Tables,
     account_id: AccountRef,
-    state: &MigrationState,
-) -> Result<(), Error> {
+    state: &MigrationState<X>,
+) -> Result<(), Error>
+where
+    X: Crossing,
+{
     let prior = resolve_migration_id(tx, t, account_id)?;
     replace_migration_row(tx, t, account_id, prior, state)
 }
@@ -1886,13 +1924,16 @@ fn replace_migration(
 /// `state`. The row-addressed half of [`replace_migration`], shared with the truncation walk —
 /// which rewrites rows (including revisited `Complete` history) that pending-only resolution
 /// cannot name.
-fn replace_migration_row(
+fn replace_migration_row<X>(
     tx: &rusqlite::Transaction,
     t: &Tables,
     account_id: AccountRef,
     prior: Option<i64>,
-    state: &MigrationState,
-) -> Result<(), Error> {
+    state: &MigrationState<X>,
+) -> Result<(), Error>
+where
+    X: Crossing,
+{
     // The layers/transactions grid is stored only through the input and output rows, so a layer
     // with no transactions, or a transaction with neither inputs nor outputs, would leave no trace
     // and read back with later coordinates silently renumbered — misdirecting prior-output
@@ -2121,12 +2162,12 @@ fn replace_migration_row(
                                  kind_crossing, pczt, scheduled_height, expiry_height,
                                  anchor_boundary, state, txid, mined_height, lock_owner,
                                  unsatisfiable_at, unsatisfiable_kind, broadcast_failure_at,
-                                 orchard_change)
+                                 source_change)
                  VALUES (:migration_id, :transfer_id, :kind, :kind_layer, :kind_index,
                          :kind_crossing, :pczt, :scheduled_height, :expiry_height,
                          :anchor_boundary, :state, :txid, :mined_height, :lock_owner,
                          :unsatisfiable_at, :unsatisfiable_kind, :broadcast_failure_at,
-                         :orchard_change)",
+                         :source_change)",
                 t.transactions
             ),
             named_params! {
@@ -2147,7 +2188,7 @@ fn replace_migration_row(
                 ":unsatisfiable_at": unsatisfiable_at.map(u32::from),
                 ":unsatisfiable_kind": unsatisfiable_kind.as_ref().map(|k| k.as_ref()),
                 ":broadcast_failure_at": mtx.broadcast_failure_at().map(u32::from),
-                ":orchard_change": mtx.orchard_change().map(Zatoshis::into_u64),
+                ":source_change": mtx.source_change().map(Zatoshis::into_u64),
             },
         )?;
         for (ordinal, dep) in mtx.depends_on().iter().enumerate() {
@@ -2178,7 +2219,7 @@ fn replace_migration_row(
                     ":migration_id": migration_id,
                     ":transfer_id": u32::from(mtx.id()),
                     ":ordinal": ordinal as u64,
-                    ":nullifier": nf,
+                    ":nullifier": X::nullifier_to_bytes(nf),
                 },
             )?;
         }

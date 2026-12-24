@@ -62,6 +62,17 @@ pub(crate) mod sealed {
     #[cfg(feature = "orchard")]
     pub(crate) const INTERNAL: Internal = Internal(());
 
+    /// A real spend of a PCZT, as opposed to a padding dummy, whose witness is not installed yet.
+    #[cfg(feature = "orchard")]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct RealSpend<N> {
+        /// The index of the spend in its bundle, where its witness is installed. Padding dummies
+        /// count. This is not the position of the note in the commitment tree.
+        pub(crate) index: usize,
+        /// The nullifier that the spend reveals.
+        pub(crate) nullifier: N,
+    }
+
     /// The operations of a [`Pool`].
     #[cfg(feature = "orchard")]
     pub trait PoolOps {
@@ -94,7 +105,7 @@ pub(crate) mod sealed {
     #[cfg(feature = "orchard")]
     pub trait SpendableOps {
         /// The nullifier of a note of this pool.
-        type Nullifier: Copy + Debug + Eq;
+        type Nullifier: Copy + Debug + Ord;
 
         /// The viewing key of the account `sk` spends for.
         fn derive_viewing_key(
@@ -199,24 +210,17 @@ pub(crate) mod sealed {
         where
             Self: Spendable;
 
-        /// The encoding of `nullifier` in a transaction.
-        fn nullifier_bytes(_: Internal, nullifier: Self::Nullifier) -> [u8; 32];
-
-        /// The nullifier that `bytes` encode, as [`Self::nullifier_bytes`] does, or `None` if they
-        /// encode none.
-        fn nullifier_from_bytes(_: Internal, bytes: &[u8; 32]) -> Option<Self::Nullifier>;
-
-        /// The nullifiers of `pczt`'s real spends in this pool, the ones whose witness is
-        /// deferred, in bundle order.
+        /// The real spends of `pczt` in this pool, the ones whose witness is deferred, in bundle
+        /// order.
         ///
         /// # Errors
         ///
         /// Returns a [`RealSpendError`] if a deferred-witness spend's nullifier is malformed, or if
         /// there is none.
-        fn real_spend_nullifiers(
+        fn real_spends(
             _: Internal,
             pczt: &pczt::Pczt,
-        ) -> Result<Vec<Self::Nullifier>, RealSpendError>;
+        ) -> Result<Vec<RealSpend<Self::Nullifier>>, RealSpendError>;
     }
 
     /// The operations of a [`Receivable`](super::Receivable) pool.

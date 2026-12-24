@@ -31,6 +31,7 @@ use zcash_protocol::{
 
 use orchard::keys::SpendAuthorizingKey;
 use zcash_pool_migration::build::sign_pczt;
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 #[cfg(feature = "test-dependencies")]
 use zcash_pool_migration::{
     denomination::MIGRATION_MAX_PREPARED_NOTES_PER_RUN,
@@ -65,7 +66,7 @@ fn plan_for(seed: u64, values_zec: &[u64]) -> (CommitMock, MigrationPlan) {
 fn sign_round_and_apply(
     network: NetworkType,
     ask: &SpendAuthorizingKey,
-    state: &mut MigrationState,
+    state: &mut MigrationState<OrchardToIronwood>,
     round: Vec<UnsignedMigrationTx>,
 ) {
     for unsigned_tx in round {

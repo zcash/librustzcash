@@ -145,6 +145,7 @@ migration_modules!(
     orchard_ironwood_migration_history,
     orchard_ironwood_migration_minted_outputs,
     orchard_ironwood_migration_planned_state,
+    orchard_ironwood_migration_source_change,
     orchard_ironwood_migration_txid_blob,
     orchard_ironwood_migration_tables,
     orchard_ironwood_migration_transfer_change,
@@ -356,6 +357,8 @@ pub(super) fn all_migrations<
     //                                                                                                          v_transactions_pq        pq_address_history
     //                                                                                                                             \   /
     //                                                                                                           orchard_ironwood_migration_minted_outputs
+    //                                                                                                                               |
+    //                                                                                                           orchard_ironwood_migration_source_change
     //
     // zip48_cosigners (<- zip48_account_descriptors)
     //
@@ -506,6 +509,7 @@ pub(super) fn all_migrations<
         Box::new(v_transactions_pq::Migration),
         Box::new(pq_address_history::Migration),
         Box::new(orchard_ironwood_migration_minted_outputs::Migration),
+        Box::new(orchard_ironwood_migration_source_change::Migration),
         Box::new(pq_spending_keys::Migration),
     ]
 }

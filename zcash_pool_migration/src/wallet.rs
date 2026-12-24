@@ -20,10 +20,10 @@
 //! [`WalletMigration`] holds the wallet by a SHARED borrow and touches no note commitment tree:
 //! every migration transaction is built and signed with its anchor and witnesses deferred to
 //! proving time (ZIP 374). Proving is the separate [`WalletMigrationProver`], which borrows the
-//! wallet as `&mut W` to resolve the source anchor and each spend's witness from the wallet's
-//! Orchard commitment tree and installs them through the PCZT `Updater` role before proving the
-//! transaction (a transfer's Orchard + Ironwood bundles, or a preparation's Orchard bundle), just
-//! before broadcast.
+//! wallet as `&mut W` to resolve the source anchor and each spend's witness from the commitment
+//! tree of the source pool and installs them through the PCZT `Updater` role before proving the
+//! transaction (a transfer's source and Ironwood bundles, or a preparation's source bundle), just
+//! before broadcast. What it does for one source pool only is in its [`SourceProver`].
 //!
 //! [`commit_preparation`]: crate::engine::commit_preparation
 //! [`rebuild_expired_transfer`]: crate::engine::rebuild_expired_transfer
@@ -35,13 +35,14 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use ::orchard::Anchor;
-use ::orchard::ValuePool;
 use ::orchard::circuit::OrchardCircuitVersion;
 use ::orchard::keys::FullViewingKey;
-use ::orchard::note::{Note as OrchardNote, Nullifier};
-use ::orchard::tree::MerklePath;
 use incrementalmerkletree::Position;
 use rand_core::{CryptoRng, Rng};
+use sapling::{
+    prover::{OutputProver, SpendProver},
+    zip32::DiversifiableFullViewingKey,
+};
 use shardtree::error::ShardTreeError;
 
 use ::pczt::roles::prover::Prover;
@@ -54,11 +55,11 @@ use zcash_client_backend::data_api::{
         input_selection::{LockFilter, LockedInputPolicy},
     },
 };
-use zcash_client_backend::wallet::{Note, OutputRef};
+use zcash_client_backend::wallet::OutputRef;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::builder::cached_orchard_proving_key;
-use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight, value::Zatoshis};
+use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
 
 use crate::build::AccountDerivation;
 use crate::engine::{
@@ -67,9 +68,19 @@ use crate::engine::{
     PoolMigrationRead, PoolMigrationWrite, ProveFailure,
 };
 use crate::pczt_spends::RealSpendError;
-use crate::pools::crossing::OrchardToIronwood;
+use crate::pools::{
+    Pool, Spendable,
+    crossing::Crossing,
+    sealed::{INTERNAL, PoolOps, SpendableOps},
+};
 use crate::satisfiability::{ReorgSettleDepth, StepSatisfiability};
 use crate::scheduling::{AnchorBucketInterval, DelayDistribution, SchedulingParams};
+
+pub mod prover;
+pub mod source;
+
+use prover::{OrchardProver, SaplingProver, SourceProver, sealed::ResolvedSpend};
+use source::{WalletSource, sealed::WalletSourceOps};
 
 /// A target height above every expiry height. At this target, a wallet counts a note as spent only
 /// if the transaction that spends it is mined, or never expires.
@@ -122,12 +133,16 @@ where
 type AdapterError<W, St> =
     Error<<W as WalletRead>::Error, <W as InputSource>::Error, <St as PoolMigrationRead>::Error>;
 
-/// A spendable Orchard note as the adapter tracks it: the note, its note-commitment-tree position,
-/// and its value in zatoshi.
-type SpendableNote = (OrchardNote, Position, u64);
+/// The source pool of the crossing that the store `St` holds migrations of.
+type StoreSource<St> = <<St as PoolMigrationRead>::Crossing as Crossing>::Source;
+
+/// A note of the source pool of the crossing that the store `St` holds migrations of.
+type StoreNote<St> = <StoreSource<St> as Spendable>::Note;
 
 /// A migration wallet built over a `zcash_client_backend` wallet `W`, an account, that account's
-/// Orchard VIEWING key, and a migration store `St`.
+/// VIEWING key, and a migration store `St`.
+///
+/// The crossing is the store's: the adapter reads the notes of that crossing's source pool.
 ///
 /// The wallet is held by a shared borrow: the migration never touches the note commitment tree
 /// (anchors and witnesses are deferred to proving time), so nothing here needs `&mut W`.
@@ -138,15 +153,16 @@ type SpendableNote = (OrchardNote, Position, u64);
 pub struct WalletMigration<'a, W, St>
 where
     W: WalletRead + InputSource,
+    St: PoolMigrationRead,
 {
     wallet: &'a W,
     account: <W as InputSource>::AccountId,
     /// The account's unified full viewing key, as the caller supplied it.
     ///
-    /// Stored whole rather than reduced to its Orchard component at construction, so that
+    /// Stored whole rather than reduced to its source-pool component at construction, so that
     /// constructing an adapter asks nothing of the key: an account whose unified key has no
-    /// Orchard component is a real account, and the fact that this crate cannot serve it is
-    /// reported by the operation that needs the Orchard key, not by the act of naming the account
+    /// such component is a real account, and the fact that this crate cannot serve it is
+    /// reported by the operation that needs the pool's key, not by the act of naming the account
     /// (see [`MigrationCrypto::ufvk`]).
     ufvk: UnifiedFullViewingKey,
     store: St,
@@ -154,8 +170,8 @@ where
     /// anchor bucket interval by the ZIP 318 ratios.
     scheduling_delays: Option<(DelayDistribution, DelayDistribution)>,
     /// The spendable-note snapshot every read is served from, filled on first use — see
-    /// [`Self::spendable_orchard`].
-    spendable: RefCell<Option<Vec<SpendableNote>>>,
+    /// [`Self::spendable_notes`].
+    spendable: RefCell<Option<Vec<StoreNote<St>>>>,
 }
 
 impl<'a, W, St> WalletMigration<'a, W, St>
@@ -191,10 +207,10 @@ where
     /// that match no note and every spend resolution fails, and the same one whose spend authority
     /// the signing calls are given.
     ///
-    /// A key with no Orchard component is accepted here and refused where it is USED: an
+    /// A key with no component in the source pool is accepted here and refused where it is USED: an
     /// account this crate cannot migrate is still an account, and the engine's build, commit and
-    /// prove paths are already fallible, so they are where "this account has no Orchard key" is
-    /// worth saying. Construction asks nothing of the key at all.
+    /// prove paths are already fallible, so they are where "this account has no key in that pool"
+    /// is worth saying. Construction asks nothing of the key at all.
     pub fn new(
         wallet: &'a W,
         account: <W as InputSource>::AccountId,
@@ -239,38 +255,39 @@ where
             .ok_or(Error::ChainTipUnknown)?;
         Ok(TargetHeight::from(u32::from(tip) + 1))
     }
+}
 
-    /// The account's spendable Orchard notes as `(note, tree position, value)`, sorted by tree
-    /// position and SNAPSHOTTED on the first read: the engine addresses a note by its index into
-    /// this sequence (a plan's `PrepInput::Wallet { index, .. }` names the selection its planning
-    /// call observed), so every read through one adapter must see the same set. The snapshot also
-    /// keeps a commit linear in the plan's inputs — resolving each spent note through a fresh
-    /// selection made signing a large plan quadratic in the wallet's note count.
+impl<'a, W, St> WalletMigration<'a, W, St>
+where
+    W: WalletRead + InputSource,
+    <W as InputSource>::AccountId: Copy,
+    St: PoolMigrationRead,
+    StoreSource<St>: WalletSource,
+{
+    /// The account's spendable notes in the source pool, sorted by their position in the note
+    /// commitment tree and SNAPSHOTTED on the first read: the engine addresses a note by its
+    /// index into this sequence (a plan's `PrepInput::Wallet { index, .. }` names the selection its
+    /// planning call observed), so every read through one adapter must see the same set. The
+    /// snapshot also keeps a commit linear in the plan's inputs — resolving each spent note through
+    /// a fresh selection made signing a large plan quadratic in the wallet's note count.
     ///
     /// Wallet changes are observed by constructing a fresh adapter; this one's selection is fixed.
-    fn spendable_orchard(&self) -> Result<Ref<'_, [SpendableNote]>, AdapterError<W, St>> {
+    fn spendable_notes(&self) -> Result<Ref<'_, [StoreNote<St>]>, AdapterError<W, St>> {
         if self.spendable.borrow().is_none() {
             let target = self.selection_target()?;
             let received = self
                 .wallet
                 .select_unspent_notes(
                     self.account,
-                    &[ShieldedPool::Orchard],
+                    &[StoreSource::<St>::POOL],
                     target,
                     &[],
                     LockFilter::Policy(&LockedInputPolicy::Exclude),
                 )
                 .map_err(Error::InputSource)?;
-            let mut notes: Vec<SpendableNote> = received
-                .orchard()
-                .iter()
-                .map(|rn| {
-                    let note = *rn.note();
-                    let value = note.value().inner();
-                    (note, rn.note_commitment_tree_position(), value)
-                })
-                .collect();
-            notes.sort_by_key(|(_, pos, _)| *pos);
+            let mut notes = StoreSource::<St>::received_notes(INTERNAL, &received);
+            notes.sort_by_key(|received| received.position);
+            let notes = notes.into_iter().map(|received| received.note).collect();
             *self.spendable.borrow_mut() = Some(notes);
         }
         Ok(Ref::map(self.spendable.borrow(), |cached| {
@@ -284,17 +301,19 @@ where
     W: WalletRead + InputSource,
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationRead,
+    StoreSource<St>: WalletSource,
 {
     type Error = AdapterError<W, St>;
 
-    type Crossing = OrchardToIronwood;
+    type Crossing = St::Crossing;
 
     fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Self::Error> {
-        self.spendable_orchard()?
+        self.spendable_notes()?
             .iter()
             .enumerate()
-            .map(|(i, &(_, _, value))| {
-                Zatoshis::from_u64(value).map_err(|_| Error::InvalidNoteValue(i))
+            .map(|(i, note)| {
+                StoreSource::<St>::note_value(INTERNAL, note)
+                    .map_err(|_| Error::InvalidNoteValue(i))
             })
             .collect()
     }
@@ -328,6 +347,7 @@ where
     W: WalletRead<AccountId = <W as InputSource>::AccountId> + InputSource,
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationRead,
+    StoreSource<St>: WalletSource,
 {
     /// The key the adapter was constructed with. It is never re-read from the account record, so
     /// a migration is built against exactly the key its caller named.
@@ -350,39 +370,37 @@ where
             }))
     }
 
-    fn resolve_wallet_note(&self, index: usize) -> Result<OrchardNote, Self::Error> {
-        let notes = self.spendable_orchard()?;
-        let &(note, _, _) = notes.get(index).ok_or(Error::NoteNotFound(index))?;
-        Ok(note)
+    fn resolve_wallet_note(&self, index: usize) -> Result<StoreNote<St>, Self::Error> {
+        let notes = self.spendable_notes()?;
+        notes.get(index).cloned().ok_or(Error::NoteNotFound(index))
     }
 
-    /// The wallet's Orchard note at action `position` of `txid`. The fully-scanned height is read
-    /// BEFORE the lookup, so it can only understate the scan an absence rests on.
+    /// The wallet's source-pool note at output `position` of `txid`. The fully-scanned height is
+    /// read BEFORE the lookup, so it can only understate the scan an absence rests on.
     ///
     /// Nothing is concluded about a note that a pending transaction spends, because that
-    /// transaction may expire without being mined, nor about a note that this account's Orchard
-    /// key does not receive.
+    /// transaction may expire without being mined, nor about a note that this account's key in
+    /// the source pool does not receive.
     fn resolve_minted_note(
         &self,
         txid: TxId,
         position: u32,
-    ) -> Result<MintedNoteObservation<OrchardNote>, Self::Error> {
-        const INCONCLUSIVE: MintedNoteObservation<OrchardNote> =
-            MintedNoteObservation::NotUnspent { as_of: None };
+    ) -> Result<MintedNoteObservation<StoreNote<St>>, Self::Error> {
+        let inconclusive = MintedNoteObservation::NotUnspent { as_of: None };
 
         let scanned = self
             .wallet
             .block_fully_scanned()
             .map_err(Error::WalletRead)?;
         let Some(scanned) = scanned else {
-            return Ok(INCONCLUSIVE);
+            return Ok(inconclusive);
         };
         let as_of = Some(scanned.block_height());
         let note_at = |target| {
             self.wallet
                 .get_spendable_note(
                     &txid,
-                    ShieldedPool::Orchard,
+                    StoreSource::<St>::POOL,
                     position,
                     target,
                     LockFilter::Unfiltered,
@@ -394,31 +412,14 @@ where
             let after_expiry = TargetHeight::from(AFTER_ANY_EXPIRY);
             let spend_is_pending = note_at(after_expiry)?.is_some();
             return Ok(if spend_is_pending {
-                INCONCLUSIVE
+                inconclusive
             } else {
                 MintedNoteObservation::NotUnspent { as_of }
             });
         };
-        let note = match received.note() {
-            Note::Orchard {
-                note,
-                pool: ValuePool::Orchard,
-            } => *note,
-            Note::Orchard {
-                pool: ValuePool::Ironwood,
-                ..
-            }
-            | Note::Sapling(_) => return Ok(INCONCLUSIVE),
-        };
-        let pays_account = self
-            .ufvk
-            .orchard()
-            .is_some_and(|fvk| fvk.scope_for_address(&note.recipient()).is_some());
-        Ok(if pays_account {
-            MintedNoteObservation::Unspent(note)
-        } else {
-            INCONCLUSIVE
-        })
+        let account_note = StoreSource::<St>::viewing_key(INTERNAL, &self.ufvk)
+            .and_then(|key| StoreSource::<St>::account_note(INTERNAL, key, &received));
+        Ok(account_note.map_or(inconclusive, MintedNoteObservation::Unspent))
     }
 }
 
@@ -432,15 +433,15 @@ where
 
     type Crossing = St::Crossing;
 
-    fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         self.store.get_migration().map_err(Error::Store)
     }
 
     fn check_step_satisfiability(
         &self,
-        tx: &MigrationTransaction,
+        tx: &MigrationTransaction<Self::Crossing>,
         settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability, Self::Error> {
+    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
         self.store
             .check_step_satisfiability(tx, settle)
             .map_err(Error::Store)
@@ -486,7 +487,10 @@ where
     <W as InputSource>::AccountId: Copy,
     St: PoolMigrationWrite,
 {
-    fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+    fn replace_migration(
+        &mut self,
+        state: &MigrationState<Self::Crossing>,
+    ) -> Result<(), Self::Error> {
         self.store.replace_migration(state).map_err(Error::Store)
     }
 
@@ -505,7 +509,7 @@ where
     /// transaction tables).
     fn store_proved_transaction(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<Self::Crossing>,
         proven: crate::engine::ProvedTransaction,
     ) -> Result<(), Self::Error> {
         self.store
@@ -517,16 +521,24 @@ where
 /// Why proving a migration transaction through the wallet-backed prover failed. `TE` is the
 /// wallet's commitment-tree error type ([`WalletCommitmentTrees::Error`]); `NE` is its note-source
 /// error type ([`InputSource::Error`]); `RE` is its chain-state error type
-/// ([`WalletRead::Error`]).
+/// ([`WalletRead::Error`]); `LE` is its lock-store error type ([`OutputLockStore::Error`]); `NF` is
+/// the nullifier type of the source pool ([`Crossing::Nullifier`]).
 #[derive(Debug)]
-pub enum WalletProveError<TE, NE, RE, LE> {
-    /// The PCZT presents no well-formed set of deferred-witness Orchard spends, so it is not a
+pub enum WalletProveError<TE, NE, RE, LE, NF> {
+    /// The PCZT presents no well-formed set of deferred-witness source-pool spends, so it is not a
     /// deferred-anchor migration transaction awaiting proof. See [`RealSpendError`].
     RealSpends(RealSpendError),
-    /// No spendable Orchard note in the wallet matches a spend's revealed nullifier, so its tree
-    /// position is unknown: the note the transaction spends is not among the account's unspent
-    /// notes (it was never scanned, or has already been spent).
-    UnknownSpentNote(Nullifier),
+    /// No spendable source-pool note in the wallet matches a spend's revealed nullifier, so its
+    /// tree position is unknown: the note the transaction spends is not among the account's
+    /// unspent notes (it was never scanned, or has already been spent).
+    UnknownSpentNote(NF),
+    /// No note matches a spend's revealed nullifier, but the prover's viewing key gives no
+    /// nullifier for this unspent note of the account, so the note may be the one that the
+    /// transaction spends. The key is not the one of the account. This says nothing about whether
+    /// the note is spent, so it is never reported as [`ProveFailure::InputNotAvailable`].
+    ///
+    /// Only a Sapling source reports this: every Orchard key gives a nullifier for every note.
+    ViewingKeyMismatch(OutputRef),
     /// Looking up the note-selection target height (the chain tip) through the wallet failed.
     TargetHeight(RE),
     /// The wallet's fully-scanned height could not be read, so a spend absent from the account's
@@ -538,9 +550,10 @@ pub enum WalletProveError<TE, NE, RE, LE> {
     /// The wallet knows of no block data, so the note-selection target height (the chain tip) is
     /// unavailable.
     ChainTipUnknown,
-    /// Enumerating the account's spendable Orchard notes (to locate each spend by nullifier) failed.
+    /// Enumerating the account's spendable source-pool notes (to locate each spend by nullifier)
+    /// failed.
     Notes(NE),
-    /// A commitment tree (the Orchard source tree, or the Ironwood destination tree for a transfer)
+    /// A commitment tree (the source tree, or the Ironwood destination tree for a transfer)
     /// has no root at the anchor checkpoint (the checkpoint was never created, or was pruned before
     /// proving; see issue #2700).
     AnchorNotFound(BlockHeight),
@@ -552,14 +565,14 @@ pub enum WalletProveError<TE, NE, RE, LE> {
     IronwoodTreeUnavailable,
     /// A commitment-tree query failed.
     Tree(ShardTreeError<TE>),
-    /// Installing the Orchard source or Ironwood destination anchor through the PCZT `Updater` role
+    /// Installing the source or Ironwood destination anchor through the PCZT `Updater` role
     /// failed.
     Anchor(AnchorUpdateError),
     /// Installing a spend witness through the PCZT `Updater` role failed.
     Witness(SpendWitnessUpdateError),
-    /// Creating the Orchard or Ironwood proof failed. The two proof roles return distinct error
-    /// types and `pczt` does not export the Ironwood one, so the failure is carried as a labeled
-    /// diagnostic string rather than a typed value.
+    /// Creating a source or Ironwood proof failed. The proof roles return distinct error types and
+    /// `pczt` does not export the Ironwood one, so the failure is carried as a labeled diagnostic
+    /// string rather than a typed value.
     Prove(alloc::string::String),
     /// Reserving the notes this transaction spends failed, so it did not become `Proved`.
     ///
@@ -573,14 +586,19 @@ pub enum WalletProveError<TE, NE, RE, LE> {
     Lock(LockError<LE>),
 }
 
-impl<TE, NE, RE, LE> From<ShardTreeError<TE>> for WalletProveError<TE, NE, RE, LE> {
+impl<TE, NE, RE, LE, NF> From<ShardTreeError<TE>> for WalletProveError<TE, NE, RE, LE, NF> {
     fn from(e: ShardTreeError<TE>) -> Self {
         WalletProveError::Tree(e)
     }
 }
 
-impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> fmt::Display
-    for WalletProveError<TE, NE, RE, LE>
+impl<TE, NE, RE, LE, NF> fmt::Display for WalletProveError<TE, NE, RE, LE, NF>
+where
+    TE: fmt::Debug,
+    NE: fmt::Debug,
+    RE: fmt::Debug,
+    LE: fmt::Debug,
+    NF: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -588,9 +606,12 @@ impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> fmt::Displa
                 write!(f, "the PCZT has no spends to prove: {e}")
             }
             WalletProveError::UnknownSpentNote(nf) => {
+                write!(f, "no spendable note matches spend nullifier {nf:?}")
+            }
+            WalletProveError::ViewingKeyMismatch(output) => {
                 write!(
                     f,
-                    "no spendable Orchard note matches spend nullifier {nf:?}"
+                    "the viewing key does not recognize the account's note {output:?}"
                 )
             }
             WalletProveError::TargetHeight(e) => {
@@ -611,7 +632,7 @@ impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> fmt::Displa
                 f.write_str("the wallet knows of no block data, so the chain tip is unavailable")
             }
             WalletProveError::Notes(e) => {
-                write!(f, "enumerating spendable Orchard notes failed: {e:?}")
+                write!(f, "enumerating spendable notes failed: {e:?}")
             }
             WalletProveError::AnchorNotFound(h) => write!(
                 f,
@@ -640,59 +661,59 @@ impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> fmt::Displa
     }
 }
 
-impl<TE: fmt::Debug, NE: fmt::Debug, RE: fmt::Debug, LE: fmt::Debug> core::error::Error
-    for WalletProveError<TE, NE, RE, LE>
+impl<TE, NE, RE, LE, NF> core::error::Error for WalletProveError<TE, NE, RE, LE, NF>
+where
+    TE: fmt::Debug,
+    NE: fmt::Debug,
+    RE: fmt::Debug,
+    LE: fmt::Debug,
+    NF: fmt::Debug,
 {
 }
 
-/// The wallet-backed prover's error for a wallet `W`: a [`WalletProveError`] over the wallet's
-/// commitment-tree, note-source, and chain-state error types.
-type ProverError<W> = WalletProveError<
+/// The nullifier of a note that the source prover `S` proves a spend of.
+type SourceNullifier<S> = <<S as SourceProver>::Crossing as Crossing>::Nullifier;
+
+/// The wallet-backed prover's error for a wallet `W` and nullifiers `NF`: a [`WalletProveError`]
+/// over the wallet's commitment-tree, note-source, and chain-state error types.
+type ProverError<W, NF> = WalletProveError<
     <W as WalletCommitmentTrees>::Error,
     <W as InputSource>::Error,
     <W as WalletRead>::Error,
     <W as OutputLockStore>::Error,
+    NF,
 >;
 
 /// A wallet-backed prover for migration transactions: the mutable counterpart to [`WalletMigration`].
 ///
-/// Proving resolves a transaction's DEFERRED Orchard anchor and its spends' Merkle witnesses against
-/// a checkpoint (ZIP 374), which needs MUTABLE access to the wallet's Orchard commitment tree
-/// ([`WalletCommitmentTrees::with_orchard_tree_mut`], whose witness resolution caches into the
-/// tree). That is why proving lives here, borrowing the wallet as `&mut W`, rather than on the
-/// shared-borrow [`WalletMigration`] used to build and sign.
+/// Proving resolves a transaction's DEFERRED source anchor and its spends' Merkle witnesses against
+/// a checkpoint (ZIP 374), which needs MUTABLE access to the wallet's commitment trees
+/// ([`WalletCommitmentTrees`], whose witness resolution caches into the tree). That is why proving
+/// lives here, borrowing the wallet as `&mut W`, rather than on the shared-borrow
+/// [`WalletMigration`] used to build and sign.
 ///
 /// Each spend is located by the nullifier it reveals: the prover enumerates the account's unspent
-/// Orchard notes ([`InputSource::select_unspent_notes`]), recomputes each note's nullifier under the
-/// account's full viewing key, and matches. This serves both a transfer (one funding-note spend
-/// plus an Ironwood output) and a preparation transaction (one or more spends, no Ironwood). The
-/// anchor checkpoint the witnesses are taken against must still exist in the tree at proving time
-/// (the wallet backend must retain that checkpoint until the migration's transfers are proven).
+/// source-pool notes ([`InputSource::select_unspent_notes`]), recomputes each note's nullifier
+/// under the account's full viewing key, and matches. This serves both a transfer (one funding-note
+/// spend plus an Ironwood output) and a preparation transaction (one or more spends, no Ironwood).
+/// The anchor checkpoint the witnesses are taken against must still exist in the tree at proving
+/// time (the wallet backend must retain that checkpoint until the migration's transfers are
+/// proven).
+///
+/// `S` proves the source bundle, and so names the crossing that this proves the transactions of.
 ///
 /// The prover owns the RNG that provides the randomness for its proofs, so proving is a single
 /// capability that needs no separate source of randomness.
-pub struct WalletMigrationProver<'a, W, R>
+pub struct WalletMigrationProver<'a, W, R, S = OrchardProver>
 where
     W: InputSource,
+    S: SourceProver,
 {
     wallet: &'a mut W,
     account: <W as InputSource>::AccountId,
-    fvk: FullViewingKey,
+    key: <S::Source as Pool>::ViewingKey,
     rng: R,
-}
-
-/// One deferred-witness Orchard spend of a migration transaction, resolved against the account's
-/// unspent notes: which action it is, where the note sits in the commitment tree (to witness it),
-/// and how the wallet refers to the note (to lock it).
-struct ResolvedSpend {
-    /// The index of the Orchard action this spend belongs to, as the PCZT `Updater` role addresses
-    /// it when installing the witness.
-    action_index: usize,
-    /// The spent note's position in the Orchard note commitment tree.
-    position: Position,
-    /// The spent note as the wallet's lock tables key it: the output its creating transaction
-    /// produced.
-    output: OutputRef,
+    source: S,
 }
 
 /// The BLAKE2b personalization for [`migration_lock_owner`]. Sixteen bytes, as BLAKE2b requires.
@@ -732,7 +753,7 @@ fn migration_lock_owner(spends: &[ResolvedSpend]) -> MigrationLockOwner {
     MigrationLockOwner::from_bytes(bytes)
 }
 
-impl<'a, W, R> WalletMigrationProver<'a, W, R>
+impl<'a, W, R> WalletMigrationProver<'a, W, R, OrchardProver>
 where
     W: InputSource,
 {
@@ -749,35 +770,55 @@ where
         Self {
             wallet,
             account,
-            fvk,
+            key: fvk,
             rng,
+            source: OrchardProver,
         }
     }
 }
 
-impl<'a, W, R> WalletMigrationProver<'a, W, R>
+impl<'a, 'p, W, R, SP, OP> WalletMigrationProver<'a, W, R, SaplingProver<'p, SP, OP>>
+where
+    W: InputSource,
+    SP: SpendProver,
+    OP: OutputProver,
+{
+    /// The counterpart of [`WalletMigrationProver::new`] for a Sapling to Ironwood migration:
+    /// `key` is the account's Sapling viewing key, and `source` holds the Sapling proving
+    /// parameters.
+    ///
+    /// Each spend of a transaction to prove must have its proof generation key, which signing the
+    /// transaction with the account's Sapling spending key sets.
+    pub fn new_sapling(
+        wallet: &'a mut W,
+        rng: R,
+        account: <W as InputSource>::AccountId,
+        key: DiversifiableFullViewingKey,
+        source: SaplingProver<'p, SP, OP>,
+    ) -> Self {
+        Self {
+            wallet,
+            account,
+            key,
+            rng,
+            source,
+        }
+    }
+}
+
+impl<'a, W, R, S> WalletMigrationProver<'a, W, R, S>
 where
     W: WalletCommitmentTrees + InputSource + WalletRead + OutputLockStore,
     <W as InputSource>::AccountId: Copy,
     R: Rng + CryptoRng,
+    S: SourceProver,
 {
-    /// Prove one migration transaction's Orchard bundle (and its Ironwood bundle, when it has one)
-    /// against `anchor_height`: install the source anchor and every deferred spend's witness through the
-    /// PCZT `Updater` role, then run the provers. Shared by
-    /// [`prove_transfer`](MigrationProver::prove_transfer) (a transfer: one Orchard spend plus an
-    /// Ironwood output) and [`prove_preparation`](MigrationProver::prove_preparation) (a preparation:
-    /// one or more Orchard spends, no Ironwood).
-    ///
-    /// The anchor and witnesses are resolved at `anchor_height`, but the spent notes are located at
-    /// the wallet's standard note-selection target height (the chain tip, from
-    /// [`WalletRead::get_target_and_anchor_heights`]), so a note already spent by a mined migration
-    /// transaction is excluded from the candidate set.
-    /// Locate every deferred-witness Orchard spend of `pczt` among the account's unspent notes.
+    /// Locate every deferred-witness source-pool spend of `pczt` among the account's unspent notes.
     ///
     /// Each such spend reveals a nullifier; recomputing every unspent note's nullifier under the
     /// account's full viewing key identifies which note it spends, yielding both the tree position
     /// the witness is taken at and the reference the wallet locks the note by. Shared by
-    /// [`prove_orchard`](Self::prove_orchard) and
+    /// [`prove`](Self::prove) and
     /// [`lock_spent_notes`](MigrationProver::lock_spent_notes), which need the two halves of the
     /// same lookup.
     ///
@@ -791,11 +832,14 @@ where
     /// Lock state is deliberately NOT filtered ([`LockFilter::Unfiltered`]): this resolves notes
     /// the transaction already commits to spending rather than choosing new ones, so a note locked
     /// by this very transaction's earlier proof attempt, or by any other flow, must still be found.
-    fn resolve_spends(&self, pczt: &::pczt::Pczt) -> Result<Vec<ResolvedSpend>, ProverError<W>> {
-        // Every Orchard action whose witness is still deferred is a real spend to witness; the padded
-        // dummy spends keep their (arbitrary) witnesses from build time (ZIP 374).
-        let real_spends: Vec<(usize, Nullifier)> = crate::pczt_spends::real_spend_nullifiers(pczt)
-            .map_err(WalletProveError::RealSpends)?;
+    fn resolve_spends(
+        &self,
+        pczt: &::pczt::Pczt,
+    ) -> Result<Vec<ResolvedSpend>, ProverError<W, SourceNullifier<S>>> {
+        // Every spend whose witness is still deferred is a real spend to witness; the padded dummy
+        // spends keep their (arbitrary) witnesses from build time (ZIP 374).
+        let real_spends =
+            S::Source::real_spends(INTERNAL, pczt).map_err(WalletProveError::RealSpends)?;
 
         let (target, _anchor) = self
             .wallet
@@ -806,131 +850,111 @@ where
             .wallet
             .select_unspent_notes(
                 self.account,
-                &[ShieldedPool::Orchard],
+                &[S::Source::POOL],
                 target,
                 &[],
                 LockFilter::Unfiltered,
             )
             .map_err(WalletProveError::Notes)?;
-        let by_nullifier: BTreeMap<Nullifier, (Position, OutputRef)> = received
-            .orchard()
-            .iter()
-            .map(|rn| {
-                let output = OutputRef::new(
-                    *rn.txid(),
-                    PoolType::Shielded(ShieldedPool::Orchard),
-                    rn.output_index().into(),
-                );
-                (
-                    rn.note().nullifier(&self.fvk),
-                    (rn.note_commitment_tree_position(), output),
-                )
-            })
-            .collect();
+        let mut by_nullifier: BTreeMap<SourceNullifier<S>, (Position, OutputRef)> = BTreeMap::new();
+        // A note of the account that `self.key` gives no nullifier for.
+        let mut unrecognized: Option<OutputRef> = None;
+        for held in S::Source::received_notes(INTERNAL, &received) {
+            match S::Source::nullifier(INTERNAL, &self.key, &held.note) {
+                Some(nullifier) => {
+                    by_nullifier.insert(nullifier, (held.position, held.output));
+                }
+                None => unrecognized = Some(held.output),
+            }
+        }
 
         real_spends
-            .iter()
-            .map(|(action_index, nf)| {
-                by_nullifier
-                    .get(nf)
-                    .map(|(position, output)| ResolvedSpend {
-                        action_index: *action_index,
-                        position: *position,
-                        output: *output,
-                    })
-                    .ok_or(WalletProveError::UnknownSpentNote(*nf))
-            })
+            .into_iter()
+            .map(
+                |spend| match (by_nullifier.get(&spend.nullifier), unrecognized) {
+                    (Some(&(position, output)), _) => Ok(ResolvedSpend {
+                        index: spend.index,
+                        position,
+                        output,
+                    }),
+                    (None, Some(output)) => Err(WalletProveError::ViewingKeyMismatch(output)),
+                    (None, None) => Err(WalletProveError::UnknownSpentNote(spend.nullifier)),
+                },
+            )
             .collect()
     }
 
-    fn prove_orchard(
+    /// Prove one migration transaction's source bundle (and its Ironwood bundle, when it has one)
+    /// against `anchor_height`: install the source anchor and every deferred spend's witness
+    /// through the PCZT `Updater` role, then run the provers. Shared by
+    /// [`prove_transfer`](MigrationProver::prove_transfer) (one source spend plus an Ironwood
+    /// output) and [`prove_preparation`](MigrationProver::prove_preparation) (one or more source
+    /// spends, no Ironwood).
+    ///
+    /// The anchor and witnesses are resolved at `anchor_height`, but the spent notes are located at
+    /// the wallet's standard note-selection target height (see
+    /// [`resolve_spends`](Self::resolve_spends)).
+    fn prove(
         &mut self,
         pczt: ::pczt::Pczt,
         anchor_height: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProverError<W>> {
-        let spend_positions: Vec<(usize, Position)> = self
-            .resolve_spends(&pczt)?
-            .into_iter()
-            .map(|s| (s.action_index, s.position))
-            .collect();
+    ) -> Result<::pczt::Pczt, ProverError<W, SourceNullifier<S>>> {
+        let spends = self.resolve_spends(&pczt)?;
 
-        // A transfer carries an Ironwood output bundle; a preparation transaction is Orchard-only.
+        // A transfer carries an Ironwood output bundle; a preparation transaction has only
+        // its source bundle.
         let has_ironwood = !pczt.ironwood().actions().is_empty();
 
-        // Resolve the source anchor (the tree root at the checkpoint) and each spend's Merkle witness
-        // against it, mirroring `create_proposed_transactions`.
-        let (anchor, witnesses): (Anchor, Vec<(usize, MerklePath)>) = self
-            .wallet
-            .with_orchard_tree_mut::<_, _, ProverError<W>>(|tree| {
-                let root: Anchor = tree
-                    .root_at_checkpoint_id(&anchor_height)?
-                    .ok_or(WalletProveError::AnchorNotFound(anchor_height))?
-                    .into();
-                let mut witnesses = Vec::with_capacity(spend_positions.len());
-                for (index, position) in &spend_positions {
-                    let path: MerklePath = tree
-                        .witness_at_checkpoint_id_caching(*position, &anchor_height)?
-                        .ok_or(WalletProveError::WitnessNotFound(anchor_height))?
-                        .into();
-                    witnesses.push((*index, path));
-                }
-                Ok((root, witnesses))
-            })?;
+        let updater = Updater::new(pczt)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?;
+        let mut updater = self.source.install_witnesses(
+            INTERNAL,
+            self.wallet,
+            updater,
+            anchor_height,
+            &spends,
+        )?;
 
-        // A transfer's Ironwood destination bundle must anchor at the SAME height as its Orchard
+        // A transfer's Ironwood destination bundle must anchor at the SAME height as its
         // source bundle: all anchors in a transaction are computed for one height. Resolve the
         // Ironwood tree root at `anchor_height` (its output-only action's padding spend is a value-0
         // dummy whose Merkle path the circuit does not enforce, so no Ironwood witness is installed,
         // but the anchor must still be a real historical Ironwood root the consensus rules accept:
         // the empty-tree root is only valid while no Ironwood notes have been committed).
-        let ironwood_anchor: Option<Anchor> = if has_ironwood {
-            Some(
-                self.wallet
-                    .with_ironwood_tree_mut::<_, Anchor, ProverError<W>>(|tree| {
-                        Ok(tree
-                            .root_at_checkpoint_id(&anchor_height)?
-                            .ok_or(WalletProveError::AnchorNotFound(anchor_height))?
-                            .into())
-                    })?
-                    .ok_or(WalletProveError::IronwoodTreeUnavailable)?,
-            )
-        } else {
-            None
-        };
-
-        // Install the deferred data through the Updater role: the Orchard source anchor and every
-        // spend's witness, plus (for a transfer) the Ironwood destination anchor.
-        let mut updater = Updater::new(pczt)
-            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
-            .set_orchard_anchor(anchor)
-            .map_err(WalletProveError::Anchor)?
-            .set_orchard_spend_witnesses(witnesses)
-            .map_err(WalletProveError::Witness)?;
-        if let Some(ironwood_anchor) = ironwood_anchor {
+        if has_ironwood {
+            let ironwood_anchor = self
+                .wallet
+                .with_ironwood_tree_mut::<_, Anchor, ProverError<W, SourceNullifier<S>>>(|tree| {
+                    Ok(tree
+                        .root_at_checkpoint_id(&anchor_height)?
+                        .ok_or(WalletProveError::AnchorNotFound(anchor_height))?
+                        .into())
+                })?
+                .ok_or(WalletProveError::IronwoodTreeUnavailable)?;
             updater = updater
                 .set_ironwood_anchor(ironwood_anchor)
                 .map_err(WalletProveError::Anchor)?;
         }
         let updated = updater.finish();
 
-        // Prove the Orchard bundle, and the Ironwood bundle too when present, with the single
-        // post-NU6.3 Orchard proving key.
-        let pk = cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3);
-        let orchard_proven = Prover::new(updated)
-            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?
-            .create_orchard_proof(&mut self.rng, pk)
-            .map_err(|e| WalletProveError::Prove(alloc::format!("orchard proof: {e:?}")))?;
+        let prover = Prover::new(updated)
+            .map_err(|e| WalletProveError::Prove(alloc::format!("invalid PCZT: {e}")))?;
+        let source_proven = self
+            .source
+            .create_proofs(INTERNAL, &mut self.rng, prover)
+            .map_err(WalletProveError::Prove)?;
         let proven = if has_ironwood {
-            orchard_proven
-                .create_ironwood_proof(&mut self.rng, pk)
+            let key = cached_orchard_proving_key(OrchardCircuitVersion::PostNu6_3);
+            source_proven
+                .create_ironwood_proof(&mut self.rng, key)
                 .map_err(|e| WalletProveError::Prove(alloc::format!("ironwood proof: {e:?}")))?
         } else {
-            orchard_proven
+            source_proven
         };
         Ok(proven.finish())
     }
 
-    /// [`prove_orchard`](Self::prove_orchard) with its "no unspent note matches this spend"
+    /// [`prove`](Self::prove) with its "no unspent note matches this spend"
     /// failure lifted into the engine's typed [`ProveFailure::InputNotAvailable`], the shared body
     /// of both [`MigrationProver`] methods.
     ///
@@ -954,22 +978,20 @@ where
     /// [`ProveFailure::Other`], and a wallet whose height lookup FAILED reports that failure
     /// ([`WalletProveError::ScannedHeight`]) — but only in this corner, since a proof that
     /// succeeded never needed the height.
-    fn prove_orchard_classified(
+    #[allow(clippy::type_complexity)]
+    fn prove_classified(
         &mut self,
         pczt: ::pczt::Pczt,
         anchor_height: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProveFailure<ProverError<W>>> {
+    ) -> Result<::pczt::Pczt, ProveFailure<ProverError<W, SourceNullifier<S>>, S::Crossing>> {
         let as_of = self
             .wallet
             .block_fully_scanned()
             .map(|meta| meta.map(|m| m.block_height()));
-        self.prove_orchard(pczt, anchor_height)
+        self.prove(pczt, anchor_height)
             .map_err(|e| match (e, as_of) {
-                (WalletProveError::UnknownSpentNote(nf), Ok(Some(as_of))) => {
-                    ProveFailure::InputNotAvailable {
-                        nullifier: nf.to_bytes(),
-                        as_of,
-                    }
+                (WalletProveError::UnknownSpentNote(nullifier), Ok(Some(as_of))) => {
+                    ProveFailure::InputNotAvailable { nullifier, as_of }
                 }
                 (WalletProveError::UnknownSpentNote(_), Err(e)) => {
                     ProveFailure::Other(WalletProveError::ScannedHeight(e))
@@ -979,30 +1001,31 @@ where
     }
 }
 
-impl<'a, W, R> MigrationProver for WalletMigrationProver<'a, W, R>
+impl<'a, W, R, S> MigrationProver for WalletMigrationProver<'a, W, R, S>
 where
     W: WalletCommitmentTrees + InputSource + WalletRead + OutputLockStore,
     <W as InputSource>::AccountId: Copy,
     R: Rng + CryptoRng,
+    S: SourceProver,
 {
-    type Error = ProverError<W>;
+    type Error = ProverError<W, SourceNullifier<S>>;
 
-    type Crossing = OrchardToIronwood;
+    type Crossing = S::Crossing;
 
     fn prove_transfer(
         &mut self,
         pczt: ::pczt::Pczt,
         anchor_boundary: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error>> {
-        self.prove_orchard_classified(pczt, anchor_boundary)
+    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error, Self::Crossing>> {
+        self.prove_classified(pczt, anchor_boundary)
     }
 
     fn prove_preparation(
         &mut self,
         pczt: ::pczt::Pczt,
         anchor: BlockHeight,
-    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error>> {
-        self.prove_orchard_classified(pczt, anchor)
+    ) -> Result<::pczt::Pczt, ProveFailure<Self::Error, Self::Crossing>> {
+        self.prove_classified(pczt, anchor)
     }
 
     /// The grid the wallet this prover reads its commitment trees from currently retains anchor
@@ -1057,6 +1080,7 @@ mod tests {
 
     use crate::build::test_util::{TARGET_HEIGHT, regtest_network};
     use crate::engine::commit_preparation;
+    use crate::pools::crossing::OrchardToIronwood;
 
     /// A store that persists nothing and observes nothing: the adapter's KEY handling is what the
     /// tests below exercise, and the account's viewing key is not routed through the store. Every
@@ -1068,15 +1092,15 @@ mod tests {
 
         type Crossing = OrchardToIronwood;
 
-        fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+        fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
             Ok(None)
         }
 
         fn check_step_satisfiability(
             &self,
-            _tx: &MigrationTransaction,
+            _tx: &MigrationTransaction<Self::Crossing>,
             _settle: ReorgSettleDepth,
-        ) -> Result<StepSatisfiability, Self::Error> {
+        ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
             Ok(StepSatisfiability::NotYetSatisfiable {
                 as_of_height: BlockHeight::from_u32(TARGET_HEIGHT),
             })

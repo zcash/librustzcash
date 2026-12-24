@@ -31,7 +31,7 @@ use crate::engine::{
     MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
     MigrationTxKind, MigrationTxState, assign_notes,
 };
-use crate::pools::binding::BindingTime;
+use crate::pools::{binding::BindingTime, crossing::Crossing};
 use crate::satisfiability::{DuenessTargets, StepSatisfiability, UnsatisfiableKind};
 use crate::scheduling::{self, SyncWakeup, WakeupParams, WakeupScheduleError};
 
@@ -388,10 +388,10 @@ pub struct TransactionStatus {
     /// The height it was mined at, once mined.
     #[getset(get_copy = "pub")]
     pub(crate) mined_height: Option<BlockHeight>,
-    /// The value it returns to the Orchard pool as change, if any
-    /// ([`MigrationTransaction::orchard_change`]).
+    /// The value it returns to the source pool as change, if any
+    /// ([`MigrationTransaction::source_change`]).
     #[getset(get_copy = "pub")]
-    pub(crate) orchard_change: Option<Zatoshis>,
+    pub(crate) source_change: Option<Zatoshis>,
     /// The transaction id (raw internal bytes), from broadcast onward: a transaction keeps the
     /// txid it was broadcast under when it mines, so this stays populated through mining rather
     /// than lapsing at it.
@@ -399,7 +399,10 @@ pub struct TransactionStatus {
     pub(crate) txid: Option<TxId>,
 }
 
-impl MigrationState {
+impl<C> MigrationState<C>
+where
+    C: Crossing,
+{
     /// Whether every transaction in `depends_on` is mined.
     pub fn deps_mined(&self, depends_on: &[MigrationTransferId]) -> bool {
         depends_on.iter().all(|dep| {
@@ -421,7 +424,7 @@ impl MigrationState {
     /// [`DuenessTargets`]: which of the two targets expiry is judged at is precisely what
     /// distinguishes a determination from a protective withhold, so that choice belongs to each
     /// call site (where it is stated) and never to this predicate.
-    pub(crate) fn is_expired(t: &MigrationTransaction, target_height: TargetHeight) -> bool {
+    pub(crate) fn is_expired(t: &MigrationTransaction<C>, target_height: TargetHeight) -> bool {
         if matches!(t.state, MigrationTxState::Mined { .. }) {
             return false;
         }
@@ -590,7 +593,7 @@ impl MigrationState {
     /// preparation's) and the expiry SKIP are judged at [`effective`](DuenessTargets::effective):
     /// both are reversible, and proving a transfer whose expiry has probably passed is wasted work
     /// even before the wallet can confirm the lapse.
-    fn prove_ready(&self, t: &MigrationTransaction, targets: DuenessTargets) -> bool {
+    fn prove_ready(&self, t: &MigrationTransaction<C>, targets: DuenessTargets) -> bool {
         // An expired transaction can never be mined, so proving it is wasted work: it must be rebuilt
         // (with a fresh anchor and expiry) first. Judged at the ESTIMATE — this is a skip, not a
         // determination: nothing is recorded, no artifact is discarded, and a transfer whose lapse
@@ -638,7 +641,7 @@ impl MigrationState {
         dead: &BTreeSet<MigrationTransferId>,
         set_aside: &[MigrationTransferId],
     ) -> Vec<ProveTarget> {
-        let mut ready: Vec<&MigrationTransaction> = self
+        let mut ready: Vec<&MigrationTransaction<C>> = self
             .transactions
             .iter()
             .filter(|t| {
@@ -1130,7 +1133,7 @@ impl MigrationState {
     pub fn record_satisfiability(
         &mut self,
         targets: DuenessTargets,
-        determinations: &[(MigrationTransferId, StepSatisfiability)],
+        determinations: &[(MigrationTransferId, StepSatisfiability<C>)],
     ) {
         // Direct marks: only the input-level and anchor-level causes record, and only onto an
         // unmarked, unmined transaction.
@@ -1312,7 +1315,7 @@ impl MigrationState {
     /// a note whose producer is not mined, and yield the owners of the note locks they held.
     fn discard_void_builds(&mut self) -> Vec<MigrationLockOwner> {
         let assignment = assign_notes(&self.preparation, &self.funding_notes());
-        let is_void = |t: &MigrationTransaction| match t.state {
+        let is_void = |t: &MigrationTransaction<C>| match t.state {
             MigrationTxState::AwaitingSignature
             | MigrationTxState::Signed
             | MigrationTxState::Proved => !self.deps_mined(&assignment.producers(t.id, t.kind)),
@@ -1623,7 +1626,7 @@ impl MigrationState {
     /// consumer's own flow, not an advance step — matching [`Self::sync_wakeup_schedule`].
     fn step_floor(
         &self,
-        t: &MigrationTransaction,
+        t: &MigrationTransaction<C>,
         targets: DuenessTargets,
         dead: &BTreeSet<MigrationTransferId>,
     ) -> Option<(StepKind, TargetHeight)> {
@@ -1680,7 +1683,7 @@ impl MigrationState {
     /// The first target height at which the planned transaction `t` can be built: just above the
     /// last of its producers' mining heights. `None` while one is unmined, when no height makes it
     /// buildable.
-    fn inputs_mined_floor(&self, t: &MigrationTransaction) -> Option<TargetHeight> {
+    fn inputs_mined_floor(&self, t: &MigrationTransaction<C>) -> Option<TargetHeight> {
         let mut latest = None;
         for dep in &t.depends_on {
             let mined = self
@@ -1930,7 +1933,7 @@ impl MigrationState {
                     blocked_on,
                     unsatisfiable_kind,
                     mined_height,
-                    orchard_change: t.orchard_change,
+                    source_change: t.source_change,
                     txid,
                 }
             })
@@ -1941,8 +1944,9 @@ impl MigrationState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{BuiltTransaction, MigrationTransaction};
-    use crate::satisfiability::UnsatisfiableCause;
+    use crate::engine::BuiltTransaction;
+    use crate::pools::crossing::OrchardToIronwood;
+    use crate::testing::orchard_nullifier;
     use zcash_protocol::{testing::arb_txid, value::Zatoshis};
 
     use crate::denomination::DenominationPlan;
@@ -1956,6 +1960,12 @@ mod tests {
 
     #[cfg(feature = "orchard")]
     use {crate::pczt_txid::pczt_txid, pczt::testing::arb_empty_pczt};
+
+    // These tests migrate from Orchard to Ironwood.
+    type MigrationState = crate::engine::MigrationState<OrchardToIronwood>;
+    type MigrationTransaction = crate::engine::MigrationTransaction<OrchardToIronwood>;
+    type StepSatisfiability = crate::satisfiability::StepSatisfiability<OrchardToIronwood>;
+    type UnsatisfiableCause = crate::satisfiability::UnsatisfiableCause<OrchardToIronwood>;
 
     // A DIRECT unsatisfiability mark resting on the chain state at `height`, in the shape
     // `record_satisfiability` writes for an observed spend. Wherever only the stamp is under test,
@@ -1995,7 +2005,7 @@ mod tests {
             unsatisfiable: None,
             spend_nullifiers: Vec::new(),
             broadcast_failure_at: None,
-            orchard_change: None,
+            source_change: None,
         }
     }
 
@@ -3598,7 +3608,7 @@ mod tests {
                     MigrationTransferId(1),
                     StepSatisfiability::Unsatisfiable {
                         cause: UnsatisfiableCause::InputsSpent {
-                            nullifiers: vec![[9; 32]],
+                            nullifiers: vec![orchard_nullifier(9)],
                         },
                         as_of_height: h,
                     },
@@ -3670,7 +3680,7 @@ mod tests {
                     MigrationTransferId(3),
                     StepSatisfiability::Unsatisfiable {
                         cause: UnsatisfiableCause::InputsSpent {
-                            nullifiers: vec![[8; 32]],
+                            nullifiers: vec![orchard_nullifier(8)],
                         },
                         as_of_height: h,
                     },
@@ -3891,7 +3901,7 @@ mod tests {
                     MigrationTransferId(0),
                     StepSatisfiability::Unsatisfiable {
                         cause: UnsatisfiableCause::InputsSpent {
-                            nullifiers: vec![[9; 32]],
+                            nullifiers: vec![orchard_nullifier(9)],
                         },
                         as_of_height: h,
                     },
@@ -4015,7 +4025,7 @@ mod tests {
                 MigrationTransferId(0),
                 StepSatisfiability::Unsatisfiable {
                     cause: UnsatisfiableCause::InputsSpent {
-                        nullifiers: vec![[9; 32]],
+                        nullifiers: vec![orchard_nullifier(9)],
                     },
                     as_of_height: BlockHeight::from_u32(500),
                 },
@@ -4032,7 +4042,7 @@ mod tests {
                 MigrationTransferId(0),
                 StepSatisfiability::Unsatisfiable {
                     cause: UnsatisfiableCause::InputsSpent {
-                        nullifiers: vec![[9; 32]],
+                        nullifiers: vec![orchard_nullifier(9)],
                     },
                     as_of_height: BlockHeight::from_u32(420),
                 },
@@ -4325,7 +4335,7 @@ mod tests {
                 MigrationTransferId(0),
                 StepSatisfiability::Unsatisfiable {
                     cause: UnsatisfiableCause::InputsSpent {
-                        nullifiers: vec![[9; 32]],
+                        nullifiers: vec![orchard_nullifier(9)],
                     },
                     as_of_height: BlockHeight::from_u32(110),
                 },

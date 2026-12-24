@@ -961,6 +961,18 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
+        // And the current name of the change column, which the unconditional descendant
+        // `..._source_change` gives it. SQLite checks every view when it renames a column, and
+        // this fixture lacks columns that the view reads, so the view goes first.
+        conn.execute_batch("DROP VIEW v_migration_transactions")
+            .unwrap();
+        let tx = conn.transaction().unwrap();
+        RusqliteMigration::up(
+            &super::super::orchard_ironwood_migration_source_change::Migration,
+            &tx,
+        )
+        .unwrap();
+        tx.commit().unwrap();
 
         let store = PoolMigrations::for_account((), (), &conn, AccountUuid::from_uuid(account))
             .expect("the account exists");

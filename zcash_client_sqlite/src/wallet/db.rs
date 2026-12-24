@@ -818,8 +818,8 @@ CREATE TABLE orchard_ironwood_migration_prep_direct_funding (
 /// disagree is rejected as corrupt. `broadcast_failure_at` is the chain tip an application
 /// observed from a node that REJECTED a broadcast of this transaction, standing until the engine
 /// adjudicates that rejection against the wallet's own view, and independent of the
-/// unsatisfiability columns in both directions. `orchard_change` is the zatoshi value the
-/// transaction returns to the Orchard pool as change, `NULL` when it produces none (which
+/// unsatisfiability columns in both directions. `source_change` is the zatoshi value the
+/// transaction returns to the source pool as change, `NULL` when it produces none (which
 /// every row stored before the column existed reads as). `pczt` is `NULL` exactly while `state`
 /// is `planned` (the transaction is not yet built), and a planned row has no `txid`. Dependencies
 /// are edges in `orchard_ironwood_migration_transaction_deps`, and the real-spend nullifiers
@@ -843,7 +843,7 @@ CREATE TABLE orchard_ironwood_migration_transactions (
     unsatisfiable_at INTEGER,
     unsatisfiable_kind TEXT,
     broadcast_failure_at INTEGER,
-    orchard_change INTEGER,
+    source_change INTEGER,
     PRIMARY KEY (migration_id, transfer_id),
     CHECK ((state = 'planned') = (pczt IS NULL)),
     CHECK (state <> 'planned' OR txid IS NULL)

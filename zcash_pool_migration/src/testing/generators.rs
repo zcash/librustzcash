@@ -7,6 +7,7 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 
+use orchard::note::Nullifier;
 use proptest::prelude::*;
 
 use zcash_primitives::transaction::testing::arb_txid;
@@ -21,6 +22,7 @@ use crate::engine::{
     BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
     MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
+use crate::pools::crossing::{Crossing, OrchardToIronwood};
 use crate::preparation::{PrepInput, PrepOutput, PrepTransaction, PreparationPlan};
 use crate::satisfiability::{ReplanThreshold, UnsatisfiableKind};
 use crate::scheduling::AnchorBucketInterval;
@@ -168,6 +170,25 @@ pub fn arb_lock_owner() -> impl Strategy<Value = Option<MigrationLockOwner>> {
     prop::option::of(any::<[u8; 32]>().prop_map(MigrationLockOwner::from_bytes))
 }
 
+/// The Orchard [`Nullifier`] whose encoding repeats `byte`, for a test that only needs nullifiers it
+/// can tell apart.
+///
+/// # Panics
+///
+/// Panics if that is not a canonical encoding, which it is for every `byte` below `0x40`.
+pub fn orchard_nullifier(byte: u8) -> Nullifier {
+    OrchardToIronwood::nullifier_from_bytes(&[byte; 32]).expect("the encoding is canonical")
+}
+
+/// An arbitrary Orchard [`Nullifier`].
+fn arb_orchard_nullifier() -> impl Strategy<Value = Nullifier> {
+    any::<[u8; 32]>().prop_map(|mut bytes| {
+        // An integer below 2^254 is below the modulus of the Pallas base field.
+        bytes[31] &= 0x3f;
+        OrchardToIronwood::nullifier_from_bytes(&bytes).expect("the encoding is canonical")
+    })
+}
+
 /// An arbitrary lifecycle state paired with a real-spend nullifier cache the state ADMITS.
 ///
 /// The two are not independent. An empty cache on a non-mined transaction is corruption, not a
@@ -177,7 +198,7 @@ pub fn arb_lock_owner() -> impl Strategy<Value = Option<MigrationLockOwner>> {
 /// they are required to reject. A MINED transaction is the one exemption — the schema migration
 /// that introduced the cache leaves such rows empty, because a mined transaction's disposition no
 /// longer turns on its inputs — so the empty cache is generated there and only there.
-pub fn arb_state_and_spend_nullifiers() -> impl Strategy<Value = (MigrationTxState, Vec<[u8; 32]>)>
+pub fn arb_state_and_spend_nullifiers() -> impl Strategy<Value = (MigrationTxState, Vec<Nullifier>)>
 {
     arb_migration_tx_state().prop_flat_map(|state| {
         // An unbuilt transaction has no PCZT to extract nullifiers from, so its cache is empty.
@@ -188,7 +209,7 @@ pub fn arb_state_and_spend_nullifiers() -> impl Strategy<Value = (MigrationTxSta
         };
         (
             Just(state),
-            prop::collection::vec(prop::array::uniform32(any::<u8>()), count),
+            prop::collection::vec(arb_orchard_nullifier(), count),
         )
     })
 }
@@ -228,7 +249,8 @@ pub fn arb_broadcast_failure() -> impl Strategy<Value = Option<BlockHeight>> {
 /// stay unique within a migration. Its lifecycle state and nullifier cache are drawn TOGETHER (see
 /// [`arb_state_and_spend_nullifiers`]), because not every pairing of the two is a value a store is
 /// required to round-trip.
-pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction> {
+pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction<OrchardToIronwood>>
+{
     (
         arb_migration_transfer_id(),
         arb_migration_tx_kind(),
@@ -262,7 +284,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                 (drawn_state, spend_nullifiers),
                 lock_owner,
                 unsatisfiable,
-                (broadcast_failure_at, orchard_change, minted_outputs),
+                (broadcast_failure_at, source_change, minted_outputs),
             )| {
                 // A lifecycle state that carries a txid carries THIS transaction's: the row's id
                 // and the copy the state holds are one value, written to one column, so a store is
@@ -292,7 +314,7 @@ pub fn arb_migration_transaction() -> impl Strategy<Value = MigrationTransaction
                     unsatisfiable,
                     spend_nullifiers,
                     broadcast_failure_at,
-                    orchard_change,
+                    source_change,
                 )
                 .expect("the artifact is drawn to match the state")
             },
@@ -321,7 +343,7 @@ pub fn arb_replan_threshold() -> impl Strategy<Value = ReplanThreshold> {
 /// transactions re-keyed with sequential [`MigrationTransferId`]s (so their row keys are unique, as a
 /// store requires), the anchor bucket grid it was committed under, and the replan threshold it was
 /// stamped with. Generated values are self-consistent enough to persist and read back unchanged.
-pub fn arb_migration_state() -> impl Strategy<Value = MigrationState> {
+pub fn arb_migration_state() -> impl Strategy<Value = MigrationState<OrchardToIronwood>> {
     (
         arb_migration_status(),
         arb_denomination_plan(),
@@ -358,7 +380,7 @@ pub fn arb_migration_state() -> impl Strategy<Value = MigrationState> {
                             tx.unsatisfiable(),
                             tx.spend_nullifiers().clone(),
                             tx.broadcast_failure_at(),
-                            tx.orchard_change(),
+                            tx.source_change(),
                         )
                         .expect("re-keying keeps the artifact consistent with the state")
                     })
