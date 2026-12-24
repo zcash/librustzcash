@@ -63,7 +63,10 @@ use super::error::Error;
 /// The per-pool table and index names a [`Store`] operates over. A concrete migration submodule
 /// supplies a `'static` value of this for its own pool; the generic store interpolates these into
 /// every DDL and query, so one implementation serves every pool.
-pub(crate) struct Tables {
+///
+/// `pub` because the sealed `StoredCrossingOps` names it; this module is private, so code outside
+/// this crate cannot.
+pub struct Tables {
     /// The migration-state table (one row per account; holds the denomination scalars).
     pub migrations: &'static str,
     /// The denomination crossing values (an ordered list).

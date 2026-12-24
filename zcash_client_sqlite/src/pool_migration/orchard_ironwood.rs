@@ -5,44 +5,36 @@
 //! store with this pool's table names, exposing a concrete [`PoolMigrations`] that implements
 //! [`PoolMigrationRead`] / [`PoolMigrationWrite`], and the `init_migration_tables` DDL its schema
 //! migration runs. The generic store type never leaks into this API.
+//!
+//! [`PoolMigrationRead`]: zcash_pool_migration::engine::PoolMigrationRead
+//! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
 
-use std::{
-    borrow::{Borrow, BorrowMut},
-    collections::BTreeSet,
-};
+use std::collections::BTreeSet;
 
-use rusqlite::{Connection, OptionalExtension};
-use zcash_client_backend::{
-    data_api::anchor_retention::AnchorRetentionInterval, wallet::LockOwner,
-};
-use zcash_pool_migration::engine::{
-    MigrationState, MigrationTransaction, MigrationTransferId, MigrationTxState, PoolMigrationRead,
-    PoolMigrationWrite,
-};
+use rusqlite::Connection;
+use zcash_client_backend::data_api::anchor_retention::AnchorRetentionInterval;
 use zcash_pool_migration::pools::{binding::BindingTime, crossing::OrchardToIronwood};
-use zcash_pool_migration::satisfiability::{ReorgSettleDepth, StepSatisfiability};
-use zcash_protocol::TxId;
-use zcash_protocol::consensus::BlockHeight;
+
+use super::{
+    facade::{self, StoredCrossing, sealed::StoredCrossingOps},
+    store::{self, SourceRootAt, Tables},
+};
+use crate::error::SqliteClientError;
 
 #[cfg(feature = "orchard")]
 use {
+    crate::util::Clock,
+    pczt::roles::tx_extractor::TransactionExtractor,
+    rand_core::{CryptoRng, Rng},
     shardtree::error::ShardTreeError,
-    std::collections::HashMap,
-    zcash_client_backend::{
-        data_api::{
-            Account as _, SentTransaction, SentTransactionOutput,
-            anchor_retention::PoolMigrationParams, zip318::classify_decrypted_tx,
-        },
-        decrypt_transaction,
-        wallet::{Note, Recipient},
+    std::borrow::BorrowMut,
+    zcash_pool_migration::{
+        engine::{MigrationState, MigrationTransferId},
+        pools::{Spendable, orchard_family::Orchard},
     },
-    zcash_pool_migration::pools::{Spendable, orchard_family::Orchard},
-    zcash_protocol::value::Zatoshis,
+    zcash_primitives::transaction::Transaction,
+    zcash_protocol::consensus::Parameters,
 };
-
-use crate::{AccountRef, AccountUuid, error::SqliteClientError};
-
-use super::store::{self, Store, Tables};
 
 /// A failure reading or writing the pool-migration store.
 pub use super::error::Error;
@@ -127,13 +119,25 @@ fn orchard_root_at(
     orchard_anchor_at(view, height).map(|anchor| anchor.map(|anchor| anchor.to_bytes()))
 }
 
-/// The source-pool tree access the satisfiability oracle's anchor-validity judgment needs, or
-/// `None` in a build that cannot read the Orchard commitment tree at all — in which case the
-/// judgment declines and the oracle keeps its conservative answer.
-#[cfg(feature = "orchard")]
-const SOURCE_ROOT_AT: Option<store::SourceRootAt> = Some(orchard_root_at);
-#[cfg(not(feature = "orchard"))]
-const SOURCE_ROOT_AT: Option<store::SourceRootAt> = None;
+impl StoredCrossingOps for OrchardToIronwood {
+    fn tables() -> &'static Tables {
+        &TABLES
+    }
+
+    #[cfg(feature = "orchard")]
+    fn source_root_at() -> Option<SourceRootAt> {
+        Some(orchard_root_at)
+    }
+
+    /// A build without the `orchard` feature cannot read the Orchard tree, so the oracle does not
+    /// judge anchors and keeps its conservative answer.
+    #[cfg(not(feature = "orchard"))]
+    fn source_root_at() -> Option<SourceRootAt> {
+        None
+    }
+}
+
+impl StoredCrossing for OrchardToIronwood {}
 
 /// Create the Orchard -> Ironwood pool-migration tables (and the due-transaction and account
 /// indexes) on `conn` in their CURRENT shape, as a wallet has them once every schema migration has
@@ -211,243 +215,19 @@ fn lift_store_error(e: Error) -> SqliteClientError {
     }
 }
 
-/// The Orchard -> Ironwood pool-migration store: a [`PoolMigrationRead`] / [`PoolMigrationWrite`]
-/// over a `rusqlite::Connection`, scoped to one account's migration. Construct it with a connection
-/// borrow (`&Connection` for read-only access, `&mut Connection` to also write) over the same
-/// connection a [`WalletDb`](crate::WalletDb) uses, so the pool-migration tables share the wallet
-/// database.
-///
-/// Sharing the wallet database is what lets [`store_proved_transaction`] persist a finalized
-/// migration transaction into the wallet's own transaction tables ATOMICALLY with the migration
-/// state that records it proved; the network parameters and clock are what that wallet-side
-/// record needs (output recovery and the sent-transaction timestamp), carried here for the same
-/// reason [`WalletDb`](crate::WalletDb) carries them.
-///
-/// An account's migration is owned by its row in the wallet's `accounts` table through the
-/// `account_id` foreign key, so deleting the account removes its migration automatically (via
-/// `ON DELETE CASCADE`); no explicit cleanup is required.
-///
-/// [`store_proved_transaction`]: zcash_pool_migration::engine::PoolMigrationWrite::store_proved_transaction
-pub struct PoolMigrations<C, P, CL> {
-    store: Store<C, OrchardToIronwood>,
-    // The wallet context `PoolMigrationWrite::store_proved_transaction` (an `orchard`-gated capability)
-    // finalizes under; carried unconditionally so the store's type does not change with the
-    // feature.
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
-    account: AccountUuid,
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
-    params: P,
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
-    clock: CL,
-}
+/// The Orchard -> Ironwood pool-migration store.
+pub type PoolMigrations<C, P, CL> = facade::PoolMigrations<C, P, CL, OrchardToIronwood>;
 
-impl<C: Borrow<Connection>, P, CL> PoolMigrations<C, P, CL> {
-    /// Wrap a connection borrow as the store, scoped to `account`'s migration.
-    ///
-    /// The account is resolved to its `accounts` row up front, so the store keys its migration by
-    /// that row (the foreign key the schema uses) rather than by the external UUID. Returns
-    /// [`Error::AccountUnknown`] if no account with this UUID exists in the wallet.
-    ///
-    /// `params` and `clock` serve only [`store_proved_transaction`]
-    /// (output recovery and the sent-transaction timestamp); a caller that only reads and writes
-    /// migration state may pass `()` for both.
-    ///
-    /// [`store_proved_transaction`]: zcash_pool_migration::engine::PoolMigrationWrite::store_proved_transaction
-    pub fn for_account(params: P, clock: CL, conn: C, account: AccountUuid) -> Result<Self, Error> {
-        let account_id = conn
-            .borrow()
-            .query_row(
-                "SELECT id FROM accounts WHERE uuid = ?",
-                rusqlite::params![account.expose_uuid()],
-                |row| row.get(0).map(AccountRef),
-            )
-            .optional()?
-            .ok_or(Error::AccountUnknown)?;
-        Ok(Self {
-            store: Store::new(conn, &TABLES, account_id),
-            account,
-            params,
-            clock,
-        })
-    }
-}
-
-impl<C, P, CL> PoolMigrations<C, P, CL> {
-    /// Recover the wrapped connection borrow.
-    pub fn into_inner(self) -> C {
-        self.store.into_inner()
-    }
-}
-
-impl<C: Borrow<Connection>, P, CL> PoolMigrations<C, P, CL> {
-    /// Returns the set of [`LockOwner`]s under which this account's in-progress pool migration
-    /// has locked notes (empty if there is no migration, or it holds no locks).
-    ///
-    /// This is the set a caller passes to a `LockedInputPolicy::PreferUnlocked` /
-    /// `PreferLocked` override so a proposal may draw on the migration's own locked notes
-    /// without disturbing any other flow's locks. It is not part of [`PoolMigrationRead`]: that
-    /// trait is shared with the pool-agnostic migration engine, which has no notion of
-    /// [`LockOwner`] (a wallet-level concept).
-    pub fn migration_lock_owners(&self) -> Result<BTreeSet<LockOwner>, Error> {
-        self.store.migration_lock_owners()
-    }
-
-    /// The account's most recent migration WHATEVER its status: what a UI renders, where a
-    /// finished migration must stay visible after the pending-only
-    /// [`get_migration`](zcash_pool_migration::engine::PoolMigrationRead::get_migration) has
-    /// moved on to `None`.
-    ///
-    /// Inherent rather than on [`PoolMigrationRead`]: the engine never reads history, so the
-    /// trait would tax every store implementation with a method the engine never calls.
-    pub fn latest_migration(&self) -> Result<Option<MigrationState<OrchardToIronwood>>, Error> {
-        self.store.latest_migration()
-    }
-
-    /// Every migration this account has run, newest first, as cheap SQL-projected summaries: no
-    /// stored PCZT is read or parsed. Resolve a row to its full state with
-    /// [`get_migration_by_id`](Self::get_migration_by_id).
-    pub fn list_migrations(&self) -> Result<Vec<crate::pool_migration::MigrationSummary>, Error> {
-        self.store.list_migrations()
-    }
-
-    /// The full state of the migration identified by `id` — historical or pending — or `None`
-    /// when this account has no such migration.
-    pub fn get_migration_by_id(
-        &self,
-        id: crate::pool_migration::MigrationUuid,
-    ) -> Result<Option<MigrationState<OrchardToIronwood>>, Error> {
-        self.store.get_migration_by_id(id)
-    }
-}
-
-/// Cancellation, the one inherent method that must WRITE, and so the one that cannot join the
-/// read-only inherent block above: those methods need only a shared `Borrow<Connection>`, and
-/// `BorrowMut` is a strict subtrait of it, so merging the two would force every reader to hold a
-/// mutable borrow. It does not join the `BorrowMut` block below either, which is gated on the
-/// `orchard` feature and additionally bounded by `P` and `CL`; cancel requires none of the three.
-impl<C, P, CL> PoolMigrations<C, P, CL>
-where
-    C: BorrowMut<Connection>,
-{
-    /// Cancel this account's migration at the user's request: release every note reservation its
-    /// never-broadcast transactions hold, then move the record to the terminal `Cancelled`
-    /// status — in that order, in one database transaction, so a crash between the two leaves a
-    /// still-pending migration that a retried cancel finishes. After this returns, the engine
-    /// drives nothing, the released notes are back in DEFAULT note selection immediately (rather
-    /// than at lock expiry), and a replacement migration may be planned and committed over the
-    /// full balance; the cancelled record remains readable through
-    /// [`latest_migration`](Self::latest_migration) and its siblings.
-    ///
-    /// Works WITHOUT deserializing the migration state — the primary use case is an
-    /// unrecoverable wallet, and a record that will not parse is one of the ways to get there —
-    /// and is honest about what it cannot undo: transactions already broadcast may still mine,
-    /// and the returned [`CancelOutcome`](crate::pool_migration::CancelOutcome) reports them
-    /// rather than refusing (a refusal would reintroduce the stuck state cancel exists to
-    /// remove). Calling with no pending migration performs only the REPAIR half on the latest
-    /// retained record, releasing reservations a terminal record may still hold (for instance
-    /// one recorded `Failed` by an older client) without rewriting its status.
-    pub fn cancel_migration(&mut self) -> Result<crate::pool_migration::CancelOutcome, Error> {
-        self.store.cancel_migration()
-    }
-}
-
-impl<C: Borrow<Connection>, P, CL> PoolMigrationRead for PoolMigrations<C, P, CL> {
-    type Error = Error;
-
-    type Crossing = OrchardToIronwood;
-
-    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
-        self.store.get_migration()
-    }
-
-    fn check_step_satisfiability(
-        &self,
-        tx: &MigrationTransaction<Self::Crossing>,
-        settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
-        self.store
-            .check_step_satisfiability(tx, settle, SOURCE_ROOT_AT)
-    }
-
-    /// Pool-independent: a transaction's inclusion is read off the wallet's own `transactions`
-    /// table, so unlike the satisfiability oracle this needs no source-pool tree access.
-    fn mined_height(&self, txid: TxId) -> Result<Option<BlockHeight>, Self::Error> {
-        self.store.mined_height(txid)
-    }
-}
-
-impl<C, P, CL> PoolMigrationWrite for PoolMigrations<C, P, CL>
-where
-    C: BorrowMut<Connection>,
-    P: zcash_protocol::consensus::Parameters,
-    CL: crate::util::Clock,
-{
-    fn replace_migration(
-        &mut self,
-        state: &MigrationState<Self::Crossing>,
-    ) -> Result<(), Self::Error> {
-        self.store.replace_migration(state)
-    }
-
-    fn update_transaction(
-        &mut self,
-        id: MigrationTransferId,
-        state: MigrationTxState,
-    ) -> Result<(), Self::Error> {
-        self.store.update_transaction(id, state)
-    }
-
-    /// The wallet-database form of the contract: apply the proof to `state` and persist the
-    /// migration state, and nothing else.
-    ///
-    /// Deliberately NO wallet-side transaction record. The reservation that keeps another flow
-    /// off this transaction's inputs through the prove-to-broadcast window is the ADVISORY note
-    /// lock the proof arrived with ([`ProvedTransaction::lock_owner`]), which leaves the notes in
-    /// the user's spendable balance; the wallet's own record — raw bytes, sent outputs, hard
-    /// input-spend marks, and the status-retrieval queue entry — is written at the broadcast seam
-    /// by [`take_transaction_for_broadcast`](Self::take_transaction_for_broadcast), atomically
-    /// with handing the broadcastable bytes out.
-    ///
-    /// [`ProvedTransaction::lock_owner`]:
-    ///     zcash_pool_migration::engine::ProvedTransaction::lock_owner
-    #[cfg(feature = "orchard")]
-    fn store_proved_transaction(
-        &mut self,
-        state: &mut MigrationState<Self::Crossing>,
-        proven: zcash_pool_migration::engine::ProvedTransaction,
-    ) -> Result<(), Self::Error> {
-        proven.apply(state);
-        self.replace_migration(state)
-    }
-
-    /// Without the `orchard` feature this wallet tracks no Orchard (or Ironwood) notes at all:
-    /// there is nothing the wallet's transaction tables could record about a migration
-    /// transaction, and no wallet-side spend the input marks would protect against. The
-    /// contract's no-wallet-tables form is therefore COMPLETE here, not a degraded stand-in:
-    /// apply the proof and persist the migration state alone.
-    #[cfg(not(feature = "orchard"))]
-    fn store_proved_transaction(
-        &mut self,
-        state: &mut MigrationState<Self::Crossing>,
-        proven: zcash_pool_migration::engine::ProvedTransaction,
-    ) -> Result<(), Self::Error> {
-        proven.apply(state);
-        self.replace_migration(state)
-    }
-}
-
-/// Finalization of a proved migration transaction into the wallet's own transaction record.
 #[cfg(feature = "orchard")]
 impl<C, P, CL> PoolMigrations<C, P, CL>
 where
     C: BorrowMut<Connection>,
-    P: zcash_protocol::consensus::Parameters,
-    CL: crate::util::Clock,
+    P: Parameters,
+    CL: Clock,
 {
     /// The BROADCAST seam: finalize the proved migration transaction `proved` into its
-    /// broadcastable [`Transaction`](zcash_primitives::transaction::Transaction), record it in
-    /// the wallet's own transaction tables, and hand
-    /// it back for submission — one call, one database transaction, so the wallet record binds
+    /// broadcastable [`Transaction`], record it in the wallet's own transaction tables, and hand it
+    /// back for submission — one call, one database transaction, so the wallet record binds
     /// at the ATTEMPT. A consumer that obtains bytes here and dies mid-submit has already left
     /// the wallet record that the drive loop's `Proved`-row promotion sweep and the
     /// status-retrieval queue rely on; there is no way to hold broadcastable bytes the wallet
@@ -461,8 +241,7 @@ where
     /// proving, which is what keeps the user's full balance spendable through the deliberately
     /// long prove-to-broadcast window.
     ///
-    /// The transaction named by `proved` must be [`Proved`](MigrationTxState::Proved) in
-    /// `state`: its stored bytes are then a PCZT carrying both signatures (installed at commit)
+    /// The transaction named by `proved` must be [`Proved`] in `state`: its stored bytes are then a PCZT carrying both signatures (installed at commit)
     /// and proofs, from which the final `Transaction` is extracted mechanically — the PCZT Spend
     /// Finalizer and Transaction Extractor roles, the latter of which re-verifies the proofs and
     /// signatures it assembles, so a PCZT that would not survive broadcast is rejected here
@@ -480,143 +259,21 @@ where
     /// `rng` provides the randomness for the binding signatures and for verifying the extracted
     /// transaction.
     ///
+    /// [`Proved`]: zcash_pool_migration::engine::MigrationTxState::Proved
     /// [`MigrationState::mark_broadcast`]: zcash_pool_migration::engine::MigrationState::mark_broadcast
     /// [`MigrationState::report_broadcast_failure`]:
     ///     zcash_pool_migration::engine::MigrationState::report_broadcast_failure
-    pub fn take_transaction_for_broadcast<R: rand_core::Rng + rand_core::CryptoRng>(
+    pub fn take_transaction_for_broadcast<R: Rng + CryptoRng>(
         &mut self,
         rng: R,
         state: &MigrationState<OrchardToIronwood>,
         proved: MigrationTransferId,
-    ) -> Result<zcash_primitives::transaction::Transaction, Error> {
-        let row = state
-            .transactions()
-            .iter()
-            .find(|t| t.id() == proved)
-            .ok_or(Error::UnknownTransaction(proved))?;
-        if !matches!(row.state(), MigrationTxState::Proved) {
-            return Err(Error::NotProved(proved));
-        }
-
-        // Finalize the spend authorizations and extract the transaction. Extraction re-verifies
-        // the proofs and signatures it assembles, so a PCZT that would not survive broadcast is
-        // rejected here rather than recorded.
-        // A proved row is built (the store's read path admits no other), so it has a PCZT.
-        let pczt = ::pczt::Pczt::parse(row.pczt().ok_or(Error::NotProved(proved))?)
-            .map_err(|e| Error::Finalize(FinalizeError::Parse(e)))?;
-        let finalized = ::pczt::roles::spend_finalizer::SpendFinalizer::new(pczt)
-            .finalize_spends()
-            .map_err(|e| Error::Finalize(FinalizeError::Spends(e)))?;
-        let tx = ::pczt::roles::tx_extractor::TransactionExtractor::new(finalized)
+    ) -> Result<Transaction, Error> {
+        let finalized = facade::finalize_spends(state, proved)?;
+        let tx = TransactionExtractor::new(finalized)
             .extract(rng)
             .map_err(|e| Error::Finalize(FinalizeError::Extract(e)))?;
-
-        // The fee is fully determined by the shielded value balances: a migration transaction has
-        // no transparent bundle, so the prevout lookup is never consulted.
-        let fee = tx
-            .fee_paid(|_| Ok::<_, zcash_protocol::value::BalanceError>(None))
-            .map_err(|e| Error::Finalize(FinalizeError::Balance(e)))?
-            .ok_or(Error::Corrupt(
-                "migration transaction has transparent inputs",
-            ))?;
-
-        // Recover the outputs by trial decryption under the account's own viewing key. A
-        // migration transaction's real outputs are all internal to the migrating account (feeder
-        // notes, or the value crossing into Ironwood), and its padded dummy outputs decrypt under
-        // no key, so decryption recovers exactly the outputs the wallet must record.
-        let account =
-            crate::wallet::get_account(self.store.connection(), &self.params, self.account)
-                .map_err(|e| Error::Wallet(Box::new(e)))?
-                .ok_or(Error::AccountUnknown)?;
-        let ufvk = account
-            .ufvk()
-            .cloned()
-            .ok_or(Error::ViewingKeyUnavailable)?;
-        let ufvks = HashMap::from([(self.account, ufvk)]);
-        // The transaction is broadcast from the chain tip one below its scheduled target height.
-        let decrypted = decrypt_transaction(
-            &self.params,
-            None,
-            Some(row.scheduled_height().saturating_sub(1)),
-            &tx,
-            &ufvks,
-        );
-        let outputs = decrypted
-            .orchard_outputs()
-            .iter()
-            .chain(decrypted.ironwood_outputs())
-            .map(|output| {
-                let (note, pool) = *output.note();
-                Zatoshis::from_u64(note.value().inner())
-                    .map(|value| {
-                        SentTransactionOutput::from_parts(
-                            output.index(),
-                            Recipient::InternalShielded {
-                                receiving_account: *output.account(),
-                                external_address: None,
-                                note: Box::new(Note::Orchard { note, pool }),
-                            },
-                            value,
-                            Some(output.memo().clone()),
-                        )
-                    })
-                    .map_err(|e| Error::Finalize(FinalizeError::Balance(e)))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        // The scheduled height is the target height the transaction was built to be mined at.
-        let target_height = row.scheduled_height();
-        let created = time::OffsetDateTime::from(self.clock.now());
-        let sent = SentTransaction::new(
-            &tx,
-            created,
-            target_height,
-            self.account,
-            &outputs,
-            fee,
-            #[cfg(feature = "transparent-inputs")]
-            &[],
-        );
-
-        let params = &self.params;
-        self.store.replace_migration_with(state, |dbtx| {
-            let tx_ref = crate::wallet::store_transaction_to_be_sent(
-                dbtx,
-                params,
-                // A migration transaction has no transparent outputs, so the gap-limit machinery
-                // this parameterizes is unreachable.
-                #[cfg(feature = "transparent-inputs")]
-                &zcash_keys::keys::transparent::gap_limits::GapLimits::default(),
-                &sent,
-            )
-            .map_err(|e| Error::Wallet(Box::new(e)))?;
-
-            // Record how the transaction classifies against ZIP 318, in the same database
-            // transaction as the record itself. The enhance path stamps this for transactions the
-            // wallet learns about by scanning, but a scheduled migration transaction sits stored
-            // and UNMINED from proving until its scheduled height — up to days — and during that
-            // window a wallet that wants to label (or hold back) its own migration traffic would
-            // otherwise read "not classified". This is the same one-moment argument the enhance
-            // path documents: the parsed transaction and its decrypted outputs are both in hand
-            // right here, and nowhere later. The enhance path re-stamps the same answer after the
-            // transaction mines, which is idempotent.
-            //
-            // Parameters are the SPECIFIED defaults, exactly as the enhance path reasons: the only
-            // wallet-overridable value is the anchor bucket interval, and this evidence source
-            // cannot evaluate the anchor clause at all, so the override cannot change the answer.
-            let migration_params = PoolMigrationParams::new(
-                zcash_protocol::zip318::BlockSpacing::for_network(params),
-                AnchorRetentionInterval::default(),
-            );
-            let classification = classify_decrypted_tx(
-                &tx,
-                decrypted.orchard_outputs(),
-                decrypted.ironwood_outputs(),
-                &migration_params,
-            );
-            crate::wallet::put_zip318_classification(dbtx, tx_ref, classification)
-                .map_err(|e| Error::Wallet(Box::new(e)))
-        })?;
+        self.record_for_broadcast(state, proved, &tx)?;
         Ok(tx)
     }
 }

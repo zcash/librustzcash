@@ -82,9 +82,12 @@
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
 
 mod error;
+mod facade;
 mod store;
 
 pub mod orchard_ironwood;
+
+pub use facade::{PoolMigrations, StoredCrossing};
 
 use uuid::Uuid;
 use zcash_pool_migration::engine::{MigrationStatus, MigrationTransferId};
