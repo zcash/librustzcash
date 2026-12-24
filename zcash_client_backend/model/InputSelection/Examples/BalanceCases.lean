@@ -115,13 +115,13 @@ def saplingPaymentContext : RuleContext :=
 
 /-- Rule V3 fails: the change strategy lists no change mode with its change in Orchard. -/
 example :
-    balanceInMode nu8Context orchardOne (oneNoteInputs .ironwood (zat 100)) fee10 =
+    balanceInMode nu8Context orchardOne (oneNoteInputs .ironwood (zat 100)) fee10 none =
       .error .changeModeNotPermitted := by
   decide
 
 /-- The fee rule returned an error. -/
 example :
-    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 100)) none =
+    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 100)) none none =
       .error .feeUnavailable := by
   decide
 
@@ -129,14 +129,14 @@ example :
 and a note worth `MAX_MONEY` in Ironwood. -/
 example :
     balanceInMode nu8Context ironwoodOne
-        (twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)) fee10 =
+        (twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)) fee10 none =
       .error .inputTotalOutOfRange := by
   decide
 
 /-- Rule V0 fails: a note of 50 against the payment of 60 and the fee 10. The amount
 `required` is 70. -/
 example :
-    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 50)) fee10 =
+    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 50)) fee10 none =
       .error (.valueTooLow (some (zat 70))) := by
   decide
 
@@ -144,14 +144,14 @@ example :
 total 20 of Sapling. The amount `required` is 21. -/
 example :
     balanceInMode saplingPaymentContext ironwoodOne
-        (twoNotes .sapling (zat 20) .ironwood (zat 100)) fee10 =
+        (twoNotes .sapling (zat 20) .ironwood (zat 100)) fee10 none =
       .error (.closedPoolDeposit .sapling (some (zat 21))) := by
   decide
 
 /-- Rule V1 fails: with a note of 72, the surplus is 2, which is positive and less than
 the policy dust threshold 5 under `reject`. -/
 example :
-    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 72)) fee10 =
+    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 72)) fee10 none =
       .error (.changeBelowThreshold (zat 2)) := by
   decide
 
@@ -161,7 +161,7 @@ example :
 example :
     let inputs := oneNoteInputs .ironwood (zat 100)
     ¬ RuleV3 noModesContext inputs.toCandidate ironwoodOne ∧
-      balanceInMode noModesContext ironwoodOne inputs none =
+      balanceInMode noModesContext ironwoodOne inputs none none =
         .error .changeModeNotPermitted := by
   decide
 
@@ -170,7 +170,7 @@ example :
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
     ¬ RuleV3 noModesContext inputs.toCandidate ironwoodOne ∧
       MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
-      balanceInMode noModesContext ironwoodOne inputs fee10 =
+      balanceInMode noModesContext ironwoodOne inputs fee10 none =
         .error .changeModeNotPermitted := by
   decide
 
@@ -179,7 +179,7 @@ example :
     let inputs := oneNoteInputs .ironwood (zat 50)
     ¬ RuleV3 noModesContext inputs.toCandidate ironwoodOne ∧
       ¬ RuleV0 noModesContext inputs.toCandidate ironwoodOne ∧
-      balanceInMode noModesContext ironwoodOne inputs fee10 =
+      balanceInMode noModesContext ironwoodOne inputs fee10 none =
         .error .changeModeNotPermitted := by
   decide
 
@@ -190,7 +190,7 @@ example :
     ¬ RuleV3 ctx inputs.toCandidate ironwoodOne ∧
       RuleV0 ctx inputs.toCandidate ironwoodOne ∧
       ¬ ctx.RuleV2Holds inputs.toCandidate ironwoodOne ∧
-      balanceInMode ctx ironwoodOne inputs fee10 = .error .changeModeNotPermitted := by
+      balanceInMode ctx ironwoodOne inputs fee10 none = .error .changeModeNotPermitted := by
   decide
 
 /-- Rules V3 and V1 fail. -/
@@ -199,7 +199,7 @@ example :
     ¬ RuleV3 noModesContext inputs.toCandidate ironwoodOne ∧
       noModesContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
       ¬ noModesContext.RuleV1Holds inputs.toCandidate ironwoodOne ∧
-      balanceInMode noModesContext ironwoodOne inputs fee10 =
+      balanceInMode noModesContext ironwoodOne inputs fee10 none =
         .error .changeModeNotPermitted := by
   decide
 
@@ -207,7 +207,7 @@ example :
 example :
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
     MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
-      balanceInMode nu8Context ironwoodOne inputs none = .error .feeUnavailable := by
+      balanceInMode nu8Context ironwoodOne inputs none none = .error .feeUnavailable := by
   decide
 
 /-- The range of the sum of the input totals and rule V0 fail. The context has payouts
@@ -217,7 +217,7 @@ example :
     let inputs := twoNotes .sapling (zat MAX_MONEY) .ironwood (zat MAX_MONEY)
     MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       ¬ RuleV0 ctx inputs.toCandidate ironwoodOne ∧
-      balanceInMode ctx ironwoodOne inputs fee10 = .error .inputTotalOutOfRange := by
+      balanceInMode ctx ironwoodOne inputs fee10 none = .error .inputTotalOutOfRange := by
   decide
 
 /-- Rules V0 and V2 fail. Notes of 20 in Sapling and 30 in Ironwood are worth less than
@@ -227,7 +227,7 @@ example :
     let inputs := twoNotes .sapling (zat 20) .ironwood (zat 30)
     ¬ RuleV0 saplingPaymentContext inputs.toCandidate ironwoodOne ∧
       ¬ saplingPaymentContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
-      balanceInMode saplingPaymentContext ironwoodOne inputs fee10 =
+      balanceInMode saplingPaymentContext ironwoodOne inputs fee10 none =
         .error (.valueTooLow (some (zat 90))) := by
   decide
 
@@ -238,7 +238,7 @@ example :
     let inputs := twoNotes .sapling (zat 20) .ironwood (zat 72)
     ¬ saplingPaymentContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
       ¬ saplingPaymentContext.RuleV1Holds inputs.toCandidate ironwoodOne ∧
-      balanceInMode saplingPaymentContext ironwoodOne inputs fee10 =
+      balanceInMode saplingPaymentContext ironwoodOne inputs fee10 none =
         .error (.closedPoolDeposit .sapling (some (zat 21))) := by
   decide
 
@@ -249,7 +249,7 @@ example :
     let inputs := threeNotes (zat 10) (zat MAX_MONEY) (zat MAX_MONEY)
     MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       ¬ saplingPaymentContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
-      balanceInMode saplingPaymentContext ironwoodOne inputs fee10 =
+      balanceInMode saplingPaymentContext ironwoodOne inputs fee10 none =
         .error .inputTotalOutOfRange := by
   decide
 
@@ -267,7 +267,7 @@ example :
     MAX_MONEY < sumClasses inputs.toCandidate.totals ∧
       highThresholdContext.RuleV2Holds inputs.toCandidate ironwoodOne ∧
       ¬ highThresholdContext.RuleV1Holds inputs.toCandidate ironwoodOne ∧
-      balanceInMode highThresholdContext ironwoodOne inputs fee10 =
+      balanceInMode highThresholdContext ironwoodOne inputs fee10 none =
         .error .inputTotalOutOfRange := by
   decide
 
@@ -277,7 +277,7 @@ example :
     let inputs := oneNoteInputs .ironwood (zat 50)
     ¬ RuleV0 nu8Context inputs.toCandidate ironwoodSplit ∧
       ¬ nu8Context.RuleV1Holds inputs.toCandidate ironwoodSplit ∧
-      balanceInMode nu8Context ironwoodSplit inputs fee10 =
+      balanceInMode nu8Context ironwoodSplit inputs fee10 none =
         .error (.valueTooLow (some (zat 70))) := by
   decide
 
@@ -292,7 +292,7 @@ def maxPaymentContext (fee : Nat) : RuleContext :=
 `required` is `MAX_MONEY`. -/
 example :
     balanceInMode (maxPaymentContext 0) ironwoodOne (oneNoteInputs .ironwood (zat 1))
-        (some (zat 0)) =
+        (some (zat 0)) none =
       .error (.valueTooLow (some (zat MAX_MONEY))) := by
   decide
 
@@ -300,7 +300,7 @@ example :
 amount `required`. -/
 example :
     balanceInMode (maxPaymentContext 1) ironwoodOne (oneNoteInputs .ironwood (zat 1))
-        (some (zat 1)) =
+        (some (zat 1)) none =
       .error (.valueTooLow none) := by
   decide
 
@@ -312,7 +312,7 @@ Sapling holds a payment of the value zero, which breaks the guarantee
 example :
     let ctx := { nu8Context with
       closures := saplingSecondStage, payouts := payouts [0] [] [60] 0 }
-    balanceInMode ctx ironwoodOne (oneNoteInputs .ironwood (zat 100)) fee10 =
+    balanceInMode ctx ironwoodOne (oneNoteInputs .ironwood (zat 100)) fee10 none =
       .error (.closedPoolDeposit .sapling none) := by
   decide
 
@@ -322,7 +322,7 @@ Ironwood, which is not usable. -/
 example :
     let ctx := { nu8Context with
       closures := fromNU5UntilNU6_3, changeModes := fun _ => [saplingOne] }
-    balanceInMode ctx saplingOne (twoNotes .sapling (zat 100) .ironwood (zat 5)) fee10 =
+    balanceInMode ctx saplingOne (twoNotes .sapling (zat 100) .ironwood (zat 5)) fee10 none =
       .error (.closedPoolDeposit .ironwood none) := by
   decide
 
@@ -331,7 +331,7 @@ in Orchard and 80 in Ironwood, the input total 80 of Ironwood is not less than t
 70 that leaves the transaction apart from the payments in Orchard, so form 3 fails. -/
 example :
     let ctx := { nu8Context with changeModes := fun _ => [orchardOne] }
-    balanceInMode ctx orchardOne (twoNotes .orchard (zat 50) .ironwood (zat 80)) fee10 =
+    balanceInMode ctx orchardOne (twoNotes .orchard (zat 50) .ironwood (zat 80)) fee10 none =
       .error (.closedPoolDeposit .orchard none) := by
   decide
 
@@ -353,7 +353,7 @@ exceeds `MAX_MONEY`. The fee is 0, and a note worth `MAX_MONEY` in Ironwood pays
 payment. -/
 example :
     balanceInMode maxSaplingPaymentContext ironwoodOne (oneNoteInputs .ironwood (zat MAX_MONEY))
-        (some (zat 0)) =
+        (some (zat 0)) none =
       .error (.closedPoolDeposit .sapling none) := by
   decide
 
@@ -369,7 +369,7 @@ example :
         (ctx.surplus c ironwoodOne) .sapling ∧
       ¬ RuleV2At ctx.closures c.counts c.totals ctx.payouts ironwoodOne.destination
         (ctx.surplus c ironwoodOne) .orchard ∧
-      balanceInMode ctx ironwoodOne inputs fee10 =
+      balanceInMode ctx ironwoodOne inputs fee10 none =
         .error (.closedPoolDeposit .sapling (some (zat 21))) := by
   decide
 
@@ -383,9 +383,9 @@ the rule of Sapling holds. The input totals 21 and 9 of the other value pools th
 example :
     let ctx := { nu8Context with
       payouts := payouts [20] [] [] 0, changeModes := fun _ => [orchardOne] }
-    balanceInMode ctx orchardOne (threeNotes (zat 10) (zat 100) (zat 9)) fee10 =
+    balanceInMode ctx orchardOne (threeNotes (zat 10) (zat 100) (zat 9)) fee10 none =
         .error (.closedPoolDeposit .sapling (some (zat 21))) ∧
-      balanceInMode ctx orchardOne (threeNotes (zat 21) (zat 100) (zat 9)) fee10 =
+      balanceInMode ctx orchardOne (threeNotes (zat 21) (zat 100) (zat 9)) fee10 none =
         .error (.closedPoolDeposit .orchard none) := by
   decide
 
@@ -394,7 +394,7 @@ example :
 /-- One change output under `reject`: with a note of 100, the surplus is 30, and the
 change output is worth 30. -/
 example :
-    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 100)) fee10 =
+    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 100)) fee10 none =
       .ok { changeValues := [zat 30], feePaid := zat 10 } := by
   decide
 
@@ -402,7 +402,7 @@ example :
 the change output is worth 2. -/
 example :
     balanceInMode (nu8Context.withDustAction .allowDustChange) ironwoodOne
-        (oneNoteInputs .ironwood (zat 72)) fee10 =
+        (oneNoteInputs .ironwood (zat 72)) fee10 none =
       .ok { changeValues := [zat 2], feePaid := zat 10 } := by
   decide
 
@@ -411,7 +411,7 @@ wallet adds the surplus to the fee, so the change output is worth 0 and the tran
 pays 12. -/
 example :
     balanceInMode (nu8Context.withDustAction .addDustToFee) ironwoodOne
-        (oneNoteInputs .ironwood (zat 72)) fee10 =
+        (oneNoteInputs .ironwood (zat 72)) fee10 none =
       .ok { changeValues := [zat 0], feePaid := zat 12 } := by
   decide
 
@@ -419,7 +419,7 @@ example :
 amount 15 beyond the least values, each output receives 7, and the first output also
 receives the remainder 1. The change outputs are worth 18 and 12. -/
 example :
-    balanceInMode nu8Context ironwoodSplit (oneNoteInputs .ironwood (zat 100)) fee10 =
+    balanceInMode nu8Context ironwoodSplit (oneNoteInputs .ironwood (zat 100)) fee10 none =
       .ok { changeValues := [zat 18, zat 12], feePaid := zat 10 } := by
   decide
 
@@ -428,7 +428,7 @@ worth `MAX_MONEY`, the change output is worth `MAX_MONEY - 70`. -/
 example :
     let inputs := oneNoteInputs .ironwood (zat MAX_MONEY)
     sumClasses inputs.toCandidate.totals = MAX_MONEY ∧
-      balanceInMode nu8Context ironwoodOne inputs fee10 =
+      balanceInMode nu8Context ironwoodOne inputs fee10 none =
         .ok { changeValues := [zat (MAX_MONEY - 70)], feePaid := zat 10 } := by
   decide
 
@@ -436,16 +436,16 @@ example :
 wallet admits it under `reject`. With a note of 74, the surplus is 4, and the wallet does
 not admit it. -/
 example :
-    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 75)) fee10 =
+    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 75)) fee10 none =
         .ok { changeValues := [zat 5], feePaid := zat 10 } ∧
-      balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 74)) fee10 =
+      balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 74)) fee10 none =
         .error (.changeBelowThreshold (zat 4)) := by
   decide
 
 /-- The sum of the input totals equals the payouts plus the fee. With a note of 70, the
 surplus is 0, and under `reject` the change output is worth 0. -/
 example :
-    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 70)) fee10 =
+    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 70)) fee10 none =
       .ok { changeValues := [zat 0], feePaid := zat 10 } := by
   decide
 
@@ -455,7 +455,7 @@ totals is the payouts with the ZIP 233 amount, plus the fee, plus the change. -/
 example :
     let ctx := { nu8Context with payouts := payouts [] [] [60] 7 }
     let inputs := oneNoteInputs .ironwood (zat 100)
-    balanceInMode ctx ironwoodOne inputs fee10 =
+    balanceInMode ctx ironwoodOne inputs fee10 none =
         .ok { changeValues := [zat 23], feePaid := zat 10 } ∧
       sumClasses inputs.toCandidate.totals = ctx.payouts.total + 10 + 23 := by
   decide
@@ -466,10 +466,10 @@ example :
 `allowDustChange`, by `balanceInMode_changeBelowThreshold_consequences`. -/
 example :
     ∃ b, balanceInMode (nu8Context.withDustAction .allowDustChange) ironwoodOne
-      (oneNoteInputs .ironwood (zat 72)) fee10 = .ok b := by
-  obtain ⟨_, _, _, _, hone⟩ := balanceInMode_changeBelowThreshold_consequences
+      (oneNoteInputs .ironwood (zat 72)) fee10 none = .ok b := by
+  obtain ⟨_, _, _, _, hone⟩ := balanceInMode_changeBelowThreshold_consequences (aux? := none)
     (ctx := nu8Context) (m := ironwoodOne) (inputs := oneNoteInputs .ironwood (zat 72))
-    (fee? := fee10) (s := zat 2) (fun _ h => by cases h; rfl) (by decide)
+    (fee? := fee10) (s := zat 2) (fun _ h => by cases h; rfl) rfl (by decide)
   exact hone rfl
 
 end InputSelection.Examples.BalanceCases

@@ -3,11 +3,11 @@ import InputSelection.Admissible
 /-!
 # The balance of a candidate in a change mode, with checked amounts
 
-This module defines the function `balanceInMode`. The wallet uses the function to apply
-rules V3, V0, V2 and V1 to a candidate in a change mode. The arguments of the function are
-the spend counts, the input totals as amounts of type `Zatoshis`, and the result of the
-fee rule of the wallet. The result of the function is the values of the change outputs
-and the fee that the transaction pays, or an error (`ModeError`).
+This module defines the function `balanceInMode`. The wallet uses the function to apply rules V3,
+V0, V2 and V1 to a candidate in a change mode. The arguments of the function are the spend counts,
+the input totals as amounts of type `Zatoshis`, and two results of the fee rule of the wallet: the
+fee, and the auxiliary fee (`RuleContext.auxiliaryFee?`). The result of the function is the values
+of the change outputs and the fee that the transaction pays, or an error (`ModeError`).
 
 The wallet applies the tests in this order, and reports the first failure:
 
@@ -18,10 +18,11 @@ The wallet applies the tests in this order, and reports the first failure:
 5. rule V2 at the surplus, for each value pool in the pool order;
 6. rule V1 at the surplus.
 
-The result of `balanceInMode` does not depend on the mode fee `ctx.modeFee` of the
-context. The result of the fee rule is an argument of the function instead. The theorems
-that compare the function with `Admissible` have a hypothesis: a fee that the argument
-holds equals the mode fee of the context (`RuleContext.FeeAgrees`).
+The result of `balanceInMode` does not depend on the mode fee `ctx.modeFee` of the context. The two
+results of the fee rule are arguments of the function instead. The theorems that compare the
+function with `Admissible` have two hypotheses: a fee that the fee argument holds equals the mode
+fee of the context (`RuleContext.FeeAgrees`), and the argument of the auxiliary fee is the auxiliary
+fee of the context.
 
 The result of `balanceInMode` does not include the dummy outputs of the layout of the
 transaction.
@@ -147,13 +148,14 @@ theorem RuleV1Result.toBalance_feePaid (res : RuleV1Result)
 
 /-- The result of rule V1 for a change mode, as amounts of type `Zatoshis`. The argument
 `hmax` is a proof that `fee + surplus` is at most `MAX_MONEY`, and `hres` is a proof that
-`m.applyRuleV1 settings fee surplus` is `some res`. The result is
+`m.applyRuleV1 settings aux? fee surplus` is `some res`. The result is
 `res.toBalance`: the change values and the fee of `res` as amounts. Each of these values
 is at most `MAX_MONEY` by `ChangeMode.applyRuleV1_feePaid_le_maxMoney` and
 `ChangeMode.applyRuleV1_le_maxMoney_of_mem_changeValues`. -/
 def ChangeMode.applyRuleV1_toBalance {settings : ChangeSettings} {m : ChangeMode}
-    {fee surplus : Nat} {res : RuleV1Result} (hmax : fee + surplus ≤ MAX_MONEY)
-    (hres : m.applyRuleV1 settings fee surplus = some res) : TransactionBalance :=
+    {aux? : Option Zatoshis} {fee surplus : Nat} {res : RuleV1Result}
+    (hmax : fee + surplus ≤ MAX_MONEY)
+    (hres : m.applyRuleV1 settings aux? fee surplus = some res) : TransactionBalance :=
   res.toBalance (ChangeMode.applyRuleV1_feePaid_le_maxMoney hmax hres)
     (ChangeMode.applyRuleV1_le_maxMoney_of_mem_changeValues hmax hres)
 
@@ -236,11 +238,12 @@ end RuleContext
 
 /-- The balance of a candidate in a change mode, with checked amounts.
 
-The argument `ctx` is the context, and `m` is the change mode. The argument `inputs` holds
-the spend counts and the input totals of the candidate. The argument `fee?` is the result
-of the fee rule of the wallet for `m` and `inputs.counts`: `some fee` for the fee `fee`,
-and `none` when the wallet could not compute the fee. Write `c` for `inputs.toCandidate`,
-and `r` for `ctx.surplusWith c fee.val`.
+The argument `ctx` is the context, and `m` is the change mode. The argument `inputs` holds the spend
+counts and the input totals of the candidate. The argument `fee?` is the result of the fee rule of
+the wallet for `m` and `inputs.counts`: `some fee` for the fee `fee`, and `none` when the wallet
+could not compute the fee. The argument `aux?` is the auxiliary fee: the result of the fee rule for
+the successor of `m` and `inputs.counts`, and `none` without a successor. Write `c` for
+`inputs.toCandidate`, and `r` for `ctx.surplusWith c fee.val`.
 
 The result is the value of the first of these cases whose condition holds:
 
@@ -251,18 +254,18 @@ The result is the value of the first of these cases whose condition holds:
   `sumClasses c.totals < ctx.payouts.total + fee.val`;
 * `.error (.closedPoolDeposit x (ctx.depositRequired? m x))` if
   `ctx.firstRuleV2Failure? c m r` is `some x`;
-* `.error (.changeBelowThreshold s)` if `m.applyRuleV1 ctx.settings fee.val r` is `none`,
+* `.error (.changeBelowThreshold s)` if `m.applyRuleV1 ctx.settings aux? fee.val r` is `none`,
   with `s` the amount of the value `r`;
 * `.ok (ChangeMode.applyRuleV1_toBalance hmax hres)` if
-  `m.applyRuleV1 ctx.settings fee.val r` is `some res`: the change values and the fee of
+  `m.applyRuleV1 ctx.settings aux? fee.val r` is `some res`: the change values and the fee of
   `res` as amounts of type `Zatoshis`.
 
 In the last case, `fee.val + r` is at most `MAX_MONEY`, because the range test and the
 test of rule V0 passed. The proof `hmax` of this bound is
 `RuleContext.fee_add_surplusWith_le_maxMoney`, and `hres` is the proof that
-`m.applyRuleV1 ctx.settings fee.val r` is `some res`. -/
+`m.applyRuleV1 ctx.settings aux? fee.val r` is `some res`. -/
 def balanceInMode (ctx : RuleContext) (m : ChangeMode) (inputs : BalanceInputs)
-    (fee? : Option Zatoshis) : Except ModeError TransactionBalance :=
+    (fee? aux? : Option Zatoshis) : Except ModeError TransactionBalance :=
   if ¬ RuleV3 ctx inputs.toCandidate m then
     .error .changeModeNotPermitted
   else
@@ -279,7 +282,7 @@ def balanceInMode (ctx : RuleContext) (m : ChangeMode) (inputs : BalanceInputs)
       (ctx.surplusWith inputs.toCandidate fee.val) with
   | some x => .error (.closedPoolDeposit x (ctx.depositRequired? m x))
   | none =>
-  match hres : m.applyRuleV1 ctx.settings fee.val
+  match hres : m.applyRuleV1 ctx.settings aux? fee.val
       (ctx.surplusWith inputs.toCandidate fee.val) with
   | none =>
     .error (.changeBelowThreshold
@@ -294,26 +297,27 @@ def balanceInMode (ctx : RuleContext) (m : ChangeMode) (inputs : BalanceInputs)
 
 /-- If rule V3 fails, then `balanceInMode` returns `.error .changeModeNotPermitted`. -/
 theorem balanceInMode_of_not_ruleV3 {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} (fee? : Option Zatoshis)
+    {inputs : BalanceInputs} (fee? aux? : Option Zatoshis)
     (hv3 : ¬ RuleV3 ctx inputs.toCandidate m) :
-    balanceInMode ctx m inputs fee? = .error .changeModeNotPermitted := by
+    balanceInMode ctx m inputs fee? aux? = .error .changeModeNotPermitted := by
   unfold balanceInMode
   rw [ite_eq_left hv3]
 
 /-- If rule V3 holds and the fee argument is `none`, then `balanceInMode` returns
 `.error .feeUnavailable`. -/
 theorem balanceInMode_of_fee_none {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} (hv3 : RuleV3 ctx inputs.toCandidate m) :
-    balanceInMode ctx m inputs none = .error .feeUnavailable := by
+    {inputs : BalanceInputs} (aux? : Option Zatoshis) (hv3 : RuleV3 ctx inputs.toCandidate m) :
+    balanceInMode ctx m inputs none aux? = .error .feeUnavailable := by
   unfold balanceInMode
   rw [ite_eq_right (not_not_intro hv3)]
 
 /-- If rule V3 holds and the sum of the input totals exceeds `MAX_MONEY`, then
 `balanceInMode` returns `.error .inputTotalOutOfRange` for every fee `fee`. -/
 theorem balanceInMode_of_lt_sumClasses {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} (fee : Zatoshis) (hv3 : RuleV3 ctx inputs.toCandidate m)
+    {inputs : BalanceInputs} (fee : Zatoshis) (aux? : Option Zatoshis)
+    (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hmax : MAX_MONEY < sumClasses inputs.toCandidate.totals) :
-    balanceInMode ctx m inputs (some fee) = .error .inputTotalOutOfRange := by
+    balanceInMode ctx m inputs (some fee) aux? = .error .inputTotalOutOfRange := by
   unfold balanceInMode
   rw [ite_eq_right (not_not_intro hv3)]
   dsimp only
@@ -323,10 +327,11 @@ theorem balanceInMode_of_lt_sumClasses {ctx : RuleContext} {m : ChangeMode}
 less than `ctx.payouts.total + fee.val`, then `balanceInMode` returns
 `.error (.valueTooLow (Zatoshis.ofNat? (ctx.payouts.total + fee.val)))`. -/
 theorem balanceInMode_of_sumClasses_lt {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee : Zatoshis} (hv3 : RuleV3 ctx inputs.toCandidate m)
+    {inputs : BalanceInputs} {fee : Zatoshis} (aux? : Option Zatoshis)
+    (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hmax : sumClasses inputs.toCandidate.totals ≤ MAX_MONEY)
     (hv0 : sumClasses inputs.toCandidate.totals < ctx.payouts.total + fee.val) :
-    balanceInMode ctx m inputs (some fee) =
+    balanceInMode ctx m inputs (some fee) aux? =
       .error (.valueTooLow (Zatoshis.ofNat? (ctx.payouts.total + fee.val))) := by
   unfold balanceInMode
   rw [ite_eq_right (not_not_intro hv3)]
@@ -338,13 +343,13 @@ theorem balanceInMode_of_sumClasses_lt {ctx : RuleContext} {m : ChangeMode}
 `ctx.surplusWith inputs.toCandidate fee.val` fails first at the value pool `x`, then
 `balanceInMode` returns `.error (.closedPoolDeposit x (ctx.depositRequired? m x))`. -/
 theorem balanceInMode_of_firstRuleV2Failure? {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee : Zatoshis} {x : Pool}
+    {inputs : BalanceInputs} {fee : Zatoshis} {x : Pool} (aux? : Option Zatoshis)
     (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hmax : sumClasses inputs.toCandidate.totals ≤ MAX_MONEY)
     (hv0 : ctx.payouts.total + fee.val ≤ sumClasses inputs.toCandidate.totals)
     (hfirst : ctx.firstRuleV2Failure? inputs.toCandidate m
       (ctx.surplusWith inputs.toCandidate fee.val) = some x) :
-    balanceInMode ctx m inputs (some fee) =
+    balanceInMode ctx m inputs (some fee) aux? =
       .error (.closedPoolDeposit x (ctx.depositRequired? m x)) := by
   unfold balanceInMode
   rw [ite_eq_right (not_not_intro hv3)]
@@ -353,19 +358,20 @@ theorem balanceInMode_of_firstRuleV2Failure? {ctx : RuleContext} {m : ChangeMode
 
 /-- Let rule V3 hold, let the sum of the input totals be at most `MAX_MONEY`, let
 `ctx.payouts.total + fee.val` be at most that sum, and let rule V2 hold for the surplus
-`r = ctx.surplusWith inputs.toCandidate fee.val`. If `m.applyRuleV1 ctx.settings fee.val r`
+`r = ctx.surplusWith inputs.toCandidate fee.val`. If `m.applyRuleV1 ctx.settings aux? fee.val r`
 is `none`, then `balanceInMode` returns `.error (.changeBelowThreshold s)` for the amount
 `s` with the value `r`. -/
 theorem balanceInMode_of_applyRuleV1_eq_none {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee s : Zatoshis} (hv3 : RuleV3 ctx inputs.toCandidate m)
+    {inputs : BalanceInputs} {fee s : Zatoshis} {aux? : Option Zatoshis}
+    (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hmax : sumClasses inputs.toCandidate.totals ≤ MAX_MONEY)
     (hv0 : ctx.payouts.total + fee.val ≤ sumClasses inputs.toCandidate.totals)
     (hv2 : ctx.firstRuleV2Failure? inputs.toCandidate m
       (ctx.surplusWith inputs.toCandidate fee.val) = none)
-    (hv1 : m.applyRuleV1 ctx.settings fee.val (ctx.surplusWith inputs.toCandidate fee.val) =
+    (hv1 : m.applyRuleV1 ctx.settings aux? fee.val (ctx.surplusWith inputs.toCandidate fee.val) =
       none)
     (hs : s.val = ctx.surplusWith inputs.toCandidate fee.val) :
-    balanceInMode ctx m inputs (some fee) = .error (.changeBelowThreshold s) := by
+    balanceInMode ctx m inputs (some fee) aux? = .error (.changeBelowThreshold s) := by
   unfold balanceInMode
   rw [ite_eq_right (not_not_intro hv3)]
   dsimp only
@@ -381,19 +387,19 @@ theorem balanceInMode_of_applyRuleV1_eq_none {ctx : RuleContext} {m : ChangeMode
 
 /-- Let rule V3 hold, let the sum of the input totals be at most `MAX_MONEY`, let
 `ctx.payouts.total + fee.val` be at most that sum, and let rule V2 hold for the surplus
-`r = ctx.surplusWith inputs.toCandidate fee.val`. If `m.applyRuleV1 ctx.settings fee.val r`
+`r = ctx.surplusWith inputs.toCandidate fee.val`. If `m.applyRuleV1 ctx.settings aux? fee.val r`
 is `some res`, then `balanceInMode` returns `.ok b` for a value `b` whose change values
 are `res.changeValues` and whose fee is `res.feePaid`. -/
 theorem balanceInMode_of_applyRuleV1_eq_some {ctx : RuleContext} {m : ChangeMode}
-    {inputs : BalanceInputs} {fee : Zatoshis} {res : RuleV1Result}
+    {inputs : BalanceInputs} {fee : Zatoshis} {aux? : Option Zatoshis} {res : RuleV1Result}
     (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hmax : sumClasses inputs.toCandidate.totals ≤ MAX_MONEY)
     (hv0 : ctx.payouts.total + fee.val ≤ sumClasses inputs.toCandidate.totals)
     (hv2 : ctx.firstRuleV2Failure? inputs.toCandidate m
       (ctx.surplusWith inputs.toCandidate fee.val) = none)
-    (hv1 : m.applyRuleV1 ctx.settings fee.val (ctx.surplusWith inputs.toCandidate fee.val) =
+    (hv1 : m.applyRuleV1 ctx.settings aux? fee.val (ctx.surplusWith inputs.toCandidate fee.val) =
       some res) :
-    ∃ b, balanceInMode ctx m inputs (some fee) = .ok b ∧
+    ∃ b, balanceInMode ctx m inputs (some fee) aux? = .ok b ∧
       b.changeValues.map Zatoshis.val = res.changeValues ∧ b.feePaid.val = res.feePaid := by
   unfold balanceInMode
   rw [ite_eq_right (not_not_intro hv3)]

@@ -47,36 +47,42 @@ instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
   inferInstanceAs (Decidable
     (RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination (ctx.surplus c m)))
 
-/-- Rule V1 at the surplus, for a candidate in a change mode. The argument `ctx` is the context,
-`c` is the candidate, and `m` is the change mode. The proposition is that rule V1 for `m` admits the
-surplus `ctx.surplus c m` under the dust output policy of `ctx`. -/
+/-- Rule V1 at the surplus, for a candidate in a change mode. The argument `ctx` is the context, `c`
+is the candidate, and `m` is the change mode. The proposition is that rule V1 for `m` admits the
+surplus `ctx.surplus c m`, for the settings of `ctx`, the auxiliary fee
+`ctx.auxiliaryFee? m c.counts` and the mode fee `ctx.modeFee m c.counts`. -/
 def RuleContext.RuleV1Holds (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
-  m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)
+  m.RuleV1Admits ctx.settings (ctx.auxiliaryFee? m c.counts) (ctx.modeFee m c.counts)
+    (ctx.surplus c m)
 
 /-- Rule V1 at the surplus is decidable. -/
 instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Decidable (ctx.RuleV1Holds c m) :=
-  inferInstanceAs (Decidable (m.RuleV1Admits ctx.settings.dustPolicy (ctx.surplus c m)))
+  inferInstanceAs (Decidable (m.RuleV1Admits ctx.settings (ctx.auxiliaryFee? m c.counts)
+    (ctx.modeFee m c.counts) (ctx.surplus c m)))
 
 /-- The result of rule V1 at the mode fee and the surplus. The argument `ctx` is the context, `c` is
 the candidate, and `m` is the change mode. The result is that of `m.applyRuleV1` for the settings of
-`ctx`, the mode fee `ctx.modeFee m c.counts` and the surplus `ctx.surplus c m`. -/
+`ctx`, the auxiliary fee `ctx.auxiliaryFee? m c.counts`, the mode fee `ctx.modeFee m c.counts` and
+the surplus `ctx.surplus c m`. -/
 def RuleContext.ruleV1Result? (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Option RuleV1Result :=
-  m.applyRuleV1 ctx.settings (ctx.modeFee m c.counts) (ctx.surplus c m)
+  m.applyRuleV1 ctx.settings (ctx.auxiliaryFee? m c.counts) (ctx.modeFee m c.counts)
+    (ctx.surplus c m)
 
-/-- `ctx.ruleV1Result? c m` is the result of `m.applyRuleV1` for the settings of `ctx`, the mode fee
-and the surplus. -/
+/-- `ctx.ruleV1Result? c m` is the result of `m.applyRuleV1` for the settings of `ctx`, the
+auxiliary fee, the mode fee and the surplus. -/
 theorem RuleContext.ruleV1Result?_eq (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     ctx.ruleV1Result? c m =
-      m.applyRuleV1 ctx.settings (ctx.modeFee m c.counts) (ctx.surplus c m) :=
+      m.applyRuleV1 ctx.settings (ctx.auxiliaryFee? m c.counts) (ctx.modeFee m c.counts)
+        (ctx.surplus c m) :=
   rfl
 
 /-- Rule V1 at the mode fee and the surplus returns a result exactly when rule V1 holds at the
 surplus. -/
 theorem RuleContext.ruleV1Result?_isSome_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     (ctx.ruleV1Result? c m).isSome ↔ ctx.RuleV1Holds c m :=
-  ChangeMode.applyRuleV1_isSome_iff ctx.settings m _ _
+  ChangeMode.applyRuleV1_isSome_iff ctx.settings m _ _ _
 
 /-- The first value pool in the pool order at which rule V2 fails. The argument `ctx` is
 the context, `c` is the candidate, `m` is the change mode, and `r` is the surplus. The

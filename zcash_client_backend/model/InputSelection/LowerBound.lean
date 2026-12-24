@@ -228,7 +228,7 @@ theorem ruleV1Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Cha
     (hle : c.TotalsLe c')
     (hthreshold : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)) :
     ctx.RuleV1Holds c' m :=
-  (meetsThreshold_of_totals_le hle hthreshold).ruleV1Admits
+  (meetsThreshold_of_totals_le hle hthreshold).ruleV1Admits _ _
 
 /-! ## Rule V2 with more value -/
 

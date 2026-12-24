@@ -17,6 +17,15 @@ is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode 
 
 namespace InputSelection
 
+/-- The successor of a change mode without a change output: a change mode with one change output.
+The change goes to one shielded change output, or to one transparent change output. -/
+inductive Successor where
+  /-- One shielded change output in the value pool `pool`. -/
+  | shielded (pool : Pool)
+  /-- The one transparent change output `output`. -/
+  | transparent (output : TransparentChange)
+  deriving DecidableEq, Repr
+
 /-- A change mode: where the change of a transaction goes, and in how many change outputs. The
 change goes to shielded change outputs in one value pool, or to one transparent change output. -/
 inductive ChangeMode where
@@ -103,8 +112,8 @@ theorem IsSplit.exists_eq {m : ChangeMode} (h : m.IsSplit) : ∃ x s, m = shield
   | transparent _ => exact h.elim
 
 /-- The change mode without a split. The argument `m` is the change mode. For change outputs in the
-value pool `x`, the result is one change output in `x`. For transparent change, the result is `m`.
--/
+value pool `x`, the result is one change output in `x`. For transparent change, the result is
+`m`. -/
 def withoutSplit (m : ChangeMode) : ChangeMode :=
   match m with
   | shielded x _ => shielded x .one
@@ -144,6 +153,14 @@ theorem outputCountIn_withoutSplit_le (m : ChangeMode) (po : Payouts) (x : Pool)
     exact ChangeOutputs.count_pos outputs
   | transparent _ => exact Nat.le_refl _
 
+/-- The successor of a change mode without a change output: a change mode with one change output
+that the wallet compares with it. The argument `m` is the change mode. Shielded change and
+transparent change have a change output, so the result is `none`. -/
+def successor? (m : ChangeMode) : Option Successor :=
+  match m with
+  | shielded _ _ => none
+  | transparent _ => none
+
 /-- The serialized sizes in bytes of the transparent change outputs of a change mode. The argument
 `m` is the change mode. Shielded change has no transparent output, so the result is the empty list.
 For transparent change, the list has the size of the change output. -/
@@ -174,5 +191,12 @@ theorem recordKind_eq (m : ChangeMode) : m.recordKind = .withChange :=
   | transparent _ => rfl
 
 end ChangeMode
+
+/-- The change mode of a successor. The argument `s` is the successor. The result has the one change
+output of `s`: one shielded change output in its value pool, or its transparent change output. -/
+def Successor.toMode (s : Successor) : ChangeMode :=
+  match s with
+  | shielded x => .shielded x .one
+  | transparent o => .transparent o
 
 end InputSelection

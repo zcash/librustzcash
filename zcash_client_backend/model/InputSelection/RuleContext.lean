@@ -51,6 +51,16 @@ structure RuleContext where
 
 namespace RuleContext
 
+/-- The auxiliary fee: the checked mode fee of the successor of a change mode. The argument `ctx` is
+the context, `m` is the change mode, and `counts` is the spend counts. The result is
+`Zatoshis.ofNat? (ctx.modeFee s.toMode counts)` for the successor `s` of `m`
+(`ChangeMode.successor?`): `none` when that mode fee exceeds `MAX_MONEY`. Without a successor, the
+result is `none`. The definition has no condition on the dust action or on the surplus, and applies
+whenever `m` has a successor. The auxiliary fee is an argument of rule V1, and the model has no
+notion of when the wallet asks the fee rule for it. -/
+def auxiliaryFee? (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) : Option Zatoshis :=
+  m.successor?.bind fun s => Zatoshis.ofNat? (ctx.modeFee s.toMode counts)
+
 /-- The context `ctx` with the dust action `action`. Every other value of the result is
 the value of `ctx`. -/
 def withDustAction (ctx : RuleContext) (action : DustAction) : RuleContext :=

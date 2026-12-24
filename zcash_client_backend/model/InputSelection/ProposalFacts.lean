@@ -76,7 +76,7 @@ theorem ruleV1Result?_of_balanceCall {c : Candidate} {m : ChangeMode} {b : Trans
       some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } := by
   obtain ⟨inputs, hcand, hagree, hbal⟩ :=
     Candidate.exists_balanceInMode_of_balanceCall_eq_ok (sc.ruleContext_hasModeFee a.kind) hb
-  have hv1 := balanceInMode_ok_applyRuleV1 hagree hbal
+  have hv1 := balanceInMode_ok_applyRuleV1 hagree rfl hbal
   rw [hcand] at hv1
   exact hv1
 

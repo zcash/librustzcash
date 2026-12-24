@@ -33,22 +33,27 @@ theorem RuleContext.feeAgrees_of_hasModeFee {ctx : RuleContext} {lctx : LayoutCo
   fun _ hsome => (LayoutContext.val_of_modeFeeUnder?_eq_some hsome).trans
     (hfee.modeFee_eq m counts).symm
 
-/-- The balance of a candidate in a change mode under a fee rule. The argument `lctx` is
-the layout context, `rule` is the fee rule, `ctx` is the context of the rules, `m` is the
-change mode, and `inputs` holds the spend counts and the input totals of the candidate.
-The result is `balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts)`:
-the function `balanceInMode` with the checked mode fee under `rule` as its fee
-argument. -/
+/-- The balance of a candidate in a change mode under a fee rule. The argument `lctx` is the layout
+context, `rule` is the fee rule, `ctx` is the context of the rules, `m` is the change mode, and
+`inputs` holds the spend counts and the input totals of the candidate. The result is the function
+`balanceInMode` with the checked mode fee under `rule`,
+`lctx.modeFeeUnder? rule ctx m inputs.counts`, as its fee argument, and with the auxiliary fee under
+`rule`, `(ctx.withModeFee lctx rule).auxiliaryFee? m inputs.counts`. The auxiliary fee is an
+argument whenever `m` has a successor, whatever the dust action and the surplus. The model has the
+effect of the auxiliary fee on the result, and has no notion of when the wallet asks the fee rule
+for it. -/
 def balanceInModeUnder (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) (inputs : BalanceInputs) : Except ModeError TransactionBalance :=
   balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts)
+    ((ctx.withModeFee lctx rule).auxiliaryFee? m inputs.counts)
 
-/-- `balanceInModeUnder lctx rule ctx m inputs` is `balanceInMode` with the checked mode
-fee under `rule` as its fee argument. -/
+/-- `balanceInModeUnder lctx rule ctx m inputs` is `balanceInMode` with the checked mode fee under
+`rule` as its fee argument, and the auxiliary fee under `rule`. -/
 theorem balanceInModeUnder_eq (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) (inputs : BalanceInputs) :
     balanceInModeUnder lctx rule ctx m inputs =
-      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts) :=
+      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts)
+        ((ctx.withModeFee lctx rule).auxiliaryFee? m inputs.counts) :=
   rfl
 
 /-- Success. Let `ctx` have the mode fee under `rule`. Then `balanceInModeUnder` returns a
@@ -59,7 +64,8 @@ theorem balanceInModeUnder_isOk_iff {ctx : RuleContext} {lctx : LayoutContext}
     (∃ b, balanceInModeUnder lctx rule ctx m inputs = .ok b) ↔
       Admissible ctx inputs.toCandidate m := by
   rw [balanceInModeUnder_eq,
-    balanceInMode_isOk_iff (ctx.feeAgrees_of_hasModeFee hfee m inputs.counts)]
+    balanceInMode_isOk_iff (ctx.feeAgrees_of_hasModeFee hfee m inputs.counts)
+      (by rw [RuleContext.withModeFee_eq_self hfee])]
   constructor
   · intro ⟨_, hadm⟩
     exact hadm

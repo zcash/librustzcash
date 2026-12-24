@@ -234,30 +234,32 @@ theorem not_admissible_of_balanceCall_eq_fails {err : ModeError} (hfee : ctx.Has
 
 /-- A failed test of the balance function. Let `ctx` have the mode fee under `rule`. If a call
 returns `.fails err`, then for some inputs `inputs` with the candidate `c`, `balanceInMode` with the
-checked mode fee under `rule` as its fee argument returns `.error err`, and that fee argument agrees
-with the mode fee of `ctx`. -/
+checked mode fee under `rule` as its fee argument, and the auxiliary fee of `ctx`, returns
+`.error err`, and that fee argument agrees with the mode fee of `ctx`. -/
 theorem exists_balanceInMode_of_balanceCall_eq_fails {err : ModeError}
     (hfee : ctx.HasModeFee lctx rule) (h : c.balanceCall lctx rule ctx m = .fails err) :
     ∃ inputs : BalanceInputs, inputs.toCandidate = c ∧
       ctx.FeeAgrees m inputs.counts (lctx.modeFeeUnder? rule ctx m inputs.counts) ∧
-      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts) = .error err := by
+      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts)
+        (ctx.auxiliaryFee? m inputs.counts) = .error err := by
   obtain ⟨hev, _⟩ := (balanceCall_eq_fails_iff ..).mp h
   obtain ⟨inputs, hin, hb⟩ := (evaluate_eq_some_iff ..).mp hev
-  rw [balanceInModeUnder_eq] at hb
+  rw [balanceInModeUnder_eq, RuleContext.withModeFee_eq_self hfee] at hb
   exact ⟨inputs, toCandidate_of_inputs?_eq_some hin,
     ctx.feeAgrees_of_hasModeFee hfee m inputs.counts, hb⟩
 
 /-- A balance of the balance function. Let `ctx` have the mode fee under `rule`. If a call returns
 `.ok b`, then for some inputs `inputs` with the candidate `c`, `balanceInMode` with the checked mode
-fee under `rule` as its fee argument returns `.ok b`, and that fee argument agrees with the mode fee
-of `ctx`. -/
+fee under `rule` as its fee argument, and the auxiliary fee of `ctx`, returns `.ok b`, and that fee
+argument agrees with the mode fee of `ctx`. -/
 theorem exists_balanceInMode_of_balanceCall_eq_ok {b : TransactionBalance}
     (hfee : ctx.HasModeFee lctx rule) (h : c.balanceCall lctx rule ctx m = .ok b) :
     ∃ inputs : BalanceInputs, inputs.toCandidate = c ∧
       ctx.FeeAgrees m inputs.counts (lctx.modeFeeUnder? rule ctx m inputs.counts) ∧
-      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts) = .ok b := by
+      balanceInMode ctx m inputs (lctx.modeFeeUnder? rule ctx m inputs.counts)
+        (ctx.auxiliaryFee? m inputs.counts) = .ok b := by
   obtain ⟨inputs, hin, hb⟩ := (evaluate_eq_some_iff ..).mp ((balanceCall_eq_ok_iff ..).mp h)
-  rw [balanceInModeUnder_eq] at hb
+  rw [balanceInModeUnder_eq, RuleContext.withModeFee_eq_self hfee] at hb
   exact ⟨inputs, toCandidate_of_inputs?_eq_some hin,
     ctx.feeAgrees_of_hasModeFee hfee m inputs.counts, hb⟩
 
@@ -270,7 +272,7 @@ theorem balanceCall_eq_fails_changeBelowThreshold {s : Zatoshis}
     RuleV3 ctx c m ∧ sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 ctx c m ∧ ctx.RuleV2Holds c m ∧
       ¬ ctx.RuleV1Holds c m ∧ s.val = ctx.surplus c m := by
   obtain ⟨inputs, hcand, hagree, hb⟩ := exists_balanceInMode_of_balanceCall_eq_fails hfee h
-  rw [balanceInMode_eq_changeBelowThreshold_iff hagree, hcand] at hb
+  rw [balanceInMode_eq_changeBelowThreshold_iff hagree rfl, hcand] at hb
   obtain ⟨hv3, _, hmax, hv0, hv2, hv1, hs⟩ := hb
   exact ⟨hv3, hmax, hv0, hv2, hv1, hs⟩
 

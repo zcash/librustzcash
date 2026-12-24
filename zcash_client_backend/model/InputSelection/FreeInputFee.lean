@@ -118,9 +118,9 @@ theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
 /-- Rule V1 for a proposal with further notes and for the unswept proposal, with the same mode fee
 `F`. Under the hypotheses of `SearchContext.surplus_of_extendsNotes`, let the call of the balance
 function for the candidate of `P` in `m`, in the rule context of the attempt of `P`, return the
-balance of `P`. Then rule V1 for `F` and the surplus `r` returns the change values and the fee of
-`b`, and rule V1 for `F` and `r` plus the total value of the further notes returns those of the
-balance of `P`. -/
+balance of `P`. Then rule V1 for `F`, the surplus `r` and the auxiliary fee of the unswept proposal
+returns the change values and the fee of `b`. Rule V1 for `F`, the auxiliary fee of `P`, and `r`
+plus the total value of the further notes returns those of the balance of `P`. -/
 theorem ruleV1_pair_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     (hext : P.ExtendsNotes notes extra)
     (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
@@ -128,11 +128,13 @@ theorem ruleV1_pair_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
     (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes) m = .ok P.balance) :
     m.applyRuleV1 sc.settings
+        ((sc.attemptContext a).auxiliaryFee? m (Candidate.ofNotes notes).counts)
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes).counts)
         ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m) =
       some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } ∧
     m.applyRuleV1 sc.settings
+        ((sc.attemptContext P.attempt).auxiliaryFee? m (Candidate.ofNotes P.notes).counts)
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes).counts)
         ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes) =

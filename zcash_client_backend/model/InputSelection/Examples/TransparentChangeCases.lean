@@ -36,7 +36,7 @@ def settings (action : DustAction) (threshold : Nat) : ChangeSettings :=
 /-- The result for one P2PKH change output with the fee argument 3,000: the values of the change
 outputs and the fee that the transaction pays, for the settings `s` and the surplus `surplus`. -/
 def resultAt (s : ChangeSettings) (surplus : Nat) : Option (List Nat × Nat) :=
-  (p2pkhMode.applyRuleV1 s 3_000 surplus).map fun res => (res.changeValues, res.feePaid)
+  (p2pkhMode.applyRuleV1 s none 3_000 surplus).map fun res => (res.changeValues, res.feePaid)
 
 /-- Under `reject` with the policy dust threshold 1,000: the wallet admits none of 0, 53, 54 and
 999, and admits 1,000. The transaction pays the fee argument. -/
@@ -73,9 +73,9 @@ fee, and creates a change output of 20,001. -/
 example :
     resultAt (settings .addDustToFee 50_000) 20_000 = none ∧
       resultAt (settings .addDustToFee 50_000) 20_001 = none ∧
-      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) 3_000 20_000 =
+      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) none 3_000 20_000 =
         some { changeValues := [0], feePaid := 23_000 } ∧
-      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) 3_000 20_001 =
+      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) none 3_000 20_001 =
         some { changeValues := [20_001], feePaid := 3_000 } := by
   decide
 
@@ -92,17 +92,19 @@ example :
 /-- For every transparent change output and every setting, the wallet admits no surplus below the
 relay dust threshold and never the surplus 0, by `ChangeMode.relayDustThreshold_le_of_ruleV1Admits`
 and `ChangeMode.not_ruleV1Admits_transparent_zero`. -/
-example (policy : DustOutputPolicy) (o : TransparentChange) (surplus : Nat)
-    (h : (ChangeMode.transparent o).RuleV1Admits policy surplus) :
-    relayDustThreshold o.size ≤ surplus ∧ ¬ (ChangeMode.transparent o).RuleV1Admits policy 0 :=
+example (s : ChangeSettings) (o : TransparentChange) (aux? : Option Zatoshis) (fee surplus : Nat)
+    (h : (ChangeMode.transparent o).RuleV1Admits s aux? fee surplus) :
+    relayDustThreshold o.size ≤ surplus ∧
+      ¬ (ChangeMode.transparent o).RuleV1Admits s aux? fee 0 :=
   ⟨ChangeMode.relayDustThreshold_le_of_ruleV1Admits h,
-    ChangeMode.not_ruleV1Admits_transparent_zero policy o⟩
+    ChangeMode.not_ruleV1Admits_transparent_zero s o aux? fee⟩
 
 /-- For every transparent change output and every setting, a result of rule V1 has the whole surplus
 as its one change value, and the transaction pays the fee argument, by
 `ChangeMode.applyRuleV1_transparent`. -/
-example (s : ChangeSettings) (o : TransparentChange) (fee surplus : Nat) (res : RuleV1Result)
-    (h : (ChangeMode.transparent o).applyRuleV1 s fee surplus = some res) :
+example (s : ChangeSettings) (o : TransparentChange) (aux? : Option Zatoshis) (fee surplus : Nat)
+    (res : RuleV1Result)
+    (h : (ChangeMode.transparent o).applyRuleV1 s aux? fee surplus = some res) :
     res = { changeValues := [surplus], feePaid := fee } :=
   (ChangeMode.applyRuleV1_transparent h).1
 
@@ -160,11 +162,11 @@ worth 5,000. With 53,000 the surplus is 0, and with 57,999 it is 4,999: the wall
 -/
 example :
     let ctx := { twoPaymentsContext with modeFee := fun _ _ => 3_000 }
-    balanceInMode ctx p2pkhMode (oneNoteInputs .ironwood (zat 58_000)) (some (zat 3_000)) =
+    balanceInMode ctx p2pkhMode (oneNoteInputs .ironwood (zat 58_000)) (some (zat 3_000)) none =
         .ok { changeValues := [zat 5_000], feePaid := zat 3_000 } ∧
-      balanceInMode ctx p2pkhMode (oneNoteInputs .ironwood (zat 53_000)) (some (zat 3_000)) =
+      balanceInMode ctx p2pkhMode (oneNoteInputs .ironwood (zat 53_000)) (some (zat 3_000)) none =
         .error (.changeBelowThreshold (zat 0)) ∧
-      balanceInMode ctx p2pkhMode (oneNoteInputs .ironwood (zat 57_999)) (some (zat 3_000)) =
+      balanceInMode ctx p2pkhMode (oneNoteInputs .ironwood (zat 57_999)) (some (zat 3_000)) none =
         .error (.changeBelowThreshold (zat 4_999)) := by
   decide
 

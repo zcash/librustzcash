@@ -95,7 +95,7 @@ theorem sufficient_of_addNote_of_changePool {ctx : RuleContext} {lctx : LayoutCo
         inRange := hmax'
         v0 := ruleV0_of_addNote hfee hadd hpos hv ha.v0
         v2 := ruleV2Holds_of_addNote hfee hagree hadd hpos hv hnote ha.v0 ha.v2
-        v1 := hthreshold.ruleV1Admits }
+        v1 := hthreshold.ruleV1Admits _ _ }
     meetsThreshold := hthreshold }
 
 /-- A sufficient candidate stays sufficient with one more note, in a lower-bound mode.
@@ -154,7 +154,7 @@ theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Chan
     cases hthreshold with
     | inl hzero => exact Nat.le_trans (Nat.le_of_eq hzero) (Nat.zero_le _)
     | inr hnotOne =>
-      cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mp h.v1 with
+      cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _ _ _).mp h.v1 with
       | inl hle' => exact hle'
       | inr hsurplus =>
         obtain ⟨_, hone⟩ := hsurplus

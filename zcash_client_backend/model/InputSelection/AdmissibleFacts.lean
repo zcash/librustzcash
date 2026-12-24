@@ -74,7 +74,7 @@ theorem admissible_one_of_surplus_eq_zero {ctx : RuleContext} {c : Candidate} {x
     (hzero : ctx.surplus c (.shielded x .one) = 0) :
     Admissible ctx c (.shielded x .one) := by
   exact ⟨hv3, hmax, hv0, hv2,
-    (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mpr (Or.inr ⟨hzero, rfl⟩)⟩
+    (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _ _ _).mpr (Or.inr ⟨hzero, rfl⟩)⟩
 
 /-! ## Sufficient candidates -/
 
@@ -98,7 +98,7 @@ change output. -/
 theorem admissible_sufficient_or_surplus_eq_zero {ctx : RuleContext} {c : Candidate}
     {m : ChangeMode} (h : Admissible ctx c m) :
     Sufficient ctx c m ∨ (ctx.surplus c m = 0 ∧ m.IsOneShieldedOutput) := by
-  cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _).mp h.v1 with
+  cases (ChangeMode.ruleV1Admits_iff_changeThreshold _ _ _ _ _).mp h.v1 with
   | inl hle => exact Or.inl ⟨h, hle⟩
   | inr hzero => exact Or.inr hzero
 
