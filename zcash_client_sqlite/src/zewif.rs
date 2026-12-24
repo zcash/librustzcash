@@ -510,8 +510,7 @@ pub enum TransparentKeySkipReason {
 /// could not be registered with the wallet.
 #[derive(Debug, Clone)]
 pub struct SkippedTransparentKey {
-    /// The pay-to-public-key-hash address of the key, where derivable; `None`
-    /// for uncompressed public keys.
+    /// The pay-to-public-key-hash address of the key, where derivable.
     pub address: Option<String>,
     /// Why the key was not registered.
     pub reason: TransparentKeySkipReason,
@@ -1062,9 +1061,14 @@ struct TransparentAddressRecords {
 enum CheckedTransparentKey {
     /// The recorded public key is compressed, and the spending key derives it.
     Compressed(CompressedTransparentKey),
-    /// The recorded public key is uncompressed. The wallet cannot register
-    /// such a key, so the import does not check its spending key.
-    Uncompressed,
+    /// The recorded public key is uncompressed, and the spending key derives
+    /// it with an uncompressed WIF encoding. The wallet does not register
+    /// uncompressed keys, so the import records the derived address as skipped.
+    Uncompressed {
+        /// The encoded pay-to-public-key-hash address of the uncompressed
+        /// public key.
+        address: String,
+    },
 }
 
 /// A standalone transparent key whose spending key derives its recorded
@@ -1088,18 +1092,18 @@ struct CompressedTransparentKey {
 ///
 /// Outputs:
 /// - [`CheckedTransparentKey::Uncompressed`] if the recorded public key is
-///   uncompressed. The function does not check the spending key of such an
-///   entry.
-/// - [`CheckedTransparentKey::Compressed`] if the spending key derives the
-///   recorded compressed public key, and its WIF encoding marks the key as
-///   compressed.
+///   uncompressed, the spending key derives it, and its WIF encoding marks the
+///   key as uncompressed.
+/// - [`CheckedTransparentKey::Compressed`] if the recorded public key is
+///   compressed, the spending key derives it, and its WIF encoding marks the
+///   key as compressed.
 /// - [`ZewifImportError::InvalidTransparentPubKey`] if the recorded public key
 ///   is not a valid secp256k1 point.
 /// - [`ZewifImportError::InvalidTransparentKeyEncoding`] if the spending key is
 ///   not a valid WIF encoding for the network of `params`.
 /// - [`ZewifImportError::TransparentKeyMismatch`] if the spending key derives
-///   a different public key, or if its WIF encoding marks the key as
-///   uncompressed.
+///   a different public key, or if its WIF compression flag disagrees with the
+///   recorded public key.
 ///
 /// Side effects: None.
 fn check_transparent_key<P, S>(
@@ -1109,12 +1113,15 @@ fn check_transparent_key<P, S>(
 where
     P: consensus::Parameters,
 {
-    if !entry.pubkey().is_compressed() {
-        return Ok(CheckedTransparentKey::Uncompressed);
-    }
+    let is_compressed = entry.pubkey().is_compressed();
     let pubkey = secp256k1::PublicKey::from_slice(entry.pubkey().as_slice())
         .map_err(|source| ZewifImportError::InvalidTransparentPubKey { source })?;
-    let address = TransparentAddress::from_pubkey(&pubkey).encode(params);
+    let address = if is_compressed {
+        TransparentAddress::from_pubkey(&pubkey)
+    } else {
+        TransparentAddress::from_uncompressed_pubkey(&pubkey)
+    }
+    .encode(params);
 
     let wif = entry.spending_key().encoding().to_owned();
     let encoded = SecretString::new(wif);
@@ -1124,15 +1131,20 @@ where
             address: address.clone(),
         }
     })?;
-    // A WIF encoding without the compression flag designates the uncompressed
-    // public key, whose pay-to-public-key-hash address differs from `address`.
-    if !key.compressed() || key.pubkey() != pubkey {
+    // A WIF key's compression flag determines whether signers derive the
+    // compressed or uncompressed public key's P2PKH address, so it must match
+    // the recorded public key's serialization.
+    if key.compressed() != is_compressed || key.pubkey() != pubkey {
         return Err(ZewifImportError::TransparentKeyMismatch { address });
     }
 
-    Ok(CheckedTransparentKey::Compressed(
-        CompressedTransparentKey { pubkey, address },
-    ))
+    if is_compressed {
+        Ok(CheckedTransparentKey::Compressed(
+            CompressedTransparentKey { pubkey, address },
+        ))
+    } else {
+        Ok(CheckedTransparentKey::Uncompressed { address })
+    }
 }
 
 /// Registers the checked standalone transparent keys with the accounts that
@@ -1151,9 +1163,9 @@ where
     for checked in keys {
         let key = match checked {
             CheckedTransparentKey::Compressed(key) => key,
-            CheckedTransparentKey::Uncompressed => {
+            CheckedTransparentKey::Uncompressed { address } => {
                 report.skipped_transparent_keys.push(SkippedTransparentKey {
-                    address: None,
+                    address: Some(address.clone()),
                     reason: TransparentKeySkipReason::UncompressedPubKey,
                 });
                 continue;
@@ -2469,6 +2481,140 @@ mod tests {
                     if address == exp_address
             );
             prop_assert!(is_exp_mismatch);
+        }
+    }
+
+    #[test]
+    fn valid_uncompressed_transparent_key_is_skipped_with_address_and_delivered_to_sink() {
+        let (_file, mut wdb) = test_wallet_db();
+        let ts = test_seed(0);
+
+        let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
+        let pubkey = secret_key.public_key();
+        let exp_address =
+            TransparentAddress::from_uncompressed_pubkey(&pubkey).encode(&TEST_NETWORK);
+        let wif = Key::new(secret_key, false)
+            .encode_base58(NetworkType::Test)
+            .expose_secret()
+            .to_owned();
+
+        let mut store = ::zewif::SecretStore::new();
+        store.add_seed(seed_entry(&ts));
+        store.add_transparent_key(::zewif::TransparentKeyEntry::new(
+            ::zewif::transparent::TransparentPubKey::from_bytes(
+                pubkey.serialize_uncompressed().to_vec(),
+            )
+            .unwrap(),
+            ::zewif::transparent::TransparentSpendingKey::new(wif),
+        ));
+
+        let (mut doc, wallet) = document(::zewif::Network::Testnet);
+        doc.add_wallet(wallet);
+        doc.set_secrets(::zewif::Secrets::Plain(store));
+
+        let mut sink = RecordingSink::default();
+        let report = import_wallet(&mut wdb, &doc, &mut sink).unwrap();
+
+        assert_eq!(sink.seeds.len(), 1);
+        assert_eq!(sink.transparent.len(), 1);
+        assert_eq!(report.transparent_keys_registered, 0);
+        assert_eq!(report.skipped_transparent_keys.len(), 1);
+        assert_eq!(
+            report.skipped_transparent_keys[0].address.as_deref(),
+            Some(exp_address.as_str())
+        );
+        assert_eq!(
+            report.skipped_transparent_keys[0].reason,
+            TransparentKeySkipReason::UncompressedPubKey
+        );
+    }
+
+    #[test]
+    fn invalid_uncompressed_transparent_key_encoding_is_rejected_before_sink() {
+        let ts = test_seed(0);
+        let secret_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
+        let pubkey = secret_key.public_key();
+        let exp_address =
+            TransparentAddress::from_uncompressed_pubkey(&pubkey).encode(&TEST_NETWORK);
+
+        let mainnet_wif = Key::new(secret_key, false)
+            .encode_base58(NetworkType::Main)
+            .expose_secret()
+            .to_owned();
+
+        for bad_wif in [mainnet_wif, "not-valid-base58!!!".to_owned()] {
+            let (_file, mut wdb) = test_wallet_db();
+            let mut store = ::zewif::SecretStore::new();
+            store.add_seed(seed_entry(&ts));
+            store.add_transparent_key(::zewif::TransparentKeyEntry::new(
+                ::zewif::transparent::TransparentPubKey::from_bytes(
+                    pubkey.serialize_uncompressed().to_vec(),
+                )
+                .unwrap(),
+                ::zewif::transparent::TransparentSpendingKey::new(bad_wif),
+            ));
+
+            let (mut doc, wallet) = document(::zewif::Network::Testnet);
+            doc.add_wallet(wallet);
+            doc.set_secrets(::zewif::Secrets::Plain(store));
+
+            let mut sink = RecordingSink::default();
+            let err = import_wallet(&mut wdb, &doc, &mut sink).unwrap_err();
+
+            assert_matches!(
+                err,
+                ZewifImportError::InvalidTransparentKeyEncoding { address }
+                    if address == exp_address
+            );
+            assert!(sink.seeds.is_empty());
+            assert!(sink.transparent.is_empty());
+        }
+    }
+
+    #[test]
+    fn mismatched_or_compressed_wif_for_uncompressed_pubkey_is_rejected_before_sink() {
+        let ts = test_seed(0);
+        let recorded_key = secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap();
+        let other_key = secp256k1::SecretKey::from_secret_bytes([0x43; 32]).unwrap();
+        let pubkey = recorded_key.public_key();
+        let exp_address =
+            TransparentAddress::from_uncompressed_pubkey(&pubkey).encode(&TEST_NETWORK);
+
+        let wrong_secret_wif = Key::new(other_key, false)
+            .encode_base58(NetworkType::Test)
+            .expose_secret()
+            .to_owned();
+        let compressed_wif = Key::new(recorded_key, true)
+            .encode_base58(NetworkType::Test)
+            .expose_secret()
+            .to_owned();
+
+        for bad_wif in [wrong_secret_wif, compressed_wif] {
+            let (_file, mut wdb) = test_wallet_db();
+            let mut store = ::zewif::SecretStore::new();
+            store.add_seed(seed_entry(&ts));
+            store.add_transparent_key(::zewif::TransparentKeyEntry::new(
+                ::zewif::transparent::TransparentPubKey::from_bytes(
+                    pubkey.serialize_uncompressed().to_vec(),
+                )
+                .unwrap(),
+                ::zewif::transparent::TransparentSpendingKey::new(bad_wif),
+            ));
+
+            let (mut doc, wallet) = document(::zewif::Network::Testnet);
+            doc.add_wallet(wallet);
+            doc.set_secrets(::zewif::Secrets::Plain(store));
+
+            let mut sink = RecordingSink::default();
+            let err = import_wallet(&mut wdb, &doc, &mut sink).unwrap_err();
+
+            assert_matches!(
+                err,
+                ZewifImportError::TransparentKeyMismatch { address }
+                    if address == exp_address
+            );
+            assert!(sink.seeds.is_empty());
+            assert!(sink.transparent.is_empty());
         }
     }
 
