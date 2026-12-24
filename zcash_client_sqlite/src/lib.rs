@@ -197,7 +197,7 @@ use {
 };
 
 #[cfg(feature = "zip-48")]
-use zcash_keys::keys::transparent::zip48;
+use {zcash_client_backend::data_api::Zip48Cosigner, zcash_keys::keys::transparent::zip48};
 
 pub mod chain;
 pub mod error;
@@ -1501,6 +1501,14 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         wallet::zip48::get_full_viewing_key(self.conn.borrow(), &self.params, account)
     }
 
+    #[cfg(feature = "zip-48")]
+    fn get_zip48_cosigner(
+        &self,
+        account: Self::AccountId,
+    ) -> Result<Option<Zip48Cosigner>, Self::Error> {
+        wallet::zip48::get_cosigner(self.conn.borrow(), &self.params, account)
+    }
+
     fn list_addresses(&self, account: Self::AccountId) -> Result<Vec<AddressInfo>, Self::Error> {
         wallet::list_addresses(self.conn.borrow(), &self.params, account)
     }
@@ -2189,9 +2197,10 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         fvk: &zip48::FullViewingKey,
         birthday: &AccountBirthday,
         key_source: Option<&str>,
+        cosigner: Option<&Zip48Cosigner>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
         self.transactionally(|wdb| {
-            wdb.import_account_zip48(account_name, fvk, birthday, key_source)
+            wdb.import_account_zip48(account_name, fvk, birthday, key_source, cosigner)
         })
     }
 
@@ -2657,6 +2666,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         fvk: &zip48::FullViewingKey,
         birthday: &AccountBirthday,
         key_source: Option<&str>,
+        cosigner: Option<&Zip48Cosigner>,
     ) -> Result<Self::Account, <Self as WalletRead>::Error> {
         wallet::zip48::import_account(
             self.conn.0,
@@ -2665,6 +2675,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
             fvk,
             birthday,
             key_source,
+            cosigner,
             &self.gap_limits,
         )
     }
