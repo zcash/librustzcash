@@ -1,6 +1,7 @@
 //! The provers of a transfer's source bundle, one for each source pool.
 
 use alloc::{format, string::String, vec::Vec};
+use core::fmt;
 
 use ::orchard::{
     Anchor as OrchardAnchor, circuit::OrchardCircuitVersion, tree::MerklePath as OrchardMerklePath,
@@ -167,10 +168,24 @@ impl sealed::SourceProverOps for OrchardProver {
 
 /// Proves the Sapling bundles of a [`SaplingToIronwood`] migration, with the Sapling proving
 /// parameters that `S` and `O` hold.
-#[derive(Clone, Copy, Debug)]
 pub struct SaplingProver<'p, S, O> {
     spend_prover: &'p S,
     output_prover: &'p O,
+}
+
+// Deriving these would require the same of `S` and `O`, which are only borrowed.
+impl<S, O> Clone for SaplingProver<'_, S, O> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S, O> Copy for SaplingProver<'_, S, O> {}
+
+impl<S, O> fmt::Debug for SaplingProver<'_, S, O> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaplingProver").finish_non_exhaustive()
+    }
 }
 
 impl<'p, S, O> SaplingProver<'p, S, O> {
