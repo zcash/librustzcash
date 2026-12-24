@@ -176,10 +176,7 @@ mod tests {
             MigrationTransferId, MigrationTxKind, MigrationTxState, PoolMigrationRead,
             PoolMigrationWrite,
         },
-        pools::{
-            binding::BindingTime,
-            crossing::{Crossing, OrchardToIronwood, SaplingToIronwood},
-        },
+        pools::crossing::{Crossing, OrchardToIronwood, SaplingToIronwood},
         preparation::PreparationPlan,
         satisfiability::{
             ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableCause,
@@ -400,29 +397,54 @@ mod tests {
             prop_assert_eq!(latest(&mut st), Some(sapling));
             prop_assert_eq!(intervals, exp_intervals);
         }
+    }
 
-        /// The truncation of the wallet acts on a stored migration as the engine defines it for a
-        /// pool whose nullifiers are fixed when the notes are mined. It leaves alone a migration
-        /// that ended by a decision.
-        #[test]
-        fn a_truncation_rolls_back_a_stored_migration(
-            state in arb_sapling_migration(),
-            height in any::<u32>().prop_map(BlockHeight::from_u32),
-        ) {
-            let mut st = wallet();
-            let mut exp_state = state.clone();
-            if !state.status().is_terminal() || state.status() == MigrationStatus::Complete {
-                let _released = exp_state.truncate_to_height(height, BindingTime::InputsMined);
-            }
-            store(&mut st).replace_migration(&state).expect("the migration persists");
+    /// A truncation of the wallet below the block of a mined transfer rolls back the migrations of
+    /// both crossings, in the database transaction of the caller: undoing it undoes both.
+    #[test]
+    fn a_truncation_rolls_back_the_migrations_of_both_crossings() {
+        const NULLIFIER: [u8; 32] = [0; 32];
+        const PCZT: [u8; 1] = [0xAB];
+        /// The boundary of both transfers. Any height works.
+        const BOUNDARY: BlockHeight = BlockHeight::from_u32(1_000);
 
-            let conn = st.wallet_mut().conn_mut();
-            let tx = conn.transaction().expect("the transaction starts");
-            pool_migration::truncate_to_height(&tx, height).expect("the migrations truncate");
-            tx.commit().expect("the transaction commits");
+        let truncation_height = BOUNDARY + 1;
+        let mined = MigrationTxState::Mined {
+            txid: TXID,
+            height: truncation_height + 1,
+        };
+        let broadcast = MigrationTxState::Broadcast { txid: TXID };
+        let orchard_nullifier =
+            OrchardToIronwood::nullifier_from_bytes(&NULLIFIER).expect("zero is canonical");
+        let orchard = |state| {
+            one_transfer::<OrchardToIronwood>(state, BOUNDARY, PCZT.to_vec(), orchard_nullifier)
+        };
+        let sapling = |state| {
+            one_transfer::<SaplingToIronwood>(state, BOUNDARY, PCZT.to_vec(), Nullifier(NULLIFIER))
+        };
+        let mut st = wallet();
+        store(&mut st)
+            .replace_migration(&orchard(mined))
+            .expect("the migration persists");
+        store(&mut st)
+            .replace_migration(&sapling(mined))
+            .expect("the migration persists");
 
-            prop_assert_eq!(latest(&mut st), Some(exp_state));
-        }
+        let conn = st.wallet_mut().conn_mut();
+        let undone = conn.transaction().expect("the transaction starts");
+        pool_migration::truncate_to_height(&undone, truncation_height)
+            .expect("the migrations truncate");
+        undone.rollback().expect("the transaction rolls back");
+        assert_eq!(latest(&mut st), Some(orchard(mined)));
+        assert_eq!(latest(&mut st), Some(sapling(mined)));
+
+        let conn = st.wallet_mut().conn_mut();
+        let kept = conn.transaction().expect("the transaction starts");
+        pool_migration::truncate_to_height(&kept, truncation_height)
+            .expect("the migrations truncate");
+        kept.commit().expect("the transaction commits");
+        assert_eq!(latest(&mut st), Some(orchard(broadcast)));
+        assert_eq!(latest(&mut st), Some(sapling(broadcast)));
     }
 
     /// The history of the wallet lists the scheduled transactions of both crossings, each with the
