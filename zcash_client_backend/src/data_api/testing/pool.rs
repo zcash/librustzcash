@@ -8153,6 +8153,13 @@ const MODEL_MAX_UTXOS_PER_ADDRESS: usize = 3;
 #[cfg(feature = "transparent-inputs")]
 const MODEL_MAX_UTXO_VALUE: u64 = 60_000;
 
+/// The largest multiple of the marginal fee around which
+/// [`shield_transparent_to_pool_matches_model`] concentrates UTXO values: the least value of a
+/// single P2PKH UTXO that can be shielded, which pays for its input, a change note padded to
+/// two actions, and a note worth the marginal fee.
+#[cfg(feature = "transparent-inputs")]
+const MODEL_MAX_FEE_MULTIPLE: u64 = 4;
+
 /// One address of the account in [`shield_transparent_to_pool_matches_model`]: whether it is
 /// passed as a source address, whether another proposal locks its UTXOs first, and its UTXOs,
 /// each a value and whether it has the confirmations the proposals under test require.
@@ -8164,14 +8171,18 @@ struct ModelAddress {
     utxos: Vec<(Zatoshis, bool)>,
 }
 
-/// A UTXO value: worth no more than `marginal_fee` (dust the wallet does not consider
-/// spendable) one time in five, and more than it otherwise.
+/// A UTXO value: one time in five, any value worth no more than `marginal_fee` (dust the wallet
+/// does not consider spendable); two times in five, a value within one zatoshi of a small multiple
+/// of `marginal_fee`, where the outcome of a proposal changes and which a uniform draw almost
+/// never hits; otherwise, any value worth more than `marginal_fee`.
 #[cfg(feature = "transparent-inputs")]
 fn arb_model_utxo_value(marginal_fee: Zatoshis) -> impl Strategy<Value = Zatoshis> {
     let marginal_fee = u64::from(marginal_fee);
     prop_oneof![
         1 => 1..=marginal_fee,
-        4 => (marginal_fee + 1)..=MODEL_MAX_UTXO_VALUE,
+        2 => (1..=MODEL_MAX_FEE_MULTIPLE, 0..=2u64)
+            .prop_map(move |(multiple, offset)| multiple * marginal_fee - 1 + offset),
+        2 => (marginal_fee + 1)..=MODEL_MAX_UTXO_VALUE,
     ]
     .prop_map(|value| Zatoshis::from_u64(value).unwrap())
 }
