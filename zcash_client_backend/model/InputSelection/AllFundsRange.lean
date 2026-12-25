@@ -63,6 +63,35 @@ theorem passesRange_eq_true_iff (q : AllFundsRequest) (lists : SearchLists) :
     exact ⟨fun h' => (nomatch h'), fun h' =>
       nomatch h.symm.trans (ListSum.sumOption?_eq_some_iff.mpr ⟨h'.1, rfl⟩)⟩
 
+/-- The total value of a named input class, from the view. Let the lists agree with the view, and
+let them hold the total value `total` for the named input class `k`. Then `total` is the value of
+the eligible notes of the view for a value pool, and of the eligible outputs of the view for a
+transparent input class, in the lock classes of the policy. The notes and the outputs are in the
+order of the lists. -/
+theorem eq_of_eligibleTotal? (hagree : lists.AgreesFor v q.params [q.locks]) (k : InputClass) :
+    k ∈ q.classes → ∀ total, q.eligibleTotal? lists k = some total →
+      total = InputClass.ofParts
+        (fun x => Note.valueSum ((v x).orderWhere .mostValuableFirst q.locks fun note =>
+          decide (q.params.floor < note.value)))
+        (fun t => SpendableOutput.valueSum ((v.outputsFor q.locks t).filter fun o =>
+          decide (q.params.outputFloor t < o.value))) k := by
+  refine InputClass.of_notes_of_transparent (P := fun k => k ∈ q.classes → ∀ total,
+    q.eligibleTotal? lists k = some total → total = InputClass.ofParts _ _ k)
+    (fun x hk total htotal => ?_) (fun t hk total htotal => ?_) k
+  · have hx := (q.notes_mem_classes_iff x).mp hk
+    have htotal : lists.eligibleTotal? q.locks x = some total := htotal
+    rw [SearchLists.eligibleTotal?_congr hagree.notes hx (List.mem_singleton_self _)] at htotal
+    rw [WalletView.eq_of_eligibleTotal?_searchLists (U := q.namedPool) hx htotal,
+      WalletView.attemptEligible_notes, WalletView.attemptNotes_of_source (U := q.namedPool) hx]
+    exact (Note.valueSum_eq_of_perm ((v x).orderWhere_perm .mostValuableFirst q.locks _)).symm
+  · have htotal : lists.outputTotal? t = some total := htotal
+    rw [hagree.totals t ((q.transparent_mem_classes_iff t).mp hk)] at htotal
+    unfold WalletView.searchLists at htotal
+    dsimp only at htotal
+    split at htotal
+    next => exact (Option.some.inj htotal).symm
+    next => nomatch htotal
+
 /-- The values of the list of a named input class sum to at most the total value of the eligible
 inputs of the class, for lists that agree with the view and hold the total. -/
 theorem sum_values_le (hagree : lists.AgreesFor v q.params [q.locks]) (k : InputClass) :
@@ -71,28 +100,14 @@ theorem sum_values_le (hagree : lists.AgreesFor v q.params [q.locks]) (k : Input
   refine InputClass.of_notes_of_transparent (P := fun k => k ∈ q.classes → ∀ total,
     q.eligibleTotal? lists k = some total → (q.values lists k).sum ≤ total)
     (fun x hk total htotal => ?_) (fun t hk total htotal => ?_) k
-  · have hx := (q.notes_mem_classes_iff x).mp hk
-    have htotal : lists.eligibleTotal? q.locks x = some total := htotal
-    rw [SearchLists.eligibleTotal?_congr hagree.notes hx (List.mem_singleton_self _)] at htotal
-    rw [WalletView.eq_of_eligibleTotal?_searchLists (U := q.namedPool) hx htotal]
+  · rw [eq_of_eligibleTotal? hagree _ hk total htotal]
     show ((lists.eligibleByValue q.params q.locks x).map Note.value).sum ≤ _
-    rw [eligibleByValue_eq hagree hx, WalletView.attemptEligible_notes,
-      WalletView.attemptNotes_of_source (U := q.namedPool) hx]
-    refine Nat.le_trans (ListNat.sum_le_sum_of_sublist ((List.take_sublist _ _).map _))
-      (Nat.le_of_eq ?_)
-    exact Note.valueSum_eq_of_perm ((v x).orderWhere_perm .mostValuableFirst q.locks _)
-  · have ht := (q.transparent_mem_classes_iff t).mp hk
-    have htotal : lists.outputTotal? t = some total := htotal
-    rw [hagree.totals t ht] at htotal
-    unfold WalletView.searchLists at htotal
-    dsimp only at htotal
-    split at htotal
-    next =>
-      rw [← Option.some.inj htotal]
-      show SpendableOutput.valueSum ((q.contextWith 0).eligibleOutputsIn lists q.locks t) ≤ _
-      rw [eligibleOutputsIn_eq hagree ht]
-      exact SpendableOutput.valueSum_le_of_sublist (List.take_sublist _ _)
-    next => nomatch htotal
+    rw [eligibleByValue_eq hagree ((q.notes_mem_classes_iff x).mp hk)]
+    exact ListNat.sum_le_sum_of_sublist ((List.take_sublist _ _).map _)
+  · rw [eq_of_eligibleTotal? hagree _ hk total htotal]
+    show SpendableOutput.valueSum ((q.contextWith 0).eligibleOutputsIn lists q.locks t) ≤ _
+    rw [eligibleOutputsIn_eq hagree ((q.transparent_mem_classes_iff t).mp hk)]
+    exact SpendableOutput.valueSum_le_of_sublist (List.take_sublist _ _)
 
 /-- The input totals of every choice are within the range. Let the lists agree with the view and
 pass the test of the range of the request. Let `counts` have inputs of named input classes alone.
