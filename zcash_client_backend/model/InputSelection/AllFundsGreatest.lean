@@ -65,10 +65,8 @@ theorem le_residual_of_select (hagree : lists.AgreesFor v q.params [q.locks])
     {outputs : List SpendableOutput} (hs : q.EligibleSelection v notes outputs)
     (hsome : ∃ k, 0 < (Candidate.ofNotes notes outputs).counts k)
     (hwithin : q.withinLimits (Candidate.ofNotes notes outputs).counts = true) :
-    ∃ c, kept = some c ∧ q.residualOf (Candidate.ofNotes notes outputs) ≤ c.residual := by
-  obtain ⟨hlen, hle⟩ := hs.residualOf_le hagree hvalid hcover hsize hwithin
-  obtain ⟨c, hc, hgreatest⟩ := select_greatest h hsome hs.mem_classes hlen hwithin
-  exact ⟨c, hc, Int.le_trans hle hgreatest⟩
+    ∃ c, kept = some c ∧ q.residualOf (Candidate.ofNotes notes outputs) ≤ c.residual :=
+  (q.selection_isOver lists).le_residual_of_select hagree hvalid hcover hsize h hs hsome hwithin
 
 /-! ## The inputs of a proposal in the view -/
 
