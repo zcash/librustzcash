@@ -195,19 +195,20 @@ example (action : DustAction) :
         (by decide)))
 
 /-- The view: one unlocked Ironwood note of 70,000, and no note in Sapling and Orchard. -/
-def ironwoodView : WalletView
-  | .ironwood =>
-    { notes := fun
-        | .unlocked => [note 70_000 0]
-        | .admittedLocked => []
-      distinctPositions := by decide }
-  | _ => { notes := fun _ => [], distinctPositions := by decide }
+def ironwoodView : WalletView where
+  notes
+    | .ironwood =>
+      { notes := fun
+          | .unlocked => [note 70_000 0]
+          | .admittedLocked => []
+        distinctPositions := by decide }
+    | _ => { notes := fun _ => [], distinctPositions := by decide }
 
 /-- The lists of the view agree with the view. -/
 theorem ironwoodView_agreesWith :
     (ironwoodView.searchLists orchardRequiredSearch.params).AgreesWith ironwoodView
       orchardRequiredSearch.params :=
-  fun _ _ _ _ => ⟨rfl, rfl⟩
+  WalletView.searchLists_agreesWith _ _
 
 /-- No bundle in a value pool that is not usable, by
 `SearchContext.runRequest_result_noBundle_of_notUsable` with the guarantees of

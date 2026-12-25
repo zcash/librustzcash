@@ -1,6 +1,7 @@
 import InputSelection.AgreeingLists
 import InputSelection.BaseList
 import InputSelection.TransparentSources
+import InputSelection.ClassFloor
 
 /-!
 # The fixed context of a search and the rule context of an attempt
@@ -103,9 +104,9 @@ structure SearchContext where
   /-- The permitted value pools: the value pools that the spend policy of the caller permits as
   sources. -/
   permitted : PoolSet
-  /-- The transparent sources that the request names. They enter only the checks of the request
-  (`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`). The candidates of a search are
-  candidates of notes. -/
+  /-- The transparent sources that the request names. They enter the checks of the request
+  (`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`) and the parameters of the call
+  (`SearchContext.isSourceClass`). The candidates of a search are candidates of notes. -/
   transparentSources : TransparentSources
   /-- The policy of the caller for locked notes. -/
   policy : LockedInputPolicy
@@ -253,12 +254,17 @@ theorem isSourceClass_eq_true_iff (sc : SearchContext) (t : TransparentClass) :
 
 /-- The parameters of the call of a search. The argument `sc` is the fixed context. The result
 holds the floor of the fee rule `sc.feeRule.floor`, the cap `sc.cap`, the value pools with
-queries `sc.queried`, and the policy for locked notes `sc.policy`. -/
+queries `sc.queried`, the policy for locked notes `sc.policy`, the source classes
+`sc.isSourceClass`, and for each transparent input class its floor (`LayoutContext.classFloor`) and
+its cap (`Limits.transparentCap`). -/
 def params (sc : SearchContext) : SearchParams :=
   { floor := sc.feeRule.floor
     cap := sc.cap
     queried := sc.queried
-    policy := sc.policy }
+    policy := sc.policy
+    sourceClasses := sc.isSourceClass
+    outputFloor := fun t => sc.layout.classFloor sc.feeRule (.transparent t)
+    outputCap := sc.limits.transparentCap sc.layout }
 
 /-- The floor of the parameters of the call is the floor of the fee rule. -/
 theorem params_floor (sc : SearchContext) : sc.params.floor = sc.feeRule.floor :=

@@ -59,7 +59,7 @@ theorem exists_selection_memberNotes (hagree : lists.AgreesWith v sc.params)
       s.notes = lists.memberNotes sc.params a.sources a.locks n x o k := by
   have hearlier : lists.earlierNotes sc.params a.sources a.locks n =
       (v.searchLists sc.params).earlierNotes sc.params a.sources a.locks n :=
-    SearchLists.earlierNotes_congr hagree (sc.queried_of_mem_attempts ha)
+    SearchLists.earlierNotes_congr hagree.notes (sc.queried_of_mem_attempts ha)
       (sc.locks_mem_of_mem_attempts ha) sc.params n
   cases o with
   | byAge =>
@@ -98,7 +98,7 @@ theorem exists_selection_allByValueNotes (hagree : lists.AgreesWith v sc.params)
   refine ⟨v.listEarlier sc.params a.sources a.locks a.outputs
     (fun y => (lists.eligibleByValue sc.params a.locks y).length), ?_⟩
   rw [WalletView.listEarlier_notes_eq, SearchLists.allByValueNotes,
-    SearchLists.earlierNotes_congr hagree (sc.queried_of_mem_attempts ha)
+    SearchLists.earlierNotes_congr hagree.notes (sc.queried_of_mem_attempts ha)
       (sc.locks_mem_of_mem_attempts ha) sc.params]
 
 /-- The candidate of the notes of the all-notes candidate from the note lists of the attempt has the

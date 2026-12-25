@@ -1,4 +1,5 @@
 import InputSelection.AttemptNotes
+import InputSelection.OutputOrder
 import InputSelection.NoteListRelations
 
 /-!
@@ -8,10 +9,13 @@ This module covers several value pools. It defines the parameters of a search (`
 the note lists that the wallet holds after the call of a search (`SearchLists`,
 `WalletView.searchLists`): for each value pool and the lock classes of each attempt, the result of
 the oldest-first query and the result of the most-valuable query of a search, with the cap of the
-value pool as the bound. A query for both lock classes names the preferred one, and storage
-returns one list for it. Two values of `SearchLists` agree on value pools and lock classes when
-they hold the same lists there (`SearchLists.AgreeOn`), and agree on their oldest-first lists when
-they hold the same oldest-first lists there (`SearchLists.OldestFirstAgreeOn`).
+value pool as the bound; and for the lock classes of each attempt and each transparent input class,
+the list of the most valuable transparent outputs (`WalletView.outputsFor`), with the cap of the
+class as the bound, and the total value of the eligible ones (`WalletView.outputTotal`). A query for
+both lock classes names the preferred one, and storage returns one list for it. Two values of
+`SearchLists` agree on value pools and lock classes when they hold the same lists there
+(`SearchLists.AgreeOn`), and agree on their oldest-first lists when they hold the same oldest-first
+lists there (`SearchLists.OldestFirstAgreeOn`).
 
 For an attempt, the wallet reads the lists of the queries for the lock classes of the attempt. The
 answer of storage for both lock classes is defined by `NoteList.mergeLockClasses`. The list by value
@@ -28,6 +32,8 @@ The module holds these theorems:
 * each list of an attempt depends only on the lists of its value pool and of the lock classes of
   the attempt (`SearchLists.mostValuableWhere_congr`, `SearchLists.eligibleByValue_congr`,
   `SearchLists.eligibleByAge_congr`, `SearchLists.byValueWithDust_congr`);
+* the outputs of a class for the lock classes of an attempt are those of the view
+  (`WalletView.outputsFor_perm`), the most valuable first (`WalletView.outputsFor_pairwise_value`);
 * the theorems that relate the lists of an attempt to the eligible notes of the attempt, and the
   theorems about the notes and the length of these lists, are in the module `AttemptListNotes`.
 
@@ -41,13 +47,15 @@ open NoteListQuery (forSearch oldestFirstQuery mostValuableQuery)
 /-! ## The parameters and the note lists of a search -/
 
 /-- The parameters of a search. The structure holds the floor (`floor`), the cap of each value pool
-(`cap`), the set of the value pools for which the wallet makes queries (`queried`), and the policy
-of the wallet for locked notes (`policy`). In the wallet, the floor is the floor of the fee rule,
-and the cap of a value pool is `Limits.cap` for the limits that the wallet applies. The wallet makes
-queries for the value pools of `queried` and for the lock classes of the attempts of `policy`
-(`LockedInputPolicy.attemptLocks`): the preferred lock class alone, and both lock classes unless the
-policy for locked notes is `LockedInputPolicy.exclude`. Each property of these values that a proof
-uses is a hypothesis of its theorem. -/
+(`cap`), the set of the value pools for which the wallet makes queries (`queried`), the policy of
+the wallet for locked notes (`policy`), and for the transparent input classes the source classes
+(`sourceClasses`), the floors (`outputFloor`) and the caps (`outputCap`). In the wallet, the floor
+is the floor of the fee rule, the cap of a value pool is `Limits.cap` for the limits that the wallet
+applies, the floor of a transparent input class is `LayoutContext.classFloor`, and its cap is
+`Limits.transparentCap`. The wallet makes queries for the value pools of `queried` and for the lock
+classes of the attempts of `policy` (`LockedInputPolicy.attemptLocks`): the preferred lock class
+alone, and both lock classes unless the policy for locked notes is `LockedInputPolicy.exclude`. Each
+property of these values that a proof uses is a hypothesis of its theorem. -/
 structure SearchParams where
   /-- The floor. -/
   floor : Nat
@@ -57,13 +65,26 @@ structure SearchParams where
   queried : PoolSet
   /-- The policy of the wallet for locked notes. -/
   policy : LockedInputPolicy
+  /-- The source classes: the transparent input classes for whose outputs the wallet makes queries.
+  The default is no class. -/
+  sourceClasses : TransparentClass → Bool := fun _ => false
+  /-- The floor of each transparent input class. The default is 0 for every class. It has no effect
+  without a source class. -/
+  outputFloor : TransparentClass → Nat := fun _ => 0
+  /-- The cap of each transparent input class: the greatest number of outputs in a list of the
+  class. The default 0 gives an empty list for every class. -/
+  outputCap : TransparentClass → Nat := fun _ => 0
 
-/-- The note lists that the wallet holds after the call of a search. For each value pool and the
-lock classes of each attempt, the structure holds the result of the oldest-first query of a search
-(`oldestFirst`) and the result of the most-valuable query of a search (`mostValuable`). The wallet
-makes queries only for the value pools of `SearchParams.queried` and for the lock classes of the
-attempts of its policy. The other entries of the structure are not results of queries, and the
-wallet reads none of them (`SearchLists.AgreeOn` and the congruence theorems). -/
+/-- The note lists and the output lists that the wallet holds after the call of a search. For each
+value pool and the lock classes of each attempt, the structure holds the result of the oldest-first
+query of a search (`oldestFirst`) and the result of the most-valuable query of a search
+(`mostValuable`). For the lock classes of each attempt and each transparent input class, it holds
+the list of the most valuable outputs of the class (`outputs`). For each transparent input class, it
+holds the total value of the eligible outputs (`outputTotal?`). The wallet makes queries only for
+the value pools of `SearchParams.queried`, the transparent input classes of
+`SearchParams.sourceClasses`, and the lock classes of the attempts of its policy. The other entries
+of the structure are not results of queries, and the wallet reads none of them
+(`SearchLists.AgreeOn` and the congruence theorems). -/
 structure SearchLists where
   /-- For each value pool and the lock classes of an attempt, the result of the oldest-first query
   of a search. -/
@@ -71,6 +92,13 @@ structure SearchLists where
   /-- For each value pool and the lock classes of an attempt, the result of the most-valuable query
   of a search. -/
   mostValuable : Pool → AttemptLocks → NoteList
+  /-- For the lock classes of an attempt and each transparent input class, the list of outputs of
+  the query with the least value 0. The default is the empty list for every class. -/
+  outputs : AttemptLocks → TransparentClass → List SpendableOutput := fun _ _ => []
+  /-- For each transparent input class, the total value of the eligible outputs of the class in the
+  lock classes of the policy: those worth more than the floor of the class. The value is `none` when
+  the total is more than `MAX_MONEY`. The default is the total 0 for every class. -/
+  outputTotal? : TransparentClass → Option Nat := fun _ => some 0
 
 namespace SearchLists
 
@@ -121,14 +149,58 @@ end SearchLists
 
 namespace WalletView
 
-/-- The note lists of a search, from the view. The argument `v` is the view, and `params` is the
-parameters of the search. For the value pool `x` and the lock classes `L`, the oldest-first list is
-the result of `oldestFirstQuery L params.floor (params.cap x)` for the spendable notes `v x`, and
-the most-valuable list is the result of `mostValuableQuery L (params.cap x)`. The call of a search
-excludes no position. -/
+/-- The spendable transparent outputs of a class for the lock classes of an attempt, in the order of
+a list of storage. The argument `v` is the view, `L` is the lock classes, and `t` is the class. The
+result holds the outputs of the class `t` in the lock classes `L.classes`: the most valuable first,
+among outputs of equal value those of the preferred lock class first, and within one lock class by
+outpoint. -/
+def outputsFor (v : WalletView) (L : AttemptLocks) (t : TransparentClass) : List SpendableOutput :=
+  SpendableOutput.sort (fun o p => decide (p.value ≤ o.value)) <| L.classes.flatMap fun c =>
+    SpendableOutput.sort (fun o p => decide (o.outpoint ≤ p.outpoint))
+      ((v.outputs c).filter fun o => decide (o.cls = t))
+
+/-- The total value of the eligible transparent outputs of a class. The argument `v` is the view,
+`floor` is the floor of the class, `L` is the lock classes, and `t` is the class. The result is the
+total value of the outputs of `v.outputsFor L t` that are worth more than `floor`. -/
+def outputTotal (v : WalletView) (floor : Nat) (L : AttemptLocks) (t : TransparentClass) : Nat :=
+  SpendableOutput.valueSum ((v.outputsFor L t).filter fun o => decide (floor < o.value))
+
+/-- The note lists and the output lists of a search, from the view. The argument `v` is the view,
+and `params` is the parameters of the search. For the value pool `x` and the lock classes `L`, the
+oldest-first list is the result of `oldestFirstQuery L params.floor (params.cap x)` for the
+spendable notes `v x`, and the most-valuable list is the result of
+`mostValuableQuery L (params.cap x)`. The call of a search excludes no position. For the lock
+classes `L` and the transparent input class `t`, the list of outputs is the first
+`params.outputCap t` outputs of `v.outputsFor L t`. The total of `t` is `v.outputTotal` for the
+floor `params.outputFloor t` and the lock classes of the policy (`LockedInputPolicy.largestLocks`),
+when it is at most `MAX_MONEY`, and `none` otherwise. -/
 def searchLists (v : WalletView) (params : SearchParams) : SearchLists :=
   { oldestFirst := fun x L => (v x).answer (oldestFirstQuery L params.floor (params.cap x))
-    mostValuable := fun x L => (v x).answer (mostValuableQuery L (params.cap x)) }
+    mostValuable := fun x L => (v x).answer (mostValuableQuery L (params.cap x))
+    outputs := fun L t => (v.outputsFor L t).take (params.outputCap t)
+    outputTotal? := fun t =>
+      let total := v.outputTotal (params.outputFloor t) params.policy.largestLocks t
+      if total ≤ MAX_MONEY then some total else none }
+
+/-- The outputs of `v.outputsFor L t` are the spendable outputs of the class `t` in the lock classes
+`L`, each as often as in the view. -/
+theorem outputsFor_perm (v : WalletView) (L : AttemptLocks) (t : TransparentClass) :
+    (v.outputsFor L t).Perm ((L.classes.flatMap v.outputs).filter fun o => decide (o.cls = t)) := by
+  refine (SpendableOutput.sort_perm _ _).trans ?_
+  rw [List.filter_flatMap]
+  induction L.classes with
+  | nil => exact List.Perm.refl _
+  | cons c rest ih =>
+    rw [List.flatMap_cons, List.flatMap_cons]
+    exact (SpendableOutput.sort_perm _ _).append ih
+
+/-- The list `v.outputsFor L t` has the most valuable outputs first. -/
+theorem outputsFor_pairwise_value (v : WalletView) (L : AttemptLocks) (t : TransparentClass) :
+    (v.outputsFor L t).Pairwise fun o p => p.value ≤ o.value :=
+  (SpendableOutput.pairwise_sort
+    (fun o p => (Nat.le_total p.value o.value).imp decide_eq_true decide_eq_true)
+    (fun _ _ _ h h' => decide_eq_true
+      (Nat.le_trans (of_decide_eq_true h') (of_decide_eq_true h))) _).imp of_decide_eq_true
 
 /-- The oldest-first list of the search for `x` and `L` is the result of the oldest-first query
 of a search for the spendable notes `v x`. -/

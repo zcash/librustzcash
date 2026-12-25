@@ -71,13 +71,14 @@ def onePlan (value : Nat) : SweepPlan :=
 
 /-- The view of the sweep: unlocked Ironwood notes of 50,000, 2,000, 600, 700 and 800, and no note
 in Sapling and Orchard. -/
-def sweepView : WalletView
-  | .ironwood =>
-    { notes := fun
-        | .unlocked => [note 50_000 0, note 2_000 1, note 600 2, note 700 3, note 800 4]
-        | .admittedLocked => []
-      distinctPositions := by decide }
-  | _ => { notes := fun _ => [], distinctPositions := by decide }
+def sweepView : WalletView where
+  notes
+    | .ironwood =>
+      { notes := fun
+          | .unlocked => [note 50_000 0, note 2_000 1, note 600 2, note 700 3, note 800 4]
+          | .admittedLocked => []
+        distinctPositions := by decide }
+    | _ => { notes := fun _ => [], distinctPositions := by decide }
 
 /-- A list of the view: the dust notes of 600, 700 and 800. -/
 def viewList : List Note := [note 600 2, note 700 3, note 800 4]

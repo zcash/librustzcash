@@ -103,9 +103,10 @@ def bigNotes : SpendableNotes :=
     distinctPositions := by decide }
 
 /-- A view with one unlocked note worth `MAX_MONEY` in Sapling and one in Ironwood. -/
-def bigView : WalletView
-  | .orchard => noNotes
-  | _ => bigNotes
+def bigView : WalletView where
+  notes
+    | .orchard => noNotes
+    | _ => bigNotes
 
 /-- The parameters of a search with the floor 1,000, the cap 1 in every value pool, queries for
 Sapling and Ironwood, and the policy `exclude`. -/
@@ -134,9 +135,10 @@ def overflowNotes : SpendableNotes :=
     distinctPositions := by decide }
 
 /-- A view with the three notes of `overflowNotes` in Ironwood, and no note elsewhere. -/
-def overflowView : WalletView
-  | .ironwood => overflowNotes
-  | _ => noNotes
+def overflowView : WalletView where
+  notes
+    | .ironwood => overflowNotes
+    | _ => noNotes
 
 /-- The parameters of a search with the floor 1,000, the cap 1 in every value pool, queries for
 Ironwood alone, and the policy `exclude`. -/
@@ -164,13 +166,14 @@ example :
   · exact WalletView.passesRange_eq_false_of_totalValue_eq_none rfl hnone
 
 /-- Two unlocked notes and two admitted-locked notes in Ironwood, each worth `MAX_MONEY`. -/
-def maxPairsView : WalletView
-  | .ironwood =>
-    { notes := fun
-        | .unlocked => [note MAX_MONEY 0, note MAX_MONEY 1]
-        | .admittedLocked => [note MAX_MONEY 2, note MAX_MONEY 3]
-      distinctPositions := by decide }
-  | _ => noNotes
+def maxPairsView : WalletView where
+  notes
+    | .ironwood =>
+      { notes := fun
+          | .unlocked => [note MAX_MONEY 0, note MAX_MONEY 1]
+          | .admittedLocked => [note MAX_MONEY 2, note MAX_MONEY 3]
+        distinctPositions := by decide }
+    | _ => noNotes
 
 /-- The parameters of a search with the floor 1,000, the cap 1 in every value pool, queries for
 Ironwood alone, and the policy `preferUnlocked`. -/
@@ -281,9 +284,10 @@ example :
     rfl
 
 /-- The view `view` with three notes worth `MAX_MONEY` each in Sapling. -/
-def heavySaplingView : WalletView
-  | .sapling => overflowNotes
-  | x => view x
+def heavySaplingView : WalletView where
+  notes
+    | .sapling => overflowNotes
+    | x => view x
 
 /-- Sapling has no queries under `capZeroParams`, so its notes do not enter the test of the range.
 The test passes for `heavySaplingView` exactly as for `view`, by `SearchLists.passesRange_congr`,
@@ -330,13 +334,14 @@ example :
     by decide⟩
 
 /-- Two admitted-locked notes in Ironwood, each worth `MAX_MONEY`. -/
-def lockedOverflowView : WalletView
-  | .ironwood =>
-    { notes := fun
-        | .unlocked => []
-        | .admittedLocked => [note MAX_MONEY 0, note MAX_MONEY 1]
-      distinctPositions := by decide }
-  | _ => noNotes
+def lockedOverflowView : WalletView where
+  notes
+    | .ironwood =>
+      { notes := fun
+          | .unlocked => []
+          | .admittedLocked => [note MAX_MONEY 0, note MAX_MONEY 1]
+        distinctPositions := by decide }
+    | _ => noNotes
 
 /-- The bound from the test of the range holds only for the attempts of the policy. Under
 `exclude`, the wallet reads no admitted-locked list in the test, and the test passes for

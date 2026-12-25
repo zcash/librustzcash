@@ -154,7 +154,7 @@ theorem valueMember_eq_valueListFamily (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (c : Nat) :
     lists.valueMember sc.params a.sources a.locks a.outputs n x c =
       ((v.valueListFamily sc.params a.sources a.locks a.outputs n x hx).member c).candidate := by
-  rw [SearchLists.valueMember_congr hagree (sc.queried_of_mem_attempts ha)
+  rw [SearchLists.valueMember_congr hagree.notes (sc.queried_of_mem_attempts ha)
     (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha) sc.params n]
   rfl
@@ -165,7 +165,7 @@ theorem ageMember_eq_ageListFamily (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (c : Nat) :
     lists.ageMember sc.params a.sources a.locks a.outputs n x c =
       ((v.ageListFamily sc.params a.sources a.locks a.outputs n x hx).member c).candidate := by
-  rw [SearchLists.ageMember_congr hagree (sc.queried_of_mem_attempts ha)
+  rw [SearchLists.ageMember_congr hagree.notes (sc.queried_of_mem_attempts ha)
     (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha) sc.params n]
   rfl

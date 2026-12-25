@@ -166,14 +166,15 @@ def ironwoodNotes : SpendableNotes :=
     distinctPositions := by decide }
 
 /-- The view: `saplingNotes` in Sapling, no note in Orchard, and `ironwoodNotes` in Ironwood. -/
-def view : WalletView
-  | .sapling => saplingNotes
-  | .orchard => { notes := fun _ => [], distinctPositions := by decide }
-  | .ironwood => ironwoodNotes
+def view : WalletView where
+  notes
+    | .sapling => saplingNotes
+    | .orchard => { notes := fun _ => [], distinctPositions := by decide }
+    | .ironwood => ironwoodNotes
 
 /-- The lists of the view agree with the view. -/
 theorem view_agreesWith : (view.searchLists nu8Search.params).AgreesWith view nu8Search.params :=
-  fun _ _ _ _ => ⟨rfl, rfl⟩
+  WalletView.searchLists_agreesWith _ _
 
 /-- The attempt in Ironwood with both lock classes is in the list of the view, by the completeness
 of the list: it satisfies the conditions for the value pools from the view. -/

@@ -47,10 +47,11 @@ def noNotes : SpendableNotes :=
   { notes := fun _ => [], distinctPositions := by decide }
 
 /-- The view: `saplingNotes` in Sapling, no note in Orchard, and `ironwoodNotes` in Ironwood. -/
-def view : WalletView
-  | .sapling => saplingNotes
-  | .orchard => noNotes
-  | .ironwood => ironwoodNotes
+def view : WalletView where
+  notes
+    | .sapling => saplingNotes
+    | .orchard => noNotes
+    | .ironwood => ironwoodNotes
 
 /-- The source value pools Sapling and Ironwood. -/
 def saplingAndIronwood : PoolSet := PoolSet.ofBools true false true

@@ -229,13 +229,14 @@ example (action : DustAction) (a : Attempt) {m : ChangeMode}
   SearchContext.hasChangeOutput_of_mem_lowerBoundModes h
 
 /-- The view: unlocked Ironwood notes of 54,100 and 500, and no note in Sapling and Orchard. -/
-def dustView : WalletView
-  | .ironwood =>
-    { notes := fun
-        | .unlocked => [note 54_100 0, note 500 1]
-        | .admittedLocked => []
-      distinctPositions := by decide }
-  | _ => { notes := fun _ => [], distinctPositions := by decide }
+def dustView : WalletView where
+  notes
+    | .ironwood =>
+      { notes := fun
+          | .unlocked => [note 54_100 0, note 500 1]
+          | .admittedLocked => []
+        distinctPositions := by decide }
+    | _ => { notes := fun _ => [], distinctPositions := by decide }
 
 /-- The lists of the view `dustView` for the fixed context `noChangeSearch .addDustToFee 1_000`. -/
 def dustViewLists : SearchLists :=
@@ -261,6 +262,7 @@ example {r : SearchRun}
         { changeValues := [], feePaid := zat 4_100 } =
       withoutChange [note 54_100 0] (zat 4_100) :=
   SearchContext.runRequest_finishProposal_of_not_hasChangeOutput (v := dustView)
-    (noChangeSearch_guarantees .addDustToFee) (fun _ _ _ _ => ⟨rfl, rfl⟩) h hr (by decide) id rfl
+    (noChangeSearch_guarantees .addDustToFee) (WalletView.searchLists_agreesWith _ _) h hr
+    (by decide) id rfl
 
 end InputSelection.Examples.NoChangeRequestCases

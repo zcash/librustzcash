@@ -4,11 +4,11 @@ import InputSelection.MostValuableQuery
 # The eligible notes of an attempt
 
 This module covers several value pools. It defines the policy of the wallet for locked notes
-(`LockedInputPolicy`), the view of the wallet (`WalletView`): the spendable notes of each value
-pool in one view, the eligible notes of an attempt built from the view
-(`WalletView.attemptEligible`), the order of the eligible notes of an attempt in a value pool
-(`WalletView.attemptOrder`), its instance by age (`WalletView.attemptByAge`), and the arrangement
-of the eligible notes of an attempt by value (`WalletView.attemptByValue`). The lock classes of an
+(`LockedInputPolicy`), the view of the wallet (`WalletView`): the spendable notes of each value pool
+and the spendable transparent outputs in one view, the eligible notes of an attempt built from the
+view (`WalletView.attemptEligible`), the order of the eligible notes of an attempt in a value pool
+(`WalletView.attemptOrder`), its instance by age (`WalletView.attemptByAge`), and the arrangement of
+the eligible notes of an attempt by value (`WalletView.attemptByValue`). The lock classes of an
 attempt (`AttemptLocks`) are in the module `LockClasses`, and the eligible notes of the lock classes
 of an attempt in one value pool (`SpendableNotes.eligibleFor`) are in the module `SearchLists`.
 
@@ -131,10 +131,26 @@ end LockedInputPolicy
 
 /-! ## The view of the wallet and the eligible notes of an attempt -/
 
-/-- The view of the wallet: for each value pool, the spendable notes of that value pool that
-have a lock class, in one view of the wallet. Storage answers every query of one call from one
-view. Within one value pool and one view, no two notes have the same position. -/
-abbrev WalletView := Pool → SpendableNotes
+/-- The view of the wallet: the spendable notes and the spendable transparent outputs of the wallet
+that have a lock class, in one view. The structure holds the notes of each value pool (`notes`), the
+transparent outputs of each lock class (`outputs`), and the fact that no two of these outputs have
+the same outpoint (`outpoints_nodup`). Storage answers every query of one call from one view. Within
+one value pool and one view, no two notes have the same position. -/
+structure WalletView where
+  /-- For each value pool, the spendable notes of that value pool that have a lock class. -/
+  notes : Pool → SpendableNotes
+  /-- For each lock class, the spendable transparent outputs of that lock class, of all transparent
+  input classes, in any order. The default is the empty list: the view has no transparent output. -/
+  outputs : LockClass → List SpendableOutput := fun _ => []
+  /-- No outpoint occurs twice among the transparent outputs of the view. For a view that is written
+  out, `decide` supplies the proof. -/
+  outpoints_nodup :
+    ((outputs .unlocked ++ outputs .admittedLocked).map SpendableOutput.outpoint).Nodup := by decide
+
+/-- A view of the wallet as a function on the value pools: `v x` is the spendable notes `v.notes x`
+of the value pool `x`. -/
+instance : CoeFun WalletView fun _ => Pool → SpendableNotes :=
+  ⟨WalletView.notes⟩
 
 namespace WalletView
 

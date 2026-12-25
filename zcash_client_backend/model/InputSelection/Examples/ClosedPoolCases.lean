@@ -128,18 +128,19 @@ example :
 
 /-- The view: one unlocked Sapling note of the value `s`, one unlocked Ironwood note of 20,000, and
 no note in Orchard. -/
-def saplingIronwoodView (s : Nat) : WalletView
-  | .sapling =>
-    { notes := fun
-        | .unlocked => [note s 0]
-        | .admittedLocked => []
-      distinctPositions := (by decide : ([0] : List Nat).Nodup) }
-  | .ironwood =>
-    { notes := fun
-        | .unlocked => [note 20_000 1]
-        | .admittedLocked => []
-      distinctPositions := by decide }
-  | .orchard => { notes := fun _ => [], distinctPositions := by decide }
+def saplingIronwoodView (s : Nat) : WalletView where
+  notes
+    | .sapling =>
+      { notes := fun
+          | .unlocked => [note s 0]
+          | .admittedLocked => []
+        distinctPositions := (by decide : ([0] : List Nat).Nodup) }
+    | .ironwood =>
+      { notes := fun
+          | .unlocked => [note 20_000 1]
+          | .admittedLocked => []
+        distinctPositions := by decide }
+    | .orchard => { notes := fun _ => [], distinctPositions := by decide }
 
 /-- The written-out lists for a Sapling note of 50,000 agree with the view, and so do the lists for
 a Sapling note of 49,999. -/
@@ -147,7 +148,9 @@ theorem saplingIronwoodView_agreesWith :
     ∀ s ∈ [50_000, 49_999],
       (oneSaplingOneIronwood s 20_000).AgreesWith (saplingIronwoodView s)
         closedChangeSearch.params := by
-  intro s hs x _ L hL
+  intro s hs
+  refine ⟨fun x _ L hL => ?_, fun _ _ _ ht => absurd ht Bool.false_ne_true,
+    fun _ ht => absurd ht Bool.false_ne_true⟩
   rw [show L = { preferred := .unlocked, both := false } from List.mem_singleton.mp hL]
   have hs' : s = 50_000 ∨ s = 49_999 := by simpa using hs
   rcases hs' with rfl | rfl <;> cases x <;> constructor <;>

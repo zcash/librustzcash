@@ -50,14 +50,15 @@ def errorLists : SearchLists :=
 
 /-- The spendable notes of `errorLists`: the unlocked Sapling note of `MAX_MONEY / 5 + 1` and the
 admitted-locked Ironwood note of `2 * (MAX_MONEY / 5)`. -/
-def errorView : WalletView
-  | .sapling =>
-    { notes := (fun | .unlocked => [note (MAX_MONEY / 5 + 1) 0] | .admittedLocked => [])
-      distinctPositions := by decide }
-  | .orchard => { notes := fun _ => [], distinctPositions := by decide }
-  | .ironwood =>
-    { notes := (fun | .unlocked => [] | .admittedLocked => [note (2 * (MAX_MONEY / 5)) 0])
-      distinctPositions := by decide }
+def errorView : WalletView where
+  notes
+    | .sapling =>
+      { notes := (fun | .unlocked => [note (MAX_MONEY / 5 + 1) 0] | .admittedLocked => [])
+        distinctPositions := by decide }
+    | .orchard => { notes := fun _ => [], distinctPositions := by decide }
+    | .ironwood =>
+      { notes := (fun | .unlocked => [] | .admittedLocked => [note (2 * (MAX_MONEY / 5)) 0])
+        distinctPositions := by decide }
 
 /- The lists `errorLists` agree with the view `errorView`: storage returns these lists for these
 spendable notes, for the value pools with queries and the lock classes of the policy of
@@ -110,14 +111,15 @@ def swappedErrorLists : SearchLists :=
     (notesOf [note (MAX_MONEY / 5 + 1) 0] [] [])
 
 /-- The spendable notes of `swappedErrorLists`: `errorView` with the lock classes exchanged. -/
-def swappedErrorView : WalletView
-  | .sapling =>
-    { notes := (fun | .unlocked => [] | .admittedLocked => [note (MAX_MONEY / 5 + 1) 0])
-      distinctPositions := by decide }
-  | .orchard => { notes := fun _ => [], distinctPositions := by decide }
-  | .ironwood =>
-    { notes := (fun | .unlocked => [note (2 * (MAX_MONEY / 5)) 0] | .admittedLocked => [])
-      distinctPositions := by decide }
+def swappedErrorView : WalletView where
+  notes
+    | .sapling =>
+      { notes := (fun | .unlocked => [] | .admittedLocked => [note (MAX_MONEY / 5 + 1) 0])
+        distinctPositions := by decide }
+    | .orchard => { notes := fun _ => [], distinctPositions := by decide }
+    | .ironwood =>
+      { notes := (fun | .unlocked => [note (2 * (MAX_MONEY / 5)) 0] | .admittedLocked => [])
+        distinctPositions := by decide }
 
 /- The lists `swappedErrorLists` agree with the view `swappedErrorView`, checked by `#guard` as for
 `errorLists`. -/

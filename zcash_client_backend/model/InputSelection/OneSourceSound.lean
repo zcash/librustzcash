@@ -41,7 +41,7 @@ theorem eligibleByValue_eq_view (hagree : lists.AgreesWith v sc.params) (ha : a 
     (hx : a.sources x = true) :
     lists.eligibleByValue sc.params a.locks x =
       (v.searchLists sc.params).eligibleByValue sc.params a.locks x :=
-  SearchLists.eligibleByValue_congr hagree (sc.queried_of_mem_attempts ha x hx)
+  SearchLists.eligibleByValue_congr hagree.notes (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha) sc.params
 
 /-- For lists that agree with the view and an attempt of the list, the list by age of a
@@ -50,7 +50,7 @@ theorem eligibleByAge_eq_view (hagree : lists.AgreesWith v sc.params) (ha : a âˆ
     (hx : a.sources x = true) :
     lists.eligibleByAge a.locks x =
       (v.searchLists sc.params).eligibleByAge a.locks x :=
-  SearchLists.eligibleByAge_congr hagree (sc.queried_of_mem_attempts ha x hx)
+  SearchLists.eligibleByAge_congr hagree.notes (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha)
 
 /-- The facts of the candidate with the first `k` notes of a list of distinct eligible notes of the

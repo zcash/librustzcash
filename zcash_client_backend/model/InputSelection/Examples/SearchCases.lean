@@ -304,14 +304,15 @@ def ironwoodView : SpendableNotes :=
     distinctPositions := by decide }
 
 /-- The view: `ironwoodView` in Ironwood, and no note in Sapling and Orchard. -/
-def view : WalletView
-  | .ironwood => ironwoodView
-  | _ => { notes := fun _ => [], distinctPositions := by decide }
+def view : WalletView where
+  notes
+    | .ironwood => ironwoodView
+    | _ => { notes := fun _ => [], distinctPositions := by decide }
 
 /-- The lists of the view agree with the view. -/
 theorem view_agreesWith :
     (view.searchLists requestSearch.params).AgreesWith view requestSearch.params :=
-  fun _ _ _ _ => ⟨rfl, rfl⟩
+  WalletView.searchLists_agreesWith _ _
 
 /-- Completeness without an error of the fee rule, on the lists of the view. The selection of both
 unlocked notes in the attempt in Ironwood is sufficient: 55,000 pays the payment, the fee 10,000 and

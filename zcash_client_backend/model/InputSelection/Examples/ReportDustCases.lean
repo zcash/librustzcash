@@ -142,15 +142,16 @@ def dustIronwoodNotes : SpendableNotes :=
     distinctPositions := by decide }
 
 /-- The view: `dustIronwoodNotes` in Ironwood, and no note in Sapling and Orchard. -/
-def dustView : WalletView
-  | .ironwood => dustIronwoodNotes
-  | _ => { notes := fun _ => [], distinctPositions := by decide }
+def dustView : WalletView where
+  notes
+    | .ironwood => dustIronwoodNotes
+    | _ => { notes := fun _ => [], distinctPositions := by decide }
 
 /-- The lists of the view agree with the view. -/
 theorem dustView_agreesWith :
     (dustView.searchLists dustIronwoodSearch.params).AgreesWith dustView
       dustIronwoodSearch.params :=
-  fun _ _ _ _ => ⟨rfl, rfl⟩
+  WalletView.searchLists_agreesWith _ _
 
 /-- The theorem about a request with the dust action `allowDustChange`, instantiated on the lists of
 the view. The selection of the note in the attempt `payIronwood` passes the limit test with change

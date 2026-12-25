@@ -73,12 +73,13 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
         (lctx.layout ctx m
           ((v.searchLists params).valueMember params U L outputs n x a).counts) := by
   have hx : U x = true := source_of_counts_eq_update hcounts hb
-  obtain ⟨floor, cap, queried, policy⟩ := params
+  obtain ⟨floor, cap, queried, policy, sourceClasses, outputFloor, outputCap⟩ := params
   dsimp only at hfloor hcap
   subst hfloor hcap
   let p : SearchParams :=
-    { floor := rule.floor, cap := limits.cap lctx ctx.closures, queried := queried,
-      policy := policy }
+    { floor := rule.floor, cap := limits.cap lctx ctx.closures, queried := queried
+      policy := policy, sourceClasses := sourceClasses, outputFloor := outputFloor
+      outputCap := outputCap }
   have hn : ∀ y, y ≠ x → U y = true → n y ≤ p.cap y := by
     intro y hy _
     have hle : NoteCounts.ofNotes s.notes y ≤ _ :=

@@ -107,7 +107,7 @@ example :
 /-- The lists of `sweepView` for `sweepSearch` agree with the view. -/
 theorem sweepView_agreesWith :
     (sweepView.searchLists sweepSearch.params).AgreesWith sweepView sweepSearch.params :=
-  fun _ _ _ _ => ⟨rfl, rfl⟩
+  WalletView.searchLists_agreesWith _ _
 
 /-! The result on the lists of the view, by `#guard`, because `decide` cannot reduce the sorting of
 the lists of a view, and the proposal of the request with `viewPlan`: the three dust notes of the

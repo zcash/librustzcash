@@ -162,19 +162,20 @@ example :
   decide
 
 /-- The view: unlocked Ironwood notes of 50,300, 600 and 500, and no note in Sapling and Orchard. -/
-def dustToFeeView : WalletView
-  | .ironwood =>
-    { notes := fun
-        | .unlocked => [note 50_300 0, note 600 1, note 500 2]
-        | .admittedLocked => []
-      distinctPositions := by decide }
-  | _ => { notes := fun _ => [], distinctPositions := by decide }
+def dustToFeeView : WalletView where
+  notes
+    | .ironwood =>
+      { notes := fun
+          | .unlocked => [note 50_300 0, note 600 1, note 500 2]
+          | .admittedLocked => []
+        distinctPositions := by decide }
+    | _ => { notes := fun _ => [], distinctPositions := by decide }
 
 /-- The lists of the view agree with the view. -/
 theorem dustToFeeView_agreesWith :
     (dustToFeeView.searchLists addDustSearch.params).AgreesWith dustToFeeView
       addDustSearch.params :=
-  fun _ _ _ _ => ⟨rfl, rfl⟩
+  WalletView.searchLists_agreesWith _ _
 
 /-! The values of the procedure on the lists of the view, by `#guard`, because `decide` cannot
 reduce the sorting of the lists of a view: the result, the unswept proposal, and the proposal with

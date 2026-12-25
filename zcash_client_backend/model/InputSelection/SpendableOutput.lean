@@ -23,10 +23,10 @@ namespace InputSelection
 /-- A transparent output that the wallet can spend: the transparent input class of an input that
 spends it, its value in zatoshis, and its place in the order of the outpoints. An outpoint is the
 transaction identifier and the index of an output. The outpoints are ordered by the bytes of the
-transaction identifier, and then by the index. In the wallet, two different outputs have different
-places. The type does not require it: a theorem that needs it has it as a hypothesis. Every output
-of a list that the wallet reads from storage is worth more than 0, so the structure holds a proof
-that its value is positive. -/
+transaction identifier, and then by the index. The type does not require that two different outputs
+have different places. The view of the wallet holds that fact (`WalletView.outpoints_nodup`). Every
+output of a list that the wallet reads from storage is worth more than 0, so the structure holds a
+proof that its value is positive. -/
 structure SpendableOutput where
   /-- The transparent input class of an input that spends the output. -/
   cls : TransparentClass

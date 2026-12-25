@@ -156,7 +156,7 @@ classes of an attempt of the policy. -/
 theorem dustNotes_of_agreeOn (hagree : lists.AgreesWith v params) {x : Pool}
     (hx : params.queried x = true) {L : AttemptLocks} (hL : L ∈ params.policy.attemptLocks) :
     lists.dustNotes params.floor L x = (v.searchLists params).dustNotes params.floor L x :=
-  SearchLists.dustNotes_congr hagree hx hL params.floor
+  SearchLists.dustNotes_congr hagree.notes hx hL params.floor
 
 /-- Every dust note of a value pool is a dust note of the view, under the hypotheses of
 `WalletView.dustNotes_of_agreeOn`: every note of `lists.dustNotes params.floor L x` is a dust note
