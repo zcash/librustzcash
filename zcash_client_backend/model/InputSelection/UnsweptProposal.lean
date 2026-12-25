@@ -6,7 +6,7 @@ import InputSelection.ReportDust
 
 This module defines the change mode and the balance of the unswept proposal of a result of the
 function for a request (`SearchContext.unsweptProposal`). The unswept proposal is the proposal of
-the wallet before the wallet adds further notes to it. After the search has a result, the wallet
+the wallet before the wallet adds further inputs to it. After the search has a result, the wallet
 asks storage for the data from which the change strategy lists splits. When storage gives the
 answer, the change strategy lists its change modes for the attempt of the result with two or more
 change outputs: a list with splits (`ListWithSplits`). The wallet then chooses the change mode for
@@ -127,7 +127,7 @@ theorem chooseChangeMode_eq_of_goesPast_splits {records : Records SurplusRecord}
 /-! ## The unswept proposal -/
 
 /-- The change mode and the balance of the unswept proposal of a result. The unswept proposal of a
-result is the proposal of the wallet before the wallet adds further notes to it: the attempt and
+result is the proposal of the wallet before the wallet adds further inputs to it: the attempt and
 the notes of the result, with the change mode and the balance that the wallet keeps or chooses for
 the candidate of the notes. The argument `sc` is the fixed context. The arguments `a`, `notes`, `m`
 and `b` are the attempt, the notes, the change mode and the balance of the result

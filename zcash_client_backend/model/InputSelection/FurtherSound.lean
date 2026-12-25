@@ -5,15 +5,16 @@ import InputSelection.ProposalSound
 # Soundness of a proposal with further inputs
 
 After the search has a result and the wallet has chosen the change mode of the unswept proposal, the
-wallet can add further notes to the candidate of the result: free inputs, or the notes of a sweep. A
-further note need not be an eligible note, so a proposal with further inputs is not a sound proposal
-in the sense of `SearchContext.ProposalSound`, whose notes are a selection of eligible notes of the
-attempt. This module defines the facts of a sound proposal with further inputs
-(`SearchContext.FurtherInputsSound`), for further notes from given lists, and holds the facts that
-follow from them once for every kind of further notes. The structure takes two optional lists with
-splits: the lists of the unswept proposal, and the lists of the tests of the proposal. The module
-also defines the total value of the further inputs of a proposal (`Proposal.freeValue`): its further
-notes and its further transparent outputs.
+wallet can add further inputs to the candidate of the result: free inputs, or the notes of a sweep.
+A further input need not be an eligible note or an eligible output, so a proposal with further
+inputs is not a sound proposal in the sense of `SearchContext.ProposalSound`, whose notes are a
+selection of eligible notes of the attempt. This module defines the facts of a sound proposal with
+further inputs (`SearchContext.FurtherInputsSound`), for further notes from given lists and any
+further transparent outputs, and holds the facts that follow from them once for every kind of
+further inputs. The structure takes two optional lists with splits: the lists of the unswept
+proposal, and the lists of the tests of the proposal. The module also defines the total value of the
+further inputs of a proposal (`Proposal.freeValue`): its further notes and its further transparent
+outputs.
 
 The module holds these theorems:
 
@@ -154,6 +155,7 @@ theorem testedProposal_of_proposalSound
   { attempt_eq := by
       show a = a.withSources (Candidate.ofNotes notes a.outputs).sources
       rw [hs.sources, a.withSources_self]
+    outputs_prefix := List.prefix_rfl
     tests := (furtherBalance?_eq_some_iff ..).mp (furtherBalance?_of_proposalSound hs) }
 
 /-! ## A sound proposal with further inputs -/
@@ -171,8 +173,8 @@ proposal. The structure holds seven facts:
   `extra x` (`Proposal.ExtendsNotes`);
 * the notes of `P` in each value pool have distinct positions: the further notes are distinct, and
   none of them is a note of the result;
-* `P` passes the tests of a candidate with further inputs for `testSplits?`
-  (`SearchContext.TestedProposal`);
+* `P` passes the tests of a candidate with further inputs for `testSplits?`, and its first
+  transparent outputs are those that every candidate of `a` spends (`SearchContext.TestedProposal`);
 * every note of the lists `extra` is worth more than 0;
 * every value pool whose list in `extra` has a note is usable. -/
 structure FurtherInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchLists)
@@ -207,7 +209,7 @@ theorem balance (hs : sc.FurtherInputsSound v lists splits? testSplits? a notes 
 /-- The candidate of the proposal passes the limit test in its change mode. -/
 theorem limitTest (hs : sc.FurtherInputsSound v lists splits? testSplits? a notes m b extra P) :
     sc.PassesLimitTest P.attempt P.candidate P.changeMode := by
-  rw [Proposal.candidate, hs.tested.outputs_eq, hs.tested.attempt_eq]
+  rw [hs.tested.attempt_eq]
   exact hs.tested.tests.limitTest
 
 /-- The candidate of the proposal is admissible in its change mode, in the rule context of its
@@ -273,9 +275,8 @@ theorem ruleV3_of_listed
     (hs : sc.FurtherInputsSound v lists splits? testSplits? a notes m b extra P)
     (hg : sc.Guarantees) (hsplits : sc.SplitsFor testSplits?) :
     RuleV3 (sc.attemptContext P.attempt) P.candidate P.changeMode := by
-  have hsrc : P.candidate.sources = P.attempt.sources := by
-    rw [Proposal.candidate, hs.tested.outputs_eq, hs.tested.attempt_eq]
-    rfl
+  have hsrc : P.candidate.sources = P.attempt.sources :=
+    (congrArg Attempt.sources hs.tested.attempt_eq).symm
   exact ruleV3_of_mem_listWithSplits
     (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sourceSummary)
     (Attempt.sourceSummary_ofNotes hsrc) hs.listed

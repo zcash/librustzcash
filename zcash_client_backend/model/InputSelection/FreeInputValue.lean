@@ -23,9 +23,10 @@ The module holds these theorems:
   and the net value of every other value pool grows by the value of the note when the change goes
   there, and stays the same otherwise (`Candidate.netValue_addsNote_of_ne`);
 * for a sound proposal with free inputs, write `D` for the total value of the free inputs, `D_x` for
-  the value of those in a value pool `x`, and `S` for the fee saved. Then the net value of a value
-  pool `x` other than that of the change is lower by `D_x`, and the net value of the value pool of
-  the change is higher by `D - D_x + S` (`SearchContext.FreeInputsSound.netValue`).
+  the value of the free notes in a value pool `x`, and `S` for the fee saved. Then the net value of
+  a value pool `x` other than that of the change is lower by `D_x`, and the net value of the value
+  pool of the change is higher by `D - D_x + S` (`SearchContext.FreeInputsSound.netValue`). A
+  transparent free input is in no value pool: its value counts in `D`, and in `D_x` for no `x`.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -38,9 +39,9 @@ variable {po : Payouts} {c c' : Candidate} {p : Pool} {d fee change change' : Na
 
 /-- The net value of the value pool of a free input, when the change goes to that value pool. Under
 the hypotheses of `Candidate.change_eq_of_addsNote`, among them the same fee paid `fee` before and
-after the note, let the change of the change destination `dest`
-go to `p`. Then the value of the outputs in `p` less the input total of `p` is the same for `c'` and
-the change `change'` as for `c` and the change `change`. -/
+after the note, let the change of the change destination `dest` go to `p`. Then the value of the
+outputs in `p` less the input total of `p` is the same for `c'` and the change `change'` as for `c`
+and the change `change`. -/
 theorem netValue_addsNote_of_changePool_eq (hadd : c.AddsNote c' (.notes p) d)
     (hbal : sumClasses c.totals = po.total + fee + change)
     (hbal' : sumClasses c'.totals = po.total + fee + change') {dest : ChangeDestination}
@@ -55,9 +56,9 @@ theorem netValue_addsNote_of_changePool_eq (hadd : c.AddsNote c' (.notes p) d)
 
 /-- The net value of the value pool of a free input, when the change does not go to that value pool.
 Under the hypotheses of `Candidate.change_eq_of_addsNote`, among them the same fee paid `fee` before
-and after the note, let the change of the change destination `dest` not
-go to `p`. Then the value of the outputs in `p` less the input total of `p` for `c'` and the
-change `change'` is the value for `c` and the change `change`, less `d`. -/
+and after the note, let the change of the change destination `dest` not go to `p`. Then the value of
+the outputs in `p` less the input total of `p` for `c'` and the change `change'` is the value for
+`c` and the change `change`, less `d`. -/
 theorem netValue_addsNote_of_changePool_ne (hadd : c.AddsNote c' (.notes p) d)
     (hbal : sumClasses c.totals = po.total + fee + change)
     (hbal' : sumClasses c'.totals = po.total + fee + change') {dest : ChangeDestination}
@@ -172,11 +173,11 @@ theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x 
 
 /-- The net value of a value pool of a sound proposal with free inputs. For every value pool `x`,
 the value of the outputs in `x` less the input total of `x` for the proposal is the same value for
-the unswept proposal, less the total value `D_x` of the free inputs in `x`, plus the total value `D`
-of all free inputs and the fee saved `S` when the change of `m` goes to `x`. So the net value of a
-value pool other than that of the change is lower by `D_x`, and the net value of the value pool of
-the change is higher by `D - D_x + S`. The net value of the value pool of the change stays the same
-only when all free inputs are in that value pool and `S` is 0. -/
+the unswept proposal, less the total value `D_x` of the free notes in `x`, plus the total value `D`
+of all free inputs, notes and transparent outputs, and the fee saved `S` when the change of `m` goes
+to `x`. So the net value of a value pool other than that of the change is lower by `D_x`, and the
+net value of the value pool of the change is higher by `D - D_x + S`. The net value of the value
+pool of the change stays the same only when all free inputs are in that value pool and `S` is 0. -/
 theorem netValue (hs : sc.FreeInputsSound v lists splits? a notes m b P) (x : Pool) :
     (sc.payouts.outputValueIn m.destination (P.balance.changeValues.map Zatoshis.val).sum x :
         Int) - P.candidate.totals (.notes x) =

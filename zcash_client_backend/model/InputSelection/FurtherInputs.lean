@@ -3,11 +3,11 @@ import InputSelection.Proposal
 /-!
 # A proposal with further inputs
 
-After the search has a result, the wallet can add further notes to the candidate of the result: free
-inputs (module `FreeInputStep`), or the notes of a sweep. This module defines the proposal of a
-candidate with further inputs. The further inputs of a candidate are its further notes and its
-further transparent outputs. The tests that the wallet applies to such a candidate are in the module
-`FurtherTests`.
+After the search has a result, the wallet can add further inputs to the candidate of the result:
+free inputs (module `FreeInputStep`), which are notes and transparent outputs, or the notes of a
+sweep. This module defines the proposal of a candidate with further inputs. The further inputs of a
+candidate are its further notes and its further transparent outputs. The tests that the wallet
+applies to such a candidate are in the module `FurtherTests`.
 
 * the proposal of a candidate with further inputs (`Proposal.withNotes`; the structure `Proposal` is
   in the module `Proposal`), whose attempt is the attempt of a proposal with further inputs
@@ -18,7 +18,9 @@ further transparent outputs. The tests that the wallet applies to such a candida
   result spends, for a candidate with further notes alone;
 * the notes of each value pool with further notes in one value pool (`Note.appendIn`), and a
   proposal whose notes are the notes of the result followed, in each value pool, by the first notes
-  of a given list (`Proposal.ExtendsNotes`);
+  of a given list (`Proposal.ExtendsNotes`). A proposal extends the transparent outputs of the
+  result when its transparent outputs are those of the result followed, for each class of a list, by
+  first outputs of a given list (`Proposal.ExtendsOutputs`);
 * the further notes of a proposal in one value pool (`Proposal.furtherNotes`), its further
   transparent outputs (`Proposal.furtherOutputs`), and a proposal without a further input
   (`Proposal.SameInputs`).
@@ -28,7 +30,9 @@ The module holds these theorems:
 * the further notes of a proposal in a value pool are `e` when its notes there are the notes of the
   result followed by `e` (`Proposal.furtherNotes_eq_of_append`);
 * when the transparent outputs of the result come first, the proposal spends them, followed by its
-  further ones (`Proposal.outputs_eq_append`);
+  further ones (`Proposal.outputs_eq_append`). They come first when the proposal extends them
+  (`Proposal.ExtendsOutputs.outputs_prefix`), as every proposal with these outputs alone does
+  (`Proposal.extendsOutputs_of_eq`);
 * the attempt with the source value pools and the transparent outputs of the result is the attempt
   of the result (`Attempt.withSources_self`), and with other source value pools or other transparent
   outputs the kind is `general` (`Attempt.kind_withSources_of_ne`,
@@ -194,6 +198,36 @@ theorem Proposal.outputs_eq_append {a : Attempt} {P : Proposal}
     P.attempt.outputs = a.outputs ++ P.furtherOutputs a := by
   obtain ⟨l, hl⟩ := h
   rw [Proposal.furtherOutputs, ← hl, List.drop_left]
+
+/-- A proposal extends the transparent outputs of the result by first outputs of given lists. The
+argument `outputs` is the transparent outputs of the result, `classes` is a list of transparent
+input classes, `extra` holds a list of outputs for each class, and `P` is the proposal. The
+proposition is that, for some counts `j t`, the transparent outputs of `P` are `outputs`, followed
+by the first `j t` outputs of `extra t` for each class `t` of `classes`, in the order of
+`classes`. -/
+def Proposal.ExtendsOutputs (outputs : List SpendableOutput) (classes : List TransparentClass)
+    (extra : TransparentClass → List SpendableOutput) (P : Proposal) : Prop :=
+  ∃ j : TransparentClass → Nat,
+    P.attempt.outputs = outputs ++ classes.flatMap fun t => (extra t).take (j t)
+
+/-- When a proposal extends the transparent outputs of the result, they are its first ones: if
+`P.ExtendsOutputs outputs classes extra`, then `outputs <+: P.attempt.outputs`. -/
+theorem Proposal.ExtendsOutputs.outputs_prefix {outputs : List SpendableOutput}
+    {classes : List TransparentClass} {extra : TransparentClass → List SpendableOutput}
+    {P : Proposal} (h : P.ExtendsOutputs outputs classes extra) :
+    outputs <+: P.attempt.outputs := by
+  obtain ⟨_, hj⟩ := h
+  exact ⟨_, hj.symm⟩
+
+/-- A proposal with the transparent outputs of the result alone extends them, for every list of
+classes and all lists of outputs: with the count 0 for each class. -/
+theorem Proposal.extendsOutputs_of_eq {outputs : List SpendableOutput} {P : Proposal}
+    (h : P.attempt.outputs = outputs) (classes : List TransparentClass)
+    (extra : TransparentClass → List SpendableOutput) : P.ExtendsOutputs outputs classes extra := by
+  refine ⟨fun _ => 0, ?_⟩
+  have hnil : classes.flatMap (fun t => (extra t).take 0) = [] :=
+    List.flatMap_eq_nil_iff.mpr fun _ _ => List.take_zero
+  rw [h, hnil, List.append_nil]
 
 /-- A proposal spends the inputs of the result and no other input. The argument `a` is the attempt
 of the result, `notes` holds the notes of the result in each value pool, and `P` is the proposal.

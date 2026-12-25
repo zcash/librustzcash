@@ -9,8 +9,7 @@ candidate. For such inputs, the module defines their input class (`ClassInputs.c
 (`ClassInputs.length`), the first of them (`ClassInputs.take`), and the notes and the transparent
 outputs of a candidate after the wallet adds them (`ClassInputs.addNotes`,
 `ClassInputs.addOutputs`). A type with two constructors is needed because a note and a transparent
-output have different types. The case analysis on the constructors is in this module alone. No step
-of the procedure with free inputs has transparent outputs.
+output have different types. The case analysis on the constructors is in this module alone.
 
 The module holds these theorems:
 
@@ -18,8 +17,7 @@ The module holds these theorems:
   (`ClassInputs.length_take_of_le`, `ClassInputs.cls_take`);
 * when every transparent output has the class of the inputs (`ClassInputs.OfClass`), a candidate
   with the inputs has its spend counts with that number of further spends in their input class
-  (`ClassInputs.counts_add`). The hypothesis holds when the inputs add no transparent output
-  (`ClassInputs.OfClass.of_addOutputs_eq`);
+  (`ClassInputs.counts_add`);
 * the notes of a value pool stay the same when the inputs are no notes of the value pool
   (`ClassInputs.addNotes_of_ne`).
 
@@ -95,19 +93,6 @@ theorem OfClass.take {s : ClassInputs} (h : s.OfClass) (j : Nat) : (s.take j).Of
   cases s with
   | notes _ _ => trivial
   | outputs _ _ => exact fun o ho => h o (List.mem_of_mem_take ho)
-
-/-- When the first of the inputs adds no transparent output, every transparent output of the inputs
-has their class, because there is none: let `(s.take 1).addOutputs os = os` when `s` has at least
-one input. Then `s.OfClass` holds. -/
-theorem OfClass.of_addOutputs_eq {s : ClassInputs} {os : List SpendableOutput}
-    (h : 1 ≤ s.length → (s.take 1).addOutputs os = os) : s.OfClass := by
-  cases s with
-  | notes _ _ => trivial
-  | outputs t l =>
-    cases l with
-    | nil => exact fun _ ho => absurd ho List.not_mem_nil
-    | cons o rest =>
-      exact absurd (List.append_right_eq_self.mp (h (Nat.succ_pos _))) (List.cons_ne_nil _ _)
 
 /-- When the wallet adds the inputs, the notes of every other input class stay the same: if the
 input class of `s` is not the notes of the value pool `y`, then `s.addNotes ns y = ns y`. -/

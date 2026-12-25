@@ -155,14 +155,14 @@ of `sizedSearch`. -/
 example (lists : SearchLists) : withOutput ∉ sizedSearch.attempts lists := fun h =>
   List.cons_ne_nil _ _ (SearchContext.outputs_eq_nil_of_no_sources (fun _ => rfl) h)
 
-/-- The attempt of a proposal from a result of `withOutput` spends the output of `withOutput`, by
-`SearchContext.TestedProposal.outputs_eq`, and the call of the balance function for the notes of the
-proposal and this output returns the balance of the proposal, by
+/-- The output of `withOutput` is the first transparent output of a proposal from a result of
+`withOutput`, by `SearchContext.TestedProposal.outputs_prefix`, and the call of the balance function
+for the candidate of the proposal returns the balance of the proposal, by
 `SearchContext.TestedProposal.balanceCall_eq`. -/
 example {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {P : Proposal}
     (h : sizedSearch.TestedProposal splits? withOutput P) :
-    P.attempt.outputs = [output p2pkh 60_000 0] ∧
+    [output p2pkh 60_000 0] <+: P.attempt.outputs ∧
       sizedSearch.balanceCall P.attempt P.candidate P.changeMode = .ok P.balance :=
-  ⟨h.outputs_eq, h.balanceCall_eq⟩
+  ⟨h.outputs_prefix, h.balanceCall_eq⟩
 
 end InputSelection.Examples.AttemptOutputCases

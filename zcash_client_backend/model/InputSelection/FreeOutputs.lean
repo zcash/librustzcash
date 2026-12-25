@@ -19,7 +19,8 @@ selects no uneconomic output. The module defines:
   (`SearchContext.freeOutputClasses`), and those of some kinds in that order
   (`SearchContext.freeOutputClassesOf`).
 
-No step of the procedure with free inputs (`SearchContext.stepInputs`) has these outputs.
+The procedure with free inputs has a step for the uneconomic outputs of each of these classes
+(`SearchContext.stepInputs`).
 
 The module holds these theorems:
 

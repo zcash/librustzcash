@@ -5,7 +5,7 @@ import InputSelection.ListWithSplits
 # The tests of a candidate with further inputs
 
 After the search has a result, the wallet chooses the change mode of the unswept proposal. It can
-then add further notes to the candidate of the result: free inputs (module `FreeInputStep`), or the
+then add further inputs to the candidate of the result: free inputs (module `FreeInputStep`), or the
 notes of a sweep. This module defines the tests that the wallet applies to a candidate with further
 inputs. The proposal of such a candidate is in the module `FurtherInputs`. Each function for the
 tests has the transparent outputs of the candidate as an argument. The default is the transparent
@@ -20,10 +20,9 @@ alone.
   returns a balance. Before the call, the wallet also tests the range (`Candidate.InRange`). The
   function `SearchContext.furtherBalance?` returns the balance of a candidate that passes the tests
   (`BalanceCall.balance?`). A candidate that fails a test is no error: the wallet goes on;
-* a proposal that passes the tests (`SearchContext.TestedProposal`), whose attempt has the
-  transparent outputs that every candidate of the attempt of the result spends
-  (`SearchContext.TestedProposal.outputs_eq`) and whose call returns its balance
-  (`SearchContext.TestedProposal.balanceCall_eq`).
+* a proposal that passes the tests (`SearchContext.TestedProposal`), whose first transparent outputs
+  are those that every candidate of the attempt of the result spends, and whose call returns its
+  balance (`SearchContext.TestedProposal.balanceCall_eq`).
 
 The module holds these theorems:
 
@@ -247,33 +246,20 @@ theorem furtherBalance?_eq_some_iff (sc : SearchContext)
 
 /-- A proposal that passes the tests of a candidate with further inputs. The argument `sc` is the
 fixed context, `splits?` is the optional lists with splits, `a` is the attempt of the result, and
-`P` is the proposal. The structure holds two facts: the attempt of `P` is
-`a.withSources (Candidate.ofNotes P.notes a.outputs).sources`; and the candidate of `P` passes the
-tests in the change mode of `P`, with the balance of `P`. So `P` spends the transparent outputs that
-every candidate of `a` spends (`SearchContext.TestedProposal.outputs_eq`). -/
+`P` is the proposal. The structure holds three facts: the attempt of `P` is the attempt of a
+proposal with the source value pools of `P.candidate` and the transparent outputs that `P` spends
+(`Attempt.withSources`); the transparent outputs that every candidate of `a` spends are the first
+ones of `P`; and the candidate of `P` passes the tests in the change mode of `P`, with the balance
+of `P`. The transparent outputs of `P` after those of `a` can be any outputs. -/
 structure TestedProposal (sc : SearchContext)
-    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode))
-      (a : Attempt) (P : Proposal) :
-    Prop where
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (P : Proposal) : Prop where
   /-- The attempt of the proposal. -/
-  attempt_eq : P.attempt = a.withSources (Candidate.ofNotes P.notes a.outputs).sources
+  attempt_eq : P.attempt = a.withSources P.candidate.sources P.attempt.outputs
+  /-- The transparent outputs of the result come first. -/
+  outputs_prefix : a.outputs <+: P.attempt.outputs
   /-- The candidate passes the tests with the balance of the proposal. -/
-  tests : sc.PassesFurtherTests splits? a P.changeMode P.notes P.balance
-
-/-- The attempt of a proposal has the transparent outputs that every candidate of the attempt of the
-result spends. If `sc.TestedProposal splits? a P` holds, then `P.attempt.outputs = a.outputs`. -/
-theorem TestedProposal.outputs_eq {a : Attempt} {P : Proposal} (h : sc.TestedProposal splits? a P) :
-    P.attempt.outputs = a.outputs := by
-  rw [h.attempt_eq]
-  rfl
-
-/-- The transparent outputs that every candidate of the attempt of the result spends are the first
-ones of a proposal that passes the tests. If `sc.TestedProposal splits? a P` holds, then
-`a.outputs <+: P.attempt.outputs`. -/
-theorem TestedProposal.outputs_prefix {a : Attempt} {P : Proposal}
-    (h : sc.TestedProposal splits? a P) : a.outputs <+: P.attempt.outputs := by
-  rw [h.outputs_eq]
-  exact List.prefix_rfl
+  tests : sc.PassesFurtherTests splits? a P.changeMode P.notes P.balance P.attempt.outputs
 
 /-- The call of the balance function for the candidate of a proposal, in the attempt of the
 proposal, returns the balance of the proposal. If `sc.TestedProposal splits? a P` holds, then the
@@ -281,7 +267,7 @@ call for `P.candidate` in the change mode `P.changeMode` returns `P.balance`. -/
 theorem TestedProposal.balanceCall_eq {a : Attempt} {P : Proposal}
     (h : sc.TestedProposal splits? a P) :
     sc.balanceCall P.attempt P.candidate P.changeMode = .ok P.balance := by
-  rw [Proposal.candidate, h.outputs_eq, h.attempt_eq]
+  rw [h.attempt_eq]
   exact h.tests.balance
 
 end SearchContext

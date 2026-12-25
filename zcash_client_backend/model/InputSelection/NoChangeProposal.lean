@@ -118,7 +118,7 @@ theorem proposeRequest_noChangeOutput (hagree : lists.AgreesWith v sc.params) {P
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext P.attempt) P.changeMode
             P.candidate.counts +
           (sc.attemptContext P.attempt).surplus P.candidate P.changeMode := by
-  obtain ⟨_, _, _, htested⟩ := proposeRequest_tested hagree h
+  obtain ⟨_, _, _, _, htested, _⟩ := proposeRequest_tested hagree h
   exact noChangeOutput_of_balanceCall hchange htested.balanceCall_eq
 
 /-! ## No free input -/

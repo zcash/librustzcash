@@ -230,16 +230,16 @@ that list. It goes through the list in order, applies the limit test and the bal
 change mode, and takes the first change mode that passes both, with its balance. The wallet skips a
 split whose fee the fee rule does not give. Without a list from storage, the wallet keeps the change
 mode and the balance of the result. The outcome is the unswept proposal: the proposal before the
-wallet adds further notes to it. Over the list of the attempt, the choice of the change mode has the
-value of the evaluation of the search. For every list with splits, the choice for the candidate of a
-result returns a change mode: the change mode of the result with its balance, or a split before it.
-The change mode with one change output in the same value pool comes after such a split. The change
-of the split can go to another value pool than the change of the result. The unswept proposal is a
-sound proposal: its notes are a selection of eligible notes with a note in each source value pool,
-and its candidate is within the limits and admissible in its change mode. The value is conserved,
-and the change values and the fee of the balance are the values of rule V1. Each change output of a
-split is worth at least its least value, and at least the policy dust threshold when the change
-strategy lists only splits that satisfy the condition for listing and the dust action is not
+wallet adds further inputs to it. Over the list of the attempt, the choice of the change mode has
+the value of the evaluation of the search. For every list with splits, the choice for the candidate
+of a result returns a change mode: the change mode of the result with its balance, or a split before
+it. The change mode with one change output in the same value pool comes after such a split. The
+change of the split can go to another value pool than the change of the result. The unswept proposal
+is a sound proposal: its notes are a selection of eligible notes with a note in each source value
+pool, and its candidate is within the limits and admissible in its change mode. The value is
+conserved, and the change values and the fee of the balance are the values of rule V1. Each change
+output of a split is worth at least its least value, and at least the policy dust threshold when the
+change strategy lists only splits that satisfy the condition for listing and the dust action is not
 `allowDustChange`. The rule of the closure state of every value pool holds for the unswept proposal,
 its layout has no bundle in a value pool that is not usable, and its fee is at least the mode fee.
 The fee exceeds the mode fee only under the dust action `addDustToFee`, with one shielded change
@@ -248,91 +248,97 @@ dust", let the candidate of the record be sufficient with the dust action `allow
 the change mode of the record be a lower-bound mode when the attempt has two or more source value
 pools. Then the request with that dust action has a result whose unswept proposal has a change mode,
 when no call of its search returns the error of the fee rule. The files then cover the free inputs
-of a proposal. A dust note is a spendable note worth more than 0 and at most the floor. A free input
-is a dust note that the wallet spends in addition to the notes of the result, where the mode fee
-with the spend is the mode fee without it. After the search, the wallet adds no transparent output
-to those of the result. The wallet takes the dust notes of a value pool from its most-valuable list
-for the lock classes of the attempt of the result, in the order of the list. The wallet looks for
-free inputs in a value pool when the value pool is a source value pool of the result, holds a
-payment or is the value pool of the change, when the spend policy permits it, and when its cap is at
-least 1. The wallet goes through these value pools in the pool order. For each of them, it finds the
-greatest number of further spends in the value pool for which the mode fee with that many further
-spends is the mode fee of the unswept proposal. It then goes through the counts from that number
-down to 1. It keeps the first candidate with that many first dust notes that passes the tests of a
-candidate with further inputs (the test of the range, the test of the list of change modes for its
-source value pools, the limit test and the balance call) and whose transaction pays at most the fee
-of the unswept proposal. The wallet uses that fee as the bound in every value pool; with the fee
-that the kept proposal pays as the bound, the searches are the same. A free input in a value pool
-that is no source gives the proposal an attempt of the kind `general`. The procedure has no error,
-and its value is the unswept proposal or a proposal with free inputs. The proposal with free inputs
-of a result is sound with free inputs: a sound proposal with further inputs, with the change mode
-and the mode fee of the unswept proposal, and a fee at most the fee of the unswept proposal. Its
-notes in each value pool are the notes of the result followed by distinct dust notes. Its candidate
-is within the limits and admissible in the change mode of the unswept proposal, with the mode fee of
-the unswept proposal. The transparent inputs are those of the result, and the change mode is that of
-the unswept proposal, which can differ from the change mode of the result. The transaction of the
-proposal with free inputs pays the fee of the unswept proposal when it has no free input, and
+of a proposal. A dust note is a spendable note worth more than 0 and at most the floor. An
+uneconomic output is a spendable transparent output worth more than 0 and at most the floor of its
+class. A free input is a dust note or an uneconomic output that the wallet spends in addition to the
+inputs of the result, where the mode fee with the spend is the mode fee without it. The wallet takes
+the dust notes of a value pool from its most-valuable list for the lock classes of the attempt of
+the result, in the order of the list. The wallet looks for free inputs in a value pool when the
+value pool is a source value pool of the result, holds a payment or is the value pool of the change,
+when the spend policy permits it, and when its cap is at least 1. The wallet goes through these
+value pools in the pool order. When the transaction of the unswept proposal has a transparent input
+or a transparent output, the wallet then goes through the transparent input classes that are source
+classes of the request: the classes of the kinds that it spends before notes first, and within each
+part the class with the smaller input first, and for equal sizes the class without coinbase outputs.
+For each value pool and each class, it finds the greatest number of further spends in it for which
+the mode fee with that many further spends is the mode fee of the unswept proposal. It then goes
+through the counts from that number down to 1. It keeps the first candidate with that many first
+dust notes, or first uneconomic outputs, that passes the tests of a candidate with further inputs
+(the test of the range, the test of the list of change modes for its source value pools and its
+transparent inputs, the limit test and the balance call) and whose transaction pays at most the fee
+of the unswept proposal. The wallet uses that fee as the bound in every step; with the fee that the
+kept proposal pays as the bound, the searches are the same. With a free note in a value pool that is
+no source, and with a free transparent input, the attempt of the proposal has the kind `general`.
+The procedure has no error, and its value is the unswept proposal or a proposal with free inputs.
+The proposal with free inputs of a result is sound with free inputs: a sound proposal with further
+inputs, with the change mode and the mode fee of the unswept proposal, and a fee at most the fee of
+the unswept proposal. Its notes in each value pool are the notes of the result followed by distinct
+dust notes. Its transparent inputs are those of the result followed by first uneconomic outputs of
+each class, in the order of the classes. Its candidate is within the limits and admissible in the
+change mode of the unswept proposal, with the mode fee of the unswept proposal. The change mode is
+that of the unswept proposal, which can differ from the change mode of the result. The transaction
+of the proposal with free inputs pays the fee of the unswept proposal when it has no free input, and
 exactly the mode fee when it has one. The fee falls only when the unswept proposal adds its surplus
 to the fee under `addDustToFee` and the surplus with the free inputs is at least the policy dust
 threshold or above the cap; the fee saved then goes to the change. Its change values sum to those of
 the unswept proposal plus the total value of the free inputs and the fee saved. The rule of the
 closure state of every value pool holds for it, and its layout has no bundle in a value pool that is
-not usable. Write `D` for the total value of the free inputs, `D_x` for the value of those in a
-value pool `x`, and `S` for the fee saved. The net value of a value pool `x` other than that of the
-change is lower by `D_x`, and the net value of the value pool of the change is higher by
+not usable. Write `D` for the total value of the free inputs, `D_x` for the value of the free notes
+in a value pool `x`, and `S` for the fee saved. The net value of a value pool `x` other than that of
+the change is lower by `D_x`, and the net value of the value pool of the change is higher by
 `D - D_x + S`. So the net value of the value pool of the change stays the same only when all free
-inputs are in that value pool and `S` is 0. The wallet does not combine the dust notes of two value
-pools to reach the policy dust threshold. Last, the files cover the sweep and the proposal of a
-request. A note-management policy keeps the notes of one value pool, the managed value pool, close
-to a target distribution of values. Its sweep plan has a greatest number of logical actions of the
-bundle of the managed value pool, and lists of notes of the managed value pool that the policy
-admits, in its order of preference. In the model, the sweep plan and the lists with splits of each
-candidate are inputs. When storage gives no answer to the request to storage before the choice of
-the change mode, the lists with splits are `none` and the wallet has no sweep plan; when storage
-gives no answer to a query of a sweep, the sweep plan has no list. The wallet sweeps exactly when it
-has a sweep plan and the managed value pool is the only source value pool of the result; otherwise
-it adds free inputs. In a sweep, the wallet goes through the lists in order, and through the counts
-`j` of each list from its length down to 1. For the candidate of the result with the first `j` notes
-of the list, it tests the range, chooses the change mode again over the lists with splits of the
-candidate, tests the conditions of the plan on the layout, and tests two conditions on the fee. The
-bundle of the managed value pool has at most the logical actions of the plan, every other bundle has
-the spends and the real outputs of the unswept proposal, and the transparent part is that of the
-unswept proposal; every other value pool then has the same number of change outputs as in the
-unswept proposal, and every other bundle all its numbers. The amount that a transaction pays above
-its mode fee is the fee that it pays less the mode fee of its change mode for its spend counts. By
-the first condition on the fee, the transaction of the candidate pays at most as much above its mode
-fee as the transaction of the unswept proposal. By the second, the transaction of the candidate pays
-at most the fee that the transaction of the unswept proposal pays plus the total value of the notes
-of the sweep. Neither condition implies the other. A candidate passes when it passes these five
-tests. The wallet keeps the first candidate that passes, and the wallet keeps the first list with
-such a candidate. Without one, the proposal is the unswept proposal, and the wallet adds no free
-input. A proposal of a sweep is a sound proposal with further inputs: within the limits, admissible,
-with conservation, rules V1, V2 and V3, the facts of the fee and of the closure states. The total
-value of the change outputs of the proposal of a sweep is at least that of the unswept proposal. The
-bound is on the total value, and not on the value of each change output. The change and the mode fee
-of the proposal of a sweep are together at least the change and the mode fee of the unswept proposal
-plus the value of the notes of the sweep. The mode fee can rise by more than that value, when the
-amount above the mode fee falls. The rise of the mode fee has a bound of its own. When the wallet
-keeps a part of a list, the bundle of the managed value pool has at most the logical actions of the
-plan, so the mode fee rises by at most the floor of the fee rule for each logical action of the plan
-beyond those of that bundle in the unswept proposal, and does not rise when that bundle already has
-at least the logical actions of the plan. When the wallet keeps no part, the proposal is the unswept
-proposal, whose bundle can have more logical actions than the plan. The proposal of a request has
-the outcome type of the function for a request with its report, with the proposal of the result in
-place of the result. For a result, the function returns a proposal and never an error: the unswept
-proposal, then the sweep or the free inputs. When the choice of the change mode for the candidate of
-the result returns no change mode, which does not happen for lists with splits, the wallet keeps the
-change mode and the balance of the result, and finishes the proposal as it does without lists with
-splits; that proposal is sound too. When a proposal has no change output, the transaction pays the
-mode fee plus the whole surplus, and without a sweep the proposal has no free input. For every
-change mode, the transaction pays at most `maxSurplusToFee` above its mode fee. When a proposal has
-transparent change, the change output is worth at least its relay dust threshold, and the
-transaction pays exactly the mode fee. No transparent output of a proposal is worth less than its
-relay dust threshold, neither a payout nor transparent change. With the change modes of a change
-strategy of the wallet, a proposal that spends a coinbase output has no transparent output. For the
-reason "change would be dust" with transparent change, the request with the dust action
-`allowDustChange` has a result when the surplus is at least the relay dust threshold and no call of
-its search returns the error of the fee rule.
+inputs are in that value pool and `S` is 0. The wallet does not combine the inputs of two steps to
+reach the policy dust threshold. Last, the files cover the sweep and the proposal of a request. A
+note-management policy keeps the notes of one value pool, the managed value pool, close to a target
+distribution of values. Its sweep plan has a greatest number of logical actions of the bundle of the
+managed value pool, and lists of notes of the managed value pool that the policy admits, in its
+order of preference. In the model, the sweep plan and the lists with splits of each candidate are
+inputs. When storage gives no answer to the request to storage before the choice of the change mode,
+the lists with splits are `none` and the wallet has no sweep plan; when storage gives no answer to a
+query of a sweep, the sweep plan has no list. The wallet sweeps exactly when it has a sweep plan and
+the managed value pool is the only source value pool of the result; otherwise it adds free inputs.
+In a sweep, the wallet goes through the lists in order, and through the counts `j` of each list from
+its length down to 1. For the candidate of the result with the first `j` notes of the list, it tests
+the range, chooses the change mode again over the lists with splits of the candidate, tests the
+conditions of the plan on the layout, and tests two conditions on the fee. The bundle of the managed
+value pool has at most the logical actions of the plan, every other bundle has the spends and the
+real outputs of the unswept proposal, and the transparent part is that of the unswept proposal;
+every other value pool then has the same number of change outputs as in the unswept proposal, and
+every other bundle all its numbers. The amount that a transaction pays above its mode fee is the fee
+that it pays less the mode fee of its change mode for its spend counts. By the first condition on
+the fee, the transaction of the candidate pays at most as much above its mode fee as the transaction
+of the unswept proposal. By the second, the transaction of the candidate pays at most the fee that
+the transaction of the unswept proposal pays plus the total value of the notes of the sweep. Neither
+condition implies the other. A candidate passes when it passes these five tests. The wallet keeps
+the first candidate that passes, and the wallet keeps the first list with such a candidate. Without
+one, the proposal is the unswept proposal, and the wallet adds no free input. A proposal of a sweep
+is a sound proposal with further inputs: within the limits, admissible, with conservation, rules V1,
+V2 and V3, the facts of the fee and of the closure states. The total value of the change outputs of
+the proposal of a sweep is at least that of the unswept proposal. The bound is on the total value,
+and not on the value of each change output. The change and the mode fee of the proposal of a sweep
+are together at least the change and the mode fee of the unswept proposal plus the value of the
+notes of the sweep. The mode fee can rise by more than that value, when the amount above the mode
+fee falls. The rise of the mode fee has a bound of its own. When the wallet keeps a part of a list,
+the bundle of the managed value pool has at most the logical actions of the plan, so the mode fee
+rises by at most the floor of the fee rule for each logical action of the plan beyond those of that
+bundle in the unswept proposal, and does not rise when that bundle already has at least the logical
+actions of the plan. When the wallet keeps no part, the proposal is the unswept proposal, whose
+bundle can have more logical actions than the plan. The proposal of a request has the outcome type
+of the function for a request with its report, with the proposal of the result in place of the
+result. For a result, the function returns a proposal and never an error: the unswept proposal, then
+the sweep or the free inputs. When the choice of the change mode for the candidate of the result
+returns no change mode, which does not happen for lists with splits, the wallet keeps the change
+mode and the balance of the result, and finishes the proposal as it does without lists with splits;
+that proposal is sound too. When a proposal has no change output, the transaction pays the mode fee
+plus the whole surplus, and without a sweep the proposal has no free input. For every change mode,
+the transaction pays at most `maxSurplusToFee` above its mode fee. When a proposal has transparent
+change, the change output is worth at least its relay dust threshold, and the transaction pays
+exactly the mode fee. No transparent output of a proposal is worth less than its relay dust
+threshold, neither a payout nor transparent change. With the change modes of a change strategy of
+the wallet, a proposal that spends a coinbase output has no transparent output. For the reason
+"change would be dust" with transparent change, the request with the dust action `allowDustChange`
+has a result when the surplus is at least the relay dust threshold and no call of its search returns
+the error of the fee rule.
 
 The fee rules of the model correspond to the released fee rules of `zcash_primitives`
 within limits. In the model, the fee is a function of a number of logical actions. Under the ZIP
@@ -375,8 +381,8 @@ coinbase status, and for no other class.
 The model does not have these parts of a payment with transparent outputs. It has no storage: it
 does not say how storage finds the outputs of the view. A list of outputs has no remainder, and the
 wallet has the total value of the eligible outputs of a class instead. The model has the first
-transaction of a ZIP 320 payment, and not the second. No free input is a transparent output, and no
-example has a free input or a sweep beside a set of transparent outputs that is not empty.
+transaction of a ZIP 320 payment, and not the second. No example has a sweep beside a set of
+transparent outputs that is not empty.
 
 The model consists of executable definitions and theorems about them. The example modules hold
 examples that Lean checks during the build. The fixture modules `InputSelection.Examples.Fixtures`,
@@ -550,17 +556,17 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/ReportDust.lean` | A request with the dust action `allowDustChange` (`SearchContext.runRequest_allowDustChange`); the facts of the record (`SearchContext.DustRecordFacts`, `SearchContext.dustRecord_facts_of_runRequest`); and the report "change would be dust", about the attempt, the change mode and the candidate of the record (`SearchContext.DustReportFacts`, `SearchContext.runRequestReport_changeWouldBeDust_facts`). |
 | `InputSelection/ListWithSplits.lean` | Lists with splits (`ListWithSplits`): the order of the splits (`ChangeMode.StepsDown`, `SplitsDescend`); a list without a split is a list with splits for itself (`listWithSplits_self`, `SearchContext.listWithSplits_changeModes`); the change modes of a list with splits that are not splits (`ListWithSplits.mem_base_of_not_isSplit`, `ListWithSplits.mem_of_mem_base`); one change output in the same value pool after a split (`ListWithSplits.withoutSplit_mem_after`), and every change mode of a list with splits, without its split, as a change mode of the list without splits (`ListWithSplits.withoutSplit_mem_base`); rule V3 for a change mode of a list with splits for the list of an attempt, and a candidate with the source summary of the attempt (`SearchContext.ruleV3_of_mem_listWithSplits`); and, for a split within the limits, the change mode without the split after it within the limits with a surplus at least that of the split (`SearchContext.withoutSplit_after_passesLimitTest`). A list with splits has no condition on the least values of a split; the condition for listing a split (`ChangeOutputs.Listable`) is a separate hypothesis of `SearchContext.ProposalSound.dustThreshold_le_of_listable`. A list with splits keeps the successors of the list without splits (`ListWithSplits.successor_mem`). |
 | `InputSelection/ChangeChoice.lean` | The choice of the change mode for a candidate over a list of change modes (`SearchContext.chooseChangeMode`), the change modes that the wallet skips and goes past (`SearchContext.SkipsSplit`, `SearchContext.GoesPast`, `SearchContext.withoutSkipped`), a change mode whose call returns a balance or a failed test is not skipped, and one that passes both tests is not gone past (`SearchContext.not_skipsSplit_of_balanceCall_eq_ok`, `SearchContext.not_skipsSplit_of_balanceCall_eq_fails`, `SearchContext.not_goesPast_of_balanceCall_eq_ok`), the value of the choice for each first change mode (`SearchContext.chooseChangeMode_nil` and the lemmas after it), the choice as the evaluation over the change modes that the wallet does not skip (`SearchContext.chooseChangeMode_eq_evaluateFrom`) and as the evaluation over a list without a split (`SearchContext.chooseChangeMode_eq_evaluateFrom_of_not_isSplit`, `SearchContext.chooseChangeMode_changeModes`), the conditions of each outcome (`SearchContext.chooseChangeMode_eq_passes_iff`, `SearchContext.chooseChangeMode_eq_error_iff`, `SearchContext.chooseChangeMode_eq_noChangeMode_iff`), the facts of a change mode of a choice (`SearchContext.chooseChangeMode_passes_facts`), and the order of preference for a change mode with two or more change outputs (`SearchContext.chooseChangeMode_passes_split`). |
-| `InputSelection/UnsweptProposal.lean` | The change mode and the balance of the unswept proposal of a result, the proposal before the wallet adds further notes to it (`SearchContext.unsweptProposal`, `SearchContext.unsweptProposal_none`, `SearchContext.unsweptProposal_some`); the choice for the candidate of a passing evaluation over a list with splits always returns a change mode (`SearchContext.chooseChangeMode_of_evaluate_passes`), and returns the change mode of the evaluation when the wallet goes past every split (`SearchContext.chooseChangeMode_eq_of_goesPast_splits`); the unswept proposal of a result always has a change mode (`SearchContext.runRequest_chooseChangeMode`, `SearchContext.runRequest_unsweptProposal_passes`), and has the change mode of the result over the list of the attempt (`SearchContext.runRequest_unsweptProposal_changeModes`); and the unswept proposal for the reason "change would be dust" (`SearchContext.DustReportFacts.unsweptProposal_passes`). |
+| `InputSelection/UnsweptProposal.lean` | The change mode and the balance of the unswept proposal of a result, the proposal before the wallet adds further inputs to it (`SearchContext.unsweptProposal`, `SearchContext.unsweptProposal_none`, `SearchContext.unsweptProposal_some`); the choice for the candidate of a passing evaluation over a list with splits always returns a change mode (`SearchContext.chooseChangeMode_of_evaluate_passes`), and returns the change mode of the evaluation when the wallet goes past every split (`SearchContext.chooseChangeMode_eq_of_goesPast_splits`); the unswept proposal of a result always has a change mode (`SearchContext.runRequest_chooseChangeMode`, `SearchContext.runRequest_unsweptProposal_passes`), and has the change mode of the result over the list of the attempt (`SearchContext.runRequest_unsweptProposal_changeModes`); and the unswept proposal for the reason "change would be dust" (`SearchContext.DustReportFacts.unsweptProposal_passes`). |
 | `InputSelection/ProposalSound.lean` | The soundness of the unswept proposal of a result (`SearchContext.runRequest_unsweptProposal_sound`), with the facts of the closure states (`SearchContext.runRequest_unsweptProposal_closureRules`), no bundle in a value pool that is not usable (`SearchContext.runRequest_unsweptProposal_noBundle_of_notUsable`), and the facts of the fee (`SearchContext.runRequest_unsweptProposal_fee`). |
 | `InputSelection/DownwardSearch.lean` | Searches over the counts from a bound downward (namespace `InputSelection.DownwardSearch`): the first count from a bound down to 1 for which a function returns a value (`DownwardSearch.firstSome`, with `DownwardSearch.firstSome_eq_some_iff`, `DownwardSearch.firstSome_eq_none_iff` and `DownwardSearch.firstSome_congr`), and the greatest count up to a bound that satisfies a predicate (`DownwardSearch.greatest`, with `Option.guard`), with its bound and its property (`DownwardSearch.greatest_le`, `DownwardSearch.greatest_spec_of_pos`, `DownwardSearch.greatest_spec`, `DownwardSearch.eq_false_of_greatest_lt`) and the initial segment of the counts with a predicate that holds below each count at which it holds (`DownwardSearch.eq_true_iff_le_greatest`); both searches are compositions of the core functions `List.findSome?` and `List.find?` over the reversed range (`DownwardSearch.firstSome_eq_findSome?`, `DownwardSearch.greatest_eq_find?`). |
 | `InputSelection/DustNotes.lean` | The dust notes of a value pool for the lock classes of an attempt, the notes of the most-valuable list for those lock classes worth more than 0 and at most the floor, as an instance of the notes of a most-valuable list that satisfy a predicate (`SearchLists.dustNotes`, `SearchLists.mem_dustNotes_iff`); every dust note is worth more than 0 and at most the floor, and no dust note is an eligible note (`SearchLists.value_pos_of_mem_dustNotes`, `SearchLists.value_le_of_mem_dustNotes`, `SearchLists.not_mem_eligible_of_mem_dustNotes`); the dust notes depend only on the list of the attempt (`SearchLists.dustNotes_congr`); for the lists of a view, the dust notes are the first dust notes in the order by value of the notes of the lock classes, as many as the cap leaves after the eligible notes of the lock classes together, so a value pool has a dust note only when those lock classes together have fewer eligible notes than the cap (`WalletView.dustNotes_searchLists`, `WalletView.lt_cap_of_mem_dustNotes_searchLists`, `WalletView.dustNotes_sublist`); and for lists that agree with the view, the dust notes are those of the view (`WalletView.dustNotes_of_agreeOn`), every dust note is a dust note of the view with a lock class of the attempt, the dust notes have distinct positions and are in the order by value, among notes of equal value the preferred lock class first (`WalletView.mem_dust_of_mem_dustNotes`, `WalletView.distinctPositions_dustNotes`, `WalletView.ordered_dustNotes`). |
-| `InputSelection/FurtherInputs.lean` | The proposal of a candidate with further inputs, notes or transparent outputs: the attempt of a proposal with further inputs (`Attempt.withSources`, `Attempt.withSources_self`, `Attempt.kind_withSources_of_ne`, `Attempt.kind_withSources_of_outputs_ne`, `Attempt.sources_withSources`); the notes with further notes in one value pool (`Note.appendIn`, `NoteCounts.ofNotes_appendIn`), with the source value pools and the attempt for a value pool that has a note (`Candidate.sources_ofNotes_appendIn`, `Attempt.withSources_ofNotes_appendIn`); the proposal (`Proposal.withNotes`; the structure `Proposal` is in `Proposal.lean`), and a proposal whose notes are the notes of the result followed by first notes of given lists (`Proposal.ExtendsNotes`); the further notes of a proposal in one value pool (`Proposal.furtherNotes`, `Proposal.furtherNotes_eq_of_append`), and its further transparent outputs (`Proposal.furtherOutputs`, `Proposal.outputs_eq_append`); and a proposal that spends the inputs of the result and no other input (`Proposal.SameInputs`). |
-| `InputSelection/ClassInputs.lean` | Some inputs of one input class, notes of a value pool or transparent outputs of a class (`ClassInputs`), with their input class, their number and the first of them (`ClassInputs.cls`, `ClassInputs.length`, `ClassInputs.take`, `ClassInputs.length_take_of_le`, `ClassInputs.cls_take`); the notes and the transparent outputs of a candidate after the wallet adds them (`ClassInputs.addNotes`, `ClassInputs.addOutputs`, `ClassInputs.addNotes_of_ne`); and the spend counts of that candidate, when each output has the class of the inputs (`ClassInputs.OfClass`, `ClassInputs.OfClass.take`, `ClassInputs.counts_add`), which holds when the inputs add no transparent output (`ClassInputs.OfClass.of_addOutputs_eq`). |
-| `InputSelection/FurtherTests.lean` | The tests of a candidate with further inputs: the test of the range of a candidate (`Candidate.InRange`); the balance of a call (`BalanceCall.balance?`, `BalanceCall.balance?_eq_some_iff`); the lists of change modes for every kind and source summary (`SearchContext.modesFor`, `SearchContext.modesFor_none`, `SearchContext.modesFor_some`, `SearchContext.SplitsFor`, `SearchContext.getD_map_eq_modesFor`, `SearchContext.listWithSplits_modesFor`); the test of the list for the attempt of a proposal (`SearchContext.ListsForSources`); the tests of a candidate with further inputs and their balance (`SearchContext.PassesFurtherTests`, `SearchContext.PassesFurtherTests.inRange`, `SearchContext.furtherBalance?`, `SearchContext.furtherBalance?_eq_some_iff`); and a proposal that passes the tests (`SearchContext.TestedProposal`), with the transparent outputs that its candidate spends and its call of the balance function (`SearchContext.TestedProposal.outputs_eq`, `SearchContext.TestedProposal.outputs_prefix`, `SearchContext.TestedProposal.balanceCall_eq`). It also holds the lists with splits of `splits?.map` (`SearchContext.listWithSplits_of_mem_map`). |
+| `InputSelection/FurtherInputs.lean` | The proposal of a candidate with further inputs, notes or transparent outputs: the attempt of a proposal with further inputs (`Attempt.withSources`, `Attempt.withSources_self`, `Attempt.kind_withSources_of_ne`, `Attempt.kind_withSources_of_outputs_ne`, `Attempt.sources_withSources`); the notes with further notes in one value pool (`Note.appendIn`, `NoteCounts.ofNotes_appendIn`), with the source value pools and the attempt for a value pool that has a note (`Candidate.sources_ofNotes_appendIn`, `Attempt.withSources_ofNotes_appendIn`); the proposal (`Proposal.withNotes`; the structure `Proposal` is in `Proposal.lean`), and a proposal whose notes are the notes of the result followed by first notes of given lists (`Proposal.ExtendsNotes`); the further notes of a proposal in one value pool (`Proposal.furtherNotes`, `Proposal.furtherNotes_eq_of_append`), and its further transparent outputs (`Proposal.furtherOutputs`, `Proposal.outputs_eq_append`); a proposal whose transparent outputs are those of the result followed by first outputs of given lists (`Proposal.ExtendsOutputs`, `Proposal.ExtendsOutputs.outputs_prefix`, `Proposal.extendsOutputs_of_eq`); and a proposal that spends the inputs of the result and no other input (`Proposal.SameInputs`). |
+| `InputSelection/ClassInputs.lean` | Some inputs of one input class, notes of a value pool or transparent outputs of a class (`ClassInputs`), with their input class, their number and the first of them (`ClassInputs.cls`, `ClassInputs.length`, `ClassInputs.take`, `ClassInputs.length_take_of_le`, `ClassInputs.cls_take`); the notes and the transparent outputs of a candidate after the wallet adds them (`ClassInputs.addNotes`, `ClassInputs.addOutputs`, `ClassInputs.addNotes_of_ne`); and the spend counts of that candidate, when each output has the class of the inputs (`ClassInputs.OfClass`, `ClassInputs.OfClass.take`, `ClassInputs.counts_add`). |
+| `InputSelection/FurtherTests.lean` | The tests of a candidate with further inputs: the test of the range of a candidate (`Candidate.InRange`); the balance of a call (`BalanceCall.balance?`, `BalanceCall.balance?_eq_some_iff`); the lists of change modes for every kind and source summary (`SearchContext.modesFor`, `SearchContext.modesFor_none`, `SearchContext.modesFor_some`, `SearchContext.SplitsFor`, `SearchContext.getD_map_eq_modesFor`, `SearchContext.listWithSplits_modesFor`); the test of the list for the attempt of a proposal (`SearchContext.ListsForSources`); the tests of a candidate with further inputs and their balance (`SearchContext.PassesFurtherTests`, `SearchContext.PassesFurtherTests.inRange`, `SearchContext.furtherBalance?`, `SearchContext.furtherBalance?_eq_some_iff`); and a proposal that passes the tests (`SearchContext.TestedProposal`), whose first transparent outputs are those of the result, with its call of the balance function (`SearchContext.TestedProposal.balanceCall_eq`). It also holds the lists with splits of `splits?.map` (`SearchContext.listWithSplits_of_mem_map`). |
 | `InputSelection/FurtherSound.lean` | The unswept proposal passes the tests of a candidate with further inputs (`SearchContext.furtherBalance?_of_proposalSound`, `SearchContext.testedProposal_of_proposalSound`); a sound proposal with further inputs from given lists (`SearchContext.FurtherInputsSound`), with the lists with splits of the unswept proposal and of the tests of the proposal, and further notes worth more than 0 in usable value pools; and its facts (`SearchContext.FurtherInputsSound.balance`, `.limitTest`, `.admissible`, `.conservation`, `.change_add_feePaid`, `.ruleV2`, `.ruleV1`, `.fee`, `.listed`, `.ruleV3_of_listed`, `.mem_extra`, `.mem_notes_or_mem_extra`, `.countsAgree`, `.sourcesUsable`, `.closureRules`, `.noBundle_of_notUsable`); and the total value of the further inputs of a proposal (`Proposal.freeValue`), with the input totals of a proposal with further inputs and its inputs when that value is 0 (`Proposal.ExtendsNotes.sumClasses_totals`, `Proposal.ExtendsNotes.sameInputs_of_freeValue_eq_zero`); the total value is at least the value of the further notes in one value pool (`Proposal.valueSum_furtherNotes_le_freeValue`). |
 | `InputSelection/FreeInputStep.lean` | The free inputs of one input class: the value pools in which the wallet looks for free inputs (`SearchContext.searchesFreeNotes`, `SearchContext.searchesFreeNotes_eq_true_iff`, `SearchContext.queried_of_searchesFreeNotes`), their dust notes (`SearchContext.dustIn`) and the list of the free inputs of each value pool (`SearchContext.freeNoteLists`, `SearchContext.freeNoteLists_of_searches`, `SearchContext.freeNoteLists_of_not_searches`, `SearchContext.mem_freeNoteLists`, `SearchContext.value_pos_of_mem_freeNoteLists`); the inputs of the steps of the procedure, in order (`SearchContext.stepInputs`); whether the mode fee with a number of further spends in an input class is the mode fee of the unswept proposal (`SearchContext.sameModeFee`, `SearchContext.sameModeFee_eq_true_iff`, `SearchContext.sameModeFee_zero_iff`, `SearchContext.sameModeFee_of_le`), the greatest such number (`SearchContext.freeCount`) with its bound and the initial segment of the counts with the mode fee of the unswept proposal (`SearchContext.freeCount_le`, `SearchContext.sameModeFee_iff_le_freeCount`, `SearchContext.sameModeFee_freeCount_of_pos`, `SearchContext.sameModeFee_freeCount`), and the number 0 when the mode fee with one further spend is not the mode fee of the unswept proposal (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`); the balance of a new candidate that passes the tests and pays at most the fee of the unswept proposal (`SearchContext.freeInputBalance?`), the search of one step (`SearchContext.keptSearch`, with `SearchContext.keptSearch_eq_some_iff` and `SearchContext.keptSearch_eq_none_iff`) and the step on a proposal (`SearchContext.freeInputStep`, `SearchContext.freeInputStep_of_some`, `SearchContext.freeInputStep_of_none`), which leaves the notes of every value pool of another input class unchanged (`SearchContext.freeInputStep_notes_of_ne`). |
-| `InputSelection/FreeInputs.lean` | The procedure over the value pools (`SearchContext.addFreeInputs`); the facts of the free inputs of a kept proposal (`SearchContext.FreeInputsKept`); the facts of a proposal in the procedure (`SearchContext.FreeInputsFold`, `SearchContext.freeInputsFold_init`), which spends the transparent outputs of the result (`SearchContext.FreeInputsFold.outputs_eq`), the mode fee of each new candidate of a step (`SearchContext.FreeInputsKept.modeFee_trial`), the inputs of a step whose first ones extend those of the result (`SearchContext.TrialsExtend`), which have no transparent output (`SearchContext.FreeInputsFold.ofClass_of_trialsExtend`), such as the dust notes of a value pool (`SearchContext.FreeInputsFold.trialsExtend_notes`), and the facts after the step of such inputs (`SearchContext.FreeInputsFold.freeInputStep`) and after the steps (`SearchContext.freeInputsFold_foldl`, `SearchContext.addFreeInputs_fold`); and the proposal with free inputs is the unswept proposal or has more notes than the result (`SearchContext.addFreeInputs_eq_or_lt`). |
-| `InputSelection/FreeInputSound.lean` | A sound proposal with free inputs (`SearchContext.FreeInputsSound`): a sound proposal with further inputs from the lists of free inputs, with the facts of the free inputs; every value pool with a note in its list of free inputs is usable (`SearchContext.usable_of_mem_freeNoteLists_of_mem_attempts`, `SearchContext.FreeInputsSound.usable_of_mem_freeNoteLists`), and every free input is a dust note of the view (`SearchContext.FreeInputsSound.mem_dust`); the soundness of the proposal with free inputs of a result (`SearchContext.runRequest_addFreeInputs_sound`) and no bundle in a value pool that is not usable for it (`SearchContext.runRequest_addFreeInputs_noBundle_of_notUsable`); and the proposal with free inputs exists and is sound (`SearchContext.runRequest_addFreeInputs_exists`). |
+| `InputSelection/FreeInputs.lean` | The procedure over the value pools and the transparent input classes (`SearchContext.addFreeInputs`); the facts of the free inputs of a kept proposal (`SearchContext.FreeInputsKept`); the facts of a proposal in the procedure (`SearchContext.FreeInputsFold`, `SearchContext.freeInputsFold_init`), the mode fee of each new candidate of a step (`SearchContext.FreeInputsKept.modeFee_trial`), the inputs of a step whose first ones extend those of the result (`SearchContext.TrialsExtend`), such as the dust notes of a value pool (`SearchContext.FreeInputsFold.trialsExtend_notes`) and the uneconomic outputs of a class (`SearchContext.FreeInputsFold.trialsExtend_outputs`, `SearchContext.extendsOutputs_append`), and the facts after the step of such inputs (`SearchContext.FreeInputsFold.freeInputStep`) and after the steps (`SearchContext.freeInputsFold_notes`, `SearchContext.freeInputsFold_outputs`, `SearchContext.addFreeInputs_fold`); and the proposal with free inputs is the unswept proposal, or has more notes or more transparent outputs than the result (`SearchContext.addFreeInputs_eq_or_lt`). |
+| `InputSelection/FreeInputSound.lean` | A sound proposal with free inputs (`SearchContext.FreeInputsSound`): a sound proposal with further inputs from the lists of free inputs, with the facts of the free inputs, and with the transparent outputs of the result followed by first uneconomic outputs of each class; every value pool with a note in its list of free inputs is usable (`SearchContext.usable_of_mem_freeNoteLists_of_mem_attempts`, `SearchContext.FreeInputsSound.usable_of_mem_freeNoteLists`), and every free note is a dust note of the view (`SearchContext.FreeInputsSound.mem_dust`); the soundness of the proposal with free inputs of a result (`SearchContext.runRequest_addFreeInputs_sound`) and no bundle in a value pool that is not usable for it (`SearchContext.runRequest_addFreeInputs_noBundle_of_notUsable`); and the proposal with free inputs exists and is sound (`SearchContext.runRequest_addFreeInputs_exists`). |
 | `InputSelection/FreeInputFee.lean` | The fee saved (`Proposal.feeSaved`); for a proposal with further inputs, its surplus, rule V1 for it and for the unswept proposal, the bounds on the fee of the unswept proposal, and its fee, the mode fee of the unswept proposal or that plus its surplus (`SearchContext.surplus_of_furtherInputs`, `SearchContext.ruleV1_pair_of_furtherInputs`, `SearchContext.ProposalSound.modeFee_le_feePaid_le`, `SearchContext.feePaid_eq_or_of_furtherInputs`), and its fee, the mode fee of the unswept proposal, when it is at most the fee of the unswept proposal and has further inputs worth more than 0 (`SearchContext.feePaid_eq_modeFee_of_furtherInputs`); for a sound proposal with free inputs, the input totals and the surplus (`SearchContext.FreeInputsSound.sumClasses_totals`, `SearchContext.FreeInputsSound.surplus_eq`), the proposal without a free input (`SearchContext.FreeInputsSound.eq_unswept_of_sameInputs`), also without a change output (`SearchContext.FreeInputsSound.eq_unswept_of_not_hasChangeOutput`), and the fee: at least the mode fee, exactly the mode fee with a free input, less than the fee of the unswept proposal exactly when the proposal has a free input and the unswept proposal pays more than its mode fee, with the surplus then at least the policy dust threshold or above the cap, and the fee saved 0 when the unswept proposal pays its mode fee and for a split (`SearchContext.FreeInputsSound.balanceCall_eq_ok`, `SearchContext.FreeInputsSound.modeFee_le_feePaid`, `SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_not_sameInputs`, `SearchContext.FreeInputsSound.feePaid_lt_iff`, `SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt`, `SearchContext.FreeInputsSound.feeSaved_eq_zero_of_feePaid_eq`, `SearchContext.FreeInputsSound.feeSaved_eq_zero_of_split`); and the bound on the fee in the procedure: with the fee of the unswept proposal or the fee of the kept proposal as the bound, the search of a step is the same (`SearchContext.keptSearch_feeBound_eq`). |
 | `InputSelection/FreeInputValue.lean` | The change of a sound proposal with free inputs (`SearchContext.FreeInputsSound.change_sum`, `SearchContext.FreeInputsSound.change_one`, `SearchContext.FreeInputsSound.change_split`); and the net value of a value pool with free inputs: for one more note and the same fee paid, the net value of the value pool of the note and of every other value pool (`Candidate.netValue_addsNote_of_changePool_eq`, `Candidate.netValue_addsNote_of_changePool_ne`, `Candidate.netValue_addsNote_of_ne`), and the net value of each value pool of a sound proposal with free inputs, with the value of the free inputs and the fee saved in the value pool of the change (`SearchContext.FreeInputsSound.netValue`). |
 | `InputSelection/SweepPlan.lean` | A sweep plan of a note-management policy (`SweepPlan`): the managed value pool, the greatest number of logical actions of its bundle, and the lists of notes that the policy admits, with the two failures of storage as two inputs; what must hold of the lists (`SweepPlan.ListsValid`, `SweepPlan.listsValid_iff`, `SweepPlan.ListsValid.of_mem_take`); the conditions of a sweep plan on the layout of a candidate (`SweepPlan.LayoutHolds`, `SweepPlan.layoutHolds_iff`); for layouts in one context, every bundle outside the managed value pool is that of the unswept proposal (`SweepPlan.LayoutHolds.shielded_eq`), every other value pool has the same number of change outputs as in the unswept proposal (`SweepPlan.LayoutHolds.changeCountIn_eq`), and the change outside the managed value pool (`SweepPlan.LayoutHolds.changePool_eq_some_iff`); with the conditions on the layout, the total logical actions and the mode fee of the candidate rise by at most the logical actions of the plan beyond those of the bundle of the managed value pool of the unswept proposal, and by at most the floor of the fee rule for each of them, and do not rise when that bundle has at least the logical actions of the plan (`SweepPlan.LayoutHolds.totalLogicalActions_le`, `SweepPlan.LayoutHolds.modeFeeUnder_le`); and the condition on the amount above the mode fee (`TransactionBalance.ExcessAtMost`), a comparison of the two amounts above the mode fees as integers. |
@@ -569,7 +575,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/SweepFacts.lean` | The conditions of the plan on the layout of the proposal of a sweep with further notes (`SearchContext.sweep_layoutHolds`); the amount above the mode fee is at most that of the unswept proposal (`SearchContext.sweep_excessAtMost`); the fee that the transaction pays is at most that of the unswept proposal plus the value of the further notes (`SearchContext.sweep_feePaid_le`); the bound on the rise of the mode fee, for a kept part of a list and for the unswept proposal when the wallet keeps no part (`SearchContext.sweep_modeFee_le`); the change and the mode fee are together at least those of the unswept proposal plus the value of the further notes (`SearchContext.sweep_change_add_modeFee_le`); and the total value of the change outputs is at least that of the unswept proposal (`SearchContext.sweep_change_le`). The other facts of the fee are those of `SearchContext.sweep_sound`: `.fee.modeFee_le`, `.conservation`, `.extendsNotes.sumClasses_totals` and `.change_add_feePaid`. |
 | `InputSelection/RequestProposal.lean` | The choice between a sweep and free inputs (`Attempt.sweepPlan?`, `Attempt.sweepPlan?_eq_some_iff`, `Attempt.sweepPlan?_eq_none_iff`); the proposal with further inputs (`SearchContext.addFurtherInputs`, `SearchContext.addFurtherInputs_of_some`, `SearchContext.addFurtherInputs_of_none`), the proposal of a result (`SearchContext.finishProposal`, `SearchContext.finishProposal_of_passes`, `SearchContext.finishProposal_of_not_passes`), and the proposal of a request (`SearchContext.finishOutcome`, `SearchContext.proposeRequest`), whose outcome is a `RequestOutcome`, with its outcomes (`SearchContext.proposeRequest_eq_error_iff`, `SearchContext.proposeRequest_eq_result_iff`, `SearchContext.proposeRequest_eq_failure_iff`, `SearchContext.proposeRequest_eq_searchError_iff`); every result has a proposal (`SearchContext.runRequest_proposeRequest`), which is the proposal with free inputs or the proposal of the sweep (`SearchContext.runRequest_finishProposal_of_none`, `SearchContext.runRequest_finishProposal_of_some`) and is sound in each case (`SearchContext.runRequest_finishProposal_sound_of_none`, `SearchContext.runRequest_finishProposal_sound_of_some`), also when the choice for the result returns no change mode and the wallet finishes without lists with splits (`SearchContext.runRequest_finishProposal_fallback_sound_of_none`, `SearchContext.runRequest_finishProposal_fallback_sound_of_some`); and the proposal for the reason "change would be dust" (`SearchContext.DustReportFacts.proposeRequest_result`). |
 | `InputSelection/StrategyRequest.lean` | A change strategy without its change memo (`ChangeStrategy.withoutMemo`, `ChangeStrategy.withoutMemo_eq_self`); the error of a request with a change strategy (`SearchContext.strategyError`, `SearchContext.strategyError_eq_iff`) and the error of its first check that fails (`SearchContext.checkErrorFor?`), with its value in each case (`SearchContext.checkErrorFor?_eq_none_iff`, `SearchContext.checkErrorFor?_eq_noChangeOutputForMemo_iff`, `SearchContext.checkErrorFor?_eq_noPotentialChangeMode_iff`, `SearchContext.checkErrorFor?_eq_some_iff_of_ne`, `SearchContext.checkErrorFor?_of_not_hasMemo`, `SearchContext.checkError?_ne_noChangeOutputForMemo`) and the meaning of the error of the change memo (`SearchContext.changePool_eq_none_of_noChangeOutputForMemo`); and the functions for a request with a change strategy: the function for a request (`SearchContext.runRequestFor`, `SearchContext.runRequestFor_eq_ok_iff`, `SearchContext.runRequestFor_eq_error_iff`), its report (`SearchContext.runRequestReportFor`, `SearchContext.runRequestReportFor_eq`) and its proposal (`SearchContext.proposeRequestFor`, `SearchContext.proposeRequestFor_eq`). |
-| `InputSelection/ProposalTests.lean` | For every change mode: the proposal with further inputs, and every proposal of a request, pass the tests of a candidate with further inputs (`SearchContext.addFurtherInputs_tested`, `SearchContext.proposeRequest_tested`). The attempt of a proposal of a request is one of the attempts of the search, up to its source value pools. The facts of the fee hold for every proposal of a request (`SearchContext.proposeRequest_feeFacts`). |
+| `InputSelection/ProposalTests.lean` | For every change mode: the proposal with further inputs, and every proposal of a request, pass the tests of a candidate with further inputs, with the transparent outputs of the result followed by first uneconomic outputs of each class (`SearchContext.addFurtherInputs_tested`, `SearchContext.proposeRequest_tested`). The attempt of a proposal of a request is the attempt of the result, up to its source value pools, its further transparent outputs and its kind. Each transparent output that a proposal of a request spends has a source class (`SearchContext.isSourceClass_of_extendsOutputs`). The facts of the fee hold for every proposal of a request (`SearchContext.proposeRequest_feeFacts`). |
 | `InputSelection/TransparentProposal.lean` | Transparent change in the report "change would be dust": sufficiency with the dust action `allowDustChange` (`SearchContext.DustRecordFacts.sufficientAllowDust_transparent_iff`) and a result for the request with that dust action (`SearchContext.DustReportFacts.proposeRequest_result_transparent`); the balance with transparent change (`SearchContext.transparentChange_of_balanceCall`); and no proposal has a transparent change output below its relay dust threshold (`SearchContext.proposeRequest_transparentChange`). |
 | `InputSelection/TransparentOutputs.lean` | The transparent outputs of a proposal, the payouts and the transparent change output (`SearchContext.proposalTransparentOutputs`), as the transparent outputs of its layout (`SearchContext.map_size_proposalTransparentOutputs`), each worth at least its relay dust threshold (`SearchContext.proposeRequest_transparentOutputs`); and no transparent output in the layout of a transaction that spends a coinbase output, for a candidate of any input classes, when the class of the coinbase output is a source class of the request and rule V3 holds for the list of a change strategy (`SearchContext.outputSizes_eq_nil_of_coinbase`), and so in the layout of a proposal that spends a coinbase output (`SearchContext.proposeRequest_outputSizes_of_coinbase`). |
 | `InputSelection/NoChangeProposal.lean` | A change mode without a change output in a record and in the reason "the surplus has no destination" (`SearchContext.RecordFacts.noChangeOutput`, `SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`); no binary search for it (`SearchContext.hasChangeOutput_of_mem_lowerBoundModes`); the balance and the fee of a proposal without a change output (`SearchContext.noChangeOutput_of_balanceCall`, `SearchContext.proposeRequest_noChangeOutput`); and no free input (`SearchContext.runRequest_finishProposal_of_not_hasChangeOutput`). |
@@ -650,8 +656,9 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/ProposalCases.lean` | Fixed contexts with the guarantees (`maxNoteSearch`, `limitTwoSearch`, `orderSearch`, `closedOrchardSearch`, each with its guarantees), change modes with splits (`saplingSplit`, `splitTwo`, `splitThree`, `splitFiveThousand`, `orchardSplit`), and written-out note lists (`hundredLists`, `maxNoteLists`, `smallLists`); with the values `splitOutputs`, `splitOf`, `closedSourcesSearch`, `seventyThirtyLists`, `saplingOrchardAttempt` and `orchardSplitEleven` of the module `Fixtures`: lists that are lists with splits and lists that are not; a result whose unswept proposal has two change outputs, and the same result with a split whose least values the surplus does not cover; two splits of one value pool, of which the first fails and the second passes; one Ironwood note worth `MAX_MONEY`, where the wallet skips a split whose fee is not available while an evaluation over the same list ends with the error of the fee rule; a split that breaks a limit; a split with least values below the policy dust threshold, in a list with splits that does not satisfy the hypothesis on listing; the change modes with one change output in another order, over which the choice ends with the error of the fee rule; for one candidate, a split in Orchard in the first stage of closure, whose change goes to another value pool than the change of the evaluation; a full request with Sapling and Orchard in the first stage of closure whose unswept proposal has its change in Orchard, split, and the result its change in Sapling (`saplingOrchardAttempt`, `seventyThirtyCandidate`), with `SearchContext.chooseChangeMode_passes_split` and `SearchContext.withoutSplit_after_passesLimitTest` applied to it; and a list without the change mode of the result. |
 | `InputSelection/Examples/AttemptOutputCases.lean` | An attempt whose candidates spend one P2PKH output (`withOutput`), with the input sizes of version 7 (`sizedSearch`) and one Ironwood note: its source summary, the spend counts at the caps, the mode fee with the output and without it, the search within the attempt, which has a result with the output and none without it, and the search with the output alone (`outputAlone`); the attempts of a request without a transparent source, whose candidates spend no transparent output; and the transparent outputs that the transaction of a proposal spends. |
 | `InputSelection/Examples/FurtherOutputCases.lean` | A candidate with an Ironwood note and a further P2PKH output, which is an argument of the helper functions and no free input of a request, for the attempt in the value pool of the payments: the kind of the attempt of the proposal, the list of change modes for that kind, where the two kinds have different lists for one source summary (`kindSearch`), the balance of the candidate, and the further inputs of its proposal with their total value. |
-| `InputSelection/Examples/FreeOutputFixtures.lean` | A fixed context of a payment with a ZIP 317 rule and a number of grace actions (`gracePayment`), and a class of post-quantum coinbase outputs (`pqCoinbase`). |
+| `InputSelection/Examples/FreeOutputFixtures.lean` | A fixed context of a payment with a ZIP 317 rule and a number of grace actions (`gracePayment`), a class of post-quantum coinbase outputs (`pqCoinbase`), and a change strategy with shielded change (`toShielded`). |
 | `InputSelection/Examples/FreeOutputCases.lean` | When a transaction has a transparent input or a transparent output; the classes among whose outputs the wallet looks for free inputs, in their order, for five source classes (`manyClasses`), for other input sizes and for a transparent payment; the uneconomic outputs of a class; and the theorems about them, instantiated. |
+| `InputSelection/Examples/FreeOutputRequestCases.lean` | Requests with free transparent inputs, each from a view: a free P2PKH output beside a P2PKH output of the result, and a further one that would raise the fee; a free P2PKH output for a result of the attempt in the value pool of the payments, which changes the kind of the attempt alone; an uneconomic coinbase output beside Ironwood change and beside P2PKH change; and the theorem about a changed proposal, instantiated. |
 | `InputSelection/Examples/ClassInputCases.lean` | Two P2PKH outputs and two Ironwood notes as inputs of one input class (`twoOutputs`, `twoNotes`), which are arguments of the helper functions and no free inputs of a request: their number, their input class, a candidate after the wallet adds them, and its spend counts, also for an output of another class; and the step of one input class for the two outputs, after which the attempt of the proposal has the kind `general`. |
 | `InputSelection/Examples/FreeInputCountCases.lean` | Fixed contexts with the guarantees (`orchardSearch`, `orchardGraceSearch`, `orchardPadSearch`, `twoPoolSearch`, each with its guarantees) and written-out note lists; a bundle with separate actions with one spend and one change output, with no further spend under two grace actions and the free input under five grace actions or a padding with the minimum three; the hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`; one more spend in a bundle of each style, by the theorems of `BundleGrowth`, a bundle with separate actions with one real output and no spend, which has room for a spend, and the mode fee with a free input by `LayoutContext.modeFeeUnder_zip317_eq_iff`; and two value pools that share the grace actions, so that their order matters, with the procedure in the other order. |
 | `InputSelection/Examples/FreeInputListCases.lean` | Fixed contexts with the guarantees (`otherListSearch`, `requiredSearch`, `splitSearch`, each with its guarantees) and written-out note lists; a free input in a value pool that holds a payment and is no source, which becomes a source of an attempt of the kind `general`, with the net values of the value pools, and the same where the change strategy does not list the change mode for the larger set of source value pools; the dust notes of two lock classes from the one most-valuable list for both lock classes, by `#guard`: no dust note where the eligible notes of the two lock classes fill the list to the cap, and dust notes of both lock classes, of equal value, with the dust note of the preferred lock class first; a value pool whose bundle only the padding requires, in which the wallet does not look for free inputs; lists with splits whose split the change strategy can list, for every kind and source summary, also lists for which rule V3 holds for a split and the test of the list fails; and a fixed fee rule with no dust note. |
@@ -2243,19 +2250,19 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   choice with its error. The wallet goes past a change mode when the change mode fails a test
   without an error that ends the search, or when the wallet skips it (`SearchContext.GoesPast`).
 - **Unswept proposal.** For a result of the function for a request: the proposal before the wallet
-  adds further notes to it. It has the attempt and the notes of the result, with the change mode and
-  the balance of the choice of the change mode over the list with splits that the change strategy
-  lists for the attempt. When storage gives no answer to the wallet, the change mode and the balance
-  are those of the result (`SearchContext.unsweptProposal`).
+  adds further inputs to it. It has the attempt and the notes of the result, with the change mode
+  and the balance of the choice of the change mode over the list with splits that the change
+  strategy lists for the attempt. When storage gives no answer to the wallet, the change mode and
+  the balance are those of the result (`SearchContext.unsweptProposal`).
 - **Dust note.** A spendable note worth more than 0 and at most the floor. The search selects no
   dust note. The wallet takes the dust notes of a value pool from its most-valuable list for the
   lock classes of the attempt of the result, in the order of the list (`SearchLists.dustNotes`,
   `SearchContext.dustIn`). With both lock classes, the list holds a dust note only when the two
   lock classes together have fewer eligible notes than the cap.
-- **Free input.** A dust note that the wallet spends in addition to the notes of the result, where
-  the mode fee with the spend is the mode fee without it. Its value goes to the change, and the
-  wallet adds no free input to a proposal without a change output. A free input is not an eligible
-  note.
+- **Free input.** A dust note or an uneconomic output that the wallet spends in addition to the
+  inputs of the result, where the mode fee with the spend is the mode fee without it. Its value goes
+  to the change, and the wallet adds no free input to a proposal without a change output. A free
+  input is not an eligible note and not an eligible output.
 - **Uneconomic output.** A spendable transparent output worth more than 0 and at most the floor of
   its class. The search selects no uneconomic output. The wallet takes the uneconomic outputs of a
   class from the list of the class for the lock classes of the attempt of the result, in the order
@@ -2265,8 +2272,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   transparent output, and the class is a source class of the request
   (`SearchContext.searchesFreeOutputs`). The classes of the kinds that the wallet spends before
   notes come first. Within one part, the class with the smaller input comes first, and for equal
-  sizes the class without coinbase outputs (`SearchContext.freeOutputClasses`). No step of the
-  procedure with free inputs has such outputs.
+  sizes the class without coinbase outputs (`SearchContext.freeOutputClasses`).
 - **Value pool searched for free inputs.** The wallet looks for free inputs in a value pool when the
   value pool is a source value pool of the result, holds a payment or is the value pool of the
   change, when the spend policy permits it, and when its cap is at least 1
@@ -2291,8 +2297,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Inputs of one input class.** Notes of one value pool, or transparent outputs of one transparent
   input class, in the order in which the wallet adds them to a candidate (`ClassInputs`). A step of
   the procedure with free inputs is for such inputs. The inputs of the steps are the dust notes of
-  each value pool searched for free inputs, in the pool order (`SearchContext.stepInputs`). No step
-  has transparent outputs.
+  each value pool searched for free inputs, in the pool order, and then the uneconomic outputs of
+  each class searched for free inputs, in the order of the classes (`SearchContext.stepInputs`).
 - **Number of further spends.** For the inputs of a step and the proposal that the wallet has kept:
   the greatest number, up to the number of the inputs, for which the mode fee with that many further
   spends in their input class is the mode fee of the unswept proposal (`SearchContext.freeCount`,
@@ -2304,19 +2310,21 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   of its notes and of the transparent outputs that every candidate of its attempt spends
   (`Proposal.candidate`).
 - **Proposal with free inputs.** For a result and its unswept proposal: the proposal after the
-  wallet goes through the value pools searched for free inputs, in the pool order, and keeps, for
-  each, the greatest number of first dust notes, up to the number of further spends, whose candidate
-  passes the tests of a candidate with further inputs and pays at most the fee of the unswept
-  proposal (`SearchContext.addFreeInputs`). It is the unswept proposal when the wallet keeps no free
-  input.
+  wallet goes through the value pools searched for free inputs, in the pool order, and then through
+  the classes searched for free inputs, and keeps, for each, the greatest number of first dust notes
+  or first uneconomic outputs, up to the number of further spends, whose candidate passes the tests
+  of a candidate with further inputs and pays at most the fee of the unswept proposal
+  (`SearchContext.addFreeInputs`). It is the unswept proposal when the wallet keeps no free input.
 - **Sound proposal with further inputs.** A proposal whose notes in each value pool are the notes of
   a sound unswept proposal followed by first notes of a given list, with distinct positions, worth
   more than 0 and in usable value pools, and that passes the tests of a candidate with further
-  inputs (`SearchContext.FurtherInputsSound`). Such a proposal spends the transparent outputs of the
-  result, so its further inputs are notes.
+  inputs (`SearchContext.FurtherInputsSound`). Its first transparent outputs are those of the
+  result.
 - **Sound proposal with free inputs.** A sound proposal with further inputs from the lists of the
-  free inputs, with the change mode of the unswept proposal, the mode fee of the unswept proposal
-  and a fee at most the fee of the unswept proposal (`SearchContext.FreeInputsSound`).
+  free inputs, with the transparent outputs of the result followed by first uneconomic outputs of
+  each class searched for free inputs, the change mode of the unswept proposal, the mode fee of the
+  unswept proposal and a fee at most the fee of the unswept proposal
+  (`SearchContext.FreeInputsSound`).
 - **Fee saved.** For a proposal with free inputs: the fee of the unswept proposal less the fee of
   the proposal (`Proposal.feeSaved`). It is positive only when the unswept proposal adds its surplus
   to the fee and the surplus with the free inputs is at least the policy dust threshold or above the
@@ -2368,7 +2376,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   transparent outputs that the proposal spends after those that every candidate of the attempt
   spends (`Proposal.furtherOutputs`). The further inputs of a proposal are its further notes and
   these outputs. A proposal without a further input spends the inputs of the result alone
-  (`Proposal.SameInputs`). No proposal of a request has a further transparent output.
+  (`Proposal.SameInputs`). With a sweep, a proposal has no further transparent output.
 - **Proposal of a request.** The outcome of the function for a request with its report, with the
   proposal of the result in place of the result: the unswept proposal, then the proposal of a sweep
   when the wallet sweeps, and the proposal with free inputs otherwise

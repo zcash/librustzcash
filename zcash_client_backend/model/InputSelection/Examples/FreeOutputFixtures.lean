@@ -3,8 +3,9 @@ import InputSelection.Examples.OutputPaymentFixtures
 /-!
 # Values for the examples of free transparent inputs
 
-A fixed context with a ZIP 317 rule and a number of grace actions (`gracePayment`), and a class of
-post-quantum coinbase outputs (`pqCoinbase`). The module `FreeOutputCases` uses these values.
+A fixed context with a ZIP 317 rule and a number of grace actions (`gracePayment`), a class of
+post-quantum coinbase outputs (`pqCoinbase`), and a change strategy with shielded change
+(`toShielded`). The modules `FreeOutputCases` and `FreeOutputRequestCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -14,6 +15,7 @@ namespace InputSelection.Examples.FreeOutputFixtures
 
 open InputSelection
 open InputSelection.Examples.TransparentFixtures (pqSingle)
+open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures (outputPayment)
 
 /-- The fixed context `outputPayment` with the ZIP 317 rule with the marginal fee 1,000, `grace`
@@ -25,5 +27,8 @@ def gracePayment (payouts : Payouts) (classes : List TransparentClass) (grace : 
 
 /-- The post-quantum class of the size slot 0 whose outputs are coinbase outputs. -/
 def pqCoinbase : TransparentClass := { pqSingle with coinbase := true }
+
+/-- The change strategy `strategyWith` with the policy `shieldChange` and no change memo. -/
+def toShielded : ChangeStrategy := strategyWith .shieldChange false
 
 end InputSelection.Examples.FreeOutputFixtures

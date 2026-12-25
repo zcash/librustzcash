@@ -1,5 +1,4 @@
 import InputSelection.ChangeStrategyFacts
-import InputSelection.PotentialAttempts
 import InputSelection.TransparentProposal
 
 /-!
@@ -124,18 +123,18 @@ class of coinbase outputs.
 Conclusion: the layout of the transaction of `P` has no transparent output, neither a transparent
 payment, nor the ephemeral output, nor transparent change.
 
-The coinbase status of `o` is the one that the wallet has for the output. The theorem holds for
-every set of outputs that contains `o`, for every function `splitsOf`, and with and without a
-sweep. -/
+The coinbase status of `o` is the one that the wallet has for the output. The output `o` can be an
+output of the attempt of the result or a free input. The theorem holds for every set of outputs that
+contains `o`, for every function `splitsOf`, and with and without a sweep. -/
 theorem proposeRequest_outputSizes_of_coinbase {s : ChangeStrategy} {P : Proposal}
     (hagree : lists.AgreesWith v (sc.withStrategy s).params)
     (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
     {o : SpendableOutput} (ho : o ∈ P.attempt.outputs) (hcoinbase : o.cls.coinbase = true) :
     (sc.layout.layout ((sc.withStrategy s).attemptContext P.attempt) P.changeMode
       P.candidate.counts).transparent.outputSizes = [] := by
-  obtain ⟨_, _, ha, htested⟩ := proposeRequest_tested hagree h
+  obtain ⟨_, _, _, ha, htested, houtputs⟩ := proposeRequest_tested hagree h
   exact outputSizes_eq_nil_of_coinbase (sc := sc) hcoinbase
-    (isSourceClass_of_mem_attempts ha o (htested.outputs_eq ▸ ho))
+    (isSourceClass_of_extendsOutputs ha houtputs o ho)
     ((SpendableOutput.countIn_pos_iff _ _).mpr ⟨o, ho, rfl⟩)
     ((Candidate.balanceCall_isOk_iff ((sc.withStrategy s).ruleContext_hasModeFee _) _ _).mp
       ⟨_, htested.balanceCall_eq⟩).v3 sc.layout

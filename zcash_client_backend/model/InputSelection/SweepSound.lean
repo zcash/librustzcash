@@ -133,7 +133,9 @@ theorem testedProposal_of_sweepBalance?
   have ha' := Attempt.withSources_ofNotes_appendIn hsrc hx extra
   obtain ⟨_, hch, _⟩ := (sweepBalance?_eq_some_iff ..).mp h
   obtain ⟨pre, post, hl, _, hlim, hb, _⟩ := chooseChangeMode_passes_facts hch
-  refine { attempt_eq := rfl, tests := { listsChangeMode := ?_, limitTest := ?_, balance := ?_ } }
+  refine
+    { attempt_eq := rfl, outputs_prefix := List.prefix_rfl
+      tests := { listsChangeMode := ?_, limitTest := ?_, balance := ?_ } }
   · show m ∈ sc.modesFor (splitsOf extra)
       (a.withSources
         (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).sources).kind

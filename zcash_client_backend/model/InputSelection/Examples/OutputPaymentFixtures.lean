@@ -12,7 +12,7 @@ transparent outputs (`outputBytesLayout`), the fixed context of a payment with t
 `ironwoodThirty`), change strategies (`toP2pkh`, `withoutReceivers`), the value of a request for a
 view (`proposalFor`), and the proposals of the examples (`paymentProposal`). The modules
 `OutputPaymentCases`, `OutputReportCases`, `FurtherOutputCases`, `ClassInputCases`,
-`FreeOutputFixtures` and `FreeOutputCases` use these values.
+`FreeOutputFixtures`, `FreeOutputCases` and `FreeOutputRequestCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

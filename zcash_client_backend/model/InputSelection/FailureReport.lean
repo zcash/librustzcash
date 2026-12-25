@@ -180,7 +180,7 @@ inductive RequestOutcome where
   /-- A result, as a proposal. For the function for a request with its report, `proposal` is the
   result of the search: the candidate of its notes passes the evaluation in its change mode, with
   its balance. For the proposal of a request (`SearchContext.proposeRequest`), `proposal` is the
-  finished proposal, after the choice of the change mode and with any further notes. -/
+  finished proposal, after the choice of the change mode and with any further inputs. -/
   | result (proposal : Proposal)
   /-- The search has no result, and the report holds the reason `reason`, or no reason when
   `reason` is `none`. -/
