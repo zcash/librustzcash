@@ -91,6 +91,7 @@ import InputSelection.Attempts
 import InputSelection.Rounds
 import InputSelection.RoundOrder
 import InputSelection.AttemptFacts
+import InputSelection.FreeOutputs
 import InputSelection.AttemptOutputs
 import InputSelection.LeastCountErr
 import InputSelection.BalanceCall
