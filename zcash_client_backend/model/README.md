@@ -366,7 +366,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Sums.lean` | Sums over the value pools (`sumPools`, `sumExcept`), with the sum of a sum of two functions over the value pools (`sumPools_add`); sums over the input classes (`sumClasses`, `sumClassesExcept`) with their lemmas (`sumClasses_eq_add_sumClassesExcept`, `le_sumClasses`, `sumClasses_le_sumClasses`, `sumClassesExcept_congr`, `sumClassesExcept_eq_zero`, `sumClasses_eq_add_of_eq_add`) and the sums of a function from a function on the value pools (`sumClasses_ofPools`, `sumClassesExcept_ofPools`); spend counts with one value for each input class (`SpendCounts`), with one more spend in one input class (`SpendCounts.addOne`), the spend counts in one input class alone (`SpendCounts.single`, with `SpendCounts.single_self` and `SpendCounts.single_of_ne`); input totals with one value for each input class (`InputTotals`); note counts (`NoteCounts`) with more notes in one value pool (`NoteCounts.update_add_le_update_add`) and a value replaced by 0 and then restored (`NoteCounts.update_update_zero_self`); and the bound on each value of a function whose sum over the input classes is at most `MAX_MONEY` (`le_maxMoney_of_sumClasses_le`). |
 | `InputSelection/Amounts.lean` | Amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
 | `InputSelection/Closure.lean` | The closure states and their order (`Closure`), what a transaction does in one value pool (`PoolUsage`), the rule of each closure state (`Closure.Rule`), assignments of closure states (`PoolClosures`), and the value pools of a set in one closure state, in the reverse of the pool order (`PoolClosures.poolsIn`, `PoolClosures.mem_poolsIn_iff`). |
-| `InputSelection/Payouts.lean` | Transparent payments with the size of their outputs (`TransparentPayment`), the size of the ephemeral output of ZIP 320 (`Payouts.ephemeralOutputSize`) and the sizes of the transparent outputs of the payouts (`Payouts.transparentOutputSizes`), payouts (`Payouts`) with the total value outside the payments in the value pools (`Payouts.outsideValuePools`), payouts that are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`, with `Payouts.InOnePool.eq` and `Payouts.onePool?_eq_some_iff`), payouts without a payment worth more than 0 in a value pool (`Payouts.NoShieldedValue`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`) with the value of the outputs with more change (`Payouts.outputValueIn_add_change`), the number of shielded change outputs in a value pool (`changeCountIn`, `changeCountIn_of_eq`, `changeCountIn_of_ne`, `changeCountIn_pos_iff`), and the outputs in a value pool as the payments plus the change outputs there (`Payouts.outputCountIn_eq_add_changeCountIn`). |
+| `InputSelection/Payouts.lean` | A transparent output with its value and its size (`TransparentOutput`), the transparent outputs that a request fixes (`Payouts.transparentOutputs`), the size of the ephemeral output of ZIP 320 (`Payouts.ephemeralOutputSize`) and the sizes of the transparent outputs of the payouts (`Payouts.transparentOutputSizes`), payouts (`Payouts`) with the total value outside the payments in the value pools (`Payouts.outsideValuePools`), payouts that are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`, with `Payouts.InOnePool.eq` and `Payouts.onePool?_eq_some_iff`), payouts without a payment worth more than 0 in a value pool (`Payouts.NoShieldedValue`), the shielded change and the change destination (`ShieldedChange`, `ChangeDestination`, `changePool`), the outputs in a value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`) with the value of the outputs with more change (`Payouts.outputValueIn_add_change`), the number of shielded change outputs in a value pool (`changeCountIn`, `changeCountIn_of_eq`, `changeCountIn_of_ne`, `changeCountIn_pos_iff`), and the outputs in a value pool as the payments plus the change outputs there (`Payouts.outputCountIn_eq_add_changeCountIn`). |
 | `InputSelection/PayoutsRange.lean` | The range lemmas for the values in rule V2: each value is at most `MAX_MONEY` when the sum of the input totals is at most `MAX_MONEY` and the balance equation holds. |
 | `InputSelection/RuleV2.lean` | Rule V2 (`RuleV2.usageIn`, `RuleV2At`, `RuleV2`), the forms of rule V2 (`RuleV2Forms`), and the theorems about rule V2. |
 | `InputSelection/ListNat.lean` | Lemmas and functions for lists of natural numbers (namespace `InputSelection.ListNat`): sums, `addToFirst`, and the comparison at each position `PointwiseLe`. |
@@ -643,19 +643,19 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   wallet uses note counts for the number of notes that it takes from the list of each value pool.
   The note counts of a list of notes for each value pool are the lengths of the lists
   (`NoteCounts.ofNotes`).
-- **Payouts.** The outputs that a transaction must have to pay a payment request: the
-  payments in each value pool, the transparent payments, and the ephemeral transparent
-  output of ZIP 320. The structure `Payouts` holds, for each value pool, the list of the
-  values of the payments there (`Payouts.payments`), the list of the transparent payments,
-  each with its value and the serialized size of its output (`Payouts.transparentPayments`,
-  `TransparentPayment`), the value of the ephemeral output
-  of ZIP 320 when the request has one (`Payouts.ephemeralOutput`), and the ZIP 233 amount
-  (`Payouts.zip233Amount`). The total value of everything that leaves the transaction for
-  the request outside the payments in the value pools is `Payouts.outsideValuePools`: the
-  transparent payments, the ephemeral output and the ZIP 233 amount. The number of
-  payments in a value pool is `Payouts.paymentCount`, and their value is
-  `Payouts.paymentValue`. A payment of the value zero counts as a payment, in a value pool
-  and among the transparent payments.
+- **Payouts.** The outputs that a transaction must have to pay a payment request: the payments in
+  each value pool, the transparent payments, and the ephemeral transparent output of ZIP 320. The
+  structure `Payouts` holds, for each value pool, the list of the values of the payments there
+  (`Payouts.payments`), the list of the transparent payments, each with its value and the serialized
+  size of its output (`Payouts.transparentPayments`, `TransparentOutput`), the value of the
+  ephemeral output of ZIP 320 when the request has one (`Payouts.ephemeralOutput`), and the ZIP 233
+  amount (`Payouts.zip233Amount`). The transparent outputs that the request fixes are
+  `Payouts.transparentOutputs`: the outputs of the transparent payments, and the ephemeral output
+  with the size of a P2PKH output. The total value of everything that leaves the transaction for the
+  request outside the payments in the value pools is `Payouts.outsideValuePools`: the transparent
+  payments, the ephemeral output and the ZIP 233 amount. The number of payments in a value pool is
+  `Payouts.paymentCount`, and their value is `Payouts.paymentValue`. A payment of the value zero
+  counts as a payment, in a value pool and among the transparent payments.
 - **ZIP 233 amount.** The value that a transaction removes from circulation under
   ZIP 233 (`Payouts.zip233Amount`). The ZIP 233 amount is not an output.
   `Payouts.outsideValuePools` is the sum of the transparent payments, the ZIP 320 output and

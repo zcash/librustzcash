@@ -3,15 +3,15 @@ import InputSelection.Sums
 /-!
 # Transparent payments, payouts, the shielded change, and the outputs in a value pool
 
-This module defines the transparent payments with the size of their outputs (`TransparentPayment`),
-the size of the ephemeral output of ZIP 320 (`Payouts.ephemeralOutputSize`), the sizes of the
-transparent outputs of a request (`Payouts.transparentOutputSizes`), the payouts of a payment
-request (`Payouts`), the payouts that are all payments in one value pool (`Payouts.InOnePool`,
-`Payouts.onePool?`), the payouts without a payment worth more than 0 in a value pool
-(`Payouts.NoShieldedValue`), the shielded change of a transaction (`ShieldedChange`,
-`ChangeDestination`), and the number and the value of the outputs of a transaction in one value pool
-(`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the number of shielded change outputs in one
-value pool (`changeCountIn`).
+This module defines a transparent output with its value and its size (`TransparentOutput`), the
+transparent outputs that a request fixes (`Payouts.transparentOutputs`), the size of the ephemeral
+output of ZIP 320 (`Payouts.ephemeralOutputSize`), the sizes of these transparent outputs
+(`Payouts.transparentOutputSizes`), the payouts of a payment request (`Payouts`), the payouts that
+are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`), the payouts without a
+payment worth more than 0 in a value pool (`Payouts.NoShieldedValue`), the shielded change of a
+transaction (`ShieldedChange`, `ChangeDestination`), and the number and the value of the outputs of
+a transaction in one value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the number
+of shielded change outputs in one value pool (`changeCountIn`).
 
 The module `InputSelection.PayoutsRange` holds the range lemmas.
 -/
@@ -20,13 +20,13 @@ namespace InputSelection
 
 /-! ## Payouts -/
 
-/-- A transparent payment: the value of the payment, and the serialized size of its output. -/
-structure TransparentPayment where
-  /-- The value of the payment in zatoshis. -/
+/-- A transparent output of a transaction: its value and its serialized size. It is the output of a
+transparent payment, the ephemeral output of a ZIP 320 payment, or a transparent change output. -/
+structure TransparentOutput where
+  /-- The value of the output in zatoshis. -/
   value : Nat
-  /-- The serialized size of the output of the payment in bytes: for a legacy output, the size of
-  its value and of its serialized script, and for a post-quantum output, the fixed size of such an
-  output. -/
+  /-- The serialized size of the output in bytes: for a legacy output, the size of its value and of
+  its serialized script, and for a post-quantum output, the fixed size of such an output. -/
   size : Nat
   deriving DecidableEq, Repr
 
@@ -38,7 +38,7 @@ structure Payouts where
   payments : Pool → List Nat
   /-- The transparent payments, one element for each payment, with the value and the size of the
   output of each. -/
-  transparentPayments : List TransparentPayment
+  transparentPayments : List TransparentOutput
   /-- The value of the ephemeral transparent output of a ZIP 320 payment, and `none` when the
   request is not a ZIP 320 payment. -/
   ephemeralOutput : Option Nat
@@ -53,19 +53,26 @@ argument `po` is the payouts. The result is the sum of the values of the transpa
 payments, the value of the ephemeral transparent output of ZIP 320 (0 when the request has
 none), and the ZIP 233 amount. -/
 def outsideValuePools (po : Payouts) : Nat :=
-  (po.transparentPayments.map TransparentPayment.value).sum + po.ephemeralOutput.getD 0 +
+  (po.transparentPayments.map TransparentOutput.value).sum + po.ephemeralOutput.getD 0 +
     po.zip233Amount
 
 /-- The serialized size in bytes of the ephemeral transparent output of a ZIP 320 payment: the size
 of a P2PKH output (`p2pkhOutputSize`). -/
 def ephemeralOutputSize : Nat := p2pkhOutputSize
 
+/-- The transparent outputs that the request fixes. The argument `po` is the payouts. The result is
+the output of each transparent payment, in order, followed by the ephemeral output of ZIP 320, with
+its value and the size `ephemeralOutputSize`, when the request has one. -/
+def transparentOutputs (po : Payouts) : List TransparentOutput :=
+  po.transparentPayments ++
+    (po.ephemeralOutput.map fun value => { value := value, size := ephemeralOutputSize }).toList
+
 /-- The sizes of the transparent outputs that the request fixes. The argument `po` is the payouts.
-The result is the size of the output of each transparent payment, in order, followed by
-`ephemeralOutputSize` when the request has an ephemeral output of ZIP 320. -/
+The result is the size of each output of `po.transparentOutputs`, in order: the size of the output
+of each transparent payment, followed by `ephemeralOutputSize` when the request has an ephemeral
+output of ZIP 320. -/
 def transparentOutputSizes (po : Payouts) : List Nat :=
-  po.transparentPayments.map TransparentPayment.size ++
-    (po.ephemeralOutput.map fun _ => ephemeralOutputSize).toList
+  po.transparentOutputs.map TransparentOutput.size
 
 /-- The number of payments in one value pool. The argument `po` is the payouts, and `x`
 is the value pool. The result is the length of the list `po.payments x`. -/

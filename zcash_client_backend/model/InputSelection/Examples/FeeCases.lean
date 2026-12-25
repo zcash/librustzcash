@@ -178,6 +178,14 @@ def zip320Context : RuleContext :=
     payouts := { nu8Context.payouts with
       transparentPayments := [⟨20_000, p2pkhOutputSize⟩], ephemeralOutput := some 10_000 } }
 
+/-- The transparent outputs that the request fixes (`Payouts.transparentOutputs`): the output of the
+transparent payment, and then the ephemeral output with the size of a P2PKH output. -/
+example :
+    zip320Context.payouts.transparentOutputs =
+        [⟨20_000, p2pkhOutputSize⟩, ⟨10_000, Payouts.ephemeralOutputSize⟩] ∧
+      zip320Context.payouts.transparentOutputSizes = [34, 34] := by
+  decide
+
 /-- From the payouts to the fee. In `zip320Context`, the layout with one Ironwood note has the
 transparent outputs of the payment and of the ephemeral output, 34 bytes each
 (`LayoutContext.layout_transparent_outputSizes`). Under the standard rule from NU8 with the marginal
