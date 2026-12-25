@@ -44,7 +44,7 @@ theorem chooseReason_ne_none (hagree : lists.AgreesWith v sc.params)
     (h : sc.allNotesCalls lists = .ok entries) : sc.chooseReason lists entries ≠ none := by
   obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
   intro hnone
-  obtain ⟨_, hwithin, hclosed, e, he, hshort⟩ :=
+  obtain ⟨_, hwithin, _, hclosed, e, he, hshort⟩ :=
     (sc.chooseReason_eq_none_iff lists entries).mp hnone
   have hbreak := entryLayout_not_withinLimits hagree hvalid hrun hno hrec h he
   rcases result_cases_of_mem_allNotesCalls hagree hpass h he with hb | hs | ⟨x, r, hr⟩ | ⟨r, hr⟩

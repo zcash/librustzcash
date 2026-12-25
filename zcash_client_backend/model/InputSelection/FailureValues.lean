@@ -10,6 +10,8 @@ This module defines the values from which the wallet chooses the reason of a fai
 * "Limit exceeded" holds a limit. The wallet reads it from the first entry of the all-notes calls
   that covers the payouts (`AllNotesEntry.CoversPayouts`) and whose layout breaks a limit
   (`SearchContext.entryBreak?`, `SearchContext.limitExceeded?`).
+* "The surplus has no destination" holds a surplus. The wallet reads it from the first entry whose
+  result is the error `ModeError.changeBelowThreshold` (`AllNotesEntry.surplusHasNoDestination?`).
 * "Closed value pool" holds a value pool. The wallet reads it from the first entry whose result is
   the error `ModeError.closedPoolDeposit` (`AllNotesEntry.closedValuePool?`).
 * "Insufficient funds" holds the sum of the input totals and the required amount of one entry with
@@ -22,6 +24,8 @@ This module defines the values from which the wallet chooses the reason of a fai
 The module holds the value of each function in each case: for the layout of an entry
 (`SearchContext.entryBreak?_eq_some_iff`, `SearchContext.entryBreak?_eq_none_iff`); for a list of
 entries (`SearchContext.limitExceeded?_eq_some_iff`, `SearchContext.limitExceeded?_eq_none_iff`,
+`AllNotesEntry.surplusHasNoDestination?_eq_some_iff`,
+`AllNotesEntry.surplusHasNoDestination?_eq_none_iff`,
 `AllNotesEntry.closedValuePool?_eq_some_iff`, `AllNotesEntry.closedValuePool?_eq_none_iff`,
 `AllNotesEntry.insufficientFunds?_eq_some_iff`, `AllNotesEntry.insufficientFunds?_eq_none_iff`); and
 for the case without a pair (`SearchContext.potentialValue?_eq_some_iff`,
@@ -36,6 +40,34 @@ namespace InputSelection
 namespace AllNotesEntry
 
 /-! ## The values of a list of entries -/
+
+/-- The surplus of the reason "the surplus has no destination" for a list of entries. The argument
+`entries` is the list. The result is `e.refusedSurplus?` for the first entry `e` of the list for
+which it is not `none`, and `none` when there is no such entry. -/
+def surplusHasNoDestination? (entries : List AllNotesEntry) : Option Zatoshis :=
+  entries.findSome? refusedSurplus?
+
+/-- The surplus of the reason "the surplus has no destination" for a list of entries is `some s`
+exactly when the list is `pre ++ e :: post`, the result of no entry of `pre` is an error
+`.changeBelowThreshold s'`, and the result of `e` is the error `.changeBelowThreshold s`. -/
+theorem surplusHasNoDestination?_eq_some_iff (entries : List AllNotesEntry) (s : Zatoshis) :
+    surplusHasNoDestination? entries = some s ↔
+      ∃ pre e post, entries = pre ++ e :: post ∧
+        (∀ e' ∈ pre, ∀ s', e'.result ≠ .error (.changeBelowThreshold s')) ∧
+        e.result = .error (.changeBelowThreshold s) := by
+  rw [surplusHasNoDestination?, List.findSome?_eq_some_iff]
+  exact exists_congr fun pre => exists_congr fun e => exists_congr fun post =>
+    and_congr_right fun _ => and_comm.trans (and_congr
+      (forall_congr' fun e' => imp_congr_right fun _ => e'.refusedSurplus?_eq_none_iff)
+      (e.refusedSurplus?_eq_some_iff s))
+
+/-- The surplus of the reason "the surplus has no destination" for a list of entries is `none`
+exactly when the result of no entry of the list is an error `.changeBelowThreshold s`. -/
+theorem surplusHasNoDestination?_eq_none_iff (entries : List AllNotesEntry) :
+    surplusHasNoDestination? entries = none ↔
+      ∀ e ∈ entries, ∀ s, e.result ≠ .error (.changeBelowThreshold s) := by
+  rw [surplusHasNoDestination?, List.findSome?_eq_none_iff]
+  exact forall_congr' fun e => imp_congr_right fun _ => e.refusedSurplus?_eq_none_iff
 
 /-- The value pool of the reason "closed value pool" for a list of entries. The argument `entries`
 is the list. The result is `e.closedPool?` for the first entry `e` of the list for which it is not

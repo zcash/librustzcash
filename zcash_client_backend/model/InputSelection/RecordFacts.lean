@@ -1,4 +1,4 @@
-import InputSelection.ReportEntries
+import InputSelection.ReportLimit
 
 /-!
 # The facts of a record of a search
@@ -102,15 +102,18 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
 
 /-- The reason "the surplus has no destination".
 
-Hypotheses: the fixed context has the guarantees; the lists agree with the view; and the function
-for a request with its report returns a failure with that reason and the surplus `surplus`.
+Hypotheses: the fixed context has the guarantees; the lists agree with the view; the size estimate
+satisfies `LayoutContext.ValidEstimate`; and the function for a request with its report returns a
+failure with that reason and the surplus `surplus`.
 
 Conclusion: the function for a request returns a value `run` of a search without a result and
 without a record of the kind `RecordKind.withChange`. The search has the record `rec` of the kind
 `RecordKind.withoutChange`, `surplus` is the surplus of `rec`, and the facts of
-`SearchContext.RecordFacts` hold for `rec`. -/
+`SearchContext.RecordFacts` hold for `rec`. The surplus does not come from an all-notes call:
+without a record, every entry that covers the payouts breaks a limit
+(`SearchContext.entryLayout_not_withinLimits`). -/
 theorem runRequestReport_surplusHasNoDestination_facts (hg : sc.Guarantees)
-    (hagree : lists.AgreesWith v sc.params) {surplus : Zatoshis}
+    (hagree : lists.AgreesWith v sc.params) (hvalid : sc.layout.ValidEstimate) {surplus : Zatoshis}
     (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
     ∃ run rec, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
       run.records.withChange = none ∧ run.records.withoutChange = some rec ∧
@@ -123,9 +126,17 @@ theorem runRequestReport_surplusHasNoDestination_facts (hg : sc.Guarantees)
     have hs := FailureReason.surplusHasNoDestination.inj (Option.some.inj (Except.ok.inj hrep))
     exact ⟨run, rec, hrun, hno, hnone, hrec, hs.symm,
       record_facts_of_runRequest (k := .withoutChange) hg hagree hrun hrec⟩
-  · rw [hrec, failureReport_empty_eq_ok_iff] at hrep
-    obtain ⟨entries, _, hchoice⟩ := hrep
-    exact absurd hchoice (sc.chooseReason_ne_surplusHasNoDestination lists entries surplus)
+  · have hempty := hrec
+    rw [hrec, failureReport_empty_eq_ok_iff] at hrep
+    obtain ⟨entries, hcalls, hchoice⟩ := hrep
+    obtain ⟨hwithin, pre, e, post, hl, _, hs⟩ :=
+      (sc.chooseReason_eq_surplusHasNoDestination_iff lists entries surplus).mp hchoice
+    have he : e ∈ entries := by
+      rw [hl]
+      exact List.mem_append_cons_self
+    have hcov : e.CoversPayouts := Or.inr ⟨surplus, hs⟩
+    exact absurd (hwithin e he hcov)
+      (entryLayout_not_withinLimits hagree hvalid hrun hno hempty hcalls he hcov)
 
 end SearchContext
 

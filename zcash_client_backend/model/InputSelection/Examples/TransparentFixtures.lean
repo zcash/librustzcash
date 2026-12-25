@@ -80,6 +80,13 @@ def v6InputSize : TransparentKind → SizeSlot → Nat
 /-- The layout context `nu8Layout` with the input sizes of version 7. -/
 def v7Layout : LayoutContext := { nu8Layout with inputSize := v7InputSize }
 
+/-- The size estimate of `v7Layout` has the properties of `LayoutContext.ValidEstimate`: it is that
+of `nu8Layout`, and the properties do not depend on the input sizes. -/
+theorem v7Layout_validEstimate : v7Layout.ValidEstimate where
+  monotone := (Fixtures.partialContext_validEstimate Fixtures.stylesFromNU6_3).monotone
+  coversSpends := (Fixtures.partialContext_validEstimate Fixtures.stylesFromNU6_3).coversSpends
+  spendSize_pos := (Fixtures.partialContext_validEstimate Fixtures.stylesFromNU6_3).spendSize_pos
+
 /-- The layout context `nu8Layout` with the input sizes of version 6. -/
 def v6Layout : LayoutContext := { nu8Layout with inputSize := v6InputSize }
 

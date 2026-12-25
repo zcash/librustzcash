@@ -33,8 +33,9 @@ The examples of the module:
   "insufficient funds", with the entries of the calls;
 * the choice from entries built by hand: the entry of the least rank is the second; two entries of
   equal rank, of which the first is read; an entry with an absent required amount after an entry
-  with a present one; a list for which no reason applies; and the first entry that covers the
-  payouts and breaks a limit after one that covers them within the limits;
+  with a present one; a list for which no reason applies; the first entry that covers the payouts
+  and breaks a limit after one that covers them within the limits; and the surplus of an entry
+  within the limits, after "limit exceeded" and before "closed value pool";
 * requests with no attempt: the reason "insufficient funds" with the sum 0 and the least value over
   the potential attempts, and with an absent required amount;
 * a request with a result and a request whose search ends with an error, through the function for a
@@ -321,6 +322,29 @@ example :
       requestSearch.chooseReason emptyLists
         [{ passingEntry with result := .error .changeModeNotPermitted }] =
         none := by
+  decide
+
+/-- An entry built by hand whose surplus of 100 the wallet does not admit without a change output:
+the candidate of one Ironwood note of 50,100 in the attempt `payIronwood`. -/
+def refusedEntry : AllNotesEntry :=
+  { attempt := payIronwood
+    changeMode := .noChangeOutput none
+    candidate := oneNote .ironwood 50_100
+    result := .error (.changeBelowThreshold (zat 100)) }
+
+/-- A surplus from an entry. The entry `refusedEntry` covers the payouts and is within the limits,
+so the reason is "the surplus has no destination" with the surplus 100. That reason comes after
+"limit exceeded" (`manySpendsEntry`), and before "closed value pool" and "insufficient funds", also
+when the entry comes last. -/
+example :
+    let closedEntry := { passingEntry with result := .error (.closedPoolDeposit .ironwood none) }
+    requestSearch.chooseReason emptyLists [refusedEntry] =
+        some (.surplusHasNoDestination (zat 100)) ∧
+      requestSearch.chooseReason emptyLists [refusedEntry, manySpendsEntry] =
+        some (.limitExceeded (.bundle .ironwood)) ∧
+      requestSearch.chooseReason emptyLists
+          [closedEntry, tooLowEntry 10_000 (some (zat 50_000)), refusedEntry] =
+        some (.surplusHasNoDestination (zat 100)) := by
   decide
 
 /-! ## Requests with no attempt -/

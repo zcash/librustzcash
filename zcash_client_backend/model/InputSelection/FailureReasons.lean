@@ -9,6 +9,8 @@ request has no result (`FailureReason`), and the values of one entry of the all-
 which the wallet chooses a reason:
 
 * the condition that an entry covers the payouts (`AllNotesEntry.CoversPayouts`);
+* the surplus of an entry with the error `ModeError.changeBelowThreshold`
+  (`AllNotesEntry.refusedSurplus?`);
 * the value pool of an entry with the error `ModeError.closedPoolDeposit`
   (`AllNotesEntry.closedPool?`);
 * the sum of the input totals and the required amount of an entry with the error
@@ -39,8 +41,9 @@ inductive FailureReason where
   `changeThreshold` is the change threshold of the change mode of the record, when that change
   threshold is at most `MAX_MONEY`, and `none` otherwise. -/
   | changeWouldBeDust (surplus : Zatoshis) (changeThreshold : Option Zatoshis)
-  /-- The surplus has no destination: the wallet recorded a candidate with the surplus `surplus` in
-  a change mode without a change output, and the wallet does not admit that surplus. -/
+  /-- The surplus has no destination: a candidate has the surplus `surplus` in a change mode without
+  a change output, and the wallet does not admit that surplus. The candidate is that of a record, or
+  the all-notes candidate of an entry. -/
   | surplusHasNoDestination (surplus : Zatoshis)
   /-- Limit exceeded. The wallet takes the first entry that covers the payouts and whose layout
   breaks a limit. `limit` is the first limit that the layout of that entry breaks. -/
@@ -96,6 +99,36 @@ instance instDecidableCoversPayouts (e : AllNotesEntry) : Decidable e.CoversPayo
   | .error (.valueTooLow _) => isFalse (not_coversPayouts_of_error h fun _ h' => nomatch h')
   | .error (.closedPoolDeposit _ _) =>
     isFalse (not_coversPayouts_of_error h fun _ h' => nomatch h')
+
+/-- The surplus of an entry for the reason "the surplus has no destination". The argument `e` is the
+entry. The result is `some s` when the result of `e` is the error `.changeBelowThreshold s`, and
+`none` otherwise. -/
+def refusedSurplus? (e : AllNotesEntry) : Option Zatoshis :=
+  match e.result with
+  | .error (.changeBelowThreshold s) => some s
+  | _ => none
+
+/-- `e.refusedSurplus?` is `some s` exactly when the result of `e` is the error
+`.changeBelowThreshold s`. -/
+theorem refusedSurplus?_eq_some_iff (e : AllNotesEntry) (s : Zatoshis) :
+    e.refusedSurplus? = some s ↔ e.result = .error (.changeBelowThreshold s) := by
+  constructor
+  · intro h
+    unfold refusedSurplus? at h
+    split at h
+    next s' hres =>
+      rw [Option.some.injEq] at h
+      rw [hres, h]
+    next => nomatch h
+  · intro h
+    rw [refusedSurplus?, h]
+
+/-- `e.refusedSurplus?` is `none` exactly when the result of `e` is no error
+`.changeBelowThreshold s`. -/
+theorem refusedSurplus?_eq_none_iff (e : AllNotesEntry) :
+    e.refusedSurplus? = none ↔ ∀ s, e.result ≠ .error (.changeBelowThreshold s) := by
+  rw [Option.eq_none_iff_forall_ne_some]
+  exact forall_congr' fun s => not_congr (e.refusedSurplus?_eq_some_iff s)
 
 /-- The value pool of an entry for the reason "closed value pool". The argument `e` is the entry.
 The result is `some x` when the result of `e` is the error `.closedPoolDeposit x r`, and `none`

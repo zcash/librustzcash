@@ -36,7 +36,7 @@ namespace InputSelection.Examples.NoChangeRequestCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (zat note notesOf unlockedLists saplingOne ironwoodOne defaultLimits)
-open InputSelection.Examples.TransparentFixtures (p2pkhMode)
+open InputSelection.Examples.TransparentFixtures (p2pkhMode v7Layout_validEstimate)
 open InputSelection.Examples.SweepFixtures (noSplits onePlan)
 open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
 open InputSelection.Examples.NoChangeFixtures
@@ -213,7 +213,7 @@ example {lists : SearchLists} {v : WalletView} {surplus : Zatoshis} (action : Du
     (h : (noChangeSearch action 1_000).runRequestReport lists =
       .ok (.failure (some (.surplusHasNoDestination surplus)))) : 0 < surplus.val :=
   (SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput
-    (noChangeSearch_guarantees action) hagree h).1
+    (noChangeSearch_guarantees action) hagree v7Layout_validEstimate h).1
 
 /-- Every proposal pays at most the cap 20,000 above its mode fee, by
 `SearchContext.proposeRequest_feeFacts`. A proposal without a change output has no change value, by

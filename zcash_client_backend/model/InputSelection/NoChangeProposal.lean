@@ -58,15 +58,16 @@ theorem RecordFacts.noChangeOutput {rec : AttemptRecord}
 
 /-- The reason "the surplus has no destination" is about a change mode without a change output.
 
-Hypotheses: the fixed context has the guarantees; the lists agree with the view; and the function
-for a request with its report returns a failure with that reason and the surplus `surplus`.
+Hypotheses: the fixed context has the guarantees; the lists agree with the view; the size estimate
+satisfies `LayoutContext.ValidEstimate`; and the function for a request with its report returns a
+failure with that reason and the surplus `surplus`.
 
 Conclusion: the surplus is positive, and some record `rec` with the surplus `surplus` has the facts
 of `SearchContext.RecordFacts` for the kind `RecordKind.withoutChange`. Its change mode is
 `noChangeOutput successor?` for some `successor?`. The input totals of its candidate sum to the
 payouts with the ZIP 233 amount, plus the mode fee without a change output, plus `surplus`. -/
 theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarantees)
-    (hagree : lists.AgreesWith v sc.params) {surplus : Zatoshis}
+    (hagree : lists.AgreesWith v sc.params) (hvalid : sc.layout.ValidEstimate) {surplus : Zatoshis}
     (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
     0 < surplus.val ∧ ∃ rec, sc.RecordFacts lists v .withoutChange rec ∧
       (∃ successor?, rec.record.changeMode = .noChangeOutput successor?) ∧
@@ -76,7 +77,7 @@ theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarant
             rec.record.candidate.counts +
           surplus.val := by
   obtain ⟨_, rec, _, _, _, _, hs, hfacts⟩ :=
-    runRequestReport_surplusHasNoDestination_facts hg hagree h
+    runRequestReport_surplusHasNoDestination_facts hg hagree hvalid h
   obtain ⟨hm, hpos, hsum⟩ := hfacts.noChangeOutput
   rw [hs]
   exact ⟨hpos, rec, hfacts, hm, hsum⟩

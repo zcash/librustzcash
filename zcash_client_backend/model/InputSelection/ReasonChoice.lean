@@ -9,6 +9,8 @@ order:
 
 * "limit exceeded": the first entry that covers the payouts and whose layout breaks a limit, with
   the first limit that its layout breaks;
+* "the surplus has no destination", with the surplus of the first entry whose result is the error
+  `ModeError.changeBelowThreshold`;
 * "closed value pool", with the value pool of the first entry whose result is the error
   `ModeError.closedPoolDeposit`;
 * "insufficient funds": with no entry, the sum 0 and the required amount of the case without a
@@ -21,13 +23,13 @@ When no reason applies, the choice is `none`.
 The module holds these theorems: the choice returns each reason exactly when the condition of that
 reason holds and the condition of no earlier reason holds
 (`SearchContext.chooseReason_eq_limitExceeded_iff`,
+`SearchContext.chooseReason_eq_surplusHasNoDestination_iff`,
 `SearchContext.chooseReason_eq_closedValuePool_iff`, `SearchContext.chooseReason_nil`,
 `SearchContext.chooseReason_eq_insufficientFunds_iff`), the facts of the entry from which the wallet
 reads the values of the reason "insufficient funds"
 (`SearchContext.chooseReason_insufficientFunds_facts`), the condition for `none`
 (`SearchContext.chooseReason_eq_none_iff`), and the cases
-(`SearchContext.chooseReason_ne_changeWouldBeDust`,
-`SearchContext.chooseReason_ne_surplusHasNoDestination`, `SearchContext.chooseReason_cases`).
+(`SearchContext.chooseReason_ne_changeWouldBeDust`, `SearchContext.chooseReason_cases`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -50,14 +52,16 @@ def fundsReason? (sc : SearchContext) (lists : SearchLists) :
 /-- The choice of the reason from the entries of the all-notes calls. The argument `sc` is the fixed
 context, `lists` is the lists of the search, and `entries` is the list of the entries. The result is
 the first of these values that is not `none`: the reason "limit exceeded" with
-`sc.limitExceeded? entries`, the reason "closed value pool" with
+`sc.limitExceeded? entries`, the reason "the surplus has no destination" with
+`AllNotesEntry.surplusHasNoDestination? entries`, the reason "closed value pool" with
 `AllNotesEntry.closedValuePool? entries`, and `sc.fundsReason? lists entries`. The result is `none`
-when all three are `none`. -/
+when all four are `none`. -/
 def chooseReason (sc : SearchContext) (lists : SearchLists) (entries : List AllNotesEntry) :
     Option FailureReason :=
   ((sc.limitExceeded? entries).map .limitExceeded).or
-    (((AllNotesEntry.closedValuePool? entries).map .closedValuePool).or
-      (sc.fundsReason? lists entries))
+    (((AllNotesEntry.surplusHasNoDestination? entries).map .surplusHasNoDestination).or
+      (((AllNotesEntry.closedValuePool? entries).map .closedValuePool).or
+        (sc.fundsReason? lists entries)))
 
 variable {sc : SearchContext} {lists : SearchLists} {entries : List AllNotesEntry}
 
@@ -81,20 +85,26 @@ theorem exists_of_fundsReason?_eq_some {reason : FailureReason}
     exact ⟨s.1, s.2, hs.symm⟩
 
 /-- The choice returns `reason` exactly when `(sc.limitExceeded? entries).map .limitExceeded` is
-`some reason`, or `sc.limitExceeded? entries` is `none` and one of two cases holds:
-`(AllNotesEntry.closedValuePool? entries).map .closedValuePool` is `some reason`; or
-`AllNotesEntry.closedValuePool? entries` is `none` and `sc.fundsReason? lists entries` is
-`some reason`. -/
+`some reason`, or `sc.limitExceeded? entries` is `none` and one of three cases holds:
+
+* `(AllNotesEntry.surplusHasNoDestination? entries).map .surplusHasNoDestination` is `some reason`;
+* `AllNotesEntry.surplusHasNoDestination? entries` is `none`, and
+  `(AllNotesEntry.closedValuePool? entries).map .closedValuePool` is `some reason`;
+* `AllNotesEntry.surplusHasNoDestination? entries` and `AllNotesEntry.closedValuePool? entries` are
+  `none`, and `sc.fundsReason? lists entries` is `some reason`. -/
 theorem chooseReason_eq_some_iff (sc : SearchContext) (lists : SearchLists)
     (entries : List AllNotesEntry) (reason : FailureReason) :
     sc.chooseReason lists entries = some reason ↔
       (sc.limitExceeded? entries).map .limitExceeded = some reason ∨
         (sc.limitExceeded? entries = none ∧
-          ((AllNotesEntry.closedValuePool? entries).map .closedValuePool = some reason ∨
-            (AllNotesEntry.closedValuePool? entries = none ∧
-              sc.fundsReason? lists entries = some reason))) := by
-  rw [chooseReason, Option.or_eq_some_iff, Option.or_eq_some_iff, Option.map_eq_none_iff,
-    Option.map_eq_none_iff]
+          ((AllNotesEntry.surplusHasNoDestination? entries).map .surplusHasNoDestination =
+              some reason ∨
+            (AllNotesEntry.surplusHasNoDestination? entries = none ∧
+              ((AllNotesEntry.closedValuePool? entries).map .closedValuePool = some reason ∨
+                (AllNotesEntry.closedValuePool? entries = none ∧
+                  sc.fundsReason? lists entries = some reason))))) := by
+  rw [chooseReason, Option.or_eq_some_iff, Option.or_eq_some_iff, Option.or_eq_some_iff,
+    Option.map_eq_none_iff, Option.map_eq_none_iff, Option.map_eq_none_iff]
 
 /-! ## Each reason -/
 
@@ -110,10 +120,12 @@ theorem chooseReason_eq_limitExceeded_iff (sc : SearchContext) (lists : SearchLi
   rw [← sc.limitExceeded?_eq_some_iff, chooseReason_eq_some_iff]
   constructor
   · intro h
-    rcases h with h | ⟨_, h | ⟨_, h⟩⟩
+    rcases h with h | ⟨_, h | ⟨_, h | ⟨_, h⟩⟩⟩
     · obtain ⟨k', hk', heq⟩ := Option.map_eq_some_iff.mp h
       rw [FailureReason.limitExceeded.inj heq] at hk'
       exact hk'
+    · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
+      nomatch heq
     · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
       nomatch heq
     · obtain ⟨_, _, heq⟩ := exists_of_fundsReason?_eq_some h
@@ -121,31 +133,64 @@ theorem chooseReason_eq_limitExceeded_iff (sc : SearchContext) (lists : SearchLi
   · intro h
     exact Or.inl (by rw [h]; rfl)
 
+/-- The reason "the surplus has no destination". The choice returns `.surplusHasNoDestination s`
+exactly when the layout of every entry that covers the payouts is within the limits, and the list is
+`pre ++ e :: post`, the result of no entry of `pre` is an error `.changeBelowThreshold s'`, and the
+result of `e` is the error `.changeBelowThreshold s`. -/
+theorem chooseReason_eq_surplusHasNoDestination_iff (sc : SearchContext) (lists : SearchLists)
+    (entries : List AllNotesEntry) (s : Zatoshis) :
+    sc.chooseReason lists entries = some (.surplusHasNoDestination s) ↔
+      (∀ e ∈ entries, e.CoversPayouts → sc.limits.WithinLimits sc.layout (sc.entryLayout e)) ∧
+        ∃ pre e post, entries = pre ++ e :: post ∧
+          (∀ e' ∈ pre, ∀ s', e'.result ≠ .error (.changeBelowThreshold s')) ∧
+          e.result = .error (.changeBelowThreshold s) := by
+  rw [← sc.limitExceeded?_eq_none_iff, ← AllNotesEntry.surplusHasNoDestination?_eq_some_iff,
+    chooseReason_eq_some_iff]
+  constructor
+  · intro h
+    rcases h with h | ⟨hl, h | ⟨_, h | ⟨_, h⟩⟩⟩
+    · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
+      nomatch heq
+    · obtain ⟨s', hs, heq⟩ := Option.map_eq_some_iff.mp h
+      rw [FailureReason.surplusHasNoDestination.inj heq] at hs
+      exact ⟨hl, hs⟩
+    · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
+      nomatch heq
+    · obtain ⟨_, _, heq⟩ := exists_of_fundsReason?_eq_some h
+      nomatch heq
+  · intro ⟨hl, hs⟩
+    exact Or.inr ⟨hl, Or.inl (by rw [hs]; rfl)⟩
+
 /-- The reason "closed value pool". The choice returns `.closedValuePool x` exactly when the layout
-of every entry that covers the payouts is within the limits, and the list is `pre ++ e :: post`, the
-result of no entry of `pre` is an error `.closedPoolDeposit y r`, and the result of `e` is the error
-`.closedPoolDeposit x r` for some amount `r`. -/
+of every entry that covers the payouts is within the limits, the result of no entry is an error
+`.changeBelowThreshold s`, and the list is `pre ++ e :: post`, the result of no entry of `pre` is an
+error `.closedPoolDeposit y r`, and the result of `e` is the error `.closedPoolDeposit x r` for some
+amount `r`. -/
 theorem chooseReason_eq_closedValuePool_iff (sc : SearchContext) (lists : SearchLists)
     (entries : List AllNotesEntry) (x : Pool) :
     sc.chooseReason lists entries = some (.closedValuePool x) ↔
       (∀ e ∈ entries, e.CoversPayouts → sc.limits.WithinLimits sc.layout (sc.entryLayout e)) ∧
+        (∀ e ∈ entries, ∀ s, e.result ≠ .error (.changeBelowThreshold s)) ∧
         ∃ pre e post, entries = pre ++ e :: post ∧
           (∀ e' ∈ pre, ∀ y r, e'.result ≠ .error (.closedPoolDeposit y r)) ∧
           ∃ r, e.result = .error (.closedPoolDeposit x r) := by
-  rw [← sc.limitExceeded?_eq_none_iff, ← AllNotesEntry.closedValuePool?_eq_some_iff,
+  rw [← sc.limitExceeded?_eq_none_iff, ← AllNotesEntry.surplusHasNoDestination?_eq_none_iff,
+    ← AllNotesEntry.closedValuePool?_eq_some_iff,
     chooseReason_eq_some_iff]
   constructor
   · intro h
-    rcases h with h | ⟨hl, h | ⟨_, h⟩⟩
+    rcases h with h | ⟨hl, h | ⟨hn, h | ⟨_, h⟩⟩⟩
+    · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
+      nomatch heq
     · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
       nomatch heq
     · obtain ⟨x', hx', heq⟩ := Option.map_eq_some_iff.mp h
       rw [FailureReason.closedValuePool.inj heq] at hx'
-      exact ⟨hl, hx'⟩
+      exact ⟨hl, hn, hx'⟩
     · obtain ⟨_, _, heq⟩ := exists_of_fundsReason?_eq_some h
       nomatch heq
-  · intro ⟨hl, hx⟩
-    exact Or.inr ⟨hl, Or.inl (by rw [hx]; rfl)⟩
+  · intro ⟨hl, hn, hx⟩
+    exact Or.inr ⟨hl, Or.inr ⟨hn, Or.inl (by rw [hx]; rfl)⟩⟩
 
 /-- The reason "insufficient funds" without a pair. For the empty list, the choice returns the
 reason "insufficient funds" with the sum 0 and the required amount `sc.noPairRequired? lists`. -/
@@ -158,8 +203,8 @@ theorem chooseReason_nil (sc : SearchContext) (lists : SearchLists) :
 `.insufficientFunds a r` exactly when `e.shortfall?` is not `none` for every entry `e` of the list,
 and the list is `pre ++ e :: post` with `e.shortfall? = some (a, r)`, the rank of `e` at most the
 rank of every entry of the list, and less than the rank of every entry of `pre`. Then no entry
-covers the payouts, and the result of no entry is an error `.closedPoolDeposit y r'`, so neither
-earlier reason applies. -/
+covers the payouts, and the result of no entry is an error `.closedPoolDeposit y r'`, so no earlier
+reason applies. -/
 theorem chooseReason_eq_insufficientFunds_iff (sc : SearchContext) (lists : SearchLists)
     {entries : List AllNotesEntry} (hne : entries ≠ []) (a : Zatoshis) (r : Option Zatoshis) :
     sc.chooseReason lists entries = some (.insufficientFunds a r) ↔
@@ -170,7 +215,9 @@ theorem chooseReason_eq_insufficientFunds_iff (sc : SearchContext) (lists : Sear
     fundsReason?_of_ne_nil sc lists hne]
   constructor
   · intro h
-    rcases h with h | ⟨_, h | ⟨_, h⟩⟩
+    rcases h with h | ⟨_, h | ⟨_, h | ⟨_, h⟩⟩⟩
+    · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
+      nomatch heq
     · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
       nomatch heq
     · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
@@ -186,7 +233,10 @@ theorem chooseReason_eq_insufficientFunds_iff (sc : SearchContext) (lists : Sear
     have hx : AllNotesEntry.closedValuePool? entries = none :=
       (AllNotesEntry.closedValuePool?_eq_none_iff entries).mpr
         fun e he => AllNotesEntry.result_ne_closedPoolDeposit_of_shortfall?_isSome (hall e he)
-    exact Or.inr ⟨hl, Or.inr ⟨hx, by rw [h]; rfl⟩⟩
+    have hn : AllNotesEntry.surplusHasNoDestination? entries = none :=
+      (AllNotesEntry.surplusHasNoDestination?_eq_none_iff entries).mpr fun e he s hs =>
+        AllNotesEntry.not_coversPayouts_of_shortfall?_isSome (hall e he) (Or.inr ⟨s, hs⟩)
+    exact Or.inr ⟨hl, Or.inr ⟨hn, Or.inr ⟨hx, by rw [h]; rfl⟩⟩⟩
 
 /-- The facts of the entry from which the wallet reads the values of the reason "insufficient
 funds". Let the list be non-empty, and let the choice return `.insufficientFunds a r`. Then the list
@@ -243,49 +293,43 @@ theorem chooseReason_insufficientFunds_facts {entries : List AllNotesEntry} (hne
 
 /-- No reason applies. The choice returns `none` exactly when the list is not empty, the layout of
 every entry that covers the payouts is within the limits, the result of no entry is an error
-`.closedPoolDeposit y r`, and `e.shortfall?` is `none` for some entry `e`. -/
+`.changeBelowThreshold s` or `.closedPoolDeposit y r`, and `e.shortfall?` is `none` for some entry
+`e`. -/
 theorem chooseReason_eq_none_iff (sc : SearchContext) (lists : SearchLists)
     (entries : List AllNotesEntry) :
     sc.chooseReason lists entries = none ↔
       entries ≠ [] ∧
         (∀ e ∈ entries, e.CoversPayouts → sc.limits.WithinLimits sc.layout (sc.entryLayout e)) ∧
+        (∀ e ∈ entries, ∀ s, e.result ≠ .error (.changeBelowThreshold s)) ∧
         (∀ e ∈ entries, ∀ y r, e.result ≠ .error (.closedPoolDeposit y r)) ∧
         ∃ e ∈ entries, e.shortfall? = none := by
-  rw [← sc.limitExceeded?_eq_none_iff, ← AllNotesEntry.closedValuePool?_eq_none_iff, chooseReason,
-    Option.or_eq_none_iff, Option.or_eq_none_iff, Option.map_eq_none_iff, Option.map_eq_none_iff]
+  rw [← sc.limitExceeded?_eq_none_iff, ← AllNotesEntry.surplusHasNoDestination?_eq_none_iff,
+    ← AllNotesEntry.closedValuePool?_eq_none_iff, chooseReason, Option.or_eq_none_iff,
+    Option.or_eq_none_iff, Option.or_eq_none_iff, Option.map_eq_none_iff, Option.map_eq_none_iff,
+    Option.map_eq_none_iff]
   cases entries with
   | nil =>
-    refine ⟨fun ⟨_, _, h⟩ => (nomatch h), fun ⟨h, _⟩ => absurd rfl h⟩
+    refine ⟨fun ⟨_, _, _, h⟩ => (nomatch h), fun ⟨h, _⟩ => absurd rfl h⟩
   | cons e rest =>
     rw [fundsReason?_of_ne_nil sc lists (List.cons_ne_nil e rest), Option.map_eq_none_iff,
       AllNotesEntry.insufficientFunds?_eq_none_iff]
     constructor
-    · intro ⟨hl, hx, h⟩
+    · intro ⟨hl, hn, hx, h⟩
       rcases h with h | h
       · nomatch h
-      · exact ⟨List.cons_ne_nil e rest, hl, hx, h⟩
-    · intro ⟨_, hl, hx, h⟩
-      exact ⟨hl, hx, Or.inr h⟩
+      · exact ⟨List.cons_ne_nil e rest, hl, hn, hx, h⟩
+    · intro ⟨_, hl, hn, hx, h⟩
+      exact ⟨hl, hn, hx, Or.inr h⟩
 
 /-- The choice never returns the reason "change would be dust". -/
 theorem chooseReason_ne_changeWouldBeDust (sc : SearchContext) (lists : SearchLists)
     (entries : List AllNotesEntry) (s : Zatoshis) (t : Option Zatoshis) :
     sc.chooseReason lists entries ≠ some (.changeWouldBeDust s t) := by
   intro h
-  rcases (chooseReason_eq_some_iff sc lists entries _).mp h with h | ⟨_, h | ⟨_, h⟩⟩
+  rcases (chooseReason_eq_some_iff sc lists entries _).mp h with
+    h | ⟨_, h | ⟨_, h | ⟨_, h⟩⟩⟩
   · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
     nomatch heq
-  · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
-    nomatch heq
-  · obtain ⟨_, _, heq⟩ := exists_of_fundsReason?_eq_some h
-    nomatch heq
-
-/-- The choice never returns the reason "the surplus has no destination". -/
-theorem chooseReason_ne_surplusHasNoDestination (sc : SearchContext) (lists : SearchLists)
-    (entries : List AllNotesEntry) (s : Zatoshis) :
-    sc.chooseReason lists entries ≠ some (.surplusHasNoDestination s) := by
-  intro h
-  rcases (chooseReason_eq_some_iff sc lists entries _).mp h with h | ⟨_, h | ⟨_, h⟩⟩
   · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
     nomatch heq
   · obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp h
@@ -293,26 +337,26 @@ theorem chooseReason_ne_surplusHasNoDestination (sc : SearchContext) (lists : Se
   · obtain ⟨_, _, heq⟩ := exists_of_fundsReason?_eq_some h
     nomatch heq
 
-/-- The cases of the choice. The choice returns the reason "limit exceeded", the reason "closed
-value pool", the reason "insufficient funds", or `none`. These four cases exclude one another, and
-the condition of each is in a theorem of this module. -/
+/-- The cases of the choice. The choice returns the reason "limit exceeded", the reason "the surplus
+has no destination", the reason "closed value pool", the reason "insufficient funds", or `none`.
+These five cases exclude one another, and the condition of each is in a theorem of this module. -/
 theorem chooseReason_cases (sc : SearchContext) (lists : SearchLists)
     (entries : List AllNotesEntry) :
     (∃ k, sc.chooseReason lists entries = some (.limitExceeded k)) ∨
+      (∃ s, sc.chooseReason lists entries = some (.surplusHasNoDestination s)) ∨
       (∃ x, sc.chooseReason lists entries = some (.closedValuePool x)) ∨
       (∃ a r, sc.chooseReason lists entries = some (.insufficientFunds a r)) ∨
       sc.chooseReason lists entries = none := by
   cases h : sc.chooseReason lists entries with
-  | none => exact Or.inr (Or.inr (Or.inr rfl))
+  | none => exact Or.inr (Or.inr (Or.inr (Or.inr rfl)))
   | some reason =>
     cases reason with
     | changeWouldBeDust s t =>
       exact absurd h (sc.chooseReason_ne_changeWouldBeDust lists entries s t)
-    | surplusHasNoDestination s =>
-      exact absurd h (sc.chooseReason_ne_surplusHasNoDestination lists entries s)
+    | surplusHasNoDestination s => exact Or.inr (Or.inl ⟨s, rfl⟩)
     | limitExceeded k => exact Or.inl ⟨k, rfl⟩
-    | closedValuePool x => exact Or.inr (Or.inl ⟨x, rfl⟩)
-    | insufficientFunds a r => exact Or.inr (Or.inr (Or.inl ⟨a, r, rfl⟩))
+    | closedValuePool x => exact Or.inr (Or.inr (Or.inl ⟨x, rfl⟩))
+    | insufficientFunds a r => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨a, r, rfl⟩)))
 
 end SearchContext
 
