@@ -8,16 +8,19 @@ the value pool from the first entry of the all-notes calls whose result is the e
 `ModeError.closedPoolDeposit`.
 
 * Rule V2 for a selection: let rule V2 fail at a value pool `x` in the first stage of closure for
-  the candidate of all eligible notes of an attempt. Let the change not go to `x`, or let the change
-  go to `x` and `x` be the only source value pool of the attempt. Then rule V2 fails at `x` for
-  every selection of the eligible notes with a note in each source value pool that passes rule V0
-  (`Selection.not_ruleV2At_of_allNotes`). When the change goes to `x` and the attempt has another
-  source value pool, a selection with fewer notes can pass rule V2.
+  the candidate of all eligible notes of an attempt. Let the change go to `x`, and let `x` be the
+  only source value pool of the attempt. Then rule V2 fails at `x` for every selection of the
+  eligible notes with a note in each source value pool that passes rule V0
+  (`Selection.not_ruleV2At_of_allNotes`). When the attempt has another source value pool, a
+  selection with fewer notes can pass rule V2.
 * An entry with the error `ModeError.closedPoolDeposit` at `x`: the candidate of all eligible notes
   of its attempt passes rule V0 in its change mode, and rule V2 fails at `x` and holds at every
   value pool before `x` (`SearchContext.ClosedEntryFacts`,
-  `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls`). Under the guarantees, `x` is in the
-  first stage of closure.
+  `SearchContext.closedPoolDeposit_facts_of_mem_allNotesCalls`). Every source value pool of that
+  candidate is usable, and its spend counts and input totals agree. So under the guarantees, `x` is
+  in the first stage of closure, the change of the entry goes to `x`, the attempt of the entry has
+  the kind `general`, and the payouts with the ZIP 233 amount, plus the mode fee, are at most the
+  sum of the input totals of the input classes other than the notes of `x`.
 * The report: when the function for a request with its report returns "closed value pool" with the
   value pool `x`, no entry covers the payouts, and the first entry with that error has these facts
   (`SearchContext.ClosedReportFacts`, `SearchContext.runRequestReport_closedValuePool_facts`).
@@ -34,9 +37,9 @@ namespace InputSelection
 Hypotheses: `ctx` has the mode fee under `rule`; `E` holds the eligible notes of an attempt over the
 floor `floor`; the selection `s` of `E` holds a note in each source value pool of the attempt; rule
 V0 holds in `m` for the candidate of `s` and for the candidate of all eligible notes; the value pool
-`x` is in the first stage of closure; and rule V2 at the surplus fails at `x` for the candidate of
-all eligible notes in `m`. Also one of two cases holds: the change of `m` does not go to `x`; or the
-change of `m` goes to `x`, and `x` is the only source value pool of the attempt.
+`x` is in the first stage of closure; the change of `m` goes to `x`, and `x` is the only source
+value pool of the attempt; and rule V2 at the surplus fails at `x` for the candidate of all eligible
+notes in `m`.
 
 Conclusion: rule V2 at the surplus fails at `x` for the candidate of `s` in `m`. -/
 theorem Selection.not_ruleV2At_of_allNotes {ctx : RuleContext} {lctx : LayoutContext}
@@ -45,46 +48,40 @@ theorem Selection.not_ruleV2At_of_allNotes {ctx : RuleContext} {lctx : LayoutCon
     (hsome : ∀ y, E.attemptSources y = true → s.notes y ≠ [])
     (hv0 : RuleV0 ctx s.candidate m) (hv0A : RuleV0 ctx E.allNotes.candidate m)
     (hx : ctx.closures x = .firstStage)
-    (hcases : changePool m.destination ≠ some x ∨
-      (changePool m.destination = some x ∧ E.attemptSources = PoolSet.single x))
+    (hdest : changePool m.destination = some x) (hsrc : E.attemptSources = PoolSet.single x)
     (hA : ¬ RuleV2At ctx.closures E.allNotes.candidate.counts E.allNotes.candidate.totals
       ctx.payouts m.destination (ctx.surplus E.allNotes.candidate m) x) :
     ¬ RuleV2At ctx.closures s.candidate.counts s.candidate.totals ctx.payouts m.destination
       (ctx.surplus s.candidate m) x := by
-  rcases hcases with hdest | ⟨hdest, hsrc⟩
-  · rw [ruleV2At_form1_iff hx hdest] at hA ⊢
-    have hle : s.candidate.totals (.notes x) ≤ E.allNotes.candidate.totals (.notes
-        x) := s.totals_le x
-    omega
-  · have hsx : E.attemptSources x = true := by
+  have hsx : E.attemptSources x = true := by
+    rw [hsrc]
+    exact PoolSet.single_self x
+  have hnotes : E.notes x ≠ [] := by
+    obtain ⟨n, hn⟩ := List.exists_mem_of_ne_nil (s.notes x) (hsome x hsx)
+    exact List.ne_nil_of_mem (s.mem_eligible x n hn)
+  have hshape : ∀ s' : Selection E, s'.notes x ≠ [] →
+      0 < s'.candidate.totals (.notes x) ∧
+        sumClassesExcept s'.candidate.totals (.notes x) = 0 := by
+    intro s' hs'
+    have hcount : 0 < s'.candidate.counts (.notes x) := List.length_pos_iff.mpr hs'
+    refine ⟨(s'.countsAgree_candidate.totals_pos_iff (.notes x)).mpr hcount, ?_⟩
+    rw [Selection.candidate, Candidate.ofNotes, sumClassesExcept_ofPools]
+    refine sumExcept_eq_zero ?_
+    intro y hy
+    have hys : E.attemptSources y = false := by
       rw [hsrc]
-      exact PoolSet.single_self x
-    have hnotes : E.notes x ≠ [] := by
-      obtain ⟨n, hn⟩ := List.exists_mem_of_ne_nil (s.notes x) (hsome x hsx)
-      exact List.ne_nil_of_mem (s.mem_eligible x n hn)
-    have hshape : ∀ s' : Selection E, s'.notes x ≠ [] →
-        0 < s'.candidate.totals (.notes x) ∧ sumClassesExcept s'.candidate.totals (.notes x) = 0 :=
-            by
-      intro s' hs'
-      have hcount : 0 < s'.candidate.counts (.notes x) := List.length_pos_iff.mpr hs'
-      refine ⟨(s'.countsAgree_candidate.totals_pos_iff (.notes x)).mpr hcount, ?_⟩
-      rw [Selection.candidate, Candidate.ofNotes, sumClassesExcept_ofPools]
-      refine sumExcept_eq_zero ?_
-      intro y hy
-      have hys : E.attemptSources y = false := by
-        rw [hsrc]
-        exact (PoolSet.single_eq_false_iff x y).mpr hy
-      exact (s'.countsAgree_candidate (.notes y)).mp (s'.counts_eq_zero_of_not_source hys)
-    obtain ⟨hpos, hzero⟩ := hshape s (hsome x hsx)
-    obtain ⟨hposA, hzeroA⟩ := hshape E.allNotes hnotes
-    rw [ruleV2At_form2_iff hx hdest hposA hzeroA (ruleV0_balance hv0A)] at hA
-    rw [ruleV2At_form2_iff hx hdest hpos hzero (ruleV0_balance hv0)]
-    have hfeeLe : ctx.modeFee m s.candidate.counts ≤ ctx.modeFee m E.allNotes.candidate.counts := by
-      rw [hfee.modeFee_eq, hfee.modeFee_eq]
-      exact LayoutContext.modeFeeUnder_le_of_counts_le (Candidate.ofNotes_counts_le s.counts_le)
-        lctx rule ctx m
-    unfold Payouts.outflowExcept at hA ⊢
-    omega
+      exact (PoolSet.single_eq_false_iff x y).mpr hy
+    exact (s'.countsAgree_candidate (.notes y)).mp (s'.counts_eq_zero_of_not_source hys)
+  obtain ⟨hpos, hzero⟩ := hshape s (hsome x hsx)
+  obtain ⟨hposA, hzeroA⟩ := hshape E.allNotes hnotes
+  rw [ruleV2At_form2_iff hx hdest hposA hzeroA (ruleV0_balance hv0A)] at hA
+  rw [ruleV2At_form2_iff hx hdest hpos hzero (ruleV0_balance hv0)]
+  have hfeeLe : ctx.modeFee m s.candidate.counts ≤ ctx.modeFee m E.allNotes.candidate.counts := by
+    rw [hfee.modeFee_eq, hfee.modeFee_eq]
+    exact LayoutContext.modeFeeUnder_le_of_counts_le (Candidate.ofNotes_counts_le s.counts_le)
+      lctx rule ctx m
+  unfold Payouts.outflowExcept at hA ⊢
+  omega
 
 namespace SearchContext
 
@@ -111,13 +108,20 @@ structure ClosedEntryFacts (sc : SearchContext) (v : WalletView) (e : AllNotesEn
       e.changeMode.destination ((sc.attemptContext e.attempt).surplus e.candidate e.changeMode) y
   /-- Under the guarantees, `x` is in the first stage of closure. -/
   firstStage : sc.Guarantees → sc.closures x = .firstStage
-  /-- When `x` is in the first stage of closure, and the change of `m` does not go to `x` or goes
-  to `x` as the only source value pool of `a`: for every selection `s` of the eligible notes of `a`
-  with a note in each source value pool of `a`, if rule V0 holds for the candidate of `s` in `m`,
-  then rule V2 at the surplus fails at `x` for it. -/
-  selections : sc.closures x = .firstStage →
-    (changePool e.changeMode.destination ≠ some x ∨
-      (changePool e.changeMode.destination = some x ∧ e.attempt.sources = PoolSet.single x)) →
+  /-- Under the guarantees, the change of `m` goes to `x`. -/
+  changePoolEq : sc.Guarantees → changePool e.changeMode.destination = some x
+  /-- Under the guarantees, `a` has the kind `general`. -/
+  kindEq : sc.Guarantees → e.attempt.kind = .general
+  /-- Under the guarantees, the payouts with the ZIP 233 amount plus the mode fee of `A` in `m` are
+  at most the sum of the input totals of `A` in the input classes other than the notes of `x`. When
+  `x` is the only source value pool of `a`, that sum is 0. -/
+  outflowLe : sc.Guarantees →
+    sc.payouts.total + (sc.attemptContext e.attempt).modeFee e.changeMode e.candidate.counts ≤
+      sumClassesExcept e.candidate.totals (.notes x)
+  /-- Under the guarantees, let `x` be the only source value pool of `a`. For every selection `s` of
+  the eligible notes of `a` with a note in each source value pool of `a`, if rule V0 holds for the
+  candidate of `s` in `m`, then rule V2 at the surplus fails at `x` for the candidate of `s`. -/
+  selections : sc.Guarantees → e.attempt.sources = PoolSet.single x →
     ∀ s : Selection (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks),
       (∀ y, e.attempt.sources y = true → s.notes y ≠ []) →
       RuleV0 (sc.attemptContext e.attempt) s.candidate e.changeMode →
@@ -141,15 +145,32 @@ theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith 
     rw [hcand]
     exact Selection.sources_candidate_eq_of_ne_nil
       fun y hy => sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hy
+  have husable := sourcesUsable_of_mem_attempts ha hsrc
+  have hfirst : sc.Guarantees → sc.closures x = .firstStage := fun hg =>
+    closures_eq_firstStage_of_not_ruleV2At (hg.rules e.attempt.kind) husable hv3 hfail
+  have hdest : sc.Guarantees → changePool e.changeMode.destination = some x := fun hg =>
+    Decidable.byContradiction fun hne =>
+      hfail (ruleV2At_of_changePool_ne (hg.rules e.attempt.kind) husable hv3 hne _)
+  have hagreeC : e.candidate.CountsAgree := by
+    rw [hcand]
+    exact Selection.countsAgree_candidate _
   refine
     { ruleV0 := hv0
       notRuleV2 := hfail
       ruleV2Before := hbefore
-      firstStage := fun hg => closures_eq_firstStage_of_not_ruleV2At (hg.rules e.attempt.kind)
-        (sourcesUsable_of_mem_attempts ha hsrc) hv3 hfail
-      selections := fun hx hcases s hsome hv0s => ?_ }
-  rw [hcand] at hv0 hfail
-  exact Selection.not_ruleV2At_of_allNotes hfee hsome hv0s hv0 hx hcases hfail
+      firstStage := hfirst
+      changePoolEq := hdest
+      kindEq := fun hg => ?_
+      outflowLe := fun hg => Nat.le_of_not_lt fun hlt =>
+        hfail ((ruleV2Holds_iff_of_changePool_firstStage (hg.rules e.attempt.kind) hagreeC husable
+          hv3 hv0 (hfirst hg) (hdest hg)).mpr hlt x)
+      selections := fun hg honly s hsome hv0s => ?_ }
+  · cases hk : e.attempt.kind with
+    | general => rfl
+    | paymentPool =>
+      exact absurd (ruleV2_of_mem_attempts_of_paymentPool hg ha hk hsrc hv3 _ x) hfail
+  · rw [hcand] at hv0 hfail
+    exact Selection.not_ruleV2At_of_allNotes hfee hsome hv0s hv0 (hfirst hg) (hdest hg) honly hfail
 
 /-! ## The report -/
 

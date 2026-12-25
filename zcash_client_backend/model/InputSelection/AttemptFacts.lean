@@ -40,6 +40,10 @@ This module defines the value pools of each group from the view of the wallet
   account cannot, the attempt has the change modes of the attempt of the kind `general` with the
   same source value pools, and its shielded change goes to another value pool
   (`SearchContext.changeModes_of_mem_attempts_of_paymentPool`).
+* Under the guarantees of the fixed context, the value pool of the payments is open for the attempt
+  of the kind `paymentPool` (`SearchContext.closures_eq_notClosed_of_mem_attempts_of_paymentPool`).
+  Rule V2 holds in that attempt for every candidate with its source value pools, in every change
+  mode for which rule V3 holds (`SearchContext.ruleV2_of_mem_attempts_of_paymentPool`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -387,6 +391,35 @@ theorem changeModes_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
     rw [hsrc, PoolSet.single_eq_true_iff] at hys
     rw [hys, hx] at hrecv
     nomatch hrecv
+
+/-- Under the guarantees of the fixed context, the source value pool of the attempt in the value
+pool of the payments is open. Let `a` be an attempt of the list with the kind `paymentPool`. If `x`
+is a source value pool of `a`, then `sc.closures x = .notClosed`. -/
+theorem closures_eq_notClosed_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
+    (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool) {x : Pool}
+    (hx : a.sources x = true) : sc.closures x = .notClosed := by
+  obtain ⟨y, hpay, _, hsrc⟩ := sources_eq_single_of_mem_attempts ha hk
+  rw [hsrc, PoolSet.single_eq_true_iff] at hx
+  rw [hx]
+  exact (hg.rules a.kind).closures_eq_notClosed hpay.paymentCount_pos
+
+/-- Under the guarantees of the fixed context, rule V2 holds in the attempt in the value pool of the
+payments. Let `a` be an attempt of the list with the kind `paymentPool`, let the candidate `c` have
+the source value pools of `a`, and let rule V3 hold for `c` in the change mode `m`, in the rule
+context of `a`. Then rule V2 holds, for every surplus `r`. The change mode `m` can have shielded
+change in one or more outputs, transparent change, or no change output. -/
+theorem ruleV2_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
+    (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool) {c : Candidate}
+    (hc : c.sources = a.sources) {m : ChangeMode} (hv3 : RuleV3 (sc.attemptContext a) c m)
+    (r : Nat) : RuleV2 sc.closures c.counts c.totals sc.payouts m.destination r := by
+  refine ruleV2_of_changePool_ne_firstStage (hg.rules a.kind) (sourcesUsable_of_mem_attempts ha hc)
+    hv3 (fun y hy hfirst => ?_) r
+  obtain ⟨m', hmem, hy'⟩ := ruleV3_listed hv3 hy
+  have hs := (hg.rules a.kind).listedFirstStageSource c.sources m' hmem y hy' hfirst
+  rw [hc] at hs
+  have hopen := closures_eq_notClosed_of_mem_attempts_of_paymentPool hg ha hk hs
+  rw [ruleContext_closures, hopen] at hfirst
+  nomatch hfirst
 
 end SearchContext
 

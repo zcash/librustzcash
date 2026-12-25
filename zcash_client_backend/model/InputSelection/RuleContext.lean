@@ -12,7 +12,8 @@ every source value pool of a candidate is usable (`RuleContext.SourcesUsable`).
 
 A closed value pool holds no payment under the guarantees. So the payments there are worth 0
 (`RuleContext.NoClosedPoolPayment.paymentValue_eq_zero`), and every output there is a change output
-(`RuleContext.NoClosedPoolPayment.outputCountIn_eq`).
+(`RuleContext.NoClosedPoolPayment.outputCountIn_eq`). A value pool that holds a payment is open
+(`RuleContext.Guarantees.closures_eq_notClosed`).
 -/
 
 namespace InputSelection
@@ -268,6 +269,17 @@ theorem NoClosedPoolPayment.outputCountIn_eq {ctx : RuleContext} (h : ctx.NoClos
     {x : Pool} (hx : ctx.closures x = .firstStage ∨ ctx.closures x = .secondStage)
     (dest : ChangeDestination) : ctx.payouts.outputCountIn dest x = changeCountIn dest x := by
   rw [Payouts.outputCountIn_eq_add_changeCountIn, h x hx, Nat.zero_add]
+
+/-- Under the guarantees of the context `ctx`, a value pool that holds a payment is open. If the
+value pool `x` has `0 < ctx.payouts.paymentCount x`, then `ctx.closures x = .notClosed`. A payment
+of the value zero counts as a payment. -/
+theorem Guarantees.closures_eq_notClosed {ctx : RuleContext} (h : ctx.Guarantees) {x : Pool}
+    (hpay : 0 < ctx.payouts.paymentCount x) : ctx.closures x = .notClosed := by
+  cases hx : ctx.closures x with
+  | notClosed => rfl
+  | firstStage => exact absurd (h.noClosedPoolPayment x (Or.inl hx)) (Nat.ne_of_gt hpay)
+  | secondStage => exact absurd (h.noClosedPoolPayment x (Or.inr hx)) (Nat.ne_of_gt hpay)
+  | notActive => exact absurd hx (h.usableActive x (h.paymentsUsable x hpay))
 
 /-- Every source value pool of the candidate `c` is usable in the context `ctx`: for
 every value pool `x`, if `0 < c.counts (.notes x)`, then `ctx.usable x = true`. -/

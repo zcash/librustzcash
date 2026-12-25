@@ -13,10 +13,11 @@ This module holds the theorems about a result of the function for a request
   result passes in the change mode of the result, with its balance
   (`SearchContext.runRequest_result_candidateOutcome`). Under the guarantees, for every value
   pool, the rule of its closure state holds for the spends of the candidate and the outputs of the
-  transaction; no value pool in the second stage of closure has an output; no value pool that is not
-  active has a spend or an output; and every value pool in the first stage of closure satisfies its
-  form of rule V2 (`SearchContext.runRequest_result_closureRules`), as for every call of the balance
-  function that returns a balance (`SearchContext.ClosureRuleFacts`,
+  transaction; no value pool in the first stage of closure holds a payment; no value pool in the
+  second stage of closure has an output; no value pool that is not active has a spend or an output;
+  and every value pool in the first stage of closure satisfies its form of rule V2
+  (`SearchContext.runRequest_result_closureRules`), as for every call of the balance function that
+  returns a balance (`SearchContext.ClosureRuleFacts`,
   `SearchContext.closureRuleFacts_of_balanceCall`) and every sound proposal
   (`SearchContext.ProposalSound.closureRules`). Under the guarantees, the layout of a result has no
   bundle in a value pool that is not usable
@@ -64,11 +65,12 @@ theorem runRequest_result_sound {r : SearchRun} {a : Attempt} {notes : Pool → 
 
 /-- The facts of the closure states for a transaction. The argument `sc` is the fixed context, `a`
 is the attempt, `c` is the candidate, `m` is the change mode, and `b` is the balance. The structure
-holds four facts, for the change destination of `m` and the change that `b` returns:
+holds five facts, for the change destination of `m` and the change that `b` returns:
 
 * for every value pool `x`, the rule of the closure state of `x` holds for the spends of `c` in `x`
   and the outputs of the transaction in `x`: the payments in `x`, and the change outputs, worth the
   change of `b`, when the change goes to `x`;
+* in every value pool in the first stage of closure, the request has no payment;
 * in every value pool in the second stage of closure, the request has no payment and the change
   does not go there;
 * in every value pool that is not active, `c` spends no note, the request has no payment, and the
@@ -83,6 +85,8 @@ structure ClosureRuleFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m
       outputCount := sc.payouts.outputCountIn m.destination x
       outputValue :=
         sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }
+  /-- No payment in a value pool in the first stage of closure. -/
+  firstStage : ∀ x, sc.closures x = .firstStage → sc.payouts.paymentCount x = 0
   /-- No payment and no change in a value pool in the second stage of closure. -/
   secondStage : ∀ x, sc.closures x = .secondStage →
     sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x
@@ -106,6 +110,7 @@ theorem closureRuleFacts_of_balanceCall {a : Attempt} {c : Candidate} {m : Chang
   have hadm := (Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee a.kind) c m).mp ⟨b, hb⟩
   exact
     { rules := ruleV2_of_balanceCall hb
+      firstStage := fun x hx => hrules.noClosedPoolPayment x (Or.inl hx)
       secondStage := ruleV3_secondStage hrules.noClosedPoolPayment hrules.receiveChangeUsable
         hrules.listedCanReceiveChange hadm.v3
       notActive := ruleV3_notActive hrules.usableActive hrules.paymentsUsable
@@ -184,6 +189,7 @@ change that the balance `b` returns:
 * for every value pool `x`, the rule of the closure state of `x` holds for the spends of the
   candidate in `x` and the outputs of the transaction in `x`: the payments in `x`, and the change
   outputs, worth the change of `b`, when the change goes to `x`;
+* in every value pool in the first stage of closure, the request has no payment;
 * in every value pool in the second stage of closure, the request has no payment and the change does
   not go there;
 * in every value pool that is not active, the candidate spends no note, the request has no payment,
@@ -199,6 +205,7 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
         outputCount := sc.payouts.outputCountIn m.destination x
         outputValue :=
           sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }) ∧
+    (∀ x, sc.closures x = .firstStage → sc.payouts.paymentCount x = 0) ∧
     (∀ x, sc.closures x = .secondStage →
       sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x) ∧
     (∀ x, sc.closures x = .notActive →
@@ -208,7 +215,7 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
       ((sc.attemptContext a).modeFee m (Candidate.ofNotes notes).counts) := by
   obtain ⟨_, _, ha, hsound, _⟩ := runRequest_result_sound hagree h hr
   have hf := ProposalSound.closureRules hg ha hsound
-  exact ⟨hf.rules, hf.secondStage, hf.notActive, hf.forms⟩
+  exact ⟨hf.rules, hf.firstStage, hf.secondStage, hf.notActive, hf.forms⟩
 
 /-- No bundle in a value pool that is not usable.
 
