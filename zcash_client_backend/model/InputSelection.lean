@@ -117,6 +117,7 @@ import InputSelection.EarlierChoices
 import InputSelection.AttemptSequence
 import InputSelection.AttemptSteps
 import InputSelection.FamilySearch
+import InputSelection.CoveringCount
 import InputSelection.SeveralSourceAttempt
 import InputSelection.SeveralSourceSound
 import InputSelection.SeveralSourceComplete

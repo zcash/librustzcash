@@ -7,8 +7,8 @@ The outcome of a request that spends one Ironwood note (`paid`), the fixed conte
 a fixed fee (`fixedFeePayment`), and the fixed context of two payments for which the mode fee is
 higher with a change output than without one (`twoPayments`), also with the change modes of a change
 strategy (`listedPayments`). No fixed context of this module has a change memo. The modules
-`ExactPaymentCases`, `PaymentReportCases`, `SearchStepCases` and `SweepChangeCases` use these
-values.
+`CoveringCountCases`, `ExactPaymentCases`, `PaymentReportCases`, `SearchStepCases` and
+`SweepChangeCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
