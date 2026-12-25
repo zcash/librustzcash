@@ -7,8 +7,8 @@ import InputSelection.Examples.TransparentFixtures
 
 A view with transparent outputs in both lock classes: the order of the outputs of a class for the
 lock classes of an attempt, the lists of a search with a cap, the total value of the eligible
-outputs, and lists that agree with the view. The module also has the theorems about the sort of a
-list of outputs, instantiated.
+outputs, and lists that agree with the view, also for given lock classes alone. The module also has
+the theorems about the sort of a list of outputs, instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -83,6 +83,21 @@ example :
   notes := (outputView.searchLists_agreesWith outputParams).notes
   outputs := fun _ _ _ ht => ite_eq_left (of_decide_eq_true ht)
   totals := (outputView.searchLists_agreesWith outputParams).totals
+
+/-- Agreement for both lock classes alone. These lists have no output in the list for the unlocked
+class alone, which is not the list of the view. They agree with the view for the lock classes
+`unlockedFirst`, and not for the lock classes of every attempt of the policy. No wallet has such
+lists after the call of a search: the example shows only the difference of the two propositions. -/
+example :
+    let lists := { outputView.searchLists outputParams with
+      outputs := fun L t =>
+        if L = unlockedFirst then (outputView.searchLists outputParams).outputs L t else [] }
+    lists.AgreesFor outputView outputParams [unlockedFirst] ∧
+      ¬ lists.AgreesWith outputView outputParams := by
+  have hview := outputView.searchLists_agreesFor outputParams [unlockedFirst]
+  refine ⟨{ hview with outputs := fun _ hL _ _ => ite_eq_left (List.mem_singleton.mp hL) },
+    fun h => ?_⟩
+  exact absurd (h.outputs unlockedAlone (by decide) p2pkh (by decide)) (by decide)
 
 /-! ## The sort -/
 

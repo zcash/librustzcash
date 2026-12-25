@@ -11,9 +11,11 @@ and its other entries can hold anything. This module restates the main theorems 
 a search for every value `lists` that agrees with `v.searchLists params` on the value pools of
 `params.queried` and the lock classes of `params.policy.attemptLocks` (`SearchLists.AgreesWith`,
 with an instance of `SearchLists.AgreeOn` for the note lists). The output lists of `lists` and the
-totals of its outputs are those of `v.searchLists params` for the source classes. The lists of the
-view agree with the view (`WalletView.searchLists_agreesWith`). Each theorem follows from the
-theorem for `v.searchLists params` and from the congruence theorems of the function that it covers.
+totals of its outputs are those of `v.searchLists params` for the source classes. The proposition
+`SearchLists.AgreesFor` is the same agreement for any list of sets of lock classes. The lists of the
+view agree with the view (`WalletView.searchLists_agreesFor`, `WalletView.searchLists_agreesWith`).
+Each theorem after them follows from the theorem for `v.searchLists params` and from the congruence
+theorems of the function that it covers.
 
 The common hypotheses of an attempt are that every source value pool in `U` has queries
 (`∀ y, U y = true → params.queried y = true`), and that `L` is the lock classes of an attempt of
@@ -28,30 +30,44 @@ No definition or theorem of this module names a particular value pool.
 
 namespace InputSelection
 
-/-- The lists `lists` agree with the lists of the view `v` for the parameters `params` where the
-wallet made queries. The argument `lists` is the note lists and the output lists, `v` is the view,
-and `params` is the parameters of the search. The structure holds the agreement of the note lists
-(`notes`), of the output lists (`outputs`), and of the total values of the eligible outputs
-(`totals`). -/
-structure SearchLists.AgreesWith (lists : SearchLists) (v : WalletView) (params : SearchParams) :
-    Prop where
-  /-- The note lists agree on the value pools with queries and the lock classes of the attempts of
-  the policy. -/
-  notes : lists.AgreeOn params.queried params.policy.attemptLocks (v.searchLists params)
-  /-- The output lists are equal for the source classes and the lock classes of the attempts of the
-  policy. -/
-  outputs : ∀ L ∈ params.policy.attemptLocks, ∀ t, params.sourceClasses t = true →
+/-- The lists `lists` agree with the lists of the view `v` for the parameters `params` and some sets
+of lock classes. The argument `lists` is the note lists and the output lists, `v` is the view,
+`params` is the parameters of the search, and `locks` is the list of the sets of lock classes. The
+structure holds the agreement of the note lists (`notes`), of the output lists (`outputs`), and of
+the total values of the eligible outputs (`totals`). The proposition says nothing of the entries of
+`lists` for other lock classes. The total values do not depend on `locks`: they cover all lock
+classes of the policy of `params`. -/
+structure SearchLists.AgreesFor (lists : SearchLists) (v : WalletView) (params : SearchParams)
+    (locks : List AttemptLocks) : Prop where
+  /-- The note lists agree on the value pools with queries and the lock classes of `locks`. -/
+  notes : lists.AgreeOn params.queried locks (v.searchLists params)
+  /-- The output lists are equal for the source classes and the lock classes of `locks`. -/
+  outputs : ∀ L ∈ locks, ∀ t, params.sourceClasses t = true →
     lists.outputs L t = (v.searchLists params).outputs L t
   /-- The total values of the eligible outputs are equal for the source classes. -/
   totals : ∀ t, params.sourceClasses t = true →
     lists.outputTotal? t = (v.searchLists params).outputTotal? t
 
-/-- The lists of a view agree with the view. -/
-theorem WalletView.searchLists_agreesWith (v : WalletView) (params : SearchParams) :
-    (v.searchLists params).AgreesWith v params where
+/-- The lists `lists` agree with the lists of the view `v` for the parameters `params` where the
+wallet made queries for a search. The argument `lists` is the note lists and the output lists, `v`
+is the view, and `params` is the parameters of the search. The proposition is
+`SearchLists.AgreesFor` for the lock classes of the attempts of the policy,
+`params.policy.attemptLocks`. -/
+abbrev SearchLists.AgreesWith (lists : SearchLists) (v : WalletView) (params : SearchParams) :
+    Prop :=
+  lists.AgreesFor v params params.policy.attemptLocks
+
+/-- The lists of a view agree with the view for every list of sets of lock classes. -/
+theorem WalletView.searchLists_agreesFor (v : WalletView) (params : SearchParams)
+    (locks : List AttemptLocks) : (v.searchLists params).AgreesFor v params locks where
   notes := fun _ _ _ _ => ⟨rfl, rfl⟩
   outputs := fun _ _ _ _ => rfl
   totals := fun _ _ => rfl
+
+/-- The lists of a view agree with the view for the lock classes of the attempts of the policy. -/
+theorem WalletView.searchLists_agreesWith (v : WalletView) (params : SearchParams) :
+    (v.searchLists params).AgreesWith v params :=
+  v.searchLists_agreesFor params _
 
 namespace WalletView
 
