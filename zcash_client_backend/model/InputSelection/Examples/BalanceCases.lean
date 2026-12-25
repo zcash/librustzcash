@@ -106,8 +106,10 @@ fails for every change mode. -/
 def noModesContext : RuleContext :=
   { nu8Context with changeModes := fun _ => [] }
 
-/-- The context `nu8Context` with a payment of 20 in Sapling and a payment of 60 in
-Ironwood. -/
+/-- The context `nu8Context` with a payment of 20 in Sapling and a payment of 60 in Ironwood. A
+request with these payouts does not pass the checks of a request, because Sapling is in the first
+stage of closure and holds a payment (`RuleContext.NoClosedPoolPayment`). The function
+`balanceInMode` is defined for every context. -/
 def saplingPaymentContext : RuleContext :=
   { nu8Context with payouts := payouts [20] [] [60] 0 }
 
@@ -335,8 +337,9 @@ example :
       .error (.closedPoolDeposit .orchard none) := by
   decide
 
-/-- The context `nu8Context` with one payment of `MAX_MONEY` in Sapling and the mode
-fee 0. -/
+/-- The context `nu8Context` with one payment of `MAX_MONEY` in Sapling and the mode fee 0. A
+request with these payouts does not pass the checks of a request, because Sapling is in the first
+stage of closure and holds a payment (`RuleContext.NoClosedPoolPayment`). -/
 def maxSaplingPaymentContext : RuleContext :=
   { nu8Context with payouts := payouts [MAX_MONEY] [] [] 0, modeFee := fun _ _ => 0 }
 
@@ -358,9 +361,9 @@ example :
   decide
 
 /-- Rule V2 fails in Sapling and in Orchard. The error holds Sapling, the first of the two
-in the pool order. This context is a constructed case for the order of rule V2. From
-NU6.3 the wallet routes a payment to an Orchard receiver to Ironwood, so a request that
-the wallet prepares has no payment in Orchard. -/
+in the pool order. This context is a constructed case for the order of rule V2. A request
+with these payouts does not pass the checks of a request, because Sapling and Orchard are
+in the first stage of closure and hold payments (`RuleContext.NoClosedPoolPayment`). -/
 example :
     let ctx := { nu8Context with payouts := payouts [20] [30] [] 0 }
     let inputs := oneNoteInputs .ironwood (zat 100)
@@ -379,7 +382,9 @@ The payment of 20 in Sapling and the fee 10 leave the transaction apart from the
 in Orchard. With notes of 10 in Sapling, 100 in Orchard and 9 in Ironwood, rule V2 fails
 first in Sapling, and the amount `required` is 21. With a note of 21 in Sapling instead,
 the rule of Sapling holds. The input totals 21 and 9 of the other value pools then sum to
-30, which is not less than 30, so rule V2 fails in Orchard. -/
+30, which is not less than 30, so rule V2 fails in Orchard. A request with these payouts
+does not pass the checks of a request, because Sapling is in the first stage of closure
+and holds a payment (`RuleContext.NoClosedPoolPayment`). -/
 example :
     let ctx := { nu8Context with
       payouts := payouts [20] [] [] 0, changeModes := fun _ => [orchardOne] }

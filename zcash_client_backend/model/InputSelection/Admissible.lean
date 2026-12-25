@@ -208,7 +208,7 @@ theorem ruleV3_secondStage {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     ∀ x, ctx.closures x = .secondStage →
       ctx.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x := by
   intro x hx
-  refine ⟨hnopay x hx, ?_⟩
+  refine ⟨hnopay x (Or.inr hx), ?_⟩
   intro hdest
   obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
   obtain ⟨_, hnotSecond⟩ := hrecv x (hlisted c.sources m' hmem x hdest')

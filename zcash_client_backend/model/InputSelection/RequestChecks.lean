@@ -10,12 +10,12 @@ This module defines the checks of a request that the wallet makes before the sea
 check that fails, in the order in which the wallet checks them (`SearchContext.checkError?`).
 
 The model has no ZIP 320 payment and no transaction version. So four of the checks of a request
-have a statement in the model. The wallet checks them in this order: no value pool in the second
-stage of closure holds a payment; every value pool that holds a payment is usable; every value pool
-whose bundle the padding of the caller requires is usable; and the change strategy lists a change
-mode for some potential attempt. The checks apply to the payouts after the wallet routes each
-payment to a value pool. The check of the required bundles depends on the padding of a value pool
-only when a builder takes a padding argument for the style of its bundle
+have a statement in the model. The wallet checks them in this order: no value pool in the first or
+the second stage of closure holds a payment; every value pool that holds a payment is usable; every
+value pool whose bundle the padding of the caller requires is usable; and the change strategy lists
+a change mode for some potential attempt. The checks apply to the payouts after the wallet routes
+each payment to a value pool. The check of the required bundles depends on the padding of a value
+pool only when a builder takes a padding argument for the style of its bundle
 (`BundleStyle.requiresBundle`). A value pool passes the check without a permission to spend, an
 eligible note or a cap. The checks that concern a ZIP 320 payment have no statement in the model.
 All transactions that the wallet creates have the same transaction version. The check that this
@@ -25,7 +25,7 @@ The module holds these theorems:
 
 * the change strategy lists a change mode for some potential attempt when the list of the
   attempts is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`);
-* the checks of the second stage of closure and of the usable value pools are facts of the
+* the checks of the closed value pools and of the usable value pools are facts of the
   guarantees of the rule context of each kind of attempt (`SearchContext.noClosedPoolPayment_iff`,
   `SearchContext.paymentPoolsUsable_iff`); under the guarantees of the fixed context the checks pass
   when the list of the attempts is not empty and the value pools of the required bundles are usable
@@ -51,12 +51,13 @@ variable {sc : SearchContext}
 
 /-! ## The checks of a request -/
 
-/-- The check that no value pool in the second stage of closure holds a payment, also none of the
-value zero. The argument `sc` is the fixed context. The proposition is the fact
+/-- The check that no value pool in the first or the second stage of closure holds a payment, also
+none of the value zero. The argument `sc` is the fixed context. The proposition is the fact
 `NoClosedPoolPayment` of the rule context of the kind `general`: for every value pool `x`, if
-`sc.closures x = .secondStage`, then `sc.payouts.paymentCount x = 0`. The fact depends only on the
-closure states and the payouts. The rule contexts of both kinds have the same closure states and
-payouts (`SearchContext.noClosedPoolPayment_iff`). -/
+`sc.closures x = .firstStage` or `sc.closures x = .secondStage`, then
+`sc.payouts.paymentCount x = 0`. The fact depends only on the closure states and the payouts. The
+rule contexts of both kinds have the same closure states and payouts
+(`SearchContext.noClosedPoolPayment_iff`). -/
 def NoClosedPoolPayment (sc : SearchContext) : Prop :=
   (sc.ruleContext .general).NoClosedPoolPayment
 
@@ -151,8 +152,8 @@ instance (sc : SearchContext) : Decidable sc.HasPotentialChangeMode :=
 
 /-- The fixed context `sc` passes the four checks of a request in this model. The structure holds
 the four facts: every value pool that holds a payment is usable; the change strategy lists a change
-mode for some potential attempt; no value pool in the second stage of closure holds a payment; and
-every value pool whose bundle the padding of the caller requires is usable.
+mode for some potential attempt; no value pool in the first or the second stage of closure holds a
+payment; and every value pool whose bundle the padding of the caller requires is usable.
 The model has no ZIP 320 payment and no transaction version, and no fact of the structure concerns
 them. -/
 structure PassesChecks (sc : SearchContext) : Prop where
@@ -160,7 +161,7 @@ structure PassesChecks (sc : SearchContext) : Prop where
   paymentPoolsUsable : sc.PaymentPoolsUsable
   /-- The change strategy lists a change mode for some potential attempt. -/
   hasPotentialChangeMode : sc.HasPotentialChangeMode
-  /-- No value pool in the second stage of closure holds a payment. -/
+  /-- No value pool in the first or the second stage of closure holds a payment. -/
   noClosedPoolPayment : sc.NoClosedPoolPayment
   /-- Every value pool whose bundle the padding of the caller requires is usable. -/
   requiredBundlesUsable : sc.RequiredBundlesUsable
@@ -186,9 +187,9 @@ theorem paymentPoolsUsable_iff (sc : SearchContext) (k : AttemptKind) :
     sc.PaymentPoolsUsable ↔ (sc.ruleContext k).PaymentsUsable :=
   Iff.rfl
 
-/-- The kind of the rule context does not matter for the check that no value pool in the second
-stage of closure holds a payment: it is the fact `NoClosedPoolPayment` of the rule context of each
-kind of attempt. -/
+/-- The kind of the rule context does not matter for the check that no value pool in the first or
+the second stage of closure holds a payment: it is the fact `NoClosedPoolPayment` of the rule
+context of each kind of attempt. -/
 theorem noClosedPoolPayment_iff (sc : SearchContext) (k : AttemptKind) :
     sc.NoClosedPoolPayment ↔ (sc.ruleContext k).NoClosedPoolPayment :=
   Iff.rfl
@@ -244,7 +245,7 @@ inductive RequestError where
   | requiredBundleNotUsable (pool : Pool)
   /-- The change strategy lists no change mode for any potential attempt. -/
   | noPotentialChangeMode
-  /-- A value pool in the second stage of closure holds a payment. -/
+  /-- A value pool in the first or the second stage of closure holds a payment. -/
   | closedPoolPayment
   /-- The note lists fail the test of the range (`SearchLists.passesRange`). -/
   | inputsOutOfRange
@@ -258,10 +259,10 @@ variable {sc : SearchContext}
 
 /-- The error of the first check of a request that fails, in the order in which the wallet checks
 them. The argument `sc` is the fixed context. The wallet checks first that no value pool in the
-second stage of closure holds a payment, then that every value pool that holds a payment is usable,
-then that every value pool whose bundle the padding of the caller requires is usable, and then that
-the change strategy lists a change mode for some potential attempt. The result is the error of the
-first check that fails: `some .closedPoolPayment`, `some .paymentPoolNotUsable`,
+first or the second stage of closure holds a payment, then that every value pool that holds a
+payment is usable, then that every value pool whose bundle the padding of the caller requires is
+usable, and then that the change strategy lists a change mode for some potential attempt. The result
+is the error of the first check that fails: `some .closedPoolPayment`, `some .paymentPoolNotUsable`,
 `some (.requiredBundleNotUsable x)` for the first value pool `x` that fails the third check, or
 `some .noPotentialChangeMode`; and `none` when every check passes. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
@@ -272,7 +273,7 @@ def checkError? (sc : SearchContext) : Option RequestError :=
     | some x => some (.requiredBundleNotUsable x)
     | none => if ¬ sc.HasPotentialChangeMode then some .noPotentialChangeMode else none
 
-/-- A value pool in the second stage of closure holds a payment: the result is
+/-- A value pool in the first or the second stage of closure holds a payment: the result is
 `some .closedPoolPayment`. -/
 theorem checkError?_of_not_noClosedPoolPayment (h : ¬ sc.NoClosedPoolPayment) :
     sc.checkError? = some .closedPoolPayment := by
@@ -357,8 +358,8 @@ theorem checkError?_eq_none_iff (sc : SearchContext) : sc.checkError? = none ↔
   · rw [checkError?_of_not_noClosedPoolPayment hN] at h
     nomatch h
 
-/-- The check that no value pool in the second stage of closure holds a payment comes first: its
-error is the result exactly when that check fails. -/
+/-- The check that no value pool in the first or the second stage of closure holds a payment comes
+first: its error is the result exactly when that check fails. -/
 theorem checkError?_eq_closedPoolPayment_iff (sc : SearchContext) :
     sc.checkError? = some .closedPoolPayment ↔ ¬ sc.NoClosedPoolPayment := by
   refine ⟨fun h hN => ?_, checkError?_of_not_noClosedPoolPayment⟩

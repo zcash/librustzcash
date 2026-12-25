@@ -32,7 +32,7 @@ open InputSelection.Examples.Fixtures
   (ironwoodOne saplingOne zat note unlockedLists notesOf rejectSettings requestSearch payIronwood
     stylesFromNU6_3 partialContext_validEstimate)
 open InputSelection.Examples.RequestFixtures
-  (generalSaplingIronwood)
+  (generalSaplingIronwood oneSaplingOneIronwood)
 
 /-! ## Change would be dust -/
 
@@ -99,9 +99,7 @@ theorem twoModeDustSearch_guarantees : twoModeDustSearch.Guarantees where
   paymentPoolFallback := by decide
 
 /-- One unlocked Sapling note of 30,000 and one unlocked Ironwood note of 22,000. -/
-def twoModeLists : SearchLists :=
-  unlockedLists (notesOf [note 30_000 0] [] [note 22_000 1])
-    (notesOf [note 30_000 0] [] [note 22_000 1])
+def twoModeLists : SearchLists := oneSaplingOneIronwood 30_000 22_000
 
 /-- The candidate of the Sapling note of 30,000 and the Ironwood note of 22,000. -/
 def twoModeCandidate : Candidate :=
@@ -173,7 +171,7 @@ example :
       (.paymentPool (by decide) (by decide) (by decide) (by decide)))
     (by decide) (by decide) (by decide) (by decide) (fun h => absurd h (by decide))).1
 
-/-- The fixed context `requestSearch` with one payment of 100 in Ironwood, the dust action `reject`
+/-- The fixed context `requestSearch` with one payment of 100 in Sapling, the dust action `reject`
 with the policy dust threshold 2, the account able to receive change in Ironwood alone, the policy
 `exclude`, the fixed fee 0, and a change strategy that lists one change output in Ironwood for every
 set of source value pools with Ironwood, and no change mode for any other set. -/
@@ -181,7 +179,7 @@ def tightSearch : SearchContext :=
   { requestSearch with
     payouts :=
       { payments := fun
-          | .ironwood => [100]
+          | .sapling => [100]
           | _ => []
         transparentPayments := []
         ephemeralOutput := none
@@ -218,24 +216,21 @@ theorem tightSearch_guarantees : tightSearch.Guarantees ∧ tightClosedSearch.Gu
      paymentPoolChange := by decide
      paymentPoolFallback := by decide }⟩
 
-/-- One unlocked Ironwood note of 101. -/
-def tightLists : SearchLists :=
-  unlockedLists (notesOf [] [] [note 101 0]) (notesOf [] [] [note 101 0])
-
-/-- Only the dust action may change. The note of 101 pays the payment of 100 with the surplus 1,
-below the change threshold 2, so the wallet sets the record, and the report is "change would be
-dust". With the dust action `allowDustChange` alone, the request has a result with one change output
-of 1. With Ironwood also in the first stage of closure, the outputs in Ironwood are worth 101, the
-value of the spend, so rule V2 fails and the request has no result: the report is "closed value
-pool" with Ironwood. -/
+/-- Only the dust action may change. With the notes of 100 and 1 and the payment of 100, the surplus
+is 1, below the change threshold 2, so the wallet sets the record, and the report is "change would
+be dust". With the dust action `allowDustChange` alone, the request has a result with one change
+output of 1. With Ironwood also in the first stage of closure, the change output in Ironwood is
+worth 1, the value of the spend there, so rule V2 fails and the request has no result: the report is
+"closed value pool" with Ironwood. -/
 example :
-    tightSearch.runRequestReport tightLists =
+    tightSearch.runRequestReport (oneSaplingOneIronwood 100 1) =
         .ok (.failure (some (.changeWouldBeDust (zat 1) (some (zat 2))))) ∧
-      tightAllowedSearch.runRequestReport tightLists =
+      tightAllowedSearch.runRequestReport (oneSaplingOneIronwood 100 1) =
         .ok (.result
-          { attempt := payIronwood, notes := notesOf [] [] [note 101 0], changeMode := ironwoodOne,
+          { attempt := generalSaplingIronwood, notes := notesOf [note 100 0] [] [note 1 1],
+            changeMode := ironwoodOne,
             balance := { changeValues := [zat 1], feePaid := zat 0 } }) ∧
-      tightClosedSearch.runRequestReport tightLists =
+      tightClosedSearch.runRequestReport (oneSaplingOneIronwood 100 1) =
         .ok (.failure (some (.closedValuePool .ironwood))) := by
   decide
 

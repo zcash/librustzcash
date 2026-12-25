@@ -1,15 +1,21 @@
 import InputSelection.FailureReport
 import InputSelection.Examples.Fixtures
 import InputSelection.Examples.BoundaryFixtures
+import InputSelection.Examples.RequestFixtures
 
 /-!
 # Examples for the reports of a search without a result
 
 The examples use the fixed context `requestSearch` and the attempts `payIronwood`, `generalSapling`
 and `ironwoodAttempt` of the module `Fixtures`, and the fixed context `stepSearch`, the attempt
-`generalSaplingBoth` and the note lists `boundarySaplingLists` of the module `BoundaryFixtures`.
-Each fixed context of the module that changes one of these has the guarantees, and the module
-proves them by `decide`.
+`generalSaplingBoth` and the note lists `boundarySaplingLists` of the module `BoundaryFixtures`. The
+example of "closed value pool" is about the fixed context `closedChangeSearch` of the module
+`RequestFixtures`. Each fixed context of the module that changes one of these has the guarantees,
+and the module proves them by `decide`.
+
+The closure states and the list of change modes of `closedChangeSearch` are for a test of the
+general functions under the guarantees. An open Sapling value pool beside an Ironwood value pool in
+the first stage of closure is no state of the consensus rules.
 
 An entry of the all-notes calls holds a candidate, which has no decidable equality. The examples
 compare the lengths, the pairs or the ranks of the entries, the reasons, and the outcomes of the
@@ -42,9 +48,11 @@ namespace InputSelection.Examples.ReportCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (ironwoodOne orchardOne saplingOne defaultLimits zat note unlockedLists notesOf oneNote
+  (ironwoodOne orchardOne defaultLimits zat note unlockedLists notesOf oneNote
     ironwoodCandidate ironwoodAttempt requestSearch payIronwood generalSapling)
 open InputSelection.Examples.BoundaryFixtures (generalSaplingBoth stepSearch boundarySaplingLists)
+open InputSelection.Examples.RequestFixtures
+  (generalSaplingIronwood oneSaplingOneIronwood closedChangeSearch)
 
 /-! ## The record before the all-notes calls -/
 
@@ -177,40 +185,21 @@ example :
         .ok (.failure (some (.limitExceeded (.bundle .orchard)))) := by
   decide
 
-/-- The fixed context `requestSearch` with Ironwood in the first stage of closure, the policy
-`exclude`, and a change strategy that lists one change output in Ironwood for every set of source
-value pools with Ironwood, and one change output in Sapling for every other set. -/
-def closedSearch : SearchContext :=
-  { requestSearch with
-    closures := fun
-      | .ironwood => .firstStage
-      | _ => .notClosed
-    policy := .exclude
-    changeModes := fun _ U => if U .ironwood then [ironwoodOne] else [saplingOne] }
-
-/-- The fixed context `closedSearch` has the guarantees, by `decide`. -/
-theorem closedSearch_guarantees : closedSearch.Guarantees where
-  rules := fun k => by cases k <;> decide
-  baseLists := fun k => by cases k <;> decide
-  paymentPoolChange := by decide
-  paymentPoolFallback := by decide
-
-/-- One unlocked Sapling note of 60,000. -/
-def saplingLists : SearchLists :=
-  unlockedLists (notesOf [note 60_000 0] [] []) (notesOf [note 60_000 0] [] [])
-
-/-- Closed value pool. The only attempt has the source value pool Sapling and change in Sapling. The
-payment of 40,000 in Ironwood, in the first stage of closure, needs an input total of Ironwood of
-more than 40,000, and the attempt has none: rule V2 fails at Ironwood in the form for a value pool
-that does not receive the change. The search has no result and no record, and the all-notes call
-fails with the error `closedPoolDeposit` for Ironwood. -/
+/-- Closed value pool, for the fixed context `closedChangeSearch`, a Sapling note of 60,000 and an
+Ironwood note of 20,000. The only attempt has the source value pools Sapling and Ironwood, and its
+change goes to Ironwood, in the first stage of closure. The Sapling input total 60,000 is not less
+than the payment of 40,000 plus the fee 10,000, so rule V2 fails at Ironwood: the change output is
+worth 30,000, and the note of Ironwood is worth 20,000. The search has no result and no record, and
+the all-notes call fails with the error `closedPoolDeposit` for Ironwood, without a required
+amount. -/
 example :
-    (closedSearch.runRequest saplingLists).map
+    (closedChangeSearch.runRequest (oneSaplingOneIronwood 60_000 20_000)).map
         (fun r : SearchRun => (r.outcome == .noResult, r.records.withChange.isSome)) =
         .ok (true, false) ∧
-      closedSearch.allNotesCall saplingLists generalSapling saplingOne =
-        .fails (.closedPoolDeposit .ironwood (some (zat 40_001))) ∧
-      closedSearch.runRequestReport saplingLists =
+      closedChangeSearch.allNotesCall (oneSaplingOneIronwood 60_000 20_000)
+          generalSaplingIronwood ironwoodOne =
+        .fails (.closedPoolDeposit .ironwood none) ∧
+      closedChangeSearch.runRequestReport (oneSaplingOneIronwood 60_000 20_000) =
         .ok (.failure (some (.closedValuePool .ironwood))) := by
   decide
 

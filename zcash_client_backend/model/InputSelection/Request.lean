@@ -8,7 +8,7 @@ This module defines the function that the wallet runs for a request (`SearchCont
 up to the end of the search over the attempts. The wallet checks the request in a fixed order
 (`SearchContext.checkError?`):
 
-1. no value pool in the second stage of closure holds a payment
+1. no value pool in the first or the second stage of closure holds a payment
    (`SearchContext.NoClosedPoolPayment`);
 2. every value pool that holds a payment is usable (`SearchContext.PaymentPoolsUsable`);
 3. every value pool whose bundle the padding of the caller requires is usable

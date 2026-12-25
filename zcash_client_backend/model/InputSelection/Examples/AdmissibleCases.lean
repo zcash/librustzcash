@@ -86,34 +86,18 @@ example :
 
 /-! ## Rule V2 alone fails -/
 
-/-- Payouts: one payment of 20,000 in Sapling and one payment of 40,000 in Ironwood. -/
-def saplingAndIronwoodPayments : Payouts :=
-  { payments := fun
-      | .sapling => [20_000]
-      | .ironwood => [40_000]
-      | _ => []
-    transparentPayments := []
-    ephemeralOutput := none
-    zip233Amount := 0 }
-
-/-- The context `nu8Context` with the payouts `saplingAndIronwoodPayments`. -/
-def nu8SaplingPaymentContext : RuleContext :=
-  { nu8Context with payouts := saplingAndIronwoodPayments }
-
-/-- `nu8SaplingPaymentContext.Guarantees` holds. -/
-example : nu8SaplingPaymentContext.Guarantees := by decide
-
-/-- Rule V2 alone fails. A note of 20,000 in Sapling and a note of 60,000 in Ironwood give
-the surplus 10,000. Sapling is in the first stage of closure, and the payment of 20,000
-in Sapling is not less than the input total 20,000 of Sapling. -/
+/-- Rule V2 alone fails. In `orchardChangeContext`, the change goes to Orchard, which is in the
+first stage of closure. With a note of 20,000 in Orchard and a note of 50,000 in Ironwood, the
+surplus is 20,000. The input total 50,000 of Ironwood is not less than the payment of 40,000 plus
+the mode fee 10,000. -/
 example :
-    let c := twoNotes .sapling 20_000 .ironwood 60_000
-    RuleV3 nu8SaplingPaymentContext c ironwoodOne ∧
-      RuleV0 nu8SaplingPaymentContext c ironwoodOne ∧
-      nu8SaplingPaymentContext.surplus c ironwoodOne = 10_000 ∧
-      ¬ nu8SaplingPaymentContext.RuleV2Holds c ironwoodOne ∧
-      nu8SaplingPaymentContext.RuleV1Holds c ironwoodOne ∧
-      ¬ Admissible nu8SaplingPaymentContext c ironwoodOne := by
+    let c := twoNotes .orchard 20_000 .ironwood 50_000
+    RuleV3 orchardChangeContext c orchardOne ∧
+      RuleV0 orchardChangeContext c orchardOne ∧
+      orchardChangeContext.surplus c orchardOne = 20_000 ∧
+      ¬ orchardChangeContext.RuleV2Holds c orchardOne ∧
+      orchardChangeContext.RuleV1Holds c orchardOne ∧
+      ¬ Admissible orchardChangeContext c orchardOne := by
   decide
 
 /-! ## The surplus 0 with one change output -/

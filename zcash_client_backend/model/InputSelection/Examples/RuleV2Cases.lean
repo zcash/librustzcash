@@ -7,9 +7,11 @@ import InputSelection.Examples.Fixtures
 Transactions for which rule V2 holds or does not hold, under the assignments of closure
 states of `InputSelection.Examples.Fixtures` and under one assignment with a value
 pool in the second stage of closure. In each example, the surplus `r` is the number for
-which the balance equation `sumClasses t = po.total + fee + r` holds. The root module
-`InputSelection` and the model modules import no example module. `lake build`
-checks every example module.
+which the balance equation `sumClasses t = po.total + fee + r` holds. Rule V2 is defined
+for all payouts. In some examples, a value pool in the first or the second stage of
+closure holds a payment. A request with such payouts does not pass the checks of a request
+(`RuleContext.NoClosedPoolPayment`). The root module `InputSelection` and the model
+modules import no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.RuleV2Cases

@@ -13,8 +13,11 @@ The conclusions of `admissible_outputCountIn_eq_zero` and
 of the six contexts, only the context without `ListedFirstStageSource` has an admissible
 candidate for which a conclusion of these three theorems fails. For each of the other
 five contexts, the examples show a candidate for which the equivalence of
-`ruleV2_iff_forms_of_ruleV3` fails. In every context, the mode fee is 10,000 for every change
-mode and all spend counts.
+`ruleV2_iff_forms_of_ruleV3` fails.
+
+Two more contexts break `NoClosedPoolPayment` with a payment in the first stage of closure, one with
+a payment of the value zero and one with a payment of a positive value. In every context, the mode
+fee is 10,000 for every change mode and all spend counts.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -24,8 +27,8 @@ namespace InputSelection.Examples.GuaranteeCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fromNU5UntilNU6_3 saplingSecondStage zeroPaymentInSapling ironwoodPayment rejectSettings allPools
-    onlyPool ironwoodOne orchardOne saplingOne oneNote nu8Context saplingPayment FormsHold)
+  (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling ironwoodPayment rejectSettings
+    allPools onlyPool ironwoodOne orchardOne saplingOne oneNote nu8Context saplingPayment FormsHold)
 
 /-- The six facts of `RuleContext.Guarantees` for the context `ctx`, in this order:
 `UsableActive`, `PaymentsUsable`, `NoClosedPoolPayment`, `ReceiveChangeUsable`,
@@ -111,6 +114,37 @@ example :
       RuleV0 brokenNoClosedPoolPayment c ironwoodOne ∧
       FormsHold brokenNoClosedPoolPayment c ironwoodOne ∧
       ¬ brokenNoClosedPoolPayment.RuleV2Holds c ironwoodOne := by
+  decide
+
+/-- The context `brokenNoClosedPoolPayment` with the closure states from NU8: Sapling and Orchard in
+the first stage of closure, and Ironwood open. The payment of the value zero is in Sapling. -/
+def brokenZeroFirstStagePayment : RuleContext :=
+  { brokenNoClosedPoolPayment with closures := fromNU8 }
+
+/-- `brokenZeroFirstStagePayment` breaks `NoClosedPoolPayment` alone. A note of 50,000 in Ironwood
+is admissible with one change output in Ironwood. The rule of the first stage of closure holds for
+Sapling, because the payment there is worth 0. `NoClosedPoolPayment` is stricter than that rule. -/
+example :
+    let c := oneNote .ironwood 50_000
+    guaranteeFacts brokenZeroFirstStagePayment = [true, true, false, true, true, true] ∧
+      Admissible brokenZeroFirstStagePayment c ironwoodOne := by
+  decide
+
+/-- The context `brokenZeroFirstStagePayment` with one payment of 40,000 in Sapling and no other
+payment. -/
+def brokenFirstStagePayment : RuleContext :=
+  { brokenZeroFirstStagePayment with payouts := saplingPayment }
+
+/-- `brokenFirstStagePayment` breaks `NoClosedPoolPayment` alone. With a note of 50,000 in Ironwood,
+the surplus is 0. Rules V3 and V0 hold, and the change goes to Ironwood, not to Sapling. Rule V2
+fails at Sapling: the payment of 40,000 there is worth more than the input total 0 of Sapling. -/
+example :
+    let c := oneNote .ironwood 50_000
+    guaranteeFacts brokenFirstStagePayment = [true, true, false, true, true, true] ∧
+      RuleV3 brokenFirstStagePayment c ironwoodOne ∧ RuleV0 brokenFirstStagePayment c ironwoodOne ∧
+      changePool ironwoodOne.destination ≠ some .sapling ∧
+      ¬ RuleV2At brokenFirstStagePayment.closures c.counts c.totals brokenFirstStagePayment.payouts
+        ironwoodOne.destination (brokenFirstStagePayment.surplus c ironwoodOne) .sapling := by
   decide
 
 /-- A context that breaks `ReceiveChangeUsable`: Sapling in the second stage of closure,

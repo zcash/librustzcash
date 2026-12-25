@@ -194,7 +194,10 @@ def orchardPayment : Payouts :=
     zip233Amount := 0 }
 
 /-- With the styles from NU6.3, a payment in Ironwood is in a bundle with shared actions,
-and a payment in Orchard is in a bundle with separate actions, which a builder refuses. -/
+and a payment in Orchard is in a bundle with separate actions, which a builder refuses. A
+request with the payment in Orchard does not pass the checks of a request, because Orchard
+is in the first stage of closure and holds a payment
+(`RuleContext.NoClosedPoolPayment`). -/
 example :
     nu6_3Layout.NoPaymentInSeparateActions (nu6_3Context ironwoodPayment) ∧
       ¬ nu6_3Layout.NoPaymentInSeparateActions (nu6_3Context orchardPayment) := by
