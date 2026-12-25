@@ -81,8 +81,7 @@ def ironwoodPayment : Payouts :=
     zip233Amount := 0 }
 
 /-- Payouts without a payment, and without a ZIP 233 amount. -/
-def noPayouts : Payouts :=
-  { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none, zip233Amount := 0 }
+def noPayouts : Payouts := .empty
 
 /-- The settings of rule V1 with the dust action `reject`, the policy dust threshold
 5,000, the cap `maxSurplusToFee` 100,000 and the division in equal parts, and without a change
