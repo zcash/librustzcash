@@ -84,10 +84,10 @@ value pool and the lock classes of each attempt, the structure holds the result 
 query of a search (`oldestFirst`) and the result of the most-valuable query of a search
 (`mostValuable`). For the lock classes of each attempt and each transparent input class, it holds
 the list of the most valuable outputs of the class (`outputs`). For each transparent input class, it
-holds the total value of the eligible outputs (`outputTotal?`). The wallet makes queries only for
-the value pools of `SearchParams.queried`, the transparent input classes of
-`SearchParams.sourceClasses`, and the lock classes of the attempts of its policy. The other entries
-of the structure are not results of queries, and the wallet reads none of them
+holds the total value and the number of the eligible outputs (`outputTotal?`, `outputCount`). The
+wallet makes queries only for the value pools of `SearchParams.queried`, the transparent input
+classes of `SearchParams.sourceClasses`, and the lock classes of the attempts of its policy. The
+other entries of the structure are not results of queries, and the wallet reads none of them
 (`SearchLists.AgreeOn` and the congruence theorems). -/
 structure SearchLists where
   /-- For each value pool and the lock classes of an attempt, the result of the oldest-first query
@@ -103,6 +103,10 @@ structure SearchLists where
   lock classes of the policy: those worth more than the floor of the class. The value is `none` when
   the total is more than `MAX_MONEY`. The default is the total 0 for every class. -/
   outputTotal? : TransparentClass → Option Nat := fun _ => some 0
+  /-- For each transparent input class, the number of the eligible outputs of the class in the lock
+  classes of the policy. The list of the class can hold fewer of them, because of its cap. The
+  default is 0 for every class. -/
+  outputCount : TransparentClass → Nat := fun _ => 0
 
 namespace SearchLists
 
@@ -169,6 +173,12 @@ total value of the outputs of `v.outputsFor L t` that are worth more than `floor
 def outputTotal (v : WalletView) (floor : Nat) (L : AttemptLocks) (t : TransparentClass) : Nat :=
   SpendableOutput.valueSum ((v.outputsFor L t).filter fun o => decide (floor < o.value))
 
+/-- The number of the eligible transparent outputs of a class. The argument `v` is the view, `floor`
+is the floor of the class, `L` is the lock classes, and `t` is the class. The result is the number
+of the outputs of `v.outputsFor L t` that are worth more than `floor`. -/
+def outputCount (v : WalletView) (floor : Nat) (L : AttemptLocks) (t : TransparentClass) : Nat :=
+  ((v.outputsFor L t).filter fun o => decide (floor < o.value)).length
+
 /-- The note lists and the output lists of a search, from the view. The argument `v` is the view,
 and `params` is the parameters of the search. For the value pool `x` and the lock classes `L`, the
 oldest-first list is the result of `oldestFirstQuery L params.floor (params.cap x)` for the
@@ -177,14 +187,17 @@ spendable notes `v x`, and the most-valuable list is the result of
 classes `L` and the transparent input class `t`, the list of outputs is the first
 `params.outputCap t` outputs of `v.outputsFor L t`. The total of `t` is `v.outputTotal` for the
 floor `params.outputFloor t` and the lock classes of the policy (`LockedInputPolicy.largestLocks`),
-when it is at most `MAX_MONEY`, and `none` otherwise. -/
+when it is at most `MAX_MONEY`, and `none` otherwise. The number of `t` is `v.outputCount` for the
+same floor and lock classes. -/
 def searchLists (v : WalletView) (params : SearchParams) : SearchLists :=
   { oldestFirst := fun x L => (v x).answer (oldestFirstQuery L params.floor (params.cap x))
     mostValuable := fun x L => (v x).answer (mostValuableQuery L (params.cap x))
     outputs := fun L t => (v.outputsFor L t).take (params.outputCap t)
     outputTotal? := fun t =>
       let total := v.outputTotal (params.outputFloor t) params.policy.largestLocks t
-      if total ≤ MAX_MONEY then some total else none }
+      if total ≤ MAX_MONEY then some total else none
+    outputCount := fun t =>
+      v.outputCount (params.outputFloor t) params.policy.largestLocks t }
 
 /-- The outputs of `v.outputsFor L t` are the spendable outputs of the class `t` in the lock classes
 `L`, each as often as in the view. -/

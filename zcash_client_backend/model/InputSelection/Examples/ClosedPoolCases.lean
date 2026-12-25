@@ -150,7 +150,7 @@ theorem saplingIronwoodView_agreesWith :
         closedChangeSearch.params := by
   intro s hs
   refine ⟨fun x _ L hL => ?_, fun _ _ _ ht => absurd ht Bool.false_ne_true,
-    fun _ ht => absurd ht Bool.false_ne_true⟩
+    fun _ ht => absurd ht Bool.false_ne_true, fun _ ht => absurd ht Bool.false_ne_true⟩
   rw [show L = { preferred := .unlocked, both := false } from List.mem_singleton.mp hL]
   have hs' : s = 50_000 ∨ s = 49_999 := by simpa using hs
   rcases hs' with rfl | rfl <;> cases x <;> constructor <;>

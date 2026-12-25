@@ -63,14 +63,14 @@ def outputParams : SearchParams :=
     outputFloor := fun _ => 5_000
     outputCap := fun _ => 2 }
 
-/-- The lists hold the two most valuable outputs. The total holds every eligible output of both lock
-classes, also those that are not in a list: 12,000 and three times 9,000, without the output of
-4,000. -/
+/-- The lists hold the two most valuable outputs. The total and the number are over every
+eligible output of both lock classes, also those that are not in a list: 12,000 and three times
+9,000, without the output of 4,000. -/
 example :
     let lists := outputView.searchLists outputParams
     (lists.outputs unlockedAlone p2pkh).map SpendableOutput.outpoint = [3, 4] ∧
       (lists.outputs unlockedFirst p2pkh).map SpendableOutput.outpoint = [6, 3] ∧
-      lists.outputTotal? p2pkh = some 39_000 := by
+      lists.outputTotal? p2pkh = some 39_000 ∧ lists.outputCount p2pkh = 4 := by
   decide
 
 /-- Lists with another entry for P2PKH coinbase outputs agree with the view too: that class is no
@@ -83,6 +83,7 @@ example :
   notes := (outputView.searchLists_agreesWith outputParams).notes
   outputs := fun _ _ _ ht => ite_eq_left (of_decide_eq_true ht)
   totals := (outputView.searchLists_agreesWith outputParams).totals
+  counts := (outputView.searchLists_agreesWith outputParams).counts
 
 /-- Agreement for both lock classes alone. These lists have no output in the list for the unlocked
 class alone, which is not the list of the view. They agree with the view for the lock classes

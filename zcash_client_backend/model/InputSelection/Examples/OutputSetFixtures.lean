@@ -45,12 +45,14 @@ def outputSearch (classes : List TransparentClass) (budget : Nat) : SearchContex
     limits := { defaultLimits with transparentInputBudget := budget } }
 
 /-- The lists of a search with no note that hold, for the lock classes of every attempt and each
-class, the outputs of `outputs` in that class. The total value of a class is that of its outputs. -/
+class, the outputs of `outputs` in that class. The total value and the number of a class are
+those of its outputs. -/
 def outputLists (outputs : List SpendableOutput) : SearchLists :=
   { oldestFirst := fun _ _ => listWith []
     mostValuable := fun _ _ => listWith []
     outputs := fun _ t => outputs.filter fun o => decide (o.cls = t)
-    outputTotal? := fun t => some (SpendableOutput.valueIn outputs t) }
+    outputTotal? := fun t => some (SpendableOutput.valueIn outputs t)
+    outputCount := SpendableOutput.countIn outputs }
 
 /-- The outpoints of the outputs of each set of a list. -/
 def outpointsOf (sets : List (List SpendableOutput)) : List (List Nat) :=
