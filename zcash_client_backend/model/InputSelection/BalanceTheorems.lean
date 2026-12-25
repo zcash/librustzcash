@@ -289,10 +289,10 @@ theorem balanceInMode_isOk_of_changeThreshold?_le {ctx : RuleContext} {m : Chang
     (haux : aux? = ctx.auxiliaryFee? m inputs.counts) (hv3 : RuleV3 ctx inputs.toCandidate m)
     (hsome : fee?.isSome) (hmax : sumClasses inputs.toCandidate.totals ≤ MAX_MONEY)
     (hv0 : RuleV0 ctx inputs.toCandidate m) (hv2 : ctx.RuleV2Holds inputs.toCandidate m)
-    (hz : m.changeThreshold? ctx.settings.dustPolicy = some z)
+    (hz : m.changeThreshold? ctx.settings = some z)
     (hle : z.val ≤ ctx.surplus inputs.toCandidate m) :
     ∃ b, balanceInMode ctx m inputs fee? aux? = .ok b := by
-  have hmeets : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus inputs.toCandidate m) :=
+  have hmeets : m.MeetsThreshold ctx.settings (ctx.surplus inputs.toCandidate m) :=
     (ChangeMode.meetsThreshold_iff ..).mpr
       ⟨z.val, ChangeMode.changeThreshold?_eq_some_iff.mp hz, hle⟩
   exact (balanceInMode_isOk_iff hfee haux).mpr

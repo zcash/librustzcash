@@ -28,14 +28,14 @@ namespace ChangeMode
 /-- Rule V1 for a change mode. The argument `settings` is the settings of rule V1, `m` is the change
 mode, `aux?` is the auxiliary fee (`RuleContext.auxiliaryFee?`), `fee` is the fee under the fee
 rule, and `surplus` is the surplus. For the change outputs `outputs` in a value pool, the
-proposition is `RuleV1Admits settings.dustPolicy outputs surplus`. For the transparent change output
+proposition is `RuleV1Admits settings outputs surplus`. For the transparent change output
 `o`, it is `transparentChangeThreshold settings.dustPolicy o ≤ surplus`. Neither depends on `aux?`
 or `fee`. For `noChangeOutput successor?`, the proposition is that the surplus is 0, or that the
 wallet adds it to the fee: `SurplusToFee settings successor? aux? fee surplus`. -/
 def RuleV1Admits (settings : ChangeSettings) (m : ChangeMode) (aux? : Option Zatoshis)
     (fee surplus : Nat) : Prop :=
   match m with
-  | shielded _ outputs => InputSelection.RuleV1Admits settings.dustPolicy outputs surplus
+  | shielded _ outputs => InputSelection.RuleV1Admits settings outputs surplus
   | transparent o => transparentChangeThreshold settings.dustPolicy o ≤ surplus
   | noChangeOutput successor? =>
     surplus = 0 ∨ SurplusToFee settings successor? aux? fee surplus
@@ -46,7 +46,7 @@ instance instDecidableRuleV1Admits :
     (settings : ChangeSettings) → (m : ChangeMode) → (aux? : Option Zatoshis) →
       (fee surplus : Nat) → Decidable (RuleV1Admits settings m aux? fee surplus)
   | settings, shielded _ outputs, _, _, surplus =>
-    InputSelection.instDecidableRuleV1Admits settings.dustPolicy outputs surplus
+    InputSelection.instDecidableRuleV1Admits settings outputs surplus
   | settings, transparent o, _, _, surplus =>
     inferInstanceAs (Decidable (transparentChangeThreshold settings.dustPolicy o ≤ surplus))
   | settings, noChangeOutput successor?, aux?, fee, surplus =>
@@ -218,29 +218,29 @@ theorem applyRuleV1_feePaid_sub_fee_le {settings : ChangeSettings} {m : ChangeMo
     · obtain ⟨_, _, _, _, _, hle, _⟩ := (surplusToFee_iff ..).mp hfee
       exact hle
 
-/-- The change threshold of a change mode. The argument `policy` is the dust output policy, and `m`
-is the change mode. For the change outputs `outputs` in a value pool, the result is
-`some (changeThreshold policy outputs)`. For the transparent change output `o`, it is
-`some (transparentChangeThreshold policy o)`. For a change mode without a change output, the result
-is `none`: such a change mode has no change threshold. A change threshold is a natural number, and
-can exceed `MAX_MONEY`. -/
-def changeThreshold (policy : DustOutputPolicy) (m : ChangeMode) : Option Nat :=
+/-- The change threshold of a change mode. The argument `settings` is the settings of rule V1, and
+`m` is the change mode. For the change outputs `outputs` in a value pool, the result is
+`some (changeThreshold settings outputs)`. For the transparent change output `o`, it is
+`some (transparentChangeThreshold settings.dustPolicy o)`. For a change mode without a change
+output, the result is `none`: such a change mode has no change threshold. A change threshold is a
+natural number, and can exceed `MAX_MONEY`. -/
+def changeThreshold (settings : ChangeSettings) (m : ChangeMode) : Option Nat :=
   match m with
-  | shielded _ outputs => some (InputSelection.changeThreshold policy outputs)
-  | transparent o => some (transparentChangeThreshold policy o)
+  | shielded _ outputs => some (InputSelection.changeThreshold settings outputs)
+  | transparent o => some (transparentChangeThreshold settings.dustPolicy o)
   | noChangeOutput _ => none
 
-/-- The change threshold of a change mode as an amount of type `Zatoshis`. The argument
-`policy` is the dust output policy, and `m` is the change mode. The value `none` means that `m` has
-no change threshold, or that its change threshold exceeds `MAX_MONEY`, so it has no value of type
+/-- The change threshold of a change mode as an amount of type `Zatoshis`. The argument `settings`
+is the settings of rule V1, and `m` is the change mode. The value `none` means that `m` has no
+change threshold, or that its change threshold exceeds `MAX_MONEY`, so it has no value of type
 `Zatoshis`. -/
-def changeThreshold? (policy : DustOutputPolicy) (m : ChangeMode) : Option Zatoshis :=
-  (m.changeThreshold policy).bind Zatoshis.ofNat?
+def changeThreshold? (settings : ChangeSettings) (m : ChangeMode) : Option Zatoshis :=
+  (m.changeThreshold settings).bind Zatoshis.ofNat?
 
-/-- `m.changeThreshold? policy` is `some z` exactly when the change threshold of `m` is the value of
-`z`. -/
-theorem changeThreshold?_eq_some_iff {policy : DustOutputPolicy} {m : ChangeMode} {z : Zatoshis} :
-    m.changeThreshold? policy = some z ↔ m.changeThreshold policy = some z.val := by
+/-- `m.changeThreshold? settings` is `some z` exactly when the change threshold of `m` is the value
+of `z`. -/
+theorem changeThreshold?_eq_some_iff {settings : ChangeSettings} {m : ChangeMode} {z : Zatoshis} :
+    m.changeThreshold? settings = some z ↔ m.changeThreshold settings = some z.val := by
   unfold changeThreshold?
   rw [Option.bind_eq_some_iff]
   constructor
@@ -249,41 +249,41 @@ theorem changeThreshold?_eq_some_iff {policy : DustOutputPolicy} {m : ChangeMode
   · intro h
     exact ⟨z.val, h, Zatoshis.ofNat?_eq_some_iff.mpr rfl⟩
 
-/-- A surplus is at least the change threshold of a change mode. The argument `policy` is the dust
-output policy, `m` is the change mode, and `surplus` is the surplus. The proposition is that `m` has
-a change threshold, and that this change threshold is at most `surplus`. The proposition is false
-for every surplus when `m` has no change threshold. -/
-def MeetsThreshold (policy : DustOutputPolicy) (m : ChangeMode) (surplus : Nat) : Prop :=
-  match m.changeThreshold policy with
+/-- A surplus is at least the change threshold of a change mode. The argument `settings` is the
+settings of rule V1, `m` is the change mode, and `surplus` is the surplus. The proposition is that
+`m` has a change threshold, and that this change threshold is at most `surplus`. The proposition is
+false for every surplus when `m` has no change threshold. -/
+def MeetsThreshold (settings : ChangeSettings) (m : ChangeMode) (surplus : Nat) : Prop :=
+  match m.changeThreshold settings with
   | some threshold => threshold ≤ surplus
   | none => False
 
 /-- `MeetsThreshold` is decidable. -/
-instance instDecidableMeetsThreshold (policy : DustOutputPolicy) (m : ChangeMode) (surplus : Nat) :
-    Decidable (m.MeetsThreshold policy surplus) := by
+instance instDecidableMeetsThreshold (settings : ChangeSettings) (m : ChangeMode) (surplus : Nat) :
+    Decidable (m.MeetsThreshold settings surplus) := by
   unfold MeetsThreshold
-  cases m.changeThreshold policy with
+  cases m.changeThreshold settings with
   | some threshold => exact inferInstanceAs (Decidable (threshold ≤ surplus))
   | none => exact instDecidableFalse
 
 /-- A surplus is at least the change threshold exactly when some change threshold of `m` is at most
 the surplus. -/
-theorem meetsThreshold_iff (policy : DustOutputPolicy) (m : ChangeMode) (surplus : Nat) :
-    m.MeetsThreshold policy surplus ↔
-      ∃ threshold, m.changeThreshold policy = some threshold ∧ threshold ≤ surplus := by
+theorem meetsThreshold_iff (settings : ChangeSettings) (m : ChangeMode) (surplus : Nat) :
+    m.MeetsThreshold settings surplus ↔
+      ∃ threshold, m.changeThreshold settings = some threshold ∧ threshold ≤ surplus := by
   unfold MeetsThreshold
-  cases m.changeThreshold policy with
+  cases m.changeThreshold settings with
   | some threshold =>
     exact ⟨fun h => ⟨threshold, rfl, h⟩, fun ⟨_, h, hle⟩ => by
       rw [Option.some.inj h]
       exact hle⟩
   | none => exact ⟨False.elim, fun ⟨_, h, _⟩ => nomatch h⟩
 
-/-- A greater surplus is also at least the change threshold: if `m.MeetsThreshold policy surplus`
-and `surplus ≤ surplus'`, then `m.MeetsThreshold policy surplus'`. -/
-theorem MeetsThreshold.mono {policy : DustOutputPolicy} {m : ChangeMode} {surplus surplus' : Nat}
-    (h : m.MeetsThreshold policy surplus) (hle : surplus ≤ surplus') :
-    m.MeetsThreshold policy surplus' := by
+/-- A greater surplus is also at least the change threshold: if `m.MeetsThreshold settings surplus`
+and `surplus ≤ surplus'`, then `m.MeetsThreshold settings surplus'`. -/
+theorem MeetsThreshold.mono {settings : ChangeSettings} {m : ChangeMode} {surplus surplus' : Nat}
+    (h : m.MeetsThreshold settings surplus) (hle : surplus ≤ surplus') :
+    m.MeetsThreshold settings surplus' := by
   obtain ⟨threshold, hthreshold, hs⟩ := (meetsThreshold_iff ..).mp h
   exact (meetsThreshold_iff ..).mpr ⟨threshold, hthreshold, Nat.le_trans hs hle⟩
 
@@ -292,15 +292,15 @@ change threshold, or the surplus is 0 and the change mode has one shielded chang
 theorem ruleV1Admits_iff_changeThreshold {m : ChangeMode} (hchange : m.HasChangeOutput)
     (settings : ChangeSettings) (aux? : Option Zatoshis) (fee surplus : Nat) :
     m.RuleV1Admits settings aux? fee surplus ↔
-      (m.MeetsThreshold settings.dustPolicy surplus ∨ (surplus = 0 ∧ m.IsOneShieldedOutput)) :=
+      (m.MeetsThreshold settings surplus ∨ (surplus = 0 ∧ m.IsOneShieldedOutput)) :=
   match m, hchange with
   | shielded _ outputs, _ =>
-    InputSelection.ruleV1Admits_iff_changeThreshold settings.dustPolicy outputs surplus
+    InputSelection.ruleV1Admits_iff_changeThreshold settings outputs surplus
   | transparent _, _ => ⟨Or.inl, fun h => h.elim id fun ⟨_, hone⟩ => hone.elim⟩
 
 /-- A change mode with a surplus that is at least its change threshold has a change output. -/
-theorem MeetsThreshold.hasChangeOutput {policy : DustOutputPolicy} {m : ChangeMode} {surplus : Nat}
-    (h : m.MeetsThreshold policy surplus) : m.HasChangeOutput :=
+theorem MeetsThreshold.hasChangeOutput {settings : ChangeSettings} {m : ChangeMode} {surplus : Nat}
+    (h : m.MeetsThreshold settings surplus) : m.HasChangeOutput :=
   match m, h with
   | shielded _ _, _ => trivial
   | transparent _, _ => trivial
@@ -308,16 +308,16 @@ theorem MeetsThreshold.hasChangeOutput {policy : DustOutputPolicy} {m : ChangeMo
 /-- Rule V1 holds for every surplus that is at least the change threshold, for every auxiliary fee
 and every fee. -/
 theorem MeetsThreshold.ruleV1Admits {settings : ChangeSettings} {m : ChangeMode} {surplus : Nat}
-    (h : m.MeetsThreshold settings.dustPolicy surplus) (aux? : Option Zatoshis) (fee : Nat) :
+    (h : m.MeetsThreshold settings surplus) (aux? : Option Zatoshis) (fee : Nat) :
     m.RuleV1Admits settings aux? fee surplus :=
   (ruleV1Admits_iff_changeThreshold h.hasChangeOutput settings aux? fee surplus).mpr (Or.inl h)
 
 /-- One shielded change output under a dust action other than `reject` has the change threshold
 0. -/
-theorem changeThreshold_one_of_ne_reject {policy : DustOutputPolicy}
-    (haction : policy.action ≠ .reject) (x : Pool) :
-    (shielded x .one).changeThreshold policy = some 0 := by
-  cases ha : policy.action with
+theorem changeThreshold_one_of_ne_reject {settings : ChangeSettings}
+    (haction : settings.dustPolicy.action ≠ .reject) (x : Pool) :
+    (shielded x .one).changeThreshold settings = some 0 := by
+  cases ha : settings.dustPolicy.action with
   | reject => exact absurd ha haction
   | allowDustChange =>
     simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, ha]
@@ -326,9 +326,9 @@ theorem changeThreshold_one_of_ne_reject {policy : DustOutputPolicy}
 
 /-- One shielded change output under `reject` has the policy dust threshold as its change threshold.
 -/
-theorem changeThreshold_one_of_reject {policy : DustOutputPolicy}
-    (haction : policy.action = .reject) (x : Pool) :
-    (shielded x .one).changeThreshold policy = some policy.dustThreshold := by
+theorem changeThreshold_one_of_reject {settings : ChangeSettings}
+    (haction : settings.dustPolicy.action = .reject) (x : Pool) :
+    (shielded x .one).changeThreshold settings = some settings.dustPolicy.dustThreshold := by
   simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, haction]
 
 /-- Rule V1 of transparent change admits no surplus below the relay dust threshold of the change
@@ -365,7 +365,7 @@ theorem Successor.ruleV1Admits_of_dustCutoff_le {settings : ChangeSettings} {s :
     (fee : Nat) : s.toMode.RuleV1Admits settings aux? fee surplus := by
   cases s with
   | shielded x =>
-    refine (InputSelection.ruleV1Admits_iff_changeThreshold settings.dustPolicy .one surplus).mpr
+    refine (InputSelection.ruleV1Admits_iff_changeThreshold settings .one surplus).mpr
       (Or.inl (Nat.le_trans ?_ h))
     unfold InputSelection.changeThreshold
     cases settings.dustPolicy.action with

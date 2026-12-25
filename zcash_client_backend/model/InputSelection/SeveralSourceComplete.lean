@@ -204,7 +204,7 @@ theorem severalSourceSearch_witness_of_sufficient
     valueLeastCountErr_cap_of_mem_attempts hagree hpass ha hvalid hcounts hb hlbC hsuff hwithin
   obtain ⟨hc1, _, _⟩ := LeastCount.leastErr_sound hcErr
   have hsrcc := valueMember_sources_of_mem_attempts hagree ha hx hearlier hc1
-  have hthreshold : (m.changeThreshold? sc.settings.dustPolicy).isSome :=
+  have hthreshold : (m.changeThreshold? sc.settings).isSome :=
     changeThreshold?_isSome_of_sufficient hsuff
   refine ⟨_, c, hchoice, hkept, (mem_lowerBoundModes_iff ..).mpr ⟨hm, hlb, hthreshold⟩, hcErr,
     fun hnc => ?_⟩

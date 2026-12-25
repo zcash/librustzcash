@@ -148,7 +148,7 @@ theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : Chan
     (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hle : c.TotalsLe c')
     (hagree' : c'.CountsAgree) (hfixed : ∀ k, k.pool? = none → c'.totals k = c.totals k)
     (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
-    (hthreshold : m.changeThreshold ctx.settings.dustPolicy = some 0 ∨
+    (hthreshold : m.changeThreshold ctx.settings = some 0 ∨
       ¬ m.IsOneShieldedOutput)
     (h : Admissible ctx c m) : Admissible ctx c' m := by
   have hs : Sufficient ctx c m := by

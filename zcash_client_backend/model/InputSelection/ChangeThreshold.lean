@@ -24,27 +24,26 @@ namespace InputSelection
 change threshold. Below the change threshold, the wallet admits only the surplus 0, and only for one
 change output.
 
-The argument `policy` is the dust output policy, and `outputs` is the change outputs of
-the change mode. The result is:
+The argument `settings` is the settings of rule V1, and `outputs` is the change outputs of the
+change mode. The result is:
 
-* one change output: `policy.dustThreshold` under `reject`, and 0 under
+* one change output: `settings.dustPolicy.dustThreshold` under `reject`, and 0 under
   `allowDustChange` and under `addDustToFee`;
 * a split `s`: `s.leastValues.sum`. -/
-def changeThreshold (policy : DustOutputPolicy) (outputs : ChangeOutputs) : Nat :=
+def changeThreshold (settings : ChangeSettings) (outputs : ChangeOutputs) : Nat :=
   match outputs with
   | .one =>
-    match policy.action with
-    | .reject => policy.dustThreshold
+    match settings.dustPolicy.action with
+    | .reject => settings.dustPolicy.dustThreshold
     | .allowDustChange => 0
     | .addDustToFee => 0
   | .split s => s.leastValues.sum
 
 /-- The wallet admits every surplus of at least the change threshold: if
-`changeThreshold settings.dustPolicy outputs ≤ surplus`, then rule V1 returns a
-result. -/
+`changeThreshold settings outputs ≤ surplus`, then rule V1 returns a result. -/
 theorem ruleV1_isSome_of_changeThreshold_le {settings : ChangeSettings}
     {outputs : ChangeOutputs} {surplus : Nat} (fee : Nat)
-    (hle : changeThreshold settings.dustPolicy outputs ≤ surplus) :
+    (hle : changeThreshold settings outputs ≤ surplus) :
     (ruleV1 settings outputs fee surplus).isSome := by
   rw [ruleV1_isSome_iff]
   cases outputs with
@@ -58,12 +57,12 @@ theorem ruleV1_isSome_of_changeThreshold_le {settings : ChangeSettings}
     | addDustToFee => simp only [RuleV1Admits, haction]
   | split s => exact hle
 
-/-- Below the change threshold, the wallet admits only the surplus 0, and only for one
-change output. If `surplus < changeThreshold settings.dustPolicy outputs`, then rule V1
-returns a result exactly when `surplus = 0` and `outputs = .one`. -/
+/-- Below the change threshold, the wallet admits only the surplus 0, and only for one change
+output. If `surplus < changeThreshold settings outputs`, then rule V1 returns a result exactly when
+`surplus = 0` and `outputs = .one`. -/
 theorem ruleV1_isSome_iff_of_lt_changeThreshold {settings : ChangeSettings}
     {outputs : ChangeOutputs} {surplus : Nat} (fee : Nat)
-    (hlt : surplus < changeThreshold settings.dustPolicy outputs) :
+    (hlt : surplus < changeThreshold settings outputs) :
     (ruleV1 settings outputs fee surplus).isSome ↔ (surplus = 0 ∧ outputs = .one) := by
   rw [ruleV1_isSome_iff]
   cases outputs with
@@ -92,11 +91,11 @@ or the surplus is 0 and the change mode has one change output. -/
 theorem ruleV1_isSome_iff_changeThreshold (settings : ChangeSettings)
     (outputs : ChangeOutputs) (fee surplus : Nat) :
     (ruleV1 settings outputs fee surplus).isSome ↔
-      (changeThreshold settings.dustPolicy outputs ≤ surplus ∨
+      (changeThreshold settings outputs ≤ surplus ∨
         (surplus = 0 ∧ outputs = .one)) := by
-  by_cases hle : changeThreshold settings.dustPolicy outputs ≤ surplus
+  by_cases hle : changeThreshold settings outputs ≤ surplus
   · exact ⟨fun _ => Or.inl hle, fun _ => ruleV1_isSome_of_changeThreshold_le fee hle⟩
-  · have hlt : surplus < changeThreshold settings.dustPolicy outputs := by omega
+  · have hlt : surplus < changeThreshold settings outputs := by omega
     rw [ruleV1_isSome_iff_of_lt_changeThreshold fee hlt]
     constructor
     · exact Or.inr
@@ -107,13 +106,13 @@ theorem ruleV1_isSome_iff_changeThreshold (settings : ChangeSettings)
 
 /-- The condition of rule V1 holds exactly when the surplus is at least the change
 threshold, or the surplus is 0 and the change mode has one change output. -/
-theorem ruleV1Admits_iff_changeThreshold (policy : DustOutputPolicy)
+theorem ruleV1Admits_iff_changeThreshold (settings : ChangeSettings)
     (outputs : ChangeOutputs) (surplus : Nat) :
-    RuleV1Admits policy outputs surplus ↔
-      (changeThreshold policy outputs ≤ surplus ∨ (surplus = 0 ∧ outputs = .one)) := by
+    RuleV1Admits settings outputs surplus ↔
+      (changeThreshold settings outputs ≤ surplus ∨ (surplus = 0 ∧ outputs = .one)) := by
   cases outputs with
   | one =>
-    cases haction : policy.action with
+    cases haction : settings.dustPolicy.action with
     | reject =>
       simp only [RuleV1Admits, changeThreshold, haction, and_true]
       omega
@@ -127,34 +126,35 @@ theorem ruleV1Admits_iff_changeThreshold (policy : DustOutputPolicy)
     have hne : ¬ (ChangeOutputs.split s = .one) := fun h => ChangeOutputs.noConfusion h
     simp only [RuleV1Admits, changeThreshold, hne, and_false, or_false]
 
-/-- The change threshold as an amount of type `Zatoshis`. The argument `policy` is the
-dust output policy, and `outputs` is the change outputs of the change mode. The result is
-`Zatoshis.ofNat? (changeThreshold policy outputs)`. The value `none` means that the
+/-- The change threshold as an amount of type `Zatoshis`. The argument `settings` is the
+settings of rule V1, and `outputs` is the change outputs of the change mode. The result is
+`Zatoshis.ofNat? (changeThreshold settings outputs)`. The value `none` means that the
 change threshold exceeds `MAX_MONEY`, so the change threshold has no value of type
 `Zatoshis`. -/
-def changeThreshold? (policy : DustOutputPolicy) (outputs : ChangeOutputs) :
+def changeThreshold? (settings : ChangeSettings) (outputs : ChangeOutputs) :
     Option Zatoshis :=
-  Zatoshis.ofNat? (changeThreshold policy outputs)
+  Zatoshis.ofNat? (changeThreshold settings outputs)
 
-/-- `changeThreshold? policy outputs` returns the amount `z` exactly when the value of
-`z` is `changeThreshold policy outputs`. -/
-theorem changeThreshold?_eq_some_iff {policy : DustOutputPolicy} {outputs : ChangeOutputs}
+/-- `changeThreshold? settings outputs` returns the amount `z` exactly when the value of
+`z` is `changeThreshold settings outputs`. -/
+theorem changeThreshold?_eq_some_iff {settings : ChangeSettings} {outputs : ChangeOutputs}
     {z : Zatoshis} :
-    changeThreshold? policy outputs = some z ↔ z.val = changeThreshold policy outputs :=
+    changeThreshold? settings outputs = some z ↔ z.val = changeThreshold settings outputs :=
   Zatoshis.ofNat?_eq_some_iff
 
-/-- `changeThreshold? policy outputs` returns `none` exactly when
-`MAX_MONEY < changeThreshold policy outputs`. -/
-theorem changeThreshold?_eq_none_iff (policy : DustOutputPolicy) (outputs : ChangeOutputs) :
-    changeThreshold? policy outputs = none ↔ MAX_MONEY < changeThreshold policy outputs :=
+/-- `changeThreshold? settings outputs` returns `none` exactly when
+`MAX_MONEY < changeThreshold settings outputs`. -/
+theorem changeThreshold?_eq_none_iff (settings : ChangeSettings) (outputs : ChangeOutputs) :
+    changeThreshold? settings outputs = none ↔ MAX_MONEY < changeThreshold settings outputs :=
   Zatoshis.ofNat?_eq_none_iff _
 
-/-- If `policy.dustThreshold ≤ MAX_MONEY`, then the change threshold of one change output
-has a value of type `Zatoshis`. -/
-theorem changeThreshold?_one_isSome {policy : DustOutputPolicy}
-    (hT : policy.dustThreshold ≤ MAX_MONEY) : (changeThreshold? policy .one).isSome := by
+/-- If `settings.dustPolicy.dustThreshold ≤ MAX_MONEY`, then the change threshold of one change
+output has a value of type `Zatoshis`. -/
+theorem changeThreshold?_one_isSome {settings : ChangeSettings}
+    (hT : settings.dustPolicy.dustThreshold ≤ MAX_MONEY) :
+    (changeThreshold? settings .one).isSome := by
   rw [changeThreshold?, Zatoshis.ofNat?_isSome_iff]
-  cases haction : policy.action with
+  cases haction : settings.dustPolicy.action with
   | reject =>
     simp only [changeThreshold, haction]
     exact hT
@@ -167,22 +167,22 @@ theorem changeThreshold?_one_isSome {policy : DustOutputPolicy}
 
 /-- If the change threshold has no value of type `Zatoshis`, then every surplus of at
 most `MAX_MONEY` is less than the change threshold. -/
-theorem lt_changeThreshold_of_changeThreshold?_eq_none {policy : DustOutputPolicy}
+theorem lt_changeThreshold_of_changeThreshold?_eq_none {settings : ChangeSettings}
     {outputs : ChangeOutputs} {surplus : Nat}
-    (hnone : changeThreshold? policy outputs = none) (hmax : surplus ≤ MAX_MONEY) :
-    surplus < changeThreshold policy outputs := by
-  have h := (changeThreshold?_eq_none_iff policy outputs).mp hnone
+    (hnone : changeThreshold? settings outputs = none) (hmax : surplus ≤ MAX_MONEY) :
+    surplus < changeThreshold settings outputs := by
+  have h := (changeThreshold?_eq_none_iff settings outputs).mp hnone
   omega
 
 /-- Let the sum of the input totals `sumClasses t` be at most `MAX_MONEY`, and let the
 balance equation `sumClasses t = po.total + fee + surplus` hold. If the change threshold
-has no value of type `Zatoshis`, then `surplus < changeThreshold policy outputs`. -/
+has no value of type `Zatoshis`, then `surplus < changeThreshold settings outputs`. -/
 theorem lt_changeThreshold_of_changeThreshold?_eq_none_of_balance
-    {policy : DustOutputPolicy} {outputs : ChangeOutputs} {po : Payouts} {t : InputTotals}
+    {settings : ChangeSettings} {outputs : ChangeOutputs} {po : Payouts} {t : InputTotals}
     {fee surplus : Nat}
-    (hnone : changeThreshold? policy outputs = none) (hmax : sumClasses t ≤ MAX_MONEY)
+    (hnone : changeThreshold? settings outputs = none) (hmax : sumClasses t ≤ MAX_MONEY)
     (hbalance : sumClasses t = po.total + fee + surplus) :
-    surplus < changeThreshold policy outputs :=
+    surplus < changeThreshold settings outputs :=
   lt_changeThreshold_of_changeThreshold?_eq_none hnone
     (Payouts.surplus_le_maxMoney hmax hbalance)
 
@@ -190,7 +190,7 @@ theorem lt_changeThreshold_of_changeThreshold?_eq_none_of_balance
 threshold and the surplus are at most `MAX_MONEY`, then rule V1 returns `none`. -/
 theorem ruleV1_eq_none_of_changeThreshold?_eq_none {settings : ChangeSettings}
     {outputs : ChangeOutputs} {surplus : Nat} (fee : Nat)
-    (hnone : changeThreshold? settings.dustPolicy outputs = none)
+    (hnone : changeThreshold? settings outputs = none)
     (hT : settings.dustPolicy.dustThreshold ≤ MAX_MONEY) (hmax : surplus ≤ MAX_MONEY) :
     ruleV1 settings outputs fee surplus = none := by
   have hlt := lt_changeThreshold_of_changeThreshold?_eq_none hnone hmax

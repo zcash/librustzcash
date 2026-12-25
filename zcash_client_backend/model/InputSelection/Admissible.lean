@@ -187,13 +187,13 @@ structure Sufficient (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop
   /-- The candidate is admissible in the change mode. -/
   admissible : Admissible ctx c m
   /-- The surplus is at least the change threshold. -/
-  meetsThreshold : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)
+  meetsThreshold : m.MeetsThreshold ctx.settings (ctx.surplus c m)
 
 /-- A candidate is sufficient exactly when the candidate is admissible and the surplus is
 at least the change threshold. -/
 theorem sufficient_iff (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
     Sufficient ctx c m ↔
-      (Admissible ctx c m ∧ m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)) := by
+      (Admissible ctx c m ∧ m.MeetsThreshold ctx.settings (ctx.surplus c m)) := by
   constructor
   · intro h
     exact ⟨h.admissible, h.meetsThreshold⟩

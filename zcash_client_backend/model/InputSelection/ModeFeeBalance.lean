@@ -174,7 +174,7 @@ theorem evaluate_eq_some_iff (c : Candidate) (lctx : LayoutContext) (rule : FeeR
 `rule` is at least the change threshold of `m`. -/
 def meetsThreshold (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) : Bool :=
-  decide (m.MeetsThreshold ctx.settings.dustPolicy
+  decide (m.MeetsThreshold ctx.settings
     (ctx.surplusWith c (lctx.modeFeeUnder rule ctx m c.counts)))
 
 /-- The probe of a binary search for a candidate. The arguments are those of

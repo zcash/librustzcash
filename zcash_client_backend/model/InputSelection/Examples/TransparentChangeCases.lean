@@ -64,7 +64,7 @@ example :
 /-- With the policy dust threshold 0, the change threshold is the relay dust threshold 54 under
 every dust action. The wallet does not admit the surplus 0. -/
 example (action : DustAction) :
-    p2pkhMode.changeThreshold (settings action 0).dustPolicy = some 54 ∧
+    p2pkhMode.changeThreshold (settings action 0) = some 54 ∧
       resultAt (settings action 0) 0 = none ∧
       resultAt (settings action 0) 54 = some ([54], 3_000) := by
   cases action <;> decide
@@ -85,9 +85,9 @@ example :
 threshold is not an amount under `reject`, and the wallet does not admit the surplus `MAX_MONEY`.
 Under `allowDustChange` the change threshold is the relay dust threshold 54. -/
 example :
-    p2pkhMode.changeThreshold? (settings .reject (MAX_MONEY + 1)).dustPolicy = none ∧
+    p2pkhMode.changeThreshold? (settings .reject (MAX_MONEY + 1)) = none ∧
       resultAt (settings .reject (MAX_MONEY + 1)) MAX_MONEY = none ∧
-      (p2pkhMode.changeThreshold? (settings .allowDustChange (MAX_MONEY + 1)).dustPolicy).map
+      (p2pkhMode.changeThreshold? (settings .allowDustChange (MAX_MONEY + 1))).map
         Zatoshis.val = some 54 := by
   decide
 

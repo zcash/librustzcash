@@ -52,11 +52,11 @@ namespace SearchContext
 /-- The reason "change would be dust" for a record of the kind `RecordKind.withChange` of the
 search. The argument `sc` is the fixed context, and `rec` is the record with its attempt. The result
 holds the surplus of the record, and the change threshold of the change mode of the record as an
-amount, for the dust output policy of the rule context of the attempt of the record: `none` when
+amount, for the settings of rule V1 of the rule context of the attempt of the record: `none` when
 that change threshold exceeds `MAX_MONEY`. -/
 def dustReason (sc : SearchContext) (rec : AttemptRecord) : FailureReason :=
   .changeWouldBeDust rec.record.surplus
-    (rec.record.changeMode.changeThreshold? (sc.attemptContext rec.attempt).settings.dustPolicy)
+    (rec.record.changeMode.changeThreshold? (sc.attemptContext rec.attempt).settings)
 
 /-- The report of a search without a result. The argument `sc` is the fixed context, `lists` is the
 lists of the search, and `records` holds the records of the search. With the record `rec` of the

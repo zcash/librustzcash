@@ -137,17 +137,17 @@ threshold is an amount. No surplus of a candidate whose input totals sum to at m
 reaches a change threshold above `MAX_MONEY`, so a binary search for such a change mode finds no
 count. The argument `sc` is the fixed context, and `a` is the attempt. The result holds the change
 modes `m` of `sc.listedModes a.kind a.sourceSummary` with `sc.LowerBoundModeFor a m` and
-`(m.changeThreshold? sc.settings.dustPolicy).isSome`, in the order of the strategy. -/
+`(m.changeThreshold? sc.settings).isSome`, in the order of the strategy. -/
 def lowerBoundModes (sc : SearchContext) (a : Attempt) : List ChangeMode :=
   (sc.listedModes a.kind a.sourceSummary).filter fun m =>
-    decide (sc.LowerBoundModeFor a m ∧ (m.changeThreshold? sc.settings.dustPolicy).isSome)
+    decide (sc.LowerBoundModeFor a m ∧ (m.changeThreshold? sc.settings).isSome)
 
 /-- A change mode is in `sc.lowerBoundModes a` exactly when the change strategy lists it for `a`, it
 is a lower-bound mode for `a`, and its change threshold is an amount. -/
 theorem mem_lowerBoundModes_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) :
     m ∈ sc.lowerBoundModes a ↔
       m ∈ sc.listedModes a.kind a.sourceSummary ∧ sc.LowerBoundModeFor a m ∧
-        (m.changeThreshold? sc.settings.dustPolicy).isSome := by
+        (m.changeThreshold? sc.settings).isSome := by
   rw [lowerBoundModes, List.mem_filter, decide_eq_true_iff]
 
 /-- The searches for the least counts of a family. The argument `sc` is the fixed context, `lists`

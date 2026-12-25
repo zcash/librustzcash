@@ -76,7 +76,7 @@ Orchard and the surplus 0, below the change threshold. -/
 example :
     outOfRangeSearch.LowerBoundModeFor saplingOrchard orchardOne ∧
       outOfRangeSearch.LowerBoundModeFor saplingOrchard saplingOne ∧
-      orchardOne.changeThreshold? outOfRangeSettings.dustPolicy = none ∧
+      orchardOne.changeThreshold? outOfRangeSettings = none ∧
       outOfRangeSearch.lowerBoundModes saplingOrchard = [] ∧
       bigLists.familyLeastCountErr outOfRangeSearch.params saplingOrchard.sources
         saplingOrchard.locks [] (noteCountsOf 1 0 0) .orchard .byAge outOfRangeSearch.layout

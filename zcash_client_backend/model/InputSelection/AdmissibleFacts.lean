@@ -87,7 +87,7 @@ theorem sufficient_admissible {ctx : RuleContext} {c : Candidate} {m : ChangeMod
 /-- A change mode in which some candidate is sufficient has a change threshold that is an amount:
 the surplus of the candidate is at least the change threshold and at most `MAX_MONEY`. -/
 theorem changeThreshold?_isSome_of_sufficient {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
-    (h : Sufficient ctx c m) : (m.changeThreshold? ctx.settings.dustPolicy).isSome := by
+    (h : Sufficient ctx c m) : (m.changeThreshold? ctx.settings).isSome := by
   have hsurplus := admissible_modeFee_add_surplus_le_maxMoney h.admissible
   obtain ⟨threshold, hthreshold, hle⟩ := (ChangeMode.meetsThreshold_iff ..).mp h.meetsThreshold
   unfold ChangeMode.changeThreshold?

@@ -183,18 +183,18 @@ def ruleV1 (settings : ChangeSettings) (outputs : ChangeOutputs) (fee surplus : 
       none
 
 /-- The condition under which the wallet admits a surplus under rule V1 for shielded change outputs.
-The argument `policy` is the dust output policy, `outputs` is the change outputs of the change mode,
-and `surplus` is the surplus. The condition is:
+The argument `settings` is the settings of rule V1, `outputs` is the change outputs of the change
+mode, and `surplus` is the surplus. The condition is:
 
-* one change output under `reject`: `surplus = 0` or `policy.dustThreshold ≤ surplus`;
+* one change output under `reject`: `surplus = 0` or `settings.dustPolicy.dustThreshold ≤ surplus`;
 * one change output under `allowDustChange` or `addDustToFee`: no condition;
 * a split `s`: `s.leastValues.sum ≤ surplus`. -/
-def RuleV1Admits (policy : DustOutputPolicy) (outputs : ChangeOutputs) (surplus : Nat) :
+def RuleV1Admits (settings : ChangeSettings) (outputs : ChangeOutputs) (surplus : Nat) :
     Prop :=
   match outputs with
   | .one =>
-    match policy.action with
-    | .reject => surplus = 0 ∨ policy.dustThreshold ≤ surplus
+    match settings.dustPolicy.action with
+    | .reject => surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus
     | .allowDustChange => True
     | .addDustToFee => True
   | .split s => s.leastValues.sum ≤ surplus
@@ -202,21 +202,21 @@ def RuleV1Admits (policy : DustOutputPolicy) (outputs : ChangeOutputs) (surplus 
 /-- The condition of rule V1 is decidable. The instance is defined by cases on the change
 outputs and on the dust action, so `decide` can evaluate it. -/
 instance instDecidableRuleV1Admits :
-    (policy : DustOutputPolicy) → (outputs : ChangeOutputs) → (surplus : Nat) →
-      Decidable (RuleV1Admits policy outputs surplus)
-  | ⟨.reject, T, _⟩, .one, surplus =>
+    (settings : ChangeSettings) → (outputs : ChangeOutputs) → (surplus : Nat) →
+      Decidable (RuleV1Admits settings outputs surplus)
+  | ⟨⟨.reject, T, _⟩, _, _, _⟩, .one, surplus =>
     inferInstanceAs (Decidable (surplus = 0 ∨ T ≤ surplus))
-  | ⟨.allowDustChange, _, _⟩, .one, _ => instDecidableTrue
-  | ⟨.addDustToFee, _, _⟩, .one, _ => instDecidableTrue
+  | ⟨⟨.allowDustChange, _, _⟩, _, _, _⟩, .one, _ => instDecidableTrue
+  | ⟨⟨.addDustToFee, _, _⟩, _, _, _⟩, .one, _ => instDecidableTrue
   | _, .split s, surplus => inferInstanceAs (Decidable (s.leastValues.sum ≤ surplus))
 
 /-- Rule V1 returns a result exactly when the wallet admits the surplus:
 `(ruleV1 settings outputs fee surplus).isSome` holds exactly when
-`RuleV1Admits settings.dustPolicy outputs surplus` holds. -/
+`RuleV1Admits settings outputs surplus` holds. -/
 theorem ruleV1_isSome_iff (settings : ChangeSettings) (outputs : ChangeOutputs)
     (fee surplus : Nat) :
     (ruleV1 settings outputs fee surplus).isSome ↔
-      RuleV1Admits settings.dustPolicy outputs surplus := by
+      RuleV1Admits settings outputs surplus := by
   cases outputs with
   | one =>
     cases haction : settings.dustPolicy.action with

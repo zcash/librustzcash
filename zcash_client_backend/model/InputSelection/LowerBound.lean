@@ -226,8 +226,8 @@ is at least the change threshold of `m`, then the surplus of `c'` is at least th
 threshold of `m`. -/
 theorem meetsThreshold_of_totals_le {ctx : RuleContext} {c c' : Candidate}
     {m : ChangeMode} (hle : c.TotalsLe c')
-    (hthreshold : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)) :
-    m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c' m) :=
+    (hthreshold : m.MeetsThreshold ctx.settings (ctx.surplus c m)) :
+    m.MeetsThreshold ctx.settings (ctx.surplus c' m) :=
   hthreshold.mono (RuleContext.surplus_le_of_totals_le hle.counts_eq hle.totals_le ctx m)
 
 /-- Rule V1 with more value, above the change threshold. Let `c.TotalsLe c'` hold. If the
@@ -235,7 +235,7 @@ surplus of `c` is at least the change threshold of `m`, then rule V1 holds at th
 of `c'`. -/
 theorem ruleV1Holds_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
     (hle : c.TotalsLe c')
-    (hthreshold : m.MeetsThreshold ctx.settings.dustPolicy (ctx.surplus c m)) :
+    (hthreshold : m.MeetsThreshold ctx.settings (ctx.surplus c m)) :
     ctx.RuleV1Holds c' m :=
   (meetsThreshold_of_totals_le hle hthreshold).ruleV1Admits _ _
 

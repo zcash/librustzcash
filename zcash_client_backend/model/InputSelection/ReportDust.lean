@@ -154,9 +154,9 @@ structure DustReportFacts (sc : SearchContext) (lists : SearchLists) (v : Wallet
   /-- The surplus of the report is the surplus of `rec`. -/
   surplusEq : surplus = rec.record.surplus
   /-- The change threshold of the report is the change threshold of the change mode of `rec`, as
-  an amount, for the dust output policy of the rule context of the attempt of `rec`. -/
+  an amount, for the settings of rule V1 of the rule context of the attempt of `rec`. -/
   thresholdEq : threshold = rec.record.changeMode.changeThreshold?
-    (sc.attemptContext rec.attempt).settings.dustPolicy
+    (sc.attemptContext rec.attempt).settings
   /-- The facts of `SearchContext.DustRecordFacts` hold for `rec`. -/
   record : sc.DustRecordFacts lists v rec
   /-- A request with the dust action `.allowDustChange`. Let the candidate of `rec` be sufficient in

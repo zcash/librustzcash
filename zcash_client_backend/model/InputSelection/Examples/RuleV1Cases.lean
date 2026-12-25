@@ -141,20 +141,20 @@ the policy dust threshold 5,000. Under `reject` the condition holds for 0 and 5,
 does not hold for 4,999. Under `allowDustChange` and `addDustToFee` the condition holds
 for every surplus, here 4,999 and 5,000. -/
 example :
-    RuleV1Admits (policy .reject 5_000) .one 0 ∧
-    RuleV1Admits (policy .reject 5_000) .one 5_000 ∧
-    ¬ RuleV1Admits (policy .reject 5_000) .one 4_999 ∧
-    RuleV1Admits (policy .allowDustChange 5_000) .one 4_999 ∧
-    RuleV1Admits (policy .allowDustChange 5_000) .one 5_000 ∧
-    RuleV1Admits (policy .addDustToFee 5_000) .one 4_999 ∧
-    RuleV1Admits (policy .addDustToFee 5_000) .one 5_000 := by
+    RuleV1Admits (settingsWith .reject 5_000 .equalParts) .one 0 ∧
+    RuleV1Admits (settingsWith .reject 5_000 .equalParts) .one 5_000 ∧
+    ¬ RuleV1Admits (settingsWith .reject 5_000 .equalParts) .one 4_999 ∧
+    RuleV1Admits (settingsWith .allowDustChange 5_000 .equalParts) .one 4_999 ∧
+    RuleV1Admits (settingsWith .allowDustChange 5_000 .equalParts) .one 5_000 ∧
+    RuleV1Admits (settingsWith .addDustToFee 5_000 .equalParts) .one 4_999 ∧
+    RuleV1Admits (settingsWith .addDustToFee 5_000 .equalParts) .one 5_000 := by
   decide
 
 /-- The condition of rule V1 agrees with the result of `ruleV1` for one change output
 under `reject` with the policy dust threshold 200, for every surplus from 0 to 299. -/
 example :
     ∀ surplus < 300,
-      decide (RuleV1Admits (policy .reject 200) .one surplus) =
+      decide (RuleV1Admits (settingsWith .reject 200 .equalParts) .one surplus) =
         (oneOutputResult .reject 200 surplus).isSome := by
   decide +kernel
 
@@ -163,14 +163,16 @@ example :
 /-- The change thresholds of one change output with the policy dust threshold 5,000:
 5,000 under `reject`, and 0 under `allowDustChange` and under `addDustToFee`. -/
 example :
-    changeThreshold (policy .reject 5_000) .one = 5_000 ∧
-    changeThreshold (policy .allowDustChange 5_000) .one = 0 ∧
-    changeThreshold (policy .addDustToFee 5_000) .one = 0 := by
+    changeThreshold (settingsWith .reject 5_000 .equalParts) .one = 5_000 ∧
+    changeThreshold (settingsWith .allowDustChange 5_000 .equalParts) .one = 0 ∧
+    changeThreshold (settingsWith .addDustToFee 5_000 .equalParts) .one = 0 := by
   decide
 
 /-- The change threshold of one change output under `reject` with the policy dust
 threshold 5,000 has the value 5,000 of type `Zatoshis`. -/
-example : (changeThreshold? (policy .reject 5_000) .one).map Zatoshis.val = some 5_000 := by
+example :
+    (changeThreshold? (settingsWith .reject 5_000 .equalParts) .one).map Zatoshis.val =
+      some 5_000 := by
   decide
 
 /-! ## Checked construction of a split -/
@@ -216,15 +218,15 @@ def splitResult (outputs : ChangeOutputs) (division : SplitDivision) (surplus : 
 /-- The change threshold of the split into two outputs is 50,000, and the change
 threshold of the split into three outputs is 60,000. -/
 example :
-    changeThreshold (policy .reject 5_000) twoOutputs = 50_000 ∧
-    changeThreshold (policy .reject 5_000) threeOutputs = 60_000 := by
+    changeThreshold (settingsWith .reject 5_000 .equalParts) twoOutputs = 50_000 ∧
+    changeThreshold (settingsWith .reject 5_000 .equalParts) threeOutputs = 60_000 := by
   decide
 
 /-- `RuleV1Admits` for the split into two outputs: the condition holds for 50,000 and
 does not hold for 49,999. -/
 example :
-    RuleV1Admits (policy .reject 5_000) twoOutputs 50_000 ∧
-    ¬ RuleV1Admits (policy .reject 5_000) twoOutputs 49_999 := by
+    RuleV1Admits (settingsWith .reject 5_000 .equalParts) twoOutputs 50_000 ∧
+    ¬ RuleV1Admits (settingsWith .reject 5_000 .equalParts) twoOutputs 49_999 := by
   decide
 
 /-- Two outputs, with the surplus 50,007. Under `equalParts` each output receives 3 of
@@ -304,7 +306,7 @@ example :
     let bigSplit : ChangeOutputs :=
       .split { leastValues := [MAX_MONEY, 1], two_le_length := by decide
                largestFirst := by decide }
-    changeThreshold? (policy .reject 5_000) bigSplit = none ∧
+    changeThreshold? (settingsWith .reject 5_000 .equalParts) bigSplit = none ∧
       ruleV1 (settingsWith .reject 5_000 .equalParts) bigSplit 10_000 MAX_MONEY = none := by
   decide
 
@@ -313,7 +315,7 @@ example :
 `MAX_MONEY + 1` under `reject`, one change output has no change threshold of type
 `Zatoshis`, but the wallet admits the surplus 0. -/
 example :
-    changeThreshold? (policy .reject (MAX_MONEY + 1)) .one = none ∧
+    changeThreshold? (settingsWith .reject (MAX_MONEY + 1) .equalParts) .one = none ∧
       oneOutputResult .reject (MAX_MONEY + 1) 0 = oneOutput 0 10_000 := by
   decide
 
