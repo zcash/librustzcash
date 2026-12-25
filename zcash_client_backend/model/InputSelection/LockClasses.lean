@@ -3,14 +3,15 @@ import InputSelection.NoteOrder
 /-!
 # Lock classes and the spendable notes of a value pool
 
-This module defines the lock classes of a note (`LockClass`) and the other lock class
-(`LockClass.other`), the spendable notes of one value pool in one view of the wallet
-(`SpendableNotes`), and the lock classes of an attempt (`AttemptLocks`), with the list of these
-lock classes (`AttemptLocks.classes`). For the lock classes of an attempt, it defines the spendable
-notes that satisfy a predicate (`SpendableNotes.notesWhere`), and the same notes in an order
-(`SpendableNotes.orderWhere`): the notes of each lock class sorted in the order, and with both lock
-classes the merge `NoteOrder.mergeLists` of the notes of the preferred lock class and those of the
-other lock class. Whether a note is a spendable note of a lock class is `SpendableNotes.inClass`.
+This module defines the lock classes of a note and of a transparent output (`LockClass`) and the
+other lock class (`LockClass.other`), the spendable notes of one value pool in one view of the
+wallet (`SpendableNotes`), and the lock classes of an attempt (`AttemptLocks`), with the list of
+these lock classes (`AttemptLocks.classes`). For the lock classes of an attempt, it defines the
+spendable notes that satisfy a predicate (`SpendableNotes.notesWhere`), and the same notes in an
+order (`SpendableNotes.orderWhere`): the notes of each lock class sorted in the order, and with both
+lock classes the merge `NoteOrder.mergeLists` of the notes of the preferred lock class and those of
+the other lock class. Whether a note is a spendable note of a lock class is
+`SpendableNotes.inClass`.
 
 A spendable note of the value pool in a call is a note that the account received there, that is
 unspent, whose nullifier and position storage knows, for which storage can produce a witness at
@@ -45,12 +46,13 @@ namespace InputSelection
 
 /-! ## Lock classes -/
 
-/-- The lock class of a spendable note. A note is unlocked when it carries no lock, or when the
-expiry height of its lock is below the target height. A note is admitted-locked when it carries a
-lock that has not expired and the wallet admits the owner of the lock under its policy for locked
-notes. No note has both lock classes. A spendable note whose lock has not expired and belongs to
-an owner that the wallet does not admit has no lock class. A note whose lock has expired is
-unlocked, whoever owns the lock. In the model, the lock class of each note is given. -/
+/-- The lock class of a spendable note or of a spendable transparent output. The rules for an output
+are those for a note. A note is unlocked when it carries no lock, or when the expiry height of its
+lock is below the target height. A note is admitted-locked when it carries a lock that has not
+expired and the wallet admits the owner of the lock under its policy for locked notes. No note has
+both lock classes. A spendable note whose lock has not expired and belongs to an owner that the
+wallet does not admit has no lock class. A note whose lock has expired is unlocked, whoever owns the
+lock. In the model, the lock class of each note and of each output is given. -/
 inductive LockClass where
   /-- The note carries no lock, or the expiry height of its lock is below the target height. -/
   | unlocked

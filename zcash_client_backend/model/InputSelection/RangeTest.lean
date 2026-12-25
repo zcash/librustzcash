@@ -3,17 +3,17 @@ import InputSelection.ListTotals
 /-!
 # The test of the range
 
-This module covers several value pools. It defines the test of the range that the wallet runs on
-the note lists of a search (`SearchLists.rangeTotal?`, `SearchLists.rangeWithin`,
+This module covers several value pools. It defines the test of the range that the wallet runs on the
+note lists of a search (`SearchLists.rangeTotal?`, `SearchLists.rangeWithin`,
 `SearchLists.passesRange`): for each set of lock classes of the attempts of its policy, the sum of
 the checked totals of the oldest-first lists of the value pools for which the wallet makes queries,
-one list for each value pool. For an attempt, the wallet computes the all-notes candidate from the
-oldest-first lists and their remainders for the set of lock classes of the attempt. So the wallet
-makes the test for each set of lock classes of the attempts of its policy, each test independent of
-the other tests: the preferred lock class alone, and both lock classes unless the policy for locked
-notes is `LockedInputPolicy.exclude`. The wallet makes the test also when the search has no
-attempt. The test of a set passes when every checked total is present and the sum is at most
-`MAX_MONEY`.
+one list for each value pool. For an attempt, the wallet computes the numbers of the notes of the
+all-notes candidate from the oldest-first lists and their remainders for the set of lock classes of
+the attempt. So the wallet makes the test for each set of lock classes of the attempts of its
+policy, each test independent of the other tests: the preferred lock class alone, and both lock
+classes unless the policy for locked notes is `LockedInputPolicy.exclude`. The wallet makes the test
+also when the search has no attempt. The test of a set passes when every checked total is present
+and the sum is at most `MAX_MONEY`.
 
 The module holds these theorems:
 
@@ -78,17 +78,17 @@ def rangeWithin (lists : SearchLists) (params : SearchParams) (L : AttemptLocks)
 parameters. The test passes when `lists.rangeWithin params L` holds for every set of lock classes
 `L` of `params.policy.attemptLocks`: the preferred lock class alone, and both lock classes unless
 the policy for locked notes is `LockedInputPolicy.exclude`. For an attempt, the wallet computes the
-all-notes candidate from the oldest-first lists and their remainders for the set of lock classes of
-the attempt. The wallet makes the test for each set of lock classes of the attempts of its policy,
-each test independent of the other tests. So the tests cover every oldest-first list and remainder
-from which the wallet computes an all-notes candidate, also when the lists are not the lists of one
-view (`SearchLists.allNotesCandidate?_isSome_of_passesRange`). For the lists of a view, the test
-of the range passes exactly when the test for the lock classes of the policy passes
-(`WalletView.passesRange_eq_rangeWithin_largestLocks`).
-The wallet makes the test also when the search has no attempt. In the test, the wallet reads only
-the oldest-first lists and their remainders, and no most-valuable list
-(`SearchLists.passesRange_congr_oldestFirst`). So the test does not bound the notes of a
-most-valuable list that is not the list of a view. -/
+numbers of the notes of the all-notes candidate from the oldest-first lists and their remainders for
+the set of lock classes of the attempt. The wallet makes the test for each set of lock classes of
+the attempts of its policy, each test independent of the other tests. So the tests cover every
+oldest-first list and remainder from which the wallet computes the numbers of the notes of an
+all-notes candidate, also when the lists are not the lists of one view
+(`SearchLists.allNotesCandidate?_isSome_of_passesRange`). For the lists of a view, the test of the
+range passes exactly when the test for the lock classes of the policy passes
+(`WalletView.passesRange_eq_rangeWithin_largestLocks`). The wallet makes the test also when the
+search has no attempt. In the test, the wallet reads only the oldest-first lists and their
+remainders, and no most-valuable list (`SearchLists.passesRange_congr_oldestFirst`). So the test
+does not bound the notes of a most-valuable list that is not the list of a view. -/
 def passesRange (lists : SearchLists) (params : SearchParams) : Bool :=
   params.policy.attemptLocks.all (lists.rangeWithin params)
 

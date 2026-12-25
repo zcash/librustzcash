@@ -51,14 +51,13 @@ open NoteListQuery (oldestFirstQuery)
 
 /-! ## The policy for locked notes -/
 
-/-- The policy of the wallet for locked notes, after `LockedInputPolicy` of
-`zcash_client_backend`. Under `exclude`, the wallet admits no lock owner, so no spendable note is
-admitted-locked, and every attempt has the unlocked class alone. Under `preferUnlocked`, the
-preferred lock class is the unlocked class. Under `preferLocked`, the preferred lock class is the
-admitted-locked class. The preference of the policy is the order of the two groups of attempts:
-the wallet makes the attempts with the preferred lock class alone first, and the attempts with
-both lock classes after them. The model does not hold the owners whose locks the wallet
-admits. -/
+/-- The policy of the wallet for locked notes, after `LockedInputPolicy` of `zcash_client_backend`.
+Under `exclude`, the wallet admits no lock owner, so no spendable note and no spendable transparent
+output is admitted-locked, and every attempt has the unlocked class alone. Under `preferUnlocked`,
+the preferred lock class is the unlocked class. Under `preferLocked`, the preferred lock class is
+the admitted-locked class. The preference of the policy is the order of the two groups of attempts:
+the wallet makes the attempts with the preferred lock class alone first, and the attempts with both
+lock classes after them. The model does not hold the owners whose locks the wallet admits. -/
 inductive LockedInputPolicy where
   /-- The wallet admits no lock owner. -/
   | exclude

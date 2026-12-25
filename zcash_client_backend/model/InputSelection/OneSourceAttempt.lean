@@ -6,10 +6,11 @@ import InputSelection.CandidateOutcomes
 This module defines the candidates of an attempt with one source value pool `x` and the search
 within such an attempt. The wallet takes the candidates from the note lists of the attempt of `x`. A
 candidate with `k` notes holds the first `k` notes of a note list of the attempt in `x`, and no note
-in any other value pool (`Note.prefixIn`). The sequence of a note list of the attempt holds these
-candidates for `k = 1, 2, …` up to a bound (`Note.prefixesIn`). The bound is the least count `k` of
-the range from 1 to the length of the note list of the attempt for which every listed change mode
-fails the limit test with `k` spends in `x`, or the length when no count of the range does
+in any other value pool (`Note.prefixIn`). Every candidate also spends the transparent outputs of
+the attempt (`Attempt.outputs`). The sequence of a note list of the attempt holds these candidates
+for `k = 1, 2, …` up to a bound (`Note.prefixesIn`). The bound is the least count `k` of the range
+from 1 to the length of the note list of the attempt for which every listed change mode fails the
+limit test with `k` spends in `x`, or the length when no count of the range does
 (`SearchContext.BreaksAll`, a case of `SearchContext.BreaksAllAt`, and `SearchContext.sizeBound`).
 The candidates of the attempt are the sequence of the list by age and then the sequence of the list
 by value under the note selection `accumulate`, and the sequence of the list by value alone under

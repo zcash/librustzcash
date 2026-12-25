@@ -11,8 +11,9 @@ the attempts of a request has no result and no record (`SearchContext.allNotesCa
 
 The all-notes call for a pair is the call of the balance function for the all-notes candidate of the
 attempt, in the change mode of the pair and the rule context of the attempt, with the layout context
-and the fee rule of the fixed context. The call has no limit test. The wallet takes the spend counts
-and the input totals of the all-notes candidate from the oldest-first lists and their remainders
+and the fee rule of the fixed context. The call has no limit test. The wallet takes the numbers of
+the notes from the oldest-first lists and their remainders, and those of the transparent inputs from
+the transparent outputs that every candidate of the attempt spends
 (`SearchLists.allNotesCandidate?`). When that function returns `none`, a remainder has no total
 value, and the call ends with the error `SearchError.poolTotalOutOfRange`. The entry of the pair
 holds the attempt, the change mode, the all-notes candidate and the result of the call, which is a
@@ -60,7 +61,8 @@ structure AllNotesEntry where
   attempt : Attempt
   /-- The change mode of the pair. -/
   changeMode : ChangeMode
-  /-- The all-notes candidate of the attempt, from the lists and their remainders. -/
+  /-- The all-notes candidate of the attempt: its notes from the lists and their remainders, and the
+  transparent outputs that every candidate of the attempt spends. -/
   candidate : Candidate
   /-- The result of the balance function for the candidate in the change mode. -/
   result : Except ModeError TransactionBalance

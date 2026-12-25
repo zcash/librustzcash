@@ -8,15 +8,16 @@ This module defines the search within an attempt with several source value pools
 (`SearchContext.severalSourceSearch`) and the search within any attempt
 (`SearchContext.attemptSearch`).
 
-For each choice of earlier counts that the wallet does not leave out
-(`SearchContext.keptChoices`), in the order of the choices, the wallet runs the search within each
-family of the choice (`SearchContext.choiceSearch`). The families are the family by age and then
-the family by value under the note selection `accumulate`, and the family by value alone under
-`preferFewest` (`SearchContext.familyOrders`). After the choices, if every source value pool of the
-attempt has at most as many eligible notes as its cap (`SearchContext.AllNotesFit`), the wallet
-evaluates the candidate of every note of the lists by value of the source value pools
-(`SearchLists.allByValueNotes`, `SearchContext.allNotesSearch`). The wallet runs these searches in
-order (`AttemptRun.seq`), and stops at the first result or error. The steps of the search
+For each choice of earlier counts that the wallet does not leave out (`SearchContext.keptChoices`),
+in the order of the choices, the wallet runs the search within each family of the choice
+(`SearchContext.choiceSearch`). The families are the family by age and then the family by value
+under the note selection `accumulate`, and the family by value alone under `preferFewest`
+(`SearchContext.familyOrders`). After the choices, if every source value pool of the attempt has at
+most as many eligible notes as its cap (`SearchContext.AllNotesFit`), the wallet evaluates the
+candidate of every note of the lists by value of the source value pools
+(`SearchLists.allByValueNotes`, `SearchContext.allNotesSearch`). Every candidate also spends the
+transparent outputs of the attempt (`Attempt.outputs`). The wallet runs these searches in order
+(`AttemptRun.seq`), and stops at the first result or error. The steps of the search
 (`SearchContext.severalSourceSteps`) are the steps of the families of the pairs of a kept choice and
 a family order (`SearchContext.familyPairs`) and the step of the all-notes candidate. The candidates
 of the steps up to the first error are `SearchContext.severalSourceCandidates`. The wallet does not

@@ -5,13 +5,13 @@ import InputSelection.LeastCount
 /-!
 # Families of candidates
 
-An attempt with several source value pools has its source value pools in the pool order. The
-last of them is the last value pool of the attempt, and the others are the earlier value pools.
-For fixed notes of the earlier value pools, one last value pool and one list of distinct
-eligible notes of the last value pool, the family of candidates holds, for each count `a`, the
-notes of the earlier value pools and the first `a` notes of the list (`Family`,
-`Family.member`). The family consists of the members with the counts from 1 to the length of
-the list.
+An attempt with several source value pools has its source value pools in the pool order. The last of
+them is the last value pool of the attempt, and the others are the earlier value pools. For fixed
+notes of the earlier value pools, one last value pool and one list of distinct eligible notes of the
+last value pool, the family of candidates holds, for each count `a`, the notes of the earlier value
+pools and the first `a` notes of the list (`Family`, `Family.member`). Every candidate also spends
+the transparent outputs of the attempt (`EligibleNotes.outputs`). The family consists of the members
+with the counts from 1 to the length of the list.
 
 The module holds these theorems:
 
