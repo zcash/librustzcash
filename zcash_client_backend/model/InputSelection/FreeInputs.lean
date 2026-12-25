@@ -21,7 +21,7 @@ The module holds these theorems, for every unswept proposal:
   transaction pays at most the fee of the unswept proposal;
 * with them, the facts of the procedure (`SearchContext.FreeInputsFold`,
   `SearchContext.addFreeInputs_fold`): the notes of each value pool are the notes of the result
-  followed by first notes of the list of the free inputs of that value pool; the transparent outputs
+  followed by first notes of the list of the free inputs of that value pool; the transparent inputs
   are those of the result followed by first uneconomic outputs of each class, in the order of the
   classes; and the proposal is the unswept proposal, or has other inputs than the result and passes
   the tests of a candidate with further inputs. The facts hold after a step
@@ -33,7 +33,7 @@ The module holds these theorems, for every unswept proposal:
 * each new candidate of a step, with a count from 1 to the greatest number of further spends, has
   the mode fee of the unswept proposal (`SearchContext.FreeInputsKept.modeFee_trial`);
 * the proposal with free inputs is the unswept proposal, or has more notes than the result in some
-  value pool or more transparent outputs than the result (`SearchContext.addFreeInputs_eq_or_lt`).
+  value pool or more transparent inputs than the result (`SearchContext.addFreeInputs_eq_or_lt`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -90,7 +90,7 @@ attempt and the notes of the result, `m` and `b` are the change mode and the bal
 proposal, `classes` is the transparent input classes that the wallet has gone through, in order, and
 `P` is the kept proposal. The structure holds four facts: the facts of the free inputs
 (`SearchContext.FreeInputsKept`); the notes of each value pool are the notes of the result followed
-by first notes of the list of the free inputs of that value pool; the transparent outputs are those
+by first notes of the list of the free inputs of that value pool; the transparent inputs are those
 that every candidate of `a` spends, followed by first uneconomic outputs of each class of `classes`,
 in order; and `P` is the unswept proposal, or `P` has other inputs than the result
 (`Proposal.SameInputs`) and passes the tests of a candidate with further inputs
@@ -103,7 +103,7 @@ structure FreeInputsFold (sc : SearchContext) (lists : SearchLists)
   kept : sc.FreeInputsKept a notes m b P
   /-- The notes are the notes of the result followed by first notes of the lists of free inputs. -/
   extendsNotes : P.ExtendsNotes notes (sc.freeNoteLists lists a m)
-  /-- The transparent outputs are those of the result followed by first uneconomic outputs of each
+  /-- The transparent inputs are those of the result followed by first uneconomic outputs of each
   class. -/
   extendsOutputs : P.ExtendsOutputs a.outputs classes (sc.uneconomicOutputsIn lists a)
   /-- The unswept proposal, or a proposal with other inputs that passes the tests. -/
@@ -158,9 +158,9 @@ context, `lists` is the note lists of the search, `a` and `notes` are the attemp
 the result, `m` is the change mode of the unswept proposal, `classes` is the transparent input
 classes that the wallet has gone through after the step, `P` is the kept proposal before the step,
 and `s` is the inputs of the step. The proposition is about every count `j` from 1 to the number of
-the inputs, and every proposal `Q` with the notes and the transparent outputs of `P` and the first
+the inputs, and every proposal `Q` with the notes and the transparent inputs of `P` and the first
 `j` inputs of `s`. The notes of `Q` in each value pool are the notes of the result followed by first
-notes of the list of the free inputs of that value pool. The transparent outputs of `Q` are those
+notes of the list of the free inputs of that value pool. The transparent inputs of `Q` are those
 that every candidate of `a` spends, followed by first uneconomic outputs of each class of `classes`,
 in order. The inputs of `Q` are not those of the result (`Proposal.SameInputs`). -/
 def TrialsExtend (sc : SearchContext) (lists : SearchLists) (a : Attempt)
@@ -196,10 +196,10 @@ theorem FreeInputsFold.trialsExtend_notes {P : Proposal} {classes : List Transpa
     rw [Note.appendIn_self, hfresh, List.length_append, List.length_take_of_le hjn] at hlen
     omega
 
-/-- One more class. Let the transparent outputs of `P` be those that every candidate of `a` spends,
+/-- One more class. Let the transparent inputs of `P` be those that every candidate of `a` spends,
 followed by first uneconomic outputs of each class of `classes`, let the class `t` not be in
-`classes`, and let the transparent outputs of `Q` be those of `P` followed by the first `i`
-uneconomic outputs of `t`. Then the transparent outputs of `Q` are those that every candidate of `a`
+`classes`, and let the transparent inputs of `Q` be those of `P` followed by the first `i`
+uneconomic outputs of `t`. Then the transparent inputs of `Q` are those that every candidate of `a`
 spends, followed by first uneconomic outputs of each class of `classes ++ [t]`. -/
 theorem extendsOutputs_append {P Q : Proposal} {classes : List TransparentClass}
     (h : P.ExtendsOutputs a.outputs classes (sc.uneconomicOutputsIn lists a)) {t : TransparentClass}
@@ -242,7 +242,7 @@ theorem FreeInputsFold.trialsExtend_outputs {P : Proposal} {classes : List Trans
 /-- The facts of a proposal in the procedure hold after a step. Let `P` have the facts for
 `classes`, let every transparent output of the inputs `s` have the class of `s`, and let the first
 inputs of `s` extend the inputs of the result for `classes'` (`SearchContext.TrialsExtend`). Let the
-transparent outputs of `P` also be those that every candidate of `a` spends, followed by first
+transparent inputs of `P` also be those that every candidate of `a` spends, followed by first
 uneconomic outputs of each class of `classes'`. This is the third fact for `P` when the wallet keeps
 no candidate of the step: `classes'` can have one more class than `classes`, with no output of it in
 `P`. Then the proposal after the step of `s` has the facts for `classes'`. -/
@@ -342,7 +342,7 @@ theorem addFreeInputs_fold (sc : SearchContext) (lists : SearchLists)
       (fun _ _ => rfl) (freeInputsFold_init sc lists splits? a notes m b))
 
 /-- The proposal with free inputs is the unswept proposal, or it has more notes than the result in
-some value pool, or it has more transparent outputs than the result. -/
+some value pool, or it has more transparent inputs than the result. -/
 theorem addFreeInputs_eq_or_lt (sc : SearchContext) (lists : SearchLists)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :

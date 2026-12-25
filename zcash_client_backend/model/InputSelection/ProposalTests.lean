@@ -6,7 +6,7 @@ import InputSelection.RequestProposal
 This module holds theorems about every change mode and every proposal, with and without a sweep:
 
 * the proposal with further inputs passes the tests of a candidate with further inputs, and its
-  transparent outputs are those of the attempt of the result followed by first uneconomic outputs of
+  transparent inputs are those of the attempt of the result followed by first uneconomic outputs of
   each class among whose outputs the wallet looks for free inputs
   (`SearchContext.addFurtherInputs_tested`). With a sweep, they are those of the attempt of the
   result alone (`SearchContext.sweep_attempt`);
@@ -14,7 +14,7 @@ This module holds theorems about every change mode and every proposal, with and 
   with its report returns (`SearchContext.proposeRequest_tested`), when the lists agree with a view.
   The theorem has no hypothesis on the lists with splits, on the sweep plan or on the guarantees of
   the fixed context;
-* each such transparent output has a source class of the request
+* each such transparent input has a source class of the request
   (`SearchContext.isSourceClass_of_extendsOutputs`). For a proposal of a request, those of the
   result come first, each further one is worth at most the floor of its class, each is a spendable
   output of the view, and no outpoint occurs twice
@@ -34,7 +34,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
   {sweep? : Option SweepPlan} {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
 /-- The proposal with further inputs passes the tests of a candidate with further inputs
-(`SearchContext.TestedProposal`), for some optional lists with splits. Its transparent outputs are
+(`SearchContext.TestedProposal`), for some optional lists with splits. Its transparent inputs are
 those that every candidate of `a` spends, followed by first uneconomic outputs of each class of
 `sc.freeOutputClasses a m'`, for its change mode `m'` (`Proposal.ExtendsOutputs`). The hypothesis is
 that the unswept proposal is sound for the list `sc.modesFor (splitsOf []) a.kind a.sourceSummary`.

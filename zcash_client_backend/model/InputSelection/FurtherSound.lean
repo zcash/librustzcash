@@ -10,11 +10,10 @@ A further input need not be an eligible note or an eligible output, so a proposa
 inputs is not a sound proposal in the sense of `SearchContext.ProposalSound`, whose notes are a
 selection of eligible notes of the attempt. This module defines the facts of a sound proposal with
 further inputs (`SearchContext.FurtherInputsSound`), for further notes from given lists and any
-further transparent outputs, and holds the facts that follow from them once for every kind of
-further inputs. The structure takes two optional lists with splits: the lists of the unswept
-proposal, and the lists of the tests of the proposal. The module also defines the total value of the
-further inputs of a proposal (`Proposal.freeValue`): its further notes and its further transparent
-outputs.
+further transparent inputs, and holds the facts that follow from them once for every kind of further
+inputs. The structure takes two optional lists with splits: the lists of the unswept proposal, and
+the lists of the tests of the proposal. The module also defines the total value of the further
+inputs of a proposal (`Proposal.freeValue`): its further notes and its further transparent inputs.
 
 The module holds these theorems:
 
@@ -29,7 +28,7 @@ The module holds these theorems:
   usable source value pools, the facts of the closure states, and no bundle in a value pool that is
   not usable.
 * for a proposal whose notes are the notes of the result followed by first notes of given lists, and
-  whose transparent outputs start with those of the result: the input totals sum to those of the
+  whose transparent inputs start with those of the result: the input totals sum to those of the
   result plus the total value of the further inputs (`Proposal.ExtendsNotes.sumClasses_totals`), and
   the proposal spends the inputs of the result and no other when that value is 0 and every further
   note is worth more than 0 (`Proposal.ExtendsNotes.sameInputs_of_freeValue_eq_zero`);
@@ -46,7 +45,7 @@ namespace InputSelection
 /-- The total value of the further inputs of a proposal. The argument `a` is the attempt of the
 result, `notes` holds the notes of the result in each value pool, and `P` is the proposal. The
 result is the sum, over the value pools `x`, of the total value of the further notes of `P` in `x`
-(`P.furtherNotes notes x`), plus the total value of the further transparent outputs of `P`
+(`P.furtherNotes notes x`), plus the total value of the further transparent inputs of `P`
 (`P.furtherOutputs a`). -/
 def Proposal.freeValue (a : Attempt) (notes : Pool → List Note) (P : Proposal) : Nat :=
   (sumPools fun x => Note.valueSum (P.furtherNotes notes x)) +
@@ -174,7 +173,7 @@ proposal. The structure holds seven facts:
 * the notes of `P` in each value pool have distinct positions: the further notes are distinct, and
   none of them is a note of the result;
 * `P` passes the tests of a candidate with further inputs for `testSplits?`, and its first
-  transparent outputs are those that every candidate of `a` spends (`SearchContext.TestedProposal`);
+  transparent inputs are those that every candidate of `a` spends (`SearchContext.TestedProposal`);
 * every note of the lists `extra` is worth more than 0;
 * every value pool whose list in `extra` has a note is usable. -/
 structure FurtherInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchLists)

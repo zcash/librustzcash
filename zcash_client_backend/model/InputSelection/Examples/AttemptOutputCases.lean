@@ -155,7 +155,7 @@ of `sizedSearch`. -/
 example (lists : SearchLists) : withOutput ∉ sizedSearch.attempts lists := fun h =>
   List.cons_ne_nil _ _ (SearchContext.outputs_eq_nil_of_no_sources (fun _ => rfl) h)
 
-/-- The output of `withOutput` is the first transparent output of a proposal from a result of
+/-- The output of `withOutput` is the first transparent input of a proposal from a result of
 `withOutput`, by `SearchContext.TestedProposal.outputs_prefix`, and the call of the balance function
 for the candidate of the proposal returns the balance of the proposal, by
 `SearchContext.TestedProposal.balanceCall_eq`. -/

@@ -133,7 +133,7 @@ example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : Wal
     absurd (SearchContext.proposeRequest_isPostQuantum_change hagree h ho rfl hm) (by decide)⟩
 
 /-- A proposal with free inputs that has the notes of the result and is not the unswept proposal has
-more transparent outputs than the result, by `SearchContext.addFreeInputs_eq_or_lt`. -/
+more transparent inputs than the result, by `SearchContext.addFreeInputs_eq_or_lt`. -/
 example (sc : SearchContext) (lists : SearchLists) (a : Attempt) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance)
     (hnotes : (sc.addFreeInputs lists none a notes m b).notes = notes)

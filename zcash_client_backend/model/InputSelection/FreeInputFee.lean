@@ -13,7 +13,7 @@ change mode of the unswept proposal, which can differ from the change mode of th
 The module holds these theorems:
 
 * for a proposal whose notes are the notes of the result followed by first notes of given lists, and
-  whose transparent outputs start with those of the result, with the mode fee `F` and a balance in
+  whose transparent inputs start with those of the result, with the mode fee `F` and a balance in
   `m`: its surplus is `r + D` (`SearchContext.surplus_of_furtherInputs`); rule V1 for it and for the
   unswept proposal, with the same `F` (`SearchContext.ruleV1_pair_of_furtherInputs`); the fee of the
   unswept proposal is at least `F` and at most `F + r`

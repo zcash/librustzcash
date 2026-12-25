@@ -8,7 +8,7 @@ After the search has a result, the wallet chooses the change mode of the unswept
 then add further inputs to the candidate of the result: free inputs (module `FreeInputStep`), or the
 notes of a sweep. This module defines the tests that the wallet applies to a candidate with further
 inputs. The proposal of such a candidate is in the module `FurtherInputs`. Each function for the
-tests has the transparent outputs of the candidate as an argument. The default is the transparent
+tests has the transparent inputs of the candidate as an argument. The default is the transparent
 outputs that every candidate of the attempt of the result spends, for a candidate with further notes
 alone.
 
@@ -20,7 +20,7 @@ alone.
   returns a balance. Before the call, the wallet also tests the range (`Candidate.InRange`). The
   function `SearchContext.furtherBalance?` returns the balance of a candidate that passes the tests
   (`BalanceCall.balance?`). A candidate that fails a test is no error: the wallet goes on;
-* a proposal that passes the tests (`SearchContext.TestedProposal`), whose first transparent outputs
+* a proposal that passes the tests (`SearchContext.TestedProposal`), whose first transparent inputs
   are those that every candidate of the attempt of the result spends, and whose call returns its
   balance (`SearchContext.TestedProposal.balanceCall_eq`).
 
@@ -167,7 +167,7 @@ instance (sc : SearchContext) (splits? : Option (AttemptKind → SourceSummary �
 /-- The tests that a candidate with further inputs passes when the wallet keeps it. The argument
 `sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the attempt of the
 result, `m` is the change mode, `notes` holds the notes of the candidate in each value pool, `b` is
-a balance, and `outputs` is the transparent outputs of the candidate, by default those that every
+a balance, and `outputs` is the transparent inputs of the candidate, by default those that every
 candidate of `a` spends. Write `c` for `Candidate.ofNotes notes outputs`, and `a'` for
 `a.withSources c.sources outputs`. The structure holds three facts: the change strategy lists `m`
 for the kind and the source summary of `a'`; `c` passes the limit test in `m`; and the call of the
@@ -201,7 +201,7 @@ theorem PassesFurtherTests.inRange {a : Attempt} {m : ChangeMode} {notes : Pool 
 /-- The balance of a candidate with further inputs, when the candidate passes the tests. The
 argument `sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the attempt
 of the result, `m` is the change mode, `notes` holds the notes of the candidate in each value pool,
-and `outputs` is the transparent outputs of the candidate, by default those that every candidate of
+and `outputs` is the transparent inputs of the candidate, by default those that every candidate of
 `a` spends. Write `c` for `Candidate.ofNotes notes outputs`, and `a'` for
 `a.withSources c.sources outputs`. The wallet tests the range of `c`, the list of the change
 strategy for `a'`, and the limit test for `c` in `m`. When `c` fails one of the three, the result is
@@ -250,13 +250,13 @@ fixed context, `splits?` is the optional lists with splits, `a` is the attempt o
 proposal with the source value pools of `P.candidate` and the transparent outputs that `P` spends
 (`Attempt.withSources`); the transparent outputs that every candidate of `a` spends are the first
 ones of `P`; and the candidate of `P` passes the tests in the change mode of `P`, with the balance
-of `P`. The transparent outputs of `P` after those of `a` can be any outputs. -/
+of `P`. The transparent inputs of `P` after those of `a` can be any outputs. -/
 structure TestedProposal (sc : SearchContext)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (P : Proposal) : Prop where
   /-- The attempt of the proposal. -/
   attempt_eq : P.attempt = a.withSources P.candidate.sources P.attempt.outputs
-  /-- The transparent outputs of the result come first. -/
+  /-- The transparent inputs of the result come first. -/
   outputs_prefix : a.outputs <+: P.attempt.outputs
   /-- The candidate passes the tests with the balance of the proposal. -/
   tests : sc.PassesFurtherTests splits? a P.changeMode P.notes P.balance P.attempt.outputs

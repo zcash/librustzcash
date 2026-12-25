@@ -288,7 +288,7 @@ theorem freeCount_eq_zero_of_sameModeFee_one {a : Attempt} {m : ChangeMode} {F :
 /-- The balance of the new candidate with the first `j` inputs of a step, when the wallet keeps the
 candidate. The argument `sc` is the fixed context, `splits?` is the optional lists with splits, `a`
 is the attempt of the result, `m` is the change mode of the unswept proposal, `fee` is the fee that
-the unswept proposal pays, `notes` and `outputs` are the notes and the transparent outputs of the
+the unswept proposal pays, `notes` and `outputs` are the notes and the transparent inputs of the
 proposal that the wallet has kept, `s` is the inputs of the step, and `j` is the count. Write `s'`
 for `s.take j`. The result is the balance of
 `sc.furtherBalance? splits? a m (s'.addNotes notes) (s'.addOutputs outputs)` when it pays at most
