@@ -162,8 +162,7 @@ proposal and this output returns the balance of the proposal, by
 example {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {P : Proposal}
     (h : sizedSearch.TestedProposal splits? withOutput P) :
     P.attempt.outputs = [output p2pkh 60_000 0] ∧
-      sizedSearch.balanceCall P.attempt (Candidate.ofNotes P.notes P.attempt.outputs) P.changeMode =
-        .ok P.balance :=
+      sizedSearch.balanceCall P.attempt P.candidate P.changeMode = .ok P.balance :=
   ⟨h.outputs_eq, h.balanceCall_eq⟩
 
 end InputSelection.Examples.AttemptOutputCases

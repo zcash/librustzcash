@@ -8,8 +8,9 @@ This module defines a proposal (`Proposal`): an attempt, the notes of a candidat
 pool, a change mode and a balance. The result of the function for a request with its report is a
 proposal (`RequestOutcome.result` of the module `FailureReport`), and so is a proposal with further
 notes (module `FurtherTests`) and the finished proposal of the proposal of a request (module
-`RequestProposal`). Two proposals are equal exactly when their four fields are equal, and
-`decide` can evaluate the equality.
+`RequestProposal`). The candidate of a proposal is that of its notes and of the transparent outputs
+that every candidate of its attempt spends (`Proposal.candidate`). Two proposals are equal exactly
+when their four fields are equal, and `decide` can evaluate the equality.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -27,6 +28,12 @@ structure Proposal where
   changeMode : ChangeMode
   /-- The balance. -/
   balance : TransactionBalance
+
+/-- The candidate of a proposal. The argument `P` is the proposal. The result is the candidate of
+the notes of `P` and the transparent outputs that every candidate of the attempt of `P` spends:
+`Candidate.ofNotes P.notes P.attempt.outputs`. -/
+def Proposal.candidate (P : Proposal) : Candidate :=
+  Candidate.ofNotes P.notes P.attempt.outputs
 
 /-- Equality of proposals is decidable. Two proposals are equal exactly when they have the same
 attempt, the same notes in each value pool, the same change mode and the same balance. The instance

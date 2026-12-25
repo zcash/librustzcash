@@ -85,7 +85,7 @@ that the lists agree with the view `v`, and that the function for the proposal o
 the result `P`. -/
 theorem proposeRequest_feeFacts (hagree : lists.AgreesWith v sc.params) {P : Proposal}
     (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
-    sc.FeeFacts P.attempt (Candidate.ofNotes P.notes P.attempt.outputs) P.changeMode P.balance := by
+    sc.FeeFacts P.attempt P.candidate P.changeMode P.balance := by
   obtain ⟨_, _, _, htested⟩ := proposeRequest_tested hagree h
   exact feeFacts_of_balanceCall htested.balanceCall_eq
 

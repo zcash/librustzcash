@@ -398,13 +398,11 @@ theorem TestedProposal.outputs_eq {a : Attempt} {P : Proposal} (h : sc.TestedPro
 
 /-- The call of the balance function for the candidate of a proposal, in the attempt of the
 proposal, returns the balance of the proposal. If `sc.TestedProposal splits? a P` holds, then the
-call for the candidate of the notes `P.notes` and the outputs `P.attempt.outputs` in the change mode
-`P.changeMode` returns `P.balance`. -/
+call for `P.candidate` in the change mode `P.changeMode` returns `P.balance`. -/
 theorem TestedProposal.balanceCall_eq {a : Attempt} {P : Proposal}
     (h : sc.TestedProposal splits? a P) :
-    sc.balanceCall P.attempt (Candidate.ofNotes P.notes P.attempt.outputs) P.changeMode =
-      .ok P.balance := by
-  rw [h.outputs_eq, h.attempt_eq]
+    sc.balanceCall P.attempt P.candidate P.changeMode = .ok P.balance := by
+  rw [Proposal.candidate, h.outputs_eq, h.attempt_eq]
   exact h.tests.balance
 
 end SearchContext

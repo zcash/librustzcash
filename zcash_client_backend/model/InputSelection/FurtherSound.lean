@@ -251,8 +251,8 @@ theorem ruleV3_of_listed
     (hg : sc.Guarantees) (hsplits : sc.SplitsFor testSplits?) :
     RuleV3 (sc.attemptContext P.attempt) (Candidate.ofNotes P.notes a.outputs) P.changeMode := by
   have houtputs := hs.tested.outputs_eq
-  have hsrc : (Candidate.ofNotes P.notes P.attempt.outputs).sources = P.attempt.sources := by
-    rw [houtputs, hs.tested.attempt_eq]
+  have hsrc : P.candidate.sources = P.attempt.sources := by
+    rw [Proposal.candidate, houtputs, hs.tested.attempt_eq]
     rfl
   rw [← houtputs]
   exact ruleV3_of_mem_listWithSplits

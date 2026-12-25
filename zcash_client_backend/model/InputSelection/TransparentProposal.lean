@@ -111,7 +111,7 @@ theorem proposeRequest_transparentChange (hagree : lists.AgreesWith v sc.params)
     (hm : P.changeMode = .transparent o) :
     (∃ value, P.balance.changeValues = [value] ∧ relayDustThreshold o.size ≤ value.val) ∧
       P.balance.feePaid.val = sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext P.attempt)
-        P.changeMode (Candidate.ofNotes P.notes P.attempt.outputs).counts := by
+        P.changeMode P.candidate.counts := by
   obtain ⟨_, _, _, htested⟩ := proposeRequest_tested hagree h
   have hb := htested.balanceCall_eq
   rw [hm] at hb

@@ -50,7 +50,7 @@ theorem map_size_proposalTransparentOutputs (hagree : lists.AgreesWith v sc.para
     (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
     (sc.proposalTransparentOutputs P).map TransparentOutput.size =
       (sc.layout.layout (sc.attemptContext P.attempt) P.changeMode
-        (Candidate.ofNotes P.notes P.attempt.outputs).counts).transparent.outputSizes := by
+        P.candidate.counts).transparent.outputSizes := by
   rw [LayoutContext.layout_transparent_outputSizes, proposalTransparentOutputs, List.map_append,
     List.map_map]
   refine congrArg (sc.payouts.transparentOutputSizes ++ ·) ?_
@@ -132,7 +132,7 @@ theorem proposeRequest_outputSizes_of_coinbase {s : ChangeStrategy} {P : Proposa
     (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
     {o : SpendableOutput} (ho : o ∈ P.attempt.outputs) (hcoinbase : o.cls.coinbase = true) :
     (sc.layout.layout ((sc.withStrategy s).attemptContext P.attempt) P.changeMode
-      (Candidate.ofNotes P.notes P.attempt.outputs).counts).transparent.outputSizes = [] := by
+      P.candidate.counts).transparent.outputSizes = [] := by
   obtain ⟨_, _, ha, htested⟩ := proposeRequest_tested hagree h
   exact outputSizes_eq_nil_of_coinbase (sc := sc) hcoinbase
     (isSourceClass_of_mem_attempts ha o (htested.outputs_eq ▸ ho))

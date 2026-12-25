@@ -63,7 +63,7 @@ example {lists : SearchLists} {v : WalletView} (action : DustAction) (sweep? : O
     (∀ o ∈ sc.proposalTransparentOutputs P, relayDustThreshold o.size ≤ o.value) ∧
       (sc.proposalTransparentOutputs P).map TransparentOutput.size =
         (sc.layout.layout (sc.attemptContext P.attempt) P.changeMode
-          (Candidate.ofNotes P.notes).counts).transparent.outputSizes :=
+          P.candidate.counts).transparent.outputSizes :=
   ⟨SearchContext.proposeRequest_transparentOutputs
       (sc := paymentsSearch.withDustAction action) hagree h,
     SearchContext.map_size_proposalTransparentOutputs
