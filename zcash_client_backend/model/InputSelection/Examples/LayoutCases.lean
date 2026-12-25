@@ -15,7 +15,8 @@ namespace InputSelection.Examples.LayoutCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU6_3 saplingSecondStage rejectSettings allPools ironwoodOne orchardOne
-    saplingOne countsOf stylesFromNU6_3 stylesUntilNU6_3 partialContext defaultLimits)
+    saplingOne ironwoodPayment saplingPayment countsOf stylesFromNU6_3 stylesUntilNU6_3
+    partialContext defaultLimits)
 
 /-! ## The layout of one bundle -/
 
@@ -126,24 +127,6 @@ def nu6_3Context (po : Payouts) : RuleContext :=
     canReceiveChange := allPools
     modeFee := fun _ _ => 10_000
     changeModes := fun _ => [ironwoodOne] }
-
-/-- Payouts: one payment of 40,000 in Ironwood. -/
-def ironwoodPayment : Payouts :=
-  { payments := fun
-      | .ironwood => [40_000]
-      | _ => []
-    transparentPayments := []
-    ephemeralOutput := none
-    zip233Amount := 0 }
-
-/-- Payouts: one payment of 40,000 in Sapling. -/
-def saplingPayment : Payouts :=
-  { payments := fun
-      | .sapling => [40_000]
-      | _ => []
-    transparentPayments := []
-    ephemeralOutput := none
-    zip233Amount := 0 }
 
 /-- The layout context from NU6.3: the styles `stylesFromNU6_3` and the partial estimate
 `partialEstimate`. -/

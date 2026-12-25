@@ -19,7 +19,7 @@ In every example, the fee under the fee rule is `fee = 10_000`, and the cap
 namespace InputSelection.Examples.RuleV1Cases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (fromNU6_3 countsOf)
+open InputSelection.Examples.Fixtures (fromNU6_3 ironwoodPayment countsOf)
 
 /-- The dust output policy with the dust action `action` and the policy dust threshold
 `threshold`. -/
@@ -335,15 +335,6 @@ example :
   decide
 
 /-! ## Rule V1 after rule V2 -/
-
-/-- Payouts: one payment of 40,000 in Ironwood, and nothing outside the value pools. -/
-def ironwoodPayment : Payouts :=
-  { payments := fun
-      | .ironwood => [40_000]
-      | _ => []
-    transparentPayments := []
-    ephemeralOutput := none
-    zip233Amount := 0 }
 
 /-- Input totals: 60,000 in Orchard. -/
 def orchardTotals : InputTotals := InputClass.ofPools (fun

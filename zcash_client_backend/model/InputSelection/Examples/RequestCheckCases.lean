@@ -31,7 +31,7 @@ namespace InputSelection.Examples.RequestCheckCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (ironwoodOne saplingOne countsOf nu8Layout zat note unlockedLists notesOf requestSearch
-    payIronwood)
+    payIronwood saplingPayment)
 
 /-! ## Fixed contexts -/
 
@@ -45,15 +45,6 @@ def requiredLayout (required : PoolSet) : LayoutContext :=
 
 /-- The value pools Orchard and Ironwood. -/
 def orchardAndIronwood : PoolSet := PoolSet.ofBools false true true
-
-/-- Payouts: one payment of 40,000 in Sapling. -/
-def saplingPayment : Payouts :=
-  { payments := fun
-      | .sapling => [40_000]
-      | _ => []
-    transparentPayments := []
-    ephemeralOutput := none
-    zip233Amount := 0 }
 
 /-- The fixed context `requestSearch` with one payment of 40,000 in Sapling, Sapling the only usable
 and permitted value pool and the only value pool in which the account can receive change, one

@@ -18,31 +18,14 @@ namespace InputSelection.Examples.RuleV2Cases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fromNU5UntilNU6_3 fromNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling countsOf)
+  (fromNU5UntilNU6_3 fromNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling ironwoodPayment
+    saplingPayment countsOf)
 
 /-! ## Payouts and spends used by several examples -/
 
 /-- Payouts with no payment and nothing outside the value pools. -/
 def noPayouts : Payouts :=
   { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none,
-    zip233Amount := 0 }
-
-/-- Payouts: one payment of 40,000 in Ironwood, and nothing outside the value pools. -/
-def ironwoodPayment : Payouts :=
-  { payments := fun
-      | .ironwood => [40_000]
-      | _ => []
-    transparentPayments := []
-    ephemeralOutput := none
-    zip233Amount := 0 }
-
-/-- Payouts: one payment of 40,000 in Sapling, and nothing outside the value pools. -/
-def saplingPayment40k : Payouts :=
-  { payments := fun
-      | .sapling => [40_000]
-      | _ => []
-    transparentPayments := []
-    ephemeralOutput := none
     zip233Amount := 0 }
 
 /-- Input totals: 50,000 in Sapling. -/
@@ -111,8 +94,8 @@ example :
 40,000 in Sapling with the fee 10,000, and has its change in Sapling satisfies rule V2.
 Ironwood, which is not active, has no spend and no output. -/
 example :
-    sumClasses saplingTotals = saplingPayment40k.total + 10_000 + 0 ∧
-      RuleV2 fromNU5UntilNU6_3 (countsOf 1 0 0) saplingTotals saplingPayment40k
+    sumClasses saplingTotals = saplingPayment.total + 10_000 + 0 ∧
+      RuleV2 fromNU5UntilNU6_3 (countsOf 1 0 0) saplingTotals saplingPayment
         (some (ShieldedChange.one .sapling)) 0 := by
   decide
 
@@ -120,8 +103,8 @@ example :
 The transaction spends one note of 50,000 from Ironwood, pays 40,000 in Sapling with the
 fee 10,000, and has its change in Sapling. -/
 example :
-    sumClasses ironwoodTotals = saplingPayment40k.total + 10_000 + 0 ∧
-      ¬ RuleV2 fromNU5UntilNU6_3 (countsOf 0 0 1) ironwoodTotals saplingPayment40k
+    sumClasses ironwoodTotals = saplingPayment.total + 10_000 + 0 ∧
+      ¬ RuleV2 fromNU5UntilNU6_3 (countsOf 0 0 1) ironwoodTotals saplingPayment
         (some (ShieldedChange.one .sapling)) 0 := by
   decide
 
@@ -138,8 +121,8 @@ example :
 transaction spends one note of 50,000 from Sapling, pays 40,000 in Sapling with the fee
 10,000, and has its change in Ironwood. -/
 example :
-    sumClasses saplingTotals = saplingPayment40k.total + 10_000 + 0 ∧
-      ¬ RuleV2 fromNU5UntilNU6_3 (countsOf 1 0 0) saplingTotals saplingPayment40k
+    sumClasses saplingTotals = saplingPayment.total + 10_000 + 0 ∧
+      ¬ RuleV2 fromNU5UntilNU6_3 (countsOf 1 0 0) saplingTotals saplingPayment
         (some (ShieldedChange.one .ironwood)) 0 := by
   decide
 
@@ -169,8 +152,8 @@ payment. From NU8, Sapling is in the first stage of closure. The transaction spe
 note of 50,000 from Ironwood and none from Sapling, pays 40,000 in Sapling with the fee
 10,000, and has its change in Ironwood. The surplus is 0. -/
 example :
-    sumClasses ironwoodTotals = saplingPayment40k.total + 10_000 + 0 ∧
-      ¬ RuleV2At fromNU8 (countsOf 0 0 1) ironwoodTotals saplingPayment40k
+    sumClasses ironwoodTotals = saplingPayment.total + 10_000 + 0 ∧
+      ¬ RuleV2At fromNU8 (countsOf 0 0 1) ironwoodTotals saplingPayment
         (some (ShieldedChange.one .ironwood)) 0 .sapling := by
   decide
 
@@ -183,7 +166,7 @@ def saplingPaymentTotals : InputTotals := InputClass.ofPools (fun
   | .ironwood => 21_000) 0
 
 /-- Payouts: one payment of 100,000 in Sapling, and nothing outside the value pools. -/
-def saplingPayment : Payouts :=
+def saplingPayment100k : Payouts :=
   { payments := fun
       | .sapling => [100_000]
       | _ => []
@@ -192,30 +175,30 @@ def saplingPayment : Payouts :=
     zip233Amount := 0 }
 
 /-- With the fee 10,000, the surplus is 10,000. -/
-example : sumClasses saplingPaymentTotals = saplingPayment.total + 10_000 + 10_000 := by
+example : sumClasses saplingPaymentTotals = saplingPayment100k.total + 10_000 + 10_000 := by
   decide
 
 /-- Rule V2 does not hold with the change in Ironwood. Sapling is in form 1, and the
 input total 99,000 of Sapling is not greater than the payments 100,000 in Sapling. -/
-example : ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment
+example : ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment100k
     (some (ShieldedChange.one .ironwood)) 10_000 := by
   decide
 
 /-- Rule V2 does not hold with the change in Sapling. Sapling is in form 3, and the input
-total 21,000 of Ironwood is not less than `saplingPayment.outflowExcept 10_000 .sapling`,
+total 21,000 of Ironwood is not less than `saplingPayment100k.outflowExcept 10_000 .sapling`,
 which is 10,000. -/
-example : ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment
+example : ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment100k
       (some (ShieldedChange.one .sapling)) 10_000 ∧
     ¬ sumClassesExcept saplingPaymentTotals (.notes .sapling)
-      < saplingPayment.outflowExcept 10_000 .sapling := by
+      < saplingPayment100k.outflowExcept 10_000 .sapling := by
   decide
 
 /-- Without a shielded change output, rule V2 holds under the states from NU6.3 and does
 not hold under the states from NU8. The states from NU8 are stricter, so the converse
 of `ruleV2_of_le` does not hold. -/
 example :
-    RuleV2 fromNU6_3 (countsOf 1 0 1) saplingPaymentTotals saplingPayment none 10_000 ∧
-      ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment none
+    RuleV2 fromNU6_3 (countsOf 1 0 1) saplingPaymentTotals saplingPayment100k none 10_000 ∧
+      ¬ RuleV2 fromNU8 (countsOf 1 0 1) saplingPaymentTotals saplingPayment100k none
         10_000 := by
   decide
 
