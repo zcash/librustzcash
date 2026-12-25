@@ -41,10 +41,11 @@ Conclusion: the choice of the reason from `entries` is not `none`. -/
 theorem chooseReason_ne_none (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {run : SearchRun} (hrun : sc.runRequest lists = .ok run)
     (hno : run.outcome = .noResult) (hrec : run.records = .empty)
-    (h : sc.allNotesCalls lists = .ok entries) : sc.chooseReason entries ≠ none := by
+    (h : sc.allNotesCalls lists = .ok entries) : sc.chooseReason lists entries ≠ none := by
   obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
   intro hnone
-  obtain ⟨_, hwithin, hclosed, e, he, hshort⟩ := (sc.chooseReason_eq_none_iff entries).mp hnone
+  obtain ⟨_, hwithin, hclosed, e, he, hshort⟩ :=
+    (sc.chooseReason_eq_none_iff lists entries).mp hnone
   have hbreak := entryLayout_not_withinLimits hagree hvalid hrun hno hrec h he
   rcases result_cases_of_mem_allNotesCalls hagree hpass h he with hb | hs | ⟨x, r, hr⟩ | ⟨r, hr⟩
   · exact hbreak (Or.inl hb) (hwithin e he (Or.inl hb))

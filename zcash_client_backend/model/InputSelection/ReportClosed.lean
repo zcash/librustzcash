@@ -221,7 +221,7 @@ theorem runRequestReport_closedValuePool_facts (hagree : lists.AgreesWith v sc.p
     exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
       (fun _ h' => FailureReason.noConfusion h') h
   obtain ⟨hwithin, pre, e, post, hl, hpre, r, hr⟩ :=
-    (sc.chooseReason_eq_closedValuePool_iff entries x).mp hchoice
+    (sc.chooseReason_eq_closedValuePool_iff lists entries x).mp hchoice
   have hnone : ∀ e' ∈ entries, ¬ e'.CoversPayouts := fun e' he' hcov =>
     entryLayout_not_withinLimits hagree hvalid hrun hno hrec hcalls he' hcov
       (hwithin e' he' hcov)

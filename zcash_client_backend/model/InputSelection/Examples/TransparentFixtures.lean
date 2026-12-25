@@ -142,9 +142,14 @@ def twoTransparentPayments : Payouts :=
 
 /-! ## Transparent sources -/
 
+/-- The classes of P2PKH outputs in the size functions of this module, for both coinbase statuses:
+the classes whose input size the wallet knows without an output. -/
+def p2pkhSizeKnown (t : TransparentClass) : Bool := decide (t = p2pkh ∨ t = p2pkhCoinbase)
+
 /-- The transparent sources with the permitted transparent input classes `classes` and one
-transparent receiver, which is not ephemeral. -/
+transparent receiver, which is not ephemeral. The input size of the P2PKH classes is known. -/
 def classSources (classes : List TransparentClass) : TransparentSources :=
-  { permitted := fun t => decide (t ∈ classes), ephemeralReceivers := 0, otherReceivers := 1 }
+  { permitted := fun t => decide (t ∈ classes), ephemeralReceivers := 0, otherReceivers := 1
+    sizeKnown := p2pkhSizeKnown }
 
 end InputSelection.Examples.TransparentFixtures

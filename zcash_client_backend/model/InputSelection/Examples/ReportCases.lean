@@ -248,6 +248,10 @@ example :
         .ok (.failure (some (.insufficientFunds (zat 35_000) (some (zat 50_000))))) := by
   decide
 
+/-- Note lists without a note. -/
+def emptyLists : SearchLists :=
+  unlockedLists (fun _ => []) (fun _ => [])
+
 /-! ## The choice from entries built by hand -/
 
 /-- An entry built by hand for the attempt `ironwoodAttempt` and one change output in Ironwood, with
@@ -261,14 +265,14 @@ def tooLowEntry (v : Nat) (required : Option Zatoshis) : AllNotesEntry :=
 /-- The second entry has the smaller excess. The first entry is short by 40,000 and the second by
 20,000, so the wallet reads the second. -/
 example :
-    requestSearch.chooseReason [tooLowEntry 10_000 (some (zat 50_000)),
+    requestSearch.chooseReason emptyLists [tooLowEntry 10_000 (some (zat 50_000)),
         tooLowEntry 30_000 (some (zat 50_000))] =
       some (.insufficientFunds (zat 30_000) (some (zat 50_000))) := by
   decide
 
 /-- Two entries of equal excess. Both are short by 30,000, and the wallet reads the first. -/
 example :
-    requestSearch.chooseReason [tooLowEntry 20_000 (some (zat 50_000)),
+    requestSearch.chooseReason emptyLists [tooLowEntry 20_000 (some (zat 50_000)),
         tooLowEntry 30_000 (some (zat 60_000))] =
       some (.insufficientFunds (zat 20_000) (some (zat 50_000))) := by
   decide
@@ -276,9 +280,10 @@ example :
 /-- An entry with an absent required amount comes after an entry with a present one. The first entry
 has no required amount, and the second is short by 40,000: the wallet reads the second. -/
 example :
-    requestSearch.chooseReason [tooLowEntry 30_000 none, tooLowEntry 10_000 (some (zat 50_000))] =
+    requestSearch.chooseReason emptyLists
+      [tooLowEntry 30_000 none, tooLowEntry 10_000 (some (zat 50_000))] =
       some (.insufficientFunds (zat 10_000) (some (zat 50_000))) ∧
-      requestSearch.chooseReason [tooLowEntry 30_000 none] =
+      requestSearch.chooseReason emptyLists [tooLowEntry 30_000 none] =
         some (.insufficientFunds (zat 30_000) none) := by
   decide
 
@@ -296,8 +301,9 @@ by hand: the all-notes calls of a search without a result do not give such a lis
 modules imported here do not prove. An entry with the error `valueTooLow` beside it does not change
 the choice. -/
 example :
-    requestSearch.chooseReason [passingEntry] = none ∧
-      requestSearch.chooseReason [tooLowEntry 10_000 (some (zat 50_000)), passingEntry] = none := by
+    requestSearch.chooseReason emptyLists [passingEntry] = none ∧
+      requestSearch.chooseReason emptyLists
+        [tooLowEntry 10_000 (some (zat 50_000)), passingEntry] = none := by
   decide
 
 /-- The entry `passingEntry` with 400 Ironwood spends: its layout breaks the limit 330 on the
@@ -310,9 +316,10 @@ and is within the limits, and the second covers the payouts and breaks the limit
 bundle: the wallet reports that limit. An entry whose result is the error `changeModeNotPermitted`
 gives no reason. -/
 example :
-    requestSearch.chooseReason [passingEntry, manySpendsEntry] =
+    requestSearch.chooseReason emptyLists [passingEntry, manySpendsEntry] =
         some (.limitExceeded (.bundle .ironwood)) ∧
-      requestSearch.chooseReason [{ passingEntry with result := .error .changeModeNotPermitted }] =
+      requestSearch.chooseReason emptyLists
+        [{ passingEntry with result := .error .changeModeNotPermitted }] =
         none := by
   decide
 
@@ -330,10 +337,6 @@ theorem zip317Search_guarantees : zip317Search.Guarantees where
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
 
-/-- Note lists without a note. -/
-def emptyLists : SearchLists :=
-  unlockedLists (fun _ => []) (fun _ => [])
-
 /-- No attempt, and the least value over the potential attempts. Without a note, the list of the
 attempts and the list of the pairs are empty, and the all-notes calls return no entry. The values of
 the eight potential attempts are 50,000 for the two with the only source value pool Ironwood, and
@@ -341,9 +344,9 @@ the eight potential attempts are 50,000 for the two with the only source value p
 funds" with the sum 0 and the required amount 50,000. -/
 example :
     zip317Search.attempts emptyLists = [] ∧ zip317Search.allNotesPairs emptyLists = [] ∧
-      zip317Search.potentialValues =
+      zip317Search.potentialValues emptyLists =
         [50_000, 50_000, 60_000, 60_000, 60_000, 60_000, 70_000, 70_000] ∧
-      zip317Search.noPairRequired? = some (zat 50_000) ∧
+      zip317Search.noPairRequired? emptyLists = some (zat 50_000) ∧
       zip317Search.runRequestReport emptyLists =
         .ok (.failure (some (.insufficientFunds (zat 0) (some (zat 50_000))))) := by
   decide
@@ -368,9 +371,10 @@ bundles is at most `MAX_MONEY`, and the mode fee of the others is absent, so the
 Each value is the payment of 40,000 plus the mode fee `MAX_MONEY`, and exceeds `MAX_MONEY`. The
 report is "insufficient funds" with the sum 0 and no required amount. -/
 example :
-    boundarySearch.attempts emptyLists = [] ∧ boundarySearch.potentialValues.length = 6 ∧
-      (∀ v ∈ boundarySearch.potentialValues, MAX_MONEY < v) ∧
-      boundarySearch.noPairRequired? = none ∧
+    boundarySearch.attempts emptyLists = [] ∧
+      (boundarySearch.potentialValues emptyLists).length = 6 ∧
+      (∀ v ∈ boundarySearch.potentialValues emptyLists, MAX_MONEY < v) ∧
+      boundarySearch.noPairRequired? emptyLists = none ∧
       boundarySearch.runRequestReport emptyLists =
         .ok (.failure (some (.insufficientFunds (zat 0) none))) := by
   decide

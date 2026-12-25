@@ -199,10 +199,10 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
   /-- The all-notes calls return the entries `entries`. -/
   calls : sc.allNotesCalls lists = .ok entries
   /-- The choice of the reason from `entries` is the reason of the report. -/
-  choice : sc.chooseReason entries = some (.insufficientFunds available required)
-  /-- Without an entry, the sum is 0, the required amount is `sc.noPairRequired?`, and under the
-  guarantees the report has no attempt. -/
-  noEntry : entries = [] → available.val = 0 ∧ required = sc.noPairRequired? ∧
+  choice : sc.chooseReason lists entries = some (.insufficientFunds available required)
+  /-- Without an entry, the sum is 0, the required amount is `sc.noPairRequired? lists`, and under
+  the guarantees the report has no attempt. -/
+  noEntry : entries = [] → available.val = 0 ∧ required = sc.noPairRequired? lists ∧
     (sc.Guarantees → sc.reportAttempts lists = [])
   /-- With entries, the result of every entry is the error `.valueTooLow r` for some `r`. -/
   tooLow : entries ≠ [] → ∀ e ∈ entries, ∃ r, e.result = .error (.valueTooLow r)
@@ -253,7 +253,7 @@ theorem runRequestReport_insufficientFunds_facts (hagree : lists.AgreesWith v sc
   obtain ⟨hpairs, _⟩ := (sc.allNotesCalls_eq_ok_iff lists entries).mp hcalls
   have htooLow : entries ≠ [] → ∀ e ∈ entries, ∃ r, e.result = .error (.valueTooLow r) := by
     intro hne e he
-    obtain ⟨hall, _⟩ := (sc.chooseReason_eq_insufficientFunds_iff hne available required).mp
+    obtain ⟨hall, _⟩ := (sc.chooseReason_eq_insufficientFunds_iff lists hne available required).mp
       hchoice
     exact AllNotesEntry.exists_result_eq_valueTooLow (hall e he)
   refine ⟨entries,

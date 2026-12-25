@@ -51,17 +51,18 @@ inductive FailureReason where
   of the input totals of the all-notes candidate of one entry, and `required` is the payouts with
   the ZIP 233 amount plus the mode fee of that entry, when that value is at most `MAX_MONEY`, and
   `none` otherwise. Without a pair, `available` is 0, and `required` is the least value, over the
-  potential attempts, of the payouts with the ZIP 233 amount plus the mode fee, when that value is
-  at most `MAX_MONEY`, and `none` otherwise. That least value can be 0, so the reason can hold the
-  sum 0 and the required amount 0. -/
+  potential attempts of whose classes the wallet knows the input size, of the payouts with the ZIP
+  233 amount plus the mode fee, when that value is at most `MAX_MONEY`, and `none` otherwise. That
+  least value can be 0, so the reason can hold the sum 0 and the required amount 0. -/
   | insufficientFunds (available : Zatoshis) (required : Option Zatoshis)
   deriving DecidableEq, Repr
 
-/-- The spend counts with one spend in each source value pool of a potential attempt. The argument
-`p` is the potential attempt. The result is 1 in the notes of each value pool `x` with
-`p.sources x = true`, and 0 in every other input class. -/
+/-- The spend counts with one spend in each source class of a potential attempt. The argument `p` is
+the potential attempt. The result is 1 in the notes of each value pool `x` with
+`p.sources x = true`, 1 in each transparent input class of `p.classes`, and 0 in every other input
+class. -/
 def PotentialAttempt.oneSpendCounts (p : PotentialAttempt) : SpendCounts :=
-  InputClass.ofPools (fun x => if p.sources x then 1 else 0) 0
+  InputClass.ofParts (fun x => if p.sources x then 1 else 0) fun t => if t ∈ p.classes then 1 else 0
 
 namespace AllNotesEntry
 

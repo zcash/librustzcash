@@ -28,9 +28,11 @@ transparent output. The check of the required bundles depends on the padding of 
 when a builder takes a padding argument for the style of its bundle (`BundleStyle.requiresBundle`).
 A value pool passes the check without a permission to spend, an eligible note or a cap.
 
-A potential attempt has a source value pool. So a request whose spend policy permits no value pool
-fails the check of the change modes, also when it names transparent sources
-(`SearchContext.not_hasPotentialChangeMode_of_not_permitted`).
+A potential attempt has a source value pool or a transparent source class. So a request whose spend
+policy permits transparent sources alone can pass the check of the change modes. A request without a
+permitted value pool and without a transparent source class fails it
+(`SearchContext.not_hasPotentialChangeMode_of_no_source`). The check depends on no cap of a
+transparent input class and on no output that the wallet holds.
 
 The model has the first transaction of a ZIP 320 payment alone, with its ephemeral output. The other
 checks that concern a ZIP 320 payment have no statement in the model. All transactions that the
@@ -39,10 +41,10 @@ height has no statement in the model either.
 
 The module holds these theorems:
 
-* the change strategy lists a change mode for some potential attempt when the list of the
-  attempts is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`), and for none when
-  the spend policy of the caller permits no value pool
-  (`SearchContext.not_hasPotentialChangeMode_of_not_permitted`);
+* the change strategy lists a change mode for some potential attempt when the list of the attempts
+  is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`), and for none when the spend
+  policy of the caller permits no value pool and no transparent input class is a source class
+  (`SearchContext.not_hasPotentialChangeMode_of_no_source`);
 * the checks of the closed value pools and of the usable value pools are facts of the
   guarantees of the rule context of each kind of attempt (`SearchContext.noClosedPoolPayment_iff`,
   `SearchContext.paymentPoolsUsable_iff`); under the guarantees of the fixed context the checks pass
@@ -147,13 +149,14 @@ theorem firstRequiredNotUsable?_eq_some_iff (sc : SearchContext) (x : Pool) :
 
 /-- The check that the change strategy lists a change mode for some potential attempt. The argument
 `sc` is the fixed context. The proposition is that for some potential attempt `p` of
-`sc.potentialAttempts`, the list `sc.changeModes p.kind p.sources` is not empty. -/
+`sc.potentialAttempts`, the list `sc.listedModes p.kind p.sourceSummary` is not empty. -/
 def HasPotentialChangeMode (sc : SearchContext) : Prop :=
-  ∃ p ∈ sc.potentialAttempts, sc.changeModes p.kind p.sources ≠ []
+  ∃ p ∈ sc.potentialAttempts, sc.listedModes p.kind p.sourceSummary ≠ []
 
 /-- `HasPotentialChangeMode` is decidable. -/
 instance (sc : SearchContext) : Decidable sc.HasPotentialChangeMode :=
-  inferInstanceAs (Decidable (∃ p ∈ sc.potentialAttempts, sc.changeModes p.kind p.sources ≠ []))
+  inferInstanceAs (Decidable
+    (∃ p ∈ sc.potentialAttempts, sc.listedModes p.kind p.sourceSummary ≠ []))
 
 /-- The fixed context `sc` passes the seven checks of a request in this model. The structure holds
 the seven facts, in the order in which the wallet checks them: no value pool in the first or the
@@ -220,26 +223,27 @@ theorem noClosedPoolPayment_iff (sc : SearchContext) (k : AttemptKind) :
 
 /-- The change strategy lists a change mode for some potential attempt when the list of the
 attempts of a search is not empty: for an attempt `a` of the list, the change strategy lists a
-change mode for the potential attempt `a.toPotential`. -/
+change mode for the potential attempt `sc.toPotential a`. -/
 theorem hasPotentialChangeMode_of_mem_attempts {lists : SearchLists} {a : Attempt}
     (ha : a ∈ sc.attempts lists) : sc.HasPotentialChangeMode := by
-  have hmodes := changeModes_ne_nil_of_mem_attempts ha
-  rw [Attempt.sourceSummary_of_outputs_eq_nil (outputs_eq_nil_of_mem_attempts ha)] at hmodes
-  exact ⟨a.toPotential, toPotential_mem_potentialAttempts ha, hmodes⟩
+  refine ⟨sc.toPotential a, toPotential_mem_potentialAttempts ha, ?_⟩
+  rw [sourceSummary_toPotential (isSourceClass_of_mem_attempts ha)]
+  exact changeModes_ne_nil_of_mem_attempts ha
 
-/-- When the spend policy of the caller permits no value pool, the change strategy lists a change
-mode for no potential attempt: if `sc.permitted x = false` for every value pool `x`, then
-`sc.HasPotentialChangeMode` does not hold. Every potential attempt has a source value pool, and each
-of its source value pools is permitted. The transparent sources that the request names do not enter
-the statement. -/
-theorem not_hasPotentialChangeMode_of_not_permitted (h : ∀ x, sc.permitted x = false) :
-    ¬ sc.HasPotentialChangeMode := by
+/-- A request without a source has no potential attempt. If the spend policy of the caller permits
+no value pool, and no transparent input class is a source class, then the change strategy lists a
+change mode for no potential attempt: `sc.HasPotentialChangeMode` does not hold. -/
+theorem not_hasPotentialChangeMode_of_no_source (hpool : ∀ x, sc.permitted x = false)
+    (hclass : ∀ t, sc.isSourceClass t = false) : ¬ sc.HasPotentialChangeMode := by
   intro ⟨p, hp, _⟩
   have hq : ∀ x, sc.queried x ≠ true := fun x hx =>
-    Bool.eq_false_iff.mp (h x) ((sc.queried_eq_true_iff x).mp hx).2.1
-  rcases (sc.mem_potentialAttempts_iff p).mp hp with ⟨_, x, _, hx, _⟩ | ⟨_, ⟨x, hx⟩, hall⟩
+    Bool.eq_false_iff.mp (hpool x) ((sc.queried_eq_true_iff x).mp hx).2.1
+  rcases (sc.mem_potentialAttempts_iff p).mp hp with
+    ⟨_, ⟨x, _, hx, _⟩, _⟩ | ⟨_, ⟨x, hx⟩ | hne, hall, hsub⟩
   · exact hq x hx
   · exact hq x (hall x hx)
+  · obtain ⟨t, ht⟩ := List.exists_mem_of_ne_nil _ hne
+    exact Bool.eq_false_iff.mp (hclass t) ((sc.mem_sourceClassList_iff t).mp (hsub.subset ht))
 
 /-- Under the guarantees of the fixed context, the checks of a request pass when the list of the
 attempts of a search is not empty, every value pool whose bundle the padding of the caller requires

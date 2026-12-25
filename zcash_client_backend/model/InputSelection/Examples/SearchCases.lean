@@ -199,7 +199,7 @@ example :
 and the attempt of the kind `general` with each of the seven non-empty sets of value pools. -/
 example :
     requestSearch.potentialAttempts.length = 8 ∧
-      payIronwood.toPotential ∈ requestSearch.potentialAttempts ∧
+      requestSearch.toPotential payIronwood ∈ requestSearch.potentialAttempts ∧
       ({ kind := .general, sources := PoolSet.ofBools false true false } : PotentialAttempt) ∈
         requestSearch.potentialAttempts ∧
       ({ kind := .paymentPool, sources := PoolSet.single .sapling } : PotentialAttempt) ∉

@@ -205,7 +205,7 @@ theorem runRequestReport_changeWouldBeDust_facts (hg : sc.Guarantees)
     nomatch hrep
   · rw [hrec, failureReport_empty_eq_ok_iff] at hrep
     obtain ⟨entries, _, hchoice⟩ := hrep
-    exact absurd hchoice (sc.chooseReason_ne_changeWouldBeDust entries surplus threshold)
+    exact absurd hchoice (sc.chooseReason_ne_changeWouldBeDust lists entries surplus threshold)
   · rw [hr] at hrep
     have hreason : sc.dustReason rec = .changeWouldBeDust surplus threshold :=
       Option.some.inj (Except.ok.inj hrep)

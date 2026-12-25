@@ -73,7 +73,7 @@ def failureReport (sc : SearchContext) (lists : SearchLists) (records : Records 
   | none =>
     match records.withoutChange with
     | some rec => .ok (some (.surplusHasNoDestination rec.record.surplus))
-    | none => (sc.allNotesCalls lists).map sc.chooseReason
+    | none => (sc.allNotesCalls lists).map (sc.chooseReason lists)
 
 variable {sc : SearchContext} {lists : SearchLists}
 
@@ -97,9 +97,9 @@ theorem failureReport_of_withoutChange_eq_some {records : Records AttemptRecord}
   rw [h']
 
 /-- The report without a record is the choice of the reason from the all-notes calls:
-`(sc.allNotesCalls lists).map sc.chooseReason`. -/
+`(sc.allNotesCalls lists).map (sc.chooseReason lists)`. -/
 theorem failureReport_empty (sc : SearchContext) (lists : SearchLists) :
-    sc.failureReport lists .empty = (sc.allNotesCalls lists).map sc.chooseReason :=
+    sc.failureReport lists .empty = (sc.allNotesCalls lists).map (sc.chooseReason lists) :=
   rfl
 
 /-- The three cases of the report. One of these facts holds for the records `records`:
@@ -157,7 +157,7 @@ theorem failureReport_eq_error_iff (sc : SearchContext) (lists : SearchLists)
 theorem failureReport_empty_eq_ok_iff (sc : SearchContext) (lists : SearchLists)
     (r : Option FailureReason) :
     sc.failureReport lists .empty = .ok r ↔
-      ∃ entries, sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason entries = r := by
+      ∃ entries, sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason lists entries = r := by
   rw [failureReport_empty]
   cases sc.allNotesCalls lists with
   | error e => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩

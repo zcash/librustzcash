@@ -90,8 +90,9 @@ is the error of the first check that fails: `some .closedPoolPayment`, `some .pa
 `some (.requiredBundleNotUsable x)` for the first value pool `x` that fails the check of the
 required bundles, `some .payoutBelowRelayDust`, `some .onlyCoinbaseWithTransparentPayout`,
 `some .ephemeralWithOtherSource`, or `some .noPotentialChangeMode`; and `none` when every check
-passes. The last check fails for every request whose spend policy permits no value pool. The checks
-about transparent sources come before it, so such a request can also have one of their errors. -/
+passes. The last check fails for every request without a permitted value pool and without a
+transparent source class. The checks about transparent sources come before it, so such a request can
+also have one of their errors. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
   (RequestError.unless sc.NoClosedPoolPayment .closedPoolPayment).or <|
   (RequestError.unless sc.PaymentPoolsUsable .paymentPoolNotUsable).or <|

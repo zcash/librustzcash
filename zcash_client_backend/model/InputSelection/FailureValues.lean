@@ -15,8 +15,9 @@ This module defines the values from which the wallet chooses the reason of a fai
 * "Insufficient funds" holds the sum of the input totals and the required amount of one entry with
   the error `ModeError.valueTooLow`: the first entry with the least rank
   (`AllNotesEntry.insufficientFunds?`). Without a pair, it holds the sum 0 and the least value of
-  the payouts with the ZIP 233 amount plus the mode fee over the potential attempts
-  (`SearchContext.potentialValues`, `SearchContext.noPairRequired?`).
+  the payouts with the ZIP 233 amount plus the mode fee over the potential attempts of whose
+  transparent input classes the wallet knows the input size (`SearchContext.knowsSize`,
+  `SearchContext.potentialValues`, `SearchContext.noPairRequired?`).
 
 The module holds the value of each function in each case: for the layout of an entry
 (`SearchContext.entryBreak?_eq_some_iff`, `SearchContext.entryBreak?_eq_none_iff`); for a list of
@@ -224,56 +225,78 @@ theorem limitExceeded?_eq_none_iff (sc : SearchContext) (entries : List AllNotes
 
 /-! ## The reason "insufficient funds" without a pair -/
 
+/-- Whether the wallet knows the size of an input of a transparent input class. The argument `sc` is
+the fixed context, `lists` is the lists of the search, and `t` is the class. The result is `true` in
+two cases: the wallet knows the size without an output (`TransparentSources.sizeKnown`), or for the
+lock classes of some attempt of the policy, the list of the class of the query with the least value
+0 has an output. An output that is not worth more than the floor of the class counts. A remainder
+gives no size, so an empty list of a class with the cap 0 gives none. -/
+def knowsSize (sc : SearchContext) (lists : SearchLists) (t : TransparentClass) : Bool :=
+  sc.transparentSources.sizeKnown t ||
+    sc.policy.attemptLocks.any fun L => !(lists.outputs L t).isEmpty
+
 /-- The value of a potential attempt and a change mode for the reason "insufficient funds" without a
-pair. The argument `sc` is the fixed context, `p` is the potential attempt, and `m` is the change
-mode. When the checked mode fee of `m` and `p.oneSpendCounts`, in the rule context of the kind of
-`p`, holds the amount `fee`, the result is `sc.payouts.total + fee.val`: the payouts with the ZIP
-233 amount, plus the mode fee. When the checked mode fee is absent, the result is `none`. -/
-def potentialValue? (sc : SearchContext) (p : PotentialAttempt) (m : ChangeMode) : Option Nat :=
-  (sc.layout.modeFeeUnder? sc.feeRule (sc.ruleContext p.kind) m p.oneSpendCounts).map
-    fun fee => sc.payouts.total + fee.val
+pair. The argument `sc` is the fixed context, `lists` is the lists of the search, `p` is the
+potential attempt, and `m` is the change mode. The result is `none` when the wallet does not know
+the size of an input of some class of `p.classes` (`SearchContext.knowsSize`). When the checked mode
+fee of `m` and `p.oneSpendCounts`, in the rule context of the kind of `p`, holds the amount `fee`,
+the result is `sc.payouts.total + fee.val`: the payouts with the ZIP 233 amount, plus the mode fee.
+When the checked mode fee is absent, the result is `none`. -/
+def potentialValue? (sc : SearchContext) (lists : SearchLists) (p : PotentialAttempt)
+    (m : ChangeMode) : Option Nat :=
+  if ∀ t ∈ p.classes, sc.knowsSize lists t = true then
+    (sc.layout.modeFeeUnder? sc.feeRule (sc.ruleContext p.kind) m p.oneSpendCounts).map
+      fun fee => sc.payouts.total + fee.val
+  else none
 
 /-- The values for the reason "insufficient funds" without a pair. The argument `sc` is the fixed
-context. The result holds `sc.potentialValue? p m` for each potential attempt `p` of
-`sc.potentialAttempts` and each change mode `m` of `sc.baseModes p.kind (.ofPools p.sources)` for
-which it is not `none`. -/
-def potentialValues (sc : SearchContext) : List Nat :=
+context, and `lists` is the lists of the search. The result holds `sc.potentialValue? lists p m` for
+each potential attempt `p` of `sc.potentialAttempts` and each change mode `m` of
+`sc.baseModes p.kind p.sourceSummary` for which it is not `none`. -/
+def potentialValues (sc : SearchContext) (lists : SearchLists) : List Nat :=
   sc.potentialAttempts.flatMap fun p =>
-    (sc.baseModes p.kind (.ofPools p.sources)).filterMap (sc.potentialValue? p)
+    (sc.baseModes p.kind p.sourceSummary).filterMap (sc.potentialValue? lists p)
 
 /-- The required amount of the reason "insufficient funds" without a pair. The argument `sc` is the
-fixed context. The result is the least value of `sc.potentialValues`, as an amount, when that value
-is at most `MAX_MONEY`. The result is `none` when the list is empty, and when its least value
-exceeds `MAX_MONEY`. -/
-def noPairRequired? (sc : SearchContext) : Option Zatoshis :=
-  sc.potentialValues.min?.bind Zatoshis.ofNat?
+fixed context, and `lists` is the lists of the search. The result is the least value of
+`sc.potentialValues lists`, as an amount, when that value is at most `MAX_MONEY`. The result is
+`none` when the list is empty, and when its least value exceeds `MAX_MONEY`. -/
+def noPairRequired? (sc : SearchContext) (lists : SearchLists) : Option Zatoshis :=
+  (sc.potentialValues lists).min?.bind Zatoshis.ofNat?
 
-/-- `sc.potentialValue? p m` is `some v` exactly when the mode fee of `m` and `p.oneSpendCounts`
-in the rule context of the kind of `p` is at most `MAX_MONEY`, and `v` is the payouts with the
-ZIP 233 amount plus that mode fee. -/
-theorem potentialValue?_eq_some_iff (sc : SearchContext) (p : PotentialAttempt) (m : ChangeMode)
-    (v : Nat) :
-    sc.potentialValue? p m = some v ↔
-      sc.layout.modeFeeUnder sc.feeRule (sc.ruleContext p.kind) m p.oneSpendCounts ≤
+/-- `sc.potentialValue? lists p m` is `some v` exactly when the wallet knows the size of an input of
+each class of `p.classes`, the mode fee of `m` and `p.oneSpendCounts` in the rule context of the
+kind of `p` is at most `MAX_MONEY`, and `v` is the payouts with the ZIP 233 amount plus that mode
+fee. -/
+theorem potentialValue?_eq_some_iff (sc : SearchContext) (lists : SearchLists)
+    (p : PotentialAttempt) (m : ChangeMode) (v : Nat) :
+    sc.potentialValue? lists p m = some v ↔
+      (∀ t ∈ p.classes, sc.knowsSize lists t = true) ∧
+        sc.layout.modeFeeUnder sc.feeRule (sc.ruleContext p.kind) m p.oneSpendCounts ≤
           MAX_MONEY ∧
         v = sc.payouts.total +
           sc.layout.modeFeeUnder sc.feeRule (sc.ruleContext p.kind) m p.oneSpendCounts := by
-  rw [potentialValue?, Option.map_eq_some_iff]
+  unfold potentialValue?
+  by_cases hk : ∀ t ∈ p.classes, sc.knowsSize lists t = true
+  case neg =>
+    rw [ite_eq_right hk]
+    exact ⟨fun h => (nomatch h), fun h => absurd h.1 hk⟩
+  rw [ite_eq_left hk, Option.map_eq_some_iff]
   constructor
   · intro ⟨fee, hfee, hv⟩
     have hval := LayoutContext.val_of_modeFeeUnder?_eq_some hfee
     rw [← hval, ← hv]
-    exact ⟨fee.le_max, rfl⟩
-  · intro ⟨hle, hv⟩
+    exact ⟨hk, fee.le_max, rfl⟩
+  · intro ⟨_, hle, hv⟩
     exact ⟨_, Zatoshis.ofNat?_of_le hle, hv.symm⟩
 
-/-- A value is in `sc.potentialValues` exactly when it is `sc.potentialValue? p m` for a potential
-attempt `p` and a change mode `m` that is not a split that the change strategy lists for the kind
-and the source value pools of `p`. -/
-theorem mem_potentialValues_iff (sc : SearchContext) (v : Nat) :
-    v ∈ sc.potentialValues ↔
-      ∃ p ∈ sc.potentialAttempts, ∃ m ∈ sc.baseModes p.kind (.ofPools p.sources),
-        sc.potentialValue? p m = some v := by
+/-- A value is in `sc.potentialValues lists` exactly when it is `sc.potentialValue? lists p m` for a
+potential attempt `p` and a change mode `m` that is not a split that the change strategy lists for
+the kind and the source summary of `p`. -/
+theorem mem_potentialValues_iff (sc : SearchContext) (lists : SearchLists) (v : Nat) :
+    v ∈ sc.potentialValues lists ↔
+      ∃ p ∈ sc.potentialAttempts, ∃ m ∈ sc.baseModes p.kind p.sourceSummary,
+        sc.potentialValue? lists p m = some v := by
   rw [potentialValues, List.mem_flatMap]
   constructor
   · intro ⟨p, hp, hv⟩
@@ -282,11 +305,11 @@ theorem mem_potentialValues_iff (sc : SearchContext) (v : Nat) :
   · intro ⟨p, hp, m, hm, hmv⟩
     exact ⟨p, hp, List.mem_filterMap.mpr ⟨m, hm, hmv⟩⟩
 
-/-- `sc.noPairRequired?` is `some z` exactly when the value of `z` is a value of
-`sc.potentialValues` and is at most every value of `sc.potentialValues`. -/
-theorem noPairRequired?_eq_some_iff (sc : SearchContext) (z : Zatoshis) :
-    sc.noPairRequired? = some z ↔
-      z.val ∈ sc.potentialValues ∧ ∀ v ∈ sc.potentialValues, z.val ≤ v := by
+/-- `sc.noPairRequired? lists` is `some z` exactly when the value of `z` is a value of
+`sc.potentialValues lists` and is at most every value of `sc.potentialValues lists`. -/
+theorem noPairRequired?_eq_some_iff (sc : SearchContext) (lists : SearchLists) (z : Zatoshis) :
+    sc.noPairRequired? lists = some z ↔
+      z.val ∈ sc.potentialValues lists ∧ ∀ v ∈ sc.potentialValues lists, z.val ≤ v := by
   rw [noPairRequired?, Option.bind_eq_some_iff]
   constructor
   · intro ⟨t, ht, hz⟩
@@ -295,12 +318,12 @@ theorem noPairRequired?_eq_some_iff (sc : SearchContext) (z : Zatoshis) :
   · intro h
     exact ⟨z.val, List.min?_eq_some_iff.mpr h, Zatoshis.ofNat?_eq_some_iff.mpr rfl⟩
 
-/-- `sc.noPairRequired?` is `none` exactly when every value of `sc.potentialValues` exceeds
-`MAX_MONEY`. -/
-theorem noPairRequired?_eq_none_iff (sc : SearchContext) :
-    sc.noPairRequired? = none ↔ ∀ v ∈ sc.potentialValues, MAX_MONEY < v := by
+/-- `sc.noPairRequired? lists` is `none` exactly when every value of `sc.potentialValues lists`
+exceeds `MAX_MONEY`. -/
+theorem noPairRequired?_eq_none_iff (sc : SearchContext) (lists : SearchLists) :
+    sc.noPairRequired? lists = none ↔ ∀ v ∈ sc.potentialValues lists, MAX_MONEY < v := by
   rw [noPairRequired?, Option.bind_eq_none_iff]
-  cases hmin : sc.potentialValues.min? with
+  cases hmin : (sc.potentialValues lists).min? with
   | none =>
     rw [List.min?_eq_none_iff] at hmin
     rw [hmin]

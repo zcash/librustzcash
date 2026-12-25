@@ -125,7 +125,7 @@ theorem runRequestReport_surplusHasNoDestination_facts (hg : sc.Guarantees)
       record_facts_of_runRequest (k := .withoutChange) hg hagree hrun hrec⟩
   · rw [hrec, failureReport_empty_eq_ok_iff] at hrep
     obtain ⟨entries, _, hchoice⟩ := hrep
-    exact absurd hchoice (sc.chooseReason_ne_surplusHasNoDestination entries surplus)
+    exact absurd hchoice (sc.chooseReason_ne_surplusHasNoDestination lists entries surplus)
 
 end SearchContext
 

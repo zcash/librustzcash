@@ -213,7 +213,7 @@ theorem runRequestReport_limitExceeded_facts (hagree : lists.AgreesWith v sc.par
       ¬ sc.limits.WithinLimits sc.layout (sc.entryLayout e) :=
     fun _ he hcov => entryLayout_not_withinLimits hagree hvalid hrun hno hrec hcalls he hcov
   obtain ⟨pre, e, post, hl, hpre, hcov, hk⟩ :=
-    (sc.chooseReason_eq_limitExceeded_iff entries k).mp hchoice
+    (sc.chooseReason_eq_limitExceeded_iff lists entries k).mp hchoice
   have hpre' : ∀ e' ∈ pre, ¬ e'.CoversPayouts := by
     intro e' he' hcov'
     have hmem : e' ∈ entries := by
@@ -240,7 +240,8 @@ theorem runRequestReport_limitExceeded_ne_transparentInputBytes {k : Limit}
   obtain ⟨_, entries, _, _, _, _, hcalls, hchoice⟩ :=
     exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
       (fun _ h' => FailureReason.noConfusion h') h
-  obtain ⟨pre, e, post, hl, _, _, hk⟩ := (sc.chooseReason_eq_limitExceeded_iff entries k).mp hchoice
+  obtain ⟨pre, e, post, hl, _, _, hk⟩ :=
+    (sc.chooseReason_eq_limitExceeded_iff lists entries k).mp hchoice
   have he : e ∈ entries := by
     rw [hl]
     exact List.mem_append_right _ List.mem_cons_self

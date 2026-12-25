@@ -227,7 +227,7 @@ theorem exists_entries_of_runRequestReport_eq_failure {reason : FailureReason}
     (h : sc.runRequestReport lists = .ok (.failure (some reason))) :
     ∃ run entries, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
       run.records = .empty ∧ sc.passesRange lists = true ∧
-      sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason entries = some reason := by
+      sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason lists entries = some reason := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
   rcases failureReport_cases sc lists run.records with ⟨_, _, hr⟩ | ⟨_, _, _, hr⟩ | hrec
   · rw [hr] at hrep

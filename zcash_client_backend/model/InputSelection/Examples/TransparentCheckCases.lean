@@ -168,23 +168,36 @@ example :
 example : (sourcesSearch ironwoodPayment noPools (receiverSources 1 0)).EphemeralAlone := by
   decide
 
-/-- The function for a request returns an error for that request, for all lists of change modes and
-all note lists. The error is not about the receiver. It is the error of the change modes: the spend
-policy permits no value pool, so the request has no potential attempt, by
-`SearchContext.not_hasPotentialChangeMode_of_not_permitted` and
-`SearchContext.checkError?_eq_noPotentialChangeMode_iff`. The potential attempts of the model are
-attempts that spend notes. -/
+/-- That request passes every check, although its spend policy permits no value pool. The P2PKH
+class is a source class, so a potential attempt has it as its only source, and the change strategy
+lists a change mode for this attempt. The check depends on no output that the wallet holds. -/
+example :
+    let sc := sourcesSearch ironwoodPayment noPools (receiverSources 1 0)
+    sc.checkError? = none ∧
+      sc.potentialAttempts =
+        [{ kind := .general, sources := fun _ => false, classes := [p2pkh] }] := by
+  decide
+
+/-- The same request, with one ephemeral receiver, whose spend policy permits no transparent input
+class either. -/
+def receiverAloneSearch : SearchContext :=
+  sourcesSearch ironwoodPayment noPools { receiverSources 1 0 with permitted := fun _ => false }
+
+/-- The request `receiverAloneSearch` has no source. The function for a request then returns the
+error of the change modes, for all lists of change modes and all lists of the search, by
+`SearchContext.not_hasPotentialChangeMode_of_no_source` and
+`SearchContext.checkError?_eq_noPotentialChangeMode_iff`. -/
 example (modes : AttemptKind → SourceSummary → List ChangeMode) (lists : SearchLists) :
-    ({ sourcesSearch ironwoodPayment noPools (receiverSources 1 0) with
+    ({ receiverAloneSearch with
       listedModes := modes }).runRequest lists = .error .noPotentialChangeMode :=
-  have h : let sc := sourcesSearch ironwoodPayment noPools (receiverSources 1 0)
+  have h : let sc := receiverAloneSearch
       sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
         sc.PayoutsAboveRelayDust ∧ sc.NotOnlyCoinbase ∧ sc.EphemeralAlone := by
     decide
   SearchContext.runRequest_of_checkError?_eq_some
     ((SearchContext.checkError?_eq_noPotentialChangeMode_iff _).mpr
       ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2,
-        SearchContext.not_hasPotentialChangeMode_of_not_permitted fun _ => rfl⟩) lists
+        SearchContext.not_hasPotentialChangeMode_of_no_source (fun _ => rfl) fun _ => rfl⟩) lists
 
 /-- The conditions of the failed check for every request, by
 `SearchContext.checkError?_eq_ephemeralWithOtherSource_iff` and

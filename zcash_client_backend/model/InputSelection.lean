@@ -18,6 +18,7 @@ import InputSelection.ListPrefix
 import InputSelection.ListExcept
 import InputSelection.ListMinOn
 import InputSelection.ListPerm
+import InputSelection.ListSublists
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.RuleV1Facts
