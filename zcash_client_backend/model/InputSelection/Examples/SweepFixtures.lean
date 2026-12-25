@@ -14,8 +14,8 @@ result of a request with one Ironwood note of 47,500 with a list of two notes of
 317 rule with the marginal fee 1,000 and 2 grace actions, the floor is 1,000, and an Ironwood bundle
 with `s` spends and two real outputs has `max s 2` logical actions. The modules `SweepStepCases`,
 `SweepFeeCases`, `SweepNoteCases`, `SweepRequestCases`, `TransparentRequestCases`,
-`NoChangeRequestCases` and `OutputPaymentFixtures` use these values. The root module
-`InputSelection` and the model modules import no example module.
+`NoChangeRequestCases`, `OutputPaymentFixtures` and `FreeOutputListCases` use these values. The root
+module `InputSelection` and the model modules import no example module.
 -/
 
 namespace InputSelection.Examples.SweepFixtures
