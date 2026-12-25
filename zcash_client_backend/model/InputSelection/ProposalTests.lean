@@ -55,16 +55,16 @@ theorem addFurtherNotes_tested
         (hs.notes_ne_nil (Attempt.sources_of_sweepPlan?_eq_some hplan)) hbal⟩
 
 /-- Every proposal of a request passes the tests of a candidate with further notes
-(`SearchContext.TestedProposal`), for some optional lists with splits and the attempt of some
-result. The hypotheses are that the lists agree with the view `v`, and that the function for the
-proposal of a request returns the result `P`. The theorem has no hypothesis on `splitsOf` and
-`sweep?`. -/
+(`SearchContext.TestedProposal`), for some optional lists with splits and an attempt of the search
+(`SearchContext.attempts`). The hypotheses are that the lists agree with the view `v`, and that the
+function for the proposal of a request returns the result `P`. The theorem has no hypothesis on
+`splitsOf` and `sweep?`. -/
 theorem proposeRequest_tested (hagree : lists.AgreesWith v sc.params) {P : Proposal}
     (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
-    ∃ splits? a, sc.TestedProposal splits? a P := by
+    ∃ splits? a, a ∈ sc.attempts lists ∧ sc.TestedProposal splits? a P := by
   obtain ⟨⟨a, notes, m, b⟩, hreport, hfinish⟩ := (proposeRequest_eq_result_iff ..).mp h
   obtain ⟨r, hrun, hr⟩ := (runRequestReport_eq_result_iff ..).mp hreport
-  obtain ⟨_, _, _, hsound, _⟩ := runRequest_result_sound hagree hrun hr
+  obtain ⟨_, _, ha, hsound, _⟩ := runRequest_result_sound hagree hrun hr
   rw [← hfinish]
   by_cases hp : ∃ mu bu, sc.unsweptProposal a notes m b
       ((splitsOf []).map fun f => f a.kind a.sourceSummary) = .passes mu bu
@@ -73,11 +73,11 @@ theorem proposeRequest_tested (hagree : lists.AgreesWith v sc.params) {P : Propo
     rw [getD_map_eq_modesFor] at hs
     rw [finishProposal_of_passes hp]
     obtain ⟨splits?, ht⟩ := addFurtherNotes_tested (lists := lists) (sweep? := sweep?) hs
-    exact ⟨splits?, a, ht⟩
+    exact ⟨splits?, a, ha, ht⟩
   · rw [finishProposal_of_not_passes fun mu bu he => hp ⟨mu, bu, he⟩]
     obtain ⟨splits?, ht⟩ := addFurtherNotes_tested (lists := lists) (sweep? := sweep?)
       (splitsOf := fun _ => none) hsound
-    exact ⟨splits?, a, ht⟩
+    exact ⟨splits?, a, ha, ht⟩
 
 /-- The facts of the fee hold for every proposal of a request (`SearchContext.FeeFacts`): its
 transaction pays at least the mode fee, and at most `maxSurplusToFee` above it. The hypotheses are
@@ -86,7 +86,7 @@ the result `P`. -/
 theorem proposeRequest_feeFacts (hagree : lists.AgreesWith v sc.params) {P : Proposal}
     (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
     sc.FeeFacts P.attempt (Candidate.ofNotes P.notes P.attempt.outputs) P.changeMode P.balance := by
-  obtain ⟨_, _, htested⟩ := proposeRequest_tested hagree h
+  obtain ⟨_, _, _, htested⟩ := proposeRequest_tested hagree h
   exact feeFacts_of_balanceCall htested.balanceCall_eq
 
 end SearchContext

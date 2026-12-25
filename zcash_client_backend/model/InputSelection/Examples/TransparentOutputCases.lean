@@ -8,7 +8,8 @@ import InputSelection.Examples.RequestFixtures
 
 A proposal with two transparent payments and transparent change, with its transparent outputs, and
 the theorems about them instantiated; and a candidate with a coinbase input, whose layout has no
-transparent output, with a request for which the premise of the theorem does not hold.
+transparent output, with a request for which the premise of the theorem does not hold; and the
+theorem about a proposal that spends a coinbase output, instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -19,7 +20,7 @@ namespace InputSelection.Examples.TransparentOutputCases
 open InputSelection
 open InputSelection.Examples.Fixtures (ironwoodOne requestSearch payIronwood notesOf note zat)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkhCoinbase p2pkhMode v7Layout oneInput twoTransparentPayments classSources)
+  (p2pkhCoinbase p2pkhMode v7Layout oneInput twoTransparentPayments classSources output)
 open InputSelection.Examples.NoChangeFixtures (noChangeSearch)
 open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
@@ -115,5 +116,19 @@ example :
     sc.isSourceClass p2pkhCoinbase = false ∧ RuleV3 ctx c ironwoodOne ∧
       (v7Layout.layout ctx ironwoodOne c.counts).transparent.outputSizes = [34, 34] := by
   decide
+
+/-- A proposal with an output that the wallet has as a coinbase output has no transparent output, by
+`SearchContext.proposeRequest_outputSizes_of_coinbase` and
+`SearchContext.map_size_proposalTransparentOutputs`. The example holds for every request, every
+change strategy and every sweep. -/
+example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : WalletView}
+    {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
+    {sweep? : Option SweepPlan} {P : Proposal}
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
+    (ho : output p2pkhCoinbase 60_000 1 ∈ P.attempt.outputs) :
+    (sc.withStrategy s).proposalTransparentOutputs P = [] :=
+  List.map_eq_nil_iff.mp ((SearchContext.map_size_proposalTransparentOutputs hagree h).trans
+    (SearchContext.proposeRequest_outputSizes_of_coinbase hagree h ho rfl))
 
 end InputSelection.Examples.TransparentOutputCases

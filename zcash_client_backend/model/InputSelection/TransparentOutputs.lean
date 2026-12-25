@@ -1,10 +1,11 @@
 import InputSelection.ChangeStrategyFacts
+import InputSelection.PotentialAttempts
 import InputSelection.TransparentProposal
 
 /-!
 # The transparent outputs of a transaction
 
-This module holds two theorems about the transparent outputs of a transaction.
+This module holds theorems about the transparent outputs of a transaction.
 
 * The transparent outputs of a proposal (`SearchContext.proposalTransparentOutputs`) are those that
   the request fixes and the transparent change output. They are the transparent outputs of the
@@ -14,7 +15,8 @@ This module holds two theorems about the transparent outputs of a transaction.
 * A transaction that spends a coinbase output has no transparent output, when the class of the
   coinbase output is a source class of the request, and rule V3 holds for the list of a change
   strategy (`SearchContext.outputSizes_eq_nil_of_coinbase`). The theorem is about a candidate of any
-  input classes.
+  input classes. So a proposal of a request that spends a coinbase output has no transparent output
+  (`SearchContext.proposeRequest_outputSizes_of_coinbase`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -112,6 +114,31 @@ theorem outputSizes_eq_nil_of_coinbase {s : ChangeStrategy} {k : AttemptKind} {c
   show sc.payouts.transparentOutputs.map TransparentOutput.size = []
   rw [hpay]
   rfl
+
+/-- A proposal that spends a coinbase output has no transparent output.
+
+Hypotheses: the lists agree with the view `v`; the function for the proposal of a request returns
+the result `P` for the change modes of the change strategy `s`; and `o` is an output of `P` in a
+class of coinbase outputs.
+
+Conclusion: the layout of the transaction of `P` has no transparent output, neither a transparent
+payment, nor the ephemeral output, nor transparent change.
+
+The coinbase status of `o` is the one that the wallet has for the output. The theorem holds for
+every set of outputs that contains `o`, for every function `splitsOf`, and with and without a
+sweep. -/
+theorem proposeRequest_outputSizes_of_coinbase {s : ChangeStrategy} {P : Proposal}
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
+    {o : SpendableOutput} (ho : o ∈ P.attempt.outputs) (hcoinbase : o.cls.coinbase = true) :
+    (sc.layout.layout ((sc.withStrategy s).attemptContext P.attempt) P.changeMode
+      (Candidate.ofNotes P.notes P.attempt.outputs).counts).transparent.outputSizes = [] := by
+  obtain ⟨_, _, ha, htested⟩ := proposeRequest_tested hagree h
+  exact outputSizes_eq_nil_of_coinbase (sc := sc) hcoinbase
+    (isSourceClass_of_mem_attempts ha o (htested.outputs_eq ▸ ho))
+    ((SpendableOutput.countIn_pos_iff _ _).mpr ⟨o, ho, rfl⟩)
+    ((Candidate.balanceCall_isOk_iff ((sc.withStrategy s).ruleContext_hasModeFee _) _ _).mp
+      ⟨_, htested.balanceCall_eq⟩).v3 sc.layout
 
 end SearchContext
 
