@@ -32,7 +32,7 @@ theorem ruleV2Holds_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule 
     (hnote : ∀ y, changePool m.destination = some y → ctx.closures y = .firstStage → x = y)
     (hv0 : RuleV0 ctx c m) (hv2 : ctx.RuleV2Holds c m) : ctx.RuleV2Holds c' m := by
   have hbal := ruleV0_balance hv0
-  have hbal' := ruleV0_balance (ruleV0_of_addNote hfee hadd hpos hv hv0)
+  have hbal' := ruleV0_balance (ruleV0_of_addNote hfee hadd (fun _ => hpos) hv hv0)
   have hF : ctx.modeFee m c.counts ≤ ctx.modeFee m c'.counts := by
     rw [hadd.counts_eq]
     exact hfee.modeFee_le_addOne m c.counts (.notes x)
@@ -89,12 +89,12 @@ theorem sufficient_of_addNote_of_changePool {ctx : RuleContext} {lctx : LayoutCo
     (hnote : ∀ y, changePool m.destination = some y → ctx.closures y = .firstStage → x = y)
     (h : Sufficient ctx c m) : Sufficient ctx c' m :=
   have ha := h.admissible
-  have hthreshold := h.meetsThreshold.mono (surplus_le_of_addNote hfee hadd hpos hv m)
+  have hthreshold := h.meetsThreshold.mono (surplus_le_of_addNote hfee hadd (fun _ => hpos) hv m)
   { admissible :=
       { v3 := (ruleV3_iff_of_sourceSummary_eq
           (Candidate.sourceSummary_eq_of_counts_eq_addOne hpos hadd.counts_eq).symm ctx m).mp ha.v3
         inRange := hmax'
-        v0 := ruleV0_of_addNote hfee hadd hpos hv ha.v0
+        v0 := ruleV0_of_addNote hfee hadd (fun _ => hpos) hv ha.v0
         v2 := ruleV2Holds_of_addNote hfee hagree hadd hpos hv hnote ha.v0 ha.v2
         v1 := hthreshold.ruleV1Admits _ _ }
     meetsThreshold := hthreshold }

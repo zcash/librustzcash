@@ -1,4 +1,4 @@
-import InputSelection.ClassFloor
+import InputSelection.ModeFeeContext
 import InputSelection.Examples.TransparentFixtures
 
 /-!
@@ -8,16 +8,17 @@ The logical actions of the transparent part under the standard rules from NU8 an
 output actions as the greater number; the fee of one, two and three P2PKH inputs, with the grace
 actions hiding a rise; the projection of the layout onto the transparent input classes; the first
 input of a transparent input class; one more input of an input class for the notes of a value pool
-and for a transparent input class; the floors of the classes; a bound of the floor from a bound of
-the mode fee; and the attainment of the floor, at a count that is a multiple of the divisor of the
-input actions and at a count that is not. The root module `InputSelection` and the model modules
-import no example module. `lake build` checks every example module.
+and for a transparent input class; the surplus after the first input of a transparent input class;
+the floors of the classes; a bound of the floor from a bound of the mode fee; and the attainment of
+the floor, at a count that is a multiple of the divisor of the input actions and at a count that is
+not. The root module `InputSelection` and the model modules import no example module. `lake build`
+checks every example module.
 -/
 
 namespace InputSelection.Examples.TransparentFeeCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (nu8Context ironwoodOne ironwoodCounts)
+open InputSelection.Examples.Fixtures (nu8Context ironwoodOne ironwoodCounts ironwoodCandidate)
 open InputSelection.Examples.TransparentFixtures
 
 /-! ## The input actions -/
@@ -132,6 +133,16 @@ example :
       nu8Context ironwoodOne,
     LayoutContext.modeFeeUnder_addOne_le_classFloor (fun h => absurd h (by decide)) v7Layout
       fromNU8Rule nu8Context ironwoodOne⟩
+
+/-- The surplus after the first input of a transparent input class, by `surplus_lt_of_addNote`. A
+candidate with one Ironwood note of 50,000 has no transparent input. With one P2PKH input worth
+5,000, which is more than the floor 1,000 of its class, the surplus in `ironwoodOne` is greater. -/
+example (c' : Candidate)
+    (hadd : (ironwoodCandidate 1 50_000).AddsNote c' (.transparent p2pkh) 5_000) :
+    (nu8Context.withModeFee v7Layout fromNU8Rule).surplus (ironwoodCandidate 1 50_000) ironwoodOne <
+      (nu8Context.withModeFee v7Layout fromNU8Rule).surplus c' ironwoodOne :=
+  (surplus_lt_of_addNote (RuleContext.withModeFee_hasModeFee nu8Context v7Layout fromNU8Rule) hadd
+    (fun h => absurd h (by decide)) (by decide) (by decide)).2
 
 /-! ## The floors of the classes -/
 

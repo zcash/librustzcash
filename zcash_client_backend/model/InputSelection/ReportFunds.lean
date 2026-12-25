@@ -52,7 +52,7 @@ theorem ruleV0_ofNotes_update_append {ctx : RuleContext} {lctx : LayoutContext} 
       rw [Candidate.ofNotes_counts, Fun.update_self]
       exact List.length_pos_iff.mpr hl
     have hv0' := ruleV0_of_addNote hfee
-      (Candidate.addsNote_ofNotes_update_append notes outputs x l n) hpos
+      (Candidate.addsNote_ofNotes_update_append notes outputs x l n) (fun _ => hpos)
         (hval n List.mem_cons_self) hv0
     have hrest := ruleV0_ofNotes_update_append hfee (l := l ++ [n]) (extra := rest)
       (fun _ => List.append_ne_nil_of_left_ne_nil hl [n])
