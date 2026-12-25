@@ -1,14 +1,16 @@
 import InputSelection.AllFundsGreatest
+import InputSelection.EverythingReports
 import InputSelection.ProposalOutcome
 
 /-!
 # The reasons for which an all-funds request has no proposal
 
 This module defines the type of the reasons for which an all-funds request has no proposal
-(`AllFundsReason`), and the outcome for a priced choice (`AllFundsRequest.choiceOutcome`). The
-function for the inputs that one transaction can spend uses both (module `AllFundsMaxSpendable`).
-When the residual of the choice is less than the least residual of the request, the reason is the
-value that is missing (`AllFundsRequest.valueReason?`).
+(`AllFundsReason`), and the outcome for a priced choice (`AllFundsRequest.choiceOutcome`). The two
+functions for an all-funds request use both: the function for the inputs that one transaction can
+spend (module `AllFundsMaxSpendable`), and the function for a request for everything (module
+`AllFundsEverything`). When the residual of the choice is less than the least residual of the
+request, the reason is the value that is missing (`AllFundsRequest.valueReason?`).
 
 The module holds the theorem that the outcome for a priced choice within the limits is a proposal or
 the missing value, under the preconditions of the request
@@ -25,6 +27,14 @@ namespace InputSelection
 /-- The reason for which an all-funds request has no proposal. A payment has other reasons
 (`FailureReason`): they are about the attempts of a search, and an all-funds request has none. -/
 inductive AllFundsReason where
+  /-- Inputs do not qualify: a request for everything cannot spend some input worth more than the
+  floor of its class. The lists `unqualified`, `ephemeral` and `excluded` have the classes with such
+  an input and the numbers that storage reports for them (`EverythingReports`): the inputs that
+  qualify in no lock class of the policy, the outputs at ephemeral receivers, and the outputs of a
+  class that the transaction excludes. -/
+  | inputsDoNotQualify (unqualified : List (InputClass × UnqualifiedInputs))
+      (ephemeral : List (TransparentClass × UnqualifiedInputs))
+      (excluded : List (TransparentClass × ExcludedOutputs))
   /-- No named input class has an eligible input. The wallet calls no fee rule for a transaction
   without an input, so the reason has no required amount. The reason
   `FailureReason.insufficientFunds` of a payment has the required amount when it is at most

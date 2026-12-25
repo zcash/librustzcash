@@ -55,8 +55,7 @@ inductive RequestError where
   | ephemeralWithOtherSource
   /-- The lists fail the test of the range of the request. For a payment, it is the test
   `SearchContext.passesRange` of the lists of the search. For an all-funds request, it is the test
-  over all named input classes, and the function for the inputs that one transaction can spend
-  returns this error too. -/
+  over all named input classes, and the two functions for such a request return this error too. -/
   | inputsOutOfRange
   deriving DecidableEq, Repr
 

@@ -26,6 +26,9 @@ The module holds these theorems, under the assumptions of `AllFundsRequest.Assum
   `AllFundsRequest.of_maxSpendable_eq_valueMissing`. The missing value is the least that is missing
   for a selection of eligible inputs with at least one input within the limits.
 
+The function never returns the reason `inputsDoNotQualify`, for any request
+(`AllFundsRequest.maxSpendable_ne_inputsDoNotQualify`).
+
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
 -/
@@ -404,6 +407,35 @@ theorem of_maxSpendable_eq_valueMissing (ha : q.Assumptions lists v) {missing : 
       ha.coversTransparentInputs ha.classSize_pos hselect hs hsome hwithin
     cases hc
     omega
+
+/-- The function never returns the reason that inputs do not qualify, for any request: it reads no
+report of storage on such inputs. -/
+theorem maxSpendable_ne_inputsDoNotQualify (q : AllFundsRequest) (lists : SearchLists)
+    (unqualified : List (InputClass × UnqualifiedInputs))
+    (ephemeral : List (TransparentClass × UnqualifiedInputs))
+    (excluded : List (TransparentClass × ExcludedOutputs)) :
+    q.maxSpendable lists ≠
+      .ok (.failure (some (.inputsDoNotQualify unqualified ephemeral excluded))) := by
+  intro h
+  unfold maxSpendable at h
+  split at h
+  next =>
+    have h := Except.ok.inj h
+    split at h
+    next => nomatch h
+    next =>
+      rcases of_noChoiceReason?_eq_some (ProposalOutcome.failure.inj h) with
+        ⟨h, _⟩ | ⟨h, _⟩ | ⟨_, _, h, _⟩ <;> nomatch h
+    next =>
+      unfold choiceOutcome at h
+      split at h
+      next => nomatch h
+      next => nomatch h
+      next =>
+        have h := ProposalOutcome.failure.inj h
+        unfold valueReason? at h
+        split at h <;> nomatch h
+  next => nomatch h
 
 end AllFundsRequest
 

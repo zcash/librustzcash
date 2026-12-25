@@ -184,5 +184,8 @@ import InputSelection.AllFundsRange
 import InputSelection.AllFundsProposal
 import InputSelection.AllFundsGreatest
 import InputSelection.AllFundsNumbers
+import InputSelection.EverythingReports
 import InputSelection.AllFundsReasons
 import InputSelection.AllFundsMaxSpendable
+import InputSelection.AllFundsEverything
+import InputSelection.AllFundsEverythingFacts
