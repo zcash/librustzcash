@@ -74,7 +74,8 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hc : sc.PassesChecks)
     rw [params_withDustAction]
     exact hpass
   have ha' : (sc.withDustAction .allowDustChange).AttemptOf
-      ((sc.withDustAction .allowDustChange).viewPools v) a := by
+      ((sc.withDustAction .allowDustChange).viewPools v)
+      (sc.withDustAction .allowDustChange).rounds a := by
     rw [← mem_attempts_iff_of_agreesWith hagree', attempts_withDustAction]
     exact ha
   have hwithin : sc.limits.WithinLimits sc.layout (sc.layout.layout

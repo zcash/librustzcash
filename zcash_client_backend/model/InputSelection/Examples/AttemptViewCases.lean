@@ -181,7 +181,8 @@ theorem mem_view_attempts :
     paymentAttempt .ironwood unlockedFirst ∈
       nu8Search.attempts (view.searchLists nu8Search.params) :=
   (nu8Search.mem_attempts_iff_of_agreesWith view_agreesWith _).mpr
-    (.paymentPool (by decide) (by decide) (by decide) (by decide))
+    (.paymentPool (r := { locks := unlockedFirst, outputs := [], withNotes := true })
+      (by decide) rfl rfl (by decide) (by decide) (by decide))
 
 /-- The lists of the view pass the test of the range: the eligible notes of the value pools with
 queries are worth 24,000 in all, by `WalletView.passesRange_iff_of_agreeOn`. -/

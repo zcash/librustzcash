@@ -1,16 +1,22 @@
 import InputSelection.Rounds
 
 /-!
-# The order of the attempts of a search
+# The order of the rounds and of the attempts of a search
 
-This module holds the theorems about the order of the attempts of a search
-(`SearchContext.attempts`):
+This module holds the theorems about the order of the rounds of a request (`SearchContext.rounds`)
+and of the attempts of a search (`SearchContext.attempts`):
 
-* every attempt with the preferred lock class alone comes before every attempt with both lock
-  classes (`SearchContext.attempts_pairwise_both`); within a group, the attempt in the value pool of
-  the payments comes first (`SearchContext.attempts_pairwise_paymentPool`), and the other attempts
-  come in the increasing order of the number of their source value pools
-  (`SearchContext.attempts_pairwise_card`);
+* for the rounds: a round with both lock classes comes after every round with one lock class
+  (`SearchContext.rounds_pairwise_both`); and of two rounds with the same lock classes, the later
+  has a transparent output, and the two have different sets of outputs
+  (`SearchContext.rounds_pairwise_outputs`);
+* for a list of rounds with these two properties: a relation that holds for each two attempts, the
+  earlier first (`SearchContext.attemptsFrom_pairwise`, `SearchContext.roundAttempts_pairwise`);
+* for the attempts of a search: every attempt with the preferred lock class alone comes before every
+  attempt with both lock classes (`SearchContext.attempts_pairwise_both`); within a group, the
+  attempt in the value pool of the payments comes first
+  (`SearchContext.attempts_pairwise_paymentPool`), and the other attempts come in the increasing
+  order of the number of their source value pools (`SearchContext.attempts_pairwise_card`);
 * the list has no two equal attempts (`SearchContext.attempts_nodup`).
 
 No definition or theorem of this module names a particular value pool.
@@ -20,107 +26,145 @@ namespace InputSelection
 
 namespace SearchContext
 
+/-! ## The order of the rounds -/
+
+/-- For each two rounds of a request, if the earlier has both lock classes, the later has both lock
+classes. -/
+theorem rounds_pairwise_both (sc : SearchContext) :
+    sc.rounds.Pairwise (fun r r' => r.locks.both = true → r'.locks.both = true) := by
+  rw [rounds_eq, List.pairwise_map]
+  exact sc.policy.pairwise_both_attemptLocks
+
+/-- For each two rounds of a request with the same lock classes, the later has a transparent output,
+and the two have different sets of transparent outputs. -/
+theorem rounds_pairwise_outputs (sc : SearchContext) :
+    sc.rounds.Pairwise (fun r r' =>
+      r.locks = r'.locks → r'.outputs ≠ [] ∧ r.outputs ≠ r'.outputs) := by
+  rw [rounds_eq, List.pairwise_map]
+  exact sc.policy.nodup_attemptLocks.imp fun hne heq => absurd heq hne
+
 /-! ## The order of the attempts -/
 
-/-- A relation holds for each two attempts of `sc.attemptsFrom pools`, the earlier first, under
-two conditions. The relation holds for each two attempts of one group, the earlier first. For
-each two groups of the policy, the earlier first, the relation holds for every attempt with the
-lock classes of the earlier group and every attempt with the lock classes of the later group. -/
+/-- A relation holds for each two attempts of `sc.attemptsFrom pools rs`, the earlier first, under
+two conditions. The relation `R` holds for each two attempts of one round of `rs`, the earlier
+first. For each two rounds of `rs`, the earlier first, a relation `S` on rounds holds, and `S r r'`
+implies `R` for every attempt with the lock classes and the outputs of `r` and every attempt with
+those of `r'` that is an attempt of `r'` for some value pools. -/
 theorem attemptsFrom_pairwise {sc : SearchContext} {pools : AttemptLocks → PoolSet}
-    {R : Attempt → Attempt → Prop} (hgroup : ∀ L, (sc.group (pools L) L).Pairwise R)
-    (hlocks : sc.policy.attemptLocks.Pairwise
-      (fun L L' => ∀ a b, a.locks = L → b.locks = L' → R a b)) :
-    (sc.attemptsFrom pools).Pairwise R := by
+    {rs : List Round} {R : Attempt → Attempt → Prop} {S : Round → Round → Prop}
+    (hround : ∀ r ∈ rs, (sc.roundAttempts (pools r.locks) r).Pairwise R) (hrounds : rs.Pairwise S)
+    (hS : ∀ {r r' : Round}, S r r' → ∀ a, a.locks = r.locks → a.outputs = r.outputs →
+      ∀ b ∈ sc.roundAttempts (pools r'.locks) r', R a b) :
+    (sc.attemptsFrom pools rs).Pairwise R := by
   rw [attemptsFrom, List.pairwise_flatMap]
-  refine ⟨fun L _ => hgroup L, hlocks.imp fun h a ha b hb => ?_⟩
-  exact h a b (locks_of_mem_group ha) (locks_of_mem_group hb)
+  refine ⟨hround, hrounds.imp fun h a ha b hb => ?_⟩
+  obtain ⟨hl, ho⟩ := locks_and_outputs_of_mem_roundAttempts ha
+  exact hS h a hl ho b hb
 
-/-- A relation holds for each two attempts of one group, the earlier first, under two conditions.
-The relation holds for each two attempts of `Attempt.generalAttempts pools L`, the earlier first.
-The relation holds for the attempt in the value pool of the payments and every attempt of
-`Attempt.generalAttempts pools L`. -/
-theorem group_pairwise {sc : SearchContext} {pools : PoolSet} {L : AttemptLocks}
-    {R : Attempt → Attempt → Prop} (hg : (Attempt.generalAttempts pools L).Pairwise R)
-    (hpp : ∀ a ∈ (Attempt.paymentPool? sc.payouts pools L).toList,
-      ∀ b ∈ Attempt.generalAttempts pools L, R a b) :
-    (sc.group pools L).Pairwise R := by
-  have hone : (Attempt.paymentPool? sc.payouts pools L).toList.Pairwise R := by
-    cases Attempt.paymentPool? sc.payouts pools L with
+/-- A relation holds for each two attempts of one round, the earlier first, under three conditions.
+The relation holds for each two attempts of `Attempt.generalAttempts pools r.locks r.outputs`, the
+earlier first. It holds for the attempt in the value pool of the payments and every attempt of that
+list. And it holds for the attempt with the outputs of the round alone and every attempt of that
+list. -/
+theorem roundAttempts_pairwise {sc : SearchContext} {pools : PoolSet} {r : Round}
+    {R : Attempt → Attempt → Prop}
+    (hg : (Attempt.generalAttempts pools r.locks r.outputs).Pairwise R)
+    (hpp : ∀ a ∈ (Attempt.paymentPool? sc.payouts pools r.locks).toList,
+      ∀ b ∈ Attempt.generalAttempts pools r.locks r.outputs, R a b)
+    (halone : ∀ a ∈ r.outputsAttempt?.toList,
+      ∀ b ∈ Attempt.generalAttempts pools r.locks r.outputs, R a b) :
+    (sc.roundAttempts pools r).Pairwise R := by
+  have hopt : ∀ o : Option Attempt, o.toList.Pairwise R := by
+    intro o
+    cases o with
     | none => exact List.Pairwise.nil
     | some a => exact List.pairwise_singleton R a
-  exact List.Pairwise.filter _ (List.pairwise_append.mpr ⟨hone, hg, hpp⟩)
-
-/-- For each two attempts of `sc.attemptsFrom pools`, if the earlier has both lock classes, the
-later has both lock classes. -/
-theorem attemptsFrom_pairwise_both (sc : SearchContext) (pools : AttemptLocks → PoolSet) :
-    (sc.attemptsFrom pools).Pairwise (fun a b => a.locks.both = true → b.locks.both = true) := by
-  refine attemptsFrom_pairwise (fun L => List.pairwise_of_forall_mem_list ?_) ?_
-  · intro a ha b hb h
-    rw [locks_of_mem_group hb, ← locks_of_mem_group ha]
-    exact h
-  · refine sc.policy.pairwise_both_attemptLocks.imp fun hLL' a b ha hb h => ?_
-    rw [hb]
-    rw [ha] at h
-    exact hLL' h
-
-/-- For each two attempts of `sc.attemptsFrom pools` with the same lock classes, the later has the
-kind `general`: in each group, the attempt in the value pool of the payments comes first. -/
-theorem attemptsFrom_pairwise_paymentPool (sc : SearchContext)
-    (pools : AttemptLocks → PoolSet) :
-    (sc.attemptsFrom pools).Pairwise (fun a b => a.locks = b.locks → b.kind = .general) := by
-  refine attemptsFrom_pairwise (fun L => group_pairwise ?_ ?_) ?_
-  · exact List.pairwise_of_forall_mem_list fun _ _ _ hb _ => Attempt.kind_of_mem_generalAttempts hb
-  · exact fun _ _ _ hb _ => Attempt.kind_of_mem_generalAttempts hb
-  · refine sc.policy.nodup_attemptLocks.imp fun hne a b ha hb heq => ?_
-    rw [ha, hb] at heq
-    exact absurd heq hne
-
-/-- For each two attempts of `sc.attemptsFrom pools` with the same lock classes, if the earlier
-has the kind `general`, it has fewer source value pools than the later. -/
-theorem attemptsFrom_pairwise_card (sc : SearchContext) (pools : AttemptLocks → PoolSet) :
-    (sc.attemptsFrom pools).Pairwise
-      (fun a b => a.locks = b.locks → a.kind = .general → a.sources.card < b.sources.card) := by
-  refine attemptsFrom_pairwise (fun L => group_pairwise ?_ ?_) ?_
-  · exact (Attempt.pairwise_card_generalAttempts (pools L) L).imp fun h _ _ => h
-  · intro a ha _ _ _ hgeneral
-    rw [Attempt.kind_of_mem_toList_paymentPool? ha] at hgeneral
-    nomatch hgeneral
-  · refine sc.policy.nodup_attemptLocks.imp fun hne a b ha hb heq => ?_
-    rw [ha, hb] at heq
-    exact absurd heq hne
-
-/-- The list `sc.attemptsFrom pools` has no two equal attempts. -/
-theorem attemptsFrom_nodup (sc : SearchContext) (pools : AttemptLocks → PoolSet) :
-    (sc.attemptsFrom pools).Nodup :=
-  ((sc.attemptsFrom_pairwise_paymentPool pools).and (sc.attemptsFrom_pairwise_card pools)).imp
-    fun ⟨hfirst, hcard⟩ heq => by
-      subst heq
-      exact Nat.lt_irrefl _ (hcard rfl (hfirst rfl))
+  refine List.Pairwise.filter _ (List.pairwise_append.mpr ⟨hopt _, ?_, ?_⟩)
+  · unfold Round.notesAttempts
+    split
+    · split
+      · exact List.pairwise_append.mpr ⟨hopt _, hg, hpp⟩
+      · exact hg
+    · exact List.Pairwise.nil
+  · intro a ha b hb
+    obtain ⟨houtputs, _⟩ := (r.mem_toList_outputsAttempt?_iff a).mp ha
+    unfold Round.notesAttempts at hb
+    rw [ite_eq_right houtputs, List.nil_append] at hb
+    split at hb
+    · exact halone a ha b hb
+    · exact absurd hb List.not_mem_nil
 
 /-- Every attempt with the preferred lock class alone comes before every attempt with both lock
 classes: for each two attempts of the list, if the earlier has both lock classes, the later has
 both lock classes. -/
 theorem attempts_pairwise_both (sc : SearchContext) (lists : SearchLists) :
-    (sc.attempts lists).Pairwise (fun a b => a.locks.both = true → b.locks.both = true) :=
-  sc.attemptsFrom_pairwise_both _
+    (sc.attempts lists).Pairwise (fun a b => a.locks.both = true → b.locks.both = true) := by
+  refine attemptsFrom_pairwise (fun r _ => List.pairwise_of_forall_mem_list ?_)
+    sc.rounds_pairwise_both ?_
+  · intro a ha b hb h
+    rw [(locks_and_outputs_of_mem_roundAttempts hb).1,
+      ← (locks_and_outputs_of_mem_roundAttempts ha).1]
+    exact h
+  · intro r r' hS a hl _ b hb h
+    rw [(locks_and_outputs_of_mem_roundAttempts hb).1]
+    rw [hl] at h
+    exact hS h
 
 /-- Within a group, the attempt in the value pool of the payments comes first: for each two
 attempts of the list with the same lock classes, the later has the kind `general`. -/
 theorem attempts_pairwise_paymentPool (sc : SearchContext) (lists : SearchLists) :
-    (sc.attempts lists).Pairwise (fun a b => a.locks = b.locks → b.kind = .general) :=
-  sc.attemptsFrom_pairwise_paymentPool _
+    (sc.attempts lists).Pairwise (fun a b => a.locks = b.locks → b.kind = .general) := by
+  refine attemptsFrom_pairwise (fun r _ => roundAttempts_pairwise ?_ ?_ ?_)
+    sc.rounds_pairwise_outputs ?_
+  · exact List.pairwise_of_forall_mem_list fun _ _ _ hb _ => Attempt.kind_of_mem_generalAttempts hb
+  · exact fun _ _ _ hb _ => Attempt.kind_of_mem_generalAttempts hb
+  · exact fun _ _ _ hb _ => Attempt.kind_of_mem_generalAttempts hb
+  · intro r r' hS a hl _ b hb h
+    obtain ⟨hne, _⟩ := hS (by rw [← hl, h, (locks_and_outputs_of_mem_roundAttempts hb).1])
+    obtain ⟨_, hm⟩ := (mem_roundAttempts_iff ..).mp hb
+    rcases hm with hm | hm
+    · obtain ⟨_, rfl⟩ := (r'.mem_toList_outputsAttempt?_iff b).mp hm
+      rfl
+    · obtain ⟨_, ⟨ho, _⟩ | ⟨_, _, _, rfl⟩⟩ := (r'.mem_notesAttempts_iff _ _ b).mp hm
+      · exact absurd ho hne
+      · rfl
 
 /-- Within a group, the attempts with the kind `general` come in the increasing order of the
 number of their source value pools: for each two attempts of the list with the same lock classes,
 if the earlier has the kind `general`, it has fewer source value pools than the later. -/
 theorem attempts_pairwise_card (sc : SearchContext) (lists : SearchLists) :
     (sc.attempts lists).Pairwise
-      (fun a b => a.locks = b.locks → a.kind = .general → a.sources.card < b.sources.card) :=
-  sc.attemptsFrom_pairwise_card _
+      (fun a b => a.locks = b.locks → a.kind = .general → a.sources.card < b.sources.card) := by
+  have h : (sc.attempts lists).Pairwise (fun a b => a.locks = b.locks → a.outputs = b.outputs →
+      a.kind = .general → a.sources.card < b.sources.card) := by
+    refine attemptsFrom_pairwise (fun r _ => roundAttempts_pairwise ?_ ?_ ?_)
+      sc.rounds_pairwise_outputs ?_
+    · exact (Attempt.pairwise_card_generalAttempts _ r.locks r.outputs).imp fun h _ _ _ => h
+    · intro a ha _ _ _ _ hgeneral
+      rw [Attempt.kind_of_mem_toList_paymentPool? ha] at hgeneral
+      nomatch hgeneral
+    · intro a ha b hb _ _ _
+      obtain ⟨_, rfl⟩ := (r.mem_toList_outputsAttempt?_iff a).mp ha
+      obtain ⟨k, hk1, hk2, rfl⟩ := (Attempt.mem_generalAttempts_iff ..).mp hb
+      show 0 < PoolSet.card (PoolSet.firstPools _ k)
+      rw [PoolSet.card_firstPools]
+      omega
+    · intro r r' hS a hl ho b hb h ho' _
+      obtain ⟨hbl, hbo⟩ := locks_and_outputs_of_mem_roundAttempts hb
+      exact absurd (by rw [← ho, ho', hbo]) (hS (by rw [← hl, h, hbl])).2
+  refine h.imp_of_mem fun ha hb hR hlocks => hR hlocks ?_
+  obtain ⟨r, hr, har⟩ := List.mem_flatMap.mp ha
+  obtain ⟨r', hr', hbr⟩ := List.mem_flatMap.mp hb
+  rw [(locks_and_outputs_of_mem_roundAttempts har).2,
+    (locks_and_outputs_of_mem_roundAttempts hbr).2,
+    (of_mem_rounds hr).2, (of_mem_rounds hr').2]
 
 /-- The list of the attempts of a search has no two equal attempts. -/
 theorem attempts_nodup (sc : SearchContext) (lists : SearchLists) : (sc.attempts lists).Nodup :=
-  sc.attemptsFrom_nodup _
+  ((sc.attempts_pairwise_paymentPool lists).and (sc.attempts_pairwise_card lists)).imp
+    fun ⟨hfirst, hcard⟩ heq => by
+      subst heq
+      exact Nat.lt_irrefl _ (hcard rfl (hfirst rfl))
 
 end SearchContext
 

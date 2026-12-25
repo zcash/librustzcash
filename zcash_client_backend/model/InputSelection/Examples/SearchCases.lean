@@ -325,7 +325,8 @@ example :
       payIronwood.locks).allNotes) requestSearch_guarantees (by decide) view_agreesWith
     ((WalletView.passesRange_iff_of_agreeOn view_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
-    (.paymentPool (by decide) (by decide) (by decide) (by decide)) (by decide) (by decide)
+    (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })
+      (by decide) rfl rfl (by decide) (by decide) (by decide)) (by decide) (by decide)
     (fun h => absurd h (by decide)) (by decide) (by decide) (fun _ _ _ _ => rfl)
 
 /- The results of the queries of the view use `List.mergeSort`, which does not reduce under

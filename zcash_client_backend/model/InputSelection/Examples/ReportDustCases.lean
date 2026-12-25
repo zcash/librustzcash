@@ -169,7 +169,8 @@ example :
     ((WalletView.passesRange_iff_of_agreeOn dustView_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
     ((SearchContext.mem_attempts_iff_of_agreesWith dustView_agreesWith payIronwood).mpr
-      (.paymentPool (by decide) (by decide) (by decide) (by decide)))
+      (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })
+        (by decide) rfl rfl (by decide) (by decide) (by decide)))
     (by decide) (by decide) (by decide) (by decide) (fun h => absurd h (by decide))).1
 
 /-- The fixed context `requestSearch` with one payment of 100 in Sapling, the dust action `reject`

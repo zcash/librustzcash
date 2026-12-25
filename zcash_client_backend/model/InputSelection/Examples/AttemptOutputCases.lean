@@ -1,18 +1,16 @@
 import InputSelection.ProposalTests
 import InputSelection.RequestComplete
-import InputSelection.Examples.OneSourceFixtures
-import InputSelection.Examples.TransparentFixtures
+import InputSelection.Examples.RoundFixtures
 
 /-!
 # Examples for an attempt with transparent outputs that every candidate spends
 
-The payment of 40,000 in Ironwood of `oneSearch`, with the input sizes of version 7 (`sizedSearch`),
-one Ironwood note worth 30,000, and an attempt whose candidates spend one P2PKH output worth 60,000
-(`withOutput`): the source summary of the attempt, the spend counts at the caps, the mode fee, the
-search within the attempt, with the output and without it, and the search within the attempt with
-the output alone. The module also holds the theorems about the attempts of a request, whose
-candidates spend no transparent output, and about the transparent outputs that the transaction of a
-proposal spends.
+The payment of 40,000 in Ironwood of the fixed context `sizedSearch`, one Ironwood note worth
+30,000, and an attempt whose candidates spend one P2PKH output worth 60,000 (`withOutput`): the
+source summary of the attempt, the spend counts at the caps, the mode fee, the search within the
+attempt, with the output and without it, and the search within the attempt with the output alone.
+The module also holds the theorems about the attempts of a request, whose candidates spend no
+transparent output, and about the transparent outputs that the transaction of a proposal spends.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -22,11 +20,9 @@ namespace InputSelection.Examples.AttemptOutputCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (saplingOne ironwoodOne note zat ironwoodAttempt)
-open InputSelection.Examples.OneSourceFixtures (oneSearch ironwoodLists ironwoodOnly)
-open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhCoinbase pqSingle v7Layout output)
-
-/-- The fixed context `oneSearch` with the input sizes of version 7. -/
-def sizedSearch : SearchContext := { oneSearch with layout := v7Layout }
+open InputSelection.Examples.OneSourceFixtures (ironwoodLists ironwoodOnly)
+open InputSelection.Examples.RoundFixtures (sizedSearch)
+open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhCoinbase pqSingle output)
 
 /-- The attempt `ironwoodAttempt` whose candidates spend one P2PKH output worth 60,000. -/
 def withOutput : Attempt := { ironwoodAttempt with outputs := [output p2pkh 60_000 0] }
@@ -155,12 +151,6 @@ example (v : WalletView) :
 `SearchContext.outputs_eq_nil_of_mem_attempts`. So `withOutput` is no attempt of a request. -/
 example (sc : SearchContext) (lists : SearchLists) : withOutput ∉ sc.attempts lists :=
   fun h => List.cons_ne_nil _ _ (SearchContext.outputs_eq_nil_of_mem_attempts h)
-
-/-- The same fact from the conditions for an attempt, by `SearchContext.AttemptOf.outputs_eq_nil`.
--/
-example (sc : SearchContext) (pools : AttemptLocks → PoolSet) :
-    ¬ sc.AttemptOf pools withOutput :=
-  fun h => List.cons_ne_nil _ _ h.outputs_eq_nil
 
 /-- The attempt of a proposal from a result of `withOutput` spends the output of `withOutput`, by
 `SearchContext.TestedProposal.outputs_eq`, and the call of the balance function for the notes of the

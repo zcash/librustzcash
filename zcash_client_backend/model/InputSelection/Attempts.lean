@@ -3,10 +3,10 @@ import InputSelection.SearchContext
 /-!
 # Attempts
 
-This module defines an attempt (`Attempt`), the attempts of one group of lock classes for its value
-pools, before the test of their change modes (`Attempt.paymentPool?`, `Attempt.generalAttempts`),
-the source summary of the candidates of an attempt (`Attempt.sourceSummary`), and the candidates of
-an attempt without a note (`Attempt.candidatesWithoutNotes`).
+This module defines an attempt (`Attempt`), the attempts of a round for given value pools, before
+the test of their change modes (`Attempt.paymentPool?`, `Attempt.generalAttempts`), the source
+summary of the candidates of an attempt (`Attempt.sourceSummary`), and the candidates of an attempt
+without a note (`Attempt.candidatesWithoutNotes`).
 
 The module holds these theorems:
 
@@ -18,8 +18,8 @@ The module holds these theorems:
   candidate of the attempt spends has the source summary of the attempt
   (`Attempt.sourceSummary_ofNotes`).
 
-The conditions for an attempt and the list of the attempts of a search are in the module `Rounds`.
-No definition or theorem of this module names a particular value pool.
+The rounds of a request and the list of its attempts are in the module `Rounds`. No definition or
+theorem of this module names a particular value pool.
 -/
 
 namespace InputSelection
@@ -55,29 +55,30 @@ instance : DecidableEq Attempt := fun a b =>
     (a.sources = b.sources ∧ a.locks = b.locks ∧ a.kind = b.kind ∧ a.outputs = b.outputs)
     (Attempt.ext_iff).symm
 
-/-- The attempt of a group in the value pool of the payments, before the test of its change
-modes. The argument `po` is the payouts of the request, `pools` is the set of the value pools with
-queries that have an eligible note in the lock classes of the group, and `L` is the lock classes
-of the group. When every payout of the request is a payment in the value pool `x`
-(`po.onePool? = some x`) and `pools x = true`, the result is the attempt with the only source
-value pool `x`, the lock classes `L` and the kind `paymentPool`. Otherwise the result is
-`none`. -/
+/-- The attempt of a round in the value pool of the payments, before the test of its change modes.
+The argument `po` is the payouts of the request, `pools` is the set of the value pools with queries
+that have an eligible note in the lock classes of the round, and `L` is the lock classes of the
+round. When every payout of the request is a payment in the value pool `x` (`po.onePool? = some x`)
+and `pools x = true`, the result is the attempt with the only source value pool `x`, the lock
+classes `L` and the kind `paymentPool`. Otherwise the result is `none`. -/
 def paymentPool? (po : Payouts) (pools : PoolSet) (L : AttemptLocks) : Option Attempt :=
   (po.onePool?.filter pools).map fun x =>
     { sources := PoolSet.single x, locks := L, kind := .paymentPool }
 
-/-- The attempts of a group whose kind is `general`, before the test of their change modes. The
+/-- The attempts of a round whose kind is `general`, before the test of their change modes. The
 argument `pools` is the set of the value pools with queries that have an eligible note in the lock
-classes of the group, and `L` is the lock classes of the group. For each `k` from 1 to the number
-of value pools of `pools`, in increasing order, the result has the attempt with the source value
-pools `pools.firstPools k`, the lock classes `L` and the kind `general`. -/
-def generalAttempts (pools : PoolSet) (L : AttemptLocks) : List Attempt :=
+classes of the round, `L` is the lock classes of the round, and `outputs` is the transparent outputs
+that every candidate of these attempts spends, by default none. For each `k` from 1 to the number of
+value pools of `pools`, in increasing order, the result has the attempt with the source value pools
+`pools.firstPools k`, the lock classes `L`, the kind `general` and the outputs `outputs`. -/
+def generalAttempts (pools : PoolSet) (L : AttemptLocks) (outputs : List SpendableOutput := []) :
+    List Attempt :=
   (List.range pools.card).map fun k =>
-    { sources := pools.firstPools (k + 1), locks := L, kind := .general }
+    { sources := pools.firstPools (k + 1), locks := L, kind := .general, outputs := outputs }
 
-/-- An attempt is the attempt of a group in the value pool of the payments exactly when every
-payout is a payment in a value pool `x` of `pools`, and the attempt has the only source value pool
-`x`, the lock classes `L` and the kind `paymentPool`. -/
+/-- An attempt is the attempt of a round in the value pool of the payments exactly when every payout
+is a payment in a value pool `x` of `pools`, and the attempt has the only source value pool `x`, the
+lock classes `L` and the kind `paymentPool`. -/
 theorem mem_toList_paymentPool?_iff (po : Payouts) (pools : PoolSet) (L : AttemptLocks)
     (a : Attempt) :
     a ∈ (paymentPool? po pools L).toList ↔
@@ -91,13 +92,15 @@ theorem mem_toList_paymentPool?_iff (po : Payouts) (pools : PoolSet) (L : Attemp
   · intro ⟨x, h1, h2, ha⟩
     exact ⟨x, Option.filter_eq_some_iff.mpr ⟨(po.onePool?_eq_some_iff x).mpr h1, h2⟩, ha.symm⟩
 
-/-- An attempt is an attempt of a group with the kind `general` exactly when it has the source
-value pools `pools.firstPools k` for some `k` from 1 to the number of value pools of `pools`, the
-lock classes `L` and the kind `general`. -/
-theorem mem_generalAttempts_iff (pools : PoolSet) (L : AttemptLocks) (a : Attempt) :
-    a ∈ generalAttempts pools L ↔
+/-- An attempt is an attempt of a round with the kind `general` exactly when it has the source value
+pools `pools.firstPools k` for some `k` from 1 to the number of value pools of `pools`, the lock
+classes `L`, the kind `general` and the outputs `outputs`. -/
+theorem mem_generalAttempts_iff (pools : PoolSet) (L : AttemptLocks)
+    (outputs : List SpendableOutput) (a : Attempt) :
+    a ∈ generalAttempts pools L outputs ↔
       ∃ k, 1 ≤ k ∧ k ≤ pools.card ∧
-        a = { sources := pools.firstPools k, locks := L, kind := .general } := by
+        a = { sources := pools.firstPools k, locks := L, kind := .general
+              outputs := outputs } := by
   rw [generalAttempts, List.mem_map]
   constructor
   · intro ⟨j, hj, ha⟩
@@ -107,23 +110,25 @@ theorem mem_generalAttempts_iff (pools : PoolSet) (L : AttemptLocks) (a : Attemp
     refine ⟨k - 1, List.mem_range.mpr (by omega), ?_⟩
     rw [ha, Nat.sub_add_cancel hk1]
 
-/-- The attempt of a group in the value pool of the payments has the kind `paymentPool`. -/
+/-- The attempt of a round in the value pool of the payments has the kind `paymentPool`. -/
 theorem kind_of_mem_toList_paymentPool? {po : Payouts} {pools : PoolSet}
     {L : AttemptLocks} {a : Attempt} (h : a ∈ (paymentPool? po pools L).toList) :
     a.kind = .paymentPool := by
   obtain ⟨_, _, _, rfl⟩ := (mem_toList_paymentPool?_iff po pools L a).mp h
   rfl
 
-/-- An attempt of `generalAttempts pools L` has the kind `general`. -/
-theorem kind_of_mem_generalAttempts {pools : PoolSet} {L : AttemptLocks} {a : Attempt}
-    (h : a ∈ generalAttempts pools L) : a.kind = .general := by
-  obtain ⟨_, _, _, rfl⟩ := (mem_generalAttempts_iff pools L a).mp h
+/-- An attempt of `generalAttempts pools L outputs` has the kind `general`. -/
+theorem kind_of_mem_generalAttempts {pools : PoolSet} {L : AttemptLocks}
+    {outputs : List SpendableOutput} {a : Attempt} (h : a ∈ generalAttempts pools L outputs) :
+    a.kind = .general := by
+  obtain ⟨_, _, _, rfl⟩ := (mem_generalAttempts_iff pools L outputs a).mp h
   rfl
 
-/-- The attempts of `generalAttempts pools L` come in the increasing order of the number of
+/-- The attempts of `generalAttempts pools L outputs` come in the increasing order of the number of
 their source value pools. -/
-theorem pairwise_card_generalAttempts (pools : PoolSet) (L : AttemptLocks) :
-    (generalAttempts pools L).Pairwise (fun a b => a.sources.card < b.sources.card) := by
+theorem pairwise_card_generalAttempts (pools : PoolSet) (L : AttemptLocks)
+    (outputs : List SpendableOutput) :
+    (generalAttempts pools L outputs).Pairwise (fun a b => a.sources.card < b.sources.card) := by
   rw [generalAttempts, List.pairwise_map]
   refine List.Pairwise.imp_of_mem ?_ List.pairwise_lt_range
   intro i j hi hj hij

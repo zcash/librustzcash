@@ -54,78 +54,75 @@ namespace InputSelection
 
 namespace SearchContext
 
-variable {sc : SearchContext} {pools : AttemptLocks → PoolSet} {lists : SearchLists}
+variable {sc : SearchContext} {pools : AttemptLocks → PoolSet} {rs : List Round}
+  {lists : SearchLists}
   {v : WalletView} {a : Attempt}
 
 /-! ## The conditions for an attempt -/
 
-/-- An attempt that satisfies the conditions has the lock classes of a group of the policy. -/
-theorem AttemptOf.locks_mem (h : sc.AttemptOf pools a) : a.locks ∈ sc.policy.attemptLocks := by
+/-- An attempt that satisfies the conditions for a list of rounds has the lock classes and the
+outputs of a round of the list. -/
+theorem AttemptOf.exists_round (h : sc.AttemptOf pools rs a) :
+    ∃ r ∈ rs, a.locks = r.locks ∧ a.outputs = r.outputs := by
   cases h with
-  | paymentPool hL _ _ _ => exact hL
-  | general hL _ _ _ => exact hL
+  | outputsAlone hr _ _ => exact ⟨_, hr, rfl, rfl⟩
+  | paymentPool hr _ houtputs _ _ _ => exact ⟨_, hr, rfl, houtputs.symm⟩
+  | general hr _ _ _ _ => exact ⟨_, hr, rfl, rfl⟩
 
 /-- For an attempt that satisfies the conditions, the change strategy lists a change mode. -/
-theorem AttemptOf.listed (h : sc.AttemptOf pools a) :
+theorem AttemptOf.listed (h : sc.AttemptOf pools rs a) :
     sc.listedModes a.kind a.sourceSummary ≠ [] := by
   cases h with
-  | paymentPool _ _ _ hlisted => exact hlisted
-  | general _ _ _ hlisted => exact hlisted
+  | outputsAlone _ _ hlisted => exact hlisted
+  | paymentPool _ _ _ _ _ hlisted => exact hlisted
+  | general _ _ _ _ hlisted => exact hlisted
 
 /-- Every source value pool of an attempt that satisfies the conditions is in the value pools of
 its group: `pools a.locks x = true`. -/
-theorem AttemptOf.pools_of_source (h : sc.AttemptOf pools a) {x : Pool}
+theorem AttemptOf.pools_of_source (h : sc.AttemptOf pools rs a) {x : Pool}
     (hx : a.sources x = true) : pools a.locks x = true := by
   cases h with
-  | paymentPool _ _ hy _ =>
+  | outputsAlone _ _ _ => exact absurd hx Bool.false_ne_true
+  | paymentPool _ _ _ _ hy _ =>
     rw [(PoolSet.single_eq_true_iff _ x).mp hx]
     exact hy
-  | general _ _ _ _ => exact PoolSet.eq_true_of_firstPools hx
+  | general _ _ _ _ _ => exact PoolSet.eq_true_of_firstPools hx
 
-/-- An attempt that satisfies the conditions has no transparent output that every candidate of the
-attempt spends: `a.outputs = []`. -/
-theorem AttemptOf.outputs_eq_nil (h : sc.AttemptOf pools a) : a.outputs = [] := by
+/-- An attempt that satisfies the conditions has a source value pool, or a transparent output that
+every candidate of the attempt spends. -/
+theorem AttemptOf.exists_source_or_outputs_ne_nil (h : sc.AttemptOf pools rs a) :
+    (∃ x, a.sources x = true) ∨ a.outputs ≠ [] := by
   cases h with
-  | paymentPool _ _ _ _ => rfl
-  | general _ _ _ _ => rfl
-
-/-- An attempt that satisfies the conditions has a source value pool. -/
-theorem AttemptOf.exists_source (h : sc.AttemptOf pools a) : ∃ x, a.sources x = true := by
-  cases h with
-  | @paymentPool x _ _ _ _ _ => exact ⟨x, PoolSet.single_self x⟩
-  | @general k L _ hk hle _ =>
-    apply PoolSet.exists_of_card_pos
-    show 0 < ((pools L).firstPools k).card
+  | outputsAlone _ houtputs _ => exact .inr houtputs
+  | @paymentPool x _ _ _ _ _ _ _ => exact .inl ⟨x, PoolSet.single_self x⟩
+  | @general k r _ _ hk hle _ =>
+    refine .inl (PoolSet.exists_of_card_pos ?_)
+    show 0 < ((pools r.locks).firstPools k).card
     rw [PoolSet.card_firstPools]
     omega
 
-/-- An attempt with the kind `general` that satisfies the conditions has the first `k` value
-pools of its group as its source value pools, for some `k` from 1 to the number of value pools of
-its group. -/
-theorem AttemptOf.sources_eq_firstPools (h : sc.AttemptOf pools a) (hk : a.kind = .general) :
+/-- An attempt with the kind `general` and a source value pool that satisfies the conditions has the
+first `k` value pools of its group as its source value pools, for some `k` from 1 to the number of
+value pools of its group. -/
+theorem AttemptOf.sources_eq_firstPools (h : sc.AttemptOf pools rs a) (hk : a.kind = .general)
+    (hsome : ∃ x, a.sources x = true) :
     ∃ k, 1 ≤ k ∧ k ≤ (pools a.locks).card ∧ a.sources = (pools a.locks).firstPools k := by
   cases h with
-  | paymentPool _ _ _ _ => nomatch hk
-  | @general k _ _ hk1 hle _ => exact ⟨k, hk1, hle, rfl⟩
+  | outputsAlone _ _ _ =>
+    obtain ⟨_, hx⟩ := hsome
+    exact absurd hx Bool.false_ne_true
+  | paymentPool _ _ _ _ _ _ => nomatch hk
+  | @general k _ _ _ hk1 hle _ => exact ⟨k, hk1, hle, rfl⟩
 
 /-- An attempt with the kind `paymentPool` that satisfies the conditions has one source value
 pool `x`: every payout of the request is a payment in `x`, and `x` is in the value pools of its
 group. -/
-theorem AttemptOf.sources_eq_single (h : sc.AttemptOf pools a) (hk : a.kind = .paymentPool) :
+theorem AttemptOf.sources_eq_single (h : sc.AttemptOf pools rs a) (hk : a.kind = .paymentPool) :
     ∃ x, sc.payouts.InOnePool x ∧ pools a.locks x = true ∧ a.sources = PoolSet.single x := by
   cases h with
-  | @paymentPool x _ _ hpay hx _ => exact ⟨x, hpay, hx, rfl⟩
-  | general _ _ _ _ => nomatch hk
-
-/-- Under a policy that admits no locked note, an attempt that satisfies the conditions has the
-preferred lock class of the policy alone. -/
-theorem AttemptOf.locks_of_not_admitsLocked (h : sc.AttemptOf pools a)
-    (hp : sc.policy.admitsLocked = false) :
-    a.locks = { preferred := sc.policy.preferred, both := false } := by
-  obtain ⟨hpref, hboth⟩ := (sc.policy.mem_attemptLocks_iff a.locks).mp h.locks_mem
-  refine AttemptLocks.ext hpref (Bool.eq_false_iff.mpr fun hb => ?_)
-  rw [hboth hb] at hp
-  nomatch hp
+  | outputsAlone _ _ _ => nomatch hk
+  | @paymentPool x _ _ _ _ hpay hx _ => exact ⟨x, hpay, hx, rfl⟩
+  | general _ _ _ _ _ => nomatch hk
 
 /-! ## Each attempt of the list is well formed -/
 
@@ -139,12 +136,16 @@ theorem eligiblePools_eq_true_iff (sc : SearchContext) (lists : SearchLists) (L 
 
 /-- The lock classes of an attempt of the list are those of a group of the policy. -/
 theorem locks_mem_of_mem_attempts (ha : a ∈ sc.attempts lists) :
-    a.locks ∈ sc.policy.attemptLocks :=
-  ((sc.mem_attempts_iff lists a).mp ha).locks_mem
+    a.locks ∈ sc.policy.attemptLocks := by
+  obtain ⟨r, hr, hlocks, _⟩ := ((sc.mem_attempts_iff lists a).mp ha).exists_round
+  rw [hlocks]
+  exact (of_mem_rounds hr).1
 
 /-- The candidates of an attempt of the list spend no transparent output: `a.outputs = []`. -/
-theorem outputs_eq_nil_of_mem_attempts (ha : a ∈ sc.attempts lists) : a.outputs = [] :=
-  ((sc.mem_attempts_iff lists a).mp ha).outputs_eq_nil
+theorem outputs_eq_nil_of_mem_attempts (ha : a ∈ sc.attempts lists) : a.outputs = [] := by
+  obtain ⟨r, hr, _, houtputs⟩ := ((sc.mem_attempts_iff lists a).mp ha).exists_round
+  rw [houtputs]
+  exact (of_mem_rounds hr).2
 
 /-- The change strategy lists a change mode for each attempt of the list. -/
 theorem changeModes_ne_nil_of_mem_attempts (ha : a ∈ sc.attempts lists) :
@@ -153,7 +154,8 @@ theorem changeModes_ne_nil_of_mem_attempts (ha : a ∈ sc.attempts lists) :
 
 /-- Each attempt of the list has a source value pool. -/
 theorem exists_source_of_mem_attempts (ha : a ∈ sc.attempts lists) : ∃ x, a.sources x = true :=
-  ((sc.mem_attempts_iff lists a).mp ha).exists_source
+  ((sc.mem_attempts_iff lists a).mp ha).exists_source_or_outputs_ne_nil.resolve_right fun h =>
+    h (outputs_eq_nil_of_mem_attempts ha)
 
 /-- Every source value pool of an attempt of the list has queries. -/
 theorem queried_of_mem_attempts (ha : a ∈ sc.attempts lists) :
@@ -177,7 +179,7 @@ theorem sources_eq_firstPools_of_mem_attempts (ha : a ∈ sc.attempts lists)
     (hk : a.kind = .general) :
     ∃ k, 1 ≤ k ∧ k ≤ (sc.eligiblePools lists a.locks).card ∧
       a.sources = (sc.eligiblePools lists a.locks).firstPools k :=
-  ((sc.mem_attempts_iff lists a).mp ha).sources_eq_firstPools hk
+  ((sc.mem_attempts_iff lists a).mp ha).sources_eq_firstPools hk (exists_source_of_mem_attempts ha)
 
 /-- An attempt of the list with the kind `paymentPool` has one source value pool `x`: every
 payout of the request is a payment in `x`, and `x` has queries and an eligible note in the lock
@@ -192,8 +194,12 @@ theorem sources_eq_single_of_mem_attempts (ha : a ∈ sc.attempts lists)
 preferred lock class of the policy alone. -/
 theorem locks_of_mem_attempts_of_not_admitsLocked (ha : a ∈ sc.attempts lists)
     (hp : sc.policy.admitsLocked = false) :
-    a.locks = { preferred := sc.policy.preferred, both := false } :=
-  ((sc.mem_attempts_iff lists a).mp ha).locks_of_not_admitsLocked hp
+    a.locks = { preferred := sc.policy.preferred, both := false } := by
+  obtain ⟨hpref, hboth⟩ :=
+    (sc.policy.mem_attemptLocks_iff a.locks).mp (locks_mem_of_mem_attempts ha)
+  refine AttemptLocks.ext hpref (Bool.eq_false_iff.mpr fun hb => ?_)
+  rw [hboth hb] at hp
+  nomatch hp
 
 /-! ## Lists that agree with the view -/
 
@@ -231,20 +237,20 @@ theorem eligiblePools_eq_viewPools (hagree : lists.AgreesWith v sc.params) {L : 
     rfl
 
 /-- For lists that agree with the view, the list of the attempts of a search is the list for the
-value pools from the view: `sc.attemptsFrom (sc.viewPools v)`. -/
+value pools from the view: `sc.attemptsFrom (sc.viewPools v) sc.rounds`. -/
 theorem attempts_eq_attemptsFrom_viewPools (hagree : lists.AgreesWith v sc.params) :
-    sc.attempts lists = sc.attemptsFrom (sc.viewPools v) := by
+    sc.attempts lists = sc.attemptsFrom (sc.viewPools v) sc.rounds := by
   unfold attempts attemptsFrom
   rw [List.flatMap_def, List.flatMap_def,
-    List.map_congr_left fun L hL => by rw [eligiblePools_eq_viewPools hagree hL]]
+    List.map_congr_left fun r hr => by rw [eligiblePools_eq_viewPools hagree (of_mem_rounds hr).1]]
 
 /-- Completeness of the list of the attempts. For lists that agree with the view, an attempt is in
 the list exactly when it satisfies the conditions for the value pools from the view:
-`sc.AttemptOf (sc.viewPools v)`. -/
+`sc.AttemptOf (sc.viewPools v) sc.rounds`. -/
 theorem mem_attempts_iff_of_agreesWith (hagree : lists.AgreesWith v sc.params) (a : Attempt) :
-    a ∈ sc.attempts lists ↔ sc.AttemptOf (sc.viewPools v) a := by
+    a ∈ sc.attempts lists ↔ sc.AttemptOf (sc.viewPools v) sc.rounds a := by
   rw [attempts_eq_attemptsFrom_viewPools hagree]
-  exact sc.mem_attemptsFrom_iff _ a
+  exact sc.mem_attemptsFrom_iff _ _ a
 
 /-- For lists that agree with the view, every source value pool of an attempt of the list has an
 eligible note of the attempt in the view. -/

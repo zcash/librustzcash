@@ -52,10 +52,10 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 Hypotheses: the fixed context has the guarantees; the checks of the request pass
 (`SearchContext.PassesChecks`); the lists agree with the view and pass the test of the range; the
 size estimate satisfies `LayoutContext.ValidEstimate`; the attempt `a` satisfies the conditions for
-an attempt in the view (`sc.AttemptOf (sc.viewPools v) a`); the selection `s` of the eligible notes
-of `a` has a note in each source value pool of `a`, is sufficient in the change mode `m`, which is
-not a split, in the rule context of `a`, and its layout in `m` is within the limits; and, when `a`
-has two or more source value pools, `m` is a lower-bound mode for `a`.
+an attempt in the view (`sc.AttemptOf (sc.viewPools v) sc.rounds a`); the selection `s` of the
+eligible notes of `a` has a note in each source value pool of `a`, is sufficient in the change mode
+`m`, which is not a split, in the rule context of `a`, and its layout in `m` is within the limits;
+and, when `a` has two or more source value pools, `m` is a lower-bound mode for `a`.
 
 Conclusion: the function for a request returns the value `r` of a search, and the outcome of `r` is
 not `.noResult`: it is a result, for `a` or for an earlier attempt, or an error that ends the
@@ -63,7 +63,7 @@ search. -/
 theorem runRequest_ne_noResult (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
-    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
+    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
@@ -241,7 +241,8 @@ Conclusion: the function for a request returns the value `r` of a search whose o
 result. -/
 theorem runRequest_result_of_searched (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
-    (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
+    (hvalid : sc.layout.ValidEstimate) {a : Attempt}
+    (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
@@ -274,7 +275,7 @@ result. -/
 theorem runRequest_result_of_not_feeErrorCall (hg : sc.Guarantees)
     (hc : sc.PassesChecks) (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
-    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
+    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
@@ -298,7 +299,7 @@ candidate of the attempt spends. -/
 theorem runRequest_result (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
-    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
+    {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
