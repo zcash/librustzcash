@@ -79,7 +79,7 @@ example :
       orchardOne.changeThreshold? outOfRangeSettings.dustPolicy = none ∧
       outOfRangeSearch.lowerBoundModes saplingOrchard = [] ∧
       bigLists.familyLeastCountErr outOfRangeSearch.params saplingOrchard.sources
-        saplingOrchard.locks (noteCountsOf 1 0 0) .orchard .byAge outOfRangeSearch.layout
+        saplingOrchard.locks [] (noteCountsOf 1 0 0) .orchard .byAge outOfRangeSearch.layout
         outOfRangeSearch.feeRule (outOfRangeSearch.attemptContext saplingOrchard) saplingOne =
         .error .feeUnavailable ∧
       (outOfRangeSearch.severalSourceSearch bigLists saplingOrchard .orchard .empty).outcome =

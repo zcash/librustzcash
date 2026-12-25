@@ -52,26 +52,29 @@ namespace InputSelection
 namespace SearchLists
 
 /-- The binary search with errors for the least count of a family. The arguments are those of
-`SearchLists.memberNotes` without the count, the layout context `lctx`, the fee rule `rule`, the
-context of the rules `ctx`, and the change mode `m`. The result is
-`lists.ageLeastCountErr params U L n x lctx rule ctx m` for the family by age, and
-`lists.valueLeastCountErr params U L n x lctx rule ctx m` for the family by value. -/
+`SearchLists.memberNotes` without the count, the transparent outputs `outputs` that every candidate
+of the attempt spends, the layout context `lctx`, the fee rule `rule`, the context of the rules
+`ctx`, and the change mode `m`. The result is
+`lists.ageLeastCountErr params U L outputs n x lctx rule ctx m` for the family by age, and
+`lists.valueLeastCountErr params U L outputs n x lctx rule ctx m` for the family by value. -/
 def familyLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (o : FamilyOrder) (lctx : LayoutContext)
-    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
+    (L : AttemptLocks) (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool)
+    (o : FamilyOrder) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
+    Except SearchError (Option Nat) :=
   match o with
-  | .byAge => lists.ageLeastCountErr params U L n x lctx rule ctx m
-  | .byValue => lists.valueLeastCountErr params U L n x lctx rule ctx m
+  | .byAge => lists.ageLeastCountErr params U L outputs n x lctx rule ctx m
+  | .byValue => lists.valueLeastCountErr params U L outputs n x lctx rule ctx m
 
 /-- The search for the least count of a family is the binary search with errors over the step of
-the wallet (`Candidate.searchStep`) for the candidates of the notes of the members, over the counts
-from 1 to the length of the list of the family. -/
+the wallet (`Candidate.searchStep`) for the candidates of the notes of the members and of the
+transparent outputs `outputs`, over the counts from 1 to the length of the list of the family. -/
 theorem familyLeastCountErr_eq (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (o : FamilyOrder) (lctx : LayoutContext)
-    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
-    lists.familyLeastCountErr params U L n x o lctx rule ctx m =
+    (L : AttemptLocks) {outputs : List SpendableOutput} (n : NoteCounts) (x : Pool)
+    (o : FamilyOrder) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
+    lists.familyLeastCountErr params U L outputs n x o lctx rule ctx m =
       LeastCount.leastErr
-        (fun k => (Candidate.ofNotes (lists.memberNotes params U L n x o k)).searchStep lctx rule
+        (fun k =>
+          (Candidate.ofNotes (lists.memberNotes params U L n x o k) outputs).searchStep lctx rule
           ctx m)
         1 (lists.familyList params L x o).length := by
   cases o <;> rfl
@@ -79,9 +82,10 @@ theorem familyLeastCountErr_eq (lists : SearchLists) (params : SearchParams) (U 
 /-- A count that the search for the least count of a family returns is from 1 to the length of the
 list of the family. -/
 theorem familyLeastCountErr_sound {lists : SearchLists} {params : SearchParams} {U : PoolSet}
-    {L : AttemptLocks} {n : NoteCounts} {x : Pool} {o : FamilyOrder} {lctx : LayoutContext}
-    {rule : FeeRule} {ctx : RuleContext} {m : ChangeMode} {k : Nat}
-    (h : lists.familyLeastCountErr params U L n x o lctx rule ctx m = .ok (some k)) :
+    {L : AttemptLocks} {outputs : List SpendableOutput} {n : NoteCounts} {x : Pool}
+    {o : FamilyOrder} {lctx : LayoutContext} {rule : FeeRule} {ctx : RuleContext} {m : ChangeMode}
+    {k : Nat}
+    (h : lists.familyLeastCountErr params U L outputs n x o lctx rule ctx m = .ok (some k)) :
     1 ≤ k ∧ k ≤ (lists.familyList params L x o).length := by
   rw [familyLeastCountErr_eq] at h
   obtain ⟨h1, h2, _⟩ := LeastCount.leastErr_sound h
@@ -156,7 +160,7 @@ results in the same order (`List.mapM`). -/
 def familyLeastCounts (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
     (x : Pool) (o : FamilyOrder) : Except SearchError (List (Option Nat)) :=
   (sc.lowerBoundModes a).mapM fun m =>
-    lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout sc.feeRule
+    lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout sc.feeRule
       (sc.attemptContext a) m
 
 /-- The members of a family that the wallet evaluates. The arguments are those of
@@ -224,7 +228,7 @@ theorem familySearch_of_ok {results : List (Option Nat)}
 theorem exists_mem_of_familyLeastCounts_eq_ok {results : List (Option Nat)}
     (h : sc.familyLeastCounts lists a n x o = .ok results) {m : ChangeMode}
     (hm : m ∈ sc.lowerBoundModes a) :
-    ∃ r ∈ results, lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout
+    ∃ r ∈ results, lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout
       sc.feeRule (sc.attemptContext a) m = .ok r :=
   ListExcept.exists_mem_of_mapM_eq_ok h m hm
 
@@ -235,7 +239,7 @@ search for some change mode of `sc.lowerBoundModes a` returns `.ok (some k)`. -/
 theorem mem_ascending_familyLeastCounts_iff {results : List (Option Nat)}
     (h : sc.familyLeastCounts lists a n x o = .ok results) (k : Nat) :
     k ∈ LeastCount.ascending (lists.familyList sc.params a.locks x o).length results ↔
-      ∃ m ∈ sc.lowerBoundModes a, lists.familyLeastCountErr sc.params a.sources a.locks n x o
+      ∃ m ∈ sc.lowerBoundModes a, lists.familyLeastCountErr sc.params a.sources a.locks [] n x o
         sc.layout sc.feeRule (sc.attemptContext a) m = .ok (some k) := by
   rw [LeastCount.mem_ascending_iff]
   constructor
@@ -255,9 +259,9 @@ search for `m` returns `.error e`. The wallet runs no search for a change mode o
 theorem exists_of_familyLeastCounts_eq_error {e : SearchError}
     (h : sc.familyLeastCounts lists a n x o = .error e) :
     ∃ pre m post, sc.lowerBoundModes a = pre ++ m :: post ∧
-      (∀ m' ∈ pre, (lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout
+      (∀ m' ∈ pre, (lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout
         sc.feeRule (sc.attemptContext a) m').isOk = true) ∧
-      lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout sc.feeRule
+      lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout sc.feeRule
         (sc.attemptContext a) m = .error e :=
   ListExcept.exists_of_mapM_eq_error h
 
@@ -272,9 +276,9 @@ and the step returns `.error e` at `k`. The step at a count `j` is the step of t
 theorem exists_probe_of_familyLeastCounts_eq_error {e : SearchError}
     (h : sc.familyLeastCounts lists a n x o = .error e) :
     ∃ pre m post, sc.lowerBoundModes a = pre ++ m :: post ∧
-      (∀ m' ∈ pre, (lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout
+      (∀ m' ∈ pre, (lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout
         sc.feeRule (sc.attemptContext a) m').isOk = true) ∧
-      lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout sc.feeRule
+      lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout sc.feeRule
         (sc.attemptContext a) m = .error e ∧
       ∃ kpre k kpost,
         LeastCount.probes (fun j => LeastCount.okTrue ((Candidate.ofNotes

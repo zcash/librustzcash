@@ -298,10 +298,10 @@ dust threshold, and the member with the three notes has the surplus 5,000 for th
 searches return 3, and no step returns an error. -/
 example :
     threeIronwood.valueLeastCountErr evalSearch.params ironwoodAttempt.sources
-        ironwoodAttempt.locks (noteCountsOf 0 0 0) .ironwood evalSearch.layout evalSearch.feeRule
+        ironwoodAttempt.locks [] (noteCountsOf 0 0 0) .ironwood evalSearch.layout evalSearch.feeRule
         (evalSearch.attemptContext ironwoodAttempt) ironwoodOne = .ok (some 3) ∧
       threeIronwood.valueLeastCount evalSearch.params ironwoodAttempt.sources
-        ironwoodAttempt.locks (noteCountsOf 0 0 0) .ironwood evalSearch.layout evalSearch.feeRule
+        ironwoodAttempt.locks [] (noteCountsOf 0 0 0) .ironwood evalSearch.layout evalSearch.feeRule
         (evalSearch.attemptContext ironwoodAttempt) ironwoodOne = some 3 := by
   decide
 

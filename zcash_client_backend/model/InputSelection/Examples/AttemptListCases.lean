@@ -246,8 +246,8 @@ def familyContext : RuleContext :=
 /-- The family from the list by value of Ironwood with the cap 4, with one Sapling note as
 the notes of the earlier value pools. -/
 def listFamily : Family attempt4 :=
-  view.valueListFamily (params 4) saplingAndIronwood unlockedFirst (noteCountsOf 1 0
-      0) .ironwood rfl
+  view.valueListFamily (params 4) saplingAndIronwood unlockedFirst [] (noteCountsOf 1 0 0)
+    .ironwood rfl
 
 /-- The most valuable Sapling note of `attempt4` as the notes of the earlier value pools. -/
 def explicitEarlier : Selection attempt4 :=
@@ -276,7 +276,8 @@ theorem member_listFamily (a : Nat) : listFamily.member a = explicitFamily.membe
   intro y hy
   cases y with
   | sapling =>
-    show (view.listEarlier (params 4) saplingAndIronwood unlockedFirst (noteCountsOf 1 0 0)).notes
+    show (view.listEarlier (params 4) saplingAndIronwood unlockedFirst []
+      (noteCountsOf 1 0 0)).notes
       .sapling = [note 9_000 2]
     rw [WalletView.listEarlier_notes (by decide)]
     show (attempt4ByValue.notes .sapling).take 1 = _
@@ -295,7 +296,7 @@ example :
         [9_000, 16_000, 22_000, 27_000, 32_000] ∧
       explicitFamily.leastCount nu8Layout fixedRule familyContext ironwoodOne 4 = some 3 ∧
       listFamily.leastCount nu8Layout fixedRule familyContext ironwoodOne 4 = some 3 ∧
-      (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst
+      (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst []
         (noteCountsOf 1 0 0) .ironwood nu8Layout fixedRule familyContext ironwoodOne = some 3 ∧
       (attempt4ByValue.family (noteCountsOf 1 0 0) .ironwood).leastCount nu8Layout fixedRule
         familyContext ironwoodOne 4 = some 3 := by
@@ -347,7 +348,7 @@ differs from the expected value. -/
   ironwoodByValue ++ [note 1_000 2, note 500 3]
 #guard (view.searchLists (params 4)).eligibleByValue (params 4) unlockedAlone .sapling ==
   [note 4_000 0, note 2_000 1]
-#guard (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst
+#guard (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst []
   (noteCountsOf 1 0 0) .ironwood nu8Layout fixedRule familyContext ironwoodOne == some 3
 
 end InputSelection.Examples.AttemptListCases

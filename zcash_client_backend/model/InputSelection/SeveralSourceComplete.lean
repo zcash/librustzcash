@@ -160,7 +160,7 @@ theorem severalSourceSearch_witness_of_sufficient
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
     ∃ n c, n ∈ sc.earlierChoices lists a ∧ ¬ sc.ChoiceLeftOut a n x ∧
       m ∈ sc.lowerBoundModes a ∧
-      lists.familyLeastCountErr sc.params a.sources a.locks n x .byValue sc.layout sc.feeRule
+      lists.familyLeastCountErr sc.params a.sources a.locks [] n x .byValue sc.layout sc.feeRule
         (sc.attemptContext a) m = .ok (some c) ∧
       sc.candidateOutcome a (lists.memberNotes sc.params a.sources a.locks n x .byValue c) ≠
         .noChangeMode := by

@@ -285,11 +285,11 @@ theorem valueLeastCount_cap_of_mem_attempts {m : ChangeMode}
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
-    ∃ c, lists.valueLeastCount sc.params a.sources a.locks n x sc.layout sc.feeRule
+    ∃ c, lists.valueLeastCount sc.params a.sources a.locks [] n x sc.layout sc.feeRule
         (sc.attemptContext a) m = some c ∧ c ≤ b ∧
-      Sufficient (sc.attemptContext a) (lists.valueMember sc.params a.sources a.locks n x c) m ∧
+      Sufficient (sc.attemptContext a) (lists.valueMember sc.params a.sources a.locks [] n x c) m ∧
       sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m
-        (lists.valueMember sc.params a.sources a.locks n x c).counts) :=
+        (lists.valueMember sc.params a.sources a.locks [] n x c).counts) :=
   WalletView.valueLeastCount_cap_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) sc.params_floor (sc.params_cap a.kind)
     (sc.ruleContext_hasModeFee a.kind) (sc.totalValue_le_of_mem_attempts hagree hpass ha)

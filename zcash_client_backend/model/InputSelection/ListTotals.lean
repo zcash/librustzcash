@@ -29,12 +29,17 @@ The module holds these theorems:
 * when the count is at most the cap, each note list of the attempt is a permutation of all eligible
   notes of the attempt in the value pool (`WalletView.eligibleByValue_perm_of_eligibleCount_le`,
   `WalletView.eligibleByAge_perm_of_eligibleCount_le`);
-* a candidate that `SearchLists.allNotesCandidate?` returns is a candidate of notes
-  (`SearchLists.notesOnly_of_allNotesCandidate?_eq_some`);
+* a candidate that `SearchLists.allNotesCandidate?` returns without a transparent output is a
+  candidate of notes (`SearchLists.notesOnly_of_allNotesCandidate?_eq_some`);
 * a candidate that `SearchLists.allNotesCandidate?` returns is the all-notes candidate of the
   attempt (`WalletView.allNotesCandidate?_searchLists_eq_some`), and the function returns it
-  whenever the eligible notes of the attempt are worth at most `MAX_MONEY` in all
+  whenever the eligible notes and the transparent outputs that every candidate of the attempt spends
+  are worth at most `MAX_MONEY` in all
   (`WalletView.allNotesCandidate?_searchLists_of_totalValue_le`).
+
+In each definition and theorem of this module, `outputs` is the transparent outputs that every
+candidate of the attempt spends. In a theorem, it is implicit: the terms of the statement determine
+it.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -62,19 +67,23 @@ def eligibleTotal? (lists : SearchLists) (L : AttemptLocks) (x : Pool) : Option 
 
 /-- The spend counts and the input totals of the all-notes candidate of an attempt, from the
 oldest-first lists. The argument `lists` is the note lists of the search, `U` is the source value
-pools of the attempt, and `L` is its lock classes. When `lists.eligibleTotal? L x` is present for
-every value pool `x` of `U`, the result is the candidate with the spend count
-`lists.eligibleCount L x` and the input total `lists.eligibleTotal? L x` in each value pool `x`
-of `U`, and the spend count 0 and the input total 0 in every other input class. Otherwise the
-result is
-`none`. -/
-def allNotesCandidate? (lists : SearchLists) (U : PoolSet) (L : AttemptLocks) :
+pools of the attempt, `L` is its lock classes, and `outputs` is the transparent outputs that every
+candidate of the attempt spends. The default of `outputs` is the empty list: no transparent output.
+When `lists.eligibleTotal? L x` is present for every value pool `x` of `U`, the result is a
+candidate. Its spend count and its input total are `lists.eligibleCount L x` and
+`lists.eligibleTotal? L x` in each value pool `x` of `U`, and 0 in every other value pool. In each
+transparent input class, they are the number and the total value of the outputs of `outputs` in the
+class. Otherwise the result is `none`. -/
+def allNotesCandidate? (lists : SearchLists) (U : PoolSet) (L : AttemptLocks)
+    (outputs : List SpendableOutput := []) :
     Option Candidate :=
   if Pool.all.all (fun x => !U x || (lists.eligibleTotal? L x).isSome) then
     some
-      { counts := InputClass.ofPools (fun x => if U x then lists.eligibleCount L x else 0) 0
-        totals := InputClass.ofPools (fun x => if U x then (lists.eligibleTotal? L x).getD 0 else 0)
-          0 }
+      { counts := InputClass.ofParts (fun x => if U x then lists.eligibleCount L x else 0)
+          (SpendableOutput.countIn outputs)
+        totals := InputClass.ofParts
+          (fun x => if U x then (lists.eligibleTotal? L x).getD 0 else 0)
+          (SpendableOutput.valueIn outputs) }
   else none
 
 /-- The checked total of the eligible notes of an attempt in a value pool is absent exactly when
@@ -84,21 +93,25 @@ theorem eligibleTotal?_eq_none_iff (lists : SearchLists) (L : AttemptLocks) (x :
     lists.eligibleTotal? L x = none ↔ (lists.oldestFirst x L).remainder.totalValue = none :=
   NoteList.qualifyingTotal?_eq_none_iff _
 
-/-- A candidate that `lists.allNotesCandidate? U L` returns is a candidate of notes: if
-`lists.allNotesCandidate? U L = some c`, then `c.NotesOnly`. -/
+/-- A candidate that `lists.allNotesCandidate? U L` returns, without a transparent output, is a
+candidate of notes: if `lists.allNotesCandidate? U L = some c`, then `c.NotesOnly`. -/
 theorem notesOnly_of_allNotesCandidate?_eq_some {lists : SearchLists} {U : PoolSet}
     {L : AttemptLocks} {c : Candidate} (h : lists.allNotesCandidate? U L = some c) :
     c.NotesOnly := by
   unfold allNotesCandidate? at h
   split at h
   · rw [← Option.some.inj h]
-    exact fun _ hk => InputClass.ofPools_of_pool?_eq_none _ 0 hk
+    intro k hk
+    obtain ⟨t, rfl⟩ := (InputClass.pool?_eq_none_iff k).mp hk
+    rfl
   · nomatch h
 
-/-- `lists.allNotesCandidate? U L` is `none` exactly when the checked total
+/-- `lists.allNotesCandidate? U L outputs` is `none` exactly when the checked total
 `lists.eligibleTotal? L x` of some value pool `x` of `U` is absent. -/
-theorem allNotesCandidate?_eq_none_iff (lists : SearchLists) (U : PoolSet) (L : AttemptLocks) :
-    lists.allNotesCandidate? U L = none ↔ ∃ x, U x = true ∧ lists.eligibleTotal? L x = none := by
+theorem allNotesCandidate?_eq_none_iff (lists : SearchLists) (U : PoolSet) (L : AttemptLocks)
+    {outputs : List SpendableOutput} :
+    lists.allNotesCandidate? U L outputs = none ↔
+      ∃ x, U x = true ∧ lists.eligibleTotal? L x = none := by
   unfold allNotesCandidate?
   by_cases hall : (Pool.all.all fun x => !U x || (lists.eligibleTotal? L x).isSome) = true
   · rw [ite_eq_left hall]
@@ -144,10 +157,10 @@ theorem eligibleTotal?_congr_oldestFirst {queried : PoolSet} {locks : List Attem
 lock classes of the attempt. Let `lists` and `lists'` agree on their oldest-first lists on
 `queried` and `locks`, let every value pool of `U` be in `queried`, and let `L` be in `locks`. -/
 theorem allNotesCandidate?_congr_oldestFirst {queried : PoolSet} {locks : List AttemptLocks}
-    {lists lists' : SearchLists} (h : lists.OldestFirstAgreeOn queried locks lists')
-    {U : PoolSet} (hU : ∀ x, U x = true → queried x = true) {L : AttemptLocks}
+    {lists lists' : SearchLists} (h : lists.OldestFirstAgreeOn queried locks lists') {U : PoolSet}
+    (hU : ∀ x, U x = true → queried x = true) {L : AttemptLocks} {outputs : List SpendableOutput}
     (hL : L ∈ locks) :
-    lists.allNotesCandidate? U L = lists'.allNotesCandidate? U L := by
+    lists.allNotesCandidate? U L outputs = lists'.allNotesCandidate? U L outputs := by
   have hcount : ∀ x, (if U x then lists.eligibleCount L x else 0) =
       (if U x then lists'.eligibleCount L x else 0) := by
     intro x
@@ -189,8 +202,9 @@ theorem eligibleTotal?_congr {queried : PoolSet} {locks : List AttemptLocks}
 `locks`. -/
 theorem allNotesCandidate?_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
-    (hU : ∀ x, U x = true → queried x = true) {L : AttemptLocks} (hL : L ∈ locks) :
-    lists.allNotesCandidate? U L = lists'.allNotesCandidate? U L :=
+    (hU : ∀ x, U x = true → queried x = true) {L : AttemptLocks} {outputs : List SpendableOutput}
+    (hL : L ∈ locks) :
+    lists.allNotesCandidate? U L outputs = lists'.allNotesCandidate? U L outputs :=
   allNotesCandidate?_congr_oldestFirst h.oldestFirstAgreeOn hU hL
 
 end SearchLists
@@ -262,13 +276,13 @@ theorem eligibleByAge_perm_of_eligibleCount_le {v : WalletView} {params : Search
 /-! ## The all-notes candidate -/
 
 /-- A candidate that `allNotesCandidate?` returns is the all-notes candidate. If
-`(v.searchLists params).allNotesCandidate? U L` returns the candidate `c`, then `c` has the spend
-counts and the input totals of the all-notes candidate of the attempt with the source value pools
-`U` and the lock classes `L`. -/
+`(v.searchLists params).allNotesCandidate? U L outputs` returns the candidate `c`, then `c` has the
+spend counts and the input totals of the all-notes candidate of the attempt with the source value
+pools `U` and the lock classes `L`. -/
 theorem allNotesCandidate?_searchLists_eq_some {v : WalletView} {params : SearchParams}
-    {U : PoolSet} {L : AttemptLocks} {c : Candidate}
-    (h : (v.searchLists params).allNotesCandidate? U L = some c) :
-    c = (v.attemptEligible params.floor U L).allNotes.candidate := by
+    {U : PoolSet} {L : AttemptLocks} {outputs : List SpendableOutput} {c : Candidate}
+    (h : (v.searchLists params).allNotesCandidate? U L outputs = some c) :
+    c = (v.attemptEligible params.floor U L outputs).allNotes.candidate := by
   unfold SearchLists.allNotesCandidate? at h
   by_cases hall : (Pool.all.all fun x =>
       !U x || ((v.searchLists params).eligibleTotal? L x).isSome) = true
@@ -276,16 +290,18 @@ theorem allNotesCandidate?_searchLists_eq_some {v : WalletView} {params : Search
     have hsome := List.all_eq_true.mp hall
     rw [← h, EligibleNotes.allNotes_candidate]
     have hcounts : (fun x => if U x then (v.searchLists params).eligibleCount L x else 0) =
-        fun x => ((v.attemptEligible params.floor U L).notes x).length := by
+        fun x => ((v.attemptEligible params.floor U L outputs).notes x).length := by
       funext x
       cases hx : U x with
       | false =>
         rw [attemptEligible_notes, attemptNotes_of_not_source hx]
         rfl
-      | true => rw [ite_eq_left rfl, eligibleCount_searchLists hx]
+      | true =>
+        rw [ite_eq_left rfl, eligibleCount_searchLists hx]
+        rfl
     have htotals : (fun x =>
         if U x then ((v.searchLists params).eligibleTotal? L x).getD 0 else 0) =
-        fun x => Note.valueSum ((v.attemptEligible params.floor U L).notes x) := by
+        fun x => Note.valueSum ((v.attemptEligible params.floor U L outputs).notes x) := by
       funext x
       cases hx : U x with
       | false =>
@@ -296,31 +312,34 @@ theorem allNotesCandidate?_searchLists_eq_some {v : WalletView} {params : Search
         rw [hx, Bool.not_true, Bool.false_or] at hx'
         obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp hx'
         rw [ite_eq_left rfl, ht, Option.getD_some, eq_of_eligibleTotal?_searchLists hx ht]
+        rfl
     rw [hcounts, htotals]
     rfl
   · rw [ite_eq_right hall] at h
     nomatch h
 
-/-- The function `allNotesCandidate?` returns the all-notes candidate when the eligible notes of
-the attempt are worth at most `MAX_MONEY` in all. -/
+/-- The function `allNotesCandidate?` returns the all-notes candidate when the eligible notes and
+the transparent outputs that every candidate of the attempt spends are worth at most `MAX_MONEY` in
+all. -/
 theorem allNotesCandidate?_searchLists_of_totalValue_le {v : WalletView} {params : SearchParams}
-    {U : PoolSet} {L : AttemptLocks}
-    (h : (v.attemptEligible params.floor U L).totalValue ≤ MAX_MONEY) :
-    (v.searchLists params).allNotesCandidate? U L =
-      some (v.attemptEligible params.floor U L).allNotes.candidate := by
-  cases hc : (v.searchLists params).allNotesCandidate? U L with
+    {U : PoolSet} {L : AttemptLocks} {outputs : List SpendableOutput}
+    (h : (v.attemptEligible params.floor U L outputs).totalValue ≤ MAX_MONEY) :
+    (v.searchLists params).allNotesCandidate? U L outputs =
+      some (v.attemptEligible params.floor U L outputs).allNotes.candidate := by
+  cases hc : (v.searchLists params).allNotesCandidate? U L outputs with
   | some c => rw [allNotesCandidate?_searchLists_eq_some hc]
   | none =>
     obtain ⟨x, hx, hnone⟩ := (SearchLists.allNotesCandidate?_eq_none_iff _ U L).mp hc
     have hlt := lt_valueSum_of_totalValue_searchLists_eq_none
       ((SearchLists.eligibleTotal?_eq_none_iff _ L x).mp hnone)
     have hpool := le_sumPools
-      (fun y => Note.valueSum ((v.attemptEligible params.floor U L).notes y)) x
-    have hnotes : Note.valueSum ((v.attemptEligible params.floor U L).notes x) =
+      (fun y => Note.valueSum ((v.attemptEligible params.floor U L outputs).notes y)) x
+    have hnotes : Note.valueSum ((v.attemptEligible params.floor U L outputs).notes x) =
         Note.valueSum ((v x).eligibleFor L params.floor) := by
       rw [attemptEligible_notes, attemptNotes_of_source hx]
-    have htotal : (v.attemptEligible params.floor U L).totalValue =
-        sumPools fun y => Note.valueSum ((v.attemptEligible params.floor U L).notes y) := rfl
+    have htotal : (v.attemptEligible params.floor U L outputs).totalValue =
+        (sumPools fun y => Note.valueSum ((v.attemptEligible params.floor U L outputs).notes y)) +
+          SpendableOutput.valueSum outputs := rfl
     omega
 
 end WalletView

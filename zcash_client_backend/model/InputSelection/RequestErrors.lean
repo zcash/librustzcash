@@ -81,7 +81,8 @@ inductive FeeErrorCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) 
         ∀ notes ∈ sc.familyCandidates lists a p.1 x p.2 results,
           sc.candidateOutcome a notes = .noChangeMode)
       (hmodes : sc.lowerBoundModes a = mpre ++ m :: mpost)
-      (hmpre : ∀ m' ∈ mpre, (lists.familyLeastCountErr sc.params a.sources a.locks n x o sc.layout
+      (hmpre : ∀ m' ∈ mpre,
+        (lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout
         sc.feeRule (sc.attemptContext a) m').isOk = true)
       (hprobes : LeastCount.probes (fun j => LeastCount.okTrue
         ((Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o j)).searchStep

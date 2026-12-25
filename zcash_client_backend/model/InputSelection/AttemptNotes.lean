@@ -180,22 +180,27 @@ theorem floor_lt_value_of_mem_attemptNotes {v : WalletView} {floor : Nat} {U : P
     rw [attemptNotes_of_source hx] at h
     exact SpendableNotes.floor_lt_value_of_mem_eligibleFor h
 
-/-- The eligible notes of an attempt, built from the view. The argument `v` is the view, `floor`
-is the floor, `U` is the source value pools of the attempt, and `L` is its lock classes. In each
-value pool `x` of `U`, the list holds the eligible notes of the preferred lock class, followed by
-those of the other lock class when `L.both` is `true` (`SpendableNotes.eligibleFor`). Every other
-value pool has the empty list. -/
-def attemptEligible (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks) :
+/-- The eligible notes of an attempt, built from the view. The argument `v` is the view, `floor` is
+the floor, `U` is the source value pools of the attempt, `L` is its lock classes, and `outputs` is
+the transparent outputs that every candidate of the attempt spends. The default of `outputs` is the
+empty list: the candidates of the attempt spend no transparent output. In each value pool `x` of
+`U`, the list holds the eligible notes of the preferred lock class, followed by those of the other
+lock class when `L.both` is `true` (`SpendableNotes.eligibleFor`). Every other value pool has the
+empty list. -/
+def attemptEligible (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks)
+    (outputs : List SpendableOutput := []) :
     EligibleNotes floor :=
   { attemptSources := U
     notes := v.attemptNotes floor U L
     distinctPositions := v.distinctPositions_attemptNotes floor U L
     floor_lt_value := fun _ _ h => floor_lt_value_of_mem_attemptNotes h
-    notes_of_not_source := fun _ hx => attemptNotes_of_not_source hx v floor L }
+    notes_of_not_source := fun _ hx => attemptNotes_of_not_source hx v floor L
+    outputs := outputs }
 
 /-- The eligible notes of an attempt in the value pool `x` are `v.attemptNotes floor U L x`. -/
 theorem attemptEligible_notes (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks)
-    (x : Pool) : (v.attemptEligible floor U L).notes x = v.attemptNotes floor U L x :=
+    {outputs : List SpendableOutput} (x : Pool) :
+    (v.attemptEligible floor U L outputs).notes x = v.attemptNotes floor U L x :=
   rfl
 
 /-- A note is an eligible note of an attempt in the value pool `x` exactly when `x` is a source
@@ -322,12 +327,14 @@ theorem attemptByAge_perm (v : WalletView) (floor : Nat) (U : PoolSet) (L : Atte
   v.attemptOrder_perm .oldestFirst floor U L x
 
 /-- The arrangement of the eligible notes of an attempt by value. The argument `v` is the view,
-`floor` is the floor, `U` is the source value pools of the attempt, and `L` is its lock classes.
+`floor` is the floor, `U` is the source value pools of the attempt, `L` is its lock classes, and
+`outputs` is the transparent outputs that every candidate of the attempt spends, by default none.
 The list of each value pool `x` is `v.attemptOrder .mostValuableFirst floor U L x`: by value from
 the greatest, among notes of equal value the notes of the preferred lock class first, and within
 one lock class by position. -/
-def attemptByValue (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks) :
-    MostValuableArrangement (v.attemptEligible floor U L) :=
+def attemptByValue (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks)
+    (outputs : List SpendableOutput := []) :
+    MostValuableArrangement (v.attemptEligible floor U L outputs) :=
   { notes := v.attemptOrder .mostValuableFirst floor U L
     perm := v.attemptOrder_perm .mostValuableFirst floor U L
     mostValuableFirst := fun x =>
@@ -336,11 +343,11 @@ def attemptByValue (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLock
           decide_eq_true_eq] at h
         omega }
 
-/-- The list of `v.attemptByValue floor U L` for the value pool `x` is
+/-- The list of `v.attemptByValue floor U L outputs` for the value pool `x` is
 `v.attemptOrder .mostValuableFirst floor U L x`. -/
 theorem attemptByValue_notes (v : WalletView) (floor : Nat) (U : PoolSet) (L : AttemptLocks)
-    (x : Pool) :
-    (v.attemptByValue floor U L).notes x = v.attemptOrder .mostValuableFirst floor U L x :=
+    {outputs : List SpendableOutput} (x : Pool) :
+    (v.attemptByValue floor U L outputs).notes x = v.attemptOrder .mostValuableFirst floor U L x :=
   rfl
 
 end WalletView

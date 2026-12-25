@@ -63,12 +63,12 @@ theorem exists_selection_memberNotes (hagree : lists.AgreesWith v sc.params)
       (sc.locks_mem_of_mem_attempts ha) sc.params n
   cases o with
   | byAge =>
-    refine ⟨(v.ageListFamily sc.params a.sources a.locks n x hx).member k, ?_⟩
+    refine ⟨(v.ageListFamily sc.params a.sources a.locks [] n x hx).member k, ?_⟩
     rw [SearchLists.memberNotes, SearchLists.familyList, hearlier,
       eligibleByAge_eq_view hagree ha hx]
     rfl
   | byValue =>
-    refine ⟨(v.valueListFamily sc.params a.sources a.locks n x hx).member k, ?_⟩
+    refine ⟨(v.valueListFamily sc.params a.sources a.locks [] n x hx).member k, ?_⟩
     rw [SearchLists.memberNotes, SearchLists.familyList, hearlier,
       eligibleByValue_eq_view hagree ha hx]
     rfl
@@ -95,7 +95,7 @@ theorem exists_selection_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) :
     ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
       s.notes = lists.allByValueNotes sc.params a.sources a.locks := by
-  refine ⟨v.listEarlier sc.params a.sources a.locks
+  refine ⟨v.listEarlier sc.params a.sources a.locks []
     (fun y => (lists.eligibleByValue sc.params a.locks y).length), ?_⟩
   rw [WalletView.listEarlier_notes_eq, SearchLists.allByValueNotes,
     SearchLists.earlierNotes_congr hagree (sc.queried_of_mem_attempts ha)

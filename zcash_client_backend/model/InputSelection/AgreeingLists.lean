@@ -18,6 +18,10 @@ The common hypotheses of an attempt are that every source value pool in `U` has 
 (`∀ y, U y = true → params.queried y = true`), and that `L` is the lock classes of an attempt of
 the policy (`L ∈ params.policy.attemptLocks`).
 
+In each definition and theorem of this module, `outputs` is the transparent outputs that every
+candidate of the attempt spends. In a theorem, it is implicit: the terms of the statement determine
+it.
+
 No definition or theorem of this module names a particular value pool.
 -/
 
@@ -146,14 +150,14 @@ the family of all eligible notes by value, over the counts from 1 to the lesser 
 and the number of eligible notes of the attempt in `x`. The hypotheses are those of
 `WalletView.eligibleByValue_of_agreeOn`, and every earlier count at most the cap of its value
 pool. -/
-theorem valueLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {n : NoteCounts} {x : Pool}
-    (hagree : lists.AgreesWith v params)
+theorem valueLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {outputs : List SpendableOutput}
+    {n : NoteCounts} {x : Pool} (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
-    (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → n y ≤ params.cap y)
-    (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
-    lists.valueLeastCount params U L n x lctx rule ctx m =
-      ((v.attemptByValue params.floor U L).family n x).leastCount lctx rule ctx m
-        (min (params.cap x) ((v.attemptEligible params.floor U L).notes x).length) := by
+    (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → n y ≤ params.cap y) (lctx : LayoutContext)
+    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
+    lists.valueLeastCount params U L outputs n x lctx rule ctx m =
+      ((v.attemptByValue params.floor U L outputs).family n x).leastCount lctx rule ctx m
+        (min (params.cap x) ((v.attemptEligible params.floor U L outputs).notes x).length) := by
   rw [SearchLists.valueLeastCount_congr hagree hU (hU x hx)
     hL]
   exact valueLeastCount_searchLists hx hn v L lctx rule ctx m
@@ -162,14 +166,14 @@ theorem valueLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {n : NoteCou
 family of all eligible notes by age, over the counts from 1 to the lesser of the cap of `x` and
 the number of eligible notes of the attempt in `x`, under the hypotheses of
 `WalletView.valueLeastCount_of_agreeOn`. -/
-theorem ageLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {n : NoteCounts} {x : Pool}
-    (hagree : lists.AgreesWith v params)
+theorem ageLeastCount_of_agreeOn {U : PoolSet} {L : AttemptLocks} {outputs : List SpendableOutput}
+    {n : NoteCounts} {x : Pool} (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
-    (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → n y ≤ params.cap y)
-    (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
-    lists.ageLeastCount params U L n x lctx rule ctx m =
-      (v.ageFamily params.floor U L n x).leastCount lctx rule ctx m
-        (min (params.cap x) ((v.attemptEligible params.floor U L).notes x).length) := by
+    (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → n y ≤ params.cap y) (lctx : LayoutContext)
+    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
+    lists.ageLeastCount params U L outputs n x lctx rule ctx m =
+      (v.ageFamily params.floor U L outputs n x).leastCount lctx rule ctx m
+        (min (params.cap x) ((v.attemptEligible params.floor U L outputs).notes x).length) := by
   rw [SearchLists.ageLeastCount_congr hagree hU (hU x hx)
     hL]
   exact ageLeastCount_searchLists hx hn v L lctx rule ctx m
@@ -185,20 +189,21 @@ source value pool in `U` has queries; and `L` is the lock classes of an attempt 
 Conclusion: `lists.valueLeastCount`, the binary search over the counts from 1 to the length of the
 list by value of `x` in `lists`, returns a count `a` with `a ≤ b`. The list-only member of
 `lists` with the count `a` is sufficient in `m`, and its layout in `m` is within the limits. -/
-theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks} {ctx : RuleContext}
-    {lctx : LayoutContext} {rule : FeeRule} {limits : Limits} {m : ChangeMode}
-    {s : Selection (v.attemptEligible params.floor U L)} {n : NoteCounts} {x : Pool} {b : Nat}
-    (hagree : lists.AgreesWith v params)
+theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks}
+    {outputs : List SpendableOutput} {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
+    {limits : Limits} {m : ChangeMode} {s : Selection (v.attemptEligible params.floor U L outputs)}
+    {n : NoteCounts} {x : Pool} {b : Nat} (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hfloor : params.floor = rule.floor) (hcap : params.cap = limits.cap lctx ctx.closures)
     (hfee : ctx.HasModeFee lctx rule)
-    (hrange : (v.attemptEligible params.floor U L).totalValue ≤ MAX_MONEY)
+    (hrange : (v.attemptEligible params.floor U L outputs).totalValue ≤ MAX_MONEY)
     (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
     (hb : 1 ≤ b) (hlb : LowerBoundMode ctx s.candidate m) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
-    ∃ a, lists.valueLeastCount params U L n x lctx rule ctx m = some a ∧ a ≤ b ∧
-      Sufficient ctx (lists.valueMember params U L n x a) m ∧
-      limits.WithinLimits lctx (lctx.layout ctx m (lists.valueMember params U L n x a).counts) := by
+    ∃ a, lists.valueLeastCount params U L outputs n x lctx rule ctx m = some a ∧ a ≤ b ∧
+      Sufficient ctx (lists.valueMember params U L outputs n x a) m ∧
+      limits.WithinLimits lctx
+        (lctx.layout ctx m (lists.valueMember params U L outputs n x a).counts) := by
   have hx : U x = true := source_of_counts_eq_update hcounts hb
   rw [SearchLists.valueLeastCount_congr hagree hU (hU x hx) hL,
     SearchLists.valueMember_congr hagree hU (hU x hx) hL]
@@ -211,16 +216,15 @@ value pool in `U` with queries, and `L` the lock classes of an attempt of the po
 list-only member of `lists` with the count `a` is the member with the count `a` of the family of
 all eligible notes by value. -/
 theorem valueMember_of_agreeOn_of_withinLimits {U : PoolSet} {L : AttemptLocks}
-    {ctx : RuleContext} {lctx : LayoutContext} {limits : Limits} {m : ChangeMode}
-    {n : NoteCounts} {x : Pool} {a : Nat}
-    (hagree : lists.AgreesWith v params)
+    {outputs : List SpendableOutput} {ctx : RuleContext} {lctx : LayoutContext} {limits : Limits}
+    {m : ChangeMode} {n : NoteCounts} {x : Pool} {a : Nat} (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) (hcover : lctx.EstimateCoversSpends) (hpos : ∀ y, 0 < lctx.spendSize y)
     (hcap : params.cap = limits.cap lctx ctx.closures)
     (h : limits.WithinLimits lctx (lctx.layout ctx m
-      (((v.attemptByValue params.floor U L).family n x).member a).candidate.counts)) :
-    lists.valueMember params U L n x a =
-      (((v.attemptByValue params.floor U L).family n x).member a).candidate := by
+      (((v.attemptByValue params.floor U L outputs).family n x).member a).candidate.counts)) :
+    lists.valueMember params U L outputs n x a =
+      (((v.attemptByValue params.floor U L outputs).family n x).member a).candidate := by
   rw [SearchLists.valueMember_congr hagree hU (hU x hx) hL]
   exact valueMember_of_withinLimits hx hcover hpos hcap h
 
@@ -228,15 +232,15 @@ theorem valueMember_of_agreeOn_of_withinLimits {U : PoolSet} {L : AttemptLocks}
 of lists that agree with the view, under the hypotheses of
 `WalletView.valueMember_of_agreeOn_of_withinLimits` with the family `v.ageFamily`. -/
 theorem ageMember_of_agreeOn_of_withinLimits {U : PoolSet} {L : AttemptLocks}
-    {ctx : RuleContext} {lctx : LayoutContext} {limits : Limits} {m : ChangeMode}
-    {n : NoteCounts} {x : Pool} {a : Nat}
-    (hagree : lists.AgreesWith v params)
+    {outputs : List SpendableOutput} {ctx : RuleContext} {lctx : LayoutContext} {limits : Limits}
+    {m : ChangeMode} {n : NoteCounts} {x : Pool} {a : Nat} (hagree : lists.AgreesWith v params)
     (hU : ∀ y, U y = true → params.queried y = true) (hL : L ∈ params.policy.attemptLocks)
     (hx : U x = true) (hcover : lctx.EstimateCoversSpends) (hpos : ∀ y, 0 < lctx.spendSize y)
     (hcap : params.cap = limits.cap lctx ctx.closures)
     (h : limits.WithinLimits lctx
-      (lctx.layout ctx m ((v.ageFamily params.floor U L n x).member a).candidate.counts)) :
-    lists.ageMember params U L n x a = ((v.ageFamily params.floor U L n x).member a).candidate := by
+      (lctx.layout ctx m ((v.ageFamily params.floor U L outputs n x).member a).candidate.counts)) :
+    lists.ageMember params U L outputs n x a =
+      ((v.ageFamily params.floor U L outputs n x).member a).candidate := by
   rw [SearchLists.ageMember_congr hagree hU (hU x hx) hL]
   exact ageMember_of_withinLimits hx hcover hpos hcap h
 

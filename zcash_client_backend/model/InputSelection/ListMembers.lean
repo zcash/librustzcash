@@ -5,17 +5,19 @@ import InputSelection.LeastCount
 /-!
 # The members, probes and least counts that the wallet computes from the note lists of a search
 
-This module covers an attempt and its families of candidates, from the note lists of a search and
-its parameters alone. The wallet takes the most valuable notes of the earlier value pools from their
-lists by value (`SearchLists.earlierNotes`). The notes of the member with a count of a family are
-these notes and the first notes of the list of the last value pool in the order of the family
-(`FamilyOrder`, `SearchLists.familyList`, `SearchLists.memberNotes`). The wallet builds the member
-of the family from the list by value (`SearchLists.valueMember`) and of the family from the list by
-age (`SearchLists.ageMember`) as the candidates of these notes. Their probes are the probes of these
-candidates (`SearchLists.valueProbe`, `SearchLists.ageProbe`), and their least sufficient counts are
-the binary searches with these probes over the counts from 1 to the length of the note list of the
-attempt (`SearchLists.valueLeastCount`, `SearchLists.ageLeastCount`). The definitions of these
-functions do not use the view.
+This module covers an attempt and its families of candidates, from the note lists of a search, its
+parameters and the transparent outputs that every candidate of the attempt spends. The wallet takes
+the most valuable notes of the earlier value pools from their lists by value
+(`SearchLists.earlierNotes`). The notes of the member with a count of a family are these notes and
+the first notes of the list of the last value pool in the order of the family (`FamilyOrder`,
+`SearchLists.familyList`, `SearchLists.memberNotes`). The wallet builds the member of the family
+from the list by value (`SearchLists.valueMember`) and of the family from the list by age
+(`SearchLists.ageMember`) as the candidates of these notes and of the transparent outputs that every
+candidate of the attempt spends. Their probes are the probes of these candidates
+(`SearchLists.valueProbe`, `SearchLists.ageProbe`), and their least sufficient counts are the binary
+searches with these probes over the counts from 1 to the length of the note list of the attempt
+(`SearchLists.valueLeastCount`, `SearchLists.ageLeastCount`). The definitions of these functions do
+not use the view.
 
 The module holds the theorems that these functions depend only on the lists of the source value
 pools, of the last value pool and of the lock classes of the attempt
@@ -26,6 +28,10 @@ pools, of the last value pool and of the lock classes of the attempt
 source value pool of the attempt (`SearchLists.valueMember_sources_eq`,
 `SearchLists.ageMember_sources_eq`). The theorems that relate them to the families of the
 eligible notes of the attempt are in the modules `ListFamilies` and `ListFamilyFacts`.
+
+In each definition and theorem of this module, `outputs` is the transparent outputs that every
+candidate of the attempt spends. In a theorem, it is implicit (except in
+`SearchLists.valueMember_counts_le`): the terms of the statement determine it.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -76,58 +82,59 @@ def memberNotes (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L :
   Pool.update (lists.earlierNotes params U L n) x ((lists.familyList params L x o).take k)
 
 /-- The member of the family from the list by value, as a candidate. The arguments are
-those of `SearchLists.earlierNotes`, the last value pool `x`, and the count `a`. The candidate is
-`Candidate.ofNotes (lists.memberNotes params U L n x .byValue a)`: it has the notes
-`lists.earlierNotes params U L n` in every value pool other than `x`, and the first `a` notes of
-`lists.eligibleByValue params L x` in `x`. -/
+those of `SearchLists.earlierNotes`, the transparent outputs `outputs` that every candidate of the
+attempt spends, the last value pool `x`, and the count `a`. The candidate is
+`Candidate.ofNotes (lists.memberNotes params U L n x .byValue a) outputs`: it has the notes
+`lists.earlierNotes params U L n` in every value pool other than `x`, the first `a` notes of
+`lists.eligibleByValue params L x` in `x`, and the outputs `outputs`. -/
 def valueMember (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
-    (n : NoteCounts) (x : Pool) (a : Nat) : Candidate :=
-  Candidate.ofNotes (lists.memberNotes params U L n x .byValue a)
+    (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (a : Nat) : Candidate :=
+  Candidate.ofNotes (lists.memberNotes params U L n x .byValue a) outputs
 
 /-- The member of the family from the list by age, as a candidate. The arguments are those
 of `SearchLists.valueMember`. The candidate is
-`Candidate.ofNotes (lists.memberNotes params U L n x .byAge a)`: it has the notes
-`lists.earlierNotes params U L n` in every value pool other than `x`, and the first `a` notes of
-`lists.eligibleByAge L x` in `x`. -/
+`Candidate.ofNotes (lists.memberNotes params U L n x .byAge a) outputs`: it has the notes
+`lists.earlierNotes params U L n` in every value pool other than `x`, the first `a` notes of
+`lists.eligibleByAge L x` in `x`, and the outputs `outputs`. -/
 def ageMember (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
-    (n : NoteCounts) (x : Pool) (a : Nat) : Candidate :=
-  Candidate.ofNotes (lists.memberNotes params U L n x .byAge a)
+    (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (a : Nat) : Candidate :=
+  Candidate.ofNotes (lists.memberNotes params U L n x .byAge a) outputs
 
 /-- The probe of the family from the list by value. The arguments are those of
 `SearchLists.valueMember` without the count, the layout context `lctx`, the fee rule `rule`, the
 context of the rules `ctx`, and the change mode `m`. For the count `a`, the result is
-`(lists.valueMember params U L n x a).probe lctx rule ctx m`. -/
+`(lists.valueMember params U L outputs n x a).probe lctx rule ctx m`. -/
 def valueProbe (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
-    (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
-    (m : ChangeMode) : Nat → Bool :=
-  fun a => (lists.valueMember params U L n x a).probe lctx rule ctx m
+    (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (lctx : LayoutContext)
+    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Nat → Bool :=
+  fun a => (lists.valueMember params U L outputs n x a).probe lctx rule ctx m
 
 /-- The probe of the family from the list by age. The arguments are those of
 `SearchLists.valueProbe`. For the count `a`, the result is
-`(lists.ageMember params U L n x a).probe lctx rule ctx m`. -/
+`(lists.ageMember params U L outputs n x a).probe lctx rule ctx m`. -/
 def ageProbe (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
-    (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
-    (m : ChangeMode) : Nat → Bool :=
-  fun a => (lists.ageMember params U L n x a).probe lctx rule ctx m
+    (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (lctx : LayoutContext)
+    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Nat → Bool :=
+  fun a => (lists.ageMember params U L outputs n x a).probe lctx rule ctx m
 
 /-- The least sufficient count of the family from the list by value. The arguments are
 those of `SearchLists.valueProbe`. The result is the binary search `LeastCount.least` for a count
 from 1 to the length of `lists.eligibleByValue params L x` that passes the probe
-`lists.valueProbe params U L n x lctx rule ctx m`. -/
-def valueLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
-    (ctx : RuleContext) (m : ChangeMode) : Option Nat :=
-  LeastCount.least (lists.valueProbe params U L n x lctx rule ctx m) 1
+`lists.valueProbe params U L outputs n x lctx rule ctx m`. -/
+def valueLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
+    (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (lctx : LayoutContext)
+    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Option Nat :=
+  LeastCount.least (lists.valueProbe params U L outputs n x lctx rule ctx m) 1
     (lists.eligibleByValue params L x).length
 
 /-- The least sufficient count of the family from the list by age. The arguments are those
 of `SearchLists.valueProbe`. The result is the binary search `LeastCount.least` for a count from
 1 to the length of `lists.eligibleByAge L x` that passes the probe
-`lists.ageProbe params U L n x lctx rule ctx m`. -/
-def ageLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (lctx : LayoutContext) (rule : FeeRule)
-    (ctx : RuleContext) (m : ChangeMode) : Option Nat :=
-  LeastCount.least (lists.ageProbe params U L n x lctx rule ctx m) 1
+`lists.ageProbe params U L outputs n x lctx rule ctx m`. -/
+def ageLeastCount (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
+    (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (lctx : LayoutContext)
+    (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Option Nat :=
+  LeastCount.least (lists.ageProbe params U L outputs n x lctx rule ctx m) 1
     (lists.eligibleByAge L x).length
 
 /-- In a value pool `y` of `U`, the earlier notes are the first `n y` notes of the list by
@@ -146,8 +153,9 @@ theorem earlierNotes_of_not_source {U : PoolSet} {y : Pool} (hy : U y = false)
 /-- The spend counts of the member by value are at most `Pool.update n x a`: the member spends at
 most `n y` notes of each value pool `y` other than `x`, and at most `a` notes of `x`. -/
 theorem valueMember_counts_le (lists : SearchLists) (params : SearchParams) (U : PoolSet)
-    (L : AttemptLocks) (n : NoteCounts) (x : Pool) (a : Nat) (y : Pool) :
-    (lists.valueMember params U L n x a).counts (.notes y) ≤ Pool.update n x a y := by
+    (L : AttemptLocks) (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (a : Nat)
+    (y : Pool) :
+    (lists.valueMember params U L outputs n x a).counts (.notes y) ≤ Pool.update n x a y := by
   unfold valueMember memberNotes
   rw [familyList]
   rw [Candidate.ofNotes_counts]
@@ -166,12 +174,12 @@ theorem valueMember_counts_le (lists : SearchLists) (params : SearchParams) (U :
 /-- The source value pools of the member by value are the source value pools of the attempt `U`,
 when the member has a note in each of them. Let `x` be in `U`, let `1 ≤ n y` for every value pool
 `y` of `U` other than `x`, let `1 ≤ a`, and let the list by value of every value pool of
-`U` hold a note. Then `(lists.valueMember params U L n x a).sources = U`. -/
+`U` hold a note. Then `(lists.valueMember params U L outputs n x a).sources = U`. -/
 theorem valueMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : PoolSet}
-    {L : AttemptLocks} {n : NoteCounts} {x : Pool} {a : Nat} (hx : U x = true)
-    (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
+    {L : AttemptLocks} {outputs : List SpendableOutput} {n : NoteCounts} {x : Pool} {a : Nat}
+    (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
     (hne : ∀ y, U y = true → lists.eligibleByValue params L y ≠ []) :
-    (lists.valueMember params U L n x a).sources = U := by
+    (lists.valueMember params U L outputs n x a).sources = U := by
   funext y
   rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff]
   unfold valueMember memberNotes
@@ -196,13 +204,13 @@ theorem valueMember_sources_eq {lists : SearchLists} {params : SearchParams} {U 
 when the member has a note in each of them. Let `x` be in `U`, let `1 ≤ n y` for every value pool
 `y` of `U` other than `x`, let `1 ≤ a`, let the list by value of every value pool of `U` hold
 a note, and let the list by age of `x` hold a note. Then
-`(lists.ageMember params U L n x a).sources = U`. -/
+`(lists.ageMember params U L outputs n x a).sources = U`. -/
 theorem ageMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : PoolSet}
-    {L : AttemptLocks} {n : NoteCounts} {x : Pool} {a : Nat} (hx : U x = true)
-    (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
+    {L : AttemptLocks} {outputs : List SpendableOutput} {n : NoteCounts} {x : Pool} {a : Nat}
+    (hx : U x = true) (hn : ∀ y, y ≠ x → U y = true → 1 ≤ n y) (ha : 1 ≤ a)
     (hne : ∀ y, U y = true → lists.eligibleByValue params L y ≠ [])
     (hneAge : lists.eligibleByAge L x ≠ []) :
-    (lists.ageMember params U L n x a).sources = U := by
+    (lists.ageMember params U L outputs n x a).sources = U := by
   funext y
   rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff]
   unfold ageMember memberNotes
@@ -246,9 +254,9 @@ the hypotheses of `SearchLists.earlierNotes_congr` and with `x` in `queried`. -/
 theorem valueMember_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
+    {L : AttemptLocks} {outputs : List SpendableOutput} (hL : L ∈ locks) (params : SearchParams)
     (n : NoteCounts) :
-    lists.valueMember params U L n x = lists'.valueMember params U L n x := by
+    lists.valueMember params U L outputs n x = lists'.valueMember params U L outputs n x := by
   funext a
   unfold valueMember memberNotes
   rw [familyList, familyList, earlierNotes_congr h hU hL, eligibleByValue_congr h hx hL]
@@ -259,9 +267,9 @@ value pools, of the last value pool and of the lock classes of the attempt, unde
 theorem ageMember_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
+    {L : AttemptLocks} {outputs : List SpendableOutput} (hL : L ∈ locks) (params : SearchParams)
     (n : NoteCounts) :
-    lists.ageMember params U L n x = lists'.ageMember params U L n x := by
+    lists.ageMember params U L outputs n x = lists'.ageMember params U L outputs n x := by
   funext a
   unfold ageMember memberNotes
   rw [familyList, familyList, earlierNotes_congr h hU hL, eligibleByAge_congr h hx hL]
@@ -271,11 +279,11 @@ under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem valueProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
+    {L : AttemptLocks} {outputs : List SpendableOutput} (hL : L ∈ locks) (params : SearchParams)
     (n : NoteCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
-    lists.valueProbe params U L n x lctx rule ctx m =
-      lists'.valueProbe params U L n x lctx rule ctx m := by
+    lists.valueProbe params U L outputs n x lctx rule ctx m =
+      lists'.valueProbe params U L outputs n x lctx rule ctx m := by
   unfold valueProbe
   rw [valueMember_congr h hU hx hL]
 
@@ -284,11 +292,11 @@ under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem ageProbe_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
+    {L : AttemptLocks} {outputs : List SpendableOutput} (hL : L ∈ locks) (params : SearchParams)
     (n : NoteCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
-    lists.ageProbe params U L n x lctx rule ctx m =
-      lists'.ageProbe params U L n x lctx rule ctx m := by
+    lists.ageProbe params U L outputs n x lctx rule ctx m =
+      lists'.ageProbe params U L outputs n x lctx rule ctx m := by
   unfold ageProbe
   rw [ageMember_congr h hU hx hL]
 
@@ -297,11 +305,11 @@ of the attempt, under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem valueLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
+    {L : AttemptLocks} {outputs : List SpendableOutput} (hL : L ∈ locks) (params : SearchParams)
     (n : NoteCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
-    lists.valueLeastCount params U L n x lctx rule ctx m =
-      lists'.valueLeastCount params U L n x lctx rule ctx m := by
+    lists.valueLeastCount params U L outputs n x lctx rule ctx m =
+      lists'.valueLeastCount params U L outputs n x lctx rule ctx m := by
   unfold valueLeastCount
   rw [valueProbe_congr h hU hx hL, eligibleByValue_congr h hx hL]
 
@@ -310,11 +318,11 @@ of the attempt, under the hypotheses of `SearchLists.valueMember_congr`. -/
 theorem ageLeastCount_congr {queried : PoolSet} {locks : List AttemptLocks}
     {lists lists' : SearchLists} (h : lists.AgreeOn queried locks lists') {U : PoolSet}
     (hU : ∀ y, U y = true → queried y = true) {x : Pool} (hx : queried x = true)
-    {L : AttemptLocks} (hL : L ∈ locks) (params : SearchParams)
+    {L : AttemptLocks} {outputs : List SpendableOutput} (hL : L ∈ locks) (params : SearchParams)
     (n : NoteCounts) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) :
-    lists.ageLeastCount params U L n x lctx rule ctx m =
-      lists'.ageLeastCount params U L n x lctx rule ctx m := by
+    lists.ageLeastCount params U L outputs n x lctx rule ctx m =
+      lists'.ageLeastCount params U L outputs n x lctx rule ctx m := by
   unfold ageLeastCount
   rw [ageProbe_congr h hU hx hL, eligibleByAge_congr h hx hL]
 

@@ -399,7 +399,7 @@ example :
       MAX_MONEY < 2_250_000_000_000_000 ∧
       (Candidate.ofNotes bigMember).searchStep halfSearch.layout halfSearch.feeRule
         (halfSearch.attemptContext saplingOrchard) saplingOne = .error .feeUnavailable ∧
-      bigLists.familyLeastCountErr halfSearch.params saplingOrchard.sources saplingOrchard.locks
+      bigLists.familyLeastCountErr halfSearch.params saplingOrchard.sources saplingOrchard.locks []
         (noteCountsOf 1 0 0) .orchard .byAge halfSearch.layout halfSearch.feeRule
         (halfSearch.attemptContext saplingOrchard) orchardOne = .ok (some 1) ∧
       halfSearch.familyLeastCounts bigLists saplingOrchard (noteCountsOf 1 0 0) .orchard .byAge =
