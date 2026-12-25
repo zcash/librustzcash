@@ -59,6 +59,13 @@ example (q : AllFundsRequest) (c : Candidate) (b : TransactionBalance)
   obtain ⟨r, hadm, hb⟩ := AllFundsRequest.deliver?_eq_some_iff.mp h
   exact ⟨r, hadm, hadm.of_balanceCall_eq_ok hb⟩
 
+/-- Without a change memo, no change output of a balance of the function is worth 0, by
+`AllFundsRequest.changeValues_pos_of_deliver?_eq_some`, for a shielding under every dust action. -/
+example (action : DustAction) (c : Candidate) (b : TransactionBalance)
+    (h : (shieldP2pkh action).deliver? c = some b) :
+    ∀ val ∈ b.changeValues.map Zatoshis.val, 0 < val :=
+  AllFundsRequest.changeValues_pos_of_deliver?_eq_some rfl h
+
 /-- For a shielding of one output of any value `v` of at most `MAX_MONEY` under `reject`, there is a
 balance exactly when the residual is at least 1,000, by `AllFundsRequest.deliver?_isSome_iff`. -/
 example (v : Nat) (hv : v ≤ MAX_MONEY) :

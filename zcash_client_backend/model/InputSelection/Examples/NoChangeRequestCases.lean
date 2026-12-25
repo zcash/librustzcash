@@ -127,17 +127,22 @@ def unavailableSearch : SearchContext :=
         | .sapling => 1
         | y => defaultLimits.bundleLimit y } }
 
-/-- The search goes on after an auxiliary fee that is not available. The note leaves the surplus
-100. The wallet does not admit this surplus without a change output, because the mode fee of the
-successor is absent. Change in Sapling breaks the limit. The candidate passes with one change output
-in Ironwood. That change output is worth 0, and the transaction pays the surplus as fee. No error
-ends the search. -/
+/-- The search goes on after an auxiliary fee that is not available, for a request without a change
+memo. The mode fee of the successor is absent, so the wallet admits no positive surplus without a
+change output. Change in Sapling breaks the limit. The note of the first request leaves the surplus
+1,000, the policy dust threshold. The candidate passes with one change output of 1,000 in Ironwood,
+and no error ends the search. The note of the second request leaves the surplus 100. The wallet does
+not admit it with the change in Ironwood either. The report is about the record of that change mode:
+the change would be dust. -/
 example :
-    unavailableSearch.runRequestReport (oneIronwood 1_800_000_000_050_100) =
-      .ok (.result
-        { attempt := generalIronwood, notes := notesOf [] [] [note 1_800_000_000_050_100 0]
-          changeMode := ironwoodOne
-          balance := { changeValues := [zat 0], feePaid := zat 1_800_000_000_000_100 } }) := by
+    unavailableSearch.runRequestReport (oneIronwood 1_800_000_000_051_000) =
+        .ok (.result
+          { attempt := generalIronwood, notes := notesOf [] [] [note 1_800_000_000_051_000 0]
+            changeMode := ironwoodOne
+            balance :=
+              { changeValues := [zat 1_000], feePaid := zat 1_800_000_000_000_000 } }) ∧
+      unavailableSearch.runRequestReport (oneIronwood 1_800_000_000_050_100) =
+        .ok (.failure (some (.changeWouldBeDust (zat 100) (some (zat 1_000))))) := by
   decide
 
 /-- The note lists with one Ironwood note of 54,100 and one Ironwood dust note of 500. -/

@@ -131,9 +131,21 @@ example (c' : Candidate)
 
 /-! ## Admissible candidates -/
 
-/-- The balance call for a shielding of one output of 2,500, with the fee 2,000, the residual 500
-and a change memo. Under `reject` the wallet refuses the surplus. Under `allowDustChange` the change
-has it. Under `addDustToFee` the call succeeds, and the change is worth 0. -/
+/-- The balance call for a shielding of one output of 2,500, with the fee 2,000 and the residual
+500, without a change memo. Under `reject` and `addDustToFee` the wallet refuses the surplus. Under
+`allowDustChange` the change has it. -/
+example :
+    let call := fun action =>
+      let q := shieldP2pkh action
+      (oneInput p2pkh 2_500).balanceCall q.context.layout q.context.feeRule (q.rules 500) q.mode
+    call .reject = .fails (.changeBelowThreshold (zat 500)) ∧
+      call .allowDustChange = .ok { changeValues := [zat 500], feePaid := zat 2_000 } ∧
+      call .addDustToFee = .fails (.changeBelowThreshold (zat 500)) := by
+  decide
+
+/-- The same call with a change memo. Under `reject` the wallet refuses the surplus. Under
+`allowDustChange` the change has it. Under `addDustToFee` the call succeeds, and the change is worth
+0. -/
 example :
     let call := fun action =>
       let q := { shieldP2pkh action with context := (shieldP2pkh action).context.withMemo true }
@@ -143,7 +155,7 @@ example :
       call .addDustToFee = .ok { changeValues := [zat 0], feePaid := zat 2_500 } := by
   decide
 
-/-- The candidate of the example before is admissible at 500 under `allowDustChange` alone, by
+/-- The candidate of the two examples before is admissible at 500 under `allowDustChange` alone, by
 `AllFundsRequest.admissibleAt_iff`. -/
 example (action : DustAction) :
     (shieldP2pkh action).AdmissibleAt (oneInput p2pkh 2_500) 500 ↔ action = .allowDustChange := by

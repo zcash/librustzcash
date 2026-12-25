@@ -393,8 +393,9 @@ theorem balanceInMode_valueTooLow_of_not_ruleV0 {ctx : RuleContext} {m : ChangeM
 /-- A failure of rule V1. Let the fee argument agree with the mode fee, let `aux?` be the auxiliary
 fee, and let `balanceInMode` return `.error (.changeBelowThreshold s)`. Then rule V3 holds, the sum
 of the input totals is at most `MAX_MONEY`, and rules V0 and V2 hold. If `m` has one shielded change
-output, then `balanceInMode` returns a result in the context `ctx.withDustAction .allowDustChange`,
-which differs from `ctx` only in the dust action. -/
+output, and `s` is positive or the caller gave a change memo, then `balanceInMode` returns a result
+in the context `ctx.withDustAction .allowDustChange`, which differs from `ctx` only in the dust
+action. -/
 theorem balanceInMode_changeBelowThreshold_consequences {ctx : RuleContext}
     {m : ChangeMode} {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {s : Zatoshis}
     (hfee : ctx.FeeAgrees m inputs.counts fee?)
@@ -402,17 +403,18 @@ theorem balanceInMode_changeBelowThreshold_consequences {ctx : RuleContext}
     (h : balanceInMode ctx m inputs fee? aux? = .error (.changeBelowThreshold s)) :
     RuleV3 ctx inputs.toCandidate m ∧ sumClasses inputs.toCandidate.totals ≤ MAX_MONEY ∧
       RuleV0 ctx inputs.toCandidate m ∧ ctx.RuleV2Holds inputs.toCandidate m ∧
-      (m.IsOneShieldedOutput →
+      (m.IsOneShieldedOutput → ctx.settings.AllowsChangeValue s.val →
         ∃ b, balanceInMode (ctx.withDustAction .allowDustChange) m inputs fee? aux? = .ok b) := by
-  obtain ⟨hv3, hsome, hmax, hv0, hv2, _, _⟩ :=
+  obtain ⟨hv3, hsome, hmax, hv0, hv2, _, hs⟩ :=
     (balanceInMode_eq_changeBelowThreshold_iff hfee haux s).mp h
   refine ⟨hv3, hmax, hv0, hv2, ?_⟩
-  intro hone
+  intro hone hvalue
+  rw [hs] at hvalue
   have hfee' := (RuleContext.feeAgrees_withDustAction_iff ctx .allowDustChange m
     inputs.counts fee?).mpr hfee
   obtain ⟨x, hm⟩ := hone.exists_eq
   subst hm
   exact (balanceInMode_isOk_iff hfee' haux).mpr
-    ⟨hsome, admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2⟩
+    ⟨hsome, admissible_withDustAction_allowDustChange hv3 hmax hv0 hv2 hvalue⟩
 
 end InputSelection

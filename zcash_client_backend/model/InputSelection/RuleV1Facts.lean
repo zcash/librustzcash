@@ -45,8 +45,8 @@ theorem ruleV1_split_of_le (settings : ChangeSettings) {s : Split} (fee : Nat)
       some
         { changeValues :=
             settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)
-          feePaid := fee } := by
-  simp only [ruleV1, hle, ↓reduceIte]
+          feePaid := fee } :=
+  (ruleV1_split_eq ..).trans (ite_eq_left hle)
 
 /-- A split `s`. A result of rule V1 has `s.leastValues.sum ≤ surplus`, and the values
 `settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)`. -/
@@ -71,8 +71,7 @@ theorem ruleV1_split_pointwiseLe {settings : ChangeSettings} {s : Split}
   · rw [ruleV1_split_of_le settings fee hle] at hres
     cases hres
     exact settings.splitDivision.pointwiseLe_divide _ _
-  · simp only [ruleV1, hle, ↓reduceIte] at hres
-    cases hres
+  · exact absurd (ruleV1_split_changeValues hres).1 hle
 
 /-- A split `s`. The values of a result of rule V1 sum to the surplus. -/
 theorem ruleV1_split_sum_changeValues {settings : ChangeSettings} {s : Split}
@@ -87,8 +86,7 @@ theorem ruleV1_split_sum_changeValues {settings : ChangeSettings} {s : Split}
     show (settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)).sum =
       surplus
     omega
-  · simp only [ruleV1, hle, ↓reduceIte] at hres
-    cases hres
+  · exact absurd (ruleV1_split_changeValues hres).1 hle
 
 /-- A split `s`. The transaction pays `fee`. -/
 theorem ruleV1_split_feePaid {settings : ChangeSettings} {s : Split}
@@ -99,8 +97,7 @@ theorem ruleV1_split_feePaid {settings : ChangeSettings} {s : Split}
   · rw [ruleV1_split_of_le settings fee hle] at hres
     cases hres
     rfl
-  · simp only [ruleV1, hle, ↓reduceIte] at hres
-    cases hres
+  · exact absurd (ruleV1_split_changeValues hres).1 hle
 
 /-! ## Properties of every result -/
 
@@ -110,7 +107,7 @@ theorem ruleV1_length_changeValues {settings : ChangeSettings} {outputs : Change
     {fee surplus : Nat} {res : RuleV1Result}
     (hres : ruleV1 settings outputs fee surplus = some res) :
     res.changeValues.length = outputs.count := by
-  rcases ruleV1_cases hres with ⟨hout, hr⟩ | ⟨hout, _, _, _, hr⟩ | ⟨s, hout, _, hr⟩
+  rcases ruleV1_cases hres with ⟨hout, hr⟩ | ⟨hout, _, _, _, _, _, hr⟩ | ⟨s, hout, _, hr⟩
   · rw [hout, hr]
     rfl
   · rw [hout, hr]
@@ -123,7 +120,7 @@ theorem ruleV1_sum_add_feePaid {settings : ChangeSettings} {outputs : ChangeOutp
     {fee surplus : Nat} {res : RuleV1Result}
     (hres : ruleV1 settings outputs fee surplus = some res) :
     res.changeValues.sum + res.feePaid = fee + surplus := by
-  rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, _, _, hr⟩ | ⟨s, hout, _, _⟩
+  rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, _, _, _, _, hr⟩ | ⟨s, hout, _, _⟩
   · rw [hr]
     show [surplus].sum + fee = fee + surplus
     rw [List.sum_cons, List.sum_nil]
@@ -142,7 +139,7 @@ theorem ruleV1_sum_changeValues_le {settings : ChangeSettings} {outputs : Change
     {fee surplus : Nat} {res : RuleV1Result}
     (hres : ruleV1 settings outputs fee surplus = some res) :
     res.changeValues.sum ≤ surplus := by
-  rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, _, _, hr⟩ | ⟨s, hout, _, _⟩
+  rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, _, _, _, _, hr⟩ | ⟨s, hout, _, _⟩
   · rw [hr]
     show [surplus].sum ≤ surplus
     rw [List.sum_cons, List.sum_nil]
@@ -171,38 +168,38 @@ theorem ruleV1_feePaid_eq_of_ne_addDustToFee {settings : ChangeSettings}
     (haction : settings.dustPolicy.action ≠ .addDustToFee)
     (hres : ruleV1 settings outputs fee surplus = some res) :
     res.feePaid = fee := by
-  rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, hadd, _⟩ | ⟨_, _, _, hr⟩
+  rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, hadd, _⟩ | ⟨_, _, _, hr⟩
   · rw [hr]
   · exact absurd hadd haction
   · rw [hr]
 
 /-- The transaction pays more than `fee` exactly when the change mode has one shielded change
-output, the dust action is `addDustToFee`, `0 < surplus`,
+output, the caller gave a change memo, the dust action is `addDustToFee`, `0 < surplus`,
 `surplus < settings.dustPolicy.dustThreshold` and `surplus ≤ settings.maxSurplusToFee`. -/
 theorem ruleV1_fee_lt_feePaid_iff {settings : ChangeSettings} {outputs : ChangeOutputs}
     {fee surplus : Nat} {res : RuleV1Result}
     (hres : ruleV1 settings outputs fee surplus = some res) :
     fee < res.feePaid ↔
-      (outputs = .one ∧ settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
-        surplus < settings.dustPolicy.dustThreshold ∧
-        surplus ≤ settings.maxSurplusToFee) := by
+      (outputs = .one ∧ settings.hasMemo = true ∧
+        settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
+        surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee) := by
   rcases ruleV1_cases hres with
-    ⟨hout, hr⟩ | ⟨hout, hadd, hlt, hle, hr⟩ | ⟨s, hout, _, hr⟩
+    ⟨hout, hr⟩ | ⟨hout, hmemo, hadd, hpos, hlt, hle, hr⟩ | ⟨s, hout, _, hr⟩
   · subst hr
     constructor
     · intro hfee
       exact absurd hfee (Nat.lt_irrefl fee)
-    · intro ⟨_, hadd, hpos, hlt, hle⟩
-      have hres' := ruleV1_one_addDustToFee_of_lt_of_le hadd fee ⟨hlt, hle⟩
-      rw [hout, hres'] at hres
+    · intro ⟨_, hmemo, hadd, hpos, hlt, hle⟩
+      have hres' := ruleV1_one_addDustToFee_of_lt_of_le hadd fee hpos ⟨hlt, hle⟩
+      rw [hout, hres', ite_eq_left hmemo] at hres
       cases hres
       omega
   · subst hr
     show fee < fee + surplus ↔ _
     constructor
     · intro hfee
-      exact ⟨hout, hadd, by omega, hlt, hle⟩
-    · intro ⟨_, _, hpos, _, _⟩
+      exact ⟨hout, hmemo, hadd, hpos, hlt, hle⟩
+    · intro _
       omega
   · subst hr
     constructor
@@ -219,7 +216,7 @@ theorem ruleV1_feePaid_sub_fee_le {settings : ChangeSettings} {outputs : ChangeO
     (hres : ruleV1 settings outputs fee surplus = some res) :
     res.feePaid - fee ≤ settings.maxSurplusToFee := by
   by_cases hlt : fee < res.feePaid
-  · have ⟨_, _, _, _, hle⟩ := (ruleV1_fee_lt_feePaid_iff hres).mp hlt
+  · have ⟨_, _, _, _, _, hle⟩ := (ruleV1_fee_lt_feePaid_iff hres).mp hlt
     have hbal := ruleV1_sum_add_feePaid hres
     omega
   · omega
@@ -230,7 +227,7 @@ theorem ruleV1_feePaid_sub_fee_lt_of_fee_lt {settings : ChangeSettings}
     {outputs : ChangeOutputs} {fee surplus : Nat} {res : RuleV1Result}
     (hres : ruleV1 settings outputs fee surplus = some res) (hlt : fee < res.feePaid) :
     res.feePaid - fee < settings.dustPolicy.dustThreshold := by
-  have ⟨_, _, _, hltT, _⟩ := (ruleV1_fee_lt_feePaid_iff hres).mp hlt
+  have ⟨_, _, _, _, hltT, _⟩ := (ruleV1_fee_lt_feePaid_iff hres).mp hlt
   have hbal := ruleV1_sum_add_feePaid hres
   omega
 

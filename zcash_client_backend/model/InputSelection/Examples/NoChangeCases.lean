@@ -155,16 +155,20 @@ example :
 
 /-! ## Other lists of change modes -/
 
-/-- A shielded successor and a policy dust threshold above the cap. The mode fee is 2,000 without a
-change output and 4,000 with one in Ironwood. An input of 73,000 leaves the surplus 21,000 without a
-change output, above the cap 20,000, and 19,000 with one. Under `addDustToFee` with the policy dust
-threshold 50,000, the wallet does not admit the surplus 21,000. With one change output in Ironwood,
-the change output is worth 0, and the transaction pays 23,000. -/
+/-- A shielded successor and a policy dust threshold above the cap, without a change memo. The mode
+fee is 2,000 without a change output and 4,000 with one in Ironwood. An input of 73,000 leaves the
+surplus 21,000 without a change output, above the cap 20,000, and 19,000 with one. Under
+`addDustToFee` with the policy dust threshold 50,000, the wallet admits neither. With one change
+output in Ironwood, 19,000 is less than the policy dust threshold and at most the cap, and the
+wallet adds no surplus to the fee in this change mode without a change memo. An input of 74,001
+leaves the surplus 20,001 with one change output, above the cap, and the change output has it. -/
 example :
-    evaluationOf (noChangeSearchWith [noChangeThenIronwood, ironwoodOne] .addDustToFee 50_000)
-        73_000 =
-      (.passes ironwoodOne { changeValues := [zat 0], feePaid := zat 23_000 }, none,
-        some (zat 21_000)) := by
+    let sc := noChangeSearchWith [noChangeThenIronwood, ironwoodOne] .addDustToFee 50_000
+    evaluationOf sc 73_000 =
+        (.noChangeMode, some (ironwoodOne, zat 19_000), some (zat 21_000)) ∧
+      evaluationOf sc 74_001 =
+        (.passes ironwoodOne { changeValues := [zat 20_001], feePaid := zat 4_000 }, none,
+          some (zat 22_001)) := by
   decide
 
 /-- Only the successor counts in rule V1 without a change output. After the change mode without a
@@ -335,7 +339,7 @@ example :
         (contextOf .addDustToFee 500).surplus (oneInput p2pkh 53_600) p2pkhMode ∧
       (contextOf .addDustToFee 500).RuleV1Holds (oneInput p2pkh 53_600) p2pkhMode :=
   ruleV1Holds_successor_of_not_ruleV1Holds (s := .transparent p2pkhChange) rfl (by decide)
-    (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
 
 /-- The input of 72,001 under `addDustToFee` with the policy dust threshold 50,000. The third case
 of `not_ruleV1Holds_noChangeOutput_and_transparent_iff` holds: the surplus 20,001 without a change

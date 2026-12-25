@@ -12,12 +12,13 @@ This module holds the facts of a sound proposal (`SearchContext.ProposalSound` o
 * The facts that follow from the balance: rule V1 for the mode fee and the surplus returns the
   change values and the fee of the balance (`SearchContext.ruleV1Result?_of_balanceCall`,
   `SearchContext.ProposalSound.ruleV1`); each change output of a change mode with two or more change
-  outputs is worth at least its least value (`SearchContext.ProposalSound.leastValues`); and the
+  outputs is worth at least its least value (`SearchContext.ProposalSound.leastValues`); without a
+  change memo, no change output is worth 0 (`SearchContext.ProposalSound.changeValues_pos`); and the
   facts of the fee (`SearchContext.FeeFacts`, `SearchContext.feeFacts_of_balanceCall`,
   `SearchContext.ProposalSound.fee`). The fee of the balance is at least the mode fee. The excess of
   the fee over the mode fee is at most `maxSurplusToFee`, and it is positive exactly in one of two
-  cases: under the conditions of rule V1 for one shielded change output and the dust action
-  `addDustToFee`, or without a change output and with a positive surplus.
+  cases: under the conditions of rule V1 for one shielded change output, a change memo and the dust
+  action `addDustToFee`, or without a change output and with a positive surplus.
 * The condition for listing a split: when every change mode of the list satisfies the condition for
   listing a change mode (`ChangeOutputs.Listable`), and the dust action is not `allowDustChange`,
   each change output of a split of a sound proposal is worth at least the policy dust threshold
@@ -91,6 +92,21 @@ theorem ProposalSound.ruleV1 {modes : List ChangeMode} {notes : Pool → List No
       some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } :=
   ruleV1Result?_of_balanceCall hs.balance
 
+/-- Without a change memo, no change output of a proposal is worth 0. If
+`sc.ProposalSound v a modes notes m b` holds and the caller gave no change memo, then each change
+value of `b` is positive.
+
+The theorem is about every proposal of a request for a payment: the result of the search, the
+unswept proposal, and the proposal with free inputs or with the notes of a sweep are sound proposals
+in this sense, for their own attempt and their own list of change modes. The model has another
+theorem for the proposal of an all-funds request
+(`AllFundsRequest.changeValues_pos_of_deliver?_eq_some`). -/
+theorem ProposalSound.changeValues_pos {modes : List ChangeMode} {notes : Pool → List Note}
+    {m : ChangeMode} {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b)
+    (hmemo : sc.settings.hasMemo = false) : ∀ val ∈ b.changeValues.map Zatoshis.val, 0 < val :=
+  fun val hval => (ChangeMode.applyRuleV1_allowsChangeValue hs.ruleV1 val hval).resolve_right
+    (Bool.eq_false_iff.mp hmemo)
+
 /-- The least values of a sound proposal. If `sc.ProposalSound v a modes notes m b` holds and `m`
 has the split `s`, then each change value of `b` is at least the least value of `s` at the same
 position. -/
@@ -129,9 +145,9 @@ theorem ProposalSound.dustThreshold_le_of_listable {modes : List ChangeMode}
 the layout. Write `r` for the surplus of `c` in `m` in the rule context of `a`. The structure holds
 three facts: `F` is at most the fee of `b`; the fee of `b` exceeds `F` by at most
 `sc.settings.maxSurplusToFee`; and the fee of `b` exceeds `F` exactly in one of two cases. In the
-first, `m` has one shielded change output, the dust action is `addDustToFee`, `0 < r`, `r` is less
-than the policy dust threshold, and `r ≤ sc.settings.maxSurplusToFee`. In the second, `m` has no
-change output and `0 < r`. -/
+first, `m` has one shielded change output, the caller gave a change memo, the dust action is
+`addDustToFee`, `0 < r`, `r` is less than the policy dust threshold, and
+`r ≤ sc.settings.maxSurplusToFee`. In the second, `m` has no change output and `0 < r`. -/
 structure FeeFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode)
     (b : TransactionBalance) : Prop where
   /-- The mode fee is at most the fee of the balance. -/
@@ -140,11 +156,12 @@ structure FeeFacts (sc : SearchContext) (a : Attempt) (c : Candidate) (m : Chang
   excess_le : b.feePaid.val - sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts ≤
     sc.settings.maxSurplusToFee
   /-- The fee of the balance exceeds the mode fee exactly in one of two cases: under the conditions
-  of rule V1 for one shielded change output and the dust action `addDustToFee`, or with no change
-  output and a positive surplus. -/
+  of rule V1 for one shielded change output, a change memo and the dust action `addDustToFee`, or
+  with no change output and a positive surplus. -/
   modeFee_lt_iff : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts <
       b.feePaid.val ↔
-    ((m.IsOneShieldedOutput ∧ sc.settings.dustPolicy.action = .addDustToFee ∧
+    ((m.IsOneShieldedOutput ∧ sc.settings.hasMemo = true ∧
+        sc.settings.dustPolicy.action = .addDustToFee ∧
         0 < (sc.attemptContext a).surplus c m ∧
         (sc.attemptContext a).surplus c m < sc.settings.dustPolicy.dustThreshold ∧
         (sc.attemptContext a).surplus c m ≤ sc.settings.maxSurplusToFee) ∨

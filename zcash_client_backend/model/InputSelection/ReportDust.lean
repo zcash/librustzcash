@@ -99,14 +99,18 @@ The structure holds the facts of a record of that kind (`SearchContext.RecordFac
 about the dust action `.allowDustChange`. -/
 structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView)
     (rec : AttemptRecord) : Prop extends sc.RecordFacts lists v .withChange rec where
-  /-- When `m` has one shielded change output, `c` is admissible in `m` in the rule context of `a`
-  with the dust action `.allowDustChange`. -/
+  /-- When `m` has one shielded change output, and the surplus of the record is positive or the
+  caller gave a change memo, `c` is admissible in `m` in the rule context of `a` with the dust
+  action `.allowDustChange`. -/
   admissibleAllowDust : rec.record.changeMode.IsOneShieldedOutput →
+    sc.settings.AllowsChangeValue rec.record.surplus.val →
     Admissible ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
       rec.record.candidate rec.record.changeMode
-  /-- When `m` has one shielded change output, `c` is sufficient in `m` in the rule context of `a`
-  with the dust action `.allowDustChange`. -/
+  /-- When `m` has one shielded change output, and the surplus of the record is positive or the
+  caller gave a change memo, `c` is sufficient in `m` in the rule context of `a` with the dust
+  action `.allowDustChange`. -/
   sufficientAllowDust : rec.record.changeMode.IsOneShieldedOutput →
+    sc.settings.AllowsChangeValue rec.record.surplus.val →
     Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
       rec.record.candidate rec.record.changeMode
 
@@ -119,22 +123,24 @@ theorem dustRecord_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.Agre
     (hrec : run.records.withChange = some rec) : sc.DustRecordFacts lists v rec := by
   have hfacts := record_facts_of_runRequest (k := .withChange) hg hagree hrun hrec
   have hallow : rec.record.changeMode.IsOneShieldedOutput →
+      sc.settings.AllowsChangeValue rec.record.surplus.val →
       Admissible ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
         rec.record.candidate rec.record.changeMode ∧
       Sufficient ((sc.attemptContext rec.attempt).withDustAction .allowDustChange)
         rec.record.candidate rec.record.changeMode := by
-    intro hone
+    intro hone hvalue
+    rw [hfacts.surplusEq] at hvalue
     have hv3 := hfacts.ruleV3
     have hv0 := hfacts.ruleV0
     have hv2 := hfacts.ruleV2
     obtain ⟨x, hmode⟩ := hone.exists_eq
-    rw [hmode] at hv3 hv0 hv2 ⊢
-    exact ⟨admissible_withDustAction_allowDustChange hv3 hfacts.inRange hv0 hv2,
-      sufficient_withDustAction_allowDustChange hv3 hfacts.inRange hv0 hv2⟩
+    rw [hmode] at hv3 hv0 hv2 hvalue ⊢
+    exact ⟨admissible_withDustAction_allowDustChange hv3 hfacts.inRange hv0 hv2 hvalue,
+      sufficient_withDustAction_allowDustChange hv3 hfacts.inRange hv0 hv2 hvalue⟩
   exact
     { toRecordFacts := hfacts
-      admissibleAllowDust := fun h => (hallow h).1
-      sufficientAllowDust := fun h => (hallow h).2 }
+      admissibleAllowDust := fun h hvalue => (hallow h hvalue).1
+      sufficientAllowDust := fun h hvalue => (hallow h hvalue).2 }
 
 /-! ## The report -/
 

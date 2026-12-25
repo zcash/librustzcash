@@ -70,14 +70,18 @@ example (action : DustAction) :
   cases action <;> decide
 
 /-- Under `addDustToFee` with the policy dust threshold 50,000, the wallet admits neither 20,000,
-the cap `maxSurplusToFee`, nor 20,001. For one shielded change output and a change memo, the wallet
-adds 20,000 to the fee, and creates a change output of 20,001. -/
+the cap `maxSurplusToFee`, nor 20,001. For one shielded change output, the wallet creates a change
+output of 20,001, with and without a change memo. It adds 20,000 to the fee with a change memo, and
+does not admit 20,000 without one. -/
 example :
     resultAt (settings .addDustToFee 50_000) 20_000 = none ∧
       resultAt (settings .addDustToFee 50_000) 20_001 = none ∧
       ironwoodOne.applyRuleV1 ((settings .addDustToFee 50_000).withMemo true) none 3_000 20_000 =
         some { changeValues := [0], feePaid := 23_000 } ∧
       ironwoodOne.applyRuleV1 ((settings .addDustToFee 50_000).withMemo true) none 3_000 20_001 =
+        some { changeValues := [20_001], feePaid := 3_000 } ∧
+      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) none 3_000 20_000 = none ∧
+      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) none 3_000 20_001 =
         some { changeValues := [20_001], feePaid := 3_000 } := by
   decide
 

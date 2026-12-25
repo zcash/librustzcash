@@ -319,8 +319,9 @@ proposal has a free input and the unswept proposal pays more than `F`. The unswe
 more than `F` exactly under the conditions of `ChangeMode.applyRuleV1_fee_lt_feePaid_iff`. A
 proposal without a change output has no free input
 (`SearchContext.FreeInputsSound.eq_unswept_of_not_hasChangeOutput`), so the unswept proposal then
-has one shielded change output, the dust action is `addDustToFee`, and the surplus of the unswept
-proposal is above 0, below the policy dust threshold and at most the cap. -/
+has one shielded change output, the caller gave a change memo, the dust action is `addDustToFee`,
+and the surplus of the unswept proposal is above 0, below the policy dust threshold and at most the
+cap. -/
 theorem feePaid_lt_iff (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     P.balance.feePaid.val < b.feePaid.val ↔
       ¬ P.SameInputs a notes ∧

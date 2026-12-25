@@ -19,7 +19,8 @@ the context of the rules:
   lower-bound mode (`not_sufficient_of_not_hasChangeOutput`,
   `not_lowerBoundMode_of_not_hasChangeOutput`);
 * when the wallet does not admit a positive surplus that is at most the cap under `addDustToFee`,
-  rule V1 holds in the change mode of the successor (`ruleV1Holds_successor_of_not_ruleV1Holds`);
+  rule V1 holds in the change mode of the successor (`ruleV1Holds_successor_of_not_ruleV1Holds`), if
+  its change output would hold more than 0 or the caller gave a change memo;
 * the theorem `not_ruleV1Holds_noChangeOutput_and_transparent_iff` gives the cases in which the
   wallet admits a positive surplus neither without a change output nor with a transparent successor.
 
@@ -142,7 +143,8 @@ holds in the change mode of the successor.
 
 Hypotheses: the dust action is `addDustToFee`; rule V0 holds without a change output; the surplus
 without a change output is at most `maxSurplusToFee`; the mode fee of the successor `s` is at most
-`MAX_MONEY`; and rule V1 does not hold without a change output.
+`MAX_MONEY`; rule V1 does not hold without a change output; and the surplus in the change mode of
+`s` is positive or the caller gave a change memo.
 
 Conclusion: in the change mode of `s`, rules V0 and V1 hold, and the surplus is at least the dust
 cutoff of `s`. The candidate can still fail the limit test or rule V2 in that change mode. -/
@@ -151,7 +153,8 @@ theorem ruleV1Holds_successor_of_not_ruleV1Holds {s : Successor}
     (hv0 : RuleV0 ctx c (.noChangeOutput (some s)))
     (hle : ctx.surplus c (.noChangeOutput (some s)) ≤ ctx.settings.maxSurplusToFee)
     (haux : ctx.modeFee s.toMode c.counts ≤ MAX_MONEY)
-    (h : ¬ ctx.RuleV1Holds c (.noChangeOutput (some s))) :
+    (h : ¬ ctx.RuleV1Holds c (.noChangeOutput (some s)))
+    (hvalue : ctx.settings.AllowsChangeValue (ctx.surplus c s.toMode)) :
     RuleV0 ctx c s.toMode ∧
       ctx.settings.dustPolicy.dustCutoff s ≤ ctx.surplus c s.toMode ∧
       ctx.RuleV1Holds c s.toMode := by
@@ -162,7 +165,7 @@ theorem ruleV1Holds_successor_of_not_ruleV1Holds {s : Successor}
   have hcutoff : ctx.settings.dustPolicy.dustCutoff s ≤ ctx.surplus c s.toMode := by
     unfold RuleContext.surplus
     omega
-  exact ⟨hv0', hcutoff, s.ruleV1Admits_of_dustCutoff_le hcutoff _ _⟩
+  exact ⟨hv0', hcutoff, s.ruleV1Admits_of_dustCutoff_le hcutoff hvalue _ _⟩
 
 /-- The cases in which the wallet admits a positive surplus neither without a change output nor with
 a transparent successor.

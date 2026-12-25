@@ -446,4 +446,13 @@ example :
   admissible_of_totals_le (c := oneNote .ironwood 50_000) (by decide) (by decide)
     ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (Or.inl (by decide)) (by decide)
 
+/-- Without a change memo, the larger candidate is admissible under every dust action, by
+`admissible_of_totals_le`, also where the change threshold is positive. In `nu8Context`, under
+`reject` with the policy dust threshold 5,000, one Ironwood note of 55,000 has the surplus 5,000 and
+is admissible, and so is one Ironwood note of 60,000. -/
+example :
+    Admissible nu8Context (oneNote .ironwood 60_000) ironwoodOne :=
+  admissible_of_totals_le (c := oneNote .ironwood 55_000) (by decide) (by decide)
+    ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (Or.inr (Or.inr rfl)) (by decide)
+
 end InputSelection.Examples.LowerBoundCases

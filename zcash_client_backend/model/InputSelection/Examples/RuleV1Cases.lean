@@ -4,8 +4,8 @@ import InputSelection.Examples.SplitFixtures
 /-!
 # Examples for rule V1
 
-Results of rule V1 for one change output with a change memo under each dust action, at the
-boundaries of the policy dust threshold and of the cap `maxSurplusToFee`. Results of rule V1 for
+Results of rule V1 for one change output under each dust action, with and without a change memo, at
+the boundaries of the policy dust threshold and of the cap `maxSurplusToFee`. Results of rule V1 for
 splits into two and three change outputs under both ways of division. Examples of the condition of
 rule V1, of the change threshold, of the checked construction of a split, and of the condition for
 listing a change mode. One example applies rule V1 after rule V2 under the closure states from
@@ -52,7 +52,7 @@ def oneOutputResult (hasMemo : Bool) (action : DustAction) (threshold surplus : 
     Option RuleV1Result :=
   ruleV1 ((settingsWith action threshold .equalParts).withMemo hasMemo) .one 10_000 surplus
 
-/-! ## One change output with a change memo, policy dust threshold 5,000, below 100,000 -/
+/-! ## One change output, policy dust threshold 5,000, below 100,000 -/
 
 /-- Under `reject` with the policy dust threshold 5,000 and a change memo: the wallet admits 0,
 5,000, 100,000 and 100,001, and does not admit 4,999. -/
@@ -85,7 +85,22 @@ example :
     oneOutputResult true .addDustToFee 5_000 100_001 = oneOutput 100_001 10_000 := by
   decide
 
-/-! ## One change output with a change memo, policy dust threshold 150,000, above 100,000 -/
+/-- Without a change memo and with the policy dust threshold 5,000: under every dust action, the
+wallet does not admit 0. It does not admit 4,999 under `reject` and under `addDustToFee`, and the
+change output is worth 4,999 under `allowDustChange`. For 5,000, 100,000 and 100,001 the results are
+those with a change memo. -/
+example :
+    (∀ action ∈ [DustAction.reject, .allowDustChange, .addDustToFee],
+      oneOutputResult false action 5_000 0 = none ∧
+      ∀ surplus ∈ [5_000, 100_000, 100_001],
+        oneOutputResult false action 5_000 surplus = oneOutput surplus 10_000) ∧
+    oneOutputResult false .reject 5_000 4_999 = none ∧
+    oneOutputResult false .allowDustChange 5_000 1 = oneOutput 1 10_000 ∧
+    oneOutputResult false .allowDustChange 5_000 4_999 = oneOutput 4_999 10_000 ∧
+    oneOutputResult false .addDustToFee 5_000 4_999 = none := by
+  decide
+
+/-! ## One change output, policy dust threshold 150,000, above 100,000 -/
 
 /-- Under `reject` with the policy dust threshold 150,000 and a change memo: the wallet admits 0 and
 150,000, and does not admit 149,999, 100,000 or 100,001. -/
@@ -118,7 +133,22 @@ example :
     oneOutputResult true .addDustToFee 150_000 100_001 = oneOutput 100_001 10_000 := by
   decide
 
-/-! ## One change output with a change memo, policy dust threshold 0 -/
+/-- Without a change memo and with the policy dust threshold 150,000. Under every dust action, the
+wallet does not admit 0, and at a surplus of 150,000 the change output is worth 150,000. Under
+`addDustToFee`, the wallet does not admit 100,000, which it adds to the fee with a change memo. It
+creates change outputs worth 100,001 and 149,999. -/
+example :
+    (∀ action ∈ [DustAction.reject, .allowDustChange, .addDustToFee],
+      oneOutputResult false action 150_000 0 = none ∧
+      oneOutputResult false action 150_000 150_000 = oneOutput 150_000 10_000) ∧
+    oneOutputResult false .reject 150_000 149_999 = none ∧
+    oneOutputResult false .allowDustChange 150_000 100_000 = oneOutput 100_000 10_000 ∧
+    oneOutputResult false .addDustToFee 150_000 100_000 = none ∧
+    oneOutputResult false .addDustToFee 150_000 100_001 = oneOutput 100_001 10_000 ∧
+    oneOutputResult false .addDustToFee 150_000 149_999 = oneOutput 149_999 10_000 := by
+  decide
+
+/-! ## One change output, policy dust threshold 0 -/
 
 /-- With the policy dust threshold 0 and a change memo, under every dust action, the result is one
 change output worth the surplus and the fee 10,000. The transaction never pays more than the fee
@@ -131,14 +161,40 @@ example :
     oneOutputResult true .addDustToFee 0 1 = oneOutput 1 10_000 := by
   decide
 
-/-- A positive excess of the fee paid over the fee under the fee rule is always less than
-the policy dust threshold. The claim that every excess is less than the policy dust
-threshold fails for the policy dust threshold 0. Under `addDustToFee` with the policy
-dust threshold 0, a change memo and the surplus 0, the excess is 0, and 0 is not less than 0. -/
+/-- Without a change memo and with the policy dust threshold 0, the wallet does not admit 0 under
+any dust action, and the change output is worth 1 for the surplus 1. -/
+example :
+    ∀ action ∈ [DustAction.reject, .allowDustChange, .addDustToFee],
+      oneOutputResult false action 0 0 = none ∧
+      oneOutputResult false action 0 1 = oneOutput 1 10_000 := by
+  decide
+
+/-- For shielded change outputs, a positive excess of the fee paid over the fee under the fee rule
+is always less than the policy dust threshold. The claim that every excess is less than the policy
+dust threshold fails for the policy dust threshold 0. Under `addDustToFee` with the policy dust
+threshold 0, a change memo and the surplus 0, the excess is 0, and 0 is not less than 0. -/
 example :
     (oneOutputResult true .addDustToFee 0 0).map (fun res => res.feePaid - 10_000) = some 0 ∧
       ¬ (0 < 0) := by
   decide
+
+/-! ## The change memo -/
+
+/-- With a change memo, rule V1 is `ruleV1WithMemo`, by `ruleV1_of_hasMemo`, for all change outputs.
+For a split, it is `ruleV1WithMemo` without a change memo too, by `ruleV1_split_eq`. -/
+example (action : DustAction) (outputs : ChangeOutputs) (s : Split) (surplus : Nat) :
+    ruleV1 (memoSettings action 5_000) outputs 10_000 surplus =
+        ruleV1WithMemo (memoSettings action 5_000) outputs 10_000 surplus ∧
+      ruleV1 (settingsWith action 5_000 .equalParts) (.split s) 10_000 surplus =
+        ruleV1WithMemo (settingsWith action 5_000 .equalParts) (.split s) 10_000 surplus :=
+  ⟨ruleV1_of_hasMemo rfl _ _ _, ruleV1_split_eq _ _ _ _⟩
+
+/-- No change output of a result of rule V1 is worth 0 without a change memo, by
+`ruleV1_allowsChangeValue`, for all change outputs and every surplus. -/
+example (action : DustAction) (outputs : ChangeOutputs) (surplus : Nat) (res : RuleV1Result)
+    (h : ruleV1 (settingsWith action 5_000 .equalParts) outputs 10_000 surplus = some res) :
+    0 ∉ res.changeValues := fun hzero =>
+  (ruleV1_allowsChangeValue h 0 hzero).elim (Nat.lt_irrefl 0) fun hmemo => nomatch hmemo
 
 /-! ## The condition of rule V1 -/
 
@@ -164,7 +220,37 @@ example :
         (oneOutputResult true .reject 200 surplus).isSome := by
   decide +kernel
 
+/-- The condition without a change memo, with the policy dust threshold 200 and the cap 100,000,
+agrees with the result of `ruleV1` under each dust action, for every surplus from 0 to 299. It holds
+exactly from the change threshold on. -/
+example :
+    ∀ action ∈ [DustAction.reject, .allowDustChange, .addDustToFee], ∀ surplus < 300,
+      let settings := settingsWith action 200 .equalParts
+      decide (RuleV1Admits settings .one surplus) =
+          (oneOutputResult false action 200 surplus).isSome ∧
+        (RuleV1Admits settings .one surplus ↔ changeThreshold settings .one ≤ surplus) := by
+  decide +kernel
+
 /-! ## The change threshold -/
+
+/-- The change thresholds of one change output without a change memo. With the policy dust threshold
+5,000, below the cap 100,000, they are 5,000, 1 and 5,000 under `reject`, `allowDustChange` and
+`addDustToFee`. With 150,000, above the cap, they are 150,000, 1 and 100,001. With 0, they are 1. -/
+example :
+    let thresholds := fun T =>
+      [DustAction.reject, .allowDustChange, .addDustToFee].map fun action =>
+        changeThreshold (settingsWith action T .equalParts) .one
+    thresholds 5_000 = [5_000, 1, 5_000] ∧ thresholds 150_000 = [150_000, 1, 100_001] ∧
+      thresholds 0 = [1, 1, 1] := by
+  decide
+
+/-- Without a change memo, the change threshold is the least surplus that the wallet admits, by
+`ruleV1Admits_iff_of_not_hasMemo`. For one change output, it is the greater of 1 and
+`ChangeSettings.wholeSurplusThreshold`, by `changeThreshold_one_of_not_hasMemo`. -/
+example (action : DustAction) (surplus : Nat) :
+    RuleV1Admits (settingsWith action 5_000 .equalParts) .one surplus ↔
+      max 1 (settingsWith action 5_000 .equalParts).wholeSurplusThreshold ≤ surplus := by
+  rw [ruleV1Admits_iff_of_not_hasMemo rfl, changeThreshold_one_of_not_hasMemo rfl]
 
 /-- The change thresholds of one change output with the policy dust threshold 5,000 and a change
 memo: 5,000 under `reject`, and 0 under `allowDustChange` and under `addDustToFee`. -/

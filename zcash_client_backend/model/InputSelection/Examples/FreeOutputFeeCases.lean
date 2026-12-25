@@ -179,17 +179,18 @@ example :
 /-! ## The rule of the first stage of closure -/
 
 /-- Free inputs that raise the change in a value pool in the first stage of closure. The request has
-two transparent payments of 10,000 and a change memo, and the account can receive shielded change in
-Orchard alone. An Orchard note of 5,000 and one P2PKH output pay, for the fee 4,000. The Orchard
-change must be worth less than the note. With an output of 23,999, the change is 4,999. An output of
-1 would make it 5,000, and the wallet does not add that output. With an output of 23,998, the change
-is 4,998. The wallet adds the output of 1, and the change is 4,999. -/
-example :
+two transparent payments of 10,000, and the account can receive shielded change in Orchard alone. An
+Orchard note of 5,000 and one P2PKH output pay, for the fee 4,000. The Orchard change must be worth
+less than the note. With an output of 23,999, the change is 4,999. An output of 1 would make it
+5,000, and the wallet does not add that output. With an output of 23,998, the change is 4,998. The
+wallet adds the output of 1, and the change is 4,999. The proposals are the same with and without a
+change memo. -/
+example (hasMemo : Bool) :
     let payouts : Payouts :=
       { transparentPayoutOf 10_000 with
         transparentPayments := [⟨10_000, p2pkhOutputSize⟩, ⟨10_000, p2pkhOutputSize⟩] }
     let sc :=
-      { (gracePayment payouts [p2pkh] 2).withMemo true with
+      { (gracePayment payouts [p2pkh] 2).withMemo hasMemo with
         canReceiveChange := PoolSet.single .orchard }
     let onOrchard := fun outputs : List SpendableOutput =>
       let P := proposalWithFee outputs [] orchardOne (zat 4_999) (zat 4_000)
@@ -202,7 +203,7 @@ example :
       proposalFor sc toShielded
         (viewWith .orchard [note 5_000 0] [output p2pkh 23_998 0, output p2pkh 1 1]) =
         .ok (.result (onOrchard [output p2pkh 23_998 0, output p2pkh 1 1])) := by
-  decide +kernel
+  cases hasMemo <;> decide +kernel
 
 /-! ## The policy dust threshold under `addDustToFee` -/
 

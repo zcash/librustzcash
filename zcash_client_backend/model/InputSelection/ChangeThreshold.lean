@@ -1,4 +1,5 @@
 import InputSelection.RuleV1Facts
+import InputSelection.WholeSurplus
 
 /-!
 # The change threshold and the condition for listing a change mode
@@ -7,7 +8,8 @@ This module defines the change threshold of a change mode with shielded change o
 (`changeThreshold`, `changeThreshold?`). The change threshold of a transparent change output is in
 the module `TransparentRuleV1`. The wallet admits every surplus of at least the change threshold
 under rule V1. Below the change threshold, the wallet admits only the surplus 0, and only for one
-shielded change output.
+shielded change output with a change memo. Without a change memo, the change threshold is the least
+surplus that the wallet admits (`ruleV1Admits_iff_of_not_hasMemo`).
 
 The module also defines the condition under which the change strategy of the wallet
 lists a change mode (`ChangeOutputs.Listable`). The change strategy of the wallet is its
@@ -22,109 +24,88 @@ namespace InputSelection
 
 /-- The change threshold of shielded change outputs. The wallet admits every surplus of at least the
 change threshold. Below the change threshold, the wallet admits only the surplus 0, and only for one
-change output.
+change output with a change memo.
 
 The argument `settings` is the settings of rule V1, and `outputs` is the change outputs of the
 change mode. The result is:
 
-* one change output: `settings.dustPolicy.dustThreshold` under `reject`, and 0 under
-  `allowDustChange` and under `addDustToFee`;
+* one change output with a change memo: `settings.dustPolicy.dustThreshold` under `reject`, and 0
+  under `allowDustChange` and under `addDustToFee`;
+* one change output without a change memo: the greater of 1 and `settings.wholeSurplusThreshold`,
+  the least positive surplus that the change output has whole;
 * a split `s`: `s.leastValues.sum`. -/
 def changeThreshold (settings : ChangeSettings) (outputs : ChangeOutputs) : Nat :=
   match outputs with
   | .one =>
-    match settings.dustPolicy.action with
-    | .reject => settings.dustPolicy.dustThreshold
-    | .allowDustChange => 0
-    | .addDustToFee => 0
+    if settings.hasMemo = true then
+      match settings.dustPolicy.action with
+      | .reject => settings.dustPolicy.dustThreshold
+      | .allowDustChange => 0
+      | .addDustToFee => 0
+    else max 1 settings.wholeSurplusThreshold
   | .split s => s.leastValues.sum
 
-/-- The wallet admits every surplus of at least the change threshold: if
-`changeThreshold settings outputs ≤ surplus`, then rule V1 returns a result. -/
-theorem ruleV1_isSome_of_changeThreshold_le {settings : ChangeSettings}
-    {outputs : ChangeOutputs} {surplus : Nat} (fee : Nat)
-    (hle : changeThreshold settings outputs ≤ surplus) :
-    (ruleV1 settings outputs fee surplus).isSome := by
-  rw [ruleV1_isSome_iff]
-  cases outputs with
-  | one =>
-    cases haction : settings.dustPolicy.action with
-    | reject =>
-      simp only [changeThreshold, haction] at hle
-      simp only [RuleV1Admits, haction]
-      exact Or.inr hle
-    | allowDustChange => simp only [RuleV1Admits, haction]
-    | addDustToFee => simp only [RuleV1Admits, haction]
-  | split s => exact hle
+/-- The change threshold of one change output without a change memo is the greater of 1 and
+`settings.wholeSurplusThreshold`. -/
+theorem changeThreshold_one_of_not_hasMemo {settings : ChangeSettings}
+    (hmemo : settings.hasMemo = false) :
+    changeThreshold settings .one = max 1 settings.wholeSurplusThreshold :=
+  ite_eq_right (Bool.eq_false_iff.mp hmemo)
 
-/-- Below the change threshold, the wallet admits only the surplus 0, and only for one change
-output. If `surplus < changeThreshold settings outputs`, then rule V1 returns a result exactly when
-`surplus = 0` and `outputs = .one`. -/
-theorem ruleV1_isSome_iff_of_lt_changeThreshold {settings : ChangeSettings}
-    {outputs : ChangeOutputs} {surplus : Nat} (fee : Nat)
-    (hlt : surplus < changeThreshold settings outputs) :
-    (ruleV1 settings outputs fee surplus).isSome ↔ (surplus = 0 ∧ outputs = .one) := by
-  rw [ruleV1_isSome_iff]
-  cases outputs with
-  | one =>
-    cases haction : settings.dustPolicy.action with
-    | reject =>
-      simp only [changeThreshold, haction] at hlt
-      simp only [RuleV1Admits, haction, and_true]
-      omega
-    | allowDustChange =>
-      simp only [changeThreshold, haction] at hlt
-      omega
-    | addDustToFee =>
-      simp only [changeThreshold, haction] at hlt
-      omega
-  | split s =>
-    have hlt' : surplus < s.leastValues.sum := hlt
-    constructor
-    · intro hadmits
-      exact absurd (show s.leastValues.sum ≤ surplus from hadmits) (by omega)
-    · intro ⟨_, hone⟩
-      cases hone
+/-- The change threshold of one change output under `allowDustChange`. If the value `surplus` is
+positive or the caller gave a change memo (`settings.AllowsChangeValue surplus`), then the change
+threshold of one change output for the settings with the dust action `allowDustChange` is at most
+`surplus`. -/
+theorem changeThreshold_allowDustChange_le {settings : ChangeSettings} {surplus : Nat}
+    (h : settings.AllowsChangeValue surplus) :
+    changeThreshold (settings.withDustAction .allowDustChange) .one ≤ surplus := by
+  unfold changeThreshold ChangeSettings.wholeSurplusThreshold ChangeSettings.withDustAction
+  dsimp only
+  split
+  · exact Nat.zero_le _
+  next hmemo => exact Nat.max_le.mpr ⟨h.resolve_right hmemo, Nat.zero_le _⟩
 
-/-- Rule V1 returns a result exactly when the surplus is at least the change threshold,
-or the surplus is 0 and the change mode has one change output. -/
-theorem ruleV1_isSome_iff_changeThreshold (settings : ChangeSettings)
-    (outputs : ChangeOutputs) (fee surplus : Nat) :
-    (ruleV1 settings outputs fee surplus).isSome ↔
-      (changeThreshold settings outputs ≤ surplus ∨
-        (surplus = 0 ∧ outputs = .one)) := by
-  by_cases hle : changeThreshold settings outputs ≤ surplus
-  · exact ⟨fun _ => Or.inl hle, fun _ => ruleV1_isSome_of_changeThreshold_le fee hle⟩
-  · have hlt : surplus < changeThreshold settings outputs := by omega
-    rw [ruleV1_isSome_iff_of_lt_changeThreshold fee hlt]
-    constructor
-    · exact Or.inr
-    · intro h
-      cases h with
-      | inl hle' => exact absurd hle' hle
-      | inr hzero => exact hzero
-
-/-- The condition of rule V1 holds exactly when the surplus is at least the change
-threshold, or the surplus is 0 and the change mode has one change output. -/
+/-- The condition of rule V1 holds exactly when the surplus is at least the change threshold, or the
+surplus is 0, the change mode has one change output, and the caller gave a change memo. -/
 theorem ruleV1Admits_iff_changeThreshold (settings : ChangeSettings)
     (outputs : ChangeOutputs) (surplus : Nat) :
     RuleV1Admits settings outputs surplus ↔
-      (changeThreshold settings outputs ≤ surplus ∨ (surplus = 0 ∧ outputs = .one)) := by
+      (changeThreshold settings outputs ≤ surplus ∨
+        (surplus = 0 ∧ outputs = .one ∧ settings.hasMemo = true)) := by
   cases outputs with
   | one =>
-    cases haction : settings.dustPolicy.action with
-    | reject =>
-      simp only [RuleV1Admits, changeThreshold, haction, and_true]
-      omega
-    | allowDustChange =>
-      simp only [RuleV1Admits, changeThreshold, haction, and_true, true_iff]
-      omega
-    | addDustToFee =>
-      simp only [RuleV1Admits, changeThreshold, haction, and_true, true_iff]
-      omega
+    unfold RuleV1Admits changeThreshold ChangeSettings.AllowsChangeValue
+      ChangeSettings.wholeSurplusThreshold
+    dsimp only
+    cases settings.hasMemo with
+    | true =>
+      simp only [or_true, true_or, true_and, and_true, ↓reduceIte]
+      cases settings.dustPolicy.action <;> simp only [Nat.zero_le, true_or] <;> omega
+    | false =>
+      simp only [Bool.false_eq_true, or_false, false_or, and_false, ↓reduceIte]
+      cases settings.dustPolicy.action <;> simp only [and_true] <;> omega
   | split s =>
     have hne : ¬ (ChangeOutputs.split s = .one) := fun h => ChangeOutputs.noConfusion h
-    simp only [RuleV1Admits, changeThreshold, hne, and_false, or_false]
+    simp only [RuleV1Admits, changeThreshold, hne, and_false, false_and, or_false]
+
+/-- Without a change memo, the condition of rule V1 holds exactly when the surplus is at least the
+change threshold. So the change threshold is the least surplus that the wallet admits. -/
+theorem ruleV1Admits_iff_of_not_hasMemo {settings : ChangeSettings}
+    (hmemo : settings.hasMemo = false) (outputs : ChangeOutputs) (surplus : Nat) :
+    RuleV1Admits settings outputs surplus ↔ changeThreshold settings outputs ≤ surplus :=
+  (ruleV1Admits_iff_changeThreshold ..).trans
+    (or_iff_left fun h => Bool.eq_false_iff.mp hmemo h.2.2)
+
+/-- Below the change threshold, the wallet admits only the surplus 0, and only for one change output
+with a change memo. If `surplus < changeThreshold settings outputs`, then rule V1 returns a result
+exactly when `surplus = 0`, `outputs = .one` and the caller gave a change memo. -/
+theorem ruleV1_isSome_iff_of_lt_changeThreshold {settings : ChangeSettings}
+    {outputs : ChangeOutputs} {surplus : Nat} (fee : Nat)
+    (hlt : surplus < changeThreshold settings outputs) :
+    (ruleV1 settings outputs fee surplus).isSome ↔
+      (surplus = 0 ∧ outputs = .one ∧ settings.hasMemo = true) := by
+  rw [ruleV1_isSome_iff, ruleV1Admits_iff_changeThreshold]
+  exact or_iff_right (Nat.not_le_of_lt hlt)
 
 /-- The change threshold as an amount of type `Zatoshis`. The argument `settings` is the
 settings of rule V1, and `outputs` is the change outputs of the change mode. The result is
@@ -154,16 +135,10 @@ theorem changeThreshold?_one_isSome {settings : ChangeSettings}
     (hT : settings.dustPolicy.dustThreshold ≤ MAX_MONEY) :
     (changeThreshold? settings .one).isSome := by
   rw [changeThreshold?, Zatoshis.ofNat?_isSome_iff]
-  cases haction : settings.dustPolicy.action with
-  | reject =>
-    simp only [changeThreshold, haction]
-    exact hT
-  | allowDustChange =>
-    simp only [changeThreshold, haction]
-    exact Nat.zero_le _
-  | addDustToFee =>
-    simp only [changeThreshold, haction]
-    exact Nat.zero_le _
+  have hone : 1 ≤ MAX_MONEY := by decide
+  unfold changeThreshold ChangeSettings.wholeSurplusThreshold
+  dsimp only
+  split <;> cases settings.dustPolicy.action <;> dsimp only <;> omega
 
 /-- If the change threshold has no value of type `Zatoshis`, then every surplus of at
 most `MAX_MONEY` is less than the change threshold. -/
@@ -202,8 +177,7 @@ theorem ruleV1_eq_none_of_changeThreshold?_eq_none {settings : ChangeSettings}
     exact absurd hsome (by decide)
   have hnot : ¬ (ruleV1 settings outputs fee surplus).isSome := by
     rw [ruleV1_isSome_iff_of_lt_changeThreshold fee hlt]
-    intro ⟨_, hone⟩
-    exact hnotOne hone
+    exact fun h => hnotOne h.2.1
   exact Option.not_isSome_iff_eq_none.mp hnot
 
 /-! ## The condition for listing a change mode -/

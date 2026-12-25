@@ -20,7 +20,7 @@ namespace InputSelection.Examples.OutputListCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (nu8MemoContext nu8Layout fixedRule ironwoodOne noteCountsOf unlockedFirst)
+  (nu8Context nu8Layout fixedRule ironwoodOne noteCountsOf unlockedFirst)
 open InputSelection.Examples.AttemptListFixtures (view saplingAndIronwood params)
 open InputSelection.Examples.TransparentFixtures (p2pkh pqSingle output)
 
@@ -72,10 +72,11 @@ example (a : Nat) (ha : a ≤ 4) :
         (noteCountsOf 1 0 0) .ironwood).member a).candidate :=
   WalletView.valueMember_searchLists rfl (by decide) ha view unlockedFirst
 
-/-- The context `nu8MemoContext` with a transparent payment of 25,000 and no payment in a value
-pool, the dust action `allowDustChange`, and the mode fee under `fixedRule`. -/
-def paymentMemoContext : RuleContext :=
-  ({ nu8MemoContext with
+/-- The context `nu8Context` with a transparent payment of 25,000 and no payment in a value pool,
+the dust action `allowDustChange`, and the mode fee under `fixedRule`. The argument `hasMemo` is
+`true` when the caller gave a change memo. -/
+def paymentContext (hasMemo : Bool) : RuleContext :=
+  ({ nu8Context.withMemo hasMemo with
       payouts :=
         { payments := fun _ => [],
           transparentPayments := [{ value := 25_000, size := p2pkhOutputSize }],
@@ -84,13 +85,19 @@ def paymentMemoContext : RuleContext :=
 
 /- The Sapling note 9,000 and the first Ironwood notes 7,000, 6,000, 5,000 and 5,000 by value, for a
 payment of 25,000 and the fee 10,000. With the outputs worth 13,000, the member with two Ironwood
-notes holds 35,000, so the least sufficient count is 2: with a change memo, the surplus 0 is
-sufficient. Without the outputs, the member with all four Ironwood notes holds 32,000, and no count
-is sufficient. `List.mergeSort` does not reduce under `decide`, so `#guard` runs the functions. -/
+notes holds 35,000, with the surplus 0, and the member with three holds 40,000. With a change memo,
+the surplus 0 is sufficient, and the least sufficient count is 2. Without one, the change threshold
+is 1, and the least sufficient count is 3. Without the outputs, the member with all four Ironwood
+notes holds 32,000, and no count is sufficient. `List.mergeSort` does not reduce under `decide`, so
+`#guard` runs the functions. -/
 #guard (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst
-  twoOutputs (noteCountsOf 1 0 0) .ironwood nu8Layout fixedRule paymentMemoContext ironwoodOne ==
-    some 2
+  twoOutputs (noteCountsOf 1 0 0) .ironwood nu8Layout fixedRule (paymentContext true)
+    ironwoodOne == some 2
+#guard (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst
+  twoOutputs (noteCountsOf 1 0 0) .ironwood nu8Layout fixedRule (paymentContext false)
+    ironwoodOne == some 3
 #guard (view.searchLists (params 4)).valueLeastCount (params 4) saplingAndIronwood unlockedFirst []
-  (noteCountsOf 1 0 0) .ironwood nu8Layout fixedRule paymentMemoContext ironwoodOne == none
+  (noteCountsOf 1 0 0) .ironwood nu8Layout fixedRule (paymentContext true) ironwoodOne ==
+    none
 
 end InputSelection.Examples.OutputListCases

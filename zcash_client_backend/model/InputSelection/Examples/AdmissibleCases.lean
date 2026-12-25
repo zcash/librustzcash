@@ -70,11 +70,13 @@ example :
   decide
 
 /-- The same candidate is admissible when the dust action is `allowDustChange` and
-nothing else changes, by `admissible_withDustAction_allowDustChange`. -/
+nothing else changes, by `admissible_withDustAction_allowDustChange`: its surplus 2,000 is positive.
+-/
 example :
     Admissible (nu8Context.withDustAction .allowDustChange) (oneNote .ironwood 52_000)
       ironwoodOne :=
   admissible_withDustAction_allowDustChange (by decide) (by decide) (by decide) (by decide)
+    (by decide)
 
 /-- Two rules fail. A note of 45,000 in Orchard, with one change output in Orchard: rules
 V3 and V0 fail. The wallet applies rule V3 first, so the wallet reports the failure of
@@ -101,6 +103,26 @@ example :
   decide
 
 /-! ## The surplus 0 with one change output -/
+
+/-- With a note of 50,000 in Ironwood, the surplus is 0. The request has no change memo. Rules V3,
+V0 and V2 hold, and rule V1 fails under each dust action. With a note of 50,001, the surplus is 1,
+and the candidate is admissible and sufficient under `allowDustChange`. -/
+example :
+    let c := oneNote .ironwood 50_000
+    (RuleV3 nu8Context c ironwoodOne ∧ RuleV0 nu8Context c ironwoodOne ∧
+        nu8Context.RuleV2Holds c ironwoodOne) ∧
+      (∀ action ∈ [DustAction.reject, .allowDustChange, .addDustToFee],
+        ¬ (nu8Context.withDustAction action).RuleV1Holds c ironwoodOne) ∧
+      Sufficient (nu8Context.withDustAction .allowDustChange) (oneNote .ironwood 50_001)
+        ironwoodOne := by
+  decide
+
+/-- Without a change memo, every candidate that is admissible with one change output in Ironwood is
+sufficient, under every dust action, by `sufficient_of_admissible_one_of_not_hasMemo`. -/
+example (action : DustAction) (c : Candidate)
+    (h : Admissible (nu8Context.withDustAction action) c ironwoodOne) :
+    Sufficient (nu8Context.withDustAction action) c ironwoodOne :=
+  sufficient_of_admissible_one_of_not_hasMemo rfl h
 
 /-- With a note of 50,000 in Ironwood, the surplus is 0. Rules V3, V0 and V2 hold. The request has a
 change memo, and the candidate is admissible under all three dust actions. The candidate is

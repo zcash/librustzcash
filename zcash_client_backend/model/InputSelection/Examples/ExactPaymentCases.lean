@@ -14,7 +14,9 @@ request:
 * an account that can receive no change;
 * a payment for which the mode fee is higher with a change output than without one: inputs that pay
   exactly without a change output and with one, and a small surplus above each of the two amounts,
-  under each dust action.
+  under each dust action; and inputs that pay exactly with a change output, for a request with a
+  change memo;
+* the theorem that no change output is worth 0 without a change memo, instantiated.
 
 The lists of a view use `List.mergeSort`, which does not reduce under plain `decide`, so these
 proofs are `decide +kernel`. For the view with two notes, `#guard` evaluates the request.
@@ -118,17 +120,27 @@ example :
         paid 22_500 noChangeThenIronwood [] (zat 2_500) := by
   decide +kernel
 
-/-- A note of 23,000 pays exactly with a change output. Under `reject` and `allowDustChange` the
-transaction has one Ironwood change output worth 0. Under `addDustToFee` it has no change output.
-The transaction pays 3,000 in each case. -/
+/-- A note of 23,000 pays exactly with a change output, which would then be worth 0. The request has
+no change memo. Under `reject` and `allowDustChange` the wallet admits neither the surplus 1,000
+without a change output nor the surplus 0 with one, and the change would be dust. Under
+`addDustToFee` the transaction has no change output, and pays 3,000. -/
 example :
     let v := viewWith .ironwood [note 23_000 0] []
-    proposalFor (twoPayments .reject) toShielded v = paid 23_000 ironwoodOne [zat 0] (zat 3_000) ∧
+    proposalFor (twoPayments .reject) toShielded v =
+        .ok (.failure (some (.changeWouldBeDust (zat 0) (some (zat 1_000))))) ∧
       proposalFor (twoPayments .allowDustChange) toShielded v =
-        paid 23_000 ironwoodOne [zat 0] (zat 3_000) ∧
+        .ok (.failure (some (.changeWouldBeDust (zat 0) (some (zat 1))))) ∧
       proposalFor (twoPayments .addDustToFee) toShielded v =
         paid 23_000 noChangeThenIronwood [] (zat 3_000) := by
   decide +kernel
+
+/-- The same request with a change memo. The note of 23,000 pays exactly under every dust action,
+with one Ironwood change output that is worth 0 and carries the change memo. -/
+example (action : DustAction) :
+    proposalFor ((twoPayments action).withMemo true) toShielded
+        (viewWith .ironwood [note 23_000 0] []) =
+      paid 23_000 ironwoodOne [zat 0] (zat 3_000) := by
+  cases action <;> decide +kernel
 
 /-- A surplus of 300 above the exact amount with a change output, for a note of 23,300. It is below
 the policy dust threshold. Under `reject` the change would be dust. Under `allowDustChange` the
@@ -143,5 +155,16 @@ example :
       proposalFor (twoPayments .addDustToFee) toShielded v =
         paid 23_300 noChangeThenIronwood [] (zat 3_300) := by
   decide +kernel
+
+/-! ## The values of the change outputs -/
+
+/-- Without a change memo, no change output of a sound proposal is worth 0, by
+`SearchContext.ProposalSound.changeValues_pos`: for every attempt, every list of change modes, all
+notes, every change mode and every dust action. -/
+example (action : DustAction) {v : WalletView} {a : Attempt} {modes : List ChangeMode}
+    {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
+    (hs : (twoPayments action).ProposalSound v a modes notes m b) :
+    ∀ val ∈ b.changeValues.map Zatoshis.val, 0 < val :=
+  hs.changeValues_pos rfl
 
 end InputSelection.Examples.ExactPaymentCases

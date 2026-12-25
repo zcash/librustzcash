@@ -136,31 +136,31 @@ theorem sufficient_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule :
 candidate in the change mode is sufficient.
 
 Hypotheses: those of `sufficient_of_totals_le`, with `c` admissible in `m` in place of sufficient.
-In addition, the change threshold of `m` is 0, or `m` does not have one shielded change output. One
-shielded change output under `allowDustChange` or `addDustToFee` has the change threshold 0.
+In addition, one of three facts holds: the change threshold of `m` is 0, or `m` does not have one
+shielded change output, or the caller gave no change memo. One shielded change output with a change
+memo has the change threshold 0 under `allowDustChange` and under `addDustToFee`.
 
 Conclusion: `c'` is admissible in `m`.
 
-Under `reject` with a positive policy dust threshold, one shielded change output, and the surplus 0,
-an admissible candidate is not sufficient. With more value, its surplus can be positive and less
-than the policy dust threshold. -/
+Under `reject` with a positive policy dust threshold, one shielded change output, a change memo, and
+the surplus 0, an admissible candidate is not sufficient. With more value, its surplus can be
+positive and less than the policy dust threshold. -/
 theorem admissible_of_totals_le {ctx : RuleContext} {c c' : Candidate} {m : ChangeMode}
     (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hle : c.TotalsLe c')
     (hagree' : c'.CountsAgree) (hfixed : ∀ k, k.pool? = none → c'.totals k = c.totals k)
     (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
-    (hthreshold : m.changeThreshold ctx.settings = some 0 ∨
-      ¬ m.IsOneShieldedOutput)
+    (hthreshold : m.changeThreshold ctx.settings = some 0 ∨ ¬ m.IsOneShieldedOutput ∨
+      ctx.settings.hasMemo = false)
     (h : Admissible ctx c m) : Admissible ctx c' m := by
   have hs : Sufficient ctx c m := by
-    refine ⟨h, ?_⟩
-    cases hthreshold with
-    | inl hzero => exact (ChangeMode.meetsThreshold_iff ..).mpr ⟨0, hzero, Nat.zero_le _⟩
-    | inr hnotOne =>
-      cases (ChangeMode.ruleV1Admits_iff_changeThreshold hlb.1 _ _ _ _).mp h.v1 with
-      | inl hle' => exact hle'
-      | inr hsurplus =>
-        obtain ⟨_, hone⟩ := hsurplus
-        exact absurd hone hnotOne
+    rcases hthreshold with hzero | hnotOne | hmemo
+    · exact ⟨h, (ChangeMode.meetsThreshold_iff ..).mpr ⟨0, hzero, Nat.zero_le _⟩⟩
+    all_goals
+      rcases (ChangeMode.ruleV1Admits_iff_changeThreshold hlb.1 _ _ _ _).mp h.v1 with
+        hle' | ⟨_, hone, htrue⟩
+      · exact ⟨h, hle'⟩
+    · exact absurd hone hnotOne
+    · exact absurd htrue (Bool.eq_false_iff.mp hmemo)
   exact (sufficient_of_totals_le hagree hlb hle hagree' hfixed hmax' hs).admissible
 
 end InputSelection

@@ -471,13 +471,14 @@ example :
 /-! ## The theorems applied to examples -/
 
 /-- The failure of rule V1 for the note of 72 under `reject` is followed by a result under
-`allowDustChange`, by `balanceInMode_changeBelowThreshold_consequences`. -/
+`allowDustChange`, by `balanceInMode_changeBelowThreshold_consequences`: the surplus 2 is positive.
+-/
 example :
     ∃ b, balanceInMode (nu8Context.withDustAction .allowDustChange) ironwoodOne
       (oneNoteInputs .ironwood (zat 72)) fee10 none = .ok b := by
   obtain ⟨_, _, _, _, hone⟩ := balanceInMode_changeBelowThreshold_consequences (aux? := none)
     (ctx := nu8Context) (m := ironwoodOne) (inputs := oneNoteInputs .ironwood (zat 72))
     (fee? := fee10) (s := zat 2) (fun _ h => by cases h; rfl) rfl (by decide)
-  exact hone rfl
+  exact hone rfl (Or.inl (by decide))
 
 end InputSelection.Examples.BalanceCases

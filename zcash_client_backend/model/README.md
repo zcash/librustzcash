@@ -210,55 +210,58 @@ change mode. The report says nothing of an earlier set that the wallet went on f
 with that set can pass rule V0. For the reason "change would be dust", the facts are about the
 record of a change mode with a change output: its attempt, its change mode, and its candidate, which
 the wallet evaluated. The candidate of the record is sufficient with the dust action
-`allowDustChange` when its change mode has one shielded change output, or when its change is
+`allowDustChange` when its change mode has one shielded change output, and the surplus is positive
+or the caller gave a change memo. It is also sufficient with that dust action when its change is
 transparent and the surplus is at least the relay dust threshold. Then, with only that dust action
 changed (`SearchContext.withDustAction`), the function for a request returns a result or an error
 that ends the search. For an attempt with two or more source value pools, this claim has the
 hypothesis that the change mode of the record is a lower-bound mode. With transparent change and a
-surplus below the relay dust threshold, the same candidate fails again with that dust action. The
-report holds the surplus and the change threshold, and not which of these cases holds. For the
-reason "the surplus has no destination", the change mode of the record has no change output, and the
-surplus is positive. The inputs of the candidate of the record are worth the payouts, plus the mode
-fee, plus that surplus. The report makes no claim about another request. Last, the files cover the
-change mode of the proposal after the search has a result. A list with splits is a list of change
-modes whose change modes that are not splits are the list of the attempt, in the same order. A split
-is a change mode with two or more change outputs. Directly before one change output in a value pool,
-the list can have splits in that value pool, in decreasing number of change outputs. The change
-strategy lists such a list when it is asked for splits. A list with splits has no further condition
-on the least values of a split: each is positive by the type of a split. The condition for listing a
-split is a separate one. The wallet chooses the change mode for the candidate of the result over
-that list. It goes through the list in order, applies the limit test and the balance test to each
-change mode, and takes the first change mode that passes both, with its balance. The wallet skips a
-split whose fee the fee rule does not give. Without a list from storage, the wallet keeps the change
-mode and the balance of the result. The outcome is the unswept proposal: the proposal before the
-wallet adds further inputs to it. Over the list of the attempt, the choice of the change mode has
-the value of the evaluation of the search. For every list with splits, the choice for the candidate
-of a result returns a change mode: the change mode of the result with its balance, or a split before
-it. The change mode with one change output in the same value pool comes after such a split. The
-change of the split can go to another value pool than the change of the result. The unswept proposal
-is a sound proposal: its notes are a selection of eligible notes with a note in each source value
-pool, and its candidate is within the limits and admissible in its change mode. The value is
-conserved, and the change values and the fee of the balance are the values of rule V1. Each change
-output of a split is worth at least its least value, and at least the policy dust threshold when the
-change strategy lists only splits that satisfy the condition for listing and the dust action is not
-`allowDustChange`. The rule of the closure state of every value pool holds for the unswept proposal,
-its layout has no bundle in a value pool that is not usable, and its fee is at least the mode fee.
-The fee exceeds the mode fee only under the dust action `addDustToFee`, with one shielded change
-output or without a change output, by at most `maxSurplusToFee`. For the reason "change would be
-dust", let the candidate of the record be sufficient with the dust action `allowDustChange`, and let
-the change mode of the record be a lower-bound mode when the attempt has two or more source value
-pools. Then the request with that dust action has a result whose unswept proposal has a change mode,
-when no call of its search returns the error of the fee rule. The files then cover the free inputs
-of a proposal. A dust note is a spendable note worth more than 0 and at most the floor. An
-uneconomic output is a spendable transparent output worth more than 0 and at most the floor of its
-class. A free input is a dust note or an uneconomic output that the wallet spends in addition to the
-inputs of the result, where the mode fee with the spend is the mode fee without it. The wallet takes
-the dust notes of a value pool from its most-valuable list for the lock classes of the attempt of
-the result, in the order of the list. The wallet looks for free inputs in a value pool when the
-value pool is a source value pool of the result, holds a payment or is the value pool of the change,
-when the spend policy permits it, and when its cap is at least 1. The wallet goes through these
-value pools in the pool order. When the transaction of the unswept proposal has a transparent input
-or a transparent output, the wallet then goes through the transparent input classes that are source
+surplus below the relay dust threshold, the same candidate fails again with that dust action. So
+does a candidate with one shielded change output, the surplus 0 and no change memo. The report holds
+the surplus and the change threshold, and not which of these cases holds. For the reason "the
+surplus has no destination", the change mode of the record has no change output, and the surplus is
+positive. The inputs of the candidate of the record are worth the payouts, plus the mode fee, plus
+that surplus. The report makes no claim about another request. Last, the files cover the change mode
+of the proposal after the search has a result. A list with splits is a list of change modes whose
+change modes that are not splits are the list of the attempt, in the same order. A split is a change
+mode with two or more change outputs. Directly before one change output in a value pool, the list
+can have splits in that value pool, in decreasing number of change outputs. The change strategy
+lists such a list when it is asked for splits. A list with splits has no further condition on the
+least values of a split: each is positive by the type of a split. The condition for listing a split
+is a separate one. The wallet chooses the change mode for the candidate of the result over that
+list. It goes through the list in order, applies the limit test and the balance test to each change
+mode, and takes the first change mode that passes both, with its balance. The wallet skips a split
+whose fee the fee rule does not give. Without a list from storage, the wallet keeps the change mode
+and the balance of the result. The outcome is the unswept proposal: the proposal before the wallet
+adds further inputs to it. Over the list of the attempt, the choice of the change mode has the value
+of the evaluation of the search. For every list with splits, the choice for the candidate of a
+result returns a change mode: the change mode of the result with its balance, or a split before it.
+The change mode with one change output in the same value pool comes after such a split. The change
+of the split can go to another value pool than the change of the result. The unswept proposal is a
+sound proposal: its notes are a selection of eligible notes with a note in each source value pool,
+and its candidate is within the limits and admissible in its change mode. The value is conserved,
+and the change values and the fee of the balance are the values of rule V1. Without a change memo,
+no change output of a proposal is worth 0. Each change output of a split is worth at least its least
+value, and at least the policy dust threshold when the change strategy lists only splits that
+satisfy the condition for listing and the dust action is not `allowDustChange`. The rule of the
+closure state of every value pool holds for the unswept proposal, its layout has no bundle in a
+value pool that is not usable, and its fee is at least the mode fee. The fee exceeds the mode fee
+only under the dust action `addDustToFee`, with one shielded change output and a change memo or
+without a change output, by at most `maxSurplusToFee`. For the reason "change would be dust", let
+the candidate of the record be sufficient with the dust action `allowDustChange`, and let the change
+mode of the record be a lower-bound mode when the attempt has two or more source value pools. Then
+the request with that dust action has a result whose unswept proposal has a change mode, when no
+call of its search returns the error of the fee rule. The files then cover the free inputs of a
+proposal. A dust note is a spendable note worth more than 0 and at most the floor. An uneconomic
+output is a spendable transparent output worth more than 0 and at most the floor of its class. A
+free input is a dust note or an uneconomic output that the wallet spends in addition to the inputs
+of the result, where the mode fee with the spend is the mode fee without it. The wallet takes the
+dust notes of a value pool from its most-valuable list for the lock classes of the attempt of the
+result, in the order of the list. The wallet looks for free inputs in a value pool when the value
+pool is a source value pool of the result, holds a payment or is the value pool of the change, when
+the spend policy permits it, and when its cap is at least 1. The wallet goes through these value
+pools in the pool order. When the transaction of the unswept proposal has a transparent input or a
+transparent output, the wallet then goes through the transparent input classes that are source
 classes of the request: the classes of the kinds that it spends before notes first, and within each
 part the class with the smaller input first, and for equal sizes the class without coinbase outputs.
 For each value pool and each class, it finds the greatest number of further spends in it for which
@@ -359,10 +362,10 @@ alone, at most as many as the count of the caller, and the residual output is a 
 a given address. The wallet can answer the request with a candidate that is within the limits and
 whose residual is at least the least residual of the request. The least residual depends on no
 input. It is the greatest of the numbers that apply: the least value of the path, the relay dust
-threshold of a transparent residual output, and the least surplus that one shielded change output
-has whole under rule V1. The residual output can also be a split into two or more shielded change
-outputs. The sum of the least values of these outputs then applies in the place of that least
-surplus.
+threshold of a transparent residual output, and the cutoff from which one shielded change output has
+a positive surplus whole under rule V1. The residual output can also be a split into two or more
+shielded change outputs. The sum of the least values of these outputs then applies in the place of
+that cutoff.
 
 A caller can ask for the inputs that one transaction can spend. The wallet then goes through the
 non-empty sets of the named input classes with a non-empty list. The list of a class is the eligible
@@ -511,16 +514,16 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/FunctionUpdate.lean` | A function with its value at one argument replaced, for a type of arguments with decidable equality (`Fun.update`), with its value at that argument and at every other (`Fun.update_self`, `Fun.update_of_ne`), one value replaced twice (`Fun.update_update`), the function with its own value at an argument (`Fun.update_eq_self`), and an element of lists that are empty except at one argument (`Fun.mem_update_nil`). |
 | `InputSelection/CountChoices.lean` | The choices of counts for a list of keys with a greatest count for each key, from the greatest down (`CountChoices.choicesFrom`), their order (`CountChoices.GreaterFirst`) and their theorems: membership, order and no choice twice (`CountChoices.mem_choicesFrom_iff`, `CountChoices.pairwise_choicesFrom`, `CountChoices.nodup_choicesFrom`). A key is an element of a type with decidable equality. |
 | `InputSelection/ChangeOutputs.lean` | Splits with their checked construction (`Split`, `Split.ofList?`), each with positive least values, the shielded change outputs of a change mode (`ChangeOutputs`), their number (`ChangeOutputs.count`) and their shielded change (`ChangeOutputs.toShieldedChange`), and the division of an amount among the outputs of a split (`SplitDivision`, `SplitDivision.divide`), each of them worth more than 0 (`SplitDivision.pos_of_mem_divide`). |
-| `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), the settings with another dust action (`ChangeSettings.withDustAction`) and with or without a change memo (`ChangeSettings.withMemo`), rule V1 (`ruleV1`, `RuleV1Result`, `RuleV1Admits`), and the theorems about rule V1. |
+| `InputSelection/RuleV1.lean` | The settings of rule V1 (`DustAction`, `DustOutputPolicy`, `ChangeSettings`), the settings with another dust action (`ChangeSettings.withDustAction`) and with or without a change memo (`ChangeSettings.withMemo`), the condition on the value of a change output (`ChangeSettings.AllowsChangeValue`), rule V1 with a change memo (`ruleV1WithMemo`, `RuleV1Result`) and rule V1 (`ruleV1`, `RuleV1Admits`), and the theorems about rule V1: its agreement with `ruleV1WithMemo` (`ruleV1_of_hasMemo`, `ruleV1_split_eq`), the values of the change outputs (`ruleV1_allowsChangeValue`), and the table for one change output (`ruleV1_one_eq`). |
 | `InputSelection/RuleV1Facts.lean` | The facts about the results of rule V1. For a split, the change values are the least values with the surplus beyond them divided by the division of the settings (`ruleV1_split_changeValues`). For every result: the number, the sum and the bound of the change values, the fee that the transaction pays against the fee argument, rule V2 for the change values, and the range lemmas. |
 | `InputSelection/TransparentRuleV1.lean` | Rule V1 for a transparent change output: its dust cutoff (`DustOutputPolicy.transparentDustCutoff`), its change threshold (`transparentChangeThreshold`), which is at least its relay dust threshold (`relayDustThreshold_le_transparentChangeThreshold`), and the result of the rule (`transparentRuleV1`, `transparentRuleV1_eq_some_iff`, `eq_of_transparentRuleV1_eq_some`, `transparentRuleV1_isSome_iff`). |
-| `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems, among them `ruleV1Admits_iff_changeThreshold`. |
+| `InputSelection/ChangeThreshold.lean` | The change threshold (`changeThreshold`, `changeThreshold?`), the condition for listing a change mode (`ChangeOutputs.Listable`), and their theorems, among them `ruleV1Admits_iff_changeThreshold` and, without a change memo, `ruleV1Admits_iff_of_not_hasMemo`. |
 | `InputSelection/Candidate.lean` | Candidates (`Candidate`, `Candidate.sources`, `Candidate.CountsAgree`), candidates of notes (`Candidate.NotesOnly`, with their input totals under agreement, `Candidate.NotesOnly.totals_eq_zero`), with the source value pools of two candidates with the same spend counts and after one more spend in a source value pool (`Candidate.sources_eq_of_counts_eq`, `Candidate.sources_eq_of_counts_eq_addOne`), the comparison of two candidates with the same spend counts (`Candidate.TotalsLe`), a candidate with one more input (`Candidate.AddsInput`) with its input totals, their sum, its agreement of the counts and the totals, and the change with one more input and the same fee (`Candidate.change_eq_of_addsInput`). |
 | `InputSelection/Records.lean` | The two kinds of records (`RecordKind`), and a pair with one optional record for each kind (`Records`, `Records.get`, `Records.ext_get`): without a record (`Records.empty`), with at most one (`Records.single`), one pair completed with another (`Records.or`, with its laws), and a function applied to each record (`Records.map`). |
 | `InputSelection/SourceSummary.lean` | The source summary of a transaction (`SourceSummary`): the source value pools, and whether a source class holds coinbase outputs and post-quantum outputs; with the decidability of a predicate for every source summary (`SourceSummary.decForall`), the source summary of the notes of a set of value pools (`SourceSummary.ofPools`), and that of a candidate (`Candidate.sourceSummary`, `Candidate.pools_sourceSummary`). Candidates with the same source classes, with the same spend counts, and with one more spend in a source class have the same source summary (`Candidate.sourceSummary_eq_of_pos_iff`, `Candidate.sourceSummary_eq_of_counts_eq`, `Candidate.sourceSummary_eq_of_counts_eq_addOne`). The source summary of a candidate of notes is that of the notes of its source value pools (`Candidate.NotesOnly.sourceSummary_eq`). |
 | `InputSelection/Mode.lean` | Change modes (`ChangeMode`): shielded change, transparent change, and a change mode without a change output, with their change destination and their number of change outputs (`ChangeMode.outputCount`), and three predicates: a change output (`ChangeMode.HasChangeOutput`), a split (`ChangeMode.IsSplit`) and one shielded change output (`ChangeMode.IsOneShieldedOutput`); the split of a change mode (`ChangeMode.split?`, `ChangeMode.split?_eq_some_iff`); the change mode without a split (`ChangeMode.withoutSplit`, `ChangeMode.withoutSplit_eq_self`, `ChangeMode.not_isSplit_withoutSplit`); the sizes of the transparent change outputs of a change mode (`ChangeMode.transparentOutputSizes`, `ChangeMode.transparentOutputSizes_cases`, `ChangeMode.transparentOutputSizes_withoutSplit`); the kind of the record that the wallet sets for a change mode (`ChangeMode.recordKind`, `ChangeMode.recordKind_eq_withoutChange_iff`); and the successor of a change mode without a change output (`Successor`, `Successor.toMode`, `ChangeMode.successor?`). The change mode of a successor is not a split and has a change output (`Successor.not_isSplit_toMode`, `Successor.hasChangeOutput_toMode`), and its change goes to a value pool exactly when the successor is one shielded change output there (`Successor.changePool_destination_toMode_iff`). It is the change mode with a transparent change output exactly when the successor is that output (`Successor.toMode_eq_transparent_iff`). |
 | `InputSelection/BaseList.lean` | The facts about a list of change modes that a change strategy lists when it is asked for one change output (`BaseList`): no split, and the successors of the change modes without a change output (`SuccessorsFollow`, `SuccessorsFollow.head?_eq`). The list with given change modes with one change output, after a change mode without a change output or alone (`baseListOf`, `baseListOf_true`, `baseListOf_false`), with its elements (`mem_baseListOf_iff`), the successors of a list of change modes with a change output (`successorsFollow_map_toMode`), `BaseList` for it (`baseList_baseListOf`), the value pools of its shielded change (`shielded_mem_of_mem_baseListOf`), and its transparent change outputs (`transparent_mem_of_mem_baseListOf`). |
-| `InputSelection/ModeRuleV1.lean` | Rule V1 for a change mode (`ChangeMode.RuleV1Admits`, `ChangeMode.applyRuleV1`) with the sums, ranges and number of its values, change threshold (`ChangeMode.changeThreshold`) and its form as an amount (`ChangeMode.changeThreshold?`), with the condition that a surplus is at least the change threshold (`ChangeMode.MeetsThreshold`), which implies rule V1 (`ChangeMode.MeetsThreshold.ruleV1Admits`). It also holds the conditions under which the fee of a result of rule V1 for a change mode exceeds the fee argument, the fee of such a result (`ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt`), and the bound on the excess (`ChangeMode.applyRuleV1_fee_lt_feePaid_iff`, `ChangeMode.applyRuleV1_feePaid_sub_fee_le`). For transparent change, the wallet admits no surplus below the relay dust threshold and never the surplus 0, and the transaction pays exactly the fee argument (`ChangeMode.relayDustThreshold_le_of_ruleV1Admits`, `ChangeMode.not_ruleV1Admits_transparent_zero`, `ChangeMode.applyRuleV1_transparent`). Rule V1 of the change mode of a successor holds for every surplus that is at least its dust cutoff (`Successor.ruleV1Admits_of_dustCutoff_le`). |
+| `InputSelection/ModeRuleV1.lean` | Rule V1 for a change mode (`ChangeMode.RuleV1Admits`, `ChangeMode.applyRuleV1`) with the sums, ranges and number of its values, change threshold (`ChangeMode.changeThreshold`) and its form as an amount (`ChangeMode.changeThreshold?`), with the condition that a surplus is at least the change threshold (`ChangeMode.MeetsThreshold`), which implies rule V1 (`ChangeMode.MeetsThreshold.ruleV1Admits`). No change value is 0 without a change memo (`ChangeMode.applyRuleV1_allowsChangeValue`). The module also holds the conditions under which the fee of a result of rule V1 for a change mode exceeds the fee argument, the fee of such a result (`ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt`), and the bound on the excess (`ChangeMode.applyRuleV1_fee_lt_feePaid_iff`, `ChangeMode.applyRuleV1_feePaid_sub_fee_le`). For transparent change, the wallet admits no surplus below the relay dust threshold and never the surplus 0, and the transaction pays exactly the fee argument (`ChangeMode.relayDustThreshold_le_of_ruleV1Admits`, `ChangeMode.not_ruleV1Admits_transparent_zero`, `ChangeMode.applyRuleV1_transparent`). Rule V1 of the change mode of a successor holds for every surplus that is at least its dust cutoff, when the surplus is positive or the caller gave a change memo (`Successor.ruleV1Admits_of_dustCutoff_le`). |
 | `InputSelection/NoChangeRuleV1.lean` | Rule V1 without a change output: the dust cutoff of a successor (`DustOutputPolicy.dustCutoff`), the condition under which the wallet adds a positive surplus to the fee (`SurplusToFee`, `surplusToFee_iff`), and the result of the rule (`noChangeRuleV1`, `noChangeRuleV1_eq_some_iff`, `eq_of_noChangeRuleV1_eq_some`, `noChangeRuleV1_isSome_iff`). |
 | `InputSelection/RuleContext.lean` | The context of rules V0 to V3 (`RuleContext`), the auxiliary fee (`RuleContext.auxiliaryFee?`), the context with or without a change memo (`RuleContext.withMemo`), the facts about the context that the wallet guarantees (`RuleContext.Guarantees`), which do not depend on the dust action (`RuleContext.Guarantees.withDustAction`), the payments and the outputs in a closed value pool when no closed value pool holds a payment (`RuleContext.NoClosedPoolPayment.paymentValue_eq_zero`, `RuleContext.NoClosedPoolPayment.outputCountIn_eq`), a value pool that holds a payment as an open value pool (`RuleContext.Guarantees.closures_eq_notClosed`), and usable sources (`RuleContext.SourcesUsable`). |
 | `InputSelection/Surplus.lean` | Rule V3 (`RuleV3`), rule V0 (`RuleV0`), the surplus of a candidate and its checked form (`RuleContext.surplus`, `RuleContext.surplus?`), the surplus for a given fee (`RuleContext.surplusWith`), and their theorems, among them the balance equation under rule V0 (`ruleV0_balance`) and the surplus and rule V0 for larger input totals with the same spend counts (`RuleContext.surplus_le_of_totals_le`, `ruleV0_of_totals_le`), and rule V0 as an inequality (`ruleV0_iff`). Rule V3 for a change mode that is not a split is membership in the list (`ruleV3_iff_mem`), and for a list without a split it holds exactly when some listed change mode is the same without a split (`ruleV3_iff_exists_withoutSplit_eq`). |
@@ -599,7 +602,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/CandidateRun.lean` | The outcome of a search within an attempt (`AttemptOutcome`: a result, no result, or an error) with its decidable equality, and its value with the records (`AttemptRun`); a search that ends with an error and keeps the records (`AttemptRun.ofError`) and a search followed by a further search after no result (`AttemptRun.andThen`), with the value in each case and associativity (`AttemptRun.andThen_of_noResult`, `AttemptRun.andThen_of_ne`, `AttemptRun.ofError_andThen`, `AttemptRun.andThen_assoc`); the outcome and the records of the evaluation of the candidate of a list of notes for each value pool (`SearchContext.candidateOutcome`, `SearchContext.candidateRecords`); the run over a list of candidates (`SearchContext.runCandidates`) and the candidates that the wallet evaluates in it (`SearchContext.runEvaluated`), with their value for each first candidate (`SearchContext.runCandidates_nil` and the lemmas after it, `SearchContext.mem_of_mem_runEvaluated`); and the run over two lists as the run over the first followed by the run over the second (`SearchContext.runCandidates_append`), and the run of a list whose first candidates have the outcome `.noChangeMode` (`SearchContext.evaluate_outcome_eq_candidateOutcome`, `SearchContext.runCandidates_outcome_of_forall_noChangeMode`, `SearchContext.runCandidates_append_of_noChangeMode`, `SearchContext.runEvaluated_append`, `SearchContext.noChangeMode_or_exists_first`). |
 | `InputSelection/CandidateOutcomes.lean` | The three outcomes of a run over a list of candidates (`SearchContext.runCandidates_outcome_cases`, `SearchContext.runCandidates_outcome_eq_result_iff`, `SearchContext.runCandidates_outcome_eq_error_iff`, `SearchContext.runCandidates_outcome_eq_noResult_iff`, `SearchContext.runCandidates_result`, `SearchContext.runCandidates_error`, `SearchContext.runCandidates_noResult`), and an evaluated candidate whose evaluation ends with an error (`SearchContext.runCandidates_outcome_of_mem_runEvaluated`). |
 | `InputSelection/RunResults.lean` | The records after the run (`SearchContext.runCandidates_cons_records_of_ne`, `SearchContext.runCandidates_record`) and the outcome, which does not depend on the records before it (`SearchContext.runCandidates_outcome_eq`); a sound proposal for a list of change modes (`SearchContext.ProposalSound`); and a sound result of a search within an attempt (`SearchContext.ResultSound`), the abbreviation for a sound proposal for the list of change modes that the change strategy lists for the attempt, which every result of a run over selections of the attempt with its source value pools is (`SearchContext.runCandidates_result_sound`). |
-| `InputSelection/ProposalFacts.lean` | The facts of a sound proposal that follow from the structure alone: a sound proposal from a call that returns a balance (`SearchContext.ProposalSound.of_balanceCall`); rule V1 (`SearchContext.ruleV1Result?_of_balanceCall`, `SearchContext.ProposalSound.ruleV1`), the least values of a split (`SearchContext.ProposalSound.leastValues`), and the facts of the fee (`SearchContext.FeeFacts`, `SearchContext.feeFacts_of_balanceCall`, `SearchContext.ProposalSound.fee`); and the policy dust threshold for the change outputs of a split when every change mode of the list satisfies the condition for listing (`SearchContext.ProposalSound.dustThreshold_le_of_listable`); and a note in each source value pool of the attempt (`SearchContext.ProposalSound.notes_ne_nil`). |
+| `InputSelection/ProposalFacts.lean` | The facts of a sound proposal that follow from the structure alone: a sound proposal from a call that returns a balance (`SearchContext.ProposalSound.of_balanceCall`); rule V1 (`SearchContext.ruleV1Result?_of_balanceCall`, `SearchContext.ProposalSound.ruleV1`), the values of the change outputs without a change memo (`SearchContext.ProposalSound.changeValues_pos`), the least values of a split (`SearchContext.ProposalSound.leastValues`), and the facts of the fee (`SearchContext.FeeFacts`, `SearchContext.feeFacts_of_balanceCall`, `SearchContext.ProposalSound.fee`); and the policy dust threshold for the change outputs of a split when every change mode of the list satisfies the condition for listing (`SearchContext.ProposalSound.dustThreshold_le_of_listable`); and a note in each source value pool of the attempt (`SearchContext.ProposalSound.notes_ne_nil`). |
 | `InputSelection/AttemptLowerBound.lean` | A lower-bound mode for an attempt as a lower-bound mode on its source value pools (`SearchContext.LowerBoundModeFor`) with its equivalence with `LowerBoundMode` for a candidate with the source value pools of the attempt (`SearchContext.lowerBoundModeFor_iff`), its form for one source value pool (`SearchContext.lowerBoundModeFor_single_iff`), and the lower-bound modes among the listed change modes of an attempt with one source value pool under the guarantees (`SearchContext.lowerBoundModeFor_of_mem_of_single`). Transparent change is a lower-bound mode for every attempt (`SearchContext.lowerBoundModeFor_transparent`). |
 | `InputSelection/OneSourceAttempt.lean` | The candidate with the first notes of a list in one value pool and the sequence of these candidates (`Note.prefixIn`, `Note.prefixesIn`) with their notes, spend counts and membership (`Note.prefixIn_self`, `Note.prefixIn_of_ne`, `Note.counts_ofNotes_prefixIn`, `Note.mem_prefixesIn_iff`), the candidates of a sequence in the increasing order of their number of notes and no candidate twice in a sequence (`Note.prefixesIn_pairwise_length`, `Note.prefixesIn_nodup`), their notes as the notes of a selection (`Note.exists_selection_prefixIn`), and the all-notes candidate (`Note.ofNotes_prefixIn_length_eq_allNotes`); the spend counts of a selection of an attempt with one source value pool (`Selection.counts_eq_update_of_single`); the test that every listed change mode breaks the limits with given spend counts (`SearchContext.BreaksAllAt`) and with a count in one value pool as its case (`SearchContext.BreaksAll`) and the bound on the size (`SearchContext.sizeBound`) with its theorems (`SearchContext.sizeBound_le`, `SearchContext.not_breaksAll_of_lt_sizeBound`, `SearchContext.breaksAll_sizeBound_of_lt`, `SearchContext.breaksAll_of_sizeBound_lt`, `SearchContext.sizeBound_eq_self_iff`); the bounds and the sequences by age and by value (`SearchContext.ageBound`, `SearchContext.valueBound`, `SearchContext.ageSequence`, `SearchContext.valueSequence`), the candidates of an attempt with one source value pool (`SearchContext.oneSourceCandidates`) and the search within it, for its source value pool (`SearchContext.oneSourceSearch`), with the equations of the candidates (`SearchContext.oneSourceCandidates_of_accumulate`, `SearchContext.oneSourceCandidates_of_preferFewest`), the membership of a candidate (`SearchContext.mem_oneSourceCandidates_iff`, `SearchContext.prefixIn_mem_oneSourceCandidates_of_le`), and no candidate twice in a sequence (`SearchContext.nodup_ageSequence_valueSequence`). |
 | `InputSelection/OneSourceSound.lean` | For lists that agree with the view and an attempt of the list with one source value pool: the note lists of the attempt of the view (`SearchContext.eligibleByValue_eq_view`, `SearchContext.eligibleByAge_eq_view`) and their lengths (`SearchContext.length_eligibleByValue_of_mem_attempts`, `SearchContext.length_eligibleByAge_of_mem_attempts`); each candidate of the list as a selection of eligible notes of the attempt (`SearchContext.selection_of_prefixIn`, `SearchContext.selection_of_mem_oneSourceCandidates`) with input totals within the range (`SearchContext.sumClasses_le_of_mem_oneSourceCandidates`); the candidates by value as the most valuable notes of the arrangement `WalletView.attemptByValue` and the candidates by age as the first notes by age (`SearchContext.prefixIn_eligibleByValue_eq_mostValuable`, `SearchContext.prefixIn_eligibleByAge_eq_byAge`); the all-notes candidate in both sequences (`SearchContext.ofNotes_prefixIn_lists_eq_allNotes`); no selection with more notes than the bound within the limits in a listed change mode (`SearchContext.not_withinLimits_of_sizeBound_lt`); and soundness: a result is sound (`SearchContext.ResultSound`), and its notes lie in the source value pool (`SearchContext.oneSourceSearch_result_sound`). |
@@ -662,12 +665,12 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/TransparentProposal.lean` | Transparent change in the report "change would be dust": sufficiency with the dust action `allowDustChange` (`SearchContext.DustRecordFacts.sufficientAllowDust_transparent_iff`) and a result for the request with that dust action (`SearchContext.DustReportFacts.proposeRequest_result_transparent`); the balance with transparent change (`SearchContext.transparentChange_of_balanceCall`); and no proposal has a transparent change output below its relay dust threshold (`SearchContext.proposeRequest_transparentChange`). |
 | `InputSelection/TransparentOutputs.lean` | The transparent outputs of a proposal, the payouts and the transparent change output (`SearchContext.proposalTransparentOutputs`), as the transparent outputs of its layout (`SearchContext.map_size_proposalTransparentOutputs`), each worth at least its relay dust threshold (`SearchContext.proposeRequest_transparentOutputs`); and no transparent output in the layout of a transaction that spends a coinbase output, for a candidate of any input classes, when the class of the coinbase output is a source class of the request and rule V3 holds for the list of a change strategy (`SearchContext.outputSizes_eq_nil_of_coinbase`), and so in the layout of a proposal that spends a coinbase output (`SearchContext.proposeRequest_outputSizes_of_coinbase`); and a transparent change output beside a post-quantum input, which is a post-quantum output (`SearchContext.proposeRequest_isPostQuantum_change`). |
 | `InputSelection/NoChangeProposal.lean` | A change mode without a change output in a record and in the reason "the surplus has no destination" (`SearchContext.RecordFacts.noChangeOutput`, `SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`); no binary search for it (`SearchContext.hasChangeOutput_of_mem_lowerBoundModes`); the balance and the fee of a proposal without a change output (`SearchContext.noChangeOutput_of_balanceCall`, `SearchContext.proposeRequest_noChangeOutput`); and no free input (`SearchContext.runRequest_finishProposal_of_not_hasChangeOutput`). |
-| `InputSelection/WholeSurplus.lean` | The least surplus that one shielded change output has whole under rule V1 (`ChangeSettings.wholeSurplusThreshold`, `ruleV1_one_eq_whole_iff`). |
+| `InputSelection/WholeSurplus.lean` | The cutoff for a positive surplus that one shielded change output has whole under rule V1 (`ChangeSettings.wholeSurplusThreshold`, `ruleV1_one_eq_whole_iff`). |
 | `InputSelection/ResidualOutput.lean` | The residual output of an all-funds request (`ResidualOutput`) with the change mode of the transaction (`ResidualOutput.changeMode`), the payouts with the residual output at a value (`ResidualOutput.payouts`), whose number of payments and sizes do not depend on the value (`ResidualOutput.paymentCount_payouts`, `ResidualOutput.transparentOutputSizes_payouts`), the value of the change (`ResidualOutput.changeValue`, `ResidualOutput.total_payouts_add_changeValue`), the relay dust threshold (`ResidualOutput.relayThreshold`), and the least residual (`ResidualOutput.leastResidual`, `ResidualOutput.leastValue_le_leastResidual`) as one bound for the conditions on the output and rule V1 (`ResidualOutput.exists_applyRuleV1_changeValue_iff`); and the residual output with the split of a change mode (`ResidualOutput.withSplit?`, `ResidualOutput.of_withSplit?_eq_some`, `ResidualOutput.exists_withSplit?_eq_some`, `ResidualOutput.withSplit?_eq_none`), and the value of the change with a change output (`ResidualOutput.changeValue_of_hasChangeOutput`). |
 | `InputSelection/AllFundsRequest.lean` | The bound of a request on the spend counts (`PathBound`, `PathBound.unbounded`, `PathBound.coinbaseInputs`); an all-funds request (`AllFundsRequest`) with its contexts for a value of the residual output (`AllFundsRequest.contextWith`, `AllFundsRequest.rules`, `AllFundsRequest.rules_hasModeFee`), its change mode and least residual (`AllFundsRequest.mode`, `AllFundsRequest.leastResidual`, `AllFundsRequest.leastResidual_pos`); the layout and the mode fee for spend counts (`AllFundsRequest.layoutOf`, `AllFundsRequest.modeFee`, `AllFundsRequest.modeFee?`), which do not depend on the value of the residual output (`AllFundsRequest.layout_rules`, `AllFundsRequest.modeFee_rules`); the test of the limits with the bound (`AllFundsRequest.withinLimits`, `AllFundsRequest.withinLimits_eq_true_iff`, `AllFundsRequest.withinLimits_of_le`); the residual as an integer (`AllFundsRequest.residualOf`), greater with one more input worth more than the floor of its class and at least as great with more value (`AllFundsRequest.residualOf_lt_of_addsInput`, `AllFundsRequest.residualOf_le_of_totalsLe`); the preconditions (`AllFundsRequest.MeetsPreconditions`, `AllFundsRequest.guarantees_rules`, `AllFundsRequest.closures_ne_firstStage`); and rule V3 for every candidate (`AllFundsRequest.ruleV3`). |
 | `InputSelection/AllFundsPaths.lean` | The all-funds requests of a send-max to a shielded recipient, to a transparent recipient and to a recipient of ZIP 320, of a shielding and of a coinbase shielding (`AllFundsRequest.sendMaxToPool`, `AllFundsRequest.sendMaxToTransparent`, `AllFundsRequest.sendMaxZip320`, `AllFundsRequest.shielding`, `AllFundsRequest.coinbaseShielding`). |
 | `InputSelection/AllFundsAdmissible.lean` | The candidates with which the wallet can answer an all-funds request at a residual (`AllFundsRequest.AdmissibleAt`, `AllFundsRequest.Delivers`), the residual of such a candidate (`AllFundsRequest.ruleV1Result?_of_surplus_eq`, `AllFundsRequest.Delivers.residualOf_eq`, `AllFundsRequest.AdmissibleAt.residualOf_eq`), the input totals and rule V1 at the residual (`AllFundsRequest.sumClasses_totals_eq_of_residualOf_eq`, `AllFundsRequest.applyRuleV1_of_balanceCall_eq_ok`, `AllFundsRequest.delivers_of_balanceCall_eq_ok`), and the equivalence with the bound of the least residual (`AllFundsRequest.delivers_iff`, `AllFundsRequest.admissibleAt_iff`). |
-| `InputSelection/AllFundsDelivery.lean` | The balance of a candidate for an all-funds request at its residual, or no balance (`AllFundsRequest.deliver?`): a balance call at the residual gives an admissible candidate (`AllFundsRequest.admissibleAt_of_balanceCall_eq_ok`), whose balance has the whole residual and exactly the mode fee (`AllFundsRequest.AdmissibleAt.of_balanceCall_eq_ok`); and the conditions for a balance (`AllFundsRequest.deliver?_eq_some_iff`, `AllFundsRequest.deliver?_isSome_iff`); and a proposal that delivers a residual (`AllFundsRequest.ProposalDelivers`), with its change and its fee (`AllFundsRequest.ProposalDelivers.balance`). |
+| `InputSelection/AllFundsDelivery.lean` | The balance of a candidate for an all-funds request at its residual, or no balance (`AllFundsRequest.deliver?`): a balance call at the residual gives an admissible candidate (`AllFundsRequest.admissibleAt_of_balanceCall_eq_ok`), whose balance has the whole residual and exactly the mode fee (`AllFundsRequest.AdmissibleAt.of_balanceCall_eq_ok`); and the conditions for a balance (`AllFundsRequest.deliver?_eq_some_iff`, `AllFundsRequest.deliver?_isSome_iff`); no change output worth 0 without a change memo (`AllFundsRequest.changeValues_pos_of_deliver?_eq_some`); and a proposal that delivers a residual (`AllFundsRequest.ProposalDelivers`), with its change and its fee (`AllFundsRequest.ProposalDelivers.balance`). |
 | `InputSelection/TakenChoices.lean` | For a list of keys, a greatest count of each key and a test of counts: the sets of sources in order (`CountChoices.sourceSets`, `CountChoices.HasFirst`, `CountChoices.mem_sourceSets_iff`, `CountChoices.pairwise_sourceSets`); the choices that the wallet takes from a set and from all sets (`CountChoices.takenFrom`, `CountChoices.taken`), with the full choice (`CountChoices.fullChoice`, `CountChoices.fullChoice_of_mem`, `CountChoices.fullChoice_of_not_mem`, `CountChoices.takenFrom_of_full`) and the greatest count of the last key (`CountChoices.lastCount`, `CountChoices.eq_true_iff_le_lastCount`, `CountChoices.mem_takenFrom_iff`); their order (`CountChoices.pairwise_takenFrom`), their properties (`CountChoices.of_mem_takenFrom`, `CountChoices.of_mem_taken`), and that they cover all choices (`CountChoices.exists_mem_takenFrom`, `CountChoices.exists_mem_taken`). |
 | `InputSelection/AllFundsLists.lean` | The named input classes of an all-funds request in order (`AllFundsRequest.namedPool`, `AllFundsRequest.classes`, `AllFundsRequest.notes_mem_classes_iff`, `AllFundsRequest.transparent_mem_classes_iff`, `AllFundsRequest.nodup_classes`), the parameters and the lock classes of its lists (`AllFundsRequest.params`, `AllFundsRequest.locks`), the values of the list of each class, each more than the floor of the class, and their number (`AllFundsRequest.values`, `AllFundsRequest.classFloor_lt_of_mem_values`, `AllFundsRequest.lengths`), the named classes with a non-empty list (`AllFundsRequest.populated`, `AllFundsRequest.mem_populated_iff`, `AllFundsRequest.nodup_populated`), and the candidate of a choice of counts (`AllFundsRequest.candidateOf`). |
 | `InputSelection/AllFundsSelection.lean` | The taken choices of an all-funds request (`AllFundsRequest.takenChoices`, `AllFundsRequest.of_mem_takenChoices`), the price of a choice (`PricedChoice`, `AllFundsRequest.price`, `AllFundsRequest.price_eq_ok_iff`, `AllFundsRequest.price_eq_error`), and the selection of the greatest residual (`AllFundsRequest.select`); more inputs with the same sources do not lower the residual (`AllFundsRequest.residualOf_candidateOf_le`); the value of a selection without an error (`AllFundsRequest.exists_of_select_eq_ok`, `AllFundsRequest.select_eq_none_iff`, `AllFundsRequest.select_eq_some`); and the kept choice has the greatest residual of all choices with at least one input within the limits (`AllFundsRequest.select_greatest`). |
@@ -690,7 +693,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/Amounts.lean` | Examples of `Zatoshis` at the boundary of the range. |
 | `InputSelection/Examples/ClosureStates.lean` | The order between the closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and examples of the rule of each closure state. |
 | `InputSelection/Examples/RuleV2Cases.lean` | Examples of transactions for which rule V2 holds or does not hold. |
-| `InputSelection/Examples/RuleV1Cases.lean` | Results of rule V1 for one change output with a change memo under each dust action, results for splits, and an example of rule V1 after rule V2. |
+| `InputSelection/Examples/RuleV1Cases.lean` | Results of rule V1 for one change output under each dust action, with and without a change memo, the change thresholds, results for splits, and an example of rule V1 after rule V2. |
 | `InputSelection/Examples/AdmissibleCases.lean` | Candidates on both sides of rules V3, V0, V2 and V1, admissible and sufficient candidates, and a context with change only in a value pool in the first stage of closure. |
 | `InputSelection/Examples/GuaranteeCases.lean` | Contexts that each break one guarantee of a context of the rules, with a payment in the second and in the first stage of closure; a context with a payment of the value zero in the first stage of closure, in which a candidate is admissible (`brokenZeroFirstStagePayment`). |
 | `InputSelection/Examples/BalanceCases.lean` | Calls of `balanceInMode` that return each error, calls in which two tests fail, the amounts that the errors carry at the boundary of the range, and results for one change output under each dust action, two of them with a change memo, for a split and with a ZIP 233 amount. |
@@ -708,8 +711,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/TransparentChangeCases.lean` | One P2PKH change output: rule V1 for the surplus 0, below, at and above the relay dust threshold, and at the policy dust threshold, for each dust action; a surplus above the cap; a change threshold above `MAX_MONEY`; the layout and the mode fee with the change output counted (`twoPaymentsContext`); rule V3 for another change output; transparent change as a lower-bound mode; and calls of `balanceInMode`. |
 | `InputSelection/Examples/TransparentRequestCases.lean` | A fixed context whose change strategy lists one P2PKH change output alone, with its guarantees (`transparentChangeSearch`): a result with a transparent change output, reports "change would be dust" below the relay dust threshold and between it and the policy dust threshold with the outcome under `allowDustChange`, a report without a change threshold, the theorems on reports and proposals instantiated, the same change mode alone in the list of the attempt in the value pool of the payments, when the account can receive change in no value pool; and the condition of a sweep on the transparent part, for two lists that a change strategy does not give (`twoSizeSearch`, `mixedSearch`). |
 | `InputSelection/Examples/NoChangeFixtures.lean` | Change modes without a change output (`noChangeThenP2pkh`, `noChangeThenIronwood`, `noChangeLast`); fixed contexts with two transparent payments of 25,000 (`noChangeSearchWith`, `noChangeSearch` with its guarantees); and lists of two Ironwood notes (`twoIronwood`). |
-| `InputSelection/Examples/NoChangeCases.lean` | A candidate with one P2PKH input, for a list with a change mode without a change output and one P2PKH change output: the evaluation with its records for each dust action (`evaluationOf`), and the report with these records (`reportOf`); a shielded successor with a change output worth 0; a later change mode with a lower mode fee than the successor; a list with a split between a change mode without a change output and its successor; a change mode without a change output as the only change mode; an auxiliary fee that is not available (`unavailableSearch`); the successors of a list; rule V3, sufficiency and lower-bound modes; and the theorems of `NoChangeFacts`, `ListWithSplits.successor_mem` and the mode fee of a successor instantiated (`contextOf`). The lists of change modes are for tests of the general functions. |
-| `InputSelection/Examples/NoChangeRequestCases.lean` | Requests with Ironwood notes, for a list with a change mode without a change output and one P2PKH change output: an exact payment, the reason "the surplus has no destination", a surplus that goes to the fee, the order of the two records (`recordsOf`), a record before a result, a change mode without a change output as the only change mode, a search that goes on after an auxiliary fee that is not available, a dust note that is no free input, a sweep for an unswept proposal without a change output (`shieldedSearch`), the reason "insufficient funds", and the theorems on the report and the proposal instantiated, one of them on the lists of a view (`dustView`, `dustViewLists`). The lists of change modes are for tests of the general functions. |
+| `InputSelection/Examples/NoChangeCases.lean` | A candidate with one P2PKH input, for a list with a change mode without a change output and one P2PKH change output: the evaluation with its records for each dust action (`evaluationOf`), and the report with these records (`reportOf`); a shielded successor for which the wallet admits the surplus in neither change mode, and one with the surplus above the cap; a later change mode with a lower mode fee than the successor; a list with a split between a change mode without a change output and its successor; a change mode without a change output as the only change mode; an auxiliary fee that is not available (`unavailableSearch`); the successors of a list; rule V3, sufficiency and lower-bound modes; and the theorems of `NoChangeFacts`, `ListWithSplits.successor_mem` and the mode fee of a successor instantiated (`contextOf`). The lists of change modes are for tests of the general functions. |
+| `InputSelection/Examples/NoChangeRequestCases.lean` | Requests with Ironwood notes, for a list with a change mode without a change output and one P2PKH change output: an exact payment, the reason "the surplus has no destination", a surplus that goes to the fee, the order of the two records (`recordsOf`), a record before a result, a change mode without a change output as the only change mode, a search that goes on after an auxiliary fee that is not available, with a result and with a report, a dust note that is no free input, a sweep for an unswept proposal without a change output (`shieldedSearch`), the reason "insufficient funds", and the theorems on the report and the proposal instantiated, one of them on the lists of a view (`dustView`, `dustViewLists`). The lists of change modes are for tests of the general functions. |
 | `InputSelection/Examples/BudgetCases.lean` | The byte budget 300 with legacy classes of 100 and 150 bytes (`smallInputSize`, `smallLayout`, `budget300`): the caps 3 and 2, three inputs of 100 bytes within the limits, and two of 100 bytes with one of 150 bytes breaking the byte budget first; the cap 1,324 of a P2PKH input of version 7 under the default limits; a layout context with fixed other bytes (`otherBytes`) for the three cases of the size bound alone, the byte budget alone and both, with the size bound first; a cap that is not reached; the size estimate of `v7Layout` covers the transparent inputs (`v7Layout_coversTransparentInputs`), with the cap as an upper bound and a cap of 0; one more input of a transparent input class; the transparent input bytes as the spend counts grow, in two change modes; a candidate of notes with a transparent payment within the byte budget (`transparentPayContext`); and the report "limit exceeded", whose limit is never the byte budget. |
 | `InputSelection/Examples/FeeCases.lean` | The fees of the ZIP 317 rule with the marginal fees 5,000 and 1,000 and of a fixed rule, the minimum fee and the cap `maxSurplusToFee`, the cap of the standard rule against the cap of a fixed rule, a transparent part with three outputs, a transparent payment with the ephemeral output of ZIP 320 from the payouts to the fee (`zip320Context`), the mode fee for Ironwood spends with one and with two change outputs, the first spend of an empty bundle next to one more spend in a source value pool, a rule with more grace actions than the padding of a bundle, the checked mode fee at the boundary of the range with `balanceInModeUnder`, an admissible candidate with `balanceInModeUnder`, and one more note in a source value pool. |
 | `InputSelection/Examples/PaddingFixtures.lean` | The values that the example modules of the paddings use: paddings with a given minimum (`minimumOf`, `requiredOf`), the numbers of a bundle layout (`numbers`), and a layout context with the minimum 4 for Ironwood (`ironwoodFourLayout`). |
@@ -729,7 +732,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/OutputSetCases.lean` | The sets from outputs of 150, 200 and 150 bytes with a byte budget of 300 and with other budgets; the order over classes with equal values and with equal sizes, also for two size slots with the same input size; the sets with post-quantum outputs; a class with the cap 0; and the theorems about the sets. |
 | `InputSelection/Examples/OutputRoundCases.lean` | The rounds of a request with legacy and post-quantum sources for two groups (`fiveOutputLists`, `roundFacts`), also when no legacy output fits the byte budget; the last round of each group, also without an attempt; a request with a transparent source and without one, for the same lists; and the theorems about the rounds and the attempts. |
 | `InputSelection/Examples/OutputPaymentCases.lean` | Payments with transparent inputs, each from a view: a legacy set alone, the first or the second (`twoOutputView`); the last legacy set with a note, also when notes alone would pay; a set with post-quantum outputs (`postQuantumView`); a set alone with a change memo and without one; a coinbase output with a transparent payment and without one (`coinbaseView`); a locked output and an unlocked note for two groups of lock classes (`lockedOutputView`); and a request without a result, although one output with the note would pay (`oneInputPayment`), without a change memo and with one. |
-| `InputSelection/Examples/ExactPaymentCases.lean` | Payments in Ironwood from Ironwood notes with the lists of a change strategy and without a change memo: a note that pays exactly, for every policy for transparent change and every dust action (`fixedFeePayment`), and the same request with a change memo; the first note alone when a further note is not necessary; an account that can receive no change; and a payment with a higher mode fee with a change output (`twoPayments`), for notes that pay exactly without a change output and with one, and for a small surplus above each, under each dust action. |
+| `InputSelection/Examples/ExactPaymentCases.lean` | Payments in Ironwood from Ironwood notes with the lists of a change strategy and without a change memo: a note that pays exactly, for every policy for transparent change and every dust action (`fixedFeePayment`), and the same request with a change memo; the first note alone when a further note is not necessary; an account that can receive no change; and a payment with a higher mode fee with a change output (`twoPayments`), for notes that pay exactly without a change output and with one, and for a small surplus above each, under each dust action; the notes that pay exactly with a change output, for a request with a change memo; and no change output worth 0 without a change memo. |
 | `InputSelection/Examples/OutputReportCases.lean` | Reports for requests with transparent inputs, each from a view: the five reasons with a set that is not empty (`payment`); a record of the first set that the wallet discards, and the same request under `allowDustChange` (`smallPayment`, `recordView`); a short set with a note over the size bound with Ironwood change, and a closed value pool (`orchardChangePayment`, `orchardChangeView`), each without a change memo and with one; a last set for which the list is a change mode without a change output alone (`noPostQuantumChange`, `noShieldedChange`), also with the post-quantum output in another group and with a record of the first set; a set without a listed change mode for a request with a change memo, and a class with the cap 0, each without an all-notes call; and two requests that have a result without their change memo. |
 | `InputSelection/Examples/TransparentPotentialCases.lean` | A request whose only sources are transparent classes (`aloneSearch`): its potential attempts, the check of the change modes, and the required amount without a pair for the input sizes that the wallet knows; the potential attempts of a request with and without a source class; and the theorems about them. |
 | `InputSelection/Examples/MemoErrorCases.lean` | Requests of an account without shielded change, with P2PKH outputs as the only sources (`memoSearch`), with and without a change memo: the error of the change memo, the error of an earlier check, and the error of the change modes for a request without a source; the lists of change modes for the two orders of the change memo and the change strategy; and the theorems about these errors. |
@@ -920,13 +923,13 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   change mode has shielded change outputs in one value pool (`ChangeMode.shielded`): one change
   output, or a split into two or more change outputs (`ChangeOutputs`). Or it has one transparent
   change output (`ChangeMode.transparent`). Or it has no change output
-  (`ChangeMode.noChangeOutput`), and then it holds its successor. A shielded change output can have
-  the value zero, and a transparent change output never has it. The change destination of a change
-  mode is `ChangeMode.destination`, `none` for transparent change and for a change mode without a
-  change output. The number of its change outputs is `ChangeMode.outputCount`. The definitions by
-  cases on the form of a change mode or of a successor are in the modules `Mode` and `ModeRuleV1`,
-  and that of the dust cutoff of a successor (`DustOutputPolicy.dustCutoff`) is in the module
-  `NoChangeRuleV1`.
+  (`ChangeMode.noChangeOutput`), and then it holds its successor. One shielded change output can
+  have the value zero when the caller gave a change memo. No other change output has it. The change
+  destination of a change mode is `ChangeMode.destination`, `none` for transparent change and for a
+  change mode without a change output. The number of its change outputs is `ChangeMode.outputCount`.
+  The definitions by cases on the form of a change mode or of a successor are in the modules `Mode`
+  and `ModeRuleV1`, and that of the dust cutoff of a successor (`DustOutputPolicy.dustCutoff`) is in
+  the module `NoChangeRuleV1`.
 - **Split.** A change mode with two or more change outputs (`Split`, `ChangeOutputs.split`). A split
   has a positive least value for each of its outputs, in the order of the outputs, largest first.
   `Split.ofList?` builds a split from a list, and returns `none` for a list with fewer than two
@@ -962,29 +965,34 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`relayDustThreshold`). It is a policy of the nodes and not a consensus rule. It is always
   positive, and it is neither the policy dust threshold nor the floor of an input class.
 - **`maxSurplusToFee`.** A cap in zatoshis. The wallet adds a surplus to the fee only if the surplus
-  is at most `maxSurplusToFee`. With one shielded change output, the surplus that the wallet adds to
-  the fee is also less than the policy dust threshold. The wallet sets `maxSurplusToFee` to ten
-  times the least ZIP 317 fee of any transaction at the target height.
+  is at most `maxSurplusToFee`. With one shielded change output, the wallet adds a surplus to the
+  fee only with a change memo, and the surplus is also less than the policy dust threshold. The
+  wallet sets `maxSurplusToFee` to ten times the least ZIP 317 fee of any transaction at the target
+  height.
 - **Settings of rule V1.** The dust output policy, `maxSurplusToFee`, the way in which the wallet
   divides an amount among the outputs of a split, and whether the caller gave a change memo
-  (`ChangeSettings`). Rule V1 does not depend on the change memo.
+  (`ChangeSettings`).
 - **Change memo.** A memo that the caller wants on the change. Only a shielded change output can
-  carry it. The settings of rule V1 hold whether the caller gave one (`ChangeSettings.hasMemo`), and
-  the list of a change strategy depends on it. `SearchContext.withMemo` is the fixed context with or
-  without a change memo, and `RuleContext.withMemo` is the context of rules V0 to V3 with or without
-  one. The lists of change modes stay as they are in both. For the lists of a change strategy, apply
-  `SearchContext.withMemo` before `SearchContext.withStrategy`, which computes the lists from the
-  settings of its context.
+  carry it. The settings of rule V1 hold whether the caller gave one (`ChangeSettings.hasMemo`).
+  Without one, no change output is worth 0: the condition on the value of a change output is that
+  the value is positive or the caller gave a change memo (`ChangeSettings.AllowsChangeValue`). The
+  list of a change strategy also depends on the change memo. `SearchContext.withMemo` is the fixed
+  context with or without a change memo, and `RuleContext.withMemo` is the context of rules V0 to V3
+  with or without one. The lists of change modes stay as they are in both. For the lists of a change
+  strategy, apply `SearchContext.withMemo` before `SearchContext.withStrategy`, which computes the
+  lists from the settings of its context.
 - **Rule V1.** The rule by which the wallet decides what to do with the surplus (`ruleV1`, and
-  `transparentRuleV1` for a transparent change output). For one shielded change output, the wallet
-  admits every surplus, except a surplus that is positive and less than the policy dust threshold
-  under `reject`. The change output is worth the surplus, and the transaction pays the fee. Under
-  `addDustToFee`, the wallet adds to the fee a surplus that is less than the policy dust threshold
-  and at most `maxSurplusToFee`, and the change output is worth zero. For a split, the wallet admits
-  a surplus of at least the sum of the least values, and the transaction pays the fee. For a
-  transparent change output, the wallet admits a surplus of at least the change threshold, and never
-  the surplus 0. The change output is worth the whole surplus, and the transaction pays the fee.
-  Without a change output (`noChangeRuleV1`), the wallet admits the surplus 0 under every dust
+  `transparentRuleV1` for a transparent change output). For one shielded change output with a change
+  memo (`ruleV1WithMemo`), the wallet admits every surplus, except a surplus that is positive and
+  less than the policy dust threshold under `reject`. The change output is worth the surplus, and
+  the transaction pays the fee. Under `addDustToFee`, the wallet adds to the fee a surplus that is
+  less than the policy dust threshold and at most `maxSurplusToFee`, and the change output is worth
+  zero. Without a change memo, the wallet refuses each surplus for which the change output would be
+  worth zero, and the rule is the same for every other surplus (`ruleV1_one_eq`). For a split, the
+  wallet admits a surplus of at least the sum of the least values, and the transaction pays the fee.
+  For a transparent change output, the wallet admits a surplus of at least the change threshold, and
+  never the surplus 0. The change output is worth the whole surplus, and the transaction pays the
+  fee. Without a change output (`noChangeRuleV1`), the wallet admits the surplus 0 under every dust
   action. It admits a positive surplus only under `addDustToFee`, when the surplus is at most
   `maxSurplusToFee` and the change output of the successor would hold less than its dust cutoff.
   Without a successor or without an auxiliary fee, it admits only the surplus 0. The transaction
@@ -994,16 +1002,20 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   surplus. `ruleV1` is a function over natural numbers. A caller that stores its result as amounts
   of type `Zatoshis` must check the range.
 - **Change threshold.** A value of a change mode with a change output (`changeThreshold`). For one
-  shielded change output, the change threshold is the policy dust threshold under `reject`, and zero
-  under the other two dust actions. For a split, the change threshold is the sum of the least
-  values. For a transparent change output, it is the relay dust threshold under `allowDustChange`,
-  and under the other two dust actions the dust cutoff: the greater of the relay dust threshold and
-  the policy dust threshold (`DustOutputPolicy.transparentDustCutoff`). The wallet admits every
-  surplus of at least the change threshold (`ChangeMode.MeetsThreshold`). Below the change
-  threshold, the wallet admits only the surplus 0, and only for one shielded change output. A change
-  mode without a change output has no change threshold, and no candidate is sufficient in it. When
-  the change threshold exceeds `MAX_MONEY`, the change threshold has no value of type `Zatoshis`
-  (`changeThreshold?`, and `ChangeMode.changeThreshold?` for a change mode).
+  shielded change output with a change memo, the change threshold is the policy dust threshold under
+  `reject`, and zero under the other two dust actions. Without a change memo, it is the greater of 1
+  and the cutoff from which the change output has a positive surplus whole
+  (`ChangeSettings.wholeSurplusThreshold`). That greater number is the least surplus that the wallet
+  admits (`ruleV1Admits_iff_of_not_hasMemo`). For a split, the change threshold is the sum of the
+  least values. For a transparent change output, it is the relay dust threshold under
+  `allowDustChange`, and under the other two dust actions the dust cutoff: the greater of the relay
+  dust threshold and the policy dust threshold (`DustOutputPolicy.transparentDustCutoff`). The
+  wallet admits every surplus of at least the change threshold (`ChangeMode.MeetsThreshold`). Below
+  the change threshold, the wallet admits only the surplus 0, and only for one shielded change
+  output with a change memo. A change mode without a change output has no change threshold, and no
+  candidate is sufficient in it. When the change threshold exceeds `MAX_MONEY`, the change threshold
+  has no value of type `Zatoshis` (`changeThreshold?`, and `ChangeMode.changeThreshold?` for a
+  change mode).
 - **List a change mode.** The change strategy of the wallet is its implementation of
   `ChangeStrategy` of the crate `zcash_client_backend`. The change strategy of the
   wallet lists a change mode when the change strategy includes the change mode among the
@@ -1190,23 +1202,23 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   change, the condition of rule V2 is a lower bound on the input total of that value pool. For such
   a value pool to which the change goes, with its notes as the only source class, the condition does
   not depend on the input totals, when the spend counts and the input totals agree.
-- **Candidate with more value.** For a candidate `c`, a candidate `c'` with
-  `c.TotalsLe c'` (`Candidate.TotalsLe`): the two candidates have the same spend counts,
-  and each input total of `c'` is at least the input total of `c` in the same input class.
-  The theorems about `c'` take four more hypotheses. The spend counts and the input totals
-  of `c` agree. The spend counts and the input totals of `c'` agree, so `c'` has the input
-  total 0 in each input class with the spend count 0. The sum of the input totals
-  of `c'` is at most `MAX_MONEY`. In every input class without a value pool, `c'` has the
-  input total of `c`: with more value in a transparent input class, rule V2 can fail in a
-  value pool in the first stage of closure to which the change goes. The properties of `c'`
-  alone do not exclude a candidate `c` with a spend of the value 0, so the agreement of `c` is
+- **Candidate with more value.** For a candidate `c`, a candidate `c'` with `c.TotalsLe c'`
+  (`Candidate.TotalsLe`): the two candidates have the same spend counts, and each input total of
+  `c'` is at least the input total of `c` in the same input class. The theorems about `c'` take four
+  more hypotheses. The spend counts and the input totals of `c` agree. The spend counts and the
+  input totals of `c'` agree, so `c'` has the input total 0 in each input class with the spend count
+  0. The sum of the input totals of `c'` is at most `MAX_MONEY`. In every input class without a
+  value pool, `c'` has the input total of `c`: with more value in a transparent input class, rule V2
+  can fail in a value pool in the first stage of closure to which the change goes. The properties of
+  `c'` alone do not exclude a candidate `c` with a spend of the value 0, so the agreement of `c` is
   a separate hypothesis. In a lower-bound mode, if `c` is sufficient, then `c'` is sufficient
-  (`sufficient_of_totals_le`). Candidates with the same spend counts have the same layout,
-  so `c'` is within the limits exactly when `c` is
-  (`sufficient_and_withinLimits_iff_of_totals_le`). With a positive input total in a value
-  pool that is not a source value pool, rule V2 can fail when that input total grows. An
-  admissible `c` need not have an admissible `c'`: under `reject`, with more value, the
-  surplus 0 can become a surplus that is positive and less than the policy dust threshold.
+  (`sufficient_of_totals_le`). Candidates with the same spend counts have the same layout, so `c'`
+  is within the limits exactly when `c` is (`sufficient_and_withinLimits_iff_of_totals_le`). With a
+  positive input total in a value pool that is not a source value pool, rule V2 can fail when that
+  input total grows. An admissible `c` need not have an admissible `c'`: under `reject`, with more
+  value, the surplus 0, which the wallet admits with a change memo, can become a surplus that is
+  positive and less than the policy dust threshold. Without a change memo, an admissible `c` in a
+  lower-bound mode has an admissible `c'` (`admissible_of_totals_le`).
 - **Note.** A note of a value pool, with its value in zatoshis and its position in the
   note commitment tree of the value pool (`Note`). A note does not hold its value pool.
   Equality of two values of `Note` compares both fields. Within the list of one value
@@ -1326,8 +1338,9 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   successors are different change modes.
 - **Dust cutoff.** For a successor (`DustOutputPolicy.dustCutoff`): the policy dust threshold for a
   shielded change output, and the greater of the relay dust threshold and the policy dust threshold
-  for a transparent one. It is a natural number, and differs from the change threshold: under
-  `addDustToFee` the change threshold of one shielded change output is 0.
+  for a transparent one. It is a natural number, and can differ from the change threshold: under
+  `addDustToFee` the change threshold of one shielded change output is 0 with a change memo, and at
+  most `maxSurplusToFee + 1` without one.
 - **Auxiliary fee.** For a change mode without a change output: the mode fee of its successor for
   the same spend counts, as an amount (`RuleContext.auxiliaryFee?`). It is `none` when that mode fee
   exceeds `MAX_MONEY`, and for a change mode without a successor. It is an argument of rule V1 for a
@@ -2582,10 +2595,10 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   (`AllFundsRequest.leastResidual`). For a payment in a value pool it is the least value of the
   request. For a transparent output it is the greater of that value and the relay dust threshold.
   For a split of the change it is the greater of that value and the sum of the least values of the
-  outputs. For one shielded change output it is the greater of that value and the least surplus that
-  the output has whole (`ChangeSettings.wholeSurplusThreshold`): the policy dust threshold under
-  `reject`, 0 under `allowDustChange`, and under `addDustToFee` the lesser of the policy dust
-  threshold and `maxSurplusToFee + 1`.
+  outputs. For one shielded change output it is the greater of that value and the cutoff from which
+  the output has a positive surplus whole (`ChangeSettings.wholeSurplusThreshold`): the policy dust
+  threshold under `reject`, 0 under `allowDustChange`, and under `addDustToFee` the lesser of the
+  policy dust threshold and `maxSurplusToFee + 1`.
 - **Candidate that is admissible at a residual.** For an all-funds request: a candidate within the
   limits of the request for which the balance call succeeds with the residual output at that value,
   with the whole residual in the residual output and exactly the mode fee. The value is at least the

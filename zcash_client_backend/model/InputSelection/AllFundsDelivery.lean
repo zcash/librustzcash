@@ -22,6 +22,8 @@ The module holds these theorems:
 * the function returns a balance exactly when the candidate is admissible at some residual and the
   balance call there returns that balance (`AllFundsRequest.deliver?_eq_some_iff`). These theorems
   do not depend on the preconditions of the request;
+* without a change memo, no change output of such a balance is worth 0
+  (`AllFundsRequest.changeValues_pos_of_deliver?_eq_some`);
 * under the preconditions, for a candidate whose source value pools are usable, the function returns
   some balance exactly when the input totals are in the range, the spend counts are within the
   limits, and the residual is at least the least residual (`AllFundsRequest.deliver?_isSome_iff`);
@@ -100,6 +102,15 @@ theorem deliver?_eq_some_iff : q.deliver? c = some b ↔ ∃ r, q.AdmissibleAt c
     rw [ite_eq_left ⟨⟨le_maxMoney_of_sumClasses_le hrange, hrange⟩, hadm.withinLimits, by omega⟩,
       BalanceCall.balance?_eq_some_iff, hr]
     exact hb
+
+/-- Without a change memo, no change output is worth 0. If the function returns the balance `b` and
+the caller gave no change memo, then each change value of `b` is positive. -/
+theorem changeValues_pos_of_deliver?_eq_some (hmemo : q.context.settings.hasMemo = false)
+    (h : q.deliver? c = some b) : ∀ val ∈ b.changeValues.map Zatoshis.val, 0 < val := by
+  obtain ⟨r, hadm, hb⟩ := deliver?_eq_some_iff.mp h
+  have hv1 := applyRuleV1_of_balanceCall_eq_ok hadm.residualOf_eq.1 hb
+  exact fun val hval => (ChangeMode.applyRuleV1_allowsChangeValue hv1 val hval).resolve_right
+    (Bool.eq_false_iff.mp hmemo)
 
 /-- When the function returns a balance.
 

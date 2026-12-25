@@ -97,13 +97,13 @@ def relayThreshold (out : ResidualOutput) : Nat :=
   | transparentOutput size => relayDustThreshold size
   | shieldedChange _ _ => 0
 
-/-- The least residual that the residual output can have in a transaction. The argument `out` is
-the residual output, `settings` is the settings of rule V1, and `leastValue` is the least value that
-the request has for the output. The result is `leastValue` for a payment in a value pool, and the
+/-- The least residual that the residual output can have in a transaction. The argument `out` is the
+residual output, `settings` is the settings of rule V1, and `leastValue` is the least value that the
+request has for the output. The result is `leastValue` for a payment in a value pool, and the
 greater of `leastValue` and the relay dust threshold for a transparent output. For one shielded
-change output, it is the greater of `leastValue` and `settings.wholeSurplusThreshold`. For a split,
-it is the greater of `leastValue` and the sum of the least values of its outputs, and the policy
-dust threshold has no part in it. -/
+change output, it is the greater of `leastValue` and `settings.wholeSurplusThreshold`, the cutoff
+for a positive surplus that the output has whole. For a split, it is the greater of `leastValue` and
+the sum of the least values of its outputs, and the policy dust threshold has no part in it. -/
 def leastResidual (out : ResidualOutput) (settings : ChangeSettings) (leastValue : Nat) : Nat :=
   match out with
   | shieldedPayment _ => leastValue

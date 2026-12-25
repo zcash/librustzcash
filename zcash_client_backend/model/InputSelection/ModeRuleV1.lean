@@ -12,8 +12,9 @@ threshold (`ChangeMode.MeetsThreshold`). That condition implies rule V1
 (`ChangeMode.MeetsThreshold.ruleV1Admits`), and holds for every greater surplus
 (`ChangeMode.MeetsThreshold.mono`).
 
-The module also holds the sums, the ranges and the number of the values of a result of rule V1, the
-conditions under which the fee of a result exceeds the fee argument
+The module also holds the sums, the ranges and the number of the values of a result of rule V1. No
+change value is 0 unless the caller gave a change memo (`ChangeMode.applyRuleV1_allowsChangeValue`).
+The module also holds the conditions under which the fee of a result exceeds the fee argument
 (`ChangeMode.applyRuleV1_fee_lt_feePaid_iff`, `ChangeMode.applyRuleV1_feePaid_sub_fee_le`), and the
 fee of such a result (`ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt`). For transparent change, the
 wallet admits no surplus below the relay dust threshold and never the surplus 0, and the transaction
@@ -154,15 +155,37 @@ theorem applyRuleV1_le_maxMoney_of_mem_changeValues {settings : ChangeSettings}
     rw [eq_of_noChangeRuleV1_eq_some hres]
     exact fun _ hv => absurd hv List.not_mem_nil
 
+/-- Every change output of a result of `m.applyRuleV1 settings aux? fee surplus` is worth more than
+0, or the caller gave a change memo: `settings.AllowsChangeValue v` holds for each change value `v`
+of the result. -/
+theorem applyRuleV1_allowsChangeValue {settings : ChangeSettings} {m : ChangeMode}
+    {aux? : Option Zatoshis} {fee surplus : Nat} {res : RuleV1Result}
+    (hres : m.applyRuleV1 settings aux? fee surplus = some res) :
+    ∀ v ∈ res.changeValues, settings.AllowsChangeValue v := by
+  cases m with
+  | shielded _ outputs => exact ruleV1_allowsChangeValue hres
+  | transparent o =>
+    obtain ⟨hle, hr⟩ := (transparentRuleV1_eq_some_iff ..).mp hres
+    intro v hv
+    rw [hr] at hv
+    rw [List.mem_singleton.mp hv]
+    exact Or.inl (Nat.lt_of_lt_of_le (relayDustThreshold_pos o.size)
+      (Nat.le_trans (relayDustThreshold_le_transparentChangeThreshold _ o) hle))
+  | noChangeOutput _ =>
+    rw [eq_of_noChangeRuleV1_eq_some hres]
+    exact fun _ hv => absurd hv List.not_mem_nil
+
 /-- The transaction pays more than `fee` exactly in one of two cases, for a result of
 `m.applyRuleV1 settings aux? fee surplus`. In the first, `m` has one shielded change output, the
-dust action is `addDustToFee`, `0 < surplus`, `surplus < settings.dustPolicy.dustThreshold` and
-`surplus ≤ settings.maxSurplusToFee`. In the second, `m` has no change output and `0 < surplus`. -/
+caller gave a change memo, the dust action is `addDustToFee`, `0 < surplus`,
+`surplus < settings.dustPolicy.dustThreshold` and `surplus ≤ settings.maxSurplusToFee`. In the
+second, `m` has no change output and `0 < surplus`. -/
 theorem applyRuleV1_fee_lt_feePaid_iff {settings : ChangeSettings} {m : ChangeMode}
     {aux? : Option Zatoshis} {fee surplus : Nat} {res : RuleV1Result}
     (hres : m.applyRuleV1 settings aux? fee surplus = some res) :
     fee < res.feePaid ↔
-      ((m.IsOneShieldedOutput ∧ settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
+      ((m.IsOneShieldedOutput ∧ settings.hasMemo = true ∧
+          settings.dustPolicy.action = .addDustToFee ∧ 0 < surplus ∧
           surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee) ∨
         (¬ m.HasChangeOutput ∧ 0 < surplus)) := by
   cases m with
@@ -186,7 +209,7 @@ theorem applyRuleV1_feePaid_eq_of_fee_lt {settings : ChangeSettings} {m : Change
     res.feePaid = fee + surplus := by
   cases m with
   | shielded _ outputs =>
-    rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, _, _, hr⟩ | ⟨_, _, _, hr⟩
+    rcases ruleV1_cases hres with ⟨_, hr⟩ | ⟨_, _, _, _, _, _, hr⟩ | ⟨_, _, _, hr⟩
     · subst hr
       exact absurd hlt (Nat.lt_irrefl fee)
     · subst hr
@@ -288,15 +311,17 @@ theorem MeetsThreshold.mono {settings : ChangeSettings} {m : ChangeMode} {surplu
   exact (meetsThreshold_iff ..).mpr ⟨threshold, hthreshold, Nat.le_trans hs hle⟩
 
 /-- Rule V1 holds for a change mode with a change output exactly when the surplus is at least the
-change threshold, or the surplus is 0 and the change mode has one shielded change output. -/
+change threshold, or the surplus is 0, the change mode has one shielded change output, and the
+caller gave a change memo. -/
 theorem ruleV1Admits_iff_changeThreshold {m : ChangeMode} (hchange : m.HasChangeOutput)
     (settings : ChangeSettings) (aux? : Option Zatoshis) (fee surplus : Nat) :
     m.RuleV1Admits settings aux? fee surplus ↔
-      (m.MeetsThreshold settings surplus ∨ (surplus = 0 ∧ m.IsOneShieldedOutput)) :=
+      (m.MeetsThreshold settings surplus ∨
+        (surplus = 0 ∧ m.IsOneShieldedOutput ∧ settings.hasMemo = true)) :=
   match m, hchange with
   | shielded _ outputs, _ =>
     InputSelection.ruleV1Admits_iff_changeThreshold settings outputs surplus
-  | transparent _, _ => ⟨Or.inl, fun h => h.elim id fun ⟨_, hone⟩ => hone.elim⟩
+  | transparent _, _ => ⟨Or.inl, fun h => h.elim id fun ⟨_, hone, _⟩ => hone.elim⟩
 
 /-- A change mode with a surplus that is at least its change threshold has a change output. -/
 theorem MeetsThreshold.hasChangeOutput {settings : ChangeSettings} {m : ChangeMode} {surplus : Nat}
@@ -312,24 +337,31 @@ theorem MeetsThreshold.ruleV1Admits {settings : ChangeSettings} {m : ChangeMode}
     m.RuleV1Admits settings aux? fee surplus :=
   (ruleV1Admits_iff_changeThreshold h.hasChangeOutput settings aux? fee surplus).mpr (Or.inl h)
 
-/-- One shielded change output under a dust action other than `reject` has the change threshold
-0. -/
+/-- One shielded change output with a change memo, under a dust action other than `reject`, has the
+change threshold 0. -/
 theorem changeThreshold_one_of_ne_reject {settings : ChangeSettings}
-    (haction : settings.dustPolicy.action ≠ .reject) (x : Pool) :
+    (hmemo : settings.hasMemo = true) (haction : settings.dustPolicy.action ≠ .reject) (x : Pool) :
     (shielded x .one).changeThreshold settings = some 0 := by
   cases ha : settings.dustPolicy.action with
   | reject => exact absurd ha haction
   | allowDustChange =>
-    simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, ha]
+    simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, ha, hmemo, ↓reduceIte]
   | addDustToFee =>
-    simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, ha]
+    simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, ha, hmemo, ↓reduceIte]
 
-/-- One shielded change output under `reject` has the policy dust threshold as its change threshold.
--/
+/-- One shielded change output with a change memo, under `reject`, has the policy dust threshold as
+its change threshold. -/
 theorem changeThreshold_one_of_reject {settings : ChangeSettings}
-    (haction : settings.dustPolicy.action = .reject) (x : Pool) :
+    (hmemo : settings.hasMemo = true) (haction : settings.dustPolicy.action = .reject) (x : Pool) :
     (shielded x .one).changeThreshold settings = some settings.dustPolicy.dustThreshold := by
-  simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, haction]
+  simp only [ChangeMode.changeThreshold, InputSelection.changeThreshold, haction, hmemo, ↓reduceIte]
+
+/-- One shielded change output without a change memo has the greater of 1 and
+`settings.wholeSurplusThreshold` as its change threshold. -/
+theorem changeThreshold_one_of_not_hasMemo {settings : ChangeSettings}
+    (hmemo : settings.hasMemo = false) (x : Pool) :
+    (shielded x .one).changeThreshold settings = some (max 1 settings.wholeSurplusThreshold) :=
+  congrArg some (InputSelection.changeThreshold_one_of_not_hasMemo hmemo)
 
 /-- Rule V1 of transparent change admits no surplus below the relay dust threshold of the change
 output, under every dust action. -/
@@ -359,19 +391,19 @@ theorem applyRuleV1_transparent {settings : ChangeSettings} {o : TransparentChan
 end ChangeMode
 
 /-- Rule V1 of the change mode of a successor holds for every surplus that is at least its dust
-cutoff, under every dust action, for every auxiliary fee and every fee. -/
+cutoff, under every dust action, for every auxiliary fee and every fee, when the surplus is positive
+or the caller gave a change memo. -/
 theorem Successor.ruleV1Admits_of_dustCutoff_le {settings : ChangeSettings} {s : Successor}
-    {surplus : Nat} (h : settings.dustPolicy.dustCutoff s ≤ surplus) (aux? : Option Zatoshis)
-    (fee : Nat) : s.toMode.RuleV1Admits settings aux? fee surplus := by
+    {surplus : Nat} (h : settings.dustPolicy.dustCutoff s ≤ surplus)
+    (hvalue : settings.AllowsChangeValue surplus) (aux? : Option Zatoshis) (fee : Nat) :
+    s.toMode.RuleV1Admits settings aux? fee surplus := by
   cases s with
   | shielded x =>
-    refine (InputSelection.ruleV1Admits_iff_changeThreshold settings .one surplus).mpr
-      (Or.inl (Nat.le_trans ?_ h))
-    unfold InputSelection.changeThreshold
+    refine ⟨hvalue, ?_⟩
     cases settings.dustPolicy.action with
-    | reject => exact Nat.le_refl _
-    | allowDustChange => exact Nat.zero_le _
-    | addDustToFee => exact Nat.zero_le _
+    | reject => exact Or.inr h
+    | allowDustChange => trivial
+    | addDustToFee => exact Or.inr (Or.inl h)
   | transparent o =>
     refine Nat.le_trans ?_ h
     unfold transparentChangeThreshold

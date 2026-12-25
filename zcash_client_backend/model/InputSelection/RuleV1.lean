@@ -22,8 +22,9 @@ The settings of rule V1 (`ChangeSettings`) are these:
   ZIP 317 fee of any transaction at the target height;
 * the way in which the wallet divides an amount among the outputs of a split
   (`splitDivision`);
-* whether the caller gave a change memo (`hasMemo`). The list of change modes of a change strategy
-  depends on this value (`ChangeStrategy.modes`), and rule V1 does not.
+* whether the caller gave a change memo (`hasMemo`). Without a change memo, no change output is
+  worth 0 (`ChangeSettings.AllowsChangeValue`). The list of change modes of a change strategy also
+  depends on this value (`ChangeStrategy.modes`).
 
 The settings with another dust action are `ChangeSettings.withDustAction`, and the settings with or
 without a change memo are `ChangeSettings.withMemo`.
@@ -34,8 +35,8 @@ transaction, before the wallet adds any part of the surplus to the fee. The surp
 amount, minus `fee`. Rule V1 applies to every surplus that is at least zero, so the
 model represents the surplus as a natural number.
 
-For one shielded change output, rule V1 is this table. Write `T` for the policy dust threshold, `K`
-for `maxSurplusToFee` and `r` for the surplus.
+For one shielded change output with a change memo, rule V1 is this table (`ruleV1WithMemo`). Write
+`T` for the policy dust threshold, `K` for `maxSurplusToFee` and `r` for the surplus.
 
 | Dust action | Admits | Value of the change output | Fee that the transaction pays |
 |---|---|---|---|
@@ -43,6 +44,11 @@ for `maxSurplusToFee` and `r` for the surplus.
 | `allowDustChange` | every `r` | `r` | `fee` |
 | `addDustToFee`, when `T ≤ r` or `K < r` | every such `r` | `r` | `fee` |
 | `addDustToFee`, when `r < T` and `r ≤ K` | every such `r` | 0 | `fee + r` |
+
+Without a change memo, the wallet refuses each surplus for which the change output would be worth 0:
+the surplus 0 under every dust action, and every surplus of the last row. For every other surplus,
+the table stays the same. The theorem `ruleV1_one_eq` has all the rows, with and without a change
+memo.
 
 For a split, the wallet admits a surplus that is at least the sum of the least values.
 Each output receives its least value. The wallet divides the rest of the surplus among
@@ -76,9 +82,10 @@ inductive DustAction where
   /-- For one shielded change output, the wallet creates a change output worth the
   surplus. -/
   | allowDustChange
-  /-- For one shielded change output, the wallet adds the surplus to the fee if the
-  surplus is at most `maxSurplusToFee`. Otherwise the wallet creates a change output
-  worth the surplus. -/
+  /-- For one shielded change output, let the surplus be at most `maxSurplusToFee`. With a change
+  memo, the wallet adds the surplus to the fee and creates a change output worth 0. Without one, the
+  wallet does not admit the surplus. When the surplus is greater than `maxSurplusToFee`, the wallet
+  creates a change output worth the surplus. -/
   | addDustToFee
   deriving DecidableEq, Repr
 
@@ -125,6 +132,16 @@ every other value of `settings`. -/
 def ChangeSettings.withMemo (settings : ChangeSettings) (hasMemo : Bool) : ChangeSettings :=
   { settings with hasMemo := hasMemo }
 
+/-- The condition on the value of a change output: the value is positive, or the caller gave a
+change memo. A change output worth 0 has no use other than to carry a change memo. The argument
+`settings` is the settings of rule V1, and `value` is the value in zatoshis. -/
+def ChangeSettings.AllowsChangeValue (settings : ChangeSettings) (value : Nat) : Prop :=
+  0 < value ∨ settings.hasMemo = true
+
+/-- `ChangeSettings.AllowsChangeValue` is decidable. -/
+instance (settings : ChangeSettings) (value : Nat) : Decidable (settings.AllowsChangeValue value) :=
+  inferInstanceAs (Decidable (0 < value ∨ settings.hasMemo = true))
+
 /-! ## Rule V1 -/
 
 /-- The result of rule V1 for an admitted surplus: the values of the change outputs and
@@ -136,7 +153,8 @@ structure RuleV1Result where
   feePaid : Nat
   deriving DecidableEq, Repr
 
-/-- Rule V1 for shielded change outputs: what the wallet does with the surplus of a transaction.
+/-- Rule V1 for shielded change outputs of a request with a change memo: what the wallet does with
+the surplus of a transaction. The result does not depend on `settings.hasMemo`.
 
 The argument `settings` is the settings of the wallet for rule V1, and `outputs` is the shielded
 change outputs of the change mode. The argument `fee` is the fee under the fee rule for the layout,
@@ -154,7 +172,7 @@ the values of the change outputs and the fee that the transaction pays:
 * a split `s`: the values
   `settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)` and `fee`
   if `s.leastValues.sum ≤ surplus`, and `none` otherwise. -/
-def ruleV1 (settings : ChangeSettings) (outputs : ChangeOutputs) (fee surplus : Nat) :
+def ruleV1WithMemo (settings : ChangeSettings) (outputs : ChangeOutputs) (fee surplus : Nat) :
     Option RuleV1Result :=
   match outputs with
   | .one =>
@@ -180,21 +198,108 @@ def ruleV1 (settings : ChangeSettings) (outputs : ChangeOutputs) (fee surplus : 
     else
       none
 
+/-- Rule V1 for shielded change outputs: what the wallet does with the surplus of a transaction. The
+arguments are those of `ruleV1WithMemo`. The result is that of `ruleV1WithMemo`, unless it has a
+change output worth 0 and the caller gave no change memo. In that case the result is `none`: the
+wallet does not admit the surplus. -/
+def ruleV1 (settings : ChangeSettings) (outputs : ChangeOutputs) (fee surplus : Nat) :
+    Option RuleV1Result :=
+  (ruleV1WithMemo settings outputs fee surplus).filter fun res =>
+    decide (∀ v ∈ res.changeValues, settings.AllowsChangeValue v)
+
+/-- If `settings.AllowsChangeValue v` holds for each change value `v` of the result of
+`ruleV1WithMemo`, then rule V1 has the same result. -/
+theorem ruleV1_eq_ruleV1WithMemo {settings : ChangeSettings} {outputs : ChangeOutputs}
+    {fee surplus : Nat} (h : ∀ res, ruleV1WithMemo settings outputs fee surplus = some res →
+      ∀ v ∈ res.changeValues, settings.AllowsChangeValue v) :
+    ruleV1 settings outputs fee surplus = ruleV1WithMemo settings outputs fee surplus := by
+  unfold ruleV1
+  cases hres : ruleV1WithMemo settings outputs fee surplus with
+  | none => rfl
+  | some res => exact ite_eq_left (decide_eq_true (h res hres))
+
+/-- With a change memo, rule V1 is `ruleV1WithMemo`. -/
+theorem ruleV1_of_hasMemo {settings : ChangeSettings} (hmemo : settings.hasMemo = true)
+    (outputs : ChangeOutputs) (fee surplus : Nat) :
+    ruleV1 settings outputs fee surplus = ruleV1WithMemo settings outputs fee surplus :=
+  ruleV1_eq_ruleV1WithMemo fun _ _ _ _ => Or.inr hmemo
+
+/-- Every change output of a result of rule V1 is worth more than 0, or the caller gave a change
+memo: `settings.AllowsChangeValue v` holds for each change value `v` of the result. -/
+theorem ruleV1_allowsChangeValue {settings : ChangeSettings} {outputs : ChangeOutputs}
+    {fee surplus : Nat} {res : RuleV1Result}
+    (hres : ruleV1 settings outputs fee surplus = some res) :
+    ∀ v ∈ res.changeValues, settings.AllowsChangeValue v :=
+  of_decide_eq_true (Option.filter_eq_some_iff.mp hres).2
+
+/-- The table of rule V1 for one change output, with and without a change memo. For the surplus 0,
+the change output is worth 0 with a change memo, and the wallet does not admit the surplus without
+one. For a positive surplus, write `T` for `settings.dustPolicy.dustThreshold` and `K` for
+`settings.maxSurplusToFee`:
+
+* under `reject`, the change output is worth the surplus if `T ≤ surplus`, and the wallet does not
+  admit the surplus otherwise;
+* under `allowDustChange`, the change output is worth the surplus;
+* under `addDustToFee`, the change output is worth the surplus if `T ≤ surplus` or `K < surplus`.
+  Otherwise the change output is worth 0 and the transaction pays `fee + surplus` with a change
+  memo, and the wallet does not admit the surplus without one. -/
+theorem ruleV1_one_eq (settings : ChangeSettings) (fee surplus : Nat) :
+    ruleV1 settings .one fee surplus =
+      if surplus = 0 then
+        if settings.hasMemo = true then some { changeValues := [0], feePaid := fee } else none
+      else
+        match settings.dustPolicy.action with
+        | .reject =>
+          if settings.dustPolicy.dustThreshold ≤ surplus then
+            some { changeValues := [surplus], feePaid := fee }
+          else
+            none
+        | .allowDustChange => some { changeValues := [surplus], feePaid := fee }
+        | .addDustToFee =>
+          if settings.dustPolicy.dustThreshold ≤ surplus ∨ settings.maxSurplusToFee < surplus then
+            some { changeValues := [surplus], feePaid := fee }
+          else if settings.hasMemo = true then
+            some { changeValues := [0], feePaid := fee + surplus }
+          else
+            none := by
+  unfold ruleV1 ruleV1WithMemo ChangeSettings.AllowsChangeValue
+  dsimp only
+  by_cases hm : settings.hasMemo = true <;> cases settings.dustPolicy.action <;>
+    by_cases hz : surplus = 0 <;>
+    by_cases hT : settings.dustPolicy.dustThreshold ≤ surplus <;>
+    by_cases hK : settings.maxSurplusToFee < surplus <;>
+    simp [Option.filter, hm, hz, hT, hK, Nat.pos_iff_ne_zero]
+
+/-- Rule V1 for a split does not depend on the change memo: for the split `s`, the result is that of
+`ruleV1WithMemo`. No output of a split is worth 0. -/
+theorem ruleV1_split_eq (settings : ChangeSettings) (s : Split) (fee surplus : Nat) :
+    ruleV1 settings (.split s) fee surplus = ruleV1WithMemo settings (.split s) fee surplus := by
+  refine ruleV1_eq_ruleV1WithMemo fun res hres => ?_
+  rw [← Option.some.inj (Option.ite_none_right_eq_some.mp hres).2]
+  exact fun v hv => Or.inl (settings.splitDivision.pos_of_mem_divide s _ v hv)
+
 /-- The condition under which the wallet admits a surplus under rule V1 for shielded change outputs.
 The argument `settings` is the settings of rule V1, `outputs` is the change outputs of the change
-mode, and `surplus` is the surplus. The condition is:
+mode, and `surplus` is the surplus. For one change output, the condition has two parts. The first is
+`settings.AllowsChangeValue surplus`: the surplus is positive, or the caller gave a change memo. The
+second depends on the dust action:
 
-* one change output under `reject`: `surplus = 0` or `settings.dustPolicy.dustThreshold ≤ surplus`;
-* one change output under `allowDustChange` or `addDustToFee`: no condition;
-* a split `s`: `s.leastValues.sum ≤ surplus`. -/
+* under `reject`: `surplus = 0` or `settings.dustPolicy.dustThreshold ≤ surplus`;
+* under `allowDustChange`: no condition;
+* under `addDustToFee`: the caller gave a change memo,
+  `settings.dustPolicy.dustThreshold ≤ surplus`, or `settings.maxSurplusToFee < surplus`.
+
+For a split `s`, the condition is `s.leastValues.sum ≤ surplus`. -/
 def RuleV1Admits (settings : ChangeSettings) (outputs : ChangeOutputs) (surplus : Nat) :
     Prop :=
   match outputs with
   | .one =>
-    match settings.dustPolicy.action with
-    | .reject => surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus
-    | .allowDustChange => True
-    | .addDustToFee => True
+    settings.AllowsChangeValue surplus ∧
+      match settings.dustPolicy.action with
+      | .reject => surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus
+      | .allowDustChange => True
+      | .addDustToFee => settings.hasMemo = true ∨
+          settings.dustPolicy.dustThreshold ≤ surplus ∨ settings.maxSurplusToFee < surplus
   | .split s => s.leastValues.sum ≤ surplus
 
 /-- The condition of rule V1 is decidable. The instance is defined by cases on the change
@@ -202,10 +307,13 @@ outputs and on the dust action, so `decide` can evaluate it. -/
 instance instDecidableRuleV1Admits :
     (settings : ChangeSettings) → (outputs : ChangeOutputs) → (surplus : Nat) →
       Decidable (RuleV1Admits settings outputs surplus)
-  | ⟨⟨.reject, T, _⟩, _, _, _⟩, .one, surplus =>
-    inferInstanceAs (Decidable (surplus = 0 ∨ T ≤ surplus))
-  | ⟨⟨.allowDustChange, _, _⟩, _, _, _⟩, .one, _ => instDecidableTrue
-  | ⟨⟨.addDustToFee, _, _⟩, _, _, _⟩, .one, _ => instDecidableTrue
+  | ⟨⟨.reject, T, _⟩, _, _, hasMemo⟩, .one, surplus =>
+    inferInstanceAs (Decidable ((0 < surplus ∨ hasMemo = true) ∧ (surplus = 0 ∨ T ≤ surplus)))
+  | ⟨⟨.allowDustChange, _, _⟩, _, _, hasMemo⟩, .one, surplus =>
+    inferInstanceAs (Decidable ((0 < surplus ∨ hasMemo = true) ∧ True))
+  | ⟨⟨.addDustToFee, T, _⟩, K, _, hasMemo⟩, .one, surplus =>
+    inferInstanceAs (Decidable ((0 < surplus ∨ hasMemo = true) ∧
+      (hasMemo = true ∨ T ≤ surplus ∨ K < surplus)))
   | _, .split s, surplus => inferInstanceAs (Decidable (s.leastValues.sum ≤ surplus))
 
 /-- Rule V1 returns a result exactly when the wallet admits the surplus:
@@ -217,36 +325,24 @@ theorem ruleV1_isSome_iff (settings : ChangeSettings) (outputs : ChangeOutputs)
       RuleV1Admits settings outputs surplus := by
   cases outputs with
   | one =>
-    cases haction : settings.dustPolicy.action with
-    | reject =>
-      by_cases hadmits : surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus
-      · simp only [ruleV1, RuleV1Admits, haction, hadmits, ↓reduceIte]
-        exact ⟨fun _ => trivial, fun _ => rfl⟩
-      · simp only [ruleV1, RuleV1Admits, haction, hadmits, ↓reduceIte]
-        exact ⟨fun hsome => absurd hsome (by decide), fun hfalse => hfalse.elim⟩
-    | allowDustChange =>
-      simp only [ruleV1, RuleV1Admits, haction]
-      exact ⟨fun _ => trivial, fun _ => rfl⟩
-    | addDustToFee =>
-      by_cases hrow :
-          settings.dustPolicy.dustThreshold ≤ surplus ∨ settings.maxSurplusToFee < surplus
-      · simp only [ruleV1, RuleV1Admits, haction, hrow, ↓reduceIte]
-        exact ⟨fun _ => trivial, fun _ => rfl⟩
-      · simp only [ruleV1, RuleV1Admits, haction, hrow, ↓reduceIte]
-        exact ⟨fun _ => trivial, fun _ => rfl⟩
+    rw [ruleV1_one_eq]
+    unfold RuleV1Admits ChangeSettings.AllowsChangeValue
+    dsimp only
+    cases settings.hasMemo <;> cases settings.dustPolicy.action <;>
+      by_cases hz : surplus = 0 <;>
+      by_cases hT : settings.dustPolicy.dustThreshold ≤ surplus <;>
+      by_cases hK : settings.maxSurplusToFee < surplus <;>
+      simp [hz, hT, hK, Nat.pos_iff_ne_zero]
   | split s =>
-    by_cases hle : s.leastValues.sum ≤ surplus
-    · simp only [ruleV1, RuleV1Admits, hle, ↓reduceIte]
-      exact ⟨fun _ => trivial, fun _ => rfl⟩
-    · simp only [ruleV1, RuleV1Admits, hle, ↓reduceIte]
-      exact ⟨fun hsome => absurd hsome (by decide), fun hfalse => hfalse.elim⟩
+    rw [ruleV1_split_eq]
+    exact Option.isSome_ite
 
 /-- Every result of rule V1 has one of three forms:
 
 * one change output worth the surplus, and the fee `fee`;
-* under `addDustToFee` with `surplus < settings.dustPolicy.dustThreshold` and
-  `surplus ≤ settings.maxSurplusToFee`: one change output worth 0, and the fee
-  `fee + surplus`;
+* under `addDustToFee` with a change memo, `0 < surplus`,
+  `surplus < settings.dustPolicy.dustThreshold` and `surplus ≤ settings.maxSurplusToFee`: one change
+  output worth 0, and the fee `fee + surplus`;
 * a split `s` with `s.leastValues.sum ≤ surplus`: the values
   `settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)`, and the
   fee `fee`. -/
@@ -254,8 +350,9 @@ theorem ruleV1_cases {settings : ChangeSettings} {outputs : ChangeOutputs}
     {fee surplus : Nat} {res : RuleV1Result}
     (hres : ruleV1 settings outputs fee surplus = some res) :
     (outputs = .one ∧ res = { changeValues := [surplus], feePaid := fee }) ∨
-    (outputs = .one ∧ settings.dustPolicy.action = .addDustToFee ∧
-      surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee ∧
+    (outputs = .one ∧ settings.hasMemo = true ∧ settings.dustPolicy.action = .addDustToFee ∧
+      0 < surplus ∧ surplus < settings.dustPolicy.dustThreshold ∧
+      surplus ≤ settings.maxSurplusToFee ∧
       res = { changeValues := [0], feePaid := fee + surplus }) ∨
     (∃ s, outputs = .split s ∧ s.leastValues.sum ≤ surplus ∧
       res =
@@ -264,124 +361,80 @@ theorem ruleV1_cases {settings : ChangeSettings} {outputs : ChangeOutputs}
           feePaid := fee }) := by
   cases outputs with
   | one =>
-    cases haction : settings.dustPolicy.action with
-    | reject =>
-      by_cases hadmits : surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus
-      · simp only [ruleV1, haction, hadmits, ↓reduceIte] at hres
-        cases hres
-        exact Or.inl ⟨rfl, rfl⟩
-      · simp only [ruleV1, haction, hadmits, ↓reduceIte] at hres
-        cases hres
-    | allowDustChange =>
-      simp only [ruleV1, haction] at hres
-      cases hres
-      exact Or.inl ⟨rfl, rfl⟩
-    | addDustToFee =>
-      by_cases hrow :
-          settings.dustPolicy.dustThreshold ≤ surplus ∨ settings.maxSurplusToFee < surplus
-      · simp only [ruleV1, haction, hrow, ↓reduceIte] at hres
-        cases hres
-        exact Or.inl ⟨rfl, rfl⟩
-      · simp only [ruleV1, haction, hrow, ↓reduceIte] at hres
-        cases hres
-        exact Or.inr (Or.inl ⟨rfl, rfl, by omega, by omega, rfl⟩)
+    rw [ruleV1_one_eq] at hres
+    by_cases hzero : surplus = 0
+    · rw [ite_eq_left hzero, Option.ite_none_right_eq_some] at hres
+      rw [hzero]
+      exact Or.inl ⟨rfl, (Option.some.inj hres.2).symm⟩
+    · rw [ite_eq_right hzero] at hres
+      cases haction : settings.dustPolicy.action with
+      | reject =>
+        rw [haction] at hres
+        exact Or.inl ⟨rfl, (Option.some.inj (Option.ite_none_right_eq_some.mp hres).2).symm⟩
+      | allowDustChange =>
+        rw [haction] at hres
+        exact Or.inl ⟨rfl, (Option.some.inj hres).symm⟩
+      | addDustToFee =>
+        rw [haction] at hres
+        dsimp only at hres
+        by_cases hrow :
+            settings.dustPolicy.dustThreshold ≤ surplus ∨ settings.maxSurplusToFee < surplus
+        · rw [ite_eq_left hrow] at hres
+          exact Or.inl ⟨rfl, (Option.some.inj hres).symm⟩
+        · rw [ite_eq_right hrow, Option.ite_none_right_eq_some] at hres
+          exact Or.inr (Or.inl ⟨rfl, hres.1, rfl, by omega, by omega, by omega,
+            (Option.some.inj hres.2).symm⟩)
   | split s =>
-    by_cases hle : s.leastValues.sum ≤ surplus
-    · simp only [ruleV1, hle, ↓reduceIte] at hres
-      cases hres
-      exact Or.inr (Or.inr ⟨s, rfl, hle, rfl⟩)
-    · simp only [ruleV1, hle, ↓reduceIte] at hres
-      cases hres
+    rw [ruleV1_split_eq] at hres
+    have h := Option.ite_none_right_eq_some.mp hres
+    exact Or.inr (Or.inr ⟨s, rfl, h.1, (Option.some.inj h.2).symm⟩)
 
-/-! ## One change output -/
+/-! ## One change output with a positive surplus -/
 
-/-- One change output under `reject`. The wallet admits the surplus exactly when
-`surplus = 0` or `settings.dustPolicy.dustThreshold ≤ surplus`. -/
-theorem ruleV1_one_reject_isSome_iff {settings : ChangeSettings}
-    (haction : settings.dustPolicy.action = .reject) (fee surplus : Nat) :
-    (ruleV1 settings .one fee surplus).isSome ↔
-      (surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus) := by
-  rw [ruleV1_isSome_iff]
-  simp only [RuleV1Admits, haction]
-
-/-- One change output under `reject`. If `surplus = 0` or
-`settings.dustPolicy.dustThreshold ≤ surplus`, then the change output is worth the
-surplus and the transaction pays `fee`. -/
+/-- One change output under `reject`, for a positive surplus. If
+`settings.dustPolicy.dustThreshold ≤ surplus`, then the change output is worth the surplus and the
+transaction pays `fee`. Otherwise the wallet does not admit the surplus. -/
 theorem ruleV1_one_reject {settings : ChangeSettings} {surplus : Nat}
-    (haction : settings.dustPolicy.action = .reject) (fee : Nat)
-    (hadmits : surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus) :
-    ruleV1 settings .one fee surplus = some { changeValues := [surplus], feePaid := fee } := by
-  simp only [ruleV1, haction, hadmits, ↓reduceIte]
+    (haction : settings.dustPolicy.action = .reject) (fee : Nat) (hpos : 0 < surplus) :
+    ruleV1 settings .one fee surplus =
+      if settings.dustPolicy.dustThreshold ≤ surplus then
+        some { changeValues := [surplus], feePaid := fee }
+      else
+        none := by
+  simp only [ruleV1_one_eq, haction, Nat.ne_of_gt hpos, ↓reduceIte]
 
-/-- One change output under `allowDustChange`. The wallet admits every surplus. The change
-output is worth the surplus, and the transaction pays `fee`. -/
-theorem ruleV1_one_allowDustChange {settings : ChangeSettings}
-    (haction : settings.dustPolicy.action = .allowDustChange) (fee surplus : Nat) :
+/-- One change output under `allowDustChange`, for a positive surplus. The wallet admits every such
+surplus. The change output is worth the surplus, and the transaction pays `fee`. -/
+theorem ruleV1_one_allowDustChange {settings : ChangeSettings} {surplus : Nat}
+    (haction : settings.dustPolicy.action = .allowDustChange) (fee : Nat) (hpos : 0 < surplus) :
     ruleV1 settings .one fee surplus = some { changeValues := [surplus], feePaid := fee } := by
-  simp only [ruleV1, haction]
+  simp only [ruleV1_one_eq, haction, Nat.ne_of_gt hpos, ↓reduceIte]
 
-/-- One change output under `addDustToFee`, when
+/-- One change output under `addDustToFee`, for a positive surplus with
 `settings.dustPolicy.dustThreshold ≤ surplus` or `settings.maxSurplusToFee < surplus`.
 The wallet admits the surplus. The change output is worth the surplus, and the
 transaction pays `fee`. -/
 theorem ruleV1_one_addDustToFee_of_le_or_lt {settings : ChangeSettings} {surplus : Nat}
-    (haction : settings.dustPolicy.action = .addDustToFee) (fee : Nat)
+    (haction : settings.dustPolicy.action = .addDustToFee) (fee : Nat) (hpos : 0 < surplus)
     (hrow : settings.dustPolicy.dustThreshold ≤ surplus ∨
       settings.maxSurplusToFee < surplus) :
     ruleV1 settings .one fee surplus = some { changeValues := [surplus], feePaid := fee } := by
-  simp only [ruleV1, haction, hrow, ↓reduceIte]
+  simp only [ruleV1_one_eq, haction, hrow, Nat.ne_of_gt hpos, ↓reduceIte]
 
-/-- One change output under `addDustToFee`, when
+/-- One change output under `addDustToFee`, for a positive surplus with
 `surplus < settings.dustPolicy.dustThreshold` and `surplus ≤ settings.maxSurplusToFee`.
-The wallet admits the surplus. The change output is worth 0, and the transaction pays
-`fee + surplus`. -/
+With a change memo, the change output is worth 0, and the transaction pays `fee + surplus`. Without
+one, the wallet does not admit the surplus. -/
 theorem ruleV1_one_addDustToFee_of_lt_of_le {settings : ChangeSettings} {surplus : Nat}
-    (haction : settings.dustPolicy.action = .addDustToFee) (fee : Nat)
+    (haction : settings.dustPolicy.action = .addDustToFee) (fee : Nat) (hpos : 0 < surplus)
     (hrow : surplus < settings.dustPolicy.dustThreshold ∧
       surplus ≤ settings.maxSurplusToFee) :
     ruleV1 settings .one fee surplus =
-      some { changeValues := [0], feePaid := fee + surplus } := by
+      if settings.hasMemo = true then some { changeValues := [0], feePaid := fee + surplus }
+      else none := by
   have hnot : ¬ (settings.dustPolicy.dustThreshold ≤ surplus ∨
       settings.maxSurplusToFee < surplus) := by
     omega
-  simp only [ruleV1, haction, hnot, ↓reduceIte]
-
-/-- The conditions of the two rows for `addDustToFee` cover every surplus exactly once.
-For every policy dust threshold, cap and surplus, exactly one of the two conditions
-holds: `settings.dustPolicy.dustThreshold ≤ surplus ∨ settings.maxSurplusToFee < surplus`
-holds exactly when
-`surplus < settings.dustPolicy.dustThreshold ∧ surplus ≤ settings.maxSurplusToFee` does
-not hold. -/
-theorem ruleV1_addDustToFee_conditions_complementary (settings : ChangeSettings)
-    (surplus : Nat) :
-    (settings.dustPolicy.dustThreshold ≤ surplus ∨ settings.maxSurplusToFee < surplus) ↔
-      ¬ (surplus < settings.dustPolicy.dustThreshold ∧
-        surplus ≤ settings.maxSurplusToFee) := by
-  omega
-
-/-- One change output under `addDustToFee`. The wallet admits every surplus. -/
-theorem ruleV1_one_addDustToFee_isSome {settings : ChangeSettings}
-    (haction : settings.dustPolicy.action = .addDustToFee) (fee surplus : Nat) :
-    (ruleV1 settings .one fee surplus).isSome := by
-  rw [ruleV1_isSome_iff]
-  simp only [RuleV1Admits, haction]
-
-/-- One change output, under every dust action. If `surplus = 0` or
-`settings.dustPolicy.dustThreshold ≤ surplus`, then the change output is worth the
-surplus and the transaction pays `fee`. The result depends on the dust action only for a
-surplus that is positive and less than `settings.dustPolicy.dustThreshold`. -/
-theorem ruleV1_one_of_eq_zero_or_le {settings : ChangeSettings} {surplus : Nat}
-    (fee : Nat) (hr : surplus = 0 ∨ settings.dustPolicy.dustThreshold ≤ surplus) :
-    ruleV1 settings .one fee surplus = some { changeValues := [surplus], feePaid := fee } := by
-  cases haction : settings.dustPolicy.action with
-  | reject => exact ruleV1_one_reject haction fee hr
-  | allowDustChange => exact ruleV1_one_allowDustChange haction fee surplus
-  | addDustToFee =>
-    by_cases hT : settings.dustPolicy.dustThreshold ≤ surplus
-    · exact ruleV1_one_addDustToFee_of_le_or_lt haction fee (Or.inl hT)
-    · have h0 : surplus = 0 := by omega
-      have hres := ruleV1_one_addDustToFee_of_lt_of_le (surplus := surplus) haction fee
-        ⟨by omega, by omega⟩
-      rw [hres, h0, Nat.add_zero]
+  simp only [ruleV1_one_eq, haction, hnot, Nat.ne_of_gt hpos, ↓reduceIte]
 
 end InputSelection
