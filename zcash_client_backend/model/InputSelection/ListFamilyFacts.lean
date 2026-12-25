@@ -33,17 +33,17 @@ namespace WalletView
 
 /-- The last value pool of a selection is a source value pool of the attempt. Let the selection `s`
 of the eligible notes of an attempt with the source value pools `U` have the note counts
-`Pool.update n x b`, with `1 ≤ b`. Then `x` is in `U`. -/
+`Fun.update n x b`, with `1 ≤ b`. Then `x` is in `U`. -/
 theorem source_of_counts_eq_update {v : WalletView} {floor : Nat} {U : PoolSet} {L : AttemptLocks}
     {outputs : List SpendableOutput} {s : Selection (v.attemptEligible floor U L outputs)}
-    {n : NoteCounts} {x : Pool} {b : Nat} (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
+    {n : NoteCounts} {x : Pool} {b : Nat} (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
     (hb : 1 ≤ b) :
     U x = true := by
   cases hU : U x with
   | true => rfl
   | false =>
     have hle : NoteCounts.ofNotes s.notes x ≤ _ := s.counts_le x
-    rw [hcounts, Pool.update_self, attemptEligible_notes, attemptNotes_of_not_source hU,
+    rw [hcounts, Fun.update_self, attemptEligible_notes, attemptNotes_of_not_source hU,
       List.length_nil] at hle
     omega
 
@@ -63,7 +63,7 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
     {b : Nat} (hfloor : params.floor = rule.floor)
     (hcap : params.cap = limits.cap lctx ctx.closures) (hfee : ctx.HasModeFee lctx rule)
     (hrange : (v.attemptEligible params.floor U L outputs).totalValue ≤ MAX_MONEY)
-    (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
+    (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
     (hb : 1 ≤ b) (hlb : LowerBoundMode ctx s.candidate m) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
     ∃ a, (v.searchLists params).valueLeastCount params U L outputs n x lctx rule ctx
@@ -84,7 +84,7 @@ theorem valueLeastCount_searchLists_cap {v : WalletView} {params : SearchParams}
     intro y hy _
     have hle : NoteCounts.ofNotes s.notes y ≤ _ :=
       Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hwithin
-    rw [hcounts, Pool.update_of_ne hy] at hle
+    rw [hcounts, Fun.update_of_ne hy] at hle
     exact hle
   obtain ⟨a, ha, hab, hsuffa, hwithina⟩ :=
     MostValuableArrangement.leastCount_family_cap

@@ -226,16 +226,16 @@ beside another transparent receiver; and a change strategy that lists no change 
 permitted value pool, the check of the change modes fails too. -/
 def failing (errors : List RequestError) : SearchContext :=
   { requestSearch with
-    closures := Pool.update requestSearch.closures .sapling
+    closures := Fun.update requestSearch.closures .sapling
       (if .closedPoolPayment ∈ errors then .firstStage else .notClosed)
     payouts := { ironwoodPayment with
-      payments := Pool.update ironwoodPayment.payments .sapling [1_000]
+      payments := Fun.update ironwoodPayment.payments .sapling [1_000]
       transparentPayments :=
         [⟨if .payoutBelowRelayDust ∈ errors then 53 else 25_000, p2pkhOutputSize⟩] }
     usable := PoolSet.ofBools true (decide (.requiredBundleNotUsable .orchard ∉ errors))
       (decide (.paymentPoolNotUsable ∉ errors))
     layout := { nu8Layout with
-      padding := Pool.update nu8Layout.padding .orchard
+      padding := Fun.update nu8Layout.padding .orchard
         (if .requiredBundleNotUsable .orchard ∈ errors then
           { bundleRequired := true, minimum := 2 } else .default) }
     permitted := fun _ => decide (.onlyCoinbaseWithTransparentPayout ∉ errors)

@@ -194,7 +194,7 @@ theorem sweep_sound
     (hvalid : plan.ListsValid v' a notes) :
     sc.FurtherInputsSound v lists (splitsOf [])
       (splitsOf ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool)) a notes mu
-      bu (Pool.update (fun _ => [])
+      bu (Fun.update (fun _ => [])
         plan.pool ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool))
       (sc.sweep splitsOf a notes mu bu plan) := by
   have hs := sweep_sweptNotes (splitsOf := splitsOf) (bu := bu) hu hx hvalid
@@ -207,9 +207,9 @@ theorem sweep_sound
       distinctPositions := fun y => ?_, tested := ?_, positive := fun y note hmem => ?_,
       usable := fun y note hmem => ?_ }
   · by_cases hy : y = plan.pool
-    · rw [hy, Pool.update_self]
+    · rw [hy, Fun.update_self]
       exact ⟨_, by rw [List.take_length]; exact hs.notes_eq_append⟩
-    · rw [Pool.update_of_ne hy, hs.notes_of_ne y hy]
+    · rw [Fun.update_of_ne hy, hs.notes_of_ne y hy]
       exact ⟨0, by rw [List.take_zero, List.append_nil]⟩
   · by_cases hy : y = plan.pool
     · rw [hy, hs.notes_eq_append]
@@ -228,9 +228,9 @@ theorem sweep_sound
       rw [sweep_of_some h]
       rw [Proposal.furtherNotes_eq_of_append (Note.appendIn_self notes plan.pool extra)]
       exact testedProposal_of_sweepBalance? hu.sources (hu.notes_ne_nil hx) hbal
-  · obtain ⟨_, hmem'⟩ := Pool.mem_update_nil hmem
+  · obtain ⟨_, hmem'⟩ := Fun.mem_update_nil hmem
     exact hs.positive note hmem'
-  · obtain ⟨hy, _⟩ := Pool.mem_update_nil hmem
+  · obtain ⟨hy, _⟩ := Fun.mem_update_nil hmem
     rw [hy]
     obtain ⟨hu', _⟩ := (sc.queried_eq_true_iff plan.pool).mp (sc.queried_of_mem_attempts ha _ hx)
     exact hu'

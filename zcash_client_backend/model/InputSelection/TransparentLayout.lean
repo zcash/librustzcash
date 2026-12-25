@@ -1,3 +1,4 @@
+import InputSelection.FunctionUpdate
 import InputSelection.InputClass
 import InputSelection.ListSum
 
@@ -151,7 +152,7 @@ theorem totalInputBytes_le_of_inputs_le {tl tl' : TransparentLayout}
 part, and `t` is the class. The result has `tl.inputs t + 1` inputs in `t`, and the inputs of `tl`
 in every other class, the input sizes of `tl` and the output sizes of `tl`. -/
 def addOne (tl : TransparentLayout) (t : TransparentClass) : TransparentLayout :=
-  { tl with inputs := fun u => if u = t then tl.inputs u + 1 else tl.inputs u }
+  { tl with inputs := Fun.update tl.inputs t (tl.inputs t + 1) }
 
 /-- With one more input in the class `t`, the weighted input bytes grow by the weighted size of an
 input of `t`: `(tl.addOne t).weightedInputBytes w` is
@@ -160,8 +161,8 @@ theorem weightedInputBytes_addOne (w : Nat) (tl : TransparentLayout) (t : Transp
     (tl.addOne t).weightedInputBytes w =
       tl.weightedInputBytes w + t.byteWeight w * tl.inputSize t :=
   ListSum.sum_map_eq_add_of_eq_add TransparentClass.all_nodup (TransparentClass.mem_all t)
-    (by simp only [addOne, inputBytes, ↓reduceIte, Nat.add_mul, Nat.one_mul, Nat.mul_add])
-    (fun u hu => by simp only [addOne, inputBytes, hu, ↓reduceIte])
+    (by simp only [addOne, inputBytes, Fun.update_self, Nat.add_mul, Nat.one_mul, Nat.mul_add])
+    (fun u hu => by simp only [addOne, inputBytes, Fun.update_of_ne hu])
 
 /-- With one more input in the class `t`, the input bytes without a weight grow by the size of an
 input of `t`: `(tl.addOne t).totalInputBytes = tl.totalInputBytes + tl.inputSize t`. -/

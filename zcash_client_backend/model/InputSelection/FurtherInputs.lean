@@ -110,34 +110,34 @@ end Attempt
 the notes of each value pool, `x` is the value pool, and `extra` is the further notes. The result is
 `notes x ++ extra` in `x`, and `notes y` in every other value pool `y`. -/
 def Note.appendIn (notes : Pool → List Note) (x : Pool) (extra : List Note) : Pool → List Note :=
-  Pool.update notes x (notes x ++ extra)
+  Fun.update notes x (notes x ++ extra)
 
 /-- In the value pool `x`, the notes are `notes x ++ extra`. -/
 theorem Note.appendIn_self (notes : Pool → List Note) (x : Pool) (extra : List Note) :
     Note.appendIn notes x extra x = notes x ++ extra :=
-  Pool.update_self _ _ _
+  Fun.update_self _ _ _
 
 /-- In every value pool `y` other than `x`, the notes are `notes y`. -/
 theorem Note.appendIn_of_ne {y x : Pool} (hy : y ≠ x) (notes : Pool → List Note)
     (extra : List Note) : Note.appendIn notes x extra y = notes y :=
-  Pool.update_of_ne hy _ _
+  Fun.update_of_ne hy _ _
 
 /-- With no further note, the notes are `notes`. -/
 theorem Note.appendIn_nil (notes : Pool → List Note) (x : Pool) :
     Note.appendIn notes x [] = notes := by
-  rw [Note.appendIn, List.append_nil, Pool.update_eq_self]
+  rw [Note.appendIn, List.append_nil, Fun.update_eq_self]
 
 /-- The note counts of `notes` with further notes `extra` in `x` are those of `notes`, with
 `extra.length` more notes in `x`. -/
 theorem NoteCounts.ofNotes_appendIn (notes : Pool → List Note) (x : Pool) (extra : List Note) :
     NoteCounts.ofNotes (Note.appendIn notes x extra) =
-      Pool.update (NoteCounts.ofNotes notes) x (NoteCounts.ofNotes notes x + extra.length) := by
+      Fun.update (NoteCounts.ofNotes notes) x (NoteCounts.ofNotes notes x + extra.length) := by
   funext y
   show (Note.appendIn notes x extra y).length = _
   by_cases hy : y = x
-  · rw [hy, Pool.update_self, Note.appendIn_self, List.length_append]
+  · rw [hy, Fun.update_self, Note.appendIn_self, List.length_append]
     rfl
-  · rw [Pool.update_of_ne hy, Note.appendIn_of_ne hy]
+  · rw [Fun.update_of_ne hy, Note.appendIn_of_ne hy]
     rfl
 
 /-- Further notes in a value pool that already has a note. If `notes x` is not empty, the candidate
@@ -153,10 +153,10 @@ theorem Candidate.sources_ofNotes_appendIn {notes : Pool → List Note} {x : Poo
   rw [NoteCounts.ofNotes_appendIn]
   have hpos : 0 < (notes x).length := List.length_pos_iff.mpr hx
   by_cases hy : y = x
-  · rw [hy, Pool.update_self]
+  · rw [hy, Fun.update_self]
     show 0 < (notes x).length + extra.length ↔ 0 < (notes x).length
     omega
-  · rw [Pool.update_of_ne hy]
+  · rw [Fun.update_of_ne hy]
 
 /-- The attempt with further notes in a source value pool of the result. Let the candidate of
 `notes` have the source value pools of `a`, and let `notes x` not be empty. Then the attempt of a

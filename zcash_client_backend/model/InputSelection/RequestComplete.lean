@@ -223,7 +223,7 @@ theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) 
     (.notes y) ≤ sc.capCounts a (.notes y)
   rw [Candidate.ofNotes_counts, SearchLists.memberNotes]
   by_cases hyx : y = x
-  · rw [hyx, Pool.update_self, capCounts_of_source hx]
+  · rw [hyx, Fun.update_self, capCounts_of_source hx]
     have hlen : (lists.familyList sc.params a.locks x o).length ≤ sc.cap x := by
       cases o with
       | byAge =>
@@ -233,7 +233,7 @@ theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) 
         rw [SearchLists.familyList, length_eligibleByValue_of_mem_attempts hagree ha hx]
         exact Nat.min_le_left _ _
     exact Nat.le_trans (List.length_take_le' _ _) hlen
-  · rw [Pool.update_of_ne hyx]
+  · rw [Fun.update_of_ne hyx]
     cases hy : a.sources y with
     | false =>
       rw [SearchLists.earlierNotes_of_not_source hy]

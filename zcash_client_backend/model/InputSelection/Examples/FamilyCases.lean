@@ -270,7 +270,7 @@ def twoValuable : Selection ageNotes :=
 /-- The selection `twoValuable` has the earlier counts of the two families, the count 2 in
 Ironwood, and the count 0 in Orchard. -/
 theorem twoValuable_counts :
-    NoteCounts.ofNotes twoValuable.notes = Pool.update earlierCounts .ironwood 2 := by
+    NoteCounts.ofNotes twoValuable.notes = Fun.update earlierCounts .ironwood 2 := by
   funext p
   cases p <;> rfl
 

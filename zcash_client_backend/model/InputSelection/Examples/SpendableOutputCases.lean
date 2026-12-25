@@ -36,9 +36,9 @@ example :
 /-- With another function on the value pools that differs only at Sapling, the value at every input
 class other than the Sapling notes stays the same, by `InputClass.ofParts_eq_of_ne`. -/
 example (k : InputClass) (hk : k ≠ .notes .sapling) :
-    InputClass.ofParts (Pool.update (fun _ => 2) .sapling 5)
+    InputClass.ofParts (Fun.update (fun _ => 2) .sapling 5)
         (fun t => if t = p2pkh then 3 else 0) k = twoAndThree k :=
-  InputClass.ofParts_eq_of_ne (fun _ hy => Pool.update_of_ne hy (fun _ => 2) 5) _ hk
+  InputClass.ofParts_eq_of_ne (fun _ hy => Fun.update_of_ne hy (fun _ => 2) 5) _ hk
 
 /-- With the value 2 replaced by 7 at every value pool, no value falls, by
 `InputClass.ofParts_le_ofParts`. -/

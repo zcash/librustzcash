@@ -207,16 +207,15 @@ theorem extendsOutputs_append {P Q : Proposal} {classes : List TransparentClass}
     (hQ : Q.attempt.outputs = P.attempt.outputs ++ (sc.uneconomicOutputsIn lists a t).take i) :
     Q.ExtendsOutputs a.outputs (classes ++ [t]) (sc.uneconomicOutputsIn lists a) := by
   obtain ⟨j, hj⟩ := h
-  refine ⟨fun u => if u = t then i else j u, ?_⟩
+  refine ⟨Fun.update j t i, ?_⟩
   have hclasses : classes.flatMap (fun u => (sc.uneconomicOutputsIn lists a u).take (j u)) =
       classes.flatMap fun u =>
-        (sc.uneconomicOutputsIn lists a u).take (if u = t then i else j u) := by
+        (sc.uneconomicOutputsIn lists a u).take (Fun.update j t i u) := by
     rw [List.flatMap_def, List.flatMap_def]
     exact congrArg List.flatten (List.map_congr_left fun u hu => by
-      rw [ite_eq_right fun hut : u = t => ht (hut ▸ hu)])
+      rw [Fun.update_of_ne fun hut : u = t => ht (hut ▸ hu)])
   rw [hQ, hj, List.flatMap_append, List.flatMap_singleton, hclasses, List.append_assoc]
-  dsimp only
-  rw [ite_eq_left rfl]
+  rw [Fun.update_self]
 
 /-- The first uneconomic outputs of a class extend the inputs of the result. Let `P` have the facts
 of a proposal in the procedure for `classes`, and let the class `t` not be in `classes`. Then

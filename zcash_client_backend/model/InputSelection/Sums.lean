@@ -1,3 +1,4 @@
+import InputSelection.FunctionUpdate
 import InputSelection.InputClass
 import InputSelection.ListSum
 import InputSelection.Amounts
@@ -116,30 +117,28 @@ namespace SpendCounts
 `k` is the input class, and `n` is the number of further spends. The result is `counts k + n` at
 `k`, and `counts j` at every other input class `j`. -/
 def addMany (counts : SpendCounts) (k : InputClass) (n : Nat) : SpendCounts :=
-  fun j => if j = k then counts j + n else counts j
+  Fun.update counts k (counts k + n)
 
 /-- `counts.addMany k n` has `counts k + n` spends in the input class `k`. -/
 theorem addMany_self (counts : SpendCounts) (k : InputClass) (n : Nat) :
     counts.addMany k n k = counts k + n :=
-  ite_eq_left rfl
+  Fun.update_self ..
 
 /-- `counts.addMany k n` has `counts j` spends in every input class `j` other than `k`. -/
 theorem addMany_of_ne {j k : InputClass} (h : j ≠ k) (counts : SpendCounts) (n : Nat) :
     counts.addMany k n j = counts j :=
-  ite_eq_right h
+  Fun.update_of_ne h ..
 
 /-- With no further spend, the spend counts stay the same: `counts.addMany k 0 = counts`. -/
-theorem addMany_zero (counts : SpendCounts) (k : InputClass) : counts.addMany k 0 = counts := by
-  funext j
-  unfold addMany
-  split <;> rfl
+theorem addMany_zero (counts : SpendCounts) (k : InputClass) : counts.addMany k 0 = counts :=
+  Fun.update_eq_self counts k
 
 /-- With more further spends in an input class, no spend count is smaller: if `i ≤ n`, then each
 spend count of `counts.addMany k i` is at most the spend count of `counts.addMany k n` in the same
 input class. -/
 theorem addMany_le_addMany (counts : SpendCounts) (k : InputClass) {i n : Nat} (h : i ≤ n)
     (j : InputClass) : counts.addMany k i j ≤ counts.addMany k n j := by
-  unfold addMany
+  unfold addMany Fun.update
   split <;> omega
 
 /-- The spend counts with one more spend in one input class. The argument `counts` is the spend
@@ -162,8 +161,9 @@ theorem addOne_of_ne {j k : InputClass} (h : j ≠ k) (counts : SpendCounts) :
 /-- Each spend count of `counts` is at most the spend count of `counts.addOne k` in the same
 input class. -/
 theorem le_addOne (counts : SpendCounts) (k j : InputClass) : counts j ≤ counts.addOne k j := by
-  unfold addOne addMany
-  split <;> omega
+  have h := counts.addMany_le_addMany k (Nat.zero_le 1) j
+  rw [addMany_zero] at h
+  exact h
 
 /-- The spend counts with `n` spends in the input class `k` and no other spend. The result is `n`
 at `k`, and 0 at every other input class. -/
@@ -190,18 +190,6 @@ abbrev InputTotals := InputClass → Nat
 /-- Note counts: for each value pool, a number of notes. In its search, the wallet uses note counts
 for the number of notes that it takes from the list of each value pool. -/
 abbrev NoteCounts := Pool → Nat
-
-namespace NoteCounts
-
-/-- The note counts `n` with the value at `y` replaced by 0 and then by `n y` are `n`. -/
-theorem update_update_zero_self (n : NoteCounts) (y : Pool) :
-    Pool.update (Pool.update n y 0) y (n y) = n := by
-  funext z
-  by_cases hz : z = y
-  · rw [hz, Pool.update_self]
-  · rw [Pool.update_of_ne hz, Pool.update_of_ne hz]
-
-end NoteCounts
 
 /-- If the sum of `f` over all input classes is at most `MAX_MONEY`, then the value of `f` at each
 input class `k` is at most `MAX_MONEY`. For `f` equal to the input totals, the conclusion is a bound

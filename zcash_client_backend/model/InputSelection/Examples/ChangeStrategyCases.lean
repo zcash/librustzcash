@@ -209,7 +209,7 @@ example :
 Ironwood beside the transparent payments, the lists are those for the transparent payments alone. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy false
-    let po := { twoTransparentPayments with payments := Pool.update (fun _ => []) .ironwood [0] }
+    let po := { twoTransparentPayments with payments := Fun.update (fun _ => []) .ironwood [0] }
     po.paymentCount .ironwood = 1 ∧ po.NoShieldedValue ∧
       s.modes fromNU8 allPools po .general (withoutNotes false) =
         s.modes fromNU8 allPools twoTransparentPayments .general (withoutNotes false) := by

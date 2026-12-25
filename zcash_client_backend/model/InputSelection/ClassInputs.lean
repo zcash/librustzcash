@@ -117,10 +117,10 @@ theorem counts_add {s : ClassInputs} (h : s.OfClass) (ns : Pool → List Note)
     rw [NoteCounts.ofNotes_appendIn]
     by_cases hk : k = .notes x
     · subst hk
-      exact (Pool.update_self _ _ _).trans
+      exact (Fun.update_self _ _ _).trans
         (SpendCounts.addMany_self (Candidate.ofNotes ns os).counts (.notes x) l.length).symm
     · refine Eq.trans ?_ (SpendCounts.addMany_of_ne (k := .notes x) hk _ _).symm
-      exact InputClass.ofParts_eq_of_ne (fun y hy => Pool.update_of_ne hy _ _) _ hk
+      exact InputClass.ofParts_eq_of_ne (fun y hy => Fun.update_of_ne hy _ _) _ hk
   | outputs t l =>
     by_cases hk : k = .transparent t
     · subst hk

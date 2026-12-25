@@ -102,7 +102,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
   have hmemC := (prefixIn_mem_oneSourceCandidates_of_le sc lists a x hk1).1 hkB
   have hnotes := prefixIn_eligibleByValue_eq_mostValuable hagree ha hsrc hklen
   have hnc : NoteCounts.ofNotes s.notes =
-      Pool.update (fun _ => 0) x (s.candidate.counts (.notes x)) :=
+      Fun.update (fun _ => 0) x (s.candidate.counts (.notes x)) :=
     funext fun y => congrFun hcounts (.notes y)
   rw [← hnc] at hnotes
   have hcand : Candidate.ofNotes
@@ -276,7 +276,7 @@ theorem exists_allNotes_mem_valueSequence_iff (hagree : lists.AgreesWith v sc.pa
       rfl
     change NoteCounts.ofNotes (Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k) x =
       _ at hcx
-    rw [Note.counts_ofNotes_prefixIn, Pool.update_self] at hcx
+    rw [Note.counts_ofNotes_prefixIn, Fun.update_self] at hcx
     have hkB' : k ≤ sc.valueBound lists a x := hkB
     unfold valueBound at hkB'
     refine ⟨by omega, fun j hj1 hj =>

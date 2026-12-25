@@ -60,7 +60,7 @@ def ironwoodLists (byAge byValue : List Note) : SearchLists :=
 
 /-- The notes `l` in Ironwood and no note in any other value pool. The argument `l` is the list of
 notes. -/
-def ironwoodOnly (l : List Note) : Pool → List Note := Pool.update (fun _ => []) .ironwood l
+def ironwoodOnly (l : List Note) : Pool → List Note := Fun.update (fun _ => []) .ironwood l
 
 /-- The record after a search as values that `decide` compares. The argument `r` is the value of the
 search. The result holds the change mode and the surplus of the record of the kind

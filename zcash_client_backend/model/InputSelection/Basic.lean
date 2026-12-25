@@ -3,10 +3,9 @@ import InputSelection.ListPrefix
 /-!
 # Value pools and sets of value pools
 
-This module defines the shielded value pools with their pool order, a function on the value pools
-with one value replaced, and sets of value pools with their value pools in the pool order, each
-once, and their first value pools in that order. The module `InputSelection.InputClass` defines the
-input classes.
+This module defines the shielded value pools with their pool order, and sets of value pools with
+their value pools in the pool order, each once, and their first value pools in that order. The
+module `InputSelection.InputClass` defines the input classes.
 
 No other model module names a particular value pool in code.
 -/
@@ -119,40 +118,6 @@ theorem first?_eq_some_iff (p : Pool → Bool) (x : Pool) :
   rw [forall_iff]
   cases hs : p sapling <;> cases ho : p orchard <;> cases hi : p ironwood <;>
     cases x <;> simp [first?, all, index, hs, ho, hi]
-
-/-- A function on the value pools with one value replaced. The argument `f` is the
-function, `x` is a value pool, and `v` is the new value. The result is `v` at `x`, and
-`f y` at every other value pool `y`. -/
-def update {α : Type} (f : Pool → α) (x : Pool) (v : α) : Pool → α :=
-  fun y => if y = x then v else f y
-
-/-- `Pool.update f x v` has the value `v` at `x`. -/
-@[simp]
-theorem update_self {α : Type} (f : Pool → α) (x : Pool) (v : α) : update f x v x = v := by
-  simp [update]
-
-/-- `Pool.update f x v` has the value `f y` at every value pool `y` other than `x`. -/
-@[simp]
-theorem update_of_ne {α : Type} {y x : Pool} (h : y ≠ x) (f : Pool → α) (v : α) :
-    update f x v y = f y := by
-  simp [update, h]
-
-/-- `Pool.update f x (f x)` is `f`. -/
-theorem update_eq_self {α : Type} (f : Pool → α) (x : Pool) : update f x (f x) = f := by
-  funext y
-  by_cases hy : y = x
-  · rw [hy, update_self]
-  · rw [update_of_ne hy]
-
-/-- An element of the list at `y` of the lists that are empty except for the list `l` at `x`: if
-`e` is in `Pool.update (fun _ => []) x l y`, then `y = x` and `e` is in `l`. -/
-theorem mem_update_nil {α : Type} {x y : Pool} {l : List α} {e : α}
-    (h : e ∈ update (fun _ => []) x l y) : y = x ∧ e ∈ l := by
-  by_cases hy : y = x
-  · rw [hy, update_self] at h
-    exact ⟨hy, h⟩
-  · rw [update_of_ne hy] at h
-    exact absurd h List.not_mem_nil
 
 end Pool
 

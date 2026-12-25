@@ -90,41 +90,41 @@ variable {floor : Nat} {e : EligibleNotes floor}
 
 /-- The member of a family with a count. The argument `F` is the family, and `a` is the count.
 The selection holds the notes of `F.earlier` in every value pool other than `F.last`, and the
-first `a` notes of `F.order` in `F.last`: `Pool.update F.earlier.notes F.last (F.order.take a)`.
+first `a` notes of `F.order` in `F.last`: `Fun.update F.earlier.notes F.last (F.order.take a)`.
 For the count 0, the selection holds no note in `F.last`. For a count greater than the length of
 the list, the selection holds every note of the list in `F.last`. -/
 def member (F : Family e) (a : Nat) : Selection e :=
-  { notes := Pool.update F.earlier.notes F.last (F.order.take a)
+  { notes := Fun.update F.earlier.notes F.last (F.order.take a)
     distinctPositions := fun x => by
       by_cases hx : x = F.last
-      · rw [hx, Pool.update_self]
+      · rw [hx, Fun.update_self]
         exact Note.DistinctPositions.sublist (List.take_sublist a F.order) F.distinctPositions
-      · rw [Pool.update_of_ne hx]
+      · rw [Fun.update_of_ne hx]
         exact F.earlier.distinctPositions x
     mem_eligible := fun x note h => by
       by_cases hx : x = F.last
-      · rw [hx, Pool.update_self] at h
+      · rw [hx, Fun.update_self] at h
         rw [hx]
         exact F.mem_eligible note (List.mem_of_mem_take h)
-      · rw [Pool.update_of_ne hx] at h
+      · rw [Fun.update_of_ne hx] at h
         exact F.earlier.mem_eligible x note h }
 
 /-- The member with the count `a` holds the first `a` notes of the list in the last value
 pool. -/
 theorem member_notes_last (F : Family e) (a : Nat) : (F.member a).notes F.last = F.order.take a :=
-  Pool.update_self _ _ _
+  Fun.update_self _ _ _
 
 /-- The member with the count `a` holds the notes of `F.earlier` in every value pool other than
 the last value pool. -/
 theorem member_notes_of_ne (F : Family e) (a : Nat) {y : Pool} (hy : y ≠ F.last) :
     (F.member a).notes y = F.earlier.notes y :=
-  Pool.update_of_ne hy _ _
+  Fun.update_of_ne hy _ _
 
 /-- The candidate of the member with the count `a` is the candidate of the notes
-`Pool.update F.earlier.notes F.last (F.order.take a)`. -/
+`Fun.update F.earlier.notes F.last (F.order.take a)`. -/
 theorem member_candidate (F : Family e) (a : Nat) :
     (F.member a).candidate =
-      Candidate.ofNotes (Pool.update F.earlier.notes F.last (F.order.take a)) e.outputs :=
+      Candidate.ofNotes (Fun.update F.earlier.notes F.last (F.order.take a)) e.outputs :=
   rfl
 
 /-- The spend count of the member with the count `a` in the last value pool is the lesser of

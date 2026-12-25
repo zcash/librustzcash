@@ -50,10 +50,11 @@ theorem layout_transparent_addOne (lctx : LayoutContext) (ctx : RuleContext) (m 
   · funext u
     rw [layout_transparent_inputs]
     show counts.addOne (.transparent t) (.transparent u) =
-      if u = t then counts (.transparent u) + 1 else counts (.transparent u)
+      Fun.update (fun w => counts (.transparent w)) t (counts (.transparent t) + 1) u
     by_cases hu : u = t
-    · rw [hu, SpendCounts.addOne_self, ite_eq_left rfl]
-    · rw [SpendCounts.addOne_of_ne (InputClass.transparent_ne_transparent hu), ite_eq_right hu]
+    · rw [hu, SpendCounts.addOne_self, Fun.update_self]
+    · rw [SpendCounts.addOne_of_ne (InputClass.transparent_ne_transparent hu),
+        Fun.update_of_ne hu]
   · rfl
   · rfl
 

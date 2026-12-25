@@ -157,7 +157,7 @@ theorem length_eligibleByAge_of_mem_attempts (hagree : lists.AgreesWith v sc.par
 /-- The candidates by value are the most valuable notes. For lists that agree with the view, an
 attempt of the list with the only source value pool `x`, and a count `k` at most the length of the
 list by value, the candidate of the sequence by value with `k` notes holds the most valuable
-notes for the spend counts `Pool.update (fun _ => 0) x k`, in the arrangement of the eligible notes
+notes for the spend counts `Fun.update (fun _ => 0) x k`, in the arrangement of the eligible notes
 of the attempt by value (`WalletView.attemptByValue`): by value, among notes of equal value the
 notes of the preferred lock class first, and within one lock class by position. -/
 theorem prefixIn_eligibleByValue_eq_mostValuable (hagree : lists.AgreesWith v sc.params)
@@ -165,17 +165,17 @@ theorem prefixIn_eligibleByValue_eq_mostValuable (hagree : lists.AgreesWith v sc
     (hk : k ≤ (lists.eligibleByValue sc.params a.locks x).length) :
     Note.prefixIn (lists.eligibleByValue sc.params a.locks x) x k =
       ((v.attemptByValue sc.params.floor a.sources a.locks a.outputs).mostValuable
-        (Pool.update (fun _ => 0) x k)).notes := by
+        (Fun.update (fun _ => 0) x k)).notes := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
   have hlist := WalletView.eligibleByValue_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) hx
   funext y
   rw [MostValuableArrangement.mostValuable_notes]
   by_cases hy : y = x
-  · rw [hy, Note.prefixIn_self, Pool.update_self, hlist]
+  · rw [hy, Note.prefixIn_self, Fun.update_self, hlist]
     rw [hlist, List.length_take] at hk
     exact ListTake.take_take_of_min_length_le (by omega)
-  · rw [Note.prefixIn_of_ne hy, Pool.update_of_ne hy, List.take_zero]
+  · rw [Note.prefixIn_of_ne hy, Fun.update_of_ne hy, List.take_zero]
 
 /-- The candidates by age are the first notes by age. For lists that agree with the view, an attempt
 of the list with the only source value pool `x`, and a count `k` at most the length of the list
@@ -257,7 +257,7 @@ theorem not_withinLimits_of_sizeBound_lt (hvalid : sc.layout.ValidEstimate)
     ¬ sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts) := by
   have hcounts : s.candidate.counts =
-      InputClass.ofParts (Pool.update (fun _ => 0) x (s.candidate.counts (.notes x)))
+      InputClass.ofParts (Fun.update (fun _ => 0) x (s.candidate.counts (.notes x)))
         (SpendableOutput.countIn a.outputs) :=
     s.counts_eq_update_of_single hsrc
   intro hwithin

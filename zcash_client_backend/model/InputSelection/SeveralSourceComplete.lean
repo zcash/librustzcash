@@ -178,27 +178,27 @@ theorem severalSourceSearch_witness_of_sufficient
     fun y hy => List.length_pos_iff.mpr (hnote y hy)
   have hb := hpos x hx
   have hcounts : NoteCounts.ofNotes s.notes =
-      Pool.update (Pool.update (NoteCounts.ofNotes s.notes) x 0) x
+      Fun.update (Fun.update (NoteCounts.ofNotes s.notes) x 0) x
           (s.candidate.counts (.notes x)) :=
-    (NoteCounts.update_update_zero_self _ x).symm
+    ((Fun.update_update _ x _ _).trans (Fun.update_eq_self _ x)).symm
   have hearlier : ∀ y, y ≠ x → a.sources y = true →
-      1 ≤ Pool.update (NoteCounts.ofNotes s.notes) x 0 y := fun y hy hsy => by
-    rw [Pool.update_of_ne hy]
+      1 ≤ Fun.update (NoteCounts.ofNotes s.notes) x 0 y := fun y hy hsy => by
+    rw [Fun.update_of_ne hy]
     exact hpos y hsy
-  have hchoice : Pool.update (NoteCounts.ofNotes s.notes) x 0 ∈ sc.earlierChoices lists a := by
+  have hchoice : Fun.update (NoteCounts.ofNotes s.notes) x 0 ∈ sc.earlierChoices lists a := by
     refine (mem_earlierChoices_iff hagree ha hlast _).mpr ⟨fun y hy hne => ?_, fun y hy => ?_⟩
     · have hcap : s.candidate.counts (.notes y) ≤ sc.cap y :=
         Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hwithin
       have hle := s.counts_le y
-      rw [Pool.update_of_ne hne]
+      rw [Fun.update_of_ne hne]
       exact ⟨hpos y hy, Nat.le_min.mpr ⟨hcap, hle⟩⟩
     · by_cases hyx : y = x
-      · rw [hyx, Pool.update_self]
-      · rw [Pool.update_of_ne hyx]
+      · rw [hyx, Fun.update_self]
+      · rw [Fun.update_of_ne hyx]
         exact s.counts_eq_zero_of_not_source (hy.resolve_right hyx)
-  have hkept : ¬ sc.ChoiceLeftOut a (Pool.update (NoteCounts.ofNotes s.notes) x 0) x := fun hleft =>
+  have hkept : ¬ sc.ChoiceLeftOut a (Fun.update (NoteCounts.ofNotes s.notes) x 0) x := fun hleft =>
     not_withinLimits_of_choiceLeftOut hvalid.monotone hleft
-      (fun y hy => (Pool.update_of_ne hy (NoteCounts.ofNotes s.notes) 0).symm) hb
+      (fun y hy => (Fun.update_of_ne hy (NoteCounts.ofNotes s.notes) 0).symm) hb
       (fun _ => Nat.le_refl _) hm hwithin
   obtain ⟨c, hcErr, _, hsuffc, hwithinc⟩ :=
     valueLeastCountErr_cap_of_mem_attempts hagree hpass ha hvalid hcounts hb hlbC hsuff hwithin

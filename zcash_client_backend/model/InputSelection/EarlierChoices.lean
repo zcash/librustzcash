@@ -117,7 +117,7 @@ the same order. For the empty list, the result holds the note counts 0 alone. -/
 def choicesFrom (bounds : Pool → Nat) : List Pool → List NoteCounts
   | [] => [fun _ => 0]
   | y :: rest => (List.range' 1 (bounds y)).reverse.flatMap fun k =>
-      (choicesFrom bounds rest).map fun n => Pool.update n y k
+      (choicesFrom bounds rest).map fun n => Fun.update n y k
 
 /-- The order of the choices for a list of value pools. The argument `pools` is the list, and `n`
 and `n'` are note counts. The proposition is that `n'` has a smaller count than `n` at the first
@@ -152,26 +152,26 @@ theorem mem_choicesFrom_iff (bounds : Pool → Nat) :
       rw [← hupd]
       refine ⟨fun z hz => ?_, fun z hz => ?_⟩
       · by_cases hzy : z = y
-        · rw [hzy, Pool.update_self]
+        · rw [hzy, Fun.update_self]
           omega
-        · rw [Pool.update_of_ne hzy]
+        · rw [Fun.update_of_ne hzy]
           exact hin z ((List.mem_cons.mp hz).resolve_left hzy)
       · have hzy : z ≠ y := fun h => hz (h ▸ List.mem_cons_self)
-        rw [Pool.update_of_ne hzy]
+        rw [Fun.update_of_ne hzy]
         exact hout z fun h => hz (List.mem_cons_of_mem y h)
     · intro ⟨hin, hout⟩
       have hyk := hin y List.mem_cons_self
       refine ⟨n y, ?_, ?_⟩
       · rw [List.mem_reverse, List.mem_range'_1]
         omega
-      · refine List.mem_map.mpr ⟨Pool.update n y 0, (ih _).mpr ⟨fun z hz => ?_, fun z hz => ?_⟩,
-          update_update_zero_self n y⟩
+      · refine List.mem_map.mpr ⟨Fun.update n y 0, (ih _).mpr ⟨fun z hz => ?_, fun z hz => ?_⟩,
+          (Fun.update_update n y 0 (n y)).trans (Fun.update_eq_self n y)⟩
         · have hzy : z ≠ y := fun h => hy (h ▸ hz)
-          rw [Pool.update_of_ne hzy]
+          rw [Fun.update_of_ne hzy]
           exact hin z (List.mem_cons_of_mem y hz)
         · by_cases hzy : z = y
-          · rw [hzy, Pool.update_self]
-          · rw [Pool.update_of_ne hzy]
+          · rw [hzy, Fun.update_self]
+          · rw [Fun.update_of_ne hzy]
             exact hout z fun h => (List.mem_cons.mp h).elim hzy hz
 
 /-- The choices for a list of value pools without duplicates come from the greatest down: of two
@@ -194,21 +194,21 @@ theorem pairwise_choicesFrom (bounds : Pool → Nat) :
         exact List.mem_append_right _ List.mem_cons_self)
       refine ⟨y :: pre, z, post, by rw [hsplit]; rfl, fun w hw => ?_, ?_⟩
       · cases List.mem_cons.mp hw with
-        | inl hwy => rw [hwy, Pool.update_self, Pool.update_self]
+        | inl hwy => rw [hwy, Fun.update_self, Fun.update_self]
         | inr hwpre =>
           have hwy : w ≠ y := fun h => hy (by
             rw [← h, hsplit]
             exact List.mem_append_left _ hwpre)
-          rw [Pool.update_of_ne hwy, Pool.update_of_ne hwy]
+          rw [Fun.update_of_ne hwy, Fun.update_of_ne hwy]
           exact hpre w hwpre
-      · rw [Pool.update_of_ne hzy, Pool.update_of_ne hzy]
+      · rw [Fun.update_of_ne hzy, Fun.update_of_ne hzy]
         exact hlt
     · refine (List.pairwise_lt_range' (s := 1) (n := bounds y)).imp fun {k k'} hkk' => ?_
       intro n hn n' hn'
       obtain ⟨m, _, hm⟩ := List.mem_map.mp hn
       obtain ⟨m', _, hm'⟩ := List.mem_map.mp hn'
       refine ⟨[], y, rest, rfl, fun _ h => absurd h List.not_mem_nil, ?_⟩
-      rw [← hm, ← hm', Pool.update_self, Pool.update_self]
+      rw [← hm, ← hm', Fun.update_self, Fun.update_self]
       exact hkk'
 
 /-- The choices for a list of value pools without duplicates hold no choice twice. -/
@@ -291,17 +291,17 @@ theorem nodup_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Att
 is the attempt, `n` is the choice of earlier counts, and `x` is the last value pool. The proposition
 is that every change mode that the change strategy lists for `a` breaks the limits with the earlier
 counts of `n`, one note of `x` and the transparent outputs that every candidate of `a` spends:
-`sc.BreaksAllAt a (InputClass.ofParts (Pool.update n x 1) (SpendableOutput.countIn a.outputs))`. In
+`sc.BreaksAllAt a (InputClass.ofParts (Fun.update n x 1) (SpendableOutput.countIn a.outputs))`. In
 each transparent input class, the spend count is the number of the transparent outputs that every
 candidate of `a` spends in the class. -/
 def ChoiceLeftOut (sc : SearchContext) (a : Attempt) (n : NoteCounts) (x : Pool) : Prop :=
-  sc.BreaksAllAt a (InputClass.ofParts (Pool.update n x 1) (SpendableOutput.countIn a.outputs))
+  sc.BreaksAllAt a (InputClass.ofParts (Fun.update n x 1) (SpendableOutput.countIn a.outputs))
 
 /-- `ChoiceLeftOut` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (n : NoteCounts) (x : Pool) :
     Decidable (sc.ChoiceLeftOut a n x) :=
   inferInstanceAs (Decidable (sc.BreaksAllAt a
-    (InputClass.ofParts (Pool.update n x 1) (SpendableOutput.countIn a.outputs))))
+    (InputClass.ofParts (Fun.update n x 1) (SpendableOutput.countIn a.outputs))))
 
 /-- The choices of earlier counts that the wallet does not leave out. The argument `sc` is the fixed
 context, `lists` is the note lists of the search, `a` is the attempt, and `x` is its last value
@@ -336,9 +336,9 @@ theorem not_withinLimits_of_choiceLeftOut (hmono : sc.layout.EstimateMonotone) {
   refine Limits.not_withinLimits_of_counts_le hmono (h m hm)
     (InputClass.ofParts_le (fun y => ?_) houtputs)
   by_cases hy : y = x
-  · rw [hy, Pool.update_self]
+  · rw [hy, Fun.update_self]
     exact hx
-  · rw [Pool.update_of_ne hy, hcounts y hy]
+  · rw [Fun.update_of_ne hy, hcounts y hy]
     exact Nat.le_refl _
 
 end SearchContext

@@ -368,7 +368,7 @@ mode `m`. A search for another change mode of the same family can still end with
 Hypotheses: those of `SearchContext.valueLeastCount_cap_of_mem_attempts`. The lists `lists` agree
 with the view and pass the test of the range; `a` is an attempt of the list; the size estimate of
 the layout context of the fixed context satisfies `LayoutContext.ValidEstimate`; and the selection
-`s` of the eligible notes of `a`, with the note counts `Pool.update n x b` and `1 ≤ b`, is
+`s` of the eligible notes of `a`, with the note counts `Fun.update n x b` and `1 ≤ b`, is
 sufficient and within the limits in `m`, a lower-bound mode for its candidate, in the rule context
 of `a`.
 
@@ -378,7 +378,7 @@ theorem valueLeastCountErr_cap_of_mem_attempts
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)}
     (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
-    (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b) (hb : 1 ≤ b)
+    (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b) (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a) s.candidate m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -402,9 +402,9 @@ theorem valueLeastCountErr_cap_of_mem_attempts
       NoteCounts.ofNotes s.notes y
     rw [hcounts]
     by_cases hy : y = x
-    · rw [hy, Pool.update_self] at hle ⊢
+    · rw [hy, Fun.update_self] at hle ⊢
       omega
-    · rw [Pool.update_of_ne hy] at hle ⊢
+    · rw [Fun.update_of_ne hy] at hle ⊢
       exact hle
   rw [valueLeastCountErr_eq_ok_of_mem_attempts hagree hpass ha hx hc1 hlbc hsuffc, hc]
   exact ⟨c, rfl, hcb, hsuffc, hwithinc⟩

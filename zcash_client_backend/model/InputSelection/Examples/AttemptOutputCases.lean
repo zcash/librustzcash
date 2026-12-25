@@ -83,7 +83,7 @@ counts that have at least one spend in the notes of Ironwood and at least one in
 outputs, by `InputClass.ofParts_le`. -/
 example (counts : SpendCounts) (hnotes : 1 ≤ counts (.notes .ironwood))
     (houtputs : ∀ t, SpendableOutput.countIn withOutput.outputs t ≤ counts (.transparent t)) :
-    ∀ k, InputClass.ofParts (Pool.update (fun _ => 0) .ironwood 1)
+    ∀ k, InputClass.ofParts (Fun.update (fun _ => 0) .ironwood 1)
       (SpendableOutput.countIn withOutput.outputs) k ≤ counts k :=
   InputClass.ofParts_le (fun x => by
     cases x with

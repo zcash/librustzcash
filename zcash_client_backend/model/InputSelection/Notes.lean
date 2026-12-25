@@ -1,3 +1,4 @@
+import InputSelection.FunctionUpdate
 import InputSelection.RuleContext
 import InputSelection.ListSum
 import InputSelection.SpendableOutput
@@ -264,34 +265,34 @@ theorem Candidate.ofNotes_eq_of_perm {notes notes' : Pool → List Note}
 /-- Let `notes x` be the list `l`. The candidate of `notes` with `l ++ [note]` in the value
 pool `x`, and of the transparent outputs `outputs`, is the candidate of `notes` and `outputs` with
 one more note worth `note.value` in `x`: `Candidate.AddsNote` holds between
-`Candidate.ofNotes (Pool.update notes x l) outputs` and
-`Candidate.ofNotes (Pool.update notes x (l ++ [note])) outputs`, for the notes of the value pool `x`
+`Candidate.ofNotes (Fun.update notes x l) outputs` and
+`Candidate.ofNotes (Fun.update notes x (l ++ [note])) outputs`, for the notes of the value pool `x`
 and the value `note.value`. -/
 theorem Candidate.addsNote_ofNotes_update_append (notes : Pool → List Note)
     (outputs : List SpendableOutput) (x : Pool) (l : List Note) (note : Note) :
-    (Candidate.ofNotes (Pool.update notes x l) outputs).AddsNote
-      (Candidate.ofNotes (Pool.update notes x (l ++ [note])) outputs) (.notes x) note.value :=
+    (Candidate.ofNotes (Fun.update notes x l) outputs).AddsNote
+      (Candidate.ofNotes (Fun.update notes x (l ++ [note])) outputs) (.notes x) note.value :=
   { counts_eq := by
       funext j
       by_cases hj : j = .notes x
       · rw [hj, SpendCounts.addOne_self, Candidate.ofNotes_counts, Candidate.ofNotes_counts,
-          Pool.update_self, Pool.update_self, List.length_append, List.length_singleton]
+          Fun.update_self, Fun.update_self, List.length_append, List.length_singleton]
       · rw [SpendCounts.addOne_of_ne hj]
         exact InputClass.ofParts_eq_of_ne
-          (f := NoteCounts.ofNotes (Pool.update notes x (l ++ [note])))
-          (g := NoteCounts.ofNotes (Pool.update notes x l)) (fun y hy => by
-            show (Pool.update notes x (l ++ [note]) y).length = (Pool.update notes x l y).length
-            rw [Pool.update_of_ne hy, Pool.update_of_ne hy]) _ hj
+          (f := NoteCounts.ofNotes (Fun.update notes x (l ++ [note])))
+          (g := NoteCounts.ofNotes (Fun.update notes x l)) (fun y hy => by
+            show (Fun.update notes x (l ++ [note]) y).length = (Fun.update notes x l y).length
+            rw [Fun.update_of_ne hy, Fun.update_of_ne hy]) _ hj
     total_self := by
-      rw [Candidate.ofNotes_totals, Candidate.ofNotes_totals, Pool.update_self,
-        Pool.update_self, Note.valueSum_append_singleton]
+      rw [Candidate.ofNotes_totals, Candidate.ofNotes_totals, Fun.update_self,
+        Fun.update_self, Note.valueSum_append_singleton]
     total_of_ne := fun j hj =>
       InputClass.ofParts_eq_of_ne
-        (f := fun y => Note.valueSum (Pool.update notes x (l ++ [note]) y))
-        (g := fun y => Note.valueSum (Pool.update notes x l y)) (fun y hy => by
-          show Note.valueSum (Pool.update notes x (l ++ [note]) y) =
-            Note.valueSum (Pool.update notes x l y)
-          rw [Pool.update_of_ne hy, Pool.update_of_ne hy]) _ hj }
+        (f := fun y => Note.valueSum (Fun.update notes x (l ++ [note]) y))
+        (g := fun y => Note.valueSum (Fun.update notes x l y)) (fun y hy => by
+          show Note.valueSum (Fun.update notes x (l ++ [note]) y) =
+            Note.valueSum (Fun.update notes x l y)
+          rw [Fun.update_of_ne hy, Fun.update_of_ne hy]) _ hj }
 
 /-- The first `k + 1` notes of a list hold one more note than its first `k` notes. Let `l`
 be a list of notes with `k < l.length`. The candidate of `notes` with the first `k + 1`
@@ -300,8 +301,8 @@ notes of `l` in the value pool `x`, and of the transparent outputs `outputs`, is
 `l[k].value` in `x`. -/
 theorem Candidate.addsNote_ofNotes_update_take_succ (notes : Pool → List Note)
     (outputs : List SpendableOutput) (x : Pool) {l : List Note} {k : Nat} (hk : k < l.length) :
-    (Candidate.ofNotes (Pool.update notes x (l.take k)) outputs).AddsNote
-      (Candidate.ofNotes (Pool.update notes x (l.take (k + 1))) outputs) (.notes x) l[k].value := by
+    (Candidate.ofNotes (Fun.update notes x (l.take k)) outputs).AddsNote
+      (Candidate.ofNotes (Fun.update notes x (l.take (k + 1))) outputs) (.notes x) l[k].value := by
   rw [List.take_succ_eq_append_getElem hk]
   exact Candidate.addsNote_ofNotes_update_append notes outputs x (l.take k) l[k]
 

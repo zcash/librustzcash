@@ -53,9 +53,9 @@ namespace Note
 
 /-- The notes of the candidate with the first notes of a list in one value pool. The argument `l` is
 the list, `x` is the value pool, and `k` is the count. The result holds the first `k` notes of `l`
-in `x`, and the empty list in every other value pool: `Pool.update (fun _ => []) x (l.take k)`. -/
+in `x`, and the empty list in every other value pool: `Fun.update (fun _ => []) x (l.take k)`. -/
 def prefixIn (l : List Note) (x : Pool) (k : Nat) : Pool → List Note :=
-  Pool.update (fun _ => []) x (l.take k)
+  Fun.update (fun _ => []) x (l.take k)
 
 /-- The sequence of the candidates of a list in one value pool. The argument `l` is the list, `x` is
 the value pool, and `bound` is the greatest count. The result holds `prefixIn l x k` for
@@ -65,21 +65,21 @@ def prefixesIn (l : List Note) (x : Pool) (bound : Nat) : List (Pool → List No
 
 /-- In the value pool `x`, `prefixIn l x k` holds the first `k` notes of `l`. -/
 theorem prefixIn_self (l : List Note) (x : Pool) (k : Nat) : prefixIn l x k x = l.take k :=
-  Pool.update_self _ _ _
+  Fun.update_self _ _ _
 
 /-- In a value pool `y` other than `x`, `prefixIn l x k` holds no note. -/
 theorem prefixIn_of_ne {y x : Pool} (h : y ≠ x) (l : List Note) (k : Nat) : prefixIn l x k y = [] :=
-  Pool.update_of_ne h _ _
+  Fun.update_of_ne h _ _
 
 /-- The note counts of `prefixIn l x k` are `min k l.length` in `x` and 0 in every other value
 pool. -/
 theorem counts_ofNotes_prefixIn (l : List Note) (x : Pool) (k : Nat) :
-    NoteCounts.ofNotes (prefixIn l x k) = Pool.update (fun _ => 0) x (min k l.length) := by
+    NoteCounts.ofNotes (prefixIn l x k) = Fun.update (fun _ => 0) x (min k l.length) := by
   funext y
   show (prefixIn l x k y).length = _
   by_cases hy : y = x
-  · rw [hy, prefixIn_self, Pool.update_self, List.length_take]
-  · rw [prefixIn_of_ne hy, Pool.update_of_ne hy, List.length_nil]
+  · rw [hy, prefixIn_self, Fun.update_self, List.length_take]
+  · rw [prefixIn_of_ne hy, Fun.update_of_ne hy, List.length_nil]
 
 /-- The candidates of `prefixesIn l x bound` are `prefixIn l x k` for the counts `k` from 1 to
 `bound`. -/
@@ -162,13 +162,13 @@ input class. -/
 theorem Selection.counts_eq_update_of_single {floor : Nat} {e : EligibleNotes floor} {x : Pool}
     (s : Selection e) (hsrc : e.attemptSources = PoolSet.single x) :
     s.candidate.counts =
-      InputClass.ofParts (Pool.update (fun _ => 0) x (s.candidate.counts (.notes x)))
+      InputClass.ofParts (Fun.update (fun _ => 0) x (s.candidate.counts (.notes x)))
         (SpendableOutput.countIn e.outputs) :=
   congrArg (fun f => InputClass.ofParts f _) (a₁ := NoteCounts.ofNotes s.notes) (funext fun y => by
     by_cases hy : y = x
-    · rw [hy, Pool.update_self]
+    · rw [hy, Fun.update_self]
       rfl
-    · rw [Pool.update_of_ne hy]
+    · rw [Fun.update_of_ne hy]
       exact s.counts_eq_zero_of_not_source
         ((congrFun hsrc y).trans ((PoolSet.single_eq_false_iff x y).mpr hy)))
 
@@ -198,13 +198,13 @@ the notes of any other value pool, and the number of the transparent outputs tha
 for `a`, the layout of `m` with these spend counts is not within the limits. -/
 def BreaksAll (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) : Prop :=
   sc.BreaksAllAt a
-    (InputClass.ofParts (Pool.update (fun _ => 0) x k) (SpendableOutput.countIn a.outputs))
+    (InputClass.ofParts (Fun.update (fun _ => 0) x k) (SpendableOutput.countIn a.outputs))
 
 /-- `BreaksAll` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) :
     Decidable (sc.BreaksAll a x k) :=
   inferInstanceAs (Decidable (sc.BreaksAllAt a
-    (InputClass.ofParts (Pool.update (fun _ => 0) x k) (SpendableOutput.countIn a.outputs))))
+    (InputClass.ofParts (Fun.update (fun _ => 0) x k) (SpendableOutput.countIn a.outputs))))
 
 /-- The bound on the size of the candidates of a sequence. The argument `sc` is the fixed context,
 `a` is the attempt, `x` is the value pool, and `len` is the length of the note list of the attempt.
@@ -267,9 +267,9 @@ theorem breaksAll_of_sizeBound_lt (hmono : sc.layout.EstimateMonotone) {len k : 
   refine Limits.not_withinLimits_of_counts_le hmono (hbreak m hm)
     (InputClass.ofParts_le_ofParts (fun y => ?_) _)
   by_cases hy : y = x
-  · rw [hy, Pool.update_self, Pool.update_self]
+  · rw [hy, Fun.update_self, Fun.update_self]
     exact Nat.le_of_lt hB
-  · rw [Pool.update_of_ne hy, Pool.update_of_ne hy]
+  · rw [Fun.update_of_ne hy, Fun.update_of_ne hy]
     exact Nat.le_refl 0
 
 /-- The bound is the length exactly when no count from 1 to below the length breaks the limits in

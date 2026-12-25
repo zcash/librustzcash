@@ -209,7 +209,7 @@ theorem valueLeastCount_cap_of_agreeOn {U : PoolSet} {L : AttemptLocks}
     (hfloor : params.floor = rule.floor) (hcap : params.cap = limits.cap lctx ctx.closures)
     (hfee : ctx.HasModeFee lctx rule)
     (hrange : (v.attemptEligible params.floor U L outputs).totalValue ≤ MAX_MONEY)
-    (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
+    (hvalid : lctx.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
     (hb : 1 ≤ b) (hlb : LowerBoundMode ctx s.candidate m) (hsuff : Sufficient ctx s.candidate m)
     (hwithin : limits.WithinLimits lctx (lctx.layout ctx m s.candidate.counts)) :
     ∃ a, lists.valueLeastCount params U L outputs n x lctx rule ctx m = some a ∧ a ≤ b ∧

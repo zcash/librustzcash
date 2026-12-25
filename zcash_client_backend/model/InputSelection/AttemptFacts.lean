@@ -305,7 +305,7 @@ theorem totalValue_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
 Hypotheses: the lists `lists` agree with the view and pass the test of the range; `a` is an
 attempt of the list; the size estimate of the layout context of the fixed context satisfies
 `LayoutContext.ValidEstimate`; and the selection `s` of the eligible notes of `a`, with the note
-counts `Pool.update n x b` and `1 ≤ b`, is sufficient and within the limits in `m`, a lower-bound
+counts `Fun.update n x b` and `1 ≤ b`, is sufficient and within the limits in `m`, a lower-bound
 mode for its candidate, in the rule context of `a`.
 
 Conclusion: the conclusion of `WalletView.valueLeastCount_cap_of_agreeOn` for the parameters of
@@ -315,7 +315,7 @@ theorem valueLeastCount_cap_of_mem_attempts {m : ChangeMode}
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {n : NoteCounts}
     {x : Pool} {b : Nat} (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
-    (hvalid : sc.layout.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
+    (hvalid : sc.layout.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Fun.update n x b)
     (hb : 1 ≤ b) (hlb : LowerBoundMode (sc.attemptContext a) s.candidate m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout

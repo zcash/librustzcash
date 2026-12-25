@@ -19,6 +19,7 @@ import InputSelection.ListMinOn
 import InputSelection.ListPerm
 import InputSelection.ListSublists
 import InputSelection.InsertionSort
+import InputSelection.FunctionUpdate
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.RuleV1Facts

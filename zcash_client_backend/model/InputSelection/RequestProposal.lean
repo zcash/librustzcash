@@ -381,7 +381,7 @@ theorem runRequest_finishProposal_sound_of_some {r : SearchRun} {plan : SweepPla
     sc.finishProposal lists splitsOf sweep? a notes m b = sc.sweep splitsOf a notes mu bu plan ∧
       sc.FurtherInputsSound v lists (splitsOf [])
         (splitsOf ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool)) a notes
-        mu bu (Pool.update (fun _ => [])
+        mu bu (Fun.update (fun _ => [])
           plan.pool ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool))
         (sc.sweep splitsOf a notes mu bu plan) := by
   obtain ⟨_, _, ha, hs, _⟩ := runRequest_unsweptProposal_sound hagree h hr hp
@@ -437,7 +437,7 @@ theorem runRequest_finishProposal_fallback_sound_of_some {r : SearchRun} {plan :
     sc.finishProposal lists splitsOf sweep? a notes m b =
         sc.sweep (fun _ => none) a notes m b plan ∧
       sc.FurtherInputsSound v lists none none a notes m b
-        (Pool.update (fun _ => [])
+        (Fun.update (fun _ => [])
           plan.pool ((sc.sweep (fun _ => none) a notes m b plan).furtherNotes notes plan.pool))
         (sc.sweep (fun _ => none) a notes m b plan) := by
   obtain ⟨_, _, ha, hs, _⟩ := runRequest_result_sound hagree h hr

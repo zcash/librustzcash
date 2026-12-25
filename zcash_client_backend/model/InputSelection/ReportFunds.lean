@@ -41,15 +41,15 @@ theorem ruleV0_ofNotes_update_append {ctx : RuleContext} {lctx : LayoutContext} 
     {m : ChangeMode} (hfee : ctx.HasModeFee lctx rule) {notes : Pool → List Note} {x : Pool}
     {outputs : List SpendableOutput} :
     ∀ {l extra : List Note}, (extra ≠ [] → l ≠ []) → (∀ n ∈ extra, rule.floor ≤ n.value) →
-      RuleV0 ctx (Candidate.ofNotes (Pool.update notes x l) outputs) m →
-      RuleV0 ctx (Candidate.ofNotes (Pool.update notes x (l ++ extra)) outputs) m
+      RuleV0 ctx (Candidate.ofNotes (Fun.update notes x l) outputs) m →
+      RuleV0 ctx (Candidate.ofNotes (Fun.update notes x (l ++ extra)) outputs) m
   | l, [], _, _, hv0 => by
     rw [List.append_nil]
     exact hv0
   | l, n :: rest, hne, hval, hv0 => by
     have hl : l ≠ [] := hne (List.cons_ne_nil n rest)
-    have hpos : 0 < (Candidate.ofNotes (Pool.update notes x l) outputs).counts (.notes x) := by
-      rw [Candidate.ofNotes_counts, Pool.update_self]
+    have hpos : 0 < (Candidate.ofNotes (Fun.update notes x l) outputs).counts (.notes x) := by
+      rw [Candidate.ofNotes_counts, Fun.update_self]
       exact List.length_pos_iff.mpr hl
     have hv0' := ruleV0_of_addNote hfee
       (Candidate.addsNote_ofNotes_update_append notes outputs x l n) hpos
@@ -91,17 +91,17 @@ theorem ruleV0_ofNotes_append {ctx : RuleContext} {lctx : LayoutContext} {rule :
       have hGz : G z = notes z := by
         show (notes z ++ if z ∈ ps then extra z else []) = notes z
         rw [ite_eq_right hz, List.append_nil]
-      have hupd : Pool.update G z (G z) = G := by
+      have hupd : Fun.update G z (G z) = G := by
         funext y
         by_cases hy : y = z
-        · rw [hy, Pool.update_self]
-        · rw [Pool.update_of_ne hy]
+        · rw [hy, Fun.update_self]
+        · rw [Fun.update_of_ne hy]
       have hnext : (fun y => notes y ++ if y ∈ z :: ps then extra y else []) =
-          Pool.update G z (G z ++ extra z) := by
+          Fun.update G z (G z ++ extra z) := by
         funext y
         by_cases hy : y = z
-        · rw [hy, Pool.update_self, hGz, ite_eq_left List.mem_cons_self]
-        · rw [Pool.update_of_ne hy]
+        · rw [hy, Fun.update_self, hGz, ite_eq_left List.mem_cons_self]
+        · rw [Fun.update_of_ne hy]
           show (notes y ++ if y ∈ z :: ps then extra y else []) =
             (notes y ++ if y ∈ ps then extra y else [])
           have hmem : y ∈ z :: ps ↔ y ∈ ps := by
@@ -110,7 +110,7 @@ theorem ruleV0_ofNotes_append {ctx : RuleContext} {lctx : LayoutContext} {rule :
           by_cases hyps : y ∈ ps
           · rw [ite_eq_left (hmem.mpr hyps), ite_eq_left hyps]
           · rw [ite_eq_right (fun h => hyps (hmem.mp h)), ite_eq_right hyps]
-      have hv0G : RuleV0 ctx (Candidate.ofNotes (Pool.update G z (G z)) outputs) m := by
+      have hv0G : RuleV0 ctx (Candidate.ofNotes (Fun.update G z (G z)) outputs) m := by
         rw [hupd]
         exact ih hps
       rw [hnext]

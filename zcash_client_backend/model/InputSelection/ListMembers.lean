@@ -79,7 +79,7 @@ order of the family, and `k` is the count. The result holds the notes
 `lists.familyList params L x o` in `x`. -/
 def memberNotes (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
     (n : NoteCounts) (x : Pool) (o : FamilyOrder) (k : Nat) : Pool → List Note :=
-  Pool.update (lists.earlierNotes params U L n) x ((lists.familyList params L x o).take k)
+  Fun.update (lists.earlierNotes params U L n) x ((lists.familyList params L x o).take k)
 
 /-- The member of the family from the list by value, as a candidate. The arguments are
 those of `SearchLists.earlierNotes`, the transparent outputs `outputs` that every candidate of the
@@ -150,19 +150,19 @@ theorem earlierNotes_of_not_source {U : PoolSet} {y : Pool} (hy : U y = false)
     lists.earlierNotes params U L n y = [] :=
   ite_eq_right (by rw [hy]; exact Bool.false_ne_true)
 
-/-- The spend counts of the member by value are at most `Pool.update n x a`: the member spends at
+/-- The spend counts of the member by value are at most `Fun.update n x a`: the member spends at
 most `n y` notes of each value pool `y` other than `x`, and at most `a` notes of `x`. -/
 theorem valueMember_counts_le (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (a : Nat)
     (y : Pool) :
-    (lists.valueMember params U L outputs n x a).counts (.notes y) ≤ Pool.update n x a y := by
+    (lists.valueMember params U L outputs n x a).counts (.notes y) ≤ Fun.update n x a y := by
   unfold valueMember memberNotes
   rw [familyList]
   rw [Candidate.ofNotes_counts]
   by_cases hy : y = x
-  · rw [hy, Pool.update_self, Pool.update_self]
+  · rw [hy, Fun.update_self, Fun.update_self]
     exact List.length_take_le a _
-  · rw [Pool.update_of_ne hy, Pool.update_of_ne hy]
+  · rw [Fun.update_of_ne hy, Fun.update_of_ne hy]
     cases hU : U y with
     | false =>
       rw [earlierNotes_of_not_source hU]
@@ -186,10 +186,10 @@ theorem valueMember_sources_eq {lists : SearchLists} {params : SearchParams} {U 
   rw [familyList]
   rw [Candidate.ofNotes_counts]
   by_cases hy : y = x
-  · rw [hy, Pool.update_self, List.length_take, hx]
+  · rw [hy, Fun.update_self, List.length_take, hx]
     have hpos := List.length_pos_iff.mpr (hne x hx)
     exact ⟨fun _ => rfl, fun _ => by omega⟩
-  · rw [Pool.update_of_ne hy]
+  · rw [Fun.update_of_ne hy]
     cases hU : U y with
     | false =>
       rw [earlierNotes_of_not_source hU, List.length_nil]
@@ -217,10 +217,10 @@ theorem ageMember_sources_eq {lists : SearchLists} {params : SearchParams} {U : 
   rw [familyList]
   rw [Candidate.ofNotes_counts]
   by_cases hy : y = x
-  · rw [hy, Pool.update_self, List.length_take, hx]
+  · rw [hy, Fun.update_self, List.length_take, hx]
     have hpos := List.length_pos_iff.mpr hneAge
     exact ⟨fun _ => rfl, fun _ => by omega⟩
-  · rw [Pool.update_of_ne hy]
+  · rw [Fun.update_of_ne hy]
     cases hU : U y with
     | false =>
       rw [earlierNotes_of_not_source hU, List.length_nil]
