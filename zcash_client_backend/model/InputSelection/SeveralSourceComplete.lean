@@ -149,7 +149,7 @@ theorem severalSourceSearch_noResult_allNotes (hagree : lists.AgreesWith v sc.pa
 /-- The witness of completeness. Let the hypotheses of
 `SearchContext.severalSourceSearch_result_or_error` hold for the selection `s` and the change mode
 `m`. Then the choice `n` of the earlier counts of `s` is a choice of earlier counts that the wallet
-does not leave out, `m` is a change mode of `sc.lowerBoundModes a`, the search for the least count
+does not leave out, `m` is a change mode of `sc.searchedModes a`, the search for the least count
 of the family by value of `n` for `m` returns a count `c`, and the evaluation of the member by value
 of `n` with the count `c` passes or ends with an error: its outcome is not `.noChangeMode`. -/
 theorem severalSourceSearch_witness_of_sufficient
@@ -161,7 +161,7 @@ theorem severalSourceSearch_witness_of_sufficient
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
     ∃ n c, n ∈ sc.earlierChoices lists a ∧ ¬ sc.ChoiceLeftOut a n x ∧
-      m ∈ sc.lowerBoundModes a ∧
+      m ∈ sc.searchedModes a ∧
       lists.familyLeastCountErr sc.params a.sources a.locks a.outputs n x .byValue
         sc.layout sc.feeRule
         (sc.attemptContext a) m = .ok (some c) ∧
@@ -206,7 +206,7 @@ theorem severalSourceSearch_witness_of_sufficient
   have hsrcc := valueMember_sources_of_mem_attempts hagree ha hx hearlier hc1
   have hthreshold : (m.changeThreshold? sc.settings).isSome :=
     changeThreshold?_isSome_of_sufficient hsuff
-  refine ⟨_, c, hchoice, hkept, (mem_lowerBoundModes_iff ..).mpr ⟨hm, hlb, hthreshold⟩, hcErr,
+  refine ⟨_, c, hchoice, hkept, (mem_searchedModes_iff ..).mpr ⟨hm, .inr ⟨hlb, hthreshold⟩⟩, hcErr,
     fun hnc => ?_⟩
   rcases evaluate_passes_or_error_of_sufficient (Attempt.sourceSummary_ofNotes hsrcc) hns .empty
     hwithinc hsuffc with

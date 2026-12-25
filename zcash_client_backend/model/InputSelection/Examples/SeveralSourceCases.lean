@@ -464,7 +464,7 @@ example :
     orchardOne ∈ nonLowerBoundSearch.listedModes saplingOrchard.kind saplingOrchard.sourceSummary ∧
       ¬ orchardOne.IsSplit ∧
       ¬ nonLowerBoundSearch.LowerBoundModeFor saplingOrchard orchardOne ∧
-      nonLowerBoundSearch.lowerBoundModes saplingOrchard = [] ∧
+      nonLowerBoundSearch.searchedModes saplingOrchard = [] ∧
       Sufficient (nonLowerBoundSearch.attemptContext saplingOrchard)
         (Candidate.ofNotes (notesOf [note 100_000 0] [note 30_000 0] [])) orchardOne ∧
       nonLowerBoundSearch.PassesLimitTest saplingOrchard

@@ -13,9 +13,9 @@ This module holds the theorems about an error of the function for a request
   with the error of the fee rule. The error comes from a call that the wallet made
   (`SearchContext.FeeErrorCall`): the evaluation of a candidate of the search within an attempt of
   the list, in a listed change mode within the limits, or a step of a search for a least count for a
-  listed lower-bound mode in an attempt with two or more source value pools
-  (`SearchContext.attemptSearch_error`, `SearchContext.runRequest_error`). Conversely, such a call
-  ends the search within the attempt with that error
+  searched change mode (`SearchContext.searchedModes`) in an attempt with two or more source value
+  pools (`SearchContext.attemptSearch_error`, `SearchContext.runRequest_error`). Conversely, such a
+  call ends the search within the attempt with that error
   (`SearchContext.FeeErrorCall.attemptSearch_outcome`, `SearchContext.feeErrorCall_iff`). The
   candidate of such a call has input totals within the range and a mode fee above it
   (`SearchContext.FeeErrorCall.exists_candidate`).
@@ -55,7 +55,7 @@ proposition holds in two cases.
   value pool, so two or more source value pools. The pairs of `sc.familyPairs lists a x` are
   `ppre ++ (n, o) :: ppost`: for every pair of `ppre`, the searches for the least counts return
   results and no change mode passes for any member that the wallet evaluates for them. The change
-  modes `sc.lowerBoundModes a` are `mpre ++ m :: mpost`, and the search for the least count of each
+  modes `sc.searchedModes a` are `mpre ++ m :: mpost`, and the search for the least count of each
   change mode of `mpre` in the family of `(n, o)` returns no error. The counts at which the binary
   search without errors evaluates the predicate `LeastCount.okTrue` of the step in `m` are
   `kpre ++ k :: kpost`, and the step returns no error at the counts of `kpre`. The step of the
@@ -79,7 +79,7 @@ inductive FeeErrorCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) 
       (hppre : ∀ p ∈ ppre, ∃ results, sc.familyLeastCounts lists a p.1 x p.2 = .ok results ∧
         ∀ notes ∈ sc.familyCandidates lists a p.1 x p.2 results,
           sc.candidateOutcome a notes = .noChangeMode)
-      (hmodes : sc.lowerBoundModes a = mpre ++ m :: mpost)
+      (hmodes : sc.searchedModes a = mpre ++ m :: mpost)
       (hmpre : ∀ m' ∈ mpre,
         (lists.familyLeastCountErr sc.params a.sources a.locks a.outputs n x o sc.layout
         sc.feeRule (sc.attemptContext a) m').isOk = true)
@@ -271,8 +271,8 @@ theorem FeeErrorCall.exists_candidate (hagree : lists.AgreesWith v sc.params)
   | @leastCountStep x n o m k _ _ mpre mpost _ _ hlast _ _ _ hmodes _ _ _ hstep =>
     have hx := Attempt.source_of_lastPool? hlast
     obtain ⟨s, hs⟩ := exists_selection_memberNotes hagree ha hx n o k
-    have hm : m ∈ sc.lowerBoundModes a := by rw [hmodes]; exact List.mem_append_cons_self
-    obtain ⟨hlisted, _⟩ := (mem_lowerBoundModes_iff ..).mp hm
+    have hm : m ∈ sc.searchedModes a := by rw [hmodes]; exact List.mem_append_cons_self
+    obtain ⟨hlisted, _⟩ := (mem_searchedModes_iff ..).mp hm
     obtain ⟨_, _, hgt⟩ := (Candidate.balanceCall_eq_ends_feeUnavailable_iff ..).mp
       ((Candidate.searchStep_eq_error_iff ..).mp hstep)
     exact ⟨_, m, ⟨s, hs⟩, hlisted,

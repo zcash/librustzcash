@@ -12,8 +12,6 @@ and in the proposal of a request:
   positive surplus, and the inputs of its candidate are worth the payouts, the mode fee and that
   surplus (`SearchContext.RecordFacts.noChangeOutput`), also for the reason "the surplus has no
   destination" (`SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`);
-* the wallet makes no binary search for a change mode without a change output
-  (`SearchContext.hasChangeOutput_of_mem_lowerBoundModes`);
 * a balance without a change output has no change value, and its fee is the mode fee plus the
   surplus (`SearchContext.noChangeOutput_of_balanceCall`); the same holds for the balance of every
   proposal without a change output (`SearchContext.proposeRequest_noChangeOutput`);
@@ -82,11 +80,6 @@ theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarant
   obtain ⟨hm, hpos, hsum⟩ := hfacts.noChangeOutput
   rw [hs]
   exact ⟨hpos, rec, hfacts, hm, hsum⟩
-
-/-- Every change mode for which the wallet makes a binary search has a change output. -/
-theorem hasChangeOutput_of_mem_lowerBoundModes {m : ChangeMode} (h : m ∈ sc.lowerBoundModes a) :
-    m.HasChangeOutput :=
-  ((mem_lowerBoundModes_iff ..).mp h).2.1.1
 
 /-! ## The balance and the fee of a proposal -/
 

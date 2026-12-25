@@ -264,8 +264,8 @@ theorem not_feeErrorCall (hagree : lists.AgreesWith v sc.params)
   | @leastCountStep x n o m k _ _ mpre mpost _ _ hlast _ _ _ hmodes _ _ _ hstep =>
     obtain ⟨_, _, hgt⟩ := (Candidate.balanceCall_eq_ends_feeUnavailable_iff ..).mp
       ((Candidate.searchStep_eq_error_iff ..).mp hstep)
-    have hm : m ∈ sc.lowerBoundModes a := by rw [hmodes]; exact List.mem_append_cons_self
-    obtain ⟨hlisted, _⟩ := (mem_lowerBoundModes_iff ..).mp hm
+    have hm : m ∈ sc.searchedModes a := by rw [hmodes]; exact List.mem_append_cons_self
+    obtain ⟨hlisted, _⟩ := (mem_searchedModes_iff ..).mp hm
     have hle := modeFeeUnder_le_of_feeAtCaps hfee ha hlisted
       (counts_memberNotes_le_capCounts hagree ha hlast n o k)
     omega

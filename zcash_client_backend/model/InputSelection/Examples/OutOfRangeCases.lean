@@ -6,8 +6,8 @@ import InputSelection.Examples.TransparentFixtures
 # Examples for a change threshold above the range of amounts
 
 A policy dust threshold above `MAX_MONEY` under the dust action `reject`. The wallet makes no binary
-search for a change mode with such a change threshold, and still evaluates it for each candidate.
-The fixed context of the module has the guarantees, by `decide`.
+search for a change mode with such a change threshold, and the change mode stays in the list of each
+evaluation. The fixed context of the module has the guarantees, by `decide`.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -79,7 +79,7 @@ example :
     sc.LowerBoundModeFor saplingOrchard orchardOne ∧
       sc.LowerBoundModeFor saplingOrchard saplingOne ∧
       orchardOne.changeThreshold? sc.settings = none ∧
-      sc.lowerBoundModes saplingOrchard = [] ∧
+      sc.searchedModes saplingOrchard = [] ∧
       bigLists.familyLeastCountErr sc.params saplingOrchard.sources
         saplingOrchard.locks [] (noteCountsOf 1 0 0) .orchard .byAge sc.layout
         sc.feeRule (sc.attemptContext saplingOrchard) saplingOne =
@@ -92,23 +92,34 @@ example :
 /-- The change modes with a binary search, for transparent change. Transparent change is always a
 lower-bound mode, and the wallet makes no binary search for it when its change threshold exceeds
 `MAX_MONEY`. Under the dust action `allowDustChange` its change threshold is the relay dust
-threshold, and the wallet makes the search. The example checks only the list of these change modes,
+threshold, and it is a searched change mode. The example checks only the list of these change modes,
 and no outcome of a search: an exact payment cannot pass with transparent change. -/
 example :
     let sc := { outOfRangeSearch with listedModes := fun _ _ => [p2pkhMode] }
-    sc.LowerBoundModeFor saplingOrchard p2pkhMode ∧ sc.lowerBoundModes saplingOrchard = [] ∧
-      (sc.withDustAction .allowDustChange).lowerBoundModes saplingOrchard = [p2pkhMode] := by
+    sc.LowerBoundModeFor saplingOrchard p2pkhMode ∧ sc.searchedModes saplingOrchard = [] ∧
+      (sc.withDustAction .allowDustChange).searchedModes saplingOrchard = [p2pkhMode] := by
+  decide
+
+/-- A change mode without a change output is a searched change mode, also when no shielded change
+threshold is an amount. The list has that change mode, and then the two change modes of
+`outOfRangeSearch`. The first one is the only searched change mode. -/
+example :
+    let sc := { outOfRangeSearch with listedModes := fun _ _ =>
+      [.noChangeOutput (some (.shielded .orchard)), orchardOne, saplingOne] }
+    orchardOne.changeThreshold? sc.settings = none ∧
+      saplingOne.changeThreshold? sc.settings = none ∧
+      sc.searchedModes saplingOrchard = [.noChangeOutput (some (.shielded .orchard))] := by
   decide
 
 /-- A change mode with a sufficient candidate has a change threshold that is an amount, by
-`changeThreshold?_isSome_of_sufficient`. So the wallet makes the binary search for every listed
-lower-bound mode in which some candidate is sufficient. -/
+`changeThreshold?_isSome_of_sufficient`. So every listed lower-bound mode in which some candidate is
+sufficient is a searched change mode. -/
 example (a : Attempt) (c : Candidate) (m : ChangeMode)
     (hm : m ∈ outOfRangeSearch.listedModes a.kind a.sourceSummary)
     (hlb : outOfRangeSearch.LowerBoundModeFor a m)
     (h : Sufficient (outOfRangeSearch.attemptContext a) c m) :
-    m ∈ outOfRangeSearch.lowerBoundModes a :=
-  (SearchContext.mem_lowerBoundModes_iff ..).mpr
-    ⟨hm, hlb, changeThreshold?_isSome_of_sufficient h⟩
+    m ∈ outOfRangeSearch.searchedModes a :=
+  (SearchContext.mem_searchedModes_iff ..).mpr
+    ⟨hm, .inr ⟨hlb, changeThreshold?_isSome_of_sufficient h⟩⟩
 
 end InputSelection.Examples.OutOfRangeCases

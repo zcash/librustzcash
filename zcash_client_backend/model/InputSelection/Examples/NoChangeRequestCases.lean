@@ -193,11 +193,13 @@ example :
 /-- The all-notes calls include the call for the change mode without a change output. One Ironwood
 note of 53,999 is too low by 1 without a change output and by 1,001 with one, and the wallet has no
 record. The reason is "insufficient funds" with the required amount 54,000 of the call without a
-change output. -/
+change output. Both listed change modes are searched change modes. The attempt has one source value
+pool, so the wallet makes no binary search. -/
 example :
     (noChangeSearch .reject 1_000).allNotesPairs (oneIronwood 53_999) =
         [(generalIronwood, noChangeThenP2pkh), (generalIronwood, p2pkhMode)] ∧
-      (noChangeSearch .reject 1_000).lowerBoundModes generalIronwood = [p2pkhMode] ∧
+      (noChangeSearch .reject 1_000).searchedModes generalIronwood =
+        [noChangeThenP2pkh, p2pkhMode] ∧
       (noChangeSearch .reject 1_000).runRequestReport (oneIronwood 53_999) =
         .ok (.failure (some (.insufficientFunds (zat 53_999) (some (zat 54_000))))) := by
   decide
@@ -227,11 +229,12 @@ example {lists : SearchLists} {v : WalletView} {P : Proposal} (action : DustActi
   ⟨(SearchContext.proposeRequest_feeFacts hagree h).excess_le,
     fun hchange => (SearchContext.proposeRequest_noChangeOutput hagree h hchange).1⟩
 
-/-- Every change mode for which the wallet makes a binary search has a change output, by
-`SearchContext.hasChangeOutput_of_mem_lowerBoundModes`. -/
+/-- A searched change mode with a change output is a lower-bound mode for the attempt, by
+`SearchContext.lowerBoundModeFor_of_mem_searchedModes`. -/
 example (action : DustAction) (a : Attempt) {m : ChangeMode}
-    (h : m ∈ (noChangeSearch action 1_000).lowerBoundModes a) : m.HasChangeOutput :=
-  SearchContext.hasChangeOutput_of_mem_lowerBoundModes h
+    (h : m ∈ (noChangeSearch action 1_000).searchedModes a) (hchange : m.HasChangeOutput) :
+    (noChangeSearch action 1_000).LowerBoundModeFor a m :=
+  SearchContext.lowerBoundModeFor_of_mem_searchedModes h hchange
 
 /-- The view: unlocked Ironwood notes of 54,100 and 500, and no note in Sapling and Orchard. -/
 def dustView : WalletView where
