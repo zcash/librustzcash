@@ -78,6 +78,7 @@ import InputSelection.ListFamilyFacts
 import InputSelection.AgreeingLists
 import InputSelection.SearchContext
 import InputSelection.ChangeStrategy
+import InputSelection.ChangeStrategyFacts
 import InputSelection.Attempts
 import InputSelection.AttemptFacts
 import InputSelection.LeastCountErr
