@@ -16,8 +16,7 @@ selects no uneconomic output. The module defines:
 * the uneconomic outputs of a class (`SearchContext.uneconomicOutputsIn`), from the list of the
   class for the lock classes of the attempt of the result;
 * these classes in the order in which the wallet goes through them
-  (`SearchContext.freeOutputClasses`), and those of some kinds in that order
-  (`SearchContext.freeOutputClassesOf`).
+  (`SearchContext.freeOutputClasses`).
 
 The procedure with free inputs has a step for the uneconomic outputs of each of these classes
 (`SearchContext.stepInputs`).
@@ -91,59 +90,28 @@ def searchesFreeOutputs (sc : SearchContext) (a : Attempt) (m : ChangeMode)
     (t : TransparentClass) : Bool :=
   sc.hasTransparentPart a m && sc.isSourceClass t
 
-/-- The classes of some kinds among whose outputs the wallet looks for free inputs, in order. The
-argument `sc` is the fixed context, `a` is the attempt of the result, `m` is the change mode of the
-unswept proposal, and `keep` is `true` for the kinds. The result holds the classes `t` with
-`sc.searchesFreeOutputs a m t = true` whose kind satisfies `keep`, in the order of
-`SearchContext.classBefore`. Two classes that may each come before the other have the order of
-`TransparentClass.all`. -/
-def freeOutputClassesOf (sc : SearchContext) (a : Attempt) (m : ChangeMode)
-    (keep : TransparentKind → Bool) : List TransparentClass :=
-  InsertionSort.sort sc.classBefore
-    (TransparentClass.all.filter fun t => sc.searchesFreeOutputs a m t && keep t.kind)
-
 /-- The classes in the order in which the wallet looks for free inputs among their outputs. The
 argument `sc` is the fixed context, `a` is the attempt of the result, and `m` is the change mode of
 the unswept proposal. The result holds the classes `t` with `sc.searchesFreeOutputs a m t = true`.
 The classes of the kinds that the wallet spends before notes (`TransparentKind.beforeNotes`) come
 first, and those of the other kinds after them. Each of the two parts is in the order of
-`SearchContext.classBefore` (`SearchContext.freeOutputClassesOf`). The values of the outputs have no
-part in the order. -/
+`SearchContext.classBefore` (`SearchContext.orderedClasses`). The values of the outputs have no part
+in the order. -/
 def freeOutputClasses (sc : SearchContext) (a : Attempt) (m : ChangeMode) :
     List TransparentClass :=
-  sc.freeOutputClassesOf a m TransparentKind.beforeNotes ++
-    sc.freeOutputClassesOf a m fun kind => !kind.beforeNotes
-
-/-- A class is in `sc.freeOutputClassesOf a m keep` exactly when the wallet looks for free inputs
-among its outputs and its kind satisfies `keep`. -/
-theorem mem_freeOutputClassesOf_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode)
-    (keep : TransparentKind → Bool) (t : TransparentClass) :
-    t ∈ sc.freeOutputClassesOf a m keep ↔
-      sc.searchesFreeOutputs a m t = true ∧ keep t.kind = true := by
-  rw [freeOutputClassesOf, (InsertionSort.sort_perm _ _).mem_iff, List.mem_filter,
-    Bool.and_eq_true]
-  exact and_iff_right (TransparentClass.mem_all t)
+  sc.orderedClasses (sc.searchesFreeOutputs a m)
 
 /-- A class is in `sc.freeOutputClasses a m` exactly when the wallet looks for free inputs among its
 outputs. -/
 theorem mem_freeOutputClasses_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode)
     (t : TransparentClass) :
-    t ∈ sc.freeOutputClasses a m ↔ sc.searchesFreeOutputs a m t = true := by
-  rw [freeOutputClasses, List.mem_append, mem_freeOutputClassesOf_iff,
-    mem_freeOutputClassesOf_iff, ← and_or_left]
-  refine and_iff_left ?_
-  cases t.kind.beforeNotes <;> decide
+    t ∈ sc.freeOutputClasses a m ↔ sc.searchesFreeOutputs a m t = true :=
+  sc.mem_orderedClasses_iff _ t
 
 /-- `sc.freeOutputClasses a m` has each class once. -/
 theorem freeOutputClasses_nodup (sc : SearchContext) (a : Attempt) (m : ChangeMode) :
-    (sc.freeOutputClasses a m).Nodup := by
-  refine List.nodup_append.mpr ⟨(InsertionSort.sort_perm _ _).nodup_iff.mpr
-    (TransparentClass.all_nodup.filter _), (InsertionSort.sort_perm _ _).nodup_iff.mpr
-    (TransparentClass.all_nodup.filter _), fun t ht u hu heq => ?_⟩
-  have hfirst := ((mem_freeOutputClassesOf_iff ..).mp ht).2
-  have hother := ((mem_freeOutputClassesOf_iff ..).mp hu).2
-  rw [← heq, hfirst] at hother
-  nomatch hother
+    (sc.freeOutputClasses a m).Nodup :=
+  sc.orderedClasses_nodup _
 
 /-- The order of the classes. Let `t` come before `u` in `sc.freeOutputClasses a m`. When the wallet
 spends the outputs of the kind of `u` before notes, it does so for the kind of `t`. When it does so
@@ -152,20 +120,8 @@ for both kinds or for neither, `t` may come before `u` in the order of
 theorem freeOutputClasses_pairwise (sc : SearchContext) (a : Attempt) (m : ChangeMode) :
     (sc.freeOutputClasses a m).Pairwise fun t u =>
       (u.kind.beforeNotes = true → t.kind.beforeNotes = true) ∧
-        (t.kind.beforeNotes = u.kind.beforeNotes → sc.classBefore t u = true) := by
-  have hsort := fun l => InsertionSort.pairwise_sort sc.classBefore_total sc.classBefore_trans l
-  refine List.pairwise_append.mpr ⟨?_, ?_, fun t ht u hu => ?_⟩
-  · exact (hsort _).imp_of_mem fun ht _ h =>
-      ⟨fun _ => ((mem_freeOutputClassesOf_iff ..).mp ht).2, fun _ => h⟩
-  · refine (hsort _).imp_of_mem fun _ hu h => ⟨fun hfirst => ?_, fun _ => h⟩
-    have hother := ((mem_freeOutputClassesOf_iff ..).mp hu).2
-    rw [hfirst] at hother
-    nomatch hother
-  · have hfirst := ((mem_freeOutputClassesOf_iff ..).mp ht).2
-    have hother := ((mem_freeOutputClassesOf_iff ..).mp hu).2
-    refine ⟨fun _ => hfirst, fun heq => ?_⟩
-    rw [← heq, hfirst] at hother
-    nomatch hother
+        (t.kind.beforeNotes = u.kind.beforeNotes → sc.classBefore t u = true) :=
+  sc.orderedClasses_pairwise _
 
 /-! ## The uneconomic outputs of a class -/
 

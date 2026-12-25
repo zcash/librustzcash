@@ -8,10 +8,12 @@ This module defines the sets of transparent outputs that the wallet forms for th
 group, from the output lists of the search. The wallet first spends outputs of the kinds that it
 spends before notes (`TransparentKind.beforeNotes`), and outputs of the other kinds only after that:
 
-* the eligible outputs of the source classes come in one order over all classes: most valuable
-  first, and among outputs of equal value by their classes (`SearchContext.outputBefore`,
-  `SearchContext.eligibleOutputs`). Of two classes, the one with the smaller input comes first, and
-  for equal sizes the one without coinbase outputs (`SearchContext.classBefore`);
+* the eligible outputs of a class are the outputs of its list worth more than its floor
+  (`SearchContext.eligibleOutputsIn`). Those of the source classes come in one order over all
+  classes: most valuable first, and among outputs of equal value by their classes
+  (`SearchContext.outputBefore`, `SearchContext.eligibleOutputs`). Of two classes, the one with the
+  smaller input comes first, and for equal sizes the one without coinbase outputs
+  (`SearchContext.classBefore`);
 * the first sets hold outputs of the kinds that the wallet spends before notes
   (`SearchContext.firstSets`), and the last of them is `SearchContext.lastFirstSet`, the empty set
   when there is none;
@@ -20,8 +22,17 @@ spends before notes (`TransparentKind.beforeNotes`), and outputs of the other ki
 
 Every such set has outputs of the first part followed by outputs of the second part, within the byte
 budget (`SearchContext.IsOutputSet`). That property is an invariant of the sets. A list can have it
-without being a set that the wallet forms. The module holds these theorems:
+without being a set that the wallet forms.
 
+The module also defines the order in which the wallet goes through transparent input classes: the
+classes of the kinds that it spends before notes, and then those of the other kinds, each part by
+`SearchContext.classBefore` (`SearchContext.orderedClasses`, `SearchContext.orderedClassesOf`).
+
+The module holds these theorems:
+
+* the classes with a property in that order are all classes with the property, each once
+  (`SearchContext.mem_orderedClasses_iff`, `SearchContext.orderedClasses_nodup`), and they have the
+  order (`SearchContext.orderedClasses_pairwise`);
 * the comparisons of classes and of outputs are total and transitive
   (`SearchContext.classBefore_total`, `SearchContext.classBefore_trans`,
   `SearchContext.outputBefore_total`, `SearchContext.outputBefore_trans`), so the eligible outputs
@@ -44,7 +55,7 @@ namespace InputSelection
 
 namespace SearchContext
 
-/-! ## The order of the outputs of all classes -/
+/-! ## The order of the classes and of the outputs of all classes -/
 
 /-- Whether a transparent input class may come before another in the order by the size of an input
 and the coinbase status. The argument `sc` is the fixed context, and `t` and `u` are the classes.
@@ -81,6 +92,73 @@ theorem classBefore_trans (sc : SearchContext) (t u w : TransparentClass)
   · exact Or.inl (h ▸ h')
   · exact Or.inr ⟨h.trans h', fun ht => hs' (hs ht)⟩
 
+/-- The classes of some kinds with a property, in the order by the size of an input and the coinbase
+status. The argument `sc` is the fixed context, `p` is `true` for the classes with the property, and
+`keep` is `true` for the kinds. The result holds the classes `t` with `p t = true` whose kind
+satisfies `keep`, in the order of `SearchContext.classBefore`. Two classes that may each come before
+the other have the order of `TransparentClass.all`. -/
+def orderedClassesOf (sc : SearchContext) (p : TransparentClass → Bool)
+    (keep : TransparentKind → Bool) : List TransparentClass :=
+  InsertionSort.sort sc.classBefore (TransparentClass.all.filter fun t => p t && keep t.kind)
+
+/-- The classes with a property, in the order in which the wallet goes through classes. The argument
+`sc` is the fixed context, and `p` is `true` for the classes with the property. The classes of the
+kinds that the wallet spends before notes (`TransparentKind.beforeNotes`) come first, and those of
+the other kinds after them. Each of the two parts is in the order of `SearchContext.classBefore`
+(`SearchContext.orderedClassesOf`). The values of the outputs have no part in the order. -/
+def orderedClasses (sc : SearchContext) (p : TransparentClass → Bool) : List TransparentClass :=
+  sc.orderedClassesOf p TransparentKind.beforeNotes ++
+    sc.orderedClassesOf p fun kind => !kind.beforeNotes
+
+/-- A class is in `sc.orderedClassesOf p keep` exactly when it has the property and its kind
+satisfies `keep`. -/
+theorem mem_orderedClassesOf_iff (sc : SearchContext) (p : TransparentClass → Bool)
+    (keep : TransparentKind → Bool) (t : TransparentClass) :
+    t ∈ sc.orderedClassesOf p keep ↔ p t = true ∧ keep t.kind = true := by
+  rw [orderedClassesOf, (InsertionSort.sort_perm _ _).mem_iff, List.mem_filter, Bool.and_eq_true]
+  exact and_iff_right (TransparentClass.mem_all t)
+
+/-- A class is in `sc.orderedClasses p` exactly when it has the property. -/
+theorem mem_orderedClasses_iff (sc : SearchContext) (p : TransparentClass → Bool)
+    (t : TransparentClass) : t ∈ sc.orderedClasses p ↔ p t = true := by
+  rw [orderedClasses, List.mem_append, mem_orderedClassesOf_iff, mem_orderedClassesOf_iff,
+    ← and_or_left]
+  refine and_iff_left ?_
+  cases t.kind.beforeNotes <;> decide
+
+/-- `sc.orderedClasses p` has each class once. -/
+theorem orderedClasses_nodup (sc : SearchContext) (p : TransparentClass → Bool) :
+    (sc.orderedClasses p).Nodup := by
+  refine List.nodup_append.mpr ⟨(InsertionSort.sort_perm _ _).nodup_iff.mpr
+    (TransparentClass.all_nodup.filter _), (InsertionSort.sort_perm _ _).nodup_iff.mpr
+    (TransparentClass.all_nodup.filter _), fun t ht u hu heq => ?_⟩
+  have hfirst := ((mem_orderedClassesOf_iff ..).mp ht).2
+  have hother := ((mem_orderedClassesOf_iff ..).mp hu).2
+  rw [← heq, hfirst] at hother
+  nomatch hother
+
+/-- The order of the classes. Let `t` come before `u` in `sc.orderedClasses p`. When the wallet
+spends the outputs of the kind of `u` before notes, it does so for the kind of `t`. When it does so
+for both kinds or for neither, `t` may come before `u` in the order of
+`SearchContext.classBefore`. -/
+theorem orderedClasses_pairwise (sc : SearchContext) (p : TransparentClass → Bool) :
+    (sc.orderedClasses p).Pairwise fun t u =>
+      (u.kind.beforeNotes = true → t.kind.beforeNotes = true) ∧
+        (t.kind.beforeNotes = u.kind.beforeNotes → sc.classBefore t u = true) := by
+  have hsort := fun l => InsertionSort.pairwise_sort sc.classBefore_total sc.classBefore_trans l
+  refine List.pairwise_append.mpr ⟨?_, ?_, fun t ht u hu => ?_⟩
+  · exact (hsort _).imp_of_mem fun ht _ h =>
+      ⟨fun _ => ((mem_orderedClassesOf_iff ..).mp ht).2, fun _ => h⟩
+  · refine (hsort _).imp_of_mem fun _ hu h => ⟨fun hfirst => ?_, fun _ => h⟩
+    have hother := ((mem_orderedClassesOf_iff ..).mp hu).2
+    rw [hfirst] at hother
+    nomatch hother
+  · have hfirst := ((mem_orderedClassesOf_iff ..).mp ht).2
+    have hother := ((mem_orderedClassesOf_iff ..).mp hu).2
+    refine ⟨fun _ => hfirst, fun heq => ?_⟩
+    rw [← heq, hfirst] at hother
+    nomatch hother
+
 /-- Whether an output may come before another in the order over all classes. The argument `sc` is
 the fixed context, and `o` and `p` are the outputs. The result is `true` when `o` is worth more than
 `p`, and when the two are worth the same and the class of `o` may come before the class of `p`
@@ -112,20 +190,36 @@ theorem outputBefore_trans (sc : SearchContext) (o p q : SpendableOutput)
   · exact Or.inl (h ▸ h')
   · exact Or.inr ⟨h'.trans h, sc.classBefore_trans _ _ _ hc hc'⟩
 
+/-- The eligible outputs of a transparent input class. The argument `sc` is the fixed context,
+`lists` is the lists of the search, `L` is the lock classes, and `t` is the class. The result is the
+outputs of the list `lists.outputs L t` that have the class `t` and are worth more than its floor,
+in the order of the list. -/
+def eligibleOutputsIn (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks)
+    (t : TransparentClass) : List SpendableOutput :=
+  (lists.outputs L t).filter fun o => decide (o.cls = t ∧ sc.params.outputFloor t < o.value)
+
+/-- An output is an eligible output of the class `t` exactly when it is in the list of `t` for `L`,
+has the class `t` and is worth more than the floor of `t`. -/
+theorem mem_eligibleOutputsIn_iff {sc : SearchContext} {lists : SearchLists} {L : AttemptLocks}
+    {t : TransparentClass} {o : SpendableOutput} :
+    o ∈ sc.eligibleOutputsIn lists L t ↔
+      o ∈ lists.outputs L t ∧ o.cls = t ∧ sc.params.outputFloor t < o.value := by
+  rw [eligibleOutputsIn, List.mem_filter, decide_eq_true_iff]
+
 /-- The eligible outputs of the source classes of some kinds, in the order in which the wallet goes
 through them. The argument `sc` is the fixed context, `lists` is the lists of the search, `L` is the
 lock classes of the group, and `keep` is `true` for the kinds. The result holds, for each source
-class `t` whose kind satisfies `keep`, the outputs of `lists.outputs L t` that have the class `t`
-and are worth more than its floor. An output comes before another when it is worth more, or when it
-is worth the same and its input is smaller. For equal value and equal size, an output of a class
-without coinbase outputs comes before an output of a class with coinbase outputs. Two classes with
-the same size and the same coinbase status have the order of `TransparentClass.all`, and within one
-class the order of the list decides. -/
+class `t` whose kind satisfies `keep`, the eligible outputs of `t`: those of its list that have the
+class `t` and are worth more than its floor (`SearchContext.eligibleOutputsIn`). An output comes
+before another when it is worth more, or when it is worth the same and its input is smaller. For
+equal value and equal size, an output of a class without coinbase outputs comes before an output of
+a class with coinbase outputs. Two classes with the same size and the same coinbase status have the
+order of `TransparentClass.all`, and within one class the order of the list decides. -/
 def eligibleOutputs (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks)
     (keep : TransparentKind → Bool) : List SpendableOutput :=
   InsertionSort.sort sc.outputBefore <|
-    (TransparentClass.all.filter fun t => sc.isSourceClass t && keep t.kind).flatMap fun t =>
-      (lists.outputs L t).filter fun o => decide (o.cls = t ∧ sc.params.outputFloor t < o.value)
+    (TransparentClass.all.filter fun t => sc.isSourceClass t && keep t.kind).flatMap
+      (sc.eligibleOutputsIn lists L)
 
 /-- The eligible outputs come in the order of the comparison: each may come before every output
 after it. -/
@@ -145,13 +239,12 @@ theorem mem_eligibleOutputs_iff (sc : SearchContext) (lists : SearchLists) (L : 
   rw [eligibleOutputs, (InsertionSort.sort_perm _ _).mem_iff, List.mem_flatMap]
   constructor
   · intro ⟨t, ht, ho⟩
-    obtain ⟨hmem, hsome⟩ := List.mem_filter.mp ho
-    obtain ⟨rfl, hfloor⟩ := of_decide_eq_true hsome
+    obtain ⟨hmem, rfl, hfloor⟩ := mem_eligibleOutputsIn_iff.mp ho
     exact ⟨Bool.and_eq_true_iff.mp (List.mem_filter.mp ht).2, hmem, hfloor⟩
   · intro ⟨hsource, hmem, hfloor⟩
     exact ⟨o.cls, List.mem_filter.mpr
       ⟨TransparentClass.mem_all _, Bool.and_eq_true_iff.mpr hsource⟩,
-      List.mem_filter.mpr ⟨hmem, decide_eq_true ⟨rfl, hfloor⟩⟩⟩
+      mem_eligibleOutputsIn_iff.mpr ⟨hmem, rfl, hfloor⟩⟩
 
 /-! ## The sets of a group -/
 

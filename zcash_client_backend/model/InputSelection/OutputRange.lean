@@ -216,8 +216,7 @@ theorem IsOutputSet.valueSum_le {L : AttemptLocks} {X : List SpendableOutput}
     (h : sc.IsOutputSet lists L X) {total : Nat} (htotal : sc.outputsTotal? lists = some total) :
     SpendableOutput.valueSum X ≤ total := by
   obtain ⟨s₁, s₂, rfl, h₁, h₂⟩ := h.parts
-  let g := fun t => SpendableOutput.valueSum ((lists.outputs L t).filter fun o =>
-    decide (o.cls = t ∧ sc.params.outputFloor t < o.value))
+  let g := fun t => SpendableOutput.valueSum (sc.eligibleOutputsIn lists L t)
   have hpart : ∀ keep, SpendableOutput.valueSum (sc.eligibleOutputs lists L keep) =
       ((TransparentClass.all.filter fun t => sc.isSourceClass t && keep t.kind).map g).sum := by
     intro keep
@@ -244,7 +243,7 @@ theorem IsOutputSet.valueSum_le {L : AttemptLocks} {X : List SpendableOutput}
     have himp : ∀ o : SpendableOutput, decide (o.cls = t ∧ sc.params.outputFloor t < o.value) =
         (decide (o.cls = t) && decide (sc.params.outputFloor t < o.value)) := fun o =>
       Bool.decide_and _ _
-    rw [funext himp, ← List.filter_filter]
+    rw [eligibleOutputsIn, funext himp, ← List.filter_filter]
     exact List.filter_sublist
   have hsum : ∀ l : List TransparentClass, (∀ t ∈ l, t ∈ sc.sourceClassList) →
       (l.map g).sum ≤ (l.map fun t =>
