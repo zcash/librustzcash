@@ -1,4 +1,4 @@
-import InputSelection.FurtherTests
+import InputSelection.FurtherInputs
 
 /-!
 # Inputs of one input class

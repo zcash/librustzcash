@@ -7,7 +7,7 @@ import InputSelection.Balance
 This module defines a proposal (`Proposal`): an attempt, the notes of a candidate in each value
 pool, a change mode and a balance. The result of the function for a request with its report is a
 proposal (`RequestOutcome.result` of the module `FailureReport`), and so is a proposal with further
-notes (module `FurtherTests`) and the finished proposal of the proposal of a request (module
+notes (module `FurtherInputs`) and the finished proposal of the proposal of a request (module
 `RequestProposal`). The candidate of a proposal is that of its notes and of the transparent outputs
 that every candidate of its attempt spends (`Proposal.candidate`). Two proposals are equal exactly
 when their four fields are equal, and `decide` can evaluate the equality.

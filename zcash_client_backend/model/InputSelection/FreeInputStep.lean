@@ -1,4 +1,6 @@
 import InputSelection.ClassInputs
+import InputSelection.DustNotes
+import InputSelection.FurtherTests
 import InputSelection.DownwardSearch
 
 /-!
