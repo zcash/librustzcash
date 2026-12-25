@@ -75,9 +75,7 @@ the fixed context, and `lists` is the lists of the search. The result is the sum
 `lists.outputTotal? t` over the source classes `t`, and `none` when one of these totals is absent.
 -/
 def outputsTotal? (sc : SearchContext) (lists : SearchLists) : Option Nat :=
-  if ∀ t ∈ sc.sourceClassList, (lists.outputTotal? t).isSome = true then
-    some (sc.sourceClassList.map fun t => (lists.outputTotal? t).getD 0).sum
-  else none
+  ListSum.sumOption? lists.outputTotal? sc.sourceClassList
 
 /-- The test of the range of a request. The argument `sc` is the fixed context, and `lists` is the
 lists of the search. The result is `true` when for each set of lock classes `L` of the attempts of
@@ -143,19 +141,16 @@ theorem eq_of_outputsTotal?_of_agreesWith (hagree : lists.AgreesWith v sc.params
     (h : sc.outputsTotal? lists = some total) :
     total = (sc.sourceClassList.map fun t =>
       v.outputTotal (sc.params.outputFloor t) sc.policy.largestLocks t).sum := by
-  unfold outputsTotal? at h
-  split at h
-  next hall =>
-    rw [← Option.some.inj h]
-    refine congrArg List.sum (List.map_congr_left fun t ht => ?_)
-    have hsome := hall t ht
-    rw [hagree.totals t ((sc.mem_sourceClassList_iff t).mp ht)] at hsome ⊢
-    unfold WalletView.searchLists at hsome ⊢
-    dsimp only at hsome ⊢
-    split at hsome
-    next hle => rw [ite_eq_left hle]; rfl
-    next => nomatch hsome
-  next => nomatch h
+  obtain ⟨hall, hsum⟩ := ListSum.sumOption?_eq_some_iff.mp h
+  rw [← hsum]
+  refine congrArg List.sum (List.map_congr_left fun t ht => ?_)
+  have hsome := hall t ht
+  rw [hagree.totals t ((sc.mem_sourceClassList_iff t).mp ht)] at hsome ⊢
+  unfold WalletView.searchLists at hsome ⊢
+  dsimp only at hsome ⊢
+  split at hsome
+  next hle => rw [ite_eq_left hle]; rfl
+  next => nomatch hsome
 
 /-- For lists that agree with the view, the total value of the outputs is present when the eligible
 outputs of the source classes in the lock classes of the policy are worth at most `MAX_MONEY`. -/
@@ -163,18 +158,15 @@ theorem outputsTotal?_isSome_of_agreesWith (hagree : lists.AgreesWith v sc.param
     (h : (sc.sourceClassList.map fun t =>
       v.outputTotal (sc.params.outputFloor t) sc.policy.largestLocks t).sum ≤ MAX_MONEY) :
     (sc.outputsTotal? lists).isSome = true := by
-  unfold outputsTotal?
-  rw [ite_eq_left fun t ht => ?_]
-  · rfl
-  · have hle : v.outputTotal (sc.params.outputFloor t)
-        sc.params.policy.largestLocks t ≤ MAX_MONEY :=
-      Nat.le_trans (ListNat.le_sum_of_mem (List.mem_map_of_mem
-        (f := fun t => v.outputTotal (sc.params.outputFloor t) sc.policy.largestLocks t) ht)) h
-    rw [hagree.totals t ((sc.mem_sourceClassList_iff t).mp ht)]
-    unfold WalletView.searchLists
-    dsimp only
-    rw [ite_eq_left hle]
-    rfl
+  refine ListSum.sumOption?_isSome_iff.mpr fun t ht => ?_
+  have hle : v.outputTotal (sc.params.outputFloor t) sc.params.policy.largestLocks t ≤ MAX_MONEY :=
+    Nat.le_trans (ListNat.le_sum_of_mem (List.mem_map_of_mem
+      (f := fun t => v.outputTotal (sc.params.outputFloor t) sc.policy.largestLocks t) ht)) h
+  rw [hagree.totals t ((sc.mem_sourceClassList_iff t).mp ht)]
+  unfold WalletView.searchLists
+  dsimp only
+  rw [ite_eq_left hle]
+  rfl
 
 /-- The test of the range is exact. For lists that agree with the view, it passes exactly when the
 eligible notes of the value pools with queries and the eligible outputs of the source classes, in

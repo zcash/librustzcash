@@ -13,7 +13,8 @@ lemmas: the sum of a function that is positive at every element is 0 exactly whe
 empty; the sum over a list without duplicates is at most the sum over a list that holds its
 elements; the first elements of a list ordered by the function from the greatest value have the
 greatest sum among as many distinct elements of the list; and two such lists that are permutations
-of each other have the same values in the same order. Core Lean has no equivalent of these items.
+of each other have the same values in the same order. The module also defines the sum of
+optional numbers over a list (`ListSum.sumOption?`). Core Lean has no equivalent of these items.
 -/
 
 /-! ## The sum of a function over a list -/
@@ -207,5 +208,30 @@ theorem map_eq_of_perm_of_pairwise {α : Type} {f : α → Nat} {a b : List α} 
   List.Perm.eq_of_pairwise (le := fun x y : Nat => y ≤ x)
     (fun _ _ _ _ hxy hyx => Nat.le_antisymm hyx hxy) (List.pairwise_map.mpr ha)
     (List.pairwise_map.mpr hb) (hperm.map f)
+
+/-! ## The sum of optional numbers -/
+
+/-- The sum of the optional numbers of the elements of a list. The argument `f` is an optional
+number for each element, and `l` is the list. The result is the sum of `f a` over the elements `a`
+of `l` when every `f a` is present, and `none` when one is absent. -/
+def sumOption? {α : Type} (f : α → Option Nat) (l : List α) : Option Nat :=
+  if ∀ a ∈ l, (f a).isSome = true then some (l.map fun a => (f a).getD 0).sum else none
+
+/-- The sum is `some n` exactly when the number of every element of the list is present and the
+numbers sum to `n`. -/
+theorem sumOption?_eq_some_iff {α : Type} {f : α → Option Nat} {l : List α} {n : Nat} :
+    sumOption? f l = some n ↔
+      (∀ a ∈ l, (f a).isSome = true) ∧ (l.map fun a => (f a).getD 0).sum = n := by
+  unfold sumOption?
+  split
+  next h => exact Option.some_inj.trans (and_iff_right h).symm
+  next h => exact ⟨fun h' => (nomatch h'), fun h' => absurd h'.1 h⟩
+
+/-- The sum is present exactly when the number of every element of the list is present. -/
+theorem sumOption?_isSome_iff {α : Type} {f : α → Option Nat} {l : List α} :
+    (sumOption? f l).isSome = true ↔ ∀ a ∈ l, (f a).isSome = true := by
+  rw [Option.isSome_iff_exists]
+  exact ⟨fun ⟨_, h⟩ => (sumOption?_eq_some_iff.mp h).1,
+    fun h => ⟨_, sumOption?_eq_some_iff.mpr ⟨h, rfl⟩⟩⟩
 
 end InputSelection.ListSum
