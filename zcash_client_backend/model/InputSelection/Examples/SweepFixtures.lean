@@ -14,8 +14,9 @@ two notes of 100 (`smallNotes`, `smallBalance`, `firstList`). The managed value 
 plan is Ironwood. Under the ZIP 317 rule with the marginal fee 1,000 and 2 grace actions, the floor
 is 1,000, and an Ironwood bundle with `s` spends and two real outputs has `max s 2` logical actions.
 The modules `SweepStepCases`, `SweepFeeCases`, `SweepNoteCases`, `SweepRequestCases`,
-`TransparentRequestCases`, `NoChangeRequestCases`, `OutputPaymentFixtures` and `FreeOutputListCases`
-use these values. The root module `InputSelection` and the model modules import no example module.
+`TransparentRequestCases`, `NoChangeRequestCases`, `OutputPaymentFixtures`, `FreeOutputListCases`
+and `SweepOutputCases` use these values. The root module `InputSelection` and the model modules
+import no example module.
 -/
 
 namespace InputSelection.Examples.SweepFixtures

@@ -6,9 +6,9 @@ import InputSelection.FurtherTests
 A note-management policy is a running component of the wallet that keeps the notes of one value
 pool, the managed value pool, close to a target distribution of values. After the search has a
 result and the wallet has chosen the change mode of the unswept proposal, the policy can admit small
-notes of the managed value pool that the wallet spends in addition to the notes of the result, to
-consolidate them. These further notes are a sweep. This module defines what the policy returns for
-a sweep, and the conditions on its outcome:
+notes of the managed value pool that the wallet spends in addition to the inputs of the result, to
+consolidate them. These further notes are a sweep. This module defines what the policy returns for a
+sweep, and the conditions on its outcome:
 
 * a sweep plan (`SweepPlan`): the managed value pool, the greatest number of logical actions of the
   bundle of the managed value pool that the policy allows, and the lists of notes that the policy
@@ -69,7 +69,7 @@ namespace InputSelection
 /-- A sweep plan, with the notes that a note-management policy admits for a sweep. A note-management
 policy is a running component of the wallet that keeps the notes of one value pool, the managed
 value pool, close to a target distribution of values. A sweep is the further notes that the wallet
-spends, in the managed value pool, in addition to the notes of a result, to consolidate small notes
+spends, in the managed value pool, in addition to the inputs of a result, to consolidate small notes
 for the policy. The structure holds the managed value pool; the greatest number of logical actions,
 with padding, of the bundle of the managed value pool that the policy allows; and the lists of notes
 of the managed value pool that the policy admits, in its order of preference. The policy reads the
