@@ -5,7 +5,8 @@ import InputSelection.Basic
 
 This module defines the closure states of a value pool and their order by strictness,
 what a transaction does in one value pool (`PoolUsage`), the rule of each closure state,
-and assignments of closure states to the value pools (`PoolClosures`).
+assignments of closure states to the value pools (`PoolClosures`), and the value pools of a set in
+one closure state (`PoolClosures.poolsIn`).
 -/
 
 namespace InputSelection
@@ -286,6 +287,19 @@ then `c` is at least as strict as the pointwise stricter of `a` and `b`. -/
 theorem stricter_le {a b c : PoolClosures} (hac : a ≤ c) (hbc : b ≤ c) :
     stricter a b ≤ c :=
   fun p => Closure.stricter_le (hac p) (hbc p)
+
+/-- The value pools of a set in one closure state, in the reverse of the pool order. The argument
+`closures` is the assignment of closure states, `state` is the closure state, and `U` is the set.
+The result holds each value pool `x` with `U x = true` and `closures x = state` once, and the value
+pool that comes last in the pool order is first. -/
+def poolsIn (closures : PoolClosures) (state : Closure) (U : PoolSet) : List Pool :=
+  (U.members.filter fun x => decide (closures x = state)).reverse
+
+/-- The value pool `x` is an element of `closures.poolsIn state U` exactly when `x` is in `U` and
+`closures x = state`. -/
+theorem mem_poolsIn_iff {closures : PoolClosures} {state : Closure} {U : PoolSet} {x : Pool} :
+    x ∈ closures.poolsIn state U ↔ U x = true ∧ closures x = state := by
+  rw [poolsIn, List.mem_reverse, List.mem_filter, PoolSet.mem_members_iff, decide_eq_true_iff]
 
 end PoolClosures
 

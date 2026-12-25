@@ -21,7 +21,8 @@ each value pool and the transparent input classes. A transparent input class is 
 outputs of one kind, one size slot and one coinbase status.
 
 No other model module names a particular input class, a kind of transparent output or a size slot
-in code, or does case analysis on an input class.
+in code, or does case analysis on an input class, with one exception: the module `TransparentChange`
+names the kind `postQuantum`.
 -/
 
 namespace InputSelection

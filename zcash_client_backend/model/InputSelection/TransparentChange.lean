@@ -5,10 +5,14 @@ import InputSelection.InputClass
 
 This module defines a transparent change output (`TransparentChange`) with the input class of an
 input that spends it (`TransparentChange.inputClass`), and the relay dust threshold of a transparent
-output (`relayDustThreshold`), which is positive (`relayDustThreshold_pos`).
+output (`relayDustThreshold`), which is positive (`relayDustThreshold_pos`). It also defines the
+size and the size slot of a post-quantum change output (`PostQuantumChange`), the transparent change
+output from them (`PostQuantumChange.toTransparentChange`), and the transparent change outputs of
+the kind `postQuantum` (`TransparentChange.IsPostQuantum`).
 
-No definition or theorem of this module names a particular kind of transparent output or a
-particular size slot.
+The definitions `PostQuantumChange.toTransparentChange` and `TransparentChange.IsPostQuantum` name
+the kind `postQuantum`. No other definition or theorem of this module names a particular kind of
+transparent output, and none names a particular size slot.
 -/
 
 namespace InputSelection
@@ -30,6 +34,35 @@ change output. A change output is not a coinbase output, so the class has the ki
 of `o`, and the coinbase status `false`. -/
 def TransparentChange.inputClass (o : TransparentChange) : TransparentClass :=
   { kind := o.kind, slot := o.slot, coinbase := false }
+
+/-- What the wallet knows of a post-quantum change output: its serialized size, and the size slot of
+an input that spends it. The kind is not a field, because it is the same for every such output. -/
+structure PostQuantumChange where
+  /-- The serialized size of the output in bytes. -/
+  size : Nat
+  /-- The size slot of an input that spends the output. -/
+  slot : SizeSlot
+  deriving DecidableEq, Repr
+
+/-- The transparent change output of the kind `postQuantum`. The argument `p` holds its size and its
+size slot. The result has the size `p.size`, the kind `postQuantum` and the size slot `p.slot`. -/
+def PostQuantumChange.toTransparentChange (p : PostQuantumChange) : TransparentChange :=
+  { size := p.size, kind := .postQuantum, slot := p.slot }
+
+/-- A transparent change output of the kind `postQuantum`. The argument `o` is the change output.
+The proposition is `o.kind = .postQuantum`. -/
+def TransparentChange.IsPostQuantum (o : TransparentChange) : Prop :=
+  o.kind = .postQuantum
+
+/-- `IsPostQuantum` is decidable. -/
+instance (o : TransparentChange) : Decidable o.IsPostQuantum :=
+  inferInstanceAs (Decidable (o.kind = .postQuantum))
+
+/-- The transparent change output from the size and the size slot of a post-quantum change output
+has the kind `postQuantum`: `p.toTransparentChange.IsPostQuantum` holds for every `p`. -/
+theorem PostQuantumChange.isPostQuantum_toTransparentChange (p : PostQuantumChange) :
+    p.toTransparentChange.IsPostQuantum :=
+  rfl
 
 /-- The relay dust threshold in zatoshis of a transparent output: nodes do not relay a transaction
 with a transparent output that is worth less. The argument `size` is the serialized size of the
