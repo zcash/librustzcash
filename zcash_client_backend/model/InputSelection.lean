@@ -6,7 +6,6 @@ import InputSelection.TransparentLayout
 import InputSelection.Amounts
 import InputSelection.Sums
 import InputSelection.SpendableOutput
-import InputSelection.OutputOrder
 import InputSelection.GrowingSets
 import InputSelection.Closure
 import InputSelection.Payouts
@@ -19,6 +18,7 @@ import InputSelection.ListExcept
 import InputSelection.ListMinOn
 import InputSelection.ListPerm
 import InputSelection.ListSublists
+import InputSelection.InsertionSort
 import InputSelection.ChangeOutputs
 import InputSelection.RuleV1
 import InputSelection.RuleV1Facts

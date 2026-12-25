@@ -221,7 +221,7 @@ theorem IsOutputSet.valueSum_le {L : AttemptLocks} {X : List SpendableOutput}
   have hpart : ∀ keep, SpendableOutput.valueSum (sc.eligibleOutputs lists L keep) =
       ((TransparentClass.all.filter fun t => sc.isSourceClass t && keep t.kind).map g).sum := by
     intro keep
-    rw [eligibleOutputs, SpendableOutput.valueSum_eq_of_perm (SpendableOutput.sort_perm _ _),
+    rw [eligibleOutputs, SpendableOutput.valueSum_eq_of_perm (InsertionSort.sort_perm _ _),
       SpendableOutput.valueSum_flatMap]
   have hsplit : ∀ l : List TransparentClass,
       ((l.filter fun t => sc.isSourceClass t && t.kind.beforeNotes).map g).sum +

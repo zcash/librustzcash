@@ -90,26 +90,27 @@ example :
 def byValue (o p : SpendableOutput) : Bool := decide (p.value ≤ o.value)
 
 /-- In the sorted list, no output is worth less than an output after it, by
-`SpendableOutput.pairwise_sort`. -/
+`InsertionSort.pairwise_sort`. -/
 example (l : List SpendableOutput) :
-    (SpendableOutput.sort byValue l).Pairwise fun o p => byValue o p = true :=
-  SpendableOutput.pairwise_sort
+    (InsertionSort.sort byValue l).Pairwise fun o p => byValue o p = true :=
+  InsertionSort.pairwise_sort (before := byValue)
     (fun o p => (Nat.le_total p.value o.value).imp decide_eq_true decide_eq_true)
     (fun _ _ _ h h' => decide_eq_true
       (Nat.le_trans (of_decide_eq_true h') (of_decide_eq_true h))) l
 
 /-- Of two outputs of equal value, the one earlier in the list stays earlier, by
-`SpendableOutput.pair_sublist_sort`. -/
+`InsertionSort.pair_sublist_sort`. -/
 example (l : List SpendableOutput) (o p : SpendableOutput) (h : o.value = p.value)
-    (hl : [o, p].Sublist l) : [o, p].Sublist (SpendableOutput.sort byValue l) :=
-  SpendableOutput.pair_sublist_sort (decide_eq_true (Nat.le_of_eq h.symm)) hl
+    (hl : [o, p].Sublist l) : [o, p].Sublist (InsertionSort.sort byValue l) :=
+  InsertionSort.pair_sublist_sort (before := byValue)
+    (decide_eq_true (Nat.le_of_eq h.symm)) hl
 
-/-- The sorted list has the outputs of the list, by `SpendableOutput.sort_perm`. With one more
-output, it has that output too, by `SpendableOutput.insertSorted_perm`. -/
+/-- The sorted list has the outputs of the list, by `InsertionSort.sort_perm`. With one more
+output, it has that output too, by `InsertionSort.insertSorted_perm`. -/
 example (l : List SpendableOutput) (o : SpendableOutput) :
-    (SpendableOutput.sort byValue l).length = l.length ∧
-      o ∈ SpendableOutput.insertSorted byValue o l :=
-  ⟨(SpendableOutput.sort_perm byValue l).length_eq,
-    (SpendableOutput.insertSorted_perm byValue o l).mem_iff.mpr List.mem_cons_self⟩
+    (InsertionSort.sort byValue l).length = l.length ∧
+      o ∈ InsertionSort.insertSorted byValue o l :=
+  ⟨(InsertionSort.sort_perm byValue l).length_eq,
+    (InsertionSort.insertSorted_perm byValue o l).mem_iff.mpr List.mem_cons_self⟩
 
 end InputSelection.Examples.OutputViewCases

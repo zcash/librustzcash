@@ -1,5 +1,6 @@
 import InputSelection.AttemptNotes
-import InputSelection.OutputOrder
+import InputSelection.InsertionSort
+import InputSelection.SpendableOutput
 import InputSelection.NoteListRelations
 
 /-!
@@ -157,8 +158,8 @@ result holds the outputs of the class `t` in the lock classes `L.classes`: the m
 among outputs of equal value those of the preferred lock class first, and within one lock class by
 outpoint. -/
 def outputsFor (v : WalletView) (L : AttemptLocks) (t : TransparentClass) : List SpendableOutput :=
-  SpendableOutput.sort (fun o p => decide (p.value ≤ o.value)) <| L.classes.flatMap fun c =>
-    SpendableOutput.sort (fun o p => decide (o.outpoint ≤ p.outpoint))
+  InsertionSort.sort (fun o p => decide (p.value ≤ o.value)) <| L.classes.flatMap fun c =>
+    InsertionSort.sort (fun o p => decide (o.outpoint ≤ p.outpoint))
       ((v.outputs c).filter fun o => decide (o.cls = t))
 
 /-- The total value of the eligible transparent outputs of a class. The argument `v` is the view,
@@ -188,13 +189,13 @@ def searchLists (v : WalletView) (params : SearchParams) : SearchLists :=
 `L`, each as often as in the view. -/
 theorem outputsFor_perm (v : WalletView) (L : AttemptLocks) (t : TransparentClass) :
     (v.outputsFor L t).Perm ((L.classes.flatMap v.outputs).filter fun o => decide (o.cls = t)) := by
-  refine (SpendableOutput.sort_perm _ _).trans ?_
+  refine (InsertionSort.sort_perm _ _).trans ?_
   rw [List.filter_flatMap]
   induction L.classes with
   | nil => exact List.Perm.refl _
   | cons c rest ih =>
     rw [List.flatMap_cons, List.flatMap_cons]
-    exact (SpendableOutput.sort_perm _ _).append ih
+    exact (InsertionSort.sort_perm _ _).append ih
 
 /-- Each two spendable outputs of the view in the lock classes `L` have different outpoints. -/
 theorem outpoints_pairwise (v : WalletView) (L : AttemptLocks) :
@@ -219,8 +220,8 @@ theorem outpoints_pairwise (v : WalletView) (L : AttemptLocks) :
 /-- The list `v.outputsFor L t` has the most valuable outputs first. -/
 theorem outputsFor_pairwise_value (v : WalletView) (L : AttemptLocks) (t : TransparentClass) :
     (v.outputsFor L t).Pairwise fun o p => p.value ≤ o.value :=
-  (SpendableOutput.pairwise_sort
-    (fun o p => (Nat.le_total p.value o.value).imp decide_eq_true decide_eq_true)
+  (InsertionSort.pairwise_sort
+    (fun o p : SpendableOutput => (Nat.le_total p.value o.value).imp decide_eq_true decide_eq_true)
     (fun _ _ _ h h' => decide_eq_true
       (Nat.le_trans (of_decide_eq_true h') (of_decide_eq_true h))) _).imp of_decide_eq_true
 

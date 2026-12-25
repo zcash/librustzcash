@@ -1,52 +1,47 @@
-import InputSelection.SpendableOutput
-
 /-!
-# The order of a list of transparent outputs
+# A sort of a list by a comparison
 
-This module defines the sort of a list of spendable transparent outputs by a comparison
-(`SpendableOutput.sort`). A comparison `before` is a function of two outputs, and `before o p` is
-`true` when `o` may come before `p`. Each of two outputs may come before the other: the sort then
-keeps their order in the list.
+This module defines the sort of a list by a comparison (`InsertionSort.sort`). A comparison `before`
+is a function of two elements, and `before o p` is `true` when `o` may come before `p`. Each of two
+elements may come before the other: the sort then keeps their order in the list. The elements can
+have any type.
 
 The module holds these theorems:
 
-* the sorted list is a permutation of the list (`SpendableOutput.sort_perm`);
-* for a comparison that is total and transitive, each output of the sorted list may come before
-  every output after it (`SpendableOutput.pairwise_sort`);
-* two outputs of the list, of which the first may come before the second, keep their order
-  (`SpendableOutput.pair_sublist_sort`).
-
-No definition or theorem of this module names a particular value pool, a particular input class or a
-kind of transparent output.
+* the sorted list is a permutation of the list (`InsertionSort.sort_perm`);
+* for a comparison that is total and transitive, each element of the sorted list may come before
+  every element after it (`InsertionSort.pairwise_sort`);
+* two elements of the list, of which the first may come before the second, keep their order
+  (`InsertionSort.pair_sublist_sort`).
 -/
 
 namespace InputSelection
 
-namespace SpendableOutput
+namespace InsertionSort
 
-/-- A sorted list with one more output. The argument `before` is the comparison, `o` is the output,
-and the list is the sorted list. The result holds `o` before the first output `p` of the list with
-`before o p = true`, and at the end when there is no such output. -/
-def insertSorted (before : SpendableOutput → SpendableOutput → Bool) (o : SpendableOutput) :
-    List SpendableOutput → List SpendableOutput
+variable {α : Type}
+
+/-- A sorted list with one more element. The argument `before` is the comparison, `o` is the
+element, and the list is the sorted list. The result holds `o` before the first element `p` of the
+list with `before o p = true`, and at the end when there is no such element. -/
+def insertSorted (before : α → α → Bool) (o : α) : List α → List α
   | [] => [o]
   | p :: rest => if before o p then o :: p :: rest else p :: insertSorted before o rest
 
-/-- A list of outputs in the order of a comparison. The argument `before` is the comparison, and the
-list holds the outputs. The result holds the same outputs. When the comparison is total and
-transitive, each output of the result may come before every output after it. Two outputs that may
+/-- A list in the order of a comparison. The argument `before` is the comparison, and the last
+argument is the list. The result holds the same elements. When the comparison is total and
+transitive, each element of the result may come before every element after it. Two elements that may
 each come before the other keep the order of the list. The function recurses on the list, so
 `decide` can evaluate it. -/
-def sort (before : SpendableOutput → SpendableOutput → Bool) :
-    List SpendableOutput → List SpendableOutput
+def sort (before : α → α → Bool) : List α → List α
   | [] => []
   | o :: rest => insertSorted before o (sort before rest)
 
-variable {before : SpendableOutput → SpendableOutput → Bool}
+variable {before : α → α → Bool}
 
 /-- The list `insertSorted before o l` is a permutation of `o :: l`. -/
-theorem insertSorted_perm (before : SpendableOutput → SpendableOutput → Bool)
-    (o : SpendableOutput) : ∀ l, (insertSorted before o l).Perm (o :: l)
+theorem insertSorted_perm (before : α → α → Bool) (o : α) :
+    ∀ l, (insertSorted before o l).Perm (o :: l)
   | [] => List.Perm.refl _
   | p :: rest => by
     unfold insertSorted
@@ -55,14 +50,13 @@ theorem insertSorted_perm (before : SpendableOutput → SpendableOutput → Bool
     · exact ((insertSorted_perm before o rest).cons p).trans (List.Perm.swap o p rest)
 
 /-- The sorted list is a permutation of the list. -/
-theorem sort_perm (before : SpendableOutput → SpendableOutput → Bool) :
-    ∀ l, (sort before l).Perm l
+theorem sort_perm (before : α → α → Bool) : ∀ l, (sort before l).Perm l
   | [] => List.Perm.refl _
   | o :: rest => (insertSorted_perm before o _).trans ((sort_perm before rest).cons o)
 
-/-- The order of the sorted list. Let the comparison be total: of each two outputs, one may come
-before the other. Let it be transitive. Then each output of the sorted list may come before every
-output after it. -/
+/-- The order of the sorted list. Let the comparison be total: of each two elements, one may come
+before the other. Let it be transitive. Then each element of the sorted list may come before every
+element after it. -/
 theorem pairwise_sort (htotal : ∀ o p, before o p = true ∨ before p o = true)
     (htrans : ∀ o p q, before o p = true → before p q = true → before o q = true) :
     ∀ l, (sort before l).Pairwise fun o p => before o p = true := by
@@ -91,11 +85,11 @@ theorem pairwise_sort (htotal : ∀ o p, before o p = true ∨ before p o = true
   | nil => exact List.Pairwise.nil
   | cons o rest ih => exact hinsert o _ ih
 
-/-- The sort keeps the order of two outputs of the list when the first may come before the second.
-So two outputs that may each come before the other have the order of the list. -/
-theorem pair_sublist_sort {o p : SpendableOutput} (hop : before o p = true) :
-    ∀ {l : List SpendableOutput}, [o, p].Sublist l → [o, p].Sublist (sort before l) := by
-  have hskip : ∀ (q : SpendableOutput) (l : List SpendableOutput),
+/-- The sort keeps the order of two elements of the list when the first may come before the second.
+So two elements that may each come before the other have the order of the list. -/
+theorem pair_sublist_sort {o p : α} (hop : before o p = true) :
+    ∀ {l : List α}, [o, p].Sublist l → [o, p].Sublist (sort before l) := by
+  have hskip : ∀ (q : α) (l : List α),
       l.Sublist (insertSorted before q l) := by
     intro q l
     induction l with
@@ -127,6 +121,6 @@ theorem pair_sublist_sort {o p : SpendableOutput} (hop : before o p = true) :
     | cons_cons _ h =>
       exact hinsert _ ((sort_perm before rest).mem_iff.mpr (List.singleton_sublist.mp h))
 
-end SpendableOutput
+end InsertionSort
 
 end InputSelection

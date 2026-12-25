@@ -76,7 +76,7 @@ is worth the same and its input is smaller. For equal value and equal size, the 
 first in `TransparentClass.all` comes first, and within one class the order of the list decides. -/
 def eligibleOutputs (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks)
     (keep : TransparentKind → Bool) : List SpendableOutput :=
-  SpendableOutput.sort sc.outputBefore <|
+  InsertionSort.sort sc.outputBefore <|
     (TransparentClass.all.filter fun t => sc.isSourceClass t && keep t.kind).flatMap fun t =>
       (lists.outputs L t).filter fun o => decide (o.cls = t ∧ sc.params.outputFloor t < o.value)
 
@@ -85,7 +85,7 @@ after it. -/
 theorem eligibleOutputs_pairwise (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks)
     (keep : TransparentKind → Bool) :
     (sc.eligibleOutputs lists L keep).Pairwise fun o p => sc.outputBefore o p = true :=
-  SpendableOutput.pairwise_sort sc.outputBefore_total sc.outputBefore_trans _
+  InsertionSort.pairwise_sort sc.outputBefore_total sc.outputBefore_trans _
 
 /-- An output is in `sc.eligibleOutputs lists L keep` exactly when its class is a source class whose
 kind satisfies `keep`, it is in the list of its class for `L`, and it is worth more than the floor
@@ -95,7 +95,7 @@ theorem mem_eligibleOutputs_iff (sc : SearchContext) (lists : SearchLists) (L : 
     o ∈ sc.eligibleOutputs lists L keep ↔
       (sc.isSourceClass o.cls = true ∧ keep o.cls.kind = true) ∧
         o ∈ lists.outputs L o.cls ∧ sc.params.outputFloor o.cls < o.value := by
-  rw [eligibleOutputs, (SpendableOutput.sort_perm _ _).mem_iff, List.mem_flatMap]
+  rw [eligibleOutputs, (InsertionSort.sort_perm _ _).mem_iff, List.mem_flatMap]
   constructor
   · intro ⟨t, ht, ho⟩
     obtain ⟨hmem, hsome⟩ := List.mem_filter.mp ho
@@ -271,7 +271,7 @@ theorem IsOutputSet.outpoints_nodup {v : WalletView} (hagree : lists.AgreesWith 
   have helig : ∀ keep, (sc.eligibleOutputs lists L keep).Pairwise fun o p =>
       o.outpoint ≠ p.outpoint := by
     intro keep
-    refine ((SpendableOutput.sort_perm _ _).pairwise_iff fun h heq => h heq.symm).mpr ?_
+    refine ((InsertionSort.sort_perm _ _).pairwise_iff fun h heq => h heq.symm).mpr ?_
     refine List.pairwise_flatMap.mpr ⟨fun t ht => ?_,
       (TransparentClass.all_nodup.sublist List.filter_sublist).imp_of_mem
         fun ht ht' htt o ho p hp => ?_⟩
