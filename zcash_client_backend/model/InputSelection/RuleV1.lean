@@ -62,8 +62,6 @@ values is at most `MAX_MONEY` when `fee + surplus` is at most `MAX_MONEY`. The l
 
 namespace InputSelection
 
-open ListNat (PointwiseLe)
-
 /-! ## The settings of rule V1 -/
 
 /-- What the wallet does with a surplus that is positive and less than the policy dust threshold,
@@ -385,80 +383,5 @@ theorem ruleV1_one_of_eq_zero_or_le {settings : ChangeSettings} {surplus : Nat}
       have hres := ruleV1_one_addDustToFee_of_lt_of_le (surplus := surplus) haction fee
         ⟨by omega, by omega⟩
       rw [hres, h0, Nat.add_zero]
-
-/-! ## A split -/
-
-/-- A split `s`. The wallet admits the surplus exactly when
-`s.leastValues.sum ≤ surplus`. -/
-theorem ruleV1_split_isSome_iff (settings : ChangeSettings) (s : Split) (fee surplus : Nat) :
-    (ruleV1 settings (.split s) fee surplus).isSome ↔ s.leastValues.sum ≤ surplus := by
-  rw [ruleV1_isSome_iff]
-  rfl
-
-/-- A split `s`, with `s.leastValues.sum ≤ surplus`. The values of the change outputs are
-`settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)`, and the
-transaction pays `fee`. -/
-theorem ruleV1_split_of_le (settings : ChangeSettings) {s : Split} (fee : Nat)
-    {surplus : Nat} (hle : s.leastValues.sum ≤ surplus) :
-    ruleV1 settings (.split s) fee surplus =
-      some
-        { changeValues :=
-            settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)
-          feePaid := fee } := by
-  simp only [ruleV1, hle, ↓reduceIte]
-
-/-- A split `s`. A result of rule V1 has `s.leastValues.sum ≤ surplus`, and the values
-`settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)`. -/
-theorem ruleV1_split_changeValues {settings : ChangeSettings} {s : Split} {fee surplus : Nat}
-    {res : RuleV1Result} (hres : ruleV1 settings (.split s) fee surplus = some res) :
-    s.leastValues.sum ≤ surplus ∧
-      res.changeValues =
-        settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum) := by
-  rcases ruleV1_cases hres with ⟨hout, _⟩ | ⟨hout, _⟩ | ⟨s', hout, hle, hr⟩
-  · nomatch hout
-  · nomatch hout
-  · rw [ChangeOutputs.split.inj hout, hr]
-    exact ⟨hle, rfl⟩
-
-/-- A split `s`. Each value of a result of rule V1 is at least the least value at the
-same position: `PointwiseLe s.leastValues res.changeValues` holds. -/
-theorem ruleV1_split_pointwiseLe {settings : ChangeSettings} {s : Split}
-    {fee surplus : Nat} {res : RuleV1Result}
-    (hres : ruleV1 settings (.split s) fee surplus = some res) :
-    PointwiseLe s.leastValues res.changeValues := by
-  by_cases hle : s.leastValues.sum ≤ surplus
-  · rw [ruleV1_split_of_le settings fee hle] at hres
-    cases hres
-    exact settings.splitDivision.pointwiseLe_divide _ _
-  · simp only [ruleV1, hle, ↓reduceIte] at hres
-    cases hres
-
-/-- A split `s`. The values of a result of rule V1 sum to the surplus. -/
-theorem ruleV1_split_sum_changeValues {settings : ChangeSettings} {s : Split}
-    {fee surplus : Nat} {res : RuleV1Result}
-    (hres : ruleV1 settings (.split s) fee surplus = some res) :
-    res.changeValues.sum = surplus := by
-  by_cases hle : s.leastValues.sum ≤ surplus
-  · rw [ruleV1_split_of_le settings fee hle] at hres
-    cases hres
-    have hsum :=
-      settings.splitDivision.sum_divide s.leastValues_ne_nil (surplus - s.leastValues.sum)
-    show (settings.splitDivision.divide s.leastValues (surplus - s.leastValues.sum)).sum =
-      surplus
-    omega
-  · simp only [ruleV1, hle, ↓reduceIte] at hres
-    cases hres
-
-/-- A split `s`. The transaction pays `fee`. -/
-theorem ruleV1_split_feePaid {settings : ChangeSettings} {s : Split}
-    {fee surplus : Nat} {res : RuleV1Result}
-    (hres : ruleV1 settings (.split s) fee surplus = some res) :
-    res.feePaid = fee := by
-  by_cases hle : s.leastValues.sum ≤ surplus
-  · rw [ruleV1_split_of_le settings fee hle] at hres
-    cases hres
-    rfl
-  · simp only [ruleV1, hle, ↓reduceIte] at hres
-    cases hres
 
 end InputSelection
