@@ -40,6 +40,10 @@ inductive RequestError where
   | requiredBundleNotUsable (pool : Pool)
   /-- The change strategy lists no change mode for any potential attempt. -/
   | noPotentialChangeMode
+  /-- The caller gave a change memo, and no change output that the request can have carries it. The
+  change strategy lists no change mode for any potential attempt, and it would list one without the
+  change memo (`SearchContext.strategyError`). -/
+  | noChangeOutputForMemo
   /-- A value pool in the first or the second stage of closure holds a payment. -/
   | closedPoolPayment
   /-- A transparent output that the request fixes is worth less than its relay dust threshold. -/

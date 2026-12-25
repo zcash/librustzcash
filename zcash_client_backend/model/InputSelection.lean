@@ -158,6 +158,7 @@ import InputSelection.SweepStep
 import InputSelection.SweepSound
 import InputSelection.SweepFacts
 import InputSelection.RequestProposal
+import InputSelection.StrategyRequest
 import InputSelection.ProposalTests
 import InputSelection.TransparentProposal
 import InputSelection.TransparentOutputs

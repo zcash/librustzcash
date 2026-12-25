@@ -1,0 +1,299 @@
+import InputSelection.RequestProposal
+import InputSelection.ChangeStrategyFacts
+
+/-!
+# The functions for a request with a change strategy
+
+This module defines the functions for a request whose lists of change modes are those of a change
+strategy (`SearchContext.withStrategy`): the function for a request
+(`SearchContext.runRequestFor`), the function with its report (`SearchContext.runRequestReportFor`)
+and the proposal (`SearchContext.proposeRequestFor`). Each is the function of the fixed context
+`sc.withStrategy s`, with one change of its error. The check of the change modes can fail because
+the caller gave a change memo: a change memo needs a shielded change output. When the check would
+pass without the change memo (`ChangeStrategy.withoutMemo`), the error is
+`RequestError.noChangeOutputForMemo` in place of `RequestError.noPotentialChangeMode`
+(`SearchContext.strategyError`). The error of the first check that fails, with this change, is
+`SearchContext.checkErrorFor?`.
+
+The module holds these theorems about `SearchContext.checkErrorFor?`:
+
+* it is `none` exactly when every check passes (`SearchContext.checkErrorFor?_eq_none_iff`);
+* it is `RequestError.noChangeOutputForMemo` exactly when the checks before the check of the change
+  modes pass, and that check fails with the change strategy and passes without its change memo
+  (`SearchContext.checkErrorFor?_eq_noChangeOutputForMemo_iff`);
+* it is `RequestError.noPotentialChangeMode` exactly when the checks before pass, and that check
+  fails with and without the change memo
+  (`SearchContext.checkErrorFor?_eq_noPotentialChangeMode_iff`);
+* every other error is that of `SearchContext.checkError?`
+  (`SearchContext.checkErrorFor?_eq_some_iff_of_ne`);
+* a change strategy without a change memo never has the error
+  `RequestError.noChangeOutputForMemo` (`SearchContext.checkErrorFor?_of_not_hasMemo`);
+* when the error is `RequestError.noChangeOutputForMemo`, no change mode that the change strategy
+  lists without the change memo has a shielded change output
+  (`SearchContext.changePool_eq_none_of_noChangeOutputForMemo`).
+
+The errors of the three functions are those of `SearchContext.checkErrorFor?` and of the test of the
+range (`SearchContext.runRequestFor_eq_error_iff`, `SearchContext.runRequestReportFor_eq`,
+`SearchContext.proposeRequestFor_eq`).
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+/-- A change strategy without its change memo. The argument `s` is the change strategy. The result
+agrees with `s` in every field but `hasMemo`, which is `false`. -/
+def ChangeStrategy.withoutMemo (s : ChangeStrategy) : ChangeStrategy :=
+  { s with hasMemo := false }
+
+/-- A change strategy without a change memo is its own `ChangeStrategy.withoutMemo`. -/
+theorem ChangeStrategy.withoutMemo_eq_self {s : ChangeStrategy} (h : s.hasMemo = false) :
+    s.withoutMemo = s := by
+  unfold ChangeStrategy.withoutMemo
+  rw [← h]
+
+namespace SearchContext
+
+/-! ## The error of a request with a change strategy -/
+
+/-- The error of a request with a change strategy. The argument `sc` is the fixed context, `s` is
+the change strategy, and the last argument is an error of the function for the fixed context
+`sc.withStrategy s`. The error `.noPotentialChangeMode` becomes `.noChangeOutputForMemo` when `s`
+without its change memo lists a change mode for some potential attempt. Every other error stays. -/
+def strategyError (sc : SearchContext) (s : ChangeStrategy) : RequestError → RequestError
+  | .noPotentialChangeMode =>
+    if (sc.withStrategy s.withoutMemo).HasPotentialChangeMode then .noChangeOutputForMemo
+    else .noPotentialChangeMode
+  | e => e
+
+/-- The error of the first check of a request that fails, for a request with a change strategy. The
+argument `sc` is the fixed context, and `s` is the change strategy. The result is the error
+`(sc.withStrategy s).checkError?`, changed by `sc.strategyError s`, and `none` when every check
+passes. -/
+def checkErrorFor? (sc : SearchContext) (s : ChangeStrategy) : Option RequestError :=
+  (sc.withStrategy s).checkError?.map (sc.strategyError s)
+
+/-- No check fails exactly when the fixed context with the lists of the change strategy passes the
+checks. -/
+theorem checkErrorFor?_eq_none_iff (sc : SearchContext) (s : ChangeStrategy) :
+    sc.checkErrorFor? s = none ↔ (sc.withStrategy s).PassesChecks := by
+  rw [checkErrorFor?, Option.map_eq_none_iff, checkError?_eq_none_iff]
+
+/-- The error `e'` of `sc.strategyError s e`. Either `e` is `.noPotentialChangeMode` and the case of
+the change memo decides, or `e` stays. -/
+theorem strategyError_eq_iff (sc : SearchContext) (s : ChangeStrategy) (e e' : RequestError) :
+    sc.strategyError s e = e' ↔
+      (e = .noPotentialChangeMode ∧
+        ((sc.withStrategy s.withoutMemo).HasPotentialChangeMode ∧ e' = .noChangeOutputForMemo ∨
+          ¬ (sc.withStrategy s.withoutMemo).HasPotentialChangeMode ∧
+            e' = .noPotentialChangeMode)) ∨
+      (e ≠ .noPotentialChangeMode ∧ e = e') := by
+  by_cases he : e = .noPotentialChangeMode
+  · subst he
+    unfold strategyError
+    by_cases h : (sc.withStrategy s.withoutMemo).HasPotentialChangeMode
+    · simp only [h, ite_true, true_and, not_true_eq_false, false_and, or_false, ne_eq]
+      exact eq_comm
+    · simp only [h, ite_false, false_and, not_false_eq_true, true_and, false_or, ne_eq,
+        not_true_eq_false, or_false]
+      exact eq_comm
+  · have hstay : sc.strategyError s e = e := by
+      cases e <;> first | rfl | exact absurd rfl he
+    rw [hstay]
+    exact ⟨fun h => .inr ⟨he, h⟩, fun h => h.elim (fun h => absurd h.1 he) fun h => h.2⟩
+
+/-- The function `checkError?` never returns the error of the change memo. -/
+theorem checkError?_ne_noChangeOutputForMemo (sc : SearchContext) :
+    sc.checkError? ≠ some .noChangeOutputForMemo := by
+  intro h
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_false, exists_false, or_self] at h
+
+/-- The error of the change memo. It is the result exactly when the checks before the check of the
+change modes pass, the change strategy lists no change mode for any potential attempt, and it lists
+one without its change memo. -/
+theorem checkErrorFor?_eq_noChangeOutputForMemo_iff (sc : SearchContext) (s : ChangeStrategy) :
+    sc.checkErrorFor? s = some .noChangeOutputForMemo ↔
+      (sc.withStrategy s).checkError? = some .noPotentialChangeMode ∧
+        (sc.withStrategy s.withoutMemo).HasPotentialChangeMode := by
+  rw [checkErrorFor?, Option.map_eq_some_iff]
+  constructor
+  · intro ⟨e, he, heq⟩
+    rcases (sc.strategyError_eq_iff s e _).mp heq with ⟨rfl, ⟨h, _⟩ | ⟨_, h⟩⟩ | ⟨_, rfl⟩
+    · exact ⟨he, h⟩
+    · nomatch h
+    · exact absurd he (checkError?_ne_noChangeOutputForMemo _)
+  · intro ⟨he, h⟩
+    exact ⟨_, he, (sc.strategyError_eq_iff s _ _).mpr (.inl ⟨rfl, .inl ⟨h, rfl⟩⟩)⟩
+
+/-- The error of the change modes. It is the result exactly when the checks before the check of the
+change modes pass, and the change strategy lists no change mode for any potential attempt, with its
+change memo and without it. -/
+theorem checkErrorFor?_eq_noPotentialChangeMode_iff (sc : SearchContext) (s : ChangeStrategy) :
+    sc.checkErrorFor? s = some .noPotentialChangeMode ↔
+      (sc.withStrategy s).checkError? = some .noPotentialChangeMode ∧
+        ¬ (sc.withStrategy s.withoutMemo).HasPotentialChangeMode := by
+  rw [checkErrorFor?, Option.map_eq_some_iff]
+  constructor
+  · intro ⟨e, he, heq⟩
+    rcases (sc.strategyError_eq_iff s e _).mp heq with ⟨rfl, ⟨_, h⟩ | ⟨h, _⟩⟩ | ⟨hne, h⟩
+    · nomatch h
+    · exact ⟨he, h⟩
+    · exact absurd h hne
+  · intro ⟨he, h⟩
+    exact ⟨_, he, (sc.strategyError_eq_iff s _ _).mpr (.inl ⟨rfl, .inr ⟨h, rfl⟩⟩)⟩
+
+/-- Every error other than the two errors of the change modes is the error of the first check that
+fails for the fixed context with the lists of the change strategy. -/
+theorem checkErrorFor?_eq_some_iff_of_ne (sc : SearchContext) (s : ChangeStrategy)
+    {e : RequestError} (h : e ≠ .noPotentialChangeMode) (h' : e ≠ .noChangeOutputForMemo) :
+    sc.checkErrorFor? s = some e ↔ (sc.withStrategy s).checkError? = some e := by
+  rw [checkErrorFor?, Option.map_eq_some_iff]
+  constructor
+  · intro ⟨e', he, heq⟩
+    rcases (sc.strategyError_eq_iff s e' _).mp heq with ⟨_, ⟨_, hm⟩ | ⟨_, hm⟩⟩ | ⟨_, rfl⟩
+    · exact absurd hm h'
+    · exact absurd hm h
+    · exact he
+  · exact fun he => ⟨e, he, (sc.strategyError_eq_iff s _ _).mpr (.inr ⟨h, rfl⟩)⟩
+
+/-- Without a change memo, the error is that of the fixed context with the lists of the change
+strategy, so it is never the error of the change memo. -/
+theorem checkErrorFor?_of_not_hasMemo (sc : SearchContext) {s : ChangeStrategy}
+    (h : s.hasMemo = false) : sc.checkErrorFor? s = (sc.withStrategy s).checkError? := by
+  cases he : (sc.withStrategy s).checkError? with
+  | none => rw [checkErrorFor?, he, Option.map_none]
+  | some e =>
+    rw [checkErrorFor?, he, Option.map_some]
+    refine congrArg some ((sc.strategyError_eq_iff s e e).mpr ?_)
+    by_cases hp : e = .noPotentialChangeMode
+    · subst hp
+      have hmodes := ((checkError?_eq_noPotentialChangeMode_iff _).mp he).2.2.2.2.2.2
+      exact .inl ⟨rfl, .inr ⟨(ChangeStrategy.withoutMemo_eq_self h).symm ▸ hmodes, rfl⟩⟩
+    · exact .inr ⟨hp, rfl⟩
+
+/-- The meaning of the error of the change memo. When the result is that error, every change mode
+that the change strategy lists without its change memo for a potential attempt has no shielded
+change output: it has transparent change or no change output. A change memo needs a shielded change
+output, so no change output that the request can have carries it. -/
+theorem changePool_eq_none_of_noChangeOutputForMemo {sc : SearchContext} {s : ChangeStrategy}
+    (h : sc.checkErrorFor? s = some .noChangeOutputForMemo) {p : PotentialAttempt}
+    (hp : p ∈ sc.potentialAttempts) {m : ChangeMode}
+    (hm : m ∈ (sc.withStrategy s.withoutMemo).listedModes p.kind p.sourceSummary) :
+    changePool m.destination = none := by
+  obtain ⟨herror, hwithout⟩ := (sc.checkErrorFor?_eq_noChangeOutputForMemo_iff s).mp h
+  have hfails := ((checkError?_eq_noPotentialChangeMode_iff _).mp herror).2.2.2.2.2.2
+  have hmemo : s.hasMemo = true := by
+    cases hs : s.hasMemo with
+    | true => rfl
+    | false =>
+      exact absurd (ChangeStrategy.withoutMemo_eq_self hs ▸ hwithout) hfails
+  have hempty : (sc.withStrategy s).listedModes p.kind p.sourceSummary = [] :=
+    Decidable.byContradiction fun hne => hfails ⟨p, hp, hne⟩
+  have hshielded :
+      s.shieldedChange sc.closures sc.canReceiveChange p.kind p.sourceSummary = [] := by
+    have hmodes : baseListOf false
+        (s.shieldedChange sc.closures sc.canReceiveChange p.kind p.sourceSummary) = [] := by
+      rw [← hempty]
+      show _ = s.modes _ _ _ _ _
+      cases hcb : p.sourceSummary.coinbase with
+      | true => rw [ChangeStrategy.modes_of_coinbase hcb, hmemo]; rfl
+      | false =>
+        rw [ChangeStrategy.modes_of_source_or_memo hcb (.inr hmemo), hmemo,
+          ite_eq_right fun h => nomatch h.2.2]
+    rw [baseListOf_false, List.map_eq_nil_iff] at hmodes
+    exact hmodes
+  cases hc : changePool m.destination with
+  | none => rfl
+  | some x =>
+    have hx : x ∈ s.withoutMemo.changePools sc.closures sc.canReceiveChange p.kind
+        p.sourceSummary.pools := ChangeStrategy.mem_changePools_of_mem_modes hm hc
+    have hnil : s.changePools sc.closures sc.canReceiveChange p.kind p.sourceSummary.pools = [] :=
+      List.map_eq_nil_iff.mp hshielded
+    exact absurd (hnil ▸ (hx : x ∈ s.changePools _ _ _ _)) List.not_mem_nil
+
+/-! ## The functions for a request with a change strategy -/
+
+/-- The function for a request with a change strategy. The argument `sc` is the fixed context, `s`
+is the change strategy, and `lists` is the lists of the search. The result is that of
+`(sc.withStrategy s).runRequest lists`, with its error changed by `sc.strategyError s`. -/
+def runRequestFor (sc : SearchContext) (s : ChangeStrategy) (lists : SearchLists) :
+    Except RequestError SearchRun :=
+  ((sc.withStrategy s).runRequest lists).mapError (sc.strategyError s)
+
+/-- The function for a request with its report and a change strategy. The arguments are those of
+`SearchContext.runRequestFor`. The result is that of `(sc.withStrategy s).runRequestReport lists`,
+with its error changed by `sc.strategyError s`. -/
+def runRequestReportFor (sc : SearchContext) (s : ChangeStrategy) (lists : SearchLists) :
+    Except RequestError RequestOutcome :=
+  ((sc.withStrategy s).runRequestReport lists).mapError (sc.strategyError s)
+
+/-- The proposal of a request with a change strategy. The arguments `sc`, `s` and `lists` are those
+of `SearchContext.runRequestFor`, and `splitsOf` and `sweep?` are those of
+`SearchContext.proposeRequest`. The result is that of `(sc.withStrategy s).proposeRequest`, with its
+error changed by `sc.strategyError s`. -/
+def proposeRequestFor (sc : SearchContext) (s : ChangeStrategy) (lists : SearchLists)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
+    (sweep? : Option SweepPlan) : Except RequestError RequestOutcome :=
+  ((sc.withStrategy s).proposeRequest lists splitsOf sweep?).mapError (sc.strategyError s)
+
+/-- The function for a request with a change strategy returns the value `r` of a search exactly when
+the function for the fixed context with the lists of the change strategy returns it. -/
+theorem runRequestFor_eq_ok_iff (sc : SearchContext) (s : ChangeStrategy) (lists : SearchLists)
+    (r : SearchRun) :
+    sc.runRequestFor s lists = .ok r ↔ (sc.withStrategy s).runRequest lists = .ok r := by
+  unfold runRequestFor
+  cases (sc.withStrategy s).runRequest lists with
+  | ok r' => exact Iff.rfl
+  | error e => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+
+/-- The errors of the function for a request with a change strategy: the error of the first check
+that fails (`SearchContext.checkErrorFor?`), or `.inputsOutOfRange` when the checks pass and the
+lists fail the test of the range. -/
+theorem runRequestFor_eq_error_iff (sc : SearchContext) (s : ChangeStrategy) (lists : SearchLists)
+    (e : RequestError) :
+    sc.runRequestFor s lists = .error e ↔
+      sc.checkErrorFor? s = some e ∨
+        (e = .inputsOutOfRange ∧ (sc.withStrategy s).PassesChecks ∧
+          (sc.withStrategy s).passesRange lists = false) := by
+  have hmap : sc.runRequestFor s lists = .error e ↔
+      ∃ e', (sc.withStrategy s).runRequest lists = .error e' ∧ sc.strategyError s e' = e := by
+    unfold runRequestFor
+    cases (sc.withStrategy s).runRequest lists with
+    | ok r => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
+    | error e' =>
+      exact ⟨fun h => ⟨e', rfl, Except.error.inj h⟩, fun ⟨_, h, h'⟩ => by
+        rw [← h', ← Except.error.inj h]
+        rfl⟩
+  rw [hmap, checkErrorFor?, Option.map_eq_some_iff]
+  constructor
+  · intro ⟨e', he, heq⟩
+    rcases (runRequest_eq_error_iff _ lists e').mp he with h | ⟨rfl, hc, hr⟩
+    · exact .inl ⟨e', h, heq⟩
+    · exact .inr ⟨heq.symm, hc, hr⟩
+  · intro h
+    rcases h with ⟨e', h, heq⟩ | ⟨rfl, hc, hr⟩
+    · exact ⟨e', (runRequest_eq_error_iff _ lists e').mpr (.inl h), heq⟩
+    · exact ⟨_, (runRequest_eq_error_iff _ lists _).mpr (.inr ⟨rfl, hc, hr⟩), rfl⟩
+
+/-- The function with its report has the errors of `sc.runRequestFor s lists`, and the outcome
+`(sc.withStrategy s).reportOutcome` for the value of the search. -/
+theorem runRequestReportFor_eq (sc : SearchContext) (s : ChangeStrategy) (lists : SearchLists) :
+    sc.runRequestReportFor s lists =
+      (sc.runRequestFor s lists).map ((sc.withStrategy s).reportOutcome lists) := by
+  unfold runRequestReportFor runRequestFor runRequestReport
+  cases (sc.withStrategy s).runRequest lists <;> rfl
+
+/-- The proposal has the errors of `sc.runRequestReportFor s lists`, and the finished outcome
+`(sc.withStrategy s).finishOutcome` for its outcome. -/
+theorem proposeRequestFor_eq (sc : SearchContext) (s : ChangeStrategy) (lists : SearchLists)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
+    (sweep? : Option SweepPlan) :
+    sc.proposeRequestFor s lists splitsOf sweep? =
+      (sc.runRequestReportFor s lists).map
+        ((sc.withStrategy s).finishOutcome lists splitsOf sweep?) := by
+  unfold proposeRequestFor runRequestReportFor proposeRequest
+  cases (sc.withStrategy s).runRequestReport lists <;> rfl
+
+end SearchContext
+
+end InputSelection
