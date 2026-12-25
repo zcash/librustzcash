@@ -166,8 +166,8 @@ structure IsAnswer (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) 
   /-- The balance is that of the balance call with the residual output at `r`. -/
   balance_eq : P.candidate.balanceCall q.context.layout q.context.feeRule (q.rules r) q.mode =
     .ok P.balance
-  /-- The candidate of the proposal is admissible at `r`. So the change values are those of the
-  residual output, and the transaction pays exactly the mode fee. -/
+  /-- The candidate of the proposal is admissible at `r`. So the residual output has the whole
+  residual, and the transaction pays exactly the mode fee. -/
   admissible : q.AdmissibleAt P.candidate r
 
 /-- The facts of a proposal with the greatest residual. The argument `q` is the request, `lists` is

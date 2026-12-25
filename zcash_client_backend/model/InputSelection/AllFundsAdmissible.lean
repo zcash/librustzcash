@@ -33,11 +33,11 @@ namespace AllFundsRequest
 
 /-- The balance call succeeds at a residual. The argument `q` is the request, `c` is the candidate,
 and `r` is the residual. The proposition is that the balance call for `c`, with the residual output
-at the value `r`, returns a balance whose change values are those of the residual output
-(`ResidualOutput.changeValues`), and whose fee is exactly the mode fee. -/
+at the value `r`, returns a balance whose change values sum to the change of the residual output at
+`r` (`ResidualOutput.changeValue`), and whose fee is exactly the mode fee. -/
 def Delivers (q : AllFundsRequest) (c : Candidate) (r : Nat) : Prop :=
   ∃ b, c.balanceCall q.context.layout q.context.feeRule (q.rules r) q.mode = .ok b ∧
-    b.changeValues.map Zatoshis.val = q.residualOutput.changeValues r ∧
+    (b.changeValues.map Zatoshis.val).sum = q.residualOutput.changeValue r ∧
     b.feePaid.val = q.modeFee c.counts
 
 /-- A candidate with which the wallet can answer an all-funds request, at a residual. The argument
@@ -66,27 +66,26 @@ theorem ruleV1Result?_of_surplus_eq {s : Nat} (hs : (q.rules r).surplus c q.mode
   rfl
 
 /-- The residual at which the balance call succeeds. Let the balance call for `c` succeed at `r` as
-in `AllFundsRequest.Delivers`. Then `r` is the residual of `c`, and the result of rule V1 at the
-surplus of the change outputs has the change values of the residual output and exactly the mode
-fee. -/
+in `AllFundsRequest.Delivers`. Then `r` is the residual of `c`, and rule V1 at the surplus
+`q.residualOutput.changeValue r` returns some change values with exactly the mode fee. -/
 theorem Delivers.residualOf_eq (h : q.Delivers c r) :
-    q.residualOf c = r ∧
+    q.residualOf c = r ∧ ∃ values,
       q.residualOutput.changeMode.applyRuleV1 q.context.settings
           ((q.rules r).auxiliaryFee? q.mode c.counts) (q.modeFee c.counts)
-          (q.residualOutput.changeValues r).sum =
-        some { changeValues := q.residualOutput.changeValues r
-               feePaid := q.modeFee c.counts } := by
-  obtain ⟨b, hb, hvalues, hpaid⟩ := h
-  have htotal : (q.rules r).payouts.total + (q.residualOutput.changeValues r).sum =
+          (q.residualOutput.changeValue r) =
+        some { changeValues := values, feePaid := q.modeFee c.counts } := by
+  obtain ⟨b, hb, hsum, hpaid⟩ := h
+  have htotal : (q.rules r).payouts.total + q.residualOutput.changeValue r =
       q.context.payouts.total + r :=
-    q.residualOutput.total_payouts_add_sum_changeValues q.context.payouts r
+    q.residualOutput.total_payouts_add_changeValue q.context.payouts r
   obtain ⟨inputs, hin, hagree, hbal⟩ :=
     Candidate.exists_balanceInMode_of_balanceCall_eq_ok (q.rules_hasModeFee r) hb
   have hcons := balanceInMode_ok_conservation hbal
   have hv1 := balanceInMode_ok_applyRuleV1 hagree rfl hbal
-  rw [hin, hvalues, hpaid] at hcons hv1
+  rw [hin, hsum, hpaid] at hcons
+  rw [hin, hpaid] at hv1
   have hs := RuleContext.surplus_eq_of_balance ((q.modeFee_rules r c.counts).symm ▸ hcons)
-  refine ⟨?_, (ruleV1Result?_of_surplus_eq hs).symm.trans hv1⟩
+  refine ⟨?_, _, (ruleV1Result?_of_surplus_eq hs).symm.trans hv1⟩
   unfold residualOf
   omega
 
@@ -95,32 +94,38 @@ of `c` and is at least the least residual of the request. The theorem does not d
 preconditions of the request. -/
 theorem AdmissibleAt.residualOf_eq (h : q.AdmissibleAt c r) :
     q.residualOf c = r ∧ q.leastResidual ≤ r :=
-  ⟨h.delivers.residualOf_eq.1, (q.residualOutput.applyRuleV1_changeValues_iff q.context.settings
-    q.leastValue_pos _ _ r).mp ⟨h.leastValue_le, h.relayThreshold_le, h.delivers.residualOf_eq.2⟩⟩
+  ⟨h.delivers.residualOf_eq.1, (q.residualOutput.exists_applyRuleV1_changeValue_iff
+    q.context.settings q.leastValue_pos _ _ r).mp
+      ⟨h.leastValue_le, h.relayThreshold_le, h.delivers.residualOf_eq.2⟩⟩
 
-/-- The balance call and the residual. Under the preconditions of the request, let every source
-value pool of `c` be usable, and let the input totals of `c` sum to at most `MAX_MONEY`. Then the
-balance call for `c` succeeds at `r` as in `AllFundsRequest.Delivers` exactly when `r` is the
-residual of `c`, and the result of rule V1 at the surplus of the change outputs has the change
-values of the residual output and exactly the mode fee. -/
+/-- The balance call and the residual.
+
+Hypotheses: the request meets its preconditions; every source value pool of `c` is usable; and the
+input totals of `c` sum to at most `MAX_MONEY`.
+
+Conclusion: the balance call for `c` succeeds at `r` as in `AllFundsRequest.Delivers` exactly when
+`r` is the residual of `c`, and rule V1 at the surplus `q.residualOutput.changeValue r` returns some
+change values with exactly the mode fee. -/
 theorem delivers_iff (hpre : q.MeetsPreconditions) (husable : (q.rules 0).SourcesUsable c)
     (hrange : sumClasses c.totals ≤ MAX_MONEY) (r : Nat) :
-    q.Delivers c r ↔ q.residualOf c = r ∧
+    q.Delivers c r ↔ q.residualOf c = r ∧ ∃ values,
       q.residualOutput.changeMode.applyRuleV1 q.context.settings
           ((q.rules r).auxiliaryFee? q.mode c.counts) (q.modeFee c.counts)
-          (q.residualOutput.changeValues r).sum =
-        some { changeValues := q.residualOutput.changeValues r
-               feePaid := q.modeFee c.counts } := by
-  refine ⟨Delivers.residualOf_eq, fun ⟨hr, hv1⟩ => ?_⟩
+          (q.residualOutput.changeValue r) =
+        some { changeValues := values, feePaid := q.modeFee c.counts } := by
+  refine ⟨Delivers.residualOf_eq, fun ⟨hr, values, hv1⟩ => ?_⟩
   have hfee := q.rules_hasModeFee r
-  have htotal : (q.rules r).payouts.total + (q.residualOutput.changeValues r).sum =
+  have htotal : (q.rules r).payouts.total + q.residualOutput.changeValue r =
       q.context.payouts.total + r :=
-    q.residualOutput.total_payouts_add_sum_changeValues q.context.payouts r
+    q.residualOutput.total_payouts_add_changeValue q.context.payouts r
   have hbalance : sumClasses c.totals = (q.rules r).payouts.total +
-      (q.rules r).modeFee q.mode c.counts + (q.residualOutput.changeValues r).sum := by
+      (q.rules r).modeFee q.mode c.counts + q.residualOutput.changeValue r := by
     rw [modeFee_rules]
     unfold residualOf at hr
     omega
+  have hsum : values.sum + q.modeFee c.counts =
+      q.modeFee c.counts + q.residualOutput.changeValue r :=
+    ChangeMode.applyRuleV1_sum_add_feePaid hv1
   have hv1' := (ruleV1Result?_of_surplus_eq (RuleContext.surplus_eq_of_balance hbalance)).trans hv1
   have hadm : Admissible (q.rules r) c q.mode :=
     { v3 := q.ruleV3 c r
@@ -135,8 +140,9 @@ theorem delivers_iff (hpre : q.MeetsPreconditions) (husable : (q.rules 0).Source
   have hv1b := balanceInMode_ok_applyRuleV1 hagree rfl hbal
   rw [hin, hv1'] at hv1b
   have hres := Option.some.inj hv1b
-  exact ⟨b, hb, (congrArg RuleV1Result.changeValues hres).symm,
-    (congrArg RuleV1Result.feePaid hres).symm⟩
+  have hvalues : values = b.changeValues.map Zatoshis.val :=
+    congrArg RuleV1Result.changeValues hres
+  exact ⟨b, hb, by rw [← hvalues]; omega, (congrArg RuleV1Result.feePaid hres).symm⟩
 
 /-- The conditions of an admissible candidate, with one bound on the residual.
 
@@ -150,8 +156,9 @@ theorem admissibleAt_iff (hpre : q.MeetsPreconditions) (husable : (q.rules 0).So
     q.AdmissibleAt c r ↔
       q.withinLimits c.counts = true ∧ q.residualOf c = r ∧ q.leastResidual ≤ r := by
   refine ⟨fun h => ⟨h.withinLimits, h.residualOf_eq⟩, fun ⟨hwithin, hr, hle⟩ => ?_⟩
-  obtain ⟨hleast, hrelay, hv1⟩ := (q.residualOutput.applyRuleV1_changeValues_iff q.context.settings
-    q.leastValue_pos ((q.rules r).auxiliaryFee? q.mode c.counts) (q.modeFee c.counts) r).mpr hle
+  obtain ⟨hleast, hrelay, hv1⟩ := (q.residualOutput.exists_applyRuleV1_changeValue_iff
+    q.context.settings q.leastValue_pos ((q.rules r).auxiliaryFee? q.mode c.counts)
+    (q.modeFee c.counts) r).mpr hle
   exact ⟨hwithin, hleast, hrelay, (delivers_iff hpre husable hrange r).mpr ⟨hr, hv1⟩⟩
 
 end AllFundsRequest

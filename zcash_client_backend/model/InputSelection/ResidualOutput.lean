@@ -7,8 +7,8 @@ import InputSelection.WholeSurplus
 An all-funds request asks the wallet to spend all funds, and names one output that has what is left
 of the inputs: the residual output. This module defines the residual output (`ResidualOutput`), the
 change mode of the transaction (`ResidualOutput.changeMode`), the payouts with the residual output
-at a value (`ResidualOutput.payouts`), the values of the change outputs at a residual
-(`ResidualOutput.changeValues`), and the least residual that the output can have in a transaction
+at a value (`ResidualOutput.payouts`), the value of the change at a residual
+(`ResidualOutput.changeValue`), and the least residual that the output can have in a transaction
 (`ResidualOutput.leastResidual`).
 
 A residual output that is a payment is one of the payouts, and the transaction has no change output.
@@ -17,15 +17,16 @@ A residual output that is change is no payout, and the transaction has one shiel
 The module holds these theorems:
 
 * the payouts with the residual output at `r`, plus the change, are worth the other payouts plus `r`
-  (`ResidualOutput.total_payouts_add_sum_changeValues`);
+  (`ResidualOutput.total_payouts_add_changeValue`);
 * the number of the payments in each value pool and the sizes of the transparent outputs do not
   depend on the value of the residual output (`ResidualOutput.paymentCount_payouts`,
   `ResidualOutput.transparentOutputSizes_payouts`);
 * the least residual is at least the least value, so it is positive when the least value is positive
   (`ResidualOutput.leastValue_le_leastResidual`);
-* under rule V1, the residual output has the whole residual and the transaction pays exactly the
-  mode fee, and the residual is at least the least values of the output, exactly when the residual
-  is at least the least residual (`ResidualOutput.applyRuleV1_changeValues_iff`).
+* under rule V1, the transaction pays exactly the mode fee, and the residual is at least the least
+  values of the output, exactly when the residual is at least the least residual
+  (`ResidualOutput.exists_applyRuleV1_changeValue_iff`). The change outputs then have the whole
+  residual, for a residual output that is change.
 
 No definition or theorem of this module names a particular value pool, and no other model module
 does case analysis on a residual output.
@@ -69,14 +70,14 @@ def payouts (out : ResidualOutput) (others : Payouts) (r : Nat) : Payouts :=
       transparentPayments := others.transparentPayments ++ [{ value := r, size := size }] }
   | shieldedChange _ => others
 
-/-- The values of the change outputs when the residual output has the whole residual. The argument
-`out` is the residual output, and `r` is the residual. The result is `[r]` for shielded change, and
-the empty list otherwise. -/
-def changeValues (out : ResidualOutput) (r : Nat) : List Nat :=
+/-- The value of the change when the residual output has the whole residual: the sum of the values
+of the change outputs of the transaction. The argument `out` is the residual output, and `r` is the
+residual. The result is `r` for shielded change, and 0 otherwise. -/
+def changeValue (out : ResidualOutput) (r : Nat) : Nat :=
   match out with
-  | shieldedPayment _ => []
-  | transparentOutput _ => []
-  | shieldedChange _ => [r]
+  | shieldedPayment _ => 0
+  | transparentOutput _ => 0
+  | shieldedChange _ => r
 
 /-- The relay dust threshold of the residual output. The argument `out` is the residual output. The
 result is `relayDustThreshold size` for a transparent output of `size` bytes, and 0 for a shielded
@@ -100,10 +101,10 @@ def leastResidual (out : ResidualOutput) (settings : ChangeSettings) (leastValue
 
 /-! ## The value of the outputs, and the numbers of the layout -/
 
-/-- The payouts with the residual output at `r`, plus the values of the change outputs, are worth
-the other payouts plus `r`. The totals include the ZIP 233 amount. -/
-theorem total_payouts_add_sum_changeValues (out : ResidualOutput) (others : Payouts) (r : Nat) :
-    (out.payouts others r).total + (out.changeValues r).sum = others.total + r := by
+/-- The payouts with the residual output at `r`, plus the change, are worth the other payouts plus
+`r`. The totals include the ZIP 233 amount. -/
+theorem total_payouts_add_changeValue (out : ResidualOutput) (others : Payouts) (r : Nat) :
+    (out.payouts others r).total + out.changeValue r = others.total + r := by
   cases out with
   | shieldedPayment x =>
     have hsum : sumPools (Payouts.paymentValue
@@ -116,9 +117,9 @@ theorem total_payouts_add_sum_changeValues (out : ResidualOutput) (others : Payo
       · show (Fun.update others.payments x (others.payments x ++ [r]) y).sum = _
         rw [Fun.update_of_ne hy]
         rfl
-    unfold Payouts.total payouts changeValues
+    unfold Payouts.total payouts changeValue
     dsimp only
-    rw [hsum, List.sum_nil]
+    rw [hsum]
     show sumPools others.paymentValue + r + others.outsideValuePools + 0 = _
     omega
   | transparentOutput size =>
@@ -127,14 +128,12 @@ theorem total_payouts_add_sum_changeValues (out : ResidualOutput) (others : Payo
         (others.transparentPayments.map TransparentOutput.value).sum + r := by
       rw [List.map_append, List.sum_append]
       rfl
-    unfold Payouts.total Payouts.outsideValuePools payouts changeValues
+    unfold Payouts.total Payouts.outsideValuePools payouts changeValue
     dsimp only
-    rw [hsum, List.sum_nil]
+    rw [hsum]
     show sumPools others.paymentValue + _ + 0 = _
     omega
-  | shieldedChange x =>
-    show others.total + [r].sum = _
-    rw [List.sum_singleton]
+  | shieldedChange _ => rfl
 
 /-- The number of payments in each value pool `y` does not depend on the value of the residual
 output. -/
@@ -183,31 +182,42 @@ theorem leastValue_le_leastResidual (out : ResidualOutput) (settings : ChangeSet
   | transparentOutput _ => Nat.le_max_left ..
   | shieldedChange _ => Nat.le_max_left ..
 
-/-- The conditions on the residual, as one bound. Let the least value be positive. The residual `r`
-is at least the least value and the relay dust threshold of the output, and the result of rule V1 at
-the surplus `(out.changeValues r).sum` has the change values `out.changeValues r` and the fee `fee`,
-exactly when `r` is at least `out.leastResidual settings leastValue`. For a residual
-output that is a payment, the surplus is 0. -/
-theorem applyRuleV1_changeValues_iff (out : ResidualOutput) (settings : ChangeSettings)
+/-- The conditions on the residual, as one bound.
+
+Hypothesis: the least value is positive.
+
+Conclusion: two statements are equivalent. First, the residual `r` is at least the least value and
+the relay dust threshold of the output, and rule V1 at the surplus `out.changeValue r` returns some
+change values with the fee `fee`. Second, `r` is at least `out.leastResidual settings leastValue`.
+
+For a residual output that is a payment, the surplus is 0. The change values of a result with the
+fee `fee` sum to the surplus (`ChangeMode.applyRuleV1_sum_add_feePaid`). -/
+theorem exists_applyRuleV1_changeValue_iff (out : ResidualOutput) (settings : ChangeSettings)
     {leastValue : Nat} (hpos : 0 < leastValue) (aux? : Option Zatoshis) (fee r : Nat) :
     (leastValue ≤ r ∧ out.relayThreshold ≤ r ∧
-      out.changeMode.applyRuleV1 settings aux? fee (out.changeValues r).sum =
-        some { changeValues := out.changeValues r, feePaid := fee }) ↔
+      ∃ values, out.changeMode.applyRuleV1 settings aux? fee (out.changeValue r) =
+        some { changeValues := values, feePaid := fee }) ↔
       out.leastResidual settings leastValue ≤ r := by
   have hzero : (ChangeMode.noChangeOutput none).applyRuleV1 settings aux? fee 0 =
       some { changeValues := [], feePaid := fee } :=
     (noChangeRuleV1_eq_some_iff settings none aux? fee 0 _).mpr ⟨Or.inl rfl, rfl⟩
   cases out with
-  | shieldedPayment x => exact ⟨fun h => h.1, fun h => ⟨h, Nat.zero_le r, hzero⟩⟩
+  | shieldedPayment x => exact ⟨fun h => h.1, fun h => ⟨h, Nat.zero_le r, _, hzero⟩⟩
   | transparentOutput size =>
     exact ⟨fun h => Nat.max_le.mpr ⟨h.1, h.2.1⟩,
-      fun h => ⟨(Nat.max_le.mp h).1, (Nat.max_le.mp h).2, hzero⟩⟩
+      fun h => ⟨(Nat.max_le.mp h).1, (Nat.max_le.mp h).2, _, hzero⟩⟩
   | shieldedChange x =>
-    show leastValue ≤ r ∧ 0 ≤ r ∧ ruleV1 settings .one fee [r].sum = _ ↔ max _ _ ≤ r
-    rw [List.sum_singleton, Nat.max_le]
-    exact ⟨fun h => ⟨h.1, (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos h.1) fee).mp h.2.2⟩,
-      fun h => ⟨h.1, Nat.zero_le r,
-        (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos h.1) fee).mpr h.2⟩⟩
+    show leastValue ≤ r ∧ 0 ≤ r ∧ (∃ values, ruleV1 settings .one fee r = some _) ↔ max _ _ ≤ r
+    rw [Nat.max_le]
+    constructor
+    · intro ⟨hle, _, values, hv1⟩
+      obtain ⟨value, rfl⟩ := List.length_eq_one_iff.mp (ruleV1_length_changeValues hv1)
+      have hsum : [value].sum + fee = fee + r := ruleV1_sum_add_feePaid hv1
+      rw [List.sum_singleton] at hsum
+      have hvalue : value = r := by omega
+      exact ⟨hle, (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos hle) fee).mp (hvalue ▸ hv1)⟩
+    · exact fun h => ⟨h.1, Nat.zero_le r, _,
+        (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos h.1) fee).mpr h.2⟩
 
 end ResidualOutput
 

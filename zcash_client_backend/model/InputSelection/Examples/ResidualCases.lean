@@ -4,10 +4,10 @@ import InputSelection.Examples.AllFundsFixtures
 /-!
 # Examples for the residual output and the admissible candidates of an all-funds request
 
-The payouts, the change values and the least residual for each kind of residual output and each dust
-action; the source classes, the bound and the preconditions of the requests of the paths; the
-residual with a ZIP 233 amount and below 0; and the balance call for a shielding of one output of
-2,500 with the fee 2,000, under each dust action. The root module `InputSelection` and the model
+The payouts, the value of the change and the least residual for each kind of residual output and
+each dust action; the source classes, the bound and the preconditions of the requests of the paths;
+the residual with a ZIP 233 amount and below 0; and the balance call for a shielding of one output
+of 2,500 with the fee 2,000, under each dust action. The root module `InputSelection` and the model
 modules import no example module. `lake build` checks every example module.
 -/
 
@@ -22,7 +22,7 @@ open InputSelection.Examples.AllFundsFixtures
 
 /-- The payouts with the residual output at 700. A payment comes after the other payments of its
 value pool. A transparent output is one more transparent payment. Shielded change is no payout, and
-is the one change output. -/
+the change is then worth 700. -/
 example :
     ((ResidualOutput.shieldedPayment .ironwood).payouts ironwoodPayment 700).payments .ironwood =
         [40_000, 700] ∧
@@ -30,8 +30,8 @@ example :
         [⟨700, 34⟩] ∧
       ((ResidualOutput.shieldedChange .ironwood).payouts ironwoodPayment 700).payments .ironwood =
         [40_000] ∧
-      (ResidualOutput.shieldedPayment .ironwood).changeValues 700 = [] ∧
-      (ResidualOutput.shieldedChange .ironwood).changeValues 700 = [700] ∧
+      (ResidualOutput.shieldedPayment .ironwood).changeValue 700 = 0 ∧
+      (ResidualOutput.shieldedChange .ironwood).changeValue 700 = 700 ∧
       (ResidualOutput.shieldedPayment .ironwood).changeMode = .noChangeOutput none ∧
       (ResidualOutput.shieldedChange .ironwood).changeMode = ironwoodOne := by
   decide
