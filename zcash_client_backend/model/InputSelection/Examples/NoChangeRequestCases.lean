@@ -13,8 +13,7 @@ change output and 5,000 with one.
 
 The lists of change modes of this module are for tests of the general functions. A change strategy
 of the wallet lists no shielded change mode together with a transparent one. For an ordinary payment
-that spends notes, it lists a change mode without a change output only when the transaction also
-spends a coinbase output.
+that spends notes, it lists no change mode without a change output.
 
 The examples are:
 

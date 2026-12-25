@@ -31,8 +31,7 @@ Under the guarantees of a context of the rules, a closed value pool holds no pay
 The closure states and the lists of change modes of this module are for tests of the general
 functions under the guarantees. An open Sapling value pool beside an Ironwood value pool in the
 first stage of closure is no state of the consensus rules. For an ordinary payment that spends
-notes, a change strategy of the wallet lists a change mode without a change output only when the
-transaction also spends a coinbase output.
+notes, a change strategy of the wallet lists no change mode without a change output.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
