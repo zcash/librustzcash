@@ -12,8 +12,9 @@ of an input class (`InputClass.transparent?`) with the lemmas on the input class
 pool (`InputClass.pool?_eq_none_iff`, `InputClass.pool?_eq_none_of_any_transparent?`) and on unequal
 input classes (`InputClass.notes_ne_transparent`, `InputClass.transparent_ne_transparent`), whether
 an input class holds coinbase outputs or post-quantum outputs (`InputClass.isCoinbase`,
-`InputClass.isPostQuantum`), and the functions on the input classes from functions on the value
-pools.
+`InputClass.isPostQuantum`), and the functions on the input classes from a function on the value
+pools and a function on the transparent input classes (`InputClass.ofParts`) and from a function on
+the value pools alone (`InputClass.ofPools`).
 
 An input class is a set of inputs of a transaction. The layout of a transaction depends on its
 inputs only through the number of inputs in each input class. The input classes are the notes of
@@ -269,13 +270,45 @@ instance is the conjunction of the equalities at the input classes of `InputClas
 instance decEqFun {α : Type} [DecidableEq α] : DecidableEq (InputClass → α) := fun f g =>
   decidable_of_iff (∀ k, f k = g k) ⟨funext, fun h _ => h ▸ rfl⟩
 
+/-- The function on the input classes from a function on the value pools and a function on the
+transparent input classes. The argument `f` is a function on the value pools, and `g` is a function
+on the transparent input classes. The result has the value `f x` at the notes of each value pool
+`x`, and the value `g t` at each transparent input class `t`. -/
+def ofParts {α : Type} (f : Pool → α) (g : TransparentClass → α) : InputClass → α
+  | notes x => f x
+  | transparent t => g t
+
+/-- If two functions on the value pools agree at every value pool other than `x`, then the functions
+on the input classes from them and one function `h` on the transparent input classes agree at every
+input class other than the notes of `x`: if `f y = g y` for every `y ≠ x`, and `k ≠ notes x`, then
+`ofParts f h k = ofParts g h k`. -/
+theorem ofParts_eq_of_ne {α : Type} {f g : Pool → α} {x : Pool} (hfg : ∀ y, y ≠ x → f y = g y)
+    (h : TransparentClass → α) {k : InputClass} (hk : k ≠ notes x) :
+    ofParts f h k = ofParts g h k := by
+  cases k with
+  | notes y => exact hfg y fun hyx => hk (congrArg notes hyx)
+  | transparent t => rfl
+
+/-- Let `f x ≤ g x` at every value pool `x`, and let `h` be a function on the transparent input
+classes. Then `InputClass.ofParts f h` is at most `InputClass.ofParts g h` at every input class. -/
+theorem ofParts_le_ofParts {f g : Pool → Nat} (hfg : ∀ x, f x ≤ g x) (h : TransparentClass → Nat) :
+    ∀ k, ofParts f h k ≤ ofParts g h k
+  | notes x => hfg x
+  | transparent _ => Nat.le_refl _
+
+/-- The sum of `InputClass.ofParts f g` over the list of all input classes is the sum of `f` over
+the list of all value pools plus the sum of `g` over the list of all transparent input classes. -/
+theorem sum_map_all_ofParts (f : Pool → Nat) (g : TransparentClass → Nat) :
+    (all.map (ofParts f g)).sum = (Pool.all.map f).sum + (TransparentClass.all.map g).sum := by
+  rw [all, List.map_append, List.sum_append, List.map_map, List.map_map]
+  rfl
+
 /-- The function on the input classes from a function on the value pools. The argument `f` is a
 function on the value pools, and `other` is a value. The result has the value `f x` at the notes of
-each value pool `x`, and the value `other` at every other input class. -/
-def ofPools {α : Type} (f : Pool → α) (other : α) (k : InputClass) : α :=
-  match k.pool? with
-  | some x => f x
-  | none => other
+each value pool `x`, and the value `other` at every other input class: `InputClass.ofParts` with the
+constant function `other` on the transparent input classes. -/
+def ofPools {α : Type} (f : Pool → α) (other : α) : InputClass → α :=
+  ofParts f fun _ => other
 
 /-- `InputClass.ofPools f other` has the value `f x` at the notes of the value pool `x`. -/
 @[simp]
@@ -286,8 +319,8 @@ theorem ofPools_notes {α : Type} (f : Pool → α) (other : α) (x : Pool) :
 /-- `InputClass.ofPools f other` has the value `other` at an input class without a value pool. -/
 theorem ofPools_of_pool?_eq_none {α : Type} (f : Pool → α) (other : α) {k : InputClass}
     (hk : k.pool? = none) : ofPools f other k = other := by
-  unfold ofPools
-  rw [hk]
+  obtain ⟨t, rfl⟩ := (pool?_eq_none_iff k).mp hk
+  rfl
 
 /-- If two functions on the value pools agree at every value pool other than `x`, then the two
 functions on the input classes from them agree at every input class other than the notes of `x`:
@@ -295,10 +328,7 @@ if `f y = g y` for every `y ≠ x`, and `k ≠ notes x`, then
 `ofPools f other k = ofPools g other k`. -/
 theorem ofPools_eq_of_ne {α : Type} {f g : Pool → α} {x : Pool} (h : ∀ y, y ≠ x → f y = g y)
     (other : α) {k : InputClass} (hk : k ≠ notes x) : ofPools f other k = ofPools g other k :=
-  of_notes_of_pool?_eq_none (P := fun j => j ≠ notes x → ofPools f other j = ofPools g other j)
-    (fun y hy => h y fun hyx => hy (congrArg notes hyx))
-    (fun _ hp _ => by rw [ofPools_of_pool?_eq_none f other hp, ofPools_of_pool?_eq_none g other hp])
-    k hk
+  ofParts_eq_of_ne h _ hk
 
 /-- Let `f x ≤ g (notes x)` at every value pool `x`. Then `InputClass.ofPools f 0` is at most `g`
 at every input class. -/
@@ -312,17 +342,13 @@ theorem ofPools_le {f : Pool → Nat} {g : InputClass → Nat}
 `InputClass.ofPools g 0` at every input class. -/
 theorem ofPools_le_ofPools {f g : Pool → Nat} (h : ∀ x, f x ≤ g x) :
     ∀ k, ofPools f 0 k ≤ ofPools g 0 k :=
-  ofPools_le h
+  ofParts_le_ofParts h _
 
 /-- The sum of `InputClass.ofPools f 0` over the list of all input classes is the sum of `f` over
 the list of all value pools. -/
 theorem sum_map_all_ofPools (f : Pool → Nat) :
     (all.map (ofPools f 0)).sum = (Pool.all.map f).sum := by
-  rw [all, List.map_append, List.sum_append, List.map_map, List.map_map]
-  have hzero : (TransparentClass.all.map (ofPools f 0 ∘ transparent)).sum = 0 :=
-    ListSum.sum_map_eq_zero (fun _ => rfl) _
-  rw [hzero, Nat.add_zero]
-  rfl
+  rw [ofPools, sum_map_all_ofParts, ListSum.sum_map_eq_zero (fun _ => rfl), Nat.add_zero]
 
 end InputClass
 

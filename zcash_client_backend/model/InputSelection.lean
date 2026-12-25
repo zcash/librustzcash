@@ -5,6 +5,7 @@ import InputSelection.CeilDiv
 import InputSelection.TransparentLayout
 import InputSelection.Amounts
 import InputSelection.Sums
+import InputSelection.SpendableOutput
 import InputSelection.Closure
 import InputSelection.Payouts
 import InputSelection.PayoutsRange

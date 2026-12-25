@@ -1,4 +1,5 @@
 import InputSelection.ClassFloor
+import InputSelection.SpendableOutput
 import InputSelection.TransparentChange
 import InputSelection.Examples.Fixtures
 
@@ -8,9 +9,10 @@ import InputSelection.Examples.Fixtures
 Transparent input classes, transparent change outputs, the input sizes of transaction versions 6 and
 7, layout contexts with these sizes, transparent parts written out, the standard ZIP 317 rules with
 the marginal fee 1,000 before NU8 and from NU8, a ZIP 317 rule with 17 output bytes for one logical
-action, spend counts with transparent inputs, a candidate with one transparent input, payouts with
-two transparent payments, and transparent sources. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module.
+action, spend counts with transparent inputs, a candidate with one transparent input, a spendable
+transparent output, payouts with two transparent payments, and transparent sources. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module.
 -/
 
 namespace InputSelection.Examples.TransparentFixtures
@@ -116,6 +118,13 @@ def countsAt (t : TransparentClass) (j : Nat) : SpendCounts :=
 input. -/
 def oneInput (t : TransparentClass) (value : Nat) : Candidate :=
   { counts := countsAt t 1, totals := countsAt t value }
+
+/-- The spendable transparent output in the transparent input class `t`, worth `value`, with the
+place `outpoint` in the order of the outpoints. The argument `h` is a proof that `value` is
+positive, which `decide` supplies for a literal `value`. -/
+def output (t : TransparentClass) (value outpoint : Nat) (h : 0 < value := by decide) :
+    SpendableOutput :=
+  { cls := t, value := value, outpoint := outpoint, value_pos := h }
 
 /-! ## Payouts -/
 
