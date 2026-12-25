@@ -728,7 +728,7 @@ where
         match check_for_uneconomic_inputs(
             params,
             &FEE_RULE,
-            target_height.into(),
+            target_height,
             VERSION,
             &selected,
             &[pq_output],
@@ -751,8 +751,6 @@ where
             _anchor_height,
             #[cfg(feature = "orchard")]
             &wallet_db.pool_migration_params(params),
-            marginal_fee,
-            FEE_RULE.grace_actions(),
             &[change_manifest],
             None,
         ) {

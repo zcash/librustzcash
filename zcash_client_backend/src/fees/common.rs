@@ -27,7 +27,7 @@ use crate::data_api::{AccountMeta, ChangeReceivers, wallet::TargetHeight};
 
 use super::{
     ChangeError, ChangeValue, DummyOutputCounts, DustAction, DustOutputPolicy, EphemeralBalance,
-    SplitPolicy, TransactionBalance, sapling as sapling_fees,
+    SplitPolicy, TransactionBalance, sapling as sapling_fees, zip317::Zip317FeeRule,
 };
 
 #[cfg(feature = "orchard")]
@@ -316,8 +316,6 @@ pub(crate) struct SinglePoolBalanceConfig<'a, P, F> {
     fallback_change_pool: ShieldedPool,
     #[cfg(feature = "transparent-inputs")]
     transparent_change_policy: TransparentChangePolicy,
-    marginal_fee: Zatoshis,
-    grace_actions: usize,
 }
 
 impl<'a, P, F> SinglePoolBalanceConfig<'a, P, F> {
@@ -330,8 +328,6 @@ impl<'a, P, F> SinglePoolBalanceConfig<'a, P, F> {
         split_policy: &'a SplitPolicy,
         fallback_change_pool: ShieldedPool,
         #[cfg(feature = "transparent-inputs")] transparent_change_policy: TransparentChangePolicy,
-        marginal_fee: Zatoshis,
-        grace_actions: usize,
     ) -> Self {
         Self {
             params,
@@ -342,12 +338,89 @@ impl<'a, P, F> SinglePoolBalanceConfig<'a, P, F> {
             fallback_change_pool,
             #[cfg(feature = "transparent-inputs")]
             transparent_change_policy,
-            marginal_fee,
-            grace_actions,
         }
     }
 }
 
+/// Computes the balance of a transaction as [`single_pool_output_balance`] does, with
+/// [`check_for_uneconomic_inputs`] under the ZIP 317 fee rule of `cfg` as the dust check.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn zip317_single_pool_output_balance<
+    P: consensus::Parameters,
+    NoteRefT: Clone,
+    F: Zip317FeeRule,
+    E,
+>(
+    cfg: SinglePoolBalanceConfig<P, F>,
+    wallet_meta: Option<&AccountMeta>,
+    change_receivers: &ChangeReceivers,
+    target_height: TargetHeight,
+    tx_version: TxVersion,
+    transparent_inputs: &[impl transparent::InputView],
+    transparent_outputs: &[impl transparent::OutputView],
+    sapling: &impl sapling_fees::BundleView<NoteRefT>,
+    #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
+    #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+    #[cfg(feature = "orchard")] orchard_padding: BundlePadding,
+    anchor_height: BlockHeight,
+    zip318: &PoolMigrationParams,
+    change_memo: Option<&MemoBytes>,
+    ephemeral_balance: Option<EphemeralBalance>,
+) -> Result<TransactionBalance, ChangeError<E, NoteRefT>>
+where
+    E: From<F::Error> + From<BalanceError>,
+{
+    let (params, fee_rule) = (cfg.params, cfg.fee_rule);
+    single_pool_output_balance(
+        cfg,
+        wallet_meta,
+        change_receivers,
+        target_height,
+        tx_version,
+        transparent_inputs,
+        transparent_outputs,
+        sapling,
+        #[cfg(feature = "orchard")]
+        orchard,
+        #[cfg(feature = "orchard")]
+        ironwood,
+        #[cfg(feature = "orchard")]
+        orchard_padding,
+        anchor_height,
+        zip318,
+        change_memo,
+        ephemeral_balance,
+        |possible_change| {
+            check_for_uneconomic_inputs(
+                params,
+                fee_rule,
+                target_height,
+                tx_version,
+                transparent_inputs,
+                transparent_outputs,
+                sapling,
+                #[cfg(feature = "orchard")]
+                orchard,
+                #[cfg(feature = "orchard")]
+                ironwood,
+                #[cfg(feature = "orchard")]
+                orchard_padding,
+                #[cfg(feature = "orchard")]
+                anchor_height,
+                #[cfg(feature = "orchard")]
+                zip318,
+                possible_change,
+                ephemeral_balance,
+            )
+        },
+    )
+}
+
+/// Computes the balance of a transaction whose change goes to a single pool.
+///
+/// `check_for_dust` receives each change manifest that the transaction might have, and returns
+/// [`ChangeError::DustInputs`] if the transaction spends inputs that are not worth their fee.
+/// [`zip317_single_pool_output_balance`] supplies the check of a ZIP 317 fee rule.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clone, F: FeeRule, E>(
     cfg: SinglePoolBalanceConfig<P, F>,
@@ -381,6 +454,7 @@ pub(crate) fn single_pool_output_balance<P: consensus::Parameters, NoteRefT: Clo
     _zip318: &PoolMigrationParams,
     change_memo: Option<&MemoBytes>,
     ephemeral_balance: Option<EphemeralBalance>,
+    check_for_dust: impl FnOnce(&[OutputManifest]) -> Result<(), ChangeError<E, NoteRefT>>,
 ) -> Result<TransactionBalance, ChangeError<E, NoteRefT>>
 where
     E: From<F::Error> + From<BalanceError>,
@@ -669,50 +743,21 @@ where
         (target_change_count, target_change_counts)
     };
 
-    // If we have a non-zero marginal fee, we need to check for uneconomic inputs.
-    // This is basically assuming that fee rules with non-zero marginal fee are
-    // "ZIP 317-like", but we can generalize later if needed.
-    if cfg.marginal_fee.is_positive() {
-        // Is it certain that there will be a change output? If it is not certain,
-        // we should call `check_for_uneconomic_inputs` with `possible_change`
-        // including both possibilities.
-        let possible_change = {
-            // These are the situations where we might not have a change output.
-            if fully_transparent
-                || wants_transparent_change
-                || (cfg.dust_output_policy.action() == DustAction::AddDustToFee
-                    && change_memo.is_none())
-            {
-                vec![OutputManifest::ZERO, target_change_counts]
-            } else {
-                vec![target_change_counts]
-            }
-        };
-
-        check_for_uneconomic_inputs(
-            cfg.params,
-            cfg.fee_rule,
-            target_height.into(),
-            tx_version,
-            transparent_inputs,
-            transparent_outputs,
-            sapling,
-            #[cfg(feature = "orchard")]
-            orchard,
-            #[cfg(feature = "orchard")]
-            ironwood,
-            #[cfg(feature = "orchard")]
-            orchard_padding,
-            #[cfg(feature = "orchard")]
-            _anchor_height,
-            #[cfg(feature = "orchard")]
-            _zip318,
-            cfg.marginal_fee,
-            cfg.grace_actions,
-            &possible_change[..],
-            ephemeral_balance,
-        )?;
-    }
+    // Is it certain that there will be a change output? If it is not certain, the dust check
+    // has to consider both possibilities.
+    let possible_change = {
+        // These are the situations where we might not have a change output.
+        if fully_transparent
+            || wants_transparent_change
+            || (cfg.dust_output_policy.action() == DustAction::AddDustToFee
+                && change_memo.is_none())
+        {
+            vec![OutputManifest::ZERO, target_change_counts]
+        } else {
+            vec![target_change_counts]
+        }
+    };
+    check_for_dust(&possible_change[..])?;
 
     #[allow(unused_mut)]
     let (mut change, fee) = match total_in.cmp(&total_out_with_min_fee) {
@@ -1009,50 +1054,6 @@ impl TransparentInputBytes {
     }
 }
 
-/// Returns the number of logical actions that `fee_rule` charges for transparent inputs and
-/// outputs of the given total sizes, in a transaction expected to be mined at `target_height`.
-///
-/// The fee rule decides how input bytes convert to actions, by the kind of input and by the
-/// target height. This function charges the grace actions as shielded actions, so that the
-/// minimum fee of the rule does not hide the transparent count. The count is the fee divided by
-/// `marginal_fee`, rounded down, less the grace actions; the ZIP 317 rule always charges a whole
-/// number of marginal fees.
-fn transparent_logical_actions<P, F, E, NoteRefT>(
-    params: &P,
-    fee_rule: &F,
-    target_height: BlockHeight,
-    marginal_fee: Zatoshis,
-    grace_actions: usize,
-    input_bytes: TransparentInputBytes,
-    output_bytes: usize,
-) -> Result<usize, ChangeError<E, NoteRefT>>
-where
-    P: consensus::Parameters,
-    F: FeeRule,
-    E: From<F::Error> + From<BalanceError>,
-{
-    let fee = fee_rule
-        .fee_required(
-            params,
-            target_height,
-            [
-                transparent::InputSize::Legacy(input_bytes.legacy),
-                transparent::InputSize::Pq(input_bytes.pq),
-            ],
-            [output_bytes],
-            0,
-            0,
-            grace_actions,
-            0,
-        )
-        .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
-    u64::from(fee)
-        .checked_div(u64::from(marginal_fee))
-        .and_then(|actions| usize::try_from(actions).ok())
-        .and_then(|actions| actions.checked_sub(grace_actions))
-        .ok_or(ChangeError::StrategyError(E::from(BalanceError::Underflow)))
-}
-
 /// Returns the fee that `fee_rule` charges for spending `input` on its own: the marginal fee
 /// times the number of logical actions that `input` adds to a transaction.
 ///
@@ -1061,48 +1062,36 @@ where
 /// Inputs:
 /// - `params`, `target_height`: the network, and the height at which the transaction is
 ///   expected to be mined.
-/// - `fee_rule`, `marginal_fee`, `grace_actions`: the fee rule, and its marginal fee and grace
-///   actions at `target_height`.
+/// - `fee_rule`: the fee rule of the transaction.
 /// - `tx_version`: the version of the transaction that spends `input`.
 /// - `input`: the transparent input.
 ///
 /// Outputs:
 /// - `Ok(Some(fee))`, the fee for `input` alone.
 /// - `Ok(None)` if the serialized size of `input` is unknown.
-/// - [`ChangeError::StrategyError`] if `fee_rule` fails, or if its fee is less than the fee of
-///   the grace actions. A fee between two multiples of the marginal fee counts as the lower
-///   multiple.
+/// - [`ChangeError::StrategyError`] if `fee_rule` fails, or if the fee overflows.
 ///
 /// Side effects: None.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn standalone_transparent_input_fee<P, F, E, NoteRefT>(
     params: &P,
     fee_rule: &F,
-    target_height: BlockHeight,
-    marginal_fee: Zatoshis,
-    grace_actions: usize,
+    target_height: TargetHeight,
     tx_version: TxVersion,
     input: &impl transparent::InputView,
 ) -> Result<Option<Zatoshis>, ChangeError<E, NoteRefT>>
 where
     P: consensus::Parameters,
-    F: FeeRule,
+    F: Zip317FeeRule,
     E: From<F::Error> + From<BalanceError>,
 {
-    let Some(input_bytes) = TransparentInputBytes::of_input(input.serialized_size(tx_version))
-    else {
+    let size = input.serialized_size(tx_version);
+    if matches!(size, transparent::InputSize::Unknown(_)) {
         return Ok(None);
-    };
-    let actions = transparent_logical_actions(
-        params,
-        fee_rule,
-        target_height,
-        marginal_fee,
-        grace_actions,
-        input_bytes,
-        0,
-    )?;
-    (marginal_fee * actions)
+    }
+    let actions = fee_rule
+        .transparent_logical_actions(params, target_height, [size], [])
+        .map_err(|e| ChangeError::StrategyError(E::from(e)))?;
+    (fee_rule.marginal_fee(params, target_height) * actions)
         .map(Some)
         .ok_or(ChangeError::StrategyError(E::from(BalanceError::Overflow)))
 }
@@ -1135,12 +1124,12 @@ impl Add for TransparentInputBytes {
 pub(crate) fn check_for_uneconomic_inputs<
     P: consensus::Parameters,
     NoteRefT: Clone,
-    F: FeeRule,
+    F: Zip317FeeRule,
     E,
 >(
     params: &P,
     fee_rule: &F,
-    target_height: BlockHeight,
+    target_height: TargetHeight,
     tx_version: TxVersion,
     transparent_inputs: &[impl transparent::InputView],
     transparent_outputs: &[impl transparent::OutputView],
@@ -1152,24 +1141,30 @@ pub(crate) fn check_for_uneconomic_inputs<
     #[cfg(feature = "orchard")] orchard_padding: BundlePadding,
     #[cfg(feature = "orchard")] anchor_height: BlockHeight,
     #[cfg(feature = "orchard")] zip318: &PoolMigrationParams,
-    marginal_fee: Zatoshis,
-    grace_actions: usize,
     possible_change: &[OutputManifest],
     ephemeral_balance: Option<EphemeralBalance>,
 ) -> Result<(), ChangeError<E, NoteRefT>>
 where
     E: From<F::Error> + From<BalanceError>,
 {
+    // A rule that charges nothing for an action makes no input uneconomic.
+    let marginal_fee = fee_rule.marginal_fee(params, target_height);
+    if !marginal_fee.is_positive() {
+        return Ok(());
+    }
+    let grace_actions = fee_rule.grace_actions();
     let transparent_actions = |input_bytes: TransparentInputBytes, output_bytes: usize| {
-        transparent_logical_actions(
-            params,
-            fee_rule,
-            target_height,
-            marginal_fee,
-            grace_actions,
-            input_bytes,
-            output_bytes,
-        )
+        fee_rule
+            .transparent_logical_actions(
+                params,
+                target_height,
+                [
+                    transparent::InputSize::Legacy(input_bytes.legacy),
+                    transparent::InputSize::Pq(input_bytes.pq),
+                ],
+                [output_bytes],
+            )
+            .map_err(|e| ChangeError::StrategyError(E::from(e)))
     };
 
     // Partition the transparent inputs into those worth more than the fee they would add on
@@ -1184,15 +1179,8 @@ where
         let Some(size) = TransparentInputBytes::of_input(input.serialized_size(tx_version)) else {
             continue;
         };
-        let Some(cost) = standalone_transparent_input_fee(
-            params,
-            fee_rule,
-            target_height,
-            marginal_fee,
-            grace_actions,
-            tx_version,
-            input,
-        )?
+        let Some(cost) =
+            standalone_transparent_input_fee(params, fee_rule, target_height, tx_version, input)?
         else {
             continue;
         };
@@ -1465,7 +1453,7 @@ mod transparent_dust_tests {
     use std::ops::RangeInclusive;
 
     use ::transparent::bundle::{TxOut, pq::testing::arb_output};
-    use proptest::{collection::vec, prelude::*, sample::Index};
+    use proptest::{collection::vec, prelude::*};
     use zcash_primitives::transaction::{
         TxVersion,
         fees::{
@@ -1488,7 +1476,8 @@ mod transparent_dust_tests {
 
     use super::{ChangeError, EphemeralBalance, OutputManifest, check_for_uneconomic_inputs};
     use crate::{
-        fees::sapling::EmptyBundleView as EmptySaplingBundle,
+        data_api::wallet::TargetHeight,
+        fees::{sapling::EmptyBundleView as EmptySaplingBundle, zip317::Zip317FeeRule},
         wallet::{
             WalletTransparentOutput,
             testing::{arb_p2pkh_wallet_output, arb_p2sh_wallet_output, arb_pq_wallet_output},
@@ -1586,10 +1575,8 @@ mod transparent_dust_tests {
         change: OutputManifest,
         ephemeral_balance: Option<EphemeralBalance>,
     ) -> Result<(), ChangeError<FeeError, u32>> {
-        let marginal_fee = marginal_fee(&TEST_NETWORK, target_height);
         check_with_fee_rule(
             &FeeRule::standard(),
-            marginal_fee,
             target_height,
             tx_version,
             inputs,
@@ -1599,12 +1586,9 @@ mod transparent_dust_tests {
         )
     }
 
-    /// Runs the dust check as [`check_with_change`] does, with the given fee rule and marginal
-    /// fee.
-    #[allow(clippy::too_many_arguments)]
+    /// Runs the dust check as [`check_with_change`] does, with the given fee rule.
     fn check_with_fee_rule(
-        fee_rule: &impl fees::FeeRule<Error = FeeError>,
-        marginal_fee: Zatoshis,
+        fee_rule: &impl Zip317FeeRule<Error = FeeError>,
         target_height: BlockHeight,
         tx_version: TxVersion,
         inputs: &[WalletTransparentOutput<()>],
@@ -1620,7 +1604,7 @@ mod transparent_dust_tests {
         check_for_uneconomic_inputs(
             &TEST_NETWORK,
             fee_rule,
-            target_height,
+            target_height.into(),
             tx_version,
             inputs,
             outputs,
@@ -1635,32 +1619,96 @@ mod transparent_dust_tests {
             anchor_height,
             #[cfg(feature = "orchard")]
             &migration_params,
-            marginal_fee,
-            GRACE_ACTIONS,
             &[change],
             ephemeral_balance,
         )
     }
 
-    /// A fee rule that returns the same result for every transaction.
-    struct ConstantFeeRule(Result<Zatoshis, FeeError>);
+    /// A ZIP 317 fee rule that counts logical actions as the standard rule does, and charges
+    /// the given marginal fee for each. It returns `failure` instead, if there is one.
+    struct CustomFeeRule {
+        marginal_fee: Zatoshis,
+        failure: Option<FeeError>,
+    }
 
-    impl fees::FeeRule for ConstantFeeRule {
+    impl fees::FeeRule for CustomFeeRule {
         type Error = FeeError;
 
         fn fee_required<P: Parameters>(
             &self,
-            _params: &P,
-            _target_height: BlockHeight,
-            _transparent_input_sizes: impl IntoIterator<Item = InputSize>,
-            _transparent_output_sizes: impl IntoIterator<Item = usize>,
-            _sapling_input_count: usize,
-            _sapling_output_count: usize,
-            _orchard_action_count: usize,
-            _ironwood_action_count: usize,
+            params: &P,
+            target_height: BlockHeight,
+            transparent_input_sizes: impl IntoIterator<Item = InputSize>,
+            transparent_output_sizes: impl IntoIterator<Item = usize>,
+            sapling_input_count: usize,
+            sapling_output_count: usize,
+            orchard_action_count: usize,
+            ironwood_action_count: usize,
         ) -> Result<Zatoshis, Self::Error> {
-            self.0.clone()
+            let transparent_actions = self.transparent_logical_actions(
+                params,
+                target_height.into(),
+                transparent_input_sizes,
+                transparent_output_sizes,
+            )?;
+            let actions = transparent_actions
+                + sapling_input_count.max(sapling_output_count)
+                + orchard_action_count
+                + ironwood_action_count;
+            (self.marginal_fee * actions.max(GRACE_ACTIONS))
+                .ok_or(FeeError::Balance(BalanceError::Overflow))
         }
+    }
+
+    impl Zip317FeeRule for CustomFeeRule {
+        fn marginal_fee<P: Parameters>(
+            &self,
+            _params: &P,
+            _target_height: TargetHeight,
+        ) -> Zatoshis {
+            self.marginal_fee
+        }
+
+        fn grace_actions(&self) -> usize {
+            GRACE_ACTIONS
+        }
+
+        fn transparent_logical_actions<P: Parameters>(
+            &self,
+            params: &P,
+            target_height: TargetHeight,
+            transparent_input_sizes: impl IntoIterator<Item = InputSize>,
+            transparent_output_sizes: impl IntoIterator<Item = usize>,
+        ) -> Result<usize, Self::Error> {
+            match &self.failure {
+                Some(failure) => Err(failure.clone()),
+                None => FeeRule::standard().transparent_logical_actions(
+                    params,
+                    target_height.into(),
+                    transparent_input_sizes,
+                    transparent_output_sizes,
+                ),
+            }
+        }
+    }
+
+    /// A marginal fee that [`MAX_MONEY`] covers twice and not three times: the fee of one action
+    /// is a valid amount, and the fee of one action next to the grace actions is not.
+    const HALF_MAX_MONEY_MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(MAX_MONEY / 2);
+
+    /// Generates a target height, a transaction version for that height, and P2PKH inputs with
+    /// values from `arb_value`, under a rule that charges [`HALF_MAX_MONEY_MARGINAL_FEE`].
+    fn arb_p2pkh_spend_at_half_max_money(
+        arb_value: fn(Zatoshis) -> BoxedStrategy<Zatoshis>,
+        input_count: RangeInclusive<usize>,
+    ) -> impl Strategy<Value = (BlockHeight, TxVersion, Vec<WalletTransparentOutput<()>>)> {
+        arb_target_height().prop_flat_map(move |target_height| {
+            let branch_id = BranchId::for_height(&TEST_NETWORK, target_height);
+            let tx_version = arb_tx_version(branch_id);
+            let input = arb_p2pkh_wallet_output(arb_value(HALF_MAX_MONEY_MARGINAL_FEE));
+            let inputs = vec(input, input_count.clone());
+            (Just(target_height), tx_version, inputs)
+        })
     }
 
     /// Generates a target height, often one of the two on either side of NU8 activation, where
@@ -1923,14 +1971,15 @@ mod transparent_dust_tests {
         fn an_error_of_the_fee_rule_is_returned(
             (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_above, 1..=MAX_INPUTS),
         ) {
-            let fee_rule = ConstantFeeRule(Err(FeeError::SizeOverflow));
-            let marginal_fee = marginal_fee(&TEST_NETWORK, target_height);
+            let fee_rule = CustomFeeRule {
+                marginal_fee: marginal_fee(&TEST_NETWORK, target_height),
+                failure: Some(FeeError::SizeOverflow),
+            };
             let no_outputs: [TxOut<Zatoshis>; 0] = [];
             let no_change = OutputManifest::ZERO;
 
             let result = check_with_fee_rule(
-                &fee_rule, marginal_fee, target_height, tx_version, &inputs, &no_outputs,
-                no_change, None,
+                &fee_rule, target_height, tx_version, &inputs, &no_outputs, no_change, None,
             );
 
             prop_assert!(
@@ -1939,41 +1988,54 @@ mod transparent_dust_tests {
             );
         }
 
-        /// The number of actions cannot be computed from a marginal fee of zero, or from a fee
-        /// that does not cover the grace actions.
+        /// A rule with a marginal fee of zero charges nothing for an input.
         #[test]
-        fn a_fee_that_gives_no_action_count_is_an_error(
-            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_above, 1..=MAX_INPUTS),
-            low_fee_index in any::<Index>(),
+        fn no_input_is_dust_without_a_marginal_fee(
+            (target_height, tx_version, inputs) in arb_p2pkh_spend(arb_value_up_to, 1..=MAX_INPUTS),
         ) {
-            let standard = FeeRule::standard();
-            let marginal_fee = marginal_fee(&TEST_NETWORK, target_height);
-            let minimum_fee = minimum_fee(&TEST_NETWORK, target_height);
-            let fee_bound = usize::try_from(u64::from(minimum_fee)).unwrap();
-            let low_fee = u64::try_from(low_fee_index.index(fee_bound)).unwrap();
-            let low_fee = Zatoshis::const_from_u64(low_fee);
-            let low_fee_rule = ConstantFeeRule(Ok(low_fee));
+            let fee_rule = CustomFeeRule { marginal_fee: Zatoshis::ZERO, failure: None };
             let no_outputs: [TxOut<Zatoshis>; 0] = [];
             let no_change = OutputManifest::ZERO;
 
-            let without_marginal_fee = check_with_fee_rule(
-                &standard, Zatoshis::ZERO, target_height, tx_version, &inputs, &no_outputs,
-                no_change, None,
-            );
-            let with_low_fee = check_with_fee_rule(
-                &low_fee_rule, marginal_fee, target_height, tx_version, &inputs, &no_outputs,
-                no_change, None,
+            let result = check_with_fee_rule(
+                &fee_rule, target_height, tx_version, &inputs, &no_outputs, no_change, None,
             );
 
-            for result in [without_marginal_fee, with_low_fee] {
-                prop_assert!(
-                    matches!(
-                        result,
-                        Err(ChangeError::StrategyError(FeeError::Balance(BalanceError::Underflow)))
-                    ),
-                    "{:?}", result
-                );
-            }
+            prop_assert!(result.is_ok(), "{:?}", result);
+        }
+
+        /// The fee of an input is the marginal fee times the actions of the input alone. The
+        /// check does not need the fee of those actions next to the grace actions, which is not
+        /// a valid amount here.
+        #[test]
+        fn an_input_is_priced_without_the_grace_actions(
+            (target_height, tx_version, economic) in
+                arb_p2pkh_spend_at_half_max_money(arb_value_above, 1..=MAX_INPUTS),
+            (_, _, uneconomic) in
+                arb_p2pkh_spend_at_half_max_money(arb_value_up_to, MAX_INPUTS..=MAX_INPUTS),
+        ) {
+            let fee_rule = CustomFeeRule {
+                marginal_fee: HALF_MAX_MONEY_MARGINAL_FEE,
+                failure: None,
+            };
+            let no_outputs: [TxOut<Zatoshis>; 0] = [];
+            let no_change = OutputManifest::ZERO;
+
+            let economic_result = check_with_fee_rule(
+                &fee_rule, target_height, tx_version, &economic, &no_outputs, no_change, None,
+            );
+            let uneconomic_result = check_with_fee_rule(
+                &fee_rule, target_height, tx_version, &uneconomic, &no_outputs, no_change, None,
+            );
+
+            prop_assert!(economic_result.is_ok(), "{:?}", economic_result);
+            prop_assert!(
+                matches!(
+                    &uneconomic_result,
+                    Err(ChangeError::DustInputs { transparent, .. }) if !transparent.is_empty()
+                ),
+                "{:?}", uneconomic_result
+            );
         }
 
         /// The outputs cover a PQ input and one P2PKH input. The second P2PKH input is dust if
