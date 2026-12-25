@@ -289,6 +289,14 @@ theorem ofParts_eq_of_ne {α : Type} {f g : Pool → α} {x : Pool} (hfg : ∀ y
   | notes y => exact hfg y fun hyx => hk (congrArg notes hyx)
   | transparent t => rfl
 
+/-- The functions on the input classes from two functions `f` and `g` on the value pools and one
+function `h` on the transparent input classes agree at every input class without a value pool: if
+`k.pool? = none`, then `ofParts f h k = ofParts g h k`. -/
+theorem ofParts_eq_of_pool?_eq_none {α : Type} (f g : Pool → α) (h : TransparentClass → α)
+    {k : InputClass} (hk : k.pool? = none) : ofParts f h k = ofParts g h k := by
+  obtain ⟨t, rfl⟩ := (pool?_eq_none_iff k).mp hk
+  rfl
+
 /-- Let `f x ≤ g x` at every value pool `x`, and let `h` be a function on the transparent input
 classes. Then `InputClass.ofParts f h` is at most `InputClass.ofParts g h` at every input class. -/
 theorem ofParts_le_ofParts {f g : Pool → Nat} (hfg : ∀ x, f x ≤ g x) (h : TransparentClass → Nat) :
@@ -310,25 +318,11 @@ constant function `other` on the transparent input classes. -/
 def ofPools {α : Type} (f : Pool → α) (other : α) : InputClass → α :=
   ofParts f fun _ => other
 
-/-- `InputClass.ofPools f other` has the value `f x` at the notes of the value pool `x`. -/
-@[simp]
-theorem ofPools_notes {α : Type} (f : Pool → α) (other : α) (x : Pool) :
-    ofPools f other (notes x) = f x :=
-  rfl
-
 /-- `InputClass.ofPools f other` has the value `other` at an input class without a value pool. -/
 theorem ofPools_of_pool?_eq_none {α : Type} (f : Pool → α) (other : α) {k : InputClass}
     (hk : k.pool? = none) : ofPools f other k = other := by
   obtain ⟨t, rfl⟩ := (pool?_eq_none_iff k).mp hk
   rfl
-
-/-- If two functions on the value pools agree at every value pool other than `x`, then the two
-functions on the input classes from them agree at every input class other than the notes of `x`:
-if `f y = g y` for every `y ≠ x`, and `k ≠ notes x`, then
-`ofPools f other k = ofPools g other k`. -/
-theorem ofPools_eq_of_ne {α : Type} {f g : Pool → α} {x : Pool} (h : ∀ y, y ≠ x → f y = g y)
-    (other : α) {k : InputClass} (hk : k ≠ notes x) : ofPools f other k = ofPools g other k :=
-  ofParts_eq_of_ne h _ hk
 
 /-- Let `f x ≤ g (notes x)` at every value pool `x`. Then `InputClass.ofPools f 0` is at most `g`
 at every input class. -/
@@ -343,12 +337,6 @@ theorem ofPools_le {f : Pool → Nat} {g : InputClass → Nat}
 theorem ofPools_le_ofPools {f g : Pool → Nat} (h : ∀ x, f x ≤ g x) :
     ∀ k, ofPools f 0 k ≤ ofPools g 0 k :=
   ofParts_le_ofParts h _
-
-/-- The sum of `InputClass.ofPools f 0` over the list of all input classes is the sum of `f` over
-the list of all value pools. -/
-theorem sum_map_all_ofPools (f : Pool → Nat) :
-    (all.map (ofPools f 0)).sum = (Pool.all.map f).sum := by
-  rw [ofPools, sum_map_all_ofParts, ListSum.sum_map_eq_zero (fun _ => rfl), Nat.add_zero]
 
 end InputClass
 

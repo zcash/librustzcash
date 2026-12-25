@@ -241,7 +241,7 @@ theorem totalValue_le_largestLocks (v : WalletView) {params : SearchParams} {U :
     (v.attemptEligible params.floor U L).totalValue ≤
       (v.attemptEligible params.floor params.queried params.policy.largestLocks).totalValue := by
   obtain ⟨hp, hb⟩ := (params.policy.mem_attemptLocks_iff L).mp hL
-  apply sumPools_le_sumPools
+  refine Nat.add_le_add_right (sumPools_le_sumPools ?_) _
   intro x
   rw [attemptEligible_notes, attemptEligible_notes]
   cases hx : U x with

@@ -112,7 +112,7 @@ theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     unfold RuleContext.surplus
     rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq]
     rfl
-  have htot := hext.sumClasses_totals
+  have htot := hext.sumClasses_totals []
   rw [h₁, h₀, sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hmode]
   omega
 
@@ -217,7 +217,7 @@ the free inputs. -/
 theorem sumClasses_totals (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     sumClasses (Candidate.ofNotes P.notes).totals =
       sumClasses (Candidate.ofNotes notes).totals + P.freeValue notes :=
-  hs.further.extendsNotes.sumClasses_totals
+  hs.further.extendsNotes.sumClasses_totals []
 
 /-- The surplus of the proposal. The surplus of the candidate of the proposal in `m`, in the rule
 context of its attempt, is the surplus of the unswept proposal plus the total value of the free

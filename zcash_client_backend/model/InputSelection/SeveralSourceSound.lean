@@ -121,14 +121,15 @@ theorem sources_allByValueNotes (hagree : lists.AgreesWith v sc.params)
 
 /-- The notes of a selection whose candidate has the source value pools of the attempt. Let the
 selection `s` of the eligible notes `e` hold the notes `notes`, and let the candidate of `notes`
-have the source value pools of `a`. Then a selection holds `notes`, `notes` holds a note in each
-source value pool of `a`, the candidate of `notes` has the source value pools of `a`, and its spend
-counts and input totals agree. -/
+and `e.outputs` have the source value pools of `a`. Then a selection holds `notes`, `notes` holds a
+note in each source value pool of `a`, that candidate has the source value pools of `a`, and its
+spend counts and input totals agree. -/
 theorem selection_of_sources_eq {floor : Nat} {e : EligibleNotes floor}
     {notes : Pool → List Note} {s : Selection e} (hs : s.notes = notes)
-    (hsrc : (Candidate.ofNotes notes).sources = a.sources) :
+    (hsrc : (Candidate.ofNotes notes e.outputs).sources = a.sources) :
     ∃ s : Selection e, s.notes = notes ∧ (∀ y, a.sources y = true → notes y ≠ []) ∧
-      (Candidate.ofNotes notes).sources = a.sources ∧ (Candidate.ofNotes notes).CountsAgree := by
+      (Candidate.ofNotes notes e.outputs).sources = a.sources ∧
+      (Candidate.ofNotes notes e.outputs).CountsAgree := by
   refine ⟨s, hs, fun y hy => ?_, hsrc, ?_⟩
   · rw [← hsrc, Candidate.sources_eq_true_iff, Candidate.ofNotes_counts] at hy
     exact List.ne_nil_of_length_pos hy

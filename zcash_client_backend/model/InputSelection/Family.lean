@@ -15,12 +15,12 @@ the list.
 
 The module holds these theorems:
 
-* the step: the member with the count `a + 1` is the member with the count `a` and one more
-  note in the last value pool, worth the value of the next note of the list
-  (`Family.addsNote_member_succ`); members with positive counts have the same source value
-  pools (`Family.sources_member_eq`), their spend counts and input totals agree
-  (`Family.countsAgree_member`), and their input totals sum to at most `MAX_MONEY` when the
-  eligible notes are worth at most `MAX_MONEY` in all
+* the step: the member with the count `a + 1` is the member with the count `a` and one more note in
+  the last value pool, worth the value of the next note of the list (`Family.addsNote_member_succ`);
+  members with positive counts have the same source value pools (`Family.sources_member_eq`), their
+  spend counts and input totals agree (`Family.countsAgree_member`), and their input totals sum to
+  at most `MAX_MONEY` when the eligible notes and the transparent outputs that every candidate of
+  the attempt spends are worth at most `MAX_MONEY` in all
   (`Family.sumClasses_totals_member_le_maxMoney`);
 * two families with the same last value pool, the same earlier notes outside the last value
   pool, and the same first `a` notes of their lists have the same member with the count `a`
@@ -29,9 +29,10 @@ The module holds these theorems:
 * in a lower-bound mode, under a fee rule, a sufficient member stays sufficient with a greater
   count (`Family.sufficient_member_of_le`);
 * for one change mode: when the floor of the eligible notes is the floor of the fee rule, the
-  eligible notes are worth at most `MAX_MONEY` in all, the change mode is a lower-bound mode for
-  the members, and some member with a positive count is sufficient in it, the checked mode fee
-  in that change mode of every member is present (`Family.modeFeeUnder?_isSome_member`);
+  eligible notes and the transparent outputs that every candidate of the attempt spends are worth at
+  most `MAX_MONEY` in all, the change mode is a lower-bound mode for the members, and some member
+  with a positive count is sufficient in it, the checked mode fee in that change mode of every
+  member is present (`Family.modeFeeUnder?_isSome_member`);
 * a member whose layout is within the limits stays within the limits with a smaller count
   (`Family.withinLimits_member_of_le`);
 * the evaluation of a member is `balanceInModeUnder` on its inputs (`Family.evaluate`), and the
@@ -123,7 +124,7 @@ theorem member_notes_of_ne (F : Family e) (a : Nat) {y : Pool} (hy : y ≠ F.las
 `Pool.update F.earlier.notes F.last (F.order.take a)`. -/
 theorem member_candidate (F : Family e) (a : Nat) :
     (F.member a).candidate =
-      Candidate.ofNotes (Pool.update F.earlier.notes F.last (F.order.take a)) :=
+      Candidate.ofNotes (Pool.update F.earlier.notes F.last (F.order.take a)) e.outputs :=
   rfl
 
 /-- The spend count of the member with the count `a` in the last value pool is the lesser of
@@ -150,7 +151,7 @@ theorem counts_member_le (F : Family e) {a b : Nat} (hab : a ≤ b) (k : InputCl
     · rw [hy, counts_member_last, counts_member_last]
       omega
     · rw [counts_member_of_ne F a hy, counts_member_of_ne F b hy]
-      exact Nat.le_refl _) k
+      exact Nat.le_refl _) _ k
 
 /-- Members with counts at least the length of the list have the same candidate. If
 `F.order.length ≤ a`, then the member with the count `a + 1` has the candidate of the member with
@@ -208,7 +209,7 @@ the candidate of the member with the count `a` with one more note in the last va
 `F.order[a].value`: `Candidate.AddsNote` holds for the value pool `F.last` and that value. -/
 theorem addsNote_member_succ (F : Family e) {a : Nat} (ha : a < F.order.length) :
     (F.member a).candidate.AddsNote (F.member (a + 1)).candidate (.notes F.last) F.order[a].value :=
-  Candidate.addsNote_ofNotes_update_take_succ F.earlier.notes F.last ha
+  Candidate.addsNote_ofNotes_update_take_succ F.earlier.notes e.outputs F.last ha
 
 /-- Let `1 ≤ a` and `0 < F.order.length`. Then the last value pool is a source value pool of the
 member with the count `a`. -/
@@ -241,8 +242,9 @@ theorem lowerBoundMode_member_iff (F : Family e) {a b : Nat} (ha : 1 ≤ a) (hb 
 theorem countsAgree_member (F : Family e) (a : Nat) : (F.member a).candidate.CountsAgree :=
   Selection.countsAgree_candidate _
 
-/-- Let the eligible notes be worth at most `MAX_MONEY` in all. Then the input totals of every
-member sum to at most `MAX_MONEY`. -/
+/-- Let the eligible notes and the transparent outputs that every candidate of the attempt spends be
+worth at most `MAX_MONEY` in all. Then the input totals of every member sum to at most `MAX_MONEY`.
+-/
 theorem sumClasses_totals_member_le_maxMoney (F : Family e) (hrange : e.totalValue ≤ MAX_MONEY)
     (a : Nat) : sumClasses (F.member a).candidate.totals ≤ MAX_MONEY :=
   Selection.sumClasses_totals_le_maxMoney hrange _
@@ -252,8 +254,9 @@ theorem sumClasses_totals_member_le_maxMoney (F : Family e) (hrange : e.totalVal
 /-- A sufficient member stays sufficient with a greater count, in a lower-bound mode.
 
 Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over the floor of
-`rule`. The eligible notes are worth at most `MAX_MONEY` in all. The change mode `m` is a
-lower-bound mode for the member with the count `a`, and `1 ≤ a ≤ b`.
+`rule`. The eligible notes and the transparent outputs that every candidate of the attempt spends
+are worth at most `MAX_MONEY` in all. The change mode `m` is a lower-bound mode for the member with
+the count `a`, and `1 ≤ a ≤ b`.
 
 Conclusion: if the member with the count `a` is sufficient in `m`, then the member with the
 count `b` is sufficient in `m`. -/
@@ -293,9 +296,9 @@ theorem withinLimits_member_of_le {limits : Limits} {lctx : LayoutContext} {ctx 
 statement is about one change mode `m`.
 
 Hypotheses: `ctx` has the mode fee under `rule`. The floor of the eligible notes is the floor of
-`rule`, and the eligible notes are worth at most `MAX_MONEY` in all. The change mode `m` is a
-lower-bound mode for the member with the count 1. The member with a count `b` with `1 ≤ b` is
-sufficient in `m`.
+`rule`, and the eligible notes and the transparent outputs that every candidate of the attempt
+spends are worth at most `MAX_MONEY` in all. The change mode `m` is a lower-bound mode for the
+member with the count 1. The member with a count `b` with `1 ≤ b` is sufficient in `m`.
 
 Conclusion: for every count `a`, the checked mode fee for `m` and the spend counts of the member
 with the count `a` holds an amount. For `a ≤ b`, the mode fee is at most that of the member

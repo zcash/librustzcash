@@ -134,13 +134,14 @@ theorem exists_selection_prefixIn {floor : Nat} {e : EligibleNotes floor} {l : L
   exact ⟨{ notes := prefixIn l x k, distinctPositions := hdist, mem_eligible := helig }, rfl⟩
 
 /-- The candidate of every note of a permutation of the eligible notes of the only source value
-pool is the all-notes candidate. Let the eligible notes `e` have the only source value pool `x`, and
-let `l` be a permutation of the eligible notes of `x`. Then the candidate of `prefixIn l x l.length`
-is the all-notes candidate of `e`. -/
+pool, and of the transparent outputs that every candidate of the attempt spends, is the all-notes
+candidate. Let the eligible notes `e` have the only source value pool `x`, and let `l` be a
+permutation of the eligible notes of `x`. Then the candidate of `prefixIn l x l.length` and of
+`e.outputs` is the all-notes candidate of `e`. -/
 theorem ofNotes_prefixIn_length_eq_allNotes {floor : Nat} {e : EligibleNotes floor} {l : List Note}
     {x : Pool} (hsrc : e.attemptSources = PoolSet.single x) (hperm : l.Perm (e.notes x)) :
-    Candidate.ofNotes (prefixIn l x l.length) = e.allNotes.candidate := by
-  refine Candidate.ofNotes_eq_of_perm fun y => ?_
+    Candidate.ofNotes (prefixIn l x l.length) e.outputs = e.allNotes.candidate := by
+  refine Candidate.ofNotes_eq_of_perm (fun y => ?_) _
   by_cases hy : y = x
   · rw [hy, prefixIn_self, List.take_length]
     exact hperm
@@ -154,12 +155,15 @@ end Note
 /-! ## Selections of an attempt with one source value pool -/
 
 /-- The spend counts of a selection of the eligible notes of an attempt with the only source value
-pool `x` are its spend count in the notes of `x`, and 0 in every other input class. -/
+pool `x` are its spend count in the notes of `x`, 0 in the notes of every other value pool, and the
+number of the transparent outputs that every candidate of the attempt spends in each transparent
+input class. -/
 theorem Selection.counts_eq_update_of_single {floor : Nat} {e : EligibleNotes floor} {x : Pool}
     (s : Selection e) (hsrc : e.attemptSources = PoolSet.single x) :
     s.candidate.counts =
-      InputClass.ofPools (Pool.update (fun _ => 0) x (s.candidate.counts (.notes x))) 0 :=
-  congrArg (fun f => InputClass.ofPools f 0) (a₁ := NoteCounts.ofNotes s.notes) (funext fun y => by
+      InputClass.ofParts (Pool.update (fun _ => 0) x (s.candidate.counts (.notes x)))
+        (SpendableOutput.countIn e.outputs) :=
+  congrArg (fun f => InputClass.ofParts f _) (a₁ := NoteCounts.ofNotes s.notes) (funext fun y => by
     by_cases hy : y = x
     · rw [hy, Pool.update_self]
       rfl

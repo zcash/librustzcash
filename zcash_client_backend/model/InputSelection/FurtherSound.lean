@@ -58,14 +58,14 @@ namespace Proposal.ExtendsNotes
 variable {notes extra : Pool → List Note} {P : Proposal}
 
 /-- The input totals of a proposal with further notes sum to the input totals of the result plus the
-total value of the further notes. -/
-theorem sumClasses_totals (h : P.ExtendsNotes notes extra) :
-    sumClasses (Candidate.ofNotes P.notes).totals =
-      sumClasses (Candidate.ofNotes notes).totals + P.freeValue notes := by
+total value of the further notes. Both candidates hold the transparent outputs `outputs`. -/
+theorem sumClasses_totals (h : P.ExtendsNotes notes extra) (outputs : List SpendableOutput) :
+    sumClasses (Candidate.ofNotes P.notes outputs).totals =
+      sumClasses (Candidate.ofNotes notes outputs).totals + P.freeValue notes := by
   rw [Candidate.sumClasses_ofNotes_totals, Candidate.sumClasses_ofNotes_totals, Proposal.freeValue,
-    ← sumPools_add]
-  congr 1
-  funext x
+    Nat.add_right_comm, ← sumPools_add]
+  refine congrArg (fun f : Pool → Nat => sumPools f + SpendableOutput.valueSum outputs)
+    (funext fun x => ?_)
   obtain ⟨j, hx⟩ := h x
   rw [Proposal.furtherNotes_eq_of_append hx, hx, Note.valueSum_append]
 
@@ -208,7 +208,7 @@ theorem change_add_feePaid
       (b.changeValues.map Zatoshis.val).sum + b.feePaid.val + P.freeValue notes := by
   have hcons := hs.conservation
   have hcons₀ := hs.unswept.conservation
-  have htot := hs.extendsNotes.sumClasses_totals
+  have htot := hs.extendsNotes.sumClasses_totals []
   omega
 
 /-- Rule V2 holds for the candidate of the proposal and the change of its balance. -/
@@ -279,7 +279,7 @@ result are eligible notes, and the further notes are worth more than 0. -/
 theorem countsAgree (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
     (Candidate.ofNotes P.notes).CountsAgree := by
   obtain ⟨s, hsel⟩ := hs.unswept.selection
-  refine Candidate.countsAgree_ofNotes fun x note hmem => ?_
+  refine Candidate.countsAgree_ofNotes (fun x note hmem => ?_) _
   rcases hs.mem_notes_or_mem_extra hmem with he | hd
   · exact EligibleNotes.value_pos (s.mem_eligible x note (by rw [hsel]; exact he))
   · exact hs.positive x note hd

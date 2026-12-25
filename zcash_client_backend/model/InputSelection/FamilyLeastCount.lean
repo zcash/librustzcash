@@ -69,9 +69,10 @@ theorem probes_eq_of_member_eq {F G : Family e} {hi : Nat}
       LeastCount.probes (F.probe lctx rule ctx m) 1 hi :=
   LeastCount.probes_congr fun a ha hahi => probe_eq_of_member_eq (h a ha hahi) lctx rule ctx m
 
-/-- The probe is kept upward on every range from 1, in a lower-bound mode. Let `ctx` have the
-mode fee under `rule`, let the eligible notes be over the floor of `rule` and worth at most
-`MAX_MONEY` in all, and let `m` be a lower-bound mode for the member with the count 1. Then
+/-- The probe is kept upward on every range from 1, in a lower-bound mode. Let `ctx` have the mode
+fee under `rule`, and let the eligible notes be over the floor of `rule`. Let the eligible notes and
+the transparent outputs that every candidate of the attempt spends be worth at most `MAX_MONEY` in
+all, and let `m` be a lower-bound mode for the member with the count 1. Then
 `F.probe lctx rule ctx m` is kept upward on `1 … hi`. -/
 theorem keptUpward_probe {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode}
@@ -93,10 +94,11 @@ theorem leastCount_sound {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeR
   obtain ⟨hlo, hhi, hp⟩ := LeastCount.least_sound h
   exact ⟨hlo, hhi, (probe_eq_true_iff hfee F m a).mp hp⟩
 
-/-- No count. Let `ctx` have the mode fee under `rule`, let the eligible notes be over the floor
-of `rule` and worth at most `MAX_MONEY` in all, and let `m` be a lower-bound mode for the member
-with the count 1. Then `F.leastCount lctx rule ctx m hi` returns `none` exactly when no member
-with a count from 1 to `hi` is sufficient in `m`. -/
+/-- No count. Let `ctx` have the mode fee under `rule`, and let the eligible notes be over the floor
+of `rule`. Let the eligible notes and the transparent outputs that every candidate of the attempt
+spends be worth at most `MAX_MONEY` in all, and let `m` be a lower-bound mode for the member with
+the count 1. Then `F.leastCount lctx rule ctx m hi` returns `none` exactly when no member with a
+count from 1 to `hi` is sufficient in `m`. -/
 theorem leastCount_eq_none_iff {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
@@ -134,9 +136,10 @@ theorem not_sufficient_of_lt_leastCount {ctx : RuleContext} {lctx : LayoutContex
 /-- The least sufficient count is within the limits.
 
 Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over the floor of
-`rule` and worth at most `MAX_MONEY` in all. The size estimate of `lctx` satisfies
-`EstimateMonotone`. The member with a count `b` with `1 ≤ b ≤ hi` is sufficient in `m`, its
-layout in `m` is within the limits, and `m` is a lower-bound mode for it.
+`rule`. The eligible notes and the transparent outputs that every candidate of the attempt spends
+are worth at most `MAX_MONEY` in all. The size estimate of `lctx` satisfies `EstimateMonotone`. The
+member with a count `b` with `1 ≤ b ≤ hi` is sufficient in `m`, its layout in `m` is within the
+limits, and `m` is a lower-bound mode for it.
 
 Conclusion: `F.leastCount lctx rule ctx m hi` returns a count `a` with `a ≤ b`. The member with
 the count `a` is sufficient in `m`, and its layout in `m` is within the limits. -/
@@ -225,11 +228,11 @@ theorem member_family_candidate (A : MostValuableArrangement e) (n : NoteCounts)
 /-- The least count of the family of the most valuable notes is within the limits.
 
 Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over the floor of
-`rule` and worth at most `MAX_MONEY` in all. The size estimate of `lctx` satisfies
-`EstimateMonotone`. The witness `s` is a selection of the same eligible notes with the note
-counts `Pool.update n x b` and `1 ≤ b ≤ hi`: the count `n y` in every value pool `y` other than
-`x`, and `b` in `x`. Its candidate is sufficient in `m`, `m` is a lower-bound mode for it,
-and its layout in `m` is within the limits.
+`rule`. The eligible notes and the transparent outputs that every candidate of the attempt spends
+are worth at most `MAX_MONEY` in all. The size estimate of `lctx` satisfies `EstimateMonotone`. The
+witness `s` is a selection of the same eligible notes with the note counts `Pool.update n x b` and
+`1 ≤ b ≤ hi`: the count `n y` in every value pool `y` other than `x`, and `b` in `x`. Its candidate
+is sufficient in `m`, `m` is a lower-bound mode for it, and its layout in `m` is within the limits.
 
 Conclusion: `(A.family n x).leastCount lctx rule ctx m hi` returns a count `a` with `a ≤ b`. The
 member with the count `a` is sufficient in `m`, and its layout in `m` is within the limits. -/

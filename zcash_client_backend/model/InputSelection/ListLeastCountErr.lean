@@ -381,7 +381,7 @@ theorem valueLeastCountErr_cap_of_mem_attempts
   have hx : a.sources x = true := WalletView.source_of_counts_eq_update hcounts hb
   have hlbc : LowerBoundMode (sc.attemptContext a)
       (lists.valueMember sc.params a.sources a.locks n x c) m := by
-    refine hlb.of_counts_le (Candidate.ofNotes_counts_le fun y => ?_)
+    refine hlb.of_counts_le (Candidate.ofNotes_counts_le (fun y => ?_) _)
     have hle := SearchLists.valueMember_counts_le lists sc.params a.sources a.locks n x c y
     show (lists.valueMember sc.params a.sources a.locks n x c).counts (.notes y) ≤
       NoteCounts.ofNotes s.notes y

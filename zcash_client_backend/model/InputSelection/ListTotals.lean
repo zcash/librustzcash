@@ -297,6 +297,7 @@ theorem allNotesCandidate?_searchLists_eq_some {v : WalletView} {params : Search
         obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp hx'
         rw [ite_eq_left rfl, ht, Option.getD_some, eq_of_eligibleTotal?_searchLists hx ht]
     rw [hcounts, htotals]
+    rfl
   · rw [ite_eq_right hall] at h
     nomatch h
 

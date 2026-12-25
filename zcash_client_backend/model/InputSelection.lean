@@ -56,6 +56,7 @@ import InputSelection.LowerBound
 import InputSelection.NoChangeFacts
 import InputSelection.LowerBoundFacts
 import InputSelection.Notes
+import InputSelection.Selection
 import InputSelection.MostValuable
 import InputSelection.LeastCount
 import InputSelection.Family

@@ -168,7 +168,7 @@ theorem result_cases_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params
       have hfails := balanceCall_eq_fails_of_mem_allNotesCalls h he hr
       rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he] at hfails
       exact absurd hfails (balanceCall_ne_changeModeNotPermitted hns hm
-        (Selection.notesOnly_candidate _)
+        (Candidate.notesOnly_ofNotes _)
         (Selection.sources_candidate_eq_of_ne_nil
           fun x hx => sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hx))
 

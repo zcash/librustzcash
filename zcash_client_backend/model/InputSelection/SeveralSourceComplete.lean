@@ -110,7 +110,7 @@ theorem ofNotes_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hfit : sc.AllNotesFit lists a) :
     Candidate.ofNotes (lists.allByValueNotes sc.params a.sources a.locks) =
       (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate := by
-  refine Candidate.ofNotes_eq_of_perm fun y => ?_
+  refine Candidate.ofNotes_eq_of_perm (fun y => ?_) _
   cases hy : a.sources y with
   | true =>
     rw [SearchLists.allByValueNotes_of_source hy]
@@ -167,7 +167,8 @@ theorem severalSourceSearch_witness_of_sufficient
   have hx := Attempt.source_of_lastPool? hlast
   have hsources : s.candidate.sources = a.sources := Selection.sources_candidate_eq_of_ne_nil hnote
   have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem s.notesOnly_candidate hsources hns).mp hsuff.admissible.v3
+    (ruleV3_attemptContext_iff_mem (Candidate.notesOnly_ofNotes _) hsources hns).mp
+      hsuff.admissible.v3
   have hlbC : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp hlb
   have hpos : ∀ y, a.sources y = true → 1 ≤ s.candidate.counts (.notes y) :=

@@ -7,10 +7,10 @@ import InputSelection.Examples.TransparentFixtures
 # Examples for source summaries
 
 The input classes that hold coinbase outputs and post-quantum outputs; the source summary of a
-candidate of notes, of a selection, and of candidates with one Ironwood note and one transparent
-input; candidates with the same source classes; and a context of the rules whose change strategy
-lists other change modes for a source class with coinbase outputs, with two candidates that have the
-same source value pools and differ in rule V3.
+candidate of notes, of the candidate of a list of notes for each value pool, and of candidates with
+one Ironwood note and one transparent input; candidates with the same source classes; and a context
+of the rules whose change strategy lists other change modes for a source class with coinbase
+outputs, with two candidates that have the same source value pools and differ in rule V3.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -59,11 +59,12 @@ example :
       (oneNote .ironwood 60_000).sources = PoolSet.single .ironwood :=
   ⟨Candidate.NotesOnly.sourceSummary_eq (by decide), by decide⟩
 
-/-- The source summary of the candidate of every selection is that of the notes of its source value
-pools, by `Selection.notesOnly_candidate` and `Candidate.NotesOnly.sourceSummary_eq`. -/
-example {floor : Nat} {e : EligibleNotes floor} (s : Selection e) :
-    s.candidate.sourceSummary = .ofPools s.candidate.sources :=
-  s.notesOnly_candidate.sourceSummary_eq
+/-- The source summary of a candidate of a list of notes for each value pool, without a transparent
+output, is that of the notes of its source value pools, by `Candidate.notesOnly_ofNotes` and
+`Candidate.NotesOnly.sourceSummary_eq`. -/
+example (notes : Pool → List Note) :
+    (Candidate.ofNotes notes).sourceSummary = .ofPools (Candidate.ofNotes notes).sources :=
+  (Candidate.notesOnly_ofNotes notes).sourceSummary_eq
 
 /-- With an Ironwood note and one transparent input, the only source value pool is Ironwood. A
 source class holds coinbase outputs with a P2PKH coinbase input, and a source class holds

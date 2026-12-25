@@ -62,8 +62,8 @@ theorem selection_of_prefixIn {floor : Nat} {e : EligibleNotes floor} {l : List 
     (hmem : ∀ note ∈ l, note ∈ e.notes x) (hne : l ≠ []) (hk : 1 ≤ k) :
     ∃ s : Selection e, s.notes = Note.prefixIn l x k ∧ Note.prefixIn l x k x ≠ [] ∧
       (∀ y, y ≠ x → Note.prefixIn l x k y = []) ∧
-      (Candidate.ofNotes (Note.prefixIn l x k)).sources = e.attemptSources ∧
-      (Candidate.ofNotes (Note.prefixIn l x k)).CountsAgree := by
+      (Candidate.ofNotes (Note.prefixIn l x k) e.outputs).sources = e.attemptSources ∧
+      (Candidate.ofNotes (Note.prefixIn l x k) e.outputs).CountsAgree := by
   obtain ⟨s, hs⟩ := Note.exists_selection_prefixIn hd hmem k
   have hnex : Note.prefixIn l x k x ≠ [] := by
     rw [Note.prefixIn_self]
@@ -218,11 +218,13 @@ theorem ofNotes_prefixIn_lists_eq_allNotes (hagree : lists.AgreesWith v sc.param
     omega
   constructor
   · rw [hcountAge]
-    refine Note.ofNotes_prefixIn_length_eq_allNotes hsrc ?_
+    refine Note.ofNotes_prefixIn_length_eq_allNotes
+      (e := v.attemptEligible sc.params.floor a.sources a.locks) hsrc ?_
     rw [eligibleByAge_eq_view hagree ha hx]
     exact WalletView.eligibleByAge_perm_of_length_le hx hcap
   · rw [hcountValue]
-    refine Note.ofNotes_prefixIn_length_eq_allNotes hsrc ?_
+    refine Note.ofNotes_prefixIn_length_eq_allNotes
+      (e := v.attemptEligible sc.params.floor a.sources a.locks) hsrc ?_
     rw [eligibleByValue_eq_view hagree ha hx]
     exact WalletView.eligibleByValue_perm_of_length_le hx hcap
 
@@ -245,7 +247,9 @@ theorem not_withinLimits_of_sizeBound_lt (hvalid : sc.layout.ValidEstimate)
     (hm : m ∈ sc.changeModes a.kind a.sources) :
     ¬ sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts) := by
-  have hcounts := s.counts_eq_update_of_single hsrc
+  have hcounts : s.candidate.counts =
+      InputClass.ofPools (Pool.update (fun _ => 0) x (s.candidate.counts (.notes x))) 0 :=
+    s.counts_eq_update_of_single hsrc
   intro hwithin
   have hcap := Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hwithin
   have hcount := s.counts_le x

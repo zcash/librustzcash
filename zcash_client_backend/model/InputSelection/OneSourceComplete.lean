@@ -78,7 +78,8 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     rw [hy]
     exact hnote
   have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem s.notesOnly_candidate hsources hns).mp hsuff.admissible.v3
+    (ruleV3_attemptContext_iff_mem (Candidate.notesOnly_ofNotes _) hsources hns).mp
+      hsuff.admissible.v3
   have hlb : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp
       (lowerBoundModeFor_of_mem_of_single hg hsrc hm hsuff.hasChangeOutput)
@@ -116,7 +117,9 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     (v.attemptByValue sc.params.floor a.sources a.locks) sc.limits sc.layout
   obtain ⟨_, _, _, _, hsrcC, _⟩ := selection_of_mem_oneSourceCandidates hagree ha hsrc hmemC
   rw [hcand] at hsrcC
-  have hev := evaluate_passes_or_error_of_sufficient (Selection.notesOnly_candidate _) hsrcC
+  have hev := evaluate_passes_or_error_of_sufficient
+    (c := ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
+      (NoteCounts.ofNotes s.notes)).candidate) (Candidate.notesOnly_ofNotes _) hsrcC
     hns .empty (hiff.mpr hwithin) hsuff'
   rw [← hcand] at hev
   refine ⟨hk1, hkB, fun hnc => ?_⟩

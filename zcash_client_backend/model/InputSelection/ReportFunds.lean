@@ -33,24 +33,27 @@ namespace InputSelection
 
 /-- Rule V0 with more notes in one value pool. Let `ctx` have the mode fee under `rule`. Let `notes`
 hold a list of notes for each value pool, let `x` be a value pool, and let `l` and `extra` be lists
-of notes. Let every note of `extra` be worth at least `rule.floor`, and let `l` hold a note when
-`extra` holds one. If rule V0 holds in `m` for the candidate of `notes` with `l` in `x`, then rule
-V0 holds in `m` for the candidate of `notes` with `l ++ extra` in `x`. -/
+of notes. Let `outputs` be a list of transparent outputs, which both candidates hold. Let every note
+of `extra` be worth at least `rule.floor`, and let `l` hold a note when `extra` holds one. If rule
+V0 holds in `m` for the candidate of `notes` with `l` in `x`, then rule V0 holds in `m` for the
+candidate of `notes` with `l ++ extra` in `x`. -/
 theorem ruleV0_ofNotes_update_append {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
-    {m : ChangeMode} (hfee : ctx.HasModeFee lctx rule) {notes : Pool → List Note} {x : Pool} :
+    {m : ChangeMode} (hfee : ctx.HasModeFee lctx rule) {notes : Pool → List Note} {x : Pool}
+    {outputs : List SpendableOutput} :
     ∀ {l extra : List Note}, (extra ≠ [] → l ≠ []) → (∀ n ∈ extra, rule.floor ≤ n.value) →
-      RuleV0 ctx (Candidate.ofNotes (Pool.update notes x l)) m →
-      RuleV0 ctx (Candidate.ofNotes (Pool.update notes x (l ++ extra))) m
+      RuleV0 ctx (Candidate.ofNotes (Pool.update notes x l) outputs) m →
+      RuleV0 ctx (Candidate.ofNotes (Pool.update notes x (l ++ extra)) outputs) m
   | l, [], _, _, hv0 => by
     rw [List.append_nil]
     exact hv0
   | l, n :: rest, hne, hval, hv0 => by
     have hl : l ≠ [] := hne (List.cons_ne_nil n rest)
-    have hpos : 0 < (Candidate.ofNotes (Pool.update notes x l)).counts (.notes x) := by
+    have hpos : 0 < (Candidate.ofNotes (Pool.update notes x l) outputs).counts (.notes x) := by
       rw [Candidate.ofNotes_counts, Pool.update_self]
       exact List.length_pos_iff.mpr hl
-    have hv0' := ruleV0_of_addNote hfee (Candidate.addsNote_ofNotes_update_append notes x l n)
-      hpos (hval n List.mem_cons_self) hv0
+    have hv0' := ruleV0_of_addNote hfee
+      (Candidate.addsNote_ofNotes_update_append notes outputs x l n) hpos
+        (hval n List.mem_cons_self) hv0
     have hrest := ruleV0_ofNotes_update_append hfee (l := l ++ [n]) (extra := rest)
       (fun _ => List.append_ne_nil_of_left_ne_nil hl [n])
       (fun n' hn' => hval n' (List.mem_cons_of_mem n hn')) hv0'
@@ -58,18 +61,20 @@ theorem ruleV0_ofNotes_update_append {ctx : RuleContext} {lctx : LayoutContext} 
     exact hrest
 
 /-- Rule V0 with more notes in several value pools. Let `ctx` have the mode fee under `rule`. Let
-`notes` and `extra` hold a list of notes for each value pool. Let every note of `extra y` be worth
-at least `rule.floor`, and let `notes y` hold a note when `extra y` holds one, for each value pool
-`y`. If rule V0 holds in `m` for the candidate of `notes`, then rule V0 holds in `m` for the
-candidate of `notes y ++ extra y` in each value pool `y`. -/
+`notes` and `extra` hold a list of notes for each value pool. Let `outputs` be a list of transparent
+outputs, which both candidates hold. Let every note of `extra y` be worth at least `rule.floor`, and
+let `notes y` hold a note when `extra y` holds one, for each value pool `y`. If rule V0 holds in `m`
+for the candidate of `notes`, then rule V0 holds in `m` for the candidate of `notes y ++ extra y` in
+each value pool `y`. -/
 theorem ruleV0_ofNotes_append {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {m : ChangeMode} (hfee : ctx.HasModeFee lctx rule) {notes extra : Pool → List Note}
-    (hne : ∀ y, extra y ≠ [] → notes y ≠ [])
+    {outputs : List SpendableOutput} (hne : ∀ y, extra y ≠ [] → notes y ≠ [])
     (hval : ∀ y, ∀ n ∈ extra y, rule.floor ≤ n.value)
-    (hv0 : RuleV0 ctx (Candidate.ofNotes notes) m) :
-    RuleV0 ctx (Candidate.ofNotes fun y => notes y ++ extra y) m := by
+    (hv0 : RuleV0 ctx (Candidate.ofNotes notes outputs) m) :
+    RuleV0 ctx (Candidate.ofNotes (fun y => notes y ++ extra y) outputs) m := by
   have hstep : ∀ ps : List Pool, ps.Nodup →
-      RuleV0 ctx (Candidate.ofNotes fun y => notes y ++ if y ∈ ps then extra y else []) m := by
+      RuleV0 ctx
+        (Candidate.ofNotes (fun y => notes y ++ if y ∈ ps then extra y else []) outputs) m := by
     intro ps
     induction ps with
     | nil =>
@@ -105,7 +110,7 @@ theorem ruleV0_ofNotes_append {ctx : RuleContext} {lctx : LayoutContext} {rule :
           by_cases hyps : y ∈ ps
           · rw [ite_eq_left (hmem.mpr hyps), ite_eq_left hyps]
           · rw [ite_eq_right (fun h => hyps (hmem.mp h)), ite_eq_right hyps]
-      have hv0G : RuleV0 ctx (Candidate.ofNotes (Pool.update G z (G z))) m := by
+      have hv0G : RuleV0 ctx (Candidate.ofNotes (Pool.update G z (G z)) outputs) m := by
         rw [hupd]
         exact ih hps
       rw [hnext]
@@ -146,8 +151,8 @@ theorem Selection.ruleV0_allNotes {ctx : RuleContext} {lctx : LayoutContext} {ru
   have hval : ∀ y, ∀ n ∈ rest y, rule.floor ≤ n.value := fun y n hn =>
     Nat.le_of_lt (E.floor_lt_value y n (hmemRest y n hn))
   have hv0' := ruleV0_ofNotes_append hfee hne hval hv0
-  have hcand : (Candidate.ofNotes fun y => s.notes y ++ rest y) = E.allNotes.candidate :=
-    Candidate.ofNotes_eq_of_perm hperm
+  have hcand : Candidate.ofNotes (fun y => s.notes y ++ rest y) E.outputs = E.allNotes.candidate :=
+    Candidate.ofNotes_eq_of_perm hperm _
   rw [hcand] at hv0'
   exact hv0'
 

@@ -54,12 +54,6 @@ theorem sumExcept_congr {f g : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → 
     sumExcept f x = sumExcept g x :=
   ListSum.sum_map_ite_congr h Pool.all
 
-/-- If `f y = 0` for every value pool `y` other than `x`, then the sum of `f` over the value
-pools other than `x` is 0. -/
-theorem sumExcept_eq_zero {f : Pool → Nat} {x : Pool} (h : ∀ y, y ≠ x → f y = 0) :
-    sumExcept f x = 0 :=
-  ListSum.sum_map_ite_eq_zero h Pool.all
-
 /-! ## Sums over the input classes -/
 
 /-- The sum over all input classes. The argument `f` is a function from the input classes to the
@@ -108,20 +102,6 @@ theorem sumClasses_eq_add_of_eq_add {f g : InputClass → Nat} {k : InputClass} 
     (hk : g k = f k + v) (hother : ∀ j, j ≠ k → g j = f j) :
     sumClasses g = sumClasses f + v :=
   ListSum.sum_map_eq_add_of_eq_add InputClass.all_nodup (InputClass.mem_all k) hk hother
-
-/-- The sum of `InputClass.ofPools f 0` over all input classes is the sum of `f` over all value
-pools. -/
-theorem sumClasses_ofPools (f : Pool → Nat) : sumClasses (InputClass.ofPools f 0) = sumPools f :=
-  InputClass.sum_map_all_ofPools f
-
-/-- The sum of `InputClass.ofPools f 0` over the input classes other than the notes of `x` is the
-sum of `f` over the value pools other than `x`. -/
-theorem sumClassesExcept_ofPools (f : Pool → Nat) (x : Pool) :
-    sumClassesExcept (InputClass.ofPools f 0) (.notes x) = sumExcept f x := by
-  have hc := sumClasses_eq_add_sumClassesExcept (InputClass.ofPools f 0) (.notes x)
-  have hp := sumPools_eq_add_sumExcept f x
-  rw [sumClasses_ofPools, InputClass.ofPools_notes] at hc
-  omega
 
 /-! ## Spend counts and input totals -/
 
