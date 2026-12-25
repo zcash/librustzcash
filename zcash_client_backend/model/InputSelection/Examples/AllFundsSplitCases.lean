@@ -136,7 +136,7 @@ residual 3,003 into three times 1,001: the first output is worth less, with more
 wallet adds the rest to the first output, the residual 3,003 is divided into 1,003, 1,000 and
 1,000. -/
 example :
-    let q := shieldAbove .allowDustChange (.zip317 1_000 10 .standardFromNU8) 100
+    let q := shieldAbove .allowDustChange graceTen 100
     let toFirst : AllFundsRequest :=
       { q with context := { q.context with
         settings := { q.context.settings with splitDivision := .allToFirst } } }

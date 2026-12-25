@@ -16,7 +16,7 @@ import no example module. `lake build` checks every example module.
 namespace InputSelection.Examples.AllFundsPathCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (countsOf notesOf note zat allPools)
+open InputSelection.Examples.Fixtures (countsOf notesOf note zat allPools noPayouts)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.OutputPaymentFixtures (viewWith)
 open InputSelection.Examples.AllFundsFixtures
@@ -73,12 +73,8 @@ The wallet spends both, and the residual is 30,500. The note alone has the resid
 note lists are written out, because `decide` does not reduce the function that sorts the notes of a
 view. -/
 example :
-    let q := AllFundsRequest.sendMaxToPool (allFunds allPools [p2pkh] fromNU8Rule) .ironwood
-    let fromView := (viewOf [output p2pkh 3_500 0]).searchLists q.params
-    let lists := { notesByValue (notesOf [] [] [note 30_000 0]) with
-      outputs := fromView.outputs
-      outputTotal? := fromView.outputTotal?
-      outputCount := fromView.outputCount }
+    let q := sendMaxBeside noPayouts allPools [p2pkh]
+    let lists := notesAndOutputs q.params (notesOf [] [] [note 30_000 0]) [output p2pkh 3_500 0]
     let both := allFundsProposal (notesOf [] [] [note 30_000 0]) [output p2pkh 3_500 0]
       (.noChangeOutput none) [] (zat 3_000)
     q.maxSpendable lists = .ok (.result both) ∧ q.everything noReports lists = .ok (.result both) ∧

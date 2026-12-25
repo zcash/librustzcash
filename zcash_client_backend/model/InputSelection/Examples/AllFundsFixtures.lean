@@ -4,21 +4,23 @@ import InputSelection.Examples.OutputPaymentFixtures
 /-!
 # Values for the examples of all-funds requests
 
-The fixed context of the all-funds requests of the examples (`allFunds`), and requests: a send-max
-of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs with the dust action, the fee
-rule and the threshold as arguments (`shieldAbove`), and one with a fixed fee (`shieldP2pkh`), a
-coinbase shielding of the outputs of two classes (`shieldCoinbase`), a send-max of the outputs of
-two classes with a byte budget (`sendMaxOutputs`), `sendMaxNotes` with a smaller bundle limit
-(`sendMaxThree`), and a send-max with a ZIP 233 amount (`sendMaxZip233`). The function
+The fixed context of the all-funds requests of the examples (`allFunds`), a fee rule with ten grace
+actions (`graceTen`), and requests: a send-max to Ironwood beside other payouts (`sendMaxBeside`), a
+send-max of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs with the dust action,
+the fee rule and the threshold as arguments (`shieldAbove`), and one with a fixed fee
+(`shieldP2pkh`), a coinbase shielding of the outputs of two classes (`shieldCoinbase`), a send-max
+of the outputs of two classes with a byte budget (`sendMaxOutputs`), `sendMaxNotes` with a smaller
+bundle limit (`sendMaxThree`), and a send-max with a ZIP 233 amount (`sendMaxZip233`). The function
 `allFundsProposal` builds a proposal for the comparison with a result. The module also has a view
-with transparent outputs alone (`viewOf`), written-out lists of notes (`notesByValue`,
-`orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two of a view with five notes
-(`fiveNotesView`), and the properties of the size estimate of the fixed context
-(`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). The modules
-`ResidualCases`, `AllFundsDeliveryCases`, `AllFundsSplitCases`, `AllFundsCases`,
-`AllFundsViewCases`, `AllFundsFailureFixtures`, `AllFundsFailureCases`, `EverythingCases` and
-`AllFundsPathCases` use these values. The root module `InputSelection` and the model modules import
-no example module. `lake build` checks every example module.
+with transparent outputs alone (`viewOf`), lists of written-out notes and of outputs from a view
+(`notesAndOutputs`), written-out lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`,
+`threeOfFiveNotes`), the last two of a view with five notes (`fiveNotesView`), and the properties of
+the size estimate of the fixed context (`outputBytesLayout_validEstimate`,
+`outputBytesLayout_coversTransparentInputs`). The modules `ResidualCases`, `AllFundsDeliveryCases`,
+`AllFundsSplitCases`, `AllFundsCases`, `AllFundsViewCases`, `AllFundsFailureFixtures`,
+`AllFundsFailureCases`, `EverythingCases` and `AllFundsPathCases` use these values. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module.
 -/
 
 namespace InputSelection.Examples.AllFundsFixtures
@@ -39,6 +41,16 @@ input. The dust action is `allowDustChange`, the policy dust threshold is 1,000,
 `maxSurplusToFee` is 20,000. -/
 def allFunds (pools : PoolSet) (classes : List TransparentClass) (rule : FeeRule) : SearchContext :=
   { outputPayment noPayouts classes with permitted := pools, feeRule := rule }
+
+/-- The ZIP 317 rule with the rates from NU8, the marginal fee 1,000 and ten grace actions. The fee
+is 10,000 for up to ten logical actions. No standard rule has ten grace actions. -/
+def graceTen : FeeRule := .zip317 1_000 10 .standardFromNU8
+
+/-- A send-max to a recipient in Ironwood with the other payouts `others`, the permitted value pools
+`pools` and the permitted transparent input classes `classes`, under the standard ZIP 317 rule. -/
+def sendMaxBeside (others : Payouts) (pools : PoolSet) (classes : List TransparentClass) :
+    AllFundsRequest :=
+  .sendMaxToPool { allFunds pools classes fromNU8Rule with payouts := others } .ironwood
 
 /-- A send-max of the notes of every value pool to a recipient in Ironwood, under the standard ZIP
 317 rule with the marginal fee 1,000 and 2 grace actions. -/
@@ -102,6 +114,22 @@ def viewOf (outputs : List SpendableOutput)
 and every list holds all notes of its value pool. The lists by age hold the notes in the same order:
 the wallet takes only their number and their total value for an all-funds request. -/
 def notesByValue (notes : Pool → List Note) : SearchLists := unlockedLists notes notes
+
+/-- The lists for the parameters `params`, with the unlocked notes `notes` of each value pool,
+written out by value, and the unlocked transparent outputs `outputs`, from their view. The lists by
+value hold all notes. The lists by age hold the notes worth more than the floor alone, in the same
+order: the wallet takes only their number and their total value for an all-funds request. `decide`
+does not reduce the function that sorts the notes of a view. The argument `h` is a proof that no two
+outputs have the same outpoint, which `decide` supplies for a list that is written out. -/
+def notesAndOutputs (params : SearchParams) (notes : Pool → List Note)
+    (outputs : List SpendableOutput)
+    (h : ((outputs ++ []).map SpendableOutput.outpoint).Nodup := by decide) : SearchLists :=
+  let fromView := (viewOf outputs h).searchLists params
+  let eligible := fun x => (notes x).filter fun note => decide (params.floor < note.value)
+  { unlockedLists eligible notes with
+    outputs := fromView.outputs
+    outputTotal? := fromView.outputTotal?
+    outputCount := fromView.outputCount }
 
 /-- One Orchard note of 1,001 and one Ironwood note of 30,000. -/
 def orchardAndIronwood : SearchLists := notesByValue (notesOf [] [note 1_001 0] [note 30_000 0])
