@@ -11,15 +11,18 @@ cutoff of the successor (`DustOutputPolicy.dustCutoff`).
 
 | Dust action | Admits | Fee that the transaction pays |
 |---|---|---|
-| `reject` | `r = 0` | `fee` |
-| `allowDustChange` | `r = 0` | `fee` |
-| `addDustToFee` | `r = 0`, or `r ≤ K` and `fee + r < aux + Q` | `fee + r` |
+| `reject` | `r = 0`, or `r ≤ K` and `fee + r = aux` | `fee + r` |
+| `allowDustChange` | `r = 0`, or `r ≤ K` and `fee + r = aux` | `fee + r` |
+| `addDustToFee` | `r = 0`, or `r ≤ K` and `fee + r = aux` | `fee + r` |
+| `addDustToFee` | `r ≤ K` and `fee + r < aux + Q` | `fee + r` |
 
 With the mode fee `aux` of the successor, `fee + r - aux` is the value that the change output of the
-successor would hold. This value can be negative. The wallet adds a positive surplus to the fee only
-when that value is less than `Q` (`SurplusToFee`). Without a successor or without an auxiliary fee,
-the wallet admits only the surplus 0. A dust cutoff is a natural number and can exceed `MAX_MONEY`:
-the wallet compares natural numbers.
+successor would hold. This value can be negative. When it is exactly 0, the change output would hold
+nothing. The wallet then adds a surplus of at most `K` to the fee under every dust action, and the
+transaction pays `aux`. Under `addDustToFee`, the wallet also adds a surplus of at most `K` to the
+fee when that value is less than `Q` (`SurplusToFee`). Without a successor or without an auxiliary
+fee, the wallet admits only the surplus 0. A dust cutoff is a natural number and can exceed
+`MAX_MONEY`: the wallet compares natural numbers.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -38,16 +41,18 @@ def DustOutputPolicy.dustCutoff (policy : DustOutputPolicy) : Successor → Nat
 /-- The condition under which the wallet adds a surplus to the fee in place of a change output. The
 argument `settings` is the settings of rule V1, `successor?` is the successor, `aux?` is the
 auxiliary fee, `fee` is the mode fee without a change output, and `surplus` is the surplus. With the
-successor `s` and the auxiliary fee `aux`, the proposition has three parts: the dust action is
-`addDustToFee`; the surplus is at most `settings.maxSurplusToFee`; and
-`fee + surplus < aux.val + settings.dustPolicy.dustCutoff s`. Without a successor or without an
-auxiliary fee, the proposition is false. -/
+successor `s` and the auxiliary fee `aux`, the proposition has two parts. The surplus is at most
+`settings.maxSurplusToFee`. And the change output of `s` would hold exactly 0
+(`fee + surplus = aux.val`), or the dust action is `addDustToFee` and that change output would hold
+less than its dust cutoff (`fee + surplus < aux.val + settings.dustPolicy.dustCutoff s`). Without a
+successor or without an auxiliary fee, the proposition is false. -/
 def SurplusToFee (settings : ChangeSettings) (successor? : Option Successor)
     (aux? : Option Zatoshis) (fee surplus : Nat) : Prop :=
   match successor?, aux? with
   | some s, some aux =>
-    settings.dustPolicy.action = .addDustToFee ∧ surplus ≤ settings.maxSurplusToFee ∧
-      fee + surplus < aux.val + settings.dustPolicy.dustCutoff s
+    surplus ≤ settings.maxSurplusToFee ∧
+      (fee + surplus = aux.val ∨ (settings.dustPolicy.action = .addDustToFee ∧
+        fee + surplus < aux.val + settings.dustPolicy.dustCutoff s))
   | some _, none => False
   | none, _ => False
 
@@ -57,21 +62,23 @@ instance instDecidableSurplusToFee (settings : ChangeSettings) :
     (successor? : Option Successor) → (aux? : Option Zatoshis) → (fee surplus : Nat) →
       Decidable (SurplusToFee settings successor? aux? fee surplus)
   | some s, some aux, fee, surplus =>
-    inferInstanceAs (Decidable (settings.dustPolicy.action = .addDustToFee ∧
-      surplus ≤ settings.maxSurplusToFee ∧
-        fee + surplus < aux.val + settings.dustPolicy.dustCutoff s))
+    inferInstanceAs (Decidable (surplus ≤ settings.maxSurplusToFee ∧
+      (fee + surplus = aux.val ∨ (settings.dustPolicy.action = .addDustToFee ∧
+        fee + surplus < aux.val + settings.dustPolicy.dustCutoff s))))
   | some _, none, _, _ => instDecidableFalse
   | none, _, _, _ => instDecidableFalse
 
 /-- The condition for adding a surplus to the fee holds exactly when some successor `s` and some
-auxiliary fee `aux` are present, the dust action is `addDustToFee`, the surplus is at most the cap,
-and `fee + surplus` is less than `aux` plus the dust cutoff of `s`. -/
+auxiliary fee `aux` are present, the surplus is at most the cap, and one of two cases holds:
+`fee + surplus` is `aux`, or the dust action is `addDustToFee` and `fee + surplus` is less than
+`aux` plus the dust cutoff of `s`. -/
 theorem surplusToFee_iff (settings : ChangeSettings) (successor? : Option Successor)
     (aux? : Option Zatoshis) (fee surplus : Nat) :
     SurplusToFee settings successor? aux? fee surplus ↔
       ∃ s aux, successor? = some s ∧ aux? = some aux ∧
-        settings.dustPolicy.action = .addDustToFee ∧ surplus ≤ settings.maxSurplusToFee ∧
-        fee + surplus < aux.val + settings.dustPolicy.dustCutoff s := by
+        surplus ≤ settings.maxSurplusToFee ∧
+        (fee + surplus = aux.val ∨ (settings.dustPolicy.action = .addDustToFee ∧
+          fee + surplus < aux.val + settings.dustPolicy.dustCutoff s)) := by
   constructor
   · intro h
     match successor?, aux?, h with

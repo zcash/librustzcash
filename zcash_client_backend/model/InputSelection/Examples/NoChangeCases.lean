@@ -87,15 +87,16 @@ example :
         (paysWithoutChange (zat 2_100), none, none) := by
   decide
 
-/-- An input of 53,000 leaves the surplus 1,000 without a change output, and the surplus 0 with one.
-Under `reject`, the wallet admits neither surplus and sets both records. Under `addDustToFee`, the
-transaction pays 3,000 without a change output. -/
-example :
-    evaluationOf (noChangeSearch .reject 1_000) 53_000 =
-        (.noChangeMode, some (p2pkhMode, zat 0), some (zat 1_000)) ∧
-      evaluationOf (noChangeSearch .addDustToFee 1_000) 53_000 =
-        (paysWithoutChange (zat 3_000), none, none) := by
-  decide
+/-- An input of 53,000 leaves the surplus 1,000 without a change output, and a P2PKH change output
+would hold exactly 0. Under every dust action, the transaction has no change output and pays 3,000,
+the fee of a transaction with the change output. With the cap 999, the surplus 1,000 is above the
+cap, and the wallet admits it in neither change mode. -/
+example (action : DustAction) :
+    let sc := noChangeSearch action 1_000
+    evaluationOf sc 53_000 = (paysWithoutChange (zat 3_000), none, none) ∧
+      evaluationOf { sc with settings := { sc.settings with maxSurplusToFee := 999 } } 53_000 =
+        (.noChangeMode, some (p2pkhMode, zat 0), some (zat 1_000)) := by
+  cases action <;> decide
 
 /-- An input of 53,200 with the policy dust threshold 500. A change output would hold 200. Under
 `reject`, the wallet admits the surplus in neither change mode. Under `allowDustChange`, the
@@ -140,14 +141,15 @@ def reportOf (sc : SearchContext) (value : Nat) : Except SearchError (Option Fai
       { attempt := generalIronwood, record := d })
 
 /-- The reports under `reject`. With 52,100, the wallet has only the record of the change mode
-without a change output, and reports that the surplus 100 has no destination. With 53,000 and with
-53,200, the wallet also has the record of the P2PKH change output, and reports "change would be
-dust" with the surplus of that record. The proof is `decide +kernel`, because plain `decide` reaches
-the maximum recursion depth. -/
+without a change output, and reports that the surplus 100 has no destination. With 53,200, and with
+53,000 for the cap 999, the wallet also has the record of the P2PKH change output, and reports
+"change would be dust" with the surplus of that record: 200 and 0. The proof is `decide +kernel`,
+because plain `decide` reaches the maximum recursion depth. -/
 example :
-    reportOf (noChangeSearch .reject 1_000) 52_100 =
+    let sc := noChangeSearch .reject 1_000
+    reportOf sc 52_100 =
         .ok (some (.surplusHasNoDestination (zat 100))) ∧
-      reportOf (noChangeSearch .reject 1_000) 53_000 =
+      reportOf { sc with settings := { sc.settings with maxSurplusToFee := 999 } } 53_000 =
         .ok (some (.changeWouldBeDust (zat 0) (some (zat 1_000)))) ∧
       reportOf (noChangeSearch .reject 500) 53_200 =
         .ok (some (.changeWouldBeDust (zat 200) (some (zat 500)))) := by
@@ -305,14 +307,20 @@ the dust action `action` and the policy dust threshold `threshold`. -/
 def contextOf (action : DustAction) (threshold : Nat) : RuleContext :=
   (noChangeSearch action threshold).attemptContext generalIronwood
 
-/-- The auxiliary fee under `reject`. For the surplus 1,000, the wallet admits the surplus with the
-auxiliary fee 3,000 exactly when it admits the surplus without an auxiliary fee, by
-`ChangeMode.ruleV1Admits_iff_of_auxiliaryFee`. -/
-example :
-    noChangeThenP2pkh.RuleV1Admits (contextOf .reject 1_000).settings (some (zat 3_000)) 2_000
-        1_000 ↔
-      noChangeThenP2pkh.RuleV1Admits (contextOf .reject 1_000).settings none 2_000 1_000 :=
-  ChangeMode.ruleV1Admits_iff_of_auxiliaryFee (Or.inl (by decide)) _ _ _ _
+/-- The auxiliary fee under every dust action. For the surplus 20,001, above the cap 20,000, the
+wallet admits the surplus with the auxiliary fee 3,000 exactly when it admits the surplus without an
+auxiliary fee, by `ChangeMode.ruleV1Admits_iff_of_auxiliaryFee`. For the surplus 1,000 under
+`reject`, the auxiliary fee matters: the wallet admits the surplus with the auxiliary fee 3,000, and
+not without one. -/
+example (action : DustAction) :
+    let settings := (contextOf action 1_000).settings
+    (noChangeThenP2pkh.RuleV1Admits settings (some (zat 3_000)) 2_000 20_001 ↔
+        noChangeThenP2pkh.RuleV1Admits settings none 2_000 20_001) ∧
+      noChangeThenP2pkh.RuleV1Admits (contextOf .reject 1_000).settings (some (zat 3_000)) 2_000
+        1_000 ∧
+      ¬ noChangeThenP2pkh.RuleV1Admits (contextOf .reject 1_000).settings none 2_000 1_000 :=
+  ⟨ChangeMode.ruleV1Admits_iff_of_auxiliaryFee (Or.inr (by cases action <;> decide)) _ _ _ _,
+    by decide⟩
 
 /-- Without a successor, there is no auxiliary fee, and rule V1 holds exactly at the surplus 0, by
 `ruleV1Holds_noChangeOutput_iff_of_auxiliaryFee?_eq_none`. -/
@@ -331,26 +339,41 @@ example (action : DustAction) (c : Candidate) :
 
 /-- The input of 53,600 under `addDustToFee` with the policy dust threshold 500. The wallet does not
 admit the surplus 1,600 without a change output, so with the P2PKH change output, rules V0 and V1
-hold, and the surplus 600 is at least the dust cutoff 500, by
+hold, and the surplus 600 is positive and at least the dust cutoff 500, by
 `ruleV1Holds_successor_of_not_ruleV1Holds`. -/
 example :
     RuleV0 (contextOf .addDustToFee 500) (oneInput p2pkh 53_600) p2pkhMode ∧
+      0 < (contextOf .addDustToFee 500).surplus (oneInput p2pkh 53_600) p2pkhMode ∧
       (contextOf .addDustToFee 500).settings.dustPolicy.dustCutoff (.transparent p2pkhChange) ≤
         (contextOf .addDustToFee 500).surplus (oneInput p2pkh 53_600) p2pkhMode ∧
       (contextOf .addDustToFee 500).RuleV1Holds (oneInput p2pkh 53_600) p2pkhMode :=
   ruleV1Holds_successor_of_not_ruleV1Holds (s := .transparent p2pkhChange) rfl (by decide)
-    (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide)
 
-/-- The input of 72,001 under `addDustToFee` with the policy dust threshold 50,000. The third case
-of `not_ruleV1Holds_noChangeOutput_and_transparent_iff` holds: the surplus 20,001 without a change
-output is above the cap, and the P2PKH change output would hold 19,001, less than its dust cutoff.
+/-- The input of 72,001 under `addDustToFee` with the policy dust threshold 50,000, by
+`not_ruleV1Holds_noChangeOutput_and_successor_iff`. The surplus 20,001 without a change output is
+above the cap, and the P2PKH change output would hold 19,001, less than its change threshold 50,000.
 So the wallet admits the surplus in neither change mode. -/
 example :
     ¬ (contextOf .addDustToFee 50_000).RuleV1Holds (oneInput p2pkh 72_001) noChangeThenP2pkh ∧
       ¬ (RuleV0 (contextOf .addDustToFee 50_000) (oneInput p2pkh 72_001) p2pkhMode ∧
         (contextOf .addDustToFee 50_000).RuleV1Holds (oneInput p2pkh 72_001) p2pkhMode) :=
-  (not_ruleV1Holds_noChangeOutput_and_transparent_iff (o := p2pkhChange) (by decide) (by decide)
-    (by decide)).mpr (Or.inr (Or.inr (by decide)))
+  (not_ruleV1Holds_noChangeOutput_and_successor_iff (s := .transparent p2pkhChange)
+    (threshold := 50_000) (fun h => h.elim) (by decide) (by decide) (by decide)
+    (by decide)).mpr ⟨by decide, Or.inl (by decide)⟩
+
+/-- When the wallet admits the surplus in the change mode of the successor, by
+`ruleV0_and_ruleV1Holds_toMode_iff`. The payouts are 50,000, the mode fee with the P2PKH change
+output is 3,000, and its change threshold under `reject` is 1,000. So the wallet admits the surplus
+of an input of 54,000, and not that of an input of 53,999. -/
+example :
+    (RuleV0 (contextOf .reject 1_000) (oneInput p2pkh 54_000) p2pkhMode ∧
+        (contextOf .reject 1_000).RuleV1Holds (oneInput p2pkh 54_000) p2pkhMode) ∧
+      ¬ (RuleV0 (contextOf .reject 1_000) (oneInput p2pkh 53_999) p2pkhMode ∧
+        (contextOf .reject 1_000).RuleV1Holds (oneInput p2pkh 53_999) p2pkhMode) :=
+  have h := fun c => ruleV0_and_ruleV1Holds_toMode_iff (ctx := contextOf .reject 1_000) (c := c)
+    (s := .transparent p2pkhChange) (threshold := 1_000) (fun h => h.elim) (by decide)
+  ⟨(h _).mpr (by decide), fun hc => absurd ((h _).mp hc) (by decide)⟩
 
 /-- The successor in a list with a split. In the list with the split `ironwoodThree`, the successor
 of the first change mode is the change output in Ironwood of the list without splits, by

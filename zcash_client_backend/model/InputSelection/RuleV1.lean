@@ -74,8 +74,10 @@ namespace InputSelection
 when the change mode has one shielded change output. The result for a split does not depend on the
 dust action. For a transparent change output, `reject` and `addDustToFee` have the same result, and
 `allowDustChange` has a change threshold that is no greater (`transparentChangeThreshold`). Without
-a change output, the wallet admits a positive surplus only under `addDustToFee` (`SurplusToFee`).
-The constructors are the three actions of `DustAction` of the crate `zcash_client_backend`. -/
+a change output, the wallet admits a positive surplus of at most `maxSurplusToFee` when the change
+output of the successor would hold exactly 0, and under `addDustToFee` also when it would hold less
+than its dust cutoff (`SurplusToFee`). The constructors are the three actions of `DustAction` of the
+crate `zcash_client_backend`. -/
 inductive DustAction where
   /-- For one shielded change output, the wallet does not admit such a surplus. -/
   | reject

@@ -238,7 +238,7 @@ theorem applyRuleV1_feePaid_sub_fee_le {settings : ChangeSettings} {m : ChangeMo
     rcases hadm with hzero | hfee
     · rw [hzero]
       exact Nat.zero_le _
-    · obtain ⟨_, _, _, _, _, hle, _⟩ := (surplusToFee_iff ..).mp hfee
+    · obtain ⟨_, _, _, _, hle, _⟩ := (surplusToFee_iff ..).mp hfee
       exact hle
 
 /-- The change threshold of a change mode. The argument `settings` is the settings of rule V1, and

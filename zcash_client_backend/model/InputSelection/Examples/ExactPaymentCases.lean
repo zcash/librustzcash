@@ -121,18 +121,12 @@ example :
   decide +kernel
 
 /-- A note of 23,000 pays exactly with a change output, which would then be worth 0. The request has
-no change memo. Under `reject` and `allowDustChange` the wallet admits neither the surplus 1,000
-without a change output nor the surplus 0 with one, and the change would be dust. Under
-`addDustToFee` the transaction has no change output, and pays 3,000. -/
-example :
-    let v := viewWith .ironwood [note 23_000 0] []
-    proposalFor (twoPayments .reject) toShielded v =
-        .ok (.failure (some (.changeWouldBeDust (zat 0) (some (zat 1_000))))) ∧
-      proposalFor (twoPayments .allowDustChange) toShielded v =
-        .ok (.failure (some (.changeWouldBeDust (zat 0) (some (zat 1))))) ∧
-      proposalFor (twoPayments .addDustToFee) toShielded v =
-        paid 23_000 noChangeThenIronwood [] (zat 3_000) := by
-  decide +kernel
+no change memo. Under every dust action the transaction has no change output, and pays 3,000, the
+fee of a transaction with the change output. -/
+example (action : DustAction) :
+    proposalFor (twoPayments action) toShielded (viewWith .ironwood [note 23_000 0] []) =
+      paid 23_000 noChangeThenIronwood [] (zat 3_000) := by
+  cases action <;> decide +kernel
 
 /-- The same request with a change memo. The note of 23,000 pays exactly under every dust action,
 with one Ironwood change output that is worth 0 and carries the change memo. -/
