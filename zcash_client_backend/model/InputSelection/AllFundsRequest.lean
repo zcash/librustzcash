@@ -12,12 +12,13 @@ request and spend counts.
 
 The fixed context of a request (`AllFundsRequest.context`) holds the other payouts, without the
 residual output. For a residual `r`, the wallet puts the residual output at the value `r` into the
-payouts, and the change mode of the request takes the place of the lists of the change strategy
-(`AllFundsRequest.contextWith`). So the layout, the limits, the mode fee, the rules and the balance
-call of the model apply to an all-funds request. The numbers of the layout and the mode fee do not
-depend on `r` (`AllFundsRequest.layout_rules`, `AllFundsRequest.modeFee_rules`). The wallet computes
-them, and the source classes of the request, at the value 0 of the residual output. No amount of the
-residual output is known at that time, and the wallet compares no value 0 with a threshold.
+payouts, and the change mode of the request, without its split, takes the place of the lists of the
+change strategy (`AllFundsRequest.contextWith`). So the layout, the limits, the mode fee, the rules
+and the balance call of the model apply to an all-funds request. The numbers of the layout and the
+mode fee do not depend on `r` (`AllFundsRequest.layout_rules`, `AllFundsRequest.modeFee_rules`). The
+wallet computes them, and the source classes of the request, at the value 0 of the residual output.
+No amount of the residual output is known at that time, and the wallet compares no value 0 with a
+threshold.
 
 The module also defines:
 
@@ -92,13 +93,14 @@ structure AllFundsRequest where
 namespace AllFundsRequest
 
 /-- The fixed context with the residual output at a value. The argument `q` is the request, and `r`
-is the value. The result has the payouts `q.residualOutput.payouts q.context.payouts r`, and the one
-change mode `q.residualOutput.changeMode` for every kind of attempt and every source summary. Every
-other value is that of `q.context`. -/
+is the value. The result has the payouts `q.residualOutput.payouts q.context.payouts r`. For every
+kind of attempt and every source summary, it lists the change mode of the request without its split,
+`q.residualOutput.changeMode.withoutSplit`, and no other. Every other value is that of
+`q.context`. -/
 def contextWith (q : AllFundsRequest) (r : Nat) : SearchContext :=
   { q.context with
     payouts := q.residualOutput.payouts q.context.payouts r
-    listedModes := fun _ _ => [q.residualOutput.changeMode] }
+    listedModes := fun _ _ => [q.residualOutput.changeMode.withoutSplit] }
 
 /-- The context of rules V0 to V3 with the residual output at a value. The argument `q` is the
 request, and `r` is the value. An all-funds request has no attempt in the value pool of the
@@ -248,18 +250,17 @@ theorem guarantees_rules {q : AllFundsRequest} (h : q.MeetsPreconditions) (r : N
   listedFirstStageSource := h.listedFirstStageSource
 
 /-- Under the preconditions of the request, the change goes to no value pool in the first stage of
-closure. The one change mode of the request is listed for a transaction without a source value pool
-too. -/
+closure. The change mode of the request without its split is listed for a transaction without a
+source value pool too. -/
 theorem closures_ne_firstStage {q : AllFundsRequest} (h : q.MeetsPreconditions) {x : Pool}
     (hx : changePool q.mode.destination = some x) : q.context.closures x ≠ .firstStage :=
   fun hc => Bool.false_ne_true
-    (h.listedFirstStageSource (.ofPools fun _ => false) q.mode (List.mem_singleton_self _) x hx hc)
+    (h.listedFirstStageSource (.ofPools fun _ => false) q.mode.withoutSplit
+      (List.mem_singleton_self _) x (q.mode.changePool_withoutSplit.trans hx) hc)
 
 /-- Rule V3 holds for every candidate in the change mode of the request. -/
-theorem ruleV3 (q : AllFundsRequest) (c : Candidate) (r : Nat) : RuleV3 (q.rules r) c q.mode := by
-  show q.residualOutput.changeMode.withoutSplit ∈ [q.residualOutput.changeMode]
-  rw [q.residualOutput.withoutSplit_changeMode]
-  exact List.mem_singleton_self _
+theorem ruleV3 (q : AllFundsRequest) (c : Candidate) (r : Nat) : RuleV3 (q.rules r) c q.mode :=
+  List.mem_singleton_self q.residualOutput.changeMode.withoutSplit
 
 end AllFundsRequest
 

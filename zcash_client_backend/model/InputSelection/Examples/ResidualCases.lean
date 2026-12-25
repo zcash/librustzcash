@@ -1,14 +1,16 @@
 import InputSelection.AllFundsAdmissible
 import InputSelection.Examples.AllFundsFixtures
+import InputSelection.Examples.SplitFixtures
 
 /-!
 # Examples for the residual output and the admissible candidates of an all-funds request
 
 The payouts, the value of the change and the least residual for each kind of residual output and
 each dust action; the source classes, the bound and the preconditions of the requests of the paths;
-the residual with a ZIP 233 amount and below 0; and the balance call for a shielding of one output
-of 2,500 with the fee 2,000, under each dust action. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module.
+the residual with a ZIP 233 amount and below 0; the balance call for a shielding of one output of
+2,500 with the fee 2,000, under each dust action; and a shielding with a split into three change
+outputs. The root module `InputSelection` and the model modules import no example module.
+`lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.ResidualCases
@@ -17,6 +19,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures (allPools zat ironwoodPayment oneNote ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.AllFundsFixtures
+open InputSelection.Examples.SplitFixtures (splitOutputs)
 
 /-! ## The residual output -/
 
@@ -28,12 +31,12 @@ example :
         [40_000, 700] ∧
       ((ResidualOutput.transparentOutput 34).payouts ironwoodPayment 700).transparentPayments =
         [⟨700, 34⟩] ∧
-      ((ResidualOutput.shieldedChange .ironwood).payouts ironwoodPayment 700).payments .ironwood =
-        [40_000] ∧
+      ((ResidualOutput.shieldedChange .ironwood .one).payouts ironwoodPayment 700).payments
+        .ironwood = [40_000] ∧
       (ResidualOutput.shieldedPayment .ironwood).changeValue 700 = 0 ∧
-      (ResidualOutput.shieldedChange .ironwood).changeValue 700 = 700 ∧
+      (ResidualOutput.shieldedChange .ironwood .one).changeValue 700 = 700 ∧
       (ResidualOutput.shieldedPayment .ironwood).changeMode = .noChangeOutput none ∧
-      (ResidualOutput.shieldedChange .ironwood).changeMode = ironwoodOne := by
+      (ResidualOutput.shieldedChange .ironwood .one).changeMode = ironwoodOne := by
   decide
 
 /-- The least residual of a shielding with the least value 100 and the policy dust threshold 1,000:
@@ -43,7 +46,7 @@ example :
     (shieldP2pkh .reject).leastResidual = 1_000 ∧
       (shieldP2pkh .allowDustChange).leastResidual = 100 ∧
       (shieldP2pkh .addDustToFee).leastResidual = 1_000 ∧
-      (ResidualOutput.shieldedChange .ironwood).leastResidual
+      (ResidualOutput.shieldedChange .ironwood .one).leastResidual
         { (shieldP2pkh .addDustToFee).context.settings with maxSurplusToFee := 400 } 100 = 401 := by
   decide
 
@@ -148,6 +151,58 @@ example (action : DustAction) :
     (c := oneInput p2pkh 2_500) (by cases action <;> decide) (by cases action <;> decide)
     (by decide) 500
   rw [h]
+  cases action <;> decide
+
+/-! ## A residual output with a split -/
+
+/-- The request `shieldP2pkh` with a split of the change into three outputs with the least value
+2,000 each. The request of a shielding has one change output. -/
+def shieldThree (action : DustAction) : AllFundsRequest :=
+  { shieldP2pkh action with
+    residualOutput := .shieldedChange .ironwood (splitOutputs [2_000, 2_000, 2_000]) }
+
+/-- The request with a split has the rule context and the preconditions of the request with one
+change output. Its least residual is the sum 6,000 of the least values, under each dust action. With
+the least value 7,000 of the request, the least residual is 7,000. -/
+example (action : DustAction) :
+    (shieldThree action).rules 0 = (shieldP2pkh action).rules 0 ∧
+      (shieldThree action).MeetsPreconditions ∧ (shieldThree action).leastResidual = 6_000 ∧
+      ({ shieldThree action with leastValue := 7_000, leastValue_pos := by decide } :
+        AllFundsRequest).leastResidual = 7_000 := by
+  refine ⟨rfl, ?_⟩
+  cases action <;> decide
+
+/-- The policy dust threshold 1,000 has no part in the least residual of a split. For three outputs
+with the least value 200 each and the least value 100 of the request, the least residual is 600
+under each dust action. -/
+example (action : DustAction) :
+    ({ shieldP2pkh action with
+        residualOutput := .shieldedChange .ironwood (splitOutputs [200, 200, 200]) } :
+      AllFundsRequest).leastResidual = 600 := by
+  cases action <;> decide
+
+/-- An output of 9,000 leaves the residual 7,000 after the fixed fee 2,000. The balance call divides
+the whole residual among the three outputs. The amount 1,000 beyond the least values has three equal
+parts of 333, and the first output has the remainder 1 too. -/
+example (action : DustAction) :
+    (oneInput p2pkh 9_000).balanceCall (shieldThree action).context.layout
+        (shieldThree action).context.feeRule ((shieldThree action).rules 7_000)
+        (shieldThree action).mode =
+      .ok { changeValues := [zat 2_334, zat 2_333, zat 2_333], feePaid := zat 2_000 } := by
+  cases action <;> decide
+
+/-- With a split, an output of 9,000 is admissible at 7,000, and an output of 7,999 is not at 5,999,
+by `AllFundsRequest.admissibleAt_iff`. With one change output, the second is admissible too. -/
+example (action : DustAction) :
+    (shieldThree action).AdmissibleAt (oneInput p2pkh 9_000) 7_000 ∧
+      ¬ (shieldThree action).AdmissibleAt (oneInput p2pkh 7_999) 5_999 ∧
+      (shieldP2pkh action).AdmissibleAt (oneInput p2pkh 7_999) 5_999 := by
+  rw [AllFundsRequest.admissibleAt_iff (by cases action <;> decide) (by cases action <;> decide)
+      (by decide),
+    AllFundsRequest.admissibleAt_iff (by cases action <;> decide) (by cases action <;> decide)
+      (by decide),
+    AllFundsRequest.admissibleAt_iff (by cases action <;> decide) (by cases action <;> decide)
+      (by decide)]
   cases action <;> decide
 
 end InputSelection.Examples.ResidualCases

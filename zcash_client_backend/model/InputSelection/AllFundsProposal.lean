@@ -15,7 +15,7 @@ The wallet makes a proposal when the residual of the kept choice is at least the
 the request. The balance of the proposal is that of the balance call with the residual output at the
 residual. A proposal has no field for the residual. For a payment, it is the residual of the
 candidate of the proposal (`AllFundsRequest.residualOf` for `Proposal.candidate`), and the balance
-has no change value. For shielded change, it is the one change value too.
+has no change value. For shielded change, it is the sum of the change values too.
 
 No theorem of this module depends on the preconditions of the request. No definition or theorem of
 this module names a particular value pool, a particular input class or a kind of transparent output.

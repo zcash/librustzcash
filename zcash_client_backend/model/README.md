@@ -358,7 +358,9 @@ caller, and the residual output is a shielded payment to a given address. The wa
 request with a candidate that is within the limits and whose residual is at least the least residual
 of the request. The least residual depends on no input. It is the greatest of the numbers that
 apply: the least value of the path, the relay dust threshold of a transparent residual output, and
-the least surplus that one shielded change output has whole under rule V1.
+the least surplus that one shielded change output has whole under rule V1. The residual output can
+also be a split into two or more shielded change outputs. The sum of the least values of these
+outputs then applies in the place of that least surplus.
 
 A caller can ask for the inputs that one transaction can spend. The wallet then goes through the
 non-empty sets of the named input classes with a non-empty list. For each set, it takes the choice
@@ -433,11 +435,11 @@ theorems depend (`AllFundsRequest.MeetsPreconditions`), and has no function that
 errors.
 
 The model does not have these parts of an all-funds request. It has no free inputs after the
-selection, and no split of the change of a shielding. The theorem on the greatest residual is about
-the proposal without them. It has no second transaction for a recipient of ZIP 320. It has no
-request by class, in which the caller specifies exact amounts or all notes for each value pool and
-can request all legacy outputs. It does not bound the number of the tests of the selection: for `m`
-named classes with a non-empty list there are `2^m - 1` non-empty sets.
+selection, and no choice of a split for the change of a shielding. The theorem on the greatest
+residual is about the proposal without them. It has no second transaction for a recipient of ZIP
+320. It has no request by class, in which the caller specifies exact amounts or all notes for each
+value pool and can request all legacy outputs. It does not bound the number of the tests of the
+selection: for `m` named classes with a non-empty list there are `2^m - 1` non-empty sets.
 
 The model consists of executable definitions and theorems about them. The example modules hold
 examples that Lean checks during the build. The fixture modules `InputSelection.Examples.Fixtures`,
@@ -640,7 +642,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/TransparentOutputs.lean` | The transparent outputs of a proposal, the payouts and the transparent change output (`SearchContext.proposalTransparentOutputs`), as the transparent outputs of its layout (`SearchContext.map_size_proposalTransparentOutputs`), each worth at least its relay dust threshold (`SearchContext.proposeRequest_transparentOutputs`); and no transparent output in the layout of a transaction that spends a coinbase output, for a candidate of any input classes, when the class of the coinbase output is a source class of the request and rule V3 holds for the list of a change strategy (`SearchContext.outputSizes_eq_nil_of_coinbase`), and so in the layout of a proposal that spends a coinbase output (`SearchContext.proposeRequest_outputSizes_of_coinbase`); and a transparent change output beside a post-quantum input, which is a post-quantum output (`SearchContext.proposeRequest_isPostQuantum_change`). |
 | `InputSelection/NoChangeProposal.lean` | A change mode without a change output in a record and in the reason "the surplus has no destination" (`SearchContext.RecordFacts.noChangeOutput`, `SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`); no binary search for it (`SearchContext.hasChangeOutput_of_mem_lowerBoundModes`); the balance and the fee of a proposal without a change output (`SearchContext.noChangeOutput_of_balanceCall`, `SearchContext.proposeRequest_noChangeOutput`); and no free input (`SearchContext.runRequest_finishProposal_of_not_hasChangeOutput`). |
 | `InputSelection/WholeSurplus.lean` | The least surplus that one shielded change output has whole under rule V1 (`ChangeSettings.wholeSurplusThreshold`, `ruleV1_one_eq_whole_iff`). |
-| `InputSelection/ResidualOutput.lean` | The residual output of an all-funds request (`ResidualOutput`) with the change mode of the transaction (`ResidualOutput.changeMode`, `ResidualOutput.withoutSplit_changeMode`), the payouts with the residual output at a value (`ResidualOutput.payouts`), whose number of payments and sizes do not depend on the value (`ResidualOutput.paymentCount_payouts`, `ResidualOutput.transparentOutputSizes_payouts`), the value of the change (`ResidualOutput.changeValue`, `ResidualOutput.total_payouts_add_changeValue`), the relay dust threshold (`ResidualOutput.relayThreshold`), and the least residual (`ResidualOutput.leastResidual`, `ResidualOutput.leastValue_le_leastResidual`) as one bound for the conditions on the output and rule V1 (`ResidualOutput.exists_applyRuleV1_changeValue_iff`). |
+| `InputSelection/ResidualOutput.lean` | The residual output of an all-funds request (`ResidualOutput`) with the change mode of the transaction (`ResidualOutput.changeMode`), the payouts with the residual output at a value (`ResidualOutput.payouts`), whose number of payments and sizes do not depend on the value (`ResidualOutput.paymentCount_payouts`, `ResidualOutput.transparentOutputSizes_payouts`), the value of the change (`ResidualOutput.changeValue`, `ResidualOutput.total_payouts_add_changeValue`), the relay dust threshold (`ResidualOutput.relayThreshold`), and the least residual (`ResidualOutput.leastResidual`, `ResidualOutput.leastValue_le_leastResidual`) as one bound for the conditions on the output and rule V1 (`ResidualOutput.exists_applyRuleV1_changeValue_iff`). |
 | `InputSelection/AllFundsRequest.lean` | The bound of a request on the spend counts (`PathBound`, `PathBound.unbounded`, `PathBound.coinbaseInputs`); an all-funds request (`AllFundsRequest`) with its contexts for a value of the residual output (`AllFundsRequest.contextWith`, `AllFundsRequest.rules`, `AllFundsRequest.rules_hasModeFee`), its change mode and least residual (`AllFundsRequest.mode`, `AllFundsRequest.leastResidual`, `AllFundsRequest.leastResidual_pos`); the layout and the mode fee for spend counts (`AllFundsRequest.layoutOf`, `AllFundsRequest.modeFee`, `AllFundsRequest.modeFee?`), which do not depend on the value of the residual output (`AllFundsRequest.layout_rules`, `AllFundsRequest.modeFee_rules`); the test of the limits with the bound (`AllFundsRequest.withinLimits`, `AllFundsRequest.withinLimits_eq_true_iff`, `AllFundsRequest.withinLimits_of_le`); the residual as an integer (`AllFundsRequest.residualOf`), greater with one more input worth more than the floor of its class and at least as great with more value (`AllFundsRequest.residualOf_lt_of_addsInput`, `AllFundsRequest.residualOf_le_of_totalsLe`); the preconditions (`AllFundsRequest.MeetsPreconditions`, `AllFundsRequest.guarantees_rules`, `AllFundsRequest.closures_ne_firstStage`); and rule V3 for every candidate (`AllFundsRequest.ruleV3`). |
 | `InputSelection/AllFundsPaths.lean` | The all-funds requests of a send-max to a shielded recipient, to a transparent recipient and to a recipient of ZIP 320, of a shielding and of a coinbase shielding (`AllFundsRequest.sendMaxToPool`, `AllFundsRequest.sendMaxToTransparent`, `AllFundsRequest.sendMaxZip320`, `AllFundsRequest.shielding`, `AllFundsRequest.coinbaseShielding`). |
 | `InputSelection/AllFundsAdmissible.lean` | The candidates with which the wallet can answer an all-funds request at a residual (`AllFundsRequest.AdmissibleAt`, `AllFundsRequest.Delivers`), the residual of such a candidate (`AllFundsRequest.ruleV1Result?_of_surplus_eq`, `AllFundsRequest.Delivers.residualOf_eq`, `AllFundsRequest.AdmissibleAt.residualOf_eq`), and the equivalence with the bound of the least residual (`AllFundsRequest.delivers_iff`, `AllFundsRequest.admissibleAt_iff`). |
@@ -751,7 +753,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/SweepRequestCases.lean` | The proposal of a request with a failure and with an error of the request (`excludeSweepSearch`, `notUsableSearch`); the choice over a list that is not a list with splits (`emptySplits`), after which the proposal is the one without lists with splits (`dustResultLists`); and the proposal of a request on the lists of a view, with the theorems of soundness and the bound on its change. |
 | `InputSelection/Examples/SweepOutputCases.lean` | A sweep beside a P2PKH output that every candidate spends, on requests from a view (`sweptFor`) and once from the result: with a note of the plan, and with a plan that admits no note; an uneconomic P2PKH output that the wallet does not add with a plan that admits no note, that gives a sweep, or of which every part of the list fails (`failingView`), and adds without a sweep plan; a result with a P2PKH output and no note, for which the wallet does not sweep; and the theorem that the proposal of a sweep has the transparent inputs of the result, instantiated. |
 | `InputSelection/Examples/AllFundsFixtures.lean` | The values that the example modules of all-funds requests use: a fixed context (`allFunds`), a send-max of notes (`sendMaxNotes`), a shielding (`shieldP2pkh`), a coinbase shielding (`shieldCoinbase`), a send-max of outputs with a byte budget (`sendMaxOutputs`), a view with outputs alone (`viewOf`), and written-out lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two of a view with five notes (`fiveNotesView`) for the send-max of notes and for that with a smaller bundle limit (`sendMaxThree`), a send-max with a ZIP 233 amount (`sendMaxZip233`), a proposal for the comparison with a result (`allFundsProposal`), and the properties of the size estimate (`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). |
-| `InputSelection/Examples/ResidualCases.lean` | The payouts, the value of the change and the least residual for each kind of residual output, also under each dust action; the requests of the paths with their preconditions, source classes and bound; the residual below 0 and with a ZIP 233 amount; the residual after a first transparent input; and the balance call and the admissibility of a shielding of 2,500 with the fee 2,000 under each dust action. |
+| `InputSelection/Examples/ResidualCases.lean` | The payouts, the value of the change and the least residual for each kind of residual output, also under each dust action; the requests of the paths with their preconditions, source classes and bound; the residual below 0 and with a ZIP 233 amount; the residual after a first transparent input; the balance call and the admissibility of a shielding of 2,500 with the fee 2,000 under each dust action; and the least residual, the change values and the admissibility of a shielding with a split into three change outputs. |
 | `InputSelection/Examples/TakenChoicesCases.lean` | The sets of sources of three keys in order, the taken choices when all inputs pass the test and when they do not, a set without a taken choice, and the theorems about them, instantiated. |
 | `InputSelection/Examples/AllFundsCases.lean` | The named input classes and their lists; the selection when all inputs fit one transaction and when they do not, for two value pools of which the smaller set of sources wins, for two choices with the same residual, and for a coinbase shielding of the outputs of two classes with the counts 1, 2 and 0; a send-max to a transparent recipient under a spend policy that permits coinbase outputs alone; the errors of the selection; and the theorems on the kept choice, instantiated. |
 | `InputSelection/Examples/AllFundsViewCases.lean` | The test of the range over all named input classes; the proposals of a send-max of notes and of outputs, of a shielding under each dust action and of a coinbase shielding; and the theorems on the proposal, for a view with two outputs of which the byte budget admits one. |
@@ -2490,15 +2492,16 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   model are payments, whose payouts are fixed.
 - **Residual output.** The output of an all-funds request that has what the inputs leave after the
   other payouts, the ZIP 233 amount and the mode fee (`ResidualOutput`): a payment in a value pool,
-  a transparent output of a given size, or one shielded change output. The change mode of the
+  a transparent output of a given size, or the shielded change outputs of the transaction: one
+  change output, or a split. In a shielding, it is one change output. The change mode of the
   transaction follows from it (`ResidualOutput.changeMode`). With a payment or a transparent output,
   the transaction has no change output, and the change mode has no successor.
 - **Fixed context with the residual output at a value.** For an all-funds request, its fixed context
-  with the one change mode of the request. For a payment in a value pool and for a transparent
-  output, the payouts have the residual output at that value. For a shielding, the payouts are the
-  other payouts alone, and the wallet delivers the residual as change
-  (`AllFundsRequest.contextWith`, `AllFundsRequest.rules`). The layout and the mode fee do not
-  depend on the value (`AllFundsRequest.layoutOf`, `AllFundsRequest.modeFee`).
+  with the change mode of the request, without its split, as the one listed change mode. For a
+  payment in a value pool and for a transparent output, the payouts have the residual output at that
+  value. For a shielding, the payouts are the other payouts alone, and the wallet delivers the
+  residual as change (`AllFundsRequest.contextWith`, `AllFundsRequest.rules`). The layout and the
+  mode fee do not depend on the value (`AllFundsRequest.layoutOf`, `AllFundsRequest.modeFee`).
 - **Bound of a request on the spend counts.** A condition on the spend counts of all input classes
   together that still holds when a count falls (`PathBound`). A send-max and a shielding have none
   (`PathBound.unbounded`). In a coinbase shielding, the inputs with coinbase outputs are at most the
@@ -2512,10 +2515,11 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Least residual.** The least residual with which the wallet can answer an all-funds request
   (`AllFundsRequest.leastResidual`). For a payment in a value pool it is the least value of the
   request. For a transparent output it is the greater of that value and the relay dust threshold.
-  For shielded change it is the greater of that value and the least surplus that the change output
-  has whole (`ChangeSettings.wholeSurplusThreshold`): the policy dust threshold under `reject`, 0
-  under `allowDustChange`, and under `addDustToFee` the lesser of the policy dust threshold and
-  `maxSurplusToFee + 1`.
+  For a split of the change it is the greater of that value and the sum of the least values of the
+  outputs. For one shielded change output it is the greater of that value and the least surplus that
+  the output has whole (`ChangeSettings.wholeSurplusThreshold`): the policy dust threshold under
+  `reject`, 0 under `allowDustChange`, and under `addDustToFee` the lesser of the policy dust
+  threshold and `maxSurplusToFee + 1`.
 - **Candidate that is admissible at a residual.** For an all-funds request: a candidate within the
   limits of the request for which the balance call succeeds with the residual output at that value,
   with the whole residual in the residual output and exactly the mode fee. The value is at least the

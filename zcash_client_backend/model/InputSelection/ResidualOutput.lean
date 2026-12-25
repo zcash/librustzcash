@@ -12,7 +12,9 @@ at a value (`ResidualOutput.payouts`), the value of the change at a residual
 (`ResidualOutput.leastResidual`).
 
 A residual output that is a payment is one of the payouts, and the transaction has no change output.
-A residual output that is change is no payout, and the transaction has one shielded change output.
+A residual output that is change is no payout. It has the shielded change outputs of the
+transaction: one change output, or a split into two or more change outputs. The outputs of a split
+have the residual together.
 
 The module holds these theorems:
 
@@ -42,20 +44,22 @@ inductive ResidualOutput where
   /-- A transparent output of `size` bytes: the output of a transparent payment, or the ephemeral
   output of a ZIP 320 payment. -/
   | transparentOutput (size : Nat)
-  /-- The one shielded change output of the transaction, in the value pool `pool`. -/
-  | shieldedChange (pool : Pool)
+  /-- The shielded change outputs `outputs` of the transaction, in the value pool `pool`: one change
+  output, or a split. -/
+  | shieldedChange (pool : Pool) (outputs : ChangeOutputs)
   deriving DecidableEq, Repr
 
 namespace ResidualOutput
 
 /-- The change mode of the transaction. The argument `out` is the residual output. For a payment and
 for a transparent output, the result is the change mode without a change output and without a
-successor. For shielded change in the value pool `x`, the result is one change output in `x`. -/
+successor. For the shielded change outputs `outputs` in the value pool `x`, the result is
+`.shielded x outputs`. -/
 def changeMode (out : ResidualOutput) : ChangeMode :=
   match out with
   | shieldedPayment _ => .noChangeOutput none
   | transparentOutput _ => .noChangeOutput none
-  | shieldedChange x => .shielded x .one
+  | shieldedChange x outputs => .shielded x outputs
 
 /-- The payouts with the residual output at a value. The argument `out` is the residual output,
 `others` is the other payouts of the request, and `r` is the value. A payment in a value pool comes
@@ -68,7 +72,7 @@ def payouts (out : ResidualOutput) (others : Payouts) (r : Nat) : Payouts :=
   | transparentOutput size =>
     { others with
       transparentPayments := others.transparentPayments ++ [{ value := r, size := size }] }
-  | shieldedChange _ => others
+  | shieldedChange _ _ => others
 
 /-- The value of the change when the residual output has the whole residual: the sum of the values
 of the change outputs of the transaction. The argument `out` is the residual output, and `r` is the
@@ -77,7 +81,7 @@ def changeValue (out : ResidualOutput) (r : Nat) : Nat :=
   match out with
   | shieldedPayment _ => 0
   | transparentOutput _ => 0
-  | shieldedChange _ => r
+  | shieldedChange _ _ => r
 
 /-- The relay dust threshold of the residual output. The argument `out` is the residual output. The
 result is `relayDustThreshold size` for a transparent output of `size` bytes, and 0 for a shielded
@@ -86,18 +90,21 @@ def relayThreshold (out : ResidualOutput) : Nat :=
   match out with
   | shieldedPayment _ => 0
   | transparentOutput size => relayDustThreshold size
-  | shieldedChange _ => 0
+  | shieldedChange _ _ => 0
 
 /-- The least residual that the residual output can have in a transaction. The argument `out` is
 the residual output, `settings` is the settings of rule V1, and `leastValue` is the least value that
-the request has for the output. The result is `leastValue` for a payment in a value pool, the
-greater of `leastValue` and the relay dust threshold for a transparent output, and the greater of
-`leastValue` and `settings.wholeSurplusThreshold` for shielded change. -/
+the request has for the output. The result is `leastValue` for a payment in a value pool, and the
+greater of `leastValue` and the relay dust threshold for a transparent output. For one shielded
+change output, it is the greater of `leastValue` and `settings.wholeSurplusThreshold`. For a split,
+it is the greater of `leastValue` and the sum of the least values of its outputs, and the policy
+dust threshold has no part in it. -/
 def leastResidual (out : ResidualOutput) (settings : ChangeSettings) (leastValue : Nat) : Nat :=
   match out with
   | shieldedPayment _ => leastValue
   | transparentOutput size => max leastValue (relayDustThreshold size)
-  | shieldedChange _ => max leastValue settings.wholeSurplusThreshold
+  | shieldedChange _ .one => max leastValue settings.wholeSurplusThreshold
+  | shieldedChange _ (.split s) => max leastValue s.leastValues.sum
 
 /-! ## The value of the outputs, and the numbers of the layout -/
 
@@ -133,7 +140,7 @@ theorem total_payouts_add_changeValue (out : ResidualOutput) (others : Payouts) 
     rw [hsum]
     show sumPools others.paymentValue + _ + 0 = _
     omega
-  | shieldedChange _ => rfl
+  | shieldedChange _ _ => rfl
 
 /-- The number of payments in each value pool `y` does not depend on the value of the residual
 output. -/
@@ -148,7 +155,7 @@ theorem paymentCount_payouts (out : ResidualOutput) (others : Payouts) (r r' : N
       rfl
     · rw [Fun.update_of_ne h, Fun.update_of_ne h]
   | transparentOutput _ => rfl
-  | shieldedChange _ => rfl
+  | shieldedChange _ _ => rfl
 
 /-- The sizes of the transparent outputs among the payouts do not depend on the value of the
 residual output. -/
@@ -162,17 +169,9 @@ theorem transparentOutputSizes_payouts (out : ResidualOutput) (others : Payouts)
     dsimp only
     rw [List.map_append, List.map_append, List.map_append, List.map_append]
     rfl
-  | shieldedChange _ => rfl
+  | shieldedChange _ _ => rfl
 
 /-! ## The least residual -/
-
-/-- The change mode of the transaction is not a split, so it is its own `withoutSplit`. -/
-theorem withoutSplit_changeMode (out : ResidualOutput) :
-    out.changeMode.withoutSplit = out.changeMode :=
-  match out with
-  | shieldedPayment _ => rfl
-  | transparentOutput _ => rfl
-  | shieldedChange _ => rfl
 
 /-- The least residual is at least the least value that the request has for the output. -/
 theorem leastValue_le_leastResidual (out : ResidualOutput) (settings : ChangeSettings)
@@ -180,7 +179,8 @@ theorem leastValue_le_leastResidual (out : ResidualOutput) (settings : ChangeSet
   match out with
   | shieldedPayment _ => Nat.le_refl _
   | transparentOutput _ => Nat.le_max_left ..
-  | shieldedChange _ => Nat.le_max_left ..
+  | shieldedChange _ .one => Nat.le_max_left ..
+  | shieldedChange _ (.split _) => Nat.le_max_left ..
 
 /-- The conditions on the residual, as one bound.
 
@@ -206,18 +206,26 @@ theorem exists_applyRuleV1_changeValue_iff (out : ResidualOutput) (settings : Ch
   | transparentOutput size =>
     exact ⟨fun h => Nat.max_le.mpr ⟨h.1, h.2.1⟩,
       fun h => ⟨(Nat.max_le.mp h).1, (Nat.max_le.mp h).2, _, hzero⟩⟩
-  | shieldedChange x =>
-    show leastValue ≤ r ∧ 0 ≤ r ∧ (∃ values, ruleV1 settings .one fee r = some _) ↔ max _ _ ≤ r
-    rw [Nat.max_le]
-    constructor
-    · intro ⟨hle, _, values, hv1⟩
-      obtain ⟨value, rfl⟩ := List.length_eq_one_iff.mp (ruleV1_length_changeValues hv1)
-      have hsum : [value].sum + fee = fee + r := ruleV1_sum_add_feePaid hv1
-      rw [List.sum_singleton] at hsum
-      have hvalue : value = r := by omega
-      exact ⟨hle, (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos hle) fee).mp (hvalue ▸ hv1)⟩
-    · exact fun h => ⟨h.1, Nat.zero_le r, _,
-        (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos h.1) fee).mpr h.2⟩
+  | shieldedChange x outputs =>
+    cases outputs with
+    | one =>
+      show leastValue ≤ r ∧ 0 ≤ r ∧ (∃ values, ruleV1 settings .one fee r = some _) ↔ max _ _ ≤ r
+      rw [Nat.max_le]
+      constructor
+      · intro ⟨hle, _, values, hv1⟩
+        obtain ⟨value, rfl⟩ := List.length_eq_one_iff.mp (ruleV1_length_changeValues hv1)
+        have hsum : [value].sum + fee = fee + r := ruleV1_sum_add_feePaid hv1
+        rw [List.sum_singleton] at hsum
+        have hvalue : value = r := by omega
+        exact ⟨hle, (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos hle) fee).mp (hvalue ▸ hv1)⟩
+      · exact fun h => ⟨h.1, Nat.zero_le r, _,
+          (ruleV1_one_eq_whole_iff (Nat.lt_of_lt_of_le hpos h.1) fee).mpr h.2⟩
+    | split s =>
+      show leastValue ≤ r ∧ 0 ≤ r ∧ (∃ values, ruleV1 settings (.split s) fee r = some _) ↔
+        max _ _ ≤ r
+      rw [Nat.max_le]
+      exact ⟨fun ⟨hle, _, _, hv1⟩ => ⟨hle, (ruleV1_split_changeValues hv1).1⟩,
+        fun h => ⟨h.1, Nat.zero_le r, _, ruleV1_split_of_le settings fee h.2⟩⟩
 
 end ResidualOutput
 

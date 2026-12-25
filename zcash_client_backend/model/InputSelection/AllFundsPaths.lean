@@ -58,11 +58,11 @@ def sendMaxZip320 (sc : SearchContext) (secondFee size : Nat) : AllFundsRequest 
   pathBound := .unbounded
 
 /-- A shielding. The argument `sc` is the fixed context, `x` is the value pool of the change, and
-`threshold` is the shielding threshold of the caller. The request permits no value pool as a source.
--/
+`threshold` is the shielding threshold of the caller. The residual output is one shielded change
+output. The request permits no value pool as a source. -/
 def shielding (sc : SearchContext) (x : Pool) (threshold : Nat) : AllFundsRequest where
   context := { sc with permitted := fun _ => false }
-  residualOutput := .shieldedChange x
+  residualOutput := .shieldedChange x .one
   leastValue := max 1 threshold
   leastValue_pos := Nat.lt_of_lt_of_le Nat.one_pos (Nat.le_max_left ..)
   pathBound := .unbounded
