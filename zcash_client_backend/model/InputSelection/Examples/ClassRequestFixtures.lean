@@ -13,11 +13,13 @@ change (`withoutChangeReceiver`) and with another closure state of the value poo
 (`classLists`), and with a remainder (`listsOf`, `cappedList`). The module also has these requests
 with their lists: an exact amount that five old notes or one valuable note is worth (`worked`,
 `workedLists`); every Sapling note beside what one transaction can spend of Ironwood (`bothModes`,
-`bothModesLists`); and a request for which the fee rule has no fee for one choice
-(`highMarginalFee`, `highMarginalFeeLists`). The output of each request has 42 bytes, the size of a
-post-quantum output, and the value pool of the change is Ironwood. The modules `ClassRequestCases`
-and `ClassSelectionCases` use these values. The root module `InputSelection` and the model modules
-import no example module. `lake build` checks every example module.
+`bothModesLists`); a request for which the fee rule has no fee for one choice
+(`highMarginalFee`, `highMarginalFeeLists`); and an exact amount of 30,000 with a fixed fee
+(`exactThirty`, `exactThirtyLists`, `exactThirtyCapped`). The output of each request has 42 bytes,
+the size of a post-quantum output, and the value pool of the change is Ironwood. The modules
+`ClassRequestCases`, `ClassSelectionCases` and `ClassReasonCases` use these values. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module.
 -/
 
 namespace InputSelection.Examples.ClassRequestFixtures
@@ -151,5 +153,20 @@ def highMarginalFeeLists : SearchLists :=
   let notes := notesOf [note 271_000_000_000_000 0] [note 1_090_000_000_000_000 0]
     [note 271_000_000_000_000 0]
   classLists highMarginalFee notes notes [output p2pkh 271_000_000_000_000 0]
+
+/-- A request for 30,000 of Orchard with the settings `settings` and the fixed fee 1,000. -/
+def exactThirty (settings : ChangeSettings) : ClassRequest :=
+  classRequest (.fixed 1_000) settings .nothing (.exact 30_000) .nothing
+
+/-- Lists with the Orchard list `orchard`, by age and by value, and no other input. -/
+def exactThirtyCapped (orchard : NoteList) : SearchLists :=
+  let lists := fun
+    | .orchard => orchard
+    | _ => listWith []
+  listsOf lists lists
+
+/-- Lists with the Orchard notes `orchard`, by age and by value, without a remainder and without
+another input. -/
+def exactThirtyLists (orchard : List Note) : SearchLists := exactThirtyCapped (listWith orchard)
 
 end InputSelection.Examples.ClassRequestFixtures

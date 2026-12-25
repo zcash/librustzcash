@@ -201,3 +201,7 @@ import InputSelection.ExcessRule
 import InputSelection.ClassRequest
 import InputSelection.ClassSelections
 import InputSelection.ClassSelectionFacts
+import InputSelection.ClassOutcome
+import InputSelection.ClassReasons
+import InputSelection.ClassStages
+import InputSelection.ClassOutcomes
