@@ -70,6 +70,16 @@ theorem valueSum_le_valueSum_take {arr s : List Note} {k : Nat} (hord : MostValu
   rw [← hlen]
   exact ListSum.sum_map_le_sum_map_take (f := Note.value) hord hnodup hmem
 
+/-- The value of distinct notes, at most as many as a cap. Let the list `arr` be ordered most
+valuable first, and let `s` be distinct notes of `arr`, at most `cap` of them. Then `s` is worth at
+most the first notes of `arr.take cap`, as many as `s` has. -/
+theorem valueSum_le_valueSum_take_take {arr s : List Note} {cap : Nat}
+    (hord : MostValuableFirst arr) (hnodup : s.Nodup) (hmem : ∀ note ∈ s, note ∈ arr)
+    (hcap : s.length ≤ cap) :
+    Note.valueSum s ≤ Note.valueSum ((arr.take cap).take s.length) := by
+  rw [List.take_take, Nat.min_eq_left hcap]
+  exact hord.valueSum_le_valueSum_take hnodup hmem rfl
+
 /-- Two lists of notes that are permutations of each other and that are both ordered most
 valuable first have the same values in the same order: `arr.map Note.value` equals
 `arr'.map Note.value`. -/

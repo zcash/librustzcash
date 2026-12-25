@@ -196,3 +196,4 @@ import InputSelection.AllFundsEverythingFacts
 import InputSelection.AllFundsSplit
 import InputSelection.AllFundsFreeInputs
 import InputSelection.AllFundsFinal
+import InputSelection.FewestNotes
