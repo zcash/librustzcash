@@ -308,7 +308,7 @@ example :
 
 /-- The amount `required` is absent because Sapling is in the second stage of closure.
 Sapling holds a payment of the value zero, which breaks the guarantee
-`NoSecondStagePayment`. -/
+`NoClosedPoolPayment`. -/
 example :
     let ctx := { nu8Context with
       closures := saplingSecondStage, payouts := payouts [0] [] [60] 0 }

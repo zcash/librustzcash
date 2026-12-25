@@ -4,7 +4,7 @@ import InputSelection.PotentialAttempts
 # The checks of a request
 
 This module defines the checks of a request that the wallet makes before the search
-(`SearchContext.NoSecondStagePayment`, `SearchContext.PaymentPoolsUsable`,
+(`SearchContext.NoClosedPoolPayment`, `SearchContext.PaymentPoolsUsable`,
 `SearchContext.RequiredBundlesUsable`, `SearchContext.HasPotentialChangeMode`, together
 `SearchContext.PassesChecks`), the errors of a request (`RequestError`), and the error of the first
 check that fails, in the order in which the wallet checks them (`SearchContext.checkError?`).
@@ -26,14 +26,14 @@ The module holds these theorems:
 * the change strategy lists a change mode for some potential attempt when the list of the
   attempts is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`);
 * the checks of the second stage of closure and of the usable value pools are facts of the
-  guarantees of the rule context of each kind of attempt (`SearchContext.noSecondStagePayment_iff`,
+  guarantees of the rule context of each kind of attempt (`SearchContext.noClosedPoolPayment_iff`,
   `SearchContext.paymentPoolsUsable_iff`); under the guarantees of the fixed context the checks pass
   when the list of the attempts is not empty and the value pools of the required bundles are usable
   (`SearchContext.passesChecks_of_mem_attempts`); the guarantees of the rule context of each kind
   follow from the checks and the facts that remain (`SearchContext.ruleGuarantees_of_passesChecks`);
 * the error of the first failed check: `none` exactly when the checks pass
   (`SearchContext.checkError?_eq_none_iff`), and each error exactly when its check fails and the
-  checks before it pass (`SearchContext.checkError?_eq_secondStagePayment_iff`,
+  checks before it pass (`SearchContext.checkError?_eq_closedPoolPayment_iff`,
   `SearchContext.checkError?_eq_paymentPoolNotUsable_iff`,
   `SearchContext.checkError?_eq_requiredBundleNotUsable_iff`,
   `SearchContext.checkError?_eq_noPotentialChangeMode_iff`); the error of the required bundles holds
@@ -53,16 +53,16 @@ variable {sc : SearchContext}
 
 /-- The check that no value pool in the second stage of closure holds a payment, also none of the
 value zero. The argument `sc` is the fixed context. The proposition is the fact
-`NoSecondStagePayment` of the rule context of the kind `general`: for every value pool `x`, if
+`NoClosedPoolPayment` of the rule context of the kind `general`: for every value pool `x`, if
 `sc.closures x = .secondStage`, then `sc.payouts.paymentCount x = 0`. The fact depends only on the
 closure states and the payouts. The rule contexts of both kinds have the same closure states and
-payouts (`SearchContext.noSecondStagePayment_iff`). -/
-def NoSecondStagePayment (sc : SearchContext) : Prop :=
-  (sc.ruleContext .general).NoSecondStagePayment
+payouts (`SearchContext.noClosedPoolPayment_iff`). -/
+def NoClosedPoolPayment (sc : SearchContext) : Prop :=
+  (sc.ruleContext .general).NoClosedPoolPayment
 
-/-- `NoSecondStagePayment` is decidable. -/
-instance (sc : SearchContext) : Decidable sc.NoSecondStagePayment :=
-  inferInstanceAs (Decidable (sc.ruleContext .general).NoSecondStagePayment)
+/-- `NoClosedPoolPayment` is decidable. -/
+instance (sc : SearchContext) : Decidable sc.NoClosedPoolPayment :=
+  inferInstanceAs (Decidable (sc.ruleContext .general).NoClosedPoolPayment)
 
 /-- The check that every value pool that holds a payment is usable. The argument `sc` is the fixed
 context. The proposition is the fact `PaymentsUsable` of the rule context of the kind `general`:
@@ -161,16 +161,16 @@ structure PassesChecks (sc : SearchContext) : Prop where
   /-- The change strategy lists a change mode for some potential attempt. -/
   hasPotentialChangeMode : sc.HasPotentialChangeMode
   /-- No value pool in the second stage of closure holds a payment. -/
-  noSecondStagePayment : sc.NoSecondStagePayment
+  noClosedPoolPayment : sc.NoClosedPoolPayment
   /-- Every value pool whose bundle the padding of the caller requires is usable. -/
   requiredBundlesUsable : sc.RequiredBundlesUsable
 
 /-- `sc.PassesChecks` holds exactly when each of its four facts holds. -/
 theorem passesChecks_iff (sc : SearchContext) :
     sc.PassesChecks ↔
-      (sc.PaymentPoolsUsable ∧ sc.HasPotentialChangeMode ∧ sc.NoSecondStagePayment ∧
+      (sc.PaymentPoolsUsable ∧ sc.HasPotentialChangeMode ∧ sc.NoClosedPoolPayment ∧
         sc.RequiredBundlesUsable) :=
-  ⟨fun h => ⟨h.paymentPoolsUsable, h.hasPotentialChangeMode, h.noSecondStagePayment,
+  ⟨fun h => ⟨h.paymentPoolsUsable, h.hasPotentialChangeMode, h.noClosedPoolPayment,
       h.requiredBundlesUsable⟩,
     fun ⟨h1, h2, h3, h4⟩ => ⟨h1, h2, h3, h4⟩⟩
 
@@ -187,10 +187,10 @@ theorem paymentPoolsUsable_iff (sc : SearchContext) (k : AttemptKind) :
   Iff.rfl
 
 /-- The kind of the rule context does not matter for the check that no value pool in the second
-stage of closure holds a payment: it is the fact `NoSecondStagePayment` of the rule context of each
+stage of closure holds a payment: it is the fact `NoClosedPoolPayment` of the rule context of each
 kind of attempt. -/
-theorem noSecondStagePayment_iff (sc : SearchContext) (k : AttemptKind) :
-    sc.NoSecondStagePayment ↔ (sc.ruleContext k).NoSecondStagePayment :=
+theorem noClosedPoolPayment_iff (sc : SearchContext) (k : AttemptKind) :
+    sc.NoClosedPoolPayment ↔ (sc.ruleContext k).NoClosedPoolPayment :=
   Iff.rfl
 
 /-- The change strategy lists a change mode for some potential attempt when the list of the
@@ -207,7 +207,7 @@ theorem passesChecks_of_mem_attempts (hg : sc.Guarantees) (hreq : sc.RequiredBun
     {lists : SearchLists} {a : Attempt} (ha : a ∈ sc.attempts lists) : sc.PassesChecks where
   paymentPoolsUsable := (hg.rules .general).paymentsUsable
   hasPotentialChangeMode := hasPotentialChangeMode_of_mem_attempts ha
-  noSecondStagePayment := (hg.rules .general).noSecondStagePayment
+  noClosedPoolPayment := (hg.rules .general).noClosedPoolPayment
   requiredBundlesUsable := hreq
 
 /-- The guarantees of the rule context of the kind `k` follow from the checks of a request and the
@@ -225,7 +225,7 @@ theorem ruleGuarantees_of_passesChecks (hc : sc.PassesChecks) {k : AttemptKind}
     (hfirst : (sc.ruleContext k).ListedFirstStageSource) : (sc.ruleContext k).Guarantees where
   usableActive := hactive
   paymentsUsable := hc.paymentPoolsUsable
-  noSecondStagePayment := hc.noSecondStagePayment
+  noClosedPoolPayment := hc.noClosedPoolPayment
   receiveChangeUsable := hrecv
   listedCanReceiveChange := hlisted
   listedFirstStageSource := hfirst
@@ -245,7 +245,7 @@ inductive RequestError where
   /-- The change strategy lists no change mode for any potential attempt. -/
   | noPotentialChangeMode
   /-- A value pool in the second stage of closure holds a payment. -/
-  | secondStagePayment
+  | closedPoolPayment
   /-- The note lists fail the test of the range (`SearchLists.passesRange`). -/
   | inputsOutOfRange
   deriving DecidableEq, Repr
@@ -261,11 +261,11 @@ them. The argument `sc` is the fixed context. The wallet checks first that no va
 second stage of closure holds a payment, then that every value pool that holds a payment is usable,
 then that every value pool whose bundle the padding of the caller requires is usable, and then that
 the change strategy lists a change mode for some potential attempt. The result is the error of the
-first check that fails: `some .secondStagePayment`, `some .paymentPoolNotUsable`,
+first check that fails: `some .closedPoolPayment`, `some .paymentPoolNotUsable`,
 `some (.requiredBundleNotUsable x)` for the first value pool `x` that fails the third check, or
 `some .noPotentialChangeMode`; and `none` when every check passes. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
-  if ¬ sc.NoSecondStagePayment then some .secondStagePayment
+  if ¬ sc.NoClosedPoolPayment then some .closedPoolPayment
   else if ¬ sc.PaymentPoolsUsable then some .paymentPoolNotUsable
   else
     match sc.firstRequiredNotUsable? with
@@ -273,14 +273,14 @@ def checkError? (sc : SearchContext) : Option RequestError :=
     | none => if ¬ sc.HasPotentialChangeMode then some .noPotentialChangeMode else none
 
 /-- A value pool in the second stage of closure holds a payment: the result is
-`some .secondStagePayment`. -/
-theorem checkError?_of_not_noSecondStagePayment (h : ¬ sc.NoSecondStagePayment) :
-    sc.checkError? = some .secondStagePayment := by
+`some .closedPoolPayment`. -/
+theorem checkError?_of_not_noClosedPoolPayment (h : ¬ sc.NoClosedPoolPayment) :
+    sc.checkError? = some .closedPoolPayment := by
   rw [checkError?, ite_eq_left h]
 
 /-- The first check passes, and a value pool that holds a payment is not usable: the result is
 `some .paymentPoolNotUsable`. -/
-theorem checkError?_of_not_paymentPoolsUsable (h1 : sc.NoSecondStagePayment)
+theorem checkError?_of_not_paymentPoolsUsable (h1 : sc.NoClosedPoolPayment)
     (h : ¬ sc.PaymentPoolsUsable) : sc.checkError? = some .paymentPoolNotUsable := by
   rw [checkError?, ite_eq_right (fun hn => hn h1), ite_eq_left h]
 
@@ -289,7 +289,7 @@ the check of the change modes. If `x` is the first value pool that fails the che
 bundles, the result is `some (.requiredBundleNotUsable x)`. If no value pool fails it, the result is
 `some .noPotentialChangeMode` when the change strategy lists no change mode for any potential
 attempt, and `none` otherwise. -/
-theorem checkError?_of_paymentPoolsUsable (h1 : sc.NoSecondStagePayment)
+theorem checkError?_of_paymentPoolsUsable (h1 : sc.NoClosedPoolPayment)
     (h2 : sc.PaymentPoolsUsable) :
     sc.checkError? =
       match sc.firstRequiredNotUsable? with
@@ -299,14 +299,14 @@ theorem checkError?_of_paymentPoolsUsable (h1 : sc.NoSecondStagePayment)
 
 /-- The first two checks pass, and `x` is the first value pool whose bundle the padding of the
 caller requires and that is not usable: the result is `some (.requiredBundleNotUsable x)`. -/
-theorem checkError?_of_firstRequiredNotUsable?_eq_some (h1 : sc.NoSecondStagePayment)
+theorem checkError?_of_firstRequiredNotUsable?_eq_some (h1 : sc.NoClosedPoolPayment)
     (h2 : sc.PaymentPoolsUsable) {x : Pool} (h : sc.firstRequiredNotUsable? = some x) :
     sc.checkError? = some (.requiredBundleNotUsable x) := by
   rw [checkError?_of_paymentPoolsUsable h1 h2, h]
 
 /-- The first three checks pass, and the change strategy lists no change mode for any potential
 attempt: the result is `some .noPotentialChangeMode`. -/
-theorem checkError?_of_not_hasPotentialChangeMode (h1 : sc.NoSecondStagePayment)
+theorem checkError?_of_not_hasPotentialChangeMode (h1 : sc.NoClosedPoolPayment)
     (h2 : sc.PaymentPoolsUsable) (h3 : sc.RequiredBundlesUsable)
     (h : ¬ sc.HasPotentialChangeMode) : sc.checkError? = some .noPotentialChangeMode := by
   rw [checkError?_of_paymentPoolsUsable h1 h2, (sc.firstRequiredNotUsable?_eq_none_iff).mpr h3]
@@ -314,7 +314,7 @@ theorem checkError?_of_not_hasPotentialChangeMode (h1 : sc.NoSecondStagePayment)
 
 /-- Every check passes: the result is `none`. -/
 theorem checkError?_of_passesChecks (hc : sc.PassesChecks) : sc.checkError? = none := by
-  rw [checkError?_of_paymentPoolsUsable hc.noSecondStagePayment hc.paymentPoolsUsable,
+  rw [checkError?_of_paymentPoolsUsable hc.noClosedPoolPayment hc.paymentPoolsUsable,
     (sc.firstRequiredNotUsable?_eq_none_iff).mpr hc.requiredBundlesUsable]
   exact ite_eq_right (fun hn => hn hc.hasPotentialChangeMode)
 
@@ -323,7 +323,7 @@ case. It is `none` when the check of the required bundles and the check of the c
 It is `some .noPotentialChangeMode` when the check of the required bundles passes and the check of
 the change modes fails. It is `some (.requiredBundleNotUsable x)` when `x` is the first value pool
 that fails the check of the required bundles. -/
-theorem checkError?_cases_of_paymentPoolsUsable (h1 : sc.NoSecondStagePayment)
+theorem checkError?_cases_of_paymentPoolsUsable (h1 : sc.NoClosedPoolPayment)
     (h2 : sc.PaymentPoolsUsable) :
     (sc.checkError? = none ∧ sc.RequiredBundlesUsable ∧ sc.HasPotentialChangeMode) ∨
       (sc.checkError? = some .noPotentialChangeMode ∧ sc.RequiredBundlesUsable ∧
@@ -343,7 +343,7 @@ theorem checkError?_cases_of_paymentPoolsUsable (h1 : sc.NoSecondStagePayment)
 `sc.PassesChecks` holds. -/
 theorem checkError?_eq_none_iff (sc : SearchContext) : sc.checkError? = none ↔ sc.PassesChecks := by
   refine ⟨fun h => ?_, checkError?_of_passesChecks⟩
-  by_cases hN : sc.NoSecondStagePayment
+  by_cases hN : sc.NoClosedPoolPayment
   · by_cases hP : sc.PaymentPoolsUsable
     · rcases checkError?_cases_of_paymentPoolsUsable hN hP with
         ⟨_, hR, hH⟩ | ⟨he, _, _⟩ | ⟨x, he, _⟩
@@ -354,14 +354,14 @@ theorem checkError?_eq_none_iff (sc : SearchContext) : sc.checkError? = none ↔
         nomatch h
     · rw [checkError?_of_not_paymentPoolsUsable hN hP] at h
       nomatch h
-  · rw [checkError?_of_not_noSecondStagePayment hN] at h
+  · rw [checkError?_of_not_noClosedPoolPayment hN] at h
     nomatch h
 
 /-- The check that no value pool in the second stage of closure holds a payment comes first: its
 error is the result exactly when that check fails. -/
-theorem checkError?_eq_secondStagePayment_iff (sc : SearchContext) :
-    sc.checkError? = some .secondStagePayment ↔ ¬ sc.NoSecondStagePayment := by
-  refine ⟨fun h hN => ?_, checkError?_of_not_noSecondStagePayment⟩
+theorem checkError?_eq_closedPoolPayment_iff (sc : SearchContext) :
+    sc.checkError? = some .closedPoolPayment ↔ ¬ sc.NoClosedPoolPayment := by
+  refine ⟨fun h hN => ?_, checkError?_of_not_noClosedPoolPayment⟩
   by_cases hP : sc.PaymentPoolsUsable
   · rcases checkError?_cases_of_paymentPoolsUsable hN hP with ⟨he, _⟩ | ⟨he, _⟩ | ⟨x, he, _⟩ <;>
       rw [he] at h <;> nomatch h
@@ -372,13 +372,13 @@ theorem checkError?_eq_secondStagePayment_iff (sc : SearchContext) :
 result exactly when the first check passes and the second fails. -/
 theorem checkError?_eq_paymentPoolNotUsable_iff (sc : SearchContext) :
     sc.checkError? = some .paymentPoolNotUsable ↔
-      sc.NoSecondStagePayment ∧ ¬ sc.PaymentPoolsUsable := by
+      sc.NoClosedPoolPayment ∧ ¬ sc.PaymentPoolsUsable := by
   refine ⟨fun h => ?_, fun ⟨hN, hP⟩ => checkError?_of_not_paymentPoolsUsable hN hP⟩
-  by_cases hN : sc.NoSecondStagePayment
+  by_cases hN : sc.NoClosedPoolPayment
   · refine ⟨hN, fun hP => ?_⟩
     rcases checkError?_cases_of_paymentPoolsUsable hN hP with ⟨he, _⟩ | ⟨he, _⟩ | ⟨x, he, _⟩ <;>
       rw [he] at h <;> nomatch h
-  · rw [checkError?_of_not_noSecondStagePayment hN] at h
+  · rw [checkError?_of_not_noClosedPoolPayment hN] at h
     nomatch h
 
 /-- The check of the required bundles comes third: its error, with the value pool `x`, is the
@@ -386,9 +386,9 @@ result exactly when the first two checks pass and `x` is the first value pool th
 third. -/
 theorem checkError?_eq_requiredBundleNotUsable_iff (sc : SearchContext) (x : Pool) :
     sc.checkError? = some (.requiredBundleNotUsable x) ↔
-      sc.NoSecondStagePayment ∧ sc.PaymentPoolsUsable ∧ sc.firstRequiredNotUsable? = some x := by
+      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.firstRequiredNotUsable? = some x := by
   refine ⟨fun h => ?_, fun ⟨hN, hP, hx⟩ => checkError?_of_firstRequiredNotUsable?_eq_some hN hP hx⟩
-  by_cases hN : sc.NoSecondStagePayment
+  by_cases hN : sc.NoClosedPoolPayment
   · by_cases hP : sc.PaymentPoolsUsable
     · rcases checkError?_cases_of_paymentPoolsUsable hN hP with
         ⟨he, _⟩ | ⟨he, _⟩ | ⟨y, he, hy⟩
@@ -401,18 +401,18 @@ theorem checkError?_eq_requiredBundleNotUsable_iff (sc : SearchContext) (x : Poo
         exact ⟨hN, hP, hy⟩
     · rw [checkError?_of_not_paymentPoolsUsable hN hP] at h
       nomatch h
-  · rw [checkError?_of_not_noSecondStagePayment hN] at h
+  · rw [checkError?_of_not_noClosedPoolPayment hN] at h
     nomatch h
 
 /-- The check of the change modes comes last: its error is the result exactly when the first three
 checks pass and the fourth fails. -/
 theorem checkError?_eq_noPotentialChangeMode_iff (sc : SearchContext) :
     sc.checkError? = some .noPotentialChangeMode ↔
-      sc.NoSecondStagePayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
+      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
         ¬ sc.HasPotentialChangeMode := by
   refine ⟨fun h => ?_,
     fun ⟨hN, hP, hR, hH⟩ => checkError?_of_not_hasPotentialChangeMode hN hP hR hH⟩
-  by_cases hN : sc.NoSecondStagePayment
+  by_cases hN : sc.NoClosedPoolPayment
   · by_cases hP : sc.PaymentPoolsUsable
     · rcases checkError?_cases_of_paymentPoolsUsable hN hP with
         ⟨he, _⟩ | ⟨_, hR, hH⟩ | ⟨x, he, _⟩
@@ -423,7 +423,7 @@ theorem checkError?_eq_noPotentialChangeMode_iff (sc : SearchContext) :
         nomatch h
     · rw [checkError?_of_not_paymentPoolsUsable hN hP] at h
       nomatch h
-  · rw [checkError?_of_not_noSecondStagePayment hN] at h
+  · rw [checkError?_of_not_noClosedPoolPayment hN] at h
     nomatch h
 
 end SearchContext

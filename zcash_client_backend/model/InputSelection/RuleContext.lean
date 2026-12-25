@@ -127,7 +127,7 @@ def PaymentsUsable (ctx : RuleContext) : Prop :=
 /-- No value pool of `ctx` in the second stage of closure holds a payment, also none of
 the value zero: for every value pool `x`, if `ctx.closures x = .secondStage`, then
 `ctx.payouts.paymentCount x = 0`. -/
-def NoSecondStagePayment (ctx : RuleContext) : Prop :=
+def NoClosedPoolPayment (ctx : RuleContext) : Prop :=
   ∀ x, ctx.closures x = .secondStage → ctx.payouts.paymentCount x = 0
 
 /-- The account can receive change only in a usable value pool that is not in the second
@@ -161,8 +161,8 @@ instance (ctx : RuleContext) : Decidable ctx.UsableActive :=
 instance (ctx : RuleContext) : Decidable ctx.PaymentsUsable :=
   inferInstanceAs (Decidable (∀ x, 0 < ctx.payouts.paymentCount x → ctx.usable x = true))
 
-/-- `NoSecondStagePayment` is decidable. -/
-instance (ctx : RuleContext) : Decidable ctx.NoSecondStagePayment :=
+/-- `NoClosedPoolPayment` is decidable. -/
+instance (ctx : RuleContext) : Decidable ctx.NoClosedPoolPayment :=
   inferInstanceAs
     (Decidable (∀ x, ctx.closures x = .secondStage → ctx.payouts.paymentCount x = 0))
 
@@ -186,7 +186,7 @@ V0 to V3:
 
 * no usable value pool is in the state "not active" (`UsableActive`);
 * every value pool that holds a payment is usable (`PaymentsUsable`);
-* no value pool in the second stage of closure holds a payment (`NoSecondStagePayment`);
+* no value pool in the second stage of closure holds a payment (`NoClosedPoolPayment`);
 * the account can receive change only in a usable value pool that is not in the second
   stage of closure (`ReceiveChangeUsable`);
 * the change of a listed change mode goes only to a value pool in which the account can receive
@@ -203,7 +203,7 @@ structure Guarantees (ctx : RuleContext) : Prop where
   /-- Every value pool that holds a payment is usable. -/
   paymentsUsable : ctx.PaymentsUsable
   /-- No value pool in the second stage of closure holds a payment. -/
-  noSecondStagePayment : ctx.NoSecondStagePayment
+  noClosedPoolPayment : ctx.NoClosedPoolPayment
   /-- The account can receive change only in a usable value pool that is not in the
   second stage of closure. -/
   receiveChangeUsable : ctx.ReceiveChangeUsable
@@ -217,12 +217,12 @@ structure Guarantees (ctx : RuleContext) : Prop where
 /-- `ctx.Guarantees` holds exactly when each of its six facts holds. -/
 theorem guarantees_iff (ctx : RuleContext) :
     ctx.Guarantees ↔
-      (ctx.UsableActive ∧ ctx.PaymentsUsable ∧ ctx.NoSecondStagePayment ∧
+      (ctx.UsableActive ∧ ctx.PaymentsUsable ∧ ctx.NoClosedPoolPayment ∧
         ctx.ReceiveChangeUsable ∧ ctx.ListedCanReceiveChange ∧
         ctx.ListedFirstStageSource) := by
   constructor
   · intro h
-    exact ⟨h.usableActive, h.paymentsUsable, h.noSecondStagePayment, h.receiveChangeUsable,
+    exact ⟨h.usableActive, h.paymentsUsable, h.noClosedPoolPayment, h.receiveChangeUsable,
       h.listedCanReceiveChange, h.listedFirstStageSource⟩
   · intro ⟨h1, h2, h3, h4, h5, h6⟩
     exact ⟨h1, h2, h3, h4, h5, h6⟩
@@ -237,7 +237,7 @@ theorem Guarantees.withDustAction {ctx : RuleContext} (h : ctx.Guarantees)
     (action : DustAction) : (ctx.withDustAction action).Guarantees where
   usableActive := h.usableActive
   paymentsUsable := h.paymentsUsable
-  noSecondStagePayment := h.noSecondStagePayment
+  noClosedPoolPayment := h.noClosedPoolPayment
   receiveChangeUsable := h.receiveChangeUsable
   listedCanReceiveChange := h.listedCanReceiveChange
   listedFirstStageSource := h.listedFirstStageSource

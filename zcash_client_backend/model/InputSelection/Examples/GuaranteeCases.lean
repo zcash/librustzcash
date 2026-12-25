@@ -28,11 +28,11 @@ open InputSelection.Examples.Fixtures
     onlyPool ironwoodOne orchardOne saplingOne oneNote nu8Context saplingPayment FormsHold)
 
 /-- The six facts of `RuleContext.Guarantees` for the context `ctx`, in this order:
-`UsableActive`, `PaymentsUsable`, `NoSecondStagePayment`, `ReceiveChangeUsable`,
+`UsableActive`, `PaymentsUsable`, `NoClosedPoolPayment`, `ReceiveChangeUsable`,
 `ListedCanReceiveChange`, `ListedFirstStageSource`. Each element is `true` when the fact
 holds. -/
 def guaranteeFacts (ctx : RuleContext) : List Bool :=
-  [decide ctx.UsableActive, decide ctx.PaymentsUsable, decide ctx.NoSecondStagePayment,
+  [decide ctx.UsableActive, decide ctx.PaymentsUsable, decide ctx.NoClosedPoolPayment,
     decide ctx.ReceiveChangeUsable, decide ctx.ListedCanReceiveChange,
     decide ctx.ListedFirstStageSource]
 
@@ -86,12 +86,12 @@ example :
       ¬ brokenPaymentsUsable.RuleV2Holds c saplingOne := by
   decide
 
-/-- A context that breaks `NoSecondStagePayment`: Sapling in the second stage of closure,
+/-- A context that breaks `NoClosedPoolPayment`: Sapling in the second stage of closure,
 Orchard in the first stage of closure, Ironwood open, a payment of the value zero in
 Sapling and a payment of 40,000 in Ironwood. Every value pool is usable. The account can
 receive change only in Ironwood, and the change strategy lists one change output in
 Ironwood. -/
-def brokenNoSecondStagePayment : RuleContext :=
+def brokenNoClosedPoolPayment : RuleContext :=
   { closures := saplingSecondStage
     payouts := zeroPaymentInSapling
     settings := rejectSettings
@@ -100,17 +100,17 @@ def brokenNoSecondStagePayment : RuleContext :=
     modeFee := fun _ _ => 10_000
     changeModes := fun _ => [ironwoodOne] }
 
-/-- `brokenNoSecondStagePayment` breaks `NoSecondStagePayment` alone. With a note of
+/-- `brokenNoClosedPoolPayment` breaks `NoClosedPoolPayment` alone. With a note of
 50,000 in Ironwood, the surplus is 0. Rules V3 and V0 hold, and the forms hold. Rule V2 fails,
 because of the payment of the value zero in Sapling. -/
 example :
     let c := oneNote .ironwood 50_000
-    guaranteeFacts brokenNoSecondStagePayment = [true, true, false, true, true, true] ∧
-      c.CountsAgree ∧ brokenNoSecondStagePayment.SourcesUsable c ∧
-      RuleV3 brokenNoSecondStagePayment c ironwoodOne ∧
-      RuleV0 brokenNoSecondStagePayment c ironwoodOne ∧
-      FormsHold brokenNoSecondStagePayment c ironwoodOne ∧
-      ¬ brokenNoSecondStagePayment.RuleV2Holds c ironwoodOne := by
+    guaranteeFacts brokenNoClosedPoolPayment = [true, true, false, true, true, true] ∧
+      c.CountsAgree ∧ brokenNoClosedPoolPayment.SourcesUsable c ∧
+      RuleV3 brokenNoClosedPoolPayment c ironwoodOne ∧
+      RuleV0 brokenNoClosedPoolPayment c ironwoodOne ∧
+      FormsHold brokenNoClosedPoolPayment c ironwoodOne ∧
+      ¬ brokenNoClosedPoolPayment.RuleV2Holds c ironwoodOne := by
   decide
 
 /-- A context that breaks `ReceiveChangeUsable`: Sapling in the second stage of closure,

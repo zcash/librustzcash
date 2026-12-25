@@ -9,7 +9,7 @@ up to the end of the search over the attempts. The wallet checks the request in 
 (`SearchContext.checkError?`):
 
 1. no value pool in the second stage of closure holds a payment
-   (`SearchContext.NoSecondStagePayment`);
+   (`SearchContext.NoClosedPoolPayment`);
 2. every value pool that holds a payment is usable (`SearchContext.PaymentPoolsUsable`);
 3. every value pool whose bundle the padding of the caller requires is usable
    (`SearchContext.RequiredBundlesUsable`);
@@ -97,7 +97,7 @@ theorem runRequest_eq_ok_iff (sc : SearchContext) (lists : SearchLists) (r : Sea
 
 /-- The errors of a request. The function for a request returns the error `err` exactly when `err`
 is the error of the first failed check of the request (`sc.checkError? = some err`,
-`SearchContext.checkError?_eq_secondStagePayment_iff` and the three theorems after it), or the
+`SearchContext.checkError?_eq_closedPoolPayment_iff` and the three theorems after it), or the
 checks pass, the lists fail the test of the range, and `err` is `.inputsOutOfRange`. -/
 theorem runRequest_eq_error_iff (sc : SearchContext) (lists : SearchLists) (err : RequestError) :
     sc.runRequest lists = .error err ↔

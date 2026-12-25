@@ -198,12 +198,12 @@ instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) :
 
 /-! ## Rule V2 by the forms -/
 
-/-- Second stage of closure. Let the facts `NoSecondStagePayment`, `ReceiveChangeUsable`
+/-- Second stage of closure. Let the facts `NoClosedPoolPayment`, `ReceiveChangeUsable`
 and `ListedCanReceiveChange` hold for the context `ctx`, and let rule V3 hold. Then, for
 every value pool `x` in the second stage of closure, `ctx.payouts.paymentCount x = 0`, and
 the change of `m` does not go to `x`. -/
 theorem ruleV3_secondStage {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
-    (hnopay : ctx.NoSecondStagePayment) (hrecv : ctx.ReceiveChangeUsable)
+    (hnopay : ctx.NoClosedPoolPayment) (hrecv : ctx.ReceiveChangeUsable)
     (hlisted : ctx.ListedCanReceiveChange) (hv3 : RuleV3 ctx c m) :
     ∀ x, ctx.closures x = .secondStage →
       ctx.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x := by
@@ -287,7 +287,7 @@ theorem ruleV2_iff_forms_of_ruleV3 {ctx : RuleContext} {c : Candidate} {m : Chan
     ctx.RuleV2Holds c m ↔
       RuleV2Forms ctx.closures c.totals ctx.payouts m.destination (ctx.modeFee m c.counts) :=
   ruleV2_iff_forms (ruleV0_balance hv0)
-    (ruleV3_secondStage hguar.noSecondStagePayment hguar.receiveChangeUsable
+    (ruleV3_secondStage hguar.noClosedPoolPayment hguar.receiveChangeUsable
       hguar.listedCanReceiveChange hv3)
     (ruleV3_notActive hguar.usableActive hguar.paymentsUsable hguar.receiveChangeUsable
       hguar.listedCanReceiveChange husable hv3)
@@ -309,7 +309,7 @@ theorem closures_eq_firstStage_of_not_ruleV2At {ctx : RuleContext} {c : Candidat
     trivial
   | firstStage => rfl
   | secondStage =>
-    obtain ⟨hq, hdest⟩ := ruleV3_secondStage hguar.noSecondStagePayment
+    obtain ⟨hq, hdest⟩ := ruleV3_secondStage hguar.noClosedPoolPayment
       hguar.receiveChangeUsable hguar.listedCanReceiveChange hv3 x hx
     exact absurd (ruleV2At_secondStage hx hq hdest) h
   | notActive =>

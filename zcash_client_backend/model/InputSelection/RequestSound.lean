@@ -106,7 +106,7 @@ theorem closureRuleFacts_of_balanceCall {a : Attempt} {c : Candidate} {m : Chang
   have hadm := (Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee a.kind) c m).mp ⟨b, hb⟩
   exact
     { rules := ruleV2_of_balanceCall hb
-      secondStage := ruleV3_secondStage hrules.noSecondStagePayment hrules.receiveChangeUsable
+      secondStage := ruleV3_secondStage hrules.noClosedPoolPayment hrules.receiveChangeUsable
         hrules.listedCanReceiveChange hadm.v3
       notActive := ruleV3_notActive hrules.usableActive hrules.paymentsUsable
         hrules.receiveChangeUsable hrules.listedCanReceiveChange husable hadm.v3

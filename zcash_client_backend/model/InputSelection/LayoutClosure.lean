@@ -71,7 +71,7 @@ theorem layout_realOutputs_secondStage {ctx : RuleContext} {c : Candidate} {m : 
     {x : Pool} (hguar : ctx.Guarantees) (hv3 : RuleV3 ctx c m)
     (hx : ctx.closures x = .secondStage) (lctx : LayoutContext) :
     ((lctx.layout ctx m c.counts).shielded x).realOutputs = 0 := by
-  obtain ⟨hq, hne⟩ := ruleV3_secondStage hguar.noSecondStagePayment
+  obtain ⟨hq, hne⟩ := ruleV3_secondStage hguar.noClosedPoolPayment
     hguar.receiveChangeUsable hguar.listedCanReceiveChange hv3 x hx
   rw [layout_apply, BundleLayout.realOutputs_ofCounts]
   exact (ctx.payouts.outputCountIn_eq_zero_iff m.destination x).mpr ⟨hq, hne⟩

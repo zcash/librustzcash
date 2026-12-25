@@ -78,7 +78,7 @@ example :
         SearchRun.outcome = .error .noPotentialChangeMode ∧
       ({ requestSearch with
           closures := fun | .ironwood => .secondStage | _ => .notClosed }.runRequest
-        oneIronwood).map SearchRun.outcome = .error .secondStagePayment := by
+        oneIronwood).map SearchRun.outcome = .error .closedPoolPayment := by
   decide
 
 /-- The fixed context `requestSearch` with a payment of the value zero in Sapling and one of 40,000
@@ -95,10 +95,10 @@ change mode, it also fails the check of the change modes. -/
 example :
     ¬ { secondStageSearch with usable := PoolSet.ofBools false true true }.PaymentPoolsUsable ∧
       ({ secondStageSearch with usable := PoolSet.ofBools false true true }.runRequest
-        oneIronwood).map SearchRun.outcome = .error .secondStagePayment ∧
+        oneIronwood).map SearchRun.outcome = .error .closedPoolPayment ∧
       ¬ { secondStageSearch with changeModes := fun _ _ => [] }.HasPotentialChangeMode ∧
       ({ secondStageSearch with changeModes := fun _ _ => [] }.runRequest oneIronwood).map
-        SearchRun.outcome = .error .secondStagePayment := by
+        SearchRun.outcome = .error .closedPoolPayment := by
   decide
 
 /-- Two Sapling notes of 2,000,000,000,000,000: worth more than `MAX_MONEY` in all. -/
