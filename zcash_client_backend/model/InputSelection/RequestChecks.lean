@@ -17,8 +17,9 @@ mode for some potential attempt. The checks apply to the payouts after the walle
 payment to a value pool. The check of the required bundles depends on the padding of a value pool
 only when a builder takes a padding argument for the style of its bundle
 (`BundleStyle.requiresBundle`). A value pool passes the check without a permission to spend, an
-eligible note or a cap. The checks that concern a ZIP 320 payment and the transaction version of a
-ZIP 233 amount have no statement in the model.
+eligible note or a cap. The checks that concern a ZIP 320 payment have no statement in the model.
+All transactions that the wallet creates have the same transaction version. The check that this
+version is valid at the target height has no statement in the model either.
 
 The module holds these theorems:
 
