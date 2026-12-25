@@ -15,7 +15,7 @@ view.
 
 The module holds these theorems:
 
-* the value `true` of a step is the probe of the family
+* for a change mode with a change output, the value `true` of a step is the probe of the family
   (`SearchLists.okTrue_valueStep`, `SearchLists.okTrue_ageStep`), so a search in which no step
   returns an error returns `.ok` of the least count without errors
   (`SearchLists.valueLeastCountErr_eq_ok`, `SearchLists.ageLeastCountErr_eq_ok`);
@@ -74,10 +74,16 @@ def ageStep (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : Att
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Nat → Except SearchError Bool :=
   fun a => (lists.ageMember params U L outputs n x a).searchStep lctx rule ctx m
 
-/-- The least sufficient count of the family from the list by value, with the errors that end a
+/-- The binary search for a count of the family from the list by value, with the errors that end a
 search. The arguments are those of `SearchLists.valueStep`. The result is the binary search
 `LeastCount.leastErr` over the step `lists.valueStep params U L outputs n x lctx rule ctx m`, for a
-count from 1 to the length of `lists.eligibleByValue params L x`. -/
+count from 1 to the length of `lists.eligibleByValue params L x`.
+
+A count `k` that the function returns (`.ok (some k)`) is one at which the step returns `.ok true`.
+For a change mode with a change output, the member with that count is sufficient. For a change mode
+without one, the member covers the payouts and the mode fee (`Candidate.covers`). The count is the
+least such count when the counts with that property are closed upward. That is so for a lower-bound
+mode and for a change mode without a change output, for a family of eligible notes. -/
 def valueLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool)
     (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
@@ -85,10 +91,16 @@ def valueLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSe
   LeastCount.leastErr (lists.valueStep params U L outputs n x lctx rule ctx m) 1
     (lists.eligibleByValue params L x).length
 
-/-- The least sufficient count of the family from the list by age, with the errors that end a
+/-- The binary search for a count of the family from the list by age, with the errors that end a
 search. The arguments are those of `SearchLists.valueStep`. The result is the binary search
 `LeastCount.leastErr` over the step `lists.ageStep params U L outputs n x lctx rule ctx m`, for a
-count from 1 to the length of `lists.eligibleByAge L x`. -/
+count from 1 to the length of `lists.eligibleByAge L x`.
+
+A count `k` that the function returns (`.ok (some k)`) is one at which the step returns `.ok true`.
+For a change mode with a change output, the member with that count is sufficient. For a change mode
+without one, the member covers the payouts and the mode fee (`Candidate.covers`). The count is the
+least such count when the counts with that property are closed upward. That is so for a lower-bound
+mode and for a change mode without a change output, for a family of eligible notes. -/
 def ageLeastCountErr (lists : SearchLists) (params : SearchParams) (U : PoolSet) (L : AttemptLocks)
     (outputs : List SpendableOutput) (n : NoteCounts) (x : Pool) (lctx : LayoutContext)
     (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) : Except SearchError (Option Nat) :=
@@ -99,43 +111,49 @@ variable {lists : SearchLists} {params : SearchParams} {U : PoolSet} {L : Attemp
   {outputs : List SpendableOutput} {n : NoteCounts} {x : Pool} {lctx : LayoutContext}
   {rule : FeeRule} {ctx : RuleContext} {m : ChangeMode}
 
-/-- The value `true` of the step by value is the probe by value. -/
+/-- For a change mode with a change output, the value `true` of the step by value is the probe by
+value. -/
 theorem okTrue_valueStep (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) {outputs : List SpendableOutput} (n : NoteCounts) (x : Pool)
-    (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
+    (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) {m : ChangeMode}
+    (hchange : m.HasChangeOutput) :
     (fun a => LeastCount.okTrue (lists.valueStep params U L outputs n x lctx rule ctx m a)) =
       lists.valueProbe params U L outputs n x lctx rule ctx m :=
   funext fun a => Candidate.okTrue_searchStep
-    (lists.valueMember params U L outputs n x a) lctx rule ctx m
+    (lists.valueMember params U L outputs n x a) lctx rule ctx hchange
 
-/-- The value `true` of the step by age is the probe by age. -/
+/-- For a change mode with a change output, the value `true` of the step by age is the probe by
+age. -/
 theorem okTrue_ageStep (lists : SearchLists) (params : SearchParams) (U : PoolSet)
     (L : AttemptLocks) {outputs : List SpendableOutput} (n : NoteCounts) (x : Pool)
-    (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) (m : ChangeMode) :
+    (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext) {m : ChangeMode}
+    (hchange : m.HasChangeOutput) :
     (fun a => LeastCount.okTrue (lists.ageStep params U L outputs n x lctx rule ctx m a)) =
       lists.ageProbe params U L outputs n x lctx rule ctx m :=
   funext fun a => Candidate.okTrue_searchStep
-    (lists.ageMember params U L outputs n x a) lctx rule ctx m
+    (lists.ageMember params U L outputs n x a) lctx rule ctx hchange
 
-/-- No error. If the step by value returns no error at every count of the range, then the least
-count by value with errors is `.ok` of the least count by value without errors. -/
-theorem valueLeastCountErr_eq_ok
+/-- No error, for a change mode with a change output. If the step by value returns no error at every
+count of the range, then the least count by value with errors is `.ok` of the least count by value
+without errors. -/
+theorem valueLeastCountErr_eq_ok (hchange : m.HasChangeOutput)
     (h : ∀ k, 1 ≤ k → k ≤ (lists.eligibleByValue params L x).length →
       (lists.valueStep params U L outputs n x lctx rule ctx m k).isOk = true) :
     lists.valueLeastCountErr params U L outputs n x lctx rule ctx m =
       .ok (lists.valueLeastCount params U L outputs n x lctx rule ctx m) := by
   unfold valueLeastCountErr valueLeastCount
-  rw [LeastCount.leastErr_eq_ok_of_forall_isOk h, okTrue_valueStep]
+  rw [LeastCount.leastErr_eq_ok_of_forall_isOk h, okTrue_valueStep _ _ _ _ _ _ _ _ _ hchange]
 
-/-- No error. If the step by age returns no error at every count of the range, then the least count
-by age with errors is `.ok` of the least count by age without errors. -/
-theorem ageLeastCountErr_eq_ok
+/-- No error, for a change mode with a change output. If the step by age returns no error at every
+count of the range, then the least count by age with errors is `.ok` of the least count by age
+without errors. -/
+theorem ageLeastCountErr_eq_ok (hchange : m.HasChangeOutput)
     (h : ∀ k, 1 ≤ k → k ≤ (lists.eligibleByAge L x).length →
       (lists.ageStep params U L outputs n x lctx rule ctx m k).isOk = true) :
     lists.ageLeastCountErr params U L outputs n x lctx rule ctx m =
       .ok (lists.ageLeastCount params U L outputs n x lctx rule ctx m) := by
   unfold ageLeastCountErr ageLeastCount
-  rw [LeastCount.leastErr_eq_ok_of_forall_isOk h, okTrue_ageStep]
+  rw [LeastCount.leastErr_eq_ok_of_forall_isOk h, okTrue_ageStep _ _ _ _ _ _ _ _ _ hchange]
 
 end SearchLists
 
@@ -341,7 +359,7 @@ theorem valueLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc
         (sc.attemptContext a) m =
       .ok (lists.valueLeastCount sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m) :=
-  SearchLists.valueLeastCountErr_eq_ok fun k _ _ =>
+  SearchLists.valueLeastCountErr_eq_ok hlb.1 fun k _ _ =>
     valueStep_isOk_of_mem_attempts hagree hpass ha hx hb hlb hsuff k
 
 /-- The least count by age with errors of a family with a sufficient member. Under the hypotheses
@@ -359,7 +377,7 @@ theorem ageLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc.p
         (sc.attemptContext a) m =
       .ok (lists.ageLeastCount sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m) :=
-  SearchLists.ageLeastCountErr_eq_ok fun k _ _ =>
+  SearchLists.ageLeastCountErr_eq_ok hlb.1 fun k _ _ =>
     ageStep_isOk_of_mem_attempts hagree hpass ha hx hb hlb hsuff k
 
 /-- The least count by value with errors is within the limits. The statement is about one change

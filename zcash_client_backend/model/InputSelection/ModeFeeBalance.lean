@@ -18,7 +18,9 @@ runs in a binary search: the inputs of `balanceInMode` for a candidate (`Candida
 with `Candidate.evaluate_eq_none_iff` and `Candidate.evaluate_eq_some_iff`), the test of the
 change threshold (`Candidate.meetsThreshold`), and the probe as their composition
 (`Candidate.probe`). Under a fee rule that the context has as its mode fee, the probe returns `true`
-exactly when the candidate is sufficient (`Candidate.probe_eq_true_iff`).
+exactly when the candidate is sufficient (`Candidate.probe_eq_true_iff`). For a change mode without
+a change output, the wallet tests rule V0 alone (`Candidate.covers`, with
+`Candidate.covers_eq_true_iff`).
 -/
 
 namespace InputSelection
@@ -176,10 +178,27 @@ def meetsThreshold (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx 
   decide (m.MeetsThreshold ctx.settings
     (ctx.surplusWith c (lctx.modeFeeUnder rule ctx m c.counts)))
 
-/-- The probe of a binary search for a candidate. The arguments are those of
-`Candidate.evaluate`. The result is `true` when the evaluation of `c` returns a balance
-(`some (.ok res)`) and `c` passes the test of the change threshold (`Candidate.meetsThreshold`).
-The result is `false` when the input totals of `c` cannot be represented as amounts, and when
+/-- The test of rule V0 for a candidate. The arguments are those of `Candidate.evaluate`. The result
+is `true` exactly when the payouts of `ctx` and the mode fee of `m` under `rule` are together at
+most the sum of the input totals of `c`. The function tests no other rule and no limit. -/
+def covers (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
+    (m : ChangeMode) : Bool :=
+  decide (ctx.payouts.total + lctx.modeFeeUnder rule ctx m c.counts ≤ sumClasses c.totals)
+
+/-- The test of rule V0 returns `true` exactly when rule V0 holds. Let `ctx` have the mode fee under
+`rule`. Then `c.covers lctx rule ctx m` is `true` exactly when rule V0 holds for `c` in `m`. -/
+theorem covers_eq_true_iff {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
+    (hfee : ctx.HasModeFee lctx rule) (c : Candidate) (m : ChangeMode) :
+    c.covers lctx rule ctx m = true ↔ RuleV0 ctx c m := by
+  rw [covers, decide_eq_true_iff, ← hfee.modeFee_eq]
+  exact Iff.rfl
+
+/-- The probe of a binary search for a candidate, for a change mode with a change output: the
+predicate of the search for a sufficient member. For a change mode without a change output, the
+wallet tests rule V0 instead (`Candidate.covers`), and the probe is `false`. The arguments are those
+of `Candidate.evaluate`. The result is `true` when the evaluation of `c` returns a balance
+(`some (.ok res)`) and `c` passes the test of the change threshold (`Candidate.meetsThreshold`). The
+result is `false` when the input totals of `c` cannot be represented as amounts, and when
 `balanceInModeUnder` returns an error, the error of an unavailable fee included. -/
 def probe (c : Candidate) (lctx : LayoutContext) (rule : FeeRule) (ctx : RuleContext)
     (m : ChangeMode) : Bool :=

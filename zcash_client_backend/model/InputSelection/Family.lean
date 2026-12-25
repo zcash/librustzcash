@@ -385,7 +385,8 @@ def meetsThreshold (F : Family e) (lctx : LayoutContext) (rule : FeeRule) (ctx :
     (m : ChangeMode) (a : Nat) : Bool :=
   (F.member a).candidate.meetsThreshold lctx rule ctx m
 
-/-- The probe of the binary search for a family. The arguments are those of `Family.evaluate`.
+/-- The probe of the binary search for a family, for a change mode with a change output: the
+predicate of the search for a sufficient member. The arguments are those of `Family.evaluate`.
 The result is `true` when the evaluation of the member with the count `a` returns a balance
 (`some (.ok res)`) and the member passes the test of the change threshold
 (`Family.meetsThreshold`). The result is `false` when the input totals of the member cannot be
