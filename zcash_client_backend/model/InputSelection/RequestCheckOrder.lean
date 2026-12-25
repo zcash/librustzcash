@@ -5,7 +5,7 @@ import InputSelection.RequestChecks
 
 This module defines the errors of a request (`RequestError`), and the error of the first check of a
 request that fails, in the order in which the wallet makes the checks (`SearchContext.checkError?`).
-The checks are those of the module `RequestChecks`.
+The checks are those of the modules `RequestChecks` and `TransparentChecks`.
 
 The module holds these theorems:
 
@@ -16,6 +16,9 @@ The module holds these theorems:
   (`SearchContext.checkError?_eq_closedPoolPayment_iff`,
   `SearchContext.checkError?_eq_paymentPoolNotUsable_iff`,
   `SearchContext.checkError?_eq_requiredBundleNotUsable_iff`,
+  `SearchContext.checkError?_eq_payoutBelowRelayDust_iff`,
+  `SearchContext.checkError?_eq_onlyCoinbaseWithTransparentPayout_iff`,
+  `SearchContext.checkError?_eq_ephemeralWithOtherSource_iff`,
   `SearchContext.checkError?_eq_noPotentialChangeMode_iff`). The error of the required bundles holds
   the first value pool, in the pool order, that fails the check
   (`SearchContext.firstRequiredNotUsable?`).
@@ -39,6 +42,13 @@ inductive RequestError where
   | noPotentialChangeMode
   /-- A value pool in the first or the second stage of closure holds a payment. -/
   | closedPoolPayment
+  /-- A transparent output that the request fixes is worth less than its relay dust threshold. -/
+  | payoutBelowRelayDust
+  /-- The payouts have a transparent output, and coinbase outputs are the only sources that the
+  request names. -/
+  | onlyCoinbaseWithTransparentPayout
+  /-- The request names an ephemeral receiver together with another source. -/
+  | ephemeralWithOtherSource
   /-- The note lists fail the test of the range (`SearchLists.passesRange`). -/
   | inputsOutOfRange
   deriving DecidableEq, Repr
@@ -72,14 +82,23 @@ namespace SearchContext
 them. The argument `sc` is the fixed context. The wallet checks first that no value pool in the
 first or the second stage of closure holds a payment, then that every value pool that holds a
 payment is usable, then that every value pool whose bundle the padding of the caller requires is
-usable, and then that the change strategy lists a change mode for some potential attempt. The result
+usable, then that each transparent output that the request fixes is worth at least its relay dust
+threshold, then that coinbase outputs are not the only sources of a request with a transparent
+output among its payouts, then that a request that names an ephemeral receiver names no other
+source, and then that the change strategy lists a change mode for some potential attempt. The result
 is the error of the first check that fails: `some .closedPoolPayment`, `some .paymentPoolNotUsable`,
 `some (.requiredBundleNotUsable x)` for the first value pool `x` that fails the check of the
-required bundles, or `some .noPotentialChangeMode`; and `none` when every check passes. -/
+required bundles, `some .payoutBelowRelayDust`, `some .onlyCoinbaseWithTransparentPayout`,
+`some .ephemeralWithOtherSource`, or `some .noPotentialChangeMode`; and `none` when every check
+passes. The last check fails for every request whose spend policy permits no value pool. The checks
+about transparent sources come before it, so such a request can also have one of their errors. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
   (RequestError.unless sc.NoClosedPoolPayment .closedPoolPayment).or <|
   (RequestError.unless sc.PaymentPoolsUsable .paymentPoolNotUsable).or <|
   (sc.firstRequiredNotUsable?.map .requiredBundleNotUsable).or <|
+  (RequestError.unless sc.PayoutsAboveRelayDust .payoutBelowRelayDust).or <|
+  (RequestError.unless sc.NotOnlyCoinbase .onlyCoinbaseWithTransparentPayout).or <|
+  (RequestError.unless sc.EphemeralAlone .ephemeralWithOtherSource).or <|
   RequestError.unless sc.HasPotentialChangeMode .noPotentialChangeMode
 
 /-- No check fails exactly when the checks pass: `sc.checkError? = none` exactly when
@@ -103,7 +122,10 @@ theorem checkError?_eq_some_iff (sc : SearchContext) (e : RequestError) :
       ((¬ sc.PaymentPoolsUsable ∧ .paymentPoolNotUsable = e) ∨ sc.PaymentPoolsUsable ∧
       ((∃ x, sc.firstRequiredNotUsable? = some x ∧ .requiredBundleNotUsable x = e) ∨
         sc.RequiredBundlesUsable ∧
-      (¬ sc.HasPotentialChangeMode ∧ .noPotentialChangeMode = e))) := by
+      ((¬ sc.PayoutsAboveRelayDust ∧ .payoutBelowRelayDust = e) ∨ sc.PayoutsAboveRelayDust ∧
+      ((¬ sc.NotOnlyCoinbase ∧ .onlyCoinbaseWithTransparentPayout = e) ∨ sc.NotOnlyCoinbase ∧
+      ((¬ sc.EphemeralAlone ∧ .ephemeralWithOtherSource = e) ∨ sc.EphemeralAlone ∧
+      (¬ sc.HasPotentialChangeMode ∧ .noPotentialChangeMode = e)))))) := by
   simp only [checkError?, Option.or_eq_some_iff, RequestError.unless_eq_none_iff,
     RequestError.unless_eq_some_iff, Option.map_eq_none_iff, Option.map_eq_some_iff,
     firstRequiredNotUsable?_eq_none_iff]
@@ -131,11 +153,39 @@ theorem checkError?_eq_requiredBundleNotUsable_iff (sc : SearchContext) (x : Poo
   simp only [checkError?_eq_some_iff, reduceCtorEq, and_false, or_false, false_or,
     RequestError.requiredBundleNotUsable.injEq, exists_eq_right]
 
+/-- The check of the relay dust threshold comes fourth: its error is the result exactly when the
+first three checks pass and the fourth fails. -/
+theorem checkError?_eq_payoutBelowRelayDust_iff (sc : SearchContext) :
+    sc.checkError? = some .payoutBelowRelayDust ↔
+      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
+        ¬ sc.PayoutsAboveRelayDust := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false,
+    false_or]
+
+/-- The check of the coinbase outputs comes fifth: its error is the result exactly when the first
+four checks pass and the fifth fails. -/
+theorem checkError?_eq_onlyCoinbaseWithTransparentPayout_iff (sc : SearchContext) :
+    sc.checkError? = some .onlyCoinbaseWithTransparentPayout ↔
+      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
+        sc.PayoutsAboveRelayDust ∧ ¬ sc.NotOnlyCoinbase := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false,
+    false_or]
+
+/-- The check of the ephemeral receivers comes sixth: its error is the result exactly when the first
+five checks pass and the sixth fails. -/
+theorem checkError?_eq_ephemeralWithOtherSource_iff (sc : SearchContext) :
+    sc.checkError? = some .ephemeralWithOtherSource ↔
+      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
+        sc.PayoutsAboveRelayDust ∧ sc.NotOnlyCoinbase ∧ ¬ sc.EphemeralAlone := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false,
+    false_or]
+
 /-- The check of the change modes comes last: its error is the result exactly when the checks before
 it pass and it fails. -/
 theorem checkError?_eq_noPotentialChangeMode_iff (sc : SearchContext) :
     sc.checkError? = some .noPotentialChangeMode ↔
       sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
+        sc.PayoutsAboveRelayDust ∧ sc.NotOnlyCoinbase ∧ sc.EphemeralAlone ∧
         ¬ sc.HasPotentialChangeMode := by
   simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, false_or]
 

@@ -1,5 +1,6 @@
 import InputSelection.AgreeingLists
 import InputSelection.BaseList
+import InputSelection.TransparentSources
 
 /-!
 # The fixed context of a search and the rule context of an attempt
@@ -73,12 +74,12 @@ inductive NoteSelection where
 
 /-! ## The fixed context of a search -/
 
-/-- The fixed context of a search: the inputs of a search that the search does not change, for
-all its attempts. The structure holds the closure states, the payouts, the settings of rule V1,
-the usable value pools, the value pools in which the account can receive change, the value pools
-that the spend policy of the caller permits as sources, the policy for locked notes, the note
-selection of the spend policy, the layout context, the fee rule, the limits, and the change modes
-that the change strategy lists. -/
+/-- The fixed context of a search: the inputs of a search that the search does not change, for all
+its attempts. The structure holds the closure states, the payouts, the settings of rule V1, the
+usable value pools, the value pools in which the account can receive change, the value pools that
+the spend policy of the caller permits as sources, the transparent sources that the request names,
+the policy for locked notes, the note selection of the spend policy, the layout context, the fee
+rule, the limits, and the change modes that the change strategy lists. -/
 structure SearchContext where
   /-- For each value pool, the closure state at the target height: the stricter of the state
   that the caller supplies and the state under the consensus rules. -/
@@ -98,6 +99,10 @@ structure SearchContext where
   /-- The permitted value pools: the value pools that the spend policy of the caller permits as
   sources. -/
   permitted : PoolSet
+  /-- The transparent sources that the request names. They enter only the checks of the request
+  (`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`). The candidates of a search are
+  candidates of notes. -/
+  transparentSources : TransparentSources
   /-- The policy of the caller for locked notes. -/
   policy : LockedInputPolicy
   /-- The note selection of the spend policy of the caller. -/

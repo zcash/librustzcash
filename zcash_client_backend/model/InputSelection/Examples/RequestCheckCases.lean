@@ -182,15 +182,17 @@ example :
 
 /-- The checks of the request pass for `orchardRequiredSearch`, by
 `SearchContext.passesChecks_of_mem_attempts`: the fixed context has the guarantees, the required
-bundle is usable, and the list of the attempts has the attempt `payIronwood`. They pass for every
-dust action too, by `SearchContext.passesChecks_withDustAction`, and no check has an error, by
+bundle is usable, the request has no transparent output and names no transparent source, and the
+list of the attempts has the attempt `payIronwood`. They pass for every dust action too, by
+`SearchContext.passesChecks_withDustAction`, and no check has an error, by
 `SearchContext.checkError?_eq_none_iff`. -/
 example (action : DustAction) :
     (orchardRequiredSearch.withDustAction action).checkError? = none :=
   (SearchContext.checkError?_eq_none_iff _).mpr
     ((orchardRequiredSearch.passesChecks_withDustAction action).mpr
       (SearchContext.passesChecks_of_mem_attempts orchardRequiredSearch_guarantees (by decide)
-        (lists := ironwoodLists) (a := payIronwood) (by decide)))
+        (by decide) (by decide) (by decide) (lists := ironwoodLists) (a := payIronwood)
+        (by decide)))
 
 /-- The view: one unlocked Ironwood note of 70,000, and no note in Sapling and Orchard. -/
 def ironwoodView : WalletView

@@ -1,34 +1,53 @@
-import InputSelection.PotentialAttempts
+import InputSelection.TransparentChecks
 
 /-!
 # The checks of a request
 
-This module defines the checks of a request that the wallet makes before the search
+This module defines four of the checks of a request that the wallet makes before the search
 (`SearchContext.NoClosedPoolPayment`, `SearchContext.PaymentPoolsUsable`,
-`SearchContext.RequiredBundlesUsable`, `SearchContext.HasPotentialChangeMode`, together
-`SearchContext.PassesChecks`). The module `RequestCheckOrder` defines the errors of a request and
-the error of the first check that fails.
+`SearchContext.RequiredBundlesUsable`, `SearchContext.HasPotentialChangeMode`). The module
+`TransparentChecks` defines the other three (`SearchContext.PayoutsAboveRelayDust`,
+`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`). The proposition that a request
+passes all seven is `SearchContext.PassesChecks`. The module `RequestCheckOrder` defines the errors
+of a request and the error of the first check that fails.
 
-The model has no ZIP 320 payment and no transaction version. So four of the checks of a request
-have a statement in the model. The wallet checks them in this order: no value pool in the first or
-the second stage of closure holds a payment; every value pool that holds a payment is usable; every
-value pool whose bundle the padding of the caller requires is usable; and the change strategy lists
-a change mode for some potential attempt. The checks apply to the payouts after the wallet routes
-each payment to a value pool. The check of the required bundles depends on the padding of a value
-pool only when a builder takes a padding argument for the style of its bundle
-(`BundleStyle.requiresBundle`). A value pool passes the check without a permission to spend, an
-eligible note or a cap. The checks that concern a ZIP 320 payment have no statement in the model.
-All transactions that the wallet creates have the same transaction version. The check that this
-version is valid at the target height has no statement in the model either.
+The wallet makes the seven checks in this order:
+
+* no value pool in the first or the second stage of closure holds a payment;
+* every value pool that holds a payment is usable;
+* every value pool whose bundle the padding of the caller requires is usable;
+* each transparent output that the request fixes is worth at least its relay dust threshold
+  (`SearchContext.PayoutsAboveRelayDust`);
+* a request with a transparent output among its payouts does not name coinbase outputs as its only
+  sources (`SearchContext.NotOnlyCoinbase`);
+* a request that names an ephemeral receiver names no other source (`SearchContext.EphemeralAlone`);
+* the change strategy lists a change mode for some potential attempt.
+
+The checks apply to the payouts after the wallet routes each payment, to a value pool or to a
+transparent output. The check of the required bundles depends on the padding of a value pool only
+when a builder takes a padding argument for the style of its bundle (`BundleStyle.requiresBundle`).
+A value pool passes the check without a permission to spend, an eligible note or a cap.
+
+A potential attempt has a source value pool. So a request whose spend policy permits no value pool
+fails the check of the change modes, also when it names transparent sources
+(`SearchContext.not_hasPotentialChangeMode_of_not_permitted`).
+
+The model has the first transaction of a ZIP 320 payment alone, with its ephemeral output. The other
+checks that concern a ZIP 320 payment have no statement in the model. All transactions that the
+wallet creates have the same transaction version. The check that this version is valid at the target
+height has no statement in the model either.
 
 The module holds these theorems:
 
 * the change strategy lists a change mode for some potential attempt when the list of the
-  attempts is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`);
+  attempts is not empty (`SearchContext.hasPotentialChangeMode_of_mem_attempts`), and for none when
+  the spend policy of the caller permits no value pool
+  (`SearchContext.not_hasPotentialChangeMode_of_not_permitted`);
 * the checks of the closed value pools and of the usable value pools are facts of the
   guarantees of the rule context of each kind of attempt (`SearchContext.noClosedPoolPayment_iff`,
   `SearchContext.paymentPoolsUsable_iff`); under the guarantees of the fixed context the checks pass
-  when the list of the attempts is not empty and the value pools of the required bundles are usable
+  when the list of the attempts is not empty, the value pools of the required bundles are usable and
+  the three checks of the module `TransparentChecks` pass
   (`SearchContext.passesChecks_of_mem_attempts`); the guarantees of the rule context of each kind
   follow from the checks and the facts that remain (`SearchContext.ruleGuarantees_of_passesChecks`);
 * the checks do not depend on the dust action (`SearchContext.passesChecks_withDustAction`).
@@ -136,12 +155,15 @@ def HasPotentialChangeMode (sc : SearchContext) : Prop :=
 instance (sc : SearchContext) : Decidable sc.HasPotentialChangeMode :=
   inferInstanceAs (Decidable (∃ p ∈ sc.potentialAttempts, sc.changeModes p.kind p.sources ≠ []))
 
-/-- The fixed context `sc` passes the four checks of a request in this model. The structure holds
-the four facts, in the order in which the wallet checks them: no value pool in the first or the
-second stage of closure holds a payment; every value pool that holds a payment is usable; every
-value pool whose bundle the padding of the caller requires is usable; and the change strategy lists
-a change mode for some potential attempt. The model has no ZIP 320 payment and no transaction
-version, and no fact of the structure concerns them. -/
+/-- The fixed context `sc` passes the seven checks of a request in this model. The structure holds
+the seven facts, in the order in which the wallet checks them: no value pool in the first or the
+second stage of closure holds a payment (`NoClosedPoolPayment`); every value pool that holds a
+payment is usable (`PaymentPoolsUsable`); every value pool whose bundle the padding of the caller
+requires is usable (`RequiredBundlesUsable`); each transparent output that the request fixes is
+worth at least its relay dust threshold (`PayoutsAboveRelayDust`); a request with a transparent
+output among its payouts does not name coinbase outputs as its only sources (`NotOnlyCoinbase`); a
+request that names an ephemeral receiver names no other source (`EphemeralAlone`); and the change
+strategy lists a change mode for some potential attempt (`HasPotentialChangeMode`). -/
 structure PassesChecks (sc : SearchContext) : Prop where
   /-- No value pool in the first or the second stage of closure holds a payment. -/
   noClosedPoolPayment : sc.NoClosedPoolPayment
@@ -149,17 +171,25 @@ structure PassesChecks (sc : SearchContext) : Prop where
   paymentPoolsUsable : sc.PaymentPoolsUsable
   /-- Every value pool whose bundle the padding of the caller requires is usable. -/
   requiredBundlesUsable : sc.RequiredBundlesUsable
+  /-- Each transparent output that the request fixes is worth at least its relay dust threshold. -/
+  payoutsAboveRelayDust : sc.PayoutsAboveRelayDust
+  /-- A request with a transparent output among its payouts does not name coinbase outputs as its
+  only sources. -/
+  notOnlyCoinbase : sc.NotOnlyCoinbase
+  /-- A request that names an ephemeral receiver names no other source. -/
+  ephemeralAlone : sc.EphemeralAlone
   /-- The change strategy lists a change mode for some potential attempt. -/
   hasPotentialChangeMode : sc.HasPotentialChangeMode
 
-/-- `sc.PassesChecks` holds exactly when each of its four facts holds. -/
+/-- `sc.PassesChecks` holds exactly when each of its seven facts holds. -/
 theorem passesChecks_iff (sc : SearchContext) :
     sc.PassesChecks ↔
       (sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
+        sc.PayoutsAboveRelayDust ∧ sc.NotOnlyCoinbase ∧ sc.EphemeralAlone ∧
         sc.HasPotentialChangeMode) :=
   ⟨fun h => ⟨h.noClosedPoolPayment, h.paymentPoolsUsable, h.requiredBundlesUsable,
-      h.hasPotentialChangeMode⟩,
-    fun ⟨h1, h2, h3, h4⟩ => ⟨h1, h2, h3, h4⟩⟩
+      h.payoutsAboveRelayDust, h.notOnlyCoinbase, h.ephemeralAlone, h.hasPotentialChangeMode⟩,
+    fun ⟨h1, h2, h3, h4, h5, h6, h7⟩ => ⟨h1, h2, h3, h4, h5, h6, h7⟩⟩
 
 /-- `PassesChecks` is decidable. -/
 instance (sc : SearchContext) : Decidable sc.PassesChecks :=
@@ -195,15 +225,35 @@ theorem hasPotentialChangeMode_of_mem_attempts {lists : SearchLists} {a : Attemp
     (ha : a ∈ sc.attempts lists) : sc.HasPotentialChangeMode :=
   ⟨a.toPotential, toPotential_mem_potentialAttempts ha, changeModes_ne_nil_of_mem_attempts ha⟩
 
+/-- When the spend policy of the caller permits no value pool, the change strategy lists a change
+mode for no potential attempt: if `sc.permitted x = false` for every value pool `x`, then
+`sc.HasPotentialChangeMode` does not hold. Every potential attempt has a source value pool, and each
+of its source value pools is permitted. The transparent sources that the request names do not enter
+the statement. -/
+theorem not_hasPotentialChangeMode_of_not_permitted (h : ∀ x, sc.permitted x = false) :
+    ¬ sc.HasPotentialChangeMode := by
+  intro ⟨p, hp, _⟩
+  have hq : ∀ x, sc.queried x ≠ true := fun x hx =>
+    Bool.eq_false_iff.mp (h x) ((sc.queried_eq_true_iff x).mp hx).2.1
+  rcases (sc.mem_potentialAttempts_iff p).mp hp with ⟨_, x, _, hx, _⟩ | ⟨_, ⟨x, hx⟩, hall⟩
+  · exact hq x hx
+  · exact hq x (hall x hx)
+
 /-- Under the guarantees of the fixed context, the checks of a request pass when the list of the
-attempts of a search is not empty and every value pool whose bundle the padding of the caller
-requires is usable. The last check does not follow from the guarantees or from the attempts. -/
+attempts of a search is not empty, every value pool whose bundle the padding of the caller requires
+is usable, and the three checks about transparent outputs and transparent sources pass. These four
+checks do not follow from the guarantees or from the attempts. -/
 theorem passesChecks_of_mem_attempts (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUsable)
-    {lists : SearchLists} {a : Attempt} (ha : a ∈ sc.attempts lists) : sc.PassesChecks where
+    (hdust : sc.PayoutsAboveRelayDust) (hcoinbase : sc.NotOnlyCoinbase)
+    (hephemeral : sc.EphemeralAlone) {lists : SearchLists} {a : Attempt}
+    (ha : a ∈ sc.attempts lists) : sc.PassesChecks where
   paymentPoolsUsable := (hg.rules .general).paymentsUsable
   hasPotentialChangeMode := hasPotentialChangeMode_of_mem_attempts ha
   noClosedPoolPayment := (hg.rules .general).noClosedPoolPayment
   requiredBundlesUsable := hreq
+  payoutsAboveRelayDust := hdust
+  notOnlyCoinbase := hcoinbase
+  ephemeralAlone := hephemeral
 
 /-- The guarantees of the rule context of the kind `k` follow from the checks of a request and the
 facts that the checks do not establish. Let the checks pass. Let no usable value pool be in the

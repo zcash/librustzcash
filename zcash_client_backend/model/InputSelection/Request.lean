@@ -13,7 +13,13 @@ up to the end of the search over the attempts. The wallet checks the request in 
 2. every value pool that holds a payment is usable (`SearchContext.PaymentPoolsUsable`);
 3. every value pool whose bundle the padding of the caller requires is usable
    (`SearchContext.RequiredBundlesUsable`);
-4. the change strategy lists a change mode for some potential attempt
+4. each transparent output that the request fixes is worth at least its relay dust threshold
+   (`SearchContext.PayoutsAboveRelayDust`);
+5. a request with a transparent output among its payouts does not name coinbase outputs as its only
+   sources (`SearchContext.NotOnlyCoinbase`);
+6. a request that names an ephemeral receiver names no other source
+   (`SearchContext.EphemeralAlone`);
+7. the change strategy lists a change mode for some potential attempt
    (`SearchContext.HasPotentialChangeMode`).
 
 The error of the request (`RequestError`) is the error of the first check that fails. When every

@@ -76,6 +76,7 @@ import InputSelection.ListMembers
 import InputSelection.ListFamilies
 import InputSelection.ListFamilyFacts
 import InputSelection.AgreeingLists
+import InputSelection.TransparentSources
 import InputSelection.SearchContext
 import InputSelection.ChangeStrategy
 import InputSelection.ChangeStrategyFacts
@@ -106,6 +107,7 @@ import InputSelection.SeveralSourceAttempt
 import InputSelection.SeveralSourceSound
 import InputSelection.SeveralSourceComplete
 import InputSelection.PotentialAttempts
+import InputSelection.TransparentChecks
 import InputSelection.RequestChecks
 import InputSelection.RequestCheckOrder
 import InputSelection.AttemptsSearch
