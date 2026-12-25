@@ -7,7 +7,9 @@ import InputSelection.AllFundsRange
 
 This module holds the claim about the proposal of an all-funds request: it has the greatest residual
 of all selections of eligible inputs of the view with at least one input with which the wallet can
-answer the request. The module defines the facts of such a proposal (`AllFundsRequest.IsGreatest`).
+answer the request. The module defines the facts of a proposal that answers the request
+(`AllFundsRequest.IsAnswer`), and those of the proposal with the greatest residual
+(`AllFundsRequest.IsGreatest`).
 
 The hypotheses of the theorems on the proposal are:
 
@@ -135,9 +137,10 @@ structure Assumptions (q : AllFundsRequest) (lists : SearchLists) (v : WalletVie
   each source class before the call. -/
   classSize_pos : ∀ t, q.params.sourceClasses t = true → 0 < q.context.layout.classSize t
 
-/-- The facts of a proposal with the greatest residual. The argument `q` is the request, `lists` is
-the lists, `v` is the view, `P` is the proposal, and `r` is its residual. -/
-structure IsGreatest (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) (P : Proposal)
+/-- The facts of a proposal that answers a request, whatever the choice of its inputs. The argument
+`q` is the request, `lists` is the lists, `v` is the view, `P` is the proposal, and `r` is its
+residual. -/
+structure IsAnswer (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) (P : Proposal)
     (r : Nat) : Prop where
   /-- The residual of the candidate of the proposal is `r`. -/
   residual : q.residualOf P.candidate = r
@@ -166,6 +169,11 @@ structure IsGreatest (q : AllFundsRequest) (lists : SearchLists) (v : WalletView
   /-- The candidate of the proposal is admissible at `r`. So the change values are those of the
   residual output, and the transaction pays exactly the mode fee. -/
   admissible : q.AdmissibleAt P.candidate r
+
+/-- The facts of a proposal with the greatest residual. The argument `q` is the request, `lists` is
+the lists, `v` is the view, `P` is the proposal, and `r` is its residual. -/
+structure IsGreatest (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) (P : Proposal)
+    (r : Nat) : Prop extends q.IsAnswer lists v P r where
   /-- Every selection of eligible inputs of the view with at least one input that is admissible at
   some `r'` has `r' ≤ r`. -/
   greatest : ∀ notes outputs, q.EligibleSelection v notes outputs →
@@ -184,6 +192,80 @@ theorem sourcesUsable_of_mem_classes {c : Candidate} (h : ∀ k, 0 < c.counts k 
     (q.rules 0).SourcesUsable c := fun x hx =>
   (Bool.and_eq_true_iff.mp ((q.notes_mem_classes_iff x).mp (h _ hx))).1
 
+/-- The proposal from a priced choice.
+
+Hypotheses: the request meets its preconditions; the price of `counts` is the priced choice `c`;
+`counts` is within the limits of the request and has inputs of named input classes alone; and the
+residual of `c` is at least the least residual of the request.
+
+Conclusion: the function `AllFundsRequest.finish` returns the proposal of `c`, with a balance `b`
+that the balance call returns, and the candidate of `c` is admissible at its residual. -/
+theorem exists_finish_eq_of_price (hpre : q.MeetsPreconditions) {counts : SpendCounts}
+    {c : PricedChoice} (hprice : q.price lists counts = .ok c)
+    (hwithin : q.withinLimits counts = true) (hclasses : ∀ k, 0 < counts k → k ∈ q.classes)
+    (hle : (q.leastResidual : Int) ≤ c.residual) :
+    ∃ b, q.finish lists c = .ok (some (q.proposalOf lists c.counts b)) ∧
+      (q.candidateOf lists c.counts).balanceCall q.context.layout q.context.feeRule
+        (q.rules c.residual.toNat) q.mode = .ok b ∧
+      q.AdmissibleAt (q.candidateOf lists c.counts) c.residual.toNat := by
+  obtain ⟨rfl, _, hrange, hresidual⟩ := (price_eq_ok_iff counts c).mp hprice
+  have hadm := (admissibleAt_iff hpre (c := q.candidateOf lists c.counts)
+    (sourcesUsable_of_mem_classes hclasses) hrange c.residual.toNat).mpr
+      ⟨hwithin, by omega, by omega⟩
+  obtain ⟨b, hb, _⟩ := hadm.delivers
+  exact ⟨b, by rw [finish, ite_eq_left hle, hb], hb, hadm⟩
+
+/-- A proposal from a priced choice answers the request.
+
+Hypotheses: the request meets its preconditions; the lists agree with the view; the price of
+`counts` is the priced choice `c`; `counts` is within the limits of the request, has at least one
+input, has inputs of named input classes alone, and has at most as many inputs of each class as its
+list; and the function `AllFundsRequest.finish` returns the proposal `P` for `c`.
+
+Conclusion: the residual `c.residual` is a natural number, `P` has the facts of
+`AllFundsRequest.IsAnswer` for it, and the candidate of `P` has the spend counts `counts`. -/
+theorem isAnswer_of_finish (hpre : q.MeetsPreconditions)
+    (hagree : lists.AgreesFor v q.params [q.locks]) {counts : SpendCounts} {c : PricedChoice}
+    (hprice : q.price lists counts = .ok c) (hwithin : q.withinLimits counts = true)
+    (hsome : ∃ k, 0 < counts k) (hclasses : ∀ k, 0 < counts k → k ∈ q.classes)
+    (hlen : ∀ k, counts k ≤ q.lengths lists k) {P : Proposal}
+    (h : q.finish lists c = .ok (some P)) :
+    (c.residual.toNat : Int) = c.residual ∧ q.IsAnswer lists v P c.residual.toNat ∧
+      P.candidate.counts = counts := by
+  by_cases hle : (q.leastResidual : Int) ≤ c.residual
+  · obtain ⟨b, hfinish, hb, hadm⟩ := exists_finish_eq_of_price hpre hprice hwithin hclasses hle
+    obtain ⟨rfl, _, _, hresidual⟩ := (price_eq_ok_iff counts c).mp hprice
+    rw [hfinish] at h
+    cases h
+    have hcandidate := candidate_proposalOf hclasses hlen b
+    have hnat : (c.residual.toNat : Int) = c.residual := Int.toNat_of_nonneg (by omega)
+    refine ⟨hnat, ?_, by rw [hcandidate]; rfl⟩
+    exact
+      { residual := by rw [hcandidate, hnat, hresidual]
+        sources_eq := by rw [hcandidate]; rfl
+        locks_eq := rfl
+        kind_eq := rfl
+        notes_eq := by rw [hcandidate]; rfl
+        outputs_eq := by rw [hcandidate]; rfl
+        selection := eligibleSelection_first hagree hclasses
+        exists_input := by rw [hcandidate]; exact hsome
+        changeMode_eq := rfl
+        balance_eq := by rw [hcandidate]; exact hb
+        admissible := by rw [hcandidate]; exact hadm }
+  · rw [finish, ite_eq_right hle] at h
+    nomatch h
+
+/-- The facts of a kept choice that the theorems on its proposal use. Let the wallet keep the choice
+`c`. Then the price of its counts is `c`. The counts are within the limits of the request, have at
+least one input, have inputs of named input classes alone, and have at most as many inputs of each
+class as its list. -/
+theorem price_of_select_eq_some {c : PricedChoice} (h : q.select lists = .ok (some c)) :
+    q.price lists c.counts = .ok c ∧ q.withinLimits c.counts = true ∧ (∃ k, 0 < c.counts k) ∧
+      (∀ k, 0 < c.counts k → k ∈ q.classes) ∧ ∀ k, c.counts k ≤ q.lengths lists k := by
+  obtain ⟨pre, post, hsplit, hresidual, hfee, hrange, _⟩ := select_eq_some h
+  exact ⟨(price_eq_ok_iff c.counts c).mpr ⟨rfl, hfee, hrange, hresidual⟩, of_mem_takenChoices
+    (hsplit ▸ List.mem_append_right pre List.mem_cons_self : c.counts ∈ q.takenChoices lists)⟩
+
 /-- The proposal from the kept choice. Under the preconditions of the request, let the wallet keep
 the choice `c`, with a residual of at least the least residual of the request. Then the function
 returns the proposal of `c`, with a balance `b` that the balance call returns, and the candidate of
@@ -193,15 +275,9 @@ theorem exists_finish_eq (hpre : q.MeetsPreconditions) {c : PricedChoice}
     ∃ b, q.finish lists c = .ok (some (q.proposalOf lists c.counts b)) ∧
       (q.candidateOf lists c.counts).balanceCall q.context.layout q.context.feeRule
         (q.rules c.residual.toNat) q.mode = .ok b ∧
-      q.AdmissibleAt (q.candidateOf lists c.counts) c.residual.toNat := by
-  obtain ⟨pre, post, hsplit, hresidual, _, hrange, _⟩ := select_eq_some h
-  obtain ⟨hwithin, _, hclasses, _⟩ := of_mem_takenChoices
-    (hsplit ▸ List.mem_append_right pre List.mem_cons_self : c.counts ∈ q.takenChoices lists)
-  have hadm := (admissibleAt_iff hpre (c := q.candidateOf lists c.counts)
-    (sourcesUsable_of_mem_classes hclasses) hrange c.residual.toNat).mpr
-      ⟨hwithin, by omega, by omega⟩
-  obtain ⟨b, hb, _⟩ := hadm.delivers
-  exact ⟨b, by rw [finish, ite_eq_left hle, hb], hb, hadm⟩
+      q.AdmissibleAt (q.candidateOf lists c.counts) c.residual.toNat :=
+  have hkept := price_of_select_eq_some h
+  exists_finish_eq_of_price hpre hkept.1 hkept.2.1 hkept.2.2.2.1 hle
 
 /-- The proposal has the greatest residual of all selections with at least one input.
 
@@ -216,39 +292,21 @@ theorem greatestProposal_isGreatest (ha : q.Assumptions lists v) {P : Proposal}
   next => nomatch h
   next => nomatch h
   next c hselect =>
-    by_cases hle : (q.leastResidual : Int) ≤ c.residual
-    · obtain ⟨b, hfinish, hb, hadm⟩ := exists_finish_eq ha.preconditions hselect hle
-      rw [hfinish] at h
-      cases h
-      obtain ⟨pre, post, hsplit, hresidual, _, _, hgreatest, hfirst⟩ := select_eq_some hselect
-      obtain ⟨_, hsome, hclasses, hlen⟩ := of_mem_takenChoices
-        (hsplit ▸ List.mem_append_right pre List.mem_cons_self : c.counts ∈ q.takenChoices lists)
-      have hcandidate := candidate_proposalOf hclasses hlen b
-      have hnat : (c.residual.toNat : Int) = c.residual := Int.toNat_of_nonneg (by omega)
-      refine ⟨c.residual.toNat, ?_⟩
-      exact
-        { residual := by rw [hcandidate, hnat, hresidual]
-          sources_eq := by rw [hcandidate]; rfl
-          locks_eq := rfl
-          kind_eq := rfl
-          notes_eq := by rw [hcandidate]; rfl
-          outputs_eq := by rw [hcandidate]; rfl
-          selection := eligibleSelection_first ha.agrees hclasses
-          exists_input := by rw [hcandidate]; exact hsome
-          changeMode_eq := rfl
-          balance_eq := by rw [hcandidate]; exact hb
-          admissible := by rw [hcandidate]; exact hadm
-          greatest := fun notes outputs hs hinput r' hadm' => by
-            obtain ⟨hr', _⟩ := hadm'.residualOf_eq
-            obtain ⟨_, hc, hbound⟩ := le_residual_of_select ha.agrees ha.validEstimate
-              ha.coversTransparentInputs ha.classSize_pos hselect hs hinput hadm'.withinLimits
-            cases hc
-            omega
-          first := by
-            rw [hcandidate, hnat]
-            exact ⟨pre, post, hsplit, hfirst, hgreatest⟩ }
-    · rw [finish, ite_eq_right hle] at h
-      nomatch h
+    obtain ⟨hprice, hwithin, hsome, hclasses, hlen⟩ := price_of_select_eq_some hselect
+    obtain ⟨hnat, hanswer, hcounts⟩ := isAnswer_of_finish ha.preconditions ha.agrees hprice hwithin
+      hsome hclasses hlen h
+    obtain ⟨pre, post, hsplit, _, _, _, hgreatest, hfirst⟩ := select_eq_some hselect
+    exact ⟨c.residual.toNat,
+      { toIsAnswer := hanswer
+        greatest := fun notes outputs hs hinput r' hadm' => by
+          obtain ⟨hr', _⟩ := hadm'.residualOf_eq
+          obtain ⟨_, hc, hbound⟩ := le_residual_of_select ha.agrees ha.validEstimate
+            ha.coversTransparentInputs ha.classSize_pos hselect hs hinput hadm'.withinLimits
+          cases hc
+          omega
+        first := by
+          rw [hcounts, hnat]
+          exact ⟨pre, post, hsplit, hfirst, hgreatest⟩ }⟩
 
 /-- When the function returns `none`, no selection with at least one input is admissible.
 
