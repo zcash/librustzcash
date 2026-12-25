@@ -3,16 +3,15 @@ import InputSelection.SeveralSourceSound
 /-!
 # The search over the attempts
 
-This module defines the search over the attempts of a request (`SearchContext.searchFrom`,
-`SearchContext.search`). The wallet goes through the attempts of the list `SearchContext.attempts`
-in order, and runs the search within each attempt (`SearchContext.attemptSearch`). The wallet stops
-at the first attempt whose search returns a result or ends with an error. The outcome of the search
-over the attempts (`SearchOutcome`) is a result with its attempt, no result, or an error that ends
-the search. A record of the search over the attempts (`AttemptRecord`) is a record of a candidate
-that fails rule V1, together with the attempt whose search set it. For each kind of record, the
-wallet keeps the first record in the order of the search. The value of the search over the attempts
-(`SearchRun`) holds the outcome and the records. The attempts that the wallet searches are
-`SearchContext.searchedFrom`.
+This module defines the search over a list of attempts (`SearchContext.searchFrom`). The wallet goes
+through the attempts in order, and runs the search within each attempt
+(`SearchContext.attemptSearch`). The wallet stops at the first attempt whose search returns a result
+or ends with an error. The outcome of the search over the attempts (`SearchOutcome`) is a result
+with its attempt, no result, or an error that ends the search. A record of the search over the
+attempts (`AttemptRecord`) is a record of a candidate that fails rule V1, together with the attempt
+whose search set it. For each kind of record, the wallet keeps the first record in the order of the
+search. The value of the search over the attempts (`SearchRun`) holds the outcome and the records.
+The attempts that the wallet searches are `SearchContext.searchedFrom`.
 
 The outcome of the search within an attempt does not depend on the records before the search
 (`SearchContext.attemptSearch_outcome_eq`). So the wallet searches each attempt with no record given
@@ -22,8 +21,6 @@ module `SearchRecord`).
 
 The module holds these theorems:
 
-* the search over the attempts of a request and the attempts that the wallet searches, as those of
-  the search over the list of the attempts (`SearchContext.search_eq`, `SearchContext.searched_eq`);
 * the value for each first attempt of the list (`SearchContext.searchFrom_nil` and the lemmas after
   it), and the search over a list whose first attempts have no result
   (`SearchContext.searchFrom_append_of_noResult`);
@@ -34,13 +31,12 @@ The module holds these theorems:
   (`SearchContext.searchFrom_outcome_eq_error_iff`, `SearchContext.searchFrom_error`); no result
   means that the search within every attempt returns no result
   (`SearchContext.searchFrom_outcome_eq_noResult_iff`, `SearchContext.searchFrom_noResult`);
-* the same three statements for the search over the attempts of a request, whose list is
-  `SearchContext.attempts` (`SearchContext.search_result`, `SearchContext.search_error`,
-  `SearchContext.search_noResult`); every attempt that the wallet searches is an attempt of the list
+* every attempt that the wallet searches is an attempt of the list
   (`SearchContext.mem_of_mem_searchedFrom`).
 
-The records of the search over the attempts, and their relation to the sequence of the searches
-within the attempts with the records carried through, are in the module `SearchRecord`.
+The search over the attempts of a request is in the module `RoundsSearch`. The records of the search
+over a list of attempts, and their relation to the sequence of the searches within the attempts with
+the records carried through, are in the module `SearchRecord`.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -203,28 +199,6 @@ def searchedFrom (sc : SearchContext) (lists : SearchLists) : List Attempt → L
     match sc.attemptOutcome lists a with
     | .noResult => a :: searchedFrom sc lists rest
     | _ => [a]
-
-/-- The search over the attempts of a request. The argument `sc` is the fixed context, and `lists`
-is the note lists of the search. The result is the search over the attempts `sc.attempts lists`, in
-their order (`SearchContext.searchFrom`). -/
-def search (sc : SearchContext) (lists : SearchLists) : SearchRun :=
-  sc.searchFrom lists (sc.attempts lists)
-
-/-- The attempts that the wallet searches in the search over the attempts of a request:
-`sc.searchedFrom lists (sc.attempts lists)`. The arguments are those of `SearchContext.search`. -/
-def searched (sc : SearchContext) (lists : SearchLists) : List Attempt :=
-  sc.searchedFrom lists (sc.attempts lists)
-
-/-- The search over the attempts of a request is the search over the list of its attempts. -/
-theorem search_eq (sc : SearchContext) (lists : SearchLists) :
-    sc.search lists = sc.searchFrom lists (sc.attempts lists) :=
-  rfl
-
-/-- The attempts that the wallet searches for a request are those of the search over the list of
-its attempts. -/
-theorem searched_eq (sc : SearchContext) (lists : SearchLists) :
-    sc.searched lists = sc.searchedFrom lists (sc.attempts lists) :=
-  rfl
 
 variable {sc : SearchContext} {lists : SearchLists}
 
@@ -444,37 +418,6 @@ theorem mem_of_mem_searchedFrom {a : Attempt} :
     · rw [searchedFrom_cons_of_ne ha', List.mem_singleton] at h
       rw [h]
       exact List.mem_cons_self
-
-/-! ### The search over the attempts of a request -/
-
-/-- A result of the search over the attempts of a request. If the search returns
-`.result a notes m b`, then the list of the attempts is `pre ++ a :: post`, the search within every
-attempt of `pre` returns no result, and the search within `a` returns `.result notes m b`. The
-wallet searches the attempts of `pre` and `a`, and no attempt after `a`. -/
-theorem search_result {a : Attempt} {notes : Pool → List Note} {m : ChangeMode}
-    {b : TransactionBalance} (h : (sc.search lists).outcome = .result a notes m b) :
-    ∃ pre post, sc.attempts lists = pre ++ a :: post ∧
-      (∀ a' ∈ pre, sc.attemptOutcome lists a' = .noResult) ∧
-      sc.attemptOutcome lists a = .result notes m b ∧ sc.searched lists = pre ++ [a] :=
-  searchFrom_result h
-
-/-- An error of the search over the attempts of a request. If the search ends with `.error e`, then
-the list of the attempts is `pre ++ a :: post`, the search within every attempt of `pre` returns no
-result, and the search within `a` ends with `e`. The wallet searches the attempts of `pre` and `a`,
-and no attempt after `a`. -/
-theorem search_error {e : SearchError} (h : (sc.search lists).outcome = .error e) :
-    ∃ pre a post, sc.attempts lists = pre ++ a :: post ∧
-      (∀ a' ∈ pre, sc.attemptOutcome lists a' = .noResult) ∧
-      sc.attemptOutcome lists a = .error e ∧ sc.searched lists = pre ++ [a] :=
-  searchFrom_error h
-
-/-- No result of the search over the attempts of a request. If the search returns `.noResult`, then
-the search within every attempt of the list returns no result, and the wallet searches every attempt
-of the list. -/
-theorem search_noResult (h : (sc.search lists).outcome = .noResult) :
-    (∀ a ∈ sc.attempts lists, sc.attemptOutcome lists a = .noResult) ∧
-      sc.searched lists = sc.attempts lists :=
-  searchFrom_noResult h
 
 end SearchContext
 
