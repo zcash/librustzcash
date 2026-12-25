@@ -170,3 +170,8 @@ import InputSelection.ProposalTests
 import InputSelection.TransparentProposal
 import InputSelection.TransparentOutputs
 import InputSelection.NoChangeProposal
+import InputSelection.WholeSurplus
+import InputSelection.ResidualOutput
+import InputSelection.AllFundsRequest
+import InputSelection.AllFundsPaths
+import InputSelection.AllFundsAdmissible
