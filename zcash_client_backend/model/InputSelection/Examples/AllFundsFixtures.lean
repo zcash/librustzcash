@@ -4,19 +4,25 @@ import InputSelection.Examples.OutputPaymentFixtures
 /-!
 # Values for the examples of all-funds requests
 
-The fixed context of the all-funds requests of the examples (`allFunds`), and requests: a
-send-max of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs (`shieldP2pkh`) and a
-coinbase shielding of the outputs of two classes (`shieldCoinbase`). The module `ResidualCases`
-uses these values. The root module `InputSelection` and the model modules import no example module.
-`lake build` checks every example module.
+The fixed context of the all-funds requests of the examples (`allFunds`), and requests: a send-max
+of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs (`shieldP2pkh`), a coinbase
+shielding of the outputs of two classes (`shieldCoinbase`), a send-max of the outputs of two classes
+with a byte budget (`sendMaxOutputs`), and `sendMaxNotes` with a smaller bundle limit
+(`sendMaxThree`). The module also has a view with transparent outputs alone (`viewOf`), and
+written-out lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`),
+the last two of a view with five notes (`fiveNotesView`). The modules `ResidualCases` and
+`AllFundsCases` use these values. The root module `InputSelection` and the model modules import no
+example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.AllFundsFixtures
 
 open InputSelection
-open InputSelection.Examples.Fixtures (allPools noPayouts)
-open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhCoinbase otherCoinbase fromNU8Rule)
-open InputSelection.Examples.OutputPaymentFixtures (outputPayment)
+open InputSelection.Examples.Fixtures
+  (allPools noPayouts defaultLimits zat note notesOf listWith unlockedLists)
+open InputSelection.Examples.TransparentFixtures
+  (p2pkh p2pkhCoinbase otherCoinbase otherLegacy fromNU8Rule)
+open InputSelection.Examples.OutputPaymentFixtures (outputPayment withSizes viewWith)
 
 /-- The fixed context `outputPayment` without a payout, with the permitted value pools `pools`, the
 permitted transparent input classes `classes` and the fee rule `rule`. The closure states are those
@@ -41,5 +47,61 @@ context permits a class without coinbase outputs too, and the request does not. 
 def shieldCoinbase (limit : Nat) : AllFundsRequest :=
   .coinbaseShielding (allFunds allPools [p2pkh, p2pkhCoinbase, otherCoinbase] (.fixed 1_000))
     .ironwood 100 limit
+
+/-- A send-max of P2PKH outputs and of the outputs of another legacy class to a P2PKH recipient,
+with the fixed fee 1,000 and the byte budget `budget`. The inputs of the two classes have 151 and
+179 bytes. -/
+def sendMaxOutputs (budget : Nat) : AllFundsRequest :=
+  .sendMaxToTransparent (withSizes (allFunds (fun _ => false) [p2pkh, otherLegacy] (.fixed 1_000))
+    budget 320_000) p2pkhOutputSize
+
+/-- The view with the unlocked transparent outputs `outputs` and no note. The argument `h` is a
+proof that no two outputs have the same outpoint, which `decide` supplies for a list that is written
+out. -/
+def viewOf (outputs : List SpendableOutput)
+    (h : ((outputs ++ []).map SpendableOutput.outpoint).Nodup := by decide) : WalletView :=
+  viewWith .ironwood [] outputs [] (by decide) h
+
+/-- The lists of the notes `notes` of each value pool, written out by value. The notes are unlocked,
+and every list holds all notes of its value pool. The lists by age hold the notes in the same order:
+the wallet takes only their number and their total value for an all-funds request. -/
+def notesByValue (notes : Pool → List Note) : SearchLists := unlockedLists notes notes
+
+/-- One Orchard note of 1,001 and one Ironwood note of 30,000. -/
+def orchardAndIronwood : SearchLists := notesByValue (notesOf [] [note 1_001 0] [note 30_000 0])
+
+/-- A view with five Ironwood notes of 9,000, 8,000, 7,000, 5,000 and 4,000, and no other input. -/
+def fiveNotesView : WalletView :=
+  viewWith .ironwood [note 5_000 0, note 9_000 1, note 4_000 2, note 8_000 3, note 7_000 4] []
+
+/-- The lists of the view `fiveNotesView` for a request with room for all five notes, written out.
+`decide` does not reduce the function that sorts the notes of a view. -/
+def fiveNotes : SearchLists :=
+  unlockedLists
+    (notesOf [] [] [note 5_000 0, note 9_000 1, note 4_000 2, note 8_000 3, note 7_000 4])
+    (notesOf [] [] [note 9_000 1, note 8_000 3, note 7_000 4, note 5_000 0, note 4_000 2])
+
+/-- The request `sendMaxNotes` with at most three actions in the Ironwood bundle. -/
+def sendMaxThree : AllFundsRequest :=
+  { sendMaxNotes with context := { sendMaxNotes.context with
+    limits := { defaultLimits with bundleLimit := fun
+      | .ironwood => 3
+      | y => defaultLimits.bundleLimit y } } }
+
+/-- The lists of the view `fiveNotesView` for the request `sendMaxThree`, written out. The cap of
+Ironwood is 3. The list by value has the notes of 9,000, 8,000 and 7,000, and its remainder has two
+notes worth 9,000 together. The list by age has the first three positions, and its remainder has two
+notes worth 15,000. Sapling and Orchard have empty lists. -/
+def threeOfFiveNotes : SearchLists :=
+  { oldestFirst := fun
+      | .ironwood, _ =>
+        { notes := [note 5_000 0, note 9_000 1, note 4_000 2]
+          remainder := { count := 2, totalValue := some (zat 15_000) } }
+      | _, _ => listWith []
+    mostValuable := fun
+      | .ironwood, _ =>
+        { notes := [note 9_000 1, note 8_000 3, note 7_000 4]
+          remainder := { count := 2, totalValue := some (zat 9_000) } }
+      | _, _ => listWith [] }
 
 end InputSelection.Examples.AllFundsFixtures

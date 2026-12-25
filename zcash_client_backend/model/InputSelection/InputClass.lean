@@ -206,6 +206,16 @@ theorem of_notes_of_pool?_eq_none {P : InputClass → Prop} (hnotes : ∀ x, P (
     rw [eq_notes_of_pool?_eq_some hp]
     exact hnotes x
 
+/-- A predicate on the input classes holds for every input class when it holds for the notes of
+every value pool and for every transparent input class. The argument `k` is the input class. If
+`P (notes x)` holds for every value pool `x`, and `P (transparent t)` holds for every transparent
+input class `t`, then `P k` holds. -/
+theorem of_notes_of_transparent {P : InputClass → Prop} (hnotes : ∀ x, P (notes x))
+    (htransparent : ∀ t, P (transparent t)) (k : InputClass) : P k :=
+  match k with
+  | notes x => hnotes x
+  | transparent t => htransparent t
+
 /-- An input class has no value pool exactly when it is a transparent input class:
 `k.pool? = none ↔ ∃ t, k = transparent t`. -/
 theorem pool?_eq_none_iff (k : InputClass) : k.pool? = none ↔ ∃ t, k = transparent t := by

@@ -1,10 +1,11 @@
 /-!
-# The first element of a list with the least value of a function
+# The first element of a list with the least or the greatest value of a function
 
 This module holds the first element of a list with the least value of a function (`List.minOn?` of
 core Lean) as a decomposition of the list, for values in any linear preorder. In core Lean, the
 result is proved to be an element of least value, and the first-element property is proved only
-through the index `List.minIdxOn`. Core Lean has no such decomposition.
+through the index `List.minIdxOn`. Core Lean has no such decomposition. The first element with the
+greatest value (`List.maxOn?`) has the same decomposition.
 -/
 
 namespace InputSelection.ListMinOn
@@ -47,5 +48,18 @@ theorem minOn?_eq_some_iff {α β : Type} [LE β] [DecidableLE β] [LT β] [Std.
         ih (fun y hy => hlt y (List.mem_cons_of_mem z hy))
           (fun y hy => hle y (List.mem_cons_of_mem z hy)),
         Option.elim_some, minOn_eq_right_of_lt (hlt z List.mem_cons_self)]
+
+/-- The first element of a list with the greatest value of `f`. `l.maxOn? f` returns `x` exactly
+when `l` is `pre ++ x :: post`, the value of `f` at `x` is at least its value at every element of
+`l`, and the value of `f` at every element of `pre` is less than its value at `x`. -/
+theorem maxOn?_eq_some_iff {α β : Type} [LE β] [DecidableLE β] [LT β] [Std.IsLinearPreorder β]
+    [Std.LawfulOrderLT β] {f : α → β} {l : List α} {x : α} :
+    l.maxOn? f = some x ↔
+      ∃ pre post, l = pre ++ x :: post ∧ (∀ y ∈ l, f y ≤ f x) ∧ ∀ y ∈ pre, f y < f x := by
+  open scoped Std.OppositeOrderInstances in
+  have h := @minOn?_eq_some_iff α β (LE.opposite inferInstance) inferInstance
+    (LT.opposite inferInstance) inferInstance inferInstance f l x
+  rw [List.maxOn?_eq_minOn?]
+  simpa only [LE.le_opposite_iff, LT.lt_opposite_iff] using h
 
 end InputSelection.ListMinOn

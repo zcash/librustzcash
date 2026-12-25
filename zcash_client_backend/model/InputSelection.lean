@@ -176,3 +176,5 @@ import InputSelection.AllFundsRequest
 import InputSelection.AllFundsPaths
 import InputSelection.AllFundsAdmissible
 import InputSelection.TakenChoices
+import InputSelection.AllFundsLists
+import InputSelection.AllFundsSelection

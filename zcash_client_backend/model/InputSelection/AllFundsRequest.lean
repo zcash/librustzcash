@@ -138,6 +138,11 @@ counts. The result is the fee under the fee rule of the request for `q.layoutOf 
 def modeFee (q : AllFundsRequest) (counts : SpendCounts) : Nat :=
   q.context.layout.modeFeeUnder q.context.feeRule (q.rules 0) q.mode counts
 
+/-- The checked mode fee. The argument `q` is the request, and `counts` is the spend counts. The
+result is `none` when the mode fee exceeds `MAX_MONEY`. -/
+def modeFee? (q : AllFundsRequest) (counts : SpendCounts) : Option Zatoshis :=
+  q.context.layout.modeFeeUnder? q.context.feeRule (q.rules 0) q.mode counts
+
 /-- The layout with the residual output at any value `r` is `q.layoutOf counts`. -/
 theorem layout_rules (q : AllFundsRequest) (r : Nat) (counts : SpendCounts) :
     q.context.layout.layout (q.rules r) q.mode counts = q.layoutOf counts :=
