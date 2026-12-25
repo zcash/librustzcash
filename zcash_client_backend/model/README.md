@@ -470,16 +470,17 @@ examples that Lean checks during the build. The fixture modules `InputSelection.
 `InputSelection.Examples.AllFundsFailureFixtures`, `InputSelection.Examples.AllFundsFixtures`,
 `InputSelection.Examples.AttemptFixtures`, `InputSelection.Examples.AttemptListFixtures`,
 `InputSelection.Examples.BoundaryFixtures`, `InputSelection.Examples.ChangeStrategyFixtures`,
-`InputSelection.Examples.FreeOutputFixtures`, `InputSelection.Examples.NoChangeFixtures`,
-`InputSelection.Examples.NoteListFixtures`, `InputSelection.Examples.OneSourceFixtures`,
-`InputSelection.Examples.OutputPaymentFixtures`, `InputSelection.Examples.OutputSetFixtures`,
-`InputSelection.Examples.PaddingFixtures`, `InputSelection.Examples.RequestFixtures`,
-`InputSelection.Examples.RoundFixtures`, `InputSelection.Examples.SplitFixtures`,
-`InputSelection.Examples.SweepFixtures` and `InputSelection.Examples.TransparentFixtures` hold the
-values that several example modules use. Each other example module imports fixture modules and no
-other example module. The root module `InputSelection` and the model modules import no example
-module. `lake build` checks every example module, because the glob `InputSelection.*` of
-`lakefile.toml` includes every module under `InputSelection/`.
+`InputSelection.Examples.ExactPaymentFixtures`, `InputSelection.Examples.FreeOutputFixtures`,
+`InputSelection.Examples.NoChangeFixtures`, `InputSelection.Examples.NoteListFixtures`,
+`InputSelection.Examples.OneSourceFixtures`, `InputSelection.Examples.OutputPaymentFixtures`,
+`InputSelection.Examples.OutputSetFixtures`, `InputSelection.Examples.PaddingFixtures`,
+`InputSelection.Examples.RequestFixtures`, `InputSelection.Examples.RoundFixtures`,
+`InputSelection.Examples.SplitFixtures`, `InputSelection.Examples.SweepFixtures` and
+`InputSelection.Examples.TransparentFixtures` hold the values that several example modules use. Each
+other example module imports fixture modules and no other example module. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module, because the glob `InputSelection.*` of `lakefile.toml` includes every module under
+`InputSelection/`.
 
 ## Build
 
@@ -733,6 +734,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/OutputSetCases.lean` | The sets from outputs of 150, 200 and 150 bytes with a byte budget of 300 and with other budgets; the order over classes with equal values and with equal sizes, also for two size slots with the same input size; the sets with post-quantum outputs; a class with the cap 0; and the theorems about the sets. |
 | `InputSelection/Examples/OutputRoundCases.lean` | The rounds of a request with legacy and post-quantum sources for two groups (`fiveOutputLists`, `roundFacts`), also when no legacy output fits the byte budget; the last round of each group, also without an attempt; a request with a transparent source and without one, for the same lists; and the theorems about the rounds and the attempts. |
 | `InputSelection/Examples/OutputPaymentCases.lean` | Payments with transparent inputs, each from a view: a legacy set alone, the first or the second (`twoOutputView`); the last legacy set with a note, also when notes alone would pay; a set with post-quantum outputs (`postQuantumView`); a set alone with a change memo and without one; a coinbase output with a transparent payment and without one (`coinbaseView`); a locked output and an unlocked note for two groups of lock classes (`lockedOutputView`); and a request without a result, although one output with the note would pay (`oneInputPayment`), without a change memo and with one. |
+| `InputSelection/Examples/ExactPaymentFixtures.lean` | The values that the examples of exact payments from notes use: the outcome of a request that spends one Ironwood note (`paid`), a payment with a fixed fee (`fixedFeePayment`), and two payments for which the mode fee is higher with a change output than without one (`twoPayments`). |
 | `InputSelection/Examples/ExactPaymentCases.lean` | Payments in Ironwood from Ironwood notes with the lists of a change strategy and without a change memo: a note that pays exactly, for every policy for transparent change and every dust action (`fixedFeePayment`), and the same request with a change memo; the first note alone when a further note is not necessary; an account that can receive no change; and a payment with a higher mode fee with a change output (`twoPayments`), for notes that pay exactly without a change output and with one, and for a small surplus above each, under each dust action; the notes that pay exactly with a change output, for a request with a change memo; and no change output worth 0 without a change memo. |
 | `InputSelection/Examples/OutputReportCases.lean` | Reports for requests with transparent inputs, each from a view: the five reasons with a set that is not empty (`payment`); a record of the first set that the wallet discards, and the same request under `allowDustChange` (`smallPayment`, `recordView`); a short set with a note over the size bound with Ironwood change, and a closed value pool (`orchardChangePayment`, `orchardChangeView`), each without a change memo and with one; a last set for which the list is a change mode without a change output alone (`noPostQuantumChange`, `noShieldedChange`), also with the post-quantum output in another group and with a record of the first set; a set without a listed change mode for a request with a change memo, and a class with the cap 0, each without an all-notes call; and two requests that have a result without their change memo. |
 | `InputSelection/Examples/TransparentPotentialCases.lean` | A request whose only sources are transparent classes (`aloneSearch`): its potential attempts, the check of the change modes, and the required amount without a pair for the input sizes that the wallet knows; the potential attempts of a request with and without a source class; and the theorems about them. |

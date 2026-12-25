@@ -1,4 +1,4 @@
-import InputSelection.Examples.FreeOutputFixtures
+import InputSelection.Examples.ExactPaymentFixtures
 import InputSelection.Examples.NoChangeFixtures
 
 /-!
@@ -6,7 +6,8 @@ import InputSelection.Examples.NoChangeFixtures
 
 Payments in Ironwood from Ironwood notes, with the lists of a change strategy
 (`SearchContext.withStrategy`) and without a change memo, each with a view and the outcome of the
-request:
+request. The fixed contexts `fixedFeePayment` and `twoPayments` are those of the module
+`ExactPaymentFixtures`. The examples are:
 
 * a note that pays exactly, for every policy for transparent change and every dust action, and the
   same request with a change memo;
@@ -28,29 +29,16 @@ every example module.
 namespace InputSelection.Examples.ExactPaymentCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (note zat ironwoodOne payIronwood notesOf)
+open InputSelection.Examples.Fixtures (note zat ironwoodOne)
 open InputSelection.Examples.NoChangeFixtures (noChangeThenIronwood noChangeLast)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures
-open InputSelection.Examples.FreeOutputFixtures (gracePayment toShielded)
+open InputSelection.Examples.FreeOutputFixtures (toShielded)
+open InputSelection.Examples.ExactPaymentFixtures (paid fixedFeePayment twoPayments)
 
-/-- The outcome with a result that spends the Ironwood note of `value` alone, for the attempt in the
-value pool of the payments. The argument `m` is the change mode, `change` is the values of the
-change outputs, and `fee` is the fee that the transaction pays. -/
-def paid (value : Nat) (m : ChangeMode) (change : List Zatoshis) (fee : Zatoshis) :
-    Except RequestError RequestOutcome :=
-  .ok (.result
-    { attempt := payIronwood
-      notes := notesOf [] [] [note value 0]
-      changeMode := m
-      balance := { changeValues := change, feePaid := fee } })
+/-! ## One fee
 
-/-! ## One fee -/
-
-/-- The fixed context of a payment of 20,000 in Ironwood from notes alone, with the fixed fee 1,000
-and the dust action `action`. The account can receive change in Ironwood. -/
-def fixedFeePayment (action : DustAction) : SearchContext :=
-  (outputPayment (ironwoodPayoutOf 20_000) []).withDustAction action
+For `fixedFeePayment`, the mode fee is 1,000 with and without a change output. -/
 
 /-- An exact payment. The note of 21,000 pays the payment of 20,000 and the fee 1,000. The
 transaction has no change output, for every policy for transparent change and every dust action. -/
@@ -80,20 +68,10 @@ example :
         .ok (.failure (some (.surplusHasNoDestination (zat 500)))) := by
   decide +kernel
 
-/-! ## A higher fee with a change output -/
+/-! ## A higher fee with a change output
 
-/-- The fixed context of two payments of 10,000 in Ironwood from notes alone, with the ZIP 317 rule
-with the marginal fee 1,000 and 2 grace actions, and with the dust action `action`. The Ironwood
-bundle has two logical actions without a change output and three with one. So the mode fee is 2,000
-without a change output and 3,000 with one, and the inputs pay exactly with 22,000 and with 23,000.
-The policy dust threshold is 1,000, and the cap `maxSurplusToFee` is 20,000. -/
-def twoPayments (action : DustAction) : SearchContext :=
-  let payouts : Payouts :=
-    { ironwoodPayoutOf 10_000 with
-      payments := fun
-        | .ironwood => [10_000, 10_000]
-        | _ => [] }
-  (gracePayment payouts [] 2).withDustAction action
+For `twoPayments` with one or two Ironwood notes, the mode fee is 2,000 without a change output and
+3,000 with one. -/
 
 /-- A note of 22,000 pays exactly without a change output, under every dust action. -/
 example (action : DustAction) :

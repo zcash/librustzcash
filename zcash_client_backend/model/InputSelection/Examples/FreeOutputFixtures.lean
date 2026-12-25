@@ -8,7 +8,7 @@ post-quantum coinbase outputs (`pqCoinbase`), a change strategy with shielded ch
 the proposals of the examples for any fee (`proposalWithFee`), and a fixed context with the dust
 action `addDustToFee` (`dustToFee`). The modules `FreeOutputCases`, `FreeOutputRequestCases`,
 `FreeOutputFeeCases`, `FreeOutputListCases`, `FreeOutputChoiceCases`, `SweepOutputCases`,
-`ExactPaymentCases` and `SuccessorTableCases` use these values.
+`ExactPaymentFixtures`, `ExactPaymentCases` and `SuccessorTableCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
