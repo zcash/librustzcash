@@ -13,9 +13,9 @@ lists (`feeErrorLists`), and a send-max of notes with the cap 0 of Sapling (`sap
 a view of one Sapling note (`oneSaplingNote`) and its lists (`oneSaplingNoteLists`). The module also
 has reports of storage (`noReports`, `lockedReport`). The modules `AllFundsFailureCases`,
 `EverythingCases`, `AllFundsPathCases`, `AllFundsFinalCases`, `ClassSelectionCases`,
-`ClassReasonCases`, `ClassAnswerCases` and `ClassFinalCases` use these values. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every example
-module.
+`ClassReasonCases`, `ClassAnswerCases`, `ClassFinalCases` and `ClassQuoteCases` use these values.
+The root module `InputSelection` and the model modules import no example module. `lake build` checks
+every example module.
 -/
 
 namespace InputSelection.Examples.AllFundsFailureFixtures

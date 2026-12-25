@@ -105,6 +105,37 @@ theorem stepOutcome_eq_result {q : ClassRequest} {lists : SearchLists} {t : Clas
       next => nomatch h
     next => nomatch h
 
+/-- The outcome for the value of the stages is a failure with a reason in two cases. The value is
+that failure; or the value is selected inputs that leave the output with less than its least value,
+and the reason is the value that is missing. -/
+theorem stepOutcome_eq_failure {q : ClassRequest} {lists : SearchLists} {t : ClassStep}
+    {reason : ClassReason} (h : q.stepOutcome lists t = .failure (some reason)) :
+    t = .failure (some reason) ∨ ∃ s, t = .selected s ∧
+      q.valueOf lists s < q.leastValue ∧
+      reason = .allFunds (.valueMissing (q.leastValue - q.valueOf lists s).toNat) := by
+  cases t with
+  | failure _ => exact Or.inl (congrArg ClassStep.failure (ProposalOutcome.failure.inj h))
+  | error _ => nomatch h
+  | selected s =>
+    rw [stepOutcome] at h
+    split at h
+    next => split at h <;> nomatch h
+    next hle =>
+      exact Or.inr ⟨s, rfl, Int.not_le.mp hle,
+        (Option.some.inj (ProposalOutcome.failure.inj h)).symm⟩
+
+/-- The outcome for the value of the stages is an error only for that error. -/
+theorem stepOutcome_eq_error {q : ClassRequest} {lists : SearchLists} {t : ClassStep}
+    {err : SearchError} (h : q.stepOutcome lists t = .error err) : t = .error err := by
+  cases t with
+  | failure _ => nomatch h
+  | error _ => exact congrArg ClassStep.error (ProposalOutcome.error.inj h)
+  | selected s =>
+    rw [stepOutcome] at h
+    split at h
+    next => split at h <;> nomatch h
+    next => nomatch h
+
 /-- The stages of a request after its checks. The argument `q` is the request, `reports` is the
 reports of storage, and `lists` is the lists. The result is the error of the first check that fails,
 and the error `inputsOutOfRange` when the named classes fail the test of the range. Otherwise it is
