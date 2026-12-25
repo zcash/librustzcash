@@ -153,6 +153,15 @@ def finishProposal (sc : SearchContext) (lists : SearchLists)
   | .noChangeMode => sc.addFurtherInputs lists (fun _ => none) sweep? a notes m b
   | .error _ => sc.addFurtherInputs lists (fun _ => none) sweep? a notes m b
 
+/-- The finished proposal of a result, as a function of the proposal of the result. The arguments
+`sc`, `lists`, `splitsOf` and `sweep?` are those of `SearchContext.addFurtherInputs`, and `P` is the
+proposal of the result: its attempt, its notes, its change mode and its balance. The value is
+`sc.finishProposal lists splitsOf sweep? P.attempt P.notes P.changeMode P.balance`. -/
+def finishResult (sc : SearchContext) (lists : SearchLists)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
+    (sweep? : Option SweepPlan) (P : Proposal) : Proposal :=
+  sc.finishProposal lists splitsOf sweep? P.attempt P.notes P.changeMode P.balance
+
 /-- The outcome of a request with its finished proposal. The arguments `sc`, `lists`, `splitsOf`
 and `sweep?` are those of `SearchContext.addFurtherInputs`. The last argument is an outcome of the
 function for a request with its report. For `.result P`, where `P` is the result of the search, the
@@ -161,11 +170,8 @@ value is `.result` of the finished proposal
 error stay as they are. -/
 def finishOutcome (sc : SearchContext) (lists : SearchLists)
     (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
-    (sweep? : Option SweepPlan) : RequestOutcome → RequestOutcome
-  | .result P =>
-    .result (sc.finishProposal lists splitsOf sweep? P.attempt P.notes P.changeMode P.balance)
-  | .failure r => .failure r
-  | .error e => .error e
+    (sweep? : Option SweepPlan) : RequestOutcome → RequestOutcome :=
+  ProposalOutcome.mapResult (sc.finishResult lists splitsOf sweep?)
 
 /-- The proposal of a request. The arguments are those of `SearchContext.addFurtherInputs`. The
 result is the error of the request when `sc.runRequestReport lists` returns one, and
@@ -173,7 +179,7 @@ result is the error of the request when `sc.runRequestReport lists` returns one,
 def proposeRequest (sc : SearchContext) (lists : SearchLists)
     (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) : Except RequestError RequestOutcome :=
-  (sc.runRequestReport lists).map (sc.finishOutcome lists splitsOf sweep?)
+  ProposalOutcome.mapResultOk (sc.finishResult lists splitsOf sweep?) (sc.runRequestReport lists)
 
 variable {sc : SearchContext} {lists : SearchLists} {v v' : WalletView}
   {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
@@ -228,13 +234,8 @@ theorem proposeRequest_eq_error_iff (sc : SearchContext) (lists : SearchLists)
     (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (err : RequestError) :
     sc.proposeRequest lists splitsOf sweep? = .error err ↔
-      sc.runRequestReport lists = .error err := by
-  rw [proposeRequest]
-  cases sc.runRequestReport lists with
-  | error err' =>
-    show (Except.error err' : Except RequestError RequestOutcome) = .error err ↔ _
-    rw [Except.error.injEq]
-  | ok o => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+      sc.runRequestReport lists = .error err :=
+  ProposalOutcome.mapResultOk_eq_error_iff err
 
 /-- A result. The function returns the result `.result P` exactly when the function for a request
 with its report returns a result `.result R` with
@@ -244,21 +245,8 @@ theorem proposeRequest_eq_result_iff (sc : SearchContext) (lists : SearchLists)
     (sweep? : Option SweepPlan) (P : Proposal) :
     sc.proposeRequest lists splitsOf sweep? = .ok (.result P) ↔
       ∃ R, sc.runRequestReport lists = .ok (.result R) ∧
-        sc.finishProposal lists splitsOf sweep? R.attempt R.notes R.changeMode R.balance = P := by
-  rw [proposeRequest]
-  cases sc.runRequestReport lists with
-  | error err => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
-  | ok o =>
-    cases o with
-    | result R =>
-      constructor
-      · intro h
-        exact ⟨R, rfl, ProposalOutcome.result.inj (Except.ok.inj h)⟩
-      · intro ⟨R', h, hP⟩
-        rw [← hP, ← ProposalOutcome.result.inj (Except.ok.inj h)]
-        rfl
-    | failure r => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
-    | error e => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
+        sc.finishProposal lists splitsOf sweep? R.attempt R.notes R.changeMode R.balance = P :=
+  ProposalOutcome.mapResultOk_eq_result_iff P
 
 /-- A failure. The function returns the failure with the reason `r` exactly when the function for a
 request with its report returns it. -/
@@ -266,15 +254,8 @@ theorem proposeRequest_eq_failure_iff (sc : SearchContext) (lists : SearchLists)
     (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (r : Option FailureReason) :
     sc.proposeRequest lists splitsOf sweep? = .ok (.failure r) ↔
-      sc.runRequestReport lists = .ok (.failure r) := by
-  rw [proposeRequest]
-  cases sc.runRequestReport lists with
-  | error err => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
-  | ok o =>
-    cases o with
-    | result R => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
-    | failure r' => exact ⟨fun h => h, fun h => h⟩
-    | error e => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+      sc.runRequestReport lists = .ok (.failure r) :=
+  ProposalOutcome.mapResultOk_eq_failure_iff r
 
 /-- An error that ends the search. The function returns `.ok (.error e)` exactly when the function
 for a request with its report returns it. -/
@@ -282,15 +263,8 @@ theorem proposeRequest_eq_searchError_iff (sc : SearchContext) (lists : SearchLi
     (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (e : SearchError) :
     sc.proposeRequest lists splitsOf sweep? = .ok (.error e) ↔
-      sc.runRequestReport lists = .ok (.error e) := by
-  rw [proposeRequest]
-  cases sc.runRequestReport lists with
-  | error err => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
-  | ok o =>
-    cases o with
-    | result R => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
-    | failure r => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
-    | error e' => exact ⟨fun h => h, fun h => h⟩
+      sc.runRequestReport lists = .ok (.error e) :=
+  ProposalOutcome.mapResultOk_eq_searchError_iff e
 
 /-! ### The proposal of a result -/
 
