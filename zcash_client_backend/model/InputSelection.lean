@@ -137,6 +137,7 @@ import InputSelection.FailureReasons
 import InputSelection.FailureValues
 import InputSelection.ReasonChoice
 import InputSelection.Proposal
+import InputSelection.ProposalOutcome
 import InputSelection.FailureReport
 import InputSelection.ReportEntries
 import InputSelection.ReportLimit

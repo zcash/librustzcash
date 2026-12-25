@@ -253,9 +253,9 @@ theorem proposeRequest_eq_result_iff (sc : SearchContext) (lists : SearchLists)
     | result R =>
       constructor
       · intro h
-        exact ⟨R, rfl, RequestOutcome.result.inj (Except.ok.inj h)⟩
+        exact ⟨R, rfl, ProposalOutcome.result.inj (Except.ok.inj h)⟩
       · intro ⟨R', h, hP⟩
-        rw [← hP, ← RequestOutcome.result.inj (Except.ok.inj h)]
+        rw [← hP, ← ProposalOutcome.result.inj (Except.ok.inj h)]
         rfl
     | failure r => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩
     | error e => exact ⟨fun h => (nomatch h), fun ⟨_, h, _⟩ => (nomatch h)⟩

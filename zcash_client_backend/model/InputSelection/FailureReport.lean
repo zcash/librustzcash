@@ -1,6 +1,6 @@
 import InputSelection.ReasonChoice
 import InputSelection.Request
-import InputSelection.Proposal
+import InputSelection.ProposalOutcome
 
 /-!
 # The report of a search without a result, and the function for a request with its report
@@ -175,33 +175,17 @@ end SearchContext
 /-! ## The function for a request with its report -/
 
 /-- The outcome of the function for a request with its report, and of the proposal of a request,
-when the request has no error. -/
-inductive RequestOutcome where
-  /-- A result, as a proposal. For the function for a request with its report, `proposal` is the
+when the request has no error. Its reasons are those of a failed search (`FailureReason`).
+
+* `.result proposal` is a result. For the function for a request with its report, `proposal` is the
   result of the search: the candidate of its notes passes the evaluation in its change mode, with
   its balance. For the proposal of a request (`SearchContext.proposeRequest`), `proposal` is the
-  finished proposal, after the choice of the change mode and with any further inputs. -/
-  | result (proposal : Proposal)
-  /-- The search has no result, and the report holds the reason `reason`, or no reason when
-  `reason` is `none`. -/
-  | failure (reason : Option FailureReason)
-  /-- A call of the balance function or a step of a binary search ends the search, or an all-notes
-  call ends the reporting, with the error `err`. -/
-  | error (err : SearchError)
-
-/-- Equality of outcomes is decidable. Two results are equal exactly when their proposals are
-equal; two failures exactly when their reasons are equal; two errors exactly when their errors are
-equal. For the proposals, the instance is that of `Proposal`, and `decide` can evaluate it. -/
-instance : DecidableEq RequestOutcome
-  | .result P, .result P' => decidable_of_iff (P = P') (by rw [RequestOutcome.result.injEq])
-  | .failure r, .failure r' => decidable_of_iff (r = r') (by rw [RequestOutcome.failure.injEq])
-  | .error e, .error e' => decidable_of_iff (e = e') (by rw [RequestOutcome.error.injEq])
-  | .result _, .failure _ => isFalse fun h => nomatch h
-  | .result _, .error _ => isFalse fun h => nomatch h
-  | .failure _, .result _ => isFalse fun h => nomatch h
-  | .failure _, .error _ => isFalse fun h => nomatch h
-  | .error _, .result _ => isFalse fun h => nomatch h
-  | .error _, .failure _ => isFalse fun h => nomatch h
+  finished proposal, after the choice of the change mode and with any further inputs.
+* `.failure reason` says that the search has no result, and the report holds the reason `reason`, or
+  no reason when `reason` is `none`.
+* `.error err` says that a call of the balance function or a step of a binary search ends the
+  search, or an all-notes call ends the reporting, with the error `err`. -/
+abbrev RequestOutcome : Type := ProposalOutcome FailureReason
 
 namespace SearchContext
 
@@ -306,7 +290,7 @@ theorem reportOutcome_eq_result_iff (sc : SearchContext) (lists : SearchLists) (
   · intro h
     cases ho : run.outcome with
     | result a' n' m' b' =>
-      rw [reportOutcome_of_result sc lists ho, RequestOutcome.result.injEq, Proposal.mk.injEq] at h
+      rw [reportOutcome_of_result sc lists ho, ProposalOutcome.result.injEq, Proposal.mk.injEq] at h
       obtain ⟨ha, hn, hm, hb⟩ := h
       rw [ha, hn, hm, hb]
     | error e => rw [reportOutcome_of_error sc lists ho] at h; nomatch h
@@ -329,13 +313,13 @@ theorem reportOutcome_eq_error_iff (sc : SearchContext) (lists : SearchLists) (r
     | result a n m b => rw [reportOutcome_of_result sc lists ho] at h; nomatch h
     | error e' =>
       rw [reportOutcome_of_error sc lists ho] at h
-      exact Or.inl (by rw [RequestOutcome.error.inj h])
+      exact Or.inl (by rw [ProposalOutcome.error.inj h])
     | noResult =>
       cases hr : sc.failureReport lists run.records with
       | ok r => rw [reportOutcome_of_noResult_of_ok ho hr] at h; nomatch h
       | error e' =>
         rw [reportOutcome_of_noResult_of_error ho hr] at h
-        exact Or.inr ⟨rfl, by rw [RequestOutcome.error.inj h]⟩
+        exact Or.inr ⟨rfl, by rw [ProposalOutcome.error.inj h]⟩
   · intro h
     rcases h with ho | ⟨ho, hr⟩
     · exact reportOutcome_of_error sc lists ho
@@ -356,7 +340,7 @@ theorem reportOutcome_eq_failure_iff (sc : SearchContext) (lists : SearchLists) 
       cases hr : sc.failureReport lists run.records with
       | ok r' =>
         rw [reportOutcome_of_noResult_of_ok ho hr] at h
-        exact ⟨rfl, by rw [RequestOutcome.failure.inj h]⟩
+        exact ⟨rfl, by rw [ProposalOutcome.failure.inj h]⟩
       | error e => rw [reportOutcome_of_noResult_of_error ho hr] at h; nomatch h
   · intro ⟨ho, hr⟩
     exact reportOutcome_of_noResult_of_ok ho hr
