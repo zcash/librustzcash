@@ -8,21 +8,25 @@ The fixed context of the all-funds requests of the examples (`allFunds`), and re
 of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs (`shieldP2pkh`), a coinbase
 shielding of the outputs of two classes (`shieldCoinbase`), a send-max of the outputs of two classes
 with a byte budget (`sendMaxOutputs`), and `sendMaxNotes` with a smaller bundle limit
-(`sendMaxThree`). The module also has a view with transparent outputs alone (`viewOf`), and
-written-out lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`),
-the last two of a view with five notes (`fiveNotesView`). The modules `ResidualCases` and
-`AllFundsCases` use these values. The root module `InputSelection` and the model modules import no
-example module. `lake build` checks every example module.
+(`sendMaxThree`). The module also has a view with transparent outputs alone (`viewOf`), written-out
+lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two
+of a view with five notes (`fiveNotesView`), and the properties of the size estimate of the fixed
+context (`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). The
+modules `ResidualCases`, `AllFundsCases` and `AllFundsViewCases` use these values. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module.
 -/
 
 namespace InputSelection.Examples.AllFundsFixtures
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (allPools noPayouts defaultLimits zat note notesOf listWith unlockedLists)
+  (allPools noPayouts defaultLimits zat note notesOf listWith unlockedLists
+    partialContext_validEstimate stylesFromNU6_3 partialEstimate)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhCoinbase otherCoinbase otherLegacy fromNU8Rule)
-open InputSelection.Examples.OutputPaymentFixtures (outputPayment withSizes viewWith)
+open InputSelection.Examples.OutputPaymentFixtures
+  (outputPayment withSizes viewWith outputBytesLayout)
 
 /-- The fixed context `outputPayment` without a payout, with the permitted value pools `pools`, the
 permitted transparent input classes `classes` and the fee rule `rule`. The closure states are those
@@ -103,5 +107,30 @@ def threeOfFiveNotes : SearchLists :=
         { notes := [note 9_000 1, note 8_000 3, note 7_000 4]
           remainder := { count := 2, totalValue := some (zat 9_000) } }
       | _, _ => listWith [] }
+
+/-- The size estimate of `outputBytesLayout` does not fall as a layout grows, and covers the
+spends. -/
+theorem outputBytesLayout_validEstimate : outputBytesLayout.ValidEstimate where
+  monotone := fun L L' h => by
+    have hpartial := (partialContext_validEstimate stylesFromNU6_3).monotone L L' h
+    have hout := h.transparent.outputBytes_le
+    change partialEstimate L ≤ partialEstimate L' at hpartial
+    change partialEstimate L + L.transparent.outputBytes ≤
+      partialEstimate L' + L'.transparent.outputBytes
+    omega
+  coversSpends := fun closures spends outputs transparent x =>
+    Nat.le_trans ((partialContext_validEstimate stylesFromNU6_3).coversSpends closures spends
+      outputs transparent x) (Nat.le_add_right ..)
+  spendSize_pos := (partialContext_validEstimate stylesFromNU6_3).spendSize_pos
+
+/-- The size estimate of `outputBytesLayout` covers the transparent inputs. -/
+theorem outputBytesLayout_coversTransparentInputs :
+    outputBytesLayout.EstimateCoversTransparentInputs := by
+  intro closures spends outputs transparent t
+  have h := TransparentLayout.inputBytes_le_totalInputBytes transparent t
+  change transparent.inputBytes t ≤ partialEstimate _ + transparent.outputBytes
+  unfold partialEstimate
+  change _ ≤ _ + _ + _ + transparent.totalInputBytes + _
+  omega
 
 end InputSelection.Examples.AllFundsFixtures

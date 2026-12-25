@@ -202,6 +202,15 @@ theorem residualOf_lt_of_addsInput (q : AllFundsRequest) {c c' : Candidate} {k :
   unfold residualOf modeFee
   omega
 
+/-- More value with the same spend counts. If `c.TotalsLe c'`, then the residual of `c` is at most
+the residual of `c'`. -/
+theorem residualOf_le_of_totalsLe (q : AllFundsRequest) {c c' : Candidate} (h : c.TotalsLe c') :
+    q.residualOf c ≤ q.residualOf c' := by
+  have hsum := sumClasses_le_sumClasses h.totals_le
+  unfold residualOf
+  rw [h.counts_eq]
+  omega
+
 /-! ## The preconditions -/
 
 /-- The preconditions of a request on which theorems of the model depend: the guarantees of the

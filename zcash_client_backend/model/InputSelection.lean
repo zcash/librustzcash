@@ -178,3 +178,7 @@ import InputSelection.AllFundsAdmissible
 import InputSelection.TakenChoices
 import InputSelection.AllFundsLists
 import InputSelection.AllFundsSelection
+import InputSelection.AllFundsView
+import InputSelection.AllFundsRange
+import InputSelection.AllFundsProposal
+import InputSelection.AllFundsGreatest

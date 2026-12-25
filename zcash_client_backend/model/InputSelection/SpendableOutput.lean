@@ -12,10 +12,11 @@ the list (`SpendableOutput.valueSum`).
 The module holds these theorems: a list has no output of a class exactly when its outputs of the
 class are worth 0 in all (`SpendableOutput.countIn_eq_zero_iff`); it has a positive number of
 outputs of a class exactly when some output of the list has the class
-(`SpendableOutput.countIn_pos_iff`); and the total values of all classes sum to the total value of
-the list (`SpendableOutput.sum_valueIn`). The total value of lists in sequence is the sum of their
-total values, a permutation has the same total value, and a part of a list is worth at most the list
-(`SpendableOutput.valueSum_append` and the theorems after it).
+(`SpendableOutput.countIn_pos_iff`); among lists in sequence, one for each class, the outputs of a
+class are its list (`SpendableOutput.filter_flatMap_of_cls`); and the total values of all classes
+sum to the total value of the list (`SpendableOutput.sum_valueIn`). The total value of lists in
+sequence is the sum of their total values, a permutation has the same total value, and a part of a
+list is worth at most the list (`SpendableOutput.valueSum_append` and the theorems after it).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -77,6 +78,28 @@ theorem countIn_pos_iff (outputs : List SpendableOutput) (t : TransparentClass) 
     exact ⟨o, hmem, of_decide_eq_true hcls⟩
   · intro ⟨o, ho, ht⟩
     exact ⟨o, List.mem_filter.mpr ⟨ho, decide_eq_true ht⟩⟩
+
+/-- The outputs of a class among lists in sequence. Let `l` be a list of transparent input classes
+without duplicates, and let every output of `f u` have the class `u`. Then the outputs of the class
+`t` among the lists `f u`, for `u` in `l` in sequence, are the list `f t` when `t` is in `l`, and
+none otherwise. -/
+theorem filter_flatMap_of_cls {f : TransparentClass → List SpendableOutput}
+    (hf : ∀ u, ∀ o ∈ f u, o.cls = u) (t : TransparentClass) :
+    ∀ {l : List TransparentClass}, l.Nodup →
+      (l.flatMap f).filter (fun o => decide (o.cls = t)) = if t ∈ l then f t else []
+  | [], _ => rfl
+  | u :: rest, hnd => by
+    obtain ⟨hu, hrest⟩ := List.nodup_cons.mp hnd
+    rw [List.flatMap_cons, List.filter_append, filter_flatMap_of_cls hf t hrest]
+    by_cases ht : u = t
+    · rw [List.filter_eq_self.mpr fun o ho => decide_eq_true ((hf u o ho).trans ht),
+        ite_eq_right (ht ▸ hu), ite_eq_left (List.mem_cons.mpr (Or.inl ht.symm)), List.append_nil,
+        ht]
+    · rw [List.filter_eq_nil_iff.mpr fun o ho h =>
+          ht ((hf u o ho).symm.trans (of_decide_eq_true h)),
+        List.nil_append]
+      exact ite_congr (propext ⟨List.mem_cons_of_mem u, fun h =>
+        (List.mem_cons.mp h).resolve_left fun h' => ht h'.symm⟩) (fun _ => rfl) fun _ => rfl
 
 /-- The sum of `valueIn outputs t` over the list of all transparent input classes `t` is the total
 value of `outputs`. -/

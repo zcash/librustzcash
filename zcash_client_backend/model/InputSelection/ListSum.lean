@@ -1,20 +1,21 @@
 /-!
 # The sum of a function over a list
 
-This module holds lemmas about the sum of a function over a list. The lemmas about the sums over
-the value pools and over the input classes follow from seven of them: the sum of a sum of two
-functions; the sum of a function that is 0 everywhere; the sum of a smaller function; the sum over
-a list without duplicates that holds an element `x`, which is the value at `x` plus the sum with
-the value 0 at `x`; the sum with the value 0 at `x`, for two functions that agree at every other
-element, and for a function that is 0 at every other element; and the sum over such a list of a
-function that exceeds another function by `v` at `x` and agrees with it at every other element,
-which is the sum of the other function plus `v`. The lemmas about notes follow from four further
-lemmas: the sum of a function that is positive at every element is 0 exactly when the list is
-empty; the sum over a list without duplicates is at most the sum over a list that holds its
-elements; the first elements of a list ordered by the function from the greatest value have the
-greatest sum among as many distinct elements of the list; and two such lists that are permutations
-of each other have the same values in the same order. The module also defines the sum of
-optional numbers over a list (`ListSum.sumOption?`). Core Lean has no equivalent of these items.
+This module holds lemmas about the sum of a function over a list. The lemmas about the sums over the
+value pools and over the input classes follow from seven of them: the sum of a sum of two functions;
+the sum of a function that is 0 everywhere; the sum of a smaller function; the sum over a list
+without duplicates that holds an element `x`, which is the value at `x` plus the sum with the value
+0 at `x`; the sum with the value 0 at `x`, for two functions that agree at every other element, and
+for a function that is 0 at every other element; and the sum over such a list of a function that
+exceeds another function by `v` at `x` and agrees with it at every other element, which is the sum
+of the other function plus `v`. The lemmas about notes follow from four further lemmas: the sum of a
+function that is positive at every element is 0 exactly when the list is empty; the sum over a list
+without duplicates is at most the sum over a list that holds its elements; the first elements of a
+list ordered by the function from the greatest value have the greatest sum among as many distinct
+elements of the list; and two such lists that are permutations of each other have the same values in
+the same order. The last two lemmas about sums compare the first elements up to a bound with fewer
+elements of the list, and the sums of two functions over two lists. The module also defines the sum
+of optional numbers over a list (`ListSum.sumOption?`). Core Lean has no equivalent of these items.
 -/
 
 /-! ## The sum of a function over a list -/
@@ -152,6 +153,27 @@ theorem sum_map_le_of_nodup_of_subset {α : Type} [DecidableEq α] (f : α → N
       have ih := sum_map_le_of_nodup_of_subset f hnd hsub'
       omega
 
+/-- Let the list `s` have no duplicate, and let the list `l` hold every element of `s` at which `f`
+is positive. Let `f a ≤ g a` for every element `a` of `l`. Then the sum of `f` over `s` is at most
+the sum of `g` over `l`. -/
+theorem sum_map_le_of_nodup_of_pos {α : Type} [DecidableEq α] {f g : α → Nat} {s l : List α}
+    (hnd : s.Nodup) (hsub : ∀ a ∈ s, 0 < f a → a ∈ l) (hle : ∀ a ∈ l, f a ≤ g a) :
+    (s.map f).sum ≤ (l.map g).sum := by
+  have hpos : ∀ s : List α, (s.map f).sum = ((s.filter fun a => decide (0 < f a)).map f).sum := by
+    intro s
+    induction s with
+    | nil => rfl
+    | cons a rest ih =>
+      rw [List.map_cons, List.sum_cons, ih, List.filter_cons]
+      by_cases ha : 0 < f a
+      · rw [ite_eq_left (decide_eq_true ha), List.map_cons, List.sum_cons]
+      · rw [ite_eq_right fun h => ha (of_decide_eq_true h), Nat.eq_zero_of_not_pos ha, Nat.zero_add]
+  rw [hpos s]
+  refine Nat.le_trans (sum_map_le_of_nodup_of_subset f (hnd.filter _) fun a ha => ?_)
+    (sum_map_le_sum_map_of_mem hle)
+  obtain ⟨hmem, hfa⟩ := List.mem_filter.mp ha
+  exact hsub a hmem (of_decide_eq_true hfa)
+
 /-- The first elements of an ordered list have the greatest sum. Let the list `a` be
 ordered by `f` from the greatest value: `f y ≤ f x` whenever `x` comes before `y` in `a`.
 Let the list `s` have no duplicates, and let every element of `s` be an element of `a`.
@@ -197,6 +219,21 @@ theorem sum_map_le_sum_map_take {α : Type} [DecidableEq α] {f : α → Nat} :
         rw [List.length_cons, List.take_succ_cons, List.map_cons, List.map_cons, List.sum_cons,
           List.sum_cons]
         omega
+
+/-- Elements of a list against the first elements of the list, up to a bound. Let `all` be ordered
+by the value `f` from the greatest, and let `s` be distinct elements of `all`, at most `cap` of
+them. Then the first `cap` elements of `all` are at least as many as the elements of `s`, and the
+first of them, as many as `s` has, are worth at least the elements of `s`. -/
+theorem length_le_and_sum_map_le_take {α : Type} [DecidableEq α] {f : α → Nat} {all s : List α}
+    {cap : Nat} (hord : all.Pairwise fun a b => f b ≤ f a) (hs : s.Nodup)
+    (hsub : ∀ a ∈ s, a ∈ all) (hcap : s.length ≤ cap) :
+    s.length ≤ ((all.take cap).map f).length ∧
+      (s.map f).sum ≤ (((all.take cap).map f).take s.length).sum := by
+  constructor
+  · rw [List.length_map, List.length_take]
+    exact Nat.le_min.mpr ⟨hcap, hs.length_le_of_subset hsub⟩
+  · rw [← List.map_take, List.take_take, Nat.min_eq_left hcap]
+    exact sum_map_le_sum_map_take hord hs hsub
 
 /-- Two lists that are permutations of each other, and that are both ordered by `f` from the
 greatest value, have the same values of `f` in the same order. The arguments `a` and `b`
