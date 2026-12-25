@@ -1,0 +1,144 @@
+import InputSelection.RequestChecks
+
+/-!
+# The errors of a request and the order of its checks
+
+This module defines the errors of a request (`RequestError`), and the error of the first check of a
+request that fails, in the order in which the wallet makes the checks (`SearchContext.checkError?`).
+The checks are those of the module `RequestChecks`.
+
+The module holds these theorems:
+
+* the result is `none` exactly when the checks pass (`SearchContext.checkError?_eq_none_iff`);
+* the result is the error `e` exactly when `e` is the error of a check that fails and every check
+  before it passes (`SearchContext.checkError?_eq_some_iff`). For the error of each check there is
+  one theorem with its own check and the checks before it
+  (`SearchContext.checkError?_eq_closedPoolPayment_iff`,
+  `SearchContext.checkError?_eq_paymentPoolNotUsable_iff`,
+  `SearchContext.checkError?_eq_requiredBundleNotUsable_iff`,
+  `SearchContext.checkError?_eq_noPotentialChangeMode_iff`). The error of the required bundles holds
+  the first value pool, in the pool order, that fails the check
+  (`SearchContext.firstRequiredNotUsable?`).
+
+No definition or theorem of this module names a particular value pool.
+-/
+
+namespace InputSelection
+
+/-! ## The errors of a request -/
+
+/-- An error of a request: a failed check of the request, or a failed test of the range. An error
+of a request is not an error that ends a search (`SearchError`). -/
+inductive RequestError where
+  /-- A value pool that holds a payment is not usable. -/
+  | paymentPoolNotUsable
+  /-- The padding of the caller requires the bundle of the value pool `pool`, and `pool` is not
+  usable. The value pool `pool` is the first such value pool in the pool order. -/
+  | requiredBundleNotUsable (pool : Pool)
+  /-- The change strategy lists no change mode for any potential attempt. -/
+  | noPotentialChangeMode
+  /-- A value pool in the first or the second stage of closure holds a payment. -/
+  | closedPoolPayment
+  /-- The note lists fail the test of the range (`SearchLists.passesRange`). -/
+  | inputsOutOfRange
+  deriving DecidableEq, Repr
+
+/-- The error of one check of a request. The argument `p` is the proposition of the check, and `e`
+is the error of the check. The result is `none` when `p` holds, and `some e` otherwise. -/
+def RequestError.unless (p : Prop) [Decidable p] (e : RequestError) : Option RequestError :=
+  if p then none else some e
+
+/-- `RequestError.unless p e` is `none` exactly when `p` holds. -/
+theorem RequestError.unless_eq_none_iff {p : Prop} [Decidable p] {e : RequestError} :
+    RequestError.unless p e = none ↔ p := by
+  unfold RequestError.unless
+  split
+  next h => exact ⟨fun _ => h, fun _ => rfl⟩
+  next h => exact ⟨fun h' => (nomatch h'), fun h' => absurd h' h⟩
+
+/-- `RequestError.unless p e` is `some e'` exactly when `p` does not hold and `e = e'`. -/
+theorem RequestError.unless_eq_some_iff {p : Prop} [Decidable p] {e e' : RequestError} :
+    RequestError.unless p e = some e' ↔ ¬ p ∧ e = e' := by
+  unfold RequestError.unless
+  split
+  next h => exact ⟨fun h' => (nomatch h'), fun h' => absurd h h'.1⟩
+  next h => exact ⟨fun h' => ⟨h, Option.some.inj h'⟩, fun h' => congrArg some h'.2⟩
+
+namespace SearchContext
+
+/-! ## The order of the checks -/
+
+/-- The error of the first check of a request that fails, in the order in which the wallet makes
+them. The argument `sc` is the fixed context. The wallet checks first that no value pool in the
+first or the second stage of closure holds a payment, then that every value pool that holds a
+payment is usable, then that every value pool whose bundle the padding of the caller requires is
+usable, and then that the change strategy lists a change mode for some potential attempt. The result
+is the error of the first check that fails: `some .closedPoolPayment`, `some .paymentPoolNotUsable`,
+`some (.requiredBundleNotUsable x)` for the first value pool `x` that fails the check of the
+required bundles, or `some .noPotentialChangeMode`; and `none` when every check passes. -/
+def checkError? (sc : SearchContext) : Option RequestError :=
+  (RequestError.unless sc.NoClosedPoolPayment .closedPoolPayment).or <|
+  (RequestError.unless sc.PaymentPoolsUsable .paymentPoolNotUsable).or <|
+  (sc.firstRequiredNotUsable?.map .requiredBundleNotUsable).or <|
+  RequestError.unless sc.HasPotentialChangeMode .noPotentialChangeMode
+
+/-- No check fails exactly when the checks pass: `sc.checkError? = none` exactly when
+`sc.PassesChecks` holds. -/
+theorem checkError?_eq_none_iff (sc : SearchContext) : sc.checkError? = none ↔ sc.PassesChecks := by
+  simp only [checkError?, Option.or_eq_none_iff, RequestError.unless_eq_none_iff,
+    Option.map_eq_none_iff, firstRequiredNotUsable?_eq_none_iff, passesChecks_iff]
+
+/-- Every check passes: the result is `none`. -/
+theorem checkError?_of_passesChecks {sc : SearchContext} (hc : sc.PassesChecks) :
+    sc.checkError? = none :=
+  (checkError?_eq_none_iff sc).mpr hc
+
+/-- The error of the first check that fails. The result is `some e` exactly when `e` is the error of
+a check that fails and every check before it passes. The statement has one part for each check, in
+the order of the checks: either the check fails and `e` is its error, or it passes and the next part
+holds. For the check of the required bundles, `e` holds the first value pool that fails it. -/
+theorem checkError?_eq_some_iff (sc : SearchContext) (e : RequestError) :
+    sc.checkError? = some e ↔
+      (¬ sc.NoClosedPoolPayment ∧ .closedPoolPayment = e) ∨ sc.NoClosedPoolPayment ∧
+      ((¬ sc.PaymentPoolsUsable ∧ .paymentPoolNotUsable = e) ∨ sc.PaymentPoolsUsable ∧
+      ((∃ x, sc.firstRequiredNotUsable? = some x ∧ .requiredBundleNotUsable x = e) ∨
+        sc.RequiredBundlesUsable ∧
+      (¬ sc.HasPotentialChangeMode ∧ .noPotentialChangeMode = e))) := by
+  simp only [checkError?, Option.or_eq_some_iff, RequestError.unless_eq_none_iff,
+    RequestError.unless_eq_some_iff, Option.map_eq_none_iff, Option.map_eq_some_iff,
+    firstRequiredNotUsable?_eq_none_iff]
+
+/-- The check that no value pool in the first or the second stage of closure holds a payment comes
+first: its error is the result exactly when that check fails. -/
+theorem checkError?_eq_closedPoolPayment_iff (sc : SearchContext) :
+    sc.checkError? = some .closedPoolPayment ↔ ¬ sc.NoClosedPoolPayment := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false]
+
+/-- The check that every value pool that holds a payment is usable comes second: its error is the
+result exactly when the first check passes and the second fails. -/
+theorem checkError?_eq_paymentPoolNotUsable_iff (sc : SearchContext) :
+    sc.checkError? = some .paymentPoolNotUsable ↔
+      sc.NoClosedPoolPayment ∧ ¬ sc.PaymentPoolsUsable := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, or_false,
+    false_or]
+
+/-- The check of the required bundles comes third: its error, with the value pool `x`, is the
+result exactly when the first two checks pass and `x` is the first value pool that fails the
+third. -/
+theorem checkError?_eq_requiredBundleNotUsable_iff (sc : SearchContext) (x : Pool) :
+    sc.checkError? = some (.requiredBundleNotUsable x) ↔
+      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.firstRequiredNotUsable? = some x := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_false, or_false, false_or,
+    RequestError.requiredBundleNotUsable.injEq, exists_eq_right]
+
+/-- The check of the change modes comes last: its error is the result exactly when the checks before
+it pass and it fails. -/
+theorem checkError?_eq_noPotentialChangeMode_iff (sc : SearchContext) :
+    sc.checkError? = some .noPotentialChangeMode ↔
+      sc.NoClosedPoolPayment ∧ sc.PaymentPoolsUsable ∧ sc.RequiredBundlesUsable ∧
+        ¬ sc.HasPotentialChangeMode := by
+  simp only [checkError?_eq_some_iff, reduceCtorEq, and_true, and_false, exists_false, false_or]
+
+end SearchContext
+
+end InputSelection

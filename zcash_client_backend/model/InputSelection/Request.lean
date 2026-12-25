@@ -1,4 +1,4 @@
-import InputSelection.RequestChecks
+import InputSelection.RequestCheckOrder
 import InputSelection.SearchRecord
 
 /-!
@@ -97,8 +97,8 @@ theorem runRequest_eq_ok_iff (sc : SearchContext) (lists : SearchLists) (r : Sea
 
 /-- The errors of a request. The function for a request returns the error `err` exactly when `err`
 is the error of the first failed check of the request (`sc.checkError? = some err`,
-`SearchContext.checkError?_eq_closedPoolPayment_iff` and the three theorems after it), or the
-checks pass, the lists fail the test of the range, and `err` is `.inputsOutOfRange`. -/
+`SearchContext.checkError?_eq_some_iff`), or the checks pass, the lists fail the test of the range,
+and `err` is `.inputsOutOfRange`. -/
 theorem runRequest_eq_error_iff (sc : SearchContext) (lists : SearchLists) (err : RequestError) :
     sc.runRequest lists = .error err ↔
       sc.checkError? = some err ∨

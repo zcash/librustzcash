@@ -17,8 +17,10 @@ module `Fixtures`, with other paddings, payouts and usable value pools:
   error of the payment is the result;
 * the padding requires the bundle of a value pool whose bundle has separate spends and outputs, and
   the check passes;
+* the error of one check, and the checks before the one whose error is the result;
 * the padding requires the bundle of a usable value pool that the transaction does not otherwise
   use, and the search has a result whose fee and layout include the bundle;
+* the checks pass for that request, for every dust action;
 * the layout of every result has an empty bundle in a value pool that is not usable, for the lists
   of a view.
 
@@ -105,6 +107,30 @@ example :
       sc.RequiredBundlesUsable ∧ sc.checkError? = none := by
   decide
 
+/-! ## The error of the first check that fails -/
+
+/-- The error of one check, by `RequestError.unless_eq_none_iff` and
+`RequestError.unless_eq_some_iff`: none for a check that passes, and the error of the check for a
+check that fails. -/
+example :
+    RequestError.unless requestSearch.PaymentPoolsUsable .paymentPoolNotUsable = none ∧
+      RequestError.unless twoFailSearch.RequiredBundlesUsable .inputsOutOfRange =
+        some .inputsOutOfRange :=
+  ⟨RequestError.unless_eq_none_iff.mpr (by decide),
+    RequestError.unless_eq_some_iff.mpr ⟨by decide, rfl⟩⟩
+
+/-- A fixed context with the error of the change modes passes the check of the required bundles, by
+`SearchContext.checkError?_eq_some_iff`, for every fixed context `sc`. -/
+example (sc : SearchContext) (h : sc.checkError? = some .noPotentialChangeMode) :
+    sc.RequiredBundlesUsable := by
+  rcases (sc.checkError?_eq_some_iff _).mp h with ⟨_, h⟩ | ⟨_, h⟩
+  · nomatch h
+  rcases h with ⟨_, h⟩ | ⟨_, h⟩
+  · nomatch h
+  rcases h with ⟨_, _, h⟩ | ⟨h, _⟩
+  · nomatch h
+  · exact h
+
 /-! ## A required bundle in a usable value pool -/
 
 /-- The fixed context `requestSearch` with the standard ZIP 317 rule with the marginal fee 5,000. -/
@@ -153,6 +179,18 @@ example :
       (orchardRequiredSearch.layout.layout (orchardRequiredSearch.attemptContext payIronwood)
         ironwoodOne (countsOf 0 0 1)).shielded .orchard = BundleLayout.ofActions 0 0 2 := by
   decide
+
+/-- The checks of the request pass for `orchardRequiredSearch`, by
+`SearchContext.passesChecks_of_mem_attempts`: the fixed context has the guarantees, the required
+bundle is usable, and the list of the attempts has the attempt `payIronwood`. They pass for every
+dust action too, by `SearchContext.passesChecks_withDustAction`, and no check has an error, by
+`SearchContext.checkError?_eq_none_iff`. -/
+example (action : DustAction) :
+    (orchardRequiredSearch.withDustAction action).checkError? = none :=
+  (SearchContext.checkError?_eq_none_iff _).mpr
+    ((orchardRequiredSearch.passesChecks_withDustAction action).mpr
+      (SearchContext.passesChecks_of_mem_attempts orchardRequiredSearch_guarantees (by decide)
+        (lists := ironwoodLists) (a := payIronwood) (by decide)))
 
 /-- The view: one unlocked Ironwood note of 70,000, and no note in Sapling and Orchard. -/
 def ironwoodView : WalletView
