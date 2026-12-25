@@ -7,7 +7,8 @@ the first elements of a list, of a merge of first elements, and of a filtered li
 before an element that passes the filter also pass it, which the model of the note lists uses; the
 elements of a list without duplicates that are elements of a sublist, in the order of the list,
 which the model of the sets of value pools uses; and the elements of a list but the last, which the
-model of the earlier value pools uses. Core Lean has no equivalent of these items. -/
+models of the earlier value pools and of the sets of sources use. Core Lean has no equivalent of
+these items. -/
 
 /-! ## The first element that satisfies a predicate -/
 
@@ -155,5 +156,13 @@ theorem dropLast_append_of_getLast? {α : Type} {l : List α} {a : α} (h : l.ge
     l.dropLast ++ [a] = l := by
   obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.mp h
   rw [List.dropLast_concat]
+
+/-- For a list `l` without duplicates with the last element `a`, the elements but the last have no
+duplicate, and `a` is not one of them. -/
+theorem nodup_dropLast_and_not_mem {α : Type} {l : List α} {a : α} (hnd : l.Nodup)
+    (h : l.getLast? = some a) : l.dropLast.Nodup ∧ a ∉ l.dropLast := by
+  rw [← dropLast_append_of_getLast? h] at hnd
+  obtain ⟨hdrop, _, hdisj⟩ := List.nodup_append.mp hnd
+  exact ⟨hdrop, fun hmem => hdisj a hmem a (List.mem_singleton_self a) rfl⟩
 
 end InputSelection.ListLast
