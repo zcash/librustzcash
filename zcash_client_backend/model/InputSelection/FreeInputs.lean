@@ -5,7 +5,7 @@ import InputSelection.FreeInputStep
 
 This module defines the procedure by which the wallet adds free inputs to the unswept proposal of a
 result (`SearchContext.addFreeInputs`). The wallet goes through the value pools in which it looks
-for free inputs (`SearchContext.searchesFreeInputs`), in the pool order. For the inputs of each of
+for free inputs (`SearchContext.searchesFreeNotes`), in the pool order. For the inputs of each of
 them (`SearchContext.stepInputs`), it makes the step of one input class
 (`SearchContext.freeInputStep`) on the proposal that it kept from the steps before, starting with
 the unswept proposal. The value of the procedure is the proposal with free inputs. The procedure has
@@ -99,7 +99,7 @@ structure FreeInputsFold (sc : SearchContext) (lists : SearchLists)
   /-- The facts of the free inputs. -/
   kept : sc.FreeInputsKept a notes m b P
   /-- The notes are the notes of the result followed by first notes of the lists of free inputs. -/
-  extendsNotes : P.ExtendsNotes notes (sc.freeInputLists lists a m)
+  extendsNotes : P.ExtendsNotes notes (sc.freeNoteLists lists a m)
   /-- The unswept proposal, or a proposal with other notes and the transparent outputs of the result
   that passes the tests. -/
   unswept_or_tested : P = { attempt := a, notes := notes, changeMode := m, balance := b } ∨
@@ -168,7 +168,7 @@ def TrialsExtend (sc : SearchContext) (lists : SearchLists) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (P : Proposal) (s : ClassInputs) : Prop :=
   ∀ j, 1 ≤ j → j ≤ s.length → ∀ Q : Proposal, Q.notes = (s.take j).addNotes P.notes →
     Q.attempt.outputs = (s.take j).addOutputs P.attempt.outputs →
-      Q.ExtendsNotes notes (sc.freeInputLists lists a m) ∧ Q.attempt.outputs = a.outputs ∧
+      Q.ExtendsNotes notes (sc.freeNoteLists lists a m) ∧ Q.attempt.outputs = a.outputs ∧
         ¬ Q.SameInputs a notes
 
 /-- The inputs of a step whose first inputs extend those of the result have no transparent output.
@@ -188,14 +188,14 @@ proposal in the procedure and the notes of the result in the value pool `p`, and
 for free inputs in `p`. Then `SearchContext.TrialsExtend` holds for the dust notes of `p`. -/
 theorem FreeInputsFold.trialsExtend_notes {P : Proposal}
     (hk : sc.FreeInputsFold lists splits? a notes m b P) {p : Pool}
-    (hsearch : sc.searchesFreeInputs a m p = true) (hfresh : P.notes p = notes p) :
+    (hsearch : sc.searchesFreeNotes a m p = true) (hfresh : P.notes p = notes p) :
     sc.TrialsExtend lists a notes m P (.notes p (sc.dustIn lists a p)) := by
   intro j hj1 hjn Q hQ hQoutputs
   change Q.notes = Note.appendIn P.notes p ((sc.dustIn lists a p).take j) at hQ
   refine ⟨fun x => ?_, hQoutputs.trans hk.outputs_eq, fun ⟨hsame, _⟩ => ?_⟩
   · rw [hQ]
     by_cases hx : x = p
-    · rw [hx, Note.appendIn_self, hfresh, freeInputLists_of_searches hsearch]
+    · rw [hx, Note.appendIn_self, hfresh, freeNoteLists_of_searches hsearch]
       exact ⟨j, rfl⟩
     · rw [Note.appendIn_of_ne hx]
       exact hk.extendsNotes x
@@ -243,7 +243,7 @@ list `ps` have no duplicates, let the wallet look for free inputs in every value
 proposal after the steps of the dust notes of `ps` in order has the facts. -/
 theorem freeInputsFold_foldl :
     ∀ (ps : List Pool) (P : Proposal), ps.Nodup →
-      (∀ x ∈ ps, sc.searchesFreeInputs a m x = true) → (∀ x ∈ ps, P.notes x = notes x) →
+      (∀ x ∈ ps, sc.searchesFreeNotes a m x = true) → (∀ x ∈ ps, P.notes x = notes x) →
       sc.FreeInputsFold lists splits? a notes m b P →
       sc.FreeInputsFold lists splits? a notes m b
         ((ps.map fun x => ClassInputs.notes x (sc.dustIn lists a x)).foldl
@@ -291,7 +291,7 @@ theorem addFreeInputs_eq_or_lt (sc : SearchContext) (lists : SearchLists)
         ((sc.addFreeInputs lists splits? a notes m b).notes x).length := fun h => hnone ⟨x, h⟩
     have hlen := congrArg List.length hx
     rw [List.length_append] at hlen
-    have htake : (sc.freeInputLists lists a m x).take j = [] :=
+    have htake : (sc.freeNoteLists lists a m x).take j = [] :=
       List.eq_nil_of_length_eq_zero (by omega)
     rw [hx, htake, List.append_nil]
 

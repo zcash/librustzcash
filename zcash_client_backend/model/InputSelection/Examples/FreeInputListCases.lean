@@ -78,8 +78,8 @@ source value pools Sapling and Ironwood, and the change strategy lists one chang
 for them. The wallet keeps it: the attempt of the proposal has the kind `general`, the fee is 4,000,
 and the change is 6,500. -/
 example :
-    paySearch.searchesFreeInputs generalSapling saplingOne .ironwood = true ∧
-      paySearch.freeInputLists payLists generalSapling saplingOne .ironwood = [note 500 0] ∧
+    paySearch.searchesFreeNotes generalSapling saplingOne .ironwood = true ∧
+      paySearch.freeNoteLists payLists generalSapling saplingOne .ironwood = [note 500 0] ∧
       paySearch.freeCount generalSapling saplingOne 4_000
         (Candidate.ofNotes payNotes).counts (.notes .ironwood) 1 = 1 ∧
       paySearch.addFreeInputs payLists none generalSapling payNotes saplingOne payBalance =
@@ -264,8 +264,8 @@ example :
           { changeValues := [zat 6_000], feePaid := zat 6_000 }) ∧
       requiredSearch.sameModeFee generalSapling saplingOne 6_000
         (Candidate.ofNotes requiredNotes).counts (.notes .orchard) 1 = true ∧
-      requiredSearch.searchesFreeInputs generalSapling saplingOne .orchard = false ∧
-      requiredSearch.freeInputLists requiredLists generalSapling saplingOne .orchard = [] ∧
+      requiredSearch.searchesFreeNotes generalSapling saplingOne .orchard = false ∧
+      requiredSearch.freeNoteLists requiredLists generalSapling saplingOne .orchard = [] ∧
       requiredSearch.addFreeInputs requiredLists none generalSapling requiredNotes saplingOne
           { changeValues := [zat 6_000], feePaid := zat 6_000 } =
         { attempt :=
@@ -373,7 +373,7 @@ example :
     (requestSearch.runRequest fixedLists).map SearchRun.outcome =
         .ok (.result payIronwood (notesOf [] [] [note 50_000 0]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 }) ∧
-      requestSearch.freeInputLists fixedLists payIronwood ironwoodOne .ironwood = [] ∧
+      requestSearch.freeNoteLists fixedLists payIronwood ironwoodOne .ironwood = [] ∧
       requestSearch.addFreeInputs fixedLists none payIronwood (notesOf [] [] [note 50_000 0])
           ironwoodOne { changeValues := [zat 0], feePaid := zat 10_000 } =
         { attempt := payIronwood, notes := notesOf [] [] [note 50_000 0],

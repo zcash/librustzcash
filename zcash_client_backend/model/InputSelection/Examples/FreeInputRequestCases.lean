@@ -462,7 +462,7 @@ example :
             saplingOrchardAttempt.sourceSummary)) =
         .passes orchardSplitEleven
           { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 } ∧
-      closedSourcesSearch.searchesFreeInputs saplingOrchardAttempt orchardSplitEleven .ironwood =
+      closedSourcesSearch.searchesFreeNotes saplingOrchardAttempt orchardSplitEleven .ironwood =
         true ∧
       closedSourcesSearch.freeCount saplingOrchardAttempt orchardSplitEleven 35_000
         (Candidate.ofNotes closedSourcesNotes).counts (.notes .ironwood) 1 = 1 ∧

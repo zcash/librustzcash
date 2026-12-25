@@ -35,12 +35,11 @@ The module holds these theorems:
   the mode fee of the unswept proposal, also by more than `D`, when the amount above the mode fee
   falls.
 
-The other facts of the fee of `P` are those of a sound proposal with further notes, from
+The other facts of the fee of `P` are those of a sound proposal with further inputs, from
 `SearchContext.sweep_sound`: `P` pays at least its mode fee (`.fee.modeFee_le`, with the attempt of
 `SearchContext.sweep_attempt`), the value of `P` is conserved (`.conservation`), the input totals of
 `P` are those of the result plus `D` (`.extendsNotes.sumClasses_totals`), and the change and the fee
-of `P` are together the change and the fee of the unswept proposal plus `D`
-(`.change_add_feePaid`).
+of `P` are together the change and the fee of the unswept proposal plus `D` (`.change_add_feePaid`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -141,9 +140,9 @@ of the further inputs of `P` (`Proposal.freeValue`). Under the hypotheses of
 `SearchContext.sweep_sound`, `C_u + D + F_u ≤ C_s + F_s`: the change and the mode fee of `P`
 together are at least the change and the mode fee of the unswept proposal plus `D`. Write `E` for
 the fee that a transaction pays less its mode fee. Each transaction pays at least its mode fee
-(`SearchContext.ProposalSound.fee` for the unswept proposal, `SearchContext.FurtherNotesSound.fee`
+(`SearchContext.ProposalSound.fee` for the unswept proposal, `SearchContext.FurtherInputsSound.fee`
 for `P`). So `C_s + F_s + E_s = C_u + D + F_u + E_u`
-(`SearchContext.FurtherNotesSound.change_add_feePaid`) and `E_s ≤ E_u`
+(`SearchContext.FurtherInputsSound.change_add_feePaid`) and `E_s ≤ E_u`
 (`SearchContext.sweep_excessAtMost`). The theorem holds for every `splitsOf`. -/
 theorem sweep_change_add_modeFee_le
     (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes mu bu)

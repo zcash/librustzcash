@@ -75,7 +75,7 @@ example :
           payIronwood.sourceSummary) = .noChangeMode ∧
       sweepSearch.finishProposal resultLists emptySplits none payIronwood resultNotes ironwoodOne
           resultBalance =
-        sweepSearch.addFurtherNotes resultLists (fun _ => none) none payIronwood resultNotes
+        sweepSearch.addFurtherInputs resultLists (fun _ => none) none payIronwood resultNotes
           ironwoodOne resultBalance := by
   have h0 : sweepSearch.unsweptProposal payIronwood resultNotes ironwoodOne resultBalance
       ((emptySplits []).map fun f => f payIronwood.kind payIronwood.sourceSummary) =
@@ -129,7 +129,7 @@ def viewProposal (m : ChangeMode) (b : TransactionBalance) : Proposal :=
     payIronwood resultNotes m b
 
 /-- Soundness on the lists of the view, by `SearchContext.runRequest_finishProposal_sound_of_some`
-and the theorems of `SearchContext.FurtherNotesSound`. For the result on the lists of `sweepView`,
+and the theorems of `SearchContext.FurtherInputsSound`. For the result on the lists of `sweepView`,
 the proposal of the request with `viewPlan` satisfies rule V3, the facts of the closure states, and
 has no bundle in a value pool that is not usable. Without lists with splits, the unswept proposal
 has the change mode and the balance of the result. -/

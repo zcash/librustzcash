@@ -20,9 +20,9 @@ The module holds these theorems:
   result; the notes of `x` are those of the result followed by `e`; `e` is empty or the first
   notes of a list of the plan; and the notes of `e` have distinct positions, have no position of a
   note of the result, are worth more than 0, and are spendable notes of the view of the sweep;
-* soundness (`SearchContext.sweep_sound`): the proposal is a sound proposal with further notes
-  (`SearchContext.FurtherNotesSound`), with the lists with splits of the unswept proposal and of the
-  further notes `e`, and with the further notes `e` in `x` and no further note elsewhere.
+* soundness (`SearchContext.sweep_sound`): the proposal is a sound proposal with further inputs
+  (`SearchContext.FurtherInputsSound`), with the lists with splits of the unswept proposal and of
+  the further notes `e`, and with the further notes `e` in `x` and no further note elsewhere.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -181,8 +181,8 @@ theorem sweep_sweptNotes (hu : sc.ProposalSound v a modes notes mu bu)
 `sc.modesFor (splitsOf []) a.kind a.sourceSummary`, let `a` be an attempt of the list, let the
 managed value pool `x` be a source value pool of `a`, and let the lists of the plan satisfy
 `SweepPlan.ListsValid` for a view `v'`. Write `P` for the proposal of the sweep and `e` for its
-further notes in `x`. Then `P` is a sound proposal with further notes
-(`SearchContext.FurtherNotesSound`), with the lists with splits `splitsOf []` of the unswept
+further notes in `x`. Then `P` is a sound proposal with further inputs
+(`SearchContext.FurtherInputsSound`), with the lists with splits `splitsOf []` of the unswept
 proposal and `splitsOf e` of the tests of `P`, and with the further notes `e` in `x` and no further
 note in any other value pool. The theorem has no hypothesis that the managed value pool is usable,
 and no hypothesis on the lists with splits. -/
@@ -190,7 +190,7 @@ theorem sweep_sound
     (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes mu bu)
     (ha : a ∈ sc.attempts lists) (hx : a.sources plan.pool = true)
     (hvalid : plan.ListsValid v' a notes) :
-    sc.FurtherNotesSound v lists (splitsOf [])
+    sc.FurtherInputsSound v lists (splitsOf [])
       (splitsOf ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool)) a notes mu
       bu (Pool.update (fun _ => [])
         plan.pool ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool))

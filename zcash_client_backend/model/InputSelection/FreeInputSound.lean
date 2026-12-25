@@ -8,20 +8,20 @@ This module holds the facts of the proposal with free inputs (`SearchContext.add
 unswept proposal of a result of the function for a request. It defines a sound proposal with free
 inputs (`SearchContext.FreeInputsSound`) in two parts:
 
-* a sound proposal with further notes (`SearchContext.FurtherNotesSound`), whose further notes in
+* a sound proposal with further inputs (`SearchContext.FurtherInputsSound`), whose further notes in
   each value pool are first notes of the list of the free inputs of that value pool
-  (`SearchContext.freeInputLists`);
+  (`SearchContext.freeNoteLists`);
 * the facts of the free inputs (`SearchContext.FreeInputsKept`): the change mode and the mode fee of
   the unswept proposal, and a fee that is at most the fee of the unswept proposal.
 
-The facts that every sound proposal with further notes has are in the module `FurtherSound`. A
+The facts that every sound proposal with further inputs has are in the module `FurtherSound`. A
 proof uses them through the first part.
 
 The module holds these theorems:
 
 * every note of a list of free inputs is in a usable value pool, under the guarantees, for an
-  attempt of the list (`SearchContext.usable_of_mem_freeInputLists_of_mem_attempts`) and for a
-  sound proposal with free inputs (`SearchContext.FreeInputsSound.usable_of_mem_freeInputLists`);
+  attempt of the list (`SearchContext.usable_of_mem_freeNoteLists_of_mem_attempts`) and for a
+  sound proposal with free inputs (`SearchContext.FreeInputsSound.usable_of_mem_freeNoteLists`);
 * every free input is a dust note of the view (`SearchContext.FreeInputsSound.mem_dust`);
 * the proposal with free inputs of a result is a sound proposal with free inputs
   (`SearchContext.runRequest_addFreeInputs_sound`), and its layout has no bundle in a value pool
@@ -47,9 +47,9 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 `notes` are the attempt and the notes of the result, `m` and `b` are the change mode and the balance
 of the unswept proposal, and `P` is the proposal. The structure holds two parts:
 
-* `P` is a sound proposal with further notes (`SearchContext.FurtherNotesSound`), with `splits?`
+* `P` is a sound proposal with further inputs (`SearchContext.FurtherInputsSound`), with `splits?`
   for the unswept proposal and for the tests of `P`, whose further notes in each value pool `x` are
-  first notes of `sc.freeInputLists lists a m x`: the dust notes of `x` when the wallet looks for
+  first notes of `sc.freeNoteLists lists a m x`: the dust notes of `x` when the wallet looks for
   free inputs in `x`, and no note otherwise;
 * the change mode and the mode fee are those of the unswept proposal, and the transaction pays at
   most the fee of the unswept proposal (`SearchContext.FreeInputsKept`). -/
@@ -57,8 +57,8 @@ structure FreeInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchL
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) (P : Proposal) :
     Prop where
-  /-- The proposal is a sound proposal with further notes from the lists of free inputs. -/
-  further : sc.FurtherNotesSound v lists splits? splits? a notes m b (sc.freeInputLists lists a m) P
+  /-- The proposal is a sound proposal with further inputs from the lists of free inputs. -/
+  further : sc.FurtherInputsSound v lists splits? splits? a notes m b (sc.freeNoteLists lists a m) P
   /-- The change mode and the mode fee are those of the unswept proposal, and the fee is at most
   the fee of the unswept proposal. -/
   kept : sc.FreeInputsKept a notes m b P
@@ -67,15 +67,15 @@ structure FreeInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchL
 guarantees, let `a` be an attempt of the list, and let rule V3 hold for a candidate `c` and the
 change mode `m` in the rule context of `a`. Then every value pool whose list of free inputs for `a`
 and `m` has a note is usable. -/
-theorem usable_of_mem_freeInputLists_of_mem_attempts (hg : sc.Guarantees)
+theorem usable_of_mem_freeNoteLists_of_mem_attempts (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) {c : Candidate} (hv3 : RuleV3 (sc.attemptContext a) c m) :
-    ∀ x, ∀ note ∈ sc.freeInputLists lists a m x, sc.usable x = true := by
+    ∀ x, ∀ note ∈ sc.freeNoteLists lists a m x, sc.usable x = true := by
   intro x _ hmem
   have hsrc : ∀ y, a.sources y = true → sc.usable y = true := fun y hy => by
     obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff y).mp (sc.queried_of_mem_attempts ha y hy)
     exact hu
   obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff x).mp
-    (queried_of_searchesFreeInputs hg hsrc hv3 (mem_freeInputLists hmem).1)
+    (queried_of_searchesFreeNotes hg hsrc hv3 (mem_freeNoteLists hmem).1)
   exact hu
 
 namespace FreeInputsSound
@@ -83,9 +83,9 @@ namespace FreeInputsSound
 variable {P : Proposal}
 
 /-- Every value pool whose list of free inputs has a note is usable, under the guarantees. -/
-theorem usable_of_mem_freeInputLists (hs : sc.FreeInputsSound v lists splits? a notes m b P)
-    (hg : sc.Guarantees) : ∀ x, ∀ note ∈ sc.freeInputLists lists a m x, sc.usable x = true :=
-  usable_of_mem_freeInputLists_of_mem_attempts hg hs.further.memAttempts
+theorem usable_of_mem_freeNoteLists (hs : sc.FreeInputsSound v lists splits? a notes m b P)
+    (hg : sc.Guarantees) : ∀ x, ∀ note ∈ sc.freeNoteLists lists a m x, sc.usable x = true :=
+  usable_of_mem_freeNoteLists_of_mem_attempts hg hs.further.memAttempts
     hs.further.unswept.admissible.v3
 
 /-- Every free input is a dust note of the view. Let the fixed context have the guarantees, and let
@@ -100,9 +100,9 @@ theorem mem_dust (hs : sc.FreeInputsSound v lists splits? a notes m b P) (hg : s
     obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff y).mp
       (sc.queried_of_mem_attempts hs.further.memAttempts y hy)
     exact hu
-  obtain ⟨hsearch, hdust⟩ := mem_freeInputLists (hs.further.mem_extra hmem)
+  obtain ⟨hsearch, hdust⟩ := mem_freeNoteLists (hs.further.mem_extra hmem)
   exact WalletView.mem_dust_of_mem_dustNotes hagree
-    (queried_of_searchesFreeInputs hg hsrc hs.further.unswept.admissible.v3 hsearch)
+    (queried_of_searchesFreeNotes hg hsrc hs.further.unswept.admissible.v3 hsearch)
     (locks_mem_of_mem_attempts hs.further.memAttempts) hdust
 
 end FreeInputsSound
@@ -142,8 +142,8 @@ theorem runRequest_addFreeInputs_sound {r : SearchRun} {m₀ : ChangeMode}
           extendsNotes := hk.extendsNotes
           distinctPositions := fun x => ?_
           tested := htested
-          positive := fun _ _ hmem => value_pos_of_mem_freeInputLists hmem
-          usable := usable_of_mem_freeInputLists_of_mem_attempts hg ha hs.admissible.v3 }
+          positive := fun _ _ hmem => value_pos_of_mem_freeNoteLists hmem
+          usable := usable_of_mem_freeNoteLists_of_mem_attempts hg ha hs.admissible.v3 }
       kept := hk.kept }
   obtain ⟨j, hx⟩ := hk.extendsNotes x
   obtain ⟨s, hsel⟩ := hs.selection
@@ -151,14 +151,14 @@ theorem runRequest_addFreeInputs_sound {r : SearchRun} {m₀ : ChangeMode}
     rw [← hsel]
     exact s.distinctPositions x
   rw [hx]
-  cases hsearch : sc.searchesFreeInputs a m x with
+  cases hsearch : sc.searchesFreeNotes a m x with
   | false =>
-    rw [freeInputLists_of_not_searches hsearch, List.take_nil, List.append_nil]
+    rw [freeNoteLists_of_not_searches hsearch, List.take_nil, List.append_nil]
     exact hnotes
   | true =>
-    rw [freeInputLists_of_searches hsearch]
+    rw [freeNoteLists_of_searches hsearch]
     have hq : sc.params.queried x = true :=
-      queried_of_searchesFreeInputs hg hsrc hs.admissible.v3 hsearch
+      queried_of_searchesFreeNotes hg hsrc hs.admissible.v3 hsearch
     have hL := locks_mem_of_mem_attempts ha
     have hdust := (WalletView.distinctPositions_dustNotes hagree hq hL).sublist
       (List.take_sublist j _)

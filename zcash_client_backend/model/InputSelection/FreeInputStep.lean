@@ -18,9 +18,9 @@ mode fee `F` of `m` for the spend counts of the candidate of the result (the mod
 proposal), and the fee that the unswept proposal pays: the bound on the fee of every candidate with
 free inputs. This module defines:
 
-* the value pools in which the wallet looks for free inputs (`SearchContext.searchesFreeInputs`),
+* the value pools in which the wallet looks for free inputs (`SearchContext.searchesFreeNotes`),
   their dust notes (`SearchContext.dustIn`), and the list of the free inputs of each value pool
-  (`SearchContext.freeInputLists`): its dust notes, when the wallet looks for free inputs in it, and
+  (`SearchContext.freeNoteLists`): its dust notes, when the wallet looks for free inputs in it, and
   no note otherwise;
 * the inputs of the steps of the procedure, in order (`SearchContext.stepInputs`): the dust notes of
   each value pool in which the wallet looks for free inputs;
@@ -35,9 +35,9 @@ free inputs. This module defines:
 The module holds these theorems:
 
 * a value pool in which the wallet looks for free inputs has queries, under the guarantees
-  (`SearchContext.queried_of_searchesFreeInputs`), and every note of a list of free inputs is a dust
-  note of its value pool, worth more than 0 (`SearchContext.mem_freeInputLists`,
-  `SearchContext.value_pos_of_mem_freeInputLists`);
+  (`SearchContext.queried_of_searchesFreeNotes`), and every note of a list of free inputs is a dust
+  note of its value pool, worth more than 0 (`SearchContext.mem_freeNoteLists`,
+  `SearchContext.value_pos_of_mem_freeNoteLists`);
 * the counts of further spends with the mode fee of the unswept proposal are the counts from 0 to
   `SearchContext.freeCount` (`SearchContext.sameModeFee_iff_le_freeCount`). That number is at most
   the number of the inputs (`SearchContext.freeCount_le`), and it is 0 when the mode fee with one
@@ -70,30 +70,30 @@ is the value pool. The result is `true` when three conditions hold:
 
 A value pool whose bundle only the padding of the caller requires does not satisfy the first
 condition. -/
-def searchesFreeInputs (sc : SearchContext) (a : Attempt) (m : ChangeMode) (x : Pool) : Bool :=
+def searchesFreeNotes (sc : SearchContext) (a : Attempt) (m : ChangeMode) (x : Pool) : Bool :=
   (a.sources x || decide (0 < sc.payouts.paymentCount x) ||
       decide (changePool m.destination = some x)) &&
     sc.permitted x && decide (1 ≤ sc.cap x)
 
 /-- The wallet looks for free inputs in a value pool exactly when the three conditions hold. -/
-theorem searchesFreeInputs_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode)
+theorem searchesFreeNotes_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode)
     (x : Pool) :
-    sc.searchesFreeInputs a m x = true ↔
+    sc.searchesFreeNotes a m x = true ↔
       (a.sources x = true ∨ 0 < sc.payouts.paymentCount x ∨ changePool m.destination = some x) ∧
         sc.permitted x = true ∧ 1 ≤ sc.cap x := by
-  rw [searchesFreeInputs, Bool.and_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.or_eq_true,
+  rw [searchesFreeNotes, Bool.and_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.or_eq_true,
     decide_eq_true_iff, decide_eq_true_iff, decide_eq_true_iff, or_assoc, and_assoc]
 
 /-- A value pool in which the wallet looks for free inputs has queries. Let the fixed context have
 the guarantees, let every source value pool of `a` be usable, and let rule V3 hold for a candidate
 `c` and `m` in the rule context of `a`. Then every value pool in which the wallet looks for free
 inputs is usable, permitted and has a cap of at least 1, so the wallet has its lists. -/
-theorem queried_of_searchesFreeInputs (hg : sc.Guarantees) {a : Attempt} {m : ChangeMode}
+theorem queried_of_searchesFreeNotes (hg : sc.Guarantees) {a : Attempt} {m : ChangeMode}
     {c : Candidate}
     (hsrc : ∀ y, a.sources y = true → sc.usable y = true)
-    (hv3 : RuleV3 (sc.attemptContext a) c m) {x : Pool} (h : sc.searchesFreeInputs a m x = true) :
+    (hv3 : RuleV3 (sc.attemptContext a) c m) {x : Pool} (h : sc.searchesFreeNotes a m x = true) :
     sc.queried x = true := by
-  obtain ⟨hcases, hperm, hcap⟩ := (sc.searchesFreeInputs_eq_true_iff a m x).mp h
+  obtain ⟨hcases, hperm, hcap⟩ := (sc.searchesFreeNotes_eq_true_iff a m x).mp h
   have hrules := hg.rules a.kind
   have husable : sc.usable x = true := by
     rcases hcases with hs | hpay | hdest
@@ -117,38 +117,38 @@ def dustIn (sc : SearchContext) (lists : SearchLists) (a : Attempt) (x : Pool) :
 the note lists of the search, `a` is the attempt of the result, `m` is the change mode of the
 unswept proposal, and `x` is the value pool. The result is `sc.dustIn lists a x` when the wallet
 looks for free inputs in `x`, and the empty list otherwise. -/
-def freeInputLists (sc : SearchContext) (lists : SearchLists) (a : Attempt) (m : ChangeMode)
+def freeNoteLists (sc : SearchContext) (lists : SearchLists) (a : Attempt) (m : ChangeMode)
     (x : Pool) : List Note :=
-  if sc.searchesFreeInputs a m x then sc.dustIn lists a x else []
+  if sc.searchesFreeNotes a m x then sc.dustIn lists a x else []
 
 /-- In a value pool in which the wallet looks for free inputs, the list is the dust notes. -/
-theorem freeInputLists_of_searches {lists : SearchLists} {a : Attempt} {m : ChangeMode} {x : Pool}
-    (h : sc.searchesFreeInputs a m x = true) :
-    sc.freeInputLists lists a m x = sc.dustIn lists a x :=
+theorem freeNoteLists_of_searches {lists : SearchLists} {a : Attempt} {m : ChangeMode} {x : Pool}
+    (h : sc.searchesFreeNotes a m x = true) :
+    sc.freeNoteLists lists a m x = sc.dustIn lists a x :=
   ite_eq_left h
 
 /-- In every other value pool, the list is empty. -/
-theorem freeInputLists_of_not_searches {lists : SearchLists} {a : Attempt} {m : ChangeMode}
-    {x : Pool} (h : sc.searchesFreeInputs a m x = false) : sc.freeInputLists lists a m x = [] :=
+theorem freeNoteLists_of_not_searches {lists : SearchLists} {a : Attempt} {m : ChangeMode}
+    {x : Pool} (h : sc.searchesFreeNotes a m x = false) : sc.freeNoteLists lists a m x = [] :=
   ite_eq_right (by rw [h]; exact Bool.false_ne_true)
 
 /-- A note of the list of the free inputs of a value pool is a dust note of that value pool, in
 which the wallet looks for free inputs. -/
-theorem mem_freeInputLists {lists : SearchLists} {a : Attempt} {m : ChangeMode} {x : Pool}
-    {note : Note} (h : note ∈ sc.freeInputLists lists a m x) :
-    sc.searchesFreeInputs a m x = true ∧ note ∈ sc.dustIn lists a x := by
-  cases hs : sc.searchesFreeInputs a m x with
+theorem mem_freeNoteLists {lists : SearchLists} {a : Attempt} {m : ChangeMode} {x : Pool}
+    {note : Note} (h : note ∈ sc.freeNoteLists lists a m x) :
+    sc.searchesFreeNotes a m x = true ∧ note ∈ sc.dustIn lists a x := by
+  cases hs : sc.searchesFreeNotes a m x with
   | false =>
-    rw [freeInputLists_of_not_searches hs] at h
+    rw [freeNoteLists_of_not_searches hs] at h
     exact absurd h List.not_mem_nil
   | true =>
-    rw [freeInputLists_of_searches hs] at h
+    rw [freeNoteLists_of_searches hs] at h
     exact ⟨rfl, h⟩
 
 /-- Every note of the list of the free inputs of a value pool is worth more than 0. -/
-theorem value_pos_of_mem_freeInputLists {lists : SearchLists} {a : Attempt} {m : ChangeMode}
-    {x : Pool} {note : Note} (h : note ∈ sc.freeInputLists lists a m x) : 0 < note.value :=
-  SearchLists.value_pos_of_mem_dustNotes (mem_freeInputLists h).2
+theorem value_pos_of_mem_freeNoteLists {lists : SearchLists} {a : Attempt} {m : ChangeMode}
+    {x : Pool} {note : Note} (h : note ∈ sc.freeNoteLists lists a m x) : 0 < note.value :=
+  SearchLists.value_pos_of_mem_dustNotes (mem_freeNoteLists h).2
 
 /-- The inputs of the steps of the procedure with free inputs, in the order of the steps. The
 argument `sc` is the fixed context, `lists` is the note lists of the search, `a` is the attempt of
@@ -157,7 +157,7 @@ pool `x` in which the wallet looks for free inputs, in the pool order, the notes
 `sc.dustIn lists a x` of `x`. -/
 def stepInputs (sc : SearchContext) (lists : SearchLists) (a : Attempt) (m : ChangeMode) :
     List ClassInputs :=
-  (Pool.all.filter (sc.searchesFreeInputs a m)).map fun x => .notes x (sc.dustIn lists a x)
+  (Pool.all.filter (sc.searchesFreeNotes a m)).map fun x => .notes x (sc.dustIn lists a x)
 
 /-! ## The number of further spends with the mode fee of the unswept proposal -/
 

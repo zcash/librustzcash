@@ -6,8 +6,8 @@ import InputSelection.RequestProposal
 This module holds three theorems about every change mode and every proposal, with and without a
 sweep:
 
-* the proposal with further notes passes the tests of a candidate with further inputs
-  (`SearchContext.addFurtherNotes_tested`);
+* the proposal with further inputs passes the tests of a candidate with further inputs
+  (`SearchContext.addFurtherInputs_tested`);
 * so does every proposal of a request (`SearchContext.proposeRequest_tested`), when the lists agree
   with a view. The theorem has no hypothesis on the lists with splits, on the sweep plan or on the
   guarantees of the fixed context;
@@ -25,16 +25,16 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
   {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
   {sweep? : Option SweepPlan} {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
-/-- The proposal with further notes passes the tests of a candidate with further inputs
+/-- The proposal with further inputs passes the tests of a candidate with further inputs
 (`SearchContext.TestedProposal`), for some optional lists with splits. The hypothesis is that the
 unswept proposal is sound for the list `sc.modesFor (splitsOf []) a.kind a.sourceSummary`. -/
-theorem addFurtherNotes_tested
+theorem addFurtherInputs_tested
     (hs : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes m b) :
     ∃ splits?, sc.TestedProposal splits? a
-      (sc.addFurtherNotes lists splitsOf sweep? a notes m b) := by
+      (sc.addFurtherInputs lists splitsOf sweep? a notes m b) := by
   cases hplan : a.sweepPlan? sweep? with
   | none =>
-    rw [addFurtherNotes_of_none hplan]
+    rw [addFurtherInputs_of_none hplan]
     refine ⟨splitsOf [], ?_⟩
     rcases (sc.addFreeInputs_fold lists (splitsOf []) a notes m b).unswept_or_tested with
       heq | ⟨_, htested⟩
@@ -42,7 +42,7 @@ theorem addFurtherNotes_tested
       exact testedProposal_of_proposalSound hs
     · exact htested
   | some plan =>
-    rw [addFurtherNotes_of_some hplan]
+    rw [addFurtherInputs_of_some hplan]
     cases h : sc.sweepLists? splitsOf a notes m b plan with
     | none =>
       rw [sweep_of_none h]
@@ -72,10 +72,10 @@ theorem proposeRequest_tested (hagree : lists.AgreesWith v sc.params) {P : Propo
     obtain ⟨_, _, _, hs, _⟩ := runRequest_unsweptProposal_sound hagree hrun hr hp
     rw [getD_map_eq_modesFor] at hs
     rw [finishProposal_of_passes hp]
-    obtain ⟨splits?, ht⟩ := addFurtherNotes_tested (lists := lists) (sweep? := sweep?) hs
+    obtain ⟨splits?, ht⟩ := addFurtherInputs_tested (lists := lists) (sweep? := sweep?) hs
     exact ⟨splits?, a, ha, ht⟩
   · rw [finishProposal_of_not_passes fun mu bu he => hp ⟨mu, bu, he⟩]
-    obtain ⟨splits?, ht⟩ := addFurtherNotes_tested (lists := lists) (sweep? := sweep?)
+    obtain ⟨splits?, ht⟩ := addFurtherInputs_tested (lists := lists) (sweep? := sweep?)
       (splitsOf := fun _ => none) hsound
     exact ⟨splits?, a, ha, ht⟩
 
