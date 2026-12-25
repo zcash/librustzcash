@@ -275,55 +275,55 @@ example :
 
 /-! ## The theorem of each case -/
 
-/-- The list for a source class with coinbase outputs, by `ChangeStrategy.modes_of_coinbase`, for
-every change strategy. -/
-example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) :
-    s.modes hasMemo fromNU8 allPools ironwoodPayment k (coinbaseWith noPools) =
-      baseListOf (!hasMemo && !decide (∃ x, noPools x = true))
-        (s.shieldedChange fromNU8 allPools k (coinbaseWith noPools)) :=
-  ChangeStrategy.modes_of_coinbase rfl
+/-- The change outputs of the list for a source class with coinbase outputs, and for a change memo,
+by `ChangeStrategy.changeOutputs_of_coinbase_or_memo`, for every change strategy: the shielded
+change. -/
+example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) (src : SourceSummary) :
+    s.changeOutputs hasMemo fromNU8 allPools ironwoodPayment k (coinbaseWith noPools) =
+        s.shieldedChange fromNU8 allPools k (coinbaseWith noPools) ∧
+      s.changeOutputs true fromNU8 allPools ironwoodPayment k src =
+        s.shieldedChange fromNU8 allPools k src :=
+  ⟨ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inl rfl),
+    ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inr rfl)⟩
 
-/-- The list for a source value pool, by `ChangeStrategy.modes_of_source_or_memo`, for every change
-strategy, no change memo and an account that can receive change in no value pool: the
-transparent change output. -/
+/-- The change outputs of the list for a source value pool, by
+`ChangeStrategy.changeOutputs_of_source`, for every change strategy, no change memo and an account
+that can receive change in no value pool: the transparent change output. -/
 example (s : ChangeStrategy) :
-    s.modes false fromNU8 noPools ironwoodPayment .general (.ofPools (.single .orchard)) =
-      baseListOf false (s.transparentChange (.ofPools (.single .orchard))) := by
+    s.changeOutputs false fromNU8 noPools ironwoodPayment .general (.ofPools (.single .orchard)) =
+      s.transparentChange (.ofPools (.single .orchard)) := by
   have h : ∃ x, (SourceSummary.ofPools (.single .orchard)).pools x = true := by decide
   have hnone : s.shieldedChange fromNU8 noPools .general (.ofPools (.single .orchard)) = [] :=
     congrArg (List.map Successor.shielded) (ChangeStrategy.changePools_general h (Or.inl rfl))
-  rw [ChangeStrategy.modes_of_source_or_memo rfl (Or.inl h), ite_eq_left ⟨hnone, h, rfl⟩]
+  rw [ChangeStrategy.changeOutputs_of_source rfl h, ite_eq_left hnone]
 
-/-- The list for transparent inputs alone without a coinbase output and without a change memo, for a
-change strategy with the policy `shieldChange`, by `ChangeStrategy.modes_of_no_source`: whether a
-change mode without a change output comes first depends on the payments in the value pools. -/
-example (s : ChangeStrategy) (hp : s.policy = .shieldChange) (po : Payouts) :
-    s.modes false fromNU8 allPools po .general (withoutNotes false) =
-      if po.NoShieldedValue then
-        baseListOf true (s.shieldedChange fromNU8 allPools .general (withoutNotes false))
-      else baseListOf false (s.shieldedChange fromNU8 allPools .general (withoutNotes false)) := by
-  rw [ChangeStrategy.modes_of_no_source rfl (fun _ => rfl) rfl, hp,
-    ite_eq_right (by decide), ite_eq_right fun h => nomatch h.1]
+/-- The change outputs of the list for transparent inputs alone, for a change strategy with the
+policy `shieldChange`, by `ChangeStrategy.changeOutputs_of_shielded`: the shielded change, for all
+payouts, with and without a change memo. -/
+example (s : ChangeStrategy) (hp : s.policy = .shieldChange) (hasMemo : Bool) (po : Payouts) :
+    s.changeOutputs hasMemo fromNU8 allPools po .general (withoutNotes false) =
+      s.shieldedChange fromNU8 allPools .general (withoutNotes false) :=
+  ChangeStrategy.changeOutputs_of_shielded (fun _ => rfl) fun h => by
+    rw [hp] at h
+    rcases h with h | ⟨h, _⟩ <;> nomatch h
 
-/-- The lists for transparent inputs alone without a coinbase output and without a change memo, by
-the theorems of the four cases that depend on the policy and the payouts. -/
+/-- The change outputs of the lists for transparent inputs alone without a coinbase output and
+without a change memo, by `ChangeStrategy.changeOutputs_of_transparent` and
+`ChangeStrategy.changeOutputs_of_shielded`. With the policy `transparentChangeAllowed`, they depend
+on the payments in the value pools. -/
 example (canReceive : PoolSet) :
     let src := withoutNotes false
     let transparent := strategyWith .transparentChangeFromTransparentInputs
     let allowed := strategyWith .transparentChangeAllowed
-    let shield := strategyWith .shieldChange
-    transparent.modes false fromNU8 canReceive ironwoodPayment .general src =
-        baseListOf true (transparent.transparentChange src) ∧
-      allowed.modes false fromNU8 canReceive twoTransparentPayments .general src =
-        baseListOf true (allowed.transparentChange src) ∧
-      shield.modes false fromNU8 canReceive twoTransparentPayments .general src =
-        baseListOf true (shield.shieldedChange fromNU8 canReceive .general src) ∧
-      allowed.modes false fromNU8 canReceive ironwoodPayment .general src =
-        baseListOf false (allowed.shieldedChange fromNU8 canReceive .general src) :=
-  ⟨ChangeStrategy.modes_of_fromTransparentInputs rfl (fun _ => rfl) rfl rfl,
-    ChangeStrategy.modes_of_allowed rfl (fun _ => rfl) rfl rfl (by decide),
-    ChangeStrategy.modes_of_noShieldedValue rfl (fun _ => rfl) rfl rfl (by decide),
-    ChangeStrategy.modes_of_shieldedValue rfl (fun _ => rfl) rfl (by decide) (by decide)⟩
+    transparent.changeOutputs false fromNU8 canReceive ironwoodPayment .general src =
+        transparent.transparentChange src ∧
+      allowed.changeOutputs false fromNU8 canReceive twoTransparentPayments .general src =
+        allowed.transparentChange src ∧
+      allowed.changeOutputs false fromNU8 canReceive ironwoodPayment .general src =
+        allowed.shieldedChange fromNU8 canReceive .general src :=
+  ⟨ChangeStrategy.changeOutputs_of_transparent rfl (fun _ => rfl) (Or.inl rfl),
+    ChangeStrategy.changeOutputs_of_transparent rfl (fun _ => rfl) (Or.inr ⟨rfl, by decide⟩),
+    ChangeStrategy.changeOutputs_of_shielded (fun _ => rfl) (by decide)⟩
 
 /-! ## The fixed context with the lists of a change strategy -/
 

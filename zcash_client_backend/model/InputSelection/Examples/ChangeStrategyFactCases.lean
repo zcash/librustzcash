@@ -59,29 +59,18 @@ example (s : ChangeStrategy) (k : AttemptKind) (hs : s.fallbackPool ≠ .ironwoo
   · exact absurd (List.mem_singleton.mp h) hs
 
 /-- With a change memo, the list of a change strategy has the shielded change modes alone, by
-`ChangeStrategy.exists_modes_eq_baseListOf`. -/
+`ChangeStrategy.changeOutputs_of_coinbase_or_memo`. -/
 example (s : ChangeStrategy) (k : AttemptKind) (src : SourceSummary) :
     s.modes true fromNU8 allPools ironwoodPayment k src =
-      baseListOf false (s.shieldedChange fromNU8 allPools k src) := by
-  obtain ⟨b, outputs, h, hout, hstart⟩ :=
-    s.exists_modes_eq_baseListOf _ fromNU8 allPools ironwoodPayment k src
-  rcases hout with rfl | ⟨_, hno, _⟩
-  · cases b with
-    | false => exact h
-    | true => exact nomatch (hstart rfl).1
-  · exact nomatch hno
+      baseListOf false (s.shieldedChange fromNU8 allPools k src) :=
+  congrArg (baseListOf false) (ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inr rfl))
 
 /-- Every list of every change strategy is a list without splits, with its successors, and has each
-change output once, by `ChangeStrategy.baseList_modes` and
-`ChangeStrategy.exists_modes_eq_baseListOf_nodup`. -/
+change output once, by `ChangeStrategy.baseList_modes` and `ChangeStrategy.changeOutputs_nodup`. -/
 example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) (src : SourceSummary) :
     BaseList (s.modes hasMemo fromNU8 allPools ironwoodPayment k src) ∧
-      ∃ startsWithoutChange outputs,
-        s.modes hasMemo fromNU8 allPools ironwoodPayment k src =
-          baseListOf startsWithoutChange outputs ∧ outputs.Nodup := by
-  obtain ⟨b, outputs, h, hnodup, _⟩ :=
-    s.exists_modes_eq_baseListOf_nodup _ fromNU8 allPools ironwoodPayment k src
-  exact ⟨s.baseList_modes _ _ _ _ _ _, b, outputs, h, hnodup⟩
+      (s.changeOutputs hasMemo fromNU8 allPools ironwoodPayment k src).Nodup :=
+  ⟨s.baseList_modes _ _ _ _ _ _, (s.changeOutputs_nodup _ _ _ _ _ _).1⟩
 
 /-- The shielded change goes to one of the value pools of `ChangeStrategy.changePools`, to a value
 pool in which the account can receive change, and to an open value pool or a source value pool, by

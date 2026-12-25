@@ -29,7 +29,7 @@ The module holds these theorems about `SearchContext.checkErrorFor?`:
 * a request without a change memo never has the error
   `RequestError.noChangeOutputForMemo` (`SearchContext.checkErrorFor?_of_not_hasMemo`);
 * when the error is `RequestError.noChangeOutputForMemo`, no change mode that the change strategy
-  lists without the change memo has a shielded change output
+  lists without the change memo for a potential attempt of the request has a shielded change output
   (`SearchContext.changePool_eq_none_of_noChangeOutputForMemo`).
 
 The errors of the three functions are those of `SearchContext.checkErrorFor?` and of the test of the
@@ -182,16 +182,11 @@ theorem changePool_eq_none_of_noChangeOutputForMemo {sc : SearchContext} {s : Ch
     Decidable.byContradiction fun hne => hfails ⟨p, hp, hne⟩
   have hshielded :
       s.shieldedChange sc.closures sc.canReceiveChange p.kind p.sourceSummary = [] := by
-    have hmodes : baseListOf false
-        (s.shieldedChange sc.closures sc.canReceiveChange p.kind p.sourceSummary) = [] := by
-      rw [← hempty]
-      show _ = s.modes _ _ _ _ _ _
-      cases hcb : p.sourceSummary.coinbase with
-      | true => rw [ChangeStrategy.modes_of_coinbase hcb, hmemo]; rfl
-      | false =>
-        rw [ChangeStrategy.modes_of_source_or_memo hcb (.inr hmemo), hmemo,
-          ite_eq_right fun h => nomatch h.2.2]
-    rw [baseListOf_false, List.map_eq_nil_iff] at hmodes
+    have hmodes := hempty
+    unfold withStrategy ChangeStrategy.modes at hmodes
+    dsimp only at hmodes
+    rw [hmemo, Bool.not_true, Bool.false_and, baseListOf_false,
+      ChangeStrategy.changeOutputs_of_coinbase_or_memo (.inr rfl), List.map_eq_nil_iff] at hmodes
     exact hmodes
   cases hc : changePool m.destination with
   | none => rfl

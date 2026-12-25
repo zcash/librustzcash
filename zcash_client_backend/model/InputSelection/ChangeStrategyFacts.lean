@@ -11,9 +11,9 @@ can receive change, and all payouts.
 
 * The form of the list: change modes with one change output, after a change mode without a change
   output or alone. The change outputs are the shielded change outputs, or the one transparent change
-  output (`ChangeStrategy.exists_modes_eq_baseListOf`). Each occurs once, and the transparent change
-  output is the only change output of its list (`ChangeStrategy.exists_modes_eq_baseListOf_nodup`).
-  The list has no split, and its successors follow (`ChangeStrategy.baseList_modes`).
+  output (`ChangeStrategy.changeOutputs_cases`). Each occurs once, and the transparent change output
+  is the only change output of its list (`ChangeStrategy.changeOutputs_nodup`). The list has no
+  split, and its successors follow (`ChangeStrategy.baseList_modes`).
 * The shielded change goes to a value pool in which the account can receive change, and to a value
   pool that is open or a source value pool (`ChangeStrategy.canReceive_of_mem_modes`,
   `ChangeStrategy.open_or_source_of_mem_modes`). Without a source value pool and with at most one
@@ -108,61 +108,39 @@ theorem nodup_changePools (s : ChangeStrategy) (closures : PoolClosures) (canRec
 
 /-! ## The form of the list -/
 
-/-- The form of the list of change modes. The list is
-`baseListOf startsWithoutChange outputs` for some `startsWithoutChange` and `outputs`, with two
-facts:
-
-* `outputs` is `shieldedChange`; or it is `transparentChange`, the caller gave no change memo, and
-  no source class holds coinbase outputs;
-* if `startsWithoutChange` is `true`, then the caller gave no change memo, and no value pool is a
-  source value pool. -/
-theorem exists_modes_eq_baseListOf (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures)
+/-- The change outputs of the list have one of two forms. They are the shielded change. Or they are
+the transparent change output, the caller gave no change memo, and no source class holds coinbase
+outputs. -/
+theorem changeOutputs_cases (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures)
     (canReceive : PoolSet) (po : Payouts) (k : AttemptKind) (src : SourceSummary) :
-    ∃ startsWithoutChange outputs,
-      s.modes hasMemo closures canReceive po k src = baseListOf startsWithoutChange outputs ∧
-      (outputs = s.shieldedChange closures canReceive k src ∨
-        (outputs = s.transparentChange src ∧ hasMemo = false ∧ src.coinbase = false)) ∧
-      (startsWithoutChange = true → hasMemo = false ∧ ∀ x, src.pools x = false) := by
-  cases hcb : src.coinbase with
-  | true =>
-    refine ⟨_, _, modes_of_coinbase hcb, Or.inl rfl, fun h => ?_⟩
-    rw [Bool.and_eq_true, Bool.not_eq_true', Bool.not_eq_true', decide_eq_false_iff_not] at h
-    exact ⟨h.1, fun x => Bool.eq_false_iff.mpr fun hx => h.2 ⟨x, hx⟩⟩
-  | false =>
-    by_cases h : (∃ x, src.pools x = true) ∨ hasMemo = true
-    · refine ⟨_, _, modes_of_source_or_memo hcb h, ?_, fun h => nomatch h⟩
-      split
-      next h => exact Or.inr ⟨rfl, h.2.2, rfl⟩
-      next => exact Or.inl rfl
-    · obtain ⟨hsrc, hmemo⟩ := not_or.mp h
-      have hU : ∀ x, src.pools x = false := fun x =>
-        Bool.eq_false_iff.mpr fun hx => hsrc ⟨x, hx⟩
-      have hmemo := Bool.eq_false_iff.mpr hmemo
-      rw [modes_of_no_source hcb hU hmemo]
-      split
-      · exact ⟨_, _, rfl, Or.inr ⟨rfl, hmemo, rfl⟩, fun _ => ⟨hmemo, hU⟩⟩
-      · split
-        · exact ⟨_, _, rfl, Or.inr ⟨rfl, hmemo, rfl⟩, fun _ => ⟨hmemo, hU⟩⟩
-        · split
-          · exact ⟨_, _, rfl, Or.inl rfl, fun _ => ⟨hmemo, hU⟩⟩
-          · exact ⟨_, _, rfl, Or.inl rfl, fun h => nomatch h⟩
+    s.changeOutputs hasMemo closures canReceive po k src =
+        s.shieldedChange closures canReceive k src ∨
+      (s.changeOutputs hasMemo closures canReceive po k src = s.transparentChange src ∧
+        hasMemo = false ∧ src.coinbase = false) := by
+  unfold changeOutputs
+  split
+  next => exact Or.inl rfl
+  next h =>
+    obtain ⟨hcb, hmemo⟩ := not_or.mp h
+    have hfacts := And.intro (Bool.eq_false_iff.mpr hmemo) (Bool.eq_false_iff.mpr hcb)
+    split
+    · split
+      · exact Or.inr ⟨rfl, hfacts⟩
+      · exact Or.inl rfl
+    · split
+      · exact Or.inr ⟨rfl, hfacts⟩
+      · exact Or.inl rfl
 
-/-- Each change output of the list occurs once. The list of change modes is
-`baseListOf startsWithoutChange outputs` for some `startsWithoutChange` and `outputs`, with two
-facts: `outputs` has no element twice; and if a transparent change output is an element of
-`outputs`, then it is the only element. So the list has at most one change mode without a change
-output, each value pool at most once, and at most one transparent change output, which is never in
+/-- Each change output of the list occurs once. The list `changeOutputs` has no element twice. If a
+transparent change output is an element of it, then that is the only element. So the list of change
+modes has each value pool at most once, and at most one transparent change output, which is never in
 one list with shielded change. -/
-theorem exists_modes_eq_baseListOf_nodup (s : ChangeStrategy) (hasMemo : Bool)
-    (closures : PoolClosures) (canReceive : PoolSet) (po : Payouts) (k : AttemptKind)
-    (src : SourceSummary) :
-    ∃ startsWithoutChange outputs,
-      s.modes hasMemo closures canReceive po k src = baseListOf startsWithoutChange outputs ∧
-      outputs.Nodup ∧ ∀ o, .transparent o ∈ outputs → outputs = [.transparent o] := by
-  obtain ⟨b, outputs, h, hout, _⟩ :=
-    s.exists_modes_eq_baseListOf hasMemo closures canReceive po k src
-  refine ⟨b, outputs, h, ?_⟩
-  rcases hout with rfl | ⟨rfl, _⟩
+theorem changeOutputs_nodup (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures)
+    (canReceive : PoolSet) (po : Payouts) (k : AttemptKind) (src : SourceSummary) :
+    (s.changeOutputs hasMemo closures canReceive po k src).Nodup ∧
+      ∀ o, .transparent o ∈ s.changeOutputs hasMemo closures canReceive po k src →
+        s.changeOutputs hasMemo closures canReceive po k src = [.transparent o] := by
+  rcases s.changeOutputs_cases hasMemo closures canReceive po k src with h | ⟨h, _⟩ <;> rw [h]
   · refine ⟨List.Pairwise.map _ (fun _ _ hne heq => hne (Successor.shielded.inj heq))
       (s.nodup_changePools closures canReceive k src.pools), fun o ho => ?_⟩
     obtain ⟨_, _, heq⟩ := List.mem_map.mp ho
@@ -179,10 +157,8 @@ theorem exists_modes_eq_baseListOf_nodup (s : ChangeStrategy) (hasMemo : Bool)
 `s.modes hasMemo closures canReceive po k src`. -/
 theorem baseList_modes (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures)
     (canReceive : PoolSet) (po : Payouts) (k : AttemptKind) (src : SourceSummary) :
-    BaseList (s.modes hasMemo closures canReceive po k src) := by
-  obtain ⟨b, outputs, h, _⟩ := s.exists_modes_eq_baseListOf hasMemo closures canReceive po k src
-  rw [h]
-  exact baseList_baseListOf b outputs
+    BaseList (s.modes hasMemo closures canReceive po k src) :=
+  baseList_baseListOf _ _
 
 /-! ## The value pools of the shielded change of the list -/
 
@@ -193,10 +169,9 @@ theorem mem_changePools_of_mem_modes {m : ChangeMode} {x : Pool}
     (hm : m ∈ s.modes hasMemo closures canReceive po k src)
     (hx : changePool m.destination = some x) :
     x ∈ s.changePools closures canReceive k src.pools := by
-  obtain ⟨_, _, h, hout, _⟩ := s.exists_modes_eq_baseListOf hasMemo closures canReceive po k src
-  rw [h] at hm
   have hmem := shielded_mem_of_mem_baseListOf hm hx
-  rcases hout with rfl | ⟨rfl, _⟩
+  rcases s.changeOutputs_cases hasMemo closures canReceive po k src with h | ⟨h, _⟩ <;>
+    rw [h] at hmem
   · obtain ⟨y, hy, heq⟩ := List.mem_map.mp hmem
     rw [← Successor.shielded.inj heq]
     exact hy
@@ -225,7 +200,7 @@ theorem open_or_source_of_mem_modes {m : ChangeMode} {x : Pool}
 list goes to one value pool. Let no value pool of `src` be a source value pool, and let any two open
 value pools be equal. If the changes of the change modes `m` and `m'` of the list go to the value
 pools `x` and `y`, then `x = y`. The list has each value pool at most once
-(`exists_modes_eq_baseListOf_nodup`), so it then has at most one shielded change mode. -/
+(`changeOutputs_nodup`), so it then has at most one shielded change mode. -/
 theorem changePool_eq_of_mem_modes (hU : ∀ x, src.pools x = false)
     (hopen : ∀ x y, closures x = .notClosed → closures y = .notClosed → x = y)
     {m m' : ChangeMode} {x y : Pool} (hm : m ∈ s.modes hasMemo closures canReceive po k src)
@@ -244,10 +219,9 @@ value pool. -/
 theorem of_not_hasChangeOutput {m : ChangeMode}
     (hm : m ∈ s.modes hasMemo closures canReceive po k src) (hno : ¬ m.HasChangeOutput) :
     hasMemo = false ∧ ∀ x, src.pools x = false := by
-  obtain ⟨_, _, h, _, hstart⟩ := s.exists_modes_eq_baseListOf hasMemo closures canReceive po k src
-  rw [h] at hm
   rcases mem_baseListOf_iff.mp hm with ⟨hb, _⟩ | ⟨t, _, rfl⟩
-  · exact hstart hb
+  · rw [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_iff] at hb
+    exact ⟨hb.1, hb.2.1⟩
   · exact absurd t.hasChangeOutput_toMode hno
 
 /-- With a source value pool, every change mode of the list has a change output. Let
@@ -271,12 +245,11 @@ has a transparent change output. Let `hasMemo = true` or `src.coinbase = true`. 
 theorem transparentOutputSizes_of_mem_modes (h : hasMemo = true ∨ src.coinbase = true)
     {m : ChangeMode} (hm : m ∈ s.modes hasMemo closures canReceive po k src) :
     m.transparentOutputSizes = [] := by
-  obtain ⟨_, _, he, hout, _⟩ := s.exists_modes_eq_baseListOf hasMemo closures canReceive po k src
-  rw [he] at hm
-  rcases hout with rfl | ⟨_, hmemo, hcb⟩
+  rcases s.changeOutputs_cases hasMemo closures canReceive po k src with hout | ⟨_, hmemo, hcb⟩
   · rcases mem_baseListOf_iff.mp hm with ⟨_, rfl⟩ | ⟨t, ht, rfl⟩
     · rfl
-    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp ht
+    · rw [hout] at ht
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp ht
       rfl
   · rw [hmemo, hcb] at h
     exact absurd h (by decide)
@@ -287,10 +260,9 @@ output `o` is in the list, then `o.IsPostQuantum` holds. The successor of a chan
 is itself in the list, so the statement also covers a transparent successor. -/
 theorem isPostQuantum_of_mem_modes (hpq : src.postQuantum = true) {o : TransparentChange}
     (hm : .transparent o ∈ s.modes hasMemo closures canReceive po k src) : o.IsPostQuantum := by
-  obtain ⟨_, _, he, hout, _⟩ := s.exists_modes_eq_baseListOf hasMemo closures canReceive po k src
-  rw [he] at hm
   have hmem := transparent_mem_of_mem_baseListOf hm
-  rcases hout with rfl | ⟨rfl, _⟩
+  rcases s.changeOutputs_cases hasMemo closures canReceive po k src with h | ⟨h, _⟩ <;>
+    rw [h] at hmem
   · obtain ⟨_, _, h⟩ := List.mem_map.mp hmem
     nomatch h
   · obtain ⟨o', ho', h⟩ := List.mem_map.mp hmem
@@ -314,8 +286,14 @@ theorem modes_paymentPool_of_canReceive {x : Pool} (hx : canReceive x = true) :
       [.shielded x] :=
     congrArg (List.map Successor.shielded)
       ((changePools_paymentPool hU (by rw [hf]; exact List.cons_ne_nil _ _)).trans hf)
-  rw [modes_of_source_or_memo rfl (Or.inl hU), hs,
-    ite_eq_right fun h => List.cons_ne_nil _ _ h.1]
+  have hout : s.changeOutputs hasMemo closures canReceive po .paymentPool
+      (.ofPools (PoolSet.single x)) = [.shielded x] := by
+    cases hasMemo with
+    | true => rw [changeOutputs_of_coinbase_or_memo (Or.inr rfl), hs]
+    | false => rw [changeOutputs_of_source rfl hU, hs, ite_eq_right (List.cons_ne_nil _ _)]
+  have hstart : ¬ ∀ y, PoolSet.single x y = false := fun h =>
+    Bool.eq_false_iff.mp (h x) (PoolSet.single_self x)
+  rw [modes, hout, decide_eq_false fun h => hstart h.1, Bool.and_false]
   rfl
 
 /-- The list for the kind `paymentPool` and the notes of one value pool in which the account cannot
@@ -331,7 +309,12 @@ theorem modes_paymentPool_of_not_canReceive {x : Pool} (hx : canReceive x = fals
       s.shieldedChange closures canReceive .general (.ofPools (PoolSet.single x)) :=
     congrArg (List.map Successor.shielded) ((changePools_general hU (Or.inr hf)).trans
       (changePools_general hU (Or.inl rfl)).symm)
-  rw [modes_of_source_or_memo rfl (Or.inl hU), modes_of_source_or_memo rfl (Or.inl hU), hs]
+  refine congrArg (baseListOf _) ?_
+  cases hasMemo with
+  | true =>
+    rw [changeOutputs_of_coinbase_or_memo (Or.inr rfl),
+      changeOutputs_of_coinbase_or_memo (Or.inr rfl), hs]
+  | false => rw [changeOutputs_of_source rfl hU, changeOutputs_of_source rfl hU, hs]
 
 end ChangeStrategy
 

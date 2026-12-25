@@ -125,11 +125,11 @@ example :
 /-- The change strategy with the policy `shieldChange`, for an account whose only receiver for a
 transparent change output is a P2PKH receiver. Let the request have no change memo, let a payment in
 a value pool be worth more than 0, and let the transaction spend no coinbase output. For a set
-alone, the list is that of `ChangeStrategy.modes_of_shieldedValue`: shielded change alone. With a
-note, it is that of `ChangeStrategy.modes_of_source_or_memo`: shielded change, or transparent change
-when the account can receive no shielded change. With a post-quantum output in the set, there is no
-transparent change output, so the list is empty for an account that can receive no shielded change.
--/
+alone, the list has the change outputs of `ChangeStrategy.changeOutputs_of_shielded` alone: shielded
+change. With a note, it has those of `ChangeStrategy.changeOutputs_of_source` alone: shielded
+change, or transparent change when the account can receive no shielded change. With a post-quantum
+output in the set, there is no transparent change output, so the list is empty for an account that
+can receive no shielded change. -/
 def noPostQuantumChange : ChangeStrategy :=
   { strategyWith .shieldChange with postQuantumChange? := none }
 
