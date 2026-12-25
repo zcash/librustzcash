@@ -10,12 +10,12 @@ mode without a change output. It defines the change destination (`ChangeMode.des
 number of change outputs (`ChangeMode.outputCount`) and three predicates: a change mode with a
 change output (`ChangeMode.HasChangeOutput`), a split change mode (`ChangeMode.IsSplit`) and a
 change mode with one shielded change output (`ChangeMode.IsOneShieldedOutput`). The change mode
-without a split is `ChangeMode.withoutSplit`. A change mode without a change output holds its
-successor (`Successor`, `ChangeMode.successor?`), a change mode with one change output
-(`Successor.toMode`, with the theorems after it). The sizes of the transparent change outputs of a
-change mode are `ChangeMode.transparentOutputSizes`. The kind of the record that the wallet sets for
-a change mode is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in
-the module `ModeRuleV1`.
+without a split is `ChangeMode.withoutSplit`, and the split of a change mode is `ChangeMode.split?`.
+A change mode without a change output holds its successor (`Successor`, `ChangeMode.successor?`), a
+change mode with one change output (`Successor.toMode`, with the theorems after it). The sizes of
+the transparent change outputs of a change mode are `ChangeMode.transparentOutputSizes`. The kind of
+the record that the wallet sets for a change mode is `ChangeMode.recordKind` (kinds: module
+`Records`). Rule V1 for a change mode is in the module `ModeRuleV1`.
 -/
 
 namespace InputSelection
@@ -143,6 +143,31 @@ theorem IsSplit.exists_eq {m : ChangeMode} (h : m.IsSplit) : ∃ x s, m = shield
     | split s => exact ⟨x, s, rfl⟩
   | transparent _ => exact h.elim
   | noChangeOutput _ => exact h.elim
+
+/-- The split of a change mode. The argument `m` is the change mode. For the change outputs
+`.split s` in a value pool, the result is `some s`. For every other change mode, it is `none`. -/
+def split? (m : ChangeMode) : Option Split :=
+  match m with
+  | shielded _ .one => none
+  | shielded _ (.split s) => some s
+  | transparent _ => none
+  | noChangeOutput _ => none
+
+/-- `m.split?` is `some s` exactly when `m` is the split `s` in some value pool. -/
+theorem split?_eq_some_iff (m : ChangeMode) (s : Split) :
+    m.split? = some s ↔ ∃ x, m = shielded x (.split s) := by
+  constructor
+  · intro h
+    cases m with
+    | shielded x outputs =>
+      cases outputs with
+      | one => nomatch h
+      | split s' => exact ⟨x, by rw [Option.some.inj h]⟩
+    | transparent _ => nomatch h
+    | noChangeOutput _ => nomatch h
+  · intro ⟨_, h⟩
+    rw [h]
+    rfl
 
 /-- The change mode without a split. The argument `m` is the change mode. For change outputs in the
 value pool `x`, the result is one change output in `x`. For transparent change and for a change mode

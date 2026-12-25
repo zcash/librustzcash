@@ -9,7 +9,8 @@ of the inputs: the residual output. This module defines the residual output (`Re
 change mode of the transaction (`ResidualOutput.changeMode`), the payouts with the residual output
 at a value (`ResidualOutput.payouts`), the value of the change at a residual
 (`ResidualOutput.changeValue`), and the least residual that the output can have in a transaction
-(`ResidualOutput.leastResidual`).
+(`ResidualOutput.leastResidual`). It also defines the residual output with the split of a change
+mode (`ResidualOutput.withSplit?`).
 
 A residual output that is a payment is one of the payouts, and the transaction has no change output.
 A residual output that is change is no payout. It has the shielded change outputs of the
@@ -28,7 +29,11 @@ The module holds these theorems:
 * under rule V1, the transaction pays exactly the mode fee, and the residual is at least the least
   values of the output, exactly when the residual is at least the least residual
   (`ResidualOutput.exists_applyRuleV1_changeValue_iff`). The change outputs then have the whole
-  residual, for a residual output that is change.
+  residual, for a residual output that is change;
+* a residual output with the split of a change mode has that change mode and the same payouts
+  (`ResidualOutput.of_withSplit?_eq_some`), and there is one for every split of the change mode of
+  the residual output (`ResidualOutput.exists_withSplit?_eq_some`), and none without a change output
+  (`ResidualOutput.withSplit?_eq_none`).
 
 No definition or theorem of this module names a particular value pool, and no other model module
 does case analysis on a residual output.
@@ -226,6 +231,70 @@ theorem exists_applyRuleV1_changeValue_iff (out : ResidualOutput) (settings : Ch
       rw [Nat.max_le]
       exact ⟨fun ⟨hle, _, _, hv1⟩ => ⟨hle, (ruleV1_split_changeValues hv1).1⟩,
         fun h => ⟨h.1, Nat.zero_le r, _, ruleV1_split_of_le settings fee h.2⟩⟩
+
+/-! ## The residual output with a split -/
+
+/-- The residual output with the split of a change mode. The argument `out` is the residual output,
+and `m` is the change mode. When `out` is shielded change and `m` is a split in the same value pool,
+the result is shielded change with the split of `m`. Otherwise it is `none`. -/
+def withSplit? (out : ResidualOutput) (m : ChangeMode) : Option ResidualOutput :=
+  match out with
+  | shieldedPayment _ => none
+  | transparentOutput _ => none
+  | shieldedChange x _ =>
+    if changePool m.destination = some x then m.split?.map fun s => shieldedChange x (.split s)
+    else none
+
+/-- The facts of a residual output with a split. If `out.withSplit? m` is `some out'`, then `m` is a
+split, the change mode of `out'` is `m`, the change modes of `out'` and of `out` without their
+splits are equal, and the payouts with either residual output are equal at every value. -/
+theorem of_withSplit?_eq_some {out out' : ResidualOutput} {m : ChangeMode}
+    (h : out.withSplit? m = some out') :
+    m.IsSplit ∧ out'.changeMode = m ∧ m.withoutSplit = out.changeMode.withoutSplit ∧
+      ∀ others r, out'.payouts others r = out.payouts others r := by
+  cases out with
+  | shieldedPayment _ => nomatch h
+  | transparentOutput _ => nomatch h
+  | shieldedChange x outputs =>
+    unfold withSplit? at h
+    dsimp only at h
+    split at h
+    next hpool =>
+      obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨y, rfl⟩ := (m.split?_eq_some_iff s).mp hs
+      cases (Option.some.inj hpool : y = x)
+      exact ⟨fun hone => (nomatch hone), rfl, rfl, fun _ _ => rfl⟩
+    next => nomatch h
+
+/-- A split of the change mode of the residual output. If `m` is a split, and is the change mode of
+`out` apart from the splits, then `out.withSplit? m` is a residual output with the change mode
+`m`. -/
+theorem exists_withSplit?_eq_some {out : ResidualOutput} {m : ChangeMode} (hsplit : m.IsSplit)
+    (h : m.withoutSplit = out.changeMode.withoutSplit) :
+    ∃ out', out.withSplit? m = some out' ∧ out'.changeMode = m := by
+  obtain ⟨y, s, rfl⟩ := hsplit.exists_eq
+  cases out with
+  | shieldedPayment _ => nomatch h
+  | transparentOutput _ => nomatch h
+  | shieldedChange x outputs =>
+    cases h
+    exact ⟨shieldedChange y (.split s), ite_eq_left rfl, rfl⟩
+
+/-- Without a change output, there is no residual output with a split. -/
+theorem withSplit?_eq_none {out : ResidualOutput} (h : ¬ out.changeMode.HasChangeOutput)
+    (m : ChangeMode) : out.withSplit? m = none :=
+  match out with
+  | shieldedPayment _ => rfl
+  | transparentOutput _ => rfl
+  | shieldedChange _ _ => absurd trivial h
+
+/-- The value of the change of a residual output with a change output is the residual. -/
+theorem changeValue_of_hasChangeOutput {out : ResidualOutput} (h : out.changeMode.HasChangeOutput)
+    (r : Nat) : out.changeValue r = r :=
+  match out with
+  | shieldedPayment _ => h.elim
+  | transparentOutput _ => h.elim
+  | shieldedChange _ _ => rfl
 
 end ResidualOutput
 

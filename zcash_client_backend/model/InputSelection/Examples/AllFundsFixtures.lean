@@ -15,10 +15,10 @@ with transparent outputs alone (`viewOf`), written-out lists of notes (`notesByV
 `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two of a view with five notes
 (`fiveNotesView`), and the properties of the size estimate of the fixed context
 (`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). The modules
-`ResidualCases`, `AllFundsDeliveryCases`, `AllFundsCases`, `AllFundsViewCases`,
-`AllFundsFailureFixtures`, `AllFundsFailureCases`, `EverythingCases` and `AllFundsPathCases` use
-these values. The root module `InputSelection` and the model modules import no example module.
-`lake build` checks every example module.
+`ResidualCases`, `AllFundsDeliveryCases`, `AllFundsSplitCases`, `AllFundsCases`,
+`AllFundsViewCases`, `AllFundsFailureFixtures`, `AllFundsFailureCases`, `EverythingCases` and
+`AllFundsPathCases` use these values. The root module `InputSelection` and the model modules import
+no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.AllFundsFixtures

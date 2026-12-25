@@ -190,3 +190,4 @@ import InputSelection.AllFundsReasons
 import InputSelection.AllFundsMaxSpendable
 import InputSelection.AllFundsEverything
 import InputSelection.AllFundsEverythingFacts
+import InputSelection.AllFundsSplit
