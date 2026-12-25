@@ -5,7 +5,7 @@ import InputSelection.Payouts
 
 This module defines candidates (`Candidate`), candidates of notes (`Candidate.NotesOnly`), the
 comparison of two candidates with the same spend counts (`Candidate.TotalsLe`) and a candidate with
-one more note (`Candidate.AddsNote`).
+one more input (`Candidate.AddsInput`).
 
 A candidate is a set of inputs of a transaction: notes and transparent outputs. The model
 represents a candidate by its spend counts and its input totals, with one value for each input
@@ -127,7 +127,7 @@ theorem TotalsLe.sources_eq {c c' : Candidate} (h : c.TotalsLe c') : c.sources =
 one more spend in `k`: `c.counts.addOne k`. The input total of `c'` in `k` is the input
 total of `c` in `k` plus `v`. In every other input class, the input total of `c'` is the
 input total of `c`. For the notes of a value pool, the input is a note of that value pool. -/
-structure AddsNote (c c' : Candidate) (k : InputClass) (v : Nat) : Prop where
+structure AddsInput (c c' : Candidate) (k : InputClass) (v : Nat) : Prop where
   /-- The spend counts of `c'` are those of `c` with one more spend in `k`. -/
   counts_eq : c'.counts = c.counts.addOne k
   /-- The input total of `c'` in `k` is the input total of `c` in `k` plus `v`. -/
@@ -135,10 +135,10 @@ structure AddsNote (c c' : Candidate) (k : InputClass) (v : Nat) : Prop where
   /-- In every input class other than `k`, the input total of `c'` is that of `c`. -/
   total_of_ne : ∀ j, j ≠ k → c'.totals j = c.totals j
 
-/-- If `c.AddsNote c' k v`, then each input total of `c'` is at least the input total of
+/-- If `c.AddsInput c' k v`, then each input total of `c'` is at least the input total of
 `c` in the same input class. -/
-theorem AddsNote.totals_le {c c' : Candidate} {k : InputClass} {v : Nat}
-    (h : c.AddsNote c' k v) : ∀ j, c.totals j ≤ c'.totals j := by
+theorem AddsInput.totals_le {c c' : Candidate} {k : InputClass} {v : Nat}
+    (h : c.AddsInput c' k v) : ∀ j, c.totals j ≤ c'.totals j := by
   intro j
   by_cases hj : j = k
   · rw [hj, h.total_self]
@@ -146,27 +146,27 @@ theorem AddsNote.totals_le {c c' : Candidate} {k : InputClass} {v : Nat}
   · rw [h.total_of_ne j hj]
     exact Nat.le_refl _
 
-/-- If `c.AddsNote c' k v`, then the sum of the input totals of `c'` is the sum of the
+/-- If `c.AddsInput c' k v`, then the sum of the input totals of `c'` is the sum of the
 input totals of `c` plus `v`. -/
-theorem AddsNote.sumClasses_totals {c c' : Candidate} {k : InputClass} {v : Nat}
-    (h : c.AddsNote c' k v) : sumClasses c'.totals = sumClasses c.totals + v :=
+theorem AddsInput.sumClasses_totals {c c' : Candidate} {k : InputClass} {v : Nat}
+    (h : c.AddsInput c' k v) : sumClasses c'.totals = sumClasses c.totals + v :=
   sumClasses_eq_add_of_eq_add h.total_self h.total_of_ne
 
 /-- The change with one more input and the same fee. Let `c'` be `c` with one more input worth
 `d` in the input class `k`. Let the input totals of `c` sum to `po.total + fee + change`, and
 those of `c'` to `po.total + fee + change'`. Then `change' = change + d`. -/
-theorem change_eq_of_addsNote {po : Payouts} {c c' : Candidate} {k : InputClass}
-    {d fee change change' : Nat} (hadd : c.AddsNote c' k d)
+theorem change_eq_of_addsInput {po : Payouts} {c c' : Candidate} {k : InputClass}
+    {d fee change change' : Nat} (hadd : c.AddsInput c' k d)
     (hbal : sumClasses c.totals = po.total + fee + change)
     (hbal' : sumClasses c'.totals = po.total + fee + change') : change' = change + d := by
   have hsum := hadd.sumClasses_totals
   omega
 
-/-- Let `c.AddsNote c' k v` hold, let the spend counts and the input totals of `c` agree,
+/-- Let `c.AddsInput c' k v` hold, let the spend counts and the input totals of `c` agree,
 and let the input total of `c'` in `k` be positive. Then the spend counts and the input
 totals of `c'` agree. -/
-theorem AddsNote.countsAgree_of_totals_pos {c c' : Candidate} {k : InputClass} {v : Nat}
-    (h : c.AddsNote c' k v) (hagree : c.CountsAgree) (hpos : 0 < c'.totals k) :
+theorem AddsInput.countsAgree_of_totals_pos {c c' : Candidate} {k : InputClass} {v : Nat}
+    (h : c.AddsInput c' k v) (hagree : c.CountsAgree) (hpos : 0 < c'.totals k) :
     c'.CountsAgree := by
   intro j
   rw [h.counts_eq]
@@ -180,22 +180,22 @@ theorem AddsNote.countsAgree_of_totals_pos {c c' : Candidate} {k : InputClass} {
   · rw [SpendCounts.addOne_of_ne hj, h.total_of_ne j hj]
     exact hagree j
 
-/-- Let `c.AddsNote c' k v` hold, let the spend counts and the input totals of `c` agree,
+/-- Let `c.AddsInput c' k v` hold, let the spend counts and the input totals of `c` agree,
 and let `0 < c.counts k`. Then the spend counts and the input totals of `c'` agree, for every
 value `v`. -/
-theorem AddsNote.countsAgree_of_counts_pos {c c' : Candidate} {k : InputClass} {v : Nat}
-    (h : c.AddsNote c' k v) (hagree : c.CountsAgree) (hpos : 0 < c.counts k) :
+theorem AddsInput.countsAgree_of_counts_pos {c c' : Candidate} {k : InputClass} {v : Nat}
+    (h : c.AddsInput c' k v) (hagree : c.CountsAgree) (hpos : 0 < c.counts k) :
     c'.CountsAgree := by
   have htpos := (hagree.totals_pos_iff k).mpr hpos
   apply h.countsAgree_of_totals_pos hagree
   rw [h.total_self]
   omega
 
-/-- Let `c.AddsNote c' k v` hold, let the spend counts and the input totals of `c` agree,
+/-- Let `c.AddsInput c' k v` hold, let the spend counts and the input totals of `c` agree,
 and let the input be worth more than 0 (`0 < v`). Then the spend counts and the input
 totals of `c'` agree. -/
-theorem AddsNote.countsAgree_of_value_pos {c c' : Candidate} {k : InputClass} {v : Nat}
-    (h : c.AddsNote c' k v) (hagree : c.CountsAgree) (hv : 0 < v) : c'.CountsAgree := by
+theorem AddsInput.countsAgree_of_value_pos {c c' : Candidate} {k : InputClass} {v : Nat}
+    (h : c.AddsInput c' k v) (hagree : c.CountsAgree) (hv : 0 < v) : c'.CountsAgree := by
   apply h.countsAgree_of_totals_pos hagree
   rw [h.total_self]
   omega

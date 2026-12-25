@@ -134,14 +134,14 @@ example :
     LayoutContext.modeFeeUnder_addOne_le_classFloor (fun h => absurd h (by decide)) v7Layout
       fromNU8Rule nu8Context ironwoodOne⟩
 
-/-- The surplus after the first input of a transparent input class, by `surplus_lt_of_addNote`. A
+/-- The surplus after the first input of a transparent input class, by `surplus_lt_of_addInput`. A
 candidate with one Ironwood note of 50,000 has no transparent input. With one P2PKH input worth
 5,000, which is more than the floor 1,000 of its class, the surplus in `ironwoodOne` is greater. -/
 example (c' : Candidate)
-    (hadd : (ironwoodCandidate 1 50_000).AddsNote c' (.transparent p2pkh) 5_000) :
+    (hadd : (ironwoodCandidate 1 50_000).AddsInput c' (.transparent p2pkh) 5_000) :
     (nu8Context.withModeFee v7Layout fromNU8Rule).surplus (ironwoodCandidate 1 50_000) ironwoodOne <
       (nu8Context.withModeFee v7Layout fromNU8Rule).surplus c' ironwoodOne :=
-  (surplus_lt_of_addNote (RuleContext.withModeFee_hasModeFee nu8Context v7Layout fromNU8Rule) hadd
+  (surplus_lt_of_addInput (RuleContext.withModeFee_hasModeFee nu8Context v7Layout fromNU8Rule) hadd
     (fun h => absurd h (by decide)) (by decide) (by decide)).2
 
 /-! ## The floors of the classes -/

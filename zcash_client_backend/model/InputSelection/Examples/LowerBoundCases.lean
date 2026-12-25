@@ -291,7 +291,7 @@ theorem ironwoodCandidate_totals_of_ne (n n' total total' : Nat) :
 /-- `ironwoodCandidate (n + 1) (total + v)` is `ironwoodCandidate n total` with one more
 Ironwood note worth `v`. -/
 theorem ironwoodCandidate_addsNote (n total v : Nat) :
-    (ironwoodCandidate n total).AddsNote (ironwoodCandidate (n + 1) (total + v))
+    (ironwoodCandidate n total).AddsInput (ironwoodCandidate (n + 1) (total + v))
     (.notes .ironwood) v :=
   ⟨ironwoodCandidate_counts_succ n (total + v) total, rfl,
     ironwoodCandidate_totals_of_ne (n + 1) n (total + v) total⟩
@@ -345,7 +345,7 @@ as `rule`. -/
 example :
     ¬ ∀ (ctx : RuleContext) (rule : FeeRule) (c c' : Candidate) (m : ChangeMode) (x : Pool)
       (v : Nat),
-      c.CountsAgree → LowerBoundMode ctx c m → c.AddsNote c' (.notes x) v →
+      c.CountsAgree → LowerBoundMode ctx c m → c.AddsInput c' (.notes x) v →
       0 < c.counts (.notes x) → rule.floor ≤ v → sumClasses c'.totals ≤ MAX_MONEY →
       Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
@@ -363,7 +363,7 @@ example :
     ¬ ∀ (ctx : RuleContext) (lctx : LayoutContext) (rule : FeeRule) (c c' : Candidate)
       (m : ChangeMode) (x : Pool) (v : Nat),
       ctx.HasModeFee lctx rule → c.CountsAgree → LowerBoundMode ctx c m →
-      c.AddsNote c' (.notes x) v → 0 < c.counts (.notes x) → rule.floor ≤ v → Sufficient ctx c m →
+      c.AddsInput c' (.notes x) v → 0 < c.counts (.notes x) → rule.floor ≤ v → Sufficient ctx c m →
       Sufficient ctx c' m := by
   intro h
   have hsuff := h fee5000Context nu8Layout (.standard 5_000 .standardBeforeNU8) (ironwoodCandidate 2

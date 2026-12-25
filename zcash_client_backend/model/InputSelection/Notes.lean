@@ -264,13 +264,13 @@ theorem Candidate.ofNotes_eq_of_perm {notes notes' : Pool → List Note}
 
 /-- Let `notes x` be the list `l`. The candidate of `notes` with `l ++ [note]` in the value
 pool `x`, and of the transparent outputs `outputs`, is the candidate of `notes` and `outputs` with
-one more note worth `note.value` in `x`: `Candidate.AddsNote` holds between
+one more note worth `note.value` in `x`: `Candidate.AddsInput` holds between
 `Candidate.ofNotes (Fun.update notes x l) outputs` and
 `Candidate.ofNotes (Fun.update notes x (l ++ [note])) outputs`, for the notes of the value pool `x`
 and the value `note.value`. -/
 theorem Candidate.addsNote_ofNotes_update_append (notes : Pool → List Note)
     (outputs : List SpendableOutput) (x : Pool) (l : List Note) (note : Note) :
-    (Candidate.ofNotes (Fun.update notes x l) outputs).AddsNote
+    (Candidate.ofNotes (Fun.update notes x l) outputs).AddsInput
       (Candidate.ofNotes (Fun.update notes x (l ++ [note])) outputs) (.notes x) note.value :=
   { counts_eq := by
       funext j
@@ -301,7 +301,7 @@ notes of `l` in the value pool `x`, and of the transparent outputs `outputs`, is
 `l[k].value` in `x`. -/
 theorem Candidate.addsNote_ofNotes_update_take_succ (notes : Pool → List Note)
     (outputs : List SpendableOutput) (x : Pool) {l : List Note} {k : Nat} (hk : k < l.length) :
-    (Candidate.ofNotes (Fun.update notes x (l.take k)) outputs).AddsNote
+    (Candidate.ofNotes (Fun.update notes x (l.take k)) outputs).AddsInput
       (Candidate.ofNotes (Fun.update notes x (l.take (k + 1))) outputs) (.notes x) l[k].value := by
   rw [List.take_succ_eq_append_getElem hk]
   exact Candidate.addsNote_ofNotes_update_append notes outputs x (l.take k) l[k]

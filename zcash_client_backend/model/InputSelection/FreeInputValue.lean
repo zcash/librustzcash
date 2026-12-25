@@ -38,52 +38,52 @@ namespace Candidate
 variable {po : Payouts} {c c' : Candidate} {p : Pool} {d fee change change' : Nat}
 
 /-- The net value of the value pool of a free input, when the change goes to that value pool. Under
-the hypotheses of `Candidate.change_eq_of_addsNote`, among them the same fee paid `fee` before and
+the hypotheses of `Candidate.change_eq_of_addsInput`, among them the same fee paid `fee` before and
 after the note, let the change of the change destination `dest` go to `p`. Then the value of the
 outputs in `p` less the input total of `p` is the same for `c'` and the change `change'` as for `c`
 and the change `change`. -/
-theorem netValue_addsNote_of_changePool_eq (hadd : c.AddsNote c' (.notes p) d)
+theorem netValue_addsNote_of_changePool_eq (hadd : c.AddsInput c' (.notes p) d)
     (hbal : sumClasses c.totals = po.total + fee + change)
     (hbal' : sumClasses c'.totals = po.total + fee + change') {dest : ChangeDestination}
     (hdest : changePool dest = some p) :
     (po.outputValueIn dest change' p : Int) - c'.totals (.notes p) =
       (po.outputValueIn dest change p : Int) - c.totals (.notes p) := by
-  have hch := change_eq_of_addsNote hadd hbal hbal'
+  have hch := change_eq_of_addsInput hadd hbal hbal'
   have hout := po.outputValueIn_add_change dest change d p
   rw [ite_eq_left hdest] at hout
   rw [hch, hout, hadd.total_self]
   omega
 
 /-- The net value of the value pool of a free input, when the change does not go to that value pool.
-Under the hypotheses of `Candidate.change_eq_of_addsNote`, among them the same fee paid `fee` before
-and after the note, let the change of the change destination `dest` not go to `p`. Then the value of
-the outputs in `p` less the input total of `p` for `c'` and the change `change'` is the value for
-`c` and the change `change`, less `d`. -/
-theorem netValue_addsNote_of_changePool_ne (hadd : c.AddsNote c' (.notes p) d)
+Under the hypotheses of `Candidate.change_eq_of_addsInput`, among them the same fee paid `fee`
+before and after the note, let the change of the change destination `dest` not go to `p`. Then the
+value of the outputs in `p` less the input total of `p` for `c'` and the change `change'` is the
+value for `c` and the change `change`, less `d`. -/
+theorem netValue_addsNote_of_changePool_ne (hadd : c.AddsInput c' (.notes p) d)
     (hbal : sumClasses c.totals = po.total + fee + change)
     (hbal' : sumClasses c'.totals = po.total + fee + change') {dest : ChangeDestination}
     (hdest : changePool dest ≠ some p) :
     (po.outputValueIn dest change' p : Int) - c'.totals (.notes p) =
       (po.outputValueIn dest change p : Int) - c.totals (.notes p) - d := by
-  have hch := change_eq_of_addsNote hadd hbal hbal'
+  have hch := change_eq_of_addsInput hadd hbal hbal'
   have hout := po.outputValueIn_add_change dest change d p
   rw [ite_eq_right hdest] at hout
   rw [hch, hout, hadd.total_self]
   omega
 
-/-- The net value of another value pool. Under the hypotheses of `Candidate.change_eq_of_addsNote`,
+/-- The net value of another value pool. Under the hypotheses of `Candidate.change_eq_of_addsInput`,
 among them the same fee paid `fee` before and after the note, for every value pool `y` other than
 `p`, the value of the outputs in `y` less the input total of `y` for `c'` and the change `change'`
 is the value for `c` and the change `change`, plus `d` when the change of the change destination
 `dest` goes to `y`. -/
-theorem netValue_addsNote_of_ne (hadd : c.AddsNote c' (.notes p) d)
+theorem netValue_addsNote_of_ne (hadd : c.AddsInput c' (.notes p) d)
     (hbal : sumClasses c.totals = po.total + fee + change)
     (hbal' : sumClasses c'.totals = po.total + fee + change') (dest : ChangeDestination) {y : Pool}
     (hy : y ≠ p) :
     (po.outputValueIn dest change' y : Int) - c'.totals (.notes y) =
       (po.outputValueIn dest change y : Int) - c.totals (.notes y) +
         (if changePool dest = some y then (d : Int) else 0) := by
-  have hch := change_eq_of_addsNote hadd hbal hbal'
+  have hch := change_eq_of_addsInput hadd hbal hbal'
   have hout := po.outputValueIn_add_change dest change d y
   rw [hch, hout, hadd.total_of_ne (.notes y) (InputClass.notes_ne_notes hy)]
   split <;> omega

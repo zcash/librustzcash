@@ -238,7 +238,7 @@ logical actions times half of `MAX_MONEY`, which is `MAX_MONEY`, and the checked
 holds it. With three Ironwood spends, the mode fee exceeds `MAX_MONEY`, and the checked
 mode fee is `none`. A checked mode fee exists for the smaller spend counts and not for the
 larger ones. Rule V0 fails for the candidate with two notes, so
-`modeFeeUnder?_isSome_of_addNote` does not apply, although the sum of the input totals of
+`modeFeeUnder?_isSome_of_addInput` does not apply, although the sum of the input totals of
 the larger candidate is within the range. -/
 example :
     nu8Layout.modeFeeUnder? halfMaxRule nu8Context ironwoodOne (ironwoodCounts 2) =
@@ -315,7 +315,7 @@ example :
   decide
 
 /-- The candidate with three Ironwood notes worth 56,000 is the candidate with two Ironwood
-notes worth 50,000 and one more note worth 6,000. So `surplus_lt_of_addNote` applies. -/
+notes worth 50,000 and one more note worth 6,000. So `surplus_lt_of_addInput` applies. -/
 example :
     fee5000Context.surplus (ironwoodCandidate 2 50_000) ironwoodOne <
       fee5000Context.surplus (ironwoodCandidate 3 56_000) ironwoodOne := by
@@ -325,7 +325,7 @@ example :
   have hother : ∀ k, k ≠ .notes .ironwood →
       (ironwoodCandidate 3 56_000).totals k = (ironwoodCandidate 2 50_000).totals k := by
     decide
-  obtain ⟨_, hlt⟩ := surplus_lt_of_addNote (v := 6_000)
+  obtain ⟨_, hlt⟩ := surplus_lt_of_addInput (v := 6_000)
     (nu8Context.withModeFee_hasModeFee nu8Layout (.standard 5_000 .standardBeforeNU8)) ⟨hcounts,
         rfl, hother⟩
     (by decide) (by decide)

@@ -97,7 +97,7 @@ example (notes notes' : Pool → List Note) (outputs : List SpendableOutput) :
 /-- One more Ironwood note adds one spend in the notes of Ironwood and changes no transparent input
 class, by `Candidate.addsNote_ofNotes_update_append`. -/
 example (l : List Note) :
-    (Candidate.ofNotes (Fun.update firstNote.notes .ironwood l) notesAndOutputs.outputs).AddsNote
+    (Candidate.ofNotes (Fun.update firstNote.notes .ironwood l) notesAndOutputs.outputs).AddsInput
       (Candidate.ofNotes (Fun.update firstNote.notes .ironwood (l ++ [note 80_000 1]))
         notesAndOutputs.outputs) (.notes .ironwood) 80_000 :=
   Candidate.addsNote_ofNotes_update_append _ _ .ironwood l (note 80_000 1)

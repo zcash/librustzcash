@@ -19,7 +19,7 @@ namespace InputSelection
 /-! ## A sufficient candidate stays sufficient with one more note -/
 
 /-- Rule V2 with one more note. Let `ctx` have the mode fee under `rule`, and let the spend counts
-and the input totals of `c` agree. Let `c.AddsNote c' (.notes x) v` hold: `c'` is `c` with one more
+and the input totals of `c` agree. Let `c.AddsInput c' (.notes x) v` hold: `c'` is `c` with one more
 note worth `v` in the value pool `x`. Let `x` be a source value pool of `c`
 (`0 < c.counts (.notes x)`), and let `rule.floor ≤ v`. Let `x` be the value pool of the change
 whenever the change goes to a value pool in the first stage of closure. If rules V0 and V2 hold for
@@ -27,12 +27,12 @@ whenever the change goes to a value pool in the first stage of closure. If rules
 the theorem has no hypothesis on rule V3. -/
 theorem ruleV2Holds_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
-    (hagree : c.CountsAgree) (hadd : c.AddsNote c' (.notes x) v) (hpos : 0 < c.counts (.notes x))
+    (hagree : c.CountsAgree) (hadd : c.AddsInput c' (.notes x) v) (hpos : 0 < c.counts (.notes x))
     (hv : rule.floor ≤ v)
     (hnote : ∀ y, changePool m.destination = some y → ctx.closures y = .firstStage → x = y)
     (hv0 : RuleV0 ctx c m) (hv2 : ctx.RuleV2Holds c m) : ctx.RuleV2Holds c' m := by
   have hbal := ruleV0_balance hv0
-  have hbal' := ruleV0_balance (ruleV0_of_addNote hfee hadd (fun _ => hpos) hv hv0)
+  have hbal' := ruleV0_balance (ruleV0_of_addInput hfee hadd (fun _ => hpos) hv hv0)
   have hF : ctx.modeFee m c.counts ≤ ctx.modeFee m c'.counts := by
     rw [hadd.counts_eq]
     exact hfee.modeFee_le_addOne m c.counts (.notes x)
@@ -74,7 +74,7 @@ theorem ruleV2Holds_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule 
 change, in every change mode.
 
 Hypotheses: `ctx` has the mode fee under `rule`, and the spend counts and the input totals
-of `c` agree. `c.AddsNote c' (.notes x) v` holds: `c'` is `c` with one more note worth `v` in the
+of `c` agree. `c.AddsInput c' (.notes x) v` holds: `c'` is `c` with one more note worth `v` in the
 value pool `x`, which is a source value pool of `c` (`0 < c.counts (.notes x)`). The note is worth
 at least the floor: `rule.floor ≤ v`. The sum of the input totals of `c'` is at most
 `MAX_MONEY`. The value pool `x` is the value pool of the change whenever the change goes
@@ -83,18 +83,18 @@ to a value pool in the first stage of closure.
 Conclusion: if `c` is sufficient in `m`, then `c'` is sufficient in `m`. -/
 theorem sufficient_of_addNote_of_changePool {ctx : RuleContext} {lctx : LayoutContext}
     {rule : FeeRule} {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat}
-    (hfee : ctx.HasModeFee lctx rule) (hagree : c.CountsAgree) (hadd : c.AddsNote c' (.notes x) v)
+    (hfee : ctx.HasModeFee lctx rule) (hagree : c.CountsAgree) (hadd : c.AddsInput c' (.notes x) v)
     (hpos : 0 < c.counts (.notes x)) (hv : rule.floor ≤ v)
     (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
     (hnote : ∀ y, changePool m.destination = some y → ctx.closures y = .firstStage → x = y)
     (h : Sufficient ctx c m) : Sufficient ctx c' m :=
   have ha := h.admissible
-  have hthreshold := h.meetsThreshold.mono (surplus_le_of_addNote hfee hadd (fun _ => hpos) hv m)
+  have hthreshold := h.meetsThreshold.mono (surplus_le_of_addInput hfee hadd (fun _ => hpos) hv m)
   { admissible :=
       { v3 := (ruleV3_iff_of_sourceSummary_eq
           (Candidate.sourceSummary_eq_of_counts_eq_addOne hpos hadd.counts_eq).symm ctx m).mp ha.v3
         inRange := hmax'
-        v0 := ruleV0_of_addNote hfee hadd (fun _ => hpos) hv ha.v0
+        v0 := ruleV0_of_addInput hfee hadd (fun _ => hpos) hv ha.v0
         v2 := ruleV2Holds_of_addNote hfee hagree hadd hpos hv hnote ha.v0 ha.v2
         v1 := hthreshold.ruleV1Admits _ _ }
     meetsThreshold := hthreshold }
@@ -102,7 +102,7 @@ theorem sufficient_of_addNote_of_changePool {ctx : RuleContext} {lctx : LayoutCo
 /-- A sufficient candidate stays sufficient with one more note, in a lower-bound mode.
 
 Hypotheses: `ctx` has the mode fee under `rule`, the spend counts and the input totals of
-`c` agree, and `m` is a lower-bound mode for `c`. `c.AddsNote c' (.notes x) v` holds: `c'` is `c`
+`c` agree, and `m` is a lower-bound mode for `c`. `c.AddsInput c' (.notes x) v` holds: `c'` is `c`
 with one more note worth `v` in the value pool `x`, which is a source value pool of `c`
 (`0 < c.counts (.notes x)`). The note is worth at least the floor: `rule.floor ≤ v`. The sum of the
 input totals of `c'` is at most `MAX_MONEY`.
@@ -117,13 +117,13 @@ change goes to `x` and `x` is in the first stage of closure, the left side of th
 same for `c` and for `c'`, and the right side for `c'` is at least the right side for `c` by the
 first fact, so rule V2 holds for `c'` in `x`. Second, the mode fee of `c'` is at most the mode fee
 of `c` plus the floor (`LayoutContext.modeFeeUnder_addOne_le_of_pos`). With `rule.floor ≤ v`, the
-surplus of `c'` is then at least the surplus of `c` (`surplus_le_of_addNote`): the surplus does not
+surplus of `c'` is then at least the surplus of `c` (`surplus_le_of_addInput`): the surplus does not
 fall. When the note is worth more than the floor, the surplus of `c'` is greater than the surplus of
-`c` (`surplus_lt_of_addNote`). Rule V0, rule V1 and the change threshold hold for `c'` by the second
-fact. -/
+`c` (`surplus_lt_of_addInput`). Rule V0, rule V1 and the change threshold hold for `c'` by the
+second fact. -/
 theorem sufficient_of_addNote {ctx : RuleContext} {lctx : LayoutContext} {rule : FeeRule}
     {c c' : Candidate} {m : ChangeMode} {x : Pool} {v : Nat} (hfee : ctx.HasModeFee lctx rule)
-    (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hadd : c.AddsNote c' (.notes x) v)
+    (hagree : c.CountsAgree) (hlb : LowerBoundMode ctx c m) (hadd : c.AddsInput c' (.notes x) v)
     (hpos : 0 < c.counts (.notes x)) (hv : rule.floor ≤ v)
     (hmax' : sumClasses c'.totals ≤ MAX_MONEY)
     (h : Sufficient ctx c m) : Sufficient ctx c' m :=

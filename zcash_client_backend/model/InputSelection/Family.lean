@@ -206,9 +206,10 @@ theorem floor_lt_value_getElem (F : Family e) {a : Nat} (ha : a < F.order.length
 
 /-- The step. Let `a < F.order.length`. The candidate of the member with the count `a + 1` is
 the candidate of the member with the count `a` with one more note in the last value pool, worth
-`F.order[a].value`: `Candidate.AddsNote` holds for the value pool `F.last` and that value. -/
+`F.order[a].value`: `Candidate.AddsInput` holds for the value pool `F.last` and that value. -/
 theorem addsNote_member_succ (F : Family e) {a : Nat} (ha : a < F.order.length) :
-    (F.member a).candidate.AddsNote (F.member (a + 1)).candidate (.notes F.last) F.order[a].value :=
+    (F.member a).candidate.AddsInput (F.member (a + 1)).candidate (.notes F.last)
+      F.order[a].value :=
   Candidate.addsNote_ofNotes_update_take_succ F.earlier.notes e.outputs F.last ha
 
 /-- Let `1 ≤ a` and `0 < F.order.length`. Then the last value pool is a source value pool of the
