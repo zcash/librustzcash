@@ -1,4 +1,4 @@
-import InputSelection.Candidate
+import InputSelection.SourceSummary
 import InputSelection.ModeRuleV1
 
 /-!
@@ -47,12 +47,12 @@ structure RuleContext where
   spend counts. The mode fee is the fee that rule V1 takes as its argument `fee`, and the
   fee of the balance equation. -/
   modeFee : ChangeMode → SpendCounts → Nat
-  /-- For a set of source value pools, the change modes that the change strategy of the wallet
-  lists, most preferred first. The change strategy has other inputs besides the set of source value
-  pools. This field holds the list that the change strategy returns for one fixed choice of those
+  /-- For a source summary (`SourceSummary`), the change modes that the change strategy of the
+  wallet lists, most preferred first. The change strategy has other inputs besides the source
+  summary. This field holds the list that the change strategy returns for one fixed choice of those
   other inputs, and every use of one context refers to that one list. Rule V3 for a change mode `m`
   is membership of `m.withoutSplit` in this list. -/
-  changeModes : PoolSet → List ChangeMode
+  changeModes : SourceSummary → List ChangeMode
 
 namespace RuleContext
 
@@ -145,21 +145,19 @@ def ReceiveChangeUsable (ctx : RuleContext) : Prop :=
   ∀ x, ctx.canReceiveChange x = true → ctx.usable x = true ∧ ctx.closures x ≠ .secondStage
 
 /-- The change of a listed change mode goes only to a value pool in which the account can receive
-change. For every set of source value pools `sources`, every change mode `m` in
-`ctx.changeModes sources`, and every value pool `x`, if the change of `m` goes to `x`, then
-`ctx.canReceiveChange x = true`. -/
+change. For every source summary `src`, every change mode `m` in `ctx.changeModes src`, and every
+value pool `x`, if the change of `m` goes to `x`, then `ctx.canReceiveChange x = true`. -/
 def ListedCanReceiveChange (ctx : RuleContext) : Prop :=
-  ∀ sources, ∀ m ∈ ctx.changeModes sources, ∀ x,
+  ∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
     changePool m.destination = some x → ctx.canReceiveChange x = true
 
 /-- A change mode that the change strategy lists has its change in a value pool in the
-first stage of closure only if that value pool is a source value pool. For every set of
-source value pools `sources`, every change mode `m` in `ctx.changeModes sources`, and
-every value pool `x` in the first stage of closure, if the change of `m` goes to `x`,
-then `sources x = true`. -/
+first stage of closure only if that value pool is a source value pool. For every source
+summary `src`, every change mode `m` in `ctx.changeModes src`, and every value pool `x` in
+the first stage of closure, if the change of `m` goes to `x`, then `src.pools x = true`. -/
 def ListedFirstStageSource (ctx : RuleContext) : Prop :=
-  ∀ sources, ∀ m ∈ ctx.changeModes sources, ∀ x,
-    changePool m.destination = some x → ctx.closures x = .firstStage → sources x = true
+  ∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
+    changePool m.destination = some x → ctx.closures x = .firstStage → src.pools x = true
 
 /-- `UsableActive` is decidable. -/
 instance (ctx : RuleContext) : Decidable ctx.UsableActive :=
@@ -182,13 +180,13 @@ instance (ctx : RuleContext) : Decidable ctx.ReceiveChangeUsable :=
 
 /-- `ListedCanReceiveChange` is decidable. -/
 instance (ctx : RuleContext) : Decidable ctx.ListedCanReceiveChange :=
-  inferInstanceAs (Decidable (∀ sources, ∀ m ∈ ctx.changeModes sources, ∀ x,
+  inferInstanceAs (Decidable (∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
     changePool m.destination = some x → ctx.canReceiveChange x = true))
 
 /-- `ListedFirstStageSource` is decidable. -/
 instance (ctx : RuleContext) : Decidable ctx.ListedFirstStageSource :=
-  inferInstanceAs (Decidable (∀ sources, ∀ m ∈ ctx.changeModes sources, ∀ x,
-    changePool m.destination = some x → ctx.closures x = .firstStage → sources x = true))
+  inferInstanceAs (Decidable (∀ src, ∀ m ∈ ctx.changeModes src, ∀ x,
+    changePool m.destination = some x → ctx.closures x = .firstStage → src.pools x = true))
 
 /-- The facts about the context `ctx` that the wallet guarantees before it applies rules
 V0 to V3:

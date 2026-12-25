@@ -39,8 +39,8 @@ def errorSearch : SearchContext :=
     settings := { rejectSettings with
       dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
     feeRule := .zip317 (MAX_MONEY / 5) 2 .standardFromNU8
-    changeModes := fun k U => match k with
-      | .general => if U = PoolSet.single .sapling then [orchardOne] else [ironwoodOne]
+    listedModes := fun k src => match k with
+      | .general => if src.pools = PoolSet.single .sapling then [orchardOne] else [ironwoodOne]
       | .paymentPool => [ironwoodOne] }
 
 /-- The fixed context `errorSearch` with one change output in Ironwood and then one in Orchard for
@@ -48,8 +48,9 @@ the attempt of the kind `general` in Sapling alone, and one change output in Iro
 other attempt. -/
 def stepSearch : SearchContext :=
   { errorSearch with
-    changeModes := fun k U => match k with
-      | .general => if U = PoolSet.single .sapling then [ironwoodOne, orchardOne] else [ironwoodOne]
+    listedModes := fun k src => match k with
+      | .general =>
+        if src.pools = PoolSet.single .sapling then [ironwoodOne, orchardOne] else [ironwoodOne]
       | .paymentPool => [ironwoodOne] }
 
 /-- One unlocked Sapling note of `4 * (MAX_MONEY / 5) + 1`: the mode fee of `errorSearch` for four

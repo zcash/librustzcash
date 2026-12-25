@@ -131,7 +131,8 @@ example :
 for every set of source value pools with Ironwood. -/
 def otherListSearch : SearchContext :=
   { paySearch with
-    changeModes := fun _ U => if U .sapling && !U .ironwood then [saplingOne] else [ironwoodOne] }
+    listedModes := fun _ src =>
+      if src.pools .sapling && !src.pools .ironwood then [saplingOne] else [ironwoodOne] }
 
 /-- The fixed context `otherListSearch` has the guarantees, by `decide`. -/
 theorem otherListSearch_guarantees : otherListSearch.Guarantees where

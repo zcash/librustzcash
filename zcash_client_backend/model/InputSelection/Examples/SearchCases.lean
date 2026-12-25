@@ -75,7 +75,7 @@ Ironwood usable in the second stage of closure. -/
 example :
     ({ requestSearch with usable := PoolSet.ofBools true true false }.runRequest
         oneIronwood).map SearchRun.outcome = .error .paymentPoolNotUsable ∧
-      ({ requestSearch with changeModes := fun _ _ => [] }.runRequest oneIronwood).map
+      ({ requestSearch with listedModes := fun _ _ => [] }.runRequest oneIronwood).map
         SearchRun.outcome = .error .noPotentialChangeMode ∧
       ({ requestSearch with
           closures := fun | .ironwood => .secondStage | _ => .notClosed }.runRequest
@@ -97,8 +97,8 @@ example :
     ¬ { secondStageSearch with usable := PoolSet.ofBools false true true }.PaymentPoolsUsable ∧
       ({ secondStageSearch with usable := PoolSet.ofBools false true true }.runRequest
         oneIronwood).map SearchRun.outcome = .error .closedPoolPayment ∧
-      ¬ { secondStageSearch with changeModes := fun _ _ => [] }.HasPotentialChangeMode ∧
-      ({ secondStageSearch with changeModes := fun _ _ => [] }.runRequest oneIronwood).map
+      ¬ { secondStageSearch with listedModes := fun _ _ => [] }.HasPotentialChangeMode ∧
+      ({ secondStageSearch with listedModes := fun _ _ => [] }.runRequest oneIronwood).map
         SearchRun.outcome = .error .closedPoolPayment := by
   decide
 
@@ -120,8 +120,8 @@ example :
       ¬ { firstStageSearch 0 with usable := PoolSet.ofBools false true true }.PaymentPoolsUsable ∧
       { firstStageSearch 0 with usable := PoolSet.ofBools false true true }.checkError? =
         some .closedPoolPayment ∧
-      ¬ { firstStageSearch 0 with changeModes := fun _ _ => [] }.HasPotentialChangeMode ∧
-      { firstStageSearch 0 with changeModes := fun _ _ => [] }.checkError? =
+      ¬ { firstStageSearch 0 with listedModes := fun _ _ => [] }.HasPotentialChangeMode ∧
+      { firstStageSearch 0 with listedModes := fun _ _ => [] }.checkError? =
         some .closedPoolPayment := by
   decide
 
@@ -219,8 +219,8 @@ example :
 for the attempt of the kind `general` in Orchard alone, and no change mode otherwise. -/
 def orchardOnlySearch : SearchContext :=
   { requestSearch with
-    changeModes := fun k U =>
-      if k = .general ∧ U = PoolSet.ofBools false true false then [orchardOne] else [] }
+    listedModes := fun k src =>
+      if k = .general ∧ src.pools = PoolSet.ofBools false true false then [orchardOne] else [] }
 
 /-- One Sapling note of 30,000 and one Orchard note of 60,000. -/
 def saplingOrchardLists : SearchLists :=

@@ -33,7 +33,8 @@ def oneModes : AttemptKind → PoolSet → List ChangeMode
   | .general, _ => [saplingOne, ironwoodOne]
 
 /-- The fixed context `evalSearch` with the change modes `oneModes`. -/
-def oneSearch : SearchContext := { evalSearch with changeModes := oneModes }
+def oneSearch : SearchContext :=
+  { evalSearch with listedModes := fun k src => oneModes k src.pools }
 
 /-- The fixed context `oneSearch` has the guarantees, by `decide`. -/
 theorem oneSearch_guarantees : oneSearch.Guarantees where

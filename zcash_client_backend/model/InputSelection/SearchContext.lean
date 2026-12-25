@@ -44,7 +44,7 @@ namespace InputSelection
 /-- The kind of an attempt. The value `paymentPool` is the attempt in the value pool of the
 payments: its only source value pool is the value pool that holds every payment of the request.
 The value `general` is every other attempt. The change modes that the change strategy lists
-depend on the kind (`SearchContext.changeModes`). -/
+depend on the kind (`SearchContext.listedModes`). -/
 inductive AttemptKind where
   /-- The attempt in the value pool of the payments. -/
   | paymentPool
@@ -108,19 +108,28 @@ structure SearchContext where
   feeRule : FeeRule
   /-- The limits that the wallet applies. -/
   limits : Limits
-  /-- For the kind of an attempt and a set of source value pools, the change modes that the
+  /-- For the kind of an attempt and a source summary (`SourceSummary`), the change modes that the
   change strategy lists when it is asked for one change output (the split policy
   `SplitPolicy::single_output()` of `zcash_client_backend::fees`), most preferred first. -/
-  changeModes : AttemptKind → PoolSet → List ChangeMode
+  listedModes : AttemptKind → SourceSummary → List ChangeMode
 
 namespace SearchContext
+
+/-! ## The change modes for the notes of a set of value pools -/
+
+/-- The change modes that the change strategy lists for the notes of a set of value pools. The
+argument `sc` is the fixed context, `k` is the kind of the attempt, and `U` is the set of the source
+value pools. The result is `sc.listedModes k (.ofPools U)`: the list for a transaction that spends
+notes of each value pool of `U` and no transparent output. -/
+def changeModes (sc : SearchContext) (k : AttemptKind) (U : PoolSet) : List ChangeMode :=
+  sc.listedModes k (.ofPools U)
 
 /-! ## The rule context of an attempt -/
 
 /-- The context of rules V0 to V3 for the attempts of one kind. The argument `sc` is the fixed
 context, and `k` is the kind of the attempt. The result has the closure states, the payouts, the
 settings of rule V1, the usable value pools and the value pools in which the account can receive
-change of `sc`, the change modes `sc.changeModes k`, and the mode fee under the fee rule
+change of `sc`, the change modes `sc.listedModes k`, and the mode fee under the fee rule
 `sc.feeRule` for the layout context `sc.layout` (`RuleContext.withModeFee`). The mode fee 0 of
 the context before `withModeFee` does not enter the result. -/
 def ruleContext (sc : SearchContext) (k : AttemptKind) : RuleContext :=
@@ -131,7 +140,7 @@ def ruleContext (sc : SearchContext) (k : AttemptKind) : RuleContext :=
       usable := sc.usable
       canReceiveChange := sc.canReceiveChange
       modeFee := fun _ _ => 0
-      changeModes := sc.changeModes k }
+      changeModes := sc.listedModes k }
     sc.layout sc.feeRule
 
 /-- The closure states of the rule context of an attempt are those of the fixed context. -/
@@ -160,9 +169,9 @@ theorem ruleContext_canReceiveChange (sc : SearchContext) (k : AttemptKind) :
     (sc.ruleContext k).canReceiveChange = sc.canReceiveChange :=
   rfl
 
-/-- The change modes of the rule context of an attempt of the kind `k` are `sc.changeModes k`. -/
+/-- The change modes of the rule context of an attempt of the kind `k` are `sc.listedModes k`. -/
 theorem ruleContext_changeModes (sc : SearchContext) (k : AttemptKind) :
-    (sc.ruleContext k).changeModes = sc.changeModes k :=
+    (sc.ruleContext k).changeModes = sc.listedModes k :=
   rfl
 
 /-- The rule context of an attempt has the mode fee under the fee rule of the fixed context, for
@@ -272,7 +281,7 @@ structure Guarantees (sc : SearchContext) : Prop where
   rules : ∀ k, (sc.ruleContext k).Guarantees
   /-- Each list that the change strategy returns when it is asked for one change output is a list
   without splits, with its successors. -/
-  baseLists : ∀ k U, BaseList (sc.changeModes k U)
+  baseLists : ∀ k src, BaseList (sc.listedModes k src)
   /-- For a request whose payments are all in the value pool `x`, and an account that can receive
   change in `x`, every change mode with a change output that the change strategy lists for the
   attempt of the kind `paymentPool` in `x` has shielded change in `x`. -/

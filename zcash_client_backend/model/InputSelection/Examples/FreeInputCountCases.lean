@@ -50,7 +50,7 @@ def orchardSearch : SearchContext :=
         transparentPayments := [{ value := 40_000, size := p2pkhOutputSize }],
         ephemeralOutput := none, zip233Amount := 0 }
     feeRule := .zip317 1_000 2 .standardFromNU8
-    changeModes := fun _ _ => [orchardOne] }
+    listedModes := fun _ _ => [orchardOne] }
 
 /-- The fixed context `orchardSearch` has the guarantees, by `decide`. -/
 theorem orchardSearch_guarantees : orchardSearch.Guarantees where

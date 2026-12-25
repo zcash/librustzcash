@@ -98,7 +98,7 @@ def notActiveSearch : SearchContext :=
     permitted := notIronwood
     layout := partialContext stylesUntilNU6_3
     feeRule := .standard 5_000 .standardBeforeNU8
-    changeModes := fun _ _ => [orchardOne] }
+    listedModes := fun _ _ => [orchardOne] }
 
 /-- The fixed context `notActiveSearch` with a padding that requires the Ironwood bundle, with
 the minimum 2. -/

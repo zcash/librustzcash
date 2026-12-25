@@ -305,16 +305,16 @@ theorem evaluate_ne_error_of_calls (records : Records SurplusRecord)
   rw [LayoutContext.modeFeeUnder?_isSome_iff] at hle
   exact Candidate.balanceCall_ne_ends e hsum hle he
 
-/-- Sufficient and within the limits. Let `c` have the source value pools of the attempt, and let
-`m` not be a split. If `c` is within the limits and sufficient in `m`, then the evaluation returns a
-change mode, or it ends with an error. -/
-theorem evaluate_passes_or_error_of_sufficient (hc : c.sources = a.sources)
-    (hns : ¬ m.IsSplit) (records : Records SurplusRecord) (hlim : sc.PassesLimitTest a c m)
-    (hsuff : Sufficient (sc.attemptContext a) c m) :
+/-- Sufficient and within the limits. Let `c` be a candidate of notes with the source value pools of
+the attempt, and let `m` not be a split. If `c` is within the limits and sufficient in `m`, then the
+evaluation returns a change mode, or it ends with an error. -/
+theorem evaluate_passes_or_error_of_sufficient (hnotes : c.NotesOnly)
+    (hc : c.sources = a.sources) (hns : ¬ m.IsSplit) (records : Records SurplusRecord)
+    (hlim : sc.PassesLimitTest a c m) (hsuff : Sufficient (sc.attemptContext a) c m) :
     (∃ m' b, (sc.evaluate a c records).outcome = .passes m' b) ∨
       ∃ e, (sc.evaluate a c records).outcome = .error e := by
   have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem hc hns).mp hsuff.admissible.v3
+    (ruleV3_attemptContext_iff_mem hnotes hc hns).mp hsuff.admissible.v3
   cases hout : (sc.evaluate a c records).outcome with
   | passes m' b => exact Or.inl ⟨m', b, rfl⟩
   | noChangeMode =>
@@ -326,12 +326,12 @@ theorem evaluate_passes_or_error_of_sufficient (hc : c.sources = a.sources)
 /-- Sufficient and within the limits, without an error. Under the hypotheses of
 `SearchContext.evaluate_passes_or_error_of_sufficient`, if the evaluation does not end with an
 error, then the evaluation returns a change mode. -/
-theorem evaluate_passes_of_sufficient (hc : c.sources = a.sources)
-    (hns : ¬ m.IsSplit) (records : Records SurplusRecord) (hlim : sc.PassesLimitTest a c m)
-    (hsuff : Sufficient (sc.attemptContext a) c m)
+theorem evaluate_passes_of_sufficient (hnotes : c.NotesOnly)
+    (hc : c.sources = a.sources) (hns : ¬ m.IsSplit) (records : Records SurplusRecord)
+    (hlim : sc.PassesLimitTest a c m) (hsuff : Sufficient (sc.attemptContext a) c m)
     (hnoerr : ∀ e, (sc.evaluate a c records).outcome ≠ .error e) :
     ∃ m' b, (sc.evaluate a c records).outcome = .passes m' b := by
-  cases evaluate_passes_or_error_of_sufficient hc hns records hlim hsuff with
+  cases evaluate_passes_or_error_of_sufficient hnotes hc hns records hlim hsuff with
   | inl hpass => exact hpass
   | inr herr =>
     obtain ⟨e, he⟩ := herr

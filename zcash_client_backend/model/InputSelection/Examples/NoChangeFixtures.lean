@@ -45,7 +45,7 @@ def noChangeSearchWith (modes : List ChangeMode) (action : DustAction) (threshol
     policy := .exclude
     layout := v7Layout
     feeRule := fromNU8Rule
-    changeModes := fun _ _ => modes }
+    listedModes := fun _ _ => modes }
 
 /-- The fixed context `noChangeSearchWith` with the change modes `noChangeThenP2pkh` and
 `p2pkhMode`, for an account that can receive shielded change in no value pool. -/

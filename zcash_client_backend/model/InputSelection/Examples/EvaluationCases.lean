@@ -221,7 +221,7 @@ example :
 /-- The fixed context `thirdSearch` with the change in Ironwood listed before the change in
 Sapling. -/
 def thirdIronwoodFirst : SearchContext :=
-  { thirdSearch with changeModes := fun _ _ => [ironwoodOne, saplingOne] }
+  { thirdSearch with listedModes := fun _ _ => [ironwoodOne, saplingOne] }
 
 /-- An evaluation without an error, although a listed change mode within the limits has an
 unavailable fee. Under `thirdIronwoodFirst` and the default limits, the change in Ironwood passes

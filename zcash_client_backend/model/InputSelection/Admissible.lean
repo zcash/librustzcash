@@ -220,7 +220,7 @@ theorem ruleV3_secondStage {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
   refine ⟨hnopay x (Or.inr hx), ?_⟩
   intro hdest
   obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
-  obtain ⟨_, hnotSecond⟩ := hrecv x (hlisted c.sources m' hmem x hdest')
+  obtain ⟨_, hnotSecond⟩ := hrecv x (hlisted c.sourceSummary m' hmem x hdest')
   exact hnotSecond hx
 
 /-- A value pool that is not usable. Let the facts `PaymentsUsable`, `ReceiveChangeUsable` and
@@ -245,7 +245,7 @@ theorem ruleV3_notUsable {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
     · omega
   · intro hdest
     obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
-    obtain ⟨hu, _⟩ := hrecv x (hlisted c.sources m' hmem x hdest')
+    obtain ⟨hu, _⟩ := hrecv x (hlisted c.sourceSummary m' hmem x hdest')
     exact hnotUsable hu
 
 /-- The state "not active". Let the facts `UsableActive`, `PaymentsUsable`,
@@ -275,8 +275,8 @@ theorem ruleV3_firstStage_source {ctx : RuleContext} {c : Candidate} {m : Change
       0 < c.totals (.notes x) := by
   intro x hx hdest
   obtain ⟨m', hmem, hdest'⟩ := ruleV3_listed hv3 hdest
-  have hsource := hfirst c.sources m' hmem x hdest' hx
-  rw [Candidate.sources_eq_true_iff] at hsource
+  have hsource := hfirst c.sourceSummary m' hmem x hdest' hx
+  rw [Candidate.pools_sourceSummary, Candidate.sources_eq_true_iff] at hsource
   exact (hagree.totals_pos_iff (.notes x)).mpr hsource
 
 /-- Rule V2 by the forms, for a candidate in a change mode. Let `ctx.Guarantees` hold, let

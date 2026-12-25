@@ -161,7 +161,7 @@ value pool, and no change mode otherwise. -/
 def orchardChangeContext : RuleContext :=
   { nu8Context with
     canReceiveChange := onlyPool .orchard
-    changeModes := fun sources => if sources .orchard then [orchardOne] else [] }
+    changeModes := fun src => if src.pools .orchard then [orchardOne] else [] }
 
 /-! ## Bundle styles, a partial size estimate and a layout context -/
 
@@ -369,7 +369,7 @@ def evalSearch : SearchContext :=
     layout := nu8Layout
     feeRule := .standard 5_000 .standardBeforeNU8
     limits := defaultLimits
-    changeModes := fun _ _ => [saplingOne, ironwoodOne] }
+    listedModes := fun _ _ => [saplingOne, ironwoodOne] }
 
 /-- The attempt of the kind `general` with the only source value pool Ironwood and the unlocked
 lock class alone. -/
@@ -432,7 +432,7 @@ def requestSearch : SearchContext :=
     layout := nu8Layout
     feeRule := .fixed 10_000
     limits := defaultLimits
-    changeModes := fun _ _ => [ironwoodOne] }
+    listedModes := fun _ _ => [ironwoodOne] }
 
 /-- The attempt of the kind `paymentPool` in Ironwood with the unlocked lock class alone. -/
 def payIronwood : Attempt :=
@@ -455,7 +455,7 @@ pools with Sapling, and one change output in Ironwood for every other set. -/
 def paySearch : SearchContext :=
   { requestSearch with
     feeRule := .zip317 1_000 2 .standardFromNU8
-    changeModes := fun _ U => if U .sapling then [saplingOne] else [ironwoodOne] }
+    listedModes := fun _ src => if src.pools .sapling then [saplingOne] else [ironwoodOne] }
 
 /-- The fixed context `paySearch` has the guarantees, by `decide`. -/
 theorem paySearch_guarantees : paySearch.Guarantees where

@@ -91,7 +91,8 @@ theorem sufficient_of_addNote_of_changePool {ctx : RuleContext} {lctx : LayoutCo
   have ha := h.admissible
   have hthreshold := h.meetsThreshold.mono (surplus_le_of_addNote hfee hadd hpos hv m)
   { admissible :=
-      { v3 := (ruleV3_iff_of_sources_eq (hadd.sources_eq hpos).symm ctx m).mp ha.v3
+      { v3 := (ruleV3_iff_of_sourceSummary_eq
+          (Candidate.sourceSummary_eq_of_counts_eq_addOne hpos hadd.counts_eq).symm ctx m).mp ha.v3
         inRange := hmax'
         v0 := ruleV0_of_addNote hfee hadd hpos hv ha.v0
         v2 := ruleV2Holds_of_addNote hfee hagree hadd hpos hv hnote ha.v0 ha.v2

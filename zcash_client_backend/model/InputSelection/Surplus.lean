@@ -8,7 +8,7 @@ import InputSelection.ChangeThreshold
 This module defines rule V3, rule V0 and the surplus of a candidate in a change mode, and the
 surplus for a given fee.
 
-* Rule V3: the change strategy of the wallet lists, for the source value pools of the candidate, the
+* Rule V3: the change strategy of the wallet lists, for the source summary of the candidate, the
   change mode without a split (`ChangeMode.withoutSplit`). For a change mode that is not a split,
   rule V3 is membership in the list (`ruleV3_iff_mem`). For a split, rule V3 does not depend on the
   number of change outputs or their least values.
@@ -32,32 +32,32 @@ namespace InputSelection
 /-! ## Rule V3 -/
 
 /-- Rule V3. The argument `ctx` is the context, `c` is the candidate, and `m` is the change mode.
-The proposition is `m.withoutSplit ∈ ctx.changeModes c.sources`: the change strategy of the wallet
-lists, for the source value pools of `c`, the change mode without a split
+The proposition is `m.withoutSplit ∈ ctx.changeModes c.sourceSummary`: the change strategy of the
+wallet lists, for the source summary of `c`, the change mode without a split
 (`ChangeMode.withoutSplit`). For a change mode that is not a split, the change strategy lists `m`
 itself. For a split, it lists one change output in the value pool of the split. The number of change
 outputs of a split and their least values do not enter rule V3. -/
 def RuleV3 (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Prop :=
-  m.withoutSplit ∈ ctx.changeModes c.sources
+  m.withoutSplit ∈ ctx.changeModes c.sourceSummary
 
 /-- Rule V3 is decidable. -/
 instance (ctx : RuleContext) (c : Candidate) (m : ChangeMode) : Decidable (RuleV3 ctx c m) :=
-  inferInstanceAs (Decidable (m.withoutSplit ∈ ctx.changeModes c.sources))
+  inferInstanceAs (Decidable (m.withoutSplit ∈ ctx.changeModes c.sourceSummary))
 
 /-- Rule V3 for a change mode that is not a split is membership. If `¬ m.IsSplit`, then rule V3
-holds for `m` exactly when the change strategy of the wallet lists `m` for the source value pools of
+holds for `m` exactly when the change strategy of the wallet lists `m` for the source summary of
 `c`. -/
 theorem ruleV3_iff_mem {m : ChangeMode} (hns : ¬ m.IsSplit) (ctx : RuleContext) (c : Candidate) :
-    RuleV3 ctx c m ↔ m ∈ ctx.changeModes c.sources := by
+    RuleV3 ctx c m ↔ m ∈ ctx.changeModes c.sourceSummary := by
   unfold RuleV3
   rw [ChangeMode.withoutSplit_eq_self hns]
 
 /-- Rule V3 for a list without a split. Let no change mode that the change strategy lists for the
-source value pools of `c` be a split. Then rule V3 holds for `m` exactly when some listed change
+source summary of `c` be a split. Then rule V3 holds for `m` exactly when some listed change
 mode `m'` is the same without a split: `m'.withoutSplit = m.withoutSplit`. -/
 theorem ruleV3_iff_exists_withoutSplit_eq {ctx : RuleContext} {c : Candidate}
-    (hns : ∀ m' ∈ ctx.changeModes c.sources, ¬ m'.IsSplit) (m : ChangeMode) :
-    RuleV3 ctx c m ↔ ∃ m' ∈ ctx.changeModes c.sources, m'.withoutSplit = m.withoutSplit := by
+    (hns : ∀ m' ∈ ctx.changeModes c.sourceSummary, ¬ m'.IsSplit) (m : ChangeMode) :
+    RuleV3 ctx c m ↔ ∃ m' ∈ ctx.changeModes c.sourceSummary, m'.withoutSplit = m.withoutSplit := by
   constructor
   · intro h
     exact ⟨m.withoutSplit, h, ChangeMode.withoutSplit_eq_self m.not_isSplit_withoutSplit⟩
@@ -67,11 +67,11 @@ theorem ruleV3_iff_exists_withoutSplit_eq {ctx : RuleContext} {c : Candidate}
     exact hmem
 
 /-- Let rule V3 hold, and let the change of `m` go to the value pool `x`. Then the change
-strategy of the wallet lists, for the source value pools of `c`, a change mode whose
+strategy of the wallet lists, for the source summary of `c`, a change mode whose
 change goes to `x`. -/
 theorem ruleV3_listed {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {x : Pool}
     (hv3 : RuleV3 ctx c m) (hdest : changePool m.destination = some x) :
-    ∃ m' ∈ ctx.changeModes c.sources, changePool m'.destination = some x :=
+    ∃ m' ∈ ctx.changeModes c.sourceSummary, changePool m'.destination = some x :=
   ⟨m.withoutSplit, hv3, m.changePool_withoutSplit.trans hdest⟩
 
 /-! ## Rule V0 and the surplus -/

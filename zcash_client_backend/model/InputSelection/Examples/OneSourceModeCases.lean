@@ -103,7 +103,7 @@ def emptySearch : SearchContext :=
       { rejectSettings with dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
     feeRule := .fixed 0
     limits := globalTwo
-    changeModes := fun _ _ => [saplingOne] }
+    listedModes := fun _ _ => [saplingOne] }
 
 /-- Completeness needs a note in the source value pool. Under `emptySearch`, the candidate without a
 note is sufficient and within the limits with the change in Sapling: its surplus is 0, the change

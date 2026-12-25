@@ -88,7 +88,7 @@ theorem lowerBoundModeFor_of_mem_of_single (hg : sc.Guarantees) {x : Pool}
     sc.LowerBoundModeFor a m := by
   refine (lowerBoundModeFor_single_iff sc hsrc m).mpr ⟨hchange, fun z hdest hz => ?_⟩
   have hsz : a.sources z = true :=
-    (hg.rules a.kind).listedFirstStageSource a.sources m
+    (hg.rules a.kind).listedFirstStageSource (.ofPools a.sources) m
       (by rw [ruleContext_changeModes]; exact hm) z hdest hz
   rw [hsrc, PoolSet.single_eq_true_iff] at hsz
   exact hsz

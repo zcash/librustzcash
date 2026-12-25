@@ -224,7 +224,7 @@ def quarterModes : AttemptKind → PoolSet → List ChangeMode
 def quarterSearch : SearchContext :=
   { evalSearch with
     feeRule := quarterRule
-    changeModes := quarterModes }
+    listedModes := fun k src => quarterModes k src.pools }
 
 /-- The fixed context `quarterSearch` has the guarantees, by `decide`. -/
 theorem quarterSearch_guarantees : quarterSearch.Guarantees where

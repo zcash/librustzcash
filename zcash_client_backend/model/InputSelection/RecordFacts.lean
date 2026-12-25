@@ -90,7 +90,7 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
     { attemptMem := ha
       listed := hm
       kindEq := hk
-      notSplit := (hg.baseLists rec.attempt.kind rec.attempt.sources).noSplit _ hm
+      notSplit := (hg.baseLists rec.attempt.kind (.ofPools rec.attempt.sources)).noSplit _ hm
       selection := ⟨s, hnote, hmem, hev, hcand⟩
       limitTest := hlim
       ruleV3 := hv3

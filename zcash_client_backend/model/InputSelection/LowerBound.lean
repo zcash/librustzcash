@@ -205,9 +205,11 @@ theorem LowerBoundMode.eq_of_counts_pos {ctx : RuleContext} {c : Candidate} {m :
 
 /-! ## Rules V3 and V1 with more value -/
 
-/-- Rule V3 depends on a candidate only through its source value pools. If
-`c.sources = c'.sources`, then rule V3 holds for `c` exactly when rule V3 holds for `c'`. -/
-theorem ruleV3_iff_of_sources_eq {c c' : Candidate} (h : c.sources = c'.sources)
+/-- Rule V3 depends on a candidate only through its source summary. If
+`c.sourceSummary = c'.sourceSummary`, then rule V3 holds for `c` exactly when rule V3 holds for
+`c'`. -/
+theorem ruleV3_iff_of_sourceSummary_eq {c c' : Candidate}
+    (h : c.sourceSummary = c'.sourceSummary)
     (ctx : RuleContext) (m : ChangeMode) : RuleV3 ctx c m ↔ RuleV3 ctx c' m := by
   unfold RuleV3
   rw [h]
@@ -217,7 +219,7 @@ theorem ruleV3_iff_of_sources_eq {c c' : Candidate} (h : c.sources = c'.sources)
 whatever the input totals of `c` and `c'`. -/
 theorem ruleV3_iff_of_counts_eq {c c' : Candidate} (h : c.counts = c'.counts)
     (ctx : RuleContext) (m : ChangeMode) : RuleV3 ctx c m ↔ RuleV3 ctx c' m :=
-  ruleV3_iff_of_sources_eq (Candidate.sources_eq_of_counts_eq h) ctx m
+  ruleV3_iff_of_sourceSummary_eq (Candidate.sourceSummary_eq_of_counts_eq h) ctx m
 
 /-- The change threshold with more value. Let `c.TotalsLe c'` hold. If the surplus of `c`
 is at least the change threshold of `m`, then the surplus of `c'` is at least the change

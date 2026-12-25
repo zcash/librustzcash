@@ -216,9 +216,9 @@ def paymentPoolSearch : SearchContext :=
   { requestSearch with
     closures := fromNU8
     policy := .exclude
-    changeModes := fun k U => match k with
+    listedModes := fun k src => match k with
       | .paymentPool => [noChangeThenIronwood, ironwoodOne]
-      | .general => if U .orchard then [orchardOne] else [ironwoodOne] }
+      | .general => if src.pools .orchard then [orchardOne] else [ironwoodOne] }
 
 /-- The fixed context `paymentPoolSearch` has the guarantees, by `decide`. -/
 theorem paymentPoolSearch_guarantees : paymentPoolSearch.Guarantees where
@@ -263,7 +263,7 @@ def noIronwoodChangeSearch (sapling : Closure) (modes : List ChangeMode) : Searc
       | .ironwood => .notClosed
     canReceiveChange := PoolSet.ofBools true true false
     policy := .exclude
-    changeModes := fun _ _ => modes }
+    listedModes := fun _ _ => modes }
 
 /-- The fixed context `noIronwoodChangeSearch` with Sapling open and with change in Sapling. -/
 def saplingChangeSearch : SearchContext := noIronwoodChangeSearch .notClosed [saplingOne]

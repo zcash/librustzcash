@@ -386,6 +386,11 @@ theorem counts_pos_iff_of_ne_nil {s : Selection e}
   · intro hx
     exact List.length_pos_iff.mpr (hsome x hx)
 
+/-- The candidate of a selection is a candidate of notes: `s.candidate.NotesOnly` holds for every
+selection `s`. -/
+theorem notesOnly_candidate (s : Selection e) : s.candidate.NotesOnly :=
+  Candidate.notesOnly_ofNotes _
+
 /-- Let the selection `s` hold a note in each source value pool of the attempt. Then the
 source value pools of its candidate are the source value pools of the attempt. -/
 theorem sources_candidate_eq_of_ne_nil {s : Selection e}

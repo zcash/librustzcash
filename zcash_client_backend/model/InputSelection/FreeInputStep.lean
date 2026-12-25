@@ -95,7 +95,7 @@ theorem queried_of_searchesFreeInputs (hg : sc.Guarantees) {a : Attempt} {m : Ch
     · exact hrules.paymentsUsable x hpay
     · obtain ⟨m', hm', hdest'⟩ := ruleV3_listed hv3 hdest
       obtain ⟨hu, _⟩ := hrules.receiveChangeUsable x
-        (hrules.listedCanReceiveChange c.sources m' hm' x hdest')
+        (hrules.listedCanReceiveChange c.sourceSummary m' hm' x hdest')
       exact hu
   exact (sc.queried_eq_true_iff x).mpr ⟨husable, hperm, hcap⟩
 

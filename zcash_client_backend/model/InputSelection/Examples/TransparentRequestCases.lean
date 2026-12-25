@@ -47,7 +47,7 @@ def transparentChangeSearch : SearchContext :=
     layout := v7Layout
     feeRule := fromNU8Rule
     canReceiveChange := fun _ => false
-    changeModes := fun _ _ => [p2pkhMode] }
+    listedModes := fun _ _ => [p2pkhMode] }
 
 /-- The fixed context `transparentChangeSearch` has the guarantees, by `decide`. -/
 theorem transparentChangeSearch_guarantees : transparentChangeSearch.Guarantees where
@@ -178,7 +178,7 @@ def twoSizeSearch : SearchContext :=
           dustThreshold := 5_000
           transparentDustThreshold := fun t => if t.kind = .postQuantum then 5_100 else 5_000 } }
     feeRule := .fixed 4_000
-    changeModes := fun _ _ => [.transparent pqChange, p2pkhMode] }
+    listedModes := fun _ _ => [.transparent pqChange, p2pkhMode] }
 
 /-- The fixed context `twoSizeSearch` has the guarantees, by `decide`: the guarantees do not exclude
 a list with two transparent change modes. -/
@@ -223,7 +223,7 @@ def mixedSearch : SearchContext :=
           transparentDustThreshold := fun _ => 5_000 } }
     canReceiveChange := requestSearch.canReceiveChange
     feeRule := .fixed 4_000
-    changeModes := fun _ _ => [ironwoodOne, p2pkhMode] }
+    listedModes := fun _ _ => [ironwoodOne, p2pkhMode] }
 
 /-- The same condition for a list with one shielded and one transparent change mode. The result has
 the P2PKH change output of 5,000. With a further note of 200, the choice returns the change output

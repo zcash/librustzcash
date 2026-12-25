@@ -122,7 +122,7 @@ theorem allNotesPairs_eq_nil_iff_of_guarantees (hg : sc.Guarantees) (lists : Sea
     apply List.eq_nil_iff_forall_not_mem.mpr
     intro a ha
     obtain ⟨m, hm⟩ := List.exists_mem_of_ne_nil _ (changeModes_ne_nil_of_mem_attempts ha)
-    exact (hg.baseLists a.kind a.sources).noSplit m hm (h a ha m hm)
+    exact (hg.baseLists a.kind (.ofPools a.sources)).noSplit m hm (h a ha m hm)
   · intro h a ha
     rw [h] at ha
     exact absurd ha List.not_mem_nil

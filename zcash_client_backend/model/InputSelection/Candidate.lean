@@ -176,12 +176,6 @@ theorem change_eq_of_addsNote {po : Payouts} {c c' : Candidate} {k : InputClass}
   have hsum := hadd.sumClasses_totals
   omega
 
-/-- If `c.AddsNote c' k v` and `0 < c.counts k`, then `c'` and `c` have the same source value
-pools. -/
-theorem AddsNote.sources_eq {c c' : Candidate} {k : InputClass} {v : Nat}
-    (h : c.AddsNote c' k v) (hpos : 0 < c.counts k) : c'.sources = c.sources :=
-  sources_eq_of_counts_eq_addOne hpos h.counts_eq
-
 /-- Let `c.AddsNote c' k v` hold, let the spend counts and the input totals of `c` agree,
 and let the input total of `c'` in `k` be positive. Then the spend counts and the input
 totals of `c'` agree. -/

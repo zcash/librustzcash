@@ -167,7 +167,7 @@ theorem severalSourceSearch_witness_of_sufficient
   have hx := Attempt.source_of_lastPool? hlast
   have hsources : s.candidate.sources = a.sources := Selection.sources_candidate_eq_of_ne_nil hnote
   have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem hsources hns).mp hsuff.admissible.v3
+    (ruleV3_attemptContext_iff_mem s.notesOnly_candidate hsources hns).mp hsuff.admissible.v3
   have hlbC : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp hlb
   have hpos : ∀ y, a.sources y = true → 1 ≤ s.candidate.counts (.notes y) :=
@@ -203,7 +203,8 @@ theorem severalSourceSearch_witness_of_sufficient
     changeThreshold?_isSome_of_sufficient hsuff
   refine ⟨_, c, hchoice, hkept, (mem_lowerBoundModes_iff ..).mpr ⟨hm, hlb, hthreshold⟩, hcErr,
     fun hnc => ?_⟩
-  rcases evaluate_passes_or_error_of_sufficient hsrcc hns .empty hwithinc hsuffc with
+  rcases evaluate_passes_or_error_of_sufficient (Candidate.notesOnly_ofNotes _) hsrcc hns .empty
+    hwithinc hsuffc with
     ⟨m', b, hpassC⟩ | ⟨e, herr⟩
   · exact EvaluationOutcome.noConfusion (hnc.symm.trans hpassC)
   · exact EvaluationOutcome.noConfusion (hnc.symm.trans herr)

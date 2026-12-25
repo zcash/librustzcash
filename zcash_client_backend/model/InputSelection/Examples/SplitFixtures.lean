@@ -45,8 +45,9 @@ def closedSourcesSearch : SearchContext :=
       dustPolicy := { action := .reject, dustThreshold := 11_000 } }
     canReceiveChange := PoolSet.ofBools true true false
     feeRule := .standard 5_000 .standardBeforeNU8
-    changeModes := fun _ U =>
-      (if U .orchard then [orchardOne] else []) ++ (if U .sapling then [saplingOne] else []) }
+    listedModes := fun _ src =>
+      (if src.pools .orchard then [orchardOne] else []) ++
+        (if src.pools .sapling then [saplingOne] else []) }
 
 /-- The fixed context `closedSourcesSearch` has the guarantees, by `decide`. -/
 theorem closedSourcesSearch_guarantees : closedSourcesSearch.Guarantees where

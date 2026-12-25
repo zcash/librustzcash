@@ -88,8 +88,9 @@ def twoModeDustSearch : SearchContext :=
         ephemeralOutput := none
         zip233Amount := 0 }
     policy := .exclude
-    changeModes := fun _ U =>
-      if U .ironwood then [saplingOne, ironwoodOne] else if U .sapling then [saplingOne] else [] }
+    listedModes := fun _ src =>
+      if src.pools .ironwood then [saplingOne, ironwoodOne]
+      else if src.pools .sapling then [saplingOne] else [] }
 
 /-- The fixed context `twoModeDustSearch` has the guarantees, by `decide`. -/
 theorem twoModeDustSearch_guarantees : twoModeDustSearch.Guarantees where
@@ -190,7 +191,7 @@ def tightSearch : SearchContext :=
       | _ => false
     policy := .exclude
     feeRule := .fixed 0
-    changeModes := fun _ U => if U .ironwood then [ironwoodOne] else [] }
+    listedModes := fun _ src => if src.pools .ironwood then [ironwoodOne] else [] }
 
 /-- The fixed context `tightSearch` with the dust action `allowDustChange`, and every other field
 unchanged (`SearchContext.withDustAction`). -/

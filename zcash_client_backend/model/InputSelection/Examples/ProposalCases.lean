@@ -270,7 +270,7 @@ Ironwood and then one in Sapling for every attempt of the kind `general`. -/
 def orderSearch : SearchContext :=
   { maxNoteSearch with
     limits := requestSearch.limits
-    changeModes := fun k _ => match k with
+    listedModes := fun k _ => match k with
       | .paymentPool => [ironwoodOne]
       | .general => [ironwoodOne, saplingOne] }
 
@@ -307,9 +307,9 @@ one change output in Orchard and then one in Ironwood for every attempt of the k
 Orchard as a source value pool. For every other attempt it lists one change output in Ironwood. -/
 def closedOrchardSearch : SearchContext :=
   { evalSearch with
-    changeModes := fun k U => match k with
+    listedModes := fun k src => match k with
       | .paymentPool => [ironwoodOne]
-      | .general => if U .orchard then [orchardOne, ironwoodOne] else [ironwoodOne] }
+      | .general => if src.pools .orchard then [orchardOne, ironwoodOne] else [ironwoodOne] }
 
 /-- The fixed context `closedOrchardSearch` has the guarantees, by `decide`. -/
 theorem closedOrchardSearch_guarantees : closedOrchardSearch.Guarantees where

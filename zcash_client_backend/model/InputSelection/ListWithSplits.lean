@@ -225,17 +225,18 @@ namespace SearchContext
 itself. -/
 theorem listWithSplits_changeModes {sc : SearchContext} (hg : sc.Guarantees) (a : Attempt) :
     ListWithSplits (sc.changeModes a.kind a.sources) (sc.changeModes a.kind a.sources) :=
-  listWithSplits_self (hg.baseLists a.kind a.sources).noSplit
+  listWithSplits_self (hg.baseLists a.kind (.ofPools a.sources)).noSplit
 
 /-- Rule V3 for a change mode of a list with splits. Let `modes` be a list with splits for the list
-of the change strategy for the attempt `a`, let the candidate `c` have the source value pools of
-`a`, and let `m` be a change mode of `modes`. Then rule V3 holds for `c` and `m` in the rule context
-of `a`. -/
+of the change strategy for the attempt `a`, let the candidate of notes `c` have the source value
+pools of `a`, and let `m` be a change mode of `modes`. Then rule V3 holds for `c` and `m` in the
+rule context of `a`. -/
 theorem ruleV3_of_mem_listWithSplits {sc : SearchContext} {a : Attempt} {c : Candidate}
     {modes : List ChangeMode} {m : ChangeMode}
     (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes)
-    (hc : c.sources = a.sources) (hm : m ∈ modes) : RuleV3 (sc.attemptContext a) c m := by
-  exact (sc.ruleV3_attemptContext_iff hc m).mpr (hmodes.withoutSplit_mem_base hm)
+    (hnotes : c.NotesOnly) (hc : c.sources = a.sources) (hm : m ∈ modes) :
+    RuleV3 (sc.attemptContext a) c m := by
+  exact (sc.ruleV3_attemptContext_iff hnotes hc m).mpr (hmodes.withoutSplit_mem_base hm)
 
 /-- The change mode without the split after a split, within the limits. Let `modes` be a list with
 splits for `base`, let `modes` be `pre ++ m :: post`, let `m` be a split, and let the size estimate

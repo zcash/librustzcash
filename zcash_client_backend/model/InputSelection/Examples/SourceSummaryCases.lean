@@ -1,0 +1,129 @@
+import InputSelection.LowerBound
+import InputSelection.Notes
+import InputSelection.Examples.Fixtures
+import InputSelection.Examples.TransparentFixtures
+
+/-!
+# Examples for source summaries
+
+The input classes that hold coinbase outputs and post-quantum outputs; the source summary of a
+candidate of notes, of a selection, and of candidates with one Ironwood note and one transparent
+input; candidates with the same source classes; and a context of the rules whose change strategy
+lists other change modes for a source class with coinbase outputs, with two candidates that have the
+same source value pools and differ in rule V3.
+
+The root module `InputSelection` and the model modules import no example module. `lake build` checks
+every example module.
+-/
+
+namespace InputSelection.Examples.SourceSummaryCases
+
+open InputSelection
+open InputSelection.Examples.Fixtures (nu8Context oneNote saplingOne)
+open InputSelection.Examples.TransparentFixtures
+  (p2pkh p2pkhCoinbase pqSingle p2pkhMode countsAt oneInput)
+
+/-! ## Input classes with coinbase outputs and with post-quantum outputs -/
+
+/-- The class of P2PKH coinbase outputs holds coinbase outputs and no post-quantum outputs. The
+class of post-quantum outputs holds post-quantum outputs and no coinbase outputs. The class of other
+P2PKH outputs and the notes of a value pool hold neither. -/
+example :
+    (InputClass.transparent p2pkhCoinbase).isCoinbase = true ∧
+      (InputClass.transparent p2pkhCoinbase).isPostQuantum = false ∧
+      (InputClass.transparent pqSingle).isCoinbase = false ∧
+      (InputClass.transparent pqSingle).isPostQuantum = true ∧
+      (InputClass.transparent p2pkh).isCoinbase = false ∧
+      (InputClass.transparent p2pkh).isPostQuantum = false ∧
+      ∀ x, (InputClass.notes x).isCoinbase = false ∧
+        (InputClass.notes x).isPostQuantum = false := by
+  decide
+
+/-- The class of P2PKH coinbase outputs has no value pool, by
+`InputClass.pool?_eq_none_of_any_transparent?`. -/
+example : (InputClass.transparent p2pkhCoinbase).pool? = none :=
+  InputClass.pool?_eq_none_of_any_transparent? (p := TransparentClass.coinbase) (by decide)
+
+/-! ## The source summary of a candidate -/
+
+/-- The candidate with one Ironwood note worth 60,000 and one input worth 10,000 of the transparent
+input class `t`. -/
+def noteAndInput (t : TransparentClass) : Candidate :=
+  { counts := fun k => (oneNote .ironwood 60_000).counts k + countsAt t 1 k
+    totals := fun k => (oneNote .ironwood 60_000).totals k + countsAt t 10_000 k }
+
+/-- The source summary of a candidate with one Ironwood note is that of the notes of Ironwood, by
+`Candidate.NotesOnly.sourceSummary_eq`. -/
+example :
+    (oneNote .ironwood 60_000).sourceSummary = .ofPools (oneNote .ironwood 60_000).sources ∧
+      (oneNote .ironwood 60_000).sources = PoolSet.single .ironwood :=
+  ⟨Candidate.NotesOnly.sourceSummary_eq (by decide), by decide⟩
+
+/-- The source summary of the candidate of every selection is that of the notes of its source value
+pools, by `Selection.notesOnly_candidate` and `Candidate.NotesOnly.sourceSummary_eq`. -/
+example {floor : Nat} {e : EligibleNotes floor} (s : Selection e) :
+    s.candidate.sourceSummary = .ofPools s.candidate.sources :=
+  s.notesOnly_candidate.sourceSummary_eq
+
+/-- With an Ironwood note and one transparent input, the only source value pool is Ironwood. A
+source class holds coinbase outputs with a P2PKH coinbase input, and a source class holds
+post-quantum outputs with a post-quantum input. -/
+example :
+    (∀ t, (noteAndInput t).sourceSummary.pools = PoolSet.single .ironwood) ∧
+      (noteAndInput p2pkhCoinbase).sourceSummary.coinbase = true ∧
+      (noteAndInput p2pkhCoinbase).sourceSummary.postQuantum = false ∧
+      (noteAndInput pqSingle).sourceSummary.coinbase = false ∧
+      (noteAndInput pqSingle).sourceSummary.postQuantum = true ∧
+      (noteAndInput p2pkh).sourceSummary.coinbase = false ∧
+      (noteAndInput p2pkh).sourceSummary.postQuantum = false :=
+  ⟨fun t => (Candidate.pools_sourceSummary _).trans
+    (funext fun x => by cases x <;> rfl), by decide⟩
+
+/-- Two Ironwood notes and one Ironwood note have the same source summary, by
+`Candidate.sourceSummary_eq_of_counts_eq_addOne`: the second note is in a source class. -/
+example (totals : InputTotals) :
+    Candidate.sourceSummary
+        { counts := (oneNote .ironwood 60_000).counts.addOne (.notes .ironwood)
+          totals := totals } =
+      (oneNote .ironwood 60_000).sourceSummary :=
+  Candidate.sourceSummary_eq_of_counts_eq_addOne (k := .notes .ironwood) (by decide) rfl
+
+/-- An Ironwood note worth 60,000 and one worth 10 have the same source summary, by
+`Candidate.sourceSummary_eq_of_counts_eq`. The value of an input does not enter the source
+summary. -/
+example : (oneNote .ironwood 60_000).sourceSummary = (oneNote .ironwood 10).sourceSummary :=
+  Candidate.sourceSummary_eq_of_counts_eq rfl
+
+/-- One P2PKH input and seven P2PKH inputs have the same source classes, so the two candidates have
+the same source summary, by `Candidate.sourceSummary_eq_of_pos_iff`. -/
+example (totals totals' : InputTotals) :
+    Candidate.sourceSummary { counts := countsAt p2pkh 1, totals := totals } =
+      Candidate.sourceSummary { counts := countsAt p2pkh 7, totals := totals' } :=
+  Candidate.sourceSummary_eq_of_pos_iff
+    (show ∀ k, 0 < countsAt p2pkh 1 k ↔ 0 < countsAt p2pkh 7 k by decide)
+
+/-! ## Rule V3 and the source summary -/
+
+/-- The context `nu8Context` with a change strategy that lists one change output in Sapling when a
+source class holds coinbase outputs, and one P2PKH change output otherwise. -/
+def coinbaseContext : RuleContext :=
+  { nu8Context with changeModes := fun src => if src.coinbase then [saplingOne] else [p2pkhMode] }
+
+/-- Rule V3 is not a function of the source value pools. A P2PKH input and a P2PKH coinbase input
+give two candidates without a source value pool. Rule V3 holds for the P2PKH change output with the
+first candidate, and does not hold with the second. -/
+example :
+    (oneInput p2pkh 60_000).sources = (oneInput p2pkhCoinbase 60_000).sources ∧
+      RuleV3 coinbaseContext (oneInput p2pkh 60_000) p2pkhMode ∧
+      ¬ RuleV3 coinbaseContext (oneInput p2pkhCoinbase 60_000) p2pkhMode := by
+  decide
+
+/-- Rule V3 is a function of the source summary, by `ruleV3_iff_of_sourceSummary_eq`: rule V3 holds
+with one P2PKH coinbase input exactly when it holds with three, for every change mode. -/
+example (m : ChangeMode) (totals : InputTotals) :
+    RuleV3 coinbaseContext (oneInput p2pkhCoinbase 60_000) m ↔
+      RuleV3 coinbaseContext { counts := countsAt p2pkhCoinbase 3, totals := totals } m :=
+  ruleV3_iff_of_sourceSummary_eq (Candidate.sourceSummary_eq_of_pos_iff
+    (show ∀ k, 0 < countsAt p2pkhCoinbase 1 k ↔ 0 < countsAt p2pkhCoinbase 3 k by decide)) _ m
+
+end InputSelection.Examples.SourceSummaryCases

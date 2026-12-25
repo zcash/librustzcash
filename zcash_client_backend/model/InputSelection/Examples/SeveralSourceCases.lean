@@ -97,7 +97,7 @@ def transparentSearch : SearchContext :=
     layout := nu8Layout
     feeRule := .fixed 10_000
     limits := { defaultLimits with globalLimit := 6 }
-    changeModes := fun _ _ => [ironwoodOne] }
+    listedModes := fun _ _ => [ironwoodOne] }
 
 /-! ## A smaller earlier count has a result when a greater one has none -/
 
@@ -199,9 +199,9 @@ def twoModeSearch (modes : List ChangeMode) : SearchContext :=
     layout := partialContext stylesUntilNU6_3
     feeRule := .standard 5_000 .standardBeforeNU8
     limits := defaultLimits
-    changeModes := fun
-      | .paymentPool, U =>
-        (U.members.filter (PoolSet.ofBools true true false)).map fun y => .shielded y .one
+    listedModes := fun
+      | .paymentPool, src =>
+        (src.pools.members.filter (PoolSet.ofBools true true false)).map fun y => .shielded y .one
       | .general, _ => modes }
 
 /-- The fixed context `twoModeSearch` has the guarantees in both orders of the change in Sapling and
@@ -437,7 +437,7 @@ def nonLowerBoundSearch : SearchContext :=
         ephemeralOutput := none, zip233Amount := 0 }
     canReceiveChange := onlyPool .orchard
     limits := defaultLimits
-    changeModes := fun _ U => if U .orchard then [orchardOne] else [] }
+    listedModes := fun _ src => if src.pools .orchard then [orchardOne] else [] }
 
 /-- The fixed context `nonLowerBoundSearch` has the guarantees, by `decide`. -/
 theorem nonLowerBoundSearch_guarantees : nonLowerBoundSearch.Guarantees where

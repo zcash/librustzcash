@@ -45,7 +45,7 @@ def outOfRangeSearch : SearchContext :=
       bundleLimit := fun
         | .sapling => 3
         | y => defaultLimits.bundleLimit y }
-    changeModes := fun k _ => match k with
+    listedModes := fun k _ => match k with
       | .paymentPool => [saplingOne]
       | .general => [orchardOne, saplingOne] }
 
@@ -93,7 +93,7 @@ lower-bound mode, and the wallet makes no binary search for it when its change t
 threshold, and the wallet makes the search. The example checks only the list of these change modes,
 and no outcome of a search: an exact payment cannot pass with transparent change. -/
 example :
-    let sc := { outOfRangeSearch with changeModes := fun _ _ => [p2pkhMode] }
+    let sc := { outOfRangeSearch with listedModes := fun _ _ => [p2pkhMode] }
     sc.LowerBoundModeFor saplingOrchard p2pkhMode ∧ sc.lowerBoundModes saplingOrchard = [] ∧
       (sc.withDustAction .allowDustChange).lowerBoundModes saplingOrchard = [p2pkhMode] := by
   decide

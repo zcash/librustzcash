@@ -21,6 +21,7 @@ import InputSelection.RuleV1Facts
 import InputSelection.TransparentRuleV1
 import InputSelection.ChangeThreshold
 import InputSelection.Candidate
+import InputSelection.SourceSummary
 import InputSelection.Records
 import InputSelection.Mode
 import InputSelection.BaseList

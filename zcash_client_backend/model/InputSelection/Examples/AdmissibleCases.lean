@@ -126,7 +126,7 @@ output in Ironwood, which the change strategy lists. So rule V3 holds for the sp
 the candidate is admissible in the split. -/
 example :
     let c := oneNote .ironwood 70_000
-    ironwoodSplit ∉ nu8Context.changeModes c.sources ∧
+    ironwoodSplit ∉ nu8Context.changeModes c.sourceSummary ∧
       RuleV3 nu8Context c ironwoodSplit ∧
       Admissible nu8Context c ironwoodSplit := by
   decide
@@ -136,7 +136,7 @@ no split for a note in Ironwood, so rule V3 holds for a change mode exactly when
 mode is the same without a split. -/
 example (m : ChangeMode) :
     RuleV3 nu8Context (oneNote .ironwood 70_000) m ↔
-      ∃ m' ∈ nu8Context.changeModes (oneNote .ironwood 70_000).sources,
+      ∃ m' ∈ nu8Context.changeModes (oneNote .ironwood 70_000).sourceSummary,
         m'.withoutSplit = m.withoutSplit :=
   ruleV3_iff_exists_withoutSplit_eq (by decide) m
 
@@ -219,7 +219,7 @@ example : orchardChangeContext.Guarantees := by decide
 /-- A note of 60,000 in Ironwood alone: the change strategy lists no change mode, so rule
 V3 fails for one change output in Ironwood and for one change output in Orchard. -/
 example :
-    orchardChangeContext.changeModes (oneNote .ironwood 60_000).sources = [] ∧
+    orchardChangeContext.changeModes (oneNote .ironwood 60_000).sourceSummary = [] ∧
       ¬ RuleV3 orchardChangeContext (oneNote .ironwood 60_000) ironwoodOne ∧
       ¬ RuleV3 orchardChangeContext (oneNote .ironwood 60_000) orchardOne := by
   decide

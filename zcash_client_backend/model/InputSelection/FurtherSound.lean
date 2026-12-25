@@ -251,7 +251,8 @@ theorem ruleV3_of_listed
     rw [hs.tested.attempt_eq]
     rfl
   exact ruleV3_of_mem_listWithSplits
-    (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sources) hsrc hs.listed
+    (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sources)
+    (Candidate.notesOnly_ofNotes _) hsrc hs.listed
 
 /-- Every further note of the proposal in the value pool `x` (`P.furtherNotes notes x`) is a note of
 `extra x`. -/

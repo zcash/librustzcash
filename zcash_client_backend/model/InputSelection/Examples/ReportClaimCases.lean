@@ -102,7 +102,7 @@ def onlyClosedSourceSearch : SearchContext :=
     canReceiveChange := onlyPool .ironwood
     policy := .exclude
     feeRule := .fixed 0
-    changeModes := fun _ U => if U .ironwood then [ironwoodOne] else [] }
+    listedModes := fun _ src => if src.pools .ironwood then [ironwoodOne] else [] }
 
 /-- The fixed context `onlyClosedSourceSearch` has the guarantees, by `decide`. -/
 theorem onlyClosedSourceSearch_guarantees : onlyClosedSourceSearch.Guarantees where
@@ -217,7 +217,7 @@ def firstSpendSearch : SearchContext :=
         zip233Amount := 0 }
     feeRule := .standard 5_000 .standardBeforeNU8
     policy := .exclude
-    changeModes := fun _ U => if U .ironwood then [saplingOne] else [] }
+    listedModes := fun _ src => if src.pools .ironwood then [saplingOne] else [] }
 
 /-- The fixed context `firstSpendSearch` has the guarantees, by `decide`. -/
 theorem firstSpendSearch_guarantees : firstSpendSearch.Guarantees where

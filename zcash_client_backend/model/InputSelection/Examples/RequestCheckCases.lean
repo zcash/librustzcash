@@ -57,7 +57,7 @@ def twoFailSearch : SearchContext :=
     canReceiveChange := PoolSet.single .sapling
     permitted := PoolSet.single .sapling
     layout := requiredLayout orchardAndIronwood
-    changeModes := fun _ _ => [saplingOne] }
+    listedModes := fun _ _ => [saplingOne] }
 
 /-! ## The check and its error -/
 
@@ -77,7 +77,7 @@ example :
 strategy that lists no change mode, both checks fail, and the error of the request is the error of
 the required bundles. -/
 example :
-    let sc : SearchContext := { twoFailSearch with changeModes := fun _ _ => [] }
+    let sc : SearchContext := { twoFailSearch with listedModes := fun _ _ => [] }
     ¬ sc.HasPotentialChangeMode ∧ ¬ sc.RequiredBundlesUsable ∧
       sc.checkError? = some (.requiredBundleNotUsable .orchard) := by
   decide

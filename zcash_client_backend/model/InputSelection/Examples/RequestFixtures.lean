@@ -85,7 +85,7 @@ def closedChangeSearch : SearchContext :=
     payouts := saplingPayment
     canReceiveChange := onlyPool .ironwood
     policy := .exclude
-    changeModes := fun _ U => if U .ironwood then [ironwoodOne] else [] }
+    listedModes := fun _ src => if src.pools .ironwood then [ironwoodOne] else [] }
 
 /-- The fixed context `closedChangeSearch` has the guarantees, by `decide`. -/
 theorem closedChangeSearch_guarantees : closedChangeSearch.Guarantees where

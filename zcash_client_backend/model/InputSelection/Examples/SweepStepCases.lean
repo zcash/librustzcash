@@ -197,7 +197,7 @@ def otherSearch : SearchContext :=
     settings := { rejectSettings with
       dustPolicy := { action := .reject, dustThreshold := 1_000 } }
     feeRule := .zip317 1_000 2 .standardFromNU8
-    changeModes := fun k _ => match k with
+    listedModes := fun k _ => match k with
       | .paymentPool => [saplingOne]
       | .general => [saplingOne, ironwoodOne] }
 

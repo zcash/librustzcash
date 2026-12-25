@@ -50,7 +50,7 @@ def nu8Search : SearchContext :=
     layout := nu8Layout
     feeRule := .standard 1_000 .standardFromNU8
     limits := defaultLimits
-    changeModes := nu8Modes }
+    listedModes := fun k src => nu8Modes k src.pools }
 
 /-- The fixed context `nu8Search` has the guarantees. Lean checks the guarantees of the rule
 context of each kind, and the three facts about the change modes, by `decide`. -/
@@ -95,7 +95,7 @@ def untilNU6_3Search : SearchContext :=
     layout := partialContext stylesUntilNU6_3
     feeRule := .standard 5_000 .standardBeforeNU8
     limits := defaultLimits
-    changeModes := untilNU6_3Modes }
+    listedModes := fun k src => untilNU6_3Modes k src.pools }
 
 /-- The fixed context `untilNU6_3Search` has the guarantees, by `decide`. -/
 theorem untilNU6_3Search_guarantees : untilNU6_3Search.Guarantees where

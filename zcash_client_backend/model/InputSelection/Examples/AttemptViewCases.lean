@@ -76,7 +76,8 @@ the wallet leaves it out, and makes the other attempts of each group. With eligi
 Sapling alone, the only attempts of each group have the kind `general` and Sapling as their only
 source value pool. Under the guarantees, this case does not arise. -/
 example :
-    let sc : SearchContext := { untilNU6_3Search with changeModes := noFallbackModes }
+    let sc : SearchContext :=
+      { untilNU6_3Search with listedModes := fun k src => noFallbackModes k src.pools }
     sc.payouts.InOnePool .sapling ∧
       sc.eligiblePools (listsOf saplingAndOrchard) unlockedAlone .sapling = true ∧
       sc.changeModes .paymentPool (PoolSet.single .sapling) = [] ∧
@@ -110,7 +111,7 @@ Sapling alone. The attempts with Sapling and Orchard, and with all three value p
 example :
     { nu8With .exclude with
         canReceiveChange := onlyPool .orchard
-        changeModes := fun _ => orchardChangeContext.changeModes }.attempts
+        listedModes := fun _ => orchardChangeContext.changeModes }.attempts
         (listsOf allUnlocked) =
       [generalAttempt so unlockedAlone, generalAttempt soi unlockedAlone] := by
   decide
@@ -134,7 +135,7 @@ fails for one change output in Ironwood, because the change strategy does not li
 for the listed split too: rule V3 for a split holds only when the change strategy lists one change
 output in its value pool. The spend counts and the input totals of the candidate agree. -/
 example :
-    let sc : SearchContext := { nu8Search with changeModes := fun _ _ => [ironwoodSplit] }
+    let sc : SearchContext := { nu8Search with listedModes := fun _ _ => [ironwoodSplit] }
     let a := generalAttempt i unlockedAlone
     let c : Candidate :=
       { counts := fun k => if k = (.notes .ironwood) then 1 else 0
