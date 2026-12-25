@@ -158,7 +158,7 @@ since Mermaid layout is hard to reason about in plain text.
 | `zcash_protocol` | Constants, consensus parameters, bounded value types (`Zatoshis`, `ZatBalance`), memo types, `TxId`, pool identifiers, ZIP 218 shielded action limits, ZIP 318 parameters |
 | `zcash_transparent` | Transparent value-transfer protocol: addresses, scripts, inputs, outputs, bundles, the bundle builder; transparent PCZT support |
 | `zcash_primitives` | Transaction and block types and their encodings, transaction IDs and signature hashes, the transaction builder, fee rules, coinbase rules |
-| `zcash_proofs` | Sprout circuit and proofs; loading of the Sapling proving parameters |
+| `zcash_proofs` | Loading of the Sapling proving parameters; local Sapling prover |
 
 ### Keys, Addresses & Wallet Support
 
