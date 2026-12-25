@@ -22,7 +22,8 @@ open InputSelection
 open InputSelection.Examples.Fixtures
   (nu8Context allPools zat oneNoteInputs rejectSettings ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkh p2pkhChange p2shChange pqChange p2pkhMode v7Layout fromNU8Rule countsAt)
+  (p2pkh p2pkhChange p2shChange pqChange p2pkhMode v7Layout fromNU8Rule countsAt
+    twoTransparentPayments)
 
 /-! ## Rule V1 -/
 
@@ -114,11 +115,7 @@ example (s : ChangeSettings) (o : TransparentChange) (aux? : Option Zatoshis) (f
 payment in a value pool, and a change strategy that lists one P2PKH change output. -/
 def twoPaymentsContext : RuleContext :=
   { nu8Context with
-    payouts :=
-      { payments := fun _ => []
-        transparentPayments := [⟨25_000, p2pkhOutputSize⟩, ⟨25_000, p2pkhOutputSize⟩]
-        ephemeralOutput := none
-        zip233Amount := 0 }
+    payouts := twoTransparentPayments
     changeModes := fun _ => [p2pkhMode] }
 
 /-- The layout and the mode fee count the change output. The sizes are those of transaction version

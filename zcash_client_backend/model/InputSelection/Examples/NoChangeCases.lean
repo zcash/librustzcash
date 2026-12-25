@@ -43,7 +43,8 @@ namespace InputSelection.Examples.NoChangeCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (zat ironwoodOne saplingOne defaultLimits)
-open InputSelection.Examples.TransparentFixtures (p2pkhMode p2pkhChange p2shChange)
+open InputSelection.Examples.TransparentFixtures
+  (p2pkh p2pkhMode p2pkhChange p2shChange oneInput)
 open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
 open InputSelection.Examples.SplitFixtures (splitOf splitOutputs)
 open InputSelection.Examples.NoChangeFixtures
@@ -55,7 +56,7 @@ the outcome, the change mode and the surplus of the record of a change mode with
 and the surplus of the record of a change mode without one. -/
 def evaluationOf (sc : SearchContext) (value : Nat) :
     EvaluationOutcome × Option (ChangeMode × Zatoshis) × Option Zatoshis :=
-  let e := sc.evaluate generalIronwood (p2pkhInput value) .empty
+  let e := sc.evaluate generalIronwood (oneInput p2pkh value) .empty
   (e.outcome, e.records.withChange.map fun d => (d.changeMode, d.surplus),
     e.records.withoutChange.map SurplusRecord.surplus)
 
@@ -135,7 +136,7 @@ candidate with one P2PKH input of `value`, with the attempt `generalIronwood`. T
 note lists only for a report without a record. -/
 def reportOf (sc : SearchContext) (value : Nat) : Except SearchError (Option FailureReason) :=
   sc.failureReport (oneIronwood 0)
-    ((sc.evaluate generalIronwood (p2pkhInput value) .empty).records.map fun d =>
+    ((sc.evaluate generalIronwood (oneInput p2pkh value) .empty).records.map fun d =>
       { attempt := generalIronwood, record := d })
 
 /-- The reports under `reject`. With 52,100, the wallet has only the record of the change mode
@@ -176,7 +177,7 @@ example :
     let sc := noChangeSearchWith [noChangeThenIronwood, ironwoodOne, p2pkhMode] .addDustToFee 1_000
     evaluationOf sc 54_500 =
         (.passes noChangeThenIronwood { changeValues := [], feePaid := zat 4_500 }, none, none) ∧
-      sc.balanceCall generalIronwood (p2pkhInput 54_500) p2pkhMode =
+      sc.balanceCall generalIronwood (oneInput p2pkh 54_500) p2pkhMode =
         .ok { changeValues := [zat 1_500], feePaid := zat 3_000 } := by
   decide
 
@@ -201,7 +202,7 @@ example :
         [noChangeThenIronwood, ironwoodThree, ironwoodOne] ∧
       ChangeOutputs.Listable sc.settings.dustPolicy (splitOutputs [1_000, 1_000, 1_000]) ∧
       evaluationOf sc 55_500 = (passes, none, some (zat 3_500)) ∧
-      sc.chooseChangeMode generalIronwood (p2pkhInput 55_500)
+      sc.chooseChangeMode generalIronwood (oneInput p2pkh 55_500)
         [noChangeThenIronwood, ironwoodThree, ironwoodOne] = passes ∧
       ¬ noChangeThenIronwood.RuleV1Admits sc.settings (some (zat 4_000)) 2_000 3_500 ∧
       noChangeThenIronwood.RuleV1Admits sc.settings (some (zat 5_000)) 2_000 3_500 := by
@@ -239,7 +240,7 @@ makes no such call. Without a change output, the auxiliary fee is absent, so the
 admit the surplus 100: the call returns a failed test. The wallet goes on to the P2PKH change
 output, for which the input is too low, and the evaluation ends without an error. -/
 example :
-    let c := p2pkhInput 1_200_000_000_050_100
+    let c := oneInput p2pkh 1_200_000_000_050_100
     unavailableSearch.balanceCall generalIronwood c saplingOne = .ends .feeUnavailable ∧
       unavailableSearch.balanceCall generalIronwood c
           (.noChangeOutput (some (.shielded .sapling))) =
@@ -255,7 +256,7 @@ list ends with the error of the fee rule, before the wallet tests another change
 example :
     let sc := { noChangeSearch .addDustToFee 1_000 with
       feeRule := .standard 1_100_000_000_000_000 .standardFromNU8 }
-    sc.chooseChangeMode generalIronwood (p2pkhInput 52_000) [noChangeThenP2pkh, p2pkhMode] =
+    sc.chooseChangeMode generalIronwood (oneInput p2pkh 52_000) [noChangeThenP2pkh, p2pkhMode] =
       .error .feeUnavailable := by
   decide
 
@@ -278,19 +279,19 @@ successor. With the list of `noChangeSearch`, rule V3 holds with the P2PKH chang
 successor, and fails with a P2SH change output as the successor and without a successor. -/
 example :
     let ctx := (noChangeSearch .reject 1_000).attemptContext generalIronwood
-    RuleV3 ctx (p2pkhInput 52_000) noChangeThenP2pkh ∧
-      ¬ RuleV3 ctx (p2pkhInput 52_000) (.noChangeOutput (some (.transparent p2shChange))) ∧
-      ¬ RuleV3 ctx (p2pkhInput 52_000) noChangeLast := by
+    RuleV3 ctx (oneInput p2pkh 52_000) noChangeThenP2pkh ∧
+      ¬ RuleV3 ctx (oneInput p2pkh 52_000) (.noChangeOutput (some (.transparent p2shChange))) ∧
+      ¬ RuleV3 ctx (oneInput p2pkh 52_000) noChangeLast := by
   decide
 
 /-- An exact payment is admissible without a change output, and not sufficient. The change mode
 without a change output is no lower-bound mode, and the P2PKH change output is one. -/
 example :
     let ctx := (noChangeSearch .reject 1_000).attemptContext generalIronwood
-    Admissible ctx (p2pkhInput 52_000) noChangeThenP2pkh ∧
-      ¬ Sufficient ctx (p2pkhInput 52_000) noChangeThenP2pkh ∧
-      ¬ LowerBoundMode ctx (p2pkhInput 52_000) noChangeThenP2pkh ∧
-      LowerBoundMode ctx (p2pkhInput 52_000) p2pkhMode := by
+    Admissible ctx (oneInput p2pkh 52_000) noChangeThenP2pkh ∧
+      ¬ Sufficient ctx (oneInput p2pkh 52_000) noChangeThenP2pkh ∧
+      ¬ LowerBoundMode ctx (oneInput p2pkh 52_000) noChangeThenP2pkh ∧
+      LowerBoundMode ctx (oneInput p2pkh 52_000) p2pkhMode := by
   decide
 
 /-! ## The theorems applied to examples -/
@@ -329,10 +330,10 @@ admit the surplus 1,600 without a change output, so with the P2PKH change output
 hold, and the surplus 600 is at least the dust cutoff 500, by
 `ruleV1Holds_successor_of_not_ruleV1Holds`. -/
 example :
-    RuleV0 (contextOf .addDustToFee 500) (p2pkhInput 53_600) p2pkhMode ∧
+    RuleV0 (contextOf .addDustToFee 500) (oneInput p2pkh 53_600) p2pkhMode ∧
       (contextOf .addDustToFee 500).settings.dustPolicy.dustCutoff (.transparent p2pkhChange) ≤
-        (contextOf .addDustToFee 500).surplus (p2pkhInput 53_600) p2pkhMode ∧
-      (contextOf .addDustToFee 500).RuleV1Holds (p2pkhInput 53_600) p2pkhMode :=
+        (contextOf .addDustToFee 500).surplus (oneInput p2pkh 53_600) p2pkhMode ∧
+      (contextOf .addDustToFee 500).RuleV1Holds (oneInput p2pkh 53_600) p2pkhMode :=
   ruleV1Holds_successor_of_not_ruleV1Holds (s := .transparent p2pkhChange) rfl (by decide)
     (by decide) (by decide) (by decide)
 
@@ -341,9 +342,9 @@ of `not_ruleV1Holds_noChangeOutput_and_transparent_iff` holds: the surplus 20,00
 output is above the cap, and the P2PKH change output would hold 19,001, less than its dust cutoff.
 So the wallet admits the surplus in neither change mode. -/
 example :
-    ¬ (contextOf .addDustToFee 50_000).RuleV1Holds (p2pkhInput 72_001) noChangeThenP2pkh ∧
-      ¬ (RuleV0 (contextOf .addDustToFee 50_000) (p2pkhInput 72_001) p2pkhMode ∧
-        (contextOf .addDustToFee 50_000).RuleV1Holds (p2pkhInput 72_001) p2pkhMode) :=
+    ¬ (contextOf .addDustToFee 50_000).RuleV1Holds (oneInput p2pkh 72_001) noChangeThenP2pkh ∧
+      ¬ (RuleV0 (contextOf .addDustToFee 50_000) (oneInput p2pkh 72_001) p2pkhMode ∧
+        (contextOf .addDustToFee 50_000).RuleV1Holds (oneInput p2pkh 72_001) p2pkhMode) :=
   (not_ruleV1Holds_noChangeOutput_and_transparent_iff (o := p2pkhChange) (by decide) (by decide)
     (by decide)).mpr (Or.inr (Or.inr (by decide)))
 
@@ -364,9 +365,9 @@ successor, for all spend counts. -/
 example (counts : SpendCounts) (s : Successor) :
     let sc := noChangeSearch .reject 1_000
     let fee := sc.layout.modeFeeUnder sc.feeRule (contextOf .reject 1_000)
-    fee noChangeThenP2pkh (p2pkhInput 0).counts = 2_000 ∧
-      fee p2pkhMode (p2pkhInput 0).counts = 3_000 ∧
-      fee ironwoodOne (p2pkhInput 0).counts = 4_000 ∧
+    fee noChangeThenP2pkh (oneInput p2pkh 0).counts = 2_000 ∧
+      fee p2pkhMode (oneInput p2pkh 0).counts = 3_000 ∧
+      fee ironwoodOne (oneInput p2pkh 0).counts = 4_000 ∧
       fee (.noChangeOutput (some s)) counts ≤ fee s.toMode counts :=
   ⟨by decide, by decide, by decide,
     LayoutContext.modeFeeUnder_le_of_not_hasChangeOutput id _ _ _ _ _⟩

@@ -7,9 +7,9 @@ import InputSelection.Examples.TransparentFixtures
 
 Change modes without a change output, one for each kind of successor and one without a successor;
 fixed contexts with two transparent payments of 25,000 (`noChangeSearchWith`, and `noChangeSearch`
-with its guarantees); a candidate with one P2PKH input; and lists of two Ironwood notes. The values
-come from the modules `Fixtures` and `TransparentFixtures`. The root module `InputSelection` and the
-model modules import no example module.
+with its guarantees); and lists of two Ironwood notes. The values come from the modules `Fixtures`
+and `TransparentFixtures`. The root module `InputSelection` and the model modules import no example
+module.
 -/
 
 namespace InputSelection.Examples.NoChangeFixtures
@@ -18,7 +18,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures
   (requestSearch unlockedLists notesOf note)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkh p2pkhChange p2pkhMode v7Layout fromNU8Rule countsAt)
+  (p2pkhChange p2pkhMode v7Layout fromNU8Rule twoTransparentPayments)
 
 /-- The change mode without a change output whose successor is one P2PKH change output. -/
 def noChangeThenP2pkh : ChangeMode := .noChangeOutput (some (.transparent p2pkhChange))
@@ -37,11 +37,7 @@ account can receive shielded change in every value pool. -/
 def noChangeSearchWith (modes : List ChangeMode) (action : DustAction) (threshold : Nat) :
     SearchContext :=
   { requestSearch with
-    payouts :=
-      { payments := fun _ => []
-        transparentPayments := [⟨25_000, p2pkhOutputSize⟩, ⟨25_000, p2pkhOutputSize⟩]
-        ephemeralOutput := none
-        zip233Amount := 0 }
+    payouts := twoTransparentPayments
     settings :=
       { dustPolicy := { action := action, dustThreshold := threshold }
         maxSurplusToFee := 20_000
@@ -65,10 +61,6 @@ theorem noChangeSearch_guarantees (action : DustAction) :
   baseLists := fun k => by cases action <;> cases k <;> decide
   paymentPoolChange := by cases action <;> decide
   paymentPoolFallback := by cases action <;> decide
-
-/-- The candidate with one P2PKH input of the value `value` and no note. -/
-def p2pkhInput (value : Nat) : Candidate :=
-  { counts := countsAt p2pkh 1, totals := fun k => if k = .transparent p2pkh then value else 0 }
 
 /-- Two unlocked Ironwood notes of the values `first` and `second`, in this order in both lists:
 `first` is the value of the older note, and is at least `second`. -/

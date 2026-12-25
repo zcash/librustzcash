@@ -8,8 +8,9 @@ import InputSelection.Examples.Fixtures
 Transparent input classes, transparent change outputs, the input sizes of transaction versions 6 and
 7, layout contexts with these sizes, transparent parts written out, the standard ZIP 317 rules with
 the marginal fee 1,000 before NU8 and from NU8, a ZIP 317 rule with 17 output bytes for one logical
-action, and spend counts with transparent inputs. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module.
+action, spend counts with transparent inputs, a candidate with one transparent input, and payouts
+with two transparent payments. The root module `InputSelection` and the model modules import no
+example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.TransparentFixtures
@@ -110,5 +111,20 @@ def transparentCounts (n : TransparentClass → Nat) : SpendCounts
 (`SpendCounts.single`). -/
 def countsAt (t : TransparentClass) (j : Nat) : SpendCounts :=
   .single (.transparent t) j
+
+/-- The candidate with one input of the transparent input class `t`, worth `value`, and no other
+input. -/
+def oneInput (t : TransparentClass) (value : Nat) : Candidate :=
+  { counts := countsAt t 1, totals := countsAt t value }
+
+/-! ## Payouts -/
+
+/-- The payouts with two transparent payments of 25,000 with outputs of 34 bytes, and no payment in
+a value pool. -/
+def twoTransparentPayments : Payouts :=
+  { payments := fun _ => []
+    transparentPayments := [⟨25_000, p2pkhOutputSize⟩, ⟨25_000, p2pkhOutputSize⟩]
+    ephemeralOutput := none
+    zip233Amount := 0 }
 
 end InputSelection.Examples.TransparentFixtures
