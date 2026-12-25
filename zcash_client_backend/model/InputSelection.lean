@@ -199,3 +199,5 @@ import InputSelection.AllFundsFinal
 import InputSelection.FewestNotes
 import InputSelection.ExcessRule
 import InputSelection.ClassRequest
+import InputSelection.ClassSelections
+import InputSelection.ClassSelectionFacts

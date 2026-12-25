@@ -15,8 +15,8 @@ view (`proposalFor`), and the proposals of the examples (`paymentProposal`). The
 `SuccessorTableCases`, `CoveringCountCases`, `FurtherOutputCases`, `ClassInputCases`,
 `FreeOutputFixtures`, `FreeOutputCases`, `FreeOutputRequestCases`, `FreeOutputFeeCases`,
 `FreeOutputListCases`, `FreeOutputChoiceCases`, `SweepOutputCases`, `AllFundsFixtures`,
-`AllFundsFailureFixtures`, `AllFundsPathCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases` and
-`ClassRequestCases` use these values.
+`AllFundsFailureFixtures`, `AllFundsPathCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases`,
+`ClassRequestCases` and `ClassSelectionCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
