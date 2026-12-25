@@ -8,10 +8,11 @@ import InputSelection.Examples.TransparentFixtures
 
 The payment of 40,000 in Ironwood of `oneSearch`, with the input sizes of version 7 (`sizedSearch`),
 one Ironwood note worth 30,000, and an attempt whose candidates spend one P2PKH output worth 60,000
-(`withOutput`): the source summary of the attempt, the spend counts at the caps, the mode fee, and
-the search within the attempt, with the output and without it. The module also holds the theorems
-about the attempts of a request, whose candidates spend no transparent output, and about the
-transparent outputs that the transaction of a proposal spends.
+(`withOutput`): the source summary of the attempt, the spend counts at the caps, the mode fee, the
+search within the attempt, with the output and without it, and the search within the attempt with
+the output alone. The module also holds the theorems about the attempts of a request, whose
+candidates spend no transparent output, and about the transparent outputs that the transaction of a
+proposal spends.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -113,6 +114,40 @@ example :
           { changeValues := [zat 20_000], feePaid := zat 30_000 } ∧
       (sizedSearch.attemptSearch oneNoteLists ironwoodAttempt .empty).outcome = .noResult := by
   decide
+
+/-! ## The outputs alone -/
+
+/-- The attempt `withOutput` without a source value pool. -/
+def outputAlone : Attempt := { withOutput with sources := fun _ => false }
+
+/-- The only candidate of `outputAlone` has no note. An attempt without a source value pool and
+without a transparent output has no candidate, no step and no result. -/
+example :
+    outputAlone.candidatesWithoutNotes = [fun _ => []] ∧
+      ({ outputAlone with outputs := [] } : Attempt).candidatesWithoutNotes = [] ∧
+      sizedSearch.attemptSteps oneNoteLists { outputAlone with outputs := [] } = [] ∧
+      (sizedSearch.attemptSearch oneNoteLists { outputAlone with outputs := [] } .empty).outcome =
+        .noResult :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The search within `outputAlone` evaluates the output alone. The output of 60,000 pays 40,000 and
+the fee 20,000 with a change output of 0 in Ironwood. The change in Sapling fails before it: the
+fee is then 30,000. -/
+example :
+    (sizedSearch.attemptSearch oneNoteLists outputAlone .empty).outcome =
+      .result (fun _ => []) ironwoodOne
+        { changeValues := [zat 0], feePaid := zat 20_000 } := by
+  decide
+
+/-- The candidate without a note is a selection of the eligible notes of `outputAlone` in every
+view, and it has no source value pool, by `SearchContext.selection_of_mem_candidatesWithoutNotes`
+and `Attempt.mem_candidatesWithoutNotes_iff`. -/
+example (v : WalletView) :
+    (∃ s : Selection (v.attemptEligible 5_000 outputAlone.sources outputAlone.locks
+        outputAlone.outputs), s.notes = fun _ => []) ∧
+      (Candidate.ofNotes (fun _ => []) outputAlone.outputs).sources = fun _ => false :=
+  SearchContext.selection_of_mem_candidatesWithoutNotes v 5_000 rfl
+    ((outputAlone.mem_candidatesWithoutNotes_iff _).mpr ⟨List.cons_ne_nil _ _, rfl⟩)
 
 /-! ## The attempts and the proposals of a request -/
 

@@ -213,6 +213,27 @@ theorem severalSourceSearch_result_sound {records : Records SurplusRecord}
   obtain ⟨s, hs, _, hsrc, _⟩ := selection_of_mem_severalSourceCandidates hagree ha hlast hn
   exact ⟨⟨s, hs⟩, hsrc⟩
 
+/-- Each candidate without a note is a selection of the attempt, for an attempt without a source
+value pool. Let `a` have no source value pool, and let `notes` be a candidate of
+`a.candidatesWithoutNotes`. Then `notes` is the notes of a selection of the eligible notes of `a` in
+the view, over every floor, and its candidate has the source value pools of `a`: none. -/
+theorem selection_of_mem_candidatesWithoutNotes (v : WalletView) (floor : Nat)
+    (hmembers : a.sources.members = []) {notes : Pool → List Note}
+    (hmem : notes ∈ a.candidatesWithoutNotes) :
+    (∃ s : Selection (v.attemptEligible floor a.sources a.locks a.outputs), s.notes = notes) ∧
+      (Candidate.ofNotes notes a.outputs).sources = a.sources := by
+  obtain ⟨_, rfl⟩ := (a.mem_candidatesWithoutNotes_iff notes).mp hmem
+  refine ⟨⟨{ notes := fun _ => []
+             distinctPositions := fun _ => List.nodup_nil
+             mem_eligible := fun _ _ h => absurd h List.not_mem_nil }, rfl⟩, ?_⟩
+  funext x
+  cases hx : a.sources x with
+  | false => rfl
+  | true =>
+    have hm := (PoolSet.mem_members_iff a.sources x).mpr hx
+    rw [hmembers] at hm
+    exact absurd hm List.not_mem_nil
+
 /-- Soundness of the search within an attempt.
 
 Hypotheses: the lists agree with the view, `a` is an attempt of the list, and the search within `a`
@@ -225,10 +246,14 @@ theorem attemptSearch_result_sound {records : Records SurplusRecord} {notes : Po
     (ha : a ∈ sc.attempts lists)
     (h : (sc.attemptSearch lists a records).outcome = .result notes m b) :
     sc.ResultSound v a notes m b ∧ ∀ y, a.sources y = true → notes y ≠ [] := by
-  rcases sc.attemptSearch_cases lists a records with ⟨_, hs, _⟩ | ⟨x, hsrc, hs, _⟩ |
+  rcases sc.attemptSearch_cases lists a records with ⟨hmembers, hs, _⟩ | ⟨x, hsrc, hs, _⟩ |
     ⟨x, hlast, _, hs, _⟩
   · rw [hs] at h
-    nomatch h
+    refine ⟨runCandidates_result_sound (fun n hn =>
+      selection_of_mem_candidatesWithoutNotes v _ hmembers hn) h, fun y hy => ?_⟩
+    have hm := (PoolSet.mem_members_iff a.sources y).mpr hy
+    rw [hmembers] at hm
+    exact absurd hm List.not_mem_nil
   · rw [hs] at h
     obtain ⟨hsound, hnex, _⟩ := oneSourceSearch_result_sound hagree ha hsrc h
     refine ⟨hsound, fun y hy => ?_⟩

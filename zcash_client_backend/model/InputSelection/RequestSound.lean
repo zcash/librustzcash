@@ -266,10 +266,15 @@ theorem selection_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.param
     ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
       s.notes = notes ∧ (Candidate.ofNotes notes a.outputs).sources = a.sources := by
   rw [attemptCandidates] at hmem
-  rcases sc.attemptSearch_cases lists a .empty with ⟨_, _, hsteps⟩ | ⟨x, hsrc, _, hsteps⟩ |
+  rcases sc.attemptSearch_cases lists a .empty with ⟨hmembers, _, hsteps⟩ | ⟨x, hsrc, _, hsteps⟩ |
     ⟨x, hlast, _, _, hsteps⟩
   · rw [hsteps] at hmem
-    exact absurd hmem List.not_mem_nil
+    obtain ⟨l, hl, hn⟩ := AttemptStep.exists_of_mem_candidatesOf hmem
+    obtain ⟨n, hn', hln⟩ := List.mem_map.mp hl
+    rw [← Except.ok.inj hln, List.mem_singleton] at hn
+    rw [hn]
+    obtain ⟨⟨s, hs⟩, hsrc⟩ := selection_of_mem_candidatesWithoutNotes v sc.params.floor hmembers hn'
+    exact ⟨s, hs, hsrc⟩
   · rw [hsteps, AttemptStep.candidatesOf, AttemptStep.candidatesOf, List.append_nil] at hmem
     obtain ⟨s, hs, _, _, hsrcs, _⟩ := selection_of_mem_oneSourceCandidates hagree ha hsrc hmem
     exact ⟨s, hs, hsrcs⟩

@@ -26,10 +26,12 @@ are the form in which the theorems describe the search.
 The search within an attempt dispatches on the last value pool and the earlier value pools of the
 attempt: with the last value pool `x` alone, it is the search within an attempt with one source
 value pool (`SearchContext.oneSourceSearch`); with earlier value pools, it is the search of this
-module for `x`; without a source value pool, it has no result. Its steps
-(`SearchContext.attemptSteps`) are the one step of the candidates of the search with one source
-value pool, or the steps of the search of this module, and its candidates are
-`SearchContext.attemptCandidates`.
+module for `x`; without a source value pool, it is the evaluation of the candidate with the
+transparent outputs that every candidate of the attempt spends and without a note, and it has no
+result when the attempt has no such output (`Attempt.candidatesWithoutNotes`). Its steps
+(`SearchContext.attemptSteps`) are the one step of that candidate, the one step of the candidates of
+the search with one source value pool, or the steps of the search of this module, and its candidates
+are `SearchContext.attemptCandidates`.
 
 The module holds these theorems: the search within an attempt with several source value pools is
 the sequence of the runs of its steps, and so the run over its candidates followed by the first
@@ -260,28 +262,30 @@ theorem severalSourceSteps_eq_familyPairs (sc : SearchContext) (lists : SearchLi
 of the search, `a` is the attempt, and `records` holds the records before the search. The result
 depends on the last value pool of `a` (`Attempt.lastPool?`) and its earlier value pools
 (`Attempt.earlierPools`). Without a last value pool, the attempt has no source value pool, and the
-result is `AttemptRun.start records`. With the last value pool `x` and no earlier value pool, the
-result is `sc.oneSourceSearch lists a x records`. With the last value pool `x` and an earlier value
-pool, the result is `sc.severalSourceSearch lists a x records`. -/
+result is the run over `a.candidatesWithoutNotes`: the evaluation of the outputs `a.outputs` alone,
+or no result when `a` has no such output. With the last value pool `x` and no earlier value pool,
+the result is `sc.oneSourceSearch lists a x records`. With the last value pool `x` and an earlier
+value pool, the result is `sc.severalSourceSearch lists a x records`. -/
 def attemptSearch (sc : SearchContext) (lists : SearchLists) (a : Attempt)
     (records : Records SurplusRecord) : AttemptRun :=
   match a.lastPool?, a.earlierPools with
-  | none, _ => AttemptRun.start records
+  | none, _ => sc.runCandidates a a.candidatesWithoutNotes records
   | some x, [] => sc.oneSourceSearch lists a x records
   | some x, _ :: _ => sc.severalSourceSearch lists a x records
 
 /-- The steps of the search within an attempt. The arguments are those of
-`SearchContext.attemptSearch` without the records. Without a last value pool, the result is the
-empty list. With the last value pool `x` and no earlier value pool, the result is the one step that
-holds the candidates `sc.oneSourceCandidates lists a x`. With the last value pool `x` and an earlier
-value pool, the result is `sc.severalSourceSteps lists a x`.
+`SearchContext.attemptSearch` without the records. Without a last value pool, the result has one
+step for each candidate of `a.candidatesWithoutNotes`: one step, or none when `a.outputs = []`. With
+the last value pool `x` and no earlier value pool, the result is the one step that holds the
+candidates `sc.oneSourceCandidates lists a x`. With the last value pool `x` and an earlier value
+pool, the result is `sc.severalSourceSteps lists a x`.
 
 The wallet does not compute this list. It computes each step only when the steps before it have no
 result (`SearchContext.attemptSearch`). The list is the form in which the theorems describe the
 search. Its steps are values, so the list does not distinguish equal steps at two positions. -/
 def attemptSteps (sc : SearchContext) (lists : SearchLists) (a : Attempt) : List AttemptStep :=
   match a.lastPool?, a.earlierPools with
-  | none, _ => []
+  | none, _ => a.candidatesWithoutNotes.map fun notes => .ok [notes]
   | some x, [] => [.ok (sc.oneSourceCandidates lists a x)]
   | some x, _ :: _ => sc.severalSourceSteps lists a x
 
@@ -294,16 +298,18 @@ def attemptCandidates (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
 
 /-- The three cases of the search within an attempt.
 
-* The attempt has no source value pool, the search is `AttemptRun.start records`, and it has no
-  step.
+* The attempt has no source value pool, the search is the run over `a.candidatesWithoutNotes`, and
+  it has one step for each of these candidates.
 * The attempt has the only source value pool `x`; the search is the search within an attempt with
   one source value pool `x`, and its one step holds the candidates of that search.
 * The attempt has the last value pool `x` and an earlier value pool; the search and its steps are
   those of the search within an attempt with several source value pools. -/
 theorem attemptSearch_cases (sc : SearchContext) (lists : SearchLists) (a : Attempt)
     (records : Records SurplusRecord) :
-    (a.sources.members = [] ∧ sc.attemptSearch lists a records = AttemptRun.start records ∧
-        sc.attemptSteps lists a = []) ∨
+    (a.sources.members = [] ∧
+        sc.attemptSearch lists a records =
+          sc.runCandidates a a.candidatesWithoutNotes records ∧
+        sc.attemptSteps lists a = a.candidatesWithoutNotes.map fun notes => .ok [notes]) ∨
       (∃ x, a.sources = PoolSet.single x ∧
         sc.attemptSearch lists a records = sc.oneSourceSearch lists a x records ∧
         sc.attemptSteps lists a = [.ok (sc.oneSourceCandidates lists a x)]) ∨
@@ -330,7 +336,11 @@ theorem attemptSearch_eq_seq (sc : SearchContext) (lists : SearchLists) (a : Att
   rcases sc.attemptSearch_cases lists a records with ⟨_, hs, hsteps⟩ | ⟨x, _, hs, hsteps⟩ |
     ⟨x, _, _, hs, hsteps⟩
   · rw [hs, hsteps]
-    rfl
+    unfold Attempt.candidatesWithoutNotes
+    split
+    · rfl
+    · rw [List.map_cons, List.map_nil, List.map_cons, List.map_nil, AttemptRun.seq_cons]
+      exact (AttemptRun.andThen_start _).symm
   · rw [hs, hsteps, List.map_cons, List.map_nil, AttemptRun.seq_cons]
     exact (AttemptRun.andThen_start _).symm
   · rw [hs, hsteps]

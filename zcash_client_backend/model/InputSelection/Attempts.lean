@@ -192,6 +192,24 @@ theorem sourceSummary_ofNotes {a : Attempt} {notes : Pool → List Note}
   rw [SourceSummary.mk.injEq]
   exact ⟨h, hbit _, hbit _⟩
 
+/-- The candidates of an attempt without a note. The argument `a` is the attempt. When every
+candidate of `a` spends a transparent output (`a.outputs ≠ []`), the result holds the one list of
+notes without a note in any value pool: its candidate holds the outputs `a.outputs` alone. When
+`a.outputs = []`, the result is empty: the wallet evaluates no candidate without an input. -/
+def candidatesWithoutNotes (a : Attempt) : List (Pool → List Note) :=
+  if a.outputs = [] then [] else [fun _ => []]
+
+/-- Notes are a candidate of `a` without a note exactly when `a.outputs ≠ []` and the notes are
+empty in every value pool. -/
+theorem mem_candidatesWithoutNotes_iff (a : Attempt) (notes : Pool → List Note) :
+    notes ∈ a.candidatesWithoutNotes ↔ a.outputs ≠ [] ∧ notes = fun _ => [] := by
+  unfold candidatesWithoutNotes
+  by_cases h : a.outputs = []
+  · rw [ite_eq_left h]
+    exact ⟨fun hm => absurd hm List.not_mem_nil, fun hm => absurd h hm.1⟩
+  · rw [ite_eq_right h, List.mem_singleton]
+    exact ⟨fun hm => ⟨h, hm⟩, fun hm => hm.2⟩
+
 end Attempt
 
 /-! ## The conditions for an attempt and the list of the attempts -/

@@ -165,10 +165,15 @@ theorem attemptSearch_error (hagree : lists.AgreesWith v sc.params)
     {records : Records SurplusRecord} {e : SearchError}
     (h : (sc.attemptSearch lists a records).outcome = .error e) :
     e = .feeUnavailable ∧ sc.FeeErrorCall lists a := by
-  rcases sc.attemptSearch_cases lists a records with ⟨_, hs, _⟩ | ⟨x, _, _, hsteps⟩ |
+  rcases sc.attemptSearch_cases lists a records with ⟨_, _, hsteps⟩ | ⟨x, _, _, hsteps⟩ |
     ⟨x, hlast, hearlier, hs, hsteps⟩
-  · rw [hs] at h
-    nomatch h
+  · rcases (attemptSearch_outcome_eq_error_iff ..).mp h with
+      ⟨pre, notes, post, hl, hpre, herr⟩ | ⟨_, hfe⟩
+    · exact feeErrorCall_of_evaluation hagree hpass ha hl hpre herr
+    · rw [hsteps, (AttemptStep.firstError?_eq_none_iff _).mpr fun s hs => by
+        obtain ⟨n, _, hn⟩ := List.mem_map.mp hs
+        exact ⟨[n], hn.symm⟩] at hfe
+      nomatch hfe
   · rcases (attemptSearch_outcome_eq_error_iff ..).mp h with
       ⟨pre, notes, post, hl, hpre, herr⟩ | ⟨_, hfe⟩
     · exact feeErrorCall_of_evaluation hagree hpass ha hl hpre herr
