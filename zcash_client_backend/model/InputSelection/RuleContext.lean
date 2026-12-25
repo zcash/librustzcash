@@ -9,6 +9,10 @@ V3 to a candidate in a change mode (`RuleContext`). The module also defines the 
 values that the wallet guarantees before it applies the rules (`RuleContext.Guarantees`), which do
 not depend on the dust action (`RuleContext.Guarantees.withDustAction`), and the condition that
 every source value pool of a candidate is usable (`RuleContext.SourcesUsable`).
+
+A closed value pool holds no payment under the guarantees. So the payments there are worth 0
+(`RuleContext.NoClosedPoolPayment.paymentValue_eq_zero`), and every output there is a change output
+(`RuleContext.NoClosedPoolPayment.outputCountIn_eq`).
 -/
 
 namespace InputSelection
@@ -246,6 +250,24 @@ theorem Guarantees.withDustAction {ctx : RuleContext} (h : ctx.Guarantees)
   receiveChangeUsable := h.receiveChangeUsable
   listedCanReceiveChange := h.listedCanReceiveChange
   listedFirstStageSource := h.listedFirstStageSource
+
+/-- The payments in a closed value pool are worth 0. Let `ctx.NoClosedPoolPayment` hold for the
+context `ctx`, and let the value pool `x` be in the first or the second stage of closure. Then
+`ctx.payouts.paymentValue x = 0`. -/
+theorem NoClosedPoolPayment.paymentValue_eq_zero {ctx : RuleContext} (h : ctx.NoClosedPoolPayment)
+    {x : Pool} (hx : ctx.closures x = .firstStage ∨ ctx.closures x = .secondStage) :
+    ctx.payouts.paymentValue x = 0 :=
+  Payouts.paymentValue_eq_zero_of_paymentCount_eq_zero (h x hx)
+
+/-- Every output of a transaction in a closed value pool is a change output. Let
+`ctx.NoClosedPoolPayment` hold for the context `ctx`, and let the value pool `x` be in the first or
+the second stage of closure. For the change destination `dest`, the number of outputs in `x`,
+`ctx.payouts.outputCountIn dest x`, is the number of shielded change outputs in `x`,
+`changeCountIn dest x`. -/
+theorem NoClosedPoolPayment.outputCountIn_eq {ctx : RuleContext} (h : ctx.NoClosedPoolPayment)
+    {x : Pool} (hx : ctx.closures x = .firstStage ∨ ctx.closures x = .secondStage)
+    (dest : ChangeDestination) : ctx.payouts.outputCountIn dest x = changeCountIn dest x := by
+  rw [Payouts.outputCountIn_eq_add_changeCountIn, h x hx, Nat.zero_add]
 
 /-- Every source value pool of the candidate `c` is usable in the context `ctx`: for
 every value pool `x`, if `0 < c.counts (.notes x)`, then `ctx.usable x = true`. -/

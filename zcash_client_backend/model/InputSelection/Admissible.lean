@@ -27,6 +27,15 @@ The module also holds rule V2 by its forms under the guarantees of the context
 (`ruleV2_iff_forms_of_ruleV3` and the lemmas before it). Under the guarantees of the context, rule
 V2 for a candidate that passes rule V3 fails only at a value pool in the first stage of closure
 (`closures_eq_firstStage_of_not_ruleV2At`).
+
+Under the guarantees of the context, a closed value pool holds no payment. Let every source value
+pool of a candidate be usable, and let rule V3 hold. Then rule V2 holds at every value pool to which
+the change does not go (`ruleV2At_of_changePool_ne`), and rule V2 holds at every value pool when the
+change goes to no value pool in the first stage of closure (`ruleV2_of_changePool_ne_firstStage`).
+Let the change go to a value pool in the first stage of closure. Let the spend counts and the input
+totals of the candidate agree, and let rule V0 hold. Then rule V2 holds exactly when the input
+totals of the input classes other than the notes of that value pool sum to less than the payouts
+with the ZIP 233 amount, plus the mode fee (`ruleV2Holds_iff_of_changePool_firstStage`).
 -/
 
 namespace InputSelection
@@ -316,5 +325,67 @@ theorem closures_eq_firstStage_of_not_ruleV2At {ctx : RuleContext} {c : Candidat
     exact absurd ((ruleV2At_notActive_iff hx).mpr (ruleV3_notActive hguar.usableActive
       hguar.paymentsUsable hguar.receiveChangeUsable hguar.listedCanReceiveChange husable hv3
       x hx)) h
+
+/-! ## Rule V2 without a payment in a closed value pool -/
+
+/-- Rule V2 holds at every value pool to which the change does not go. Let `ctx.Guarantees` hold for
+the context `ctx`, let every source value pool of the candidate `c` be usable, and let rule V3 hold
+for `c` in the change mode `m`. If the change of `m` does not go to the value pool `x`, then rule V2
+holds at `x`, for every surplus `r` and whatever the input totals of `c`. -/
+theorem ruleV2At_of_changePool_ne {ctx : RuleContext} {c : Candidate} {m : ChangeMode} {x : Pool}
+    (hguar : ctx.Guarantees) (husable : ctx.SourcesUsable c) (hv3 : RuleV3 ctx c m)
+    (hdest : changePool m.destination ≠ some x) (r : Nat) :
+    RuleV2At ctx.closures c.counts c.totals ctx.payouts m.destination r x := by
+  apply Decidable.byContradiction
+  intro h
+  have hx := closures_eq_firstStage_of_not_ruleV2At hguar husable hv3 h
+  exact h (ruleV2At_form1_of_paymentValue_eq_zero hx hdest
+    (hguar.noClosedPoolPayment.paymentValue_eq_zero (Or.inl hx)))
+
+/-- Rule V2 holds when the change goes to no value pool in the first stage of closure. Let
+`ctx.Guarantees` hold for the context `ctx`, let every source value pool of the candidate `c` be
+usable, and let rule V3 hold for `c` in the change mode `m`. Let no value pool `x` to which the
+change of `m` goes be in the first stage of closure. Then rule V2 holds, for every surplus `r`. The
+last hypothesis holds for a change mode without a shielded change output, and for a change mode
+whose change goes to an open value pool. -/
+theorem ruleV2_of_changePool_ne_firstStage {ctx : RuleContext} {c : Candidate} {m : ChangeMode}
+    (hguar : ctx.Guarantees) (husable : ctx.SourcesUsable c) (hv3 : RuleV3 ctx c m)
+    (hdest : ∀ x, changePool m.destination = some x → ctx.closures x ≠ .firstStage) (r : Nat) :
+    RuleV2 ctx.closures c.counts c.totals ctx.payouts m.destination r := by
+  intro x
+  apply Decidable.byContradiction
+  intro h
+  have hx := closures_eq_firstStage_of_not_ruleV2At hguar husable hv3 h
+  exact h (ruleV2At_of_changePool_ne hguar husable hv3 (fun hd => hdest x hd hx) r)
+
+/-- Rule V2 when the change goes to a value pool in the first stage of closure.
+
+Hypotheses: `ctx.Guarantees` holds for the context `ctx`; the spend counts and the input totals of
+the candidate `c` agree; every source value pool of `c` is usable; rules V3 and V0 hold for `c` in
+the change mode `m`; and the change of `m` goes to the value pool `x` in the first stage of closure.
+
+Conclusion: rule V2 at the surplus holds exactly when
+`sumClassesExcept c.totals (.notes x) < ctx.payouts.total + ctx.modeFee m c.counts`: the input
+totals of the input classes other than the notes of `x` sum to less than the payouts, with the ZIP
+233 amount, plus the mode fee. This is the inequality of forms 2 and 3 for a value pool that holds
+no payment. When these input totals sum to 0, it is
+`0 < ctx.payouts.total + ctx.modeFee m c.counts`. -/
+theorem ruleV2Holds_iff_of_changePool_firstStage {ctx : RuleContext} {c : Candidate}
+    {m : ChangeMode} {x : Pool} (hguar : ctx.Guarantees) (hagree : c.CountsAgree)
+    (husable : ctx.SourcesUsable c) (hv3 : RuleV3 ctx c m) (hv0 : RuleV0 ctx c m)
+    (hx : ctx.closures x = .firstStage) (hdest : changePool m.destination = some x) :
+    ctx.RuleV2Holds c m ↔
+      sumClassesExcept c.totals (.notes x) < ctx.payouts.total + ctx.modeFee m c.counts := by
+  rw [← Payouts.outflowExcept_of_paymentValue_eq_zero
+      (hguar.noClosedPoolPayment.paymentValue_eq_zero (Or.inl hx)),
+    ← ruleV2At_forms2and3_iff (n := c.counts) hx hdest
+      (ruleV3_firstStage_source hguar.listedFirstStageSource hagree hv3 x hx hdest)
+      (ruleV0_balance hv0)]
+  refine ⟨fun h => h x, fun h y => ?_⟩
+  by_cases hy : changePool m.destination = some y
+  · rw [hdest, Option.some.injEq] at hy
+    rw [← hy]
+    exact h
+  · exact ruleV2At_of_changePool_ne hguar husable hv3 hy _
 
 end InputSelection

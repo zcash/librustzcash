@@ -13,6 +13,10 @@ input totals, rule V0, rule V2 and rule V1. The value of the function is an erro
 when every test before the test of that error passes and the test of that error fails.
 The theorems about the last three errors have the hypothesis `RuleContext.FeeAgrees`: a
 fee that the fee argument holds equals the mode fee of the context.
+
+Under the guarantees of the context, and when every source value pool of the candidate is usable,
+the value pool of the error `closedPoolDeposit` is the value pool of the change, and the error holds
+no required amount (`balanceInMode_closedPoolDeposit_changePool`).
 -/
 
 namespace InputSelection
@@ -351,6 +355,25 @@ theorem balanceInMode_closedPoolDeposit_none_of_form1 {ctx : RuleContext} {m : C
   have hpos : 0 < MAX_MONEY := by decide
   rw [ruleV2At_form1_iff hx hdest]
   omega
+
+/-- The value pool of the error under the guarantees. Let `ctx.Guarantees` hold for the context
+`ctx`, and let every source value pool of the candidate `inputs.toCandidate` be usable. If
+`balanceInMode` returns `.error (.closedPoolDeposit x required)`, then `x` is in the first stage of
+closure, the change of `m` goes to `x`, and `required` is `none`. -/
+theorem balanceInMode_closedPoolDeposit_changePool {ctx : RuleContext} {m : ChangeMode}
+    {inputs : BalanceInputs} {fee? aux? : Option Zatoshis} {x : Pool} {required : Option Zatoshis}
+    (hguar : ctx.Guarantees) (husable : ctx.SourcesUsable inputs.toCandidate)
+    (h : balanceInMode ctx m inputs fee? aux? = .error (.closedPoolDeposit x required)) :
+    ctx.closures x = .firstStage ∧ changePool m.destination = some x ∧ required = none := by
+  have ho := BalanceInMode.outcome ctx m inputs fee? aux?
+  rw [h] at ho
+  cases ho with
+  | closedPoolDeposit hv3 _ _ hfirst =>
+    have hfail := ((RuleContext.firstRuleV2Failure?_eq_some_iff ..).mp hfirst).1
+    have hdest : changePool m.destination = some x := Decidable.byContradiction fun hne =>
+      hfail (ruleV2At_of_changePool_ne hguar husable hv3 hne _)
+    exact ⟨closures_eq_firstStage_of_not_ruleV2At hguar husable hv3 hfail, hdest,
+      (RuleContext.depositRequired?_eq_none_iff ctx m x).mpr (Or.inr (Or.inl hdest))⟩
 
 /-! ## The two consequences of the order of the tests -/
 
