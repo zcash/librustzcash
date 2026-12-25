@@ -26,8 +26,9 @@ The module holds these theorems:
   pool, and the same first `a` notes of their lists have the same member with the count `a`
   (`Family.member_eq_of_take_eq`, `Family.member_eq_of_earlier_eq_off_last`,
   `Family.member_eq_of_order_eq_take`);
-* in a lower-bound mode, under a fee rule, a sufficient member stays sufficient with a greater
-  count (`Family.sufficient_member_of_le`);
+* a property of candidates that one more note of the list keeps holds for the members with greater
+  counts (`Family.candidate_of_le`). In a lower-bound mode, under a fee rule, a sufficient member
+  stays sufficient with a greater count (`Family.sufficient_member_of_le`);
 * for one change mode: when the floor of the eligible notes is the floor of the fee rule, the
   eligible notes and the transparent outputs that every candidate of the attempt spends are worth at
   most `MAX_MONEY` in all, the change mode is a lower-bound mode for the members, and some member
@@ -252,6 +253,25 @@ theorem sumClasses_totals_member_le_maxMoney (F : Family e) (hrange : e.totalVal
 
 /-! ## "Sufficient" with a greater count, and "within the limits" with a smaller count -/
 
+/-- A property of the candidates of the members, with a greater count. Let `a ≤ b`, and let `P` be a
+property of candidates. For every count `k` from `a` on that is less than the length of the list,
+let `P` hold for the member with the count `k + 1` when it holds for the member with the count `k`.
+If `P` holds for the member with the count `a`, then it holds for the member with the count `b`. The
+count `b` can exceed the length of the list: the members from that length on have one candidate. -/
+theorem candidate_of_le {F : Family e} {P : Candidate → Prop} {a b : Nat}
+    (hstep : ∀ k, a ≤ k → k < F.order.length →
+      P (F.member k).candidate → P (F.member (k + 1)).candidate)
+    (hab : a ≤ b) (h : P (F.member a).candidate) : P (F.member b).candidate := by
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hab
+  induction d with
+  | zero => exact h
+  | succ d ih =>
+    have hprev := ih (Nat.le_add_right a d)
+    by_cases hk : a + d < F.order.length
+    · exact hstep (a + d) (Nat.le_add_right a d) hk hprev
+    · rw [← Nat.add_assoc, F.member_succ_candidate_of_length_le (by omega)]
+      exact hprev
+
 /-- A sufficient member stays sufficient with a greater count, in a lower-bound mode.
 
 Hypotheses: `ctx` has the mode fee under `rule`, and the eligible notes are over the floor of
@@ -265,20 +285,13 @@ theorem sufficient_member_of_le {ctx : RuleContext} {lctx : LayoutContext} {rule
     {e : EligibleNotes rule.floor} {F : Family e} {m : ChangeMode} {a b : Nat}
     (hfee : ctx.HasModeFee lctx rule) (hrange : e.totalValue ≤ MAX_MONEY)
     (hlb : LowerBoundMode ctx (F.member a).candidate m) (ha : 1 ≤ a) (hab : a ≤ b)
-    (h : Sufficient ctx (F.member a).candidate m) : Sufficient ctx (F.member b).candidate m := by
-  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hab
-  induction d with
-  | zero => exact h
-  | succ d ih =>
-    have hprev := ih (Nat.le_add_right a d)
-    by_cases hk : a + d < F.order.length
-    · have hlbk := (F.lowerBoundMode_member_iff (b := a + d) ha (by omega) ctx m).mp hlb
-      exact sufficient_of_addNote hfee (F.countsAgree_member (a + d)) hlbk
-        (F.addsNote_member_succ hk) (F.counts_member_last_pos (by omega) (by omega))
-        (Nat.le_of_lt (F.floor_lt_value_getElem hk))
-        (F.sumClasses_totals_member_le_maxMoney hrange (a + d + 1)) hprev
-    · rw [← Nat.add_assoc, F.member_succ_candidate_of_length_le (by omega)]
-      exact hprev
+    (h : Sufficient ctx (F.member a).candidate m) : Sufficient ctx (F.member b).candidate m :=
+  candidate_of_le (P := fun c => Sufficient ctx c m) (fun k hak hk hprev =>
+    sufficient_of_addNote hfee (F.countsAgree_member k)
+      ((F.lowerBoundMode_member_iff (b := k) ha (by omega) ctx m).mp hlb)
+      (F.addsNote_member_succ hk) (F.counts_member_last_pos (by omega) (by omega))
+      (Nat.le_of_lt (F.floor_lt_value_getElem hk))
+      (F.sumClasses_totals_member_le_maxMoney hrange (k + 1)) hprev) hab h
 
 /-- A member whose layout is within the limits stays within the limits with a smaller count.
 Let the size estimate of `lctx` satisfy `EstimateMonotone`, and let `a ≤ b`. If the layout of
