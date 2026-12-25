@@ -134,7 +134,7 @@ theorem runRequest_addFreeInputs_sound {r : SearchRun} {m₀ : ChangeMode}
     obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff y).mp (sc.queried_of_mem_attempts ha y hy)
     exact hu
   have htested : sc.TestedProposal splits? a (sc.addFreeInputs lists splits? a notes m b) := by
-    rcases hk.unswept_or_tested with heq | ⟨_, ht⟩
+    rcases hk.unswept_or_testedProposal with heq | ⟨_, ht⟩
     · rw [heq]
       exact testedProposal_of_proposalSound hs
     · exact ht

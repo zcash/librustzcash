@@ -80,10 +80,10 @@ example :
           { changeValues := [zat 0], feePaid := zat 10_000 }) ∧
       rejectSearch.freeCount payIronwood ironwoodOne 10_000
         (Candidate.ofNotes exactNotes).counts (.notes .ironwood) 2 = 2 ∧
-      rejectSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_000) exactNotes
-        [] (.notes .ironwood [note 600 1, note 500 2]) 1 = none ∧
-      rejectSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_000) exactNotes
-        [] (.notes .ironwood [note 600 1, note 500 2]) 2 =
+      rejectSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_000)
+        (notesOf [] [] [note 50_000 0, note 600 1]) [] = none ∧
+      rejectSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_000)
+        (notesOf [] [] [note 50_000 0, note 600 1, note 500 2]) [] =
         some { changeValues := [zat 1_100], feePaid := zat 10_000 } ∧
       rejectSearch.addFreeInputs exactLists none payIronwood exactNotes ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 } =
@@ -136,8 +136,8 @@ example :
       addDustSearch.balanceCall payIronwood
           (Candidate.ofNotes (notesOf [] [] [note 50_300 0, note 600 1])) ironwoodOne =
         .ok { changeValues := [zat 0], feePaid := zat 10_900 } ∧
-      addDustSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_300) dustToFeeNotes
-        [] (.notes .ironwood [note 600 1, note 500 2]) 1 = none ∧
+      addDustSearch.freeInputBalance? none payIronwood ironwoodOne (zat 10_300)
+        (notesOf [] [] [note 50_300 0, note 600 1]) [] = none ∧
       addDustSearch.addFreeInputs dustToFeeLists none payIronwood dustToFeeNotes ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_300 } =
         { attempt := payIronwood, notes := notesOf [] [] [note 50_300 0, note 600 1, note 500 2],
@@ -379,8 +379,9 @@ example :
           balance := { changeValues := [zat 1_200], feePaid := zat 5_000 } } ∧
       ([Pool.ironwood, .sapling].map fun x =>
           ClassInputs.notes x (twoPoolDustSearch.dustIn orderDustLists generalSapling x)).foldl
-          (twoPoolDustSearch.freeInputStep none generalSapling saplingOne 5_000
-            (zat 5_300))
+          (twoPoolDustSearch.freeInputStep
+            (twoPoolDustSearch.freeInputBalance? none generalSapling saplingOne (zat 5_300))
+            generalSapling saplingOne 5_000)
           { attempt := generalSapling, notes := twoPoolDustNotes, changeMode := saplingOne,
             balance := { changeValues := [zat 0], feePaid := zat 5_300 } } =
         { attempt :=

@@ -88,7 +88,8 @@ example :
         balance := { changeValues := [zat 9_000], feePaid := zat 1_000 } }
     sc.freeCount payIronwood ironwoodOne 1_000 P.candidate.counts twoOutputs.cls
         twoOutputs.length = 2 ∧
-      sc.freeInputStep none payIronwood ironwoodOne 1_000 (zat 1_000) P twoOutputs =
+      sc.freeInputStep (sc.freeInputBalance? none payIronwood ironwoodOne (zat 1_000)) payIronwood
+          ironwoodOne 1_000 P twoOutputs =
         { attempt :=
             { payIronwood with
               kind := .general, outputs := [output p2pkh 500 1, output p2pkh 400 2] }

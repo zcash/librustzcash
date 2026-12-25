@@ -3,37 +3,46 @@ import InputSelection.FreeInputStep
 /-!
 # The free inputs of a proposal
 
-This module defines the procedure by which the wallet adds free inputs to the unswept proposal of a
-result (`SearchContext.addFreeInputs`). The wallet goes through the value pools in which it looks
-for free inputs (`SearchContext.searchesFreeNotes`), in the pool order, and then through the
-transparent input classes among whose outputs it does so (`SearchContext.freeOutputClasses`), in
-their order. It goes through each value pool and each class once. For the inputs of each of them
+This module defines the procedure by which the wallet adds free inputs to an unswept proposal, for
+any test of a new candidate (`SearchContext.addInputsBy`), and the procedure for a payment
+(`SearchContext.addFreeInputs`). The wallet goes through the value pools in which it looks for free
+inputs (`SearchContext.searchesFreeNotes`), in the pool order, and then through the transparent
+input classes among whose outputs it does so (`SearchContext.freeOutputClasses`), in their order. It
+goes through each value pool and each class once. For the inputs of each of them
 (`SearchContext.stepInputs`), it makes the step of one input class (`SearchContext.freeInputStep`)
 on the proposal that it kept from the steps before, starting with the unswept proposal. The value of
-the procedure is the proposal with free inputs. The procedure has no error: when no new candidate of
-a step passes the tests, the wallet keeps the proposal that it had.
+the procedure is the proposal with free inputs. The procedure has no error: when there is no new
+candidate of a step for which the test returns a balance, the wallet keeps the proposal that it had.
 
-The module holds these theorems, for every unswept proposal:
+The module holds these theorems, for every unswept proposal and every test:
 
-* the facts of the free inputs of every proposal that the wallet keeps
-  (`SearchContext.FreeInputsKept`): its change mode is the change mode `m` of the unswept proposal,
-  the mode fee of `m` for its spend counts is the mode fee of the unswept proposal, and its
-  transaction pays at most the fee of the unswept proposal;
-* with them, the facts of the procedure (`SearchContext.FreeInputsFold`,
-  `SearchContext.addFreeInputs_fold`): the notes of each value pool are the notes of the result
+* the facts of the procedure (`SearchContext.FreeInputsFold`, `SearchContext.addInputsBy_fold`): the
+  proposal has the change mode and the mode fee of the unswept proposal
+  (`SearchContext.KeepsModeAndFee`); the notes of each value pool are the notes of the result
   followed by first notes of the list of the free inputs of that value pool; the transparent inputs
   are those of the result followed by first uneconomic outputs of each class, in the order of the
-  classes; and the proposal is the unswept proposal, or has other inputs than the result and passes
-  the tests of a candidate with further inputs. The facts hold after a step
+  classes; and the proposal is the unswept proposal, or has other inputs than the result, and the
+  test returns its balance. The facts hold after a step
   (`SearchContext.FreeInputsFold.freeInputStep`) for inputs whose first ones extend the inputs of
   the result (`SearchContext.TrialsExtend`), such as the dust notes of a value pool or the
   uneconomic outputs of a class that the wallet has not gone through
   (`SearchContext.FreeInputsFold.trialsExtend_notes`,
   `SearchContext.FreeInputsFold.trialsExtend_outputs`);
 * each new candidate of a step, with a count from 1 to the greatest number of further spends, has
-  the mode fee of the unswept proposal (`SearchContext.FreeInputsKept.modeFee_trial`);
-* the proposal with free inputs is the unswept proposal, or has more notes than the result in some
-  value pool or more transparent inputs than the result (`SearchContext.addFreeInputs_eq_or_lt`).
+  the mode fee of the unswept proposal (`SearchContext.KeepsModeAndFee.modeFee_trial`);
+* the proposal with further inputs is the unswept proposal, or has more notes than the result in
+  some value pool or more transparent inputs than the result (`SearchContext.addInputsBy_eq_or_lt`).
+
+For a payment, the module holds these theorems too:
+
+* the facts of the free inputs of every proposal that the wallet keeps
+  (`SearchContext.FreeInputsKept`, `SearchContext.FreeInputsFold.kept`): the change mode and the
+  mode fee are those of the unswept proposal, and the transaction pays at most the fee of the
+  unswept proposal;
+* a kept proposal is the unswept proposal, or passes the tests of a candidate with further inputs
+  (`SearchContext.FreeInputsFold.unswept_or_testedProposal`);
+* the two theorems on the procedure, for the proposal with free inputs of a payment
+  (`SearchContext.addFreeInputs_fold`, `SearchContext.addFreeInputs_eq_or_lt`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -45,93 +54,105 @@ namespace SearchContext
 
 /-! ## The procedure -/
 
-/-- The proposal with free inputs. The argument `sc` is the fixed context, `lists` is the note lists
-of the search, `splits?` is the optional lists with splits, `a` and `notes` are the attempt and the
-notes of the result, and `m` and `b` are the change mode and the balance of the unswept proposal.
-Write `F` for the mode fee of `m` for the spend counts of `Candidate.ofNotes notes a.outputs`, in
-the rule context of `a`. The wallet starts with the unswept proposal: the attempt `a`, the notes
-`notes`, the change mode `m` and the balance `b`. It makes the step
-`sc.freeInputStep splits? a m F b.feePaid` for the inputs `sc.stepInputs lists a m`, in order. The
-bound on the fee is the fee of the unswept proposal for every step, also after the wallet has kept a
-candidate that pays less. -/
+/-- The proposal after the steps of the procedure, for any test of a new candidate. The argument
+`sc` is the fixed context, `lists` is the note lists of the search, `test` is the test, `a` and
+`notes` are the attempt and the notes of the result, and `m` and `b` are the change mode and the
+balance of the unswept proposal. Write `F` for the mode fee of `m` for the spend counts of
+`Candidate.ofNotes notes a.outputs`, in the rule context of `a`. The wallet starts with the unswept
+proposal: the attempt `a`, the notes `notes`, the change mode `m` and the balance `b`. It makes the
+step `sc.freeInputStep test a m F` for the inputs `sc.stepInputs lists a m`, in order. -/
+def addInputsBy (sc : SearchContext) (lists : SearchLists) (test : CandidateTest) (a : Attempt)
+    (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) : Proposal :=
+  (sc.stepInputs lists a m).foldl
+    (sc.freeInputStep test a m
+      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts))
+    { attempt := a, notes := notes, changeMode := m, balance := b }
+
+/-- The proposal with free inputs of a payment. The argument `sc` is the fixed context, `lists` is
+the note lists of the search, `splits?` is the optional lists with splits, `a` and `notes` are the
+attempt and the notes of the result, and `m` and `b` are the change mode and the balance of the
+unswept proposal. The result is `sc.addInputsBy lists test a notes m b` for the test
+`sc.freeInputBalance? splits? a m b.feePaid`. The bound on the fee is the fee of the unswept
+proposal for every step, also after the wallet has kept a candidate that pays less. -/
 def addFreeInputs (sc : SearchContext) (lists : SearchLists)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) : Proposal :=
-  (sc.stepInputs lists a m).foldl
-    (sc.freeInputStep splits? a m
-      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes a.outputs).counts)
-      b.feePaid)
-    { attempt := a, notes := notes, changeMode := m, balance := b }
+  sc.addInputsBy lists (sc.freeInputBalance? splits? a m b.feePaid) a notes m b
 
-/-! ## The facts of a kept proposal -/
+/-! ## The facts of a proposal in the procedure -/
 
-/-- The facts of the free inputs of a proposal that the wallet keeps. The argument `sc` is the fixed
-context, `a` and `notes` are the attempt and the notes of the result, `m` and `b` are the change
-mode and the balance of the unswept proposal, and `P` is the kept proposal. The structure holds
-three facts: the change mode of `P` is `m`; the mode fee of `m` for the spend counts of the
-candidate of `P` is the mode fee of `m` for the spend counts of `Candidate.ofNotes notes a.outputs`,
-in the rule context of `a`; and the transaction of `P` pays at most the fee of `b`
-(`TransactionBalance.PaysAtMost`). -/
-structure FreeInputsKept (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
-    (m : ChangeMode) (b : TransactionBalance) (P : Proposal) : Prop where
+/-- A proposal with the change mode and the mode fee of the unswept proposal. The argument `sc` is
+the fixed context, `a` and `notes` are the attempt and the notes of the result, `m` is the change
+mode of the unswept proposal, and `P` is the proposal. The structure holds two facts: the change
+mode of `P` is `m`; and the mode fee of `m` for the spend counts of the candidate of `P` is the mode
+fee of `m` for the spend counts of `Candidate.ofNotes notes a.outputs`, in the rule context of `a`.
+-/
+structure KeepsModeAndFee (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
+    (m : ChangeMode) (P : Proposal) : Prop where
   /-- The change mode is the change mode of the unswept proposal. -/
   changeMode_eq : P.changeMode = m
   /-- The mode fee is the mode fee of the unswept proposal. -/
   modeFee_eq : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts =
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
       (Candidate.ofNotes notes a.outputs).counts
-  /-- The transaction pays at most the fee of the unswept proposal. -/
-  paysAtMost : P.balance.PaysAtMost b.feePaid.val
 
 /-- The facts of a proposal in the procedure. The argument `sc` is the fixed context, `lists` is the
-note lists of the search, `splits?` is the optional lists with splits, `a` and `notes` are the
-attempt and the notes of the result, `m` and `b` are the change mode and the balance of the unswept
-proposal, `classes` is the transparent input classes that the wallet has gone through, in order, and
-`P` is the kept proposal. The structure holds four facts: the facts of the free inputs
-(`SearchContext.FreeInputsKept`); the notes of each value pool are the notes of the result followed
-by first notes of the list of the free inputs of that value pool; the transparent inputs are those
-that every candidate of `a` spends, followed by first uneconomic outputs of each class of `classes`,
-in order; and `P` is the unswept proposal, or `P` has other inputs than the result
-(`Proposal.SameInputs`) and passes the tests of a candidate with further inputs
-(`SearchContext.TestedProposal`). -/
+note lists of the search, `test` is the test of a new candidate, `a` and `notes` are the attempt and
+the notes of the result, `m` and `b` are the change mode and the balance of the unswept proposal,
+`classes` is the transparent input classes that the wallet has gone through, in order, and `P` is
+the kept proposal. The structure holds these facts:
+
+* `P` has the change mode and the mode fee of the unswept proposal
+  (`SearchContext.KeepsModeAndFee`);
+* the notes of each value pool are the notes of the result followed by first notes of the list of
+  the free inputs of that value pool;
+* the transparent inputs are those that every candidate of `a` spends, followed by first uneconomic
+  outputs of each class of `classes`, in order;
+* `P` is the unswept proposal, or `P` has other inputs than the result (`Proposal.SameInputs`), its
+  attempt is that of a proposal with further inputs (`Attempt.withSources`), and `test` returns the
+  balance of `P` for its inputs. -/
 structure FreeInputsFold (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (test : CandidateTest) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance)
-    (classes : List TransparentClass) (P : Proposal) : Prop where
-  /-- The facts of the free inputs. -/
-  kept : sc.FreeInputsKept a notes m b P
+    (classes : List TransparentClass) (P : Proposal) : Prop
+    extends sc.KeepsModeAndFee a notes m P where
   /-- The notes are the notes of the result followed by first notes of the lists of free inputs. -/
   extendsNotes : P.ExtendsNotes notes (sc.freeNoteLists lists a m)
   /-- The transparent inputs are those of the result followed by first uneconomic outputs of each
   class. -/
   extendsOutputs : P.ExtendsOutputs a.outputs classes (sc.uneconomicOutputsIn lists a)
-  /-- The unswept proposal, or a proposal with other inputs that passes the tests. -/
+  /-- The unswept proposal, or a proposal with other inputs whose balance the test returns. -/
   unswept_or_tested : P = { attempt := a, notes := notes, changeMode := m, balance := b } ∨
-    (¬ P.SameInputs a notes ∧ sc.TestedProposal splits? a P)
+    (¬ P.SameInputs a notes ∧
+      P.attempt = a.withSources P.candidate.sources P.attempt.outputs ∧
+      test P.notes P.attempt.outputs = some P.balance)
 
-variable {sc : SearchContext} {lists : SearchLists}
-  {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
+variable {sc : SearchContext} {lists : SearchLists} {test : CandidateTest} {a : Attempt}
   {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
 /-- The unswept proposal has the facts of a proposal in the procedure, before the wallet goes
 through a transparent input class. -/
 theorem freeInputsFold_init (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (test : CandidateTest) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
-    sc.FreeInputsFold lists splits? a notes m b []
+    sc.FreeInputsFold lists test a notes m b []
       { attempt := a, notes := notes, changeMode := m, balance := b } where
-  kept := { changeMode_eq := rfl, modeFee_eq := rfl, paysAtMost := Nat.le_refl _ }
+  changeMode_eq := rfl
+  modeFee_eq := rfl
   extendsNotes := fun _ => ⟨0, by rw [List.take_zero, List.append_nil]⟩
   extendsOutputs := Proposal.extendsOutputs_of_eq rfl _ _
   unswept_or_tested := Or.inl rfl
 
-/-- The mode fee of the new candidates of a step. Let `P` have the facts of the free inputs, let
-every transparent output of the inputs `s` have the class of `s`, and let `j` be a count from 1 to
-the greatest number of further spends (`SearchContext.freeCount`). Then `j` is at most the number of
-the inputs `s`, and the mode fee of `m` for the spend counts of the new candidate with the first `j`
-of them is the mode fee of the unswept proposal. -/
-theorem FreeInputsKept.modeFee_trial {P : Proposal} (hk : sc.FreeInputsKept a notes m b P)
+/-- The mode fee of the new candidates of a step.
+
+Hypotheses: `P` has the change mode and the mode fee of the unswept proposal; every transparent
+output of the inputs `s` has the class of `s`; and `j` is a count from 1 to the greatest number of
+further spends (`SearchContext.freeCount`).
+
+Conclusion: `j` is at most the number of the inputs `s`, and the mode fee of `m` for the spend
+counts of the new candidate with the first `j` of them is the mode fee of the unswept proposal. -/
+theorem KeepsModeAndFee.modeFee_trial {P : Proposal} (hk : sc.KeepsModeAndFee a notes m P)
     {s : ClassInputs} (hs : s.OfClass) {j : Nat} (hj1 : 1 ≤ j)
     (hjk : j ≤ sc.freeCount a m
       (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
@@ -176,7 +197,7 @@ a proposal in the procedure and the notes of the result in the value pool `p`, a
 look for free inputs in `p`. Then `SearchContext.TrialsExtend` holds for the dust notes of `p` and
 the same classes. -/
 theorem FreeInputsFold.trialsExtend_notes {P : Proposal} {classes : List TransparentClass}
-    (hk : sc.FreeInputsFold lists splits? a notes m b classes P) {p : Pool}
+    (hk : sc.FreeInputsFold lists test a notes m b classes P) {p : Pool}
     (hsearch : sc.searchesFreeNotes a m p = true) (hfresh : P.notes p = notes p) :
     sc.TrialsExtend lists a notes m classes P (.notes p (sc.dustIn lists a p)) := by
   intro j hj1 hjn Q hQ hQoutputs
@@ -222,7 +243,7 @@ of a proposal in the procedure for `classes`, and let the class `t` not be in `c
 `SearchContext.TrialsExtend` holds for the uneconomic outputs of `t` and the classes
 `classes ++ [t]`. -/
 theorem FreeInputsFold.trialsExtend_outputs {P : Proposal} {classes : List TransparentClass}
-    (hk : sc.FreeInputsFold lists splits? a notes m b classes P) {t : TransparentClass}
+    (hk : sc.FreeInputsFold lists test a notes m b classes P) {t : TransparentClass}
     (ht : t ∉ classes) :
     sc.TrialsExtend lists a notes m (classes ++ [t]) P
       (.outputs t (sc.uneconomicOutputsIn lists a t)) := by
@@ -246,35 +267,33 @@ uneconomic outputs of each class of `classes'`. This is the third fact for `P` w
 no candidate of the step: `classes'` can have one more class than `classes`, with no output of it in
 `P`. Then the proposal after the step of `s` has the facts for `classes'`. -/
 theorem FreeInputsFold.freeInputStep {P : Proposal} {classes classes' : List TransparentClass}
-    (hk : sc.FreeInputsFold lists splits? a notes m b classes P) {s : ClassInputs} (hs : s.OfClass)
+    (hk : sc.FreeInputsFold lists test a notes m b classes P) {s : ClassInputs} (hs : s.OfClass)
     (houtputs : P.ExtendsOutputs a.outputs classes' (sc.uneconomicOutputsIn lists a))
     (htrial : sc.TrialsExtend lists a notes m classes' P s) :
-    sc.FreeInputsFold lists splits? a notes m b classes'
-      (sc.freeInputStep splits? a m
+    sc.FreeInputsFold lists test a notes m b classes'
+      (sc.freeInputStep test a m
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes a.outputs).counts)
-        b.feePaid P s) := by
-  cases hkept : sc.keptSearch splits? a m
+          (Candidate.ofNotes notes a.outputs).counts) P s) := by
+  cases hkept : sc.keptSearch test a m
       (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes a.outputs).counts)
-      b.feePaid P s with
+        (Candidate.ofNotes notes a.outputs).counts) P s with
   | none =>
     rw [freeInputStep_of_none hkept]
     exact { hk with extendsOutputs := houtputs }
   | some r =>
     obtain ⟨j, b'⟩ := r
-    obtain ⟨hj1, hjk, ⟨htests, hfee⟩, _⟩ := (keptSearch_eq_some_iff ..).mp hkept
+    obtain ⟨hj1, hjk, htest, _⟩ := (keptSearch_eq_some_iff ..).mp hkept
     rw [freeInputStep_of_some hkept]
-    obtain ⟨hjn, hmodeFee⟩ := hk.kept.modeFee_trial hs hj1 hjk
+    obtain ⟨hjn, hmodeFee⟩ := hk.toKeepsModeAndFee.modeFee_trial hs hj1 hjk
     obtain ⟨hnotes, houtputs', hne⟩ := htrial j hj1 hjn
       (Proposal.withNotes a ((s.take j).addNotes P.notes) m b'
         ((s.take j).addOutputs P.attempt.outputs)) rfl rfl
     exact
-      { kept := { changeMode_eq := rfl, modeFee_eq := hmodeFee, paysAtMost := hfee }
+      { changeMode_eq := rfl
+        modeFee_eq := hmodeFee
         extendsNotes := hnotes
         extendsOutputs := houtputs'
-        unswept_or_tested := Or.inr ⟨hne,
-          { attempt_eq := rfl, outputs_prefix := houtputs'.outputs_prefix, tests := htests }⟩ }
+        unswept_or_tested := Or.inr ⟨hne, rfl, htest⟩ }
 
 /-- The facts of a proposal in the procedure hold after the steps of a list of value pools. Let the
 list `ps` have no duplicates, let the wallet look for free inputs in every value pool of `ps`, let
@@ -283,13 +302,12 @@ proposal after the steps of the dust notes of `ps` in order has the facts, for t
 theorem freeInputsFold_notes {classes : List TransparentClass} :
     ∀ (ps : List Pool) (P : Proposal), ps.Nodup →
       (∀ x ∈ ps, sc.searchesFreeNotes a m x = true) → (∀ x ∈ ps, P.notes x = notes x) →
-      sc.FreeInputsFold lists splits? a notes m b classes P →
-      sc.FreeInputsFold lists splits? a notes m b classes
+      sc.FreeInputsFold lists test a notes m b classes P →
+      sc.FreeInputsFold lists test a notes m b classes
         ((ps.map fun x => ClassInputs.notes x (sc.dustIn lists a x)).foldl
-          (sc.freeInputStep splits? a m
+          (sc.freeInputStep test a m
             (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-              (Candidate.ofNotes notes a.outputs).counts)
-            b.feePaid) P)
+              (Candidate.ofNotes notes a.outputs).counts)) P)
   | [], _, _, _, _, hk => hk
   | p :: rest, P, hnd, hsearch, hfresh, hk => by
     rw [List.map_cons, List.foldl_cons]
@@ -307,13 +325,12 @@ Then the proposal after the steps of the uneconomic outputs of `ts` in order has
 `classes ++ ts`. -/
 theorem freeInputsFold_outputs :
     ∀ (ts classes : List TransparentClass) (P : Proposal), (classes ++ ts).Nodup →
-      sc.FreeInputsFold lists splits? a notes m b classes P →
-      sc.FreeInputsFold lists splits? a notes m b (classes ++ ts)
+      sc.FreeInputsFold lists test a notes m b classes P →
+      sc.FreeInputsFold lists test a notes m b (classes ++ ts)
         ((ts.map fun t => ClassInputs.outputs t (sc.uneconomicOutputsIn lists a t)).foldl
-          (sc.freeInputStep splits? a m
+          (sc.freeInputStep test a m
             (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-              (Candidate.ofNotes notes a.outputs).counts)
-            b.feePaid) P)
+              (Candidate.ofNotes notes a.outputs).counts)) P)
   | [], classes, _, _, hk => by
     rw [List.append_nil]
     exact hk
@@ -327,35 +344,35 @@ theorem freeInputsFold_outputs :
           (by rw [List.take_zero, List.append_nil]))
         (hk.trialsExtend_outputs ht))
 
-/-- The proposal with free inputs has the facts of a proposal in the procedure, for the classes
-`sc.freeOutputClasses a m`. -/
-theorem addFreeInputs_fold (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+/-- The proposal after the steps of the procedure has the facts of a proposal in the procedure, for
+the classes `sc.freeOutputClasses a m`. -/
+theorem addInputsBy_fold (sc : SearchContext) (lists : SearchLists)
+    (test : CandidateTest) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
-    sc.FreeInputsFold lists splits? a notes m b (sc.freeOutputClasses a m)
-      (sc.addFreeInputs lists splits? a notes m b) := by
-  unfold addFreeInputs stepInputs
+    sc.FreeInputsFold lists test a notes m b (sc.freeOutputClasses a m)
+      (sc.addInputsBy lists test a notes m b) := by
+  unfold addInputsBy stepInputs
   rw [List.foldl_append]
   exact freeInputsFold_outputs _ [] _ (sc.freeOutputClasses_nodup a m)
     (freeInputsFold_notes _ _ (Pool.all_nodup.filter _) (fun _ hx => (List.mem_filter.mp hx).2)
-      (fun _ _ => rfl) (freeInputsFold_init sc lists splits? a notes m b))
+      (fun _ _ => rfl) (freeInputsFold_init sc lists test a notes m b))
 
-/-- The proposal with free inputs is the unswept proposal, or it has more notes than the result in
-some value pool, or it has more transparent inputs than the result. -/
-theorem addFreeInputs_eq_or_lt (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+/-- The proposal after the steps of the procedure is the unswept proposal, or it has more notes than
+the result in some value pool, or it has more transparent inputs than the result. -/
+theorem addInputsBy_eq_or_lt (sc : SearchContext) (lists : SearchLists)
+    (test : CandidateTest) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
-    sc.addFreeInputs lists splits? a notes m b =
+    sc.addInputsBy lists test a notes m b =
         { attempt := a, notes := notes, changeMode := m, balance := b } ∨
-      (∃ x, (notes x).length < ((sc.addFreeInputs lists splits? a notes m b).notes x).length) ∨
-      a.outputs.length < (sc.addFreeInputs lists splits? a notes m b).attempt.outputs.length := by
-  have hk := sc.addFreeInputs_fold lists splits? a notes m b
+      (∃ x, (notes x).length < ((sc.addInputsBy lists test a notes m b).notes x).length) ∨
+      a.outputs.length < (sc.addInputsBy lists test a notes m b).attempt.outputs.length := by
+  have hk := sc.addInputsBy_fold lists test a notes m b
   rcases hk.unswept_or_tested with heq | ⟨hne, _⟩
   · exact Or.inl heq
   · refine Or.inr (Decidable.byContradiction fun hnone => hne ⟨funext fun x => ?_, ?_⟩)
     · obtain ⟨j, hx⟩ := hk.extendsNotes x
       have hle : ¬ (notes x).length <
-          ((sc.addFreeInputs lists splits? a notes m b).notes x).length :=
+          ((sc.addInputsBy lists test a notes m b).notes x).length :=
         fun h => hnone (Or.inl ⟨x, h⟩)
       have hlen := congrArg List.length hx
       rw [List.length_append] at hlen
@@ -364,6 +381,67 @@ theorem addFreeInputs_eq_or_lt (sc : SearchContext) (lists : SearchLists)
       rw [hx, htake, List.append_nil]
     · exact (hk.extendsOutputs.outputs_prefix.eq_of_length_le
         (Nat.le_of_not_lt fun h => hnone (Or.inr h))).symm
+
+/-! ## The free inputs of a payment -/
+
+/-- The facts of the free inputs of a proposal that the wallet keeps. The argument `sc` is the fixed
+context, `a` and `notes` are the attempt and the notes of the result, `m` and `b` are the change
+mode and the balance of the unswept proposal, and `P` is the kept proposal. The structure holds
+these facts: `P` has the change mode and the mode fee of the unswept proposal
+(`SearchContext.KeepsModeAndFee`), and the transaction of `P` pays at most the fee of `b`
+(`TransactionBalance.PaysAtMost`). -/
+structure FreeInputsKept (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
+    (m : ChangeMode) (b : TransactionBalance) (P : Proposal) : Prop
+    extends sc.KeepsModeAndFee a notes m P where
+  /-- The transaction pays at most the fee of the unswept proposal. -/
+  paysAtMost : P.balance.PaysAtMost b.feePaid.val
+
+/-- The facts of the free inputs hold for every proposal in the procedure for a payment: a balance
+that the test returns pays at most the fee of the unswept proposal. -/
+theorem FreeInputsFold.kept {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)}
+    {classes : List TransparentClass} {P : Proposal}
+    (hk : sc.FreeInputsFold lists (sc.freeInputBalance? splits? a m b.feePaid) a notes m b
+      classes P) : sc.FreeInputsKept a notes m b P where
+  toKeepsModeAndFee := hk.toKeepsModeAndFee
+  paysAtMost := by
+    rcases hk.unswept_or_tested with heq | ⟨_, _, ht⟩
+    · rw [heq]
+      exact Nat.le_refl _
+    · exact ((freeInputBalance?_eq_some_iff ..).mp ht).2
+
+/-- A proposal in the procedure for a payment is the unswept proposal, or has other inputs than the
+result (`Proposal.SameInputs`) and passes the tests of a candidate with further inputs
+(`SearchContext.TestedProposal`). -/
+theorem FreeInputsFold.unswept_or_testedProposal
+    {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)}
+    {classes : List TransparentClass} {P : Proposal}
+    (hk : sc.FreeInputsFold lists (sc.freeInputBalance? splits? a m b.feePaid) a notes m b
+      classes P) : P = { attempt := a, notes := notes, changeMode := m, balance := b } ∨
+    (¬ P.SameInputs a notes ∧ sc.TestedProposal splits? a P) :=
+  hk.unswept_or_tested.imp_right fun ⟨hne, hattempt, ht⟩ => ⟨hne,
+    { attempt_eq := hattempt
+      outputs_prefix := hk.extendsOutputs.outputs_prefix
+      tests := hk.changeMode_eq.symm ▸ ((freeInputBalance?_eq_some_iff ..).mp ht).1 }⟩
+
+/-- The proposal with free inputs of a payment has the facts of a proposal in the procedure, for the
+test of a payment and the classes `sc.freeOutputClasses a m`. -/
+theorem addFreeInputs_fold (sc : SearchContext) (lists : SearchLists)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
+    sc.FreeInputsFold lists (sc.freeInputBalance? splits? a m b.feePaid) a notes m b
+      (sc.freeOutputClasses a m) (sc.addFreeInputs lists splits? a notes m b) :=
+  sc.addInputsBy_fold lists _ a notes m b
+
+/-- The proposal with free inputs of a payment is the unswept proposal, or it has more notes than
+the result in some value pool, or it has more transparent inputs than the result. -/
+theorem addFreeInputs_eq_or_lt (sc : SearchContext) (lists : SearchLists)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
+    sc.addFreeInputs lists splits? a notes m b =
+        { attempt := a, notes := notes, changeMode := m, balance := b } ∨
+      (∃ x, (notes x).length < ((sc.addFreeInputs lists splits? a notes m b).notes x).length) ∨
+      a.outputs.length < (sc.addFreeInputs lists splits? a notes m b).attempt.outputs.length :=
+  sc.addInputsBy_eq_or_lt lists _ a notes m b
 
 end SearchContext
 

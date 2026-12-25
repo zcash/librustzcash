@@ -289,7 +289,9 @@ inputs are worth 2,700, and the change is 17,700. -/
 example :
     ([Pool.ironwood, .sapling].map fun x =>
         ClassInputs.notes x (twoPoolSearch.dustIn twoPoolLists generalSapling x)).foldl
-        (twoPoolSearch.freeInputStep none generalSapling saplingOne 5_000 (zat 5_000))
+        (twoPoolSearch.freeInputStep
+          (twoPoolSearch.freeInputBalance? none generalSapling saplingOne (zat 5_000))
+          generalSapling saplingOne 5_000)
         { attempt := generalSapling, notes := twoPoolNotes, changeMode := saplingOne,
           balance := { changeValues := [zat 15_000], feePaid := zat 5_000 } } =
       { attempt :=

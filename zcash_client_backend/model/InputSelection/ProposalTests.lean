@@ -50,8 +50,8 @@ theorem addFurtherInputs_tested
   | none =>
     rw [addFurtherInputs_of_none hplan]
     have hk := sc.addFreeInputs_fold lists (splitsOf []) a notes m b
-    refine ⟨splitsOf [], ?_, by rw [hk.kept.changeMode_eq]; exact hk.extendsOutputs⟩
-    rcases hk.unswept_or_tested with heq | ⟨_, htested⟩
+    refine ⟨splitsOf [], ?_, by rw [hk.changeMode_eq]; exact hk.extendsOutputs⟩
+    rcases hk.unswept_or_testedProposal with heq | ⟨_, htested⟩
     · rw [heq]
       exact testedProposal_of_proposalSound hs
     · exact htested

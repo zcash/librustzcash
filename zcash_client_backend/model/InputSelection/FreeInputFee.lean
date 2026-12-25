@@ -407,17 +407,16 @@ wallet keeps a candidate, the two fees are equal. After it keeps one, `Q` pays `
 candidate pays `F` or more than the fee of the unswept proposal. -/
 theorem keptSearch_feeBound_eq {Q : Proposal} {s : ClassInputs}
     {classes classes' : List TransparentClass} (hu : sc.ProposalSound v a modes notes m b)
-    (hk : sc.FreeInputsFold lists splits? a notes m b classes Q) (hs : s.OfClass)
+    (hk : sc.FreeInputsFold lists (sc.freeInputBalance? splits? a m b.feePaid) a notes m b
+      classes Q) (hs : s.OfClass)
     (htrial : sc.TrialsExtend lists a notes m classes' Q s) :
-    sc.keptSearch splits? a m
+    sc.keptSearch (sc.freeInputBalance? splits? a m b.feePaid) a m
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes a.outputs).counts)
-        b.feePaid Q s =
-      sc.keptSearch splits? a m
+          (Candidate.ofNotes notes a.outputs).counts) Q s =
+      sc.keptSearch (sc.freeInputBalance? splits? a m Q.balance.feePaid) a m
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes a.outputs).counts)
-        Q.balance.feePaid Q s := by
-  rcases hk.unswept_or_tested with hQ | ⟨hQne, hQt⟩
+          (Candidate.ofNotes notes a.outputs).counts) Q s := by
+  rcases hk.unswept_or_testedProposal with hQ | ⟨hQne, hQt⟩
   · rw [hQ]
   have hpos : ∀ x, ∀ note ∈ sc.freeNoteLists lists a m x, 0 < note.value :=
     fun _ _ hmem => value_pos_of_mem_freeNoteLists hmem
@@ -426,13 +425,13 @@ theorem keptSearch_feeBound_eq {Q : Proposal} {s : ClassInputs}
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts := by
     have hQbal := hQt.balanceCall_eq
-    rw [hk.kept.changeMode_eq] at hQbal
+    rw [hk.changeMode_eq] at hQbal
     exact feePaid_eq_modeFee_of_furtherInputs hu hk.extendsNotes hQt.outputs_prefix
-      hk.kept.modeFee_eq hQbal hpos hk.kept.paysAtMost hQne
+      hk.modeFee_eq hQbal hpos hk.kept.paysAtMost hQne
   unfold keptSearch
   apply DownwardSearch.firstSome_congr
   intro i hi1 hik
-  obtain ⟨hin, hmode⟩ := hk.kept.modeFee_trial hs hi1 hik
+  obtain ⟨hin, hmode⟩ := hk.toKeepsModeAndFee.modeFee_trial hs hi1 hik
   unfold freeInputBalance?
   cases hfb : sc.furtherBalance? splits? a m ((s.take i).addNotes Q.notes)
       ((s.take i).addOutputs Q.attempt.outputs) with
