@@ -212,15 +212,12 @@ theorem counts_le_capCounts_of_passesLimitTest (hvalid : sc.layout.ValidEstimate
 theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) {a : Attempt}
     (ha : a ∈ sc.attempts lists) {x : Pool} (hlast : a.lastPool? = some x) (n : NoteCounts)
     (o : FamilyOrder) (k : Nat) (j : InputClass) :
-    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).counts j ≤
-      sc.capCounts a j := by
+    (sc.memberCandidate lists a n x o k).counts j ≤ sc.capCounts a j := by
   have hx := Attempt.source_of_lastPool? hlast
   refine InputClass.ofParts_le_ofParts
     (f := NoteCounts.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k))
     (g := fun y => if a.sources y then sc.cap y else 0) (fun y => ?_) _ j
-  change (Candidate.ofNotes
-    (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).counts
-    (.notes y) ≤ sc.capCounts a (.notes y)
+  change (sc.memberCandidate lists a n x o k).counts (.notes y) ≤ sc.capCounts a (.notes y)
   rw [Candidate.ofNotes_counts, SearchLists.memberNotes]
   by_cases hyx : y = x
   · rw [hyx, Fun.update_self, capCounts_of_source hx]

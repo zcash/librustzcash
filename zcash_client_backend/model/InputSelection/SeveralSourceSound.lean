@@ -80,8 +80,7 @@ value pools of the attempt. The hypotheses are those of
 theorem sources_memberNotes (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) {n : NoteCounts} (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y)
     {k : Nat} (hk : 1 ≤ k) (o : FamilyOrder) :
-    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).sources =
-      a.sources := by
+    (sc.memberCandidate lists a n x o k).sources = a.sources := by
   cases o with
   | byAge =>
     exact ageMember_sources_of_mem_attempts hagree ha hx hn hk
@@ -175,7 +174,8 @@ theorem selection_of_mem_severalSourceCandidates (hagree : lists.AgreesWith v sc
         exact h1
       have hsrc := sources_memberNotes hagree ha hx hpos hk1 o
       obtain ⟨s, hs⟩ := exists_selection_memberNotes hagree ha hx n o k
-      rw [hnotes] at hsrc hs
+      rw [memberCandidate, hnotes] at hsrc
+      rw [hnotes] at hs
       exact selection_of_sources_eq hs hsrc
   · by_cases hfit : sc.AllNotesFit lists a
     · rw [allNotesStep_of_fit hfit] at hall

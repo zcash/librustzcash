@@ -37,8 +37,7 @@ the attempt as the last value pool of the family. -/
 theorem sumClasses_memberNotes_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {x : Pool} (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder) (k : Nat) :
-    sumClasses (Candidate.ofNotes
-      (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).totals ≤ MAX_MONEY := by
+    sumClasses (sc.memberCandidate lists a n x o k).totals ≤ MAX_MONEY := by
   cases o with
   | byAge => exact sumClasses_ageMember_le_of_mem_attempts hagree hpass ha hx k
   | byValue => exact sumClasses_valueMember_le_of_mem_attempts hagree hpass ha hx k
@@ -85,18 +84,13 @@ inductive FeeErrorCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) 
         (lists.familyLeastCountErr sc.params a.sources a.locks a.outputs n x o sc.layout
         sc.feeRule (sc.attemptContext a) m').isOk = true)
       (hprobes : LeastCount.probes (fun j => LeastCount.okTrue
-        ((Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o j)
-          a.outputs).searchStep
-          sc.layout sc.feeRule (sc.attemptContext a) m)) 1
+        ((sc.memberCandidate lists a n x o j).searchStep sc.layout sc.feeRule
+          (sc.attemptContext a) m)) 1
         (lists.familyList sc.params a.locks x o).length = kpre ++ k :: kpost)
-      (hkpre : ∀ j ∈ kpre, ((Candidate.ofNotes
-        (lists.memberNotes sc.params a.sources a.locks n x o j) a.outputs).searchStep
-          sc.layout sc.feeRule
-          (sc.attemptContext a) m).isOk = true)
-      (hstep : (Candidate.ofNotes
-        (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).searchStep
-          sc.layout sc.feeRule
-          (sc.attemptContext a) m = .error .feeUnavailable)
+      (hkpre : ∀ j ∈ kpre, ((sc.memberCandidate lists a n x o j).searchStep sc.layout sc.feeRule
+        (sc.attemptContext a) m).isOk = true)
+      (hstep : (sc.memberCandidate lists a n x o k).searchStep sc.layout sc.feeRule
+        (sc.attemptContext a) m = .error .feeUnavailable)
 
 /-- An evaluation that ends the search within an attempt of the list. Let the lists agree with the
 view and pass the test of the range, and let `a` be an attempt of the list. Let the candidates of

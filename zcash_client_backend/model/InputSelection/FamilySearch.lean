@@ -131,6 +131,15 @@ end LeastCount
 
 namespace SearchContext
 
+/-- The candidate of a member of a family. The argument `sc` is the fixed context, `lists` is the
+note lists of the search, `a` is the attempt, `n` is the choice of earlier counts, `x` is the last
+value pool, `o` is the order of the family, and `k` is the count. The candidate has the notes
+`lists.memberNotes sc.params a.sources a.locks n x o k`, and the transparent outputs that every
+candidate of the attempt spends. -/
+abbrev memberCandidate (sc : SearchContext) (lists : SearchLists) (a : Attempt) (n : NoteCounts)
+    (x : Pool) (o : FamilyOrder) (k : Nat) : Candidate :=
+  Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs
+
 /-- The change modes for which the wallet makes a binary search in an attempt: the change modes that
 the change strategy lists for the attempt, that are lower-bound modes for it, and whose change
 threshold is an amount. No surplus of a candidate whose input totals sum to at most `MAX_MONEY`
@@ -273,8 +282,8 @@ theorem exists_of_familyLeastCounts_eq_error {e : SearchError}
 `m` returns `.error e`. In that search, the counts at which the binary search without errors
 evaluates its predicate are `kpre ++ k :: kpost`, the step returns no error at the counts of `kpre`,
 and the step returns `.error e` at `k`. The step at a count `j` is the step of the wallet
-(`Candidate.searchStep`) for the candidate of the member with the count `j`, in the change mode
-`m`. -/
+(`Candidate.searchStep`) for the candidate of the member with the count `j`
+(`SearchContext.memberCandidate`), in the change mode `m`. -/
 theorem exists_probe_of_familyLeastCounts_eq_error {e : SearchError}
     (h : sc.familyLeastCounts lists a n x o = .error e) :
     ∃ pre m post, sc.lowerBoundModes a = pre ++ m :: post ∧
@@ -283,16 +292,14 @@ theorem exists_probe_of_familyLeastCounts_eq_error {e : SearchError}
       lists.familyLeastCountErr sc.params a.sources a.locks a.outputs n x o sc.layout sc.feeRule
         (sc.attemptContext a) m = .error e ∧
       ∃ kpre k kpost,
-        LeastCount.probes (fun j => LeastCount.okTrue ((Candidate.ofNotes
-          (lists.memberNotes sc.params a.sources a.locks n x o j) a.outputs).searchStep
-            sc.layout sc.feeRule
-          (sc.attemptContext a) m)) 1 (lists.familyList sc.params a.locks x o).length =
-            kpre ++ k :: kpost ∧
-        (∀ j ∈ kpre, ((Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o
-          j) a.outputs).searchStep sc.layout sc.feeRule (sc.attemptContext a) m).isOk = true) ∧
-        (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)
-          a.outputs).searchStep
-          sc.layout sc.feeRule (sc.attemptContext a) m = .error e := by
+        LeastCount.probes (fun j => LeastCount.okTrue
+          ((sc.memberCandidate lists a n x o j).searchStep sc.layout sc.feeRule
+            (sc.attemptContext a) m)) 1 (lists.familyList sc.params a.locks x o).length =
+          kpre ++ k :: kpost ∧
+        (∀ j ∈ kpre, ((sc.memberCandidate lists a n x o j).searchStep sc.layout sc.feeRule
+          (sc.attemptContext a) m).isOk = true) ∧
+        (sc.memberCandidate lists a n x o k).searchStep sc.layout sc.feeRule
+          (sc.attemptContext a) m = .error e := by
   obtain ⟨pre, m, post, hsplit, hpre, hm⟩ := exists_of_familyLeastCounts_eq_error h
   refine ⟨pre, m, post, hsplit, hpre, hm, ?_⟩
   rw [SearchLists.familyLeastCountErr_eq] at hm
