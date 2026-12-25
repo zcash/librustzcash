@@ -33,7 +33,9 @@ The module holds these theorems:
   the attempt (`SearchLists.mostValuableWhere_congr`, `SearchLists.eligibleByValue_congr`,
   `SearchLists.eligibleByAge_congr`, `SearchLists.byValueWithDust_congr`);
 * the outputs of a class for the lock classes of an attempt are those of the view
-  (`WalletView.outputsFor_perm`), the most valuable first (`WalletView.outputsFor_pairwise_value`);
+  (`WalletView.outputsFor_perm`), the most valuable first (`WalletView.outputsFor_pairwise_value`),
+  and no two outputs of the view in these lock classes have the same outpoint
+  (`WalletView.outpoints_pairwise`);
 * the theorems that relate the lists of an attempt to the eligible notes of the attempt, and the
   theorems about the notes and the length of these lists, are in the module `AttemptListNotes`.
 
@@ -193,6 +195,26 @@ theorem outputsFor_perm (v : WalletView) (L : AttemptLocks) (t : TransparentClas
   | cons c rest ih =>
     rw [List.flatMap_cons, List.flatMap_cons]
     exact (SpendableOutput.sort_perm _ _).append ih
+
+/-- Each two spendable outputs of the view in the lock classes `L` have different outpoints. -/
+theorem outpoints_pairwise (v : WalletView) (L : AttemptLocks) :
+    (L.classes.flatMap v.outputs).Pairwise fun o p => o.outpoint ≠ p.outpoint := by
+  have h := List.pairwise_map.mp (List.nodup_iff_pairwise_ne.mp v.outpoints_nodup)
+  obtain ⟨hu, ha, _⟩ := List.pairwise_append.mp h
+  obtain ⟨c, both⟩ := L
+  cases both <;> cases c
+  · show (v.outputs .unlocked ++ []).Pairwise _
+    rw [List.append_nil]
+    exact hu
+  · show (v.outputs .admittedLocked ++ []).Pairwise _
+    rw [List.append_nil]
+    exact ha
+  · show (v.outputs .unlocked ++ (v.outputs .admittedLocked ++ [])).Pairwise _
+    rw [List.append_nil]
+    exact h
+  · show (v.outputs .admittedLocked ++ (v.outputs .unlocked ++ [])).Pairwise _
+    rw [List.append_nil]
+    exact (List.pairwise_append_comm fun h heq => h heq.symm).mp h
 
 /-- The list `v.outputsFor L t` has the most valuable outputs first. -/
 theorem outputsFor_pairwise_value (v : WalletView) (L : AttemptLocks) (t : TransparentClass) :

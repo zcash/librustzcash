@@ -39,6 +39,13 @@ inductive TransparentKind where
   | postQuantum
   deriving DecidableEq, Repr
 
+/-- Whether the wallet spends the outputs of a kind before notes. The argument is the kind. The
+result is `true` for legacy outputs, and `false` for post-quantum outputs: a payment spends legacy
+outputs first, then notes, and then post-quantum outputs. -/
+def TransparentKind.beforeNotes : TransparentKind → Bool
+  | .legacy => true
+  | .postQuantum => false
+
 /-- The serialized size in bytes of a P2PKH output: 34 (`P2PKH_STANDARD_OUTPUT_SIZE`). -/
 def p2pkhOutputSize : Nat := 34
 

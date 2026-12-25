@@ -7,6 +7,7 @@ import InputSelection.Amounts
 import InputSelection.Sums
 import InputSelection.SpendableOutput
 import InputSelection.OutputOrder
+import InputSelection.GrowingSets
 import InputSelection.Closure
 import InputSelection.Payouts
 import InputSelection.PayoutsRange
@@ -81,6 +82,7 @@ import InputSelection.ListFamilyFacts
 import InputSelection.AgreeingLists
 import InputSelection.TransparentSources
 import InputSelection.SearchContext
+import InputSelection.OutputSets
 import InputSelection.ChangeStrategy
 import InputSelection.ChangeStrategyFacts
 import InputSelection.Attempts
