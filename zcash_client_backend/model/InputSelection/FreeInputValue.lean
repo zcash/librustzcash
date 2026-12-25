@@ -104,7 +104,7 @@ values of the balance of the unswept proposal plus the total value of the free i
 saved. -/
 theorem change_sum (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     (P.balance.changeValues.map Zatoshis.val).sum =
-      (b.changeValues.map Zatoshis.val).sum + P.freeValue notes + P.feeSaved b := by
+      (b.changeValues.map Zatoshis.val).sum + P.freeValue a notes + P.feeSaved b := by
   have hsum := hs.further.change_add_feePaid
   have hmost : P.balance.feePaid.val ≤ b.feePaid.val := hs.kept.paysAtMost
   unfold Proposal.feeSaved
@@ -116,7 +116,7 @@ one change value `c` plus the total value of the free inputs and the fee saved. 
 theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P)
     (hone : m.IsOneShieldedOutput) :
     ∃ c, b.changeValues.map Zatoshis.val = [c] ∧
-      P.balance.changeValues.map Zatoshis.val = [c + P.freeValue notes + P.feeSaved b] := by
+      P.balance.changeValues.map Zatoshis.val = [c + P.freeValue a notes + P.feeSaved b] := by
   have hcount : m.outputCount = 1 := by
     obtain ⟨x, hm⟩ := hone.exists_eq
     rw [hm]
@@ -138,14 +138,14 @@ theorem change_one (hs : sc.FreeInputsSound v lists splits? a notes m b P)
 /-- The change with a split. If `m` is the split `s` in the value pool `x`, then for some extra
 amount `e`, the change values of the unswept proposal are
 `sc.settings.splitDivision.divide s.leastValues e`, and the change values of the proposal are
-`sc.settings.splitDivision.divide s.leastValues (e + P.freeValue notes)`. The surplus beyond the
+`sc.settings.splitDivision.divide s.leastValues (e + P.freeValue a notes)`. The surplus beyond the
 least values with the free inputs is the surplus beyond them without the free inputs, plus the total
 value of the free inputs. -/
 theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x : Pool}
     {s : Split} (hm : m = .shielded x (.split s)) :
     ∃ e, b.changeValues.map Zatoshis.val = sc.settings.splitDivision.divide s.leastValues e ∧
       P.balance.changeValues.map Zatoshis.val =
-        sc.settings.splitDivision.divide s.leastValues (e + P.freeValue notes) := by
+        sc.settings.splitDivision.divide s.leastValues (e + P.freeValue a notes) := by
   have hv1₀ := hs.further.unswept.ruleV1
   have hv1 := hs.further.ruleV1
   rw [RuleContext.ruleV1Result?_eq] at hv1
@@ -162,7 +162,7 @@ theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x 
       sc.settings.splitDivision.divide s.leastValues
         ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs)
           (.shielded x (.split s)) +
-          P.freeValue notes - s.leastValues.sum) := hval
+          P.freeValue a notes - s.leastValues.sum) := hval
   refine ⟨_, hval₀, ?_⟩
   rw [hval]
   congr 1
@@ -179,17 +179,17 @@ the change is higher by `D - D_x + S`. The net value of the value pool of the ch
 only when all free inputs are in that value pool and `S` is 0. -/
 theorem netValue (hs : sc.FreeInputsSound v lists splits? a notes m b P) (x : Pool) :
     (sc.payouts.outputValueIn m.destination (P.balance.changeValues.map Zatoshis.val).sum x :
-        Int) - (Candidate.ofNotes P.notes a.outputs).totals (.notes x) =
+        Int) - P.candidate.totals (.notes x) =
       (sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x : Int) -
           (Candidate.ofNotes notes a.outputs).totals (.notes x) -
         (Note.valueSum (P.furtherNotes notes x) : Int) +
-        (if changePool m.destination = some x then ((P.freeValue notes + P.feeSaved b : Nat) : Int)
-          else 0) := by
+        (if changePool m.destination = some x then
+          ((P.freeValue a notes + P.feeSaved b : Nat) : Int) else 0) := by
   obtain ⟨j, hx⟩ := hs.further.extendsNotes x
   have hout := sc.payouts.outputValueIn_add_change m.destination
-    (b.changeValues.map Zatoshis.val).sum (P.freeValue notes + P.feeSaved b) x
-  rw [hs.change_sum, Nat.add_assoc, hout, Candidate.ofNotes_totals, Candidate.ofNotes_totals,
-    Proposal.furtherNotes_eq_of_append hx, hx, Note.valueSum_append]
+    (b.changeValues.map Zatoshis.val).sum (P.freeValue a notes + P.feeSaved b) x
+  rw [hs.change_sum, Nat.add_assoc, hout, Proposal.candidate, Candidate.ofNotes_totals,
+    Candidate.ofNotes_totals, Proposal.furtherNotes_eq_of_append hx, hx, Note.valueSum_append]
   split <;> omega
 
 end FreeInputsSound

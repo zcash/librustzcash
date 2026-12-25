@@ -12,22 +12,23 @@ change mode of the unswept proposal, which can differ from the change mode of th
 
 The module holds these theorems:
 
-* for a proposal whose notes are the notes of the result followed by first notes of given lists,
-  with the mode fee `F` and a balance in `m`: its surplus is `r + D`
-  (`SearchContext.surplus_of_extendsNotes`); rule V1 for it and for the unswept proposal, with the
-  same `F` (`SearchContext.ruleV1_pair_of_extendsNotes`); the fee of the unswept proposal is at
-  least `F` and at most `F + r` (`SearchContext.ProposalSound.modeFee_le_feePaid_le`); and the fee
-  of the proposal is `F` or `F + (r + D)` (`SearchContext.feePaid_eq_or_of_extendsNotes`), and `F`
-  when it is at most the fee of the unswept proposal and the further notes are worth more than 0
+* for a proposal whose notes are the notes of the result followed by first notes of given lists, and
+  whose transparent outputs start with those of the result, with the mode fee `F` and a balance in
+  `m`: its surplus is `r + D` (`SearchContext.surplus_of_extendsNotes`); rule V1 for it and for the
+  unswept proposal, with the same `F` (`SearchContext.ruleV1_pair_of_extendsNotes`); the fee of the
+  unswept proposal is at least `F` and at most `F + r`
+  (`SearchContext.ProposalSound.modeFee_le_feePaid_le`); and the fee of the proposal is `F` or
+  `F + (r + D)` (`SearchContext.feePaid_eq_or_of_extendsNotes`), and `F` when it is at most the fee
+  of the unswept proposal and the further inputs are worth more than 0
   (`SearchContext.feePaid_eq_modeFee_of_extendsNotes`);
 * for a sound proposal with free inputs: the input totals and the surplus
   (`SearchContext.FreeInputsSound.sumClasses_totals`, `SearchContext.FreeInputsSound.surplus_eq`);
-  it is the unswept proposal when its notes are the notes of the result
-  (`SearchContext.FreeInputsSound.eq_unswept_of_notes_eq`), and when the unswept proposal has no
+  it is the unswept proposal when it spends the inputs of the result and no other input
+  (`SearchContext.FreeInputsSound.eq_unswept_of_sameInputs`), and when the unswept proposal has no
   change output (`SearchContext.FreeInputsSound.eq_unswept_of_not_hasChangeOutput`); its transaction
   pays at least `F` (`SearchContext.FreeInputsSound.modeFee_le_feePaid`), and exactly `F` when the
-  proposal has a free input (`SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_notes_ne`); it
-  pays less than the unswept proposal exactly when the proposal has a free input and the unswept
+  proposal has a free input (`SearchContext.FreeInputsSound.feePaid_eq_modeFee_of_not_sameInputs`);
+  it pays less than the unswept proposal exactly when the proposal has a free input and the unswept
   proposal pays more than `F` (`SearchContext.FreeInputsSound.feePaid_lt_iff`), and then the surplus
   with the free inputs is at least the policy dust threshold or above the cap
   (`SearchContext.FreeInputsSound.threshold_le_or_cap_lt_of_feePaid_lt`); the fee saved is 0 when
@@ -57,7 +58,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
   {modes : List ChangeMode} {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
   {extra : Pool → List Note} {P : Proposal}
 
-/-! ## The fee of a proposal with further notes -/
+/-! ## The fee of a proposal with further inputs -/
 
 /-- The fee of the unswept proposal is at least `F` and at most `F` plus the surplus `r` of the
 unswept proposal. -/
@@ -82,19 +83,20 @@ theorem ProposalSound.modeFee_le_feePaid_le (hu : sc.ProposalSound v a modes not
     ChangeMode.applyRuleV1_sum_changeValues_le hv1
   omega
 
-/-- The surplus of a proposal with further notes. Let the unswept proposal be sound, let the notes
-of `P` be the notes of the result followed by first notes of given lists, and let the mode fee of
-`m` for the spend counts of the candidate of `P` be `F`. Then the surplus of the candidate of `P` in
-`m`, in the rule context of the attempt of `P`, is the surplus `r` of the unswept proposal plus the
-total value of the further notes. -/
+/-- The surplus of a proposal with further inputs. Let the unswept proposal be sound, let the notes
+of `P` be the notes of the result followed by first notes of given lists, let the transparent
+outputs that every candidate of `a` spends be the first ones of `P`, and let the mode fee of `m` for
+the spend counts of the candidate of `P` be `F`. Then the surplus of the candidate of `P` in `m`, in
+the rule context of the attempt of `P`, is the surplus `r` of the unswept proposal plus the total
+value of the further inputs. -/
 theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
-    (hext : P.ExtendsNotes notes extra)
-    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes a.outputs).counts =
+    (hext : P.ExtendsNotes notes extra) (houtputs : a.outputs <+: P.attempt.outputs)
+    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts) :
-    (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes a.outputs) m =
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes := by
+    (sc.attemptContext P.attempt).surplus P.candidate m =
+      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
+        P.freeValue a notes := by
   have hv0 : sc.payouts.total +
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts ≤
@@ -102,10 +104,10 @@ theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     have h := hu.admissible.v0
     rw [ruleV0_iff, (sc.ruleContext_hasModeFee a.kind).modeFee_eq] at h
     exact h
-  have h₁ : (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes a.outputs) m =
-      sumClasses (Candidate.ofNotes P.notes a.outputs).totals - (sc.payouts.total +
+  have h₁ : (sc.attemptContext P.attempt).surplus P.candidate m =
+      sumClasses P.candidate.totals - (sc.payouts.total +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext P.attempt) m
-          (Candidate.ofNotes P.notes a.outputs).counts) := by
+          P.candidate.counts) := by
     unfold RuleContext.surplus
     rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq]
     rfl
@@ -116,23 +118,22 @@ theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     unfold RuleContext.surplus
     rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq]
     rfl
-  have htot := hext.sumClasses_totals a.outputs
+  have htot := hext.sumClasses_totals houtputs
   rw [h₁, h₀, sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hmode]
   omega
 
-/-- Rule V1 for a proposal with further notes and for the unswept proposal, with the same mode fee
+/-- Rule V1 for a proposal with further inputs and for the unswept proposal, with the same mode fee
 `F`. Under the hypotheses of `SearchContext.surplus_of_extendsNotes`, let the call of the balance
 function for the candidate of `P` in `m`, in the rule context of the attempt of `P`, return the
 balance of `P`. Then rule V1 for `F`, the surplus `r` and the auxiliary fee of the unswept proposal
 returns the change values and the fee of `b`. Rule V1 for `F`, the auxiliary fee of `P`, and `r`
-plus the total value of the further notes returns those of the balance of `P`. -/
+plus the total value of the further inputs returns those of the balance of `P`. -/
 theorem ruleV1_pair_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
-    (hext : P.ExtendsNotes notes extra)
-    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes a.outputs).counts =
+    (hext : P.ExtendsNotes notes extra) (houtputs : a.outputs <+: P.attempt.outputs)
+    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts)
-    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance) :
+    (hbal : sc.balanceCall P.attempt P.candidate m = .ok P.balance) :
     m.applyRuleV1 sc.settings
         ((sc.attemptContext a).auxiliaryFee? m (Candidate.ofNotes notes a.outputs).counts)
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
@@ -140,16 +141,17 @@ theorem ruleV1_pair_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
         ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m) =
       some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } ∧
     m.applyRuleV1 sc.settings
-        ((sc.attemptContext P.attempt).auxiliaryFee? m (Candidate.ofNotes P.notes a.outputs).counts)
+        ((sc.attemptContext P.attempt).auxiliaryFee? m P.candidate.counts)
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes a.outputs).counts)
-        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes) =
+        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
+          P.freeValue a notes) =
       some
         { changeValues := P.balance.changeValues.map Zatoshis.val
           feePaid := P.balance.feePaid.val } := by
   have hF₀ := (sc.ruleContext_hasModeFee a.kind).modeFee_eq m
     (Candidate.ofNotes notes a.outputs).counts
-  have hF : (sc.attemptContext P.attempt).modeFee m (Candidate.ofNotes P.notes a.outputs).counts =
+  have hF : (sc.attemptContext P.attempt).modeFee m P.candidate.counts =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts := by
     rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq,
@@ -159,20 +161,19 @@ theorem ruleV1_pair_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
   rw [hF₀] at hv1₀
   have hv1 := ruleV1Result?_of_balanceCall hbal
   rw [RuleContext.ruleV1Result?_eq] at hv1
-  rw [hF, surplus_of_extendsNotes hu hext hmode] at hv1
+  rw [hF, surplus_of_extendsNotes hu hext houtputs hmode] at hv1
   exact ⟨hv1₀, hv1⟩
 
-/-- The fee of a proposal with further notes is `F` or `F` plus the surplus `r` of the unswept
-proposal plus the total value of the further notes, under the hypotheses of
+/-- The fee of a proposal with further inputs is `F` or `F` plus the surplus `r` of the unswept
+proposal plus the total value of the further inputs, under the hypotheses of
 `SearchContext.ruleV1_pair_of_extendsNotes`. A transaction that pays more than `F` pays `F` plus its
 surplus (`ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt`). -/
 theorem feePaid_eq_or_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
-    (hext : P.ExtendsNotes notes extra)
-    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes a.outputs).counts =
+    (hext : P.ExtendsNotes notes extra) (houtputs : a.outputs <+: P.attempt.outputs)
+    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts)
-    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance) :
+    (hbal : sc.balanceCall P.attempt P.candidate m = .ok P.balance) :
     P.balance.feePaid.val =
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes a.outputs).counts ∨
@@ -180,15 +181,16 @@ theorem feePaid_eq_or_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
             (Candidate.ofNotes notes a.outputs).counts +
           ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
-            P.freeValue notes) := by
-  obtain ⟨_, hv1⟩ := ruleV1_pair_of_extendsNotes hu hext hmode hbal
+            P.freeValue a notes) := by
+  obtain ⟨_, hv1⟩ := ruleV1_pair_of_extendsNotes hu hext houtputs hmode hbal
   have h : (P.balance.changeValues.map Zatoshis.val).sum + P.balance.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts +
-        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes) :=
+        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
+          P.freeValue a notes) :=
     ChangeMode.applyRuleV1_sum_add_feePaid hv1
   have hle : (P.balance.changeValues.map Zatoshis.val).sum ≤
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes :=
+      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue a notes :=
     ChangeMode.applyRuleV1_sum_changeValues_le hv1
   cases Nat.lt_or_ge
       (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
@@ -196,27 +198,27 @@ theorem feePaid_eq_or_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b
   | inl hlt => exact Or.inr (ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt hv1 hlt)
   | inr hge => exact Or.inl (by omega)
 
-/-- A proposal with further notes and a fee at most that of the unswept proposal pays `F`. Under the
-hypotheses of `SearchContext.feePaid_eq_or_of_extendsNotes`, let every note of the given lists be
-worth more than 0, let the fee of `P` be at most the fee of `b`, and let the notes of `P` not be the
-notes of the result. Then the transaction of `P` pays `F`: a fee of `F + (r + D)` is at most the fee
-of `b`, which is at most `F + r`, only for `D = 0`, and then the notes are those of the result. -/
+/-- A proposal with further inputs and a fee at most that of the unswept proposal pays `F`. Under
+the hypotheses of `SearchContext.feePaid_eq_or_of_extendsNotes`, let every note of the given lists
+be worth more than 0, let the fee of `P` be at most the fee of `b`, and let `P` spend an input
+beside those of the result (`Proposal.SameInputs`). Then the transaction of `P` pays `F`: a fee of
+`F + (r + D)` is at most the fee of `b`, which is at most `F + r`, only for `D = 0`, and then the
+inputs are those of the result. -/
 theorem feePaid_eq_modeFee_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
-    (hext : P.ExtendsNotes notes extra)
-    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes a.outputs).counts =
+    (hext : P.ExtendsNotes notes extra) (houtputs : a.outputs <+: P.attempt.outputs)
+    (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m P.candidate.counts =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts)
-    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance)
+    (hbal : sc.balanceCall P.attempt P.candidate m = .ok P.balance)
     (hpos : ∀ x, ∀ note ∈ extra x, 0 < note.value) (hmost : P.balance.feePaid.val ≤ b.feePaid.val)
-    (hne : P.notes ≠ notes) :
+    (hne : ¬ P.SameInputs a notes) :
     P.balance.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts := by
-  rcases feePaid_eq_or_of_extendsNotes hu hext hmode hbal with h | h
+  rcases feePaid_eq_or_of_extendsNotes hu hext houtputs hmode hbal with h | h
   · exact h
   · obtain ⟨_, hle⟩ := hu.modeFee_le_feePaid_le
-    exact absurd (hext.notes_eq_of_freeValue_eq_zero hpos (by omega)) hne
+    exact absurd (hext.sameInputs_of_freeValue_eq_zero houtputs hpos (by omega)) hne
 
 namespace FreeInputsSound
 
@@ -225,39 +227,42 @@ namespace FreeInputsSound
 /-- The input totals of the proposal sum to the input totals of the result plus the total value of
 the free inputs. -/
 theorem sumClasses_totals (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    sumClasses (Candidate.ofNotes P.notes a.outputs).totals =
-      sumClasses (Candidate.ofNotes notes a.outputs).totals + P.freeValue notes :=
-  hs.further.extendsNotes.sumClasses_totals a.outputs
+    sumClasses P.candidate.totals =
+      sumClasses (Candidate.ofNotes notes a.outputs).totals + P.freeValue a notes :=
+  hs.further.extendsNotes.sumClasses_totals hs.further.tested.outputs_prefix
 
 /-- The surplus of the proposal. The surplus of the candidate of the proposal in `m`, in the rule
 context of its attempt, is the surplus of the unswept proposal plus the total value of the free
 inputs. -/
 theorem surplus_eq (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes a.outputs) m =
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes :=
-  surplus_of_extendsNotes hs.further.unswept hs.further.extendsNotes hs.kept.modeFee_eq
+    (sc.attemptContext P.attempt).surplus P.candidate m =
+      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue a notes :=
+  surplus_of_extendsNotes hs.further.unswept hs.further.extendsNotes
+    hs.further.tested.outputs_prefix hs.kept.modeFee_eq
 
 /-! ## The fee of a sound proposal with free inputs -/
 
 /-- The balance call of the proposal in the change mode of the unswept proposal. -/
 theorem balanceCall_eq_ok (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance := by
+    sc.balanceCall P.attempt P.candidate m = .ok P.balance := by
   rw [← hs.kept.changeMode_eq]
   exact hs.further.balance
 
-/-- With no free input, the proposal is the unswept proposal. If the notes of the proposal are the
-notes of the result, then the proposal has the attempt `a`, the notes `notes`, the change mode `m`
-and the balance `b`: the call of the balance function for the same candidate in the same change mode
-and the same rule context returns the same balance. -/
-theorem eq_unswept_of_notes_eq (hs : sc.FreeInputsSound v lists splits? a notes m b P)
-    (hnotes : P.notes = notes) :
+/-- With no free input, the proposal is the unswept proposal. If the proposal spends the inputs of
+the result and no other input (`Proposal.SameInputs`), then it has the attempt `a`, the notes
+`notes`, the change mode `m` and the balance `b`: the call of the balance function for the same
+candidate in the same change mode and the same rule context returns the same balance. -/
+theorem eq_unswept_of_sameInputs (hs : sc.FreeInputsSound v lists splits? a notes m b P)
+    (hsame : P.SameInputs a notes) :
     P = { attempt := a, notes := notes, changeMode := m, balance := b } := by
+  obtain ⟨hnotes, houtputs⟩ := hsame
   have hatt : P.attempt = a := by
     rw [hs.further.tested.attempt_eq, hnotes, hs.further.unswept.sources]
     exact a.withSources_self
   have hbal : P.balance = b := by
     have h₁ := hs.further.balance
-    rw [hatt, hnotes, hs.kept.changeMode_eq, hs.further.unswept.balance] at h₁
+    rw [Proposal.candidate, houtputs, hatt, hnotes, hs.kept.changeMode_eq,
+      hs.further.unswept.balance] at h₁
     exact (BalanceCall.ok.inj h₁).symm
   cases P
   rw [Proposal.mk.injEq]
@@ -268,21 +273,23 @@ theorem modeFee_le_feePaid (hs : sc.FreeInputsSound v lists splits? a notes m b 
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
       (Candidate.ofNotes notes a.outputs).counts ≤
       P.balance.feePaid.val := by
-  rcases feePaid_eq_or_of_extendsNotes hs.further.unswept hs.further.extendsNotes hs.kept.modeFee_eq
+  rcases feePaid_eq_or_of_extendsNotes hs.further.unswept hs.further.extendsNotes
+    hs.further.tested.outputs_prefix hs.kept.modeFee_eq
     hs.balanceCall_eq_ok with h | h <;> omega
 
-/-- The transaction of a proposal with a free input pays exactly the mode fee. If the notes of the
-proposal are not the notes of the result, then the transaction of the proposal pays `F`, the mode
-fee of the unswept proposal and of the proposal. A transaction that pays more than `F` pays `F`
-plus its surplus; with free inputs, that is more than the fee of the unswept proposal, which is at
-most `F` plus the surplus of the unswept proposal. -/
-theorem feePaid_eq_modeFee_of_notes_ne (hs : sc.FreeInputsSound v lists splits? a notes m b P)
-    (hne : P.notes ≠ notes) :
+/-- The transaction of a proposal with a free input pays exactly the mode fee. If the inputs of the
+proposal are not those of the result (`Proposal.SameInputs`), then the transaction of the proposal
+pays `F`, the mode fee of the unswept proposal and of the proposal. A transaction that pays more
+than `F` pays `F` plus its surplus; with free inputs, that is more than the fee of the unswept
+proposal, which is at most `F` plus the surplus of the unswept proposal. -/
+theorem feePaid_eq_modeFee_of_not_sameInputs (hs : sc.FreeInputsSound v lists splits? a notes m b P)
+    (hne : ¬ P.SameInputs a notes) :
     P.balance.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts :=
   feePaid_eq_modeFee_of_extendsNotes hs.further.unswept hs.further.extendsNotes
-    hs.kept.modeFee_eq hs.balanceCall_eq_ok (fun _ _ hmem => value_pos_of_mem_freeInputLists hmem)
+    hs.further.tested.outputs_prefix hs.kept.modeFee_eq hs.balanceCall_eq_ok
+    (fun _ _ hmem => value_pos_of_mem_freeInputLists hmem)
     hs.kept.paysAtMost hne
 
 /-- No free input without a change output. If `m` has no change output, then the proposal is the
@@ -291,11 +298,12 @@ unswept proposal: it has the attempt `a`, the notes `notes`, the change mode `m`
 theorem eq_unswept_of_not_hasChangeOutput (hs : sc.FreeInputsSound v lists splits? a notes m b P)
     (hchange : ¬ m.HasChangeOutput) :
     P = { attempt := a, notes := notes, changeMode := m, balance := b } := by
-  refine hs.eq_unswept_of_notes_eq (Decidable.byContradiction fun hne => hne ?_)
-  have hP := hs.feePaid_eq_modeFee_of_notes_ne hne
+  refine hs.eq_unswept_of_sameInputs (Decidable.byContradiction fun hne => hne ?_)
+  have hP := hs.feePaid_eq_modeFee_of_not_sameInputs hne
   obtain ⟨_, hv1⟩ := ruleV1_pair_of_extendsNotes hs.further.unswept hs.further.extendsNotes
-    hs.kept.modeFee_eq hs.balanceCall_eq_ok
-  refine hs.further.extendsNotes.notes_eq_of_freeValue_eq_zero hs.further.positive ?_
+    hs.further.tested.outputs_prefix hs.kept.modeFee_eq hs.balanceCall_eq_ok
+  refine hs.further.extendsNotes.sameInputs_of_freeValue_eq_zero
+    hs.further.tested.outputs_prefix hs.further.positive ?_
   apply Decidable.byContradiction
   intro hfree
   have hlt := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1).mpr
@@ -314,19 +322,19 @@ has one shielded change output, the dust action is `addDustToFee`, and the surpl
 proposal is above 0, below the policy dust threshold and at most the cap. -/
 theorem feePaid_lt_iff (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     P.balance.feePaid.val < b.feePaid.val ↔
-      P.notes ≠ notes ∧
+      ¬ P.SameInputs a notes ∧
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
             (Candidate.ofNotes notes a.outputs).counts <
           b.feePaid.val := by
   constructor
   · intro hlt
-    have hne : P.notes ≠ notes := fun hn => by
-      rw [hs.eq_unswept_of_notes_eq hn] at hlt
+    have hne : ¬ P.SameInputs a notes := fun hn => by
+      rw [hs.eq_unswept_of_sameInputs hn] at hlt
       exact Nat.lt_irrefl _ hlt
-    have hP := hs.feePaid_eq_modeFee_of_notes_ne hne
+    have hP := hs.feePaid_eq_modeFee_of_not_sameInputs hne
     exact ⟨hne, by omega⟩
   · intro ⟨hne, hlt⟩
-    have hP := hs.feePaid_eq_modeFee_of_notes_ne hne
+    have hP := hs.feePaid_eq_modeFee_of_not_sameInputs hne
     omega
 
 /-- The surplus when the fee falls. If the transaction of the proposal pays less than the
@@ -336,14 +344,14 @@ surplus no longer goes to the fee. -/
 theorem threshold_le_or_cap_lt_of_feePaid_lt (hs : sc.FreeInputsSound v lists splits? a notes m b P)
     (hlt : P.balance.feePaid.val < b.feePaid.val) :
     sc.settings.dustPolicy.dustThreshold ≤
-        (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes ∨
+        (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue a notes ∨
       sc.settings.maxSurplusToFee <
         (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
-          P.freeValue notes := by
+          P.freeValue a notes := by
   obtain ⟨hne, hF⟩ := hs.feePaid_lt_iff.mp hlt
-  have hP := hs.feePaid_eq_modeFee_of_notes_ne hne
+  have hP := hs.feePaid_eq_modeFee_of_not_sameInputs hne
   obtain ⟨hv1₀, hv1⟩ := ruleV1_pair_of_extendsNotes hs.further.unswept hs.further.extendsNotes
-    hs.kept.modeFee_eq hs.balanceCall_eq_ok
+    hs.further.tested.outputs_prefix hs.kept.modeFee_eq hs.balanceCall_eq_ok
   apply Decidable.byContradiction
   intro hnot
   have hP' := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1).mpr <| by
@@ -414,12 +422,10 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
   have hQF : Q.balance.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes a.outputs).counts := by
-    have hQbal : sc.balanceCall Q.attempt (Candidate.ofNotes Q.notes a.outputs) m =
-      .ok Q.balance := by
-      rw [hQt.attempt_eq, ← hk.kept.changeMode_eq]
-      exact hQt.tests.balance
-    exact feePaid_eq_modeFee_of_extendsNotes hu hk.extendsNotes hk.kept.modeFee_eq hQbal hpos
-      hk.kept.paysAtMost hQne
+    have hQbal := hQt.balanceCall_eq
+    rw [hk.kept.changeMode_eq] at hQbal
+    exact feePaid_eq_modeFee_of_extendsNotes hu hk.extendsNotes hQt.outputs_prefix
+      hk.kept.modeFee_eq hQbal hpos hk.kept.paysAtMost hQne
   unfold keptSearch
   apply DownwardSearch.firstSome_congr
   intro i hi1 hik
@@ -433,11 +439,9 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
     let T := Proposal.withNotes a
       (Note.appendIn Q.notes p ((sc.freeInputLists lists a m p).take i)) m b'
     have hText : T.ExtendsNotes notes (sc.freeInputLists lists a m) := hext T rfl
-    have hTbal : sc.balanceCall T.attempt (Candidate.ofNotes T.notes a.outputs) m = .ok T.balance :=
-      htests.balance
-    have hTF := feePaid_eq_or_of_extendsNotes hu hText hmode hTbal
-    have hTD : 0 < T.freeValue notes := Nat.pos_of_ne_zero fun h0 =>
-      hne (hText.notes_eq_of_freeValue_eq_zero hpos h0)
+    have hTF := feePaid_eq_or_of_extendsNotes hu hText List.prefix_rfl hmode htests.balance
+    have hTD : 0 < T.freeValue a notes := Nat.pos_of_ne_zero fun h0 =>
+      hne (hText.sameInputs_of_freeValue_eq_zero List.prefix_rfl hpos h0).1
     have hiff : b'.PaysAtMost b.feePaid.val ↔ b'.PaysAtMost Q.balance.feePaid.val := by
       have hTF' : b'.feePaid.val =
             sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
@@ -446,7 +450,7 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
             sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
                 (Candidate.ofNotes notes a.outputs).counts +
               ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
-                T.freeValue notes) :=
+                T.freeValue a notes) :=
         hTF
       show b'.feePaid.val ≤ b.feePaid.val ↔ b'.feePaid.val ≤ Q.balance.feePaid.val
       omega

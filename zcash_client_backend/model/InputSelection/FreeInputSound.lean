@@ -183,8 +183,7 @@ theorem runRequest_addFreeInputs_noBundle_of_notUsable {r : SearchRun} {m₀ : C
     ∀ x, sc.usable x = false →
       (sc.layout.layout (sc.attemptContext (sc.addFreeInputs lists splits? a notes m b).attempt)
         (sc.addFreeInputs lists splits? a notes m b).changeMode
-        (Candidate.ofNotes (sc.addFreeInputs lists splits? a notes m b).notes
-          a.outputs).counts).shielded x =
+        (sc.addFreeInputs lists splits? a notes m b).candidate.counts).shielded x =
         BundleLayout.empty := by
   obtain ⟨hc, _, _, _, _⟩ := runRequest_unsweptProposal_sound hagree h hr hp
   have hs := runRequest_addFreeInputs_sound hg hagree h hr hp

@@ -19,8 +19,9 @@ The module holds these theorems:
 * the transaction of `P` pays at most as much above its mode fee as the transaction of the unswept
   proposal pays above its own mode fee (`SearchContext.sweep_excessAtMost`), with no hypothesis;
 * the transaction of `P` pays at most the fee that the transaction of the unswept proposal pays plus
-  the total value `D` of the further notes of `P` (`SearchContext.sweep_feePaid_le`), with no
-  hypothesis;
+  the total value `D` of the further inputs of `P` (`SearchContext.sweep_feePaid_le`), with no
+  hypothesis. When the attempt of `P` is that of the result (`SearchContext.sweep_attempt`), its
+  further inputs are its further notes;
 * the rise of the mode fee (`SearchContext.sweep_modeFee_le`), with no hypothesis. When the wallet
   keeps a part of a list, the mode fee of `P` is at most the mode fee of the unswept proposal plus
   the floor of the fee rule for each logical action of the plan beyond those of the bundle of `x`
@@ -92,17 +93,17 @@ theorem sweep_excessAtMost :
   · exact hex
 
 /-- The fee that the transaction of a proposal of a sweep pays. The transaction of the proposal `P`
-of the sweep pays at most the fee of `bu` plus the total value of the further notes of `P`
+of the sweep pays at most the fee of `bu` plus the total value of the further inputs of `P`
 (`Proposal.freeValue`). When the wallet keeps no candidate, `P` is the unswept proposal, and the
 transaction pays the fee of `bu`. The theorem has no hypothesis, and holds for every `splitsOf`. -/
 theorem sweep_feePaid_le :
     (sc.sweep splitsOf a notes mu bu plan).balance.PaysAtMost
-      (bu.feePaid.val + (sc.sweep splitsOf a notes mu bu plan).freeValue notes) := by
+      (bu.feePaid.val + (sc.sweep splitsOf a notes mu bu plan).freeValue a notes) := by
   rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, _, hpays⟩
   · rw [h]
     exact Nat.le_add_right _ _
   · exact Nat.le_trans hpays
-      (Nat.add_le_add_left (Proposal.valueSum_furtherNotes_le_freeValue notes _ plan.pool) _)
+      (Nat.add_le_add_left (Proposal.valueSum_furtherNotes_le_freeValue a notes _ plan.pool) _)
 
 /-- The rise of the mode fee of a proposal of a sweep. Write `F_s` for the mode fee of the change
 mode of the proposal `P` of the sweep for the spend counts of its candidate, `F_u` for the mode fee
@@ -136,7 +137,7 @@ theorem sweep_modeFee_le :
 /-- The change and the mode fee of a proposal of a sweep. Write `P` for the proposal of the sweep,
 `F_s` and `F_u` for the mode fees of `SearchContext.sweep_modeFee_le`, `B` for the fee that a
 transaction pays, `C` for the sum of the values of its change outputs, and `D` for the total value
-of the further notes of `P` (`Proposal.freeValue`). Under the hypotheses of
+of the further inputs of `P` (`Proposal.freeValue`). Under the hypotheses of
 `SearchContext.sweep_sound`, `C_u + D + F_u ≤ C_s + F_s`: the change and the mode fee of `P`
 together are at least the change and the mode fee of the unswept proposal plus `D`. Write `E` for
 the fee that a transaction pays less its mode fee. Each transaction pays at least its mode fee
@@ -149,7 +150,7 @@ theorem sweep_change_add_modeFee_le
     (ha : a ∈ sc.attempts lists) (hx : a.sources plan.pool = true)
     (hvalid : plan.ListsValid v' a notes) :
     (bu.changeValues.map Zatoshis.val).sum +
-        (sc.sweep splitsOf a notes mu bu plan).freeValue notes +
+        (sc.sweep splitsOf a notes mu bu plan).freeValue a notes +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
           (Candidate.ofNotes notes a.outputs).counts ≤
       ((sc.sweep splitsOf a notes mu bu plan).balance.changeValues.map Zatoshis.val).sum +

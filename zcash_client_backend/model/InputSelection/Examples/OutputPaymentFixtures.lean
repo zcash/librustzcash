@@ -8,9 +8,10 @@ import InputSelection.Examples.SweepFixtures
 Payouts with one payment (`ironwoodPayoutOf`, `transparentPayoutOf`), a view with the notes of one
 value pool and transparent outputs (`viewWith`), a layout context whose size estimate counts the
 transparent outputs (`outputBytesLayout`), the fixed context of a payment with transparent sources
-(`outputPayment`), change strategies (`toP2pkh`, `withoutReceivers`), the value of a request for a
+(`outputPayment`), one such context with the notes of a candidate (`outputPaymentSearch`,
+`ironwoodThirty`), change strategies (`toP2pkh`, `withoutReceivers`), the value of a request for a
 view (`proposalFor`), and the proposals of the examples (`paymentProposal`). The modules
-`OutputPaymentCases` and `OutputReportCases` use these values.
+`OutputPaymentCases`, `OutputReportCases` and `FurtherOutputCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -20,8 +21,8 @@ namespace InputSelection.Examples.OutputPaymentFixtures
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (requestSearch unlockedAlone partialEstimate notesOf zat fromNU8)
-open InputSelection.Examples.TransparentFixtures (v7Layout classSources)
+  (requestSearch unlockedAlone partialEstimate note notesOf zat fromNU8)
+open InputSelection.Examples.TransparentFixtures (p2pkh v7Layout classSources)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.SweepFixtures (noSplits)
 
@@ -93,6 +94,15 @@ def outputPayment (payouts : Payouts) (classes : List TransparentClass) : Search
     policy := .exclude
     layout := outputBytesLayout
     feeRule := .fixed 1_000 }
+
+/-- The fixed context `outputPayment` of a payment of 20,000 in Ironwood with P2PKH outputs as a
+source. The change strategy lists one Ironwood change output for every attempt. The fee is fixed, so
+the floor of every input class is 0: no note and no output is worth more than 0 and at most its
+floor, and the wallet adds no free input to a proposal for a request of this context. -/
+def outputPaymentSearch : SearchContext := outputPayment (ironwoodPayoutOf 20_000) [p2pkh]
+
+/-- One Ironwood note of 30,000, and no note in another value pool. -/
+def ironwoodThirty : Pool → List Note := notesOf [] [] [note 30_000 0]
 
 /-- The fixed context `sc` with the byte budget `budget` for the transparent inputs and the size
 bound `sizeBound`. -/

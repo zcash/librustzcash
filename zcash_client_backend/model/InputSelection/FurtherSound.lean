@@ -12,11 +12,12 @@ attempt. This module defines the facts of a sound proposal with further notes
 (`SearchContext.FurtherNotesSound`), for further notes from given lists, and holds the facts that
 follow from them once for every kind of further notes. The structure takes two optional lists with
 splits: the lists of the unswept proposal, and the lists of the tests of the proposal. The module
-also defines the total value of the further notes of a proposal (`Proposal.freeValue`).
+also defines the total value of the further inputs of a proposal (`Proposal.freeValue`): its further
+notes and its further transparent outputs.
 
 The module holds these theorems:
 
-* the unswept proposal passes the tests of a candidate with further notes
+* the unswept proposal passes the tests of a candidate with further inputs
   (`SearchContext.furtherBalance?_of_proposalSound`,
   `SearchContext.testedProposal_of_proposalSound`);
 * the facts of a sound proposal with further notes (`SearchContext.FurtherNotesSound.balance` and
@@ -26,69 +27,93 @@ The module holds these theorems:
   of the given list of its value pool, the agreement of the spend counts and the input totals, the
   usable source value pools, the facts of the closure states, and no bundle in a value pool that is
   not usable.
-* for a proposal whose notes are the notes of the result followed by first notes of given lists, the
-  input totals sum to those of the result plus the total value of the further notes
-  (`Proposal.ExtendsNotes.sumClasses_totals`), and its notes are those of the result when that value
-  is 0 and every further note is worth more than 0
-  (`Proposal.ExtendsNotes.notes_eq_of_freeValue_eq_zero`);
+* for a proposal whose notes are the notes of the result followed by first notes of given lists, and
+  whose transparent outputs start with those of the result: the input totals sum to those of the
+  result plus the total value of the further inputs (`Proposal.ExtendsNotes.sumClasses_totals`), and
+  the proposal spends the inputs of the result and no other when that value is 0 and every further
+  note is worth more than 0 (`Proposal.ExtendsNotes.sameInputs_of_freeValue_eq_zero`);
 * the further notes of a proposal in one value pool are worth at most the total value of its further
-  notes (`Proposal.valueSum_furtherNotes_le_freeValue`).
+  inputs (`Proposal.valueSum_furtherNotes_le_freeValue`).
 
 No definition or theorem of this module names a particular value pool.
 -/
 
 namespace InputSelection
 
-/-! ## The total value of the further notes -/
+/-! ## The total value of the further inputs -/
 
-/-- The total value of the further notes of a proposal. The argument `notes` holds the notes of the
-result in each value pool, and `P` is the proposal. The result is the sum, over the value pools `x`,
-of the total value of the further notes of `P` in `x` (`P.furtherNotes notes x`). -/
-def Proposal.freeValue (notes : Pool → List Note) (P : Proposal) : Nat :=
-  sumPools fun x => Note.valueSum (P.furtherNotes notes x)
+/-- The total value of the further inputs of a proposal. The argument `a` is the attempt of the
+result, `notes` holds the notes of the result in each value pool, and `P` is the proposal. The
+result is the sum, over the value pools `x`, of the total value of the further notes of `P` in `x`
+(`P.furtherNotes notes x`), plus the total value of the further transparent outputs of `P`
+(`P.furtherOutputs a`). -/
+def Proposal.freeValue (a : Attempt) (notes : Pool → List Note) (P : Proposal) : Nat :=
+  (sumPools fun x => Note.valueSum (P.furtherNotes notes x)) +
+    SpendableOutput.valueSum (P.furtherOutputs a)
 
-/-- The further notes of a proposal in one value pool are worth at most all its further notes: for
-every value pool `x`, the total value of `P.furtherNotes notes x` is at most `P.freeValue notes`. -/
-theorem Proposal.valueSum_furtherNotes_le_freeValue (notes : Pool → List Note) (P : Proposal)
-    (x : Pool) : Note.valueSum (P.furtherNotes notes x) ≤ P.freeValue notes :=
-  le_sumPools (fun y => Note.valueSum (P.furtherNotes notes y)) x
+/-- The further notes of a proposal in one value pool are worth at most all its further inputs: for
+every value pool `x`, the total value of `P.furtherNotes notes x` is at most `P.freeValue a notes`.
+-/
+theorem Proposal.valueSum_furtherNotes_le_freeValue (a : Attempt) (notes : Pool → List Note)
+    (P : Proposal) (x : Pool) :
+    Note.valueSum (P.furtherNotes notes x) ≤ P.freeValue a notes :=
+  Nat.le_trans (le_sumPools (fun y => Note.valueSum (P.furtherNotes notes y)) x)
+    (Nat.le_add_right _ _)
 
 namespace Proposal.ExtendsNotes
 
-variable {notes extra : Pool → List Note} {P : Proposal}
+variable {notes extra : Pool → List Note} {P : Proposal} {a : Attempt}
 
-/-- The input totals of a proposal with further notes sum to the input totals of the result plus the
-total value of the further notes. Both candidates hold the transparent outputs `outputs`. -/
-theorem sumClasses_totals (h : P.ExtendsNotes notes extra) (outputs : List SpendableOutput) :
-    sumClasses (Candidate.ofNotes P.notes outputs).totals =
-      sumClasses (Candidate.ofNotes notes outputs).totals + P.freeValue notes := by
-  rw [Candidate.sumClasses_ofNotes_totals, Candidate.sumClasses_ofNotes_totals, Proposal.freeValue,
-    Nat.add_right_comm, ← sumPools_add]
-  refine congrArg (fun f : Pool → Nat => sumPools f + SpendableOutput.valueSum outputs)
-    (funext fun x => ?_)
-  obtain ⟨j, hx⟩ := h x
-  rw [Proposal.furtherNotes_eq_of_append hx, hx, Note.valueSum_append]
+/-- The input totals of a proposal with further inputs sum to the input totals of the result plus
+the total value of the further inputs. The hypotheses are that the notes of `P` are the notes of the
+result followed by first notes of given lists, and that the transparent outputs that every candidate
+of `a` spends are the first ones of `P`. -/
+theorem sumClasses_totals (h : P.ExtendsNotes notes extra)
+    (houtputs : a.outputs <+: P.attempt.outputs) :
+    sumClasses P.candidate.totals =
+      sumClasses (Candidate.ofNotes notes a.outputs).totals + P.freeValue a notes := by
+  have hnotes : (sumPools fun x => Note.valueSum (P.notes x)) =
+      (sumPools fun x => Note.valueSum (notes x)) +
+        sumPools fun x => Note.valueSum (P.furtherNotes notes x) := by
+    rw [← sumPools_add]
+    refine congrArg sumPools (funext fun x => ?_)
+    obtain ⟨j, hx⟩ := h x
+    rw [Proposal.furtherNotes_eq_of_append hx, hx, Note.valueSum_append]
+  rw [Proposal.candidate, Candidate.sumClasses_ofNotes_totals, Candidate.sumClasses_ofNotes_totals,
+    Proposal.freeValue, hnotes, Proposal.outputs_eq_append houtputs,
+    SpendableOutput.valueSum_append]
+  omega
 
-/-- With further notes worth 0 in all, the proposal has the notes of the result, when every note of
-the given lists is worth more than 0. -/
-theorem notes_eq_of_freeValue_eq_zero (h : P.ExtendsNotes notes extra)
-    (hpos : ∀ x, ∀ note ∈ extra x, 0 < note.value) (hzero : P.freeValue notes = 0) :
-    P.notes = notes := by
-  funext x
-  obtain ⟨j, hx⟩ := h x
-  have hle := P.valueSum_furtherNotes_le_freeValue notes x
-  have hsum : Note.valueSum ((extra x).take j) = 0 := by
-    rw [← Proposal.furtherNotes_eq_of_append hx]
-    omega
-  have hnil : (extra x).take j = [] := by
-    cases hl : (extra x).take j with
-    | nil => rfl
-    | cons note rest =>
-      have hpos' := hpos x note
-        (List.mem_of_mem_take (hl ▸ List.mem_cons_self : note ∈ _))
-      rw [hl, Note.valueSum, List.map_cons, List.sum_cons] at hsum
+/-- With further inputs worth 0 in all, the proposal spends the inputs of the result and no other
+input (`Proposal.SameInputs`), when every note of the given lists is worth more than 0. Every
+transparent output is worth more than 0. The hypotheses on `P` are those of
+`Proposal.ExtendsNotes.sumClasses_totals`. -/
+theorem sameInputs_of_freeValue_eq_zero (h : P.ExtendsNotes notes extra)
+    (houtputs : a.outputs <+: P.attempt.outputs)
+    (hpos : ∀ x, ∀ note ∈ extra x, 0 < note.value) (hzero : P.freeValue a notes = 0) :
+    P.SameInputs a notes := by
+  constructor
+  · funext x
+    obtain ⟨j, hx⟩ := h x
+    have hle := P.valueSum_furtherNotes_le_freeValue a notes x
+    have hsum : Note.valueSum ((extra x).take j) = 0 := by
+      rw [← Proposal.furtherNotes_eq_of_append hx]
       omega
-  rw [hx, hnil, List.append_nil]
+    have hnil : (extra x).take j = [] := by
+      cases hl : (extra x).take j with
+      | nil => rfl
+      | cons note rest =>
+        have hpos' := hpos x note
+          (List.mem_of_mem_take (hl ▸ List.mem_cons_self : note ∈ _))
+        rw [hl, Note.valueSum, List.map_cons, List.sum_cons] at hsum
+        omega
+    rw [hx, hnil, List.append_nil]
+  · have hsum : SpendableOutput.valueSum (P.furtherOutputs a) = 0 := by
+      unfold Proposal.freeValue at hzero
+      omega
+    have hnil : P.furtherOutputs a = [] :=
+      (ListSum.sum_map_eq_zero_iff fun o _ => o.value_pos).mp hsum
+    rw [Proposal.outputs_eq_append houtputs, hnil, List.append_nil]
 
 end Proposal.ExtendsNotes
 
@@ -100,7 +125,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-! ## The unswept proposal passes the tests -/
 
-/-- The unswept proposal passes the tests of a candidate with further notes. If
+/-- The unswept proposal passes the tests of a candidate with further inputs. If
 `sc.ProposalSound v a modes notes m b` holds and `modes` is
 `sc.modesFor splits? a.kind a.sourceSummary`, then `sc.furtherBalance? splits? a m notes` is
 `some b`. -/
@@ -121,7 +146,7 @@ theorem furtherBalance?_of_proposalSound
   · rw [ha]
     exact hs.balance
 
-/-- The unswept proposal is a proposal that passes the tests of a candidate with further notes,
+/-- The unswept proposal is a proposal that passes the tests of a candidate with further inputs,
 with the attempt `a`. -/
 theorem testedProposal_of_proposalSound
     (hs : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sourceSummary) notes m b) :
@@ -146,7 +171,7 @@ proposal. The structure holds seven facts:
   `extra x` (`Proposal.ExtendsNotes`);
 * the notes of `P` in each value pool have distinct positions: the further notes are distinct, and
   none of them is a note of the result;
-* `P` passes the tests of a candidate with further notes for `testSplits?`
+* `P` passes the tests of a candidate with further inputs for `testSplits?`
   (`SearchContext.TestedProposal`);
 * every note of the lists `extra` is worth more than 0;
 * every value pool whose list in `extra` has a note is usable. -/
@@ -162,7 +187,7 @@ structure FurtherNotesSound (sc : SearchContext) (v : WalletView) (lists : Searc
   extendsNotes : P.ExtendsNotes notes extra
   /-- The notes of each value pool have distinct positions. -/
   distinctPositions : ∀ x, Note.DistinctPositions (P.notes x)
-  /-- The proposal passes the tests of a candidate with further notes. -/
+  /-- The proposal passes the tests of a candidate with further inputs. -/
   tested : sc.TestedProposal testSplits? a P
   /-- Every note of the lists of further notes is worth more than 0. -/
   positive : ∀ x, ∀ note ∈ extra x, 0 < note.value
@@ -176,54 +201,52 @@ variable {extra : Pool → List Note} {P : Proposal}
 /-- The call of the balance function for the candidate of the proposal, in its change mode and the
 rule context of its attempt, returns its balance. -/
 theorem balance (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode =
-      .ok P.balance := by
-  rw [hs.tested.attempt_eq]
-  exact hs.tested.tests.balance
+    sc.balanceCall P.attempt P.candidate P.changeMode = .ok P.balance :=
+  hs.tested.balanceCall_eq
 
 /-- The candidate of the proposal passes the limit test in its change mode. -/
 theorem limitTest (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sc.PassesLimitTest P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode := by
-  rw [hs.tested.attempt_eq]
+    sc.PassesLimitTest P.attempt P.candidate P.changeMode := by
+  rw [Proposal.candidate, hs.tested.outputs_eq, hs.tested.attempt_eq]
   exact hs.tested.tests.limitTest
 
 /-- The candidate of the proposal is admissible in its change mode, in the rule context of its
 attempt. -/
 theorem admissible (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    Admissible (sc.attemptContext P.attempt) (Candidate.ofNotes P.notes a.outputs) P.changeMode :=
+    Admissible (sc.attemptContext P.attempt) P.candidate P.changeMode :=
   (Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee P.attempt.kind) _ _).mp
     ⟨_, hs.balance⟩
 
 /-- Conservation: the input totals of the candidate of the proposal sum to the payouts with the
 ZIP 233 amount, the fee of its balance, and the values of its change outputs. -/
 theorem conservation (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sumClasses (Candidate.ofNotes P.notes a.outputs).totals =
+    sumClasses P.candidate.totals =
       sc.payouts.total + P.balance.feePaid.val + (P.balance.changeValues.map Zatoshis.val).sum :=
   conservation_of_balanceCall hs.balance
 
 /-- The change and the fee of the proposal against those of the unswept proposal. The values of the
 change outputs of `P` and the fee that `P` pays sum to the values of the change outputs of `b`, the
-fee of `b`, and the total value of the further notes of `P` (`Proposal.freeValue`). -/
+fee of `b`, and the total value of the further inputs of `P` (`Proposal.freeValue`). -/
 theorem change_add_feePaid
     (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
     (P.balance.changeValues.map Zatoshis.val).sum + P.balance.feePaid.val =
-      (b.changeValues.map Zatoshis.val).sum + b.feePaid.val + P.freeValue notes := by
+      (b.changeValues.map Zatoshis.val).sum + b.feePaid.val + P.freeValue a notes := by
   have hcons := hs.conservation
   have hcons₀ := hs.unswept.conservation
-  have htot := hs.extendsNotes.sumClasses_totals a.outputs
+  have htot := hs.extendsNotes.sumClasses_totals hs.tested.outputs_prefix
   omega
 
 /-- Rule V2 holds for the candidate of the proposal and the change of its balance. -/
 theorem ruleV2 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    RuleV2 sc.closures (Candidate.ofNotes P.notes a.outputs).counts
-      (Candidate.ofNotes P.notes a.outputs).totals
+    RuleV2 sc.closures P.candidate.counts
+      P.candidate.totals
       sc.payouts P.changeMode.destination (P.balance.changeValues.map Zatoshis.val).sum :=
   ruleV2_of_balanceCall hs.balance
 
 /-- Rule V1 for the mode fee and the surplus of the candidate of the proposal, in the rule context
 of its attempt, returns the change values and the fee of its balance. -/
 theorem ruleV1 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    (sc.attemptContext P.attempt).ruleV1Result? (Candidate.ofNotes P.notes a.outputs) P.changeMode =
+    (sc.attemptContext P.attempt).ruleV1Result? P.candidate P.changeMode =
       some
         { changeValues := P.balance.changeValues.map Zatoshis.val
           feePaid := P.balance.feePaid.val } :=
@@ -231,7 +254,7 @@ theorem ruleV1 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m 
 
 /-- The facts of the fee hold for the proposal (`SearchContext.FeeFacts`). -/
 theorem fee (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sc.FeeFacts P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode P.balance :=
+    sc.FeeFacts P.attempt P.candidate P.changeMode P.balance :=
   feeFacts_of_balanceCall hs.balance
 
 /-- The change mode of the proposal is in the list of change modes for the kind and the source
@@ -249,12 +272,10 @@ modes for the attempt of the proposal (`SearchContext.FurtherNotesSound.listed`)
 theorem ruleV3_of_listed
     (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P)
     (hg : sc.Guarantees) (hsplits : sc.SplitsFor testSplits?) :
-    RuleV3 (sc.attemptContext P.attempt) (Candidate.ofNotes P.notes a.outputs) P.changeMode := by
-  have houtputs := hs.tested.outputs_eq
+    RuleV3 (sc.attemptContext P.attempt) P.candidate P.changeMode := by
   have hsrc : P.candidate.sources = P.attempt.sources := by
-    rw [Proposal.candidate, houtputs, hs.tested.attempt_eq]
+    rw [Proposal.candidate, hs.tested.outputs_eq, hs.tested.attempt_eq]
     rfl
-  rw [← houtputs]
   exact ruleV3_of_mem_listWithSplits
     (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sourceSummary)
     (Attempt.sourceSummary_ofNotes hsrc) hs.listed
@@ -282,7 +303,7 @@ theorem mem_notes_or_mem_extra
 /-- The spend counts and the input totals of the candidate of the proposal agree: the notes of the
 result are eligible notes, and the further notes are worth more than 0. -/
 theorem countsAgree (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    (Candidate.ofNotes P.notes a.outputs).CountsAgree := by
+    P.candidate.CountsAgree := by
   obtain ⟨s, hsel⟩ := hs.unswept.selection
   refine Candidate.countsAgree_ofNotes (fun x note hmem => ?_) _
   rcases hs.mem_notes_or_mem_extra hmem with he | hd
@@ -291,10 +312,10 @@ theorem countsAgree (hs : sc.FurtherNotesSound v lists splits? testSplits? a not
 
 /-- Every source value pool of the candidate of the proposal is usable. -/
 theorem sourcesUsable (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    (sc.attemptContext P.attempt).SourcesUsable (Candidate.ofNotes P.notes a.outputs) := by
+    (sc.attemptContext P.attempt).SourcesUsable P.candidate := by
   obtain ⟨s, hsel⟩ := hs.unswept.selection
   intro x hpos
-  rw [Candidate.ofNotes_counts] at hpos
+  rw [Proposal.candidate, Candidate.ofNotes_counts] at hpos
   obtain ⟨note, hmem⟩ := List.exists_mem_of_length_pos hpos
   rcases hs.mem_notes_or_mem_extra hmem with he | hd
   · have he' := s.mem_eligible x note (by rw [hsel]; exact he)
@@ -308,7 +329,7 @@ theorem sourcesUsable (hs : sc.FurtherNotesSound v lists splits? testSplits? a n
 the guarantees. -/
 theorem closureRules (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P)
     (hg : sc.Guarantees) :
-    sc.ClosureRuleFacts P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode P.balance :=
+    sc.ClosureRuleFacts P.attempt P.candidate P.changeMode P.balance :=
   closureRuleFacts_of_balanceCall hg hs.countsAgree hs.sourcesUsable hs.balance
 
 /-- No bundle in a value pool that is not usable. Let the fixed context have the guarantees, and
@@ -320,7 +341,7 @@ theorem noBundle_of_notUsable
     (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUsable) :
     ∀ x, sc.usable x = false →
       (sc.layout.layout (sc.attemptContext P.attempt) P.changeMode
-        (Candidate.ofNotes P.notes a.outputs).counts).shielded x = BundleLayout.empty :=
+        P.candidate.counts).shielded x = BundleLayout.empty :=
   noBundle_of_ruleV3 hg hreq hs.sourcesUsable hs.admissible.v3
 
 end FurtherNotesSound

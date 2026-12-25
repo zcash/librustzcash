@@ -14,7 +14,7 @@ The module holds these theorems:
 
 * the attempt of the proposal of a sweep is the attempt of the result
   (`SearchContext.sweep_attempt`), and a new candidate that the wallet keeps passes the tests of a
-  candidate with further notes for its lists with splits
+  candidate with further inputs for its lists with splits
   (`SearchContext.testedProposal_of_sweepBalance?`);
 * the notes (`SearchContext.sweep_sweptNotes`): every value pool other than `x` has the notes of the
   result; the notes of `x` are those of the result followed by `e`; `e` is empty or the first
@@ -123,7 +123,7 @@ theorem sweep_attempt (hu : sc.ProposalSound v a modes notes mu bu)
 source value pools of `a`, let `notes` hold a note in the managed value pool, and let the wallet
 keep the new candidate with the further notes `extra`, with `m` and `b`. Then the proposal of the
 notes with `extra` after the notes of the managed value pool, with `m` and `b`, passes the tests of
-a candidate with further notes for the lists with splits `splitsOf extra`. -/
+a candidate with further inputs for the lists with splits `splitsOf extra`. -/
 theorem testedProposal_of_sweepBalance?
     (hsrc : (Candidate.ofNotes notes a.outputs).sources = a.sources) (hx : notes plan.pool ≠ [])
     {extra : List Note} {m : ChangeMode} {b : TransactionBalance}

@@ -62,7 +62,8 @@ The module holds these theorems:
   no error (`SearchContext.DustReportFacts.proposeRequest_result`).
 
 The module `ProposalTests` holds the theorem that every proposal of a request passes the tests of a
-candidate with further notes. No definition or theorem of this module names a particular value pool.
+candidate with further inputs. No definition or theorem of this module names a particular value
+pool.
 -/
 
 namespace InputSelection

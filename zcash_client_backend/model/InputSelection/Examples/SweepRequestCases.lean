@@ -137,14 +137,14 @@ example (r : SearchRun) (m : ChangeMode) (b : TransactionBalance)
     (h : sweepSearch.runRequest (sweepView.searchLists sweepSearch.params) = .ok r)
     (hr : r.outcome = .result payIronwood resultNotes m b) :
     RuleV3 (sweepSearch.attemptContext (viewProposal m b).attempt)
-        (Candidate.ofNotes (viewProposal m b).notes) (viewProposal m b).changeMode ∧
+        (viewProposal m b).candidate (viewProposal m b).changeMode ∧
       sweepSearch.ClosureRuleFacts (viewProposal m b).attempt
-        (Candidate.ofNotes (viewProposal m b).notes) (viewProposal m b).changeMode
+        (viewProposal m b).candidate (viewProposal m b).changeMode
         (viewProposal m b).balance ∧
       ∀ x, sweepSearch.usable x = false →
         (sweepSearch.layout.layout (sweepSearch.attemptContext (viewProposal m b).attempt)
           (viewProposal m b).changeMode
-          (Candidate.ofNotes (viewProposal m b).notes).counts).shielded x =
+          (viewProposal m b).candidate.counts).shielded x =
           BundleLayout.empty := by
   obtain ⟨heq, hs⟩ :=
     SearchContext.runRequest_finishProposal_sound_of_some (splitsOf := noSplits)

@@ -6,7 +6,7 @@ import InputSelection.RequestProposal
 This module holds three theorems about every change mode and every proposal, with and without a
 sweep:
 
-* the proposal with further notes passes the tests of a candidate with further notes
+* the proposal with further notes passes the tests of a candidate with further inputs
   (`SearchContext.addFurtherNotes_tested`);
 * so does every proposal of a request (`SearchContext.proposeRequest_tested`), when the lists agree
   with a view. The theorem has no hypothesis on the lists with splits, on the sweep plan or on the
@@ -25,7 +25,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
   {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
   {sweep? : Option SweepPlan} {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
-/-- The proposal with further notes passes the tests of a candidate with further notes
+/-- The proposal with further notes passes the tests of a candidate with further inputs
 (`SearchContext.TestedProposal`), for some optional lists with splits. The hypothesis is that the
 unswept proposal is sound for the list `sc.modesFor (splitsOf []) a.kind a.sourceSummary`. -/
 theorem addFurtherNotes_tested
@@ -54,7 +54,7 @@ theorem addFurtherNotes_tested
       exact ⟨splitsOf extra, testedProposal_of_sweepBalance? hs.sources
         (hs.notes_ne_nil (Attempt.sources_of_sweepPlan?_eq_some hplan)) hbal⟩
 
-/-- Every proposal of a request passes the tests of a candidate with further notes
+/-- Every proposal of a request passes the tests of a candidate with further inputs
 (`SearchContext.TestedProposal`), for some optional lists with splits and an attempt of the search
 (`SearchContext.attempts`). The hypotheses are that the lists agree with the view `v`, and that the
 function for the proposal of a request returns the result `P`. The theorem has no hypothesis on
