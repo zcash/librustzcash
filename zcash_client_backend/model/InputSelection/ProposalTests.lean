@@ -15,7 +15,10 @@ This module holds theorems about every change mode and every proposal, with and 
   The theorem has no hypothesis on the lists with splits, on the sweep plan or on the guarantees of
   the fixed context;
 * each such transparent output has a source class of the request
-  (`SearchContext.isSourceClass_of_extendsOutputs`);
+  (`SearchContext.isSourceClass_of_extendsOutputs`). For a proposal of a request, those of the
+  result come first, each further one is worth at most the floor of its class, each is a spendable
+  output of the view, and no outpoint occurs twice
+  (`SearchContext.proposeRequest_transparentInputs`);
 * the facts of the fee hold for every proposal of a request
   (`SearchContext.proposeRequest_feeFacts`), when the lists agree with a view.
 
@@ -113,6 +116,48 @@ theorem isSourceClass_of_extendsOutputs {P : Proposal} (ha : a ∈ sc.attempts l
   · obtain ⟨t, ht, ho⟩ := List.mem_flatMap.mp ho
     rw [(mem_uneconomicOutputsIn_iff.mp (List.mem_of_mem_take ho)).2.1]
     exact (Bool.and_eq_true_iff.mp ((sc.mem_freeOutputClasses_iff a m t).mp ht)).2
+
+/-- The transparent inputs of every proposal of a request.
+
+Hypotheses: the lists agree with the view `v`, and the function for the proposal of a request
+returns the result `P`.
+
+Conclusion: the function for a request with its report returns a result `R`. The transparent outputs
+that every candidate of `R.attempt` spends are the first ones of `P`, each further one is worth at
+most the floor of its class, and each transparent output that `P` spends is a spendable output of
+the view in a lock class of `R.attempt`. No outpoint occurs twice among them, and the class of each
+is a source class of the request. The theorem `SearchContext.proposeRequest_tested` has the order of
+the further ones. The theorem holds for every `splitsOf`, and with and without a sweep. -/
+theorem proposeRequest_transparentInputs (hagree : lists.AgreesWith v sc.params) {P : Proposal}
+    (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    (∃ R, sc.runRequestReport lists = .ok (.result R) ∧
+        R.attempt.outputs <+: P.attempt.outputs ∧
+        (∀ o ∈ P.furtherOutputs R.attempt, o.value ≤ sc.params.outputFloor o.cls) ∧
+        ∀ o ∈ P.attempt.outputs, ∃ c ∈ R.attempt.locks.classes, o ∈ v.outputs c) ∧
+      (P.attempt.outputs.map SpendableOutput.outpoint).Nodup ∧
+      ∀ o ∈ P.attempt.outputs, sc.isSourceClass o.cls = true := by
+  obtain ⟨R, _, hreport, ha, _, houtputs⟩ := proposeRequest_tested hagree h
+  have hprefix := houtputs.outputs_prefix
+  have hsource := isSourceClass_of_extendsOutputs ha houtputs
+  obtain ⟨j, hj⟩ := houtputs
+  have hfurther : ∀ o ∈ P.furtherOutputs R.attempt,
+      o ∈ sc.uneconomicOutputsIn lists R.attempt o.cls := by
+    intro o ho
+    rw [List.append_cancel_left ((Proposal.outputs_eq_append hprefix).symm.trans hj)] at ho
+    obtain ⟨t, _, ho⟩ := List.mem_flatMap.mp ho
+    have ho := List.mem_of_mem_take ho
+    rw [(mem_uneconomicOutputsIn_iff.mp ho).2.1]
+    exact ho
+  refine ⟨⟨R, hreport, hprefix,
+    fun o ho => (mem_uneconomicOutputsIn_iff.mp (hfurther o ho)).2.2, fun o ho => ?_⟩, ?_, hsource⟩
+  · have hsourceO := hsource o ho
+    rw [Proposal.outputs_eq_append hprefix] at ho
+    rcases List.mem_append.mp ho with ho | ho
+    · exact (isOutputSet_of_mem_attempts ha).mem_view hagree (locks_mem_of_mem_attempts ha) ho
+    · exact List.mem_flatMap.mp (mem_view_of_mem_uneconomicOutputsIn hagree
+        (locks_mem_of_mem_attempts ha) hsourceO (hfurther o ho))
+  · rw [hj]
+    exact outpoints_nodup_append_uneconomicOutputs hagree ha P.changeMode j
 
 /-- The facts of the fee hold for every proposal of a request (`SearchContext.FeeFacts`): its
 transaction pays at least the mode fee, and at most `maxSurplusToFee` above it. The hypotheses are

@@ -36,7 +36,9 @@ The module holds these theorems:
 * the attempt with the source value pools and the transparent outputs of the result is the attempt
   of the result (`Attempt.withSources_self`), and with other source value pools or other transparent
   outputs the kind is `general` (`Attempt.kind_withSources_of_ne`,
-  `Attempt.kind_withSources_of_outputs_ne`).
+  `Attempt.kind_withSources_of_outputs_ne`). With further transparent outputs, each of the two facts
+  of the source summary holds when it holds for the attempt of the result or for a further output
+  (`Attempt.sourceSummary_withSources_append`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -78,6 +80,22 @@ set `U` of source value pools. -/
 theorem kind_withSources_of_outputs_ne {a : Attempt} {outputs : List SpendableOutput}
     (h : outputs ≠ a.outputs) (U : PoolSet) : (a.withSources U outputs).kind = .general :=
   ite_eq_right fun ⟨_, houtputs⟩ => h houtputs
+
+/-- The source summary of the attempt with further transparent outputs. The outputs are those that
+every candidate of `a` spends, followed by `further`. Each of the two facts of the source summary
+holds exactly when it holds for `a` or for an output of `further`: a class with coinbase outputs,
+and a class with post-quantum outputs. -/
+theorem sourceSummary_withSources_append (a : Attempt) (U : PoolSet)
+    (further : List SpendableOutput) :
+    (a.withSources U (a.outputs ++ further)).sourceSummary =
+      { pools := U
+        coinbase := a.sourceSummary.coinbase ||
+          further.any fun o => (InputClass.transparent o.cls).isCoinbase
+        postQuantum := a.sourceSummary.postQuantum ||
+          further.any fun o => (InputClass.transparent o.cls).isPostQuantum } := by
+  show SourceSummary.mk _ _ _ = _
+  rw [SourceSummary.mk.injEq]
+  exact ⟨rfl, List.any_append, List.any_append⟩
 
 /-- The attempt with the source value pools `U` has the source value pools `U`. -/
 theorem sources_withSources (a : Attempt) (U : PoolSet) (outputs : List SpendableOutput) :

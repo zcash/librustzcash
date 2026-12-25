@@ -12,7 +12,10 @@ and the proposal that the wallet returns:
 * a free P2PKH output for a result of the attempt in the value pool of the payments with P2PKH
   change, which changes the kind of the attempt and no fact of the source summary;
 * an uneconomic coinbase output, which the wallet adds beside Ironwood change and not beside P2PKH
-  change.
+  change;
+* uneconomic post-quantum outputs, of which the wallet adds a coinbase output beside Ironwood
+  change, and none beside P2PKH change;
+* the theorems about the transparent inputs of a proposal, instantiated.
 
 The lists of a view use `List.mergeSort`, which does not reduce under plain `decide`, so these
 proofs are `decide +kernel`.
@@ -25,9 +28,9 @@ namespace InputSelection.Examples.FreeOutputRequestCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (note zat ironwoodOne)
-open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhCoinbase p2pkhMode output)
+open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhCoinbase pqSingle p2pkhMode output)
 open InputSelection.Examples.OutputPaymentFixtures
-open InputSelection.Examples.FreeOutputFixtures (gracePayment toShielded)
+open InputSelection.Examples.FreeOutputFixtures (gracePayment pqCoinbase toShielded)
 
 /-- A free input beside a fixed input, with 4 grace actions. The P2PKH output of 30,000 pays, with
 Ironwood change. The Ironwood bundle has two logical actions, and one or two P2PKH inputs of 151
@@ -79,6 +82,55 @@ example :
         .ok (.result { paymentProposal [output p2pkh 40_000 0] [] p2pkhMode (zat 8_000) with
           balance := { changeValues := [zat 8_000], feePaid := zat 12_000 } }) := by
   decide +kernel
+
+/-- Uneconomic post-quantum outputs of 500 beside a P2PKH output of 40,000, with 14 grace actions.
+The post-quantum input has 7,903 bytes, and with the P2PKH input the transparent inputs have 11
+logical actions. So the fee stays 14,000. With Ironwood change, the wallet adds a post-quantum
+coinbase output, and the change is 6,500. Both facts of the source summary change. With P2PKH
+change, the wallet does not add a post-quantum output that is no coinbase output: the change
+strategy then lists a post-quantum change output in place of the P2PKH one. -/
+example :
+    let sc := gracePayment (ironwoodPayoutOf 20_000) [p2pkh, pqSingle, pqCoinbase] 14
+    let fixed := paymentProposal [output p2pkh 40_000 0] [] p2pkhMode (zat 6_000)
+    let free := paymentProposal [output p2pkh 40_000 0, output pqCoinbase 500 1] [] ironwoodOne
+      (zat 6_500)
+    proposalFor sc toShielded
+        (viewWith .ironwood [] [output p2pkh 40_000 0, output pqCoinbase 500 1]) =
+        .ok (.result { free with
+          balance := { changeValues := [zat 6_500], feePaid := zat 14_000 } }) ∧
+      (free.attempt.sourceSummary.coinbase, free.attempt.sourceSummary.postQuantum) =
+        (true, true) ∧
+      (fixed.attempt.sourceSummary.coinbase, fixed.attempt.sourceSummary.postQuantum) =
+        (false, false) ∧
+      proposalFor sc toP2pkh
+        (viewWith .ironwood [] [output p2pkh 40_000 0, output pqSingle 500 1]) =
+        .ok (.result { fixed with
+          balance := { changeValues := [zat 6_000], feePaid := zat 14_000 } }) := by
+  decide +kernel
+
+/-- With a further post-quantum output that is no coinbase output, the source summary keeps the fact
+about coinbase outputs, and the fact about post-quantum outputs holds, by
+`Attempt.sourceSummary_withSources_append`. -/
+example (a : Attempt) :
+    (a.withSources a.sources (a.outputs ++ [output pqSingle 500 1])).sourceSummary =
+      { pools := a.sources, coinbase := a.sourceSummary.coinbase, postQuantum := true } := by
+  rw [Attempt.sourceSummary_withSources_append, SourceSummary.mk.injEq]
+  exact ⟨rfl, Bool.or_false _, Bool.or_true _⟩
+
+/-- The transparent inputs of every proposal of a request have distinct outpoints, and each is in a
+source class of the request, by `SearchContext.proposeRequest_transparentInputs`. Two of them can
+have one class. The theorem `SearchContext.proposeRequest_isPostQuantum_change` is for every
+post-quantum output and every transparent change output. For one output of the class `pqSingle` and
+the P2PKH change mode, it says that a proposal that spends the output does not have this change
+mode. -/
+example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : WalletView}
+    {P : Proposal} (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists (fun _ => none) none = .ok (.result P)) :
+    ((P.attempt.outputs.map SpendableOutput.outpoint).Nodup ∧
+        ∀ o ∈ P.attempt.outputs, (sc.withStrategy s).isSourceClass o.cls = true) ∧
+      (output pqSingle 500 1 ∈ P.attempt.outputs → P.changeMode ≠ p2pkhMode) :=
+  ⟨(SearchContext.proposeRequest_transparentInputs hagree h).2, fun ho hm =>
+    absurd (SearchContext.proposeRequest_isPostQuantum_change hagree h ho rfl hm) (by decide)⟩
 
 /-- A proposal with free inputs that has the notes of the result and is not the unswept proposal has
 more transparent outputs than the result, by `SearchContext.addFreeInputs_eq_or_lt`. -/

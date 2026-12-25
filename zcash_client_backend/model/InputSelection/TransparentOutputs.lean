@@ -15,7 +15,9 @@ This module holds theorems about the transparent outputs of a transaction.
   coinbase output is a source class of the request, and rule V3 holds for the list of a change
   strategy (`SearchContext.outputSizes_eq_nil_of_coinbase`). The theorem is about a candidate of any
   input classes. So a proposal of a request that spends a coinbase output has no transparent output
-  (`SearchContext.proposeRequest_outputSizes_of_coinbase`).
+  (`SearchContext.proposeRequest_outputSizes_of_coinbase`), also when the coinbase output is a free
+  input. A transparent change output of a proposal that spends a post-quantum output is itself a
+  post-quantum output (`SearchContext.proposeRequest_isPostQuantum_change`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -138,6 +140,27 @@ theorem proposeRequest_outputSizes_of_coinbase {s : ChangeStrategy} {P : Proposa
     ((SpendableOutput.countIn_pos_iff _ _).mpr ⟨o, ho, rfl⟩)
     ((Candidate.balanceCall_isOk_iff ((sc.withStrategy s).ruleContext_hasModeFee _) _ _).mp
       ⟨_, htested.balanceCall_eq⟩).v3 sc.layout
+
+/-- Transparent change beside a post-quantum input is a post-quantum output.
+
+Hypotheses: the lists agree with the view `v`; the function for the proposal of a request returns
+the result `P` for the change modes of the change strategy `s`; `P` spends an output `o` in a class
+of post-quantum outputs; and the change mode of `P` is the transparent change output `t`.
+
+Conclusion: `t` is a post-quantum output. The output `o` can be an output of the attempt of the
+result or a free input. The theorem holds for every `splitsOf`, and with and without a sweep. -/
+theorem proposeRequest_isPostQuantum_change {s : ChangeStrategy} {P : Proposal}
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
+    {o : SpendableOutput} (ho : o ∈ P.attempt.outputs)
+    (hpq : (InputClass.transparent o.cls).isPostQuantum = true) {t : TransparentChange}
+    (ht : P.changeMode = .transparent t) : t.IsPostQuantum := by
+  obtain ⟨_, _, _, _, htested, _⟩ := proposeRequest_tested hagree h
+  have hv3 := ((Candidate.balanceCall_isOk_iff ((sc.withStrategy s).ruleContext_hasModeFee _) _
+    _).mp ⟨_, htested.balanceCall_eq⟩).v3
+  rw [ht] at hv3
+  exact ChangeStrategy.isPostQuantum_of_mem_modes (s := s) (decide_eq_true
+    ⟨.transparent o.cls, (SpendableOutput.countIn_pos_iff _ _).mpr ⟨o, ho, rfl⟩, hpq⟩) hv3
 
 end SearchContext
 
