@@ -27,6 +27,10 @@ The module holds these theorems:
   all their attempts, with the same outcome and the same records
   (`SearchContext.searchRounds_eq`); the search of a request is such a search
   (`SearchContext.search_eq`);
+* the attempts of the report (`SearchContext.reportAttempts`) are attempts of the list, for a
+  request all of them (`SearchContext.mem_attempts_of_mem_reportAttempts`,
+  `SearchContext.reportAttempts_eq`), and without a result, the records of the search of a request
+  are those of the search over these attempts (`SearchContext.search_noResult_reportAttempts`);
 * the three outcomes of the search of a request (`SearchContext.search_outcome`,
   `SearchContext.search_result`, `SearchContext.search_error`, `SearchContext.search_noResult`).
 
@@ -121,6 +125,14 @@ pools that the wallet computes from the lists (`SearchContext.eligiblePools`). -
 def search (sc : SearchContext) (lists : SearchLists) : SearchRun :=
   sc.searchRounds lists (sc.eligiblePools lists) sc.rounds
 
+/-- The attempts of the report of a search without a result. The argument `sc` is the fixed context,
+and `lists` is the note lists of the search. The result is the attempts of the rounds whose records
+stay (`Round.lastRounds`), in the order of the search: for each group of lock classes, the attempts
+of its last round. The rounds alone determine the result: when the last round of a group has no
+attempt, the result has no attempt of an earlier round of the group in its place. -/
+def reportAttempts (sc : SearchContext) (lists : SearchLists) : List Attempt :=
+  sc.attemptsFrom (sc.eligiblePools lists) (Round.lastRounds sc.rounds)
+
 /-- The attempts that the wallet searches for a request:
 `sc.searchedFrom lists (sc.attempts lists)`. The arguments are those of `SearchContext.search`. -/
 def searched (sc : SearchContext) (lists : SearchLists) : List Attempt :=
@@ -209,6 +221,30 @@ theorem search_eq (sc : SearchContext) (lists : SearchLists) :
 theorem search_outcome (sc : SearchContext) (lists : SearchLists) :
     (sc.search lists).outcome = (sc.searchFrom lists (sc.attempts lists)).outcome :=
   searchRounds_outcome ..
+
+/-- Every attempt of the report is an attempt of the list. -/
+theorem mem_attempts_of_mem_reportAttempts {a : Attempt} (h : a ∈ sc.reportAttempts lists) :
+    a ∈ sc.attempts lists := by
+  obtain ⟨r, hr, ha⟩ := List.mem_flatMap.mp h
+  exact List.mem_flatMap.mpr ⟨r, (Round.lastRounds_sublist _).subset hr, ha⟩
+
+/-- The attempts of the report of a request are all its attempts: each group has one round. -/
+theorem reportAttempts_eq (sc : SearchContext) (lists : SearchLists) :
+    sc.reportAttempts lists = sc.attempts lists := by
+  rw [reportAttempts, Round.lastRounds_eq_self sc.rounds_pairwise_outputs_eq, attempts]
+
+/-- The records of a search without a result. If the search of a request returns no result, then the
+search over the attempts of the report returns no result, the wallet searches each of them, and the
+records of the search of the request are those of the search over these attempts. -/
+theorem search_noResult_reportAttempts (h : (sc.search lists).outcome = .noResult) :
+    (sc.searchFrom lists (sc.reportAttempts lists)).outcome = .noResult ∧
+      sc.searchedFrom lists (sc.reportAttempts lists) = sc.reportAttempts lists ∧
+      (sc.search lists).records = (sc.searchFrom lists (sc.reportAttempts lists)).records := by
+  obtain ⟨hall, _⟩ := searchFrom_noResult ((search_outcome sc lists).symm.trans h)
+  have hno : (sc.searchFrom lists (sc.reportAttempts lists)).outcome = .noResult :=
+    (searchFrom_outcome_eq_noResult_iff ..).mpr fun a ha =>
+      hall a (mem_attempts_of_mem_reportAttempts ha)
+  exact ⟨hno, (searchFrom_noResult hno).2, searchRounds_records h⟩
 
 /-- A result of the search over the attempts of a request. If the search returns
 `.result a notes m b`, then the list of the attempts is `pre ++ a :: post`, the search within every

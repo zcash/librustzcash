@@ -17,10 +17,10 @@ theorem that the report is exact.
   change mode or in a split in the same value pool (`SearchContext.not_ruleV0_of_valueTooLow`).
 * The report: when the function for a request with its report returns "insufficient funds", either
   the wallet made no all-notes call, the report holds the sum 0 and the required amount of the case
-  without a pair, and under the guarantees the list of the attempts is empty; or every entry has the
-  error `ModeError.valueTooLow`, and the report holds the sum of the input totals and the required
-  amount of the first entry with the least excess of the required amount over the sum. In both cases
-  no selection of eligible notes of an attempt of the list, with a note in each source value pool,
+  without a pair, and under the guarantees the report has no attempt; or every entry has the error
+  `ModeError.valueTooLow`, and the report holds the sum of the input totals and the required amount
+  of the first entry with the least excess of the required amount over the sum. In both cases no
+  selection of eligible notes of an attempt of the report, with a note in each source value pool,
   passes rule V0 in a listed change mode that is not a split (`SearchContext.FundsReportFacts`,
   `SearchContext.runRequestReport_insufficientFunds_facts`).
 
@@ -201,9 +201,9 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
   /-- The choice of the reason from `entries` is the reason of the report. -/
   choice : sc.chooseReason entries = some (.insufficientFunds available required)
   /-- Without an entry, the sum is 0, the required amount is `sc.noPairRequired?`, and under the
-  guarantees the list of the attempts is empty. -/
+  guarantees the report has no attempt. -/
   noEntry : entries = [] → available.val = 0 ∧ required = sc.noPairRequired? ∧
-    (sc.Guarantees → sc.attempts lists = [])
+    (sc.Guarantees → sc.reportAttempts lists = [])
   /-- With entries, the result of every entry is the error `.valueTooLow r` for some `r`. -/
   tooLow : entries ≠ [] → ∀ e ∈ entries, ∃ r, e.result = .error (.valueTooLow r)
   /-- With entries, the list is `pre ++ e :: post`, the result of `e` is the error
@@ -221,12 +221,12 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
     (required = none → ∀ e' ∈ entries, ∀ a' r', e'.shortfall? = some (a', r') → r' = none) ∧
     ∀ e' ∈ pre, ∀ a' r', e'.shortfall? = some (a', r') →
       r'.map (fun z => z.val - a'.val) ≠ required.map (fun z => z.val - available.val)
-  /-- Exactness: for every attempt `a` of the list and every change mode `m` whose `m.withoutSplit`
-  the change strategy lists for `a`, no selection of the eligible notes of `a` in the view, with a
-  note in each source value pool of `a`, passes rule V0 in `m`, in the rule context of `a`. So no
-  selection passes rule V0 in a listed change mode that is not a split, or in a split in the same
-  value pool. -/
-  exact : ∀ a ∈ sc.attempts lists, ∀ m : ChangeMode,
+  /-- Exactness: for every attempt `a` of the report and every change mode `m` whose
+  `m.withoutSplit` the change strategy lists for `a`, no selection of the eligible notes of `a` in
+  the view, with a note in each source value pool of `a`, passes rule V0 in `m`, in the rule context
+  of `a`. So no selection passes rule V0 in a listed change mode that is not a split, or in a split
+  in the same value pool. -/
+  exact : ∀ a ∈ sc.reportAttempts lists, ∀ m : ChangeMode,
     m.withoutSplit ∈ sc.listedModes a.kind a.sourceSummary →
     ∀ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
       (∀ y, a.sources y = true → s.notes y ≠ []) →

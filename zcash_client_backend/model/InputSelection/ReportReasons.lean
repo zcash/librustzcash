@@ -99,7 +99,8 @@ theorem runRequestReport_error_facts (hagree : lists.AgreesWith v sc.params) {e 
       rw [hl]
       exact List.mem_append_cons_self
     obtain ⟨ha, _, _⟩ := (sc.mem_allNotesPairs_iff lists p).mp hmem
-    exact ⟨eq_feeUnavailable_of_allNotesCall_eq_ends hagree hpass ha hp, _, hrun,
+    exact ⟨eq_feeUnavailable_of_allNotesCall_eq_ends hagree hpass
+      (mem_attempts_of_mem_reportAttempts ha) hp, _, hrun,
       Or.inr ⟨hno, hrec, pre, p, post, hl, hpre, hp⟩⟩
 
 end SearchContext

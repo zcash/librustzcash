@@ -16,6 +16,9 @@ breaks a limit.
   caps, under a size estimate with the properties of `LayoutContext.ValidEstimate`. For each
   value pool, the notes that the wallet evaluated are a permutation of the eligible notes of the
   attempt (`SearchContext.allNotes_perm_of_withinLimits`).
+* The candidate of an entry within the limits is a candidate that the wallet evaluated in the search
+  within the attempt of the entry, when the search has no result
+  (`SearchContext.candidate_evaluated_of_mem_allNotesCalls`).
 * Every entry that covers the payouts breaks a limit, when the search has no result and no record
   (`SearchContext.entryLayout_not_withinLimits`).
 * The report: when the function for a request with its report returns "limit exceeded" with the
@@ -106,6 +109,29 @@ theorem allNotes_perm_of_withinLimits (hagree : lists.AgreesWith v sc.params)
     ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).distinctPositions y).nodup
     (s.mem_eligible y) hlen
 
+/-- The candidate of a call within the limits is a candidate that the wallet evaluated.
+
+Hypotheses: the lists agree with the view and pass the test of the range; the size estimate
+satisfies `LayoutContext.ValidEstimate`; the search of the request returns no result; the all-notes
+calls return the entries `entries`; and the candidate of the entry `e` passes the limit test in the
+change mode of `e`.
+
+Conclusion: the wallet evaluated the candidate of `e`, as the candidate of some notes `notes`, in
+the search within the attempt of `e`, and no change mode passes for it. -/
+theorem candidate_evaluated_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
+    (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
+    (hno : (sc.search lists).outcome = .noResult) (h : sc.allNotesCalls lists = .ok entries)
+    {e : AllNotesEntry} (he : e ∈ entries)
+    (hlim : sc.PassesLimitTest e.attempt e.candidate e.changeMode) :
+    ∃ notes ∈ sc.runEvaluated e.attempt (sc.attemptCandidates lists e.attempt),
+      Candidate.ofNotes notes e.attempt.outputs = e.candidate ∧
+        sc.candidateOutcome e.attempt notes = .noChangeMode := by
+  obtain ⟨ha, hm, _⟩ := entry_pair_of_mem_allNotesCalls h he
+  have hcand := candidate_eq_of_mem_allNotesCalls hagree hpass h he
+  obtain ⟨hall, _⟩ := search_noResult hno
+  rw [hcand] at hlim ⊢
+  exact allNotes_mem_runEvaluated_of_withinLimits hagree hvalid ha (hall _ ha) hm hlim
+
 /-- Every entry that covers the payouts breaks a limit.
 
 Hypotheses: the lists agree with the view; the size estimate satisfies
@@ -120,21 +146,13 @@ theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
     (hcov : e.CoversPayouts) : ¬ sc.limits.WithinLimits sc.layout (sc.entryLayout e) := by
   obtain ⟨_, hpass, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
   rw [← hsearch] at hno hrec
-  obtain ⟨ha, hm, _⟩ := entry_pair_of_mem_allNotesCalls h he
-  have hcand := candidate_eq_of_mem_allNotesCalls hagree hpass h he
+  obtain ⟨_, hm, _⟩ := entry_pair_of_mem_allNotesCalls h he
   intro hwithin
-  have hlim : sc.PassesLimitTest e.attempt
-      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks
-        e.attempt.outputs).allNotes.candidate
-      e.changeMode := by
-    rw [← hcand]
-    exact hwithin
-  obtain ⟨hall, _⟩ := search_noResult hno
   obtain ⟨notes, hmem, hnotes, hnc⟩ :=
-    allNotes_mem_runEvaluated_of_withinLimits hagree hvalid ha (hall _ ha) hm hlim
+    candidate_evaluated_of_mem_allNotesCalls hagree hpass hvalid hno h he hwithin
   obtain ⟨hfailsAll, _⟩ := evaluate_noChangeMode hnc
   obtain ⟨hfails, _⟩ := hfailsAll e.changeMode hm
-  rw [hnotes, ← hcand] at hfails
+  rw [hnotes] at hfails
   rcases hcov with ⟨b, hb⟩ | ⟨s, hs⟩
   · rcases hfails with hn | ⟨_, hf⟩
     · exact hn hwithin
@@ -143,9 +161,10 @@ theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
   · have hcbt := balanceCall_eq_fails_of_mem_allNotesCalls h he hs
     have hset : sc.SetsRecord e.attempt (Candidate.ofNotes notes e.attempt.outputs)
         e.changeMode.recordKind e.changeMode := by
-      rw [hnotes, ← hcand]
+      rw [hnotes]
       exact ⟨rfl, hwithin, s, hcbt⟩
-    have hsome := search_record_isSome_of_setsRecord hno ha hmem hnc hm hset
+    have hsome := search_record_isSome_of_setsRecord hno
+      (attempt_mem_reportAttempts_of_mem_allNotesCalls h he) hmem hnc hm hset
     rw [hrec, Records.get_empty] at hsome
     nomatch hsome
 
