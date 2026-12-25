@@ -209,3 +209,5 @@ import InputSelection.ClassOutcomes
 import InputSelection.ClassRules
 import InputSelection.ClassAnswer
 import InputSelection.ClassAnswerFacts
+import InputSelection.ClassFreeInputs
+import InputSelection.ClassFinal

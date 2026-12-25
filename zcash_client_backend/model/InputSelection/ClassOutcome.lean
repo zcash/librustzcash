@@ -119,7 +119,9 @@ def checkedStep (q : ClassRequest) (reports : EverythingReports) (lists : Search
 
 /-- The function for a request by class. The argument `q` is the request, `reports` is the reports
 of storage, and `lists` is the lists. The result is the error of a check or of the test of the range
-(`ClassRequest.checkedStep`), and otherwise the outcome of the stages. -/
+(`ClassRequest.checkedStep`), and otherwise the outcome of the stages. A proposal is the first
+proposal of the request. A wallet returns the value of `ClassRequest.outcomeFinal`, which has the
+free inputs too. -/
 def outcome (q : ClassRequest) (reports : EverythingReports) (lists : SearchLists) :
     Except ClassRequestError (ProposalOutcome ClassReason) :=
   (q.checkedStep reports lists).map (q.stepOutcome lists)

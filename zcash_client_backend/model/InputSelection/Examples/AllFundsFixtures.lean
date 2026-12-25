@@ -20,8 +20,9 @@ the size estimate of the fixed context (`outputBytesLayout_validEstimate`,
 `AllFundsSplitCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases`, `CountSelectionCases`,
 `AllFundsCases`, `AllFundsViewCases`, `AllFundsFailureFixtures`, `AllFundsFailureCases`,
 `EverythingCases`, `ClassRequestFixtures`, `ClassRequestCases`, `ClassReasonCases`,
-`AllFundsPathCases` and `ClassAnswerCases` use these values. The root module `InputSelection` and
-the model modules import no example module. `lake build` checks every example module.
+`AllFundsPathCases`, `ClassAnswerCases` and `ClassFinalCases` use these values. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module.
 -/
 
 namespace InputSelection.Examples.AllFundsFixtures
