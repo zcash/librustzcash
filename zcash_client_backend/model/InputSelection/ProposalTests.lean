@@ -139,15 +139,10 @@ theorem proposeRequest_transparentInputs (hagree : lists.AgreesWith v sc.params)
   obtain ⟨R, _, hreport, ha, _, houtputs⟩ := proposeRequest_tested hagree h
   have hprefix := houtputs.outputs_prefix
   have hsource := isSourceClass_of_extendsOutputs ha houtputs
-  obtain ⟨j, hj⟩ := houtputs
   have hfurther : ∀ o ∈ P.furtherOutputs R.attempt,
-      o ∈ sc.uneconomicOutputsIn lists R.attempt o.cls := by
-    intro o ho
-    rw [List.append_cancel_left ((Proposal.outputs_eq_append hprefix).symm.trans hj)] at ho
-    obtain ⟨t, _, ho⟩ := List.mem_flatMap.mp ho
-    have ho := List.mem_of_mem_take ho
-    rw [(mem_uneconomicOutputsIn_iff.mp ho).2.1]
-    exact ho
+      o ∈ sc.uneconomicOutputsIn lists R.attempt o.cls := fun _ ho =>
+    (mem_uneconomicOutputsIn_of_mem_furtherOutputs houtputs ho).2
+  obtain ⟨j, hj⟩ := houtputs
   refine ⟨⟨R, hreport, hprefix,
     fun o ho => (mem_uneconomicOutputsIn_iff.mp (hfurther o ho)).2.2, fun o ho => ?_⟩, ?_, hsource⟩
   · have hsourceO := hsource o ho

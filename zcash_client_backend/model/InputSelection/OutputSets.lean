@@ -255,11 +255,16 @@ theorem IsOutputSet.respects_transparentInputBytes (h : sc.IsOutputSet lists L X
   refine congrArg List.sum (List.map_congr_left fun t _ => ?_)
   rw [TransparentClass.byteWeight_one, Nat.one_mul, hcounts]
 
-/-- For lists that agree with the view and lock classes `L` of the policy, the list of a source
-class `t` holds outputs of the view: a part of the outputs of the class `t` in the lock classes `L`,
-in some order. -/
-theorem outputs_sublist_of_agreesWith {v : WalletView} (hagree : lists.AgreesWith v sc.params)
-    (hL : L ∈ sc.policy.attemptLocks) {t : TransparentClass} (ht : sc.isSourceClass t = true) :
+/-- The list of a source class holds outputs of the view.
+
+Hypotheses: the lists agree with the view for the parameters `params` and the sets of lock classes
+`locks` (`SearchLists.AgreesFor`); `L` is in `locks`; and `t` is a source class of `params`.
+
+Conclusion: the list of `t` for `L` is a part of the outputs of the class `t` in the lock classes
+`L`, in the order of the view for them (`WalletView.outputsFor`). -/
+theorem outputs_sublist_of_agreesWith {v : WalletView} {params : SearchParams}
+    {locks : List AttemptLocks} (hagree : lists.AgreesFor v params locks) (hL : L ∈ locks)
+    {t : TransparentClass} (ht : params.sourceClasses t = true) :
     (lists.outputs L t).Sublist (v.outputsFor L t) := by
   rw [hagree.outputs L hL t ht]
   exact List.take_sublist _ _

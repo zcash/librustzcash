@@ -171,14 +171,14 @@ example (action : DustAction) {lists : SearchLists} {v : WalletView}
     let u := ((shieldP2pkh action).unswept modes? P).1
     let U := ((shieldP2pkh action).unswept modes? P).2
     ∃ r r', (shieldP2pkh action).IsGreatest lists v P r ∧ u.AdmissibleAt U.candidate r' ∧
-      r' ≤ r ∧ U.notes = P.notes ∧ U.attempt = P.attempt ∧
+      r' ≤ r ∧ U.notes = P.notes ∧ U.attempt = P.attempt ∧ U.candidate = P.candidate ∧
       U.balance.feePaid.val = u.modeFee U.candidate.counts := by
   obtain ⟨r, hP⟩ := AllFundsRequest.greatestProposal_isGreatest ha
     ((AllFundsRequest.maxSpendable_eq_result_iff P).mp h).2
   obtain ⟨r', hU⟩ :=
     AllFundsRequest.unswept_isUnswept hP.toIsAnswer.toProposalDelivers (modes? := modes?) rfl
   exact ⟨r, r', hP, hU.admissible, hU.residual_le fun hsplit => hsplit rfl, hU.notes_eq,
-    hU.attempt_eq, hU.balance.2⟩
+    hU.attempt_eq, hU.candidate_eq, hU.balance.2⟩
 
 /-- A list with splits. Every change mode before the last is a split of the change mode of the
 request, by `AllFundsRequest.modesBefore_of_listWithSplits`. -/

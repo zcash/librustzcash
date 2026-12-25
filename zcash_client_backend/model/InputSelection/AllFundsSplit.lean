@@ -33,8 +33,9 @@ The module holds these theorems:
 * the facts of the unswept proposal (`AllFundsRequest.IsUnswept`,
   `AllFundsRequest.unswept_isUnswept`): the inputs of the first proposal; the change mode of the
   request or a split of it; an admissible candidate; and the equation of the two residuals and the
-  two mode fees. When the request has no split, the residual is at most that of the first proposal
-  (`AllFundsRequest.IsUnswept.residual_le`);
+  two mode fees. Its inputs are those of the first proposal, so it has the candidate of that
+  proposal (`AllFundsRequest.IsUnswept.candidate_eq`). When the request has no split, the residual
+  is at most that of the first proposal (`AllFundsRequest.IsUnswept.residual_le`);
 * the values of the change outputs of a split (`AllFundsRequest.changeValues_of_split`);
 * in a list with splits, the change mode of the request is the last, and every change mode before it
   is a split of the change mode of the request (`AllFundsRequest.modesBefore_of_listWithSplits`).
@@ -240,6 +241,11 @@ theorem unswept_isUnswept (hP : q.ProposalDelivers P r) (h : q.unswept modes? P 
     have hsum := residualOf_add_modeFee_of_splitRequest? hu P.candidate
     rw [hadm.residualOf_eq.1, hP.admissible.residualOf_eq.1] at hsum
     omega
+
+/-- The unswept proposal has the candidate of the first proposal. -/
+theorem IsUnswept.candidate_eq (h : q.IsUnswept u P U r r') : U.candidate = P.candidate := by
+  unfold Proposal.candidate
+  rw [h.notes_eq, h.attempt_eq]
 
 /-- The residual of the unswept proposal is at most that of the first proposal, for a request
 without a split. The difference is the increase of the mode fee, which can be 0. -/

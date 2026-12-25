@@ -45,7 +45,10 @@ The module holds these theorems:
   attempt has the guarantees of a context of the rules
   (`SearchContext.queried_of_searchesFreeNotes`), and every note of a list of free inputs is a dust
   note of its value pool, worth more than 0 (`SearchContext.mem_freeNoteLists`,
-  `SearchContext.value_pos_of_mem_freeNoteLists`);
+  `SearchContext.value_pos_of_mem_freeNoteLists`). For lists that agree with the view, it is a dust
+  note of the view (`SearchContext.mem_dust_of_mem_freeNoteLists`), and eligible notes of the value
+  pool followed by first free notes have distinct positions
+  (`SearchContext.distinctPositions_append_take_freeNoteLists`);
 * the counts of further spends with the mode fee of the unswept proposal are the counts from 0 to
   `SearchContext.freeCount` (`SearchContext.sameModeFee_iff_le_freeCount`). That number is at most
   the number of the inputs (`SearchContext.freeCount_le`), and it is 0 when the mode fee with one
@@ -167,6 +170,57 @@ theorem mem_freeNoteLists {lists : SearchLists} {a : Attempt} {m : ChangeMode} {
 theorem value_pos_of_mem_freeNoteLists {lists : SearchLists} {a : Attempt} {m : ChangeMode}
     {x : Pool} {note : Note} (h : note ∈ sc.freeNoteLists lists a m x) : 0 < note.value :=
   SearchLists.value_pos_of_mem_dustNotes (mem_freeNoteLists h).2
+
+/-- A free note is a dust note of the view.
+
+Hypotheses: the lists agree with the view for the parameters `params` and the sets of lock classes
+`locks`; `params` has the floor of the fixed context; the lock classes of `a` are in `locks`; when
+the wallet looks for free inputs in `x`, the value pool `x` has queries in `params`; and `note` is a
+note of the list of the free inputs of `x`.
+
+Conclusion: `note` is a dust note of a lock class of `a` in the spendable notes `v x`. -/
+theorem mem_dust_of_mem_freeNoteLists {lists : SearchLists} {v : WalletView}
+    {params : SearchParams} {locks : List AttemptLocks} {a : Attempt} {m : ChangeMode} {x : Pool}
+    {note : Note} (hagree : lists.AgreesFor v params locks)
+    (hfloor : params.floor = sc.params.floor) (hL : a.locks ∈ locks)
+    (hq : sc.searchesFreeNotes a m x = true → params.queried x = true)
+    (h : note ∈ sc.freeNoteLists lists a m x) :
+    ∃ c, c ∈ a.locks.classes ∧ note ∈ (v x).dust c sc.params.floor := by
+  obtain ⟨hsearch, hdust⟩ := mem_freeNoteLists h
+  rw [dustIn] at hdust
+  rw [← hfloor] at hdust ⊢
+  exact WalletView.mem_dust_of_mem_dustNotes hagree (hq hsearch) hL hdust
+
+/-- Eligible notes of a value pool and first free notes have distinct positions.
+
+Hypotheses: those of `SearchContext.mem_dust_of_mem_freeNoteLists` on the lists, the parameters, the
+lock classes and the value pool `x`; the notes `notes` have distinct positions; and each of them is
+an eligible note of some lock class in the spendable notes `v x`.
+
+Conclusion: the notes `notes`, followed by the first `j` notes of the list of the free inputs of
+`x`, have distinct positions. -/
+theorem distinctPositions_append_take_freeNoteLists {lists : SearchLists} {v : WalletView}
+    {params : SearchParams} {locks : List AttemptLocks} {a : Attempt} {m : ChangeMode} {x : Pool}
+    {notes : List Note} (hagree : lists.AgreesFor v params locks)
+    (hfloor : params.floor = sc.params.floor) (hL : a.locks ∈ locks)
+    (hq : sc.searchesFreeNotes a m x = true → params.queried x = true)
+    (hnotes : Note.DistinctPositions notes)
+    (heligible : ∀ note ∈ notes, ∃ c, note ∈ (v x).eligible c sc.params.floor) (j : Nat) :
+    Note.DistinctPositions (notes ++ (sc.freeNoteLists lists a m x).take j) := by
+  refine hnotes.append (Note.DistinctPositions.sublist (List.take_sublist j _) ?_)
+    fun d hd hpos => ?_
+  · cases hsearch : sc.searchesFreeNotes a m x with
+    | false =>
+      rw [freeNoteLists_of_not_searches hsearch]
+      exact List.nodup_nil
+    | true =>
+      rw [freeNoteLists_of_searches hsearch, dustIn, ← hfloor]
+      exact WalletView.distinctPositions_dustNotes hagree (hq hsearch) hL
+  · obtain ⟨e, he, hep⟩ := List.mem_map.mp hpos
+    obtain ⟨c, hec⟩ := heligible e he
+    obtain ⟨c', _, hdc⟩ :=
+      mem_dust_of_mem_freeNoteLists hagree hfloor hL hq (List.mem_of_mem_take hd)
+    exact SpendableNotes.position_ne_of_mem_eligible_of_mem_dust hec hdc hep
 
 /-- The inputs of the steps of the procedure with free inputs, in the order of the steps. The
 argument `sc` is the fixed context, `lists` is the note lists of the search, `a` is the attempt of

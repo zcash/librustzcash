@@ -1,4 +1,5 @@
 import InputSelection.AttemptFacts
+import InputSelection.FurtherInputs
 
 /-!
 # The transparent outputs that can be free inputs
@@ -31,10 +32,12 @@ The module holds these theorems:
   order of `SearchContext.classBefore` (`SearchContext.freeOutputClasses_pairwise`);
 * an uneconomic output of a class is a spendable output of the view in a lock class of the attempt,
   when the list of the class holds outputs of the view
-  (`SearchContext.mem_view_of_mem_uneconomicOutputsIn`). Outputs of the view worth more than their
-  floors, followed by first uneconomic outputs of several classes, then have distinct outpoints
-  (`SearchContext.outpoints_nodup_append_uneconomicOutputs_of_sublist`). For lists that agree with
-  the view, this holds for the outputs of an attempt of the search
+  (`SearchContext.mem_view_of_mem_uneconomicOutputsIn`). A further transparent input of a proposal
+  with first uneconomic outputs of some classes is an uneconomic output of its class
+  (`SearchContext.mem_uneconomicOutputsIn_of_mem_furtherOutputs`). Outputs of the view worth more
+  than their floors, followed by first uneconomic outputs of several classes, then have distinct
+  outpoints (`SearchContext.outpoints_nodup_append_uneconomicOutputs_of_sublist`). For lists that
+  agree with the view, this holds for the outputs of an attempt of the search
   (`SearchContext.outpoints_nodup_append_uneconomicOutputs`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
@@ -162,6 +165,24 @@ theorem mem_view_of_mem_uneconomicOutputsIn {t : TransparentClass}
     (ho : o ∈ sc.uneconomicOutputsIn lists a t) : o ∈ a.locks.classes.flatMap v.outputs :=
   (List.mem_filter.mp ((v.outputsFor_perm a.locks t).mem_iff.mp
     (hsub (mem_uneconomicOutputsIn_iff.mp ho).1))).1
+
+/-- A further transparent input of a proposal is an uneconomic output of its class.
+
+Hypotheses: the transparent inputs of `P` are those that every candidate of `a` spends, followed by
+first uneconomic outputs of each class of `classes`, in order; and `o` is a further transparent
+input of `P` (`Proposal.furtherOutputs`).
+
+Conclusion: the class of `o` is in `classes`, and `o` is an uneconomic output of its class. -/
+theorem mem_uneconomicOutputsIn_of_mem_furtherOutputs {classes : List TransparentClass}
+    {P : Proposal} (h : P.ExtendsOutputs a.outputs classes (sc.uneconomicOutputsIn lists a))
+    {o : SpendableOutput} (ho : o ∈ P.furtherOutputs a) :
+    o.cls ∈ classes ∧ o ∈ sc.uneconomicOutputsIn lists a o.cls := by
+  obtain ⟨j, hj⟩ := h
+  rw [Proposal.furtherOutputs, hj, List.drop_left] at ho
+  obtain ⟨t, ht, ho⟩ := List.mem_flatMap.mp ho
+  have ho := List.mem_of_mem_take ho
+  rw [(mem_uneconomicOutputsIn_iff.mp ho).2.1]
+  exact ⟨ht, ho⟩
 
 /-- Outputs worth more than their floors and first uneconomic outputs of several classes have
 distinct outpoints.

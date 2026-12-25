@@ -103,10 +103,10 @@ theorem mem_dust (hs : sc.FreeInputsSound v lists splits? a notes m b P) (hg : s
     obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff y).mp
       (sc.queried_of_mem_attempts hs.further.memAttempts y hy)
     exact hu
-  obtain ⟨hsearch, hdust⟩ := mem_freeNoteLists (hs.further.mem_extra hmem)
-  exact WalletView.mem_dust_of_mem_dustNotes hagree
-    (queried_of_searchesFreeNotes (hg.rules _) hsrc hs.further.unswept.admissible.v3 hsearch)
-    (locks_mem_of_mem_attempts hs.further.memAttempts) hdust
+  exact mem_dust_of_mem_freeNoteLists hagree rfl
+    (locks_mem_of_mem_attempts hs.further.memAttempts)
+    (queried_of_searchesFreeNotes (hg.rules _) hsrc hs.further.unswept.admissible.v3)
+    (hs.further.mem_extra hmem)
 
 end FreeInputsSound
 
@@ -155,24 +155,11 @@ theorem runRequest_addFreeInputs_sound {r : SearchRun} {m₀ : ChangeMode}
     rw [← hsel]
     exact s.distinctPositions x
   rw [hx]
-  cases hsearch : sc.searchesFreeNotes a m x with
-  | false =>
-    rw [freeNoteLists_of_not_searches hsearch, List.take_nil, List.append_nil]
-    exact hnotes
-  | true =>
-    rw [freeNoteLists_of_searches hsearch]
-    have hq : sc.params.queried x = true :=
-      queried_of_searchesFreeNotes (hg.rules _) hsrc hs.admissible.v3 hsearch
-    have hL := locks_mem_of_mem_attempts ha
-    have hdust := (WalletView.distinctPositions_dustNotes hagree hq hL).sublist
-      (List.take_sublist j _)
-    refine hnotes.append hdust fun d hd hpos => ?_
-    obtain ⟨e, he, hep⟩ := List.mem_map.mp hpos
-    have he' := s.mem_eligible x e (by rw [hsel]; exact he)
-    obtain ⟨_, c, _, hec⟩ := (v.mem_attemptEligible_iff _ _ _ x e).mp he'
-    obtain ⟨c', _, hdc⟩ :=
-      WalletView.mem_dust_of_mem_dustNotes hagree hq hL (List.mem_of_mem_take hd)
-    exact SpendableNotes.position_ne_of_mem_eligible_of_mem_dust hec hdc hep
+  refine distinctPositions_append_take_freeNoteLists hagree rfl (locks_mem_of_mem_attempts ha)
+    (queried_of_searchesFreeNotes (hg.rules _) hsrc hs.admissible.v3) hnotes (fun e he => ?_) j
+  obtain ⟨_, c, _, hec⟩ := (v.mem_attemptEligible_iff _ _ _ x e).mp
+    (s.mem_eligible x e (by rw [hsel]; exact he))
+  exact ⟨c, hec⟩
 
 /-- No bundle in a value pool that is not usable, for the proposal with free inputs of a result.
 Under the hypotheses of `SearchContext.runRequest_addFreeInputs_sound`, for every value pool `x`
