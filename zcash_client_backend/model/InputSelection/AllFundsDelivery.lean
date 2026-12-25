@@ -8,7 +8,8 @@ This module defines the function that tests a candidate for an all-funds request
 balance (`AllFundsRequest.deliver?`). The wallet tests the range of the input totals, the limits and
 the bound of the request, and the least residual. It then makes the balance call with the residual
 output at the residual of the candidate. A test that fails and a call without a balance are no error
-of the request: the function returns no balance, also when the fee rule returns an error.
+of the request: the function returns no balance, also when the fee rule returns an error. The module
+also defines the facts of a proposal that delivers a residual (`AllFundsRequest.ProposalDelivers`).
 
 The module holds these theorems:
 
@@ -23,7 +24,9 @@ The module holds these theorems:
   do not depend on the preconditions of the request;
 * under the preconditions, for a candidate whose source value pools are usable, the function returns
   some balance exactly when the input totals are in the range, the spend counts are within the
-  limits, and the residual is at least the least residual (`AllFundsRequest.deliver?_isSome_iff`).
+  limits, and the residual is at least the least residual (`AllFundsRequest.deliver?_isSome_iff`);
+* a proposal that delivers a residual has the change and the fee of an admissible candidate
+  (`AllFundsRequest.ProposalDelivers.balance`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -120,6 +123,29 @@ theorem deliver?_isSome_iff (hpre : q.MeetsPreconditions) (husable : (q.rules 0)
       ⟨hwithin, by omega, by omega⟩
     obtain ⟨b, hb, _⟩ := hadm.delivers
     exact ⟨b, deliver?_eq_some_iff.mpr ⟨_, hadm, hb⟩⟩
+
+/-! ## The proposals that deliver a residual -/
+
+/-- A proposal delivers a residual in a request. The argument `q` is the request, `P` is the
+proposal, and `r` is the residual. The structure holds three facts: the change mode, the balance,
+and an admissible candidate. It says nothing about where the inputs of `P` come from. -/
+structure ProposalDelivers (q : AllFundsRequest) (P : Proposal) (r : Nat) : Prop where
+  /-- The change mode is that of the request. -/
+  changeMode_eq : P.changeMode = q.mode
+  /-- The balance is that of the balance call with the residual output at `r`. -/
+  balance_eq : P.candidate.balanceCall q.context.layout q.context.feeRule (q.rules r) q.mode =
+    .ok P.balance
+  /-- The candidate of the proposal is admissible at `r`. So the residual output has the whole
+  residual, and the transaction pays exactly the mode fee. -/
+  admissible : q.AdmissibleAt P.candidate r
+
+/-- The change and the fee of a proposal that delivers the residual `r`. The change values of its
+balance sum to the value of the change at `r` (`ResidualOutput.changeValue`), and its transaction
+pays exactly the mode fee. -/
+theorem ProposalDelivers.balance {P : Proposal} (h : q.ProposalDelivers P r) :
+    (P.balance.changeValues.map Zatoshis.val).sum = q.residualOutput.changeValue r ∧
+      P.balance.feePaid.val = q.modeFee P.candidate.counts :=
+  h.admissible.of_balanceCall_eq_ok h.balance_eq
 
 end AllFundsRequest
 

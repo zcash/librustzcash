@@ -1,4 +1,4 @@
-import InputSelection.AllFundsAdmissible
+import InputSelection.AllFundsDelivery
 import InputSelection.AllFundsProposal
 import InputSelection.AllFundsRange
 
@@ -139,9 +139,10 @@ structure Assumptions (q : AllFundsRequest) (lists : SearchLists) (v : WalletVie
 
 /-- The facts of a proposal that answers a request, whatever the choice of its inputs. The argument
 `q` is the request, `lists` is the lists, `v` is the view, `P` is the proposal, and `r` is its
-residual. -/
+residual. The proposal delivers `r` in the request (`AllFundsRequest.ProposalDelivers`), and the
+fields of the structure are about its inputs and its attempt. -/
 structure IsAnswer (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) (P : Proposal)
-    (r : Nat) : Prop where
+    (r : Nat) : Prop extends q.ProposalDelivers P r where
   /-- The residual of the candidate of the proposal is `r`. -/
   residual : q.residualOf P.candidate = r
   /-- The source value pools of the attempt of the proposal are those of its candidate. -/
@@ -161,14 +162,6 @@ structure IsAnswer (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) 
   selection : q.EligibleSelection v P.notes P.attempt.outputs
   /-- The proposal has at least one input. -/
   exists_input : ∃ k, 0 < P.candidate.counts k
-  /-- The change mode is that of the request. -/
-  changeMode_eq : P.changeMode = q.mode
-  /-- The balance is that of the balance call with the residual output at `r`. -/
-  balance_eq : P.candidate.balanceCall q.context.layout q.context.feeRule (q.rules r) q.mode =
-    .ok P.balance
-  /-- The candidate of the proposal is admissible at `r`. So the residual output has the whole
-  residual, and the transaction pays exactly the mode fee. -/
-  admissible : q.AdmissibleAt P.candidate r
 
 /-- The facts of a proposal with the greatest residual. The argument `q` is the request, `lists` is
 the lists, `v` is the view, `P` is the proposal, and `r` is its residual. -/

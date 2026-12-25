@@ -1,4 +1,4 @@
-import InputSelection.AllFundsDelivery
+import InputSelection.AllFundsGreatest
 import InputSelection.Examples.AllFundsFixtures
 
 /-!
@@ -6,8 +6,9 @@ import InputSelection.Examples.AllFundsFixtures
 
 The function `AllFundsRequest.deliver?` for a shielding under each dust action; the bound of a
 coinbase shielding; input totals out of the range and a mode fee out of the range, with no balance;
-and the theorems on the function, instantiated. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module.
+the theorems on the function, instantiated; and the change and the fee of a proposal that answers a
+request. The root module `InputSelection` and the model modules import no example module.
+`lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.AllFundsDeliveryCases
@@ -73,5 +74,13 @@ example (v : Nat) (hv : v ≤ MAX_MONEY) :
   have hwithin : (shieldP2pkh .reject).withinLimits (countsAt p2pkh 1) = true := by decide
   rw [AllFundsRequest.deliver?_isSome_iff (by decide) husable, hsum]
   exact ⟨fun h => h.2.2, fun h => ⟨hv, hwithin, h⟩⟩
+
+/-- A proposal that answers a shielding has the residual as the sum of its change values, and pays
+exactly the mode fee, by `AllFundsRequest.ProposalDelivers.balance`. -/
+example (action : DustAction) {lists : SearchLists} {v : WalletView} {P : Proposal} {r : Nat}
+    (h : (shieldP2pkh action).IsAnswer lists v P r) :
+    (P.balance.changeValues.map Zatoshis.val).sum = r ∧
+      P.balance.feePaid.val = (shieldP2pkh action).modeFee P.candidate.counts :=
+  h.toProposalDelivers.balance
 
 end InputSelection.Examples.AllFundsDeliveryCases
