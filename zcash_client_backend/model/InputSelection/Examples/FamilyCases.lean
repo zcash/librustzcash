@@ -37,7 +37,8 @@ open InputSelection
 open InputSelection.LeastCount (KeptUpward least probes)
 open InputSelection.Examples.Fixtures
   (nu8Context orchardChangeContext fee5000Context nu8Layout stylesFromNU6_3 fromNU6_3
-    partialContext_validEstimate ironwoodOne orchardOne noteCountsOf note thirdRule defaultLimits)
+    partialContext_validEstimate ironwoodOne orchardOne noteCountsOf note thirdRule fixedRule
+    defaultLimits)
 
 /-! ## The binary search on small ranges -/
 
@@ -114,9 +115,6 @@ example (p : Nat → Bool) : (probes p 1 300).length ≤ 9 :=
   LeastCount.length_probes_le_nine (by decide)
 
 /-! ## Two families over the same eligible notes -/
-
-/-- The fixed rule with the fee 10,000. Its floor is 0. -/
-def fixedRule : FeeRule := .fixed 10_000
 
 /-- Eligible notes over the floor 0 of `fixedRule`, of an attempt with the source value pools
 Sapling and Ironwood. Sapling has the note 6,000 at the position 0. Ironwood has the notes

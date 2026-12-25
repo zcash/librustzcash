@@ -33,7 +33,8 @@ namespace InputSelection.Examples.AttemptListCases
 open InputSelection
 open InputSelection.NoteListQuery (oldestFirstQuery)
 open InputSelection.Examples.Fixtures
-  (note nu8Context nu8Layout ironwoodOne noteCountsOf unlockedAlone unlockedFirst lockedFirst)
+  (note nu8Context nu8Layout fixedRule ironwoodOne noteCountsOf unlockedAlone unlockedFirst
+    lockedFirst)
 open InputSelection.Examples.AttemptListFixtures
   (ironwoodNotes saplingNotes noNotes view saplingAndIronwood params attempt4)
 
@@ -228,9 +229,6 @@ abbrev attempt4ByValue : MostValuableArrangement attempt4 :=
   view.attemptByValue (params 4).floor saplingAndIronwood unlockedFirst
 
 /-! ## A family from the lists -/
-
-/-- The fixed rule with the fee 10,000. -/
-def fixedRule : FeeRule := .fixed 10_000
 
 /-- The context `nu8Context` with a transparent payment of 15,000 and no payment in a value pool,
 the dust action `allowDustChange`, and the mode fee under `fixedRule`. The change strategy lists

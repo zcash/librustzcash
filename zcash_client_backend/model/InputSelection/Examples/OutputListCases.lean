@@ -20,7 +20,7 @@ namespace InputSelection.Examples.OutputListCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (nu8Context nu8Layout ironwoodOne noteCountsOf unlockedFirst)
+  (nu8Context nu8Layout fixedRule ironwoodOne noteCountsOf unlockedFirst)
 open InputSelection.Examples.AttemptListFixtures (view saplingAndIronwood params)
 open InputSelection.Examples.TransparentFixtures (p2pkh pqSingle output)
 
@@ -71,9 +71,6 @@ example (a : Nat) (ha : a ≤ 4) :
       (((view.attemptByValue (params 4).floor saplingAndIronwood unlockedFirst twoOutputs).family
         (noteCountsOf 1 0 0) .ironwood).member a).candidate :=
   WalletView.valueMember_searchLists rfl (by decide) ha view unlockedFirst
-
-/-- The fixed rule with the fee 10,000. -/
-def fixedRule : FeeRule := .fixed 10_000
 
 /-- The context `nu8Context` with a transparent payment of 25,000 and no payment in a value pool,
 the dust action `allowDustChange`, and the mode fee under `fixedRule`. -/
