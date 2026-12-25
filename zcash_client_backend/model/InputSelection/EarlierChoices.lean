@@ -1,3 +1,4 @@
+import InputSelection.CountChoices
 import InputSelection.OneSourceSound
 
 /-!
@@ -10,7 +11,7 @@ valuable notes of each earlier value pool, and goes through every choice of thei
 of earlier counts is note counts with a count from 1 to the length of the list by value
 in each earlier value pool, and 0 in every other value pool. The wallet goes through the choices
 from the greatest down: the counts of the first earlier value pool downward, and for each of them
-the choices of the other earlier value pools in the same order (`NoteCounts.choicesFrom`,
+the choices of the other earlier value pools in the same order (`CountChoices.choicesFrom`,
 `SearchContext.earlierChoices`).
 
 The wallet leaves out a choice if every listed change mode breaks the limits with the earlier
@@ -25,15 +26,13 @@ The module holds these theorems:
   (`Attempt.members_eq_earlierPools_append`, `Attempt.mem_earlierPools_iff`,
   `Attempt.nodup_earlierPools`), and an attempt with an earlier value pool has at least two source
   value pools (`Attempt.two_le_card_of_earlierPools_ne_nil`);
-* the choices for a list of value pools without duplicates: note counts are a choice exactly when
-  its count is from 1 to the bound in each value pool of the list and 0 elsewhere
-  (`NoteCounts.mem_choicesFrom_iff`); of two choices, the one that comes first has the greater
-  count at the first value pool of the list where they differ (`NoteCounts.pairwise_choicesFrom`);
-  no choice comes twice (`NoteCounts.nodup_choicesFrom`);
-* the same for the choices of earlier counts of an attempt of the list, with the bound the lesser of
-  the cap and the number of eligible notes, for lists that agree with the view
-  (`SearchContext.mem_earlierChoices_iff`, `SearchContext.pairwise_earlierChoices`,
-  `SearchContext.nodup_earlierChoices`);
+* for lists that agree with the view, note counts are a choice of earlier counts of an attempt of
+  the list exactly when the count is from 1 to the lesser of the cap and the number of eligible
+  notes in each earlier value pool, and 0 in every other value pool
+  (`SearchContext.mem_earlierChoices_iff`); of two choices, the one that comes first has the greater
+  count at the first earlier value pool at which they differ
+  (`SearchContext.pairwise_earlierChoices`); no choice comes twice
+  (`SearchContext.nodup_earlierChoices`);
 * the test that leaves out a choice is safe: under a size estimate that does not fall as the
   numbers of a layout grow, no spend counts with the earlier counts of a choice that the wallet
   leaves out and at least one note of the last value pool is within the limits in a listed change
@@ -104,134 +103,18 @@ theorem two_le_card_of_earlierPools_ne_nil (h : a.lastPool? = some x) (hne : a.e
 
 end Attempt
 
-/-! ## The choices of counts for a list of value pools -/
-
-namespace NoteCounts
-
-/-- The choices of counts for a list of value pools. The argument `bounds` holds the greatest count
-of each value pool, and `pools` is the list of value pools. The result holds all note counts with
-a count from 1 to `bounds y` in each value pool `y` of `pools` and 0 in every other value
-pool. The result lists them from the greatest down: the counts of the first value pool of `pools`
-from `bounds` of it down to 1, and for each of these counts the choices for the rest of `pools` in
-the same order. For the empty list, the result holds the note counts 0 alone. -/
-def choicesFrom (bounds : Pool → Nat) : List Pool → List NoteCounts
-  | [] => [fun _ => 0]
-  | y :: rest => (List.range' 1 (bounds y)).reverse.flatMap fun k =>
-      (choicesFrom bounds rest).map fun n => Fun.update n y k
-
-/-- The order of the choices for a list of value pools. The argument `pools` is the list, and `n`
-and `n'` are note counts. The proposition is that `n'` has a smaller count than `n` at the first
-value pool of `pools` at which the two differ: `pools` is `pre ++ y :: post`, `n` and `n'` have the
-same count in each value pool of `pre`, and `n' y < n y`. -/
-def GreaterFirst (pools : List Pool) (n n' : NoteCounts) : Prop :=
-  ∃ pre y post, pools = pre ++ y :: post ∧ (∀ z ∈ pre, n z = n' z) ∧ n' y < n y
-
-/-- Note counts are a choice for a list of value pools without duplicates exactly when its count
-is from 1 to `bounds y` in each value pool `y` of the list, and 0 in every other value pool. -/
-theorem mem_choicesFrom_iff (bounds : Pool → Nat) :
-    ∀ {pools : List Pool}, pools.Nodup → ∀ n : NoteCounts,
-      n ∈ choicesFrom bounds pools ↔
-        (∀ y ∈ pools, 1 ≤ n y ∧ n y ≤ bounds y) ∧ ∀ y, y ∉ pools → n y = 0
-  | [], _, n => by
-    rw [choicesFrom, List.mem_singleton]
-    constructor
-    · intro h
-      exact ⟨fun _ hy => absurd hy List.not_mem_nil, fun y _ => by rw [h]⟩
-    · intro ⟨_, hzero⟩
-      funext y
-      exact hzero y List.not_mem_nil
-  | y :: rest, hnd, n => by
-    obtain ⟨hy, hrest⟩ := List.nodup_cons.mp hnd
-    have ih := mem_choicesFrom_iff bounds hrest
-    rw [choicesFrom, List.mem_flatMap]
-    constructor
-    · intro ⟨k, hk, hmem⟩
-      rw [List.mem_reverse, List.mem_range'_1] at hk
-      obtain ⟨n', hn', hupd⟩ := List.mem_map.mp hmem
-      obtain ⟨hin, hout⟩ := (ih n').mp hn'
-      rw [← hupd]
-      refine ⟨fun z hz => ?_, fun z hz => ?_⟩
-      · by_cases hzy : z = y
-        · rw [hzy, Fun.update_self]
-          omega
-        · rw [Fun.update_of_ne hzy]
-          exact hin z ((List.mem_cons.mp hz).resolve_left hzy)
-      · have hzy : z ≠ y := fun h => hz (h ▸ List.mem_cons_self)
-        rw [Fun.update_of_ne hzy]
-        exact hout z fun h => hz (List.mem_cons_of_mem y h)
-    · intro ⟨hin, hout⟩
-      have hyk := hin y List.mem_cons_self
-      refine ⟨n y, ?_, ?_⟩
-      · rw [List.mem_reverse, List.mem_range'_1]
-        omega
-      · refine List.mem_map.mpr ⟨Fun.update n y 0, (ih _).mpr ⟨fun z hz => ?_, fun z hz => ?_⟩,
-          (Fun.update_update n y 0 (n y)).trans (Fun.update_eq_self n y)⟩
-        · have hzy : z ≠ y := fun h => hy (h ▸ hz)
-          rw [Fun.update_of_ne hzy]
-          exact hin z (List.mem_cons_of_mem y hz)
-        · by_cases hzy : z = y
-          · rw [hzy, Fun.update_self]
-          · rw [Fun.update_of_ne hzy]
-            exact hout z fun h => (List.mem_cons.mp h).elim hzy hz
-
-/-- The choices for a list of value pools without duplicates come from the greatest down: of two
-choices, the one that comes first has the greater count at the first value pool of the list at
-which they differ. -/
-theorem pairwise_choicesFrom (bounds : Pool → Nat) :
-    ∀ {pools : List Pool}, pools.Nodup →
-      (choicesFrom bounds pools).Pairwise (GreaterFirst pools)
-  | [], _ => List.pairwise_singleton _ _
-  | y :: rest, hnd => by
-    obtain ⟨hy, hrest⟩ := List.nodup_cons.mp hnd
-    have ih := pairwise_choicesFrom bounds hrest
-    rw [choicesFrom, List.pairwise_flatMap, List.pairwise_reverse]
-    constructor
-    · intro k _
-      rw [List.pairwise_map]
-      refine ih.imp fun {n n'} ⟨pre, z, post, hsplit, hpre, hlt⟩ => ?_
-      have hzy : z ≠ y := fun h => hy (by
-        rw [← h, hsplit]
-        exact List.mem_append_right _ List.mem_cons_self)
-      refine ⟨y :: pre, z, post, by rw [hsplit]; rfl, fun w hw => ?_, ?_⟩
-      · cases List.mem_cons.mp hw with
-        | inl hwy => rw [hwy, Fun.update_self, Fun.update_self]
-        | inr hwpre =>
-          have hwy : w ≠ y := fun h => hy (by
-            rw [← h, hsplit]
-            exact List.mem_append_left _ hwpre)
-          rw [Fun.update_of_ne hwy, Fun.update_of_ne hwy]
-          exact hpre w hwpre
-      · rw [Fun.update_of_ne hzy, Fun.update_of_ne hzy]
-        exact hlt
-    · refine (List.pairwise_lt_range' (s := 1) (n := bounds y)).imp fun {k k'} hkk' => ?_
-      intro n hn n' hn'
-      obtain ⟨m, _, hm⟩ := List.mem_map.mp hn
-      obtain ⟨m', _, hm'⟩ := List.mem_map.mp hn'
-      refine ⟨[], y, rest, rfl, fun _ h => absurd h List.not_mem_nil, ?_⟩
-      rw [← hm, ← hm', Fun.update_self, Fun.update_self]
-      exact hkk'
-
-/-- The choices for a list of value pools without duplicates hold no choice twice. -/
-theorem nodup_choicesFrom (bounds : Pool → Nat) {pools : List Pool} (hnd : pools.Nodup) :
-    (choicesFrom bounds pools).Nodup :=
-  (pairwise_choicesFrom bounds hnd).imp fun {n n'} ⟨_, y, _, _, _, hlt⟩ heq => by
-    rw [heq] at hlt
-    exact Nat.lt_irrefl _ hlt
-
-end NoteCounts
-
 /-! ## The choices of earlier counts of an attempt -/
 
 namespace SearchContext
 
 /-- The choices of earlier counts of an attempt. The argument `sc` is the fixed context, `lists` is
 the note lists of the search, and `a` is the attempt. The result is
-`NoteCounts.choicesFrom bounds a.earlierPools` with the bound
+`CountChoices.choicesFrom bounds a.earlierPools` with the bound
 `(lists.eligibleByValue sc.params a.locks y).length` for each value pool `y`. It holds all note
 counts with a count from 1 to the length of the list by value of each earlier value pool and
 0 in every other value pool, from the greatest down. -/
 def earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) : List NoteCounts :=
-  NoteCounts.choicesFrom (fun y => (lists.eligibleByValue sc.params a.locks y).length)
+  CountChoices.choicesFrom (fun y => (lists.eligibleByValue sc.params a.locks y).length)
     a.earlierPools
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attempt} {x : Pool}
@@ -253,7 +136,7 @@ theorem mem_earlierChoices_iff (hagree : lists.AgreesWith v sc.params)
           ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes
           y).length) ∧
       ∀ y, (a.sources y = false ∨ y = x) → n y = 0 := by
-  rw [earlierChoices, NoteCounts.mem_choicesFrom_iff _ a.nodup_earlierPools]
+  rw [earlierChoices, CountChoices.mem_choicesFrom_iff _ a.nodup_earlierPools]
   constructor
   · intro ⟨hin, hout⟩
     refine ⟨fun y hy hne => ?_, fun y hy => hout y fun hmem => ?_⟩
@@ -277,13 +160,13 @@ theorem mem_earlierChoices_iff (hagree : lists.AgreesWith v sc.params)
 /-- The choices of earlier counts come from the greatest down: of two choices, the one that comes
 first has the greater count at the first earlier value pool at which they differ. -/
 theorem pairwise_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
-    (sc.earlierChoices lists a).Pairwise (NoteCounts.GreaterFirst a.earlierPools) :=
-  NoteCounts.pairwise_choicesFrom _ a.nodup_earlierPools
+    (sc.earlierChoices lists a).Pairwise (CountChoices.GreaterFirst a.earlierPools) :=
+  CountChoices.pairwise_choicesFrom _ a.nodup_earlierPools
 
 /-- The choices of earlier counts hold no choice twice. -/
 theorem nodup_earlierChoices (sc : SearchContext) (lists : SearchLists) (a : Attempt) :
     (sc.earlierChoices lists a).Nodup :=
-  NoteCounts.nodup_choicesFrom _ a.nodup_earlierPools
+  CountChoices.nodup_choicesFrom _ a.nodup_earlierPools
 
 /-! ## The test that leaves out a choice -/
 
