@@ -75,23 +75,28 @@ then the list of the change strategy for the attempt is `pre ++ m :: post`, and:
 * `m` passes the limit test, and the call of the balance function for `m` returns `b`;
 * the wallet calls the balance function for the change modes of `pre` that pass the limit test and
   for `m`, and for no change mode after `m`;
-* the records after the evaluation are the records after the evaluation of `pre`: no change mode
-  after `m` sets a record. -/
+* the records after the evaluation are `records`, completed with those that the wallet keeps
+  (`SearchContext.keptRecords`) of the evaluation over `pre` with no record before it: no change
+  mode after `m` sets a record. -/
 theorem evaluate_passes {records : Records SurplusRecord} {b : TransactionBalance}
     (h : (sc.evaluate a c records).outcome = .passes m b) :
     ∃ pre post, sc.listedModes a.kind a.sourceSummary = pre ++ m :: post ∧
       (∀ m' ∈ pre, sc.FailsTests a c m') ∧ sc.PassesLimitTest a c m ∧
       sc.balanceCall a c m = .ok b ∧
       sc.calls a c = pre.filter (fun m' => decide (sc.PassesLimitTest a c m')) ++ [m] ∧
-      (sc.evaluate a c records).records = (sc.evaluateFrom a c pre records).records := by
+      (sc.evaluate a c records).records = records.or (sc.keptRecords a c
+        (sc.listedModes a.kind a.sourceSummary) (sc.evaluateFrom a c pre .empty).records) := by
   obtain ⟨pre, post, hl, hpre, hlim, hb⟩ := (evaluateFrom_outcome_eq_passes_iff ..).mp h
   have hnot : ¬ sc.FailsTests a c m := (not_failsTests_iff ..).mpr ⟨hlim, Or.inl ⟨b, hb⟩⟩
   refine ⟨pre, post, hl, hpre, hlim, hb, ?_, ?_⟩
   · unfold calls
     rw [hl]
     exact calledModes_of_not_failsTests hpre hnot post
-  · unfold evaluate
-    rw [hl, evaluateFrom_append hpre, evaluateFrom_cons_of_ok hlim hb]
+  · have he : (sc.evaluateFrom a c (sc.listedModes a.kind a.sourceSummary) .empty).records =
+        (sc.evaluateFrom a c pre .empty).records := by
+      rw [hl, evaluateFrom_append hpre, evaluateFrom_cons_of_ok hlim hb]
+    show records.or (sc.keptRecords a c _ _) = _
+    rw [he]
 
 /-- The change mode of a passing evaluation is in the list of the change strategy for the
 attempt. -/
@@ -197,23 +202,28 @@ attempt is `pre ++ m :: post`, every change mode of `pre` fails a test without a
 the search, `m` passes the limit test, and the call of the balance function for `m` ends the search
 with `e` (`Candidate.balanceCall_eq_ends_iff`). The wallet calls the balance function for the change
 modes of `pre` that pass the limit test and for `m`, and for no change mode after `m`. The records
-after the evaluation are the records after the evaluation of `pre`. A change mode that does not pass
-the limit test never ends the evaluation with an error. -/
+after the evaluation are `records`, completed with those that the wallet keeps
+(`SearchContext.keptRecords`) of the evaluation over `pre` with no record before it. A change mode
+that does not pass the limit test never ends the evaluation with an error. -/
 theorem evaluate_error {records : Records SurplusRecord} {e : SearchError}
     (h : (sc.evaluate a c records).outcome = .error e) :
     ∃ pre m post, sc.listedModes a.kind a.sourceSummary = pre ++ m :: post ∧
       (∀ m' ∈ pre, sc.FailsTests a c m') ∧ sc.PassesLimitTest a c m ∧
       sc.balanceCall a c m = .ends e ∧
       sc.calls a c = pre.filter (fun m' => decide (sc.PassesLimitTest a c m')) ++ [m] ∧
-      (sc.evaluate a c records).records = (sc.evaluateFrom a c pre records).records := by
+      (sc.evaluate a c records).records = records.or (sc.keptRecords a c
+        (sc.listedModes a.kind a.sourceSummary) (sc.evaluateFrom a c pre .empty).records) := by
   obtain ⟨pre, m, post, hl, hpre, hlim, he⟩ := (evaluateFrom_outcome_eq_error_iff ..).mp h
   have hnot : ¬ sc.FailsTests a c m := (not_failsTests_iff ..).mpr ⟨hlim, Or.inr ⟨e, he⟩⟩
   refine ⟨pre, m, post, hl, hpre, hlim, he, ?_, ?_⟩
   · unfold calls
     rw [hl]
     exact calledModes_of_not_failsTests hpre hnot post
-  · unfold evaluate
-    rw [hl, evaluateFrom_append hpre, evaluateFrom_cons_of_ends hlim he]
+  · have he' : (sc.evaluateFrom a c (sc.listedModes a.kind a.sourceSummary) .empty).records =
+        (sc.evaluateFrom a c pre .empty).records := by
+      rw [hl, evaluateFrom_append hpre, evaluateFrom_cons_of_ends hlim he]
+    show records.or (sc.keptRecords a c _ _) = _
+    rw [he']
 
 /-- A call that ends the search ends the evaluation. If the wallet calls the balance function for
 `m` in the evaluation of `c` (`m ∈ sc.calls a c`), and that call ends the search with `e`, then the

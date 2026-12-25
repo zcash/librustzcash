@@ -263,7 +263,7 @@ theorem chooseChangeMode_changeModes (hg : sc.Guarantees) (a : Attempt) (c : Can
     sc.chooseChangeMode a c (sc.listedModes a.kind a.sourceSummary) =
       (sc.evaluate a c records).outcome :=
   chooseChangeMode_eq_evaluateFrom_of_not_isSplit sc a c
-    (hg.baseLists a.kind a.sourceSummary).noSplit records
+    (hg.baseLists a.kind a.sourceSummary).noSplit .empty
 
 /-! ### The outcome of the choice -/
 

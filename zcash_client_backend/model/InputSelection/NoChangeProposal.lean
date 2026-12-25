@@ -10,8 +10,9 @@ and in the proposal of a request:
 
 * the record of the kind `RecordKind.withoutChange` has a change mode without a change output and a
   positive surplus, and the inputs of its candidate are worth the payouts, the mode fee and that
-  surplus (`SearchContext.RecordFacts.noChangeOutput`), also for the reason "the surplus has no
-  destination" (`SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`);
+  surplus (`SearchContext.RecordFacts.noChangeOutput`). The same holds for the candidate of the
+  reason "the surplus has no destination", from a record or from an all-notes call
+  (`SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`);
 * a balance without a change output has no change value, and its fee is the mode fee plus the
   surplus (`SearchContext.noChangeOutput_of_balanceCall`); the same holds for the balance of every
   proposal without a change output (`SearchContext.proposeRequest_noChangeOutput`);
@@ -62,25 +63,46 @@ Hypotheses: the fixed context has the guarantees; the lists agree with the view;
 satisfies `LayoutContext.ValidEstimate`; and the function for a request with its report returns a
 failure with that reason and the surplus `surplus`.
 
-Conclusion: the surplus is positive, and some record `rec` with the surplus `surplus` has the facts
-of `SearchContext.RecordFacts` for the kind `RecordKind.withoutChange`. Its change mode is
-`noChangeOutput successor?` for some `successor?`. The input totals of its candidate sum to the
-payouts with the ZIP 233 amount, plus the mode fee without a change output, plus `surplus`. -/
+Conclusion: the surplus is positive. For some attempt `a` of the list, some candidate `c` and some
+`successor?`, the change strategy lists `noChangeOutput successor?` for `a`, `c` passes the limit
+test in it, and rule V1 does not hold for `c` in it. The input totals of `c` sum to the payouts with
+the ZIP 233 amount, plus the mode fee without a change output, plus `surplus`. -/
 theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hvalid : sc.layout.ValidEstimate) {surplus : Zatoshis}
     (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
-    0 < surplus.val ∧ ∃ rec, sc.RecordFacts lists v .withoutChange rec ∧
-      (∃ successor?, rec.record.changeMode = .noChangeOutput successor?) ∧
-      sumClasses rec.record.candidate.totals =
-        sc.payouts.total +
-          sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext rec.attempt) rec.record.changeMode
-            rec.record.candidate.counts +
-          surplus.val := by
-  obtain ⟨_, rec, _, _, _, _, hs, hfacts⟩ :=
-    runRequestReport_surplusHasNoDestination_facts hg hagree hvalid h
-  obtain ⟨hm, hpos, hsum⟩ := hfacts.noChangeOutput
-  rw [hs]
-  exact ⟨hpos, rec, hfacts, hm, hsum⟩
+    0 < surplus.val ∧ ∃ a ∈ sc.attempts lists, ∃ c successor?,
+      .noChangeOutput successor? ∈ sc.listedModes a.kind a.sourceSummary ∧
+      sc.PassesLimitTest a c (.noChangeOutput successor?) ∧
+      ¬ (sc.attemptContext a).RuleV1Holds c (.noChangeOutput successor?) ∧
+      sumClasses c.totals = sc.payouts.total +
+        sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) (.noChangeOutput successor?)
+          c.counts + surplus.val := by
+  obtain ⟨_, _, _, _, hcases⟩ := runRequestReport_surplusHasNoDestination_facts hg hagree hvalid h
+  rcases hcases with ⟨rec, _, hs, hfacts⟩ | ⟨_, entries, pre, e, post, hfacts⟩
+  · obtain ⟨⟨successor?, hm⟩, hpos, hsum⟩ := hfacts.noChangeOutput
+    have hl := hfacts.listed
+    have hlim := hfacts.limitTest
+    have hv1 := hfacts.notRuleV1
+    rw [hm] at hl hlim hv1 hsum
+    rw [hs]
+    exact ⟨hpos, rec.attempt, hfacts.attemptMem, _, successor?, hl, hlim, hv1, hsum⟩
+  · have he : e ∈ entries := by
+      rw [hfacts.entriesEq]
+      exact List.mem_append_cons_self
+    obtain ⟨ha, hl, _⟩ := entry_pair_of_mem_allNotesCalls hfacts.calls he
+    obtain ⟨_, _, hv0, _, hv1, hs⟩ := Candidate.balanceCall_eq_fails_changeBelowThreshold
+      (sc.ruleContext_hasModeFee e.attempt.kind)
+      (balanceCall_eq_fails_of_mem_allNotesCalls hfacts.calls he hfacts.resultEq)
+    obtain ⟨successor?, hm⟩ := ChangeMode.exists_eq_of_not_hasChangeOutput hfacts.noChangeOutput
+    have hlim : sc.PassesLimitTest e.attempt e.candidate e.changeMode :=
+      hfacts.within e he (Or.inr ⟨_, hfacts.resultEq⟩)
+    have hbal := ruleV0_balance hv0
+    rw [(sc.ruleContext_hasModeFee e.attempt.kind).modeFee_eq, ruleContext_payouts, ← hs] at hbal
+    rw [hm] at hl hlim hbal hs hv1
+    refine ⟨Nat.pos_of_ne_zero fun hzero => hv1 ?_, e.attempt, ha, e.candidate, successor?, hl,
+      hlim, hv1, hbal⟩
+    rw [hs] at hzero
+    exact ruleV1Holds_noChangeOutput_of_surplus_eq_zero hzero
 
 /-! ## The balance and the fee of a proposal -/
 

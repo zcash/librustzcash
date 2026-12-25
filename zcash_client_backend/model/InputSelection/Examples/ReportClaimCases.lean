@@ -68,9 +68,8 @@ def ironwoodLists : SearchLists :=
 /-- Limit exceeded. The attempts are `payIronwood` and the attempt of the kind `general` in
 Ironwood, and the candidate of the note breaks the limit on the Ironwood bundle in both. The report
 is "limit exceeded" with that limit. Each entry covers the payouts, and the first limit that its
-layout breaks is the limit on the Ironwood bundle. So every entry that covers the payouts breaks a
-limit, the conclusion of `SearchContext.entryLayout_not_withinLimits`, and the first such entry
-gives the limit. -/
+layout breaks is the limit on the Ironwood bundle. Each entry has a change output, so each breaks a
+limit, as `SearchContext.LimitReportFacts` has it, and the first one gives the limit. -/
 example :
     ironwoodLimitSearch.runRequestReport ironwoodLists =
         .ok (.failure (some (.limitExceeded (.bundle .ironwood)))) ∧

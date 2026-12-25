@@ -244,7 +244,8 @@ def unavailableSearch : SearchContext :=
 the search with the error of the fee rule, but that change mode breaks the limit, and the wallet
 makes no such call. Without a change output, the auxiliary fee is absent, so the wallet does not
 admit the surplus 100: the call returns a failed test. The wallet goes on to the P2PKH change
-output, for which the input is too low, and the evaluation ends without an error. -/
+output, for which the input is too low, and the evaluation ends without an error. It also ends
+without a record of the surplus 100, because change in Sapling breaks the limit. -/
 example :
     let c := oneInput p2pkh 1_200_000_000_050_100
     unavailableSearch.balanceCall generalIronwood c saplingOne = .ends .feeUnavailable ∧
@@ -252,7 +253,7 @@ example :
           (.noChangeOutput (some (.shielded .sapling))) =
         .fails (.changeBelowThreshold (zat 100)) ∧
       evaluationOf unavailableSearch 1_200_000_000_050_100 =
-        (.noChangeMode, none, some (zat 100)) := by
+        (.noChangeMode, none, none) := by
   decide
 
 /-- An absent mode fee of the change mode without a change output ends the choice of the change mode

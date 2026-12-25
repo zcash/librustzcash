@@ -107,9 +107,9 @@ example :
   decide +kernel
 
 /-- The same payment with a limit of one logical action for the Ironwood bundle. The change output
-needs two, so the wallet does not evaluate the candidate with it, and there is no record of that
-change mode. The change mode without a change output refuses the surplus as before, and the report
-is that the surplus 22,000 has no destination. -/
+needs two, so the candidate breaks a limit with it, and the wallet keeps no record: neither of that
+change mode, nor of the surplus 22,000 without a change output. The inputs pay for the change
+output, and the report is "limit exceeded" with the limit on the Ironwood bundle. -/
 example (action : DustAction) :
     let sc := highFeePayment action
     let oneAction := { sc with limits := { sc.limits with
@@ -117,7 +117,7 @@ example (action : DustAction) :
         | .ironwood => 1
         | x => sc.limits.bundleLimit x } }
     proposalFor oneAction toShielded (viewWith .orchard [note 95_000 0] []) =
-      .ok (.failure (some (.surplusHasNoDestination (zat 22_000)))) := by
+      .ok (.failure (some (.limitExceeded (.bundle .ironwood)))) := by
   cases action <;> decide +kernel
 
 end InputSelection.Examples.SuccessorTableCases

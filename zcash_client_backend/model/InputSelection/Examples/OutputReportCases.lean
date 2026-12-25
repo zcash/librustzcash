@@ -60,24 +60,24 @@ example :
       .ok (.failure (some (.surplusHasNoDestination (zat 4_000)))) := by
   decide +kernel
 
-/-- The set alone is short: the output is worth 10,000. With the note of 30,000 the inputs are worth
-40,000. With Ironwood change, the size estimate is 12,809 bytes, over the size bound 10,000. Without
-a change output, the transaction is within the size bound and has the surplus 19,000, which the
-wallet does not admit. The report is that the surplus has no destination. With the default size
-bound, the same request has a result, with Ironwood change of 19,000. -/
+/-- Limit exceeded. The set alone is short: the output is worth 10,000. With the note of 30,000 the
+inputs are worth 40,000. With Ironwood change, the size estimate is 12,809 bytes, over the size
+bound 10,000. Without a change output, the transaction is within the size bound and has the surplus
+19,000, which the wallet does not admit. Ironwood change breaks the limit, so the wallet keeps no
+record of that surplus, and the report is "limit exceeded". With the default size bound, the same
+request has a result, with Ironwood change of 19,000. -/
 example :
     let v := viewWith .ironwood [note 30_000 0] [output p2pkh 10_000 0]
     proposalFor (withSizes payment 302 10_000) toP2pkh v =
-      .ok (.failure (some (.surplusHasNoDestination (zat 19_000)))) ∧
+      .ok (.failure (some (.limitExceeded .size))) ∧
     proposalFor payment toP2pkh v =
       .ok (.result
         (paymentProposal [output p2pkh 10_000 0] [note 30_000 0] (.shielded .ironwood .one)
         (zat 19_000))) := by
   decide +kernel
 
-/-- Limit exceeded: the same requests with a change memo. The change strategy lists Ironwood change
-alone, so the wallet evaluates no change mode without a change output. The result with the default
-size bound stays the same. -/
+/-- The same requests with a change memo. The change strategy lists Ironwood change alone, and each
+request has the same outcome. -/
 example :
     let v := viewWith .ironwood [note 30_000 0] [output p2pkh 10_000 0]
     proposalFor (withSizes (payment.withMemo true) 302 10_000) toP2pkh v =

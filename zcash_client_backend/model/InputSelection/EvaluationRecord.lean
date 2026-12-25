@@ -15,13 +15,15 @@ V1.
   fail a test and set no record of a kind ends without a record of that kind
   (`SearchContext.evaluateFrom_record_eq_none`); and the record of a kind of an evaluation that
   starts with no record (`SearchContext.evaluateFrom_record_eq_some_iff`).
-* The records of an evaluation (`SearchContext.evaluate_records_eq_or`,
+* The change modes after the one that sets a record (`SearchContext.laterModes_of_setsRecord`), the
+  records of an evaluation (`SearchContext.evaluate_records_eq_or`,
   `SearchContext.evaluate_record_eq_some_iff`, `SearchContext.evaluate_record_facts`), and the
   outcome, which does not depend on the records before the evaluation
   (`SearchContext.evaluateFrom_outcome_eq`, `SearchContext.evaluate_outcome_eq`). A second
   evaluation of a candidate, with the records that the first returns, has the value of the first
   (`SearchContext.evaluate_evaluate_records`). When no change mode passes, the evaluation ends with
-  a record of a kind when a listed change mode sets one
+  a record of a kind when a listed change mode sets one and, for a change mode without a change
+  output, no change mode after it breaks a limit
   (`SearchContext.evaluateFrom_record_isSome_of_setsRecord`,
   `SearchContext.evaluate_record_isSome_of_setsRecord`).
 
@@ -180,14 +182,14 @@ theorem evaluateFrom_outcome_eq (sc : SearchContext) (a : Attempt) (c : Candidat
 with the records `r` and `r'` have the same outcome. -/
 theorem evaluate_outcome_eq (sc : SearchContext) (a : Attempt) (c : Candidate)
     (r r' : Records SurplusRecord) : (sc.evaluate a c r).outcome = (sc.evaluate a c r').outcome :=
-  evaluateFrom_outcome_eq sc a c _ r r'
+  rfl
 
 /-- The records after an evaluation that starts with the records `r` are those of `r`, completed
 with the records of the evaluation that starts with no record. -/
 theorem evaluate_records_eq_or (sc : SearchContext) (a : Attempt) (c : Candidate)
     (r : Records SurplusRecord) :
     (sc.evaluate a c r).records = r.or (sc.evaluate a c .empty).records :=
-  evaluateFrom_records_eq_or sc a c _ r
+  congrArg r.or (Records.empty_or _).symm
 
 /-- A repeated evaluation changes nothing. The evaluation of `c` with the records that the
 evaluation of `c` with `r` returns has the value of the evaluation of `c` with `r`: the same outcome
@@ -205,21 +207,56 @@ theorem evaluate_evaluate_records (sc : SearchContext) (a : Attempt) (c : Candid
     Evaluation.mk (sc.evaluate a c r).outcome (sc.evaluate a c r).records
   rw [ho, hr]
 
+/-- The change modes after the change mode that sets a record. Let `m` set a record of the kind `k`
+(`SearchContext.SetsRecord`), and let no change mode of `pre` set one. Then the change modes after
+`m` in `pre ++ m :: post` are those of `post`. -/
+theorem laterModes_of_setsRecord {pre : List ChangeMode} (hm : sc.SetsRecord a c k m)
+    (hpre : ∀ m' ∈ pre, sc.FailsTests a c m' ∧ ¬ sc.SetsRecord a c k m') (post : List ChangeMode) :
+    laterModes m (pre ++ m :: post) = post :=
+  laterModes_append (fun h => (hpre m h).2 hm) post
+
 /-- The record of a kind after an evaluation that starts with no record. The evaluation of `c` with
 no record returns the record `d` of the kind `k` exactly when the list of the change strategy for
 the attempt is `pre ++ m :: post`, every change mode of `pre` fails a test without an error that
 ends the search and sets no record of the kind `k`, `m` has the kind `k` and passes the limit test,
-the call for `m` returns the failed test `.changeBelowThreshold s`, and `d` holds `c`, `m` and `s`.
-So, among the change modes of the kind `k` that the wallet reaches, `m` is the first one that passes
-the limit test and fails rule V1. -/
+the call for `m` returns the failed test `.changeBelowThreshold s`, and `d` holds `c`, `m` and `s`;
+and, for the kind `withoutChange`, every change mode of `post` passes the limit test. So, among the
+change modes of the kind `k` that the wallet reaches, `m` is the first one that passes the limit
+test and fails rule V1. -/
 theorem evaluate_record_eq_some_iff (sc : SearchContext) (a : Attempt) (c : Candidate)
     (k : RecordKind) (d : SurplusRecord) :
     (sc.evaluate a c .empty).records.get k = some d ↔
       ∃ pre m post s, sc.listedModes a.kind a.sourceSummary = pre ++ m :: post ∧
         (∀ m' ∈ pre, sc.FailsTests a c m' ∧ ¬ sc.SetsRecord a c k m') ∧ m.recordKind = k ∧
         sc.PassesLimitTest a c m ∧ sc.balanceCall a c m = .fails (.changeBelowThreshold s) ∧
-        d = { candidate := c, changeMode := m, surplus := s } :=
-  evaluateFrom_record_eq_some_iff sc a c k d _
+        (k = .withoutChange → ∀ m' ∈ post, sc.PassesLimitTest a c m') ∧
+        d = { candidate := c, changeMode := m, surplus := s } := by
+  have hget : (sc.evaluate a c .empty).records.get k = (sc.keptRecords a c
+      (sc.listedModes a.kind a.sourceSummary) (sc.evaluateFrom a c
+        (sc.listedModes a.kind a.sourceSummary) .empty).records).get k :=
+    congrArg (Records.get · k) (Records.empty_or _)
+  rw [hget]
+  cases k with
+  | withChange =>
+    refine (evaluateFrom_record_eq_some_iff sc a c .withChange d _).trans ?_
+    refine exists_congr fun pre => exists_congr fun m => exists_congr fun post =>
+      exists_congr fun s => ?_
+    exact ⟨fun ⟨h1, h2, h3, h4, h5, h6⟩ => ⟨h1, h2, h3, h4, h5, fun h => (nomatch h), h6⟩,
+      fun ⟨h1, h2, h3, h4, h5, _, h6⟩ => ⟨h1, h2, h3, h4, h5, h6⟩⟩
+  | withoutChange =>
+    refine Option.filter_eq_some_iff.trans ?_
+    rw [decide_eq_true_iff]
+    constructor
+    · intro ⟨h, hkeep⟩
+      obtain ⟨pre, m, post, s, hl, hpre, hk, hlim, hcm, hd⟩ :=
+        (evaluateFrom_record_eq_some_iff sc a c .withoutChange d _).mp h
+      rw [hd, hl, laterModes_of_setsRecord ⟨hk, hlim, s, hcm⟩ hpre] at hkeep
+      exact ⟨pre, m, post, s, hl, hpre, hk, hlim, hcm, fun _ => hkeep, hd⟩
+    · intro ⟨pre, m, post, s, hl, hpre, hk, hlim, hcm, hkeep, hd⟩
+      refine ⟨(evaluateFrom_record_eq_some_iff sc a c .withoutChange d _).mpr
+        ⟨pre, m, post, s, hl, hpre, hk, hlim, hcm, hd⟩, ?_⟩
+      rw [hd, hl, laterModes_of_setsRecord ⟨hk, hlim, s, hcm⟩ hpre]
+      exact hkeep rfl
 
 /-- The facts of a record. If the evaluation of `c` with no record returns the record `d` of the
 kind `k`, then `d` holds the candidate `c` and a listed change mode that has the kind `k` and passes
@@ -235,7 +272,7 @@ theorem evaluate_record_facts {d : SurplusRecord}
       (sc.attemptContext a).RuleV2Holds c d.changeMode ∧
       ¬ (sc.attemptContext a).RuleV1Holds c d.changeMode ∧
       d.surplus.val = (sc.attemptContext a).surplus c d.changeMode := by
-  obtain ⟨pre, m, post, s, hl, _, hk, hlim, hcm, hd⟩ := (evaluate_record_eq_some_iff ..).mp h
+  obtain ⟨pre, m, post, s, hl, _, hk, hlim, hcm, _, hd⟩ := (evaluate_record_eq_some_iff ..).mp h
   obtain ⟨hv3, hmax, hv0, hv2, hv1, hs⟩ :=
     Candidate.balanceCall_eq_fails_changeBelowThreshold (sc.ruleContext_hasModeFee a.kind) hcm
   have hm : m ∈ sc.listedModes a.kind a.sourceSummary := by
@@ -264,16 +301,32 @@ theorem evaluateFrom_record_isSome_of_setsRecord (hs : sc.SetsRecord a c k m) :
         exact evaluateFrom_record_isSome_of_setsRecord hs
           (fun m' hm' => hall m' (List.mem_cons_of_mem m0 hm')) hmem
 
-/-- No change mode passes, and a listed change mode sets a record. If the evaluation of `c` returns
-`.noChangeMode`, and a change mode `m` that the change strategy lists for the attempt sets a record
-of the kind `k` (`SearchContext.SetsRecord`), then the evaluation of `c` with no record ends with a
-record of the kind `k`. -/
+/-- No change mode passes, and a listed change mode sets a record. Let the evaluation of `c`
+return `.noChangeMode`, and let a change mode `m` that the change strategy lists for the attempt set
+a record of the kind `k` (`SearchContext.SetsRecord`). For the kind `withoutChange`, let every
+change mode after a listed change mode without a change output pass the limit test. Then the
+evaluation of `c` with no record ends with a record of the kind `k`. -/
 theorem evaluate_record_isSome_of_setsRecord {records : Records SurplusRecord}
     (h : (sc.evaluate a c records).outcome = .noChangeMode)
-    (hm : m ∈ sc.listedModes a.kind a.sourceSummary) (hs : sc.SetsRecord a c k m) :
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary) (hs : sc.SetsRecord a c k m)
+    (hlater : k = .withoutChange → ∀ m₀ ∈ sc.listedModes a.kind a.sourceSummary,
+      ¬ m₀.HasChangeOutput → ∀ m' ∈ laterModes m₀ (sc.listedModes a.kind a.sourceSummary),
+        sc.PassesLimitTest a c m') :
     ((sc.evaluate a c .empty).records.get k).isSome = true := by
   obtain ⟨hall, _⟩ := evaluate_noChangeMode h
-  exact evaluateFrom_record_isSome_of_setsRecord hs (fun m' hm' => (hall m' hm').1) hm
+  have hsome := evaluateFrom_record_isSome_of_setsRecord hs (fun m' hm' => (hall m' hm').1) hm
+  obtain ⟨d, hd⟩ := Option.isSome_iff_exists.mp hsome
+  obtain ⟨pre, m₀, post, s, hl, hpre, hk, hlim, hcm, hd'⟩ :=
+    (evaluateFrom_record_eq_some_iff ..).mp hd
+  have hm₀ : m₀ ∈ sc.listedModes a.kind a.sourceSummary := by
+    rw [hl]
+    exact List.mem_append_cons_self
+  refine Option.isSome_iff_exists.mpr ⟨d, (evaluate_record_eq_some_iff ..).mpr
+    ⟨pre, m₀, post, s, hl, hpre, hk, hlim, hcm, fun hk' => ?_, hd'⟩⟩
+  have hpost := laterModes_of_setsRecord ⟨hk, hlim, s, hcm⟩ hpre post
+  rw [← hl] at hpost
+  rw [← hpost]
+  exact hlater hk' m₀ hm₀ ((ChangeMode.recordKind_eq_withoutChange_iff _).mp (hk.trans hk'))
 
 end SearchContext
 

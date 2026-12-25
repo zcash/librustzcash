@@ -11,9 +11,10 @@ the wallet evaluated in that attempt, and a listed change mode that is not a spl
 mode the candidate passes the limit test, rules V3, V0 and V2 hold, and the wallet does not admit
 the surplus under rule V1.
 
-The module also holds the facts of a report from a record of the kind `RecordKind.withoutChange` and
-no record of the kind `RecordKind.withChange`
-(`SearchContext.runRequestReport_surplusHasNoDestination_facts`).
+The module also holds the facts of the report "the surplus has no destination"
+(`SearchContext.runRequestReport_surplusHasNoDestination_facts`). The report is about a record of
+the kind `RecordKind.withoutChange`, or about an entry of the all-notes calls
+(`SearchContext.EntrySurplusFacts`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -100,6 +101,33 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
       surplusEq := hs
       notRuleV1 := hv1 }
 
+/-- The facts of a report "the surplus has no destination" from an all-notes call, with the surplus
+`surplus`. The arguments are the fixed context `sc`, the lists of the search `lists`, the surplus,
+the entries `entries` of the all-notes calls, and the decomposition `pre ++ e :: post` of `entries`
+at the entry `e` that the wallet reads. -/
+structure EntrySurplusFacts (sc : SearchContext) (lists : SearchLists) (surplus : Zatoshis)
+    (entries pre : List AllNotesEntry) (e : AllNotesEntry) (post : List AllNotesEntry) :
+    Prop where
+  /-- The all-notes calls return the entries `entries`. -/
+  calls : sc.allNotesCalls lists = .ok entries
+  /-- The layout of every entry that covers the payouts is within the limits. -/
+  within : ∀ e' ∈ entries, e'.CoversPayouts →
+    sc.limits.WithinLimits sc.layout (sc.entryLayout e')
+  /-- The entries are `pre ++ e :: post`. -/
+  entriesEq : entries = pre ++ e :: post
+  /-- The result of no entry of `pre` is an error `.changeBelowThreshold s`. -/
+  before : ∀ e' ∈ pre, ∀ s, e'.result ≠ .error (.changeBelowThreshold s)
+  /-- The result of `e` is the error `.changeBelowThreshold surplus`. -/
+  resultEq : e.result = .error (.changeBelowThreshold surplus)
+  /-- The change mode of `e` has no change output. -/
+  noChangeOutput : ¬ e.changeMode.HasChangeOutput
+  /-- The change strategy lists, for the attempt of `e`, a change mode `m₀` without a change output,
+  and a change mode after `m₀` that breaks a limit for the candidate of `e`. -/
+  laterBreaks : ∃ m₀ ∈ sc.listedModes e.attempt.kind e.attempt.sourceSummary,
+    ¬ m₀.HasChangeOutput ∧
+      ∃ m ∈ laterModes m₀ (sc.listedModes e.attempt.kind e.attempt.sourceSummary),
+        ¬ sc.PassesLimitTest e.attempt e.candidate m
+
 /-- The reason "the surplus has no destination".
 
 Hypotheses: the fixed context has the guarantees; the lists agree with the view; the size estimate
@@ -107,36 +135,48 @@ satisfies `LayoutContext.ValidEstimate`; and the function for a request with its
 failure with that reason and the surplus `surplus`.
 
 Conclusion: the function for a request returns a value `run` of a search without a result and
-without a record of the kind `RecordKind.withChange`. The search has the record `rec` of the kind
-`RecordKind.withoutChange`, `surplus` is the surplus of `rec`, and the facts of
-`SearchContext.RecordFacts` hold for `rec`. The surplus does not come from an all-notes call:
-without a record, every entry that covers the payouts breaks a limit
-(`SearchContext.entryLayout_not_withinLimits`). -/
+without a record of the kind `RecordKind.withChange`. One of two cases holds:
+
+* the search has the record `rec` of the kind `RecordKind.withoutChange`, `surplus` is the surplus
+  of `rec`, and the facts of `SearchContext.RecordFacts` hold for `rec`;
+* the search has no record, and the all-notes calls return entries with the facts of
+  `SearchContext.EntrySurplusFacts` for `surplus`. -/
 theorem runRequestReport_surplusHasNoDestination_facts (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hvalid : sc.layout.ValidEstimate) {surplus : Zatoshis}
     (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
-    ∃ run rec, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
-      run.records.withChange = none ∧ run.records.withoutChange = some rec ∧
-      surplus = rec.record.surplus ∧ sc.RecordFacts lists v .withoutChange rec := by
+    ∃ run, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
+      run.records.withChange = none ∧
+      ((∃ rec, run.records.withoutChange = some rec ∧ surplus = rec.record.surplus ∧
+          sc.RecordFacts lists v .withoutChange rec) ∨
+        (run.records = .empty ∧ ∃ entries pre e post,
+          sc.EntrySurplusFacts lists surplus entries pre e post)) := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
   rcases failureReport_cases sc lists run.records with ⟨_, _, hr⟩ | ⟨hnone, rec, hrec, hr⟩ | hrec
   · rw [hr] at hrep
     nomatch hrep
   · rw [hr] at hrep
     have hs := FailureReason.surplusHasNoDestination.inj (Option.some.inj (Except.ok.inj hrep))
-    exact ⟨run, rec, hrun, hno, hnone, hrec, hs.symm,
-      record_facts_of_runRequest (k := .withoutChange) hg hagree hrun hrec⟩
+    exact ⟨run, hrun, hno, hnone, Or.inl ⟨rec, hrec, hs.symm,
+      record_facts_of_runRequest (k := .withoutChange) hg hagree hrun hrec⟩⟩
   · have hempty := hrec
     rw [hrec, failureReport_empty_eq_ok_iff] at hrep
     obtain ⟨entries, hcalls, hchoice⟩ := hrep
-    obtain ⟨hwithin, pre, e, post, hl, _, hs⟩ :=
+    obtain ⟨hwithin, pre, e, post, hl, hpre, hs⟩ :=
       (sc.chooseReason_eq_surplusHasNoDestination_iff lists entries surplus).mp hchoice
     have he : e ∈ entries := by
       rw [hl]
       exact List.mem_append_cons_self
     have hcov : e.CoversPayouts := Or.inr ⟨surplus, hs⟩
-    exact absurd (hwithin e he hcov)
-      (entryLayout_not_withinLimits hagree hvalid hrun hno hempty hcalls he hcov)
+    obtain ⟨hchange, _, hbreak⟩ := noChangeOutput_of_entryLayout_withinLimits hagree hvalid hrun hno
+      hempty hcalls he hcov (hwithin e he hcov)
+    exact ⟨run, hrun, hno, by rw [hempty]; rfl, Or.inr ⟨hempty, entries, pre, e, post,
+      { calls := hcalls
+        within := hwithin
+        entriesEq := hl
+        before := hpre
+        resultEq := hs
+        noChangeOutput := hchange
+        laterBreaks := hbreak }⟩⟩
 
 end SearchContext
 

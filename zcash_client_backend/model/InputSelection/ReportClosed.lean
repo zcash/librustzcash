@@ -220,11 +220,12 @@ theorem runRequestReport_closedValuePool_facts (hagree : lists.AgreesWith v sc.p
   obtain ⟨run, entries, hrun, hno, hrec, hpass, hcalls, hchoice⟩ :=
     exists_entries_of_runRequestReport_eq_failure (fun _ _ h' => FailureReason.noConfusion h')
       (fun _ h' => FailureReason.noConfusion h') h
-  obtain ⟨hwithin, _, pre, e, post, hl, hpre, r, hr⟩ :=
+  obtain ⟨hwithin, hnoSurplus, pre, e, post, hl, hpre, r, hr⟩ :=
     (sc.chooseReason_eq_closedValuePool_iff lists entries x).mp hchoice
-  have hnone : ∀ e' ∈ entries, ¬ e'.CoversPayouts := fun e' he' hcov =>
-    entryLayout_not_withinLimits hagree hvalid hrun hno hrec hcalls he' hcov
-      (hwithin e' he' hcov)
+  have hnone : ∀ e' ∈ entries, ¬ e'.CoversPayouts := fun e' he' hcov => by
+    obtain ⟨_, ⟨s, hs⟩, _⟩ := noChangeOutput_of_entryLayout_withinLimits hagree hvalid hrun hno hrec
+      hcalls he' hcov (hwithin e' he' hcov)
+    exact hnoSurplus e' he' s hs
   have he : e ∈ entries := by
     rw [hl]
     exact List.mem_append_cons_self

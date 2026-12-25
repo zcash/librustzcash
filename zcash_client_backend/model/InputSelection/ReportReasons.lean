@@ -8,11 +8,12 @@ error of the fee rule, and never a failure with no reason.
 
 * The choice from the entries: when the search has no result and no record and the all-notes calls
   return entries, the choice of the reason from the entries is not `none`
-  (`SearchContext.chooseReason_ne_none`). The reason "limit exceeded" applies when an entry covers
-  the payouts, because every such entry breaks a limit
-  (`SearchContext.entryLayout_not_withinLimits`).
-  When no entry covers the payouts, the reason "closed value pool" applies when an entry has the
-  error `ModeError.closedPoolDeposit`. In the remaining case every entry has the error
+  (`SearchContext.chooseReason_ne_none`). When an entry covers the payouts and breaks a limit, the
+  reason "limit exceeded" applies. When an entry covers the payouts and none of those breaks a
+  limit, the reason "the surplus has no destination" applies: the wallet does not admit the surplus
+  of such an entry (`SearchContext.noChangeOutput_of_entryLayout_withinLimits`). When no entry
+  covers the payouts, the reason "closed value pool" applies when an entry has the error
+  `ModeError.closedPoolDeposit`. In the remaining case every entry has the error
   `ModeError.valueTooLow`, with a sum of the input totals of at most `MAX_MONEY`, and the reason
   "insufficient funds" applies.
 * The function for a request with its report never returns a failure with no reason
@@ -44,12 +45,14 @@ theorem chooseReason_ne_none (hagree : lists.AgreesWith v sc.params)
     (h : sc.allNotesCalls lists = .ok entries) : sc.chooseReason lists entries ≠ none := by
   obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
   intro hnone
-  obtain ⟨_, hwithin, _, hclosed, e, he, hshort⟩ :=
+  obtain ⟨_, hwithin, hnoSurplus, hclosed, e, he, hshort⟩ :=
     (sc.chooseReason_eq_none_iff lists entries).mp hnone
-  have hbreak := entryLayout_not_withinLimits hagree hvalid hrun hno hrec h he
   rcases result_cases_of_mem_allNotesCalls hagree hpass h he with hb | hs | ⟨x, r, hr⟩ | ⟨r, hr⟩
-  · exact hbreak (Or.inl hb) (hwithin e he (Or.inl hb))
-  · exact hbreak (Or.inr hs) (hwithin e he (Or.inr hs))
+  · obtain ⟨_, ⟨s, hs⟩, _⟩ := noChangeOutput_of_entryLayout_withinLimits hagree hvalid hrun hno hrec
+      h he (Or.inl hb) (hwithin e he (Or.inl hb))
+    exact hnoSurplus e he s hs
+  · obtain ⟨s, hs⟩ := hs
+    exact hnoSurplus e he s hs
   · exact hclosed e he x r hr
   · have hsome : e.shortfall? = some (⟨sumClasses e.candidate.totals,
         sumClasses_le_of_mem_allNotesCalls hagree hpass h he⟩, r) :=

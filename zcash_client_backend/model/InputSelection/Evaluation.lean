@@ -14,11 +14,13 @@ the first change mode that passes both tests, and at the first call that ends th
 of an evaluation (`Evaluation`) holds its outcome (`EvaluationOutcome`) and the records of the
 candidates that fail rule V1: one optional record (`SurplusRecord`, module `SurplusRecord`) for each
 kind of record (`Records`, module `Records`). Each change mode has one kind
-(`ChangeMode.recordKind`). For each kind of record, the wallet sets the record at the first change
-mode of that kind that it reaches, that passes the limit test, and that fails the balance test with
-`ModeError.changeBelowThreshold`. The wallet keeps a record that it has before the evaluation, and
-then sets no other record of the same kind. The change modes for which the wallet calls the balance
-function are `SearchContext.calls`.
+(`ChangeMode.recordKind`). For each kind of record, the record is about the first change mode of
+that kind that the wallet reaches, that passes the limit test, and that fails the balance test with
+`ModeError.changeBelowThreshold`. At the end of the evaluation, the wallet drops the record of a
+change mode without a change output when a change mode after it in the list
+(`SearchContext.laterModes`) does not pass the limit test (`SearchContext.keptRecords`). The wallet
+keeps a record that it has before the evaluation, and then sets no other record of the same kind.
+The change modes for which the wallet calls the balance function are `SearchContext.calls`.
 
 The module holds these theorems:
 
@@ -100,10 +102,11 @@ instance (sc : SearchContext) (a : Attempt) (c : Candidate) (m : ChangeMode) :
   inferInstanceAs (Decidable (¬ sc.PassesLimitTest a c m ∨
     (sc.PassesLimitTest a c m ∧ (sc.balanceCall a c m).isFails = true)))
 
-/-- The change mode sets a record of a kind. The argument `sc` is the fixed context, `a` is the
-attempt, `c` is the candidate, `k` is the kind, and `m` is the change mode. The proposition is that
-`m` has the kind `k` (`ChangeMode.recordKind`), that `m` passes the limit test, and that the call of
-the balance function returns the failed test `.changeBelowThreshold s` for some amount `s`. -/
+/-- The change mode sets a record of a kind, in the evaluation over a list. The argument `sc` is the
+fixed context, `a` is the attempt, `c` is the candidate, `k` is the kind, and `m` is the change
+mode. The proposition is that `m` has the kind `k` (`ChangeMode.recordKind`), that `m` passes the
+limit test, and that the call of the balance function returns the failed test
+`.changeBelowThreshold s` for some amount `s`. -/
 def SetsRecord (sc : SearchContext) (a : Attempt) (c : Candidate) (k : RecordKind)
     (m : ChangeMode) : Prop :=
   m.recordKind = k ∧ sc.PassesLimitTest a c m ∧
@@ -212,20 +215,50 @@ def calledModes (sc : SearchContext) (a : Attempt) (c : Candidate) :
     else
       calledModes sc a c rest
 
+/-- The change modes of a list after a given one. The argument `m` is the change mode, and `l` is
+the list. The result is the part of `l` after the first `m`, and is empty when `m` is not in `l`. -/
+def laterModes (m : ChangeMode) (l : List ChangeMode) : List ChangeMode :=
+  (l.dropWhile fun m' => decide (m' ≠ m)).tail
+
+/-- The records that the wallet keeps at the end of an evaluation. The argument `sc` is the fixed
+context, `a` is the attempt, `c` is the candidate, `l` is the list of the change modes, and
+`records` holds the records of the evaluation over `l`. The result has the record of the kind
+`withChange` of `records`. It has the record of the kind `withoutChange` when every change mode of
+`l` after the first occurrence of the change mode of that record passes the limit test. Otherwise it
+has no record of that kind, and the wallet looks for no other one in `l`. A list of a change
+strategy has at most one change mode without a change output. -/
+def keptRecords (sc : SearchContext) (a : Attempt) (c : Candidate) (l : List ChangeMode)
+    (records : Records SurplusRecord) : Records SurplusRecord :=
+  { withChange := records.withChange
+    withoutChange := records.withoutChange.filter fun d =>
+      decide (∀ m ∈ laterModes d.changeMode l, sc.PassesLimitTest a c m) }
+
 /-- The evaluation of a candidate of an attempt. The argument `sc` is the fixed context, `a` is the
-attempt, `c` is the candidate, and `records` holds the records before the evaluation. The result is
-the evaluation over the change modes `sc.listedModes a.kind a.sourceSummary` that the change
-strategy lists for the attempt when it is asked for one change output
-(`SearchContext.evaluateFrom`). -/
+attempt, `c` is the candidate, and `records` holds the records before the evaluation. Let `l` be
+the change modes `sc.listedModes a.kind a.sourceSummary` that the change strategy lists for the
+attempt when it is asked for one change output. The outcome is that of the evaluation over `l`
+(`SearchContext.evaluateFrom`). The records are `records`, completed with the records that the
+wallet keeps of the evaluation over `l` with no record before it (`SearchContext.keptRecords`). -/
 def evaluate (sc : SearchContext) (a : Attempt) (c : Candidate) (records : Records SurplusRecord) :
     Evaluation :=
-  sc.evaluateFrom a c (sc.listedModes a.kind a.sourceSummary) records
+  let l := sc.listedModes a.kind a.sourceSummary
+  let e := sc.evaluateFrom a c l .empty
+  { outcome := e.outcome, records := records.or (sc.keptRecords a c l e.records) }
 
 /-- The change modes for which the wallet calls the balance function in the evaluation of a
 candidate of an attempt. The argument `sc` is the fixed context, `a` is the attempt, and `c` is
 the candidate. The result is `sc.calledModes a c (sc.listedModes a.kind a.sourceSummary)`. -/
 def calls (sc : SearchContext) (a : Attempt) (c : Candidate) : List ChangeMode :=
   sc.calledModes a c (sc.listedModes a.kind a.sourceSummary)
+
+/-- The change modes after `m` in `pre ++ m :: post` are those of `post`, when `m` is not in `pre`.
+-/
+theorem laterModes_append {pre : List ChangeMode} (h : m ∉ pre) (post : List ChangeMode) :
+    laterModes m (pre ++ m :: post) = post := by
+  have hpre : ∀ m' ∈ pre, decide (m' ≠ m) = true := fun m' hm' =>
+    decide_eq_true fun heq => h (heq ▸ hm')
+  rw [laterModes, List.dropWhile_append_of_pos hpre, List.dropWhile_cons_of_neg (by
+    rw [decide_eq_true_iff]; exact fun hne => hne rfl), List.tail_cons]
 
 /-! ### The value for each first change mode -/
 

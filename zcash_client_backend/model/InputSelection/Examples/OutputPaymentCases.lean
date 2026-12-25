@@ -194,21 +194,21 @@ def noteAndOneOutput : WalletView :=
 worth 20,000 and 19,000, and the note 25,000. No set alone pays: the two outputs are worth 39,000,
 and the payment and the fee need 41,000. The wallet forms candidates with a note for the last legacy
 set alone, and both outputs with the note break the size bound with Ironwood change. Without a
-change output they are within the size bound. They leave the surplus 23,000, which the wallet does
-not admit without a change output. The report is that the surplus has no destination. Without the
-output of 19,000, the last legacy set is the output of 20,000. It pays with the note, and the
-Ironwood change is 4,000. -/
+change output they are within the size bound, and leave the surplus 23,000, which the wallet does
+not admit. The change output breaks a limit for them, so the wallet keeps no record of that surplus.
+The inputs would pay for the change output, and the report is "limit exceeded" with the size bound.
+Without the output of 19,000, the last legacy set is the output of 20,000. It pays with the note,
+and the Ironwood change is 4,000. -/
 example :
     proposalFor oneInputPayment toP2pkh noteAndTwoOutputs =
-      .ok (.failure (some (.surplusHasNoDestination (zat 23_000)))) ∧
+      .ok (.failure (some (.limitExceeded .size))) ∧
     proposalFor oneInputPayment toP2pkh noteAndOneOutput =
       .ok (.result (paymentProposal [output p2pkh 20_000 0] [note 25_000 0] ironwoodOne
         (zat 4_000))) := by
   decide +kernel
 
-/-- The same requests with a change memo. The change strategy lists Ironwood change alone, so no
-record says that the surplus has no destination, and the report is "limit exceeded". The request
-without the output of 19,000 has the same result. -/
+/-- The same requests with a change memo. The change strategy lists Ironwood change alone, and each
+request has the same outcome. -/
 example :
     proposalFor (oneInputPayment.withMemo true) toP2pkh noteAndTwoOutputs =
       .ok (.failure (some (.limitExceeded .size))) ∧

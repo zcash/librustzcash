@@ -10,8 +10,8 @@ This module holds the theorems about the records of the search over the attempts
   attempt that the wallet searches, in the order of the list, whose search sets one, with that
   attempt (`SearchContext.searchFrom_record`, `SearchContext.searchFrom_record_eq_some_iff`,
   `SearchContext.attemptRecords_get_eq_some_iff`). When the search of a request has no result, and a
-  listed change mode sets a record of a kind for a candidate that the wallet evaluated in an attempt
-  of the report, the search ends with a record of that kind
+  listed change mode sets a record of a kind that the wallet keeps, for a candidate that it
+  evaluated in an attempt of the report, the search ends with a record of that kind
   (`SearchContext.search_record_isSome_of_setsRecord`).
 * The search over the attempts is the sequence of the searches within the attempts with the records
   carried through, without the attempts of the result and of the records
@@ -218,18 +218,23 @@ theorem search_record_facts {k : RecordKind} {rec : AttemptRecord}
 /-- The search of a request ends with a record of a kind when a change mode sets one for an
 evaluated candidate of an attempt of the report. Let the search of a request return no result, and
 let `a` be an attempt of the report (`SearchContext.reportAttempts`). Let the wallet evaluate the
-candidate of `notes` in the search within `a`, with no change mode that passes. If a change mode
-that the change strategy lists for `a` sets a record of the kind `k` for that candidate
-(`SearchContext.SetsRecord`), then the search ends with a record of the kind `k`. -/
+candidate of `notes` in the search within `a`, with no change mode that passes. Let a change mode
+that the change strategy lists for `a` set a record of the kind `k` for that candidate
+(`SearchContext.SetsRecord`). For the kind `withoutChange`, let every change mode after a listed
+change mode without a change output pass the limit test for the candidate. Then the search ends with
+a record of the kind `k`. -/
 theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .noResult)
     {a : Attempt} (ha : a ∈ sc.reportAttempts lists) {notes : Pool → List Note}
     (hmem : notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a))
     (hnc : sc.candidateOutcome a notes = .noChangeMode) {m : ChangeMode}
     (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
-    {k : RecordKind} (hs : sc.SetsRecord a (Candidate.ofNotes notes a.outputs) k m) :
+    {k : RecordKind} (hs : sc.SetsRecord a (Candidate.ofNotes notes a.outputs) k m)
+    (hlater : k = .withoutChange → ∀ m₀ ∈ sc.listedModes a.kind a.sourceSummary,
+      ¬ m₀.HasChangeOutput → ∀ m' ∈ laterModes m₀ (sc.listedModes a.kind a.sourceSummary),
+        sc.PassesLimitTest a (Candidate.ofNotes notes a.outputs) m') :
     ((sc.search lists).records.get k).isSome = true := by
   have hcand : ((sc.candidateRecords a notes).get k).isSome = true :=
-    evaluate_record_isSome_of_setsRecord hnc hm hs
+    evaluate_record_isSome_of_setsRecord hnc hm hs hlater
   have hatt : ((sc.attemptRecords lists a).get k).isSome = true := by
     rw [attemptRecords, Records.get_map, Option.isSome_map, attemptSearch_record,
       Records.get_empty, Option.none_or]
