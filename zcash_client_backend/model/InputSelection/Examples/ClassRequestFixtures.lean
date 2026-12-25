@@ -13,11 +13,11 @@ change (`withoutChangeReceiver`) and with another closure state of the value poo
 (`classLists`), and with a remainder (`listsOf`, `cappedList`). The module also has these requests
 with their lists: an exact amount that five old notes or one valuable note is worth (`worked`,
 `workedLists`); every Sapling note beside what one transaction can spend of Ironwood (`bothModes`,
-`bothModesLists`); a request for which the fee rule has no fee for one choice
-(`highMarginalFee`, `highMarginalFeeLists`); and an exact amount of 30,000 with a fixed fee
-(`exactThirty`, `exactThirtyLists`, `exactThirtyCapped`). The output of each request has 42 bytes,
-the size of a post-quantum output, and the value pool of the change is Ironwood. The modules
-`ClassRequestCases`, `ClassSelectionCases` and `ClassReasonCases` use these values. The root module
+`bothModesLists`); a request for which the fee rule has no fee for one choice (`highMarginalFee`,
+`highMarginalFeeLists`); and an exact amount of 30,000 with a fixed fee (`exactThirty`,
+`exactThirtyLists`, `exactThirtyCapped`). The output of each request has 42 bytes, the size of a
+post-quantum output, and the value pool of the change is Ironwood. The modules `ClassRequestCases`,
+`ClassSelectionCases`, `ClassReasonCases` and `ClassAnswerCases` use these values. The root module
 `InputSelection` and the model modules import no example module. `lake build` checks every example
 module.
 -/

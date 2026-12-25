@@ -205,3 +205,6 @@ import InputSelection.ClassOutcome
 import InputSelection.ClassReasons
 import InputSelection.ClassStages
 import InputSelection.ClassOutcomes
+import InputSelection.ClassRules
+import InputSelection.ClassAnswer
+import InputSelection.ClassAnswerFacts

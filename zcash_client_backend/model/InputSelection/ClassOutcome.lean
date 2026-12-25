@@ -85,6 +85,26 @@ def stepOutcome (q : ClassRequest) (lists : SearchLists) :
       | none => .failure none
     else .failure (some (.allFunds (.valueMissing (q.leastValue - q.valueOf lists s).toNat)))
 
+/-- When the outcome for the value of the stages is a proposal, the value is selected inputs with at
+least the least value, and the proposal is theirs. -/
+theorem stepOutcome_eq_result {q : ClassRequest} {lists : SearchLists} {t : ClassStep}
+    {P : Proposal} (h : q.stepOutcome lists t = .result P) :
+    ∃ s, t = .selected s ∧ (q.leastValue : Int) ≤ q.valueOf lists s ∧
+      q.proposal? lists s = some P := by
+  cases t with
+  | failure _ => nomatch h
+  | error _ => nomatch h
+  | selected s =>
+    rw [stepOutcome] at h
+    split at h
+    next hle =>
+      split at h
+      next _ hP =>
+        cases h
+        exact ⟨s, rfl, hle, hP⟩
+      next => nomatch h
+    next => nomatch h
+
 /-- The stages of a request after its checks. The argument `q` is the request, `reports` is the
 reports of storage, and `lists` is the lists. The result is the error of the first check that fails,
 and the error `inputsOutOfRange` when the named classes fail the test of the range. Otherwise it is
