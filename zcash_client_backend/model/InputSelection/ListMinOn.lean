@@ -2,17 +2,19 @@
 # The first element of a list with the least value of a function
 
 This module holds the first element of a list with the least value of a function (`List.minOn?` of
-core Lean) as a decomposition of the list, which the model of the reports uses. In core Lean, the
+core Lean) as a decomposition of the list, for values in any linear preorder. In core Lean, the
 result is proved to be an element of least value, and the first-element property is proved only
 through the index `List.minIdxOn`. Core Lean has no such decomposition.
 -/
 
 namespace InputSelection.ListMinOn
 
-/-- The first element of a list with the least value of `f`. `l.minOn? f` returns `x` exactly when
+/-- The first element of a list with the least value of `f`. The values of `f` are elements of a
+type with a linear preorder, for example the natural numbers. `l.minOn? f` returns `x` exactly when
 `l` is `pre ++ x :: post`, the value of `f` at `x` is at most its value at every element of `l`, and
 the value of `f` at `x` is less than its value at every element of `pre`. -/
-theorem minOn?_eq_some_iff {α : Type} {f : α → Nat} {l : List α} {x : α} :
+theorem minOn?_eq_some_iff {α β : Type} [LE β] [DecidableLE β] [LT β] [Std.IsLinearPreorder β]
+    [Std.LawfulOrderLT β] {f : α → β} {l : List α} {x : α} :
     l.minOn? f = some x ↔
       ∃ pre post, l = pre ++ x :: post ∧ (∀ y ∈ l, f x ≤ f y) ∧ ∀ y ∈ pre, f x < f y := by
   constructor
@@ -44,6 +46,6 @@ theorem minOn?_eq_some_iff {α : Type} {f : α → Nat} {l : List α} {x : α} :
       rw [List.cons_append, List.minOn?_cons,
         ih (fun y hy => hlt y (List.mem_cons_of_mem z hy))
           (fun y hy => hle y (List.mem_cons_of_mem z hy)),
-        Option.elim_some, minOn_eq_right (Nat.not_le_of_lt (hlt z List.mem_cons_self))]
+        Option.elim_some, minOn_eq_right_of_lt (hlt z List.mem_cons_self)]
 
 end InputSelection.ListMinOn
