@@ -11,9 +11,9 @@ Requests for which the wallet has no proposal on some lists: a shielding with ro
 the outputs of two classes with four logical actions for the payments (`fourPayments`), with its
 lists (`feeErrorLists`), and a send-max of notes with the cap 0 of Sapling (`saplingCapZero`), with
 a view of one Sapling note (`oneSaplingNote`) and its lists (`oneSaplingNoteLists`). The module also
-has reports of storage (`noReports`, `lockedReport`). The modules `AllFundsFailureCases` and
-`EverythingCases` use these values. The root module `InputSelection` and the model modules import no
-example module. `lake build` checks every example module.
+has reports of storage (`noReports`, `lockedReport`). The modules `AllFundsFailureCases`,
+`EverythingCases` and `AllFundsPathCases` use these values. The root module `InputSelection` and the
+model modules import no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.AllFundsFailureFixtures

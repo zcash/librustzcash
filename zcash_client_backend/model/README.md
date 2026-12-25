@@ -345,8 +345,37 @@ transparent inputs of every proposal of a request are spendable outputs of the v
 classes of the request, and no two of them have the same outpoint. For the reason "change would be
 dust" with transparent change, the request with the dust action `allowDustChange` has a result when
 the surplus is at least the relay dust threshold and no call of its search returns the error of the
-fee rule. The files also define all-funds requests, a send-max, a shielding and a coinbase shielding
-(see the glossary).
+fee rule.
+
+Last, the files cover all-funds requests. With an all-funds request, a caller asks the wallet to
+spend all funds in the input classes that the request names. The request has one residual output:
+the output that has the input totals less the other payouts, the ZIP 233 amount and the mode fee.
+There are three paths. In a send-max, the residual output is the payment to the recipient, and for a
+recipient of ZIP 320 the ephemeral output of the first transaction. In a shielding, the wallet
+spends transparent outputs alone, and the residual output is one shielded change output. In a
+coinbase shielding, the wallet spends coinbase outputs alone, at most as many as the count of the
+caller, and the residual output is a shielded payment to a given address. The wallet can answer the
+request with a candidate that is within the limits and whose residual is at least the least residual
+of the request. The least residual depends on no input. It is the greatest of the numbers that
+apply: the least value of the path, the relay dust threshold of a transparent residual output, and
+the least surplus that one shielded change output has whole under rule V1.
+
+A caller can ask for the inputs that one transaction can spend. The wallet then goes through the
+non-empty sets of the named input classes with a non-empty list. For each set, it takes the choice
+with every input of the lists, when that choice is within the limits. Otherwise it goes through the
+choices of positive counts of all classes of the set but the last, and takes the greatest positive
+count of the last class within the limits, if there is one. It keeps the taken choice with the
+greatest residual. A caller can also ask for everything. The wallet then makes no selection, and the
+one candidate has every eligible input. The two functions make the same test of the range first, and
+a failed test is an error of the request. After the test, under assumptions that the model states
+(`AllFundsRequest.Assumptions`), each function returns a proposal, a failure with one reason, or the
+error of the fee rule. For the inputs that one transaction can spend, the proposal has the greatest
+residual of all non-empty selections of eligible inputs of the view with which the wallet can answer
+the request. When a value is missing, it is the least that is missing for a non-empty selection of
+eligible inputs within the limits. For everything, there is a proposal exactly when neither of the
+first two reports of storage has an input worth more than the floor of its class, the report on the
+classes that the transaction excludes has no output, there is an eligible input, and the candidate
+of all eligible inputs is admissible.
 
 The fee rules of the model correspond to the released fee rules of `zcash_primitives`
 within limits. In the model, the fee is a function of a number of logical actions. Under the ZIP
@@ -390,6 +419,25 @@ The model does not have these parts of a payment with transparent outputs. It ha
 does not say how storage finds the outputs of the view. A list of outputs has no remainder, and the
 wallet has the total value and the number of the eligible outputs of a class instead. The model has
 the first transaction of a ZIP 320 payment, and not the second.
+
+The model takes these facts about an all-funds request as given. The lists, and the number and the
+total value of the eligible inputs of each named input class, come from one view of the wallet. The
+wallet has the number and the total value also for a class with the cap 0. For a request for
+everything, storage reports the inputs that the request cannot spend from the same view
+(`EverythingReports`). Storage must keep each unspent output in at most one of the three reports.
+The model does not say how storage finds the inputs, and has no theorem that a report is complete or
+that the reports have no common output. For a recipient of ZIP 320, the fee of the second
+transaction and the size of its output are given. The wallet makes the checks of the request before
+it calls a function of the model. The model has a part of them as a proposition, on which the
+theorems depend (`AllFundsRequest.MeetsPreconditions`), and has no function that returns their
+errors.
+
+The model does not have these parts of an all-funds request. It has no free inputs after the
+selection, and no split of the change of a shielding. The theorem on the greatest residual is about
+the proposal without them. It has no second transaction for a recipient of ZIP 320. It has no
+request by class, in which the caller specifies exact amounts or all notes for each value pool and
+can request all legacy outputs. It does not bound the number of the tests of the selection: for `m`
+named classes with a non-empty list there are `2^m - 1` non-empty sets.
 
 The model consists of executable definitions and theorems about them. The example modules hold
 examples that Lean checks during the build. The fixture modules `InputSelection.Examples.Fixtures`,
@@ -598,11 +646,11 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/AllFundsAdmissible.lean` | The candidates with which the wallet can answer an all-funds request at a residual (`AllFundsRequest.AdmissibleAt`, `AllFundsRequest.Delivers`), the residual of such a candidate (`AllFundsRequest.ruleV1Result?_of_surplus_eq`, `AllFundsRequest.Delivers.residualOf_eq`, `AllFundsRequest.AdmissibleAt.residualOf_eq`), and the equivalence with the bound of the least residual (`AllFundsRequest.delivers_iff`, `AllFundsRequest.admissibleAt_iff`). |
 | `InputSelection/TakenChoices.lean` | For a list of keys, a greatest count of each key and a test of counts: the sets of sources in order (`CountChoices.sourceSets`, `CountChoices.HasFirst`, `CountChoices.mem_sourceSets_iff`, `CountChoices.pairwise_sourceSets`); the choices that the wallet takes from a set and from all sets (`CountChoices.takenFrom`, `CountChoices.taken`), with the full choice (`CountChoices.fullChoice`, `CountChoices.fullChoice_of_mem`, `CountChoices.fullChoice_of_not_mem`, `CountChoices.takenFrom_of_full`) and the greatest count of the last key (`CountChoices.lastCount`, `CountChoices.eq_true_iff_le_lastCount`, `CountChoices.mem_takenFrom_iff`); their order (`CountChoices.pairwise_takenFrom`), their properties (`CountChoices.of_mem_takenFrom`, `CountChoices.of_mem_taken`), and that they cover all choices (`CountChoices.exists_mem_takenFrom`, `CountChoices.exists_mem_taken`). |
 | `InputSelection/AllFundsLists.lean` | The named input classes of an all-funds request in order (`AllFundsRequest.namedPool`, `AllFundsRequest.classes`, `AllFundsRequest.notes_mem_classes_iff`, `AllFundsRequest.transparent_mem_classes_iff`, `AllFundsRequest.nodup_classes`), the parameters and the lock classes of its lists (`AllFundsRequest.params`, `AllFundsRequest.locks`), the values of the list of each class, each more than the floor of the class, and their number (`AllFundsRequest.values`, `AllFundsRequest.classFloor_lt_of_mem_values`, `AllFundsRequest.lengths`), the named classes with a non-empty list (`AllFundsRequest.populated`, `AllFundsRequest.mem_populated_iff`, `AllFundsRequest.nodup_populated`), and the candidate of a choice of counts (`AllFundsRequest.candidateOf`). |
-| `InputSelection/AllFundsSelection.lean` | The taken choices of an all-funds request (`AllFundsRequest.takenChoices`, `AllFundsRequest.of_mem_takenChoices`), the price of a choice (`PricedChoice`, `AllFundsRequest.price`, `AllFundsRequest.price_eq_ok_iff`, `AllFundsRequest.price_eq_error`), and the selection of the greatest residual (`AllFundsRequest.select`); more inputs with the same sources do not lower the residual (`AllFundsRequest.residualOf_candidateOf_le`); the value of a selection without an error (`AllFundsRequest.exists_of_select_eq_ok`, `AllFundsRequest.select_eq_none_iff`, `AllFundsRequest.select_eq_some`); and the kept choice has the greatest residual of all choices within the limits (`AllFundsRequest.select_greatest`). |
+| `InputSelection/AllFundsSelection.lean` | The taken choices of an all-funds request (`AllFundsRequest.takenChoices`, `AllFundsRequest.of_mem_takenChoices`), the price of a choice (`PricedChoice`, `AllFundsRequest.price`, `AllFundsRequest.price_eq_ok_iff`, `AllFundsRequest.price_eq_error`), and the selection of the greatest residual (`AllFundsRequest.select`); more inputs with the same sources do not lower the residual (`AllFundsRequest.residualOf_candidateOf_le`); the value of a selection without an error (`AllFundsRequest.exists_of_select_eq_ok`, `AllFundsRequest.select_eq_none_iff`, `AllFundsRequest.select_eq_some`); and the kept choice has the greatest residual of all choices with at least one input within the limits (`AllFundsRequest.select_greatest`). |
 | `InputSelection/AllFundsView.lean` | The lists of an all-funds request that agree with the view: a selection of eligible inputs of the view in the named input classes (`AllFundsRequest.EligibleSelection`, `AllFundsRequest.EligibleSelection.mem_classes`), the lists as first inputs of the view (`AllFundsRequest.eligibleByValue_eq`, `AllFundsRequest.eligibleOutputsIn_eq`), the first inputs of a list have the greatest value (`AllFundsRequest.EligibleSelection.le_first`), spend counts within the limits are at most the caps (`AllFundsRequest.counts_le_caps`), and the residual of a selection is at most that of the choice with its counts (`AllFundsRequest.EligibleSelection.residualOf_le`). |
 | `InputSelection/AllFundsRange.lean` | The test of the range of an all-funds request over the totals of all named input classes (`AllFundsRequest.eligibleTotal?`, `AllFundsRequest.rangeTotal?`, `AllFundsRequest.passesRange`, `AllFundsRequest.passesRange_eq_true_iff`), and the input totals of every choice within the range after it, for lists that agree with the view (`AllFundsRequest.eq_of_eligibleTotal?`, `AllFundsRequest.sum_values_le`, `AllFundsRequest.sumClasses_candidateOf_le_maxMoney`). |
 | `InputSelection/AllFundsProposal.lean` | The first inputs of the lists for a choice of counts (`AllFundsRequest.firstNotes`, `AllFundsRequest.firstOutputs`) and the proposal that spends them (`AllFundsRequest.proposalOf`), whose candidate is that of the choice (`AllFundsRequest.ofNotes_first_eq_candidateOf`, `AllFundsRequest.candidate_proposalOf`); and the functions from the kept choice and from the lists to the proposal (`AllFundsRequest.finish`, `AllFundsRequest.greatestProposal`). |
-| `InputSelection/AllFundsGreatest.lean` | The claim of the greatest residual: the kept choice against every selection of eligible inputs of the view within the limits (`AllFundsRequest.le_residual_of_select`), the inputs of the proposal as such a selection (`AllFundsRequest.eligibleSelection_first`), the assumptions of the theorems on the proposal, among them the preconditions of the request (`AllFundsRequest.Assumptions`), and the facts of the proposal (`AllFundsRequest.IsAnswer`, `AllFundsRequest.IsGreatest`, `AllFundsRequest.greatestProposal_isGreatest`), also from any priced choice within the limits (`AllFundsRequest.exists_finish_eq_of_price`, `AllFundsRequest.isAnswer_of_finish`, `AllFundsRequest.price_of_select_eq_some`, `AllFundsRequest.exists_finish_eq`, `AllFundsRequest.sourcesUsable_of_mem_classes`); no admissible selection with at least one input when the function returns `none` (`AllFundsRequest.not_admissibleAt_of_greatestProposal_eq_none`); and the fee rule as the only source of an error (`AllFundsRequest.eq_feeUnavailable_of_greatestProposal_eq_error`). |
+| `InputSelection/AllFundsGreatest.lean` | The claim of the greatest residual: the kept choice against every non-empty selection of eligible inputs of the view within the limits (`AllFundsRequest.le_residual_of_select`), the inputs of the proposal as such a selection (`AllFundsRequest.eligibleSelection_first`), the assumptions of the theorems on the proposal, among them the preconditions of the request (`AllFundsRequest.Assumptions`), and the facts of the proposal (`AllFundsRequest.IsAnswer`, `AllFundsRequest.IsGreatest`, `AllFundsRequest.greatestProposal_isGreatest`), also from any priced choice within the limits (`AllFundsRequest.exists_finish_eq_of_price`, `AllFundsRequest.isAnswer_of_finish`, `AllFundsRequest.price_of_select_eq_some`, `AllFundsRequest.exists_finish_eq`, `AllFundsRequest.sourcesUsable_of_mem_classes`); no admissible selection with at least one input when the function returns `none` (`AllFundsRequest.not_admissibleAt_of_greatestProposal_eq_none`); and the fee rule as the only source of an error (`AllFundsRequest.eq_feeUnavailable_of_greatestProposal_eq_error`). |
 | `InputSelection/AllFundsNumbers.lean` | The number of eligible inputs of each named input class of an all-funds request (`AllFundsRequest.eligibleCounts`, `AllFundsRequest.mem_classes_of_eligibleCounts_pos`), which is the number in the view (`AllFundsRequest.eligibleCounts_notes`, `AllFundsRequest.length_orderWhere_eq_eligibleCounts`, `AllFundsRequest.eligibleCounts_transparent`, `AllFundsRequest.EligibleSelection.eligibleCounts_pos`); and the lists have enough inputs for every choice within the limits (`AllFundsRequest.le_lengths_of_withinLimits`). |
 | `InputSelection/EverythingReports.lean` | The reports of storage for a request for everything (`EverythingReports`): the numbers of the inputs that qualify in no lock class of the policy and of the outputs at ephemeral receivers (`UnqualifiedInputs`), and of the outputs of a class that the transaction excludes (`ExcludedOutputs`); the classes of a report with an input worth more than the floor of the class (`reportedClasses`); and the numbers that a report has for given values (`UnqualifiedInputs.ofValues`, `UnqualifiedInputs.lt_greatest_ofValues_iff`, `ExcludedOutputs.ofValues`, `ExcludedOutputs.count_ofValues_pos_iff`). |
 | `InputSelection/AllFundsReasons.lean` | The reasons for which an all-funds request has no proposal (`AllFundsReason`), the missing value of a priced choice (`AllFundsRequest.valueReason?`), and the outcome for a priced choice, which the functions for an all-funds request share (`AllFundsRequest.choiceOutcome`, `AllFundsRequest.choiceOutcome_cases`). |
@@ -710,6 +758,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/AllFundsFailureFixtures.lean` | The requests that the examples of all-funds requests without a proposal use: a shielding with room for one output (`shieldRoomForOne`), a send-max with a bound that excludes its first class (`noP2pkh`, `secondClassOnly`), a coinbase shielding with a byte budget (`shieldCoinbaseWithin`), a send-max with three other payments and a high marginal fee (`fourPayments`) with its lists (`feeErrorLists`), and a send-max of notes with the cap 0 of Sapling (`saplingCapZero`) with a view and its lists (`oneSaplingNote`, `oneSaplingNoteLists`); and reports of storage (`noReports`, `lockedReport`). |
 | `InputSelection/Examples/AllFundsFailureCases.lean` | The function for the inputs that one transaction can spend: a proposal and the missing value of a shielding under each dust action, the missing value with a ZIP 233 amount, with room for one of two outputs and above `MAX_MONEY`; the reasons without a choice, also for a value pool with the cap 0; the failed test of the range; an error of the fee rule after a choice with a fee; and the theorems on the outcomes, instantiated. |
 | `InputSelection/Examples/EverythingCases.lean` | The reports of storage for two lists of outputs; the function for a request for everything with a proposal, a missing value, the bound of the request, the limits on the Ironwood bundle and on the transparent input bytes, a value pool with the cap 0, no eligible input with and without a reported input, inputs that do not qualify in each of the three reports, an output at an ephemeral receiver in a class that the spend policy permits or not, a failed test of the range and an error of the fee rule; and the theorems on the outcomes, instantiated. |
+| `InputSelection/Examples/AllFundsPathCases.lean` | An all-funds request with a policy that admits locked inputs, the preference among two outputs of equal value, a send-max of a note and a transparent output, and the first transaction of a send-max to a recipient of ZIP 320, for two fees of the second transaction. |
 
 ## Glossary
 
@@ -2445,9 +2494,11 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   transaction follows from it (`ResidualOutput.changeMode`). With a payment or a transparent output,
   the transaction has no change output, and the change mode has no successor.
 - **Fixed context with the residual output at a value.** For an all-funds request, its fixed context
-  with the residual output at that value among the payouts, and with the one change mode of the
-  request (`AllFundsRequest.contextWith`, `AllFundsRequest.rules`). The layout and the mode fee do
-  not depend on the value (`AllFundsRequest.layoutOf`, `AllFundsRequest.modeFee`).
+  with the one change mode of the request. For a payment in a value pool and for a transparent
+  output, the payouts have the residual output at that value. For a shielding, the payouts are the
+  other payouts alone, and the wallet delivers the residual as change
+  (`AllFundsRequest.contextWith`, `AllFundsRequest.rules`). The layout and the mode fee do not
+  depend on the value (`AllFundsRequest.layoutOf`, `AllFundsRequest.modeFee`).
 - **Bound of a request on the spend counts.** A condition on the spend counts of all input classes
   together that still holds when a count falls (`PathBound`). A send-max and a shielding have none
   (`PathBound.unbounded`). In a coinbase shielding, the inputs with coinbase outputs are at most the
@@ -2467,7 +2518,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   `maxSurplusToFee + 1`.
 - **Candidate that is admissible at a residual.** For an all-funds request: a candidate within the
   limits of the request for which the balance call succeeds with the residual output at that value,
-  with the whole residual in the residual output and exactly the mode fee
+  with the whole residual in the residual output and exactly the mode fee. The value is at least the
+  least value of the path and at least the relay dust threshold of a transparent residual output
   (`AllFundsRequest.AdmissibleAt`). The value is then the residual of the candidate
   (`AllFundsRequest.AdmissibleAt.residualOf_eq`). Under the preconditions of the request, a
   candidate with inputs from usable value pools and input totals within the range of amounts is
