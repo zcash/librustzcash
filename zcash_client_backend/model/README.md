@@ -333,38 +333,40 @@ result. For a result, the function returns a proposal and never an error: the un
 the sweep or the free inputs. When the choice of the change mode for the candidate of the result
 returns no change mode or an error, which does not happen for lists with splits, the wallet keeps
 the change mode and the balance of the result, and finishes the proposal as it does without lists
-with splits; that proposal is sound too. When a proposal has no change output, the transaction pays
-the mode fee plus the whole surplus, and without a sweep the proposal has no free input. For every
-change mode, the transaction pays at most `maxSurplusToFee` above its mode fee. When a proposal has
-transparent change, the change output is worth at least its relay dust threshold, and the
-transaction pays exactly the mode fee. No transparent output of a proposal is worth less than its
-relay dust threshold, neither a payout nor transparent change. With the change modes of a change
-strategy of the wallet, a proposal that spends a coinbase output has no transparent output, and
-transparent change of a proposal that spends a post-quantum output is a post-quantum output. The
-transparent inputs of every proposal of a request are spendable outputs of the view in source
-classes of the request, and no two of them have the same outpoint. For the reason "change would be
-dust" with transparent change, the request with the dust action `allowDustChange` has a result when
-the surplus is at least the relay dust threshold and no call of its search returns the error of the
-fee rule.
+with splits; that proposal is sound too. When a proposal of a payment has no change output, the
+transaction pays the mode fee plus the whole surplus, and without a sweep the proposal of the
+payment has no free input. For every change mode, the transaction pays at most `maxSurplusToFee`
+above its mode fee. When a proposal has transparent change, the change output is worth at least its
+relay dust threshold, and the transaction pays exactly the mode fee. No transparent output of a
+proposal is worth less than its relay dust threshold, neither a payout nor transparent change. With
+the change modes of a change strategy of the wallet, a proposal that spends a coinbase output has no
+transparent output, and transparent change of a proposal that spends a post-quantum output is a
+post-quantum output. The transparent inputs of every proposal of a request are spendable outputs of
+the view in source classes of the request, and no two of them have the same outpoint. For the reason
+"change would be dust" with transparent change, the request with the dust action `allowDustChange`
+has a result when the surplus is at least the relay dust threshold and no call of its search returns
+the error of the fee rule.
 
 Last, the files cover all-funds requests. With an all-funds request, a caller asks the wallet to
 spend all funds in the input classes that the request names. The request has one residual output:
 the output that has the input totals less the other payouts, the ZIP 233 amount and the mode fee.
 There are three paths. In a send-max, the residual output is the payment to the recipient, and for a
 recipient of ZIP 320 the ephemeral output of the first transaction. In a shielding, the wallet
-spends transparent outputs alone, and the residual output is one shielded change output. In a
-coinbase shielding, the wallet spends coinbase outputs alone, at most as many as the count of the
-caller, and the residual output is a shielded payment to a given address. The wallet can answer the
-request with a candidate that is within the limits and whose residual is at least the least residual
-of the request. The least residual depends on no input. It is the greatest of the numbers that
-apply: the least value of the path, the relay dust threshold of a transparent residual output, and
-the least surplus that one shielded change output has whole under rule V1. The residual output can
-also be a split into two or more shielded change outputs. The sum of the least values of these
-outputs then applies in the place of that least surplus.
+spends transparent outputs alone, and the residual output is shielded change: first one change
+output, which the wallet can then split. In a coinbase shielding, the wallet spends coinbase outputs
+alone, at most as many as the count of the caller, and the residual output is a shielded payment to
+a given address. The wallet can answer the request with a candidate that is within the limits and
+whose residual is at least the least residual of the request. The least residual depends on no
+input. It is the greatest of the numbers that apply: the least value of the path, the relay dust
+threshold of a transparent residual output, and the least surplus that one shielded change output
+has whole under rule V1. The residual output can also be a split into two or more shielded change
+outputs. The sum of the least values of these outputs then applies in the place of that least
+surplus.
 
 A caller can ask for the inputs that one transaction can spend. The wallet then goes through the
-non-empty sets of the named input classes with a non-empty list. For each set, it takes the choice
-with every input of the lists, when that choice is within the limits. Otherwise it goes through the
+non-empty sets of the named input classes with a non-empty list. The list of a class is the eligible
+inputs at the front of the list that storage returns for it. For each set, it takes the choice with
+every input of the lists, when that choice is within the limits. Otherwise it goes through the
 choices of positive counts of all classes of the set but the last, and takes the greatest positive
 count of the last class within the limits, if there is one. It keeps the taken choice with the
 greatest residual. A caller can also ask for everything. The wallet then makes no selection, and the
@@ -379,10 +381,19 @@ first two reports of storage has an input worth more than the floor of its class
 classes that the transaction excludes has no output, there is an eligible input, and the candidate
 of all eligible inputs is admissible.
 
-When a shielding has a proposal, the wallet can split the change. It goes through a list of change
-modes, and takes the first split with which the inputs of the proposal are admissible
-(`AllFundsRequest.unswept`). A split has a mode fee that is at least as high, so the residual does
-not rise. When the wallet takes no split, the proposal stays as it is.
+The proposal of either function is the first proposal of the request. The wallet then makes two
+steps. When the residual output is change, the wallet can split it. It goes through a list of change
+modes up to the change mode of the request, and takes the first split with which the inputs of the
+first proposal are admissible (`AllFundsRequest.unswept`). A split has a mode fee that is at least
+as high, so the residual does not rise. When the wallet takes no split, the first proposal stays as
+it is. The result is the unswept proposal. In the second step, the wallet adds free inputs, by the
+procedure of a payment (`AllFundsRequest.withFreeInputs`). It takes them from the named input
+classes alone. The mode fee stays the same, and the value of the free inputs goes to the residual
+output. For a split, the wallet divides the whole new residual among the change outputs, so the
+value of one output can fall, and never below its least value. The result is the final proposal,
+which the two functions for a whole request return (`AllFundsRequest.maxSpendableFinal`,
+`AllFundsRequest.everythingFinal`). A failure and an error stay as they are: uneconomic inputs do
+not supply a missing value. The final proposal is not claimed to have the greatest residual.
 
 The fee rules of the model correspond to the released fee rules of `zcash_primitives`
 within limits. In the model, the fee is a function of a number of logical actions. Under the ZIP
@@ -427,9 +438,12 @@ does not say how storage finds the outputs of the view. A list of outputs has no
 wallet has the total value and the number of the eligible outputs of a class instead. The model has
 the first transaction of a ZIP 320 payment, and not the second.
 
-The model takes these facts about an all-funds request as given. The lists, and the number and the
-total value of the eligible inputs of each named input class, come from one view of the wallet. The
-wallet has the number and the total value also for a class with the cap 0. For a request for
+The model takes these facts about an all-funds request as given. The lists from storage, and the
+number and the total value of the eligible inputs of each named input class, come from one view of
+the wallet. The wallet has the number and the total value also for a class with the cap 0. The lists
+from storage have the uneconomic inputs of a class behind its eligible inputs, when the cap leaves
+room. The list of change modes with splits is given too, or no list when storage gives no answer to
+the wallet. The wallet reads it once, and keeps it for the step with free inputs. For a request for
 everything, storage reports the inputs that the request cannot spend from the same view
 (`EverythingReports`). Storage must keep each unspent output in at most one of the three reports.
 The model does not say how storage finds the inputs, and has no theorem that a report is complete or
@@ -439,13 +453,13 @@ it calls a function of the model. The model has a part of them as a proposition,
 theorems depend (`AllFundsRequest.MeetsPreconditions`), and has no function that returns their
 errors.
 
-The model does not have these parts of an all-funds request. It has no function that makes the
-choice of a split and the step with free inputs for a whole request. The theorem on the greatest
-residual is about the first proposal, before that choice. It has no second transaction for a
-recipient of ZIP 320. It has no request by class, in which the caller specifies exact amounts or all
-notes for each value pool and can request all legacy outputs. It does not bound the number of the
-tests of the selection: for `m` named classes with a non-empty list there are `2^m - 1` non-empty
-sets.
+The model does not have these parts of an all-funds request. It does not say how a change strategy
+makes the list of change modes with splits, or which upper bound on the change a policy for the
+notes of the wallet receives. It has no sweep for an all-funds request. It has no second transaction
+for a recipient of ZIP 320. It has no request by class, in which the caller specifies exact amounts
+or all notes for each value pool and can request all legacy outputs. It does not bound the number of
+the tests of the selection: for `m` named classes with a non-empty list there are `2^m - 1`
+non-empty sets.
 
 The model consists of executable definitions and theorems about them. The example modules hold
 examples that Lean checks during the build. The fixture modules `InputSelection.Examples.Fixtures`,
@@ -473,7 +487,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `InputClass`, `TransparentChange`, `CeilDiv`, `TransparentLayout`, `Amounts`, `Sums`, `SpendableOutput`, `GrowingSets`, `Closure`, `Payouts`, `PayoutsRange`, `RuleV2`, `ListNat`, `ListSum`, `ListPrefix`, `ListExcept`, `ListMinOn`, `ListPerm`, `ListSublists`, `InsertionSort`, `FunctionUpdate`, `CountChoices`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`, `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`, `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`, `BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`, `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RoundsSearch`, `SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs`, `NoChangeProposal`, `WholeSurplus`, `ResidualOutput`, `AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`, `AllFundsLists`, `AllFundsSelection`, `AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`, `EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`, `AllFundsEverythingFacts`, `AllFundsSplit` and `AllFundsFreeInputs`. |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `InputClass`, `TransparentChange`, `CeilDiv`, `TransparentLayout`, `Amounts`, `Sums`, `SpendableOutput`, `GrowingSets`, `Closure`, `Payouts`, `PayoutsRange`, `RuleV2`, `ListNat`, `ListSum`, `ListPrefix`, `ListExcept`, `ListMinOn`, `ListPerm`, `ListSublists`, `InsertionSort`, `FunctionUpdate`, `CountChoices`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`, `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`, `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`, `BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`, `ClassOrder`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `FreeOutputs`, `AttemptOutputs`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RoundsSearch`, `SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `ProposalOutcome`, `FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherInputs`, `ClassInputs`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `StrategyRequest`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs`, `NoChangeProposal`, `WholeSurplus`, `ResidualOutput`, `AllFundsRequest`, `AllFundsPaths`, `AllFundsAdmissible`, `AllFundsDelivery`, `TakenChoices`, `AllFundsLists`, `AllFundsSelection`, `AllFundsView`, `AllFundsRange`, `AllFundsProposal`, `AllFundsGreatest`, `AllFundsNumbers`, `EverythingReports`, `AllFundsReasons`, `AllFundsMaxSpendable`, `AllFundsEverything`, `AllFundsEverythingFacts`, `AllFundsSplit`, `AllFundsFreeInputs` and `AllFundsFinal`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), the decidable equality of functions on the value pools (`Pool.decEqFun`), sets of value pools (`PoolSet`) with their enumeration (`PoolSet.ofBools`, `PoolSet.forall_iff`) and the list of the eight sets of value pools (`PoolSet.all`, `PoolSet.mem_all`), the set of the value pools of a list (`PoolSet.ofList`, `PoolSet.single`, with `PoolSet.single_eq_false_iff`), the value pools of a set in the pool order and their number (`PoolSet.members`, `PoolSet.card`), each once (`PoolSet.nodup_members`), with the set whose only value pool in the pool order is `x` (`PoolSet.eq_single_of_members_eq`), and the first value pools of a set in the pool order (`PoolSet.firstPools`, with `PoolSet.members_firstPools`, `PoolSet.card_firstPools` and `PoolSet.eq_true_of_firstPools`). No other model module names a particular value pool in code. |
 | `InputSelection/InputClass.lean` | The kinds of transparent output (`TransparentKind`), whether the wallet spends the outputs of a kind before notes (`TransparentKind.beforeNotes`), the size of a P2PKH output (`p2pkhOutputSize`), the size slots (`sizeSlotCount`, `SizeSlot`), the transparent input classes (`TransparentClass`) with their list (`TransparentClass.all`, `TransparentClass.mem_all`, `TransparentClass.all_nodup`) and the weight of an input byte of a class (`TransparentClass.byteWeight`, with the weight 1 in `TransparentClass.byteWeight_one`), the transparent input class of an input class (`InputClass.transparent?`, `InputClass.pool?_eq_none_iff`, `InputClass.pool?_eq_none_of_any_transparent?`, `InputClass.exists_any_transparent?_iff`, `InputClass.notes_ne_transparent`, `InputClass.transparent_ne_transparent`), whether an input class holds coinbase outputs or post-quantum outputs (`InputClass.isCoinbase`, `InputClass.isPostQuantum`), the input classes (`InputClass`, `InputClass.notes`, `InputClass.transparent`) with the value pool of an input class (`InputClass.pool?`, `InputClass.eq_notes_of_pool?_eq_some`), a predicate that holds for every input class when it holds for the notes of every value pool and for every input class without a value pool (`InputClass.of_notes_of_pool?_eq_none`), or for the notes of every value pool and for every transparent input class (`InputClass.of_notes_of_transparent`), an input class without a value pool is not the notes of a value pool (`InputClass.ne_notes_of_pool?_eq_none`), the notes of two different value pools as different input classes (`InputClass.notes_ne_notes`), the list of all input classes (`InputClass.all`, `InputClass.mem_all`, `InputClass.all_nodup`) with the decidability of a predicate for every and for some input class and the decidable equality of functions on the input classes (`InputClass.decForall`, `InputClass.decExists`, `InputClass.decEqFun`), the function on the input classes from a function on the value pools and one on the transparent input classes (`InputClass.ofParts`, with `InputClass.ofParts_eq_of_ne`, `InputClass.ofParts_eq_of_ne_transparent`, `InputClass.ofParts_eq_of_pool?_eq_none`, `InputClass.ofParts_le`, `InputClass.ofParts_le_ofParts` and `InputClass.sum_map_all_ofParts`), and the function on the input classes from a function on the value pools alone (`InputClass.ofPools`, with `InputClass.ofPools_of_pool?_eq_none`). No other model module names a particular input class, a kind of transparent output or a size slot in code, or does case analysis on an input class, with one exception: `TransparentChange.lean` names the kind `postQuantum`. |
 | `InputSelection/TransparentChange.lean` | A transparent change output (`TransparentChange`) with the input class of an input that spends it (`TransparentChange.inputClass`), and the relay dust threshold of a transparent output (`relayDustThreshold`, `relayDustThreshold_pos`). The size and the size slot of a post-quantum change output (`PostQuantumChange`), the transparent change output of the kind `postQuantum` from them (`PostQuantumChange.toTransparentChange`), and the property of a transparent change output that its kind is `postQuantum` (`TransparentChange.IsPostQuantum`, `PostQuantumChange.isPostQuantum_toTransparentChange`). |
@@ -668,6 +682,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/AllFundsEverythingFacts.lean` | The outcomes of the function for a request for everything: what each reason states (`AllFundsRequest.EverythingStates`, `AllFundsRequest.everythingReason?_eq_none_iff`, `AllFundsRequest.everythingStates_of_everythingReason?_eq_some`) and that the function returns a reason exactly then (`AllFundsRequest.everything_eq_failure_iff`); the price and the outcome of all eligible inputs (`AllFundsRequest.price_eligibleCounts`, `AllFundsRequest.everything_eq_choiceOutcome`); a proposal answers the request and spends every eligible input (`AllFundsRequest.everything_isAnswer`), and exists exactly when no report has an input worth more than the floor of its class, there is an eligible input, and the candidate of all eligible inputs is admissible (`AllFundsRequest.exists_everything_eq_result_iff`); and the three kinds of outcome (`AllFundsRequest.everything_cases`). |
 | `InputSelection/AllFundsSplit.lean` | The split of the change of an all-funds request: the request with a split (`AllFundsRequest.splitRequest?`, `AllFundsRequest.of_splitRequest?_eq_some`), with the contexts and the preconditions of the request (`AllFundsRequest.contextWith_of_splitRequest?`, `AllFundsRequest.meetsPreconditions_of_splitRequest?`), at least its mode fee (`AllFundsRequest.modeFee_le_of_splitRequest?`) and the same sum of the residual and the mode fee (`AllFundsRequest.residualOf_add_modeFee_of_splitRequest?`); the unswept proposal (`AllFundsRequest.unswept`, `AllFundsRequest.modesBefore`, `AllFundsRequest.splitProposal?`, `AllFundsRequest.splitProposal?_eq_some_iff`), which has the first split that the wallet does not skip (`AllFundsRequest.unswept_cases`), and which, for a request without a change output, is the first proposal (`AllFundsRequest.unswept_eq_self`); its facts (`AllFundsRequest.IsUnswept`, `AllFundsRequest.unswept_isUnswept`, `AllFundsRequest.IsUnswept.candidate_eq`, `AllFundsRequest.IsUnswept.residual_le`); the values of the outputs of a split (`AllFundsRequest.changeValues_of_split`); and what a list with splits gives (`AllFundsRequest.modesBefore_of_listWithSplits`). |
 | `InputSelection/AllFundsFreeInputs.lean` | The free inputs of an all-funds request (`AllFundsRequest.withFreeInputs`), by the procedure of a payment with another test of a new candidate; the value pools and the transparent input classes that take part are named (`AllFundsRequest.namedPool_of_searchesFreeNotes`, `AllFundsRequest.sourceClass_of_mem_freeOutputClasses`); the facts of the proposal with free inputs (`AllFundsRequest.IsFinal`, `AllFundsRequest.withFreeInputs_isFinal`); and a candidate with the mode fee of an admissible candidate, usable source value pools and input totals of at least the same sum never fails by its value (`AllFundsRequest.deliver?_isSome_iff_of_modeFee_eq`), as every new candidate of a step (`AllFundsRequest.deliver?_isSome_iff_of_step`). |
+| `InputSelection/AllFundsFinal.lean` | The final proposal of an all-funds request, after the choice of a split and the step with free inputs (`AllFundsRequest.finalProposal`), and the two functions for a whole request (`AllFundsRequest.maxSpendableFinal`, `AllFundsRequest.everythingFinal`) with the final proposal in the place of the first proposal, and with the same failures and errors; the facts of the final proposal (`AllFundsRequest.finalProposal_isFinal`), whose first inputs are those of the first proposal (`AllFundsRequest.IsUnswept.extends_first`, `AllFundsRequest.IsUnswept.freeValue_eq`); and the facts for each of the two functions, with the greatest residual of the first proposal (`AllFundsRequest.maxSpendableFinal_isFinal`) and with every eligible input (`AllFundsRequest.everythingFinal_isFinal`). |
 | `InputSelection/Examples/Fixtures.lean` | The values that several example modules use: the closure states under the consensus rules from NU5 until NU6.3, from NU6.3 and from NU8, and with Sapling in the second stage of closure; payouts, among them payouts without a payment (`noPayouts`), settings of rule V1 and sets of value pools; change modes; spend counts and candidates; the contexts `nu8Context`, `orchardChangeContext` and `fee5000Context`; the styles of the bundles from NU5 until NU6.3 and from NU6.3 (`stylesUntilNU6_3`, `stylesFromNU6_3`), a partial size estimate after the formula of the wallet with the transparent input bytes, and the layout contexts `partialContext` and `nu8Layout`; the default limits (`defaultLimits`); amounts (`zat`); inputs of `balanceInMode` (`oneNoteInputs`); the two properties of the partial size estimate (`partialContext_validEstimate`); notes (`note`); a ZIP 317 rule with the marginal fee `MAX_MONEY / 3` (`thirdRule`); the fixed rule with the fee 10,000 (`fixedRule`); a fixed context of a search with the closure states from NU6.3 that lists one change output in Sapling and then one in Ironwood (`evalSearch`); an attempt with the source value pool Ironwood (`ironwoodAttempt`); the lock classes of attempts (`unlockedAlone`, `unlockedFirst`, `lockedAlone`, `lockedFirst`); a note list with an empty remainder (`listWith`); written-out note lists with unlocked notes alone, empty for the admitted-locked lock class alone (`unlockedLists`); the notes of each value pool (`notesOf`); a fixed context of the function for a request (`requestSearch`); two attempts of it (`payIronwood`, `generalSapling`); and a fixed context of the function for a request with the ZIP 317 rule whose change strategy lists change in Sapling for every set of source value pools with Sapling (`paySearch` with its guarantees). |
 | `InputSelection/Examples/BoundaryFixtures.lean` | The values at the boundary of the range of the mode fee that the modules `FeeErrorCases` and `ReportCases` use: an attempt of the function for a request in Sapling with both lock classes (`generalSaplingBoth`), two fixed contexts of the function for a request whose mode fee lies at the boundary of the range (`errorSearch`, `stepSearch`), and note lists with one Sapling note of `4 * (MAX_MONEY / 5) + 1` (`boundarySaplingLists`). |
 | `InputSelection/Examples/SplitFixtures.lean` | The splits that several example modules use: change outputs and change modes with two or more change outputs (`splitOutputs`, `splitOf`), and a full request whose unswept proposal has a split in Orchard, with the closure states from NU8 (`closedSourcesSearch` with its guarantees, `seventyThirtyLists`, `saplingOrchardAttempt`, `orchardSplitEleven`). |
@@ -773,6 +788,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/AllFundsPathCases.lean` | An all-funds request with a policy that admits locked inputs, the preference among two outputs of equal value, a send-max of a note and a transparent output, and the first transaction of a send-max to a recipient of ZIP 320, for two fees of the second transaction. |
 | `InputSelection/Examples/AllFundsSplitCases.lean` | The split of the change of a shielding: a split that the wallet skips for the least value of the request, for a limit and for a fee above `MAX_MONEY`, and the split after it, which it takes; a split in another value pool and a split after the change mode of the request, which it does not take; a missing list; the division of the residual among the outputs; a send-max and a coinbase shielding; and the theorems, instantiated. |
 | `InputSelection/Examples/AllFundsFreeInputCases.lean` | The free inputs of an all-funds request: a first transparent input beside a transparent payout, and none without the payout or for a class that the request does not name; the dust note of the value pool of the residual output; the bound of a coinbase shielding, the range of the input totals, and both lock classes; and the theorems, instantiated. |
+| `InputSelection/Examples/AllFundsFinalCases.lean` | The two functions for a whole all-funds request: a shielding with a split and then a free input that changes the value of every change output; a split that the wallet does not try again after the free inputs; a recipient of ZIP 320, whose ephemeral output grows, with a given fee of the second transaction and with one rule for both transactions; a request for everything with a free input; a missing value that uneconomic inputs would supply; an eligible input that stays unspent beside a free input of another class; failures and errors, which stay the same; and the theorems, instantiated. |
 
 ## Glossary
 
@@ -2504,18 +2520,19 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **All-funds request.** A request to spend all funds in the input classes that it names
   (`AllFundsRequest`): a send-max, a shielding or a coinbase shielding. In a send-max, the residual
   output is the payment to the recipient, and for a recipient of ZIP 320 the ephemeral output. In a
-  shielding, the sources are transparent outputs alone, and the residual output is one shielded
-  change output. In a coinbase shielding, the sources are coinbase outputs alone, at most as many as
-  the count of the caller, and the residual output is a shielded payment to a given address. An
-  all-funds request has the other payouts and the ZIP 233 amount in its fixed context, a residual
-  output, a least value of that output and a bound on the spend counts. The other requests of the
-  model are payments, whose payouts are fixed.
+  shielding, the sources are transparent outputs alone, and the residual output is shielded change:
+  one change output at the start, which the wallet can split. In a coinbase shielding, the sources
+  are coinbase outputs alone, at most as many as the count of the caller, and the residual output is
+  a shielded payment to a given address. An all-funds request has the other payouts and the ZIP 233
+  amount in its fixed context, a residual output, a least value of that output and a bound on the
+  spend counts. The other requests of the model are payments, whose payouts are fixed.
 - **Residual output.** The output of an all-funds request that has what the inputs leave after the
   other payouts, the ZIP 233 amount and the mode fee (`ResidualOutput`): a payment in a value pool,
   a transparent output of a given size, or the shielded change outputs of the transaction: one
-  change output, or a split. In a shielding, it is one change output. The change mode of the
-  transaction follows from it (`ResidualOutput.changeMode`). With a payment or a transparent output,
-  the transaction has no change output, and the change mode has no successor.
+  change output, or a split. A shielding starts with one shielded change output, and the wallet can
+  split it after the first proposal. The change mode of the transaction follows from it
+  (`ResidualOutput.changeMode`). With a payment or a transparent output, the transaction has no
+  change output, and the change mode has no successor.
 - **Fixed context with the residual output at a value.** For an all-funds request, its fixed context
   with the change mode of the request, without its split, as the one listed change mode. For a
   payment in a value pool and for a transparent output, the payouts have the residual output at that
@@ -2586,6 +2603,14 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   the unswept proposal. So the value of a free input goes to the residual output, and the residual
   is computed again for each new candidate. A new candidate of a step has the mode fee of the
   unswept proposal, and never fails by its value (`AllFundsRequest.deliver?_isSome_iff_of_step`).
+- **Final proposal of an all-funds request.** The first proposal after the choice of a split and the
+  step with free inputs (`AllFundsRequest.finalProposal`). The functions for a whole request return
+  it in the place of the first proposal (`AllFundsRequest.maxSpendableFinal`,
+  `AllFundsRequest.everythingFinal`). Its first inputs are those of the first proposal. Its free
+  inputs are of named input classes, worth more than 0 and at most the floors of their classes. Its
+  transaction pays exactly its mode fee, and its residual is that of the unswept proposal plus the
+  value of the free inputs. The claim of the greatest residual is about the first proposal, and not
+  about the final one. For a request for everything, the final proposal spends every eligible input.
 - **Preconditions of an all-funds request.** The guarantees of the context of the rules for the
   request (`AllFundsRequest.MeetsPreconditions`). In particular, the residual output is in no value
   pool in the first or the second stage of closure. The model has them as a hypothesis of theorems,
@@ -2654,7 +2679,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   the test, under the assumptions of `AllFundsRequest.Assumptions`, the outcome is the proposal with
   the greatest residual, a failure with one reason, or the error of the fee rule
   (`AllFundsRequest.maxSpendable_cases`). The wallet makes the checks of the request before the
-  call.
+  call. Its proposal is the first proposal of the request. The function for the whole request is
+  `AllFundsRequest.maxSpendableFinal`.
 - **Reason of an all-funds request without a proposal.** One of these (`AllFundsReason`): inputs do
   not qualify, for a request for everything alone; there is no eligible input; the spend counts do
   not satisfy the bound of the request; the layout breaks a limit; or a value is missing. For the
@@ -2679,7 +2705,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   the floor of its class, that the report on the classes that the transaction excludes has no
   output, and that there is an eligible input (`AllFundsRequest.exists_everything_eq_result_iff`).
   Within the limits, the lists hold every eligible input
-  (`AllFundsRequest.mem_first_of_withinLimits`).
+  (`AllFundsRequest.mem_first_of_withinLimits`). Its proposal is the first proposal of the request.
+  The function for the whole request is `AllFundsRequest.everythingFinal`.
 - **Reports of storage for a request for everything.** Three reports on the unspent inputs that the
   request cannot spend, from the view of the lists (`EverythingReports`). The first has, for each
   named input class, a count, a total value and a greatest value of the inputs at the receivers of

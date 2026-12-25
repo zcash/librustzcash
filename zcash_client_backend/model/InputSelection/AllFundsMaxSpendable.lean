@@ -8,7 +8,9 @@ import InputSelection.RequestCheckOrder
 This module defines the function of the wallet for an all-funds request that asks for the inputs
 that one transaction can spend (`AllFundsRequest.maxSpendable`). The function makes the test of the
 range first. It then makes the selection, and returns the proposal of the kept choice, the reason
-for which there is none, or an error.
+for which there is none, or an error. The proposal is the first proposal of the request: the wallet
+can then split the change, and adds free inputs. The module `AllFundsFinal` has the function for the
+whole request.
 
 When the wallet takes no choice, no choice with at least one input is within the limits. The reason
 is then the first that applies (`AllFundsRequest.noChoiceReason?`): no named input class has an
@@ -66,7 +68,8 @@ The argument `q` is the request, and `lists` is the lists. The result is the err
 `inputsOutOfRange` when the lists fail the test of the range of the request
 (`AllFundsRequest.passesRange`). Otherwise the wallet makes the selection. The outcome is the error
 of the selection, the failure with the reason `q.noChoiceReason? lists` when the wallet takes no
-choice, and otherwise the outcome for the kept choice (`AllFundsRequest.choiceOutcome`).
+choice, and otherwise the outcome for the kept choice (`AllFundsRequest.choiceOutcome`). A proposal
+of the function is the first proposal of the request, before a split and free inputs.
 
 The wallet makes the checks of the request before it calls the function, and the function does not
 repeat them: the preconditions of the request (`AllFundsRequest.MeetsPreconditions`), and the

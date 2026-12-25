@@ -15,7 +15,9 @@ numbers of eligible inputs (`AllFundsRequest.eligibleCounts`), and not the lengt
 When none of these reasons applies, the wallet computes the mode fee and the residual.
 
 When the numbers of eligible inputs are within the limits, the lists hold every eligible input. So
-the wallet has the inputs of the proposal.
+the wallet has the inputs of the proposal. The proposal is the first proposal of the request: the
+wallet can then split the change, and adds free inputs. The module `AllFundsFinal` has the function
+for the whole request.
 
 The module holds these theorems, under the assumptions of `AllFundsRequest.Assumptions` and for
 numbers of eligible inputs within the limits: the first inputs of the lists are all eligible inputs
@@ -108,7 +110,8 @@ as that of `AllFundsRequest.maxSpendable`. Otherwise the outcome is the failure 
 `q.everythingReason? reports lists` when that reason is present. Without such a reason, the wallet
 computes the mode fee and the residual for all eligible inputs (`AllFundsRequest.price`). The
 outcome is the error of the price, and otherwise the outcome for the priced choice
-(`AllFundsRequest.choiceOutcome`): a proposal, or the missing value.
+(`AllFundsRequest.choiceOutcome`): a proposal, or the missing value. A proposal of the function is
+the first proposal of the request, before a split and free inputs.
 
 By the contract of storage (`EverythingReports`), each unspent output is in at most one report. The
 model takes this contract as given, and the function does not test it.
