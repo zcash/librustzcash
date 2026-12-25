@@ -12,10 +12,10 @@ change output (`ChangeMode.HasChangeOutput`), a split change mode (`ChangeMode.I
 change mode with one shielded change output (`ChangeMode.IsOneShieldedOutput`). The change mode
 without a split is `ChangeMode.withoutSplit`. A change mode without a change output holds its
 successor (`Successor`, `ChangeMode.successor?`), a change mode with one change output
-(`Successor.toMode`). The sizes of the transparent change outputs of a change mode are
-`ChangeMode.transparentOutputSizes`. The kind of the record that the wallet sets for a change mode
-is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in the module
-`ModeRuleV1`.
+(`Successor.toMode`, with the theorems after it). The sizes of the transparent change outputs of a
+change mode are `ChangeMode.transparentOutputSizes`. The kind of the record that the wallet sets for
+a change mode is `ChangeMode.recordKind` (kinds: module `Records`). Rule V1 for a change mode is in
+the module `ModeRuleV1`.
 -/
 
 namespace InputSelection
@@ -260,5 +260,39 @@ def Successor.toMode (s : Successor) : ChangeMode :=
   match s with
   | shielded x => .shielded x .one
   | transparent o => .transparent o
+
+/-- The change mode of a successor is not a split: `¬ s.toMode.IsSplit` holds for every successor
+`s`. -/
+theorem Successor.not_isSplit_toMode (s : Successor) : ¬ s.toMode.IsSplit :=
+  match s with
+  | shielded _ => fun h => h rfl
+  | transparent _ => id
+
+/-- The change mode of a successor has a change output: `s.toMode.HasChangeOutput` holds for every
+successor `s`. -/
+theorem Successor.hasChangeOutput_toMode (s : Successor) : s.toMode.HasChangeOutput :=
+  match s with
+  | shielded _ => trivial
+  | transparent _ => trivial
+
+/-- The change of the change mode of the successor `s` goes to the value pool `x` exactly when `s`
+is one shielded change output in `x`: `changePool s.toMode.destination = some x` holds exactly when
+`s = .shielded x`. -/
+theorem Successor.changePool_destination_toMode_iff (s : Successor) (x : Pool) :
+    changePool s.toMode.destination = some x ↔ s = .shielded x :=
+  match s with
+  | shielded _ => ⟨fun h => congrArg shielded (Option.some.inj h),
+      fun h => congrArg some (shielded.inj h)⟩
+  | transparent _ => ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+
+/-- The change mode of the successor `s` is the change mode with the transparent change output `o`
+exactly when `s` is that output: `s.toMode = .transparent o` holds exactly when
+`s = .transparent o`. -/
+theorem Successor.toMode_eq_transparent_iff (s : Successor) (o : TransparentChange) :
+    s.toMode = .transparent o ↔ s = .transparent o :=
+  match s with
+  | shielded _ => ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+  | transparent _ => ⟨fun h => congrArg transparent (ChangeMode.transparent.inj h),
+      fun h => congrArg ChangeMode.transparent (transparent.inj h)⟩
 
 end InputSelection
