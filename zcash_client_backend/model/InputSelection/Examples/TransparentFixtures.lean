@@ -35,6 +35,10 @@ def p2pkh : TransparentClass := { kind := .legacy, slot := slot0, coinbase := fa
 /-- The legacy class of the size slot 0 whose outputs are coinbase outputs. -/
 def p2pkhCoinbase : TransparentClass := { kind := .legacy, slot := slot0, coinbase := true }
 
+/-- The legacy class of the size slot 1 whose outputs are not coinbase outputs. The layout context
+of an example gives the size of its inputs. -/
+def otherLegacy : TransparentClass := { kind := .legacy, slot := slot1, coinbase := false }
+
 /-- The post-quantum class of the size slot 0 whose outputs are not coinbase outputs. -/
 def pqSingle : TransparentClass := { kind := .postQuantum, slot := slot0, coinbase := false }
 

@@ -19,7 +19,8 @@ namespace InputSelection.Examples.BudgetCases
 open InputSelection
 open InputSelection.Examples.Fixtures (nu8Context nu8Layout ironwoodOne saplingOne ironwoodCounts
   defaultLimits partialEstimate ironwoodPayment requestSearch)
-open InputSelection.Examples.TransparentFixtures (slot0 slot1 p2pkh v6Layout v7Layout countsAt)
+open InputSelection.Examples.TransparentFixtures
+  (slot0 p2pkh otherLegacy v6Layout v7Layout countsAt)
 
 /-! ## Two legacy classes and the byte budget 300 -/
 
@@ -32,24 +33,20 @@ def smallInputSize : TransparentKind → SizeSlot → Nat
 /-- The layout context `nu8Layout` with the input sizes `smallInputSize`. -/
 def smallLayout : LayoutContext := { nu8Layout with inputSize := smallInputSize }
 
-/-- The legacy class of the size slot 1 whose outputs are not coinbase outputs: 150 bytes for each
-input under `smallLayout`. -/
-def wideLegacy : TransparentClass := { kind := .legacy, slot := slot1, coinbase := false }
-
 /-- The default limits with the byte budget 300. -/
 def budget300 : Limits := { defaultLimits with transparentInputBudget := 300 }
 
-/-- With the byte budget 300, the cap of `p2pkh` (100 bytes) is 3 and the cap of `wideLegacy` (150
+/-- With the byte budget 300, the cap of `p2pkh` (100 bytes) is 3 and the cap of `otherLegacy` (150
 bytes) is 2. One Ironwood note and three inputs of `p2pkh` are within the limits: 300 transparent
-input bytes. One Ironwood note with two inputs of `p2pkh` and one input of `wideLegacy` has 350
+input bytes. One Ironwood note with two inputs of `p2pkh` and one input of `otherLegacy` has 350
 transparent input bytes, and the byte budget is the first limit that the layout breaks. -/
 example :
     let three := (((ironwoodCounts 1).addOne (.transparent p2pkh)).addOne
       (.transparent p2pkh)).addOne (.transparent p2pkh)
     let mixed := (((ironwoodCounts 1).addOne (.transparent p2pkh)).addOne
-      (.transparent p2pkh)).addOne (.transparent wideLegacy)
+      (.transparent p2pkh)).addOne (.transparent otherLegacy)
     budget300.transparentCap smallLayout p2pkh = 3 ∧
-      budget300.transparentCap smallLayout wideLegacy = 2 ∧
+      budget300.transparentCap smallLayout otherLegacy = 2 ∧
       (smallLayout.layout nu8Context ironwoodOne three).transparent.totalInputBytes = 300 ∧
       budget300.WithinLimits smallLayout (smallLayout.layout nu8Context ironwoodOne three) ∧
       (smallLayout.layout nu8Context ironwoodOne mixed).transparent.totalInputBytes = 350 ∧
@@ -139,13 +136,13 @@ example (counts : SpendCounts)
 
 /-! ## One more input, and more inputs -/
 
-/-- One more input of `wideLegacy` adds 150 transparent input bytes under `smallLayout`, for all
+/-- One more input of `otherLegacy` adds 150 transparent input bytes under `smallLayout`, for all
 spend counts, by `LayoutContext.layout_totalInputBytes_addOne`. -/
 example (counts : SpendCounts) :
     (smallLayout.layout nu8Context ironwoodOne
-        (counts.addOne (.transparent wideLegacy))).transparent.totalInputBytes =
+        (counts.addOne (.transparent otherLegacy))).transparent.totalInputBytes =
       (smallLayout.layout nu8Context ironwoodOne counts).transparent.totalInputBytes + 150 :=
-  LayoutContext.layout_totalInputBytes_addOne smallLayout nu8Context ironwoodOne counts wideLegacy
+  LayoutContext.layout_totalInputBytes_addOne smallLayout nu8Context ironwoodOne counts otherLegacy
 
 /-- The transparent input bytes do not fall when the spend counts grow, in two change modes: two
 inputs of `p2pkh` with the change in Ironwood have at most the bytes of three inputs with the
