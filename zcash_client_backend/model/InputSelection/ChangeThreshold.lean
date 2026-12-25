@@ -96,6 +96,24 @@ theorem ruleV1Admits_iff_of_not_hasMemo {settings : ChangeSettings}
   (ruleV1Admits_iff_changeThreshold ..).trans
     (or_iff_left fun h => Bool.eq_false_iff.mp hmemo h.2.2)
 
+/-- The result of rule V1 for one change output without a change memo. Rule V1 returns `res` exactly
+when the surplus is at least the change threshold, and `res` has the whole surplus as its change
+value and the fee `fee`. -/
+theorem ruleV1_one_eq_some_iff_of_not_hasMemo {settings : ChangeSettings}
+    (hmemo : settings.hasMemo = false) (fee surplus : Nat) (res : RuleV1Result) :
+    ruleV1 settings .one fee surplus = some res ↔ changeThreshold settings .one ≤ surplus ∧
+      res = { changeValues := [surplus], feePaid := fee } := by
+  rw [← ruleV1Admits_iff_of_not_hasMemo hmemo, ← ruleV1_isSome_iff settings .one fee surplus]
+  have hwhole : ∀ res', ruleV1 settings .one fee surplus = some res' →
+      res' = { changeValues := [surplus], feePaid := fee } := fun res' h => by
+    rcases ruleV1_cases h with ⟨_, hres⟩ | ⟨_, hhas, _⟩ | ⟨_, hsplit, _⟩
+    · exact hres
+    · exact absurd hhas (Bool.eq_false_iff.mp hmemo)
+    · nomatch hsplit
+  refine ⟨fun h => ⟨h ▸ rfl, hwhole res h⟩, fun ⟨h, hres⟩ => ?_⟩
+  obtain ⟨res', h'⟩ := Option.isSome_iff_exists.mp h
+  rw [hres, ← hwhole res' h', h']
+
 /-- Below the change threshold, the wallet admits only the surplus 0, and only for one change output
 with a change memo. If `surplus < changeThreshold settings outputs`, then rule V1 returns a result
 exactly when `surplus = 0`, `outputs = .one` and the caller gave a change memo. -/
