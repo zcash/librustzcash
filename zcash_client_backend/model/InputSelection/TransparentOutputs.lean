@@ -1,0 +1,120 @@
+import InputSelection.ChangeStrategyFacts
+import InputSelection.TransparentProposal
+
+/-!
+# The transparent outputs of a transaction
+
+This module holds two theorems about the transparent outputs of a transaction.
+
+* The transparent outputs of a proposal (`SearchContext.proposalTransparentOutputs`) are those that
+  the request fixes and the transparent change output. They are the transparent outputs of the
+  layout of the proposal (`SearchContext.map_size_proposalTransparentOutputs`), and each is worth at
+  least its relay dust threshold (`SearchContext.proposeRequest_transparentOutputs`). For a ZIP 320
+  payment, the transaction is the first of the two.
+* A transaction that spends a coinbase output has no transparent output, when the class of the
+  coinbase output is a source class of the request, and rule V3 holds for the list of a change
+  strategy (`SearchContext.outputSizes_eq_nil_of_coinbase`). The theorem is about a candidate of any
+  input classes. The search of the model spends notes alone, so it forms no candidate with a
+  coinbase output.
+
+No definition or theorem of this module names a particular value pool, a particular input class or a
+kind of transparent output.
+-/
+
+namespace InputSelection
+
+namespace SearchContext
+
+variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
+  {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)}
+  {sweep? : Option SweepPlan}
+
+/-! ## The transparent outputs of a proposal -/
+
+/-- The transparent outputs of the transaction of a proposal, each with its value and its size. The
+argument `sc` is the fixed context, and `P` is the proposal. The result is the outputs that the
+request fixes (`sc.payouts.transparentOutputs`), and then the transparent change output of `P`, with
+the size in its change mode and the value in its balance. With shielded change and without a change
+output, the result has the outputs that the request fixes alone. -/
+def proposalTransparentOutputs (sc : SearchContext) (P : Proposal) : List TransparentOutput :=
+  sc.payouts.transparentOutputs ++
+    (P.changeMode.transparentOutputSizes.zip P.balance.changeValues).map fun p =>
+      { value := p.2.val, size := p.1 }
+
+/-- The transparent outputs of a proposal are the transparent outputs of its layout. Let the lists
+agree with the view `v`, and let the function for the proposal of a request return the result `P`.
+Then the sizes of `sc.proposalTransparentOutputs P` are the sizes of the transparent outputs of the
+layout of `P`, in the same order. -/
+theorem map_size_proposalTransparentOutputs (hagree : lists.AgreesWith v sc.params) {P : Proposal}
+    (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    (sc.proposalTransparentOutputs P).map TransparentOutput.size =
+      (sc.layout.layout (sc.attemptContext P.attempt) P.changeMode
+        (Candidate.ofNotes P.notes).counts).transparent.outputSizes := by
+  rw [LayoutContext.layout_transparent_outputSizes, proposalTransparentOutputs, List.map_append,
+    List.map_map]
+  refine congrArg (sc.payouts.transparentOutputSizes ++ ·) ?_
+  rcases P.changeMode.transparentOutputSizes_cases with hm | ⟨o, ho, hm⟩
+  · rw [hm]
+    rfl
+  · obtain ⟨⟨value, hvalues, _⟩, _⟩ := proposeRequest_transparentChange hagree h ho
+    rw [hm, hvalues]
+    rfl
+
+/-- No proposal has a transparent output below its relay dust threshold.
+
+Hypotheses: the lists agree with the view `v`, and the function for the proposal of a request
+returns the result `P`.
+
+Conclusion: every transparent output of the transaction of `P`, a payout or transparent change, is
+worth at least the relay dust threshold of its size. The theorem holds for every dust action, with
+and without a sweep. For a ZIP 320 payment, the transaction is the first of the two. -/
+theorem proposeRequest_transparentOutputs (hagree : lists.AgreesWith v sc.params) {P : Proposal}
+    (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    ∀ o ∈ sc.proposalTransparentOutputs P, relayDustThreshold o.size ≤ o.value := by
+  intro o ho
+  rcases List.mem_append.mp ho with ho | ho
+  · obtain ⟨_, hreport, _⟩ := (proposeRequest_eq_result_iff ..).mp h
+    obtain ⟨_, hrun, _⟩ := (runRequestReport_eq_result_iff ..).mp hreport
+    exact ((runRequest_eq_ok_iff ..).mp hrun).1.payoutsAboveRelayDust o ho
+  · obtain ⟨p, hp, rfl⟩ := List.mem_map.mp ho
+    rcases P.changeMode.transparentOutputSizes_cases with hm | ⟨t, ht, hm⟩
+    · rw [hm] at hp
+      nomatch hp
+    · obtain ⟨⟨value, hvalues, hle⟩, _⟩ := proposeRequest_transparentChange hagree h ht
+      rw [hm, hvalues] at hp
+      rw [List.mem_singleton.mp hp]
+      exact hle
+
+/-! ## A transaction that spends a coinbase output -/
+
+/-- A transaction that spends a coinbase output has no transparent output.
+
+Hypotheses: the transparent input class `t` has coinbase outputs and is a source class of the
+request (`SearchContext.isSourceClass`); the candidate `c` has an input of `t`; and rule V3 holds
+for `c` in the change mode `m`, for the lists of the change strategy `s` and an attempt of the kind
+`k`.
+
+Conclusion: the layout of the transaction, for every layout context `lctx`, has no transparent
+output, neither a payout nor transparent change. The change mode `m` can be a split.
+
+The candidate `c` can have inputs of any input classes. The search of the model spends notes alone,
+so the theorem is about candidates that the search does not form. -/
+theorem outputSizes_eq_nil_of_coinbase {s : ChangeStrategy} {k : AttemptKind} {c : Candidate}
+    {m : ChangeMode} {t : TransparentClass}
+    (hcoinbase : t.coinbase = true) (hsource : sc.isSourceClass t = true)
+    (ht : 0 < c.counts (.transparent t))
+    (hv3 : RuleV3 ((sc.withStrategy s).ruleContext k) c m) (lctx : LayoutContext) :
+    (lctx.layout ((sc.withStrategy s).ruleContext k) m c.counts).transparent.outputSizes = [] := by
+  have hpay : sc.payouts.transparentOutputs = [] :=
+    ((sc.isSourceClass_eq_true_iff t).mp hsource).2 hcoinbase
+  have hsummary : c.sourceSummary.coinbase = true := decide_eq_true ⟨.transparent t, ht, hcoinbase⟩
+  have hm := ChangeStrategy.transparentOutputSizes_of_mem_modes (s := s) (Or.inr hsummary) hv3
+  rw [ChangeMode.transparentOutputSizes_withoutSplit] at hm
+  rw [LayoutContext.layout_transparent_outputSizes, hm, List.append_nil]
+  show sc.payouts.transparentOutputs.map TransparentOutput.size = []
+  rw [hpay]
+  rfl
+
+end SearchContext
+
+end InputSelection

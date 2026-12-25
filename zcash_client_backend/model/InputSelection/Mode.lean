@@ -212,6 +212,17 @@ def transparentOutputSizes (m : ChangeMode) : List Nat :=
   | transparent o => [o.size]
   | noChangeOutput _ => []
 
+/-- The two forms of the sizes of the transparent change outputs. Either `m.transparentOutputSizes`
+is empty, or `m` is the change mode with a transparent change output `o`, and
+`m.transparentOutputSizes = [o.size]`. -/
+theorem transparentOutputSizes_cases (m : ChangeMode) :
+    m.transparentOutputSizes = [] ∨
+      ∃ o, m = .transparent o ∧ m.transparentOutputSizes = [o.size] :=
+  match m with
+  | shielded _ _ => Or.inl rfl
+  | transparent o => Or.inr ⟨o, rfl, rfl⟩
+  | noChangeOutput _ => Or.inl rfl
+
 /-- `m.withoutSplit` has the transparent change outputs of `m`. -/
 theorem transparentOutputSizes_withoutSplit (m : ChangeMode) :
     m.withoutSplit.transparentOutputSizes = m.transparentOutputSizes :=

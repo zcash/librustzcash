@@ -150,4 +150,5 @@ import InputSelection.SweepFacts
 import InputSelection.RequestProposal
 import InputSelection.ProposalTests
 import InputSelection.TransparentProposal
+import InputSelection.TransparentOutputs
 import InputSelection.NoChangeProposal

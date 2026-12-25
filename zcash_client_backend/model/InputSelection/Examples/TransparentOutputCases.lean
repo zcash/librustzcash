@@ -1,0 +1,119 @@
+import InputSelection.TransparentOutputs
+import InputSelection.Examples.ChangeStrategyFixtures
+import InputSelection.Examples.NoChangeFixtures
+import InputSelection.Examples.RequestFixtures
+
+/-!
+# Examples for the transparent outputs of a transaction
+
+A proposal with two transparent payments and transparent change, with its transparent outputs, and
+the theorems about them instantiated; and a candidate with a coinbase input, whose layout has no
+transparent output, with a request for which the premise of the theorem does not hold.
+
+The root module `InputSelection` and the model modules import no example module. `lake build` checks
+every example module.
+-/
+
+namespace InputSelection.Examples.TransparentOutputCases
+
+open InputSelection
+open InputSelection.Examples.Fixtures (ironwoodOne requestSearch payIronwood notesOf note zat)
+open InputSelection.Examples.TransparentFixtures
+  (p2pkhCoinbase p2pkhMode v7Layout oneInput twoTransparentPayments classSources)
+open InputSelection.Examples.NoChangeFixtures (noChangeSearch)
+open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
+open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
+
+/-! ## The transparent outputs of a proposal -/
+
+/-- The fixed context `noChangeSearch` with the policy dust threshold 1,000 and the lists of a
+change strategy. The request has two transparent payments of 25,000, and the account can receive
+shielded change in no value pool. -/
+def paymentsSearch : SearchContext :=
+  (noChangeSearch .reject 1_000).withStrategy (strategyWith .shieldChange false)
+
+/-- The proposal with the Ironwood note of 60,000 and one P2PKH change output of 5,000. The
+transaction has two logical actions in Ironwood and three transparent output actions, so the fee is
+5,000. -/
+def paymentsProposal : Proposal :=
+  { attempt := generalIronwood
+    notes := notesOf [] [] [note 60_000 0]
+    changeMode := p2pkhMode
+    balance := { changeValues := [zat 5_000], feePaid := zat 5_000 } }
+
+/-- The function for the proposal of a request returns `paymentsProposal`. Its transparent outputs
+are the two payments of 25,000 and the change output of 5,000, each with 34 bytes. -/
+example :
+    paymentsSearch.proposeRequest (oneIronwood 60_000) (fun _ => none) none =
+        .ok (.result paymentsProposal) ∧
+      paymentsSearch.proposalTransparentOutputs paymentsProposal =
+        [⟨25_000, 34⟩, ⟨25_000, 34⟩, ⟨5_000, 34⟩] := by
+  decide
+
+/-- Every transparent output of every proposal for `paymentsSearch` is worth at least its relay dust
+threshold, by `SearchContext.proposeRequest_transparentOutputs`, for every dust action, all lists
+that agree with a view, and every sweep plan. The outputs are those of the layout, by
+`SearchContext.map_size_proposalTransparentOutputs`. -/
+example {lists : SearchLists} {v : WalletView} (action : DustAction) (sweep? : Option SweepPlan)
+    {P : Proposal} (hagree : lists.AgreesWith v paymentsSearch.params)
+    (h : (paymentsSearch.withDustAction action).proposeRequest lists (fun _ => none) sweep? =
+      .ok (.result P)) :
+    let sc := paymentsSearch.withDustAction action
+    (∀ o ∈ sc.proposalTransparentOutputs P, relayDustThreshold o.size ≤ o.value) ∧
+      (sc.proposalTransparentOutputs P).map TransparentOutput.size =
+        (sc.layout.layout (sc.attemptContext P.attempt) P.changeMode
+          (Candidate.ofNotes P.notes).counts).transparent.outputSizes :=
+  ⟨SearchContext.proposeRequest_transparentOutputs
+      (sc := paymentsSearch.withDustAction action) hagree h,
+    SearchContext.map_size_proposalTransparentOutputs
+      (sc := paymentsSearch.withDustAction action) hagree h⟩
+
+/-- A change mode with the size of a transparent change output has transparent change with an output
+of that size, by `ChangeMode.transparentOutputSizes_cases`. -/
+example (m : ChangeMode) (h : m.transparentOutputSizes = [34]) :
+    ∃ o, m = .transparent o ∧ o.size = 34 := by
+  rcases m.transparentOutputSizes_cases with hm | ⟨o, ho, hm⟩
+  · rw [hm] at h
+    nomatch h
+  · rw [hm] at h
+    exact ⟨o, ho, List.head_eq_of_cons_eq h⟩
+
+/-! ## A candidate with a coinbase input -/
+
+/-- The fixed context `requestSearch`, with one payment of 40,000 in Ironwood, whose spend policy
+also permits P2PKH coinbase outputs. -/
+def coinbaseSearch : SearchContext :=
+  { requestSearch with
+    transparentSources := classSources [p2pkhCoinbase] }
+
+/-- The layout of a transaction with one P2PKH coinbase input has no transparent output, by
+`SearchContext.outputSizes_eq_nil_of_coinbase`, for every change strategy, both kinds of attempt and
+every change mode for which rule V3 holds. -/
+example (s : ChangeStrategy) (k : AttemptKind) (m : ChangeMode)
+    (hv3 : RuleV3 ((coinbaseSearch.withStrategy s).ruleContext k) (oneInput p2pkhCoinbase 60_000)
+      m) :
+    (v7Layout.layout ((coinbaseSearch.withStrategy s).ruleContext k) m
+      (oneInput p2pkhCoinbase 60_000).counts).transparent.outputSizes = [] :=
+  SearchContext.outputSizes_eq_nil_of_coinbase (t := p2pkhCoinbase) rfl (by decide) (by decide) hv3
+    v7Layout
+
+/-- Rule V3 holds for such a candidate with change in Ironwood, for a change strategy with the
+policy `transparentChangeFromTransparentInputs`, so the example before is not empty. -/
+example :
+    RuleV3 ((coinbaseSearch.withStrategy
+        (strategyWith .transparentChangeFromTransparentInputs false)).ruleContext .general)
+      (oneInput p2pkhCoinbase 60_000) ironwoodOne := by
+  decide
+
+/-- The premise about the source class is necessary. With two transparent payments, the class of
+P2PKH coinbase outputs is no source class of the request. Rule V3 still holds for the candidate with
+one such input and change in Ironwood, and the layout has the outputs of the two payments. -/
+example :
+    let sc := { coinbaseSearch with payouts := twoTransparentPayments }
+    let ctx := (sc.withStrategy (strategyWith .shieldChange false)).ruleContext .general
+    let c := oneInput p2pkhCoinbase 60_000
+    sc.isSourceClass p2pkhCoinbase = false ∧ RuleV3 ctx c ironwoodOne ∧
+      (v7Layout.layout ctx ironwoodOne c.counts).transparent.outputSizes = [34, 34] := by
+  decide
+
+end InputSelection.Examples.TransparentOutputCases
