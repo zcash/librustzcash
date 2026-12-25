@@ -170,19 +170,9 @@ theorem outpoints_nodup_append_uneconomicOutputs (hagree : lists.AgreesWith v sc
     (Bool.and_eq_true_iff.mp ((sc.mem_freeOutputClasses_iff a m t).mp ht)).2
   rw [List.map_append]
   refine List.nodup_append.mpr ⟨hset.outpoints_nodup hagree hL, ?_, fun x hx y hy => ?_⟩
-  · rw [List.nodup_iff_pairwise_ne, List.pairwise_map]
-    refine List.pairwise_flatMap.mpr ⟨fun t ht => ?_, (sc.freeOutputClasses_nodup a m).imp_of_mem
-      fun ht hu htu o ho p hp => ?_⟩
-    · exact (((v.outputsFor_perm a.locks t).pairwise_iff fun h heq => h heq.symm).mpr
-        ((v.outpoints_pairwise a.locks).sublist List.filter_sublist)).sublist
-          ((List.take_sublist _ _).trans (List.filter_sublist.trans
-            (outputs_sublist_of_agreesWith hagree hL (hsource t ht))))
-    · have ho := List.mem_of_mem_take ho
-      have hp := List.mem_of_mem_take hp
-      refine WalletView.outpoint_ne_of_ne
-        (mem_view_of_mem_uneconomicOutputsIn hagree hL (hsource _ ht) ho)
-        (mem_view_of_mem_uneconomicOutputsIn hagree hL (hsource _ hu) hp) fun heq => htu ?_
-      rw [← (mem_uneconomicOutputsIn_iff.mp ho).2.1, ← (mem_uneconomicOutputsIn_iff.mp hp).2.1, heq]
+  · exact WalletView.outpoints_nodup_flatMap (sc.freeOutputClasses_nodup a m) fun t ht =>
+      (List.take_sublist _ _).trans (List.filter_sublist.trans
+        (outputs_sublist_of_agreesWith hagree hL (hsource t ht)))
   · obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hx
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hy
     obtain ⟨t, ht, hp⟩ := List.mem_flatMap.mp hp

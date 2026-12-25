@@ -36,7 +36,8 @@ The module holds these theorems:
 * the outputs of a class for the lock classes of an attempt are those of the view
   (`WalletView.outputsFor_perm`), the most valuable first (`WalletView.outputsFor_pairwise_value`),
   and no two outputs of the view in these lock classes have the same outpoint
-  (`WalletView.outpoints_pairwise`, `WalletView.outpoint_ne_of_ne`);
+  (`WalletView.outpoints_pairwise`, `WalletView.outpoint_ne_of_ne`). So the outputs of the lists of
+  several classes have distinct outpoints (`WalletView.outpoints_nodup_flatMap`);
 * the theorems that relate the lists of an attempt to the eligible notes of the attempt, and the
   theorems about the notes and the length of these lists, are in the module `AttemptListNotes`.
 
@@ -227,6 +228,26 @@ theorem outpoint_ne_of_ne {v : WalletView} {L : AttemptLocks} {o p : SpendableOu
   exact List.Pairwise.forall_of_forall_of_flip (R := R) (fun _ _ hne => absurd rfl hne)
     (hview.imp (S := R) fun hne _ => hne)
     (hview.imp (S := flip R) fun hne _ heq => hne heq.symm) ho hp h
+
+/-- Outputs of the lists of several classes have distinct outpoints. Let `l` be a list of
+transparent input classes without duplicates. For each class `t` of `l`, let `f t` be some of the
+outputs of `v.outputsFor L t`, in the same order. Then no outpoint occurs twice in the lists `f t`
+in sequence. -/
+theorem outpoints_nodup_flatMap {v : WalletView} {L : AttemptLocks} {l : List TransparentClass}
+    {f : TransparentClass → List SpendableOutput} (hl : l.Nodup)
+    (hf : ∀ t ∈ l, (f t).Sublist (v.outputsFor L t)) :
+    ((l.flatMap f).map SpendableOutput.outpoint).Nodup := by
+  have hview : ∀ t ∈ l, ∀ o ∈ f t, o ∈ L.classes.flatMap v.outputs ∧ o.cls = t :=
+    fun t ht o ho =>
+      have h := List.mem_filter.mp ((v.outputsFor_perm L t).mem_iff.mp ((hf t ht).subset ho))
+      ⟨h.1, of_decide_eq_true h.2⟩
+  rw [List.nodup_iff_pairwise_ne, List.pairwise_map]
+  refine List.pairwise_flatMap.mpr ⟨fun t ht => ?_, hl.imp_of_mem fun ht hu htu o ho p hp => ?_⟩
+  · exact (((v.outputsFor_perm L t).pairwise_iff fun h heq => h heq.symm).mpr
+      ((v.outpoints_pairwise L).sublist List.filter_sublist)).sublist (hf t ht)
+  · obtain ⟨ho, hocls⟩ := hview _ ht o ho
+    obtain ⟨hp, hpcls⟩ := hview _ hu p hp
+    exact outpoint_ne_of_ne ho hp fun heq => htu (by rw [← hocls, ← hpcls, heq])
 
 /-- The list `v.outputsFor L t` has the most valuable outputs first. -/
 theorem outputsFor_pairwise_value (v : WalletView) (L : AttemptLocks) (t : TransparentClass) :
