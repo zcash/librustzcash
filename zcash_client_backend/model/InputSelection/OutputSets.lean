@@ -9,8 +9,9 @@ group, from the output lists of the search. The wallet first spends outputs of t
 spends before notes (`TransparentKind.beforeNotes`), and outputs of the other kinds only after that:
 
 * the eligible outputs of the source classes come in one order over all classes: most valuable
-  first, and among outputs of equal value by the size of an input, the smaller first
-  (`SearchContext.outputBefore`, `SearchContext.eligibleOutputs`);
+  first, and among outputs of equal value by their classes (`SearchContext.outputBefore`,
+  `SearchContext.eligibleOutputs`). Of two classes, the one with the smaller input comes first, and
+  for equal sizes the one without coinbase outputs (`SearchContext.classBefore`);
 * the first sets hold outputs of the kinds that the wallet spends before notes
   (`SearchContext.firstSets`), and the last of them is `SearchContext.lastFirstSet`, the empty set
   when there is none;
@@ -21,9 +22,10 @@ Every such set has outputs of the first part followed by outputs of the second p
 budget (`SearchContext.IsOutputSet`). That property is an invariant of the sets. A list can have it
 without being a set that the wallet forms. The module holds these theorems:
 
-* the comparison is total and transitive (`SearchContext.outputBefore_total`,
-  `SearchContext.outputBefore_trans`), so the eligible outputs come in its order
-  (`SearchContext.eligibleOutputs_pairwise`);
+* the comparisons of classes and of outputs are total and transitive
+  (`SearchContext.classBefore_total`, `SearchContext.classBefore_trans`,
+  `SearchContext.outputBefore_total`, `SearchContext.outputBefore_trans`), so the eligible outputs
+  come in the order of `SearchContext.outputBefore` (`SearchContext.eligibleOutputs_pairwise`);
 * the empty set, the first sets, the last of them and the later sets are sets of transparent outputs
   of the group (`SearchContext.isOutputSet_nil` and the theorems after it);
 * each output of such a set has a source class and is worth more than the floor of its class
@@ -44,20 +46,59 @@ namespace SearchContext
 
 /-! ## The order of the outputs of all classes -/
 
+/-- Whether a transparent input class may come before another in the order by the size of an input
+and the coinbase status. The argument `sc` is the fixed context, and `t` and `u` are the classes.
+The result is `true` when an input of `t` is smaller than an input of `u`, and when the two have the
+same size and `t` has no coinbase outputs or `u` has coinbase outputs. Two classes of one size slot
+have the same size. When two size slots have the same size, the classes without coinbase outputs of
+both slots come before those with coinbase outputs. -/
+def classBefore (sc : SearchContext) (t u : TransparentClass) : Bool :=
+  decide (sc.layout.classSize t < sc.layout.classSize u ∨
+    (sc.layout.classSize t = sc.layout.classSize u ∧ (t.coinbase = true → u.coinbase = true)))
+
+/-- Of two transparent input classes, one may come before the other. -/
+theorem classBefore_total (sc : SearchContext) (t u : TransparentClass) :
+    sc.classBefore t u = true ∨ sc.classBefore u t = true := by
+  unfold classBefore
+  rw [decide_eq_true_iff, decide_eq_true_iff]
+  have hstatus : (t.coinbase = true → u.coinbase = true) ∨
+      (u.coinbase = true → t.coinbase = true) := by
+    cases t.coinbase <;> cases u.coinbase <;> decide
+  rcases Nat.lt_trichotomy (sc.layout.classSize t) (sc.layout.classSize u) with h | h | h
+  · exact Or.inl (Or.inl h)
+  · exact hstatus.imp (fun hs => Or.inr ⟨h, hs⟩) fun hs => Or.inr ⟨h.symm, hs⟩
+  · exact Or.inr (Or.inl h)
+
+/-- If `t` may come before `u`, and `u` before `w`, then `t` may come before `w`. -/
+theorem classBefore_trans (sc : SearchContext) (t u w : TransparentClass)
+    (h : sc.classBefore t u = true) (h' : sc.classBefore u w = true) :
+    sc.classBefore t w = true := by
+  unfold classBefore at h h' ⊢
+  rw [decide_eq_true_iff] at h h' ⊢
+  rcases h with h | ⟨h, hs⟩ <;> rcases h' with h' | ⟨h', hs'⟩
+  · exact Or.inl (Nat.lt_trans h h')
+  · exact Or.inl (h' ▸ h)
+  · exact Or.inl (h ▸ h')
+  · exact Or.inr ⟨h.trans h', fun ht => hs' (hs ht)⟩
+
 /-- Whether an output may come before another in the order over all classes. The argument `sc` is
 the fixed context, and `o` and `p` are the outputs. The result is `true` when `o` is worth more than
-`p`, and when the two are worth the same and an input that spends `o` is at most as large as an
-input that spends `p`. -/
+`p`, and when the two are worth the same and the class of `o` may come before the class of `p`
+(`SearchContext.classBefore`). So for two outputs of equal value and equal input size, the result is
+`false` when `o` is a coinbase output and `p` is not, and `true` otherwise. -/
 def outputBefore (sc : SearchContext) (o p : SpendableOutput) : Bool :=
-  decide (p.value < o.value ∨
-    (p.value = o.value ∧ sc.layout.classSize o.cls ≤ sc.layout.classSize p.cls))
+  decide (p.value < o.value ∨ (p.value = o.value ∧ sc.classBefore o.cls p.cls = true))
 
 /-- Of two outputs, one may come before the other. -/
 theorem outputBefore_total (sc : SearchContext) (o p : SpendableOutput) :
     sc.outputBefore o p = true ∨ sc.outputBefore p o = true := by
   unfold outputBefore
   rw [decide_eq_true_iff, decide_eq_true_iff]
-  omega
+  rcases Nat.lt_trichotomy o.value p.value with h | h | h
+  · exact Or.inr (Or.inl h)
+  · exact (sc.classBefore_total o.cls p.cls).imp (fun hc => Or.inr ⟨h.symm, hc⟩)
+      fun hc => Or.inr ⟨h, hc⟩
+  · exact Or.inl (Or.inl h)
 
 /-- If `o` may come before `p`, and `p` before `q`, then `o` may come before `q`. -/
 theorem outputBefore_trans (sc : SearchContext) (o p q : SpendableOutput)
@@ -65,15 +106,21 @@ theorem outputBefore_trans (sc : SearchContext) (o p q : SpendableOutput)
     sc.outputBefore o q = true := by
   unfold outputBefore at h h' ⊢
   rw [decide_eq_true_iff] at h h' ⊢
-  omega
+  rcases h with h | ⟨h, hc⟩ <;> rcases h' with h' | ⟨h', hc'⟩
+  · exact Or.inl (Nat.lt_trans h' h)
+  · exact Or.inl (h' ▸ h)
+  · exact Or.inl (h ▸ h')
+  · exact Or.inr ⟨h'.trans h, sc.classBefore_trans _ _ _ hc hc'⟩
 
 /-- The eligible outputs of the source classes of some kinds, in the order in which the wallet goes
 through them. The argument `sc` is the fixed context, `lists` is the lists of the search, `L` is the
 lock classes of the group, and `keep` is `true` for the kinds. The result holds, for each source
 class `t` whose kind satisfies `keep`, the outputs of `lists.outputs L t` that have the class `t`
 and are worth more than its floor. An output comes before another when it is worth more, or when it
-is worth the same and its input is smaller. For equal value and equal size, the class that comes
-first in `TransparentClass.all` comes first, and within one class the order of the list decides. -/
+is worth the same and its input is smaller. For equal value and equal size, an output of a class
+without coinbase outputs comes before an output of a class with coinbase outputs. Two classes with
+the same size and the same coinbase status have the order of `TransparentClass.all`, and within one
+class the order of the list decides. -/
 def eligibleOutputs (sc : SearchContext) (lists : SearchLists) (L : AttemptLocks)
     (keep : TransparentKind → Bool) : List SpendableOutput :=
   InsertionSort.sort sc.outputBefore <|

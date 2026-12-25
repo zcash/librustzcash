@@ -46,15 +46,30 @@ example :
 /-! ## The order over the classes -/
 
 /-- Outputs of equal value in three classes. The outputs with inputs of 150 bytes come before the
-one with an input of 200 bytes. Of the two classes with 150 bytes, the class that is no coinbase
-class comes first in `TransparentClass.all`. The outpoints do not decide between two classes. The
-payouts of `requestSearch` have no transparent output, so the coinbase class is a source class. -/
+one with an input of 200 bytes. Of the two classes with 150 bytes, the class without coinbase
+outputs comes first. The outpoints do not decide between two classes. The payouts of `requestSearch`
+have no transparent output, so the coinbase class is a source class. -/
 example :
     ((outputSearch [p2pkh, p2pkhCoinbase, otherLegacy] 1_000).eligibleOutputs
         (outputLists
           [output otherLegacy 9_000 1, output p2pkhCoinbase 9_000 2, output p2pkh 9_000 3])
         unlockedAlone TransparentKind.beforeNotes).map SpendableOutput.outpoint =
       [3, 2, 1] := by
+  decide
+
+/-- Two legacy size slots with the same input size of 150 bytes. For outputs of equal value, the
+class of the slot 1 without coinbase outputs comes before the class of the slot 0 with coinbase
+outputs, although it comes later in `TransparentClass.all`. A set that has room for two inputs has
+the two outputs that are not coinbase outputs. -/
+example :
+    let sc :=
+      { outputSearch [p2pkh, p2pkhCoinbase, otherLegacy] 300 with
+        layout := { sizes150And200 with inputSize := fun _ _ => 150 } }
+    let lists := outputLists
+      [output otherLegacy 9_000 1, output p2pkhCoinbase 9_000 2, output p2pkh 9_000 3]
+    (sc.eligibleOutputs lists unlockedAlone TransparentKind.beforeNotes).map
+        SpendableOutput.outpoint = [3, 1, 2] ∧
+      outpointsOf (sc.firstSets lists unlockedAlone) = [[3], [3, 1]] := by
   decide
 
 /-- Within one class, the order of the list decides between outputs of equal value. -/
@@ -140,6 +155,13 @@ example {sc : SearchContext} {lists : SearchLists} {v : WalletView}
   obtain ⟨hs, _, hfloor⟩ := h.of_mem ho
   obtain ⟨c, hc, hmem⟩ := h.mem_view hagree hL ho
   exact ⟨hs, hfloor, (List.mem_singleton.mp hc : c = .unlocked) ▸ hmem⟩
+
+/-- Of each two classes, one may come before the other, and the comparison is transitive, by
+`SearchContext.classBefore_total` and `SearchContext.classBefore_trans`. -/
+example (sc : SearchContext) (t u w : TransparentClass) :
+    (sc.classBefore t u = true ∨ sc.classBefore u t = true) ∧
+      (sc.classBefore t u = true → sc.classBefore u w = true → sc.classBefore t w = true) :=
+  ⟨sc.classBefore_total t u, sc.classBefore_trans t u w⟩
 
 /-- Of each two outputs, one may come before the other, and the comparison is transitive, by
 `SearchContext.outputBefore_total` and `SearchContext.outputBefore_trans`. -/
