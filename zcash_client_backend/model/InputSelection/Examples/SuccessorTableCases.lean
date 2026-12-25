@@ -1,5 +1,6 @@
 import InputSelection.Examples.NoChangeFixtures
 import InputSelection.Examples.FreeOutputFixtures
+import InputSelection.Examples.SettingsFixtures
 
 /-!
 # Examples for a change mode without a change output and its successor
@@ -27,16 +28,9 @@ open InputSelection.Examples.Fixtures (note zat)
 open InputSelection.Examples.NoChangeFixtures (noChangeThenIronwood)
 open InputSelection.Examples.OutputPaymentFixtures
 open InputSelection.Examples.FreeOutputFixtures (toShielded)
+open InputSelection.Examples.SettingsFixtures (settingsWith)
 
 /-! ## The table -/
-
-/-- The settings of rule V1 with the dust action `action`, the policy dust threshold `threshold`,
-the cap `maxSurplusToFee` 5 and no change memo. -/
-def smallSettings (action : DustAction) (threshold : Nat) : ChangeSettings :=
-  { dustPolicy := { action := action, dustThreshold := threshold }
-    maxSurplusToFee := 5
-    splitDivision := .equalParts
-    hasMemo := false }
 
 /-- The result of rule V1 for the first of two change modes that admits its surplus, or `none`. The
 first change mode has no change output and the mode fee 10. Its successor has one change output in
@@ -83,7 +77,7 @@ a surplus is never less than 0 here. The theorems `ruleV1Holds_noChangeOutput_so
 all numbers, with rule V0 for a candidate without a change output. -/
 example (action : DustAction) :
     ∀ difference ∈ [2, 7], ∀ threshold < 10, ∀ r < 15,
-      firstResult (smallSettings action threshold) difference (r + 1) =
+      firstResult (settingsWith action threshold 5) difference (r + 1) =
         tableResult action threshold difference (r + 1) := by
   cases action <;> decide +kernel
 

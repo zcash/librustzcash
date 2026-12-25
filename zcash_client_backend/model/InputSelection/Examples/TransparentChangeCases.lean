@@ -1,6 +1,7 @@
 import InputSelection.BalanceErrors
 import InputSelection.LowerBound
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.SettingsFixtures
 import InputSelection.Examples.TransparentFixtures
 
 /-!
@@ -21,19 +22,12 @@ namespace InputSelection.Examples.TransparentChangeCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (nu8Context allPools zat oneNoteInputs rejectSettings ironwoodOne)
+open InputSelection.Examples.SettingsFixtures (settingsWith)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhChange p2shChange pqChange p2pkhMode v7Layout fromNU8Rule countsAt
     twoTransparentPayments)
 
 /-! ## Rule V1 -/
-
-/-- The settings with the dust action `action`, the policy dust threshold `threshold` for every
-change output, and the cap 20,000, without a change memo. -/
-def settings (action : DustAction) (threshold : Nat) : ChangeSettings :=
-  { dustPolicy := { action := action, dustThreshold := threshold }
-    maxSurplusToFee := 20_000
-    splitDivision := .equalParts
-    hasMemo := false }
 
 /-- The result for one P2PKH change output with the fee argument 3,000: the values of the change
 outputs and the fee that the transaction pays, for the settings `s` and the surplus `surplus`. -/
@@ -43,30 +37,30 @@ def resultAt (s : ChangeSettings) (surplus : Nat) : Option (List Nat × Nat) :=
 /-- Under `reject` with the policy dust threshold 1,000: the wallet admits none of 0, 53, 54 and
 999, and admits 1,000. The transaction pays the fee argument. -/
 example :
-    [0, 53, 54, 999, 1_000].map (resultAt (settings .reject 1_000)) =
+    [0, 53, 54, 999, 1_000].map (resultAt (settingsWith .reject 1_000 20_000)) =
       [none, none, none, none, some ([1_000], 3_000)] := by
   decide
 
 /-- Under `allowDustChange` with the policy dust threshold 1,000: the wallet admits neither 0 nor
 53, and admits every surplus from the relay dust threshold 54. -/
 example :
-    [0, 53, 54, 999, 1_000].map (resultAt (settings .allowDustChange 1_000)) =
+    [0, 53, 54, 999, 1_000].map (resultAt (settingsWith .allowDustChange 1_000 20_000)) =
       [none, none, some ([54], 3_000), some ([999], 3_000), some ([1_000], 3_000)] := by
   decide
 
 /-- Under `addDustToFee` with the policy dust threshold 1,000: the results are those under `reject`.
 The wallet adds no surplus to the fee. -/
 example :
-    [0, 53, 54, 999, 1_000].map (resultAt (settings .addDustToFee 1_000)) =
+    [0, 53, 54, 999, 1_000].map (resultAt (settingsWith .addDustToFee 1_000 20_000)) =
       [none, none, none, none, some ([1_000], 3_000)] := by
   decide
 
 /-- With the policy dust threshold 0, the change threshold is the relay dust threshold 54 under
 every dust action. The wallet does not admit the surplus 0. -/
 example (action : DustAction) :
-    p2pkhMode.changeThreshold (settings action 0) = some 54 ∧
-      resultAt (settings action 0) 0 = none ∧
-      resultAt (settings action 0) 54 = some ([54], 3_000) := by
+    p2pkhMode.changeThreshold (settingsWith action 0 20_000) = some 54 ∧
+      resultAt (settingsWith action 0 20_000) 0 = none ∧
+      resultAt (settingsWith action 0 20_000) 54 = some ([54], 3_000) := by
   cases action <;> decide
 
 /-- Under `addDustToFee` with the policy dust threshold 50,000, the wallet admits neither 20,000,
@@ -74,14 +68,16 @@ the cap `maxSurplusToFee`, nor 20,001. For one shielded change output, the walle
 output of 20,001, with and without a change memo. It adds 20,000 to the fee with a change memo, and
 does not admit 20,000 without one. -/
 example :
-    resultAt (settings .addDustToFee 50_000) 20_000 = none ∧
-      resultAt (settings .addDustToFee 50_000) 20_001 = none ∧
-      ironwoodOne.applyRuleV1 ((settings .addDustToFee 50_000).withMemo true) none 3_000 20_000 =
+    resultAt (settingsWith .addDustToFee 50_000 20_000) 20_000 = none ∧
+      resultAt (settingsWith .addDustToFee 50_000 20_000) 20_001 = none ∧
+      ironwoodOne.applyRuleV1 ((settingsWith .addDustToFee 50_000 20_000).withMemo true) none
+          3_000 20_000 =
         some { changeValues := [0], feePaid := 23_000 } ∧
-      ironwoodOne.applyRuleV1 ((settings .addDustToFee 50_000).withMemo true) none 3_000 20_001 =
+      ironwoodOne.applyRuleV1 ((settingsWith .addDustToFee 50_000 20_000).withMemo true) none
+          3_000 20_001 =
         some { changeValues := [20_001], feePaid := 3_000 } ∧
-      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) none 3_000 20_000 = none ∧
-      ironwoodOne.applyRuleV1 (settings .addDustToFee 50_000) none 3_000 20_001 =
+      ironwoodOne.applyRuleV1 (settingsWith .addDustToFee 50_000 20_000) none 3_000 20_000 = none ∧
+      ironwoodOne.applyRuleV1 (settingsWith .addDustToFee 50_000 20_000) none 3_000 20_001 =
         some { changeValues := [20_001], feePaid := 3_000 } := by
   decide
 
@@ -89,9 +85,9 @@ example :
 threshold is not an amount under `reject`, and the wallet does not admit the surplus `MAX_MONEY`.
 Under `allowDustChange` the change threshold is the relay dust threshold 54. -/
 example :
-    p2pkhMode.changeThreshold? (settings .reject (MAX_MONEY + 1)) = none ∧
-      resultAt (settings .reject (MAX_MONEY + 1)) MAX_MONEY = none ∧
-      (p2pkhMode.changeThreshold? (settings .allowDustChange (MAX_MONEY + 1))).map
+    p2pkhMode.changeThreshold? (settingsWith .reject (MAX_MONEY + 1) 20_000) = none ∧
+      resultAt (settingsWith .reject (MAX_MONEY + 1) 20_000) MAX_MONEY = none ∧
+      (p2pkhMode.changeThreshold? (settingsWith .allowDustChange (MAX_MONEY + 1) 20_000)).map
         Zatoshis.val = some 54 := by
   decide
 
