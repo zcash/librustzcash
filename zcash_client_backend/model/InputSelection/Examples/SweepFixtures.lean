@@ -6,16 +6,16 @@ import InputSelection.Examples.Fixtures
 
 A fixed context with the ZIP 317 rule with the marginal fee 1,000 and 2 grace actions
 (`sweepSearch`, with its guarantees), lists with splits for no further note (`noSplits`), the result
-of a request with one Ironwood note of 50,000 (`resultNotes`, `resultLists`, `resultBalance`), a
-sweep plan with three dust notes (`threeNotes`, `threePlan`), sweep plans with one note (`onePlan`),
-a view of the sweep with a sweep plan from its notes (`sweepView`, `viewList`, `viewPlan`), and the
-result of a request with one Ironwood note of 47,500 with a list of two notes of 100 (`smallNotes`,
-`smallBalance`, `firstList`). The managed value pool of every sweep plan is Ironwood. Under the ZIP
-317 rule with the marginal fee 1,000 and 2 grace actions, the floor is 1,000, and an Ironwood bundle
-with `s` spends and two real outputs has `max s 2` logical actions. The modules `SweepStepCases`,
-`SweepFeeCases`, `SweepNoteCases`, `SweepRequestCases`, `TransparentRequestCases`,
-`NoChangeRequestCases`, `OutputPaymentFixtures` and `FreeOutputListCases` use these values. The root
-module `InputSelection` and the model modules import no example module.
+of a request with one Ironwood note of 50,000 (`resultNotes`, `resultLists`, `resultBalance`), sweep
+plans with at most 4 logical actions (`planOf`), with three dust notes (`threeNotes`, `threePlan`)
+and with one note (`onePlan`), a view of the sweep with a sweep plan from its notes (`sweepView`,
+`viewList`, `viewPlan`), and the result of a request with one Ironwood note of 47,500 with a list of
+two notes of 100 (`smallNotes`, `smallBalance`, `firstList`). The managed value pool of every sweep
+plan is Ironwood. Under the ZIP 317 rule with the marginal fee 1,000 and 2 grace actions, the floor
+is 1,000, and an Ironwood bundle with `s` spends and two real outputs has `max s 2` logical actions.
+The modules `SweepStepCases`, `SweepFeeCases`, `SweepNoteCases`, `SweepRequestCases`,
+`TransparentRequestCases`, `NoChangeRequestCases`, `OutputPaymentFixtures` and `FreeOutputListCases`
+use these values. The root module `InputSelection` and the model modules import no example module.
 -/
 
 namespace InputSelection.Examples.SweepFixtures
@@ -61,13 +61,16 @@ def resultBalance : TransactionBalance := { changeValues := [zat 8_000], feePaid
 /-- Three Ironwood dust notes of 600, 700 and 800, each worth no more than the floor 1,000. -/
 def threeNotes : List Note := [note 600 1, note 700 2, note 800 3]
 
+/-- A sweep plan for Ironwood with at most 4 logical actions and the lists `lists`. -/
+def planOf (lists : List (List Note)) : SweepPlan :=
+  { pool := .ironwood, maxActions := 4, lists := lists }
+
 /-- A sweep plan with the list `threeNotes` and at most 4 logical actions. -/
-def threePlan : SweepPlan := { pool := .ironwood, maxActions := 4, lists := [threeNotes] }
+def threePlan : SweepPlan := planOf [threeNotes]
 
 /-- The sweep plan for Ironwood with at most 4 logical actions and one list of one note of
 `value`. -/
-def onePlan (value : Nat) : SweepPlan :=
-  { pool := .ironwood, maxActions := 4, lists := [[note value 1]] }
+def onePlan (value : Nat) : SweepPlan := planOf [[note value 1]]
 
 /-- The view of the sweep: unlocked Ironwood notes of 50,000, 2,000, 600, 700 and 800, and no note
 in Sapling and Orchard. -/
@@ -84,7 +87,7 @@ def sweepView : WalletView where
 def viewList : List Note := [note 600 2, note 700 3, note 800 4]
 
 /-- A sweep plan with the list `viewList` and at most 4 logical actions. -/
-def viewPlan : SweepPlan := { pool := .ironwood, maxActions := 4, lists := [viewList] }
+def viewPlan : SweepPlan := planOf [viewList]
 
 /-- The notes of the result: one Ironwood note of 47,500. -/
 def smallNotes : Pool → List Note := notesOf [] [] [note 47_500 0]
