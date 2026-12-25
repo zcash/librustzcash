@@ -19,12 +19,12 @@ search and a failure, the function returns what the function for a request with 
 * it then adds further inputs (`SearchContext.addFurtherInputs`). The wallet sweeps exactly when it
   has a sweep plan and the managed value pool is the only source value pool of the result
   (`Attempt.sweepPlan?`). Otherwise it adds free inputs (`SearchContext.addFreeInputs`). A candidate
-  of a sweep passes five tests (`SearchContext.sweepBalance?`): the range, the choice of the change
-  mode, the conditions of the plan on the layout, and the two conditions on the fee. The transaction
-  of the candidate pays at most as much above its mode fee as the transaction of the unswept
-  proposal, and at most the fee of the unswept proposal plus the total value of the notes of the
-  sweep. When the wallet keeps no candidate of a sweep, the proposal is the unswept proposal, and
-  the wallet then adds no free input.
+  of a sweep passes six tests (`SearchContext.sweepBalance?`): the range, the choice of the change
+  mode, the change output of that change mode, the conditions of the plan on the layout, and the two
+  conditions on the fee. The transaction of the candidate pays at most as much above its mode fee as
+  the transaction of the unswept proposal, and at most the fee of the unswept proposal plus the
+  total value of the notes of the sweep. When the wallet keeps no candidate of a sweep, the proposal
+  is the unswept proposal, and the wallet then adds no free input.
 
 The inputs of the function are the fixed context, the lists of the search, the function `splitsOf`
 that returns the lists with splits for the further notes of a candidate, and the sweep plan. The

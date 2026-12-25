@@ -17,8 +17,10 @@ and in the proposal of a request:
 * a balance without a change output has no change value, and its fee is the mode fee plus the
   surplus (`SearchContext.noChangeOutput_of_balanceCall`); the same holds for the balance of every
   proposal without a change output (`SearchContext.proposeRequest_noChangeOutput`);
-* without a sweep, a proposal without a change output has no free input
-  (`SearchContext.runRequest_finishProposal_of_not_hasChangeOutput`).
+* a proposal without a change output has no further input. Without a sweep, it has no free input
+  (`SearchContext.runRequest_finishProposal_of_not_hasChangeOutput`). With a sweep, it has no
+  further note (`SearchContext.sweep_hasChangeOutput` of the module `SweepFacts`), and the wallet
+  adds no free input.
 
 No definition or theorem of this module names a particular value pool.
 -/

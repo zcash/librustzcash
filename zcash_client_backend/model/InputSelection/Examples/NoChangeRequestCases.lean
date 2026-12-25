@@ -170,9 +170,9 @@ the sweep.
 With a further note of 1,500, the change output in Ironwood would hold 1,500, at least the policy
 dust threshold 1,000. The choice returns that change output, the transaction still pays 4,000, and
 the wallet keeps the note. With a further note of 500, the choice returns the change mode without a
-change output, and the transaction would pay the 500 as fee. That is more above the mode fee than
-the unswept proposal pays, so the wallet does not keep the note, and the proposal is the unswept
-proposal. -/
+change output, and the transaction would pay the 500 as fee. The outcome has no change output, and
+it pays more above its mode fee than the unswept proposal. So the wallet does not keep the note, and
+the proposal is the unswept proposal. -/
 example :
     let unswept : Proposal :=
       { withoutChange [note 54_000 0] (zat 4_000) with changeMode := noChangeThenIronwood }

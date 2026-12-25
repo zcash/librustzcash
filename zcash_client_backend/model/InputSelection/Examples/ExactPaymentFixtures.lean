@@ -5,8 +5,9 @@ import InputSelection.Examples.FreeOutputFixtures
 
 The outcome of a request that spends one Ironwood note (`paid`), the fixed context of a payment with
 a fixed fee (`fixedFeePayment`), and the fixed context of two payments for which the mode fee is
-higher with a change output than without one (`twoPayments`). Both fixed contexts have no change
-memo. The module `ExactPaymentCases` uses these values.
+higher with a change output than without one (`twoPayments`), also with the change modes of a change
+strategy (`listedPayments`). No fixed context of this module has a change memo. The modules
+`ExactPaymentCases` and `SweepChangeCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -17,7 +18,7 @@ namespace InputSelection.Examples.ExactPaymentFixtures
 open InputSelection
 open InputSelection.Examples.Fixtures (note zat payIronwood notesOf)
 open InputSelection.Examples.OutputPaymentFixtures (outputPayment ironwoodPayoutOf)
-open InputSelection.Examples.FreeOutputFixtures (gracePayment)
+open InputSelection.Examples.FreeOutputFixtures (gracePayment toShielded)
 
 /-- The outcome with a result that spends the Ironwood note of `value` alone, for the attempt in the
 value pool of the payments. The argument `m` is the change mode, `change` is the values of the
@@ -48,5 +49,10 @@ def twoPayments (action : DustAction) : SearchContext :=
         | .ironwood => [10_000, 10_000]
         | _ => [] }
   (gracePayment payouts [] 2).withDustAction action
+
+/-- The fixed context `twoPayments action` with the change modes of the change strategy
+`toShielded`: a change mode without a change output, and then one change output in Ironwood. -/
+def listedPayments (action : DustAction) : SearchContext :=
+  (twoPayments action).withStrategy toShielded
 
 end InputSelection.Examples.ExactPaymentFixtures

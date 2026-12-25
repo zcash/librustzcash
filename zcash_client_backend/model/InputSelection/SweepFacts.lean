@@ -16,6 +16,8 @@ The module holds these theorems:
   the change of `P` goes to a value pool `y` other than `x` exactly when the change of `mu` goes to
   `y`, with the same number of change outputs. The change of `P` and the change of `mu` can both go
   to `x` with different numbers of change outputs;
+* when `P` has further notes, `P` has a change output (`SearchContext.sweep_hasChangeOutput`). The
+  unswept proposal can have none;
 * the transaction of `P` pays at most as much above its mode fee as the transaction of the unswept
   proposal pays above its own mode fee (`SearchContext.sweep_excessAtMost`), with no hypothesis;
 * the transaction of `P` pays at most the fee that the transaction of the unswept proposal pays plus
@@ -65,10 +67,20 @@ theorem sweep_layoutHolds
       (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes a.outputs).counts)
       (sc.layout.layout (sc.attemptContext a) (sc.sweep splitsOf a notes mu bu plan).changeMode
         (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts) := by
-  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨hlay, _⟩
+  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, hlay, _⟩
   · rw [h] at hne
     exact absurd rfl hne
   · exact hlay
+
+/-- The change output of a proposal of a sweep. Let the proposal `P` of the sweep have other notes
+in the managed value pool than the result. Then the change mode of `P` has a change output. -/
+theorem sweep_hasChangeOutput
+    (hne : (sc.sweep splitsOf a notes mu bu plan).notes plan.pool ≠ notes plan.pool) :
+    (sc.sweep splitsOf a notes mu bu plan).changeMode.HasChangeOutput := by
+  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨hchange, _⟩
+  · rw [h] at hne
+    exact absurd rfl hne
+  · exact hchange
 
 /-! ## The fee -/
 
@@ -86,7 +98,7 @@ theorem sweep_excessAtMost :
         (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts)
       bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
         (Candidate.ofNotes notes a.outputs).counts) := by
-  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, hex, _⟩
+  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, _, hex, _⟩
   · rw [h]
     exact Nat.le_refl _
   · exact hex
@@ -98,7 +110,7 @@ transaction pays the fee of `bu`. The theorem has no hypothesis, and holds for e
 theorem sweep_feePaid_le :
     (sc.sweep splitsOf a notes mu bu plan).balance.PaysAtMost
       (bu.feePaid.val + (sc.sweep splitsOf a notes mu bu plan).freeValue a notes) := by
-  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, _, hpays⟩
+  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, _, _, hpays⟩
   · rw [h]
     exact Nat.le_add_right _ _
   · exact Nat.le_trans hpays
@@ -128,7 +140,7 @@ theorem sweep_modeFee_le :
         (plan.maxActions - ((sc.layout.layout (sc.attemptContext a) mu
           (Candidate.ofNotes notes a.outputs).counts).shielded plan.pool).logicalActions) *
           sc.feeRule.floor := by
-  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨hlay, _⟩
+  rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, hlay, _⟩
   · rw [h]
     exact Nat.le_add_right _ _
   · exact hlay.modeFeeUnder_le sc.feeRule
