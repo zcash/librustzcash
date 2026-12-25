@@ -300,15 +300,16 @@ def exactLists : SearchLists :=
 /-- Under the dust action `reject`, the change threshold is the policy dust threshold 5,000. No
 member is sufficient: all notes are worth 60,000, which pays the payment and the fee with the
 surplus 0. So no search for a least count returns a count, and the only candidate of the search is
-the all-notes candidate. Its exact total is admissible, and it passes with the change 0. -/
+the all-notes candidate. With a change memo, its exact total is admissible, and it passes with
+the change 0. -/
 example :
-    { transparentSearch with settings := rejectSettings, limits := defaultLimits }.familyLeastCounts
-        exactLists saplingIronwood (noteCountsOf 1 0 0) .ironwood .byValue = .ok [none] ∧
-      ({ transparentSearch with settings := rejectSettings, limits := defaultLimits
-        }.severalSourceCandidates exactLists saplingIronwood .ironwood).map noteCounts =
+    let sc := { transparentSearch with
+      settings := rejectSettings.withMemo true, limits := defaultLimits }
+    sc.familyLeastCounts exactLists saplingIronwood (noteCountsOf 1 0 0) .ironwood .byValue =
+        .ok [none] ∧
+      (sc.severalSourceCandidates exactLists saplingIronwood .ironwood).map noteCounts =
         [(1, 0, 2)] ∧
-      ({ transparentSearch with settings := rejectSettings, limits := defaultLimits
-        }.severalSourceSearch exactLists saplingIronwood .ironwood .empty).outcome =
+      (sc.severalSourceSearch exactLists saplingIronwood .ironwood .empty).outcome =
         .result (notesOf [note 20_000 0] [] [note 20_000 0, note 20_000 1]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 } := by
   decide
@@ -478,15 +479,17 @@ example :
 
 /-- For the attempt with the only source value pool Ironwood, the search within the attempt is the
 search within an attempt with one source value pool. For the attempt in Sapling and Ironwood, it is
-the search within an attempt with several source value pools and the last value pool Ironwood. -/
+the search within an attempt with several source value pools and the last value pool Ironwood. The
+request has a change memo. -/
 example :
-    (transparentSearch.attemptSearch smallerLists ironwoodAttempt .empty).outcome =
-        (transparentSearch.oneSourceSearch smallerLists ironwoodAttempt .ironwood .empty).outcome ∧
-      (transparentSearch.attemptSearch smallerLists ironwoodAttempt .empty).outcome =
+    let sc := transparentSearch.withMemo true
+    (sc.attemptSearch smallerLists ironwoodAttempt .empty).outcome =
+        (sc.oneSourceSearch smallerLists ironwoodAttempt .ironwood .empty).outcome ∧
+      (sc.attemptSearch smallerLists ironwoodAttempt .empty).outcome =
         .result (notesOf [] [] [note 20_000 0, note 20_000 1, note 20_000 2]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 } ∧
-      (transparentSearch.attemptSearch smallerLists saplingIronwood .empty).outcome =
-        (transparentSearch.severalSourceSearch smallerLists saplingIronwood .ironwood
+      (sc.attemptSearch smallerLists saplingIronwood .empty).outcome =
+        (sc.severalSourceSearch smallerLists saplingIronwood .ironwood
           .empty).outcome ∧
       saplingIronwood.lastPool? = some .ironwood ∧ saplingIronwood.earlierPools = [.sapling] := by
   decide

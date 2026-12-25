@@ -129,10 +129,10 @@ example :
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The search within `outputAlone` evaluates the output alone. The output of 60,000 pays 40,000 and
-the fee 20,000 with a change output of 0 in Ironwood. The change in Sapling fails before it: the
-fee is then 30,000. -/
+the fee 20,000. The request has a change memo, and the change output in Ironwood is worth 0. The
+change in Sapling fails before it: the fee is then 30,000. -/
 example :
-    (sizedSearch.attemptSearch oneNoteLists outputAlone .empty).outcome =
+    ((sizedSearch.withMemo true).attemptSearch oneNoteLists outputAlone .empty).outcome =
       .result (fun _ => []) ironwoodOne
         { changeValues := [zat 0], feePaid := zat 20_000 } := by
   decide

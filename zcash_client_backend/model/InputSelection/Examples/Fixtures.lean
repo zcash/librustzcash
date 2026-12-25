@@ -161,6 +161,9 @@ def nu8Context : RuleContext :=
     modeFee := fun _ _ => 10_000
     changeModes := fun _ => [ironwoodOne] }
 
+/-- The context `nu8Context` of a request with a change memo. -/
+def nu8MemoContext : RuleContext := nu8Context.withMemo true
+
 /-- The context `nu8Context`, with the account able to receive change only in Orchard,
 and a change strategy that lists one change output in Orchard when Orchard is a source
 value pool, and no change mode otherwise. -/

@@ -18,7 +18,7 @@ the fee that the transaction pays (`TransactionBalance.PaysAtMost`). Neither imp
 The examples of the module:
 
 * under `addDustToFee`, a candidate with which the whole change would become fee, which the wallet
-  does not keep (`dustToFeeSearch`);
+  does not keep (`dustToFeeMemoSearch`);
 * the amount above the mode fee kept equal, kept lower with a rise of the mode fee above the value
   of the swept notes, and failed by one note of a list whose two notes pass;
 * a candidate that fails only the condition on the amount above the mode fee;
@@ -45,15 +45,16 @@ open InputSelection.Examples.SplitFixtures (splitOf splitOutputs)
 
 /-! ## The amount above the mode fee under `addDustToFee` -/
 
-/-- The fixed context `sweepSearch` with the dust action `addDustToFee` and the policy dust
-threshold 5,000. -/
-def dustToFeeSearch : SearchContext :=
+/-- The fixed context `sweepSearch` with a change memo, the dust action `addDustToFee` and the
+policy dust threshold 5,000. -/
+def dustToFeeMemoSearch : SearchContext :=
   { sweepSearch with
     settings := { rejectSettings with
-      dustPolicy := { action := .addDustToFee, dustThreshold := 5_000 } } }
+      dustPolicy := { action := .addDustToFee, dustThreshold := 5_000 }
+      hasMemo := true } }
 
-/-- The fixed context `dustToFeeSearch` has the guarantees, by `decide`. -/
-theorem dustToFeeSearch_guarantees : dustToFeeSearch.Guarantees where
+/-- The fixed context `dustToFeeMemoSearch` has the guarantees, by `decide`. -/
+theorem dustToFeeMemoSearch_guarantees : dustToFeeMemoSearch.Guarantees where
   rules := fun k => by cases k <;> decide
   baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
@@ -71,16 +72,16 @@ candidate also fails the condition on the fee that the transaction pays: 7,700 i
 plus 200. The wallet does not keep that candidate. With the first note alone, the mode fee is 2,000
 and the change 5,600, and the wallet keeps it. -/
 example :
-    (dustToFeeSearch.runRequest (unlockedLists smallNotes smallNotes)).map SearchRun.outcome =
+    (dustToFeeMemoSearch.runRequest (unlockedLists smallNotes smallNotes)).map SearchRun.outcome =
         .ok (.result payIronwood smallNotes ironwoodOne smallBalance) ∧
-      dustToFeeSearch.chooseChangeMode payIronwood
+      dustToFeeMemoSearch.chooseChangeMode payIronwood
           (Candidate.ofNotes (Note.appendIn smallNotes .ironwood firstList))
-          (dustToFeeSearch.modesFor (noSplits firstList) payIronwood.kind
+          (dustToFeeMemoSearch.modesFor (noSplits firstList) payIronwood.kind
             payIronwood.sourceSummary) =
         .passes ironwoodOne { changeValues := [zat 0], feePaid := zat 7_700 } ∧
-      dustToFeeSearch.sweepBalance? noSplits payIronwood smallNotes ironwoodOne smallBalance
+      dustToFeeMemoSearch.sweepBalance? noSplits payIronwood smallNotes ironwoodOne smallBalance
         firstListPlan firstList = none ∧
-      dustToFeeSearch.proposeRequest (unlockedLists smallNotes smallNotes) noSplits
+      dustToFeeMemoSearch.proposeRequest (unlockedLists smallNotes smallNotes) noSplits
           (some firstListPlan) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 47_500 0, note 100 1],
@@ -95,16 +96,16 @@ def ironwoodPlan (ls : List (List Note)) : SweepPlan :=
   { pool := .ironwood, maxActions := 4, lists := ls }
 
 /-- An equal amount above the mode fee. With the note of 42,300, the surplus 300 goes to the fee:
-the unswept proposal pays 2,300, 300 above its mode fee 2,000, with a change output worth 0. With
-two notes of 500, the mode fee is 3,000 and the surplus is again 300: the transaction pays 3,300,
-300 above its mode fee, and the wallet keeps the candidate. -/
+the unswept proposal pays 2,300, 300 above its mode fee 2,000, with a change output worth 0 that
+carries the change memo. With two notes of 500, the mode fee is 3,000 and the surplus is again 300:
+the transaction pays 3,300, 300 above its mode fee, and the wallet keeps the candidate. -/
 example :
-    dustToFeeSearch.proposeRequest (oneIronwood 42_300) noSplits none =
+    dustToFeeMemoSearch.proposeRequest (oneIronwood 42_300) noSplits none =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_300 0],
             changeMode := ironwoodOne,
             balance := { changeValues := [zat 0], feePaid := zat 2_300 } }) ∧
-      dustToFeeSearch.proposeRequest (oneIronwood 42_300) noSplits
+      dustToFeeMemoSearch.proposeRequest (oneIronwood 42_300) noSplits
           (some (ironwoodPlan [[note 500 1, note 500 2]])) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_300 0, note 500 1, note 500 2],
@@ -118,12 +119,12 @@ goes to the fee, and the transaction pays 3,200, 200 above its mode fee. The wal
 candidate: the rise of 1,000 in the mode fee comes from the swept notes, worth 400, and from 600 of
 the amount above the mode fee. -/
 example :
-    dustToFeeSearch.proposeRequest (oneIronwood 42_800) noSplits none =
+    dustToFeeMemoSearch.proposeRequest (oneIronwood 42_800) noSplits none =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_800 0],
             changeMode := ironwoodOne,
             balance := { changeValues := [zat 0], feePaid := zat 2_800 } }) ∧
-      dustToFeeSearch.proposeRequest (oneIronwood 42_800) noSplits
+      dustToFeeMemoSearch.proposeRequest (oneIronwood 42_800) noSplits
           (some (ironwoodPlan [[note 200 1, note 200 2]])) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_800 0, note 200 1, note 200 2],
@@ -138,8 +139,8 @@ pay 2,800, 800 above its mode fee. The wallet does not keep that candidate. With
 wallet keeps the candidate (the example of an equal amount above the mode fee) before it reaches the
 count 1. -/
 example :
-    dustToFeeSearch.sweepBalance? noSplits payIronwood (notesOf [] [] [note 42_300 0]) ironwoodOne
-        { changeValues := [zat 0], feePaid := zat 2_300 }
+    dustToFeeMemoSearch.sweepBalance? noSplits payIronwood (notesOf [] [] [note 42_300 0])
+        ironwoodOne { changeValues := [zat 0], feePaid := zat 2_300 }
         (ironwoodPlan [[note 500 1, note 500 2]]) [note 500 1] = none := by
   decide
 
@@ -149,14 +150,14 @@ stays 2,000 and the surplus 400 goes to the fee: the transaction would pay 2,400
 fee. The fee rises by 100, the value of the note, so the condition on the fee that the transaction
 pays holds. The wallet keeps no candidate, and the proposal is the unswept proposal. -/
 example :
-    dustToFeeSearch.chooseChangeMode payIronwood
+    dustToFeeMemoSearch.chooseChangeMode payIronwood
         (Candidate.ofNotes (notesOf [] [] [note 42_300 0, note 100 1])) [ironwoodOne] =
       .passes ironwoodOne { changeValues := [zat 0], feePaid := zat 2_400 } ∧
       ({ changeValues := [zat 0], feePaid := zat 2_400 } : TransactionBalance).PaysAtMost
         (2_300 + 100) ∧
       ¬ ({ changeValues := [zat 0], feePaid := zat 2_400 } : TransactionBalance).ExcessAtMost 2_000
         { changeValues := [zat 0], feePaid := zat 2_300 } 2_000 ∧
-      dustToFeeSearch.proposeRequest (oneIronwood 42_300) noSplits
+      dustToFeeMemoSearch.proposeRequest (oneIronwood 42_300) noSplits
           (some (ironwoodPlan [[note 100 1]])) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note 42_300 0],

@@ -4,13 +4,13 @@ import InputSelection.Examples.Fixtures
 /-!
 # Examples for rule V1
 
-Results of rule V1 for one change output under each dust action, at the boundaries of
-the policy dust threshold and of the cap `maxSurplusToFee`. Results of rule V1 for splits
-into two and three change outputs under both ways of division. Examples of the condition
-of rule V1, of the change threshold, of the checked construction of a split, and of the
-condition for listing a change mode. One example applies rule V1 after rule V2 under the
-closure states from NU6.3. The root module `InputSelection` and the model modules import
-no example module. `lake build` checks every example module.
+Results of rule V1 for one change output with a change memo under each dust action, at the
+boundaries of the policy dust threshold and of the cap `maxSurplusToFee`. Results of rule V1 for
+splits into two and three change outputs under both ways of division. Examples of the condition of
+rule V1, of the change threshold, of the checked construction of a split, and of the condition for
+listing a change mode. One example applies rule V1 after rule V2 under the closure states from
+NU6.3. The root module `InputSelection` and the model modules import no example module. `lake build`
+checks every example module.
 
 In every example, the fee under the fee rule is `fee = 10_000`, and the cap
 `maxSurplusToFee` is 100,000.
@@ -35,143 +35,148 @@ def settingsWith (action : DustAction) (threshold : Nat) (division : SplitDivisi
     splitDivision := division
     hasMemo := false }
 
+/-- The settings `settingsWith` with the dust action `action`, the policy dust threshold `threshold`
+and the division in equal parts, with a change memo. -/
+def memoSettings (action : DustAction) (threshold : Nat) : ChangeSettings :=
+  (settingsWith action threshold .equalParts).withMemo true
+
 /-- The result with one change output worth `value`, and the fee paid `feePaid`. -/
 def oneOutput (value feePaid : Nat) : Option RuleV1Result :=
   some { changeValues := [value], feePaid := feePaid }
 
 /-- Rule V1 for one change output, with the fee 10,000 and the cap `maxSurplusToFee`
-100,000. The argument `action` is the dust action, `threshold` is the policy dust
-threshold, and `surplus` is the surplus. -/
-def oneOutputResult (action : DustAction) (threshold surplus : Nat) :
+100,000. The argument `hasMemo` is `true` when the caller gave a change memo, `action` is the dust
+action, `threshold` is the policy dust threshold, and `surplus` is the surplus. -/
+def oneOutputResult (hasMemo : Bool) (action : DustAction) (threshold surplus : Nat) :
     Option RuleV1Result :=
-  ruleV1 (settingsWith action threshold .equalParts) .one 10_000 surplus
+  ruleV1 ((settingsWith action threshold .equalParts).withMemo hasMemo) .one 10_000 surplus
 
-/-! ## One change output, policy dust threshold 5,000, below 100,000 -/
+/-! ## One change output with a change memo, policy dust threshold 5,000, below 100,000 -/
 
-/-- Under `reject` with the policy dust threshold 5,000: the wallet admits 0, 5,000,
-100,000 and 100,001, and does not admit 4,999. -/
+/-- Under `reject` with the policy dust threshold 5,000 and a change memo: the wallet admits 0,
+5,000, 100,000 and 100,001, and does not admit 4,999. -/
 example :
-    oneOutputResult .reject 5_000 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .reject 5_000 5_000 = oneOutput 5_000 10_000 ∧
-    oneOutputResult .reject 5_000 4_999 = none ∧
-    oneOutputResult .reject 5_000 100_000 = oneOutput 100_000 10_000 ∧
-    oneOutputResult .reject 5_000 100_001 = oneOutput 100_001 10_000 := by
+    oneOutputResult true .reject 5_000 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .reject 5_000 5_000 = oneOutput 5_000 10_000 ∧
+    oneOutputResult true .reject 5_000 4_999 = none ∧
+    oneOutputResult true .reject 5_000 100_000 = oneOutput 100_000 10_000 ∧
+    oneOutputResult true .reject 5_000 100_001 = oneOutput 100_001 10_000 := by
   decide
 
-/-- Under `allowDustChange` with the policy dust threshold 5,000: the wallet admits every
-surplus, and the change output is worth the surplus. -/
+/-- Under `allowDustChange` with the policy dust threshold 5,000 and a change memo: the wallet
+admits every surplus, and the change output is worth the surplus. -/
 example :
-    oneOutputResult .allowDustChange 5_000 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .allowDustChange 5_000 1 = oneOutput 1 10_000 ∧
-    oneOutputResult .allowDustChange 5_000 5_000 = oneOutput 5_000 10_000 ∧
-    oneOutputResult .allowDustChange 5_000 4_999 = oneOutput 4_999 10_000 ∧
-    oneOutputResult .allowDustChange 5_000 100_000 = oneOutput 100_000 10_000 ∧
-    oneOutputResult .allowDustChange 5_000 100_001 = oneOutput 100_001 10_000 := by
+    oneOutputResult true .allowDustChange 5_000 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .allowDustChange 5_000 1 = oneOutput 1 10_000 ∧
+    oneOutputResult true .allowDustChange 5_000 5_000 = oneOutput 5_000 10_000 ∧
+    oneOutputResult true .allowDustChange 5_000 4_999 = oneOutput 4_999 10_000 ∧
+    oneOutputResult true .allowDustChange 5_000 100_000 = oneOutput 100_000 10_000 ∧
+    oneOutputResult true .allowDustChange 5_000 100_001 = oneOutput 100_001 10_000 := by
   decide
 
-/-- Under `addDustToFee` with the policy dust threshold 5,000: the wallet adds 4,999 to
-the fee. For 0, 5,000, 100,000 and 100,001 the change output is worth the surplus. -/
+/-- Under `addDustToFee` with the policy dust threshold 5,000 and a change memo: the wallet adds
+4,999 to the fee. For 0, 5,000, 100,000 and 100,001 the change output is worth the surplus. -/
 example :
-    oneOutputResult .addDustToFee 5_000 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .addDustToFee 5_000 5_000 = oneOutput 5_000 10_000 ∧
-    oneOutputResult .addDustToFee 5_000 4_999 = oneOutput 0 14_999 ∧
-    oneOutputResult .addDustToFee 5_000 100_000 = oneOutput 100_000 10_000 ∧
-    oneOutputResult .addDustToFee 5_000 100_001 = oneOutput 100_001 10_000 := by
+    oneOutputResult true .addDustToFee 5_000 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .addDustToFee 5_000 5_000 = oneOutput 5_000 10_000 ∧
+    oneOutputResult true .addDustToFee 5_000 4_999 = oneOutput 0 14_999 ∧
+    oneOutputResult true .addDustToFee 5_000 100_000 = oneOutput 100_000 10_000 ∧
+    oneOutputResult true .addDustToFee 5_000 100_001 = oneOutput 100_001 10_000 := by
   decide
 
-/-! ## One change output, policy dust threshold 150,000, above 100,000 -/
+/-! ## One change output with a change memo, policy dust threshold 150,000, above 100,000 -/
 
-/-- Under `reject` with the policy dust threshold 150,000: the wallet admits 0 and
+/-- Under `reject` with the policy dust threshold 150,000 and a change memo: the wallet admits 0 and
 150,000, and does not admit 149,999, 100,000 or 100,001. -/
 example :
-    oneOutputResult .reject 150_000 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .reject 150_000 150_000 = oneOutput 150_000 10_000 ∧
-    oneOutputResult .reject 150_000 149_999 = none ∧
-    oneOutputResult .reject 150_000 100_000 = none ∧
-    oneOutputResult .reject 150_000 100_001 = none := by
+    oneOutputResult true .reject 150_000 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .reject 150_000 150_000 = oneOutput 150_000 10_000 ∧
+    oneOutputResult true .reject 150_000 149_999 = none ∧
+    oneOutputResult true .reject 150_000 100_000 = none ∧
+    oneOutputResult true .reject 150_000 100_001 = none := by
   decide
 
-/-- Under `allowDustChange` with the policy dust threshold 150,000: the change output is
-worth the surplus. -/
+/-- Under `allowDustChange` with the policy dust threshold 150,000 and a change memo: the change
+output is worth the surplus. -/
 example :
-    oneOutputResult .allowDustChange 150_000 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .allowDustChange 150_000 150_000 = oneOutput 150_000 10_000 ∧
-    oneOutputResult .allowDustChange 150_000 149_999 = oneOutput 149_999 10_000 ∧
-    oneOutputResult .allowDustChange 150_000 100_000 = oneOutput 100_000 10_000 ∧
-    oneOutputResult .allowDustChange 150_000 100_001 = oneOutput 100_001 10_000 := by
+    oneOutputResult true .allowDustChange 150_000 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .allowDustChange 150_000 150_000 = oneOutput 150_000 10_000 ∧
+    oneOutputResult true .allowDustChange 150_000 149_999 = oneOutput 149_999 10_000 ∧
+    oneOutputResult true .allowDustChange 150_000 100_000 = oneOutput 100_000 10_000 ∧
+    oneOutputResult true .allowDustChange 150_000 100_001 = oneOutput 100_001 10_000 := by
   decide
 
-/-- Under `addDustToFee` with the policy dust threshold 150,000: the wallet adds 100,000
-to the fee. The wallet creates a change output worth 100,001, and a change output worth
+/-- Under `addDustToFee` with the policy dust threshold 150,000 and a change memo: the wallet adds
+100,000 to the fee. The wallet creates a change output worth 100,001, and a change output worth
 149,999, although both values are less than the policy dust threshold. -/
 example :
-    oneOutputResult .addDustToFee 150_000 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .addDustToFee 150_000 150_000 = oneOutput 150_000 10_000 ∧
-    oneOutputResult .addDustToFee 150_000 149_999 = oneOutput 149_999 10_000 ∧
-    oneOutputResult .addDustToFee 150_000 100_000 = oneOutput 0 110_000 ∧
-    oneOutputResult .addDustToFee 150_000 100_001 = oneOutput 100_001 10_000 := by
+    oneOutputResult true .addDustToFee 150_000 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .addDustToFee 150_000 150_000 = oneOutput 150_000 10_000 ∧
+    oneOutputResult true .addDustToFee 150_000 149_999 = oneOutput 149_999 10_000 ∧
+    oneOutputResult true .addDustToFee 150_000 100_000 = oneOutput 0 110_000 ∧
+    oneOutputResult true .addDustToFee 150_000 100_001 = oneOutput 100_001 10_000 := by
   decide
 
-/-! ## One change output, policy dust threshold 0 -/
+/-! ## One change output with a change memo, policy dust threshold 0 -/
 
-/-- With the policy dust threshold 0, under every dust action, the result is one change
-output worth the surplus and the fee 10,000. The transaction never pays more than the
-fee under the fee rule. -/
+/-- With the policy dust threshold 0 and a change memo, under every dust action, the result is one
+change output worth the surplus and the fee 10,000. The transaction never pays more than the fee
+under the fee rule. -/
 example :
-    oneOutputResult .reject 0 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .reject 0 1 = oneOutput 1 10_000 ∧
-    oneOutputResult .allowDustChange 0 1 = oneOutput 1 10_000 ∧
-    oneOutputResult .addDustToFee 0 0 = oneOutput 0 10_000 ∧
-    oneOutputResult .addDustToFee 0 1 = oneOutput 1 10_000 := by
+    oneOutputResult true .reject 0 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .reject 0 1 = oneOutput 1 10_000 ∧
+    oneOutputResult true .allowDustChange 0 1 = oneOutput 1 10_000 ∧
+    oneOutputResult true .addDustToFee 0 0 = oneOutput 0 10_000 ∧
+    oneOutputResult true .addDustToFee 0 1 = oneOutput 1 10_000 := by
   decide
 
 /-- A positive excess of the fee paid over the fee under the fee rule is always less than
 the policy dust threshold. The claim that every excess is less than the policy dust
 threshold fails for the policy dust threshold 0. Under `addDustToFee` with the policy
-dust threshold 0 and the surplus 0, the excess is 0, and 0 is not less than 0. -/
+dust threshold 0, a change memo and the surplus 0, the excess is 0, and 0 is not less than 0. -/
 example :
-    (oneOutputResult .addDustToFee 0 0).map (fun res => res.feePaid - 10_000) = some 0 ∧
+    (oneOutputResult true .addDustToFee 0 0).map (fun res => res.feePaid - 10_000) = some 0 ∧
       ¬ (0 < 0) := by
   decide
 
 /-! ## The condition of rule V1 -/
 
-/-- `RuleV1Admits` for one change output, on both sides of each row of the table, with
-the policy dust threshold 5,000. Under `reject` the condition holds for 0 and 5,000, and
-does not hold for 4,999. Under `allowDustChange` and `addDustToFee` the condition holds
-for every surplus, here 4,999 and 5,000. -/
+/-- `RuleV1Admits` for one change output, on both sides of each row of the table, with the policy
+dust threshold 5,000 and a change memo. Under `reject` the condition holds for 0 and 5,000, and does
+not hold for 4,999. Under `allowDustChange` and `addDustToFee` the condition holds for every
+surplus, here 4,999 and 5,000. -/
 example :
-    RuleV1Admits (settingsWith .reject 5_000 .equalParts) .one 0 ∧
-    RuleV1Admits (settingsWith .reject 5_000 .equalParts) .one 5_000 ∧
-    ¬ RuleV1Admits (settingsWith .reject 5_000 .equalParts) .one 4_999 ∧
-    RuleV1Admits (settingsWith .allowDustChange 5_000 .equalParts) .one 4_999 ∧
-    RuleV1Admits (settingsWith .allowDustChange 5_000 .equalParts) .one 5_000 ∧
-    RuleV1Admits (settingsWith .addDustToFee 5_000 .equalParts) .one 4_999 ∧
-    RuleV1Admits (settingsWith .addDustToFee 5_000 .equalParts) .one 5_000 := by
+    RuleV1Admits (memoSettings .reject 5_000) .one 0 ∧
+    RuleV1Admits (memoSettings .reject 5_000) .one 5_000 ∧
+    ¬ RuleV1Admits (memoSettings .reject 5_000) .one 4_999 ∧
+    RuleV1Admits (memoSettings .allowDustChange 5_000) .one 4_999 ∧
+    RuleV1Admits (memoSettings .allowDustChange 5_000) .one 5_000 ∧
+    RuleV1Admits (memoSettings .addDustToFee 5_000) .one 4_999 ∧
+    RuleV1Admits (memoSettings .addDustToFee 5_000) .one 5_000 := by
   decide
 
-/-- The condition of rule V1 agrees with the result of `ruleV1` for one change output
-under `reject` with the policy dust threshold 200, for every surplus from 0 to 299. -/
+/-- The condition of rule V1 agrees with the result of `ruleV1` for one change output under `reject`
+with the policy dust threshold 200 and a change memo, for every surplus from 0 to 299. -/
 example :
     ∀ surplus < 300,
-      decide (RuleV1Admits (settingsWith .reject 200 .equalParts) .one surplus) =
-        (oneOutputResult .reject 200 surplus).isSome := by
+      decide (RuleV1Admits (memoSettings .reject 200) .one surplus) =
+        (oneOutputResult true .reject 200 surplus).isSome := by
   decide +kernel
 
 /-! ## The change threshold -/
 
-/-- The change thresholds of one change output with the policy dust threshold 5,000:
-5,000 under `reject`, and 0 under `allowDustChange` and under `addDustToFee`. -/
+/-- The change thresholds of one change output with the policy dust threshold 5,000 and a change
+memo: 5,000 under `reject`, and 0 under `allowDustChange` and under `addDustToFee`. -/
 example :
-    changeThreshold (settingsWith .reject 5_000 .equalParts) .one = 5_000 ∧
-    changeThreshold (settingsWith .allowDustChange 5_000 .equalParts) .one = 0 ∧
-    changeThreshold (settingsWith .addDustToFee 5_000 .equalParts) .one = 0 := by
+    changeThreshold (memoSettings .reject 5_000) .one = 5_000 ∧
+    changeThreshold (memoSettings .allowDustChange 5_000) .one = 0 ∧
+    changeThreshold (memoSettings .addDustToFee 5_000) .one = 0 := by
   decide
 
 /-- The change threshold of one change output under `reject` with the policy dust
-threshold 5,000 has the value 5,000 of type `Zatoshis`. -/
+threshold 5,000 and a change memo has the value 5,000 of type `Zatoshis`. -/
 example :
-    (changeThreshold? (settingsWith .reject 5_000 .equalParts) .one).map Zatoshis.val =
+    (changeThreshold? (memoSettings .reject 5_000) .one).map Zatoshis.val =
       some 5_000 := by
   decide
 
@@ -312,11 +317,11 @@ example :
 
 /-- The hypothesis that the policy dust threshold is at most `MAX_MONEY` is necessary for
 `ruleV1_eq_none_of_changeThreshold?_eq_none`. With the policy dust threshold
-`MAX_MONEY + 1` under `reject`, one change output has no change threshold of type
+`MAX_MONEY + 1` under `reject` and a change memo, one change output has no change threshold of type
 `Zatoshis`, but the wallet admits the surplus 0. -/
 example :
-    changeThreshold? (settingsWith .reject (MAX_MONEY + 1) .equalParts) .one = none ∧
-      oneOutputResult .reject (MAX_MONEY + 1) 0 = oneOutput 0 10_000 := by
+    changeThreshold? (memoSettings .reject (MAX_MONEY + 1)) .one = none ∧
+      oneOutputResult true .reject (MAX_MONEY + 1) 0 = oneOutput 0 10_000 := by
   decide
 
 /-! ## The condition for listing a change mode -/
@@ -344,17 +349,16 @@ def orchardTotals : InputTotals := InputClass.ofPools (fun
   | .orchard => 60_000
   | _ => 0) 0
 
-/-- A transaction under the closure states from NU6.3 spends one note of 60,000 from
-Orchard, which is in the first stage of closure. The transaction pays 40,000 in Ironwood
-with the fee 10,000, so the surplus is 10,000. The change goes to one output in Orchard.
-Rule V2 holds for the surplus 10,000. Under `addDustToFee` with the policy dust threshold
-15,000, the wallet adds the surplus to the fee. The change output is worth 0, and rule
-V2 holds for the change 0. -/
+/-- A transaction under the closure states from NU6.3 spends one note of 60,000 from Orchard, which
+is in the first stage of closure. The transaction pays 40,000 in Ironwood with the fee 10,000, so
+the surplus is 10,000. The change goes to one output in Orchard. Rule V2 holds for the surplus
+10,000. Under `addDustToFee` with the policy dust threshold 15,000 and a change memo, the wallet
+adds the surplus to the fee. The change output is worth 0, and rule V2 holds for the change 0. -/
 example :
     sumClasses orchardTotals = ironwoodPayment.total + 10_000 + 10_000 ∧
       RuleV2 fromNU6_3 (countsOf 0 1 0) orchardTotals ironwoodPayment
         (some (ChangeOutputs.one.toShieldedChange .orchard)) 10_000 ∧
-      ruleV1 (settingsWith .addDustToFee 15_000 .equalParts) .one 10_000 10_000 =
+      ruleV1 (memoSettings .addDustToFee 15_000) .one 10_000 10_000 =
         some { changeValues := [0], feePaid := 20_000 } ∧
       RuleV2 fromNU6_3 (countsOf 0 1 0) orchardTotals ironwoodPayment
         (some (ChangeOutputs.one.toShieldedChange .orchard)) 0 := by
@@ -368,7 +372,7 @@ example :
   have hv2 : RuleV2 fromNU6_3 (countsOf 0 1 0) orchardTotals ironwoodPayment
       (some (ChangeOutputs.one.toShieldedChange .orchard)) 10_000 := by
     decide
-  have hres : ruleV1 (settingsWith .addDustToFee 15_000 .equalParts) .one 10_000 10_000 =
+  have hres : ruleV1 (memoSettings .addDustToFee 15_000) .one 10_000 10_000 =
       some { changeValues := [0], feePaid := 20_000 } := by
     decide
   exact ruleV1_preserves_ruleV2 hv2 hres

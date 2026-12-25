@@ -6,12 +6,13 @@ import InputSelection.Examples.Fixtures
 
 A fixed context with the guarantees (`oneSearch`): the fixed context `evalSearch` of the module
 `Fixtures` with one change output in Ironwood for the attempt in the value pool of the payments, and
-one change output in Sapling and then one in Ironwood for every other attempt. The attempt of the
-kind `paymentPool` in Ironwood (`paymentIronwood`), written-out note lists of Ironwood notes
-(`ironwoodLists`), the notes of a candidate in Ironwood (`ironwoodOnly`, `ironwoodNotes`), the
-record after a search as values that `decide` compares (`recordOf`), and three limits
-(`globalThree`, `globalTwo`, `capTwo`). The modules `OneSourceCases`, `OneSourceModeCases`,
-`RoundFixtures`, `RoundsSearchCases` and `AttemptOutputCases` use these values.
+one change output in Sapling and then one in Ironwood for every other attempt; and the same with a
+change memo (`oneMemoSearch`). The attempt of the kind `paymentPool` in Ironwood
+(`paymentIronwood`), written-out note lists of Ironwood notes (`ironwoodLists`), the notes of a
+candidate in Ironwood (`ironwoodOnly`, `ironwoodNotes`), the record after a search as values that
+`decide` compares (`recordOf`), and three limits (`globalThree`, `globalTwo`, `capTwo`). The modules
+`OneSourceCases`, `OneSourceModeCases`, `RoundFixtures`, `RoundsSearchCases` and
+`AttemptOutputCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -42,6 +43,9 @@ theorem oneSearch_guarantees : oneSearch.Guarantees where
   baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
+
+/-- The fixed context `oneSearch` with a change memo. -/
+def oneMemoSearch : SearchContext := oneSearch.withMemo true
 
 /-- The attempt of the kind `paymentPool` with the only source value pool Ironwood and the unlocked
 lock class alone. -/

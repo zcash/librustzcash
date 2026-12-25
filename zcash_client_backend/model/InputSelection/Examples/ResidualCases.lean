@@ -131,13 +131,13 @@ example (c' : Candidate)
 
 /-! ## Admissible candidates -/
 
-/-- The balance call for a shielding of one output of 2,500, with the fee 2,000 and the residual
-500. Under `reject` the wallet refuses the surplus. Under `allowDustChange` the change has it. Under
-`addDustToFee` the call succeeds, and the change is worth 0. -/
+/-- The balance call for a shielding of one output of 2,500, with the fee 2,000, the residual 500
+and a change memo. Under `reject` the wallet refuses the surplus. Under `allowDustChange` the change
+has it. Under `addDustToFee` the call succeeds, and the change is worth 0. -/
 example :
-    let call := fun action => (oneInput p2pkh 2_500).balanceCall
-      (shieldP2pkh action).context.layout (shieldP2pkh action).context.feeRule
-      ((shieldP2pkh action).rules 500) (shieldP2pkh action).mode
+    let call := fun action =>
+      let q := { shieldP2pkh action with context := (shieldP2pkh action).context.withMemo true }
+      (oneInput p2pkh 2_500).balanceCall q.context.layout q.context.feeRule (q.rules 500) q.mode
     call .reject = .fails (.changeBelowThreshold (zat 500)) ∧
       call .allowDustChange = .ok { changeValues := [zat 500], feePaid := zat 2_000 } ∧
       call .addDustToFee = .ok { changeValues := [zat 0], feePaid := zat 2_500 } := by

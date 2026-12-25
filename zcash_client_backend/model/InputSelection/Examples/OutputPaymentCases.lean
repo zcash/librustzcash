@@ -181,17 +181,17 @@ two. -/
 def oneInputPayment : SearchContext :=
   withSizes (outputPayment (ironwoodPayoutOf 40_000) [p2pkh]) 302 15_931
 
-/-- The search has no result, although one output with the note would pay. The view has a note of
-25,000 and P2PKH outputs of 20,000 and 19,000. No set alone pays: the two outputs are worth 39,000,
-and the payment and the fee need 41,000. The wallet forms candidates with a note for the last legacy
-set alone, and both outputs with the note break the size bound. The report is "limit exceeded".
-Without the output of 19,000, the last legacy set is the output of 20,000. It pays with the note,
-and the Ironwood change is 4,000. -/
+/-- The search has no result, although one output with the note would pay. The request has a change
+memo, so its change is shielded. The view has a note of 25,000 and P2PKH outputs of 20,000 and
+19,000. No set alone pays: the two outputs are worth 39,000, and the payment and the fee need
+41,000. The wallet forms candidates with a note for the last legacy set alone, and both outputs with
+the note break the size bound. The report is "limit exceeded". Without the output of 19,000, the
+last legacy set is the output of 20,000. It pays with the note, and the Ironwood change is 4,000. -/
 example :
-    proposalFor oneInputPayment toP2pkh
+    proposalFor (oneInputPayment.withMemo true) toP2pkh
         (viewWith .ironwood [note 25_000 0] [output p2pkh 20_000 0, output p2pkh 19_000 1]) =
       .ok (.failure (some (.limitExceeded .size))) ∧
-    proposalFor oneInputPayment toP2pkh
+    proposalFor (oneInputPayment.withMemo true) toP2pkh
         (viewWith .ironwood [note 25_000 0] [output p2pkh 20_000 0]) =
       .ok (.result (paymentProposal [output p2pkh 20_000 0] [note 25_000 0] ironwoodOne
         (zat 4_000))) := by

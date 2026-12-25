@@ -28,8 +28,8 @@ namespace InputSelection.Examples.NoteCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fee5000Context nu8Context orchardChangeContext ironwoodOne orchardOne nu8Layout countsOf
-    noteCountsOf note)
+  (fee5000Context nu8Context nu8MemoContext orchardChangeContext ironwoodOne orchardOne nu8Layout
+    countsOf noteCountsOf note)
 
 /-! ## Eligible notes in two value pools -/
 
@@ -407,19 +407,20 @@ def dustByValue : MostValuableArrangement dustNotes :=
     perm := by decide
     mostValuableFirst := by decide }
 
-/-- In `nu8Context`, under `reject` with the policy dust threshold 5,000, the candidate of
-`dustSelection` has the surplus 0 and is admissible, but not sufficient. The most valuable
-notes with the same spend counts are the note 52,000. Its candidate has the surplus 2,000,
-which is positive and less than the policy dust threshold, and is not admissible. -/
+/-- In `nu8MemoContext`, the request has a change memo, the dust action is `reject` and the policy
+dust threshold is 5,000. The candidate of `dustSelection` has the surplus 0 and is admissible, but
+not sufficient. The most valuable notes with the same spend counts are the note 52,000. Its
+candidate has the surplus 2,000, which is positive and less than the policy dust threshold, and is
+not admissible. -/
 example :
-    LowerBoundMode nu8Context dustSelection.candidate ironwoodOne ∧
-      nu8Context.surplus dustSelection.candidate ironwoodOne = 0 ∧
-      Admissible nu8Context dustSelection.candidate ironwoodOne ∧
-      ¬ Sufficient nu8Context dustSelection.candidate ironwoodOne ∧
-      nu8Context.surplus (dustByValue.mostValuable (NoteCounts.ofNotes
+    LowerBoundMode nu8MemoContext dustSelection.candidate ironwoodOne ∧
+      nu8MemoContext.surplus dustSelection.candidate ironwoodOne = 0 ∧
+      Admissible nu8MemoContext dustSelection.candidate ironwoodOne ∧
+      ¬ Sufficient nu8MemoContext dustSelection.candidate ironwoodOne ∧
+      nu8MemoContext.surplus (dustByValue.mostValuable (NoteCounts.ofNotes
           dustSelection.notes)).candidate
         ironwoodOne = 2_000 ∧
-      ¬ Admissible nu8Context (dustByValue.mostValuable (NoteCounts.ofNotes
+      ¬ Admissible nu8MemoContext (dustByValue.mostValuable (NoteCounts.ofNotes
           dustSelection.notes)).candidate
         ironwoodOne := by
   decide
@@ -433,7 +434,7 @@ example :
         Admissible ctx s.candidate m →
         Admissible ctx (a.mostValuable (NoteCounts.ofNotes s.notes)).candidate m := by
   intro h
-  have hadm := h 1_000 dustNotes nu8Context ironwoodOne dustSelection dustByValue (by decide)
+  have hadm := h 1_000 dustNotes nu8MemoContext ironwoodOne dustSelection dustByValue (by decide)
     (by decide) (by decide)
   exact absurd hadm (by decide)
 

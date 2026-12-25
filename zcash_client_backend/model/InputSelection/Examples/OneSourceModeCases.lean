@@ -93,28 +93,31 @@ example :
 
 /-! ## An empty selection -/
 
-/-- The fixed context `oneSearch` with no payout, the dust action `allowDustChange`, the fixed fee
-0, the limits `globalTwo`, and a change strategy that lists one change output in Sapling for every
-attempt. -/
-def emptySearch : SearchContext :=
+/-- The fixed context `oneSearch` with a change memo, no payout, the dust action `allowDustChange`,
+the fixed fee 0, the limits `globalTwo`, and a change strategy that lists one change output in
+Sapling for every attempt. -/
+def emptyMemoSearch : SearchContext :=
   { oneSearch with
     payouts := { ironwoodPayment with payments := fun _ => [] }
     settings :=
-      { rejectSettings with dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
+      { rejectSettings with
+        dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 }
+        hasMemo := true }
     feeRule := .fixed 0
     limits := globalTwo
     listedModes := fun _ _ => [saplingOne] }
 
-/-- Completeness needs a note in the source value pool. Under `emptySearch`, the candidate without a
-note is sufficient and within the limits with the change in Sapling: its surplus is 0, the change
-threshold. One Ironwood spend with the change in Sapling breaks the limit 2 on the sum of the
-ZIP 218 numbers, and the search within the attempt in Ironwood has no result. -/
+/-- Completeness needs a note in the source value pool. Under `emptyMemoSearch`, the candidate
+without a note is sufficient and within the limits with the change in Sapling: its surplus is 0, the
+change threshold with a change memo. One Ironwood spend with the change in Sapling breaks the limit
+2 on the sum of the ZIP 218 numbers, and the search within the attempt in Ironwood has no result. -/
 example :
-    (emptySearch.oneSourceSearch (ironwoodLists [note 10_000 0] [note 10_000 0])
+    (emptyMemoSearch.oneSourceSearch (ironwoodLists [note 10_000 0] [note 10_000 0])
       ironwoodAttempt .ironwood .empty).outcome = .noResult ∧
-      Sufficient (emptySearch.attemptContext ironwoodAttempt) (Candidate.ofNotes fun _ => [])
+      Sufficient (emptyMemoSearch.attemptContext ironwoodAttempt) (Candidate.ofNotes fun _ => [])
         saplingOne ∧
-      emptySearch.PassesLimitTest ironwoodAttempt (Candidate.ofNotes fun _ => []) saplingOne := by
+      emptyMemoSearch.PassesLimitTest ironwoodAttempt (Candidate.ofNotes fun _ => [])
+        saplingOne := by
   decide
 
 end InputSelection.Examples.OneSourceModeCases

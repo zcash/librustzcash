@@ -270,32 +270,32 @@ example :
 /-! ## The cap of rule V1 for a fixed fee -/
 
 /-- The context `nu8Context` with the dust action `addDustToFee`, the policy dust threshold
-30,000, the cap `cap`, and the mode fee under the fixed rule with the fee 7,000. -/
-def fixedFeeContext (cap : Nat) : RuleContext :=
+30,000, the cap `cap`, a change memo, and the mode fee under the fixed rule with the fee 7,000. -/
+def fixedFeeMemoContext (cap : Nat) : RuleContext :=
   ({ nu8Context with
       settings :=
         { dustPolicy := { action := .addDustToFee, dustThreshold := 30_000 }
           maxSurplusToFee := cap
           splitDivision := .equalParts
-          hasMemo := false } }).withModeFee nu8Layout (.fixed 7_000)
+          hasMemo := true } }).withModeFee nu8Layout (.fixed 7_000)
 
-/-- The cap of rule V1 comes from the standard rule, also for a fixed fee. One Ironwood
-note of 72,000 pays the payment of 40,000 and the fixed fee of 7,000, with the surplus
-25,000. With the cap of the standard rule at the marginal fee 1,000 (20,000), the surplus
-exceeds the cap, and the change output is worth 25,000. With the cap of the fixed rule
-(70,000), the wallet would add the surplus to the fee, and the transaction would pay
-32,000. Only the first context has the cap of the standard rule. -/
+/-- The cap of rule V1 comes from the standard rule, also for a fixed fee. One Ironwood note of
+72,000 pays the payment of 40,000 and the fixed fee of 7,000, with the surplus 25,000. With the cap
+of the standard rule at the marginal fee 1,000 (20,000), the surplus exceeds the cap, and the change
+output is worth 25,000. With the cap of the fixed rule (70,000) and a change memo, the wallet
+would add the surplus to the fee, and the transaction would pay 32,000. Only the first context has
+the cap of the standard rule. -/
 example :
-    (fixedFeeContext (FeeRule.standard 1_000
+    (fixedFeeMemoContext (FeeRule.standard 1_000
         .standardFromNU8).maxSurplusToFee).MaxSurplusToFeeStandard 1_000 ∧
       balanceInModeUnder nu8Layout (.fixed 7_000)
-          (fixedFeeContext (FeeRule.standard 1_000 .standardFromNU8).maxSurplusToFee) ironwoodOne
-          (oneNoteInputs .ironwood (zat 72_000)) =
+          (fixedFeeMemoContext (FeeRule.standard 1_000 .standardFromNU8).maxSurplusToFee)
+          ironwoodOne (oneNoteInputs .ironwood (zat 72_000)) =
         .ok { changeValues := [zat 25_000], feePaid := zat 7_000 } ∧
-      ¬ (fixedFeeContext (FeeRule.fixed 7_000).maxSurplusToFee).MaxSurplusToFeeStandard
+      ¬ (fixedFeeMemoContext (FeeRule.fixed 7_000).maxSurplusToFee).MaxSurplusToFeeStandard
           1_000 ∧
       balanceInModeUnder nu8Layout (.fixed 7_000)
-          (fixedFeeContext (FeeRule.fixed 7_000).maxSurplusToFee) ironwoodOne
+          (fixedFeeMemoContext (FeeRule.fixed 7_000).maxSurplusToFee) ironwoodOne
           (oneNoteInputs .ironwood (zat 72_000)) =
         .ok { changeValues := [zat 0], feePaid := zat 32_000 } := by
   decide

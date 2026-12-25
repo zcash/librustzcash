@@ -72,17 +72,19 @@ lower-bound modes for the attempt, and neither has a change threshold that is an
 search for change in Sapling would end with the error of the fee rule, because the fee exceeds
 `MAX_MONEY`. The wallet makes no such search, and evaluates the all-notes candidate: the two notes
 pay the payments and the fee 1,800,000,000,000,000 exactly, and the evaluation passes with change in
-Orchard and the surplus 0, below the change threshold. -/
+Orchard and the surplus 0, below the change threshold. The change output is worth 0 and carries the
+change memo. -/
 example :
-    outOfRangeSearch.LowerBoundModeFor saplingOrchard orchardOne ∧
-      outOfRangeSearch.LowerBoundModeFor saplingOrchard saplingOne ∧
-      orchardOne.changeThreshold? outOfRangeSettings = none ∧
-      outOfRangeSearch.lowerBoundModes saplingOrchard = [] ∧
-      bigLists.familyLeastCountErr outOfRangeSearch.params saplingOrchard.sources
-        saplingOrchard.locks [] (noteCountsOf 1 0 0) .orchard .byAge outOfRangeSearch.layout
-        outOfRangeSearch.feeRule (outOfRangeSearch.attemptContext saplingOrchard) saplingOne =
+    let sc := outOfRangeSearch.withMemo true
+    sc.LowerBoundModeFor saplingOrchard orchardOne ∧
+      sc.LowerBoundModeFor saplingOrchard saplingOne ∧
+      orchardOne.changeThreshold? sc.settings = none ∧
+      sc.lowerBoundModes saplingOrchard = [] ∧
+      bigLists.familyLeastCountErr sc.params saplingOrchard.sources
+        saplingOrchard.locks [] (noteCountsOf 1 0 0) .orchard .byAge sc.layout
+        sc.feeRule (sc.attemptContext saplingOrchard) saplingOne =
         .error .feeUnavailable ∧
-      (outOfRangeSearch.severalSourceSearch bigLists saplingOrchard .orchard .empty).outcome =
+      (sc.severalSourceSearch bigLists saplingOrchard .orchard .empty).outcome =
         .result (notesOf [note 950_000_000_000_000 0] [note 950_000_000_000_000 0] []) orchardOne
           { changeValues := [zat 0], feePaid := zat 1_800_000_000_000_000 } := by
   decide

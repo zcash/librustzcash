@@ -104,21 +104,22 @@ example :
         .empty).records.withChange.map SurplusRecord.changeMode) = none := by
   decide
 
-/-- The first change mode that passes, with a candidate that is admissible and not sufficient in
-it. One Ironwood note of 60,000 pays the payment and the fee 20,000 of the change in Sapling
-exactly: rule V1 admits the surplus 0 with one change output of the value 0. The candidate is not
-sufficient in that change mode, and is sufficient with the change in Ironwood, with the surplus
-10,000. The evaluation passes with the change in Sapling, and the step of a binary search for the
-change in Sapling returns `.ok false`. -/
+/-- The first change mode that passes, with a candidate that is admissible and not sufficient in it.
+One Ironwood note of 60,000 pays the payment and the fee 20,000 of the change in Sapling exactly.
+The request has a change memo, and rule V1 admits the surplus 0 with one change output of the value
+0. The candidate is not sufficient in that change mode, and is sufficient with the change in
+Ironwood, with the surplus 10,000. The evaluation passes with the change in Sapling, and the step of
+a binary search for the change in Sapling returns `.ok false`. -/
 example :
-    (evalSearch.evaluate ironwoodAttempt (ironwoodCandidate 1 60_000) .empty).outcome =
+    let sc := evalSearch.withMemo true
+    (sc.evaluate ironwoodAttempt (ironwoodCandidate 1 60_000) .empty).outcome =
         .passes saplingOne { changeValues := [zat 0], feePaid := zat 20_000 } ∧
-      ¬ Sufficient (evalSearch.attemptContext ironwoodAttempt) (ironwoodCandidate 1 60_000)
+      ¬ Sufficient (sc.attemptContext ironwoodAttempt) (ironwoodCandidate 1 60_000)
         saplingOne ∧
-      Sufficient (evalSearch.attemptContext ironwoodAttempt) (ironwoodCandidate 1 60_000)
+      Sufficient (sc.attemptContext ironwoodAttempt) (ironwoodCandidate 1 60_000)
         ironwoodOne ∧
-      (ironwoodCandidate 1 60_000).searchStep evalSearch.layout evalSearch.feeRule
-        (evalSearch.attemptContext ironwoodAttempt) saplingOne = .ok false := by
+      (ironwoodCandidate 1 60_000).searchStep sc.layout sc.feeRule
+        (sc.attemptContext ironwoodAttempt) saplingOne = .ok false := by
   decide
 
 /-- No change mode passes, with a record. One Ironwood note of 51,000 is too little for the change

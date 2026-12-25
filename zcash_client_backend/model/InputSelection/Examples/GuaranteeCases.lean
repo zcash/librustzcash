@@ -122,12 +122,14 @@ def brokenZeroFirstStagePayment : RuleContext :=
   { brokenNoClosedPoolPayment with closures := fromNU8 }
 
 /-- `brokenZeroFirstStagePayment` breaks `NoClosedPoolPayment` alone. A note of 50,000 in Ironwood
-is admissible with one change output in Ironwood. The rule of the first stage of closure holds for
-Sapling, because the payment there is worth 0. `NoClosedPoolPayment` is stricter than that rule. -/
+is admissible with one change output in Ironwood, which is worth 0. The request has a change memo.
+The rule of the first stage of closure holds for Sapling, because the payment there is worth 0.
+`NoClosedPoolPayment` is stricter than that rule. -/
 example :
+    let ctx := brokenZeroFirstStagePayment.withMemo true
     let c := oneNote .ironwood 50_000
-    guaranteeFacts brokenZeroFirstStagePayment = [true, true, false, true, true, true] ∧
-      Admissible brokenZeroFirstStagePayment c ironwoodOne := by
+    guaranteeFacts ctx = [true, true, false, true, true, true] ∧
+      Admissible ctx c ironwoodOne := by
   decide
 
 /-- The context `brokenZeroFirstStagePayment` with one payment of 40,000 in Sapling and no other
@@ -198,23 +200,23 @@ Orchard is in the first stage of closure. -/
 def brokenListedFirstStageSource : RuleContext :=
   { nu8Context with changeModes := fun _ => [orchardOne] }
 
-/-- `brokenListedFirstStageSource` breaks `ListedFirstStageSource` alone. With a note of
-50,000 in Ironwood, the surplus is 0. The candidate is admissible with its change in
-Orchard: the change output is worth 0, so the rule of the first stage of closure holds
-for Orchard. The conclusion of `admissible_changePool` fails: Orchard is in the first
-stage of closure and is not a source value pool. The equivalence of
-`ruleV2_iff_forms_of_ruleV3` also fails: rule V2 holds, and the inequality of forms 2 and
-3 does not hold for Orchard. -/
+/-- `brokenListedFirstStageSource` breaks `ListedFirstStageSource` alone. With a note of 50,000 in
+Ironwood, the surplus is 0. The request has a change memo. The candidate is admissible with its
+change in Orchard: the change output is worth 0, so the rule of the first stage of closure holds for
+Orchard. The conclusion of `admissible_changePool` fails: Orchard is in the first stage of closure
+and is not a source value pool. The equivalence of `ruleV2_iff_forms_of_ruleV3` also fails: rule V2
+holds, and the inequality of forms 2 and 3 does not hold for Orchard. -/
 example :
+    let ctx := brokenListedFirstStageSource.withMemo true
     let c := oneNote .ironwood 50_000
-    guaranteeFacts brokenListedFirstStageSource = [true, true, true, true, true, false] ∧
-      c.CountsAgree ∧ brokenListedFirstStageSource.SourcesUsable c ∧
-      Admissible brokenListedFirstStageSource c orchardOne ∧
+    guaranteeFacts ctx = [true, true, true, true, true, false] ∧
+      c.CountsAgree ∧ ctx.SourcesUsable c ∧
+      Admissible ctx c orchardOne ∧
       changePool orchardOne.destination = some .orchard ∧
-      ¬ (brokenListedFirstStageSource.closures .orchard = .notClosed ∨
-        (brokenListedFirstStageSource.closures .orchard = .firstStage ∧
+      ¬ (ctx.closures .orchard = .notClosed ∨
+        (ctx.closures .orchard = .firstStage ∧
           0 < c.counts (.notes .orchard))) ∧
-      ¬ FormsHold brokenListedFirstStageSource c orchardOne := by
+      ¬ FormsHold ctx c orchardOne := by
   decide
 
 end InputSelection.Examples.GuaranteeCases

@@ -26,8 +26,8 @@ namespace InputSelection.Examples.LowerBoundCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (nu8Context orchardChangeContext oneNote twoNotes ironwoodOne orchardOne fee5000Context
-    ironwoodCandidate nu8Layout countsOf)
+  (nu8Context nu8MemoContext orchardChangeContext oneNote twoNotes ironwoodOne orchardOne
+    fee5000Context ironwoodCandidate nu8Layout countsOf)
 open InputSelection.Examples.TransparentFixtures (p2pkh)
 
 /-! ## More value under a fee rule -/
@@ -224,20 +224,20 @@ example :
   exact absurd hsuff.admissible.v0 (by decide)
 
 /-- The context `orchardChangeContext` with no payouts, the mode fee 0 for every change mode
-and all spend counts, and the dust action `allowDustChange`. -/
-def emptyOrchardContext : RuleContext :=
-  ({ orchardChangeContext with
+and all spend counts, the dust action `allowDustChange`, and a change memo. -/
+def emptyOrchardMemoContext : RuleContext :=
+  (({ orchardChangeContext with
       payouts :=
         { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none,
           zip233Amount := 0 }
-      modeFee := fun _ _ => 0 }).withDustAction .allowDustChange
+      modeFee := fun _ _ => 0 }).withDustAction .allowDustChange).withMemo true
 
 /-- One spend in Orchard with the input total 0: a note of the value 0 in Orchard. -/
 def zeroOrchardNote : Candidate :=
   { counts := (oneNote .orchard 0).counts, totals := fun _ => 0 }
 
 /-- The spend counts and the input totals of the first candidate must agree. In
-`emptyOrchardContext`, the candidate `zeroOrchardNote` has the surplus 0, and its change
+`emptyOrchardMemoContext`, the candidate `zeroOrchardNote` has the surplus 0, and its change
 output in Orchard is worth 0, so rule V2 holds for Orchard and the candidate is sufficient.
 A note of 1,000 in Orchard has the surplus 1,000, and its change output in Orchard is not
 worth less than the input total 1,000 of Orchard, so rule V2 fails. Every other hypothesis
@@ -248,7 +248,7 @@ example :
       (∀ k, k.pool? = none → c'.totals k = c.totals k) →
       sumClasses c'.totals ≤ MAX_MONEY → Sufficient ctx c m → Sufficient ctx c' m := by
   intro h
-  have hsuff := h emptyOrchardContext zeroOrchardNote (oneNote .orchard 1_000) orchardOne
+  have hsuff := h emptyOrchardMemoContext zeroOrchardNote (oneNote .orchard 1_000) orchardOne
     (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (by decide)
   exact absurd hsuff.admissible.v2 (by decide)
 
@@ -415,14 +415,15 @@ example : Sufficient orchardFixedContext moreOrchard orchardOne :=
 /-! ## Admissible candidates with more value -/
 
 /-- An admissible candidate does not stay admissible with more value in general. In
-`nu8Context`, under `reject` with the policy dust threshold 5,000, one Ironwood note of
-50,000 has the surplus 0 and is admissible. One Ironwood note of 52,000 has the surplus
-2,000, which is positive and less than the policy dust threshold, and is not admissible. -/
+`nu8MemoContext`, the request has a change memo, the dust action is `reject` and the policy dust
+threshold is 5,000. One Ironwood note of 50,000 has the surplus 0 and is admissible. One Ironwood
+note of 52,000 has the surplus 2,000, which is positive and less than the policy dust threshold, and
+is not admissible. -/
 example :
-    nu8Context.surplus (oneNote .ironwood 50_000) ironwoodOne = 0 ∧
-      Admissible nu8Context (oneNote .ironwood 50_000) ironwoodOne ∧
-      nu8Context.surplus (oneNote .ironwood 52_000) ironwoodOne = 2_000 ∧
-      ¬ Admissible nu8Context (oneNote .ironwood 52_000) ironwoodOne := by
+    nu8MemoContext.surplus (oneNote .ironwood 50_000) ironwoodOne = 0 ∧
+      Admissible nu8MemoContext (oneNote .ironwood 50_000) ironwoodOne ∧
+      nu8MemoContext.surplus (oneNote .ironwood 52_000) ironwoodOne = 2_000 ∧
+      ¬ Admissible nu8MemoContext (oneNote .ironwood 52_000) ironwoodOne := by
   decide
 
 /-- The statement of `sufficient_of_totals_le` with "admissible" in place of "sufficient" is
@@ -433,14 +434,14 @@ example :
       (∀ k, k.pool? = none → c'.totals k = c.totals k) →
       sumClasses c'.totals ≤ MAX_MONEY → Admissible ctx c m → Admissible ctx c' m := by
   intro h
-  have hadm := h nu8Context (oneNote .ironwood 50_000) (oneNote .ironwood 52_000) ironwoodOne
+  have hadm := h nu8MemoContext (oneNote .ironwood 50_000) (oneNote .ironwood 52_000) ironwoodOne
     (by decide) (by decide) ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (by decide)
   exact absurd hadm (by decide)
 
-/-- Under `allowDustChange`, the change threshold of one change output is 0, and the larger
-candidate is admissible by `admissible_of_totals_le`. -/
+/-- Under `allowDustChange` with a change memo, the change threshold of one change output is 0, and
+the larger candidate is admissible by `admissible_of_totals_le`. -/
 example :
-    Admissible (nu8Context.withDustAction .allowDustChange) (oneNote .ironwood 52_000)
+    Admissible (nu8MemoContext.withDustAction .allowDustChange) (oneNote .ironwood 52_000)
       ironwoodOne :=
   admissible_of_totals_le (c := oneNote .ironwood 50_000) (by decide) (by decide)
     ⟨rfl, by decide⟩ (by decide) (by decide) (by decide) (Or.inl (by decide)) (by decide)

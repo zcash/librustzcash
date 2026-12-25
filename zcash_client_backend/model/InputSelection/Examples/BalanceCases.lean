@@ -92,6 +92,9 @@ def nu8Context : RuleContext :=
     modeFee := fun _ _ => 10
     changeModes := fun _ => [ironwoodOne] }
 
+/-- The context `nu8Context` of a request with a change memo. -/
+def nu8MemoContext : RuleContext := nu8Context.withMemo true
+
 /-- `nu8Context.Guarantees` holds. -/
 example : nu8Context.Guarantees := by decide
 
@@ -412,11 +415,11 @@ example :
       .ok { changeValues := [zat 2], feePaid := zat 10 } := by
   decide
 
-/-- One change output under `addDustToFee`: with a note of 72, the surplus is 2. The
-wallet adds the surplus to the fee, so the change output is worth 0 and the transaction
-pays 12. -/
+/-- One change output under `addDustToFee`, with a change memo: with a note of 72, the surplus is 2.
+The wallet adds the surplus to the fee, so the change output is worth 0 and the transaction pays 12.
+-/
 example :
-    balanceInMode (nu8Context.withDustAction .addDustToFee) ironwoodOne
+    balanceInMode (nu8MemoContext.withDustAction .addDustToFee) ironwoodOne
         (oneNoteInputs .ironwood (zat 72)) fee10 none =
       .ok { changeValues := [zat 0], feePaid := zat 12 } := by
   decide
@@ -449,9 +452,9 @@ example :
   decide
 
 /-- The sum of the input totals equals the payouts plus the fee. With a note of 70, the
-surplus is 0, and under `reject` the change output is worth 0. -/
+surplus is 0, and under `reject` with a change memo the change output is worth 0. -/
 example :
-    balanceInMode nu8Context ironwoodOne (oneNoteInputs .ironwood (zat 70)) fee10 none =
+    balanceInMode nu8MemoContext ironwoodOne (oneNoteInputs .ironwood (zat 70)) fee10 none =
       .ok { changeValues := [zat 0], feePaid := zat 10 } := by
   decide
 

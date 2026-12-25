@@ -206,13 +206,13 @@ example :
 
 /-! ## The policy dust threshold under `addDustToFee` -/
 
-/-- Two uneconomic outputs that pass together where neither passes alone. The P2PKH output of 25,300
-leaves a surplus of 300 above the mode fee 5,000, and the wallet adds it to the fee, 5,300. With the
-output of 500 or that of 400 alone, the surplus stays under the threshold. The fee would then be
-higher, and the wallet adds neither. With both, the surplus is 1,200. It goes to the change, and
-the transaction pays 5,000. -/
+/-- Two uneconomic outputs that pass together where neither passes alone, for a request with a
+change memo. The P2PKH output of 25,300 leaves a surplus of 300 above the mode fee 5,000, and the
+wallet adds it to the fee, 5,300. With the output of 500 or that of 400 alone, the surplus stays
+under the threshold. The fee would then be higher, and the wallet adds neither. With both, the
+surplus is 1,200. It goes to the change, and the transaction pays 5,000. -/
 example :
-    let sc := dustToFee [p2pkh] 5
+    let sc := (dustToFee [p2pkh] 5).withMemo true
     let unswept := proposalWithFee [output p2pkh 25_300 0] [] ironwoodOne (zat 0) (zat 5_300)
     proposalFor sc toShielded (viewWith .ironwood [] [output p2pkh 25_300 0]) =
         .ok (.result unswept) ∧
@@ -230,12 +230,12 @@ example :
           (zat 1_200) (zat 5_000))) := by
   decide +kernel
 
-/-- The wallet does not combine the outputs of two classes, with 6 grace actions. The P2PKH output
-of 26,300 leaves the surplus 300. The transaction would have 6 logical actions with the outputs of
-500 and 400, for the change 1,200. They are in two classes, so the wallet tries each alone and adds
-neither. -/
+/-- The wallet does not combine the outputs of two classes, with 6 grace actions and a change memo.
+The P2PKH output of 26,300 leaves the surplus 300. The transaction would have 6 logical actions with
+the outputs of 500 and 400, for the change 1,200. They are in two classes, so the wallet tries each
+alone and adds neither. -/
 example :
-    let sc := dustToFee [p2pkh, otherLegacy] 6
+    let sc := (dustToFee [p2pkh, otherLegacy] 6).withMemo true
     proposalFor sc toShielded
         (viewWith .ironwood []
           [output p2pkh 26_300 0, output p2pkh 500 1, output otherLegacy 400 2]) =

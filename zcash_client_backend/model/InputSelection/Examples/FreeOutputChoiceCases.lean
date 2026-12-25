@@ -92,13 +92,13 @@ example :
   decide +kernel
 
 /-- The notes before the outputs, where the other order would give another proposal: the dust action
-`addDustToFee` with the policy dust threshold 1,000, and 5 grace actions. The P2PKH output of 25,300
-leaves the surplus 300, which goes to the fee, 5,300. The dust note of 800 comes first and lifts the
-surplus to 1,100, so the change is 1,100 and the fee 5,000. The P2PKH output of 500 then gives the
-change 1,600. That output alone would lift the surplus to 800, for the fee 5,800, and the wallet
-does not add it to the result when the view has no dust note. -/
+`addDustToFee` with the policy dust threshold 1,000, 5 grace actions, and a change memo. The P2PKH
+output of 25,300 leaves the surplus 300, which goes to the fee, 5,300. The dust note of 800 comes
+first and lifts the surplus to 1,100, so the change is 1,100 and the fee 5,000. The P2PKH output of
+500 then gives the change 1,600. That output alone would lift the surplus to 800, for the fee 5,800,
+and the wallet does not add it to the result when the view has no dust note. -/
 example :
-    let sc := dustToFee [p2pkh] 5
+    let sc := (dustToFee [p2pkh] 5).withMemo true
     proposalFor sc toShielded
         (viewWith .ironwood [note 800 0] [output p2pkh 25_300 0, output p2pkh 500 1]) =
         .ok (.result (proposalWithFee [output p2pkh 25_300 0, output p2pkh 500 1] [note 800 0]

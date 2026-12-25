@@ -17,7 +17,7 @@ The examples of the module:
   2,000 and the change 8,100 in place of 8,000 (`threePlan`);
 * a list whose whole fails and whose shorter part passes: because the bundle of the managed value
   pool would have more logical actions than the policy allows (`threeActionsPlan`), and because the
-  fee rule returns an error for the longer part (`edgeSearch`);
+  fee rule returns an error for the longer part (`edgeMemoSearch`);
 * two lists, the first with a passing part of one note and the second with a passing part of three:
   the wallet keeps the part of the first list (`twoListPlan`);
 * a split with one more change output in a value pool other than the managed value pool: the
@@ -94,20 +94,21 @@ example :
         some (2, ironwoodOne, { changeValues := [zat 8_300], feePaid := zat 3_000 }) := by
   decide
 
-/-- The fixed context `requestSearch` with one payment of the value zero in Ironwood, the dust
-action `allowDustChange`, and the ZIP 317 rule with the marginal fee `MAX_MONEY / 4` and 2 grace
-actions. The marginal fee is not a realistic value. It is chosen so that the fee with five logical
-actions in the Ironwood bundle exceeds `MAX_MONEY`, while with four it is `MAX_MONEY`. -/
-def edgeSearch : SearchContext :=
+/-- The fixed context `requestSearch` with a change memo, one payment of the value zero in Ironwood,
+the dust action `allowDustChange`, and the ZIP 317 rule with the marginal fee `MAX_MONEY / 4` and 2
+grace actions. The marginal fee is not a realistic value. It is chosen so that the fee with five
+logical actions in the Ironwood bundle exceeds `MAX_MONEY`, while with four it is `MAX_MONEY`. -/
+def edgeMemoSearch : SearchContext :=
   { requestSearch with
     payouts := { payments := fun | .ironwood => [0] | _ => [], transparentPayments := [],
                  ephemeralOutput := none, zip233Amount := 0 }
     settings := { rejectSettings with
-      dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 } }
+      dustPolicy := { action := .allowDustChange, dustThreshold := 5_000 }
+      hasMemo := true }
     feeRule := .zip317 (MAX_MONEY / 4) 2 .standardFromNU8 }
 
-/-- The fixed context `edgeSearch` has the guarantees, by `decide`. -/
-theorem edgeSearch_guarantees : edgeSearch.Guarantees where
+/-- The fixed context `edgeMemoSearch` has the guarantees, by `decide`. -/
+theorem edgeMemoSearch_guarantees : edgeMemoSearch.Guarantees where
   rules := fun k => by cases k <;> decide
   baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
@@ -127,25 +128,25 @@ def edgeBalance : TransactionBalance :=
 def edgePlan : SweepPlan := { pool := .ironwood, maxActions := 10, lists := [edgeList] }
 
 /-- The fee rule returns an error for the longer part. The result pays the fee `MAX_MONEY / 2` with
-two logical actions in the Ironwood bundle, and its change is 0. With all four notes of the list,
-the bundle has five logical actions, and the fee rule returns an error for the change mode with one
-change output: the choice ends with the error, the wallet does not keep the candidate, and nothing
-ends with an error. With three or two notes, the fee rises by `MAX_MONEY / 4` for each logical
-action, more than the notes add, and rule V0 fails. With one note, the fee is that of the result,
-and the wallet keeps the candidate with the change 1. -/
+two logical actions in the Ironwood bundle, and its change output is worth 0 and carries the change
+memo. With all four notes of the list, the bundle has five logical actions, and the fee rule returns
+an error for the change mode with one change output: the choice ends with the error, the wallet does
+not keep the candidate, and nothing ends with an error. With three or two notes, the fee rises by
+`MAX_MONEY / 4` for each logical action, more than the notes add, and rule V0 fails. With one note,
+the fee is that of the result, and the wallet keeps the candidate with the change 1. -/
 example :
-    (edgeSearch.runRequest (unlockedLists edgeNotes edgeNotes)).map SearchRun.outcome =
+    (edgeMemoSearch.runRequest (unlockedLists edgeNotes edgeNotes)).map SearchRun.outcome =
         .ok (.result payIronwood edgeNotes ironwoodOne edgeBalance) ∧
-      edgeSearch.chooseChangeMode payIronwood
+      edgeMemoSearch.chooseChangeMode payIronwood
           (Candidate.ofNotes (Note.appendIn edgeNotes .ironwood edgeList)) [ironwoodOne] =
         .error .feeUnavailable ∧
-      edgeSearch.chooseChangeMode payIronwood
+      edgeMemoSearch.chooseChangeMode payIronwood
           (Candidate.ofNotes (Note.appendIn edgeNotes .ironwood (edgeList.take 3))) [ironwoodOne] =
         .noChangeMode ∧
-      edgeSearch.sweepList? noSplits payIronwood edgeNotes ironwoodOne edgeBalance edgePlan
+      edgeMemoSearch.sweepList? noSplits payIronwood edgeNotes ironwoodOne edgeBalance edgePlan
           edgeList =
         some (1, ironwoodOne, { changeValues := [zat 1], feePaid := zat (MAX_MONEY / 2) }) ∧
-      edgeSearch.proposeRequest (unlockedLists edgeNotes edgeNotes) noSplits (some edgePlan) =
+      edgeMemoSearch.proposeRequest (unlockedLists edgeNotes edgeNotes) noSplits (some edgePlan) =
         .ok (.result
           { attempt := payIronwood, notes := notesOf [] [] [note (MAX_MONEY / 2) 0, note 1 1],
             changeMode := ironwoodOne,

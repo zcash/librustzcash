@@ -21,7 +21,7 @@ namespace InputSelection.Examples.AdmissibleCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 rejectSettings onlyPool ironwoodOne orchardOne saplingOne ironwoodSplit oneNote
-    twoNotes nu8Context orchardChangeContext countsOf saplingPayment FormsHold)
+    twoNotes nu8Context nu8MemoContext orchardChangeContext countsOf saplingPayment FormsHold)
 
 /-! ## A context with the closure states from NU8 -/
 
@@ -46,16 +46,16 @@ example :
       ¬ Admissible nu8Context (oneNote .orchard 60_000) orchardOne := by
   decide
 
-/-- Rule V0 alone fails. A note of 45,000 in Ironwood is worth less than the payment of
-40,000 plus the mode fee 10,000. The surplus is 0 as a natural number, and rules V3, V2
-and V1 hold for it. -/
+/-- Rule V0 alone fails. A note of 45,000 in Ironwood is worth less than the payment of 40,000 plus
+the mode fee 10,000. The surplus is 0 as a natural number. The request has a change memo, and rules
+V3, V2 and V1 hold for the candidate. -/
 example :
-    RuleV3 nu8Context (oneNote .ironwood 45_000) ironwoodOne ∧
-      ¬ RuleV0 nu8Context (oneNote .ironwood 45_000) ironwoodOne ∧
-      nu8Context.surplus (oneNote .ironwood 45_000) ironwoodOne = 0 ∧
-      nu8Context.RuleV2Holds (oneNote .ironwood 45_000) ironwoodOne ∧
-      nu8Context.RuleV1Holds (oneNote .ironwood 45_000) ironwoodOne ∧
-      ¬ Admissible nu8Context (oneNote .ironwood 45_000) ironwoodOne := by
+    RuleV3 nu8MemoContext (oneNote .ironwood 45_000) ironwoodOne ∧
+      ¬ RuleV0 nu8MemoContext (oneNote .ironwood 45_000) ironwoodOne ∧
+      nu8MemoContext.surplus (oneNote .ironwood 45_000) ironwoodOne = 0 ∧
+      nu8MemoContext.RuleV2Holds (oneNote .ironwood 45_000) ironwoodOne ∧
+      nu8MemoContext.RuleV1Holds (oneNote .ironwood 45_000) ironwoodOne ∧
+      ¬ Admissible nu8MemoContext (oneNote .ironwood 45_000) ironwoodOne := by
   decide
 
 /-- Rule V1 alone fails. With a note of 52,000 in Ironwood, the surplus is 2,000, which
@@ -102,19 +102,19 @@ example :
 
 /-! ## The surplus 0 with one change output -/
 
-/-- With a note of 50,000 in Ironwood, the surplus is 0. Rules V3, V0 and V2 hold. The
-candidate is admissible under all three dust actions. The candidate is sufficient under
-`allowDustChange` and under `addDustToFee`, and is not sufficient under `reject` with the
-positive policy dust threshold 5,000. -/
+/-- With a note of 50,000 in Ironwood, the surplus is 0. Rules V3, V0 and V2 hold. The request has a
+change memo, and the candidate is admissible under all three dust actions. The candidate is
+sufficient under `allowDustChange` and under `addDustToFee`, and is not sufficient under `reject`
+with the positive policy dust threshold 5,000. -/
 example :
     let c := oneNote .ironwood 50_000
-    nu8Context.surplus c ironwoodOne = 0 ∧
-      Admissible nu8Context c ironwoodOne ∧
-      Admissible (nu8Context.withDustAction .allowDustChange) c ironwoodOne ∧
-      Admissible (nu8Context.withDustAction .addDustToFee) c ironwoodOne ∧
-      ¬ Sufficient nu8Context c ironwoodOne ∧
-      Sufficient (nu8Context.withDustAction .allowDustChange) c ironwoodOne ∧
-      Sufficient (nu8Context.withDustAction .addDustToFee) c ironwoodOne := by
+    nu8MemoContext.surplus c ironwoodOne = 0 ∧
+      Admissible nu8MemoContext c ironwoodOne ∧
+      Admissible (nu8MemoContext.withDustAction .allowDustChange) c ironwoodOne ∧
+      Admissible (nu8MemoContext.withDustAction .addDustToFee) c ironwoodOne ∧
+      ¬ Sufficient nu8MemoContext c ironwoodOne ∧
+      Sufficient (nu8MemoContext.withDustAction .allowDustChange) c ironwoodOne ∧
+      Sufficient (nu8MemoContext.withDustAction .addDustToFee) c ironwoodOne := by
   decide
 
 /-! ## Rule V3 for a split -/
@@ -142,11 +142,11 @@ example (m : ChangeMode) :
 
 /-! ## Results of rule V1 for admissible candidates -/
 
-/-- Under `addDustToFee`, with a note of 52,000 in Ironwood, the surplus is 2,000. The
-candidate is admissible. The wallet adds the surplus to the fee: the change output is
-worth 0, and the transaction pays 12,000. -/
+/-- Under `addDustToFee`, with a change memo and a note of 52,000 in Ironwood, the surplus is 2,000.
+The candidate is admissible. The wallet adds the surplus to the fee: the change output is worth 0,
+and the transaction pays 12,000. -/
 example :
-    let ctx := nu8Context.withDustAction .addDustToFee
+    let ctx := nu8MemoContext.withDustAction .addDustToFee
     let c := oneNote .ironwood 52_000
     Admissible ctx c ironwoodOne ∧
       ctx.ruleV1Result? c ironwoodOne =
@@ -155,7 +155,7 @@ example :
 
 /-- The same candidate. Rule V1 returns a result, by `admissible_ruleV1Result?_isSome`. -/
 example :
-    ((nu8Context.withDustAction .addDustToFee).ruleV1Result? (oneNote .ironwood 52_000)
+    ((nu8MemoContext.withDustAction .addDustToFee).ruleV1Result? (oneNote .ironwood 52_000)
       ironwoodOne).isSome :=
   admissible_ruleV1Result?_isSome (by decide)
 

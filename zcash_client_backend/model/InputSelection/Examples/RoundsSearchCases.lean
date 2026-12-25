@@ -204,11 +204,11 @@ example (sc : SearchContext) (lists : SearchLists) (l l' : List Attempt) (e : Se
 
 /-! ## The outcome -/
 
-/-- An output worth 60,000 pays 40,000 and the fee 20,000. In the list of a round with 62,000 and a
-round with 60,000, the search returns the result of the second round, without a note. Its records
-are none: the wallet discarded that of the first round. -/
+/-- An output worth 60,000 pays 40,000 and the fee 20,000, for a request with a change memo. In the
+list of a round with 62,000 and a round with 60,000, the search returns the result of the second
+round, without a note. Its records are none: the wallet discarded that of the first round. -/
 example :
-    let run := sizedSearch.searchRounds smallLists ironwoodPools
+    let run := (sizedSearch.withMemo true).searchRounds smallLists ironwoodPools
       [unlockedRound dustOutputs false, unlockedRound [p2pkhOutput 60_000 2] true]
     run.outcome =
         .result

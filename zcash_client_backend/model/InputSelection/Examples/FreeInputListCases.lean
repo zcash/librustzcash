@@ -378,13 +378,15 @@ def fixedLists : SearchLists :=
     (notesOf [] [] [note 50_000 0, note 500 1])
 
 /-- A fixed fee rule. The floor of the fixed rule of `requestSearch` is 0, so the note of 500 is an
-eligible note, no note is a dust note, and the wallet adds no free input. -/
+eligible note, no note is a dust note, and the wallet adds no free input. The
+request has a change memo, and the change output is worth 0. -/
 example :
-    (requestSearch.runRequest fixedLists).map SearchRun.outcome =
+    let sc := requestSearch.withMemo true
+    (sc.runRequest fixedLists).map SearchRun.outcome =
         .ok (.result payIronwood (notesOf [] [] [note 50_000 0]) ironwoodOne
           { changeValues := [zat 0], feePaid := zat 10_000 }) ∧
-      requestSearch.freeNoteLists fixedLists payIronwood ironwoodOne .ironwood = [] ∧
-      requestSearch.addFreeInputs fixedLists none payIronwood (notesOf [] [] [note 50_000 0])
+      sc.freeNoteLists fixedLists payIronwood ironwoodOne .ironwood = [] ∧
+      sc.addFreeInputs fixedLists none payIronwood (notesOf [] [] [note 50_000 0])
           ironwoodOne { changeValues := [zat 0], feePaid := zat 10_000 } =
         { attempt := payIronwood, notes := notesOf [] [] [note 50_000 0],
           changeMode := ironwoodOne,

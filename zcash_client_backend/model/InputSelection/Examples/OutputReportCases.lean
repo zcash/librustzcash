@@ -56,14 +56,15 @@ example :
       .ok (.failure (some (.surplusHasNoDestination (zat 4_000)))) := by
   decide +kernel
 
-/-- Limit exceeded. The set alone is short: the output is worth 10,000. With the note of 30,000 the
-inputs are worth 40,000, and the size estimate is 12,809 bytes, over the size bound 10,000. With the
-default size bound, the same request has a result, with Ironwood change of 19,000. -/
+/-- Limit exceeded, for a request with a change memo. The set alone is short: the output is worth
+10,000. With the note of 30,000 the inputs are worth 40,000, and the size estimate is 12,809 bytes,
+over the size bound 10,000. With the default size bound, the same request has a result, with
+Ironwood change of 19,000. -/
 example :
     let v := viewWith .ironwood [note 30_000 0] [output p2pkh 10_000 0]
-    proposalFor (withSizes payment 302 10_000) toP2pkh v =
+    proposalFor (withSizes (payment.withMemo true) 302 10_000) toP2pkh v =
       .ok (.failure (some (.limitExceeded .size))) ∧
-    proposalFor payment toP2pkh v =
+    proposalFor (payment.withMemo true) toP2pkh v =
       .ok (.result
         (paymentProposal [output p2pkh 10_000 0] [note 30_000 0] (.shielded .ironwood .one)
         (zat 19_000))) := by
