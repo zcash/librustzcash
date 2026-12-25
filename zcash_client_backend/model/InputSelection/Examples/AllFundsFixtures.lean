@@ -5,18 +5,20 @@ import InputSelection.Examples.OutputPaymentFixtures
 # Values for the examples of all-funds requests
 
 The fixed context of the all-funds requests of the examples (`allFunds`), and requests: a send-max
-of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs (`shieldP2pkh`), a coinbase
-shielding of the outputs of two classes (`shieldCoinbase`), a send-max of the outputs of two classes
-with a byte budget (`sendMaxOutputs`), `sendMaxNotes` with a smaller bundle limit (`sendMaxThree`),
-and a send-max with a ZIP 233 amount (`sendMaxZip233`). The function `allFundsProposal` builds a
-proposal for the comparison with a result. The module also has a view with transparent outputs alone
-(`viewOf`), written-out lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`,
-`threeOfFiveNotes`), the last two of a view with five notes (`fiveNotesView`), and the properties of
-the size estimate of the fixed context (`outputBytesLayout_validEstimate`,
-`outputBytesLayout_coversTransparentInputs`). The modules `ResidualCases`, `AllFundsDeliveryCases`,
-`AllFundsCases`, `AllFundsViewCases`, `AllFundsFailureFixtures`, `AllFundsFailureCases`,
-`EverythingCases` and `AllFundsPathCases` use these values. The root module `InputSelection` and the
-model modules import no example module. `lake build` checks every example module.
+of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs with the dust action, the fee
+rule and the threshold as arguments (`shieldAbove`), and one with a fixed fee (`shieldP2pkh`), a
+coinbase shielding of the outputs of two classes (`shieldCoinbase`), a send-max of the outputs of
+two classes with a byte budget (`sendMaxOutputs`), `sendMaxNotes` with a smaller bundle limit
+(`sendMaxThree`), and a send-max with a ZIP 233 amount (`sendMaxZip233`). The function
+`allFundsProposal` builds a proposal for the comparison with a result. The module also has a view
+with transparent outputs alone (`viewOf`), written-out lists of notes (`notesByValue`,
+`orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two of a view with five notes
+(`fiveNotesView`), and the properties of the size estimate of the fixed context
+(`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). The modules
+`ResidualCases`, `AllFundsDeliveryCases`, `AllFundsCases`, `AllFundsViewCases`,
+`AllFundsFailureFixtures`, `AllFundsFailureCases`, `EverythingCases` and `AllFundsPathCases` use
+these values. The root module `InputSelection` and the model modules import no example module.
+`lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.AllFundsFixtures
@@ -42,10 +44,14 @@ def allFunds (pools : PoolSet) (classes : List TransparentClass) (rule : FeeRule
 317 rule with the marginal fee 1,000 and 2 grace actions. -/
 def sendMaxNotes : AllFundsRequest := .sendMaxToPool (allFunds allPools [] fromNU8Rule) .ironwood
 
+/-- A shielding of P2PKH outputs into Ironwood with the threshold `threshold` of the caller, the fee
+rule `rule` and the dust action `action`. The policy dust threshold is 1,000. -/
+def shieldAbove (action : DustAction) (rule : FeeRule) (threshold : Nat) : AllFundsRequest :=
+  .shielding ((allFunds allPools [p2pkh] rule).withDustAction action) .ironwood threshold
+
 /-- A shielding of P2PKH outputs into Ironwood with the threshold 100 of the caller, the fixed fee
 2,000 and the dust action `action`. -/
-def shieldP2pkh (action : DustAction) : AllFundsRequest :=
-  .shielding ((allFunds allPools [p2pkh] (.fixed 2_000)).withDustAction action) .ironwood 100
+def shieldP2pkh (action : DustAction) : AllFundsRequest := shieldAbove action (.fixed 2_000) 100
 
 /-- A coinbase shielding of the outputs of two classes with coinbase outputs into Ironwood, with the
 threshold 100 of the caller, the count `limit` of the caller and the fixed fee 1,000. The fixed
