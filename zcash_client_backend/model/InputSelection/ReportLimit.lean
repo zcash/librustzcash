@@ -119,7 +119,7 @@ change mode of `e`.
 Conclusion: the wallet evaluated the candidate of `e`, as the candidate of some notes `notes`, in
 the search within the attempt of `e`, and no change mode passes for it. -/
 theorem candidate_evaluated_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
+    (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
     (hno : (sc.search lists).outcome = .noResult) (h : sc.allNotesCalls lists = .ok entries)
     {e : AllNotesEntry} (he : e ∈ entries)
     (hlim : sc.PassesLimitTest e.attempt e.candidate e.changeMode) :

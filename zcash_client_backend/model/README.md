@@ -63,43 +63,43 @@ most-valuable list. It also holds, for each transparent source class, the list o
 outputs for the lock classes of each attempt, and the total value of the eligible outputs. From the
 lists of notes and the parameters of the search alone, the wallet reads the lists of the queries for
 the lock classes of an attempt, counts the eligible notes and adds their values, builds the numbers
-of the all-notes candidate, tests the range, and computes the members, the probes and the least
-sufficient counts of its families. Each note list of the attempt is the first notes, up to the cap,
-of the eligible notes of the attempt in the order of the list. The test of the range passes exactly
-when the eligible notes of the value pools with queries, in the lock classes of the policy, are
-worth at most `MAX_MONEY` in all. The families that the wallet builds from the note lists of the
-attempt have the members, the least sufficient counts and the evaluations of the families of all
-eligible notes, up to the cap. A member of a family of all eligible notes that is within the limits
-holds no note beyond the lists. Every function of the wallet depends only on the lists of the value
-pools and the lock classes that it covers, so the theorems hold for every value of the lists that
-agrees with the view where the wallet made queries. Last, the files cover the fixed context of a
-search and its attempts. The fixed context holds what every attempt of a search shares. The value
-pools with queries, the parameters of the call, and the context of rules V0 to V3 for each kind of
-attempt are functions of the fixed context. The two kinds are the attempt in the value pool of the
-payments, and every other attempt. The list of change modes of a change strategy of the wallet for a
-payment is a function of its settings, the closure states, the value pools in which the account can
-receive change, the payouts, the kind of the attempt and the source summary. A fixed context can
-have these lists or any other lists. With these lists, it has the guarantees for every change
-strategy, under the four guarantees that are not about a list. From the note lists and the fixed
-context alone, the wallet computes the attempts of a search in their order. The groups of lock
-classes of the policy come in order. In each group, the attempt in the value pool of the payments
-comes first. The attempts whose source value pools are the first one, the first two, and so on up to
-all, of the value pools of the group come after it, in the pool order. The value pools of the group
-are the value pools with queries that have an eligible note in its lock classes. The wallet makes no
-attempt for which the change strategy lists no change mode, and makes the other attempts of the
-group. The list has no two equal attempts. For lists that agree with the view, an attempt is in the
-list exactly when it satisfies the conditions for an attempt in the view. For each attempt of the
-list, the hypotheses of the theorems about the least count hold. Last, the files cover the
-evaluation of a candidate of an attempt, and the binary search with the errors that end a search.
-The wallet ends a search when a call of the balance function returns the error of the fee rule, and
-when an input total or the sum of the input totals exceeds `MAX_MONEY`. Every other error of the
-balance function is a failed test, and the wallet goes on. In the evaluation of a candidate, the
-wallet goes through the change modes that the change strategy lists for the attempt, and applies the
-limit test and then the balance test to each. The wallet stops at the first change mode that passes
-both tests, and at the first call of the balance function that ends the search. The wallet has one
-record for the change modes with a change output, and one for the change modes without a change
-output. Each is a record of the first candidate that passes the limit test in such a change mode and
-fails rule V1 there. A passing evaluation returns the first listed change mode in which the
+of the all-notes candidate, tests the range of the notes, and computes the members, the probes and
+the least sufficient counts of its families. Each note list of the attempt is the first notes, up to
+the cap, of the eligible notes of the attempt in the order of the list. The test for the notes
+passes exactly when the eligible notes of the value pools with queries, in the lock classes of the
+policy, are worth at most `MAX_MONEY` in all. The families that the wallet builds from the note
+lists of the attempt have the members, the least sufficient counts and the evaluations of the
+families of all eligible notes, up to the cap. A member of a family of all eligible notes that is
+within the limits holds no note beyond the lists. Every function of the wallet depends only on the
+lists of the value pools and the lock classes that it covers, so the theorems hold for every value
+of the lists that agrees with the view where the wallet made queries. Last, the files cover the
+fixed context of a search and its attempts. The fixed context holds what every attempt of a search
+shares. The value pools with queries, the parameters of the call, and the context of rules V0 to V3
+for each kind of attempt are functions of the fixed context. The two kinds are the attempt in the
+value pool of the payments, and every other attempt. The list of change modes of a change strategy
+of the wallet for a payment is a function of its settings, the closure states, the value pools in
+which the account can receive change, the payouts, the kind of the attempt and the source summary. A
+fixed context can have these lists or any other lists. With these lists, it has the guarantees for
+every change strategy, under the four guarantees that are not about a list. From the note lists and
+the fixed context alone, the wallet computes the attempts of a search in their order. The groups of
+lock classes of the policy come in order. In each group, the attempt in the value pool of the
+payments comes first. The attempts whose source value pools are the first one, the first two, and so
+on up to all, of the value pools of the group come after it, in the pool order. The value pools of
+the group are the value pools with queries that have an eligible note in its lock classes. The
+wallet makes no attempt for which the change strategy lists no change mode, and makes the other
+attempts of the group. The list has no two equal attempts. For lists that agree with the view, an
+attempt is in the list exactly when it satisfies the conditions for an attempt in the view. For each
+attempt of the list, the hypotheses of the theorems about the least count hold. Last, the files
+cover the evaluation of a candidate of an attempt, and the binary search with the errors that end a
+search. The wallet ends a search when a call of the balance function returns the error of the fee
+rule, and when an input total or the sum of the input totals exceeds `MAX_MONEY`. Every other error
+of the balance function is a failed test, and the wallet goes on. In the evaluation of a candidate,
+the wallet goes through the change modes that the change strategy lists for the attempt, and applies
+the limit test and then the balance test to each. The wallet stops at the first change mode that
+passes both tests, and at the first call of the balance function that ends the search. The wallet
+has one record for the change modes with a change output, and one for the change modes without a
+change output. Each is a record of the first candidate that passes the limit test in such a change
+mode and fails rule V1 there. A passing evaluation returns the first listed change mode in which the
 candidate is within the limits and admissible, with the result of the balance function. A change
 mode that breaks a limit never ends the evaluation with an error. A step of a binary search calls
 the balance function without a limit test. The step returns an error that ends the search, or
@@ -142,176 +142,176 @@ bundle the padding of the caller requires is usable, each transparent output amo
 worth at least its relay dust threshold, coinbase outputs are not the only sources of a request with
 a transparent output among its payouts, a request that names an ephemeral receiver names no other
 source, and the change strategy lists a change mode for some potential attempt. The error of the
-request is the error of the first check that fails. The wallet then applies the test of the range. A
-failed check is an error of the request, and so is a failed test of the range. The wallet then
-searches the attempts in their order, and stops at the first attempt whose search returns a result
-or ends with an error. The wallet keeps the first record, with the attempt whose search set it. A
-result is sound for its attempt, and under the guarantees the rule of the closure state of every
-value pool holds for the transaction of the result. After the checks and the test of the range, only
-the error of the fee rule can end the search, and a call that the wallet made returns that error.
-Suppose that some attempt that the wallet makes has a selection with a note in each source value
-pool, sufficient and within the limits in a change mode that is not a split. Suppose also that the
-change mode is a lower-bound mode when the attempt has two or more source value pools. Then the
-function returns a result or an error. When the checked mode fee is present at the caps, the
-function returns a result. A result comes from the first attempt whose search does not return "no
-result". So the search within every attempt with the preferred lock class alone returns no result
-when the result comes from an attempt with both lock classes. Last, the files cover the report of a
-search without a result. With a record of a change mode with a change output, the wallet reports
-that the change would be dust, with the surplus of the record and the change threshold of its change
-mode. Otherwise, with a record of a change mode without a change output, the wallet reports that the
-surplus has no destination, with the surplus of the record. Without a record, the wallet makes the
-all-notes calls. For each attempt of the report and each listed change mode that is not a split, it
-calls the balance function for the all-notes candidate of the attempt, without a limit test. The
-first call that ends the search ends the report with its error. Otherwise the wallet chooses the
-first reason that applies to the calls. Three reasons come from the calls. For the first of the
-three, the wallet takes the first call that covers the payouts and whose all-notes candidate has a
-layout that breaks a limit, and reports the first limit that this layout breaks. The second is the
-value pool of the first call that fails rule V2. The third is insufficient funds, when every call
-fails rule V0, or when the wallet makes no call. For insufficient funds with calls, the wallet
-reports the sum of the input totals and the required amount of the call with the least excess of the
-required amount over the sum. A call without a required amount comes after every call with one, and
-among equals the wallet takes the first call. Without a call, the sum is 0, and the required amount
-is the least value of the payouts plus the mode fee over the potential attempts, which can be 0. For
-an error of the request, a result and an error that ends the search, the value of the function for a
-request with its report is that error or result, unchanged. For a search without a result, the
-function returns a failure with its reason, a failure with no reason, or the error of a call. Last,
-the files cover the claims about the report of a search without a result. For lists that agree with
-the view and pass the test of the range, the candidate of each entry of the all-notes calls is the
-all-notes candidate of its attempt. The result of each entry is a balance, or one of the errors
-`changeBelowThreshold`, `closedPoolDeposit` and `valueTooLow`. When the search has no result and no
-record, every entry that covers the payouts breaks a limit. So the entry of the reason "limit
-exceeded" is the first entry that covers the payouts. Every all-notes candidate is a candidate of
-notes, so the reported limit is never the byte budget. The function for a request with its report
-never returns a failure with no reason. After the checks and the test of the range, its only error
-is the error of the fee rule. For the reason "closed value pool", under the guarantees, the change
-of the entry that the wallet reads goes to the reported value pool. Let that value pool be the only
-source value pool. Then rule V2 fails there for every selection with a note in each source value
-pool that passes rule V0. For the reason "insufficient funds", no selection with a note in each
-source value pool passes rule V0 in a listed change mode that is not a split. The same holds for
-every split in the value pool of such a change mode. For the reason "change would be dust", the
-facts are about the record of a change mode with a change output: its attempt, its change mode, and
-its candidate, which the wallet evaluated. The candidate of the record is sufficient with the dust
-action `allowDustChange` when its change mode has one shielded change output, or when its change is
-transparent and the surplus is at least the relay dust threshold. Then, with only that dust action
-changed (`SearchContext.withDustAction`), the function for a request returns a result or an error
-that ends the search. For an attempt with two or more source value pools, this claim has the
-hypothesis that the change mode of the record is a lower-bound mode. With transparent change and a
-surplus below the relay dust threshold, the same candidate fails again with that dust action. The
-report holds the surplus and the change threshold, and not which of these cases holds. For the
-reason "the surplus has no destination", the change mode of the record has no change output, and the
-surplus is positive. The inputs of the candidate of the record are worth the payouts, plus the mode
-fee, plus that surplus. The report makes no claim about another request. Last, the files cover the
-change mode of the proposal after the search has a result. A list with splits is a list of change
-modes whose change modes that are not splits are the list of the attempt, in the same order. A split
-is a change mode with two or more change outputs. Directly before one change output in a value pool,
-the list can have splits in that value pool, in decreasing number of change outputs. The change
-strategy lists such a list when it is asked for splits. A list with splits has no condition on the
-least values of a split. The wallet chooses the change mode for the candidate of the result over
-that list. It goes through the list in order, applies the limit test and the balance test to each
-change mode, and takes the first change mode that passes both, with its balance. The wallet skips a
-split whose fee the fee rule does not give. Without a list from storage, the wallet keeps the change
-mode and the balance of the result. The outcome is the unswept proposal: the proposal before the
-wallet adds further notes to it. Over the list of the attempt, the choice of the change mode has the
-value of the evaluation of the search. For every list with splits, the choice for the candidate of a
-result returns a change mode: the change mode of the result with its balance, or a split before it.
-The change mode with one change output in the same value pool comes after such a split. The change
-of the split can go to another value pool than the change of the result. The unswept proposal is a
-sound proposal: its notes are a selection of eligible notes with a note in each source value pool,
-and its candidate is within the limits and admissible in its change mode. The value is conserved,
-and the change values and the fee of the balance are the values of rule V1. Each change output of a
-split is worth at least its least value, and at least the policy dust threshold when the change
-strategy lists only splits that satisfy the condition for listing and the dust action is not
-`allowDustChange`. The rule of the closure state of every value pool holds for the unswept proposal,
-its layout has no bundle in a value pool that is not usable, and its fee is at least the mode fee.
-The fee exceeds the mode fee only under the dust action `addDustToFee`, with one shielded change
-output or without a change output, by at most `maxSurplusToFee`. For the reason "change would be
-dust", let the candidate of the record be sufficient with the dust action `allowDustChange`, and let
-the change mode of the record be a lower-bound mode when the attempt has two or more source value
-pools. Then the request with that dust action has a result whose unswept proposal has a change mode,
-when no call of its search returns the error of the fee rule. The files then cover the free inputs
-of a proposal. A dust note is a spendable note worth more than 0 and at most the floor. A free input
-is a dust note that the wallet spends in addition to the notes of the result, where the mode fee
-with the spend is the mode fee without it. The wallet takes the dust notes of a value pool from its
-most-valuable list for the lock classes of the attempt of the result, in the order of the list. The
-wallet looks for free inputs in a value pool when the value pool is a source value pool of the
-result, holds a payment or is the value pool of the change, when the spend policy permits it, and
-when its cap is at least 1. The wallet goes through these value pools in the pool order. For each of
-them, it finds the greatest number `k` of further spends in the value pool for which the mode fee
-with that many further spends is the mode fee of the unswept proposal. It then goes through the
-counts from `k` down to 1. It keeps the first candidate with that many first dust notes that passes
-the tests of a candidate with further notes (the test of the range, the test of the list of change
-modes for its source value pools, the limit test and the balance call) and whose transaction pays at
-most the fee of the unswept proposal. The wallet uses that fee as the bound in every value pool;
-with the fee that the kept proposal pays as the bound, the searches are the same. A free input in a
-value pool that is no source gives the proposal an attempt of the kind `general`. The procedure has
-no error, and its value is the unswept proposal or a proposal with free inputs. The proposal with
-free inputs of a result is sound with free inputs: a sound proposal with further notes, with the
-change mode and the mode fee of the unswept proposal, and a fee at most the fee of the unswept
-proposal. Its notes in each value pool are the notes of the result followed by distinct dust notes.
-Its candidate is within the limits and admissible in the change mode of the unswept proposal, with
-the mode fee of the unswept proposal. The notes are those of the result, and the change mode is that
-of the unswept proposal, which can differ from the change mode of the result. The transaction of the
-proposal with free inputs pays the fee of the unswept proposal when it has no free input, and
-exactly the mode fee when it has one. The fee falls only when the unswept proposal adds its surplus
-to the fee under `addDustToFee` and the surplus with the free inputs is at least the policy dust
-threshold or above the cap; the fee saved then goes to the change. Its change values sum to those of
-the unswept proposal plus the total value of the free inputs and the fee saved. The rule of the
-closure state of every value pool holds for it, and its layout has no bundle in a value pool that is
-not usable. Write `D` for the total value of the free inputs, `D_x` for the value of those in a
-value pool `x`, and `S` for the fee saved. The net value of a value pool `x` other than that of the
-change is lower by `D_x`, and the net value of the value pool of the change is higher by
-`D - D_x + S`. So the net value of the value pool of the change stays the same only when all free
-inputs are in that value pool and `S` is 0. The wallet does not combine the dust notes of two value
-pools to reach the policy dust threshold. Last, the files cover the sweep and the proposal of a
-request. A note-management policy keeps the notes of one value pool, the managed value pool, close
-to a target distribution of values. Its sweep plan has a greatest number of logical actions of the
-bundle of the managed value pool, and lists of notes of the managed value pool that the policy
-admits, in its order of preference. In the model, the sweep plan and the lists with splits of each
-candidate are inputs. When storage gives no answer to the request to storage before the choice of
-the change mode, the lists with splits are `none` and the wallet has no sweep plan; when storage
-gives no answer to a query of a sweep, the sweep plan has no list. The wallet sweeps exactly when it
-has a sweep plan and the managed value pool is the only source value pool of the result; otherwise
-it adds free inputs. In a sweep, the wallet goes through the lists in order, and through the counts
-`j` of each list from its length down to 1. For the candidate of the result with the first `j` notes
-of the list, it tests the range, chooses the change mode again over the lists with splits of the
-candidate, tests the conditions of the plan on the layout, and tests two conditions on the fee. The
-bundle of the managed value pool has at most the logical actions of the plan, every other bundle has
-the spends and the real outputs of the unswept proposal, and the transparent part is that of the
-unswept proposal; every other value pool then has the same number of change outputs as in the
-unswept proposal, and every other bundle all its numbers. The amount that a transaction pays above
-its mode fee is the fee that it pays less the mode fee of its change mode for its spend counts. By
-the first condition on the fee, the transaction of the candidate pays at most as much above its mode
-fee as the transaction of the unswept proposal. By the second, the transaction of the candidate pays
-at most the fee that the transaction of the unswept proposal pays plus the total value of the notes
-of the sweep. Neither condition implies the other. A candidate passes when it passes these five
-tests. The wallet keeps the first candidate that passes, and the wallet keeps the first list with
-such a candidate. Without one, the proposal is the unswept proposal, and the wallet adds no free
-input. A proposal of a sweep is a sound proposal with further notes: within the limits, admissible,
-with conservation, rules V1, V2 and V3, the facts of the fee and of the closure states. The total
-value of the change outputs of the proposal of a sweep is at least that of the unswept proposal. The
-bound is on the total value, and not on the value of each change output. The change and the mode fee
-of the proposal of a sweep are together at least the change and the mode fee of the unswept proposal
-plus the value of the notes of the sweep. The mode fee can rise by more than that value, when the
-amount above the mode fee falls. The rise of the mode fee has a bound of its own. When the wallet
-keeps a part of a list, the bundle of the managed value pool has at most the logical actions of the
-plan, so the mode fee rises by at most the floor of the fee rule for each logical action of the plan
-beyond those of that bundle in the unswept proposal, and does not rise when that bundle already has
-at least the logical actions of the plan. When the wallet keeps no part, the proposal is the unswept
-proposal, whose bundle can have more logical actions than the plan. The proposal of a request has
-the outcome type of the function for a request with its report, with the proposal of the result in
-place of the result. For a result, the function returns a proposal and never an error: the unswept
-proposal, then the sweep or the free inputs. When the choice of the change mode for the candidate of
-the result returns no change mode, which does not happen for lists with splits, the wallet keeps the
-change mode and the balance of the result, and finishes the proposal as it does without lists with
-splits; that proposal is sound too. When a proposal has no change output, the transaction pays the
-mode fee plus the whole surplus, and without a sweep the proposal has no free input. For every
-change mode, the transaction pays at most `maxSurplusToFee` above its mode fee. When a proposal has
-transparent change, the change output is worth at least its relay dust threshold, and the
-transaction pays exactly the mode fee. No transparent output of a proposal is worth less than its
-relay dust threshold, neither a payout nor transparent change. For the reason "change would be dust"
-with transparent change, the request with the dust action `allowDustChange` has a result when the
-surplus is at least the relay dust threshold and no call of its search returns the error of the fee
-rule.
+request is the error of the first check that fails. The wallet then applies the test of the range,
+to the notes and the transparent outputs of the source classes together. A failed check is an error
+of the request, and so is a failed test of the range. The wallet then searches the attempts in their
+order, and stops at the first attempt whose search returns a result or ends with an error. The
+wallet keeps the first record, with the attempt whose search set it. A result is sound for its
+attempt, and under the guarantees the rule of the closure state of every value pool holds for the
+transaction of the result. After the checks and the test of the range, only the error of the fee
+rule can end the search, and a call that the wallet made returns that error. Suppose that some
+attempt that the wallet makes has a selection with a note in each source value pool, sufficient and
+within the limits in a change mode that is not a split. Suppose also that the change mode is a
+lower-bound mode when the attempt has two or more source value pools. Then the function returns a
+result or an error. When the checked mode fee is present at the caps, the function returns a result.
+A result comes from the first attempt whose search does not return "no result". So the search within
+every attempt with the preferred lock class alone returns no result when the result comes from an
+attempt with both lock classes. Last, the files cover the report of a search without a result. With
+a record of a change mode with a change output, the wallet reports that the change would be dust,
+with the surplus of the record and the change threshold of its change mode. Otherwise, with a record
+of a change mode without a change output, the wallet reports that the surplus has no destination,
+with the surplus of the record. Without a record, the wallet makes the all-notes calls. For each
+attempt of the report and each listed change mode that is not a split, it calls the balance function
+for the all-notes candidate of the attempt, without a limit test. The first call that ends the
+search ends the report with its error. Otherwise the wallet chooses the first reason that applies to
+the calls. Three reasons come from the calls. For the first of the three, the wallet takes the first
+call that covers the payouts and whose all-notes candidate has a layout that breaks a limit, and
+reports the first limit that this layout breaks. The second is the value pool of the first call that
+fails rule V2. The third is insufficient funds, when every call fails rule V0, or when the wallet
+makes no call. For insufficient funds with calls, the wallet reports the sum of the input totals and
+the required amount of the call with the least excess of the required amount over the sum. A call
+without a required amount comes after every call with one, and among equals the wallet takes the
+first call. Without a call, the sum is 0, and the required amount is the least value of the payouts
+plus the mode fee over the potential attempts, which can be 0. For an error of the request, a result
+and an error that ends the search, the value of the function for a request with its report is that
+error or result, unchanged. For a search without a result, the function returns a failure with its
+reason, a failure with no reason, or the error of a call. Last, the files cover the claims about the
+report of a search without a result. For lists that agree with the view and pass the test of the
+range, the candidate of each entry of the all-notes calls is the all-notes candidate of its attempt.
+The result of each entry is a balance, or one of the errors `changeBelowThreshold`,
+`closedPoolDeposit` and `valueTooLow`. When the search has no result and no record, every entry that
+covers the payouts breaks a limit. So the entry of the reason "limit exceeded" is the first entry
+that covers the payouts. Every all-notes candidate is a candidate of notes, so the reported limit is
+never the byte budget. The function for a request with its report never returns a failure with no
+reason. After the checks and the test of the range, its only error is the error of the fee rule. For
+the reason "closed value pool", under the guarantees, the change of the entry that the wallet reads
+goes to the reported value pool. Let that value pool be the only source value pool. Then rule V2
+fails there for every selection with a note in each source value pool that passes rule V0. For the
+reason "insufficient funds", no selection with a note in each source value pool passes rule V0 in a
+listed change mode that is not a split. The same holds for every split in the value pool of such a
+change mode. For the reason "change would be dust", the facts are about the record of a change mode
+with a change output: its attempt, its change mode, and its candidate, which the wallet evaluated.
+The candidate of the record is sufficient with the dust action `allowDustChange` when its change
+mode has one shielded change output, or when its change is transparent and the surplus is at least
+the relay dust threshold. Then, with only that dust action changed (`SearchContext.withDustAction`),
+the function for a request returns a result or an error that ends the search. For an attempt with
+two or more source value pools, this claim has the hypothesis that the change mode of the record is
+a lower-bound mode. With transparent change and a surplus below the relay dust threshold, the same
+candidate fails again with that dust action. The report holds the surplus and the change threshold,
+and not which of these cases holds. For the reason "the surplus has no destination", the change mode
+of the record has no change output, and the surplus is positive. The inputs of the candidate of the
+record are worth the payouts, plus the mode fee, plus that surplus. The report makes no claim about
+another request. Last, the files cover the change mode of the proposal after the search has a
+result. A list with splits is a list of change modes whose change modes that are not splits are the
+list of the attempt, in the same order. A split is a change mode with two or more change outputs.
+Directly before one change output in a value pool, the list can have splits in that value pool, in
+decreasing number of change outputs. The change strategy lists such a list when it is asked for
+splits. A list with splits has no condition on the least values of a split. The wallet chooses the
+change mode for the candidate of the result over that list. It goes through the list in order,
+applies the limit test and the balance test to each change mode, and takes the first change mode
+that passes both, with its balance. The wallet skips a split whose fee the fee rule does not give.
+Without a list from storage, the wallet keeps the change mode and the balance of the result. The
+outcome is the unswept proposal: the proposal before the wallet adds further notes to it. Over the
+list of the attempt, the choice of the change mode has the value of the evaluation of the search.
+For every list with splits, the choice for the candidate of a result returns a change mode: the
+change mode of the result with its balance, or a split before it. The change mode with one change
+output in the same value pool comes after such a split. The change of the split can go to another
+value pool than the change of the result. The unswept proposal is a sound proposal: its notes are a
+selection of eligible notes with a note in each source value pool, and its candidate is within the
+limits and admissible in its change mode. The value is conserved, and the change values and the fee
+of the balance are the values of rule V1. Each change output of a split is worth at least its least
+value, and at least the policy dust threshold when the change strategy lists only splits that
+satisfy the condition for listing and the dust action is not `allowDustChange`. The rule of the
+closure state of every value pool holds for the unswept proposal, its layout has no bundle in a
+value pool that is not usable, and its fee is at least the mode fee. The fee exceeds the mode fee
+only under the dust action `addDustToFee`, with one shielded change output or without a change
+output, by at most `maxSurplusToFee`. For the reason "change would be dust", let the candidate of
+the record be sufficient with the dust action `allowDustChange`, and let the change mode of the
+record be a lower-bound mode when the attempt has two or more source value pools. Then the request
+with that dust action has a result whose unswept proposal has a change mode, when no call of its
+search returns the error of the fee rule. The files then cover the free inputs of a proposal. A dust
+note is a spendable note worth more than 0 and at most the floor. A free input is a dust note that
+the wallet spends in addition to the notes of the result, where the mode fee with the spend is the
+mode fee without it. The wallet takes the dust notes of a value pool from its most-valuable list for
+the lock classes of the attempt of the result, in the order of the list. The wallet looks for free
+inputs in a value pool when the value pool is a source value pool of the result, holds a payment or
+is the value pool of the change, when the spend policy permits it, and when its cap is at least 1.
+The wallet goes through these value pools in the pool order. For each of them, it finds the greatest
+number `k` of further spends in the value pool for which the mode fee with that many further spends
+is the mode fee of the unswept proposal. It then goes through the counts from `k` down to 1. It
+keeps the first candidate with that many first dust notes that passes the tests of a candidate with
+further notes (the test of the range, the test of the list of change modes for its source value
+pools, the limit test and the balance call) and whose transaction pays at most the fee of the
+unswept proposal. The wallet uses that fee as the bound in every value pool; with the fee that the
+kept proposal pays as the bound, the searches are the same. A free input in a value pool that is no
+source gives the proposal an attempt of the kind `general`. The procedure has no error, and its
+value is the unswept proposal or a proposal with free inputs. The proposal with free inputs of a
+result is sound with free inputs: a sound proposal with further notes, with the change mode and the
+mode fee of the unswept proposal, and a fee at most the fee of the unswept proposal. Its notes in
+each value pool are the notes of the result followed by distinct dust notes. Its candidate is within
+the limits and admissible in the change mode of the unswept proposal, with the mode fee of the
+unswept proposal. The notes are those of the result, and the change mode is that of the unswept
+proposal, which can differ from the change mode of the result. The transaction of the proposal with
+free inputs pays the fee of the unswept proposal when it has no free input, and exactly the mode fee
+when it has one. The fee falls only when the unswept proposal adds its surplus to the fee under
+`addDustToFee` and the surplus with the free inputs is at least the policy dust threshold or above
+the cap; the fee saved then goes to the change. Its change values sum to those of the unswept
+proposal plus the total value of the free inputs and the fee saved. The rule of the closure state of
+every value pool holds for it, and its layout has no bundle in a value pool that is not usable.
+Write `D` for the total value of the free inputs, `D_x` for the value of those in a value pool `x`,
+and `S` for the fee saved. The net value of a value pool `x` other than that of the change is lower
+by `D_x`, and the net value of the value pool of the change is higher by `D - D_x + S`. So the net
+value of the value pool of the change stays the same only when all free inputs are in that value
+pool and `S` is 0. The wallet does not combine the dust notes of two value pools to reach the policy
+dust threshold. Last, the files cover the sweep and the proposal of a request. A note-management
+policy keeps the notes of one value pool, the managed value pool, close to a target distribution of
+values. Its sweep plan has a greatest number of logical actions of the bundle of the managed value
+pool, and lists of notes of the managed value pool that the policy admits, in its order of
+preference. In the model, the sweep plan and the lists with splits of each candidate are inputs.
+When storage gives no answer to the request to storage before the choice of the change mode, the
+lists with splits are `none` and the wallet has no sweep plan; when storage gives no answer to a
+query of a sweep, the sweep plan has no list. The wallet sweeps exactly when it has a sweep plan and
+the managed value pool is the only source value pool of the result; otherwise it adds free inputs.
+In a sweep, the wallet goes through the lists in order, and through the counts `j` of each list from
+its length down to 1. For the candidate of the result with the first `j` notes of the list, it tests
+the range, chooses the change mode again over the lists with splits of the candidate, tests the
+conditions of the plan on the layout, and tests two conditions on the fee. The bundle of the managed
+value pool has at most the logical actions of the plan, every other bundle has the spends and the
+real outputs of the unswept proposal, and the transparent part is that of the unswept proposal;
+every other value pool then has the same number of change outputs as in the unswept proposal, and
+every other bundle all its numbers. The amount that a transaction pays above its mode fee is the fee
+that it pays less the mode fee of its change mode for its spend counts. By the first condition on
+the fee, the transaction of the candidate pays at most as much above its mode fee as the transaction
+of the unswept proposal. By the second, the transaction of the candidate pays at most the fee that
+the transaction of the unswept proposal pays plus the total value of the notes of the sweep. Neither
+condition implies the other. A candidate passes when it passes these five tests. The wallet keeps
+the first candidate that passes, and the wallet keeps the first list with such a candidate. Without
+one, the proposal is the unswept proposal, and the wallet adds no free input. A proposal of a sweep
+is a sound proposal with further notes: within the limits, admissible, with conservation, rules V1,
+V2 and V3, the facts of the fee and of the closure states. The total value of the change outputs of
+the proposal of a sweep is at least that of the unswept proposal. The bound is on the total value,
+and not on the value of each change output. The change and the mode fee of the proposal of a sweep
+are together at least the change and the mode fee of the unswept proposal plus the value of the
+notes of the sweep. The mode fee can rise by more than that value, when the amount above the mode
+fee falls. The rise of the mode fee has a bound of its own. When the wallet keeps a part of a list,
+the bundle of the managed value pool has at most the logical actions of the plan, so the mode fee
+rises by at most the floor of the fee rule for each logical action of the plan beyond those of that
+bundle in the unswept proposal, and does not rise when that bundle already has at least the logical
+actions of the plan. When the wallet keeps no part, the proposal is the unswept proposal, whose
+bundle can have more logical actions than the plan. The proposal of a request has the outcome type
+of the function for a request with its report, with the proposal of the result in place of the
+result. For a result, the function returns a proposal and never an error: the unswept proposal, then
+the sweep or the free inputs. When the choice of the change mode for the candidate of the result
+returns no change mode, which does not happen for lists with splits, the wallet keeps the change
+mode and the balance of the result, and finishes the proposal as it does without lists with splits;
+that proposal is sound too. When a proposal has no change output, the transaction pays the mode fee
+plus the whole surplus, and without a sweep the proposal has no free input. For every change mode,
+the transaction pays at most `maxSurplusToFee` above its mode fee. When a proposal has transparent
+change, the change output is worth at least its relay dust threshold, and the transaction pays
+exactly the mode fee. No transparent output of a proposal is worth less than its relay dust
+threshold, neither a payout nor transparent change. For the reason "change would be dust" with
+transparent change, the request with the dust action `allowDustChange` has a result when the surplus
+is at least the relay dust threshold and no call of its search returns the error of the fee rule.
 
 The fee rules of the model correspond to the released fee rules of `zcash_primitives`
 within limits. In the model, the fee is a function of a number of logical actions. Under the ZIP
@@ -368,12 +368,12 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 
 | Lean file | What it defines |
 |---|---|
-| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `InputClass`, `TransparentChange`, `CeilDiv`, `TransparentLayout`, `Amounts`, `Sums`, `SpendableOutput`, `OutputOrder`, `GrowingSets`, `Closure`, `Payouts`, `PayoutsRange`, `RuleV2`, `ListNat`, `ListSum`, `ListPrefix`, `ListExcept`, `ListMinOn`, `ListPerm`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`, `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`, `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`, `BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`, `OutputSets`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RoundsSearch`, `SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs` and `NoChangeProposal`. |
+| `InputSelection.lean` | The root module, which imports the model modules `Basic`, `InputClass`, `TransparentChange`, `CeilDiv`, `TransparentLayout`, `Amounts`, `Sums`, `SpendableOutput`, `OutputOrder`, `GrowingSets`, `Closure`, `Payouts`, `PayoutsRange`, `RuleV2`, `ListNat`, `ListSum`, `ListPrefix`, `ListExcept`, `ListMinOn`, `ListPerm`, `ChangeOutputs`, `RuleV1`, `RuleV1Facts`, `TransparentRuleV1`, `ChangeThreshold`, `Candidate`, `SourceSummary`, `Records`, `Mode`, `BaseList`, `NoChangeRuleV1`, `ModeRuleV1`, `RuleContext`, `Surplus`, `Admissible`, `AdmissibleFacts`, `Balance`, `BalanceTheorems`, `BalanceErrors`, `BundlePadding`, `BundleStyle`, `BundleLayout`, `BundleGrowth`, `Layout`, `LayoutClosure`, `LayoutSpend`, `PaddingFacts`, `SizeEstimate`, `Limits`, `Cap`, `FeeRule`, `ModeFee`, `ClassFloor`, `DefaultThresholds`, `ModeFeeContext`, `ModeFeeBalance`, `LowerBound`, `NoChangeFacts`, `LowerBoundFacts`, `Notes`, `Selection`, `MostValuable`, `LeastCount`, `Family`, `FamilyLeastCount`, `NoteOrder`, `LockClasses`, `NoteListRemainder`, `NoteLists`, `NoteListAnswerFacts`, `NoteListRelations`, `SearchLists`, `MostValuableQuery`, `AttemptNotes`, `AttemptLists`, `AttemptListNotes`, `ListTotals`, `RangeTest`, `ListMembers`, `ListFamilies`, `ListFamilyFacts`, `AgreeingLists`, `TransparentSources`, `SearchContext`, `OutputSets`, `OutputRange`, `ChangeStrategy`, `ChangeStrategyFacts`, `Attempts`, `Rounds`, `RoundOrder`, `AttemptFacts`, `LeastCountErr`, `BalanceCall`, `BalanceCallFacts`, `SearchStep`, `ListLeastCountErr`, `SurplusRecord`, `Evaluation`, `EvaluationTheorems`, `EvaluationRecord`, `CandidateRun`, `CandidateOutcomes`, `RunResults`, `ProposalFacts`, `AttemptLowerBound`, `OneSourceAttempt`, `OneSourceSound`, `OneSourceComplete`, `EarlierChoices`, `AttemptSequence`, `AttemptSteps`, `FamilySearch`, `SeveralSourceAttempt`, `SeveralSourceSound`, `SeveralSourceComplete`, `PotentialAttempts`, `TransparentChecks`, `RequestChecks`, `RequestCheckOrder`, `AttemptsSearch`, `RoundsSearch`, `SearchRecord`, `Request`, `RequestSound`, `RequestErrors`, `RequestComplete`, `ReportPairs`, `ReportCalls`, `FailureReasons`, `FailureValues`, `ReasonChoice`, `Proposal`, `FailureReport`, `ReportEntries`, `ReportLimit`, `ReportReasons`, `ReportFunds`, `ReportClosed`, `RecordFacts`, `ReportDust`, `ListWithSplits`, `ChangeChoice`, `UnsweptProposal`, `ProposalSound`, `DownwardSearch`, `DustNotes`, `FurtherTests`, `FurtherSound`, `FreeInputStep`, `FreeInputs`, `FreeInputSound`, `FreeInputFee`, `FreeInputValue`, `SweepPlan`, `SweepStep`, `SweepSound`, `SweepFacts`, `RequestProposal`, `ProposalTests`, `TransparentProposal`, `TransparentOutputs` and `NoChangeProposal`. |
 | `InputSelection/Basic.lean` | The value pools (`Pool`), the position of a value pool in the pool order and the first value pool that satisfies a predicate (`Pool.index`, `Pool.first?`), the decidable equality of functions on the value pools (`Pool.decEqFun`), a function on the value pools with one value replaced (`Pool.update`, with `Pool.update_self` and `Pool.update_of_ne`) and with its own value restored (`Pool.update_eq_self`), an element of lists that are empty except at one value pool (`Pool.mem_update_nil`), sets of value pools (`PoolSet`) with their enumeration (`PoolSet.ofBools`, `PoolSet.forall_iff`) and the list of the eight sets of value pools (`PoolSet.all`, `PoolSet.mem_all`), the set of the value pools of a list (`PoolSet.ofList`, `PoolSet.single`, with `PoolSet.single_eq_false_iff`), the value pools of a set in the pool order and their number (`PoolSet.members`, `PoolSet.card`), each once (`PoolSet.nodup_members`), with the set whose only value pool in the pool order is `x` (`PoolSet.eq_single_of_members_eq`), and the first value pools of a set in the pool order (`PoolSet.firstPools`, with `PoolSet.members_firstPools`, `PoolSet.card_firstPools` and `PoolSet.eq_true_of_firstPools`). No other model module names a particular value pool in code. |
 | `InputSelection/InputClass.lean` | The kinds of transparent output (`TransparentKind`), whether the wallet spends the outputs of a kind before notes (`TransparentKind.beforeNotes`), the size of a P2PKH output (`p2pkhOutputSize`), the size slots (`sizeSlotCount`, `SizeSlot`), the transparent input classes (`TransparentClass`) with their list (`TransparentClass.all`, `TransparentClass.mem_all`, `TransparentClass.all_nodup`) and the weight of an input byte of a class (`TransparentClass.byteWeight`, with the weight 1 in `TransparentClass.byteWeight_one`), the transparent input class of an input class (`InputClass.transparent?`, `InputClass.pool?_eq_none_iff`, `InputClass.pool?_eq_none_of_any_transparent?`, `InputClass.exists_any_transparent?_iff`, `InputClass.notes_ne_transparent`, `InputClass.transparent_ne_transparent`), whether an input class holds coinbase outputs or post-quantum outputs (`InputClass.isCoinbase`, `InputClass.isPostQuantum`), the input classes (`InputClass`, `InputClass.notes`, `InputClass.transparent`) with the value pool of an input class (`InputClass.pool?`, `InputClass.eq_notes_of_pool?_eq_some`), a predicate that holds for every input class when it holds for the notes of every value pool and for every input class without a value pool (`InputClass.of_notes_of_pool?_eq_none`), an input class without a value pool is not the notes of a value pool (`InputClass.ne_notes_of_pool?_eq_none`), the notes of two different value pools as different input classes (`InputClass.notes_ne_notes`), the list of all input classes (`InputClass.all`, `InputClass.mem_all`, `InputClass.all_nodup`) with the decidability of a predicate for every and for some input class and the decidable equality of functions on the input classes (`InputClass.decForall`, `InputClass.decExists`, `InputClass.decEqFun`), the function on the input classes from a function on the value pools and one on the transparent input classes (`InputClass.ofParts`, with `InputClass.ofParts_eq_of_ne`, `InputClass.ofParts_eq_of_pool?_eq_none`, `InputClass.ofParts_le`, `InputClass.ofParts_le_ofParts` and `InputClass.sum_map_all_ofParts`), and the function on the input classes from a function on the value pools alone (`InputClass.ofPools`, with `InputClass.ofPools_of_pool?_eq_none`). No other model module names a particular input class, a kind of transparent output or a size slot in code, or does case analysis on an input class, with one exception: `TransparentChange.lean` names the kind `postQuantum`. |
 | `InputSelection/TransparentChange.lean` | A transparent change output (`TransparentChange`) with the input class of an input that spends it (`TransparentChange.inputClass`), and the relay dust threshold of a transparent output (`relayDustThreshold`, `relayDustThreshold_pos`). The size and the size slot of a post-quantum change output (`PostQuantumChange`), the transparent change output of the kind `postQuantum` from them (`PostQuantumChange.toTransparentChange`), and the property of a transparent change output that its kind is `postQuantum` (`TransparentChange.IsPostQuantum`, `PostQuantumChange.isPostQuantum_toTransparentChange`). |
 | `InputSelection/Sums.lean` | Sums over the value pools (`sumPools`, `sumExcept`), with the sum of a sum of two functions over the value pools (`sumPools_add`); sums over the input classes (`sumClasses`, `sumClassesExcept`) with their lemmas (`sumClasses_eq_add_sumClassesExcept`, `le_sumClasses`, `sumClasses_le_sumClasses`, `sumClassesExcept_congr`, `sumClassesExcept_eq_zero`, `sumClasses_eq_add_of_eq_add`); spend counts with one value for each input class (`SpendCounts`), with one more spend in one input class (`SpendCounts.addOne`), the spend counts in one input class alone (`SpendCounts.single`, with `SpendCounts.single_self` and `SpendCounts.single_of_ne`); input totals with one value for each input class (`InputTotals`); note counts (`NoteCounts`) with more notes in one value pool (`NoteCounts.update_add_le_update_add`) and a value replaced by 0 and then restored (`NoteCounts.update_update_zero_self`); and the bound on each value of a function whose sum over the input classes is at most `MAX_MONEY` (`le_maxMoney_of_sumClasses_le`). |
-| `InputSelection/SpendableOutput.lean` | A transparent output that the wallet can spend (`SpendableOutput`): its transparent input class, its value and its place in the order of the outpoints. For a list of such outputs, the number of outputs of a class (`SpendableOutput.countIn`), their total value (`SpendableOutput.valueIn`), and the total value of the list (`SpendableOutput.valueSum`), with the number 0 exactly for the total value 0 (`SpendableOutput.countIn_eq_zero_iff`), a positive number exactly for a list with an output of the class (`SpendableOutput.countIn_pos_iff`) and the sum over the classes (`SpendableOutput.sum_valueIn`). |
+| `InputSelection/SpendableOutput.lean` | A transparent output that the wallet can spend (`SpendableOutput`): its transparent input class, its value and its place in the order of the outpoints. For a list of such outputs, the number of outputs of a class (`SpendableOutput.countIn`), their total value (`SpendableOutput.valueIn`), and the total value of the list (`SpendableOutput.valueSum`), with the number 0 exactly for the total value 0 (`SpendableOutput.countIn_eq_zero_iff`), a positive number exactly for a list with an output of the class (`SpendableOutput.countIn_pos_iff`) and the sum over the classes (`SpendableOutput.sum_valueIn`); and the total value of lists in sequence, of a permutation and of a part of a list (`SpendableOutput.valueSum_append`, `SpendableOutput.valueSum_flatMap`, `SpendableOutput.valueSum_eq_of_perm`, `SpendableOutput.valueSum_le_of_sublist`). |
 | `InputSelection/OutputOrder.lean` | The sort of a list of spendable transparent outputs by a comparison (`SpendableOutput.insertSorted`, `SpendableOutput.sort`): a permutation of the list (`SpendableOutput.insertSorted_perm`, `SpendableOutput.sort_perm`), in the order of a total and transitive comparison (`SpendableOutput.pairwise_sort`), which keeps the order of two outputs that may each come before the other (`SpendableOutput.pair_sublist_sort`). |
 | `InputSelection/GrowingSets.lean` | The input bytes of a list of transparent outputs (`SpendableOutput.inputBytes`); the sets that the wallet forms from a list of outputs within a byte budget (`SpendableOutput.growingSets`), each as the set at the start with some outputs of the list (`SpendableOutput.of_mem_growingSets`), each later set as an earlier one with more outputs (`SpendableOutput.growingSets_pairwise`); and the bound on the number of outputs of a class from the budget (`SpendableOutput.countIn_le_of_inputBytes_le`). |
 | `InputSelection/Amounts.lean` | Amounts in zatoshis with checked construction and checked sums (`Zatoshis`, `MAX_MONEY`). |
@@ -454,6 +454,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/TransparentSources.lean` | The transparent sources that a request names (`TransparentSources`): the permitted transparent input classes, and the numbers of ephemeral and of other transparent receivers; and the value for a request that names none (`TransparentSources.none`). |
 | `InputSelection/SearchContext.lean` | The kind of an attempt (`AttemptKind`: `paymentPool` and `general`); the note selection of the spend policy of the caller (`NoteSelection`: `accumulate`, the released value `Accumulate`, and `preferFewest`, which has no counterpart in the released type); the fixed context of a search (`SearchContext`), with the change modes for the kind and the source summary (`SearchContext.listedModes`) and for the notes of a set of value pools (`SearchContext.changeModes`); the context of rules V0 to V3 for the attempts of each kind (`SearchContext.ruleContext`), with its fields (`SearchContext.ruleContext_closures` and the lemmas after it) and its mode fee under the fee rule (`SearchContext.ruleContext_hasModeFee`); the cap of each value pool (`SearchContext.cap`); the value pools with queries (`SearchContext.queried`, `SearchContext.queried_eq_true_iff`); the transparent source classes of a request (`SearchContext.isSourceClass`, `SearchContext.isSourceClass_eq_true_iff`); the parameters of the call of a search (`SearchContext.params`) with their floor, cap, value pools with queries and policy (`SearchContext.params_floor`, `SearchContext.params_cap`, `SearchContext.params_queried`, `SearchContext.params_policy`); and the facts about the fixed context that the wallet guarantees (`SearchContext.Guarantees`); and the fixed context with another dust action (`SearchContext.withDustAction`) with its rule contexts, its parameters and its guarantees (`SearchContext.ruleContext_withDustAction`, `SearchContext.params_withDustAction`, `SearchContext.Guarantees.withDustAction`). The mode fee does not depend on the kind of the attempt (`SearchContext.modeFeeUnder_ruleContext`). |
 | `InputSelection/OutputSets.lean` | The order of the transparent outputs over all classes (`SearchContext.outputBefore`, `SearchContext.outputBefore_total`, `SearchContext.outputBefore_trans`) and the eligible outputs of the source classes in it (`SearchContext.eligibleOutputs`, `SearchContext.eligibleOutputs_pairwise`, `SearchContext.mem_eligibleOutputs_iff`); the sets of a group with outputs of the kinds that the wallet spends before notes, the last of them, and the sets with outputs of the other kinds (`SearchContext.firstSets`, `SearchContext.lastFirstSet`, `SearchContext.lastFirstSet_eq_nil_or_mem`, `SearchContext.lastFirstSet_sublist`, `SearchContext.laterSets`); the property that every set of transparent outputs of a group has (`SearchContext.IsOutputSet`, `SearchContext.isOutputSet_nil`, `SearchContext.isOutputSet_of_mem_firstSets`, `SearchContext.isOutputSet_lastFirstSet`, `SearchContext.isOutputSet_of_mem_laterSets`), its outputs as eligible outputs and as outputs of the view (`SearchContext.IsOutputSet.of_mem`, `SearchContext.outputs_sublist_of_agreesWith`, `SearchContext.IsOutputSet.mem_view`), no two with the same outpoint (`SearchContext.IsOutputSet.outpoints_nodup`); and no output and no set without a source class (`SearchContext.eligibleOutputs_of_no_sources`, `SearchContext.firstSets_of_no_sources`, `SearchContext.lastFirstSet_of_no_sources`, `SearchContext.laterSets_of_no_sources`). |
+| `InputSelection/OutputRange.lean` | The eligible outputs of a class in the lock classes of an attempt, worth at most those in the lock classes of the policy (`WalletView.outputTotal_le_largestLocks`); the source classes of a request as a list (`SearchContext.sourceClassList`, `SearchContext.mem_sourceClassList_iff`), the total value of their eligible outputs (`SearchContext.outputsTotal?`, `SearchContext.eq_of_outputsTotal?_of_agreesWith`, `SearchContext.outputsTotal?_isSome_of_agreesWith`) and the test of the range of a request (`SearchContext.passesRange`, `SearchContext.passesRange_eq_true_iff`), which implies the test for the notes and is that test without a source class (`SearchContext.notes_of_passesRange`, `SearchContext.passesRange_of_no_sources`); for lists that agree with the view, the test is exact (`SearchContext.passesRange_iff_of_agreesWith`), and bounds the outputs of a set and the eligible notes with them (`SearchContext.IsOutputSet.valueSum_le`, `SearchContext.totalValue_le_of_passesRange`). |
 | `InputSelection/ChangeStrategy.lean` | The policy of a change strategy for transparent change (`TransparentChangePolicy`), a change strategy of the wallet (`ChangeStrategy`), and the list of change modes that it lists for a payment when it is asked for one change output (`ChangeStrategy.modes`). The value pools of the shielded change (`ChangeStrategy.generalPools`, `ChangeStrategy.changePools`) with their values (`ChangeStrategy.generalPools_of_open`, `ChangeStrategy.generalPools_of_no_open`, `ChangeStrategy.changePools_paymentPool`, `ChangeStrategy.changePools_general`, `ChangeStrategy.changePools_of_fallback`, `ChangeStrategy.changePools_of_no_fallback`), one shielded change output in each (`ChangeStrategy.shieldedChange`), and the transparent change output (`ChangeStrategy.transparentChange?`, `ChangeStrategy.transparentChange`), a post-quantum change output when a source class holds post-quantum outputs (`ChangeStrategy.transparentChange?_of_postQuantum`, `ChangeStrategy.transparentChange?_of_not_postQuantum`). The list in each case: a source class with coinbase outputs (`ChangeStrategy.modes_of_coinbase`); a source value pool or a change memo (`ChangeStrategy.modes_of_source_or_memo`); and transparent inputs alone without a change memo (`ChangeStrategy.modes_of_no_source`), by the policy and the payments in the value pools (`ChangeStrategy.modes_of_fromTransparentInputs`, `ChangeStrategy.modes_of_allowed`, `ChangeStrategy.modes_of_noShieldedValue`, `ChangeStrategy.modes_of_shieldedValue`). The fixed context with the lists of a change strategy (`SearchContext.withStrategy`), which do not depend on the dust action (`SearchContext.withStrategy_withDustAction`). |
 | `InputSelection/ChangeStrategyFacts.lean` | The facts about the list of change modes of a change strategy, for every change strategy: the value pools of the shielded change (`ChangeStrategy.of_mem_generalPools`, `ChangeStrategy.of_mem_changePools`), each once (`ChangeStrategy.nodup_generalPools`, `ChangeStrategy.nodup_changePools`), and the forms of `ChangeStrategy.changePools` (`ChangeStrategy.changePools_cases`); the form of the list (`ChangeStrategy.exists_modes_eq_baseListOf`), with each change output once (`ChangeStrategy.exists_modes_eq_baseListOf_nodup`), as a list without splits (`ChangeStrategy.baseList_modes`); its shielded change in a value pool in which the account can receive change, open or a source value pool (`ChangeStrategy.mem_changePools_of_mem_modes`, `ChangeStrategy.canReceive_of_mem_modes`, `ChangeStrategy.open_or_source_of_mem_modes`), and in one value pool without a source value pool and with at most one open value pool (`ChangeStrategy.changePool_eq_of_mem_modes`); a change output with a source value pool and with a change memo (`ChangeStrategy.of_not_hasChangeOutput`, `ChangeStrategy.hasChangeOutput_of_source`, `ChangeStrategy.hasChangeOutput_of_hasMemo`); no transparent change output with a change memo and with a source class with coinbase outputs (`ChangeStrategy.transparentOutputSizes_of_mem_modes`); only post-quantum change outputs with a source class with post-quantum outputs (`ChangeStrategy.isPostQuantum_of_mem_modes`); and the list for the kind `paymentPool` and one value pool (`ChangeStrategy.modes_paymentPool_of_canReceive`, `ChangeStrategy.modes_paymentPool_of_not_canReceive`). The guarantees of the fixed context with the lists of a change strategy (`SearchContext.guarantees_withStrategy`). |
 | `InputSelection/Attempts.lean` | Attempts (`Attempt`), with the transparent outputs that every candidate spends (`Attempt.outputs`), and their decidable equality; the attempt of a round in the value pool of the payments and the attempts of a round with the kind `general`, before the test of their change modes (`Attempt.paymentPool?`, `Attempt.generalAttempts`, `Attempt.mem_toList_paymentPool?_iff`, `Attempt.mem_generalAttempts_iff`); the source summary of the candidates of an attempt (`Attempt.sourceSummary`, `Attempt.sourceSummary_of_outputs_eq_nil`, `Attempt.sourceSummary_ofNotes`); the candidates of an attempt without a note (`Attempt.candidatesWithoutNotes`, `Attempt.mem_candidatesWithoutNotes_iff`). |
@@ -573,6 +574,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/AttemptListCases.lean` | The examples with the view `view` of the module `AttemptListFixtures`: the lock classes of the attempts of the policies; the eligible notes of attempts under each choice of the preferred lock class; the lists by value and by age with the caps 3, 4, 6 and 8 under each choice of the preferred lock class, with the ordered lists proved by the uniqueness of the order of the eligible notes of an attempt, and of the two notes worth 5,000 the note of the preferred lock class first, also the admitted-locked note at the position 5 before the unlocked note at the position 0; an attempt with one lock class; the most-valuable list with its dust notes and its eligible notes; a family from the lists whose least sufficient count, computed from the lists alone, is the least sufficient count of the family of all eligible notes by value; the note lists of the attempt with both lock classes as the notes of `NoteList.mergeLockClasses` of the answers for each lock class; and runs by `#guard` of the functions of the wallet on the lists. |
 | `InputSelection/Examples/OutputSetFixtures.lean` | Input sizes of 150 and 200 bytes for the two legacy size slots (`sizes150And200`), three outputs of these classes (`threeOutputs`), fixed contexts with given source classes and a byte budget (`outputSearch`), lists of a search with outputs written out (`outputLists`), and the outpoints of a list of sets (`outpointsOf`). |
 | `InputSelection/Examples/OutputSetCases.lean` | The sets from outputs of 150, 200 and 150 bytes with a byte budget of 300 and with other budgets; the order over classes with equal values and with equal sizes; the sets with post-quantum outputs; a class with the cap 0; and the theorems about the sets. |
+| `InputSelection/Examples/OutputRangeCases.lean` | The test of the range for a note and transparent outputs that are worth more than `MAX_MONEY` together (`heavyView`, `twoOutputs`), and without a source class; and the bound for the last first set of a group. |
 | `InputSelection/Examples/OutputViewCases.lean` | A view with transparent outputs in both lock classes (`outputView`): the order of the outputs of a class, the lists of a search with a cap, the total value of the eligible outputs, and lists that agree with the view; and the theorems about the sort of a list of outputs. |
 | `InputSelection/Examples/OutputListCases.lean` | The view of the module `AttemptListFixtures`, and an attempt in which every candidate spends a P2PKH output and a post-quantum output (`twoOutputs`): the total value of its eligible notes and outputs, its all-notes candidate from the lists, the members of its families from the lists, and the least sufficient count of the family by value with the outputs and without them. |
 | `InputSelection/Examples/RangeTestCases.lean` | The examples with the view `view` of the module `AttemptListFixtures`: the counts from the lists; the numbers of the all-notes candidate above the caps; note lists of the attempt that hold every eligible note when the count equals the cap; the test of the range passing, failing by the sum, failing by a remainder without a total value, and failing by the remainder of the list for both lock classes whose total value is absent although the totals for each lock class are present; lists that are not those of a view, for which the test for the lock classes of the policy alone passes and the test of the range fails, because the list for the preferred lock class alone has a remainder without a total value; lists that are not those of a view whose most-valuable lists the test of the range does not bound (`heavyMostValuableLists`); a value pool with the cap 0, whose notes do not enter the test of the range; one counterexample each for the hypotheses on the source value pools and on the lock classes of an attempt; and a value pool with eligible notes in the other lock class alone, whose note list of the attempt for the preferred lock class alone is empty. |
@@ -1665,29 +1667,40 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   `SearchLists.eligibleTotal?`). The numbers of the all-notes candidate of an attempt are these
   counts and totals, and the number and the total value of the transparent outputs that every
   candidate of the attempt spends in each transparent input class
-  (`SearchLists.allNotesCandidate?`), so the wallet has them without the notes beyond the cap.
+  (`SearchLists.allNotesCandidate?`), so the wallet has them without the notes beyond the cap. -
+  **Test of the range for the notes.** For each set of lock classes of the attempts of its policy,
+  the wallet adds the checked totals of the oldest-first lists of every value pool for which it
+  makes queries, one list for each value pool, of the query for that set
+  (`SearchLists.rangeTotal?`). The test of one set passes when every checked total is present and
+  the sum is at most `MAX_MONEY` (`SearchLists.rangeWithin`), and the test of the range passes when
+  the test of every set passes (`SearchLists.passesRange`). For an attempt, the wallet computes the
+  all-notes candidate from the oldest-first lists and their remainders for the set of lock classes
+  of the attempt. The wallet makes the test for each set of lock classes of the attempts of its
+  policy, each test independent of the other tests. So the tests cover every oldest-first list and
+  remainder from which the wallet computes an all-notes candidate, also for lists that are not the
+  lists of one view (`SearchLists.allNotesCandidate?_isSome_of_passesRange`). In the test, the
+  wallet reads no most-valuable list, so the test does not bound the notes of a most-valuable list
+  that is not the list of a view. For the lists of a view, the test of the range passes exactly when
+  the test for the lock classes of the policy passes
+  (`WalletView.passesRange_eq_rangeWithin_largestLocks`). The test passes exactly when the eligible
+  notes of the value pools with queries in the lock classes of the policy are worth at most
+  `MAX_MONEY` in all (`WalletView.passesRange_iff`). A remainder without a total value fails the
+  test. The wallet makes the test also when the search has no attempt. When the test passes, the
+  eligible notes of every attempt of the policy whose source value pools have queries are worth at
+  most `MAX_MONEY` in all (`WalletView.totalValue_le_of_passesRange`). The result of the test does
+  not depend on a value pool without queries: its notes do not enter the sum. The test depends on no
+  most-valuable list (`SearchLists.passesRange_congr_oldestFirst`).
 - **Test of the range.** For each set of lock classes of the attempts of its policy, the wallet adds
-  the checked totals of the oldest-first lists of every value pool for which it makes queries, one
-  list for each value pool, of the query for that set (`SearchLists.rangeTotal?`). The test of one
-  set passes when every checked total is present and the sum is at most `MAX_MONEY`
-  (`SearchLists.rangeWithin`), and the test of the range passes when the test of every set passes
-  (`SearchLists.passesRange`). For an attempt, the wallet computes the all-notes candidate from the
-  oldest-first lists and their remainders for the set of lock classes of the attempt. The wallet
-  makes the test for each set of lock classes of the attempts of its policy, each test independent
-  of the other tests. So the tests cover every oldest-first list and remainder from which the wallet
-  computes an all-notes candidate, also for lists that are not the lists of one view
-  (`SearchLists.allNotesCandidate?_isSome_of_passesRange`). In the test, the wallet reads no
-  most-valuable list, so the test does not bound the notes of a most-valuable list that is not the
-  list of a view. For the lists of a view, the test of the range passes exactly when the test for
-  the lock classes of the policy passes (`WalletView.passesRange_eq_rangeWithin_largestLocks`). The
-  test passes exactly when the eligible notes of the value pools with queries in the lock classes of
-  the policy are worth at most `MAX_MONEY` in all (`WalletView.passesRange_iff`). A remainder
-  without a total value fails the test. The wallet makes the test also when the search has no
-  attempt. When the test passes, the eligible notes of every attempt of the policy whose source
-  value pools have queries are worth at most `MAX_MONEY` in all
-  (`WalletView.totalValue_le_of_passesRange`). The result of the test does not depend on a value
-  pool without queries: its notes do not enter the sum. The test depends on no most-valuable list
-  (`SearchLists.passesRange_congr_oldestFirst`).
+  the sum of the test for the notes (`SearchLists.rangeTotal?`) and the total value of the eligible
+  transparent outputs of the source classes (`SearchContext.outputsTotal?`). The second total covers
+  all lock classes of the policy. The test passes when each total is present and each sum is at most
+  `MAX_MONEY` (`SearchContext.passesRange`). For lists that agree with the view, the test passes
+  exactly when the eligible notes and the eligible outputs of the source classes, in the lock
+  classes of the policy, are worth at most `MAX_MONEY` together
+  (`SearchContext.passesRange_iff_of_agreesWith`). The eligible notes of an attempt and a set of
+  transparent outputs of its group are then worth at most `MAX_MONEY` together
+  (`SearchContext.totalValue_le_of_passesRange`). For a request without a source class, the test is
+  the test for the notes (`SearchContext.passesRange_of_no_sources`).
 - **Families from the lists.** For an attempt, earlier counts and a last value pool: the most
   valuable notes of the earlier value pools from their lists by value (`SearchLists.earlierNotes`),
   and the first notes of the list by value or by age of the last value pool (`FamilyOrder`,

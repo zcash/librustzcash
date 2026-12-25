@@ -171,7 +171,7 @@ V0 fails for the candidate of `s`, in the rule context of the attempt of `e`, in
 `m'` with `m'.withoutSplit = e.changeMode`: the change mode of `e`, and every split in the same
 value pool. -/
 theorem not_ruleV0_of_valueTooLow (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
+    (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) {r : Option Zatoshis} (hr : e.result = .error (.valueTooLow r))
     {s : Selection
       (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks e.attempt.outputs)}

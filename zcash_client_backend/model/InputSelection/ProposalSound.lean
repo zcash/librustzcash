@@ -45,7 +45,7 @@ theorem runRequest_unsweptProposal_sound {r : SearchRun} {notes : Pool → List 
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b modes? = .passes m' b') :
-    sc.PassesChecks ∧ lists.passesRange sc.params = true ∧ a ∈ sc.attempts lists ∧
+    sc.PassesChecks ∧ sc.passesRange lists = true ∧ a ∈ sc.attempts lists ∧
       sc.ProposalSound v a (modes?.getD (sc.listedModes a.kind a.sourceSummary)) notes m' b' ∧
       ∀ y, a.sources y = true → notes y ≠ [] := by
   obtain ⟨hc, hpass, ha, hsound, hnote⟩ := runRequest_result_sound hagree h hr

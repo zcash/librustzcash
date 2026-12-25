@@ -186,10 +186,10 @@ theorem mem_view_attempts :
       (by decide) rfl rfl (by decide) (by decide) (by decide))
 
 /-- The lists of the view pass the test of the range: the eligible notes of the value pools with
-queries are worth 24,000 in all, by `WalletView.passesRange_iff_of_agreeOn`. -/
+queries are worth 24,000 in all, by `SearchContext.passesRange_iff_of_agreesWith`. -/
 theorem view_passesRange :
-    (view.searchLists nu8Search.params).passesRange nu8Search.params = true :=
-  (WalletView.passesRange_iff_of_agreeOn view_agreesWith).mpr (by decide)
+    nu8Search.passesRange (view.searchLists nu8Search.params) = true :=
+  (SearchContext.passesRange_iff_of_agreesWith view_agreesWith).mpr (by decide)
 
 /-- The eligible notes of the attempt in Ironwood with both lock classes are worth at most
 `MAX_MONEY` in all, by `SearchContext.totalValue_le_of_mem_attempts`. -/

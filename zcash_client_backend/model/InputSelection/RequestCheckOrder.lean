@@ -49,7 +49,7 @@ inductive RequestError where
   | onlyCoinbaseWithTransparentPayout
   /-- The request names an ephemeral receiver together with another source. -/
   | ephemeralWithOtherSource
-  /-- The note lists fail the test of the range (`SearchLists.passesRange`). -/
+  /-- The lists of the search fail the test of the range (`SearchContext.passesRange`). -/
   | inputsOutOfRange
   deriving DecidableEq, Repr
 

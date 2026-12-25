@@ -55,7 +55,7 @@ value; and `notes` holds a note in each source value pool of `a`. -/
 theorem runRequest_result_sound {r : SearchRun} {a : Attempt} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hagree : lists.AgreesWith v sc.params)
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b) :
-    sc.PassesChecks ∧ lists.passesRange sc.params = true ∧ a ∈ sc.attempts lists ∧
+    sc.PassesChecks ∧ sc.passesRange lists = true ∧ a ∈ sc.attempts lists ∧
       sc.ResultSound v a notes m b ∧ ∀ y, a.sources y = true → notes y ≠ [] := by
   obtain ⟨hc, hpass, hs⟩ := (runRequest_eq_ok_iff ..).mp h
   rw [← hs] at hr
@@ -285,7 +285,7 @@ theorem selection_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.param
 /-- For lists that agree with the view and pass the test of the range, and an attempt `a` of the
 list, the input totals of each candidate of the search within `a` sum to at most `MAX_MONEY`. -/
 theorem sumClasses_le_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {notes : Pool → List Note} (hmem : notes ∈ sc.attemptCandidates lists a) :
     sumClasses (Candidate.ofNotes notes a.outputs).totals ≤ MAX_MONEY := by
   obtain ⟨s, hs, _⟩ := selection_of_mem_attemptCandidates hagree ha hmem

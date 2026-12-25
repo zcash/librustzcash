@@ -23,9 +23,9 @@ up to the end of the search over the attempts. The wallet checks the request in 
    (`SearchContext.HasPotentialChangeMode`).
 
 The error of the request (`RequestError`) is the error of the first check that fails. When every
-check passes, the wallet applies the test of the range (`SearchLists.passesRange`), and its failure
-is the error `.inputsOutOfRange`. When the test passes, the wallet runs the search over the attempts
-(`SearchContext.search`), and the value is the outcome of the search with its records.
+check passes, the wallet applies the test of the range (`SearchContext.passesRange`), and its
+failure is the error `.inputsOutOfRange`. When the test passes, the wallet runs the search over the
+attempts (`SearchContext.search`), and the value is the outcome of the search with its records.
 
 The module holds the value of the function in each case
 (`SearchContext.runRequest_of_checkError?_eq_some`,
@@ -51,7 +51,7 @@ lists of the search. The result is:
 def runRequest (sc : SearchContext) (lists : SearchLists) : Except RequestError SearchRun :=
   match sc.checkError? with
   | some err => .error err
-  | none => if lists.passesRange sc.params then .ok (sc.search lists) else .error .inputsOutOfRange
+  | none => if sc.passesRange lists then .ok (sc.search lists) else .error .inputsOutOfRange
 
 variable {sc : SearchContext} {lists : SearchLists}
 
@@ -66,7 +66,7 @@ theorem runRequest_of_checkError?_eq_some {err : RequestError} (h : sc.checkErro
 /-- The checks pass, and the lists fail the test of the range: the result is
 `.error .inputsOutOfRange`. -/
 theorem runRequest_of_passesRange_eq_false (hc : sc.PassesChecks)
-    (h : lists.passesRange sc.params = false) :
+    (h : sc.passesRange lists = false) :
     sc.runRequest lists = .error .inputsOutOfRange := by
   rw [runRequest, checkError?_of_passesChecks hc]
   exact ite_eq_right (Bool.eq_false_iff.mp h)
@@ -74,7 +74,7 @@ theorem runRequest_of_passesRange_eq_false (hc : sc.PassesChecks)
 /-- The checks pass, and the lists pass the test of the range: the result is the search over the
 attempts, `.ok (sc.search lists)`. -/
 theorem runRequest_of_passesRange (hc : sc.PassesChecks)
-    (h : lists.passesRange sc.params = true) : sc.runRequest lists = .ok (sc.search lists) := by
+    (h : sc.passesRange lists = true) : sc.runRequest lists = .ok (sc.search lists) := by
   rw [runRequest, checkError?_of_passesChecks hc]
   exact ite_eq_left h
 
@@ -84,7 +84,7 @@ theorem runRequest_of_passesRange (hc : sc.PassesChecks)
 lists pass the test of the range, and `r` is the search over the attempts. -/
 theorem runRequest_eq_ok_iff (sc : SearchContext) (lists : SearchLists) (r : SearchRun) :
     sc.runRequest lists = .ok r ↔
-      sc.PassesChecks ∧ lists.passesRange sc.params = true ∧ sc.search lists = r := by
+      sc.PassesChecks ∧ sc.passesRange lists = true ∧ sc.search lists = r := by
   cases hce : sc.checkError? with
   | some err =>
     rw [runRequest_of_checkError?_eq_some hce]
@@ -93,7 +93,7 @@ theorem runRequest_eq_ok_iff (sc : SearchContext) (lists : SearchLists) (r : Sea
     nomatch hce
   | none =>
     have hc := (sc.checkError?_eq_none_iff).mp hce
-    cases hr : lists.passesRange sc.params with
+    cases hr : sc.passesRange lists with
     | false =>
       rw [runRequest_of_passesRange_eq_false hc hr]
       exact ⟨fun h => (nomatch h), fun ⟨_, hf, _⟩ => (nomatch hf)⟩
@@ -108,7 +108,7 @@ and `err` is `.inputsOutOfRange`. -/
 theorem runRequest_eq_error_iff (sc : SearchContext) (lists : SearchLists) (err : RequestError) :
     sc.runRequest lists = .error err ↔
       sc.checkError? = some err ∨
-        (err = .inputsOutOfRange ∧ sc.PassesChecks ∧ lists.passesRange sc.params = false) := by
+        (err = .inputsOutOfRange ∧ sc.PassesChecks ∧ sc.passesRange lists = false) := by
   cases hce : sc.checkError? with
   | some err' =>
     rw [runRequest_of_checkError?_eq_some hce, Except.error.injEq, Option.some.injEq]
@@ -119,7 +119,7 @@ theorem runRequest_eq_error_iff (sc : SearchContext) (lists : SearchLists) (err 
       nomatch hce
   | none =>
     have hc := (sc.checkError?_eq_none_iff).mp hce
-    cases hr : lists.passesRange sc.params with
+    cases hr : sc.passesRange lists with
     | false =>
       rw [runRequest_of_passesRange_eq_false hc hr, Except.error.injEq]
       refine ⟨fun h => Or.inr ⟨h.symm, hc, rfl⟩, fun h => ?_⟩

@@ -62,7 +62,7 @@ not `.noResult`: it is a result, for `a` or for an earlier attempt, or an error 
 search. -/
 theorem runRequest_ne_noResult (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
+    (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
@@ -240,7 +240,7 @@ rule (`SearchContext.FeeErrorCall`).
 Conclusion: the function for a request returns the value `r` of a search whose outcome is a
 result. -/
 theorem runRequest_result_of_searched (hg : sc.Guarantees) (hc : sc.PassesChecks)
-    (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
+    (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt}
     (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
@@ -274,7 +274,7 @@ Conclusion: the function for a request returns the value `r` of a search whose o
 result. -/
 theorem runRequest_result_of_not_feeErrorCall (hg : sc.Guarantees)
     (hc : sc.PassesChecks) (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
+    (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
@@ -298,7 +298,7 @@ The spend counts at the caps (`SearchContext.capCounts`) hold the transparent ou
 candidate of the attempt spends. -/
 theorem runRequest_result (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
+    (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) sc.rounds a)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)

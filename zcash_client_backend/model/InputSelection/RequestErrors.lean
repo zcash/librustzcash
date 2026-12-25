@@ -35,7 +35,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 for lists that agree with the view and pass the test of the range, and a source value pool `x` of
 the attempt as the last value pool of the family. -/
 theorem sumClasses_memberNotes_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {x : Pool} (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder) (k : Nat) :
     sumClasses (Candidate.ofNotes
       (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).totals ≤ MAX_MONEY := by
@@ -104,7 +104,7 @@ the search within `a` be `pre ++ notes :: post`, let no change mode pass for any
 and let the evaluation of the candidate of `notes` end with `e`. Then `e` is `.feeUnavailable`, and
 the wallet made a call that returned it. -/
 theorem feeErrorCall_of_evaluation (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {pre post : List (Pool → List Note)} {notes : Pool → List Note} {e : SearchError}
     (hl : sc.attemptCandidates lists a = pre ++ notes :: post)
     (hpre : ∀ n ∈ pre, sc.candidateOutcome a n = .noChangeMode)
@@ -134,7 +134,7 @@ results with no member for which a change mode passes, and let the searches for 
 `(n, o)` return the error `e`. Then `e` is `.feeUnavailable`, and the wallet made a call that
 returned it. -/
 theorem feeErrorCall_of_familyLeastCounts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {x : Pool} (hlast : a.lastPool? = some x) (hearlier : a.earlierPools ≠ []) {n : NoteCounts}
     {o : FamilyOrder} {ppre ppost : List (NoteCounts × FamilyOrder)}
     (hpairs : sc.familyPairs lists a x = ppre ++ (n, o) :: ppost)
@@ -161,7 +161,7 @@ Conclusion: `e` is `.feeUnavailable`, and the wallet made a call that returned i
 (`SearchContext.FeeErrorCall`). The two errors of the range, `.inputTotalOutOfRange` and
 `.poolTotalOutOfRange`, do not occur. -/
 theorem attemptSearch_error (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {records : Records SurplusRecord} {e : SearchError}
     (h : (sc.attemptSearch lists a records).outcome = .error e) :
     e = .feeUnavailable ∧ sc.FeeErrorCall lists a := by
@@ -247,7 +247,7 @@ attempt of the list. Let the lists agree with the view and pass the test of the 
 be an attempt of the list. Then `sc.FeeErrorCall lists a` holds exactly when the search within `a`
 ends with `.feeUnavailable`. -/
 theorem feeErrorCall_iff (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists) :
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists) :
     sc.FeeErrorCall lists a ↔ sc.attemptOutcome lists a = .error .feeUnavailable := by
   refine ⟨fun h => h.attemptSearch_outcome .empty, fun h => ?_⟩
   obtain ⟨_, hcall⟩ := attemptSearch_error hagree hpass ha h
@@ -259,7 +259,7 @@ view and pass the test of the range, and let `a` be an attempt of the list with
 some change mode `m` that the change strategy lists for `a`, have input totals that sum to at most
 `MAX_MONEY` and a mode fee in `m` above `MAX_MONEY`. -/
 theorem FeeErrorCall.exists_candidate (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (h : sc.FeeErrorCall lists a) :
     ∃ (notes : Pool → List Note) (m : ChangeMode),
       (∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),

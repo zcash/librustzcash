@@ -52,7 +52,7 @@ wallet in the search within an attempt that the wallet searches for that fixed c
 error of the fee rule, the outcome is a result. -/
 theorem runRequest_allowDustChange (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
+    (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : a ∈ sc.attempts lists)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) {m : ChangeMode} (hns : ¬ m.IsSplit)
@@ -70,9 +70,7 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hc : sc.PassesChecks)
   have hagree' : lists.AgreesWith v (sc.withDustAction .allowDustChange).params := by
     rw [params_withDustAction]
     exact hagree
-  have hpass' : lists.passesRange (sc.withDustAction .allowDustChange).params = true := by
-    rw [params_withDustAction]
-    exact hpass
+  have hpass' : (sc.withDustAction .allowDustChange).passesRange lists = true := hpass
   have ha' : (sc.withDustAction .allowDustChange).AttemptOf
       ((sc.withDustAction .allowDustChange).viewPools v)
       (sc.withDustAction .allowDustChange).rounds a := by

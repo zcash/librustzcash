@@ -324,7 +324,7 @@ example :
   SearchContext.runRequest_result (m := ironwoodOne)
     (s := (view.attemptEligible requestSearch.params.floor payIronwood.sources
       payIronwood.locks).allNotes) requestSearch_guarantees (by decide) view_agreesWith
-    ((WalletView.passesRange_iff_of_agreeOn view_agreesWith).mpr (by decide))
+    ((SearchContext.passesRange_iff_of_agreesWith view_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
     (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })
       (by decide) rfl rfl (by decide) (by decide) (by decide)) (by decide) (by decide)

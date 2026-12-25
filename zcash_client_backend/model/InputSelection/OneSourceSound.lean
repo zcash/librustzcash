@@ -124,7 +124,7 @@ theorem selection_of_mem_oneSourceCandidates {notes : Pool → List Note}
 with the view and pass the test of the range, and an attempt of the list with the only source value
 pool `x`. -/
 theorem sumClasses_le_of_mem_oneSourceCandidates {notes : Pool → List Note}
-    (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
+    (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (ha : a ∈ sc.attempts lists) (hsrc : a.sources = PoolSet.single x)
     (hmem : notes ∈ sc.oneSourceCandidates lists a x) :
     sumClasses (Candidate.ofNotes notes a.outputs).totals ≤ MAX_MONEY := by

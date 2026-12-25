@@ -12,7 +12,9 @@ The module holds these theorems: a list has no output of a class exactly when it
 class are worth 0 in all (`SpendableOutput.countIn_eq_zero_iff`); it has a positive number of
 outputs of a class exactly when some output of the list has the class
 (`SpendableOutput.countIn_pos_iff`); and the total values of all classes sum to the total value of
-the list (`SpendableOutput.sum_valueIn`).
+the list (`SpendableOutput.sum_valueIn`). The total value of lists in sequence is the sum of their
+total values, a permutation has the same total value, and a part of a list is worth at most the list
+(`SpendableOutput.valueSum_append` and the theorems after it).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -93,6 +95,39 @@ theorem sum_valueIn : ∀ outputs : List SpendableOutput,
         TransparentClass.all_nodup (TransparentClass.mem_all _) (by rw [h, ite_eq_left rfl])
         (fun t ht => by rw [h, ite_eq_right ht, Nat.add_zero]),
       sum_valueIn rest, valueSum, valueSum, List.map_cons, List.sum_cons, Nat.add_comm]
+
+/-- The total value of two lists in sequence is the sum of their total values. -/
+theorem valueSum_append (l l' : List SpendableOutput) :
+    valueSum (l ++ l') = valueSum l + valueSum l' := by
+  rw [valueSum, valueSum, valueSum, List.map_append, List.sum_append]
+
+/-- Two lists that are permutations of each other have the same total value. -/
+theorem valueSum_eq_of_perm {l l' : List SpendableOutput} (h : l.Perm l') :
+    valueSum l = valueSum l' :=
+  (h.map _).sum_nat
+
+/-- A list whose outputs are some of the outputs of another list, in the same order, is worth at
+most the other list. -/
+theorem valueSum_le_of_sublist {l l' : List SpendableOutput} (h : l.Sublist l') :
+    valueSum l ≤ valueSum l' := by
+  induction h with
+  | slnil => exact Nat.le_refl _
+  | cons o _ ih =>
+    unfold valueSum at ih ⊢
+    rw [List.map_cons, List.sum_cons]
+    omega
+  | cons_cons o _ ih =>
+    unfold valueSum at ih ⊢
+    rw [List.map_cons, List.map_cons, List.sum_cons, List.sum_cons]
+    omega
+
+/-- The total value of the lists `f i` in sequence, for the elements `i` of a list, is the sum of
+their total values. -/
+theorem valueSum_flatMap {ι : Type} (f : ι → List SpendableOutput) :
+    ∀ l : List ι, valueSum (l.flatMap f) = (l.map fun i => valueSum (f i)).sum
+  | [] => rfl
+  | i :: rest => by
+    rw [List.flatMap_cons, valueSum_append, valueSum_flatMap f rest, List.map_cons, List.sum_cons]
 
 end SpendableOutput
 

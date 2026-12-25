@@ -69,7 +69,7 @@ the limits, the wallet evaluated it in the search within that attempt. By
 `SearchContext.candidate_evaluated_of_mem_allNotesCalls`. -/
 example {sc : SearchContext} {lists : SearchLists} {v : WalletView} {entries : List AllNotesEntry}
     {e : AllNotesEntry} (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
+    (hpass : sc.passesRange lists = true) (hvalid : sc.layout.ValidEstimate)
     (hno : (sc.search lists).outcome = .noResult) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) (hlim : sc.PassesLimitTest e.attempt e.candidate e.changeMode) :
     e.attempt ∈ sc.reportAttempts lists ∧

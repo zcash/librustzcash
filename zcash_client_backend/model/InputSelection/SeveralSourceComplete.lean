@@ -153,7 +153,7 @@ does not leave out, `m` is a change mode of `sc.lowerBoundModes a`, the search f
 of the family by value of `n` for `m` returns a count `c`, and the evaluation of the member by value
 of `n` with the count `c` passes or ends with an error: its outcome is not `.noChangeMode`. -/
 theorem severalSourceSearch_witness_of_sufficient
-    (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
+    (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate) (hlast : a.lastPool? = some x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
@@ -225,7 +225,7 @@ in `m` is within the limits; and `m` is a lower-bound mode for `a`.
 Conclusion: whatever the records before the search, the search within `a` returns a result or an
 error. -/
 theorem severalSourceSearch_result_or_error
-    (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
+    (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate) (hlast : a.lastPool? = some x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
@@ -261,7 +261,7 @@ mode for `a`.
 Conclusion: whatever the records before the search, the search within `a` returns a result or an
 error. -/
 theorem attemptSearch_result_or_error (hg : sc.Guarantees)
-    (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
+    (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)

@@ -243,7 +243,7 @@ theorem ageMember_countsAgree_of_mem_attempts (hagree : lists.AgreesWith v sc.pa
 view and pass the test of the range, an attempt `a` of the list, and a source value pool `x` of
 `a`. -/
 theorem sumClasses_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
     sumClasses
       (lists.valueMember sc.params a.sources a.locks a.outputs n x c).totals ≤ MAX_MONEY := by
@@ -254,7 +254,7 @@ theorem sumClasses_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v s
 /-- The input totals of a member by age sum to at most `MAX_MONEY`, under the hypotheses of
 `SearchContext.sumClasses_valueMember_le_of_mem_attempts`. -/
 theorem sumClasses_ageMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
     sumClasses
       (lists.ageMember sc.params a.sources a.locks a.outputs n x c).totals ≤ MAX_MONEY := by
@@ -275,7 +275,7 @@ member by value with the count `b`.
 
 Conclusion: for every count `k`, the step by value for `m` returns no error. -/
 theorem valueStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
@@ -303,7 +303,7 @@ one change mode `m`. A search for another change mode of the same family can sti
 error. The hypotheses are those of `SearchContext.valueStep_isOk_of_mem_attempts`, for the members
 by age. -/
 theorem ageStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
@@ -330,7 +330,7 @@ theorem ageStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
 of `SearchContext.valueStep_isOk_of_mem_attempts`, the search with errors for `m` returns `.ok` of
 the least count by value without errors. The statement is about one change mode `m`. -/
 theorem valueLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
@@ -348,7 +348,7 @@ theorem valueLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc
 of `SearchContext.ageStep_isOk_of_mem_attempts`, the search with errors for `m` returns `.ok` of the
 least count by age without errors. The statement is about one change mode `m`. -/
 theorem ageLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
@@ -376,7 +376,7 @@ Conclusion: the search with errors by value for `m` returns `.ok (some c)` with 
 by value with the count `c` is sufficient in `m`, and its layout in `m` is within the limits. -/
 theorem valueLeastCountErr_cap_of_mem_attempts
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)}
-    (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
+    (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
     (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b) (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a) s.candidate m)

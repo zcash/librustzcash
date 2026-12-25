@@ -138,7 +138,7 @@ and pass the test of the range, let the all-notes calls return the entries `entr
 result of the entry `e` of `entries` be the error `.closedPoolDeposit x r`. Then the facts of
 `SearchContext.ClosedEntryFacts` hold for `e` and `x`. -/
 theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
+    (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) {x : Pool} {r : Option Zatoshis}
     (hr : e.result = .error (.closedPoolDeposit x r)) : sc.ClosedEntryFacts v e x := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he

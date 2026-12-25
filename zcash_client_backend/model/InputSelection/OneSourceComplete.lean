@@ -57,7 +57,7 @@ and let `k` be the number of notes of `s` in `x`. Then `1 ≤ k`, `k` is at most
 sequence by value, and the evaluation of the candidate with the first `k` notes of the list by value
 passes or ends with an error: its outcome is not `.noChangeMode`. -/
 theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : s.notes x ≠ []) (hns : ¬ m.IsSplit)
@@ -138,7 +138,7 @@ its layout in `m` is within the limits.
 Conclusion: whatever the records before the search, the search within `a` returns a result or an
 error. -/
 theorem oneSourceSearch_result_or_error (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : s.notes x ≠ []) (hns : ¬ m.IsSplit)
@@ -164,7 +164,7 @@ theorem oneSourceSearch_result_or_error (hg : sc.Guarantees) (hagree : lists.Agr
 change mode of `sc.calls a (Candidate.ofNotes notes a.outputs)`, for every candidate `notes` that
 the run evaluates. Then the search within `a` returns a result. -/
 theorem oneSourceSearch_result_of_calls (hg : sc.Guarantees)
-    (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
+    (hagree : lists.AgreesWith v sc.params) (hpass : sc.passesRange lists = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
     (hsrc : a.sources = PoolSet.single x)
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
@@ -386,7 +386,7 @@ theorem oneSourceSearch_noResult_allNotes_of_withinLimits (hagree : lists.Agrees
 returns `.result notes m' b`, then `notes` holds at most as many notes in `x` as `s`. The comparison
 is with every such selection. -/
 theorem oneSourceSearch_fewest (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hsrc : a.sources = PoolSet.single x)
     (hsel : sc.noteSelection = .preferFewest) {records : Records SurplusRecord}
     {notes : Pool → List Note} {m' : ChangeMode} {b : TransactionBalance}

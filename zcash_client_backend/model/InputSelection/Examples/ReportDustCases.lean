@@ -167,7 +167,7 @@ example :
     (s := (dustView.attemptEligible dustIronwoodSearch.params.floor payIronwood.sources
       payIronwood.locks).allNotes)
     dustIronwoodSearch_guarantees (by decide) dustView_agreesWith
-    ((WalletView.passesRange_iff_of_agreeOn dustView_agreesWith).mpr (by decide))
+    ((SearchContext.passesRange_iff_of_agreesWith dustView_agreesWith).mpr (by decide))
     (partialContext_validEstimate stylesFromNU6_3)
     ((SearchContext.mem_attempts_iff_of_agreesWith dustView_agreesWith payIronwood).mpr
       (.paymentPool (r := { locks := payIronwood.locks, outputs := [], withNotes := true })

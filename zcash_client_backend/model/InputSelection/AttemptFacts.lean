@@ -1,4 +1,5 @@
 import InputSelection.RoundOrder
+import InputSelection.OutputRange
 
 /-!
 # The facts about each attempt of a search
@@ -280,11 +281,12 @@ theorem exists_selection_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
 attempt of the list and the transparent outputs that every candidate of the attempt spends are worth
 at most `MAX_MONEY` in all. -/
 theorem totalValue_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists) :
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists) :
     (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).totalValue ≤ MAX_MONEY := by
+  refine totalValue_le_of_passesRange hagree hpass (sc.queried_of_mem_attempts ha)
+    (sc.locks_mem_of_mem_attempts ha) ?_
   rw [outputs_eq_nil_of_mem_attempts ha]
-  exact WalletView.totalValue_le_of_agreeOn hagree hpass (sc.queried_of_mem_attempts ha)
-    (sc.locks_mem_of_mem_attempts ha)
+  exact sc.isOutputSet_nil lists a.locks
 
 /-- The least count that the wallet computes from the lists, for an attempt of the list.
 
@@ -300,7 +302,7 @@ context. -/
 theorem valueLeastCount_cap_of_mem_attempts {m : ChangeMode}
     {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {n : NoteCounts}
     {x : Pool} {b : Nat} (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
     (hb : 1 ≤ b) (hlb : LowerBoundMode (sc.attemptContext a) s.candidate m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)

@@ -110,7 +110,7 @@ theorem balanceCall_eq_fails_of_mem_allNotesCalls (h : sc.allNotesCalls lists = 
 and let the all-notes calls return the entries `entries`. Then the candidate of every entry `e` of
 `entries` is the candidate of all eligible notes of the attempt of `e` in the view. -/
 theorem candidate_eq_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
+    (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) :
     e.candidate =
       (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks
@@ -126,7 +126,7 @@ and let the all-notes calls return the entries `entries`. Then the spend count o
 an entry `e` of `entries` in a value pool `y` is positive exactly when `y` is a source value pool of
 the attempt of `e`. -/
 theorem counts_pos_iff_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
+    (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) (y : Pool) : 0 < e.candidate.counts (.notes
         y) ↔ e.attempt.sources y = true := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he
@@ -138,7 +138,7 @@ theorem counts_pos_iff_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.para
 let the all-notes calls return the entries `entries`. Then the input totals of the candidate of
 every entry of `entries` sum to at most `MAX_MONEY`. -/
 theorem sumClasses_le_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
+    (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) : sumClasses e.candidate.totals ≤ MAX_MONEY := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he
   rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he, EligibleNotes.sumClasses_allNotes_totals]
@@ -162,7 +162,7 @@ and let the all-notes calls return the entries `entries`. Then the result of eve
 `.valueTooLow r`. It is none of the errors `.changeModeNotPermitted`, `.feeUnavailable` and
 `.inputTotalOutOfRange`. -/
 theorem result_cases_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
+    (hpass : sc.passesRange lists = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) :
     (∃ b, e.result = .ok b) ∨ (∃ s, e.result = .error (.changeBelowThreshold s)) ∨
       (∃ x r, e.result = .error (.closedPoolDeposit x r)) ∨
@@ -226,7 +226,7 @@ theorem exists_entries_of_runRequestReport_eq_failure {reason : FailureReason}
     (hne : ∀ s t, reason ≠ .changeWouldBeDust s t) (hne' : ∀ s, reason ≠ .surplusHasNoDestination s)
     (h : sc.runRequestReport lists = .ok (.failure (some reason))) :
     ∃ run entries, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
-      run.records = .empty ∧ lists.passesRange sc.params = true ∧
+      run.records = .empty ∧ sc.passesRange lists = true ∧
       sc.allNotesCalls lists = .ok entries ∧ sc.chooseReason entries = some reason := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
   rcases failureReport_cases sc lists run.records with ⟨_, _, hr⟩ | ⟨_, _, _, hr⟩ | hrec

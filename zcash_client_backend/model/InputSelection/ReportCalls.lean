@@ -224,31 +224,31 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-- For lists that pass the test of the range, `lists.allNotesCandidate?` returns the numbers of the
 all-notes candidate of every attempt of the list. -/
-theorem allNotesCandidate?_isSome_of_mem_attempts (hpass : lists.passesRange sc.params = true)
+theorem allNotesCandidate?_isSome_of_mem_attempts (hpass : sc.passesRange lists = true)
     {a : Attempt} (ha : a ∈ sc.attempts lists) :
     (lists.allNotesCandidate? a.sources a.locks a.outputs).isSome = true := by
   rw [outputs_eq_nil_of_mem_attempts ha]
-  exact SearchLists.allNotesCandidate?_isSome_of_passesRange hpass (sc.queried_of_mem_attempts ha)
-    (sc.locks_mem_of_mem_attempts ha)
+  exact SearchLists.allNotesCandidate?_isSome_of_passesRange (notes_of_passesRange hpass)
+    (sc.queried_of_mem_attempts ha) (sc.locks_mem_of_mem_attempts ha)
 
 /-- The candidate of the all-notes call is the all-notes candidate of the view. For lists that agree
 with the view and pass the test of the range, and an attempt `a` of the list,
 `lists.allNotesCandidate? a.sources a.locks a.outputs` returns the all-notes candidate of the
 eligible notes of `a` in the view. -/
 theorem allNotesCandidate?_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists) :
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists) :
     lists.allNotesCandidate? a.sources a.locks a.outputs =
       some (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate := by
   rw [outputs_eq_nil_of_mem_attempts ha]
-  exact WalletView.allNotesCandidate?_of_agreeOn hagree hpass (sc.queried_of_mem_attempts ha)
-    (sc.locks_mem_of_mem_attempts ha)
+  exact WalletView.allNotesCandidate?_of_agreeOn hagree (notes_of_passesRange hpass)
+    (sc.queried_of_mem_attempts ha) (sc.locks_mem_of_mem_attempts ha)
 
 /-- The all-notes call is the call of the balance function for the all-notes candidate of the view.
 For lists that agree with the view and pass the test of the range, an attempt `a` of the list and a
 change mode `m`, the call is `sc.balanceCall a c m` for the all-notes candidate `c` of the eligible
 notes of `a` in the view. -/
 theorem allNotesCall_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (m : ChangeMode) :
     sc.allNotesCall lists a m =
       sc.balanceCall a
@@ -259,7 +259,7 @@ theorem allNotesCall_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
 range, and an attempt `a` of the list, an all-notes call of `a` that ends the search ends it with
 `.feeUnavailable`: it ends neither with `.inputTotalOutOfRange` nor with `.poolTotalOutOfRange`. -/
 theorem eq_feeUnavailable_of_allNotesCall_eq_ends (hagree : lists.AgreesWith v sc.params)
-    (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
+    (hpass : sc.passesRange lists = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {m : ChangeMode} {e : SearchError} (h : sc.allNotesCall lists a m = .ends e) :
     e = .feeUnavailable := by
   rw [allNotesCall_of_mem_attempts hagree hpass ha m] at h
