@@ -16,10 +16,6 @@ For each check there is a theorem with the condition under which it fails
 (`SearchContext.not_payoutsAboveRelayDust_iff`, `SearchContext.not_notOnlyCoinbase_iff`,
 `SearchContext.not_ephemeralAlone_iff`).
 
-The module also defines the transparent source classes of a request (`SearchContext.isSourceClass`):
-the permitted transparent input classes, without the classes with coinbase outputs when the payouts
-have a transparent output. By a consensus rule, a transaction that spends a coinbase output has no
-transparent output.
 
 A ZIP 320 payment has two transactions. The model has the first alone, and its ephemeral output is a
 payout. The wallet also compares each payment of the second transaction with its relay dust
@@ -59,25 +55,6 @@ theorem not_payoutsAboveRelayDust_iff (sc : SearchContext) :
     fun ⟨o, ho, hlt⟩ h => absurd hlt (Nat.not_lt.mpr (h o ho))⟩
 
 /-! ## Coinbase outputs as sources -/
-
-/-- Whether a transparent input class is a source class of the request. The argument `sc` is the
-fixed context, and `t` is the class. The result is `true` when the spend policy of the caller
-permits `t`, and `t` has no coinbase outputs or the payouts have no transparent output. The wallet
-builds no candidate with an input of any other transparent input class. -/
-def isSourceClass (sc : SearchContext) (t : TransparentClass) : Bool :=
-  sc.transparentSources.permitted t &&
-    !(t.coinbase && !sc.payouts.transparentOutputs.isEmpty)
-
-/-- The transparent input class `t` is a source class of the request exactly when the spend policy
-of the caller permits `t`, and the payouts have no transparent output if `t` has coinbase
-outputs. -/
-theorem isSourceClass_eq_true_iff (sc : SearchContext) (t : TransparentClass) :
-    sc.isSourceClass t = true ↔
-      sc.transparentSources.permitted t = true ∧
-        (t.coinbase = true → sc.payouts.transparentOutputs = []) := by
-  rw [isSourceClass, Bool.and_eq_true, ← List.isEmpty_iff]
-  refine and_congr Iff.rfl ?_
-  cases t.coinbase <;> cases sc.payouts.transparentOutputs.isEmpty <;> decide
 
 /-- The check that coinbase outputs are not the only sources of a request with a transparent output
 among its payouts. The argument `sc` is the fixed context. The proposition holds when one of these

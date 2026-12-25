@@ -9,8 +9,9 @@ This module defines the kind of an attempt (`AttemptKind`), the note selection o
 of the caller (`NoteSelection`), the fixed context of a search (`SearchContext`), the context of
 rules V0 to V3 for the attempts of each kind (`SearchContext.ruleContext`), the cap of each value
 pool (`SearchContext.cap`), the value pools for which the wallet makes queries
-(`SearchContext.queried`), the parameters of the call of a search (`SearchContext.params`), and
-the facts about the fixed context that the wallet guarantees (`SearchContext.Guarantees`).
+(`SearchContext.queried`), the transparent source classes of a request
+(`SearchContext.isSourceClass`), the parameters of the call of a search (`SearchContext.params`),
+and the facts about the fixed context that the wallet guarantees (`SearchContext.Guarantees`).
 
 A search is the work of the wallet for one request: one call to storage, and the attempts that
 the wallet makes with the note lists of that call. The fixed context holds the inputs of a search
@@ -29,7 +30,10 @@ The module holds these theorems:
   (`SearchContext.params_cap`), the value pools with queries and the policy for locked notes of
   the fixed context (`SearchContext.params_queried`, `SearchContext.params_policy`);
 * a value pool has queries exactly when it is usable, permitted and has a cap of at least 1
-  (`SearchContext.queried_eq_true_iff`);
+  (`SearchContext.queried_eq_true_iff`); the transparent source classes are the permitted
+  transparent input classes, without the classes with coinbase outputs when the payouts have a
+  transparent output (`SearchContext.isSourceClass_eq_true_iff`): by a consensus rule, a transaction
+  that spends a coinbase output has no transparent output;
 * the fixed context with another dust action (`SearchContext.withDustAction`) has the rule
   contexts of the fixed context with that dust action (`SearchContext.ruleContext_withDustAction`),
   the same parameters of the call (`SearchContext.params_withDustAction`), and the guarantees when
@@ -227,6 +231,25 @@ least 1. -/
 theorem queried_eq_true_iff (sc : SearchContext) (x : Pool) :
     sc.queried x = true ↔ sc.usable x = true ∧ sc.permitted x = true ∧ 1 ≤ sc.cap x := by
   rw [queried, Bool.and_eq_true, Bool.and_eq_true, decide_eq_true_iff, and_assoc]
+
+/-- Whether a transparent input class is a source class of the request. The argument `sc` is the
+fixed context, and `t` is the class. The result is `true` when the spend policy of the caller
+permits `t`, and `t` has no coinbase outputs or the payouts have no transparent output. The wallet
+builds no candidate with an input of any other transparent input class. -/
+def isSourceClass (sc : SearchContext) (t : TransparentClass) : Bool :=
+  sc.transparentSources.permitted t &&
+    !(t.coinbase && !sc.payouts.transparentOutputs.isEmpty)
+
+/-- The transparent input class `t` is a source class of the request exactly when the spend policy
+of the caller permits `t`, and the payouts have no transparent output if `t` has coinbase
+outputs. -/
+theorem isSourceClass_eq_true_iff (sc : SearchContext) (t : TransparentClass) :
+    sc.isSourceClass t = true ↔
+      sc.transparentSources.permitted t = true ∧
+        (t.coinbase = true → sc.payouts.transparentOutputs = []) := by
+  rw [isSourceClass, Bool.and_eq_true, ← List.isEmpty_iff]
+  refine and_congr Iff.rfl ?_
+  cases t.coinbase <;> cases sc.payouts.transparentOutputs.isEmpty <;> decide
 
 /-- The parameters of the call of a search. The argument `sc` is the fixed context. The result
 holds the floor of the fee rule `sc.feeRule.floor`, the cap `sc.cap`, the value pools with
