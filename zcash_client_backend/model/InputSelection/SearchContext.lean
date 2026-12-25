@@ -331,7 +331,8 @@ fields of the guarantees. The list of an attempt of the kind `general` can hold 
 and every list can hold a change mode without a change output. By the third property, the list of
 the attempt of the kind `paymentPool` in `x` holds no transparent change when the account can
 receive change in `x`. When the account cannot receive change in `x`, that list is the list of the
-attempt of the kind `general`, which can be transparent change alone. -/
+attempt of the kind `general`, which can have a transparent change output in the place of shielded
+change. -/
 structure Guarantees (sc : SearchContext) : Prop where
   /-- The rule context of each kind of attempt has the guarantees of a context of the rules. -/
   rules : ∀ k, (sc.ruleContext k).Guarantees

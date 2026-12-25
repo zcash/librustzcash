@@ -7,8 +7,8 @@ A fixed context with a ZIP 317 rule and a number of grace actions (`gracePayment
 post-quantum coinbase outputs (`pqCoinbase`), a change strategy with shielded change (`toShielded`),
 the proposals of the examples for any fee (`proposalWithFee`), and a fixed context with the dust
 action `addDustToFee` (`dustToFee`). The modules `FreeOutputCases`, `FreeOutputRequestCases`,
-`FreeOutputFeeCases`, `FreeOutputListCases`, `FreeOutputChoiceCases` and `SweepOutputCases` use
-these values.
+`FreeOutputFeeCases`, `FreeOutputListCases`, `FreeOutputChoiceCases`, `SweepOutputCases` and
+`ExactPaymentCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

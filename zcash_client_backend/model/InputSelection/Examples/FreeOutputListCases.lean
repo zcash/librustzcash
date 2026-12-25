@@ -1,5 +1,6 @@
 import InputSelection.TransparentOutputs
 import InputSelection.Examples.FreeOutputFixtures
+import InputSelection.Examples.NoChangeFixtures
 import InputSelection.Examples.SplitFixtures
 
 /-!
@@ -14,7 +15,7 @@ or more. The examples cover:
 * a list that depends on the kind of the attempt alone;
 * a further coinbase output that changes the fact about post-quantum outputs, and one that changes
   no fact;
-* a first coinbase output for which the list is empty;
+* a first coinbase output for which the list has no change mode with a change output;
 * a first post-quantum output beside post-quantum change;
 * a split that the list for the new candidate does not hold;
 * a choice of the change mode that returns no change mode for the result.
@@ -41,6 +42,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures (note zat ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.OutputPaymentFixtures
+open InputSelection.Examples.NoChangeFixtures (noChangeThenIronwood noChangeLast)
 open InputSelection.Examples.SplitFixtures (splitOf)
 open InputSelection.Examples.SweepFixtures (noSplits)
 open InputSelection.Examples.FreeOutputFixtures
@@ -94,19 +96,20 @@ example :
         .ok (.result withOther) := by
   decide +kernel
 
-/-- A first coinbase output for which the list is empty, with 2 grace actions. The account can
-receive shielded change in no value pool, and the Ironwood note of 30,000 pays with P2PKH change.
-With a coinbase output, a transaction has no transparent change, and the change strategy lists no
-change mode. The wallet does not add the coinbase output of 500, and the proposal is the unswept
-proposal. The P2PKH output of 500 has the same input size and is no coinbase output. The wallet adds
-it. -/
+/-- A first coinbase output for which the list has no change mode with a change output, with 2 grace
+actions. The account can receive shielded change in no value pool, and the Ironwood note of 30,000
+pays with P2PKH change. With a coinbase output, a transaction has no transparent change, and the
+change strategy lists a change mode without a change output alone. The wallet does not add the
+coinbase output of 500, and the proposal is the unswept proposal. The P2PKH output of 500 has the
+same input size and is no coinbase output. The wallet adds it. -/
 example :
     let sc := withoutShieldedReceiver
       (gracePayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase] 2)
     let unswept := proposalWithFee [] [note 30_000 0] p2pkhMode (zat 7_000) (zat 3_000)
     let withCoinbase := unswept.attempt.withSources unswept.attempt.sources
       [output p2pkhCoinbase 500 0]
-    (sc.withStrategy toP2pkh).listedModes withCoinbase.kind withCoinbase.sourceSummary = [] ∧
+    (sc.withStrategy toP2pkh).listedModes withCoinbase.kind withCoinbase.sourceSummary =
+        [noChangeLast] ∧
       proposalFor sc toP2pkh
         (viewWith .ironwood [note 30_000 0] [output p2pkhCoinbase 500 0]) =
         .ok (.result
@@ -153,22 +156,24 @@ output, the transaction has 14 logical actions, three of them for the split and 
 fee is 15,000 with that output and without it. The P2PKH output of 40,000 pays with the split, for
 the change values 2,500 and 2,500. When the list for a post-quantum input has the split too, the
 wallet adds the post-quantum output of 500, and the change values are 2,750 and 2,750. When that
-list has one Ironwood change output alone, the wallet does not add the output, and does not change
-to another change mode. -/
+list has no split, the wallet does not add the output, and does not change to another change mode.
+-/
 example :
     let sc := gracePayment (ironwoodPayoutOf 20_000) [p2pkh, pqSingle] 15
     let lists := listsFor sc toShielded
       (viewWith .ironwood [] [output p2pkh 40_000 0, output pqSingle 500 1])
+    let withSplit := [noChangeThenIronwood, twoOutputSplit, ironwoodOne]
     let request := fun forPostQuantum : List ChangeMode =>
       sc.proposeRequestFor toShielded lists
         (fun _ => some fun _ src =>
-          if src.postQuantum = true then forPostQuantum else [twoOutputSplit, ironwoodOne]) none
+          if src.postQuantum = true then forPostQuantum else withSplit) none
     let split := fun (outputs : List SpendableOutput) (value : Zatoshis) =>
       { proposalWithFee outputs [] twoOutputSplit value (zat 15_000) with
         balance := { changeValues := [value, value], feePaid := zat 15_000 } }
-    request [twoOutputSplit, ironwoodOne] =
+    request withSplit =
         .ok (.result (split [output p2pkh 40_000 0, output pqSingle 500 1] (zat 2_750))) ∧
-      request [ironwoodOne] = .ok (.result (split [output p2pkh 40_000 0] (zat 2_500))) := by
+      request [noChangeThenIronwood, ironwoodOne] =
+        .ok (.result (split [output p2pkh 40_000 0] (zat 2_500))) := by
   decide +kernel
 
 /-- A choice of the change mode that returns no change mode for the result, with 5 grace actions.

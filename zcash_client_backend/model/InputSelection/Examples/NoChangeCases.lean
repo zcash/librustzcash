@@ -15,10 +15,10 @@ the choice of the change mode are functions of any candidate and any list of cha
 attempt of every evaluation is `generalIronwood`, although the candidate has no note.
 
 The lists of change modes of this module are for tests of the general functions. A change strategy
-of the wallet lists no shielded change mode together with a transparent one. For an ordinary payment
-that spends notes, it lists no change mode without a change output. The function `reportOf` gives
-the report function the records of one evaluation. No search over the attempts of a request sets
-them.
+of the wallet lists no shielded change mode together with a transparent one. Without a change memo,
+every list of a change strategy of the wallet starts with a change mode without a change output. The
+function `reportOf` gives the report function the records of one evaluation. No search over the
+attempts of a request sets them.
 
 The examples are:
 

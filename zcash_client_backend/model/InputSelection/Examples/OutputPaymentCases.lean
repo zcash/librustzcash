@@ -14,7 +14,8 @@ that the wallet returns:
 * a set alone pays, with a change memo and without one;
 * a coinbase output, for a request with a transparent payment and for one without;
 * two groups of lock classes, with a locked output and an unlocked note that can each pay;
-* a request without a result, although one output and the note would pay.
+* a request without a result, although one output and the note would pay, without a change memo and
+  with one.
 
 The change strategy of most examples is `toP2pkh`. The fee is the fixed fee 1,000, and each view
 gives the lists of the search (`WalletView.searchLists`). These lists use `List.mergeSort`, which
@@ -181,18 +182,37 @@ two. -/
 def oneInputPayment : SearchContext :=
   withSizes (outputPayment (ironwoodPayoutOf 40_000) [p2pkh]) 302 15_931
 
-/-- The search has no result, although one output with the note would pay. The request has a change
-memo, so its change is shielded. The view has a note of 25,000 and P2PKH outputs of 20,000 and
-19,000. No set alone pays: the two outputs are worth 39,000, and the payment and the fee need
-41,000. The wallet forms candidates with a note for the last legacy set alone, and both outputs with
-the note break the size bound. The report is "limit exceeded". Without the output of 19,000, the
-last legacy set is the output of 20,000. It pays with the note, and the Ironwood change is 4,000. -/
+/-- The view with an Ironwood note of 25,000 and unlocked P2PKH outputs of 20,000 and 19,000. -/
+def noteAndTwoOutputs : WalletView :=
+  viewWith .ironwood [note 25_000 0] [output p2pkh 20_000 0, output p2pkh 19_000 1]
+
+/-- The view with an Ironwood note of 25,000 and an unlocked P2PKH output of 20,000. -/
+def noteAndOneOutput : WalletView :=
+  viewWith .ironwood [note 25_000 0] [output p2pkh 20_000 0]
+
+/-- The search has no result, although one output with the note would pay. The P2PKH outputs are
+worth 20,000 and 19,000, and the note 25,000. No set alone pays: the two outputs are worth 39,000,
+and the payment and the fee need 41,000. The wallet forms candidates with a note for the last legacy
+set alone, and both outputs with the note break the size bound with Ironwood change. Without a
+change output they are within the size bound. They leave the surplus 23,000, which the wallet does
+not admit without a change output. The report is that the surplus has no destination. Without the
+output of 19,000, the last legacy set is the output of 20,000. It pays with the note, and the
+Ironwood change is 4,000. -/
 example :
-    proposalFor (oneInputPayment.withMemo true) toP2pkh
-        (viewWith .ironwood [note 25_000 0] [output p2pkh 20_000 0, output p2pkh 19_000 1]) =
+    proposalFor oneInputPayment toP2pkh noteAndTwoOutputs =
+      .ok (.failure (some (.surplusHasNoDestination (zat 23_000)))) ∧
+    proposalFor oneInputPayment toP2pkh noteAndOneOutput =
+      .ok (.result (paymentProposal [output p2pkh 20_000 0] [note 25_000 0] ironwoodOne
+        (zat 4_000))) := by
+  decide +kernel
+
+/-- The same requests with a change memo. The change strategy lists Ironwood change alone, so no
+record says that the surplus has no destination, and the report is "limit exceeded". The request
+without the output of 19,000 has the same result. -/
+example :
+    proposalFor (oneInputPayment.withMemo true) toP2pkh noteAndTwoOutputs =
       .ok (.failure (some (.limitExceeded .size))) ∧
-    proposalFor (oneInputPayment.withMemo true) toP2pkh
-        (viewWith .ironwood [note 25_000 0] [output p2pkh 20_000 0]) =
+    proposalFor (oneInputPayment.withMemo true) toP2pkh noteAndOneOutput =
       .ok (.result (paymentProposal [output p2pkh 20_000 0] [note 25_000 0] ironwoodOne
         (zat 4_000))) := by
   decide +kernel

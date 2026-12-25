@@ -21,8 +21,8 @@ The module holds these theorems about `SearchContext.checkErrorFor?`:
 * it is `RequestError.noChangeOutputForMemo` exactly when the checks before the check of the change
   modes pass, and that check fails with the change strategy and passes without the change memo
   (`SearchContext.checkErrorFor?_eq_noChangeOutputForMemo_iff`);
-* it is `RequestError.noPotentialChangeMode` exactly when the checks before pass, and that check
-  fails with and without the change memo
+* it is `RequestError.noPotentialChangeMode` exactly when the checks before pass, that check fails,
+  and the request has no potential attempt
   (`SearchContext.checkErrorFor?_eq_noPotentialChangeMode_iff`);
 * every other error is that of `SearchContext.checkError?`
   (`SearchContext.checkErrorFor?_eq_some_iff_of_ne`);
@@ -31,6 +31,10 @@ The module holds these theorems about `SearchContext.checkErrorFor?`:
 * when the error is `RequestError.noChangeOutputForMemo`, no change mode that the change strategy
   lists without the change memo for a potential attempt of the request has a shielded change output
   (`SearchContext.changePool_eq_none_of_noChangeOutputForMemo`).
+
+Without a change memo, the check of the change modes passes exactly when the request has a potential
+attempt (`SearchContext.hasPotentialChangeMode_withStrategy_iff`), because no list of a change
+strategy is then empty.
 
 The errors of the three functions are those of `SearchContext.checkErrorFor?` and of the test of the
 range (`SearchContext.runRequestFor_eq_error_iff`, `SearchContext.runRequestReportFor_eq`,
@@ -116,14 +120,36 @@ theorem checkErrorFor?_eq_noChangeOutputForMemo_iff (sc : SearchContext) (s : Ch
   · intro ⟨he, h⟩
     exact ⟨_, he, (sc.strategyError_eq_iff s _ _).mpr (.inl ⟨rfl, .inl ⟨h, rfl⟩⟩)⟩
 
+/-- The check of the change modes without a change memo. Let the caller give no change memo:
+`sc.settings.hasMemo = false`. Then the change strategy `s` lists a change mode for some potential
+attempt exactly when the request has a potential attempt: every list of `s` starts with a change
+mode without a change output. -/
+theorem hasPotentialChangeMode_withStrategy_iff {sc : SearchContext} (s : ChangeStrategy)
+    (h : sc.settings.hasMemo = false) :
+    (sc.withStrategy s).HasPotentialChangeMode ↔ sc.potentialAttempts ≠ [] := by
+  constructor
+  · intro ⟨_, hp, _⟩
+    exact List.ne_nil_of_mem hp
+  · intro hne
+    obtain ⟨p, hp⟩ := List.exists_mem_of_ne_nil _ hne
+    refine ⟨p, hp, ?_⟩
+    show s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange sc.payouts p.kind
+      p.sourceSummary ≠ []
+    rw [h, ChangeStrategy.modes_of_not_hasMemo]
+    exact List.cons_ne_nil _ _
+
 /-- The error of the change modes. It is the result exactly when the checks before the check of the
-change modes pass, and the change strategy lists no change mode for any potential attempt, with the
-change memo and without it. -/
+change modes pass, the change strategy lists no change mode for any potential attempt, and the
+request has no potential attempt. The second fact follows from the third. -/
 theorem checkErrorFor?_eq_noPotentialChangeMode_iff (sc : SearchContext) (s : ChangeStrategy) :
     sc.checkErrorFor? s = some .noPotentialChangeMode ↔
       (sc.withStrategy s).checkError? = some .noPotentialChangeMode ∧
-        ¬ ((sc.withMemo false).withStrategy s).HasPotentialChangeMode := by
-  rw [checkErrorFor?, Option.map_eq_some_iff]
+        sc.potentialAttempts = [] := by
+  have hwithout : ¬ ((sc.withMemo false).withStrategy s).HasPotentialChangeMode ↔
+      sc.potentialAttempts = [] :=
+    (not_congr (hasPotentialChangeMode_withStrategy_iff (sc := sc.withMemo false) s rfl)).trans
+      Decidable.not_not
+  rw [checkErrorFor?, Option.map_eq_some_iff, ← hwithout]
   constructor
   · intro ⟨e, he, heq⟩
     rcases (sc.strategyError_eq_iff s e _).mp heq with ⟨rfl, ⟨_, h⟩ | ⟨h, _⟩⟩ | ⟨hne, h⟩
@@ -185,7 +211,7 @@ theorem changePool_eq_none_of_noChangeOutputForMemo {sc : SearchContext} {s : Ch
     have hmodes := hempty
     unfold withStrategy ChangeStrategy.modes at hmodes
     dsimp only at hmodes
-    rw [hmemo, Bool.not_true, Bool.false_and, baseListOf_false,
+    rw [hmemo, Bool.not_true, baseListOf_false,
       ChangeStrategy.changeOutputs_of_coinbase_or_memo (.inr rfl), List.map_eq_nil_iff] at hmodes
     exact hmodes
   cases hc : changePool m.destination with

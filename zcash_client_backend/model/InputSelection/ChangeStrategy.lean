@@ -32,10 +32,8 @@ The change outputs of the list are the shielded change or the transparent change
 * no value pool is a source value pool, and the case before does not apply: the shielded change
   (`ChangeStrategy.changeOutputs_of_shielded`).
 
-A change mode without a change output comes before the change modes with these change outputs when
-the caller gave no change memo, no value pool is a source value pool, and one of three facts holds:
-a source class holds coinbase outputs, the policy is `transparentChangeFromTransparentInputs`, or no
-payment in a value pool is worth more than 0.
+A change mode without a change output comes before the change modes with these change outputs
+exactly when the caller gave no change memo.
 
 The module also defines the fixed context of a search with the lists of a change strategy
 (`SearchContext.withStrategy`). These lists do not depend on the dust action
@@ -301,22 +299,14 @@ asked for one change output, most preferred first. The argument `s` is the chang
 `canReceive` is the set of the value pools in which the account can receive change, `po` is the
 payouts, `k` is the kind of the attempt, and `src` is the source summary. The list has one change
 mode for each element of `changeOutputs`, in the order of `changeOutputs`. A change mode without a
-change output comes before them when three facts hold:
-
-* the caller gave no change memo;
-* no value pool is a source value pool;
-* a source class holds coinbase outputs, or the policy is `transparentChangeFromTransparentInputs`,
-  or no payment in a value pool is worth more than 0.
+change output comes before them exactly when the caller gave no change memo. So the list is never
+empty without a change memo. With a change memo, it is empty when `changeOutputs` is empty.
 
 The successor of a change mode without a change output is the first element of `changeOutputs`, and
 it has none when `changeOutputs` is empty (`baseListOf`). -/
 def modes (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures) (canReceive : PoolSet)
     (po : Payouts) (k : AttemptKind) (src : SourceSummary) : List ChangeMode :=
-  baseListOf
-    (!hasMemo && decide ((∀ x, src.pools x = false) ∧
-      (src.coinbase = true ∨ s.policy = .transparentChangeFromTransparentInputs ∨
-        po.NoShieldedValue)))
-    (s.changeOutputs hasMemo closures canReceive po k src)
+  baseListOf (!hasMemo) (s.changeOutputs hasMemo closures canReceive po k src)
 
 end ChangeStrategy
 

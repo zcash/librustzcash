@@ -7,10 +7,10 @@ import InputSelection.Examples.OutputSetFixtures
 # Examples for the error of a change memo
 
 Requests of an account that can receive shielded change in no value pool, with P2PKH outputs as the
-only sources, with and without a change memo: the error of the change memo, the error of the change
-modes, and the error of an earlier check. One example has the lists of change modes for the two
-orders of the change memo and the change strategy. The module also has the theorems about these
-errors, instantiated.
+only sources, with and without a change memo: the error of the change memo, and the error of an
+earlier check. A request without a source has the error of the change modes. One example has the
+lists of change modes for the two orders of the change memo and the change strategy. The module also
+has the theorems about these errors, instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -23,7 +23,7 @@ open InputSelection.Examples.Fixtures (ironwoodPayment)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhMode classSources twoTransparentPayments)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith noPools withoutNotes)
-open InputSelection.Examples.NoChangeFixtures (noChangeSearch noChangeThenP2pkh)
+open InputSelection.Examples.NoChangeFixtures (noChangeSearch noChangeThenP2pkh noChangeLast)
 open InputSelection.Examples.OutputSetFixtures (outputLists)
 
 /-- The fixed context `noChangeSearch` with the payouts `payouts` and P2PKH outputs as the only
@@ -66,14 +66,33 @@ example :
       ((sc.withMemo true).withStrategy s).checkError? = some .noPotentialChangeMode := by
   decide
 
-/-- A request with a payment of 40,000 in Ironwood, and the policy `shieldChange`. The change
-strategy lists shielded change alone, with a change memo and without one, so the error is that of
-the change modes in both cases. -/
+/-- A request with a payment of 40,000 in Ironwood, and the policy `shieldChange`. With a change
+memo, the list is empty, and the error is that of the change memo. Without it, the list is a change
+mode without a change output alone, and the checks pass. -/
 example :
-    ∀ hasMemo, ((memoSearch ironwoodPayment).withMemo hasMemo).checkErrorFor?
-        (strategyWith .shieldChange) =
-      some .noPotentialChangeMode := by
+    let sc := memoSearch ironwoodPayment
+    let s := strategyWith .shieldChange
+    (sc.withMemo true).checkErrorFor? s = some .noChangeOutputForMemo ∧
+      (sc.withStrategy s).listedModes .general (withoutNotes false) = [noChangeLast] ∧
+      sc.checkErrorFor? s = none := by
   decide
+
+/-- The error of the change modes. The request has no source class, and the spend policy permits no
+value pool. So it has no potential attempt, and the error is the same with a change memo and without
+one. -/
+example :
+    let sc := { memoSearch ironwoodPayment with transparentSources := classSources [] }
+    sc.potentialAttempts = [] ∧
+      ∀ hasMemo, (sc.withMemo hasMemo).checkErrorFor? (strategyWith .shieldChange) =
+        some .noPotentialChangeMode := by
+  decide
+
+/-- The error of the change modes means that the request has no potential attempt, for every change
+strategy, with and without a change memo, by
+`SearchContext.checkErrorFor?_eq_noPotentialChangeMode_iff`. -/
+example (sc : SearchContext) (s : ChangeStrategy)
+    (h : sc.checkErrorFor? s = some .noPotentialChangeMode) : sc.potentialAttempts = [] :=
+  ((sc.checkErrorFor?_eq_noPotentialChangeMode_iff s).mp h).2
 
 /-- With a change memo, an earlier check that fails keeps its error: here Ironwood holds a payment
 and is not usable. -/

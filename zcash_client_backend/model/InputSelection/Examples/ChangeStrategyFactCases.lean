@@ -26,7 +26,8 @@ open InputSelection.Examples.Fixtures
 open InputSelection.Examples.RequestFixtures (oneIronwood)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhCoinbase pqSingle p2pkhChange p2pkhMode oneInput)
-open InputSelection.Examples.NoChangeFixtures (noChangeSearch noChangeThenP2pkh)
+open InputSelection.Examples.NoChangeFixtures
+  (noChangeSearch noChangeThenP2pkh noChangeThenIronwood)
 open InputSelection.Examples.ChangeStrategyFixtures
 
 /-! ## The facts about the list -/
@@ -85,26 +86,25 @@ example (s : ChangeStrategy) (hasMemo : Bool) (canReceive : PoolSet) (k : Attemp
   ⟨ChangeStrategy.mem_changePools_of_mem_modes hm hx, ChangeStrategy.canReceive_of_mem_modes hm hx,
     ChangeStrategy.open_or_source_of_mem_modes hm hx⟩
 
-/-- With notes of Orchard as a source, every listed change mode has a change output, by
-`ChangeStrategy.hasChangeOutput_of_source`. With a change memo, every listed change mode has one
-that is shielded, by `ChangeStrategy.hasChangeOutput_of_hasMemo` and
-`ChangeStrategy.transparentOutputSizes_of_mem_modes`. -/
-example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) :
-    (∀ m ∈ s.modes hasMemo fromNU8 noPools ironwoodPayment k (coinbaseWith (.single .orchard)),
-        m.HasChangeOutput) ∧
-      (hasMemo = true →
-        ∀ m ∈ s.modes hasMemo fromNU8 noPools ironwoodPayment k (withoutNotes true),
-          m.HasChangeOutput ∧ m.transparentOutputSizes = []) :=
-  ⟨fun _ hm => ChangeStrategy.hasChangeOutput_of_source (x := .orchard) (by decide) hm,
-    fun h _ hm => ⟨ChangeStrategy.hasChangeOutput_of_hasMemo h hm,
-      ChangeStrategy.transparentOutputSizes_of_mem_modes (Or.inl h) hm⟩⟩
+/-- With a change memo, every listed change mode has a change output that is shielded, by
+`ChangeStrategy.hasChangeOutput_of_hasMemo` and
+`ChangeStrategy.transparentOutputSizes_of_mem_modes`, for every set of value pools in which the
+account can receive change. -/
+example (s : ChangeStrategy) (canReceive : PoolSet) (k : AttemptKind) (src : SourceSummary) :
+    ∀ m ∈ s.modes true fromNU8 canReceive ironwoodPayment k src,
+      m.HasChangeOutput ∧ m.transparentOutputSizes = [] :=
+  fun _ hm => ⟨ChangeStrategy.hasChangeOutput_of_hasMemo rfl hm,
+    ChangeStrategy.transparentOutputSizes_of_mem_modes (Or.inl rfl) hm⟩
 
-/-- If the list has a change mode without a change output, then the caller gave no change memo, and
-no value pool is a source value pool, by `ChangeStrategy.of_not_hasChangeOutput`. -/
-example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) (src : SourceSummary)
-    (h : noChangeThenP2pkh ∈ s.modes hasMemo fromNU8 allPools ironwoodPayment k src) :
-    hasMemo = false ∧ ∀ x, src.pools x = false :=
-  ChangeStrategy.of_not_hasChangeOutput h (by decide)
+/-- Without a change memo, the list starts with a change mode without a change output, for every
+change strategy, all closure states, all payouts and all sources, by
+`ChangeStrategy.modes_of_not_hasMemo`. -/
+example (s : ChangeStrategy) (closures : PoolClosures) (canReceive : PoolSet) (po : Payouts)
+    (k : AttemptKind) (src : SourceSummary) :
+    ((s.modes false closures canReceive po k src).head?.map fun m => decide m.HasChangeOutput) =
+      some false := by
+  rw [ChangeStrategy.modes_of_not_hasMemo]
+  rfl
 
 /-- With a source class with post-quantum outputs, no list of a change strategy has the P2PKH change
 output, as a change mode or as a successor, by `ChangeStrategy.isPostQuantum_of_mem_modes` and
@@ -152,13 +152,18 @@ example (policy : TransparentChangePolicy) (hasMemo coinbase postQuantum : Bool)
 
 /-- The lists for the kind `paymentPool` and the notes of Ironwood, by
 `ChangeStrategy.modes_paymentPool_of_canReceive` and
-`ChangeStrategy.modes_paymentPool_of_not_canReceive`, for every change strategy. -/
+`ChangeStrategy.modes_paymentPool_of_not_canReceive`, for every change strategy. When the account
+can receive change in Ironwood, the change is there. Without a change memo, a change mode without a
+change output comes before it. -/
 example (s : ChangeStrategy) (hasMemo : Bool) :
-    s.modes hasMemo fromNU8 allPools ironwoodPayment .paymentPool (.ofPools (.single .ironwood)) =
+    s.modes false fromNU8 allPools ironwoodPayment .paymentPool (.ofPools (.single .ironwood)) =
+        [noChangeThenIronwood, ironwoodOne] ∧
+      s.modes true fromNU8 allPools ironwoodPayment .paymentPool (.ofPools (.single .ironwood)) =
         [ironwoodOne] ∧
       s.modes hasMemo fromNU8 noPools ironwoodPayment .paymentPool (.ofPools (.single .ironwood)) =
         s.modes hasMemo fromNU8 noPools ironwoodPayment .general (.ofPools (.single .ironwood)) :=
   ⟨ChangeStrategy.modes_paymentPool_of_canReceive rfl,
+    ChangeStrategy.modes_paymentPool_of_canReceive rfl,
     ChangeStrategy.modes_paymentPool_of_not_canReceive rfl⟩
 
 /-! ## Requests with the lists of a change strategy -/

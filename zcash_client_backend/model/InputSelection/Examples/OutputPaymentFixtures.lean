@@ -11,11 +11,11 @@ transparent outputs (`outputBytesLayout`), the fixed context of a payment with t
 (`outputPayment`), one such context with the notes of a candidate (`outputPaymentSearch`,
 `ironwoodThirty`), change strategies (`toP2pkh`, `withoutReceivers`), the value of a request for a
 view (`proposalFor`), and the proposals of the examples (`paymentProposal`). The modules
-`OutputPaymentCases`, `OutputReportCases`, `FurtherOutputCases`, `ClassInputCases`,
-`FreeOutputFixtures`, `FreeOutputCases`, `FreeOutputRequestCases`, `FreeOutputFeeCases`,
-`FreeOutputListCases`, `FreeOutputChoiceCases`, `SweepOutputCases`, `AllFundsFixtures`,
-`AllFundsFailureFixtures`, `AllFundsPathCases`, `AllFundsFreeInputCases` and `AllFundsFinalCases`
-use these values.
+`OutputPaymentCases`, `OutputReportCases`, `ExactPaymentCases`, `FurtherOutputCases`,
+`ClassInputCases`, `FreeOutputFixtures`, `FreeOutputCases`, `FreeOutputRequestCases`,
+`FreeOutputFeeCases`, `FreeOutputListCases`, `FreeOutputChoiceCases`, `SweepOutputCases`,
+`AllFundsFixtures`, `AllFundsFailureFixtures`, `AllFundsPathCases`, `AllFundsFreeInputCases` and
+`AllFundsFinalCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -101,9 +101,11 @@ def outputPayment (payouts : Payouts) (classes : List TransparentClass) : Search
     feeRule := .fixed 1_000 }
 
 /-- The fixed context `outputPayment` of a payment of 20,000 in Ironwood with P2PKH outputs as a
-source. The change strategy lists one Ironwood change output for every attempt. The fee is fixed, so
-the floor of every input class is 0: no note and no output is worth more than 0 and at most its
-floor, and the wallet adds no free input to a proposal for a request of this context. -/
+source. Its own lists have one Ironwood change output alone, for every attempt. The lists of
+`outputPaymentSearch.withStrategy toShielded`, for a change strategy with the policy `shieldChange`,
+have a change mode without a change output first and then the Ironwood change output. The fee is
+fixed, so the floor of every input class is 0: no note and no output is worth more than 0 and at
+most its floor, and the wallet adds no free input to a proposal for a request of this context. -/
 def outputPaymentSearch : SearchContext := outputPayment (ironwoodPayoutOf 20_000) [p2pkh]
 
 /-- One Ironwood note of 30,000, and no note in another value pool. -/
