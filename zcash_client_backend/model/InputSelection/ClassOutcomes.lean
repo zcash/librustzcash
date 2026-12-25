@@ -163,13 +163,7 @@ theorem outcome_eq_failure_iff (ha : q.Assumptions lists v) (reason : ClassReaso
         (Option.map ClassReason.allFunds (Option.map _ limit?))) hbreak
     | @valueMissing hpasses hfirst notes use hsecond c missing hfits hkept hmissing hpos =>
       rw [step_eq_secondStage ha hpasses hfirst]
-      have hstage : q.secondStage lists = .selected
-          { exactNotes := notes
-            use := use
-            counts := fun k => c.counts k + q.everythingPart.eligibleCounts lists k } := by
-        refine hsecond.secondStage_eq.trans ((ite_eq_right fun h => ?_).trans ?_)
-        · exact Bool.false_ne_true (h.2.symm.trans (hfits h.1))
-        · rw [hkept]
+      have hstage := hsecond.secondStage_eq_selected hfits hkept
       rcases secondStage_cases ha hpasses hfirst with
         ⟨_, hstage', _⟩ | ⟨notes', use', c', s, hstage', _, hsecond', _, hkept', hvalue⟩ | hstage'
       · nomatch hstage.symm.trans hstage'

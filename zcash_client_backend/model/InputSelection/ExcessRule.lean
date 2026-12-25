@@ -51,7 +51,10 @@ The module holds these theorems:
   listed change mode (`eq_of_applyRuleV1_eq_some`);
 * without an auxiliary fee, rule V1 of a listed change mode has a result exactly when the table has
   that change mode with nothing added to the fee (`applyRuleV1_none_eq_some_iff_excessUse?`). This
-  is the one difference: the wallet needs no auxiliary fee for the table.
+  is the one difference: the wallet needs no auxiliary fee for the table;
+* in the change mode of the table, rule V1 has the result of the table for every auxiliary fee of at
+  least the fee, and without one when nothing goes to the fee
+  (`applyRuleV1_of_excessUse?_eq_some`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -417,5 +420,30 @@ theorem applyRuleV1_none_eq_some_iff_excessUse? (hmemo : settings.hasMemo = fals
       · rfl
     rw [hadded]
     exact (and_iff_right rfl).symm
+
+/-- Rule V1 has the result of the table in the change mode of the table, for an auxiliary fee of at
+least the fee.
+
+Hypotheses: there is no change memo; the table has the use `u` for the excess `e`; and when `u` adds
+a positive amount to the fee, there is an auxiliary fee, and it is at least `fee`. With nothing
+added to the fee, there need be no auxiliary fee.
+
+Conclusion: rule V1 in the change mode of `u`, at the fee `fee` and the surplus `e`, returns the
+change values of `u`, and the fee `fee` plus the amount that `u` adds. The theorem says nothing of
+the other listed change modes, in which rule V1 can have a result too. -/
+theorem applyRuleV1_of_excessUse?_eq_some (hmemo : settings.hasMemo = false)
+    (h : excessUse? settings change? e = some u) {aux? : Option Zatoshis} {fee : Nat}
+    (haux : 0 < u.addedToFee → ∃ aux, aux? = some aux ∧ fee ≤ aux.val) :
+    u.mode.applyRuleV1 settings aux? fee e =
+      some { changeValues := u.changeValues, feePaid := fee + u.addedToFee } := by
+  rcases excessUse?_cases h with
+    ⟨rfl, rfl⟩ | ⟨x, rfl, hpos, haction, hlt, hle, rfl⟩ | ⟨x, rfl, hpos, hle, rfl⟩
+  · exact (noChangeRuleV1_eq_some_iff ..).mpr ⟨Or.inl rfl, rfl⟩
+  · obtain ⟨aux, rfl, hfee⟩ := haux hpos
+    refine (noChangeRuleV1_eq_some_iff ..).mpr ⟨Or.inr ((surplusToFee_iff ..).mpr
+      ⟨_, aux, rfl, rfl, hle, Or.inr ⟨haction, ?_⟩⟩), rfl⟩
+    show fee + e < aux.val + settings.dustPolicy.dustThreshold
+    omega
+  · exact ((ruleV1_one_eq_some_iff_excessUse? hmemo x fee e _).mpr ⟨_, h, rfl, rfl⟩)
 
 end InputSelection

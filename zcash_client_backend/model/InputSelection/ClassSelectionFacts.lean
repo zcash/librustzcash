@@ -83,6 +83,14 @@ theorem exactAmount_le_valueSum {list : Pool → List Note} (h : q.exactNotes? l
   rw [← htake]
   exact (fewestCountWorth?_eq_some_iff.mp hcount).2.1
 
+/-- An exact class is a named value pool, under the assumptions: the request names it, and the
+checks of the request pass, so it is usable. -/
+theorem namedPool_of_exactAmount_pos (ha : q.Assumptions lists v) {x : Pool}
+    (hx : 0 < q.exactAmount x) : q.namedPart.namedPool x = true := by
+  have hname : q.names x = true := by rw [names, decide_eq_true hx, Bool.or_true]
+  exact Bool.and_eq_true_iff.mpr
+    ⟨(checkError?_eq_none_iff.mp ha.passesChecks).2.2.1 x hname, hname⟩
+
 /-- An exact amount that needs more notes than the cap.
 
 Hypotheses: the assumptions hold; the list by value of the value pool `x` is worth less than the
@@ -95,11 +103,8 @@ theorem cap_lt_length_of_worth (ha : q.Assumptions lists v) {x : Pool}
     {s : List Note} (hs : Note.DistinctPositions s)
     (hsub : ∀ note ∈ s, note ∈ (v x).eligibleFor q.locks q.params.floor)
     (hworth : q.exactAmount x ≤ Note.valueSum s) : q.params.cap x < s.length := by
-  have hpos : 0 < q.exactAmount x :=
-    Nat.lt_of_le_of_lt (Nat.zero_le _) (fewestNotesWorth?_eq_none_iff.mp h)
-  have hname : q.names x = true := by rw [names, decide_eq_true hpos, Bool.or_true]
-  have hx : q.namedPart.namedPool x = true := Bool.and_eq_true_iff.mpr
-    ⟨(checkError?_eq_none_iff.mp ha.passesChecks).2.2.1 x hname, hname⟩
+  have hx := namedPool_of_exactAmount_pos ha
+    (Nat.lt_of_le_of_lt (Nat.zero_le _) (fewestNotesWorth?_eq_none_iff.mp h))
   rw [show lists.eligibleByValue q.params q.locks x = _ from
     AllFundsRequest.eligibleByValue_eq (q := q.namedPart) ha.agrees hx] at h
   refine cap_lt_length_of_fewestNotesWorth?_eq_none

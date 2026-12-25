@@ -44,7 +44,9 @@ def paid (q : ClassRequest) (lists : SearchLists) (s : SelectedInputs) : Nat :=
 
 /-- The balance of the transaction of selected inputs. The argument `q` is the request, `lists` is
 the lists, and `s` is the selected inputs. The change values are those of the use of the excess, and
-the fee is `q.paid lists s`. The result is `none` when one of these amounts exceeds `MAX_MONEY`. -/
+the fee is `q.paid lists s`. The result is `none` when one of these amounts exceeds `MAX_MONEY`. The
+value of the output has no part in the function. So a balance can exist for selected inputs that
+leave the output with less than its least value, and for which there is no proposal. -/
 def balance? (q : ClassRequest) (lists : SearchLists) (s : SelectedInputs) :
     Option TransactionBalance :=
   let result : RuleV1Result := { changeValues := s.use.changeValues, feePaid := q.paid lists s }
@@ -83,27 +85,39 @@ def stepOutcome (q : ClassRequest) (lists : SearchLists) :
       | none => .failure none
     else .failure (some (.allFunds (.valueMissing (q.leastValue - q.valueOf lists s).toNat)))
 
-/-- The function for a request by class. The argument `q` is the request, `reports` is the reports
-of storage, and `lists` is the lists. The result is the error of the first check that fails, and the
-error `inputsOutOfRange` when the named classes fail the test of the range. Otherwise it is the
-outcome of the stages. -/
-def outcome (q : ClassRequest) (reports : EverythingReports) (lists : SearchLists) :
-    Except ClassRequestError (ProposalOutcome ClassReason) :=
+/-- The stages of a request after its checks. The argument `q` is the request, `reports` is the
+reports of storage, and `lists` is the lists. The result is the error of the first check that fails,
+and the error `inputsOutOfRange` when the named classes fail the test of the range. Otherwise it is
+the value of the stages. -/
+def checkedStep (q : ClassRequest) (reports : EverythingReports) (lists : SearchLists) :
+    Except ClassRequestError ClassStep :=
   match q.checkError? with
   | some err => .error err
   | none =>
-    if q.namedPart.passesRange lists = true then
-      .ok (q.stepOutcome lists (q.step reports lists))
+    if q.namedPart.passesRange lists = true then .ok (q.step reports lists)
     else .error (.request .inputsOutOfRange)
+
+/-- The function for a request by class. The argument `q` is the request, `reports` is the reports
+of storage, and `lists` is the lists. The result is the error of a check or of the test of the range
+(`ClassRequest.checkedStep`), and otherwise the outcome of the stages. -/
+def outcome (q : ClassRequest) (reports : EverythingReports) (lists : SearchLists) :
+    Except ClassRequestError (ProposalOutcome ClassReason) :=
+  (q.checkedStep reports lists).map (q.stepOutcome lists)
 
 variable {q : ClassRequest} {lists : SearchLists} {v : WalletView} {notes : Pool → List Note}
   {use : ExcessUse} {reports : EverythingReports}
 
+/-- Under the assumptions, the checks and the test of the range pass. -/
+theorem checkedStep_eq (ha : q.Assumptions lists v) (reports : EverythingReports) :
+    q.checkedStep reports lists = .ok (q.step reports lists) := by
+  rw [checkedStep, ha.passesChecks]
+  exact ite_eq_left ha.passesRange
+
 /-- Under the assumptions, the outcome of the function is that of the stages. -/
 theorem outcome_eq_stepOutcome (ha : q.Assumptions lists v) (reports : EverythingReports) :
     q.outcome reports lists = .ok (q.stepOutcome lists (q.step reports lists)) := by
-  rw [outcome, ha.passesChecks]
-  exact ite_eq_left ha.passesRange
+  rw [outcome, checkedStep_eq ha]
+  rfl
 
 /-! ## The range -/
 
@@ -150,11 +164,8 @@ theorem sumClasses_totals_le_maxMoney (ha : q.Assumptions lists v) {list : Pool 
   have hexact : ∀ x, 0 < q.exactAmount x → .notes x ∈ q.namedPart.classes ∧
       Note.valueSum (notes x) ≤ (q.namedPart.eligibleTotal? lists (.notes x)).getD 0 :=
     fun x hx => by
-      have hname : q.names x = true := by
-        rw [names, decide_eq_true hx, Bool.or_true]
-      have hnamed := (notes_mem_over_iff (q := q) (pools := q.names)
-        (legacy := q.legacy.isAll) x).mpr
-          ⟨(checkError?_eq_none_iff.mp ha.passesChecks).2.2.1 x hname, hname⟩
+      have hnamed := (AllFundsRequest.notes_mem_classes_iff _ x).mpr
+        (namedPool_of_exactAmount_pos ha hx)
       obtain ⟨total, htotal⟩ := Option.isSome_iff_exists.mp (hsome _ hnamed)
       refine ⟨hnamed, ?_⟩
       rw [htotal]

@@ -166,4 +166,21 @@ example (settings : ChangeSettings) (hmemo : settings.hasMemo = false) (e : Nat)
   nomatch (eq_of_applyRuleV1_eq_some hmemo (hmem _ (Or.inr ⟨_, rfl, rfl⟩)) (hmem _ (Or.inl rfl)) rfl
     h hres').1
 
+/-- For an auxiliary fee above the fee, rule V1 has the result of the table in the change mode of
+the table, by `applyRuleV1_of_excessUse?_eq_some`. With nothing added to the fee, that holds without
+an auxiliary fee too. -/
+example (settings : ChangeSettings) (hmemo : settings.hasMemo = false) (change? : Option Pool)
+    (e : Nat) (u : ExcessUse) (h : excessUse? settings change? e = some u) (fee : Nat)
+    (aux : Zatoshis) (hlt : fee < aux.val) :
+    u.mode.applyRuleV1 settings (some aux) fee e =
+        some { changeValues := u.changeValues, feePaid := fee + u.addedToFee } ∧
+      (u.addedToFee = 0 → u.mode.applyRuleV1 settings none fee e =
+        some { changeValues := u.changeValues, feePaid := fee }) := by
+  refine ⟨applyRuleV1_of_excessUse?_eq_some hmemo h fun _ => ⟨aux, rfl, Nat.le_of_lt hlt⟩,
+    fun hzero => ?_⟩
+  have hresult := applyRuleV1_of_excessUse?_eq_some hmemo h (aux? := none) (fee := fee)
+    fun hpos => absurd hzero (Nat.ne_of_gt hpos)
+  rw [hzero] at hresult
+  exact hresult
+
 end InputSelection.Examples.ExcessRuleCases

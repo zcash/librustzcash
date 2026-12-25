@@ -19,7 +19,11 @@ the wallet has the inputs of the proposal. The proposal is the first proposal of
 wallet can then split the change, and adds free inputs. The module `AllFundsFinal` has the function
 for the whole request.
 
-The module holds these theorems, under the assumptions of `AllFundsRequest.Assumptions` and for
+The first inputs of the list of an input class are every eligible input of the class, when the list
+has as many inputs as are eligible (`AllFundsRequest.mem_firstNotes_of_le_length`,
+`AllFundsRequest.mem_firstOutputs_of_le_length`). The other classes have no part in these theorems.
+
+The module also holds these theorems, under the assumptions of `AllFundsRequest.Assumptions` and for
 numbers of eligible inputs within the limits: the first inputs of the lists are all eligible inputs
 of the view (`AllFundsRequest.mem_first_of_withinLimits`), and the input totals of the candidate are
 the totals that the wallet has for the test of the range
@@ -172,6 +176,51 @@ theorem eligibleOutputsIn_eq_of_withinLimits (ha : q.Assumptions lists v)
   rw [eligibleOutputsIn_eq ha.agrees ht]
   exact List.take_of_length_le hcap
 
+/-- The first inputs of a list are every eligible note. Let the lists agree with the view, let `x`
+be a named value pool, and let `counts` have the number of eligible notes of `x`, which is at most
+the length of the list of `x`. Then every eligible note of `x` in the view is a first note of the
+list. The theorem says nothing of the other input classes. -/
+theorem mem_firstNotes_of_le_length (hagree : lists.AgreesFor v q.params [q.locks]) {x : Pool}
+    (hx : q.namedPool x = true) {counts : SpendCounts}
+    (hcounts : counts (.notes x) = q.eligibleCounts lists (.notes x))
+    (hlen : counts (.notes x) ≤ q.lengths lists (.notes x)) {note : Note}
+    (hnote : note ∈ (v x).eligibleFor q.locks q.params.floor) :
+    note ∈ q.firstNotes lists counts x := by
+  change counts (.notes x) ≤ ((lists.eligibleByValue q.params q.locks x).map Note.value).length
+    at hlen
+  unfold firstNotes
+  rw [hcounts, ← length_orderWhere_eq_eligibleCounts hagree hx] at hlen ⊢
+  rw [List.length_map, eligibleByValue_eq hagree hx, List.length_take] at hlen
+  rw [eligibleByValue_eq hagree hx, List.take_of_length_le (Nat.le_trans hlen (Nat.min_le_left ..)),
+    List.take_length]
+  exact ((v x).orderWhere_perm ..).mem_iff.mpr hnote
+
+/-- The first inputs of a list are every eligible output. Let the lists agree with the view, let `o`
+be an output of the view in a lock class of the policy, with a source class of the request and worth
+more than the floor of its class, and let `counts` have the number of eligible outputs of that
+class, which is at most the length of its list. Then `o` is a first output of the lists. -/
+theorem mem_firstOutputs_of_le_length (hagree : lists.AgreesFor v q.params [q.locks])
+    {o : SpendableOutput} (ht : q.params.sourceClasses o.cls = true) {counts : SpendCounts}
+    (hcounts : counts (.transparent o.cls) = q.eligibleCounts lists (.transparent o.cls))
+    (hlen : counts (.transparent o.cls) ≤ q.lengths lists (.transparent o.cls))
+    (hview : o ∈ q.locks.classes.flatMap v.outputs)
+    (hvalue : q.params.outputFloor o.cls < o.value) : o ∈ q.firstOutputs lists counts := by
+  change counts (.transparent o.cls) ≤
+    (((q.contextWith 0).eligibleOutputsIn lists q.locks o.cls).map SpendableOutput.value).length
+    at hlen
+  rw [List.length_map] at hlen
+  refine List.mem_flatMap.mpr ⟨o.cls, ((q.contextWith 0).mem_orderedClasses_iff _ _).mpr ht, ?_⟩
+  rw [List.take_of_length_le (Nat.le_of_not_lt fun hlt => ?_)]
+  · rw [hcounts, eligibleCounts_transparent hagree ht] at hlen
+    rw [eligibleOutputsIn_eq hagree ht, List.length_take] at hlen
+    rw [eligibleOutputsIn_eq hagree ht, List.take_of_length_le
+      (Nat.le_trans hlen (Nat.min_le_left ..))]
+    exact List.mem_filter.mpr ⟨(v.outputsFor_perm q.locks o.cls).mem_iff.mpr
+      (List.mem_filter.mpr ⟨hview, decide_eq_true rfl⟩), decide_eq_true hvalue⟩
+  · rw [hcounts, eligibleCounts_transparent hagree ht, eligibleOutputsIn_eq hagree ht,
+      List.length_take] at hlt
+    exact Nat.not_lt_of_le (Nat.min_le_right ..) hlt
+
 /-- Within the limits, the first inputs of the lists are every eligible input.
 
 Hypotheses: the assumptions hold (`AllFundsRequest.Assumptions`), and the numbers of eligible inputs
@@ -187,19 +236,11 @@ theorem mem_first_of_withinLimits (ha : q.Assumptions lists v)
       ∀ o, q.params.sourceClasses o.cls = true → o ∈ q.locks.classes.flatMap v.outputs →
         q.params.outputFloor o.cls < o.value →
           o ∈ q.firstOutputs lists (q.eligibleCounts lists) := by
-  constructor
-  · intro x note hx hnote
-    unfold firstNotes
-    rw [eligibleByValue_eq_of_withinLimits ha hwithin hx,
-      ← length_orderWhere_eq_eligibleCounts ha.agrees hx,
-      List.take_length]
-    exact ((v x).orderWhere_perm ..).mem_iff.mpr hnote
-  · intro o ht hview hvalue
-    refine List.mem_flatMap.mpr ⟨o.cls, ((q.contextWith 0).mem_orderedClasses_iff _ _).mpr ht, ?_⟩
-    rw [eligibleOutputsIn_eq_of_withinLimits ha hwithin ht, eligibleCounts_transparent ha.agrees ht,
-      List.take_of_length_le (Nat.le_refl _)]
-    exact List.mem_filter.mpr ⟨(v.outputsFor_perm q.locks o.cls).mem_iff.mpr
-      (List.mem_filter.mpr ⟨hview, decide_eq_true rfl⟩), decide_eq_true hvalue⟩
+  have hlen := le_lengths_of_withinLimits ha.agrees ha.validEstimate ha.coversTransparentInputs
+    ha.classSize_pos (fun _ => Nat.le_refl _) hwithin
+  exact ⟨fun x _ hx hnote => mem_firstNotes_of_le_length ha.agrees hx rfl (hlen _) hnote,
+    fun _ ht hview hvalue =>
+      mem_firstOutputs_of_le_length ha.agrees ht rfl (hlen _) hview hvalue⟩
 
 /-- Within the limits, the input totals of the candidate are the totals of the wallet.
 

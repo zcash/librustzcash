@@ -98,6 +98,24 @@ theorem SecondInputs.secondStage_eq (h : q.SecondInputs lists notes use) :
     q.secondStage lists = q.secondStageWith lists notes use := by
   simp only [secondStage, h.notes_eq, h.use_eq]
 
+/-- The second stage has selected inputs when the second selection keeps a choice. The fixed inputs
+are within the limits alone, when there are any, and the kept choice is `c`. The selected inputs
+have the counts of `c`, and every eligible input of the classes with `everything`. The value of the
+output has no part in the theorem. -/
+theorem SecondInputs.secondStage_eq_selected (h : q.SecondInputs lists notes use)
+    {c : PricedChoice}
+    (hfits : (q.secondSelection lists notes use.mode).HasFixed →
+      (q.secondSelection lists notes use.mode).withinLimits
+        (q.secondSelection lists notes use.mode).fixed.counts = true)
+    (hkept : (q.secondSelection lists notes use.mode).select = .ok (some c)) :
+    q.secondStage lists = .selected
+      { exactNotes := notes
+        use := use
+        counts := fun k => c.counts k + q.everythingPart.eligibleCounts lists k } := by
+  refine h.secondStage_eq.trans ((ite_eq_right fun hover => ?_).trans ?_)
+  · exact Bool.false_ne_true (hover.2.symm.trans (hfits hover.1))
+  · rw [hkept]
+
 /-- When an exact class gives no notes from its list by value, the reason for the first such class
 has its limit. The size estimate covers the spends. -/
 theorem exists_overCapReason?_eq_some (hvalid : q.context.layout.ValidEstimate)

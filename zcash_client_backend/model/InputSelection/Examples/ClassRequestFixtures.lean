@@ -75,10 +75,12 @@ def bundleLimits (s o i : Nat) : Limits :=
 /-- The settings `reject` with the policy dust threshold 5,000 and the cap 20,000. -/
 def rejectFive : ChangeSettings := settingsWith .reject 5_000 20_000
 
-/-- The lists of a request `q` with the unlocked notes `byAge`, oldest first, the same notes
+/-- The lists of a request `q` with the unlocked notes `byAge`, oldest first, the unlocked notes
 `byValue`, most valuable first, and the unlocked transparent outputs `outputs`. The two lists of
-notes are written out and hold all notes of each value pool: `decide` does not reduce the function
-that sorts the notes of a view. The argument `h` is a proof that no two outputs have the same
+notes are written out, because `decide` does not reduce the function that sorts the notes of a view.
+The list by value has every note of each value pool. The query by age excludes the dust notes, so
+the list by age has the notes worth more than the floor alone. For value pools without a dust note,
+the two lists have the same notes. The argument `h` is a proof that no two outputs have the same
 outpoint, which `decide` supplies for a list that is written out. -/
 def classLists (q : ClassRequest) (byAge byValue : Pool → List Note)
     (outputs : List SpendableOutput := [])
