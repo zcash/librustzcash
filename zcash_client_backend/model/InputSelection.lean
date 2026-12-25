@@ -173,6 +173,7 @@ import InputSelection.TransparentProposal
 import InputSelection.TransparentOutputs
 import InputSelection.NoChangeProposal
 import InputSelection.WholeSurplus
+import InputSelection.ResidualContext
 import InputSelection.ResidualOutput
 import InputSelection.AllFundsRequest
 import InputSelection.AllFundsPaths

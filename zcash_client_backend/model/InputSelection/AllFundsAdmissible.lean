@@ -79,7 +79,7 @@ theorem sumClasses_totals_eq_of_residualOf_eq (hr : q.residualOf c = r) :
       q.context.payouts.total + r :=
     q.residualOutput.total_payouts_add_changeValue q.context.payouts r
   rw [modeFee_rules]
-  unfold residualOf at hr
+  rw [residualOf_eq_sub] at hr
   omega
 
 /-- Rule V1 for a balance call at the residual. If `r` is the residual of `c`, and the balance call
@@ -116,7 +116,7 @@ theorem Delivers.residualOf_eq (h : q.Delivers c r) :
   have hcons := balanceInMode_ok_conservation hbal
   rw [hin, hsum, hpaid] at hcons
   have hr : q.residualOf c = r := by
-    unfold residualOf
+    rw [residualOf_eq_sub]
     omega
   exact ⟨hr, _, hpaid ▸ applyRuleV1_of_balanceCall_eq_ok hr hb⟩
 

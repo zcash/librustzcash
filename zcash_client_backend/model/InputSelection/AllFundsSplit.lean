@@ -175,7 +175,7 @@ theorem modeFee_le_of_splitRequest? (h : q.splitRequest? m = some u) (hone : ¬ 
   have hle := LayoutContext.modeFeeUnder_withoutSplit_le u.context.layout u.context.feeRule
     (u.rules 0) u.mode counts
   rw [hmode, hwithout, ChangeMode.withoutSplit_eq_self hone] at hle
-  unfold modeFee
+  unfold modeFee residualContext ResidualContext.modeFee
   rw [hmode]
   refine Nat.le_trans (Nat.le_of_eq ?_) hle
   unfold rules
@@ -187,8 +187,7 @@ theorem residualOf_add_modeFee_of_splitRequest? (h : q.splitRequest? m = some u)
     u.residualOf c + u.modeFee c.counts = q.residualOf c + q.modeFee c.counts := by
   have hpay : u.context.payouts.total = q.context.payouts.total := by
     rw [(of_splitRequest?_eq_some h).1]
-  unfold residualOf
-  rw [hpay]
+  rw [residualOf_eq_sub, residualOf_eq_sub, hpay]
   omega
 
 /-! ## The facts of the unswept proposal -/

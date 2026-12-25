@@ -165,7 +165,7 @@ theorem withFreeInputs_isFinal (hpre : q.MeetsPreconditions)
     have htotal := hk.extendsNotes.sumClasses_totals hk.extendsOutputs.outputs_prefix
     change _ = sumClasses U.candidate.totals + _ at htotal
     have hr := hU.admissible.residualOf_eq.1
-    unfold residualOf at hr ⊢
+    rw [residualOf_eq_sub] at hr ⊢
     rw [hfee, htotal]
     omega
   have hdelivers : q.ProposalDelivers Q (r + Q.freeValue U.attempt U.notes) := by
@@ -260,7 +260,7 @@ theorem deliver?_isSome_iff_of_modeFee_eq {c c' : Candidate} (hpre : q.MeetsPrec
   rw [deliver?_isSome_iff hpre husable]
   have hle : (q.leastResidual : Int) ≤ q.residualOf c' := by
     obtain ⟨hr, hle⟩ := hc.residualOf_eq
-    unfold residualOf at hr ⊢
+    rw [residualOf_eq_sub] at hr ⊢
     omega
   exact ⟨fun h => ⟨h.1, h.2.1⟩, fun h => ⟨h.1, h.2, hle⟩⟩
 
