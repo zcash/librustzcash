@@ -6,8 +6,8 @@ import InputSelection.Payouts
 
 This module defines the shielded change outputs of a change mode (`ChangeOutputs`). A change mode
 with shielded change has one change output, or a split into two or more change outputs (`Split`). A
-split has a least value for each of its outputs, largest first. The module also defines how the
-wallet divides an amount among the outputs of a split (`SplitDivision`).
+split has a positive least value for each of its outputs, largest first. The module also defines how
+the wallet divides an amount among the outputs of a split (`SplitDivision`).
 
 The order of the least values of a split is the order of the outputs. The first output
 of a split is the output with the largest least value.
@@ -20,7 +20,7 @@ open ListNat (addToFirst PointwiseLe)
 /-! ## Splits -/
 
 /-- A split of the change into two or more change outputs: the least value of each
-output, in the order of the outputs, largest first. -/
+output, in the order of the outputs, largest first. Each least value is positive. -/
 structure Split where
   /-- The least value of each output in zatoshis, in the order of the outputs. -/
   leastValues : List Nat
@@ -29,25 +29,28 @@ structure Split where
   /-- `largestFirst` is a proof that each least value is at least every later least
   value. -/
   largestFirst : leastValues.Pairwise (fun a b => b ≤ a)
+  /-- `leastValues_pos` is a proof that each least value is positive. -/
+  leastValues_pos : ∀ m ∈ leastValues, 0 < m
   deriving DecidableEq, Repr
 
 namespace Split
 
 /-- Checked construction of a split. The argument `l` is a list of least values in
-zatoshis. The result is the split with the least values `l` when `l` has at least two
-elements and each element of `l` is at least every later element. Otherwise the result
-is `none`. -/
+zatoshis. The result is the split with the least values `l` when `l` has at least two elements, each
+element of `l` is at least every later element, and each element of `l` is positive. Otherwise the
+result is `none`. -/
 def ofList? (l : List Nat) : Option Split :=
-  if h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) then
-    some { leastValues := l, two_le_length := h.1, largestFirst := h.2 }
+  if h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) ∧ ∀ m ∈ l, 0 < m then
+    some
+      { leastValues := l, two_le_length := h.1, largestFirst := h.2.1, leastValues_pos := h.2.2 }
   else
     none
 
-/-- `Split.ofList? l` returns a split exactly when `l` has at least two elements and each
-element of `l` is at least every later element. -/
+/-- `Split.ofList? l` returns a split exactly when `l` has at least two elements, each element of
+`l` is at least every later element, and each element of `l` is positive. -/
 theorem ofList?_isSome_iff (l : List Nat) :
-    (ofList? l).isSome ↔ (2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a)) := by
-  by_cases h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) <;> simp [ofList?, h]
+    (ofList? l).isSome ↔ (2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) ∧ ∀ m ∈ l, 0 < m) := by
+  by_cases h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) ∧ ∀ m ∈ l, 0 < m <;> simp [ofList?, h]
 
 /-- `Split.ofList? l` returns the split `s` exactly when the least values of `s` are
 `l`. -/
@@ -56,7 +59,7 @@ theorem ofList?_eq_some_iff {l : List Nat} {s : Split} :
   constructor
   · intro hsome
     unfold ofList? at hsome
-    by_cases h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a)
+    by_cases h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) ∧ ∀ m ∈ l, 0 < m
     · rw [dite_eq_left h] at hsome
       cases hsome
       rfl
@@ -65,7 +68,7 @@ theorem ofList?_eq_some_iff {l : List Nat} {s : Split} :
   · intro hl
     subst hl
     unfold ofList?
-    rw [dite_eq_left ⟨s.two_le_length, s.largestFirst⟩]
+    rw [dite_eq_left ⟨s.two_le_length, s.largestFirst, s.leastValues_pos⟩]
 
 /-- The list of the least values of a split is not empty. -/
 theorem leastValues_ne_nil (s : Split) : s.leastValues ≠ [] := by
@@ -79,7 +82,8 @@ end Split
 /-! ## Change outputs -/
 
 /-- The shielded change outputs of a change mode: one change output, or a split into two
-or more change outputs. A change output can have the value zero. -/
+or more change outputs. One change output can have the value zero, and an output of a split cannot.
+-/
 inductive ChangeOutputs where
   /-- One change output. The output has no least value. -/
   | one
@@ -242,6 +246,12 @@ theorem pointwiseLe_divide (division : SplitDivision) (leastValues : List Nat)
   cases division with
   | equalParts => exact (ListNat.PointwiseLe.map_add leastValues _).addToFirst_right _
   | allToFirst => exact (ListNat.PointwiseLe.refl leastValues).addToFirst_right _
+
+/-- The outputs of a split are worth more than 0. For the split `s`, each value of
+`division.divide s.leastValues extra` is positive. -/
+theorem pos_of_mem_divide (division : SplitDivision) (s : Split) (extra : Nat) :
+    ∀ v ∈ division.divide s.leastValues extra, 0 < v :=
+  (division.pointwiseLe_divide s.leastValues extra).le_of_mem s.leastValues_pos
 
 end SplitDivision
 

@@ -18,17 +18,19 @@ open InputSelection.Examples.Fixtures
   (requestSearch rejectSettings fromNU8 orchardOne saplingOne unlockedLists notesOf note)
 
 /-- The change outputs of a split with the least values `l`. The argument `h` is a proof that `l`
-has at least two elements and that each element of `l` is at least every later element, which
-`decide` supplies for a literal list. -/
+has at least two elements, that each element of `l` is at least every later element, and that each
+element of `l` is positive. For a literal list, `decide` supplies it. -/
 def splitOutputs (l : List Nat)
-    (h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) := by decide) : ChangeOutputs :=
-  .split { leastValues := l, two_le_length := h.1, largestFirst := h.2 }
+    (h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) ∧ ∀ m ∈ l, 0 < m := by decide) :
+    ChangeOutputs :=
+  .split
+    { leastValues := l, two_le_length := h.1, largestFirst := h.2.1, leastValues_pos := h.2.2 }
 
 /-- Two or more change outputs in the value pool `x` with the least values `l`. The argument `h` is
-a proof that `l` has at least two elements and that each element of `l` is at least every later
-element, which `decide` supplies for a literal list. -/
+a proof that `l` has at least two elements, that each element of `l` is at least every later
+element, and that each element of `l` is positive. For a literal list, `decide` supplies it. -/
 def splitOf (x : Pool) (l : List Nat)
-    (h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) := by decide) : ChangeMode :=
+    (h : 2 ≤ l.length ∧ l.Pairwise (fun a b => b ≤ a) ∧ ∀ m ∈ l, 0 < m := by decide) : ChangeMode :=
   .shielded x (splitOutputs l h)
 
 /-- The fixed context `requestSearch`, with the closure states from NU8 (Sapling and Orchard in the

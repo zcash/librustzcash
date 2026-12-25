@@ -1,5 +1,5 @@
 import InputSelection.BalanceErrors
-import InputSelection.Examples.Fixtures
+import InputSelection.Examples.SplitFixtures
 
 /-!
 # Examples for `balanceInMode`
@@ -23,6 +23,7 @@ namespace InputSelection.Examples.BalanceCases
 open InputSelection
 open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU8 saplingSecondStage zat oneNoteInputs countsOf)
+open InputSelection.Examples.SplitFixtures (splitOf)
 
 /-! ## Values used by several examples -/
 
@@ -67,9 +68,7 @@ def orchardOne : ChangeMode := .shielded .orchard .one
 def saplingOne : ChangeMode := .shielded .sapling .one
 
 /-- Two change outputs in Ironwood, with the least values 10 and 5. -/
-def ironwoodSplit : ChangeMode :=
-  .shielded .ironwood
-    (.split { leastValues := [10, 5], two_le_length := by decide, largestFirst := by decide })
+def ironwoodSplit : ChangeMode := splitOf .ironwood [10, 5]
 
 /-- The settings of rule V1 with the dust action `action`, the policy dust threshold 5,
 the cap `maxSurplusToFee` 100 and the division in equal parts, without a change memo. -/

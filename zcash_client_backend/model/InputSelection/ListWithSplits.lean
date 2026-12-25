@@ -28,9 +28,10 @@ The module has these theorems:
   value pool is within the limits, and the surplus in the split is at most the surplus in that
   change mode (`SearchContext.withoutSplit_after_passesLimitTest`).
 
-`ListWithSplits` has no condition on the least values of a split. The theorems that compare a change
-mode `m` with the change mode without a split (`ChangeMode.withoutSplit`) are in the modules of
-their subjects. Rule V3 for `m` is membership of `m.withoutSplit` in the list of the change strategy
+`ListWithSplits` has no condition on the least values of a split, beyond that of a split itself:
+each least value is positive (`Split.leastValues_pos`). The theorems that compare a change mode `m`
+with the change mode without a split (`ChangeMode.withoutSplit`) are in the modules of their
+subjects. Rule V3 for `m` is membership of `m.withoutSplit` in the list of the change strategy
 (`RuleV3`). The mode fee of `m.withoutSplit` is at most the mode fee of `m`
 (`LayoutContext.modeFeeUnder_withoutSplit_le`), and the surplus in `m.withoutSplit` is at least the
 surplus in `m` (`RuleContext.surplus_le_surplus_withoutSplit`). If the layout in `m` is within the
@@ -134,8 +135,9 @@ holds when two conditions hold:
 So no change mode of `base` is a split. Directly before one change output in a value pool, `modes`
 can have splits in that value pool, in decreasing number of change outputs, and `modes` has no other
 change mode. The change strategy lists a list with splits for the same inputs when it is asked for
-splits. `ListWithSplits` has no condition on the least values of a split. The condition under which
-the change strategy lists a split (`ChangeOutputs.Listable`) is a separate hypothesis of
+splits. `ListWithSplits` has no condition on the least values of a split, beyond that of a split
+itself (`Split.leastValues_pos`). The condition under which the change strategy lists a split
+(`ChangeOutputs.Listable`) is a separate hypothesis of
 `SearchContext.ProposalSound.dustThreshold_le_of_listable`. -/
 structure ListWithSplits (base modes : List ChangeMode) : Prop where
   /-- The change modes of `modes` that are not splits are `base`, in the same order. -/

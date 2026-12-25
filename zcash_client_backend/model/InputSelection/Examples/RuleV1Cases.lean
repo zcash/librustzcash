@@ -1,5 +1,5 @@
 import InputSelection.ChangeThreshold
-import InputSelection.Examples.Fixtures
+import InputSelection.Examples.SplitFixtures
 
 /-!
 # Examples for rule V1
@@ -20,6 +20,7 @@ namespace InputSelection.Examples.RuleV1Cases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (fromNU6_3 ironwoodPayment countsOf)
+open InputSelection.Examples.SplitFixtures (splitOutputs)
 
 /-- The dust output policy with the dust action `action` and the policy dust threshold
 `threshold`. -/
@@ -182,12 +183,14 @@ example :
 
 /-! ## Checked construction of a split -/
 
-/-- `Split.ofList?` returns `none` for a list with one element and for a list that is
-not in order, largest first. `Split.ofList?` returns a split for a list in that order,
-also with equal elements. -/
+/-- `Split.ofList?` returns `none` for a list with one element, for a list that is not in order,
+largest first, and for a list with an element 0. `Split.ofList?` returns a split for a list of
+positive elements in that order, also with equal elements. -/
 example :
     Split.ofList? [30_000] = none ∧
     Split.ofList? [10_000, 30_000] = none ∧
+    Split.ofList? [30_000, 0] = none ∧
+    Split.ofList? [0, 0] = none ∧
     (Split.ofList? [30_000, 20_000]).map Split.leastValues = some [30_000, 20_000] ∧
     (Split.ofList? [20_000, 20_000]).map Split.leastValues = some [20_000, 20_000] := by
   decide
@@ -195,23 +198,13 @@ example :
 /-! ## Splits -/
 
 /-- A split into two outputs with the least values 30,000 and 20,000. -/
-def twoOutputs : ChangeOutputs :=
-  .split { leastValues := [30_000, 20_000], two_le_length := by decide
-           largestFirst := by decide }
+def twoOutputs : ChangeOutputs := splitOutputs [30_000, 20_000]
 
 /-- A split into three outputs with the least values 30,000, 20,000 and 10,000. -/
-def threeOutputs : ChangeOutputs :=
-  .split { leastValues := [30_000, 20_000, 10_000], two_le_length := by decide
-           largestFirst := by decide }
-
-/-- A split into two outputs, each with the least value 0. -/
-def twoZeroOutputs : ChangeOutputs :=
-  .split { leastValues := [0, 0], two_le_length := by decide, largestFirst := by decide }
+def threeOutputs : ChangeOutputs := splitOutputs [30_000, 20_000, 10_000]
 
 /-- A split into two outputs with the least values 15,000 and 15,000. -/
-def twoOutputsAtThreshold : ChangeOutputs :=
-  .split { leastValues := [15_000, 15_000], two_le_length := by decide
-           largestFirst := by decide }
+def twoOutputsAtThreshold : ChangeOutputs := splitOutputs [15_000, 15_000]
 
 /-- Rule V1 for a split under `reject` with the policy dust threshold 5,000, the fee
 10,000 and the cap `maxSurplusToFee` 100,000. The argument `outputs` is the split,
@@ -284,14 +277,12 @@ example :
     splitResult threeOutputs .allToFirst 59_999 = none := by
   decide
 
-/-- Two outputs with the least values 0 and 0, with the surplus 1. Under `equalParts` the
-first output receives the remainder 1. The wallet also admits the surplus 0. -/
-example :
-    splitResult twoZeroOutputs .equalParts 1 =
-      some { changeValues := [1, 0], feePaid := 10_000 } ∧
-    splitResult twoZeroOutputs .equalParts 0 =
-      some { changeValues := [0, 0], feePaid := 10_000 } := by
-  decide
+/-- No output of a split is worth 0, by `SplitDivision.pos_of_mem_divide`, for every split, both
+ways of division and every amount beyond the least values. The least positive values are 1. -/
+example (s : Split) (division : SplitDivision) (extra : Nat) :
+    (∀ v ∈ division.divide s.leastValues extra, 0 < v) ∧
+      (Split.ofList? [1, 1]).map Split.leastValues = some [1, 1] :=
+  ⟨division.pos_of_mem_divide s extra, by decide⟩
 
 /-- For a split, the result does not depend on the dust action: for two outputs with the
 surplus 50,007 under `allToFirst`, the result is the same under all three dust
@@ -308,9 +299,7 @@ example :
 /-- A split whose least values sum to more than `MAX_MONEY`: the change threshold has no
 value of type `Zatoshis`, and rule V1 returns `none` for the surplus `MAX_MONEY`. -/
 example :
-    let bigSplit : ChangeOutputs :=
-      .split { leastValues := [MAX_MONEY, 1], two_le_length := by decide
-               largestFirst := by decide }
+    let bigSplit : ChangeOutputs := splitOutputs [MAX_MONEY, 1]
     changeThreshold? (settingsWith .reject 5_000 .equalParts) bigSplit = none ∧
       ruleV1 (settingsWith .reject 5_000 .equalParts) bigSplit 10_000 MAX_MONEY = none := by
   decide

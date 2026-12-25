@@ -114,7 +114,7 @@ def saplingOne : ChangeMode := .shielded .sapling .one
 def ironwoodSplit : ChangeMode :=
   .shielded .ironwood
     (.split { leastValues := [5_000, 5_000], two_le_length := by decide
-              largestFirst := by decide })
+              largestFirst := by decide, leastValues_pos := by decide })
 
 /-! ## Spend counts and candidates -/
 

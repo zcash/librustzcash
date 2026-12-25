@@ -1,5 +1,5 @@
 import InputSelection.Cap
-import InputSelection.Examples.Fixtures
+import InputSelection.Examples.SplitFixtures
 
 /-!
 # Examples for the layout, the limits and the cap
@@ -17,6 +17,7 @@ open InputSelection.Examples.Fixtures
   (fromNU5UntilNU6_3 fromNU6_3 saplingSecondStage rejectSettings allPools ironwoodOne orchardOne
     saplingOne ironwoodPayment saplingPayment countsOf stylesFromNU6_3 stylesUntilNU6_3
     partialContext defaultLimits)
+open InputSelection.Examples.SplitFixtures (splitOf)
 
 /-! ## The layout of one bundle -/
 
@@ -275,10 +276,7 @@ example :
 not. With one payment in Sapling and 298 Sapling spends, and with one change output in
 Sapling, the ZIP 218 number is 300; with two, it is 301. -/
 example :
-    let twoOutputs : ChangeMode :=
-      .shielded .sapling
-        (.split { leastValues := [5_000, 5_000], two_le_length := by decide
-                  largestFirst := by decide })
+    let twoOutputs : ChangeMode := splitOf .sapling [5_000, 5_000]
     let ctx := nu6_3Context saplingPayment
     ((nu6_3Layout.layout ctx saplingOne (countsOf 298 0 0)).shielded .sapling).zip218Count =
         300 ∧
@@ -293,10 +291,7 @@ example :
 /-- Without a payment in Sapling, the ZIP 218 number is the same with one and with two
 change outputs in Sapling, because the builder pads the outputs to two. -/
 example :
-    let twoOutputs : ChangeMode :=
-      .shielded .sapling
-        (.split { leastValues := [5_000, 5_000], two_le_length := by decide
-                  largestFirst := by decide })
+    let twoOutputs : ChangeMode := splitOf .sapling [5_000, 5_000]
     let ctx := nu6_3Context ironwoodPayment
     ((nu6_3Layout.layout ctx saplingOne (countsOf 298 0 0)).shielded .sapling).zip218Count =
         300 ∧
