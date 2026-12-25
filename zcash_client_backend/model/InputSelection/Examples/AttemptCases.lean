@@ -26,7 +26,7 @@ namespace InputSelection.Examples.AttemptCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (ironwoodPayment allPools note unlockedAlone unlockedFirst lockedAlone lockedFirst)
+  (ironwoodPayment noPayouts allPools note unlockedAlone unlockedFirst lockedAlone lockedFirst)
 open InputSelection.Examples.AttemptFixtures
   (nu8Search untilNU6_3Search noIronwoodLimits listsOf oneCounts twoCounts threeCounts
     paymentAttempt generalAttempt s o i so si oi soi nu8With)
@@ -145,11 +145,6 @@ def zip233Too : Payouts :=
 /-- Payouts: one payment of the value zero in Ironwood. -/
 def zeroInIronwood : Payouts :=
   { ironwoodPayment with payments := fun | .ironwood => [0] | _ => [] }
-
-/-- Payouts with no payment, and nothing outside the value pools. -/
-def noPayouts : Payouts :=
-  { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none,
-    zip233Amount := 0 }
 
 /-- Every payout is a payment in Ironwood for `ironwoodPayment`, for a payment of the value zero
 in Ironwood, and for a payment in Ironwood with a ZIP 233 amount, which is not a payout. It is a

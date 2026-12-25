@@ -69,9 +69,6 @@ example :
           { unswept with attempt := { unswept.attempt with kind := .paymentPool } }) := by
   decide +kernel
 
-/-- The legacy class of the size slot 1 whose outputs are coinbase outputs. -/
-def otherCoinbase : TransparentClass := { otherLegacy with coinbase := true }
-
 /-- A further coinbase output of 500 beside a P2PKH coinbase output of 40,000, with Ironwood change.
 A post-quantum coinbase output changes the fact about post-quantum outputs alone, and the change is
 6,500 with 14 grace actions. A coinbase output of another legacy class changes neither fact, and the

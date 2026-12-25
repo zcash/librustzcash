@@ -18,15 +18,10 @@ namespace InputSelection.Examples.RuleV2Cases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fromNU5UntilNU6_3 fromNU6_3 fromNU8 saplingSecondStage zeroPaymentInSapling ironwoodPayment
-    saplingPayment countsOf)
+  (fromNU5UntilNU6_3 fromNU6_3 fromNU8 noPayouts saplingSecondStage zeroPaymentInSapling
+    ironwoodPayment saplingPayment countsOf)
 
 /-! ## Payouts and spends used by several examples -/
-
-/-- Payouts with no payment and nothing outside the value pools. -/
-def noPayouts : Payouts :=
-  { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none,
-    zip233Amount := 0 }
 
 /-- Input totals: 50,000 in Sapling. -/
 def saplingTotals : InputTotals := InputClass.ofPools (fun
