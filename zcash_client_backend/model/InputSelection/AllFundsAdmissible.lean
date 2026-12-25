@@ -16,12 +16,16 @@ The module holds these theorems:
   (`AllFundsRequest.Delivers.residualOf_eq`). For an admissible candidate, `r` is also at least the
   least residual of the request (`AllFundsRequest.AdmissibleAt.residualOf_eq`). These two theorems
   do not depend on the preconditions of the request;
-* under the preconditions of the request (`AllFundsRequest.MeetsPreconditions`), the balance call
+* when the balance call at the residual of a candidate returns a balance, rule V1 at the surplus of
+  the change returns the change values and the fee of the balance
+  (`AllFundsRequest.applyRuleV1_of_balanceCall_eq_ok`);
+* under the preconditions of the request (`AllFundsRequest.MeetsPreconditions`), for a candidate
+  whose source value pools are usable and whose input totals are in the range, the balance call
   succeeds in this way at `r` exactly when `r` is the residual of the candidate and the residual
   output has the whole of it under rule V1 (`AllFundsRequest.delivers_iff`);
-* under the preconditions of the request, a candidate is admissible at `r` exactly when its spend
-  counts are within the limits, `r` is its residual, and `r` is at least the least residual of the
-  request (`AllFundsRequest.admissibleAt_iff`). The least residual depends on no candidate.
+* under the same hypotheses, a candidate is admissible at `r` exactly when its spend counts are
+  within the limits, `r` is its residual, and `r` is at least the least residual of the request
+  (`AllFundsRequest.admissibleAt_iff`). The least residual depends on no candidate.
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -65,6 +69,35 @@ theorem ruleV1Result?_of_surplus_eq {s : Nat} (hs : (q.rules r).surplus c q.mode
   rw [RuleContext.ruleV1Result?_eq, hs, modeFee_rules]
   rfl
 
+/-- The input totals of a candidate with the residual `r`. If `r` is the residual of `c`, then the
+input totals of `c` sum to the payouts with the residual output at `r`, the mode fee, and the value
+of the change at `r`. -/
+theorem sumClasses_totals_eq_of_residualOf_eq (hr : q.residualOf c = r) :
+    sumClasses c.totals = (q.rules r).payouts.total + (q.rules r).modeFee q.mode c.counts +
+      q.residualOutput.changeValue r := by
+  have htotal : (q.rules r).payouts.total + q.residualOutput.changeValue r =
+      q.context.payouts.total + r :=
+    q.residualOutput.total_payouts_add_changeValue q.context.payouts r
+  rw [modeFee_rules]
+  unfold residualOf at hr
+  omega
+
+/-- Rule V1 for a balance call at the residual. If `r` is the residual of `c`, and the balance call
+for `c` with the residual output at `r` returns the balance `b`, then rule V1 at the mode fee and
+the surplus `q.residualOutput.changeValue r` returns the change values and the fee of `b`. -/
+theorem applyRuleV1_of_balanceCall_eq_ok {b : TransactionBalance} (hr : q.residualOf c = r)
+    (hb : c.balanceCall q.context.layout q.context.feeRule (q.rules r) q.mode = .ok b) :
+    q.residualOutput.changeMode.applyRuleV1 q.context.settings
+        ((q.rules r).auxiliaryFee? q.mode c.counts) (q.modeFee c.counts)
+        (q.residualOutput.changeValue r) =
+      some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } := by
+  obtain ⟨inputs, hin, hagree, hbal⟩ :=
+    Candidate.exists_balanceInMode_of_balanceCall_eq_ok (q.rules_hasModeFee r) hb
+  have hv1 := balanceInMode_ok_applyRuleV1 hagree rfl hbal
+  rw [hin] at hv1
+  exact (ruleV1Result?_of_surplus_eq (RuleContext.surplus_eq_of_balance
+    (sumClasses_totals_eq_of_residualOf_eq hr))).symm.trans hv1
+
 /-- The residual at which the balance call succeeds. Let the balance call for `c` succeed at `r` as
 in `AllFundsRequest.Delivers`. Then `r` is the residual of `c`, and rule V1 at the surplus
 `q.residualOutput.changeValue r` returns some change values with exactly the mode fee. -/
@@ -78,16 +111,14 @@ theorem Delivers.residualOf_eq (h : q.Delivers c r) :
   have htotal : (q.rules r).payouts.total + q.residualOutput.changeValue r =
       q.context.payouts.total + r :=
     q.residualOutput.total_payouts_add_changeValue q.context.payouts r
-  obtain ⟨inputs, hin, hagree, hbal⟩ :=
+  obtain ⟨inputs, hin, _, hbal⟩ :=
     Candidate.exists_balanceInMode_of_balanceCall_eq_ok (q.rules_hasModeFee r) hb
   have hcons := balanceInMode_ok_conservation hbal
-  have hv1 := balanceInMode_ok_applyRuleV1 hagree rfl hbal
   rw [hin, hsum, hpaid] at hcons
-  rw [hin, hpaid] at hv1
-  have hs := RuleContext.surplus_eq_of_balance ((q.modeFee_rules r c.counts).symm ▸ hcons)
-  refine ⟨?_, _, (ruleV1Result?_of_surplus_eq hs).symm.trans hv1⟩
-  unfold residualOf
-  omega
+  have hr : q.residualOf c = r := by
+    unfold residualOf
+    omega
+  exact ⟨hr, _, hpaid ▸ applyRuleV1_of_balanceCall_eq_ok hr hb⟩
 
 /-- The residual of an admissible candidate. If `c` is admissible at `r`, then `r` is the residual
 of `c` and is at least the least residual of the request. The theorem does not depend on the
@@ -97,6 +128,29 @@ theorem AdmissibleAt.residualOf_eq (h : q.AdmissibleAt c r) :
   ⟨h.delivers.residualOf_eq.1, (q.residualOutput.exists_applyRuleV1_changeValue_iff
     q.context.settings q.leastValue_pos _ _ r).mp
       ⟨h.leastValue_le, h.relayThreshold_le, h.delivers.residualOf_eq.2⟩⟩
+
+/-- A balance call that returns a balance delivers the residual, when rule V1 has the residual
+output whole.
+
+Hypotheses: `r` is the residual of `c`; the balance call for `c` with the residual output at `r`
+returns the balance `b`; and rule V1 at the surplus `q.residualOutput.changeValue r` returns some
+change values with exactly the mode fee.
+
+Conclusion: the balance call for `c` succeeds at `r` as in `AllFundsRequest.Delivers`. -/
+theorem delivers_of_balanceCall_eq_ok {b : TransactionBalance} (hr : q.residualOf c = r)
+    (hb : c.balanceCall q.context.layout q.context.feeRule (q.rules r) q.mode = .ok b)
+    (hv1 : ∃ values, q.residualOutput.changeMode.applyRuleV1 q.context.settings
+        ((q.rules r).auxiliaryFee? q.mode c.counts) (q.modeFee c.counts)
+        (q.residualOutput.changeValue r) =
+      some { changeValues := values, feePaid := q.modeFee c.counts }) : q.Delivers c r := by
+  obtain ⟨values, hv1⟩ := hv1
+  have hv1b := applyRuleV1_of_balanceCall_eq_ok hr hb
+  have hsum : (b.changeValues.map Zatoshis.val).sum + b.feePaid.val =
+      q.modeFee c.counts + q.residualOutput.changeValue r :=
+    ChangeMode.applyRuleV1_sum_add_feePaid hv1b
+  have hfee : q.modeFee c.counts = b.feePaid.val :=
+    congrArg RuleV1Result.feePaid (Option.some.inj (hv1.symm.trans hv1b))
+  exact ⟨b, hb, by omega, hfee.symm⟩
 
 /-- The balance call and the residual.
 
@@ -115,17 +169,7 @@ theorem delivers_iff (hpre : q.MeetsPreconditions) (husable : (q.rules 0).Source
         some { changeValues := values, feePaid := q.modeFee c.counts } := by
   refine ⟨Delivers.residualOf_eq, fun ⟨hr, values, hv1⟩ => ?_⟩
   have hfee := q.rules_hasModeFee r
-  have htotal : (q.rules r).payouts.total + q.residualOutput.changeValue r =
-      q.context.payouts.total + r :=
-    q.residualOutput.total_payouts_add_changeValue q.context.payouts r
-  have hbalance : sumClasses c.totals = (q.rules r).payouts.total +
-      (q.rules r).modeFee q.mode c.counts + q.residualOutput.changeValue r := by
-    rw [modeFee_rules]
-    unfold residualOf at hr
-    omega
-  have hsum : values.sum + q.modeFee c.counts =
-      q.modeFee c.counts + q.residualOutput.changeValue r :=
-    ChangeMode.applyRuleV1_sum_add_feePaid hv1
+  have hbalance := sumClasses_totals_eq_of_residualOf_eq hr
   have hv1' := (ruleV1Result?_of_surplus_eq (RuleContext.surplus_eq_of_balance hbalance)).trans hv1
   have hadm : Admissible (q.rules r) c q.mode :=
     { v3 := q.ruleV3 c r
@@ -135,14 +179,7 @@ theorem delivers_iff (hpre : q.MeetsPreconditions) (husable : (q.rules 0).Source
         (fun x hx => closures_ne_firstStage hpre hx) _
       v1 := (RuleContext.ruleV1Result?_isSome_iff ..).mp (by rw [hv1']; rfl) }
   obtain ⟨b, hb⟩ := (Candidate.balanceCall_isOk_iff hfee c q.mode).mpr hadm
-  obtain ⟨inputs, hin, hagree, hbal⟩ :=
-    Candidate.exists_balanceInMode_of_balanceCall_eq_ok hfee hb
-  have hv1b := balanceInMode_ok_applyRuleV1 hagree rfl hbal
-  rw [hin, hv1'] at hv1b
-  have hres := Option.some.inj hv1b
-  have hvalues : values = b.changeValues.map Zatoshis.val :=
-    congrArg RuleV1Result.changeValues hres
-  exact ⟨b, hb, by rw [← hvalues]; omega, (congrArg RuleV1Result.feePaid hres).symm⟩
+  exact delivers_of_balanceCall_eq_ok hr hb ⟨values, hv1⟩
 
 /-- The conditions of an admissible candidate, with one bound on the residual.
 
