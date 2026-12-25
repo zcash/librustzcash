@@ -299,18 +299,6 @@ theorem IsOutputSet.outpoints_nodup {v : WalletView} (hagree : lists.AgreesWith 
     (hL : L ∈ sc.policy.attemptLocks) (h : sc.IsOutputSet lists L X) :
     (X.map SpendableOutput.outpoint).Nodup := by
   have hview := v.outpoints_pairwise L
-  have hne : ∀ o ∈ L.classes.flatMap v.outputs, ∀ p ∈ L.classes.flatMap v.outputs,
-      o ≠ p → o.outpoint ≠ p.outpoint := by
-    generalize L.classes.flatMap v.outputs = l at hview
-    induction hview with
-    | nil => exact fun _ ho => absurd ho List.not_mem_nil
-    | cons hq _ ih =>
-      intro o ho p hp hop
-      rcases List.mem_cons.mp ho with rfl | ho' <;> rcases List.mem_cons.mp hp with rfl | hp'
-      · exact absurd rfl hop
-      · exact hq p hp'
-      · exact fun heq => hq o ho' heq.symm
-      · exact ih o ho' p hp' hop
   have hlist : ∀ t, sc.isSourceClass t = true → ∀ o ∈ lists.outputs L t,
       o ∈ L.classes.flatMap v.outputs := fun t ht o ho =>
     (List.mem_filter.mp ((v.outputsFor_perm L t).mem_iff.mp
@@ -330,7 +318,7 @@ theorem IsOutputSet.outpoints_nodup {v : WalletView} (hagree : lists.AgreesWith 
       have hs' := (Bool.and_eq_true_iff.mp (List.mem_filter.mp ht').2).1
       obtain ⟨ho, hot⟩ := List.mem_filter.mp ho
       obtain ⟨hp, hpt⟩ := List.mem_filter.mp hp
-      refine hne o (hlist _ hs o ho) p (hlist _ hs' p hp) fun heq => htt ?_
+      refine WalletView.outpoint_ne_of_ne (hlist _ hs o ho) (hlist _ hs' p hp) fun heq => htt ?_
       rw [← (of_decide_eq_true hot).1, ← (of_decide_eq_true hpt).1, heq]
   rw [List.nodup_iff_pairwise_ne, List.pairwise_map]
   obtain ⟨s₁, s₂, rfl, h₁, h₂⟩ := h.parts
@@ -338,7 +326,7 @@ theorem IsOutputSet.outpoints_nodup {v : WalletView} (hagree : lists.AgreesWith 
     ⟨(helig _).sublist h₁, (helig _).sublist h₂, fun o ho p hp => ?_⟩
   obtain ⟨⟨hs, hk⟩, ho, _⟩ := (sc.mem_eligibleOutputs_iff ..).mp (h₁.subset ho)
   obtain ⟨⟨hs', hk'⟩, hp, _⟩ := (sc.mem_eligibleOutputs_iff ..).mp (h₂.subset hp)
-  refine hne o (hlist _ hs o ho) p (hlist _ hs' p hp) fun heq => ?_
+  refine WalletView.outpoint_ne_of_ne (hlist _ hs o ho) (hlist _ hs' p hp) fun heq => ?_
   rw [← heq, hk] at hk'
   nomatch hk'
 

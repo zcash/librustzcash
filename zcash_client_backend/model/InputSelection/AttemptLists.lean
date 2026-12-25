@@ -36,7 +36,7 @@ The module holds these theorems:
 * the outputs of a class for the lock classes of an attempt are those of the view
   (`WalletView.outputsFor_perm`), the most valuable first (`WalletView.outputsFor_pairwise_value`),
   and no two outputs of the view in these lock classes have the same outpoint
-  (`WalletView.outpoints_pairwise`);
+  (`WalletView.outpoints_pairwise`, `WalletView.outpoint_ne_of_ne`);
 * the theorems that relate the lists of an attempt to the eligible notes of the attempt, and the
   theorems about the notes and the length of these lists, are in the module `AttemptListNotes`.
 
@@ -216,6 +216,17 @@ theorem outpoints_pairwise (v : WalletView) (L : AttemptLocks) :
   · show (v.outputs .admittedLocked ++ (v.outputs .unlocked ++ [])).Pairwise _
     rw [List.append_nil]
     exact (List.pairwise_append_comm fun h heq => h heq.symm).mp h
+
+/-- Different spendable outputs of the view in the lock classes `L` have different outpoints: if `o`
+and `p` are such outputs and `o ≠ p`, then `o.outpoint ≠ p.outpoint`. -/
+theorem outpoint_ne_of_ne {v : WalletView} {L : AttemptLocks} {o p : SpendableOutput}
+    (ho : o ∈ L.classes.flatMap v.outputs) (hp : p ∈ L.classes.flatMap v.outputs) (h : o ≠ p) :
+    o.outpoint ≠ p.outpoint := by
+  let R := fun o p : SpendableOutput => o ≠ p → o.outpoint ≠ p.outpoint
+  have hview := v.outpoints_pairwise L
+  exact List.Pairwise.forall_of_forall_of_flip (R := R) (fun _ _ hne => absurd rfl hne)
+    (hview.imp (S := R) fun hne _ => hne)
+    (hview.imp (S := flip R) fun hne _ heq => hne heq.symm) ho hp h
 
 /-- The list `v.outputsFor L t` has the most valuable outputs first. -/
 theorem outputsFor_pairwise_value (v : WalletView) (L : AttemptLocks) (t : TransparentClass) :

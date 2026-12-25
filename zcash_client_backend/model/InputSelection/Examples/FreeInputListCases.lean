@@ -73,14 +73,15 @@ example :
 
 /-- The free input in Ironwood. The wallet looks for free inputs in Ironwood, because it holds the
 payment. With one more Ironwood spend, the Ironwood bundle still has two actions, so the mode fee
-stays 4,000 and `k` is 1. The candidate with the dust note has the source value pools Sapling and
-Ironwood, and the change strategy lists one change output in Sapling for them. The wallet keeps it:
-the attempt of the proposal has the kind `general`, the fee is 4,000, and the change is 6,500. -/
+stays 4,000 and the greatest number of further spends is 1. The candidate with the dust note has the
+source value pools Sapling and Ironwood, and the change strategy lists one change output in Sapling
+for them. The wallet keeps it: the attempt of the proposal has the kind `general`, the fee is 4,000,
+and the change is 6,500. -/
 example :
     paySearch.searchesFreeInputs generalSapling saplingOne .ironwood = true ∧
       paySearch.freeInputLists payLists generalSapling saplingOne .ironwood = [note 500 0] ∧
       paySearch.freeCount generalSapling saplingOne 4_000
-        (NoteCounts.ofNotes payNotes) .ironwood 1 = 1 ∧
+        (Candidate.ofNotes payNotes).counts (.notes .ironwood) 1 = 1 ∧
       paySearch.addFreeInputs payLists none generalSapling payNotes saplingOne payBalance =
         { attempt :=
             { sources := PoolSet.ofBools true false true
@@ -262,7 +263,7 @@ example :
         .ok (.result generalSapling requiredNotes saplingOne
           { changeValues := [zat 6_000], feePaid := zat 6_000 }) ∧
       requiredSearch.sameModeFee generalSapling saplingOne 6_000
-        (NoteCounts.ofNotes requiredNotes) .orchard 1 = true ∧
+        (Candidate.ofNotes requiredNotes).counts (.notes .orchard) 1 = true ∧
       requiredSearch.searchesFreeInputs generalSapling saplingOne .orchard = false ∧
       requiredSearch.freeInputLists requiredLists generalSapling saplingOne .orchard = [] ∧
       requiredSearch.addFreeInputs requiredLists none generalSapling requiredNotes saplingOne

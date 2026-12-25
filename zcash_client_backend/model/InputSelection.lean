@@ -148,6 +148,7 @@ import InputSelection.ProposalSound
 import InputSelection.DownwardSearch
 import InputSelection.DustNotes
 import InputSelection.FurtherTests
+import InputSelection.ClassInputs
 import InputSelection.FurtherSound
 import InputSelection.FreeInputStep
 import InputSelection.FreeInputs

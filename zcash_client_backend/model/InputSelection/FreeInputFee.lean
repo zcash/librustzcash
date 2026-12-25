@@ -35,9 +35,9 @@ The module holds these theorems:
   the unswept proposal pays `F`, in particular for a split
   (`SearchContext.FreeInputsSound.feeSaved_eq_zero_of_feePaid_eq`,
   `SearchContext.FreeInputsSound.feeSaved_eq_zero_of_split`);
-* in the procedure, the bound on the fee of the step of a value pool can be the fee of the unswept
-  proposal or the fee of the proposal that the wallet has kept: the search is the same with either
-  bound (`SearchContext.keptSearch_feeBound_eq`).
+* in the procedure, the bound on the fee of a step can be the fee of the unswept proposal or the fee
+  of the proposal that the wallet has kept: the search is the same with either bound
+  (`SearchContext.keptSearch_feeBound_eq`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -397,23 +397,25 @@ end FreeInputsSound
 
 /-! ## The bound on the fee in the procedure -/
 
-/-- The bound on the fee in the step of a value pool. Let the unswept proposal be sound, let the
-proposal `Q` have the facts of a proposal in the procedure (`SearchContext.FreeInputsFold`), and let
-`Q` have the notes of the result in the value pool `p`. Then the search of `p` with the fee of the
-unswept proposal as the bound is the search of `p` with the fee that `Q` pays as the bound. Before
-the wallet keeps a candidate, the two fees are equal. After it keeps one, `Q` pays `F`, and a new
-candidate pays `F` or more than the fee of the unswept proposal. -/
-theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes notes m b)
-    (hk : sc.FreeInputsFold lists splits? a notes m b Q) {p : Pool}
-    (hfresh : Q.notes p = notes p) :
-    sc.keptSearch lists splits? a m
+/-- The bound on the fee in a step. Let the unswept proposal be sound, let the proposal `Q` have the
+facts of a proposal in the procedure (`SearchContext.FreeInputsFold`), and let the first notes of
+`s` extend the notes of the result (`SearchContext.TrialsExtend`), which does not hold when `s` has
+a transparent output. Then the search of the step with the fee of the unswept proposal as the bound
+is the search of the step with the fee that `Q` pays as the bound. Before the wallet keeps a
+candidate, the two fees are equal. After it keeps one, `Q` pays `F`, and a new candidate pays `F` or
+more than the fee of the unswept proposal. -/
+theorem keptSearch_feeBound_eq {Q : Proposal} {s : ClassInputs}
+    (hu : sc.ProposalSound v a modes notes m b)
+    (hk : sc.FreeInputsFold lists splits? a notes m b Q)
+    (htrial : sc.TrialsExtend lists a notes m Q s) :
+    sc.keptSearch splits? a m
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes a.outputs).counts)
-        b.feePaid Q p =
-      sc.keptSearch lists splits? a m
+        b.feePaid Q s =
+      sc.keptSearch splits? a m
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
           (Candidate.ofNotes notes a.outputs).counts)
-        Q.balance.feePaid Q p := by
+        Q.balance.feePaid Q s := by
   rcases hk.unswept_or_tested with hQ | ⟨hQne, hQt⟩
   · rw [hQ]
   have hpos : ∀ x, ∀ note ∈ sc.freeInputLists lists a m x, 0 < note.value :=
@@ -429,29 +431,24 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
   unfold keptSearch
   apply DownwardSearch.firstSome_congr
   intro i hi1 hik
-  obtain ⟨hext, hne, hmode⟩ := hk.trial hfresh hi1 hik
+  obtain ⟨hin, hmode⟩ := hk.kept.modeFee_trial (hk.ofClass_of_trialsExtend htrial) hi1 hik
   unfold freeInputBalance?
-  cases hfb : sc.furtherBalance? splits? a m
-      (Note.appendIn Q.notes p ((sc.freeInputLists lists a m p).take i)) with
+  cases hfb : sc.furtherBalance? splits? a m ((s.take i).addNotes Q.notes)
+      ((s.take i).addOutputs Q.attempt.outputs) with
   | none => rfl
   | some b' =>
     have htests := (furtherBalance?_eq_some_iff ..).mp hfb
-    let T := Proposal.withNotes a
-      (Note.appendIn Q.notes p ((sc.freeInputLists lists a m p).take i)) m b'
-    have hText : T.ExtendsNotes notes (sc.freeInputLists lists a m) := hext T rfl
-    have hTF := feePaid_eq_or_of_extendsNotes hu hText List.prefix_rfl hmode htests.balance
+    let T := Proposal.withNotes a ((s.take i).addNotes Q.notes) m b'
+      ((s.take i).addOutputs Q.attempt.outputs)
+    obtain ⟨hText, hToutputs, hTne⟩ := htrial i hi1 hin T rfl rfl
+    have hTprefix : a.outputs <+: T.attempt.outputs := by
+      rw [hToutputs]
+      exact List.prefix_rfl
+    have hTF := feePaid_eq_or_of_extendsNotes hu hText hTprefix hmode htests.balance
     have hTD : 0 < T.freeValue a notes := Nat.pos_of_ne_zero fun h0 =>
-      hne (hText.sameInputs_of_freeValue_eq_zero List.prefix_rfl hpos h0).1
+      hTne (hText.sameInputs_of_freeValue_eq_zero hTprefix hpos h0)
     have hiff : b'.PaysAtMost b.feePaid.val ↔ b'.PaysAtMost Q.balance.feePaid.val := by
-      have hTF' : b'.feePaid.val =
-            sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-              (Candidate.ofNotes notes a.outputs).counts ∨
-          b'.feePaid.val =
-            sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-                (Candidate.ofNotes notes a.outputs).counts +
-              ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
-                T.freeValue a notes) :=
-        hTF
+      change b'.feePaid.val = _ ∨ b'.feePaid.val = _ at hTF
       show b'.feePaid.val ≤ b.feePaid.val ↔ b'.feePaid.val ≤ Q.balance.feePaid.val
       omega
     rw [Option.filter_some, Option.filter_some, decide_eq_decide.mpr hiff]

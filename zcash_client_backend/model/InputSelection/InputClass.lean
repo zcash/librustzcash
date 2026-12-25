@@ -312,6 +312,17 @@ theorem ofParts_eq_of_ne {α : Type} {f g : Pool → α} {x : Pool} (hfg : ∀ y
   | notes y => exact hfg y fun hyx => hk (congrArg notes hyx)
   | transparent t => rfl
 
+/-- If two functions on the transparent input classes agree at every class other than `t`, then the
+functions on the input classes from one function `f` on the value pools and from them agree at every
+input class other than `transparent t`: if `g u = h u` for every `u ≠ t`, and `k ≠ transparent t`,
+then `ofParts f g k = ofParts f h k`. -/
+theorem ofParts_eq_of_ne_transparent {α : Type} (f : Pool → α) {g h : TransparentClass → α}
+    {t : TransparentClass} (hgh : ∀ u, u ≠ t → g u = h u) {k : InputClass}
+    (hk : k ≠ transparent t) : ofParts f g k = ofParts f h k := by
+  cases k with
+  | notes x => rfl
+  | transparent u => exact hgh u fun hut => hk (congrArg transparent hut)
+
 /-- The functions on the input classes from two functions `f` and `g` on the value pools and one
 function `h` on the transparent input classes agree at every input class without a value pool: if
 `k.pool? = none`, then `ofParts f h k = ofParts g h k`. -/

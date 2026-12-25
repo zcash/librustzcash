@@ -112,27 +112,57 @@ abbrev SpendCounts := InputClass → Nat
 
 namespace SpendCounts
 
+/-- The spend counts with more spends in one input class. The argument `counts` is the spend counts,
+`k` is the input class, and `n` is the number of further spends. The result is `counts k + n` at
+`k`, and `counts j` at every other input class `j`. -/
+def addMany (counts : SpendCounts) (k : InputClass) (n : Nat) : SpendCounts :=
+  fun j => if j = k then counts j + n else counts j
+
+/-- `counts.addMany k n` has `counts k + n` spends in the input class `k`. -/
+theorem addMany_self (counts : SpendCounts) (k : InputClass) (n : Nat) :
+    counts.addMany k n k = counts k + n :=
+  ite_eq_left rfl
+
+/-- `counts.addMany k n` has `counts j` spends in every input class `j` other than `k`. -/
+theorem addMany_of_ne {j k : InputClass} (h : j ≠ k) (counts : SpendCounts) (n : Nat) :
+    counts.addMany k n j = counts j :=
+  ite_eq_right h
+
+/-- With no further spend, the spend counts stay the same: `counts.addMany k 0 = counts`. -/
+theorem addMany_zero (counts : SpendCounts) (k : InputClass) : counts.addMany k 0 = counts := by
+  funext j
+  unfold addMany
+  split <;> rfl
+
+/-- With more further spends in an input class, no spend count is smaller: if `i ≤ n`, then each
+spend count of `counts.addMany k i` is at most the spend count of `counts.addMany k n` in the same
+input class. -/
+theorem addMany_le_addMany (counts : SpendCounts) (k : InputClass) {i n : Nat} (h : i ≤ n)
+    (j : InputClass) : counts.addMany k i j ≤ counts.addMany k n j := by
+  unfold addMany
+  split <;> omega
+
 /-- The spend counts with one more spend in one input class. The argument `counts` is the spend
-counts, and `k` is the input class. The result is `counts k + 1` at `k`, and `counts j` at every
-other input class `j`. -/
+counts, and `k` is the input class. The result is `counts.addMany k 1`: `counts k + 1` at `k`, and
+`counts j` at every other input class `j`. -/
 def addOne (counts : SpendCounts) (k : InputClass) : SpendCounts :=
-  fun j => if j = k then counts j + 1 else counts j
+  counts.addMany k 1
 
 /-- `counts.addOne k` has `counts k + 1` spends in the input class `k`. -/
 @[simp]
 theorem addOne_self (counts : SpendCounts) (k : InputClass) :
-    counts.addOne k k = counts k + 1 := by
-  simp [addOne]
+    counts.addOne k k = counts k + 1 :=
+  counts.addMany_self k 1
 
 /-- `counts.addOne k` has `counts j` spends in every input class `j` other than `k`. -/
 theorem addOne_of_ne {j k : InputClass} (h : j ≠ k) (counts : SpendCounts) :
-    counts.addOne k j = counts j := by
-  simp [addOne, h]
+    counts.addOne k j = counts j :=
+  addMany_of_ne h counts 1
 
 /-- Each spend count of `counts` is at most the spend count of `counts.addOne k` in the same
 input class. -/
 theorem le_addOne (counts : SpendCounts) (k j : InputClass) : counts j ≤ counts.addOne k j := by
-  unfold addOne
+  unfold addOne addMany
   split <;> omega
 
 /-- The spend counts with `n` spends in the input class `k` and no other spend. The result is `n`
@@ -162,16 +192,6 @@ for the number of notes that it takes from the list of each value pool. -/
 abbrev NoteCounts := Pool → Nat
 
 namespace NoteCounts
-
-/-- More notes in one value pool. Let `i ≤ j`. Then each count of `n` with `n x + i` notes in `x`
-is at most the count of `n` with `n x + j` notes in `x`, in the same value pool. -/
-theorem update_add_le_update_add (n : NoteCounts) (x : Pool) {i j : Nat} (h : i ≤ j) (y : Pool) :
-    Pool.update n x (n x + i) y ≤ Pool.update n x (n x + j) y := by
-  by_cases hy : y = x
-  · rw [hy, Pool.update_self, Pool.update_self]
-    omega
-  · rw [Pool.update_of_ne hy, Pool.update_of_ne hy]
-    exact Nat.le_refl _
 
 /-- The note counts `n` with the value at `y` replaced by 0 and then by `n y` are `n`. -/
 theorem update_update_zero_self (n : NoteCounts) (y : Pool) :

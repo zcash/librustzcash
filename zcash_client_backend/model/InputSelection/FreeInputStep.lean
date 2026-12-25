@@ -1,15 +1,15 @@
-import InputSelection.FurtherTests
+import InputSelection.ClassInputs
 import InputSelection.DownwardSearch
 
 /-!
-# The free inputs of one value pool
+# The free inputs of one input class
 
 After the search has a result, the wallet chooses the change mode of the unswept proposal. It then
 adds free inputs. A free input is a dust note that the wallet spends in addition to the notes of the
 result, where the mode fee with the spend is the mode fee without it. Its value goes to the change.
-This module defines the work of the wallet for one value pool. The tests of a candidate with further
-notes are in the module `FurtherTests`, and the procedure over the value pools is in the module
-`FreeInputs`.
+This module defines the work of the wallet for the inputs of one input class (`ClassInputs`). The
+tests of a candidate with further inputs are in the module `FurtherTests`, and the procedure over
+the value pools is in the module `FreeInputs`.
 
 The wallet keeps fixed, for the whole procedure, the change mode `m` of the unswept proposal, the
 mode fee `F` of `m` for the spend counts of the candidate of the result (the mode fee of the unswept
@@ -20,13 +20,15 @@ free inputs. This module defines:
   their dust notes (`SearchContext.dustIn`), and the list of the free inputs of each value pool
   (`SearchContext.freeInputLists`): its dust notes, when the wallet looks for free inputs in it, and
   no note otherwise;
-* whether the mode fee with a number of further spends in a value pool is the mode fee of the
-  unswept proposal (`SearchContext.sameModeFee`), and the number `k` of further spends
-  (`SearchContext.freeCount`): the greatest such count up to the number of dust notes;
-* the search of one value pool (`SearchContext.keptSearch`) and its step
-  (`SearchContext.freeInputStep`) on a proposal: the wallet goes through the counts from `k` down to
-  1, and keeps the first new candidate that passes the tests and pays at most the fee of the
-  unswept proposal (`TransactionBalance.PaysAtMost`).
+* the inputs of the steps of the procedure, in order (`SearchContext.stepInputs`): the dust notes of
+  each value pool in which the wallet looks for free inputs;
+* whether the mode fee with a number of further spends in an input class is the mode fee of the
+  unswept proposal (`SearchContext.sameModeFee`), and the greatest such number, up to the number of
+  the inputs of the step (`SearchContext.freeCount`);
+* the search of one step (`SearchContext.keptSearch`) and the step (`SearchContext.freeInputStep`)
+  on a proposal: the wallet goes through the counts from `SearchContext.freeCount` down to 1, and
+  keeps the first new candidate that passes the tests and pays at most the fee of the unswept
+  proposal (`TransactionBalance.PaysAtMost`).
 
 The module holds these theorems:
 
@@ -35,15 +37,17 @@ The module holds these theorems:
   note of its value pool, worth more than 0 (`SearchContext.mem_freeInputLists`,
   `SearchContext.value_pos_of_mem_freeInputLists`);
 * the counts of further spends with the mode fee of the unswept proposal are the counts from 0 to
-  `k` (`SearchContext.sameModeFee_iff_le_freeCount`), `k` is at most the number of dust notes
-  (`SearchContext.freeCount_le`), and `k` is 0 when the mode fee with one further spend is not the
-  mode fee of the unswept proposal (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`);
-* in the step, the wallet keeps the greatest count from 1 to `k` whose new candidate passes the
-  tests and pays at most the fee, and the proposal that it had when no count passes
-  (`SearchContext.keptSearch_eq_some_iff`, `SearchContext.keptSearch_eq_none_iff`,
+  `SearchContext.freeCount` (`SearchContext.sameModeFee_iff_le_freeCount`). That number is at most
+  the number of the inputs (`SearchContext.freeCount_le`), and it is 0 when the mode fee with one
+  further spend is not the mode fee of the unswept proposal
+  (`SearchContext.freeCount_eq_zero_of_sameModeFee_one`);
+* in the step, the wallet keeps the greatest count from 1 to `SearchContext.freeCount` whose new
+  candidate passes the tests and pays at most the fee, and the proposal that it had when no count
+  passes (`SearchContext.keptSearch_eq_some_iff`, `SearchContext.keptSearch_eq_none_iff`,
   `SearchContext.freeInputStep_of_some`, `SearchContext.freeInputStep_of_none`).
 
-No definition or theorem of this module names a particular value pool.
+No definition or theorem of this module names a particular value pool, a particular input class or a
+kind of transparent output.
 -/
 
 namespace InputSelection
@@ -144,39 +148,41 @@ theorem value_pos_of_mem_freeInputLists {lists : SearchLists} {a : Attempt} {m :
     {x : Pool} {note : Note} (h : note ∈ sc.freeInputLists lists a m x) : 0 < note.value :=
   SearchLists.value_pos_of_mem_dustNotes (mem_freeInputLists h).2
 
+/-- The inputs of the steps of the procedure with free inputs, in the order of the steps. The
+argument `sc` is the fixed context, `lists` is the note lists of the search, `a` is the attempt of
+the result, and `m` is the change mode of the unswept proposal. The result holds, for each value
+pool `x` in which the wallet looks for free inputs, in the pool order, the notes
+`sc.dustIn lists a x` of `x`. -/
+def stepInputs (sc : SearchContext) (lists : SearchLists) (a : Attempt) (m : ChangeMode) :
+    List ClassInputs :=
+  (Pool.all.filter (sc.searchesFreeInputs a m)).map fun x => .notes x (sc.dustIn lists a x)
+
 /-! ## The number of further spends with the mode fee of the unswept proposal -/
 
-/-- Whether the mode fee with `j` further spends in a value pool is the mode fee of the unswept
+/-- Whether the mode fee with `j` further spends in an input class is the mode fee of the unswept
 proposal. The argument `sc` is the fixed context, `a` is the attempt of the result, `m` is the
 change mode of the unswept proposal, `F` is the mode fee of `m` for the spend counts of the
-candidate of the result, `counts` is the note counts of the notes that the wallet has kept, `p` is
-the value pool, and `j` is the number of further spends. The result is `true` when the checked mode
-fee of `m` for the spend counts
-`InputClass.ofParts (Pool.update counts p (counts p + j)) (SpendableOutput.countIn a.outputs)` holds
-an amount with the value `F`: `counts` with `counts p + j` notes in `p`, and the transparent outputs
-that every candidate of `a` spends. For a number of spends for which the fee rule returns an error,
-the result is `false`.
--/
-def sameModeFee (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (counts : NoteCounts)
-    (p : Pool) (j : Nat) : Bool :=
+candidate of the result, `counts` is the spend counts of the proposal that the wallet has kept, `k`
+is the input class, and `j` is the number of further spends. The result is `true` when the checked
+mode fee of `m` for the spend counts `counts.addMany k j` holds an amount with the value `F`. For a
+number of spends for which the fee rule returns an error, the result is `false`. The spend counts
+hold all inputs of the candidate together. So under a ZIP 317 rule the logical actions of the
+transparent inputs are the sum of the weighted bytes of all of them, rounded once. -/
+def sameModeFee (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (counts : SpendCounts)
+    (k : InputClass) (j : Nat) : Bool :=
   decide ((sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m
-    (InputClass.ofParts (Pool.update counts p (counts p + j))
-      (SpendableOutput.countIn a.outputs))).map Zatoshis.val = some F)
+    (counts.addMany k j)).map Zatoshis.val = some F)
 
 /-- The mode fee with `j` further spends is the mode fee of the unswept proposal exactly when it is
-`F` and `F` is at most `MAX_MONEY`. In each transparent input class, the spend count in this
-statement is the number of the transparent outputs that every candidate of `a` spends in the class.
--/
+`F` and `F` is at most `MAX_MONEY`. -/
 theorem sameModeFee_eq_true_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
-    (counts : NoteCounts) (p : Pool) (j : Nat) :
-    sc.sameModeFee a m F counts p j = true ↔
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (InputClass.ofParts (Pool.update counts p (counts p + j))
-            (SpendableOutput.countIn a.outputs)) = F ∧ F ≤ MAX_MONEY := by
+    (counts : SpendCounts) (k : InputClass) (j : Nat) :
+    sc.sameModeFee a m F counts k j = true ↔
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (counts.addMany k j) = F ∧
+        F ≤ MAX_MONEY := by
   rw [sameModeFee, decide_eq_true_iff, LayoutContext.modeFeeUnder?]
   by_cases hle : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (InputClass.ofParts (Pool.update counts p (counts p + j))
-        (SpendableOutput.countIn a.outputs)) ≤ MAX_MONEY
+      (counts.addMany k j) ≤ MAX_MONEY
   · rw [Zatoshis.ofNat?_of_le hle, Option.map_some, Option.some.injEq]
     constructor
     · intro h
@@ -196,204 +202,188 @@ mode fee of the unswept proposal. Then the mode fee with every number `i ≤ j` 
 the mode fee of the unswept proposal. The proof uses that the mode fee of the model, a natural
 number, does not fall when the counts grow, and that the fee rule returns an error exactly when the
 mode fee exceeds `MAX_MONEY`; both hold for the two fee rules of the model. -/
-theorem sameModeFee_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : NoteCounts} {p : Pool}
-    (h0 : sc.sameModeFee a m F counts p 0 = true) {i j : Nat} (hij : i ≤ j)
-    (hj : sc.sameModeFee a m F counts p j = true) : sc.sameModeFee a m F counts p i = true := by
-  obtain ⟨hf0, hF⟩ := (sc.sameModeFee_eq_true_iff a m F counts p 0).mp h0
-  obtain ⟨hfj, _⟩ := (sc.sameModeFee_eq_true_iff a m F counts p j).mp hj
+theorem sameModeFee_of_le {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
+    {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true) {i j : Nat} (hij : i ≤ j)
+    (hj : sc.sameModeFee a m F counts k j = true) : sc.sameModeFee a m F counts k i = true := by
+  obtain ⟨hf0, hF⟩ := (sc.sameModeFee_eq_true_iff a m F counts k 0).mp h0
+  obtain ⟨hfj, _⟩ := (sc.sameModeFee_eq_true_iff a m F counts k j).mp hj
   have hlo := LayoutContext.modeFeeUnder_le_of_counts_le
-    (InputClass.ofParts_le_ofParts (NoteCounts.update_add_le_update_add counts p (Nat.zero_le i))
-      (SpendableOutput.countIn a.outputs))
-    sc.layout sc.feeRule (sc.attemptContext a) m
+    (counts.addMany_le_addMany k (Nat.zero_le i)) sc.layout sc.feeRule (sc.attemptContext a) m
   have hhi := LayoutContext.modeFeeUnder_le_of_counts_le
-    (InputClass.ofParts_le_ofParts (NoteCounts.update_add_le_update_add counts p hij)
-      (SpendableOutput.countIn a.outputs)) sc.layout
-    sc.feeRule (sc.attemptContext a) m
-  exact (sc.sameModeFee_eq_true_iff a m F counts p i).mpr ⟨by omega, hF⟩
+    (counts.addMany_le_addMany k hij) sc.layout sc.feeRule (sc.attemptContext a) m
+  exact (sc.sameModeFee_eq_true_iff a m F counts k i).mpr ⟨by omega, hF⟩
 
 /-- The mode fee with no further spend is the mode fee of the unswept proposal exactly when the mode
-fee of `m` for `counts` and the transparent outputs that every candidate of `a` spends is `F` and
-`F` is at most `MAX_MONEY`. In each transparent input class, the spend count in this statement is
-the number of the transparent outputs that every candidate of `a` spends in the class. -/
+fee of `m` for `counts` is `F` and `F` is at most `MAX_MONEY`. -/
 theorem sameModeFee_zero_iff (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
-    (counts : NoteCounts) (p : Pool) :
-    sc.sameModeFee a m F counts p 0 = true ↔
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (InputClass.ofParts counts (SpendableOutput.countIn a.outputs)) = F ∧
-        F ≤ MAX_MONEY := by
-  rw [sameModeFee_eq_true_iff, Nat.add_zero, Pool.update_eq_self]
+    (counts : SpendCounts) (k : InputClass) :
+    sc.sameModeFee a m F counts k 0 = true ↔
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m counts = F ∧ F ≤ MAX_MONEY := by
+  rw [sameModeFee_eq_true_iff, SpendCounts.addMany_zero]
 
-/-- The number `k` of further spends in a value pool. The argument `sc` is the fixed context, `a` is
-the attempt of the result, `m` is the change mode of the unswept proposal, `F` is the mode fee of
-`m` for the spend counts of the candidate of the result, `counts` is the note counts of the
-notes that the wallet has kept, `p` is the value pool, and `n` is the number of dust notes of
-`p`. The result is the greatest count `j` from 1 to `n` for which the mode fee with `j` further
-spends in `p` is the mode fee of the unswept proposal (`SearchContext.sameModeFee`), and 0 when no
-such count exists. -/
-def freeCount (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (counts : NoteCounts)
-    (p : Pool) (n : Nat) : Nat :=
-  DownwardSearch.greatest (sc.sameModeFee a m F counts p) n
+/-- The greatest number of further spends in an input class with the mode fee of the unswept
+proposal. The argument `sc` is the fixed context, `a` is the attempt of the result, `m` is the
+change mode of the unswept proposal, `F` is the mode fee of `m` for the spend counts of the
+candidate of the result, `counts` is the spend counts of the proposal that the wallet has kept, `k`
+is the input class, and `n` is the number of the inputs of the step. The result is the greatest
+count `j` from 1 to `n` for which the mode fee with `j` further spends in `k` is the mode fee of the
+unswept proposal (`SearchContext.sameModeFee`), and 0 when no such count exists. -/
+def freeCount (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat) (counts : SpendCounts)
+    (k : InputClass) (n : Nat) : Nat :=
+  DownwardSearch.greatest (sc.sameModeFee a m F counts k) n
 
-/-- The number `k` is at most the number of dust notes. -/
+/-- The number of further spends is at most the number `n` of the inputs of the step. -/
 theorem freeCount_le (sc : SearchContext) (a : Attempt) (m : ChangeMode) (F : Nat)
-    (counts : NoteCounts) (p : Pool) (n : Nat) : sc.freeCount a m F counts p n ≤ n :=
+    (counts : SpendCounts) (k : InputClass) (n : Nat) : sc.freeCount a m F counts k n ≤ n :=
   DownwardSearch.greatest_le _ n
 
 /-- The counts of further spends with the mode fee of the unswept proposal are the counts from 0 to
-`k`. Let the mode fee with 0 further spends be the mode fee of the unswept proposal. Then, for every
-count `j` up to `n`, the mode fee with `j` further spends is the mode fee of the unswept proposal
-exactly when `j` is at most `sc.freeCount a m F counts p n`. -/
-theorem sameModeFee_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : NoteCounts}
-    {p : Pool} {n : Nat} (h0 : sc.sameModeFee a m F counts p 0 = true) {j : Nat} (hj : j ≤ n) :
-    sc.sameModeFee a m F counts p j = true ↔ j ≤ sc.freeCount a m F counts p n :=
+the greatest one. Let the mode fee with 0 further spends be the mode fee of the unswept proposal.
+Then, for every count `j` up to `n`, the mode fee with `j` further spends is the mode fee of the
+unswept proposal exactly when `j` is at most `sc.freeCount a m F counts k n`. -/
+theorem sameModeFee_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
+    {k : InputClass} {n : Nat} (h0 : sc.sameModeFee a m F counts k 0 = true) {j : Nat}
+    (hj : j ≤ n) :
+    sc.sameModeFee a m F counts k j = true ↔ j ≤ sc.freeCount a m F counts k n :=
   DownwardSearch.eq_true_iff_le_greatest h0 (fun _ _ hij h => sameModeFee_of_le h0 hij h) hj
 
-/-- With a positive number `k` of further spends, the mode fee is the mode fee of the unswept
-proposal. -/
+/-- With the greatest number of further spends, when it is positive, the mode fee is the mode fee of
+the unswept proposal. -/
 theorem sameModeFee_freeCount_of_pos {a : Attempt} {m : ChangeMode} {F : Nat}
-    {counts : NoteCounts} {p : Pool} {n : Nat} (hpos : 0 < sc.freeCount a m F counts p n) :
-    sc.sameModeFee a m F counts p (sc.freeCount a m F counts p n) = true :=
+    {counts : SpendCounts} {k : InputClass} {n : Nat} (hpos : 0 < sc.freeCount a m F counts k n) :
+    sc.sameModeFee a m F counts k (sc.freeCount a m F counts k n) = true :=
   DownwardSearch.greatest_spec_of_pos hpos
 
-/-- With the number `k` of further spends, the mode fee is the mode fee of the unswept proposal,
-when it is with 0 further spends. -/
-theorem sameModeFee_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : NoteCounts}
-    {p : Pool} (h0 : sc.sameModeFee a m F counts p 0 = true) (n : Nat) :
-    sc.sameModeFee a m F counts p (sc.freeCount a m F counts p n) = true :=
+/-- With the greatest number of further spends, the mode fee is the mode fee of the unswept
+proposal, when it is with 0 further spends. -/
+theorem sameModeFee_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {counts : SpendCounts}
+    {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true) (n : Nat) :
+    sc.sameModeFee a m F counts k (sc.freeCount a m F counts k n) = true :=
   DownwardSearch.greatest_spec h0 n
 
-/-- The number `k` is 0 when the mode fee with one further spend is not the mode fee of the unswept
-proposal. Let the mode fee with 0 further spends in `p` be the mode fee of the unswept proposal, and
-let the mode fee with one further spend not be: the mode fee rises, or the fee rule returns an
-error. Then `k` is
-0. -/
+/-- The number of further spends is 0 when the mode fee with one further spend is not the mode fee
+of the unswept proposal. Let the mode fee with 0 further spends in the input class `k` be the mode
+fee of the unswept proposal, and let the mode fee with one further spend not be: the mode fee rises,
+or the fee rule returns an error. Then `sc.freeCount a m F counts k n` is 0, for every `n`. -/
 theorem freeCount_eq_zero_of_sameModeFee_one {a : Attempt} {m : ChangeMode} {F : Nat}
-    {counts : NoteCounts} {p : Pool} (h0 : sc.sameModeFee a m F counts p 0 = true)
-    (h1 : sc.sameModeFee a m F counts p 1 = false) (n : Nat) :
-    sc.freeCount a m F counts p n = 0 := by
-  cases Nat.eq_zero_or_pos (sc.freeCount a m F counts p n) with
+    {counts : SpendCounts} {k : InputClass} (h0 : sc.sameModeFee a m F counts k 0 = true)
+    (h1 : sc.sameModeFee a m F counts k 1 = false) (n : Nat) :
+    sc.freeCount a m F counts k n = 0 := by
+  cases Nat.eq_zero_or_pos (sc.freeCount a m F counts k n) with
   | inl hz => exact hz
   | inr hpos =>
     have hk := sameModeFee_freeCount_of_pos hpos
     rw [sameModeFee_of_le h0 (Nat.succ_le_of_lt hpos) hk] at h1
     nomatch h1
 
-/-! ## The step of one value pool -/
+/-! ## The step of one input class -/
 
-/-- The balance of the new candidate with the first `j` notes of the list of the free inputs of a
-value pool, when the wallet keeps the candidate. The argument `sc` is the fixed context, `splits?`
-is the optional lists with splits, `a` is the attempt of the result, `m` is the change mode of the
-unswept proposal, `fee` is the fee that the unswept proposal pays, `notes` holds the notes of the
-proposal that the wallet has kept, `p` is the value pool, `dust` is the list of the free inputs of
-`p`, and `j` is the count. The result is the balance of
-`sc.furtherBalance? splits? a m (Note.appendIn notes p (dust.take j))` when it pays at most `fee`
-(`TransactionBalance.PaysAtMost`), and `none` otherwise. -/
+/-- The balance of the new candidate with the first `j` inputs of a step, when the wallet keeps the
+candidate. The argument `sc` is the fixed context, `splits?` is the optional lists with splits, `a`
+is the attempt of the result, `m` is the change mode of the unswept proposal, `fee` is the fee that
+the unswept proposal pays, `notes` and `outputs` are the notes and the transparent outputs of the
+proposal that the wallet has kept, `s` is the inputs of the step, and `j` is the count. Write `s'`
+for `s.take j`. The result is the balance of
+`sc.furtherBalance? splits? a m (s'.addNotes notes) (s'.addOutputs outputs)` when it pays at most
+`fee` (`TransactionBalance.PaysAtMost`), and `none` otherwise. -/
 def freeInputBalance? (sc : SearchContext)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
-    (m : ChangeMode) (fee : Zatoshis) (notes : Pool → List Note) (p : Pool) (dust : List Note)
-    (j : Nat) :
-    Option TransactionBalance :=
-  (sc.furtherBalance? splits? a m (Note.appendIn notes p (dust.take j))).filter
-    fun b => decide (b.PaysAtMost fee.val)
+    (m : ChangeMode) (fee : Zatoshis) (notes : Pool → List Note) (outputs : List SpendableOutput)
+    (s : ClassInputs) (j : Nat) : Option TransactionBalance :=
+  (sc.furtherBalance? splits? a m ((s.take j).addNotes notes)
+    ((s.take j).addOutputs outputs)).filter fun b => decide (b.PaysAtMost fee.val)
 
-/-- The search of one value pool. The argument `sc` is the fixed context, `lists` is the note lists
-of the search, `splits?` is the optional lists with splits, `a` is the attempt of the result, `m`
-is the change mode of the unswept proposal, `F` is the mode fee of `m` for the spend counts of the
-candidate of the result, `fee` is the fee that the unswept proposal pays, `P` is the proposal that
-the wallet has kept, and `p` is the value pool. The wallet goes through the counts `j` from `k` down
-to 1, for `k = sc.freeCount a m F (NoteCounts.ofNotes P.notes) p n` and `n` the number of
-notes of the list of the free inputs of `p`. The result is `some (j, b)` for the first count `j`
-whose new candidate passes the tests and pays at most `fee` with the balance `b`
+/-- The search of one step. The argument `sc` is the fixed context, `splits?` is the optional lists
+with splits, `a` is the attempt of the result, `m` is the change mode of the unswept proposal, `F`
+is the mode fee of `m` for the spend counts of the candidate of the result, `fee` is the fee that
+the unswept proposal pays, `P` is the proposal that the wallet has kept, and `s` is the inputs of
+the step. The wallet goes through the counts `j` from
+`sc.freeCount a m F P.candidate.counts s.cls s.length` down to 1. The result is `some (j, b)` for
+the first count `j` whose new candidate passes the tests and pays at most `fee` with the balance `b`
 (`SearchContext.freeInputBalance?`), and `none` when no count passes. -/
-def keptSearch (sc : SearchContext) (lists : SearchLists)
+def keptSearch (sc : SearchContext)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
-    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) :
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (s : ClassInputs) :
     Option (Nat × TransactionBalance) :=
-  DownwardSearch.firstSome
-    (sc.freeInputBalance? splits? a m fee P.notes p (sc.freeInputLists lists a m p))
-    (sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
-      (sc.freeInputLists lists a m p).length)
+  DownwardSearch.firstSome (sc.freeInputBalance? splits? a m fee P.notes P.attempt.outputs s)
+    (sc.freeCount a m F P.candidate.counts s.cls s.length)
 
-/-- The step of one value pool. The arguments are those of `SearchContext.keptSearch`. When the
-search of the value pool returns `some (j, b)`, the result is the proposal of the notes of `P` with
-the first `j` notes of the list of the free inputs of `p` after the notes of `p`, the change mode
+/-- The step of one input class. The argument `sc` is the fixed context, `splits?` is the optional
+lists with splits, `a` is the attempt of the result, `m` is the change mode of the unswept proposal,
+`F` is the mode fee of `m` for the spend counts of the candidate of the result, `fee` is the fee
+that the unswept proposal pays, `P` is the proposal that the wallet has kept, and `s` is the inputs
+of the step. When the search of the step (`SearchContext.keptSearch`) returns `some (j, b)`, the
+result is the proposal of the inputs of `P` and the first `j` inputs of `s`, with the change mode
 `m` and the balance `b` (`Proposal.withNotes`). When the search returns `none`, the result is
 `P`. -/
-def freeInputStep (sc : SearchContext) (lists : SearchLists)
+def freeInputStep (sc : SearchContext)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
-    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) : Proposal :=
-  match sc.keptSearch lists splits? a m F fee P p with
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (s : ClassInputs) : Proposal :=
+  match sc.keptSearch splits? a m F fee P s with
   | some (j, b) =>
-    Proposal.withNotes a (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j)) m b
+    Proposal.withNotes a ((s.take j).addNotes P.notes) m b
+      ((s.take j).addOutputs P.attempt.outputs)
   | none => P
 
-variable {lists : SearchLists} {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)}
-  {a : Attempt} {m : ChangeMode} {F : Nat} {fee : Zatoshis} {P : Proposal} {p : Pool}
+variable {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
+  {m : ChangeMode} {F : Nat} {fee : Zatoshis} {P : Proposal} {s : ClassInputs}
 
 /-- The step when the search returns `some (j, b)`. -/
 theorem freeInputStep_of_some {j : Nat} {b : TransactionBalance}
-    (h : sc.keptSearch lists splits? a m F fee P p = some (j, b)) :
-    sc.freeInputStep lists splits? a m F fee P p =
-      Proposal.withNotes a (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j)) m
-        b := by
+    (h : sc.keptSearch splits? a m F fee P s = some (j, b)) :
+    sc.freeInputStep splits? a m F fee P s =
+      Proposal.withNotes a ((s.take j).addNotes P.notes) m b
+        ((s.take j).addOutputs P.attempt.outputs) := by
   rw [freeInputStep, h]
 
 /-- The step when the search returns `none`. -/
-theorem freeInputStep_of_none (h : sc.keptSearch lists splits? a m F fee P p = none) :
-    sc.freeInputStep lists splits? a m F fee P p = P := by
+theorem freeInputStep_of_none (h : sc.keptSearch splits? a m F fee P s = none) :
+    sc.freeInputStep splits? a m F fee P s = P := by
   rw [freeInputStep, h]
 
-/-- After the step of a value pool `p`, every other value pool `y` has the notes that it had before
-the step. -/
-theorem freeInputStep_notes_of_ne {y : Pool} (hy : y ≠ p) (sc : SearchContext)
-    (lists : SearchLists) (splits? : Option (AttemptKind → SourceSummary → List ChangeMode))
-    (a : Attempt) (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) :
-    (sc.freeInputStep lists splits? a m F fee P p).notes y = P.notes y := by
-  cases hs : sc.keptSearch lists splits? a m F fee P p with
+/-- After the step of the inputs `s`, a value pool `y` whose notes are not the input class of `s`
+has the notes that it had before the step. -/
+theorem freeInputStep_notes_of_ne {y : Pool} (hy : s.cls ≠ .notes y) (sc : SearchContext)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) :
+    (sc.freeInputStep splits? a m F fee P s).notes y = P.notes y := by
+  cases hs : sc.keptSearch splits? a m F fee P s with
   | none => rw [freeInputStep_of_none hs]
   | some r =>
     obtain ⟨j, b⟩ := r
     rw [freeInputStep_of_some hs]
-    exact Note.appendIn_of_ne hy _ _
+    exact ClassInputs.addNotes_of_ne (by rw [ClassInputs.cls_take]; exact hy) _
 
-/-- The wallet keeps the greatest passing count of one value pool. The search of the value pool
-returns `some (j, b)` exactly when `j` is a count from 1 to `k`, the new candidate with the first
-`j` notes of the list of the free inputs passes the tests with the balance `b`, `b` pays at most
-`fee`, and no new candidate with a count from `j + 1` to `k` passes the tests and pays at most
-`fee`. Here `k` is `sc.freeCount a m F (NoteCounts.ofNotes P.notes) p n` for the number `n` of
-notes of the list of the free inputs of `p`. -/
-theorem keptSearch_eq_some_iff (sc : SearchContext) (lists : SearchLists)
+/-- The wallet keeps the greatest passing count of one step. The search of the step returns
+`some (j, b)` exactly when `j` is a count from 1 to the greatest number of further spends
+`sc.freeCount a m F P.candidate.counts s.cls s.length`, the new candidate with the first `j` inputs
+of `s` passes the tests with the balance `b`, `b` pays at most `fee`, and no new candidate with a
+greater count up to that number passes the tests and pays at most `fee`. -/
+theorem keptSearch_eq_some_iff (sc : SearchContext)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
-    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) (j : Nat)
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (s : ClassInputs) (j : Nat)
     (b : TransactionBalance) :
-    sc.keptSearch lists splits? a m F fee P p = some (j, b) ↔
+    sc.keptSearch splits? a m F fee P s = some (j, b) ↔
       1 ≤ j ∧
-        j ≤ sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
-          (sc.freeInputLists lists a m p).length ∧
-        (sc.PassesFurtherTests splits? a m
-          (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j)) b ∧
+        j ≤ sc.freeCount a m F P.candidate.counts s.cls s.length ∧
+        (sc.PassesFurtherTests splits? a m ((s.take j).addNotes P.notes) b
+            ((s.take j).addOutputs P.attempt.outputs) ∧
           b.PaysAtMost fee.val) ∧
-        ∀ i, j < i →
-          i ≤ sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
-            (sc.freeInputLists lists a m p).length →
-          sc.freeInputBalance? splits? a m fee P.notes p (sc.freeInputLists lists a m p) i =
-            none := by
+        ∀ i, j < i → i ≤ sc.freeCount a m F P.candidate.counts s.cls s.length →
+          sc.freeInputBalance? splits? a m fee P.notes P.attempt.outputs s i = none := by
   rw [keptSearch, DownwardSearch.firstSome_eq_some_iff, freeInputBalance?,
     Option.filter_eq_some_iff, furtherBalance?_eq_some_iff, decide_eq_true_iff]
 
-/-- No count passes. The search of the value pool returns `none` exactly when no new candidate with
-a count from 1 to `k` passes the tests and pays at most the fee, for the number `k` of
-`SearchContext.keptSearch_eq_some_iff`. The wallet then keeps the proposal that it had
+/-- No count passes. The search of the step returns `none` exactly when no new candidate with a
+count from 1 to `sc.freeCount a m F P.candidate.counts s.cls s.length` passes the tests and pays at
+most the fee. The wallet then keeps the proposal that it had
 (`SearchContext.freeInputStep_of_none`). -/
-theorem keptSearch_eq_none_iff (sc : SearchContext) (lists : SearchLists)
+theorem keptSearch_eq_none_iff (sc : SearchContext)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
-    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) :
-    sc.keptSearch lists splits? a m F fee P p = none ↔
-      ∀ i, 1 ≤ i →
-        i ≤ sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
-          (sc.freeInputLists lists a m p).length →
-        sc.freeInputBalance? splits? a m fee P.notes p (sc.freeInputLists lists a m p) i =
-          none := by
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (s : ClassInputs) :
+    sc.keptSearch splits? a m F fee P s = none ↔
+      ∀ i, 1 ≤ i → i ≤ sc.freeCount a m F P.candidate.counts s.cls s.length →
+        sc.freeInputBalance? splits? a m fee P.notes P.attempt.outputs s i = none := by
   rw [keptSearch, DownwardSearch.firstSome_eq_none_iff]
 
 end SearchContext

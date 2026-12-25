@@ -16,9 +16,9 @@ inputs and its parts on these values.
 The examples of the module:
 
 * a bundle with separate actions with one spend and one change output (`orchardSearch`): with the
-  default padding and two grace actions `k` is 0; with five grace actions the free input is added;
-  with a padding of the caller whose minimum is three, the bundle has three actions with and
-  without the free input, and the free input is added;
+  default padding and two grace actions no further spend has the mode fee of the unswept proposal;
+  with five grace actions the free input is added; with a padding of the caller whose minimum is
+  three, the bundle has three actions with and without the free input, and the free input is added;
 * the hypothesis on 0 further spends of `SearchContext.sameModeFee_iff_le_freeCount`, which a mode
   fee other than that of the result violates;
 * one more spend in a bundle of each style, by the theorems of the module `BundleGrowth`, and a
@@ -74,17 +74,17 @@ def generalOrchard : Attempt :=
 def orchardNotes : Pool → List Note := notesOf [] [note 60_000 0] []
 
 /-- Two grace actions. The Orchard bundle has one spend and one change output, so two actions; with
-the logical action of the transparent part the transaction has three, and the fee is 3,000. One
-more spend makes three actions of two, the fee rises to 4,000, and `k` is 0. The proposal is the
-unswept proposal. -/
+the logical action of the transparent part the transaction has three, and the fee is 3,000. One more
+spend makes three actions of two, the fee rises to 4,000, and the greatest number of further spends
+is 0. The proposal is the unswept proposal. -/
 example :
     (orchardSearch.runRequest orchardLists).map SearchRun.outcome =
         .ok (.result generalOrchard orchardNotes orchardOne
           { changeValues := [zat 17_000], feePaid := zat 3_000 }) ∧
       orchardSearch.sameModeFee generalOrchard orchardOne 3_000
-        (NoteCounts.ofNotes orchardNotes) .orchard 1 = false ∧
+        (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = false ∧
       orchardSearch.freeCount generalOrchard orchardOne 3_000
-        (NoteCounts.ofNotes orchardNotes) .orchard 1 = 0 ∧
+        (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = 0 ∧
       orchardSearch.addFreeInputs orchardLists none generalOrchard orchardNotes orchardOne
           { changeValues := [zat 17_000], feePaid := zat 3_000 } =
         { attempt := generalOrchard, notes := orchardNotes, changeMode := orchardOne,
@@ -93,12 +93,13 @@ example :
 
 /-- The hypothesis of `SearchContext.sameModeFee_iff_le_freeCount` on 0 further spends is needed.
 With 2,000 in place of the mode fee 3,000 of the result, the mode fee with 0 further spends is not
-2,000, and `k` is 0: the count 0 is at most `k`, but the mode fee with it is not 2,000. -/
+2,000, and the greatest number of further spends is 0: the count 0 is at most that number, but the
+mode fee with it is not 2,000. -/
 example :
     orchardSearch.sameModeFee generalOrchard orchardOne 2_000
-        (NoteCounts.ofNotes orchardNotes) .orchard 0 = false ∧
+        (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 0 = false ∧
       orchardSearch.freeCount generalOrchard orchardOne 2_000
-        (NoteCounts.ofNotes orchardNotes) .orchard 1 = 0 := by
+        (Candidate.ofNotes orchardNotes).counts (.notes .orchard) 1 = 0 := by
   decide
 
 /-- One more spend in a bundle with separate actions, by
@@ -179,8 +180,8 @@ theorem orchardGraceSearch_guarantees : orchardGraceSearch.Guarantees where
   paymentPoolFallback := by decide
 
 /-- Five grace actions. The transaction has three logical actions and pays the fee 5,000, and with
-one more spend it has four and pays the same fee. `k` is 1, and the wallet keeps the free input: the
-change is 15,500. -/
+one more spend it has four and pays the same fee. The greatest number of further spends is 1, and
+the wallet keeps the free input: the change is 15,500. -/
 example :
     (orchardGraceSearch.runRequest orchardLists).map SearchRun.outcome =
         .ok (.result generalOrchard orchardNotes orchardOne
@@ -258,17 +259,18 @@ def twoPoolNotes : Pool → List Note := notesOf [note 60_000 0] [] []
 /-- The grace actions are shared. The transaction of the result has four logical actions, two in
 each bundle, and pays the fee 5,000. Sapling comes first: two more Sapling spends make five logical
 actions, and the wallet keeps both Sapling dust notes. Ironwood then has room for two more spends
-within the grace actions, not three, so `k` is 2 for Ironwood. Without the Sapling free inputs, `k`
-would be 3 for Ironwood. The free inputs are worth 3,000, and the change is 18,000. -/
+within the grace actions, not three, so the greatest number of further spends is 2 for Ironwood.
+Without the Sapling free inputs, it would be 3 for Ironwood. The free inputs are worth 3,000, and
+the change is 18,000. -/
 example :
     (twoPoolSearch.runRequest twoPoolLists).map SearchRun.outcome =
         .ok (.result generalSapling twoPoolNotes saplingOne
           { changeValues := [zat 15_000], feePaid := zat 5_000 }) ∧
       twoPoolSearch.freeCount generalSapling saplingOne 5_000
-        (NoteCounts.ofNotes twoPoolNotes) .ironwood 3 = 3 ∧
+        (Candidate.ofNotes twoPoolNotes).counts (.notes .ironwood) 3 = 3 ∧
       twoPoolSearch.freeCount generalSapling saplingOne 5_000
-        (NoteCounts.ofNotes (notesOf [note 60_000 0, note 900 1, note 800 2] []
-            [])) .ironwood 3 = 2 ∧
+        (Candidate.ofNotes (notesOf [note 60_000 0, note 900 1, note 800 2] []
+            [])).counts (.notes .ironwood) 3 = 2 ∧
       twoPoolSearch.addFreeInputs twoPoolLists none generalSapling twoPoolNotes saplingOne
           { changeValues := [zat 15_000], feePaid := zat 5_000 } =
         { attempt :=
@@ -281,12 +283,13 @@ example :
   decide
 
 /-- The order of the value pools matters. The steps of the procedure in the other order, Ironwood
-first: `k` is 3 for Ironwood, and then 1 for Sapling, so the wallet spends the dust notes of 700,
-600, 500 and 900 instead of 900, 800, 700 and 600. The free inputs are worth 2,700, and the change
-is 17,700. -/
+first: the greatest number of further spends is 3 for Ironwood, and then 1 for Sapling, so the
+wallet spends the dust notes of 700, 600, 500 and 900 instead of 900, 800, 700 and 600. The free
+inputs are worth 2,700, and the change is 17,700. -/
 example :
-    [Pool.ironwood, .sapling].foldl
-        (twoPoolSearch.freeInputStep twoPoolLists none generalSapling saplingOne 5_000 (zat 5_000))
+    ([Pool.ironwood, .sapling].map fun x =>
+        ClassInputs.notes x (twoPoolSearch.dustIn twoPoolLists generalSapling x)).foldl
+        (twoPoolSearch.freeInputStep none generalSapling saplingOne 5_000 (zat 5_000))
         { attempt := generalSapling, notes := twoPoolNotes, changeMode := saplingOne,
           balance := { changeValues := [zat 15_000], feePaid := zat 5_000 } } =
       { attempt :=
