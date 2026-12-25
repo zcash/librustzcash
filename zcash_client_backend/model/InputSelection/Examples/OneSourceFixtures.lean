@@ -10,8 +10,8 @@ one change output in Sapling and then one in Ironwood for every other attempt. T
 kind `paymentPool` in Ironwood (`paymentIronwood`), written-out note lists of Ironwood notes
 (`ironwoodLists`), the notes of a candidate in Ironwood (`ironwoodOnly`, `ironwoodNotes`), the
 record after a search as values that `decide` compares (`recordOf`), and three limits
-(`globalThree`, `globalTwo`, `capTwo`). The modules `OneSourceCases` and `OneSourceModeCases` use
-these values.
+(`globalThree`, `globalTwo`, `capTwo`). The modules `OneSourceCases`, `OneSourceModeCases`,
+`RoundFixtures`, `RoundsSearchCases` and `AttemptOutputCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

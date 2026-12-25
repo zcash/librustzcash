@@ -14,23 +14,9 @@ model modules import no example module. `lake build` checks every example module
 namespace InputSelection.Examples.AllFundsViewCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (notesOf note zat unlockedAlone)
+open InputSelection.Examples.Fixtures (notesOf note zat)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.AllFundsFixtures
-
-/-- The proposal of the examples: the notes `notes`, the transparent inputs `outputs`, the change
-mode `m`, the change values `change` and the fee `fee`. The value pools with a note are the source
-value pools, and the policy admits no locked input. -/
-def allFundsProposal (notes : Pool → List Note) (outputs : List SpendableOutput) (m : ChangeMode)
-    (change : List Zatoshis) (fee : Zatoshis) : Proposal :=
-  { attempt :=
-      { sources := fun x => decide (notes x ≠ [])
-        locks := unlockedAlone
-        kind := .general
-        outputs := outputs }
-    notes := notes
-    changeMode := m
-    balance := { changeValues := change, feePaid := fee } }
 
 /-! ## The test of the range -/
 

@@ -7,21 +7,22 @@ import InputSelection.Examples.OutputPaymentFixtures
 The fixed context of the all-funds requests of the examples (`allFunds`), and requests: a send-max
 of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs (`shieldP2pkh`), a coinbase
 shielding of the outputs of two classes (`shieldCoinbase`), a send-max of the outputs of two classes
-with a byte budget (`sendMaxOutputs`), and `sendMaxNotes` with a smaller bundle limit
-(`sendMaxThree`). The module also has a view with transparent outputs alone (`viewOf`), written-out
-lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two
-of a view with five notes (`fiveNotesView`), and the properties of the size estimate of the fixed
-context (`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). The
-modules `ResidualCases`, `AllFundsCases` and `AllFundsViewCases` use these values. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every example
-module.
+with a byte budget (`sendMaxOutputs`), `sendMaxNotes` with a smaller bundle limit (`sendMaxThree`),
+and a send-max with a ZIP 233 amount (`sendMaxZip233`). The function `allFundsProposal` builds a
+proposal for the comparison with a result. The module also has a view with transparent outputs alone
+(`viewOf`), written-out lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`,
+`threeOfFiveNotes`), the last two of a view with five notes (`fiveNotesView`), and the properties of
+the size estimate of the fixed context (`outputBytesLayout_validEstimate`,
+`outputBytesLayout_coversTransparentInputs`). The modules `ResidualCases`, `AllFundsCases` and
+`AllFundsViewCases` use these values. The root module `InputSelection` and the model modules import
+no example module. `lake build` checks every example module.
 -/
 
 namespace InputSelection.Examples.AllFundsFixtures
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (allPools noPayouts defaultLimits zat note notesOf listWith unlockedLists
+  (allPools noPayouts defaultLimits zat note notesOf listWith unlockedLists unlockedAlone
     partialContext_validEstimate stylesFromNU6_3 partialEstimate)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhCoinbase otherCoinbase otherLegacy fromNU8Rule)
@@ -58,6 +59,30 @@ with the fixed fee 1,000 and the byte budget `budget`. The inputs of the two cla
 def sendMaxOutputs (budget : Nat) : AllFundsRequest :=
   .sendMaxToTransparent (withSizes (allFunds (fun _ => false) [p2pkh, otherLegacy] (.fixed 1_000))
     budget 320_000) p2pkhOutputSize
+
+/-- A send-max of P2PKH outputs alone to a recipient in Ironwood, with a ZIP 233 amount of 500
+and the fixed fee 1,000. -/
+def sendMaxZip233 : AllFundsRequest :=
+  .sendMaxToPool { allFunds (fun _ => false) [p2pkh] (.fixed 1_000) with
+    payouts := { noPayouts with zip233Amount := 500 } } .ironwood
+
+/-! ## Proposals -/
+
+/-- A proposal for an all-funds request: the notes `notes`, the transparent inputs `outputs`, the
+change mode `m`, the change values `change` and the fee `fee`. The value pools with a note are the
+source value pools, and the policy admits no locked input. -/
+def allFundsProposal (notes : Pool → List Note) (outputs : List SpendableOutput) (m : ChangeMode)
+    (change : List Zatoshis) (fee : Zatoshis) : Proposal :=
+  { attempt :=
+      { sources := fun x => decide (notes x ≠ [])
+        locks := unlockedAlone
+        kind := .general
+        outputs := outputs }
+    notes := notes
+    changeMode := m
+    balance := { changeValues := change, feePaid := fee } }
+
+/-! ## Views and lists -/
 
 /-- The view with the unlocked transparent outputs `outputs` and no note. The argument `h` is a
 proof that no two outputs have the same outpoint, which `decide` supplies for a list that is written

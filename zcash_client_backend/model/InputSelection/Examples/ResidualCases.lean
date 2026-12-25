@@ -14,7 +14,7 @@ modules import no example module. `lake build` checks every example module.
 namespace InputSelection.Examples.ResidualCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (allPools noPayouts zat ironwoodPayment oneNote ironwoodOne)
+open InputSelection.Examples.Fixtures (allPools zat ironwoodPayment oneNote ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.AllFundsFixtures
 
@@ -114,10 +114,7 @@ For one output of 1,100, a ZIP 233 amount of 500 and the fixed fee 1,000, the re
 residual subtracts the ZIP 233 amount too. -/
 example :
     sendMaxNotes.residualOf (oneNote .ironwood 1_500) = -500 ∧
-      (AllFundsRequest.sendMaxToPool
-        { allFunds allPools [p2pkh] (.fixed 1_000) with
-          payouts := { noPayouts with zip233Amount := 500 } } .ironwood).residualOf
-        (oneInput p2pkh 1_100) = -400 := by
+      sendMaxZip233.residualOf (oneInput p2pkh 1_100) = -400 := by
   decide
 
 /-- With one more input worth more than the floor of its class, the residual is greater, by

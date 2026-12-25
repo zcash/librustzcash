@@ -10,8 +10,8 @@ A view with two value pools and both lock classes (`view`), with its spendable n
 eligible notes of the attempt with Sapling and Ironwood as sources and both lock classes, the
 unlocked class first (`attempt4`). Ironwood has two notes worth 5,000, one in each lock class, and
 two dust notes: one worth exactly the floor 1,000, and one worth 500. Sapling has notes at the
-positions 0, 1 and 2, as Ironwood has. The modules `AttemptListCases` and `RangeTestCases` use
-these values.
+positions 0, 1 and 2, as Ironwood has. The modules `AttemptListCases`, `RangeTestCases`,
+`OutputListCases` and `OutputViewCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module.
 `lake build` checks every example module.
