@@ -272,12 +272,21 @@ theorem attemptSearch_result_or_error (hg : sc.Guarantees)
     (records : Records SurplusRecord) :
     (∃ notes m' b, (sc.attemptSearch lists a records).outcome = .result notes m' b) ∨
       ∃ e, (sc.attemptSearch lists a records).outcome = .error e := by
-  rcases sc.attemptSearch_cases lists a records with ⟨hnil, _⟩ | ⟨y, hsrc, hs, _⟩ |
+  rcases sc.attemptSearch_cases lists a records with ⟨hnil, hs, _⟩ | ⟨y, hsrc, hs, _⟩ |
     ⟨y, hlast, hne, hs, _⟩
-  · obtain ⟨y, hy⟩ := sc.exists_source_of_mem_attempts ha
-    have hmem := (PoolSet.mem_members_iff a.sources y).mpr hy
-    rw [hnil] at hmem
-    exact absurd hmem List.not_mem_nil
+  · have hcand : s.candidate = Candidate.ofNotes (fun _ => []) a.outputs := by
+      rw [Selection.candidate, notes_eq_nil_of_no_source hnil s]
+      rfl
+    have hcands := candidatesWithoutNotes_of_mem_attempts ha hnil
+    have hsource := (selection_of_mem_candidatesWithoutNotes v sc.params.floor hnil
+      (hcands ▸ List.mem_cons_self : (fun _ => []) ∈ a.candidatesWithoutNotes)).2
+    rw [hcand] at hsuff hwithin
+    rw [hs, hcands]
+    rcases evaluate_passes_or_error_of_sufficient
+      (Attempt.sourceSummary_ofNotes hsource) hns records
+      hwithin hsuff with ⟨m', b, hp⟩ | ⟨e, he⟩
+    · exact .inl ⟨_, m', b, by rw [runCandidates_cons_of_passes hp]⟩
+    · exact .inr ⟨e, by rw [runCandidates_cons_of_error he]⟩
   · rw [hs]
     have hy : a.sources y = true := by
       rw [hsrc]

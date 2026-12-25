@@ -191,8 +191,8 @@ theorem not_ruleV0_of_valueTooLow (hagree : lists.AgreesWith v sc.params)
 /-! ## The report -/
 
 /-- The facts of a report "insufficient funds" with the sum `available` and the required amount
-`required`. The arguments are the fixed context `sc`, the note lists `lists`, the view `v`, the two
-values of the report, and the entries `entries` of the all-notes calls. -/
+`required`. The arguments are the fixed context `sc`, the lists of the search `lists`, the view `v`,
+the two values of the report, and the entries `entries` of the all-notes calls. -/
 structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView)
     (available : Zatoshis) (required : Option Zatoshis) (entries : List AllNotesEntry) :
     Prop where

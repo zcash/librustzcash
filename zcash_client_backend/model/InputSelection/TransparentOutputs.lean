@@ -14,8 +14,7 @@ This module holds two theorems about the transparent outputs of a transaction.
 * A transaction that spends a coinbase output has no transparent output, when the class of the
   coinbase output is a source class of the request, and rule V3 holds for the list of a change
   strategy (`SearchContext.outputSizes_eq_nil_of_coinbase`). The theorem is about a candidate of any
-  input classes. The search of the model spends notes alone, so it forms no candidate with a
-  coinbase output.
+  input classes.
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -97,8 +96,7 @@ for `c` in the change mode `m`, for the lists of the change strategy `s` and an 
 Conclusion: the layout of the transaction, for every layout context `lctx`, has no transparent
 output, neither a payout nor transparent change. The change mode `m` can be a split.
 
-The candidate `c` can have inputs of any input classes. The search of the model spends notes alone,
-so the theorem is about candidates that the search does not form. -/
+The candidate `c` can have inputs of any input classes. -/
 theorem outputSizes_eq_nil_of_coinbase {s : ChangeStrategy} {k : AttemptKind} {c : Candidate}
     {m : ChangeMode} {t : TransparentClass}
     (hcoinbase : t.coinbase = true) (hsource : sc.isSourceClass t = true)

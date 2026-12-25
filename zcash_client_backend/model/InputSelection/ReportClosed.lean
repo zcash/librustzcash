@@ -180,9 +180,9 @@ theorem closedPoolDeposit_facts_of_mem_allNotesCalls (hagree : lists.AgreesWith 
 /-! ## The report -/
 
 /-- The facts of a report "closed value pool" with the value pool `x`. The arguments are the fixed
-context `sc`, the note lists `lists`, the view `v`, the value pool `x`, the entries `entries` of the
-all-notes calls, their decomposition `pre ++ e :: post` at the entry `e` that the wallet reads, and
-the required amount `r` of the error of `e`. -/
+context `sc`, the lists of the search `lists`, the view `v`, the value pool `x`, the entries
+`entries` of the all-notes calls, their decomposition `pre ++ e :: post` at the entry `e` that the
+wallet reads, and the required amount `r` of the error of `e`. -/
 structure ClosedReportFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView) (x : Pool)
     (entries pre : List AllNotesEntry) (e : AllNotesEntry) (post : List AllNotesEntry)
     (r : Option Zatoshis) : Prop where

@@ -22,7 +22,8 @@ argument for the style of the bundle.
 The layout holds the number of inputs of each transparent input class. Under a ZIP 317 rule, the
 wallet computes the mode fee `LayoutContext.modeFeeUnder` from the layout, these numbers included;
 under the fixed rule, the mode fee is one constant. In its search, the wallet builds candidates of
-notes only, with the spend count 0 and the input total 0 at every transparent input class.
+notes and of the outputs of a set of transparent outputs. For a request without a transparent source
+class, the spend count and the input total are 0 at every transparent input class.
 
 The layout of a transaction is a function of the change mode and the spend counts, for a fixed
 layout context and context of the rules. The numbers of the layout do not fall when the spend counts

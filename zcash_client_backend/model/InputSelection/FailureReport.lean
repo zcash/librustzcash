@@ -59,9 +59,9 @@ def dustReason (sc : SearchContext) (rec : AttemptRecord) : FailureReason :=
     (rec.record.changeMode.changeThreshold? (sc.attemptContext rec.attempt).settings.dustPolicy)
 
 /-- The report of a search without a result. The argument `sc` is the fixed context, `lists` is the
-note lists of the search, and `records` holds the records of the search. With the record `rec` of
-the kind `RecordKind.withChange`, the result is `.ok (some (sc.dustReason rec))`. Without a record
-of that kind, and with the record `rec` of the kind `RecordKind.withoutChange`, the result is the
+lists of the search, and `records` holds the records of the search. With the record `rec` of the
+kind `RecordKind.withChange`, the result is `.ok (some (sc.dustReason rec))`. Without a record of
+that kind, and with the record `rec` of the kind `RecordKind.withoutChange`, the result is the
 reason "the surplus has no destination" with the surplus of `rec`. In both cases the wallet makes no
 all-notes call. Without a record, the result is the error of the all-notes calls when a call ends
 the search, and otherwise `.ok` of the choice of the reason from their entries, which is `none` when
@@ -206,9 +206,9 @@ instance : DecidableEq RequestOutcome
 namespace SearchContext
 
 /-- The outcome of a request for a value of the search over the attempts. The argument `sc` is the
-fixed context, `lists` is the note lists of the search, and `run` is the value of the search. The
-result is `.result` of the proposal with the attempt `a`, the notes `notes`, the change mode `m` and
-the balance `b` for the outcome `.result a notes m b`, and `.error e` for the outcome `.error e`: a
+fixed context, `lists` is the lists of the search, and `run` is the value of the search. The result
+is `.result` of the proposal with the attempt `a`, the notes `notes`, the change mode `m` and the
+balance `b` for the outcome `.result a notes m b`, and `.error e` for the outcome `.error e`: a
 result or an error takes precedence over the records. For the outcome `.noResult`, the result is the
 report `sc.failureReport lists run.records`: `.failure r` for `.ok r`, and `.error e` for
 `.error e`. -/
@@ -223,9 +223,9 @@ def reportOutcome (sc : SearchContext) (lists : SearchLists) (run : SearchRun) :
     | .error e => .error e
 
 /-- The function for a request with its report. The argument `sc` is the fixed context, and `lists`
-is the note lists of the search. The result is the error of the request when
-`sc.runRequest lists` returns one, and `.ok (sc.reportOutcome lists run)` when it returns the value
-`run` of the search over the attempts. -/
+is the lists of the search. The result is the error of the request when `sc.runRequest lists`
+returns one, and `.ok (sc.reportOutcome lists run)` when it returns the value `run` of the search
+over the attempts. -/
 def runRequestReport (sc : SearchContext) (lists : SearchLists) :
     Except RequestError RequestOutcome :=
   (sc.runRequest lists).map (sc.reportOutcome lists)

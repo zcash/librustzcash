@@ -29,8 +29,9 @@ The module holds these theorems:
 * when the count is at most the cap, each note list of the attempt is a permutation of all eligible
   notes of the attempt in the value pool (`WalletView.eligibleByValue_perm_of_eligibleCount_le`,
   `WalletView.eligibleByAge_perm_of_eligibleCount_le`);
-* a candidate that `SearchLists.allNotesCandidate?` returns without a transparent output is a
-  candidate of notes (`SearchLists.notesOnly_of_allNotesCandidate?_eq_some`);
+* a candidate that `SearchLists.allNotesCandidate?` returns has the transparent outputs of its
+  argument as its transparent inputs
+  (`SearchLists.counts_transparent_of_allNotesCandidate?_eq_some`);
 * a candidate that `SearchLists.allNotesCandidate?` returns is the all-notes candidate of the
   attempt (`WalletView.allNotesCandidate?_searchLists_eq_some`), and the function returns it
   whenever the eligible notes and the transparent outputs that every candidate of the attempt spends
@@ -93,16 +94,15 @@ theorem eligibleTotal?_eq_none_iff (lists : SearchLists) (L : AttemptLocks) (x :
     lists.eligibleTotal? L x = none ↔ (lists.oldestFirst x L).remainder.totalValue = none :=
   NoteList.qualifyingTotal?_eq_none_iff _
 
-/-- A candidate that `lists.allNotesCandidate? U L` returns, without a transparent output, is a
-candidate of notes: if `lists.allNotesCandidate? U L = some c`, then `c.NotesOnly`. -/
-theorem notesOnly_of_allNotesCandidate?_eq_some {lists : SearchLists} {U : PoolSet}
-    {L : AttemptLocks} {c : Candidate} (h : lists.allNotesCandidate? U L = some c) :
-    c.NotesOnly := by
+/-- A candidate that `lists.allNotesCandidate? U L outputs` returns has, in each transparent input
+class `t`, as many spends as `outputs` has outputs of the class `t`. -/
+theorem counts_transparent_of_allNotesCandidate?_eq_some {lists : SearchLists} {U : PoolSet}
+    {L : AttemptLocks} {outputs : List SpendableOutput} {c : Candidate}
+    (h : lists.allNotesCandidate? U L outputs = some c) (t : TransparentClass) :
+    c.counts (.transparent t) = SpendableOutput.countIn outputs t := by
   unfold allNotesCandidate? at h
   split at h
   · rw [← Option.some.inj h]
-    intro k hk
-    obtain ⟨t, rfl⟩ := (InputClass.pool?_eq_none_iff k).mp hk
     rfl
   · nomatch h
 

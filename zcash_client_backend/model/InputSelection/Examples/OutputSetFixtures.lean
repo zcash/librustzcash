@@ -8,7 +8,8 @@ import InputSelection.Examples.TransparentFixtures
 Input sizes of 150 and 200 bytes for the two legacy size slots (`sizes150And200`), three outputs of
 these classes (`threeOutputs`), fixed contexts with transparent sources (`outputSearch`), and lists
 of a search that hold outputs written out (`outputLists`). The modules `OutputSetCases`,
-`OutputRangeCases`, `TransparentPotentialCases` and `MemoErrorCases` use these values.
+`OutputRangeCases`, `TransparentPotentialCases`, `MemoErrorCases` and `OutputRoundCases` use these
+values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

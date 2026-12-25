@@ -14,9 +14,9 @@ pool (`SearchContext.cap`), the value pools for which the wallet makes queries
 (`SearchContext.isSourceClass`), the parameters of the call of a search (`SearchContext.params`),
 and the facts about the fixed context that the wallet guarantees (`SearchContext.Guarantees`).
 
-A search is the work of the wallet for one request: one call to storage, and the attempts that
-the wallet makes with the note lists of that call. The fixed context holds the inputs of a search
-that the search does not change. Every attempt of a search shares them.
+A search is the work of the wallet for one request: one call to storage, and the attempts that the
+wallet makes with the lists of that call. The fixed context holds the inputs of a search that the
+search does not change. Every attempt of a search shares them.
 
 The module holds these theorems:
 
@@ -105,8 +105,8 @@ structure SearchContext where
   sources. -/
   permitted : PoolSet
   /-- The transparent sources that the request names. They enter the checks of the request
-  (`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`) and the parameters of the call
-  (`SearchContext.isSourceClass`). The candidates of a search are candidates of notes. -/
+  (`SearchContext.NotOnlyCoinbase`, `SearchContext.EphemeralAlone`), the parameters of the call and
+  the sets of transparent outputs of the search (`SearchContext.isSourceClass`). -/
   transparentSources : TransparentSources
   /-- The policy of the caller for locked notes. -/
   policy : LockedInputPolicy

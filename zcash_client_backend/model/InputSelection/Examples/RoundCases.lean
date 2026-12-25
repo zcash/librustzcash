@@ -22,26 +22,21 @@ open InputSelection.Examples.RoundFixtures
 
 /-! ## The rounds of a request -/
 
-/-- Under the policy `preferUnlocked`, a request has two rounds: the unlocked class alone, and then
-both lock classes. Under the policy `exclude`, it has one. Each round has no transparent output, and
-has notes. -/
-example :
-    sizedSearch.rounds =
+/-- The rounds of a request without a transparent source, by `SearchContext.rounds_of_no_sources`.
+Under the policy `preferUnlocked`, there are two: the unlocked class alone, and then both lock
+classes. Under the policy `exclude`, there is one. Each round has no transparent output, and has
+notes. -/
+example (lists : SearchLists) :
+    sizedSearch.rounds lists =
         [{ locks := unlockedAlone, outputs := [], withNotes := true },
           { locks := unlockedFirst, outputs := [], withNotes := true }] ∧
-      { sizedSearch with policy := .exclude }.rounds = [unlockedRound [] true] := by
-  decide
+      { sizedSearch with policy := .exclude }.rounds lists = [unlockedRound [] true] :=
+  ⟨SearchContext.rounds_of_no_sources (fun _ => rfl) lists,
+    SearchContext.rounds_of_no_sources (fun _ => rfl) lists⟩
 
-/-- The rounds of a request are one round for each group, by `SearchContext.rounds_eq`, and each has
-the lock classes of a group and no transparent output, by `SearchContext.of_mem_rounds`. -/
-example (sc : SearchContext) :
-    sc.rounds.length = sc.policy.attemptLocks.length ∧
-      ∀ r ∈ sc.rounds, r.locks ∈ sc.policy.attemptLocks ∧ r.outputs = [] :=
-  ⟨by rw [SearchContext.rounds_eq, List.length_map], fun _ h => SearchContext.of_mem_rounds h⟩
-
-/-- The attempts of a search are those of each group without a transparent output, by
-`SearchContext.attempts_eq_flatMap_attemptLocks`. Under the policy `exclude`, they are those of one
-group. -/
+/-- The attempts of a search for a request without a transparent source are those of each group
+without a transparent output, by `SearchContext.attempts_of_no_sources`. Under the policy `exclude`,
+they are those of one group. -/
 example (lists : SearchLists) :
     let sc := { sizedSearch with policy := .exclude }
     sc.attempts lists =
@@ -49,7 +44,7 @@ example (lists : SearchLists) :
           unlockedAlone).toList ++
         Attempt.generalAttempts (sc.eligiblePools lists unlockedAlone) unlockedAlone).filter
           sc.hasChangeMode :=
-  (SearchContext.attempts_eq_flatMap_attemptLocks _ lists).trans (List.append_nil _)
+  (SearchContext.attempts_of_no_sources (fun _ => rfl) lists).trans (List.append_nil _)
 
 /-! ## The attempts of a round -/
 
@@ -118,14 +113,14 @@ example (pools : AttemptLocks → PoolSet) (a : Attempt)
 
 /-! ## The order -/
 
-/-- The two groups of the policy of `sizedSearch` come in the order "the unlocked class alone, then
-both lock classes", by `SearchContext.rounds_pairwise_both`; and no two rounds with the same lock
-classes have the same outputs, by `SearchContext.rounds_pairwise_outputs`. -/
-example :
-    sizedSearch.rounds.Pairwise (fun r r' => r.locks.both = true → r'.locks.both = true) ∧
-      sizedSearch.rounds.Pairwise (fun r r' =>
+/-- For every request, the rounds with the preferred lock class alone come before those with both
+lock classes, by `SearchContext.rounds_pairwise_both`; and no two rounds with the same lock classes
+have the same outputs, by `SearchContext.rounds_pairwise_outputs`. -/
+example (sc : SearchContext) (lists : SearchLists) :
+    (sc.rounds lists).Pairwise (fun r r' => r.locks.both = true → r'.locks.both = true) ∧
+      (sc.rounds lists).Pairwise (fun r r' =>
         r.locks = r'.locks → r'.outputs ≠ [] ∧ r.outputs ≠ r'.outputs) :=
-  ⟨sizedSearch.rounds_pairwise_both, sizedSearch.rounds_pairwise_outputs⟩
+  ⟨sc.rounds_pairwise_both lists, sc.rounds_pairwise_outputs lists⟩
 
 /-- In a list of two rounds with the unlocked class alone, the first with `oneOutput` and the second
 with one more output, the attempts come round after round. The first round has no notes, so the set

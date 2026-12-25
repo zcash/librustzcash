@@ -26,15 +26,15 @@ search and a failure, the function returns what the function for a request with 
   the sweep. When the wallet keeps no candidate of a sweep, the proposal is the unswept proposal,
   and the wallet then adds no free input.
 
-The inputs of the function are the fixed context, the note lists of the search, the function
-`splitsOf` that returns the lists with splits for the further notes of a candidate, and the sweep
-plan. The request to storage before the choice of the change mode is the one request with which
-the wallet reads what the note-management policy needs, before it chooses the change mode of the
-unswept proposal. The two failures of storage are two inputs. When storage gives no answer to the
-request to storage before the choice of the change mode, `splitsOf` returns `none` for every list of
-further notes, and the wallet has no sweep plan (`none`): the wallet adds free inputs. When storage
-gives no answer to a query of a sweep, the sweep plan has no list (`lists := []`): the proposal is
-the unswept proposal, with no free input.
+The inputs of the function are the fixed context, the lists of the search, the function `splitsOf`
+that returns the lists with splits for the further notes of a candidate, and the sweep plan. The
+request to storage before the choice of the change mode is the one request with which the wallet
+reads what the note-management policy needs, before it chooses the change mode of the unswept
+proposal. The two failures of storage are two inputs. When storage gives no answer to the request to
+storage before the choice of the change mode, `splitsOf` returns `none` for every list of further
+notes, and the wallet has no sweep plan (`none`): the wallet adds free inputs. When storage gives no
+answer to a query of a sweep, the sweep plan has no list (`lists := []`): the proposal is the
+unswept proposal, with no free input.
 
 The module holds these theorems:
 

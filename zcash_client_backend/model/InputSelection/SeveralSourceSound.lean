@@ -213,6 +213,29 @@ theorem severalSourceSearch_result_sound {records : Records SurplusRecord}
   obtain ⟨s, hs, _, hsrc, _⟩ := selection_of_mem_severalSourceCandidates hagree ha hlast hn
   exact ⟨⟨s, hs⟩, hsrc⟩
 
+/-- If the attempt `a` has no source value pool, then every selection of its eligible notes has no
+note. -/
+theorem notes_eq_nil_of_no_source {floor : Nat} (hmembers : a.sources.members = [])
+    (s : Selection (v.attemptEligible floor a.sources a.locks a.outputs)) :
+    s.notes = fun _ => [] := by
+  funext y
+  have hy : a.sources y = false := Bool.eq_false_iff.mpr fun hy => by
+    have hm := (PoolSet.mem_members_iff a.sources y).mpr hy
+    rw [hmembers] at hm
+    exact absurd hm List.not_mem_nil
+  exact List.length_eq_zero_iff.mp (s.counts_eq_zero_of_not_source hy)
+
+/-- An attempt of the list without a source value pool has the candidate without a note:
+`a.candidatesWithoutNotes` holds it alone. -/
+theorem candidatesWithoutNotes_of_mem_attempts (ha : a ∈ sc.attempts lists)
+    (hmembers : a.sources.members = []) : a.candidatesWithoutNotes = [fun _ => []] := by
+  unfold Attempt.candidatesWithoutNotes
+  refine ite_eq_right ((exists_source_or_outputs_ne_nil_of_mem_attempts ha).resolve_left ?_)
+  intro ⟨y, hy⟩
+  have hm := (PoolSet.mem_members_iff a.sources y).mpr hy
+  rw [hmembers] at hm
+  exact absurd hm List.not_mem_nil
+
 /-- Each candidate without a note is a selection of the attempt, for an attempt without a source
 value pool. Let `a` have no source value pool, and let `notes` be a candidate of
 `a.candidatesWithoutNotes`. Then `notes` is the notes of a selection of the eligible notes of `a` in

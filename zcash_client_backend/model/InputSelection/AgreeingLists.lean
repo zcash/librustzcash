@@ -115,28 +115,22 @@ theorem passesRange_iff_of_agreeOn
   rw [SearchLists.passesRange_congr hagree.notes]
   exact passesRange_iff v params
 
-/-- The bound `e.totalValue ≤ MAX_MONEY` from the test of the range of lists that agree with the
-view, for every attempt of the policy whose source value pools have queries. -/
-theorem totalValue_le_of_agreeOn {U : PoolSet} {L : AttemptLocks}
-    (hagree : lists.AgreesWith v params)
-    (hpass : lists.passesRange params = true) (hU : ∀ y, U y = true → params.queried y = true)
-    (hL : L ∈ params.policy.attemptLocks) :
-    (v.attemptEligible params.floor U L).totalValue ≤ MAX_MONEY :=
-  totalValue_le_of_passesRange
-    (by rw [← SearchLists.passesRange_congr hagree.notes]; exact hpass) hU hL
-
 /-- The all-notes candidate from lists that agree with the view. When the test of the range of
-`lists` passes, `lists.allNotesCandidate? U L` returns the all-notes candidate of every attempt of
-the policy whose source value pools have queries. -/
+`lists` for the notes passes, `lists.allNotesCandidate? U L outputs` returns the all-notes candidate
+of every attempt of the policy whose source value pools have queries, for every list `outputs` of
+transparent outputs that every candidate of the attempt spends. -/
 theorem allNotesCandidate?_of_agreeOn {U : PoolSet} {L : AttemptLocks}
+    {outputs : List SpendableOutput}
     (hagree : lists.AgreesWith v params)
     (hpass : lists.passesRange params = true) (hU : ∀ y, U y = true → params.queried y = true)
     (hL : L ∈ params.policy.attemptLocks) :
-    lists.allNotesCandidate? U L =
-      some (v.attemptEligible params.floor U L).allNotes.candidate := by
-  rw [SearchLists.allNotesCandidate?_congr hagree.notes hU hL]
-  exact allNotesCandidate?_searchLists_of_totalValue_le
-    (totalValue_le_of_agreeOn hagree hpass hU hL)
+    lists.allNotesCandidate? U L outputs =
+      some (v.attemptEligible params.floor U L outputs).allNotes.candidate := by
+  obtain ⟨c, hc⟩ := Option.isSome_iff_exists.mp
+    (SearchLists.allNotesCandidate?_isSome_of_passesRange (outputs := outputs) hpass hU hL)
+  rw [hc]
+  rw [SearchLists.allNotesCandidate?_congr hagree.notes hU hL] at hc
+  rw [allNotesCandidate?_searchLists_eq_some hc]
 
 /-- The list by value of lists that agree with the view holds every eligible note when the
 count from the lists is at most the cap. Under the hypotheses of

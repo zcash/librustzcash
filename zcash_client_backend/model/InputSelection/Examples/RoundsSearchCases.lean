@@ -167,11 +167,19 @@ example (lists : SearchLists) (k : RecordKind) (rec : AttemptRecord)
   (SearchContext.searchRounds_record h).1
 
 /-- The rounds of `fourRounds` whose records stay are rounds of `fourRounds` in the same order, by
-`Round.lastRounds_sublist`. For the rounds of a request, the records of every round stay, by
-`Round.lastRounds_eq_self` and `SearchContext.rounds_pairwise_outputs_eq`. -/
-example : (Round.lastRounds fourRounds).Sublist fourRounds ∧
-    Round.lastRounds sizedSearch.rounds = sizedSearch.rounds :=
-  ⟨Round.lastRounds_sublist _, Round.lastRounds_eq_self sizedSearch.rounds_pairwise_outputs_eq⟩
+`Round.lastRounds_sublist`. For a request without a transparent source, the records of every round
+stay, by `Round.lastRounds_eq_self` and `SearchContext.rounds_pairwise_eq_of_no_sources`. -/
+example (lists : SearchLists) : (Round.lastRounds fourRounds).Sublist fourRounds ∧
+    Round.lastRounds (sizedSearch.rounds lists) = sizedSearch.rounds lists :=
+  ⟨Round.lastRounds_sublist _, Round.lastRounds_eq_self
+    (SearchContext.rounds_pairwise_eq_of_no_sources (fun _ => rfl) lists)⟩
+
+/-- In a list with one group, the records of the last round stay and those of the rounds before it
+do not, by `Round.lastRounds_append_cons`. -/
+example :
+    Round.lastRounds ([unlockedRound [] true, unlockedRound dustOutputs false] ++
+        unlockedRound moreOutputs true :: []) = [unlockedRound moreOutputs true] :=
+  Round.lastRounds_append_cons (by decide) (by decide)
 
 /-! ## The search over two lists of attempts -/
 
@@ -233,10 +241,10 @@ example (lists : SearchLists) :
       (sizedSearch.searchFrom lists (sizedSearch.attempts lists)).outcome :=
   sizedSearch.search_outcome lists
 
-/-- The search of a request is the search over the list of its attempts, by
-`SearchContext.search_eq`. -/
-example (sc : SearchContext) (lists : SearchLists) :
-    sc.search lists = sc.searchFrom lists (sc.attempts lists) :=
-  sc.search_eq lists
+/-- For a request without a transparent source, the search is the search over the list of its
+attempts, with the same records, by `SearchContext.search_of_no_sources`. -/
+example (lists : SearchLists) :
+    sizedSearch.search lists = sizedSearch.searchFrom lists (sizedSearch.attempts lists) :=
+  SearchContext.search_of_no_sources (fun _ => rfl) lists
 
 end InputSelection.Examples.RoundsSearchCases

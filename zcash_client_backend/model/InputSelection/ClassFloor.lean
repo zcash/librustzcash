@@ -22,8 +22,7 @@ input of the size of that class (`FeeRule.transparentInputFloor`). It holds thes
   (`LayoutContext.exists_modeFeeUnder_addOne_eq_classFloor`), so no smaller number is such a bound
   for all spend counts (`LayoutContext.classFloor_le_of_forall`).
 
-The spend counts of the witness of the attainment are not those of a candidate of the search: the
-wallet builds candidates of notes only.
+The spend counts of the witness of the attainment need not be those of a candidate of the search.
 -/
 
 namespace InputSelection

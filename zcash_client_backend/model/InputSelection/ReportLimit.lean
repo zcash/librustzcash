@@ -42,7 +42,7 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 let the size estimate satisfy `LayoutContext.ValidEstimate`, and let `a` be an attempt of the list
 whose search returns no result. Let the candidate of all eligible notes of `a` in the view pass the
 limit test in a change mode `m` that the change strategy lists for `a`. Then the wallet evaluated,
-in the search within `a`, the candidate of notes `notes` whose candidate is that all-notes
+in the search within `a`, notes `notes` whose candidate, with the outputs of `a`, is that all-notes
 candidate, and no change mode passes for it. -/
 theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : a ∈ sc.attempts lists)
@@ -54,12 +54,19 @@ theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v s
       Candidate.ofNotes notes a.outputs =
           (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate ∧
         sc.candidateOutcome a notes = .noChangeMode := by
-  rcases sc.attemptSearch_cases lists a .empty with ⟨hmembers, _, _⟩ |
+  rcases sc.attemptSearch_cases lists a .empty with ⟨hmembers, _, hsteps⟩ |
     ⟨x, hsrc, hsearch, hsteps⟩ | ⟨x, hlast, _, hsearch, hsteps⟩
-  · obtain ⟨y, hy⟩ := exists_source_of_mem_attempts ha
-    have hy' := (PoolSet.mem_members_iff a.sources y).mpr hy
-    rw [hmembers] at hy'
-    exact absurd hy' List.not_mem_nil
+  · have hcands : sc.attemptCandidates lists a = [fun _ => []] := by
+      rw [attemptCandidates, hsteps, candidatesWithoutNotes_of_mem_attempts ha hmembers]
+      rfl
+    have hall := (attemptSearch_outcome_eq_noResult_iff ..).mp hno
+    rw [hcands] at hall ⊢
+    have hnc := hall.1 _ List.mem_cons_self
+    refine ⟨fun _ => [], ?_, ?_, hnc⟩
+    · rw [runEvaluated_cons_of_noChangeMode hnc]
+      exact List.mem_cons_self
+    · rw [Selection.candidate, notes_eq_nil_of_no_source hmembers]
+      rfl
   · have h : (sc.oneSourceSearch lists a x .empty).outcome = .noResult := by
       rw [← hsearch]
       exact hno
@@ -169,8 +176,8 @@ theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
     nomatch hsome
 
 /-- The facts of a report "limit exceeded" with the limit `k`. The arguments are the fixed context
-`sc`, the note lists `lists`, the limit `k`, the entries `entries` of the all-notes calls, and the
-decomposition `pre ++ e :: post` of `entries` at the entry `e` that the wallet reads. -/
+`sc`, the lists of the search `lists`, the limit `k`, the entries `entries` of the all-notes calls,
+and the decomposition `pre ++ e :: post` of `entries` at the entry `e` that the wallet reads. -/
 structure LimitReportFacts (sc : SearchContext) (lists : SearchLists) (k : Limit)
     (entries pre : List AllNotesEntry) (e : AllNotesEntry) (post : List AllNotesEntry) :
     Prop where
@@ -247,8 +254,10 @@ theorem runRequestReport_limitExceeded_ne_transparentInputBytes {k : Limit}
     exact List.mem_append_right _ List.mem_cons_self
   intro hkt
   rw [hkt] at hk
-  exact Limits.firstBreak?_ne_transparentInputBytes_of_notes
-    (notesOnly_of_mem_allNotesCalls hcalls he) sc.layout _ _ hk
+  obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls hcalls he
+  exact Limits.not_respects_of_firstBreak?_eq_some hk
+    ((isOutputSet_of_mem_attempts ha).respects_transparentInputBytes
+      (counts_transparent_of_mem_allNotesCalls hcalls he) _ _)
 
 end SearchContext
 

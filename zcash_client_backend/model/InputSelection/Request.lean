@@ -41,8 +41,8 @@ namespace InputSelection
 
 namespace SearchContext
 
-/-- The function for a request. The argument `sc` is the fixed context, and `lists` is the note
-lists of the search. The result is:
+/-- The function for a request. The argument `sc` is the fixed context, and `lists` is the lists of
+the search. The result is:
 
 * `.error err` when the first failed check of the request has the error `err`
   (`sc.checkError? = some err`);

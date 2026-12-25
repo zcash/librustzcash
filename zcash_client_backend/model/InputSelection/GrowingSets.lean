@@ -84,6 +84,28 @@ theorem growingSets_pairwise (size : TransparentClass → Nat) (budget : Nat) :
       exact ⟨s, hne, hY⟩
     · exact growingSets_pairwise size budget rest X
 
+/-- The input bytes of a list of outputs by class: the sum over all transparent input classes of the
+number of outputs of the class times the size of an input of the class. -/
+theorem sum_countIn_mul (size : TransparentClass → Nat) : ∀ outputs : List SpendableOutput,
+    (TransparentClass.all.map fun t => countIn outputs t * size t).sum = inputBytes size outputs
+  | [] => ListSum.sum_map_eq_zero (fun _ => Nat.zero_mul _) _
+  | o :: rest => by
+    have h : ∀ t, countIn (o :: rest) t = countIn rest t + if t = o.cls then 1 else 0 := by
+      intro t
+      unfold countIn
+      by_cases ht : o.cls = t
+      · rw [List.filter_cons, ite_eq_left (decide_eq_true ht), List.length_cons,
+          ite_eq_left ht.symm]
+      · rw [List.filter_cons, ite_eq_right (fun h => ht (of_decide_eq_true h)),
+          ite_eq_right (fun h => ht h.symm), Nat.add_zero]
+    have hsum := ListSum.sum_map_eq_add_of_eq_add (f := fun t => countIn rest t * size t)
+      (g := fun t => countIn (o :: rest) t * size t) (x := o.cls) (v := size o.cls)
+      TransparentClass.all_nodup (TransparentClass.mem_all _)
+      (by rw [h, ite_eq_left rfl, Nat.add_mul, Nat.one_mul])
+      (fun y hy => by rw [h, ite_eq_right hy, Nat.add_zero])
+    rw [hsum, sum_countIn_mul size rest, inputBytes, inputBytes, List.map_cons, List.sum_cons,
+      Nat.add_comm]
+
 /-- The number of outputs of a class within the budget. If the input bytes of `outputs` are at most
 `budget`, and the size of the class `t` is positive, then `outputs` has at most `budget / size t`
 outputs in the class `t`. -/

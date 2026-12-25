@@ -23,12 +23,12 @@ open InputSelection
 open InputSelection.Examples.Fixtures (unlockedFirst)
 open InputSelection.Examples.RoundFixtures (sizedSearch p2pkhOutput unlockedRound ironwoodPools)
 
-/-- The attempts of the report of a request are all its attempts, by
-`SearchContext.reportAttempts_eq`. So the pairs of the all-notes calls are those of all the
-attempts. -/
-example (sc : SearchContext) (lists : SearchLists) :
-    sc.allNotesPairs lists = sc.pairsFrom (sc.attempts lists) := by
-  rw [SearchContext.allNotesPairs, SearchContext.reportAttempts_eq]
+/-- The attempts of the report of a request without a transparent source are all its attempts, by
+`SearchContext.reportAttempts_of_no_sources`. So the pairs of the all-notes calls are those of all
+the attempts. -/
+example (lists : SearchLists) :
+    sizedSearch.allNotesPairs lists = sizedSearch.pairsFrom (sizedSearch.attempts lists) := by
+  rw [SearchContext.allNotesPairs, SearchContext.reportAttempts_of_no_sources fun _ => rfl]
 
 /-- The pairs of the last rounds of two groups. Each group has a round with one output and then a
 round with two. The pairs have the two outputs alone. The change strategy lists two change modes,

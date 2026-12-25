@@ -212,6 +212,21 @@ theorem IsOutputSet.of_mem (h : sc.IsOutputSet lists L X) {o : SpendableOutput} 
     obtain ⟨⟨hs, _⟩, hmem⟩ := (sc.mem_eligibleOutputs_iff ..).mp (h₂.subset ho)
     exact ⟨hs, hmem⟩
 
+/-- Spend counts with the transparent inputs of a set of transparent outputs respect the byte
+budget, in every change mode. Let `counts (.transparent t)` be the number of outputs of the set in
+the class `t`, for every transparent input class `t`. -/
+theorem IsOutputSet.respects_transparentInputBytes (h : sc.IsOutputSet lists L X)
+    {counts : SpendCounts}
+    (hcounts : ∀ t, counts (.transparent t) = SpendableOutput.countIn X t) (ctx : RuleContext)
+    (m : ChangeMode) :
+    sc.limits.Respects sc.layout (sc.layout.layout ctx m counts) .transparentInputBytes := by
+  show (TransparentClass.all.map fun t => t.byteWeight 1 *
+    (counts (.transparent t) * sc.layout.classSize t)).sum ≤ sc.limits.transparentInputBudget
+  refine Nat.le_trans (Nat.le_of_eq ?_) h.bytes
+  rw [← SpendableOutput.sum_countIn_mul]
+  refine congrArg List.sum (List.map_congr_left fun t _ => ?_)
+  rw [TransparentClass.byteWeight_one, Nat.one_mul, hcounts]
+
 /-- For lists that agree with the view and lock classes `L` of the policy, the list of a source
 class `t` holds outputs of the view: a part of the outputs of the class `t` in the lock classes `L`,
 in some order. -/

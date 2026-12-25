@@ -186,9 +186,8 @@ theorem potentialAttempts_of_no_sources (h : ∀ t, sc.isSourceClass t = false) 
 
 /-- Each output of an attempt of the list has a source class. -/
 theorem isSourceClass_of_mem_attempts {lists : SearchLists} {a : Attempt}
-    (ha : a ∈ sc.attempts lists) : ∀ o ∈ a.outputs, sc.isSourceClass o.cls = true := by
-  rw [outputs_eq_nil_of_mem_attempts ha]
-  exact fun _ ho => absurd ho List.not_mem_nil
+    (ha : a ∈ sc.attempts lists) : ∀ o ∈ a.outputs, sc.isSourceClass o.cls = true :=
+  fun _ ho => ((isOutputSet_of_mem_attempts ha).of_mem ho).1
 
 /-- A transparent input class is a class of the potential attempt `sc.toPotential a` exactly when it
 is a source class and some output of `a.outputs` has it. -/
@@ -224,18 +223,21 @@ theorem toPotential_mem_potentialAttempts {lists : SearchLists} {a : Attempt}
   rw [mem_potentialAttempts_iff]
   cases hk : a.kind with
   | paymentPool =>
-    obtain ⟨x, hpay, _, hsrc⟩ := sources_eq_single_of_mem_attempts ha hk
+    obtain ⟨x, hpay, _, hsrc, houtputs⟩ := sources_eq_single_of_mem_attempts ha hk
     have hx : a.sources x = true := by
       rw [hsrc]
       exact PoolSet.single_self x
     refine Or.inl ⟨hk, ⟨x, hpay, sc.queried_of_mem_attempts ha x hx, hsrc⟩, ?_⟩
     refine List.eq_nil_iff_forall_not_mem.mpr fun t ht => ?_
     obtain ⟨_, o, ho, _⟩ := (sc.mem_classes_toPotential_iff a t).mp ht
-    rw [outputs_eq_nil_of_mem_attempts ha] at ho
+    rw [houtputs] at ho
     exact absurd ho List.not_mem_nil
   | general =>
-    exact Or.inr ⟨hk, Or.inl (sc.exists_source_of_mem_attempts ha), sc.queried_of_mem_attempts ha,
-      List.filter_sublist⟩
+    refine Or.inr ⟨hk, ?_, sc.queried_of_mem_attempts ha, List.filter_sublist⟩
+    refine (exists_source_or_outputs_ne_nil_of_mem_attempts ha).imp_right fun hne => ?_
+    obtain ⟨o, ho⟩ := List.exists_mem_of_ne_nil _ hne
+    exact List.ne_nil_of_mem ((sc.mem_classes_toPotential_iff a o.cls).mpr
+      ⟨isSourceClass_of_mem_attempts ha o ho, o, ho, rfl⟩)
 
 end SearchContext
 

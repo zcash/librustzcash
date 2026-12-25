@@ -39,7 +39,7 @@ def pairsFrom (sc : SearchContext) (l : List Attempt) : List (Attempt × ChangeM
   l.flatMap fun a => (sc.baseModes a.kind a.sourceSummary).map (Prod.mk a)
 
 /-- The pairs of the all-notes calls. The argument `sc` is the fixed context, and `lists` is the
-note lists of the search. The result is the pairs of the attempts of the report,
+lists of the search. The result is the pairs of the attempts of the report,
 `sc.pairsFrom (sc.reportAttempts lists)`: for each group of lock classes, the attempts of its last
 round. Each pair holds an attempt and a change mode that is not a split that the change strategy
 lists for that attempt. -/

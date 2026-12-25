@@ -179,14 +179,16 @@ theorem passesRange_congr {params : SearchParams} {lists lists' : SearchLists}
 
 /-- The numbers of the all-notes candidate for lists that pass the test of the range. Let the lists
 pass the test of the range, let every value pool of `U` have queries, and let `L` be the lock
-classes of an attempt of the policy. Then `lists.allNotesCandidate? U L` returns a candidate. -/
+classes of an attempt of the policy. Then `lists.allNotesCandidate? U L outputs` returns a
+candidate, for every list `outputs` of transparent outputs. -/
 theorem allNotesCandidate?_isSome_of_passesRange {lists : SearchLists} {params : SearchParams}
-    {U : PoolSet} {L : AttemptLocks} (h : lists.passesRange params = true)
+    {U : PoolSet} {L : AttemptLocks} {outputs : List SpendableOutput}
+    (h : lists.passesRange params = true)
     (hU : ∀ x, U x = true → params.queried x = true) (hL : L ∈ params.policy.attemptLocks) :
-    (lists.allNotesCandidate? U L).isSome = true := by
+    (lists.allNotesCandidate? U L outputs).isSome = true := by
   obtain ⟨t, ht, _⟩ := (lists.rangeWithin_eq_true_iff params L).mp
     ((lists.passesRange_eq_true_iff params).mp h L hL)
-  cases hc : lists.allNotesCandidate? U L with
+  cases hc : lists.allNotesCandidate? U L outputs with
   | some c => rfl
   | none =>
     obtain ⟨x, hx, hnone⟩ := (allNotesCandidate?_eq_none_iff lists U L).mp hc

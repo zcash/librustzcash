@@ -24,10 +24,10 @@ namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
-/-- The facts of a record of a search. The arguments are the fixed context `sc`, the note lists
-`lists`, the view `v`, the kind `k` of the record, and the record `rec`. Write `a` for the attempt
-of `rec`, `m` for the change mode of `rec`, and `c` for the candidate of `rec`. The facts in a rule
-context hold in the rule context of `a`. -/
+/-- The facts of a record of a search. The arguments are the fixed context `sc`, the lists of the
+search `lists`, the view `v`, the kind `k` of the record, and the record `rec`. Write `a` for the
+attempt of `rec`, `m` for the change mode of `rec`, and `c` for the candidate of `rec`. The facts in
+a rule context hold in the rule context of `a`. -/
 structure RecordFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView)
     (k : RecordKind) (rec : AttemptRecord) : Prop where
   /-- The attempt `a` is an attempt of the list. -/

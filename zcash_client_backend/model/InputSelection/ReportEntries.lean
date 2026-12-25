@@ -17,8 +17,8 @@ error (`SearchContext.allNotesCalls`).
   the rule context of its attempt (`SearchContext.call_eq_balanceCall_of_mem_allNotesCalls`,
   `SearchContext.balanceCall_eq_ok_of_mem_allNotesCalls`,
   `SearchContext.balanceCall_eq_fails_of_mem_allNotesCalls`).
-* The candidate of every entry is a candidate of notes
-  (`SearchContext.notesOnly_of_mem_allNotesCalls`).
+* The transparent inputs of the candidate of every entry are the transparent outputs that every
+  candidate of its attempt spends (`SearchContext.counts_transparent_of_mem_allNotesCalls`).
 * For lists that agree with the view and pass the test of the range: the candidate of an entry is
   the candidate of all eligible notes of its attempt in the view
   (`SearchContext.candidate_eq_of_mem_allNotesCalls`); its spend counts are positive exactly in the
@@ -144,17 +144,15 @@ theorem sumClasses_le_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.param
   rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he, EligibleNotes.sumClasses_allNotes_totals]
   exact sc.totalValue_le_of_mem_attempts hagree hpass ha
 
-/-- The candidate of an entry is a candidate of notes. If the all-notes calls return the entries
-`entries`, then the candidate of every entry of `entries` is a candidate of notes
-(`Candidate.NotesOnly`). -/
-theorem notesOnly_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .ok entries)
-    (he : e ∈ entries) : e.candidate.NotesOnly := by
+/-- The transparent inputs of the candidate of an entry. If the all-notes calls return the entries
+`entries`, then the candidate of every entry `e` of `entries` has, in each transparent input class
+`t`, as many spends as `e.attempt.outputs` has outputs of the class `t`. -/
+theorem counts_transparent_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .ok entries)
+    (he : e ∈ entries) (t : TransparentClass) :
+    e.candidate.counts (.transparent t) = SpendableOutput.countIn e.attempt.outputs t := by
   obtain ⟨_, hall⟩ := (sc.allNotesCalls_eq_ok_iff lists entries).mp h
   obtain ⟨hcand, _⟩ := hall e he
-  rw [outputs_eq_nil_of_mem_attempts (entry_pair_of_mem_allNotesCalls h he).1] at hcand
-  exact SearchLists.notesOnly_of_allNotesCandidate?_eq_some hcand
-
-/-! ## The result of an entry -/
+  exact SearchLists.counts_transparent_of_allNotesCandidate?_eq_some hcand t
 
 /-- The four results of an entry. Let the lists agree with the view and pass the test of the range,
 and let the all-notes calls return the entries `entries`. Then the result of every entry of

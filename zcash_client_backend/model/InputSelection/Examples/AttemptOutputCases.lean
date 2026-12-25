@@ -1,5 +1,6 @@
 import InputSelection.ProposalTests
 import InputSelection.RequestComplete
+import InputSelection.AttemptOutputs
 import InputSelection.Examples.RoundFixtures
 
 /-!
@@ -9,8 +10,9 @@ The payment of 40,000 in Ironwood of the fixed context `sizedSearch`, one Ironwo
 30,000, and an attempt whose candidates spend one P2PKH output worth 60,000 (`withOutput`): the
 source summary of the attempt, the spend counts at the caps, the mode fee, the search within the
 attempt, with the output and without it, and the search within the attempt with the output alone.
-The module also holds the theorems about the attempts of a request, whose candidates spend no
-transparent output, and about the transparent outputs that the transaction of a proposal spends.
+The module also holds the theorems about the attempts of a request without a transparent source,
+whose candidates spend no transparent output, and about the transparent outputs that the transaction
+of a proposal spends.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -147,10 +149,11 @@ example (v : WalletView) :
 
 /-! ## The attempts and the proposals of a request -/
 
-/-- The candidates of every attempt of a request spend no transparent output, by
-`SearchContext.outputs_eq_nil_of_mem_attempts`. So `withOutput` is no attempt of a request. -/
-example (sc : SearchContext) (lists : SearchLists) : withOutput ∉ sc.attempts lists :=
-  fun h => List.cons_ne_nil _ _ (SearchContext.outputs_eq_nil_of_mem_attempts h)
+/-- For a request without a transparent source, the candidates of every attempt spend no transparent
+output, by `SearchContext.outputs_eq_nil_of_no_sources`. So `withOutput` is no attempt of a request
+of `sizedSearch`. -/
+example (lists : SearchLists) : withOutput ∉ sizedSearch.attempts lists := fun h =>
+  List.cons_ne_nil _ _ (SearchContext.outputs_eq_nil_of_no_sources (fun _ => rfl) h)
 
 /-- The attempt of a proposal from a result of `withOutput` spends the output of `withOutput`, by
 `SearchContext.TestedProposal.outputs_eq`, and the call of the balance function for the notes of the

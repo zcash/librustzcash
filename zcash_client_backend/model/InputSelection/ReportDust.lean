@@ -73,7 +73,7 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hc : sc.PassesChecks)
   have hpass' : (sc.withDustAction .allowDustChange).passesRange lists = true := hpass
   have ha' : (sc.withDustAction .allowDustChange).AttemptOf
       ((sc.withDustAction .allowDustChange).viewPools v)
-      (sc.withDustAction .allowDustChange).rounds a := by
+      ((sc.withDustAction .allowDustChange).rounds lists) a := by
     rw [← mem_attempts_iff_of_agreesWith hagree', attempts_withDustAction]
     exact ha
   have hwithin : sc.limits.WithinLimits sc.layout (sc.layout.layout
@@ -93,9 +93,9 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hc : sc.PassesChecks)
 /-! ## The record -/
 
 /-- The facts of the record `rec` of the kind `RecordKind.withChange` of a search. The arguments are
-the fixed context `sc`, the note lists `lists`, the view `v`, and the record `rec`. Write `a` for
-the attempt of `rec`, `m` for the change mode of `rec`, and `c` for the candidate of `rec`. The
-structure holds the facts of a record of that kind (`SearchContext.RecordFacts`), and two facts
+the fixed context `sc`, the lists of the search `lists`, the view `v`, and the record `rec`. Write
+`a` for the attempt of `rec`, `m` for the change mode of `rec`, and `c` for the candidate of `rec`.
+The structure holds the facts of a record of that kind (`SearchContext.RecordFacts`), and two facts
 about the dust action `.allowDustChange`. -/
 structure DustRecordFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView)
     (rec : AttemptRecord) : Prop extends sc.RecordFacts lists v .withChange rec where
@@ -139,9 +139,9 @@ theorem dustRecord_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.Agre
 /-! ## The report -/
 
 /-- The facts of a report "change would be dust" with the surplus `surplus` and the change threshold
-`threshold`. The arguments are the fixed context `sc`, the note lists `lists`, the view `v`, the
-value `run` of the search, its record `rec` of the kind `RecordKind.withChange`, and the two values
-of the report. -/
+`threshold`. The arguments are the fixed context `sc`, the lists of the search `lists`, the view
+`v`, the value `run` of the search, its record `rec` of the kind `RecordKind.withChange`, and the
+two values of the report. -/
 structure DustReportFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView)
     (run : SearchRun) (rec : AttemptRecord) (surplus : Zatoshis) (threshold : Option Zatoshis) :
     Prop where
