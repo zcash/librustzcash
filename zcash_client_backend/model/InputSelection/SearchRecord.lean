@@ -123,6 +123,52 @@ theorem seq_map_attemptSearch (sc : SearchContext) (lists : SearchLists) :
         SearchOutcome.toAttemptOutcome_ofAttempt, hmap]
       exact ⟨hout, hrec⟩
 
+/-! ## The records of the search over the rounds -/
+
+/-- A record of the search over a list of rounds comes from an attempt that the wallet searched. If
+the record of the kind `k` of the search over the rounds `rs` is `rec`, then the wallet searches
+`rec.attempt` in the search over the list of all their attempts, and the search within `rec.attempt`
+with no record given ends with the record `rec.record` of the kind `k`. The statement holds for
+every outcome. -/
+theorem searchRounds_record {pools : AttemptLocks → PoolSet} {k : RecordKind}
+    {rec : AttemptRecord} :
+    ∀ {rs : List Round}, (sc.searchRounds lists pools rs).records.get k = some rec →
+      rec.attempt ∈ sc.searchedFrom lists (sc.attemptsFrom pools rs) ∧
+        (sc.attemptSearch lists rec.attempt .empty).records.get k = some rec.record := by
+  have hlist : ∀ l : List Attempt, (sc.searchFrom lists l).records.get k = some rec →
+      rec.attempt ∈ sc.searchedFrom lists l ∧
+        (sc.attemptSearch lists rec.attempt .empty).records.get k = some rec.record := by
+    intro l hl
+    obtain ⟨pre, post, hsearched, _, hd⟩ := (searchFrom_record_eq_some_iff ..).mp hl
+    rw [hsearched]
+    exact ⟨List.mem_append_cons_self, hd⟩
+  intro rs
+  induction rs with
+  | nil => exact fun h => nomatch (Records.get_empty (α := AttemptRecord) k).symm.trans h
+  | cons r rest ih =>
+    intro h
+    rw [attemptsFrom, List.flatMap_cons]
+    by_cases hr : (sc.searchFrom lists (sc.roundAttempts (pools r.locks) r)).outcome = .noResult
+    · obtain ⟨hall, hs⟩ := searchFrom_noResult hr
+      rw [searchedFrom_append_of_noResult hall]
+      rw [searchRounds, hr] at h
+      dsimp only [SearchRun.afterRecords] at h
+      rw [Records.get_or, Option.or_eq_some_iff] at h
+      rcases h with h | ⟨_, h⟩
+      · split at h
+        · obtain ⟨hmem, hd⟩ := hlist _ h
+          exact ⟨List.mem_append_left _ (hs ▸ hmem), hd⟩
+        · rw [Records.get_empty] at h
+          nomatch h
+      · obtain ⟨hmem, hd⟩ := ih h
+        exact ⟨List.mem_append_right _ hmem, hd⟩
+    · rw [(searchFrom_append_of_ne hr _).2]
+      refine hlist _ ?_
+      rw [searchRounds] at h
+      split at h
+      · next hno => exact absurd hno hr
+      · exact h
+
 /-! ## The records of the search over the attempts of a request -/
 
 /-- The facts of a record of the search over the attempts of a request. If the record of the kind
@@ -163,11 +209,7 @@ theorem search_record_facts {k : RecordKind} {rec : AttemptRecord}
         rec.record.surplus.val =
           (sc.attemptContext rec.attempt).surplus (Candidate.ofNotes notes rec.attempt.outputs)
             rec.record.changeMode := by
-  rw [search_eq] at h
-  obtain ⟨pre, post, hsearched, _, hd⟩ := (searchFrom_record_eq_some_iff ..).mp h
-  have hmem : rec.attempt ∈ sc.searched lists := by
-    rw [searched_eq, hsearched]
-    exact List.mem_append_cons_self
+  obtain ⟨hmem, hd⟩ := searchRounds_record h
   refine ⟨hmem, mem_of_mem_searchedFrom hmem, hd, ?_⟩
   rw [attemptSearch_record, Records.get_empty, Option.none_or] at hd
   obtain ⟨notes, hnotes, hrec⟩ := List.exists_of_findSome?_eq_some hd
@@ -193,7 +235,7 @@ theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .n
       Records.get_empty, Option.none_or]
     exact List.findSome?_isSome_iff.mpr ⟨notes, hmem, hcand⟩
   obtain ⟨_, hsearched⟩ := search_noResult hno
-  rw [searched_eq] at hsearched
+  rw [searched] at hsearched
   rw [search_eq, searchFrom_record, hsearched]
   exact List.findSome?_isSome_iff.mpr ⟨a, ha, hatt⟩
 

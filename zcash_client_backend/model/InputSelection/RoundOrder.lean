@@ -9,7 +9,8 @@ and of the attempts of a search (`SearchContext.attempts`):
 * for the rounds: a round with both lock classes comes after every round with one lock class
   (`SearchContext.rounds_pairwise_both`); and of two rounds with the same lock classes, the later
   has a transparent output, and the two have different sets of outputs
-  (`SearchContext.rounds_pairwise_outputs`);
+  (`SearchContext.rounds_pairwise_outputs`); two rounds with the same lock classes have the same set
+  of outputs, because each group has one round (`SearchContext.rounds_pairwise_outputs_eq`);
 * for a list of rounds with these two properties: a relation that holds for each two attempts, the
   earlier first (`SearchContext.attemptsFrom_pairwise`, `SearchContext.roundAttempts_pairwise`);
 * for the attempts of a search: every attempt with the preferred lock class alone comes before every
@@ -42,6 +43,13 @@ theorem rounds_pairwise_outputs (sc : SearchContext) :
       r.locks = r'.locks → r'.outputs ≠ [] ∧ r.outputs ≠ r'.outputs) := by
   rw [rounds_eq, List.pairwise_map]
   exact sc.policy.nodup_attemptLocks.imp fun hne heq => absurd heq hne
+
+/-- Each two rounds of a request with the same lock classes have the same transparent outputs: each
+group has one round. -/
+theorem rounds_pairwise_outputs_eq (sc : SearchContext) :
+    sc.rounds.Pairwise (fun r r' => r.locks = r'.locks → r.outputs = r'.outputs) := by
+  rw [rounds_eq, List.pairwise_map]
+  exact sc.policy.nodup_attemptLocks.imp fun _ _ => rfl
 
 /-! ## The order of the attempts -/
 
