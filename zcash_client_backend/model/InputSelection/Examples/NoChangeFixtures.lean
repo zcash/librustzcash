@@ -7,16 +7,16 @@ import InputSelection.Examples.TransparentFixtures
 
 Change modes without a change output, one for each kind of successor and one without a successor;
 fixed contexts with two transparent payments of 25,000 (`noChangeSearchWith`, and `noChangeSearch`
-with its guarantees); and lists of two Ironwood notes. The values come from the modules `Fixtures`
-and `TransparentFixtures`. The root module `InputSelection` and the model modules import no example
-module.
--/
+with its guarantees); lists of two Ironwood notes; the default limits with a limit of one Sapling
+action (`saplingLimitOne`); and the records of a search (`recordsOf`). The values come from the
+modules `Fixtures` and `TransparentFixtures`. The root module `InputSelection` and the model modules
+import no example module. -/
 
 namespace InputSelection.Examples.NoChangeFixtures
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (requestSearch unlockedLists notesOf note)
+  (requestSearch defaultLimits unlockedLists notesOf note)
 open InputSelection.Examples.TransparentFixtures
   (p2pkhChange p2pkhMode v7Layout fromNU8Rule twoTransparentPayments)
 
@@ -68,5 +68,23 @@ theorem noChangeSearch_guarantees (action : DustAction) :
 def twoIronwood (first second : Nat) : SearchLists :=
   unlockedLists (notesOf [] [] [note first 0, note second 1])
     (notesOf [] [] [note first 0, note second 1])
+
+/-- The default limits with the limit 1 on the Sapling bundle. A Sapling bundle with one change
+output has the ZIP 218 number 2, so the change in Sapling breaks this limit. -/
+def saplingLimitOne : Limits :=
+  { defaultLimits with
+    bundleLimit := fun
+      | .sapling => 1
+      | x => defaultLimits.bundleLimit x }
+
+/-- Whether the search over the attempts has no result, and the surpluses of its two records: that
+of a change mode with a change output, and that of a change mode without one. The argument `sc` is
+the fixed context, and `lists` is the note lists. -/
+def recordsOf (sc : SearchContext) (lists : SearchLists) :
+    Except RequestError (Bool × Option Zatoshis × Option Zatoshis) :=
+  (sc.runRequest lists).map fun run =>
+    (decide (run.outcome = .noResult),
+      run.records.withChange.map fun rec => rec.record.surplus,
+      run.records.withoutChange.map fun rec => rec.record.surplus)
 
 end InputSelection.Examples.NoChangeFixtures

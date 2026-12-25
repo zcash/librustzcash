@@ -11,6 +11,11 @@ the wallet evaluated in that attempt, and a listed change mode that is not a spl
 mode the candidate passes the limit test, rules V3, V0 and V2 hold, and the wallet does not admit
 the surplus under rule V1.
 
+For a search without a result and without a record of the kind `RecordKind.withChange`, a record of
+the kind `RecordKind.withoutChange` says why each later change mode of the list did not pass: the
+layout is within the limits, and rule V0 or rule V2 fails for a change output
+(`SearchContext.record_laterModes_of_runRequest`).
+
 The module also holds the facts of the report "the surplus has no destination"
 (`SearchContext.runRequestReport_surplusHasNoDestination_facts`). The report is about a record of
 the kind `RecordKind.withoutChange`, or about an entry of the all-notes calls
@@ -100,6 +105,83 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
       ruleV2 := hv2
       surplusEq := hs
       notRuleV1 := hv1 }
+
+/-- The change modes after the change mode of a record of the kind `RecordKind.withoutChange`.
+
+Hypotheses: the fixed context has the guarantees; the lists agree with the view; the function for a
+request returns the value `run` of a search without a result and without a record of the kind
+`RecordKind.withChange`; and `rec` is the record of the kind `RecordKind.withoutChange`.
+
+Conclusion: let `m` be a change mode after the change mode of `rec` in the list of the change
+strategy for the attempt of `rec` (`SearchContext.laterModes`). For the candidate of `rec`, `m`
+passes the limit test, and the call of the balance function for `m` returns a failed test. When `m`
+has a change output, rule V0 or rule V2 fails in `m`: rule V1 alone does not fail there, because the
+search would then have a record of the kind `RecordKind.withChange`. -/
+theorem record_laterModes_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
+    {run : SearchRun} (hrun : sc.runRequest lists = .ok run) (hno : run.outcome = .noResult)
+    (hnone : run.records.withChange = none) {rec : AttemptRecord}
+    (hrec : run.records.withoutChange = some rec) :
+    ∀ m ∈ laterModes rec.record.changeMode
+        (sc.listedModes rec.attempt.kind rec.attempt.sourceSummary),
+      sc.PassesLimitTest rec.attempt rec.record.candidate m ∧
+        (∃ err, sc.balanceCall rec.attempt rec.record.candidate m = .fails err) ∧
+        (m.HasChangeOutput → ¬ RuleV0 (sc.attemptContext rec.attempt) rec.record.candidate m ∨
+          ¬ (sc.attemptContext rec.attempt).RuleV2Holds rec.record.candidate m) := by
+  obtain ⟨_, _, hsearch⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun
+  rw [← hsearch] at hno hnone hrec
+  have hget : (sc.search lists).records.get .withoutChange = some rec := hrec
+  obtain ⟨_, ha, _, notes, hmem, hev, hcand, _⟩ := search_record_facts hget
+  obtain ⟨_, _, _, s₀, hl, hpre, hk₀, hlim₀, hcm₀, hlater, hd⟩ :=
+    (evaluate_record_eq_some_iff ..).mp hev
+  have hreport : rec.attempt ∈ sc.reportAttempts lists := by
+    obtain ⟨_, hsearched, hrecords⟩ := search_noResult_reportAttempts hno
+    rw [hrecords, searchFrom_record, hsearched] at hget
+    obtain ⟨a, ha', hrecA⟩ := List.exists_of_findSome?_eq_some hget
+    rw [attemptRecords, Records.get_map] at hrecA
+    obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp hrecA
+    rw [← heq]
+    exact ha'
+  obtain ⟨hall, _⟩ := search_noResult hno
+  obtain ⟨hout, _⟩ := (attemptSearch_outcome_eq_noResult_iff ..).mp (hall _ ha)
+  have hnc := hout _ (mem_of_mem_runEvaluated hmem)
+  obtain ⟨hfails, _⟩ := evaluate_noChangeMode hnc
+  obtain ⟨_, _, hsrc⟩ := selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
+  intro m hm
+  rw [hd, hl, laterModes_of_setsRecord ⟨hk₀, hlim₀, s₀, hcm₀⟩ hpre] at hm
+  rw [hcand]
+  have hlim := hlater rfl m hm
+  have hlisted : m ∈ sc.listedModes rec.attempt.kind rec.attempt.sourceSummary := by
+    rw [hl]
+    exact List.mem_append_right _ (List.mem_cons_of_mem _ hm)
+  obtain ⟨hf, _⟩ := hfails m hlisted
+  obtain ⟨_, hf⟩ := hf.resolve_left fun hn => hn hlim
+  obtain ⟨err, herr⟩ := (BalanceCall.isFails_eq_true_iff _).mp hf
+  refine ⟨hlim, ⟨err, herr⟩, fun hchange => ?_⟩
+  have hfee := sc.ruleContext_hasModeFee rec.attempt.kind
+  have hsearchError := ((Candidate.balanceCall_eq_fails_iff ..).mp herr).2
+  cases err with
+  | valueTooLow r =>
+    obtain ⟨_, _, _, hv0, _⟩ := Candidate.balanceCall_eq_fails_valueTooLow hfee herr
+    exact Or.inl hv0
+  | closedPoolDeposit x r =>
+    obtain ⟨_, _, _, hv2, _⟩ := Candidate.balanceCall_eq_fails_closedPoolDeposit hfee herr
+    exact Or.inr fun hall => hv2 (hall x)
+  | changeBelowThreshold s =>
+    have hk : m.recordKind = .withChange := by
+      cases hk : m.recordKind with
+      | withChange => rfl
+      | withoutChange => exact absurd hchange ((ChangeMode.recordKind_eq_withoutChange_iff _).mp hk)
+    have hsome := search_record_isSome_of_setsRecord hno hreport hmem hnc hlisted
+      ⟨hk, hlim, s, herr⟩ (fun h => nomatch h)
+    have hn : (sc.search lists).records.get .withChange = none := hnone
+    rw [hn] at hsome
+    nomatch hsome
+  | changeModeNotPermitted =>
+    exact absurd herr (balanceCall_ne_changeModeNotPermitted
+      ((hg.baseLists rec.attempt.kind rec.attempt.sourceSummary).noSplit m hlisted) hlisted
+      (Attempt.sourceSummary_ofNotes hsrc))
+  | feeUnavailable => nomatch hsearchError
+  | inputTotalOutOfRange => nomatch hsearchError
 
 /-- The facts of a report "the surplus has no destination" from an all-notes call, with the surplus
 `surplus`. The arguments are the fixed context `sc`, the lists of the search `lists`, the surplus,

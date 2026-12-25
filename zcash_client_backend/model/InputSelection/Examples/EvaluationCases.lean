@@ -1,6 +1,7 @@
 import InputSelection.EvaluationTheorems
 import InputSelection.ListLeastCountErr
 import InputSelection.Examples.Fixtures
+import InputSelection.Examples.NoChangeFixtures
 
 /-!
 # Examples for the evaluation of a candidate and for the search with errors
@@ -38,8 +39,9 @@ namespace InputSelection.Examples.EvaluationCases
 
 open InputSelection
 open InputSelection.LeastCount (leastErr probesErr least probes okTrue)
+open InputSelection.Examples.NoChangeFixtures (saplingLimitOne)
 open InputSelection.Examples.Fixtures
-  (nu8Layout defaultLimits saplingOne ironwoodOne orchardOne ironwoodCandidate ironwoodCounts
+  (nu8Layout saplingOne ironwoodOne orchardOne ironwoodCandidate ironwoodCounts
     noteCountsOf note zat evalSearch ironwoodAttempt listWith thirdRule)
 
 /-! ## The fixed context and the attempt -/
@@ -49,14 +51,6 @@ account can receive change in Ironwood, and the change strategy lists the change
 attempt in Ironwood, so `SearchContext.Guarantees.paymentPoolChange` fails. -/
 example : ¬ evalSearch.Guarantees := fun hg =>
   absurd (hg.paymentPoolChange .ironwood (by decide) rfl saplingOne (by decide)) (by decide)
-
-/-- The default limits with the limit 1 on the Sapling bundle. A Sapling bundle with one change
-output has the ZIP 218 number 2, so the change in Sapling breaks this limit. -/
-def saplingLimitOne : Limits :=
-  { defaultLimits with
-    bundleLimit := fun
-      | .sapling => 1
-      | x => defaultLimits.bundleLimit x }
 
 /-- The mode fees of a candidate with one Ironwood note: 20,000 with the change in Sapling, and
 10,000 with the change in Ironwood. -/

@@ -42,7 +42,7 @@ every example module.
 namespace InputSelection.Examples.NoChangeCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (zat ironwoodOne saplingOne defaultLimits)
+open InputSelection.Examples.Fixtures (zat ironwoodOne saplingOne)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhMode p2pkhChange p2shChange oneInput)
 open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
@@ -235,10 +235,7 @@ def unavailableSearch : SearchContext :=
   { noChangeSearchWith [.noChangeOutput (some (.shielded .sapling)), saplingOne, p2pkhMode]
       .addDustToFee 1_000 with
     feeRule := .standard 600_000_000_000_000 .standardFromNU8
-    limits := { defaultLimits with
-      bundleLimit := fun
-        | .sapling => 1
-        | y => defaultLimits.bundleLimit y } }
+    limits := saplingLimitOne }
 
 /-- An auxiliary fee that is not available gives no error. The call for change in Sapling would end
 the search with the error of the fee rule, but that change mode breaks the limit, and the wallet

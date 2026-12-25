@@ -35,7 +35,7 @@ namespace InputSelection.Examples.NoChangeRequestCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (zat note notesOf unlockedLists saplingOne ironwoodOne defaultLimits)
+  (zat note notesOf unlockedLists saplingOne ironwoodOne)
 open InputSelection.Examples.TransparentFixtures (p2pkhMode v7Layout_validEstimate)
 open InputSelection.Examples.SweepFixtures (noSplits onePlan)
 open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
@@ -64,16 +64,6 @@ example :
       (noChangeSearch .addDustToFee 1_000).proposeRequest (oneIronwood 54_100) noSplits none =
         .ok (.result (withoutChange [note 54_100 0] (zat 4_100))) := by
   decide
-
-/-- Whether the search over the attempts has no result, and the surpluses of its two records: that
-of a change mode with a change output, and that of a change mode without one. The argument `sc` is
-the fixed context, and `lists` is the note lists. -/
-def recordsOf (sc : SearchContext) (lists : SearchLists) :
-    Except RequestError (Bool × Option Zatoshis × Option Zatoshis) :=
-  (sc.runRequest lists).map fun run =>
-    (decide (run.outcome = .noResult),
-      run.records.withChange.map fun rec => rec.record.surplus,
-      run.records.withoutChange.map fun rec => rec.record.surplus)
 
 /-- The order of the two records in the search and in the report. Under `reject`, the wallet first
 sets the record of the change mode without a change output, for the note of 54,100 alone, with the
@@ -122,10 +112,7 @@ def unavailableSearch : SearchContext :=
   { noChangeSearchWith [.noChangeOutput (some (.shielded .sapling)), saplingOne, ironwoodOne]
       .addDustToFee 1_000 with
     feeRule := .standard 450_000_000_000_000 .standardFromNU8
-    limits := { defaultLimits with
-      bundleLimit := fun
-        | .sapling => 1
-        | y => defaultLimits.bundleLimit y } }
+    limits := saplingLimitOne }
 
 /-- The search goes on after an auxiliary fee that is not available, for a request without a change
 memo. The mode fee of the successor is absent, so the wallet admits no positive surplus without a
