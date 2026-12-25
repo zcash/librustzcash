@@ -325,8 +325,10 @@ theorem everything_cases (ha : q.Assumptions lists v) :
       · exact Or.inr (Or.inl ⟨_, by rw [hout]⟩)
     · have hlt := Nat.lt_of_not_le hfee
       refine Or.inr (Or.inr ⟨?_, hlt⟩)
-      rw [everything, ite_eq_left ha.passesRange, hreason, price,
-        (show q.modeFee? _ = none from (LayoutContext.modeFeeUnder?_eq_none_iff ..).mpr hlt)]
+      rw [everything, ite_eq_left ha.passesRange, hreason]
+      dsimp only
+      rw [show q.price lists (q.eligibleCounts lists) = .error .feeUnavailable from
+        CountSelection.price_eq_feeUnavailable (s := q.selection lists) hlt]
 
 end AllFundsRequest
 

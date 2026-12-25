@@ -85,8 +85,7 @@ theorem namedPool_of_searchesFreeNotes (hpre : q.MeetsPreconditions)
     show ((q.contextWith 0).ruleContext U.attempt.kind).Guarantees
     rw [hkind]
     exact hpre
-  have hv3 : RuleV3 ((q.contextWith 0).attemptContext U.attempt)
-      { counts := fun _ => 0, totals := fun _ => 0 } q.mode := by
+  have hv3 : RuleV3 ((q.contextWith 0).attemptContext U.attempt) .empty q.mode := by
     show RuleV3 ((q.contextWith 0).ruleContext U.attempt.kind) _ _
     rw [hkind]
     exact q.ruleV3 _ 0

@@ -345,22 +345,12 @@ theorem eq_feeUnavailable_of_greatestProposal_eq_error (ha : q.Assumptions lists
   split at h
   next e' hselect =>
     cases h
-    unfold select at hselect
-    cases hmap : (q.takenChoices lists).mapM (q.price lists) with
-    | ok priced =>
-      rw [hmap] at hselect
-      nomatch hselect
-    | error e'' =>
-      rw [hmap] at hselect
-      cases hselect
-      obtain ⟨pre, counts, post, hsplit, _, hprice⟩ := ListExcept.exists_of_mapM_eq_error hmap
-      have hmem : counts ∈ q.takenChoices lists :=
-        hsplit ▸ List.mem_append_right pre List.mem_cons_self
-      cases price_eq_error hprice with
-      | inl hfee => exact ⟨hfee.1, counts, hmem, hfee.2⟩
-      | inr hrange =>
-        exact absurd hrange.2 (Nat.not_lt_of_le (sumClasses_candidateOf_le_maxMoney ha.agrees
-          ha.passesRange (of_mem_takenChoices hmem).2.2.1))
+    obtain ⟨counts, hmem, hprice⟩ := CountSelection.exists_of_select_eq_error hselect
+    cases price_eq_error hprice with
+    | inl hfee => exact ⟨hfee.1, counts, hmem, hfee.2⟩
+    | inr hrange =>
+      exact absurd hrange.2 (Nat.not_lt_of_le (sumClasses_candidateOf_le_maxMoney ha.agrees
+        ha.passesRange (of_mem_takenChoices hmem).2.2.1))
   next => nomatch h
   next c hselect =>
     by_cases hle : (q.leastResidual : Int) ≤ c.residual

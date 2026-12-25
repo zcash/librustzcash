@@ -1,5 +1,6 @@
 import InputSelection.AllFundsRequest
 import InputSelection.ClassOrder
+import InputSelection.CountSelection
 import InputSelection.OutputSets
 
 /-!
@@ -27,6 +28,8 @@ The module defines:
   and then the transparent input classes in the order of `SearchContext.orderedClasses`;
 * the values of the inputs of the list of each input class (`AllFundsRequest.values`), with their
   number (`AllFundsRequest.lengths`);
+* the selection of counts of the request (`AllFundsRequest.selection`, module `CountSelection`),
+  without fixed inputs. The numbers above and the next two items are those of this selection;
 * the classes with a non-empty list (`AllFundsRequest.populated`);
 * the candidate of a choice of counts (`AllFundsRequest.candidateOf`): the first inputs of each
   list, as many as the choice has.
@@ -115,26 +118,24 @@ def values (q : AllFundsRequest) (lists : SearchLists) : InputClass → List Nat
   InputClass.ofParts (fun x => (lists.eligibleByValue q.params q.locks x).map Note.value)
     fun t => ((q.contextWith 0).eligibleOutputsIn lists q.locks t).map SpendableOutput.value
 
+/-- The selection of counts of a request. The argument `q` is the request, and `lists` is the lists.
+The result has the residual context of the request, no fixed input, the named input classes, and the
+values of the inputs of their lists. -/
+def selection (q : AllFundsRequest) (lists : SearchLists) : CountSelection :=
+  { q.residualContext with
+    fixed := .empty
+    classes := q.classes
+    values := q.values lists }
+
 /-- The length of the list of each input class. The argument `q` is the request, and `lists` is the
 lists. -/
 def lengths (q : AllFundsRequest) (lists : SearchLists) : SpendCounts :=
-  fun k => (q.values lists k).length
+  (q.selection lists).lengths
 
 /-- The named input classes with a non-empty list, in order. The argument `q` is the request, and
 `lists` is the lists. -/
 def populated (q : AllFundsRequest) (lists : SearchLists) : List InputClass :=
-  q.classes.filter fun k => decide (0 < q.lengths lists k)
-
-/-- An input class is a named class with a non-empty list exactly when it is named and the length of
-its list is positive. -/
-theorem mem_populated_iff {q : AllFundsRequest} {lists : SearchLists} {k : InputClass} :
-    k ∈ q.populated lists ↔ k ∈ q.classes ∧ 0 < q.lengths lists k := by
-  rw [populated, List.mem_filter, decide_eq_true_iff]
-
-/-- No named input class with a non-empty list comes twice. -/
-theorem nodup_populated (q : AllFundsRequest) (lists : SearchLists) :
-    (q.populated lists).Nodup :=
-  q.nodup_classes.filter _
+  (q.selection lists).populated
 
 /-- Every value of a list is more than the floor of its input class. -/
 theorem classFloor_lt_of_mem_values (q : AllFundsRequest) (lists : SearchLists) (k : InputClass) :
@@ -150,7 +151,7 @@ theorem classFloor_lt_of_mem_values (q : AllFundsRequest) (lists : SearchLists) 
 `counts` is the choice. The candidate has the spend counts `counts`, and its input total in each
 input class is the value of the first inputs of the list, as many as the choice has. -/
 def candidateOf (q : AllFundsRequest) (lists : SearchLists) (counts : SpendCounts) : Candidate :=
-  { counts := counts, totals := fun k => ((q.values lists k).take (counts k)).sum }
+  (q.selection lists).candidateOf counts
 
 end AllFundsRequest
 

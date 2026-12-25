@@ -67,6 +67,15 @@ two requests. -/
 
 /-! ## The selection -/
 
+/-- The choices that the wallet takes for an all-funds request are those of the sets of the named
+classes with a non-empty list. The request has no fixed input, so there is no choice without an
+input at the end. -/
+example (q : AllFundsRequest) (lists : SearchLists) :
+    q.takenChoices lists =
+      CountChoices.taken q.withinLimits (q.lengths lists) (q.populated lists) := by
+  unfold AllFundsRequest.takenChoices CountSelection.takenChoices
+  exact ite_eq_right fun h => h.1.elim fun _ hk => absurd hk (Nat.lt_irrefl 0)
+
 /-- All inputs fit one transaction. The wallet takes one choice, with all five notes of 33,000 in
 all. The mode fee is 5,000. -/
 example :
