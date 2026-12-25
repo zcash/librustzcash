@@ -6,9 +6,15 @@ import InputSelection.OutputSets
 # The named input classes of an all-funds request and their lists
 
 This module defines what the wallet reads from its lists for an all-funds request. A request has no
-attempts and no groups of lock classes. For each named input class, the wallet reads the one list
-for all lock classes of the policy together (`AllFundsRequest.locks`): the eligible inputs, most
-valuable first, and at most as many as the cap of the class.
+attempts and no groups of lock classes. For each named input class, storage returns one list for all
+lock classes of the policy together (`AllFundsRequest.locks`): the inputs of the class, most
+valuable first, and at most as many as the cap of the class. This is the list from storage. The
+eligible inputs are at its front. When the cap leaves room, uneconomic inputs are behind them.
+
+The list of a class is the eligible inputs alone. The selection reads this list, and every
+definition and theorem of this module on a list is about it. The module `AllFundsFreeInputs` has the
+step in which the wallet adds uneconomic inputs of the lists from storage. The argument `lists`
+holds the lists from storage.
 
 The named input classes are the notes of the usable value pools that the spend policy permits
 (`AllFundsRequest.namedPool`), and the source classes of the request. A value pool with the cap 0 is
@@ -102,9 +108,9 @@ theorem nodup_classes (q : AllFundsRequest) : q.classes.Nodup := by
 /-! ## The lists -/
 
 /-- The values of the inputs of the list of an input class, in the order of the list. The argument
-`q` is the request, `lists` is the lists, and the last argument is the input class. The result is
-the values of the eligible notes of a value pool, and of the eligible outputs of a transparent input
-class. -/
+`q` is the request, `lists` is the lists from storage, and the last argument is the input class. The
+result is the values of the eligible notes of a value pool, and of the eligible outputs of a
+transparent input class. -/
 def values (q : AllFundsRequest) (lists : SearchLists) : InputClass → List Nat :=
   InputClass.ofParts (fun x => (lists.eligibleByValue q.params q.locks x).map Note.value)
     fun t => ((q.contextWith 0).eligibleOutputsIn lists q.locks t).map SpendableOutput.value

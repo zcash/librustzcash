@@ -10,10 +10,10 @@ import InputSelection.DownwardSearch
 After the search has a result, the wallet chooses the change mode of the unswept proposal. It then
 adds free inputs. A free input is a dust note or an uneconomic transparent output that the wallet
 spends in addition to the inputs of the result, where the mode fee with the spend is the mode fee
-without it. Its value goes to the change. This module defines the work of the wallet for the inputs
-of one input class (`ClassInputs`). The tests of a candidate with further inputs are in the module
-`FurtherTests`, the transparent outputs among which the wallet looks for free inputs are in the
-module `FreeOutputs`, and the procedure is in the module `FreeInputs`.
+without it. For a payment, its value goes to the change. This module defines the work of the wallet
+for the inputs of one input class (`ClassInputs`). The tests of a candidate with further inputs are
+in the module `FurtherTests`, the transparent outputs among which the wallet looks for free inputs
+are in the module `FreeOutputs`, and the procedure is in the module `FreeInputs`.
 
 The wallet keeps fixed, for the whole procedure, the change mode `m` of the unswept proposal, the
 mode fee `F` of `m` for the spend counts of the candidate of the result (the mode fee of the unswept
