@@ -309,6 +309,47 @@ fn v7_digest_rejects_distinct_sapling_anchors_but_accepts_pruned_anchors() {
     assert!(V7SighashData::from_transaction(&effects, &(), &context).is_ok());
 }
 
+/// Versions 5 and 6 encode one `anchorSapling` for the bundle, as version 7 does.
+#[test]
+fn v5_and_v6_reject_distinct_sapling_anchors() {
+    let bundle = test_sapling_bundle(&mut TestRunner::deterministic());
+    let malformed = sapling_bundle_with_distinct_spend_anchors(&bundle);
+    for (version, branch) in [
+        (TxVersion::V5, BranchId::Nu6_3),
+        (TxVersion::V6, BranchId::Nu7),
+    ] {
+        let data = |bundle| {
+            TransactionData::<Authorized>::from_parts(
+                version,
+                branch,
+                0,
+                1.into(),
+                None,
+                None,
+                Some(bundle),
+                None,
+            )
+            .unwrap()
+        };
+
+        let expected = V7DigestError::InconsistentSaplingAnchors;
+        assert_eq!(
+            data(malformed.clone()).txid_digests(&()).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            data(malformed.clone()).freeze().unwrap_err().kind(),
+            corez::io::ErrorKind::InvalidInput
+        );
+
+        let tx = data(bundle.clone()).freeze().unwrap();
+        let mut encoded = vec![];
+        tx.write(&mut encoded).unwrap();
+        let parsed = Transaction::read(&encoded[..], branch).unwrap();
+        assert_eq!(parsed.txid(), tx.txid());
+    }
+}
+
 #[test]
 fn v7_digest_checks_branch_encoding_not_activation() {
     let mut data = v7_data_with_deltas(ValuePoolDeltas::empty(), None, None, None, None);

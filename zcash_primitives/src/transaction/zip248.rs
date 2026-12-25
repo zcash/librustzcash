@@ -507,7 +507,7 @@ pub enum V7DigestError {
         /// The value pool delta whose variant conflicts with the typed bundle.
         key: BundleId,
     },
-    /// Two Sapling spends have different anchors, but version 7 encodes only one.
+    /// Two Sapling spends have different anchors, but versions 5 to 7 encode only one.
     InconsistentSaplingAnchors,
     /// The retained effecting fields cannot be encoded for this bundle.
     InvalidRetainedEffects {
@@ -672,7 +672,7 @@ impl fmt::Display for V7DigestError {
                 key.bundle_variant().to_u64()
             ),
             Self::InconsistentSaplingAnchors => {
-                f.write_str("version 7 Sapling spends must share one anchor")
+                f.write_str("version 5, 6 and 7 Sapling spends must share one anchor")
             }
             Self::InvalidRetainedEffects { key } => write!(
                 f,
