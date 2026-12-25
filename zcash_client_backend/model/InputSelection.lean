@@ -85,6 +85,7 @@ import InputSelection.ListFamilyFacts
 import InputSelection.AgreeingLists
 import InputSelection.TransparentSources
 import InputSelection.SearchContext
+import InputSelection.ClassOrder
 import InputSelection.OutputSets
 import InputSelection.OutputRange
 import InputSelection.ChangeStrategy
