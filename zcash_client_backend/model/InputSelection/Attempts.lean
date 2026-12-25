@@ -28,6 +28,8 @@ The module holds these theorems:
   other attempts come in the increasing order of the number of their source value pools
   (`SearchContext.attempts_pairwise_card`);
 * the list has no two equal attempts (`SearchContext.attempts_nodup`);
+* a candidate of notes with the source value pools of an attempt has the source summary of the
+  attempt (`Attempt.sourceSummary`, `Attempt.sourceSummary_ofNotes`);
 * the rule context of an attempt is the rule context of its kind
   (`SearchContext.attemptContext_eq`), and the list does not depend on the dust action
   (`SearchContext.attempts_withDustAction`).
@@ -143,6 +145,21 @@ theorem pairwise_card_generalAttempts (pools : PoolSet) (L : AttemptLocks) :
   rw [PoolSet.card_firstPools, PoolSet.card_firstPools]
   omega
 
+/-- The source summary of the candidates of an attempt. The argument `a` is the attempt. The result
+is the source summary of the notes of the source value pools of `a`,
+`SourceSummary.ofPools a.sources`. The change strategy lists the change modes of an attempt from its
+kind and this summary. -/
+def sourceSummary (a : Attempt) : SourceSummary :=
+  .ofPools a.sources
+
+/-- A candidate of notes with the source value pools of an attempt has the source summary of the
+attempt. Let the candidate of the lists of notes `notes` have the source value pools of `a`. Then
+its source summary is `a.sourceSummary`. -/
+theorem sourceSummary_ofNotes {a : Attempt} {notes : Pool → List Note}
+    (h : (Candidate.ofNotes notes).sources = a.sources) :
+    (Candidate.ofNotes notes).sourceSummary = a.sourceSummary := by
+  rw [(Candidate.notesOnly_ofNotes notes).sourceSummary_eq, h, sourceSummary]
+
 end Attempt
 
 /-! ## The conditions for an attempt and the list of the attempts -/
@@ -162,14 +179,14 @@ theorem attemptContext_eq (sc : SearchContext) (a : Attempt) :
 
 /-- The change strategy lists a change mode for an attempt. The argument `sc` is the fixed
 context, and `a` is the attempt. The result is `true` when the list
-`sc.changeModes a.kind a.sources` is not empty. -/
+`sc.listedModes a.kind a.sourceSummary` is not empty. -/
 def hasChangeMode (sc : SearchContext) (a : Attempt) : Bool :=
-  !(sc.changeModes a.kind a.sources).isEmpty
+  !(sc.listedModes a.kind a.sourceSummary).isEmpty
 
-/-- `sc.hasChangeMode a` is `true` exactly when the change strategy lists a change mode for the
-kind and the source value pools of `a`. -/
+/-- `sc.hasChangeMode a` is `true` exactly when the change strategy lists a change mode for the kind
+and the source summary of `a`. -/
 theorem hasChangeMode_eq_true_iff (sc : SearchContext) (a : Attempt) :
-    sc.hasChangeMode a = true ↔ sc.changeModes a.kind a.sources ≠ [] := by
+    sc.hasChangeMode a = true ↔ sc.listedModes a.kind a.sourceSummary ≠ [] := by
   rw [hasChangeMode, Bool.not_eq_true', List.isEmpty_eq_false_iff]
 
 /-- The attempts of one group, in the order in which the wallet makes them. The argument `sc` is

@@ -460,7 +460,7 @@ than the 30,000 that the transaction spends from Orchard. The wallet runs no sea
 count, and the all-notes candidate fails rule V2: its change 120,000 exceeds 30,000. The search has
 no result. -/
 example :
-    orchardOne ∈ nonLowerBoundSearch.changeModes saplingOrchard.kind saplingOrchard.sources ∧
+    orchardOne ∈ nonLowerBoundSearch.listedModes saplingOrchard.kind saplingOrchard.sourceSummary ∧
       ¬ orchardOne.IsSplit ∧
       ¬ nonLowerBoundSearch.LowerBoundModeFor saplingOrchard orchardOne ∧
       nonLowerBoundSearch.lowerBoundModes saplingOrchard = [] ∧

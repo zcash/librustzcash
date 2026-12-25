@@ -37,7 +37,7 @@ namespace InputSelection
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
-  {splits? : Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
 /-! ## A sound proposal with free inputs -/
@@ -54,7 +54,7 @@ of the unswept proposal, and `P` is the proposal. The structure holds two parts:
 * the change mode and the mode fee are those of the unswept proposal, and the transaction pays at
   most the fee of the unswept proposal (`SearchContext.FreeInputsKept`). -/
 structure FreeInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) (P : Proposal) :
     Prop where
   /-- The proposal is a sound proposal with further notes from the lists of free inputs. -/
@@ -113,14 +113,14 @@ end FreeInputsSound
 
 Hypotheses: the fixed context has the guarantees; the lists agree with the view; the function for a
 request returns the value `r` of a search; the outcome of `r` is `.result a notes m₀ b₀`; and the
-unswept proposal for the list `splits?.map fun f => f a.kind a.sources` is `.passes m b`.
+unswept proposal for the list `splits?.map fun f => f a.kind a.sourceSummary` is `.passes m b`.
 
 Conclusion: the proposal with free inputs `sc.addFreeInputs lists splits? a notes m b` is a sound
 proposal with free inputs (`SearchContext.FreeInputsSound`). -/
 theorem runRequest_addFreeInputs_sound {r : SearchRun} {m₀ : ChangeMode}
     {b₀ : TransactionBalance} (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m₀ b₀)
-    (hp : sc.unsweptProposal a notes m₀ b₀ (splits?.map fun f => f a.kind a.sources) =
+    (hp : sc.unsweptProposal a notes m₀ b₀ (splits?.map fun f => f a.kind a.sourceSummary) =
       .passes m b) :
     sc.FreeInputsSound v lists splits? a notes m b
       (sc.addFreeInputs lists splits? a notes m b) := by
@@ -178,7 +178,7 @@ of the caller requires is usable. -/
 theorem runRequest_addFreeInputs_noBundle_of_notUsable {r : SearchRun} {m₀ : ChangeMode}
     {b₀ : TransactionBalance} (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m₀ b₀)
-    (hp : sc.unsweptProposal a notes m₀ b₀ (splits?.map fun f => f a.kind a.sources) =
+    (hp : sc.unsweptProposal a notes m₀ b₀ (splits?.map fun f => f a.kind a.sourceSummary) =
       .passes m b) :
     ∀ x, sc.usable x = false →
       (sc.layout.layout (sc.attemptContext (sc.addFreeInputs lists splits? a notes m b).attempt)
@@ -195,23 +195,23 @@ Hypotheses: the fixed context has the guarantees; the lists agree with the view;
 request returns the value `r` of a search; the outcome of `r` is `.result a notes m₀ b₀`; and
 `splits?` holds lists with splits.
 
-Conclusion: the unswept proposal for the list `splits?.map fun f => f a.kind a.sources` is
+Conclusion: the unswept proposal for the list `splits?.map fun f => f a.kind a.sourceSummary` is
 `.passes m b` for a change mode `m` and a balance `b`, and the proposal with free inputs is a sound
 proposal with free inputs (`SearchContext.FreeInputsSound`). -/
 theorem runRequest_addFreeInputs_exists {r : SearchRun} {m₀ : ChangeMode}
     {b₀ : TransactionBalance} (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params)
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m₀ b₀)
     (hsplits : sc.SplitsFor splits?) :
-    ∃ m b, sc.unsweptProposal a notes m₀ b₀ (splits?.map fun f => f a.kind a.sources) =
+    ∃ m b, sc.unsweptProposal a notes m₀ b₀ (splits?.map fun f => f a.kind a.sourceSummary) =
         .passes m b ∧
       sc.FreeInputsSound v lists splits? a notes m b
         (sc.addFreeInputs lists splits? a notes m b) := by
-  have hmodes : ∀ modes ∈ splits?.map (fun f => f a.kind a.sources),
-      ListWithSplits (sc.changeModes a.kind a.sources) modes := by
+  have hmodes : ∀ modes ∈ splits?.map (fun f => f a.kind a.sourceSummary),
+      ListWithSplits (sc.listedModes a.kind a.sourceSummary) modes := by
     intro modes hmem
     obtain ⟨f, hf, hfm⟩ := Option.map_eq_some_iff.mp (Option.mem_def.mp hmem)
     rw [← hfm]
-    exact hsplits f hf a.kind a.sources
+    exact hsplits f hf a.kind a.sourceSummary
   obtain ⟨m, b, hp, _⟩ := runRequest_unsweptProposal_passes h hr hmodes
   exact ⟨m, b, hp, runRequest_addFreeInputs_sound hg hagree h hr hp⟩
 

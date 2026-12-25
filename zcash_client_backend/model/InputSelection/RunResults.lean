@@ -123,7 +123,7 @@ structure ProposalSound (sc : SearchContext) (v : WalletView) (a : Attempt)
 /-- A sound result of a search within an attempt. The argument `sc` is the fixed context, `v` is the
 view, `a` is the attempt, `notes` holds the notes of the candidate in each value pool, `m` is the
 change mode, and `b` is the balance. The proposition is
-`sc.ProposalSound v a (sc.changeModes a.kind a.sources) notes m b`: the eight facts of a sound
+`sc.ProposalSound v a (sc.listedModes a.kind a.sourceSummary) notes m b`: the eight facts of a sound
 proposal for the list of change modes that the change strategy lists for `a`. So a selection of the
 eligible notes of `a` in the view holds `notes`; the candidate `Candidate.ofNotes notes` has the
 source value pools of `a`; the change strategy lists `m` for `a`; the candidate passes the limit
@@ -131,7 +131,7 @@ test in `m`; the candidate is admissible in `m` in the rule context of `a`; the 
 function returns `b`; the value is conserved; and rule V2 holds for the change of `b`. -/
 abbrev ResultSound (sc : SearchContext) (v : WalletView) (a : Attempt) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) : Prop :=
-  sc.ProposalSound v a (sc.changeModes a.kind a.sources) notes m b
+  sc.ProposalSound v a (sc.listedModes a.kind a.sourceSummary) notes m b
 
 /-- A result of a run is sound. Let every candidate of the list be the notes of a selection of the
 eligible notes of the attempt `a` in the view `v`, with the source value pools of `a`. If the run

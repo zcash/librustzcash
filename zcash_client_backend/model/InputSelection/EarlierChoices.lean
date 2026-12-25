@@ -326,7 +326,7 @@ Conclusion: the layout of `m` with `counts` is not within the limits. -/
 theorem not_withinLimits_of_choiceLeftOut (hmono : sc.layout.EstimateMonotone) {n : NoteCounts}
     (h : sc.ChoiceLeftOut a n x) {counts : SpendCounts} (hcounts : ∀ y, y ≠ x → counts (.notes y) =
         n y)
-    (hx : 1 ≤ counts (.notes x)) {m : ChangeMode} (hm : m ∈ sc.changeModes a.kind a.sources) :
+    (hx : 1 ≤ counts (.notes x)) {m : ChangeMode} (hm : m ∈ sc.listedModes a.kind a.sourceSummary) :
     ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts) := by
   refine Limits.not_withinLimits_of_counts_le hmono (h m hm) (InputClass.ofPools_le fun y => ?_)
   by_cases hy : y = x

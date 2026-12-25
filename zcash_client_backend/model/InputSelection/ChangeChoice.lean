@@ -260,10 +260,10 @@ records before the evaluation: the same change mode and balance, the same error,
 -/
 theorem chooseChangeMode_changeModes (hg : sc.Guarantees) (a : Attempt) (c : Candidate)
     (records : Records SurplusRecord) :
-    sc.chooseChangeMode a c (sc.changeModes a.kind a.sources) = (sc.evaluate a c records).outcome :=
+    sc.chooseChangeMode a c (sc.listedModes a.kind a.sourceSummary) =
+      (sc.evaluate a c records).outcome :=
   chooseChangeMode_eq_evaluateFrom_of_not_isSplit sc a c
-    (hg.baseLists a.kind (.ofPools a.sources)).noSplit
-    records
+    (hg.baseLists a.kind a.sourceSummary).noSplit records
 
 /-! ### The outcome of the choice -/
 

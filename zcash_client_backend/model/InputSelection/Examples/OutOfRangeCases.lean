@@ -102,7 +102,7 @@ example :
 `changeThreshold?_isSome_of_sufficient`. So the wallet makes the binary search for every listed
 lower-bound mode in which some candidate is sufficient. -/
 example (a : Attempt) (c : Candidate) (m : ChangeMode)
-    (hm : m ∈ outOfRangeSearch.changeModes a.kind a.sources)
+    (hm : m ∈ outOfRangeSearch.listedModes a.kind a.sourceSummary)
     (hlb : outOfRangeSearch.LowerBoundModeFor a m)
     (h : Sufficient (outOfRangeSearch.attemptContext a) c m) :
     m ∈ outOfRangeSearch.lowerBoundModes a :=

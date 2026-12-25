@@ -18,9 +18,8 @@ and the tests that the wallet applies to a candidate with further notes.
   proposal whose notes are the notes of the result followed, in each value pool, by the first notes
   of a given list (`Proposal.ExtendsNotes`);
 * the further notes of a proposal in one value pool (`Proposal.furtherNotes`);
-* the lists of change modes for every kind and set of source value pools
-  (`SearchContext.modesFor`), with the hypothesis that each is a list with splits
-  (`SearchContext.SplitsFor`);
+* the lists of change modes for every kind and source summary (`SearchContext.modesFor`), with the
+  hypothesis that each is a list with splits (`SearchContext.SplitsFor`);
 * the tests of a candidate with further notes (`SearchContext.PassesFurtherTests`): the list of
   change modes for the attempt of the proposal has the change mode
   (`SearchContext.ListsForSources`), the limit test, and the call of the balance function, which
@@ -204,103 +203,107 @@ are `notes x` followed by the first `j` notes of `extra x`, for some `j`. -/
 def Proposal.ExtendsNotes (notes extra : Pool → List Note) (P : Proposal) : Prop :=
   ∀ x, ∃ j, P.notes x = notes x ++ (extra x).take j
 
-/-! ## The lists of change modes for every kind and set of source value pools -/
+/-! ## The lists of change modes for every kind and source summary -/
 
 namespace SearchContext
 
-/-- The change modes that the change strategy lists for a kind of attempt and a set of source value
-pools, after the wallet asks storage for the data from which the change strategy lists change modes
-with two or more change outputs. The argument `sc` is the fixed context. The argument `splits?`
-holds, for each kind and set of source value pools, the list that the change strategy lists when it
-is asked for change modes with two or more change outputs, when storage gives an answer to the
-wallet, and is `none` otherwise. The argument `k` is the kind, and
-`U` is the set of source value pools. The result is `f k U` for `splits? = some f`, and
-`sc.changeModes k U` for `none`. -/
-def modesFor (sc : SearchContext) (splits? : Option (AttemptKind → PoolSet → List ChangeMode))
-    (k : AttemptKind) (U : PoolSet) : List ChangeMode :=
+/-- The change modes that the change strategy lists for a kind of attempt and a source summary,
+after the wallet asks storage for the data from which the change strategy lists change modes with
+two or more change outputs. The argument `sc` is the fixed context. The argument `splits?` holds,
+for each kind and source summary, the list that the change strategy lists when it is asked for
+change modes with two or more change outputs, when storage gives an answer to the wallet, and is
+`none` otherwise. The argument `k` is the kind, and `src` is the source summary. The result is
+`f k src` for `splits? = some f`, and `sc.listedModes k src` for `none`. -/
+def modesFor (sc : SearchContext) (splits? : Option (AttemptKind → SourceSummary → List ChangeMode))
+    (k : AttemptKind) (src : SourceSummary) : List ChangeMode :=
   match splits? with
-  | none => sc.changeModes k U
-  | some f => f k U
+  | none => sc.listedModes k src
+  | some f => f k src
 
-/-- Without an answer from storage, the list is `sc.changeModes k U`. -/
-theorem modesFor_none (sc : SearchContext) (k : AttemptKind) (U : PoolSet) :
-    sc.modesFor none k U = sc.changeModes k U :=
+/-- Without an answer from storage, the list is `sc.listedModes k src`. -/
+theorem modesFor_none (sc : SearchContext) (k : AttemptKind) (src : SourceSummary) :
+    sc.modesFor none k src = sc.listedModes k src :=
   rfl
 
-/-- With the lists with splits `f`, the list is `f k U`. -/
-theorem modesFor_some (sc : SearchContext) (f : AttemptKind → PoolSet → List ChangeMode)
-    (k : AttemptKind) (U : PoolSet) : sc.modesFor (some f) k U = f k U :=
+/-- With the lists with splits `f`, the list is `f k src`. -/
+theorem modesFor_some (sc : SearchContext) (f : AttemptKind → SourceSummary → List ChangeMode)
+    (k : AttemptKind) (src : SourceSummary) : sc.modesFor (some f) k src = f k src :=
   rfl
 
-/-- Lists with splits for every kind and set of source value pools. The argument `sc` is the fixed
+/-- Lists with splits for every kind and source summary. The argument `sc` is the fixed
 context, and `splits?` is the optional lists. The proposition is that, for `splits? = some f`, every
-kind `k` and every set of source value pools `U`, `f k U` is a list with splits for
-`sc.changeModes k U`. -/
-def SplitsFor (sc : SearchContext) (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) :
+kind `k` and every source summary `src`, `f k src` is a list with splits for
+`sc.listedModes k src`. -/
+def SplitsFor (sc : SearchContext)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) :
     Prop :=
-  ∀ f, splits? = some f → ∀ k U, ListWithSplits (sc.changeModes k U) (f k U)
+  ∀ f, splits? = some f → ∀ k src, ListWithSplits (sc.listedModes k src) (f k src)
 
-variable {sc : SearchContext} {splits? : Option (AttemptKind → PoolSet → List ChangeMode)}
+variable {sc : SearchContext} {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)}
 
-/-- For lists with splits `splits?`, every list of `splits?.map fun f => f k U` is a list with
-splits for `sc.changeModes k U`, for every kind `k` and set of source value pools `U`. -/
-theorem listWithSplits_of_mem_map (hs : sc.SplitsFor splits?) (k : AttemptKind) (U : PoolSet) :
-    ∀ modes ∈ splits?.map (fun f => f k U), ListWithSplits (sc.changeModes k U) modes := by
+/-- For lists with splits `splits?`, every list of `splits?.map fun f => f k src` is a list with
+splits for `sc.listedModes k src`, for every kind `k` and source summary `src`. -/
+theorem listWithSplits_of_mem_map (hs : sc.SplitsFor splits?) (k : AttemptKind)
+    (src : SourceSummary) :
+    ∀ modes ∈ splits?.map (fun f => f k src), ListWithSplits (sc.listedModes k src) modes := by
   intro modes hmem
   obtain ⟨f, hf, hfm⟩ := Option.map_eq_some_iff.mp (Option.mem_def.mp hmem)
   rw [← hfm]
-  exact hs f hf k U
+  exact hs f hf k src
 
 /-- The list of the unswept proposal. The list
-`(splits?.map fun f => f k U).getD (sc.changeModes k U)`, which the unswept proposal of an attempt
-of the kind `k` with the source value pools `U` reads, is `sc.modesFor splits? k U`. -/
+`(splits?.map fun f => f k src).getD (sc.listedModes k src)`, which the unswept proposal of an
+attempt of the kind `k` with the source summary `src` reads, is `sc.modesFor splits? k src`. -/
 theorem getD_map_eq_modesFor (sc : SearchContext)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (k : AttemptKind) (U : PoolSet) :
-    (splits?.map fun f => f k U).getD (sc.changeModes k U) = sc.modesFor splits? k U := by
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (k : AttemptKind)
+    (src : SourceSummary) :
+    (splits?.map fun f => f k src).getD (sc.listedModes k src) = sc.modesFor splits? k src := by
   cases splits? with
   | none => rw [modesFor_none, Option.map_none, Option.getD_none]
   | some f => rw [modesFor_some, Option.map_some, Option.getD_some]
 
-/-- Under the guarantees, `sc.modesFor splits? k U` is a list with splits for `sc.changeModes k U`,
-when `splits?` holds lists with splits. -/
+/-- Under the guarantees, `sc.modesFor splits? k src` is a list with splits for
+`sc.listedModes k src`, when `splits?` holds lists with splits. -/
 theorem listWithSplits_modesFor (hg : sc.Guarantees) (hs : sc.SplitsFor splits?)
-    (k : AttemptKind) (U : PoolSet) :
-    ListWithSplits (sc.changeModes k U) (sc.modesFor splits? k U) := by
+    (k : AttemptKind) (src : SourceSummary) :
+    ListWithSplits (sc.listedModes k src) (sc.modesFor splits? k src) := by
   cases h : splits? with
   | none =>
     rw [modesFor_none]
-    exact listWithSplits_self (hg.baseLists k (.ofPools U)).noSplit
+    exact listWithSplits_self (hg.baseLists k src).noSplit
   | some f =>
     rw [modesFor_some]
-    exact hs f h k U
+    exact hs f h k src
 
 /-! ## The tests of a candidate with further notes -/
 
 /-- The change strategy lists the change mode for the attempt of a proposal with further notes.
 The argument `sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the
 attempt of the result, `U` is the set of the source value pools of the proposal, and `m` is the
-change mode. The proposition is that `m` is in `sc.modesFor splits? (a.withSources U).kind U`: the
-list for the kind and the source value pools of the attempt of the proposal. For `U = a.sources`
-that list is the list of the unswept proposal. -/
+change mode. Write `a'` for `a.withSources U`. The proposition is that `m` is in
+`sc.modesFor splits? a'.kind a'.sourceSummary`: the list for the kind and the source summary of the
+attempt of the proposal. For `U = a.sources` that list is the list of the unswept proposal. -/
 def ListsForSources (sc : SearchContext)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (U : PoolSet)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt) (U : PoolSet)
     (m : ChangeMode) : Prop :=
-  m ∈ sc.modesFor splits? (a.withSources U).kind U
+  m ∈ sc.modesFor splits? (a.withSources U).kind (a.withSources U).sourceSummary
 
 /-- `ListsForSources` is decidable. -/
-instance (sc : SearchContext) (splits? : Option (AttemptKind → PoolSet → List ChangeMode))
+instance (sc : SearchContext) (splits? : Option (AttemptKind → SourceSummary → List ChangeMode))
     (a : Attempt) (U : PoolSet) (m : ChangeMode) : Decidable (sc.ListsForSources splits? a U m) :=
-  inferInstanceAs (Decidable (m ∈ sc.modesFor splits? (a.withSources U).kind U))
+  inferInstanceAs (Decidable (m ∈ sc.modesFor splits? (a.withSources U).kind
+    (a.withSources U).sourceSummary))
 
 /-- The tests that a candidate with further notes passes when the wallet keeps it. The argument
 `sc` is the fixed context, `splits?` is the optional lists with splits, `a` is the attempt of the
 result, `m` is the change mode, `notes` holds the notes of the candidate in each value pool, and `b`
 is a balance. Write `c` for `Candidate.ofNotes notes`, and `a'` for `a.withSources c.sources`. The
-structure holds three facts: the change strategy lists `m` for the kind and the source value pools
-of `a'`; `c` passes the limit test in `m`; and the call of the balance function for `c` in `m`, in
-the rule context of `a'`, returns `b`. -/
+structure holds three facts: the change strategy lists `m` for the kind and the source summary of
+`a'`; `c` passes the limit test in `m`; and the call of the balance function for `c` in `m`, in the
+rule context of `a'`, returns `b`. -/
 structure PassesFurtherTests (sc : SearchContext)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode))
+      (a : Attempt) (m : ChangeMode)
     (notes : Pool → List Note) (b : TransactionBalance) : Prop where
   /-- The change strategy lists the change mode for the attempt of the proposal. -/
   listsChangeMode : sc.ListsForSources splits? a (Candidate.ofNotes notes).sources m
@@ -330,8 +333,8 @@ When `c` fails one of the three, the result is `none`. When `c` passes all three
 the balance function for `c` in `m`, in the rule context of `a'`, and the result is the balance of
 the call (`BalanceCall.balance?`): `none` for a failed test and for an error that ends a search. -/
 def furtherBalance? (sc : SearchContext)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
-    (notes : Pool → List Note) : Option TransactionBalance :=
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (notes : Pool → List Note) : Option TransactionBalance :=
   if (Candidate.ofNotes notes).InRange ∧
       sc.ListsForSources splits? a (Candidate.ofNotes notes).sources m ∧
       sc.PassesLimitTest (a.withSources (Candidate.ofNotes notes).sources)
@@ -343,8 +346,8 @@ def furtherBalance? (sc : SearchContext)
 /-- `sc.furtherBalance? splits? a m notes` is `some b` exactly when the candidate of `notes` passes
 the tests with the balance `b`. -/
 theorem furtherBalance?_eq_some_iff (sc : SearchContext)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
-    (notes : Pool → List Note) (b : TransactionBalance) :
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (notes : Pool → List Note) (b : TransactionBalance) :
     sc.furtherBalance? splits? a m notes = some b ↔ sc.PassesFurtherTests splits? a m notes b := by
   unfold furtherBalance?
   constructor
@@ -368,7 +371,8 @@ fixed context, `splits?` is the optional lists with splits, `a` is the attempt o
 `a.withSources (Candidate.ofNotes P.notes).sources`; and the candidate of `P` passes the tests in
 the change mode of `P`, with the balance of `P`. -/
 structure TestedProposal (sc : SearchContext)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (P : Proposal) :
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode))
+      (a : Attempt) (P : Proposal) :
     Prop where
   /-- The attempt of the proposal. -/
   attempt_eq : P.attempt = a.withSources (Candidate.ofNotes P.notes).sources

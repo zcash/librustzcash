@@ -45,11 +45,11 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 
 /-- The pair of an entry. If the all-notes calls return the entries `entries`, then every entry `e`
 of `entries` holds an attempt of the list, and a change mode that is not a split that the change
-strategy lists for the kind and the source value pools of that attempt. -/
+strategy lists for the kind and the source summary of that attempt. -/
 theorem entry_pair_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) :
     e.attempt ∈ sc.attempts lists ∧
-      e.changeMode ∈ sc.changeModes e.attempt.kind e.attempt.sources ∧
+      e.changeMode ∈ sc.listedModes e.attempt.kind e.attempt.sourceSummary ∧
       ¬ e.changeMode.IsSplit := by
   obtain ⟨hpairs, _⟩ := (sc.allNotesCalls_eq_ok_iff lists entries).mp h
   have hp : e.pair ∈ sc.allNotesPairs lists := by
@@ -168,9 +168,9 @@ theorem result_cases_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params
       have hfails := balanceCall_eq_fails_of_mem_allNotesCalls h he hr
       rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he] at hfails
       exact absurd hfails (balanceCall_ne_changeModeNotPermitted hns hm
-        (Candidate.notesOnly_ofNotes _)
-        (Selection.sources_candidate_eq_of_ne_nil
-          fun x hx => sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hx))
+        (Attempt.sourceSummary_ofNotes (Selection.sources_candidate_eq_of_ne_nil
+          (s := (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks).allNotes)
+          fun x hx => sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hx)))
 
 /-- An entry whose value is too low. Let the all-notes calls return the entries `entries`, and let
 the result of an entry `e` of `entries` be the error `.valueTooLow r`. Write `F` for the mode fee of

@@ -75,7 +75,8 @@ example :
         .ok (.result payIronwood smallNotes ironwoodOne smallBalance) ∧
       dustToFeeSearch.chooseChangeMode payIronwood
           (Candidate.ofNotes (Note.appendIn smallNotes .ironwood firstList))
-          (dustToFeeSearch.modesFor (noSplits firstList) payIronwood.kind payIronwood.sources) =
+          (dustToFeeSearch.modesFor (noSplits firstList) payIronwood.kind
+            payIronwood.sourceSummary) =
         .passes ironwoodOne { changeValues := [zat 0], feePaid := zat 7_700 } ∧
       dustToFeeSearch.sweepBalance? noSplits payIronwood smallNotes ironwoodOne smallBalance
         firstListPlan firstList = none ∧
@@ -180,7 +181,8 @@ theorem lowDustSearch_guarantees : lowDustSearch.Guarantees where
 /-- Lists with splits for the result alone: with no further note, two change outputs in Ironwood
 with the least values 3,000 and 3,000 and then one change output in Ironwood; with further notes,
 `none`, the list of the change strategy with one change output. -/
-def splitWithoutSweep : List Note → Option (AttemptKind → PoolSet → List ChangeMode) := fun e =>
+def splitWithoutSweep :
+    List Note → Option (AttemptKind → SourceSummary → List ChangeMode) := fun e =>
   if e = [] then some (fun _ _ => [splitOf .ironwood [3_000, 3_000], ironwoodOne]) else none
 
 /-- The mode fee falls. Under `lowDustSearch`, the change strategy can list the split of

@@ -244,7 +244,7 @@ theorem not_withinLimits_of_sizeBound_lt (hvalid : sc.layout.ValidEstimate)
     {s : Selection (v.attemptEligible floor a.sources a.locks)}
     (hlen : min (sc.cap x) ((v.attemptEligible floor a.sources a.locks).notes x).length ≤ len)
     (hB : sc.sizeBound a x len < s.candidate.counts (.notes x)) {m : ChangeMode}
-    (hm : m ∈ sc.changeModes a.kind a.sources) :
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary) :
     ¬ sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts) := by
   have hcounts : s.candidate.counts =

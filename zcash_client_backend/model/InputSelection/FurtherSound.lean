@@ -95,16 +95,17 @@ end Proposal.ExtendsNotes
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
-  {splits? testSplits? : Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splits? testSplits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
 /-! ## The unswept proposal passes the tests -/
 
 /-- The unswept proposal passes the tests of a candidate with further notes. If
-`sc.ProposalSound v a modes notes m b` holds and `modes` is `sc.modesFor splits? a.kind a.sources`,
-then `sc.furtherBalance? splits? a m notes` is `some b`. -/
+`sc.ProposalSound v a modes notes m b` holds and `modes` is
+`sc.modesFor splits? a.kind a.sourceSummary`, then `sc.furtherBalance? splits? a m notes` is
+`some b`. -/
 theorem furtherBalance?_of_proposalSound
-    (hs : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sources) notes m b) :
+    (hs : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sourceSummary) notes m b) :
     sc.furtherBalance? splits? a m notes = some b := by
   have ha : a.withSources (Candidate.ofNotes notes).sources = a := by
     rw [hs.sources]
@@ -112,8 +113,8 @@ theorem furtherBalance?_of_proposalSound
   refine (furtherBalance?_eq_some_iff ..).mpr
     { listsChangeMode := ?_, limitTest := ?_, balance := ?_ }
   · show m ∈ sc.modesFor splits? (a.withSources (Candidate.ofNotes notes).sources).kind
-      (Candidate.ofNotes notes).sources
-    rw [ha, hs.sources]
+      (a.withSources (Candidate.ofNotes notes).sources).sourceSummary
+    rw [ha]
     exact hs.listed
   · rw [ha]
     exact hs.limitTest
@@ -123,7 +124,7 @@ theorem furtherBalance?_of_proposalSound
 /-- The unswept proposal is a proposal that passes the tests of a candidate with further notes,
 with the attempt `a`. -/
 theorem testedProposal_of_proposalSound
-    (hs : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sources) notes m b) :
+    (hs : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sourceSummary) notes m b) :
     sc.TestedProposal splits? a { attempt := a, notes := notes, changeMode := m, balance := b } :=
   { attempt_eq := by
       show a = a.withSources (Candidate.ofNotes notes).sources
@@ -140,7 +141,7 @@ unswept proposal, `extra` holds the list of the further notes of each value pool
 proposal. The structure holds seven facts:
 
 * `a` is an attempt of the list;
-* the unswept proposal is sound for the list `sc.modesFor splits? a.kind a.sources`;
+* the unswept proposal is sound for the list `sc.modesFor splits? a.kind a.sourceSummary`;
 * for each value pool `x`, the notes of `P` in `x` are `notes x` followed by first notes of
   `extra x` (`Proposal.ExtendsNotes`);
 * the notes of `P` in each value pool have distinct positions: the further notes are distinct, and
@@ -150,13 +151,13 @@ proposal. The structure holds seven facts:
 * every note of the lists `extra` is worth more than 0;
 * every value pool whose list in `extra` has a note is usable. -/
 structure FurtherNotesSound (sc : SearchContext) (v : WalletView) (lists : SearchLists)
-    (splits? testSplits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splits? testSplits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance)
     (extra : Pool → List Note) (P : Proposal) : Prop where
   /-- The attempt of the result is an attempt of the list. -/
   memAttempts : a ∈ sc.attempts lists
   /-- The unswept proposal is sound. -/
-  unswept : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sources) notes m b
+  unswept : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sourceSummary) notes m b
   /-- The notes of each value pool are the notes of the result followed by first further notes. -/
   extendsNotes : P.ExtendsNotes notes extra
   /-- The notes of each value pool have distinct positions. -/
@@ -231,11 +232,11 @@ theorem fee (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b e
     sc.FeeFacts P.attempt (Candidate.ofNotes P.notes) P.changeMode P.balance :=
   feeFacts_of_balanceCall hs.balance
 
-/-- The change mode of the proposal is in the list of change modes for the kind and the source value
-pools of the attempt of the proposal: `sc.modesFor testSplits? P.attempt.kind P.attempt.sources`.
--/
+/-- The change mode of the proposal is in the list of change modes for the kind and the source
+summary of the attempt of the proposal:
+`sc.modesFor testSplits? P.attempt.kind P.attempt.sourceSummary`. -/
 theorem listed (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    P.changeMode ∈ sc.modesFor testSplits? P.attempt.kind P.attempt.sources := by
+    P.changeMode ∈ sc.modesFor testSplits? P.attempt.kind P.attempt.sourceSummary := by
   rw [hs.tested.attempt_eq]
   exact hs.tested.tests.listsChangeMode
 
@@ -251,8 +252,8 @@ theorem ruleV3_of_listed
     rw [hs.tested.attempt_eq]
     rfl
   exact ruleV3_of_mem_listWithSplits
-    (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sources)
-    (Candidate.notesOnly_ofNotes _) hsrc hs.listed
+    (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sourceSummary)
+    (Attempt.sourceSummary_ofNotes hsrc) hs.listed
 
 /-- Every further note of the proposal in the value pool `x` (`P.furtherNotes notes x`) is a note of
 `extra x`. -/

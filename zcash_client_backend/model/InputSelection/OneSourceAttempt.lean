@@ -180,13 +180,13 @@ fixed context, `a` is the attempt, and `counts` is the spend counts. The proposi
 every change mode `m` that the change strategy lists for `a`, the layout of `m` with `counts` is not
 within the limits. -/
 def BreaksAllAt (sc : SearchContext) (a : Attempt) (counts : SpendCounts) : Prop :=
-  ∀ m ∈ sc.changeModes a.kind a.sources,
+  ∀ m ∈ sc.listedModes a.kind a.sourceSummary,
     ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts)
 
 /-- `BreaksAllAt` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (counts : SpendCounts) :
     Decidable (sc.BreaksAllAt a counts) :=
-  inferInstanceAs (Decidable (∀ m ∈ sc.changeModes a.kind a.sources,
+  inferInstanceAs (Decidable (∀ m ∈ sc.listedModes a.kind a.sourceSummary,
     ¬ sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m counts)))
 
 /-- Every listed change mode fails the limit test with `k` spends in `x`. The argument `sc` is the

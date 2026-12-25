@@ -60,9 +60,9 @@ example :
   decide
 
 /-- The function that returns, for every list of further notes, the empty list for every kind and
-set of source value pools. The empty list is no list with splits for a list of change modes that is
-not empty. -/
-def emptySplits : List Note → Option (AttemptKind → PoolSet → List ChangeMode) :=
+source summary. The empty list is no list with splits for a list of change modes that is not empty.
+-/
+def emptySplits : List Note → Option (AttemptKind → SourceSummary → List ChangeMode) :=
   fun _ => some fun _ _ => []
 
 /-- A list that is not a list with splits. Over the empty list, the choice for the candidate of the
@@ -71,13 +71,15 @@ splits, from the change mode and the balance of the result
 (`SearchContext.finishProposal_of_not_passes`). -/
 example :
     sweepSearch.unsweptProposal payIronwood resultNotes ironwoodOne resultBalance
-        ((emptySplits []).map fun f => f payIronwood.kind payIronwood.sources) = .noChangeMode ∧
+        ((emptySplits []).map fun f => f payIronwood.kind
+          payIronwood.sourceSummary) = .noChangeMode ∧
       sweepSearch.finishProposal resultLists emptySplits none payIronwood resultNotes ironwoodOne
           resultBalance =
         sweepSearch.addFurtherNotes resultLists (fun _ => none) none payIronwood resultNotes
           ironwoodOne resultBalance := by
   have h0 : sweepSearch.unsweptProposal payIronwood resultNotes ironwoodOne resultBalance
-      ((emptySplits []).map fun f => f payIronwood.kind payIronwood.sources) = .noChangeMode := by
+      ((emptySplits []).map fun f => f payIronwood.kind payIronwood.sourceSummary) =
+        .noChangeMode := by
     decide
   refine ⟨h0, SearchContext.finishProposal_of_not_passes fun _ _ h => ?_⟩
   rw [h0] at h

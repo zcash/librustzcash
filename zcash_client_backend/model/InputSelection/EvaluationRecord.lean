@@ -215,7 +215,7 @@ the limit test and fails rule V1. -/
 theorem evaluate_record_eq_some_iff (sc : SearchContext) (a : Attempt) (c : Candidate)
     (k : RecordKind) (d : SurplusRecord) :
     (sc.evaluate a c .empty).records.get k = some d ↔
-      ∃ pre m post s, sc.changeModes a.kind a.sources = pre ++ m :: post ∧
+      ∃ pre m post s, sc.listedModes a.kind a.sourceSummary = pre ++ m :: post ∧
         (∀ m' ∈ pre, sc.FailsTests a c m' ∧ ¬ sc.SetsRecord a c k m') ∧ m.recordKind = k ∧
         sc.PassesLimitTest a c m ∧ sc.balanceCall a c m = .fails (.changeBelowThreshold s) ∧
         d = { candidate := c, changeMode := m, surplus := s } :=
@@ -229,7 +229,7 @@ surplus, and the surplus of the record is the surplus of `c` in that change mode
 theorem evaluate_record_facts {d : SurplusRecord}
     (h : (sc.evaluate a c .empty).records.get k = some d) :
     d.candidate = c ∧ d.changeMode.recordKind = k ∧
-      d.changeMode ∈ sc.changeModes a.kind a.sources ∧
+      d.changeMode ∈ sc.listedModes a.kind a.sourceSummary ∧
       sc.PassesLimitTest a c d.changeMode ∧ RuleV3 (sc.attemptContext a) c d.changeMode ∧
       sumClasses c.totals ≤ MAX_MONEY ∧ RuleV0 (sc.attemptContext a) c d.changeMode ∧
       (sc.attemptContext a).RuleV2Holds c d.changeMode ∧
@@ -238,7 +238,7 @@ theorem evaluate_record_facts {d : SurplusRecord}
   obtain ⟨pre, m, post, s, hl, _, hk, hlim, hcm, hd⟩ := (evaluate_record_eq_some_iff ..).mp h
   obtain ⟨hv3, hmax, hv0, hv2, hv1, hs⟩ :=
     Candidate.balanceCall_eq_fails_changeBelowThreshold (sc.ruleContext_hasModeFee a.kind) hcm
-  have hm : m ∈ sc.changeModes a.kind a.sources := by
+  have hm : m ∈ sc.listedModes a.kind a.sourceSummary := by
     rw [hl]
     exact List.mem_append_right pre List.mem_cons_self
   rw [hd]
@@ -270,7 +270,7 @@ of the kind `k` (`SearchContext.SetsRecord`), then the evaluation of `c` with no
 record of the kind `k`. -/
 theorem evaluate_record_isSome_of_setsRecord {records : Records SurplusRecord}
     (h : (sc.evaluate a c records).outcome = .noChangeMode)
-    (hm : m ∈ sc.changeModes a.kind a.sources) (hs : sc.SetsRecord a c k m) :
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary) (hs : sc.SetsRecord a c k m) :
     ((sc.evaluate a c .empty).records.get k).isSome = true := by
   obtain ⟨hall, _⟩ := evaluate_noChangeMode h
   exact evaluateFrom_record_isSome_of_setsRecord hs (fun m' hm' => (hall m' hm').1) hm

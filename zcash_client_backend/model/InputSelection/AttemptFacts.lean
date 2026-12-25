@@ -25,10 +25,10 @@ This module defines the value pools of each group from the view of the wallet
   the lists is within the limits under the hypotheses of `WalletView.valueLeastCount_cap_of_agreeOn`
   that do not follow from the fixed context (`SearchContext.valueLeastCount_cap_of_mem_attempts`). A
   candidate with the source value pools of the attempt has usable sources
-  (`SearchContext.sourcesUsable_of_mem_attempts`). For a candidate of notes with the source value
-  pools of the attempt, rule V3 holds exactly when the change strategy lists the change mode without
-  a split (`ChangeMode.withoutSplit`, `SearchContext.ruleV3_attemptContext_iff`). For a change mode
-  that is not a split, rule V3 holds exactly when the change strategy lists that change mode
+  (`SearchContext.sourcesUsable_of_mem_attempts`). For a candidate with the source summary of the
+  attempt, rule V3 holds exactly when the change strategy lists the change mode without a split
+  (`ChangeMode.withoutSplit`, `SearchContext.ruleV3_attemptContext_iff`). For a change mode that is
+  not a split, rule V3 holds exactly when the change strategy lists that change mode
   (`SearchContext.ruleV3_attemptContext_iff_mem`).
 * A value pool with the cap 0 is a source value pool of no attempt of the list, and is not the
   value pool of an attempt of the kind `paymentPool`
@@ -65,7 +65,7 @@ theorem AttemptOf.locks_mem (h : sc.AttemptOf pools a) : a.locks ∈ sc.policy.a
 
 /-- For an attempt that satisfies the conditions, the change strategy lists a change mode. -/
 theorem AttemptOf.listed (h : sc.AttemptOf pools a) :
-    sc.changeModes a.kind a.sources ≠ [] := by
+    sc.listedModes a.kind a.sourceSummary ≠ [] := by
   cases h with
   | paymentPool _ _ _ hlisted => exact hlisted
   | general _ _ _ hlisted => exact hlisted
@@ -135,7 +135,7 @@ theorem locks_mem_of_mem_attempts (ha : a ∈ sc.attempts lists) :
 
 /-- The change strategy lists a change mode for each attempt of the list. -/
 theorem changeModes_ne_nil_of_mem_attempts (ha : a ∈ sc.attempts lists) :
-    sc.changeModes a.kind a.sources ≠ [] :=
+    sc.listedModes a.kind a.sourceSummary ≠ [] :=
   ((sc.mem_attempts_iff lists a).mp ha).listed
 
 /-- Each attempt of the list has a source value pool. -/
@@ -306,25 +306,23 @@ theorem sourcesUsable_of_mem_attempts (ha : a ∈ sc.attempts lists) {c : Candid
   obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff x).mp (sc.queried_of_mem_attempts ha x hs)
   exact hu
 
-/-- Rule V3 in the rule context of an attempt, for a candidate of notes with the source value
-pools of the attempt, holds exactly when the change strategy lists, for the kind and the source
-value pools of the attempt, the change mode without a split (`ChangeMode.withoutSplit`). -/
+/-- Rule V3 in the rule context of an attempt, for a candidate with the source summary of the
+attempt, holds exactly when the change strategy lists, for the kind and the source summary of the
+attempt, the change mode without a split (`ChangeMode.withoutSplit`). -/
 theorem ruleV3_attemptContext_iff (sc : SearchContext) {a : Attempt} {c : Candidate}
-    (hnotes : c.NotesOnly) (hc : c.sources = a.sources) (m : ChangeMode) :
-    RuleV3 (sc.attemptContext a) c m ↔ m.withoutSplit ∈ sc.changeModes a.kind a.sources := by
+    (hc : c.sourceSummary = a.sourceSummary) (m : ChangeMode) :
+    RuleV3 (sc.attemptContext a) c m ↔ m.withoutSplit ∈ sc.listedModes a.kind a.sourceSummary := by
   unfold RuleV3
-  rw [ruleContext_changeModes, hnotes.sourceSummary_eq, hc]
-  rfl
+  rw [ruleContext_changeModes, hc]
 
-/-- Rule V3 for a change mode that is not a split is membership. Let the candidate of notes `c` have
-the source value pools of the attempt `a`, and let `m` not be a split. Then rule V3 holds for `c`
-and `m` in the rule context of `a` exactly when `m` is in the list of the change strategy for the
-kind and the source value pools of `a`. -/
-theorem ruleV3_attemptContext_iff_mem {c : Candidate} (hnotes : c.NotesOnly)
-    (hc : c.sources = a.sources) {m : ChangeMode} (hm : ¬ m.IsSplit) :
-    RuleV3 (sc.attemptContext a) c m ↔ m ∈ sc.changeModes a.kind a.sources := by
-  rw [ruleV3_iff_mem hm, ruleContext_changeModes, hnotes.sourceSummary_eq, hc]
-  rfl
+/-- Rule V3 for a change mode that is not a split is membership. Let the candidate `c` have the
+source summary of the attempt `a`, and let `m` not be a split. Then rule V3 holds for `c` and `m` in
+the rule context of `a` exactly when `m` is in the list of the change strategy for the kind and the
+source summary of `a`. -/
+theorem ruleV3_attemptContext_iff_mem {c : Candidate}
+    (hc : c.sourceSummary = a.sourceSummary) {m : ChangeMode} (hm : ¬ m.IsSplit) :
+    RuleV3 (sc.attemptContext a) c m ↔ m ∈ sc.listedModes a.kind a.sourceSummary := by
+  rw [ruleV3_iff_mem hm, ruleContext_changeModes, hc]
 
 /-! ## A value pool with the cap 0 -/
 
@@ -360,12 +358,12 @@ theorem changePool_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool)
     (hrecv : ∀ x, a.sources x = true → sc.canReceiveChange x = true) :
     ∃ x, a.sources = PoolSet.single x ∧
-      ∀ m ∈ sc.changeModes a.kind a.sources, m.HasChangeOutput →
+      ∀ m ∈ sc.listedModes a.kind a.sourceSummary, m.HasChangeOutput →
         changePool m.destination = some x := by
   obtain ⟨x, hpay, _, hsrc⟩ := sources_eq_single_of_mem_attempts ha hk
   have hx : sc.canReceiveChange x = true := hrecv x (by rw [hsrc]; exact PoolSet.single_self x)
   refine ⟨x, hsrc, ?_⟩
-  rw [hk, hsrc]
+  rw [hk, Attempt.sourceSummary, hsrc]
   exact hg.paymentPoolChange x hpay hx
 
 /-- Under the guarantees of the fixed context, the attempt of the list in the value pool of the
@@ -377,14 +375,16 @@ value pool. -/
 theorem changeModes_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hk : a.kind = .paymentPool)
     (hnot : ∀ x, a.sources x = true → sc.canReceiveChange x = false) :
-    sc.changeModes a.kind a.sources = sc.changeModes .general a.sources ∧
-      ∀ m ∈ sc.changeModes a.kind a.sources, ∀ y, changePool m.destination = some y →
+    sc.listedModes a.kind a.sourceSummary = sc.changeModes .general a.sources ∧
+      ∀ m ∈ sc.listedModes a.kind a.sourceSummary, ∀ y, changePool m.destination = some y →
         sc.canReceiveChange y = true ∧ a.sources y = false := by
   obtain ⟨x, hpay, _, hsrc⟩ := sources_eq_single_of_mem_attempts ha hk
   have hx : sc.canReceiveChange x = false := hnot x (by rw [hsrc]; exact PoolSet.single_self x)
-  refine ⟨by rw [hk, hsrc]; exact hg.paymentPoolFallback x hpay hx, fun m hm y hy => ?_⟩
+  refine ⟨by
+    rw [hk, Attempt.sourceSummary, hsrc]
+    exact hg.paymentPoolFallback x hpay hx, fun m hm y hy => ?_⟩
   have hrecv : sc.canReceiveChange y = true :=
-    (hg.rules a.kind).listedCanReceiveChange (.ofPools a.sources) m
+    (hg.rules a.kind).listedCanReceiveChange a.sourceSummary m
       (by rw [ruleContext_changeModes]; exact hm) y hy
   refine ⟨hrecv, ?_⟩
   cases hys : a.sources y with

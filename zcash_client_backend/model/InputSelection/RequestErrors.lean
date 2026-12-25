@@ -69,7 +69,7 @@ inductive FeeErrorCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) 
   | evaluation {notes : Pool → List Note} {m : ChangeMode}
       (hmem : notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a))
       (hcalled : m ∈ sc.calls a (Candidate.ofNotes notes))
-      (hm : m ∈ sc.changeModes a.kind a.sources)
+      (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
       (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes) m)
       (hcall : sc.balanceCall a (Candidate.ofNotes notes) m = .ends .feeUnavailable)
   /-- A step of a search for the least count of a family of the search within `a`. -/
@@ -112,7 +112,9 @@ theorem feeErrorCall_of_evaluation (hagree : lists.AgreesWith v sc.params)
     rw [hl, runEvaluated_append hpre, runEvaluated_cons_of_ne (fun h => nomatch herr.symm.trans h)]
     exact List.mem_append_right pre (List.mem_singleton.mpr rfl)
   obtain ⟨mpre, m, mpost, hmodes, _, hlim, hcall, hcalls, _⟩ := evaluate_error herr
-  have hm : m ∈ sc.changeModes a.kind a.sources := by rw [hmodes]; exact List.mem_append_cons_self
+  have hm : m ∈ sc.listedModes a.kind a.sourceSummary := by
+    rw [hmodes]
+    exact List.mem_append_cons_self
   have hcalled : m ∈ sc.calls a (Candidate.ofNotes notes) := by
     rw [hcalls]
     exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
@@ -253,7 +255,7 @@ theorem FeeErrorCall.exists_candidate (hagree : lists.AgreesWith v sc.params)
     (h : sc.FeeErrorCall lists a) :
     ∃ (notes : Pool → List Note) (m : ChangeMode),
       (∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks), s.notes = notes) ∧
-      m ∈ sc.changeModes a.kind a.sources ∧
+      m ∈ sc.listedModes a.kind a.sourceSummary ∧
       sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
       MAX_MONEY < sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes notes).counts := by

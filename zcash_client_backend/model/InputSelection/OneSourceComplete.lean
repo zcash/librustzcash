@@ -77,8 +77,8 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
     rw [hsrcE, PoolSet.single_eq_true_iff] at hy
     rw [hy]
     exact hnote
-  have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem (Candidate.notesOnly_ofNotes _) hsources hns).mp
+  have hm : m ∈ sc.listedModes a.kind a.sourceSummary :=
+    (ruleV3_attemptContext_iff_mem (Attempt.sourceSummary_ofNotes hsources) hns).mp
       hsuff.admissible.v3
   have hlb : LowerBoundMode (sc.attemptContext a) s.candidate m :=
     (lowerBoundModeFor_iff sc hsources m).mp
@@ -119,7 +119,7 @@ theorem witness_of_sufficient (hg : sc.Guarantees) (hagree : lists.AgreesWith v 
   rw [hcand] at hsrcC
   have hev := evaluate_passes_or_error_of_sufficient
     (c := ((v.attemptByValue sc.params.floor a.sources a.locks).mostValuable
-      (NoteCounts.ofNotes s.notes)).candidate) (Candidate.notesOnly_ofNotes _) hsrcC
+      (NoteCounts.ofNotes s.notes)).candidate) (Attempt.sourceSummary_ofNotes hsrcC)
     hns .empty (hiff.mpr hwithin) hsuff'
   rw [← hcand] at hev
   refine ⟨hk1, hkB, fun hnc => ?_⟩
@@ -199,7 +199,7 @@ candidate, or from the evaluation of that candidate itself, in a change mode tha
 strategy lists before `m`. The candidate can have the surplus 0. -/
 theorem oneSourceSearch_ne_noResult_of_mem {notes : Pool → List Note}
     (hmem : notes ∈ sc.oneSourceCandidates lists a x) {m : ChangeMode}
-    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes) m)
     (hadm : Admissible (sc.attemptContext a) (Candidate.ofNotes notes) m)
     (records : Records SurplusRecord) :
@@ -339,14 +339,14 @@ theorem oneSourceSearch_noResult_allNotes_of_withinLimits (hagree : lists.Agrees
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
     (hsrc : a.sources = PoolSet.single x) {records : Records SurplusRecord}
     (h : (sc.oneSourceSearch lists a x records).outcome = .noResult) {m : ChangeMode}
-    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     (hwithin : sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m
       (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.counts)) :
     ∃ notes ∈ sc.runEvaluated a (sc.oneSourceCandidates lists a x),
       Candidate.ofNotes notes =
           (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate ∧
         sc.candidateOutcome a notes = .noChangeMode ∧
-        sc.calls a (Candidate.ofNotes notes) = (sc.changeModes a.kind a.sources).filter
+        sc.calls a (Candidate.ofNotes notes) = (sc.listedModes a.kind a.sourceSummary).filter
           (fun m' => decide (sc.PassesLimitTest a (Candidate.ofNotes notes) m')) := by
   have hx : a.sources x = true := (congrFun hsrc x).trans (PoolSet.single_self x)
   have hlen := length_eligibleByValue_of_mem_attempts hagree ha hx

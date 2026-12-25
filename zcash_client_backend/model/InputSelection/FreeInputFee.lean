@@ -53,7 +53,7 @@ def Proposal.feeSaved (b : TransactionBalance) (P : Proposal) : Nat :=
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
-  {splits? : Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {modes : List ChangeMode} {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
   {extra : Pool → List Note} {P : Proposal}
 

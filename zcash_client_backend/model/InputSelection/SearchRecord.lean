@@ -146,7 +146,7 @@ theorem search_record_facts {k : RecordKind} {rec : AttemptRecord}
         (sc.evaluate rec.attempt (Candidate.ofNotes notes) .empty).records.get k =
           some rec.record ∧
         rec.record.candidate = Candidate.ofNotes notes ∧ rec.record.changeMode.recordKind = k ∧
-        rec.record.changeMode ∈ sc.changeModes rec.attempt.kind rec.attempt.sources ∧
+        rec.record.changeMode ∈ sc.listedModes rec.attempt.kind rec.attempt.sourceSummary ∧
         sc.PassesLimitTest rec.attempt (Candidate.ofNotes notes) rec.record.changeMode ∧
         RuleV3 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes) rec.record.changeMode ∧
         sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
@@ -178,7 +178,7 @@ theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .n
     {a : Attempt} (ha : a ∈ sc.attempts lists) {notes : Pool → List Note}
     (hmem : notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a))
     (hnc : sc.candidateOutcome a notes = .noChangeMode) {m : ChangeMode}
-    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     {k : RecordKind} (hs : sc.SetsRecord a (Candidate.ofNotes notes) k m) :
     ((sc.search lists).records.get k).isSome = true := by
   have hcand : ((sc.candidateRecords a notes).get k).isSome = true :=

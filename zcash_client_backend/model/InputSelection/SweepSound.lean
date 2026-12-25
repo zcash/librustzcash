@@ -101,7 +101,7 @@ theorem SweepPlan.SweptNotes.of_append {plan : SweepPlan} {v : WalletView} {a : 
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v v' : WalletView}
-  {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {modes : List ChangeMode} {notes : Pool → List Note} {mu : ChangeMode}
   {bu : TransactionBalance} {plan : SweepPlan}
 
@@ -135,8 +135,9 @@ theorem testedProposal_of_sweepBalance? (hsrc : (Candidate.ofNotes notes).source
   refine { attempt_eq := rfl, tests := { listsChangeMode := ?_, limitTest := ?_, balance := ?_ } }
   · show m ∈ sc.modesFor (splitsOf extra)
       (a.withSources (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources).kind
-      (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources
-    rw [ha', Candidate.sources_ofNotes_appendIn hx extra, hsrc, hl]
+      (a.withSources
+        (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources).sourceSummary
+    rw [ha', hl]
     exact List.mem_append_right pre List.mem_cons_self
   · show sc.PassesLimitTest
       (a.withSources (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources)
@@ -174,9 +175,9 @@ theorem sweep_sweptNotes (hu : sc.ProposalSound v a modes notes mu bu)
 
 /-! ## Soundness -/
 
-/-- Soundness of the proposal of a sweep. Let the unswept proposal be sound
-for the list `sc.modesFor (splitsOf []) a.kind a.sources`, let `a` be an attempt of the list, let
-the managed value pool `x` be a source value pool of `a`, and let the lists of the plan satisfy
+/-- Soundness of the proposal of a sweep. Let the unswept proposal be sound for the list
+`sc.modesFor (splitsOf []) a.kind a.sourceSummary`, let `a` be an attempt of the list, let the
+managed value pool `x` be a source value pool of `a`, and let the lists of the plan satisfy
 `SweepPlan.ListsValid` for a view `v'`. Write `P` for the proposal of the sweep and `e` for its
 further notes in `x`. Then `P` is a sound proposal with further notes
 (`SearchContext.FurtherNotesSound`), with the lists with splits `splitsOf []` of the unswept
@@ -184,7 +185,7 @@ proposal and `splitsOf e` of the tests of `P`, and with the further notes `e` in
 note in any other value pool. The theorem has no hypothesis that the managed value pool is usable,
 and no hypothesis on the lists with splits. -/
 theorem sweep_sound
-    (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sources) notes mu bu)
+    (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes mu bu)
     (ha : a ∈ sc.attempts lists) (hx : a.sources plan.pool = true)
     (hvalid : plan.ListsValid v' a notes) :
     sc.FurtherNotesSound v lists (splitsOf [])

@@ -27,9 +27,9 @@ The examples of the module:
   value, with the dust note of the preferred lock class first;
 * a value pool whose bundle only the padding requires, in which the wallet does not look for free
   inputs (`requiredSearch`);
-* lists with splits for every kind and set of source value pools, with which free inputs are added
-  as without them, and lists with splits for which rule V3 holds for a split and the test of the
-  list fails (`splitSearch`);
+* lists with splits for every kind and source summary, with which free inputs are added as without
+  them, and lists with splits for which rule V3 holds for a split and the test of the list fails
+  (`splitSearch`);
 * a fixed fee rule, whose floor is 0, with no dust note and no free input.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
@@ -295,28 +295,28 @@ theorem splitSearch_guarantees : splitSearch.Guarantees where
 /-- Two change outputs in Sapling with the least values 1,000 and 1,000. -/
 def saplingSplit : ChangeMode := splitOf .sapling [1_000, 1_000]
 
-/-- Lists with splits for every kind and set of source value pools: `saplingSplit` and then one
-change output in Sapling, for every set with Sapling, and one change output in Ironwood otherwise.
--/
-def paySplits : AttemptKind → PoolSet → List ChangeMode := fun _ U =>
-  if U .sapling then [saplingSplit, saplingOne] else [ironwoodOne]
+/-- Lists with splits for every kind and source summary: `saplingSplit` and then one change output
+in Sapling, for every source summary with the value pool Sapling, and one change output in Ironwood
+otherwise. -/
+def paySplits : AttemptKind → SourceSummary → List ChangeMode := fun _ src =>
+  if src.pools .sapling then [saplingSplit, saplingOne] else [ironwoodOne]
 
 /-- The lists with splits are lists with splits for the lists of `splitSearch`, for each kind and
-each set of source value pools (the hypothesis `SearchContext.SplitsFor`), and the change strategy
-can list the split: each least value is at least the policy dust threshold
-(`ChangeOutputs.Listable`). The result is the result of `paySearch`. With the lists with splits, the
-unswept proposal has the split: with two change outputs, the Sapling bundle still has two outputs,
-the fee stays 4,000, and each output receives its least value and half of the remaining 4,000. The
-wallet adds the Ironwood free input, as without the lists with splits, and its value goes to the two
-change outputs in equal parts. -/
+each source summary (the hypothesis `SearchContext.SplitsFor`), and the change strategy can list the
+split: each least value is at least the policy dust threshold (`ChangeOutputs.Listable`). The result
+is the result of `paySearch`. With the lists with splits, the unswept proposal has the split: with
+two change outputs, the Sapling bundle still has two outputs, the fee stays 4,000, and each output
+receives its least value and half of the remaining 4,000. The wallet adds the Ironwood free input,
+as without the lists with splits, and its value goes to the two change outputs in equal parts. -/
 example :
-    (∀ U, ListWithSplits (splitSearch.changeModes .paymentPool U) (paySplits .paymentPool U)) ∧
-      (∀ U, ListWithSplits (splitSearch.changeModes .general U) (paySplits .general U)) ∧
+    (∀ src, ListWithSplits (splitSearch.listedModes .paymentPool src)
+      (paySplits .paymentPool src)) ∧
+      (∀ src, ListWithSplits (splitSearch.listedModes .general src) (paySplits .general src)) ∧
       ChangeOutputs.Listable splitSearch.settings.dustPolicy (splitOutputs [1_000, 1_000]) ∧
       (splitSearch.runRequest payLists).map SearchRun.outcome =
         .ok (.result generalSapling payNotes saplingOne payBalance) ∧
       splitSearch.unsweptProposal generalSapling payNotes saplingOne payBalance
-          (some (paySplits generalSapling.kind generalSapling.sources)) =
+          (some (paySplits generalSapling.kind generalSapling.sourceSummary)) =
         .passes saplingSplit { changeValues := [zat 3_000, zat 3_000], feePaid := zat 4_000 } ∧
       splitSearch.addFreeInputs payLists (some paySplits) generalSapling payNotes saplingSplit
           { changeValues := [zat 3_000, zat 3_000], feePaid := zat 4_000 } =
@@ -330,8 +330,9 @@ example :
   decide
 
 /-- Lists with splits that list no split for the source value pools Sapling and Ironwood. -/
-def noSplitWithIronwood : AttemptKind → PoolSet → List ChangeMode := fun _ U =>
-  if U .sapling then (if U .ironwood then [saplingOne] else [saplingSplit, saplingOne])
+def noSplitWithIronwood : AttemptKind → SourceSummary → List ChangeMode := fun _ src =>
+  if src.pools .sapling then
+    (if src.pools .ironwood then [saplingOne] else [saplingSplit, saplingOne])
   else [ironwoodOne]
 
 /-- Rule V3 and the test of the list for a split. With `noSplitWithIronwood`, the unswept proposal
@@ -341,12 +342,12 @@ input, because the list for those source value pools has one change output in Sa
 the list fails, because the list does not have the split itself, and the wallet adds no free input.
 -/
 example :
-    (∀ U, ListWithSplits (splitSearch.changeModes .paymentPool U)
-        (noSplitWithIronwood .paymentPool U)) ∧
-      (∀ U, ListWithSplits (splitSearch.changeModes .general U)
-        (noSplitWithIronwood .general U)) ∧
+    (∀ src, ListWithSplits (splitSearch.listedModes .paymentPool src)
+        (noSplitWithIronwood .paymentPool src)) ∧
+      (∀ src, ListWithSplits (splitSearch.listedModes .general src)
+        (noSplitWithIronwood .general src)) ∧
       splitSearch.unsweptProposal generalSapling payNotes saplingOne payBalance
-          (some (noSplitWithIronwood generalSapling.kind generalSapling.sources)) =
+          (some (noSplitWithIronwood generalSapling.kind generalSapling.sourceSummary)) =
         .passes saplingSplit { changeValues := [zat 3_000, zat 3_000], feePaid := zat 4_000 } ∧
       RuleV3 (splitSearch.ruleContext .general)
         (Candidate.ofNotes (notesOf [note 50_000 0] [] [note 500 0])) saplingSplit ∧

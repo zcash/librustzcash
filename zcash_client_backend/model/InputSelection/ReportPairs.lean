@@ -8,7 +8,7 @@ all-notes calls to find the reason of its report. This module defines the pairs 
 change mode for which the wallet makes such a call (`SearchContext.allNotesPairs`).
 
 A pair holds an attempt of the list `SearchContext.attempts` and a change mode that the change
-strategy lists for the kind and the source value pools of the attempt and that is not a split
+strategy lists for the kind and the source summary of the attempt and that is not a split
 (`SearchContext.baseModes`). The pairs come in the order of the attempts, and for one attempt in the
 order of the change strategy. The call for a pair is in the module `ReportCalls`.
 
@@ -27,16 +27,16 @@ namespace SearchContext
 /-! ## The pairs -/
 
 /-- The listed change modes that are not splits. The argument `sc` is the fixed context, `k` is the
-kind of an attempt, and `U` is a set of source value pools. The result holds the change modes of
-`sc.changeModes k U` that are not splits, in the order of the change strategy. -/
-def baseModes (sc : SearchContext) (k : AttemptKind) (U : PoolSet) : List ChangeMode :=
-  (sc.changeModes k U).filter fun m => decide (¬ m.IsSplit)
+kind of an attempt, and `src` is a source summary. The result holds the change modes of
+`sc.listedModes k src` that are not splits, in the order of the change strategy. -/
+def baseModes (sc : SearchContext) (k : AttemptKind) (src : SourceSummary) : List ChangeMode :=
+  (sc.listedModes k src).filter fun m => decide (¬ m.IsSplit)
 
 /-- The pairs of a list of attempts. The argument `sc` is the fixed context, and `l` is a list of
 attempts. The result holds, for each attempt `a` of `l` in order, the pair `(a, m)` for each change
-mode `m` of `sc.baseModes a.kind a.sources` in order. -/
+mode `m` of `sc.baseModes a.kind a.sourceSummary` in order. -/
 def pairsFrom (sc : SearchContext) (l : List Attempt) : List (Attempt × ChangeMode) :=
-  l.flatMap fun a => (sc.baseModes a.kind a.sources).map (Prod.mk a)
+  l.flatMap fun a => (sc.baseModes a.kind a.sourceSummary).map (Prod.mk a)
 
 /-- The pairs of the all-notes calls. The argument `sc` is the fixed context, and `lists` is the
 note lists of the search. The result is the pairs of the attempts of the search:
@@ -47,18 +47,18 @@ def allNotesPairs (sc : SearchContext) (lists : SearchLists) : List (Attempt × 
 
 variable {sc : SearchContext} {lists : SearchLists}
 
-/-- A change mode is in `sc.baseModes k U` exactly when the change strategy lists it for `k` and `U`
-and it is not a split. -/
-theorem mem_baseModes_iff (sc : SearchContext) (k : AttemptKind) (U : PoolSet)
+/-- A change mode is in `sc.baseModes k src` exactly when the change strategy lists it for `k` and
+`U` and it is not a split. -/
+theorem mem_baseModes_iff (sc : SearchContext) (k : AttemptKind) (src : SourceSummary)
     (m : ChangeMode) :
-    m ∈ sc.baseModes k U ↔ m ∈ sc.changeModes k U ∧ ¬ m.IsSplit := by
+    m ∈ sc.baseModes k src ↔ m ∈ sc.listedModes k src ∧ ¬ m.IsSplit := by
   rw [baseModes, List.mem_filter, decide_eq_true_iff]
 
 /-- The pairs of `a :: l` are the pairs of `a`, in the order of the change strategy, followed by the
 pairs of `l`. -/
 theorem pairsFrom_cons (sc : SearchContext) (a : Attempt) (l : List Attempt) :
     sc.pairsFrom (a :: l) =
-      (sc.baseModes a.kind a.sources).map (Prod.mk a) ++ sc.pairsFrom l :=
+      (sc.baseModes a.kind a.sourceSummary).map (Prod.mk a) ++ sc.pairsFrom l :=
   List.flatMap_cons
 
 /-- The pairs of `l ++ l'` are the pairs of `l` followed by the pairs of `l'`. -/
@@ -67,9 +67,9 @@ theorem pairsFrom_append (sc : SearchContext) (l l' : List Attempt) :
   List.flatMap_append
 
 /-- A pair is in `sc.pairsFrom l` exactly when its attempt is in `l` and its change mode is in
-`sc.baseModes` for the kind and the source value pools of its attempt. -/
+`sc.baseModes` for the kind and the source summary of its attempt. -/
 theorem mem_pairsFrom_iff (sc : SearchContext) (l : List Attempt) (p : Attempt × ChangeMode) :
-    p ∈ sc.pairsFrom l ↔ p.1 ∈ l ∧ p.2 ∈ sc.baseModes p.1.kind p.1.sources := by
+    p ∈ sc.pairsFrom l ↔ p.1 ∈ l ∧ p.2 ∈ sc.baseModes p.1.kind p.1.sourceSummary := by
   rw [pairsFrom, List.mem_flatMap]
   constructor
   · intro ⟨a, ha, hp⟩
@@ -81,11 +81,12 @@ theorem mem_pairsFrom_iff (sc : SearchContext) (l : List Attempt) (p : Attempt �
 
 /-- The pairs of the all-notes calls. A pair is in `sc.allNotesPairs lists` exactly when its attempt
 is an attempt of the list, the change strategy lists its change mode for the kind and the source
-value pools of its attempt, and its change mode is not a split. -/
+summary of its attempt, and its change mode is not a split. -/
 theorem mem_allNotesPairs_iff (sc : SearchContext) (lists : SearchLists)
     (p : Attempt × ChangeMode) :
     p ∈ sc.allNotesPairs lists ↔
-      p.1 ∈ sc.attempts lists ∧ p.2 ∈ sc.changeModes p.1.kind p.1.sources ∧ ¬ p.2.IsSplit := by
+      p.1 ∈ sc.attempts lists ∧ p.2 ∈ sc.listedModes p.1.kind p.1.sourceSummary ∧
+        ¬ p.2.IsSplit := by
   rw [allNotesPairs, mem_pairsFrom_iff, mem_baseModes_iff]
 
 /-- The order of the pairs. If the list of the attempts is `pre ++ a :: post`, then the pairs are
@@ -94,7 +95,7 @@ the pairs of the attempts of `post`. -/
 theorem allNotesPairs_eq_of_attempts_eq {pre post : List Attempt} {a : Attempt}
     (h : sc.attempts lists = pre ++ a :: post) :
     sc.allNotesPairs lists =
-      sc.pairsFrom pre ++ (sc.baseModes a.kind a.sources).map (Prod.mk a) ++
+      sc.pairsFrom pre ++ (sc.baseModes a.kind a.sourceSummary).map (Prod.mk a) ++
         sc.pairsFrom post := by
   rw [allNotesPairs, h, pairsFrom_append, pairsFrom_cons, List.append_assoc]
 
@@ -102,7 +103,7 @@ theorem allNotesPairs_eq_of_attempts_eq {pre post : List Attempt} {a : Attempt}
 that is not a split for any attempt of the list. -/
 theorem allNotesPairs_eq_nil_iff (sc : SearchContext) (lists : SearchLists) :
     sc.allNotesPairs lists = [] ↔
-      ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources, m.IsSplit := by
+      ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.listedModes a.kind a.sourceSummary, m.IsSplit := by
   rw [List.eq_nil_iff_forall_not_mem]
   constructor
   · intro h a ha m hm
@@ -122,7 +123,7 @@ theorem allNotesPairs_eq_nil_iff_of_guarantees (hg : sc.Guarantees) (lists : Sea
     apply List.eq_nil_iff_forall_not_mem.mpr
     intro a ha
     obtain ⟨m, hm⟩ := List.exists_mem_of_ne_nil _ (changeModes_ne_nil_of_mem_attempts ha)
-    exact (hg.baseLists a.kind (.ofPools a.sources)).noSplit m hm (h a ha m hm)
+    exact (hg.baseLists a.kind a.sourceSummary).noSplit m hm (h a ha m hm)
   · intro h a ha
     rw [h] at ha
     exact absurd ha List.not_mem_nil

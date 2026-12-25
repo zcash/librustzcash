@@ -44,7 +44,7 @@ candidate, and no change mode passes for it. -/
 theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (hno : sc.attemptOutcome lists a = .noResult) {m : ChangeMode}
-    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     (hwithin : sc.PassesLimitTest a
       (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate m) :
     ∃ notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a),
@@ -86,7 +86,7 @@ eligible notes of `a` in the view in each value pool `y`. -/
 theorem allNotes_perm_of_withinLimits (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (hno : sc.attemptOutcome lists a = .noResult) {m : ChangeMode}
-    (hm : m ∈ sc.changeModes a.kind a.sources)
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     (hwithin : sc.PassesLimitTest a
       (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate m) :
     ∃ notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a),

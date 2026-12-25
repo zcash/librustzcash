@@ -55,7 +55,7 @@ Conclusion: the choice over `modes` returns a change mode `m'` with a balance `b
 theorem chooseChangeMode_of_evaluate_passes {records : Records SurplusRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
     (hev : (sc.evaluate a c records).outcome = .passes m b)
-    (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes) :
+    (hmodes : ListWithSplits (sc.listedModes a.kind a.sourceSummary) modes) :
     ∃ m' b', sc.chooseChangeMode a c modes = .passes m' b' ∧
       ((m' = m ∧ b' = b) ∨
         (m'.IsSplit ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) := by
@@ -112,7 +112,7 @@ the choice over `modes` returns `m` and `b`. -/
 theorem chooseChangeMode_eq_of_goesPast_splits {records : Records SurplusRecord} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode}
     (hev : (sc.evaluate a c records).outcome = .passes m b)
-    (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes)
+    (hmodes : ListWithSplits (sc.listedModes a.kind a.sourceSummary) modes)
     (hsplits : ∀ m' ∈ modes, m'.IsSplit → sc.GoesPast a c m') :
     sc.chooseChangeMode a c modes = .passes m b := by
   obtain ⟨m', b', hch, hcases⟩ := chooseChangeMode_of_evaluate_passes hev hmodes
@@ -174,7 +174,7 @@ mode `m'` with a balance `b'`. Either `m'` is `m` and `b'` is `b`, or `m'` is a 
 theorem runRequest_chooseChangeMode {r : SearchRun} {notes : Pool → List Note} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode} (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
-    (hmodes : ListWithSplits (sc.changeModes a.kind a.sources) modes) :
+    (hmodes : ListWithSplits (sc.listedModes a.kind a.sourceSummary) modes) :
     ∃ m' b', sc.chooseChangeMode a (Candidate.ofNotes notes) modes = .passes m' b' ∧
       ((m' = m ∧ b' = b) ∨
         (m'.IsSplit ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) :=
@@ -191,7 +191,7 @@ a split, and `modes?` is a list `pre ++ m' :: post` with `m` in `post`. -/
 theorem runRequest_unsweptProposal_passes {r : SearchRun} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} {modes? : Option (List ChangeMode)}
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b)
-    (hmodes : ∀ modes ∈ modes?, ListWithSplits (sc.changeModes a.kind a.sources) modes) :
+    (hmodes : ∀ modes ∈ modes?, ListWithSplits (sc.listedModes a.kind a.sourceSummary) modes) :
     ∃ m' b', sc.unsweptProposal a notes m b modes? = .passes m' b' ∧
       ((m' = m ∧ b' = b) ∨ (m'.IsSplit ∧
         ∃ modes pre post, modes? = some modes ∧ modes = pre ++ m' :: post ∧ m ∈ post)) := by
@@ -210,7 +210,8 @@ Then the unswept proposal for the list of the change strategy for `a` is `.passe
 theorem runRequest_unsweptProposal_changeModes {r : SearchRun} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b) :
-    sc.unsweptProposal a notes m b (some (sc.changeModes a.kind a.sources)) = .passes m b := by
+    sc.unsweptProposal a notes m b
+      (some (sc.listedModes a.kind a.sourceSummary)) = .passes m b := by
   rw [unsweptProposal_some, chooseChangeMode_changeModes hg a _ .empty]
   exact runRequest_result_candidateOutcome h hr
 
@@ -244,7 +245,7 @@ theorem DustReportFacts.unsweptProposal_passes {run : SearchRun} {rec : AttemptR
       r.outcome = .result a notes m b ∧
       ∀ modes? : Option (List ChangeMode),
         (∀ modes ∈ modes?, ListWithSplits
-          ((sc.withDustAction .allowDustChange).changeModes a.kind a.sources) modes) →
+          ((sc.withDustAction .allowDustChange).listedModes a.kind a.sourceSummary) modes) →
         ∃ m' b', (sc.withDustAction .allowDustChange).unsweptProposal a notes m b modes? =
           .passes m' b' := by
   obtain ⟨r, hrun, a, notes, m, b, hr⟩ := (hfacts.allowDustRequest hsuff hlb).2 hnofee

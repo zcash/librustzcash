@@ -279,8 +279,9 @@ proposal that the wallet has kept, `p` is the value pool, `dust` is the list of 
 `sc.furtherBalance? splits? a m (Note.appendIn notes p (dust.take j))` when it pays at most `fee`
 (`TransactionBalance.PaysAtMost`), and `none` otherwise. -/
 def freeInputBalance? (sc : SearchContext)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
-    (fee : Zatoshis) (notes : Pool → List Note) (p : Pool) (dust : List Note) (j : Nat) :
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (fee : Zatoshis) (notes : Pool → List Note) (p : Pool) (dust : List Note)
+    (j : Nat) :
     Option TransactionBalance :=
   (sc.furtherBalance? splits? a m (Note.appendIn notes p (dust.take j))).filter
     fun b => decide (b.PaysAtMost fee.val)
@@ -295,8 +296,9 @@ notes of the list of the free inputs of `p`. The result is `some (j, b)` for the
 whose new candidate passes the tests and pays at most `fee` with the balance `b`
 (`SearchContext.freeInputBalance?`), and `none` when no count passes. -/
 def keptSearch (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
-    (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) : Option (Nat × TransactionBalance) :=
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) :
+    Option (Nat × TransactionBalance) :=
   DownwardSearch.firstSome
     (sc.freeInputBalance? splits? a m fee P.notes p (sc.freeInputLists lists a m p))
     (sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
@@ -308,14 +310,14 @@ the first `j` notes of the list of the free inputs of `p` after the notes of `p`
 `m` and the balance `b` (`Proposal.withNotes`). When the search returns `none`, the result is
 `P`. -/
 def freeInputStep (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
-    (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) : Proposal :=
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) : Proposal :=
   match sc.keptSearch lists splits? a m F fee P p with
   | some (j, b) =>
     Proposal.withNotes a (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j)) m b
   | none => P
 
-variable {lists : SearchLists} {splits? : Option (AttemptKind → PoolSet → List ChangeMode)}
+variable {lists : SearchLists} {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)}
   {a : Attempt} {m : ChangeMode} {F : Nat} {fee : Zatoshis} {P : Proposal} {p : Pool}
 
 /-- The step when the search returns `some (j, b)`. -/
@@ -334,7 +336,7 @@ theorem freeInputStep_of_none (h : sc.keptSearch lists splits? a m F fee P p = n
 /-- After the step of a value pool `p`, every other value pool `y` has the notes that it had before
 the step. -/
 theorem freeInputStep_notes_of_ne {y : Pool} (hy : y ≠ p) (sc : SearchContext)
-    (lists : SearchLists) (splits? : Option (AttemptKind → PoolSet → List ChangeMode))
+    (lists : SearchLists) (splits? : Option (AttemptKind → SourceSummary → List ChangeMode))
     (a : Attempt) (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) :
     (sc.freeInputStep lists splits? a m F fee P p).notes y = P.notes y := by
   cases hs : sc.keptSearch lists splits? a m F fee P p with
@@ -351,8 +353,9 @@ returns `some (j, b)` exactly when `j` is a count from 1 to `k`, the new candida
 `fee`. Here `k` is `sc.freeCount a m F (NoteCounts.ofNotes P.notes) p n` for the number `n` of
 notes of the list of the free inputs of `p`. -/
 theorem keptSearch_eq_some_iff (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
-    (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) (j : Nat) (b : TransactionBalance) :
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) (j : Nat)
+    (b : TransactionBalance) :
     sc.keptSearch lists splits? a m F fee P p = some (j, b) ↔
       1 ≤ j ∧
         j ≤ sc.freeCount a m F (NoteCounts.ofNotes P.notes) p
@@ -373,8 +376,8 @@ a count from 1 to `k` passes the tests and pays at most the fee, for the number 
 `SearchContext.keptSearch_eq_some_iff`. The wallet then keeps the proposal that it had
 (`SearchContext.freeInputStep_of_none`). -/
 theorem keptSearch_eq_none_iff (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt) (m : ChangeMode)
-    (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) :
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
+    (m : ChangeMode) (F : Nat) (fee : Zatoshis) (P : Proposal) (p : Pool) :
     sc.keptSearch lists splits? a m F fee P p = none ↔
       ∀ i, 1 ≤ i →
         i ≤ sc.freeCount a m F (NoteCounts.ofNotes P.notes) p

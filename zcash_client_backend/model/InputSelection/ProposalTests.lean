@@ -22,14 +22,14 @@ namespace InputSelection
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attempt}
-  {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)}
+  {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
   {sweep? : Option SweepPlan} {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
 /-- The proposal with further notes passes the tests of a candidate with further notes
 (`SearchContext.TestedProposal`), for some optional lists with splits. The hypothesis is that the
-unswept proposal is sound for the list `sc.modesFor (splitsOf []) a.kind a.sources`. -/
+unswept proposal is sound for the list `sc.modesFor (splitsOf []) a.kind a.sourceSummary`. -/
 theorem addFurtherNotes_tested
-    (hs : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sources) notes m b) :
+    (hs : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes m b) :
     ∃ splits?, sc.TestedProposal splits? a
       (sc.addFurtherNotes lists splitsOf sweep? a notes m b) := by
   cases hplan : a.sweepPlan? sweep? with
@@ -67,7 +67,7 @@ theorem proposeRequest_tested (hagree : lists.AgreesWith v sc.params) {P : Propo
   obtain ⟨_, _, _, hsound, _⟩ := runRequest_result_sound hagree hrun hr
   rw [← hfinish]
   by_cases hp : ∃ mu bu, sc.unsweptProposal a notes m b
-      ((splitsOf []).map fun f => f a.kind a.sources) = .passes mu bu
+      ((splitsOf []).map fun f => f a.kind a.sourceSummary) = .passes mu bu
   · obtain ⟨mu, bu, hp⟩ := hp
     obtain ⟨_, _, _, hs, _⟩ := runRequest_unsweptProposal_sound hagree hrun hr hp
     rw [getD_map_eq_modesFor] at hs

@@ -4,8 +4,9 @@ import InputSelection.Evaluation
 # Theorems about the evaluation of a candidate of an attempt
 
 This module holds the theorems about the evaluation `SearchContext.evaluate` of a candidate of an
-attempt, over the change modes `sc.changeModes a.kind a.sources` that the change strategy lists for
-the attempt. The theorems about the records of an evaluation are in the module `EvaluationRecord`.
+attempt, over the change modes `sc.listedModes a.kind a.sourceSummary` that the change strategy
+lists for the attempt. The theorems about the records of an evaluation are in the module
+`EvaluationRecord`.
 
 * A call of the balance function that returns a balance: the value is conserved, and rule V2
   holds for the change (`SearchContext.conservation_of_balanceCall`,
@@ -78,7 +79,7 @@ then the list of the change strategy for the attempt is `pre ++ m :: post`, and:
   after `m` sets a record. -/
 theorem evaluate_passes {records : Records SurplusRecord} {b : TransactionBalance}
     (h : (sc.evaluate a c records).outcome = .passes m b) :
-    ∃ pre post, sc.changeModes a.kind a.sources = pre ++ m :: post ∧
+    ∃ pre post, sc.listedModes a.kind a.sourceSummary = pre ++ m :: post ∧
       (∀ m' ∈ pre, sc.FailsTests a c m') ∧ sc.PassesLimitTest a c m ∧
       sc.balanceCall a c m = .ok b ∧
       sc.calls a c = pre.filter (fun m' => decide (sc.PassesLimitTest a c m')) ++ [m] ∧
@@ -96,7 +97,7 @@ theorem evaluate_passes {records : Records SurplusRecord} {b : TransactionBalanc
 attempt. -/
 theorem evaluate_passes_mem {records : Records SurplusRecord} {b : TransactionBalance}
     (h : (sc.evaluate a c records).outcome = .passes m b) :
-    m ∈ sc.changeModes a.kind a.sources := by
+    m ∈ sc.listedModes a.kind a.sourceSummary := by
   obtain ⟨pre, post, hl, _⟩ := evaluate_passes h
   rw [hl]
   exact List.mem_append_right pre List.mem_cons_self
@@ -151,7 +152,7 @@ list in which the candidate is within the limits and admissible: the list is `pr
 and for no change mode of `pre` is the candidate both within the limits and admissible. -/
 theorem evaluate_passes_first {records : Records SurplusRecord} {b : TransactionBalance}
     (h : (sc.evaluate a c records).outcome = .passes m b) :
-    ∃ pre post, sc.changeModes a.kind a.sources = pre ++ m :: post ∧
+    ∃ pre post, sc.listedModes a.kind a.sourceSummary = pre ++ m :: post ∧
       ∀ m' ∈ pre, ¬ (sc.PassesLimitTest a c m' ∧ Admissible (sc.attemptContext a) c m') := by
   obtain ⟨pre, post, hl, hpre, _⟩ := evaluate_passes h
   exact ⟨pre, post, hl, fun m' hm' => (hpre m' hm').not_admissible⟩
@@ -164,10 +165,11 @@ and admissible in it. The wallet calls the balance function for exactly the list
 that pass the limit test. -/
 theorem evaluate_noChangeMode {records : Records SurplusRecord}
     (h : (sc.evaluate a c records).outcome = .noChangeMode) :
-    (∀ m ∈ sc.changeModes a.kind a.sources, sc.FailsTests a c m ∧
+    (∀ m ∈ sc.listedModes a.kind a.sourceSummary, sc.FailsTests a c m ∧
       ¬ (sc.PassesLimitTest a c m ∧ Admissible (sc.attemptContext a) c m)) ∧
     sc.calls a c =
-      (sc.changeModes a.kind a.sources).filter (fun m => decide (sc.PassesLimitTest a c m)) := by
+      (sc.listedModes a.kind a.sourceSummary).filter
+        (fun m => decide (sc.PassesLimitTest a c m)) := by
   have hall := (evaluateFrom_outcome_eq_noChangeMode_iff ..).mp h
   refine ⟨fun m hm => ⟨hall m hm, (hall m hm).not_admissible⟩, ?_⟩
   have happ := calledModes_append hall []
@@ -177,7 +179,7 @@ theorem evaluate_noChangeMode {records : Records SurplusRecord}
 /-- The converse for a run without an error. If for no listed change mode the candidate is both
 within the limits and admissible, then the evaluation returns `.noChangeMode` or an error. -/
 theorem evaluate_noChangeMode_or_error (records : Records SurplusRecord)
-    (h : ∀ m ∈ sc.changeModes a.kind a.sources,
+    (h : ∀ m ∈ sc.listedModes a.kind a.sourceSummary,
       ¬ (sc.PassesLimitTest a c m ∧ Admissible (sc.attemptContext a) c m)) :
     (sc.evaluate a c records).outcome = .noChangeMode ∨
       ∃ e, (sc.evaluate a c records).outcome = .error e := by
@@ -199,7 +201,7 @@ after the evaluation are the records after the evaluation of `pre`. A change mod
 the limit test never ends the evaluation with an error. -/
 theorem evaluate_error {records : Records SurplusRecord} {e : SearchError}
     (h : (sc.evaluate a c records).outcome = .error e) :
-    ∃ pre m post, sc.changeModes a.kind a.sources = pre ++ m :: post ∧
+    ∃ pre m post, sc.listedModes a.kind a.sourceSummary = pre ++ m :: post ∧
       (∀ m' ∈ pre, sc.FailsTests a c m') ∧ sc.PassesLimitTest a c m ∧
       sc.balanceCall a c m = .ends e ∧
       sc.calls a c = pre.filter (fun m' => decide (sc.PassesLimitTest a c m')) ++ [m] ∧
@@ -254,12 +256,12 @@ every listed change mode that passes the limit test be at most `MAX_MONEY`. Then
 does not end with an error. -/
 theorem evaluate_ne_error_of_le (records : Records SurplusRecord)
     (hsum : sumClasses c.totals ≤ MAX_MONEY)
-    (hfee : ∀ m ∈ sc.changeModes a.kind a.sources, sc.PassesLimitTest a c m →
+    (hfee : ∀ m ∈ sc.listedModes a.kind a.sourceSummary, sc.PassesLimitTest a c m →
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts ≤ MAX_MONEY)
     (e : SearchError) : (sc.evaluate a c records).outcome ≠ .error e := by
   intro h
   obtain ⟨pre, m, post, hl, _, hlim, he, _⟩ := evaluate_error h
-  have hm : m ∈ sc.changeModes a.kind a.sources := by
+  have hm : m ∈ sc.listedModes a.kind a.sourceSummary := by
     rw [hl]
     exact List.mem_append_right pre List.mem_cons_self
   exact Candidate.balanceCall_ne_ends e hsum (hfee m hm hlim) he
@@ -270,10 +272,10 @@ listed change mode the candidate is within the limits and admissible. The return
 the first such change mode (`SearchContext.evaluate_passes_first`). -/
 theorem evaluate_passes_iff_of_le (records : Records SurplusRecord)
     (hsum : sumClasses c.totals ≤ MAX_MONEY)
-    (hfee : ∀ m ∈ sc.changeModes a.kind a.sources, sc.PassesLimitTest a c m →
+    (hfee : ∀ m ∈ sc.listedModes a.kind a.sourceSummary, sc.PassesLimitTest a c m →
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m c.counts ≤ MAX_MONEY) :
     (∃ m b, (sc.evaluate a c records).outcome = .passes m b) ↔
-      ∃ m ∈ sc.changeModes a.kind a.sources,
+      ∃ m ∈ sc.listedModes a.kind a.sourceSummary,
         sc.PassesLimitTest a c m ∧ Admissible (sc.attemptContext a) c m := by
   constructor
   · intro ⟨m, b, h⟩
@@ -305,16 +307,16 @@ theorem evaluate_ne_error_of_calls (records : Records SurplusRecord)
   rw [LayoutContext.modeFeeUnder?_isSome_iff] at hle
   exact Candidate.balanceCall_ne_ends e hsum hle he
 
-/-- Sufficient and within the limits. Let `c` be a candidate of notes with the source value pools of
-the attempt, and let `m` not be a split. If `c` is within the limits and sufficient in `m`, then the
+/-- Sufficient and within the limits. Let `c` be a candidate with the source summary of the attempt,
+and let `m` not be a split. If `c` is within the limits and sufficient in `m`, then the
 evaluation returns a change mode, or it ends with an error. -/
-theorem evaluate_passes_or_error_of_sufficient (hnotes : c.NotesOnly)
-    (hc : c.sources = a.sources) (hns : ¬ m.IsSplit) (records : Records SurplusRecord)
+theorem evaluate_passes_or_error_of_sufficient (hc : c.sourceSummary = a.sourceSummary)
+    (hns : ¬ m.IsSplit) (records : Records SurplusRecord)
     (hlim : sc.PassesLimitTest a c m) (hsuff : Sufficient (sc.attemptContext a) c m) :
     (∃ m' b, (sc.evaluate a c records).outcome = .passes m' b) ∨
       ∃ e, (sc.evaluate a c records).outcome = .error e := by
-  have hm : m ∈ sc.changeModes a.kind a.sources :=
-    (ruleV3_attemptContext_iff_mem hnotes hc hns).mp hsuff.admissible.v3
+  have hm : m ∈ sc.listedModes a.kind a.sourceSummary :=
+    (ruleV3_attemptContext_iff_mem hc hns).mp hsuff.admissible.v3
   cases hout : (sc.evaluate a c records).outcome with
   | passes m' b => exact Or.inl ⟨m', b, rfl⟩
   | noChangeMode =>
@@ -326,12 +328,12 @@ theorem evaluate_passes_or_error_of_sufficient (hnotes : c.NotesOnly)
 /-- Sufficient and within the limits, without an error. Under the hypotheses of
 `SearchContext.evaluate_passes_or_error_of_sufficient`, if the evaluation does not end with an
 error, then the evaluation returns a change mode. -/
-theorem evaluate_passes_of_sufficient (hnotes : c.NotesOnly)
-    (hc : c.sources = a.sources) (hns : ¬ m.IsSplit) (records : Records SurplusRecord)
+theorem evaluate_passes_of_sufficient (hc : c.sourceSummary = a.sourceSummary)
+    (hns : ¬ m.IsSplit) (records : Records SurplusRecord)
     (hlim : sc.PassesLimitTest a c m) (hsuff : Sufficient (sc.attemptContext a) c m)
     (hnoerr : ∀ e, (sc.evaluate a c records).outcome ≠ .error e) :
     ∃ m' b, (sc.evaluate a c records).outcome = .passes m' b := by
-  cases evaluate_passes_or_error_of_sufficient hnotes hc hns records hlim hsuff with
+  cases evaluate_passes_or_error_of_sufficient hc hns records hlim hsuff with
   | inl hpass => exact hpass
   | inr herr =>
     obtain ⟨e, he⟩ := herr

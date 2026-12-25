@@ -33,7 +33,7 @@ structure RecordFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView
   /-- The attempt `a` is an attempt of the list. -/
   attemptMem : rec.attempt ∈ sc.attempts lists
   /-- The change strategy lists `m` for `a`. -/
-  listed : rec.record.changeMode ∈ sc.changeModes rec.attempt.kind rec.attempt.sources
+  listed : rec.record.changeMode ∈ sc.listedModes rec.attempt.kind rec.attempt.sourceSummary
   /-- The change mode `m` has the kind `k`. -/
   kindEq : rec.record.changeMode.recordKind = k
   /-- The change mode `m` is not a split. -/
@@ -90,7 +90,7 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
     { attemptMem := ha
       listed := hm
       kindEq := hk
-      notSplit := (hg.baseLists rec.attempt.kind (.ofPools rec.attempt.sources)).noSplit _ hm
+      notSplit := (hg.baseLists rec.attempt.kind rec.attempt.sourceSummary).noSplit _ hm
       selection := ⟨s, hnote, hmem, hev, hcand⟩
       limitTest := hlim
       ruleV3 := hv3

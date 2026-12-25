@@ -46,7 +46,7 @@ change mode `m` and the balance `b`. It makes the step
 inputs, in the pool order. The bound on the fee is the fee of the unswept proposal for every step,
 also after the wallet has kept a candidate that pays less. -/
 def addFreeInputs (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) : Proposal :=
   (Pool.all.filter (sc.searchesFreeInputs a m)).foldl
     (sc.freeInputStep lists splits? a m
@@ -83,7 +83,7 @@ followed by first notes of the list of the free inputs of that value pool; and `
 proposal, or `P` has other notes than `notes` and passes the tests of a candidate with further
 notes. -/
 structure FreeInputsFold (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) (P : Proposal) :
     Prop where
   /-- The facts of the free inputs. -/
@@ -95,12 +95,12 @@ structure FreeInputsFold (sc : SearchContext) (lists : SearchLists)
     (P.notes ≠ notes ∧ sc.TestedProposal splits? a P)
 
 variable {sc : SearchContext} {lists : SearchLists}
-  {splits? : Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
 
 /-- The unswept proposal has the facts of a proposal in the procedure. -/
 theorem freeInputsFold_init (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
     sc.FreeInputsFold lists splits? a notes m b
       { attempt := a, notes := notes, changeMode := m, balance := b } where
@@ -207,7 +207,7 @@ theorem freeInputsFold_foldl :
 
 /-- The proposal with free inputs has the facts of a proposal in the procedure. -/
 theorem addFreeInputs_fold (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
     sc.FreeInputsFold lists splits? a notes m b (sc.addFreeInputs lists splits? a notes m b) :=
   freeInputsFold_foldl _ _ (Pool.all_nodup.filter _) (fun _ _ => rfl)
@@ -216,7 +216,7 @@ theorem addFreeInputs_fold (sc : SearchContext) (lists : SearchLists)
 /-- The proposal with free inputs is the unswept proposal, or it has more notes than the result in
 some value pool. -/
 theorem addFreeInputs_eq_or_lt (sc : SearchContext) (lists : SearchLists)
-    (splits? : Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
     sc.addFreeInputs lists splits? a notes m b =
         { attempt := a, notes := notes, changeMode := m, balance := b } ∨

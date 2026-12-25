@@ -84,11 +84,11 @@ theorem lowerBoundModeFor_single_iff (sc : SearchContext) {x : Pool}
 an attempt with one source value pool is a lower-bound mode for the attempt. -/
 theorem lowerBoundModeFor_of_mem_of_single (hg : sc.Guarantees) {x : Pool}
     (hsrc : a.sources = PoolSet.single x) {m : ChangeMode}
-    (hm : m ∈ sc.changeModes a.kind a.sources) (hchange : m.HasChangeOutput) :
+    (hm : m ∈ sc.listedModes a.kind a.sourceSummary) (hchange : m.HasChangeOutput) :
     sc.LowerBoundModeFor a m := by
   refine (lowerBoundModeFor_single_iff sc hsrc m).mpr ⟨hchange, fun z hdest hz => ?_⟩
   have hsz : a.sources z = true :=
-    (hg.rules a.kind).listedFirstStageSource (.ofPools a.sources) m
+    (hg.rules a.kind).listedFirstStageSource a.sourceSummary m
       (by rw [ruleContext_changeModes]; exact hm) z hdest hz
   rw [hsrc, PoolSet.single_eq_true_iff] at hsz
   exact hsz

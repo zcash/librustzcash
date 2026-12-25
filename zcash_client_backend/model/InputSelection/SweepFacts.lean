@@ -49,7 +49,7 @@ namespace InputSelection
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v v' : WalletView}
-  {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {notes : Pool → List Note} {mu : ChangeMode}
   {bu : TransactionBalance} {plan : SweepPlan}
 
@@ -144,7 +144,7 @@ for `P`). So `C_s + F_s + E_s = C_u + D + F_u + E_u`
 (`SearchContext.FurtherNotesSound.change_add_feePaid`) and `E_s ≤ E_u`
 (`SearchContext.sweep_excessAtMost`). The theorem holds for every `splitsOf`. -/
 theorem sweep_change_add_modeFee_le
-    (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sources) notes mu bu)
+    (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes mu bu)
     (ha : a ∈ sc.attempts lists) (hx : a.sources plan.pool = true)
     (hvalid : plan.ListsValid v' a notes) :
     (bu.changeValues.map Zatoshis.val).sum +
@@ -167,7 +167,7 @@ of the change outputs of the unswept proposal. The sum is 0 for a transaction wi
 output. The theorem has no bound on the value of one change output: `P` can have another number of
 change outputs than the unswept proposal. The theorem holds for every `splitsOf`. -/
 theorem sweep_change_le
-    (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sources) notes mu bu)
+    (hu : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes mu bu)
     (ha : a ∈ sc.attempts lists) (hx : a.sources plan.pool = true)
     (hvalid : plan.ListsValid v' a notes) :
     (bu.changeValues.map Zatoshis.val).sum ≤

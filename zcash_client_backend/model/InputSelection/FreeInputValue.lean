@@ -94,7 +94,7 @@ namespace SearchContext
 namespace FreeInputsSound
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
-  {splits? : Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splits? : Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance} {P : Proposal}
 
 /-! ## The change -/

@@ -37,16 +37,16 @@ search; the outcome of `r` is `.result a notes m b`; and the unswept proposal fo
 
 Conclusion: the checks of the request pass; the lists pass the test of the range; `a` is an attempt
 of the list; the proposal is sound (`SearchContext.ProposalSound`) for the list
-`modes?.getD (sc.changeModes a.kind a.sources)`: the list with splits when storage gives the answer,
-and the list of the attempt otherwise; and `notes` holds a note in each source value pool of `a`.
-The theorem has no hypothesis on the list with splits. -/
+`modes?.getD (sc.listedModes a.kind a.sourceSummary)`: the list with splits when storage gives the
+answer, and the list of the attempt otherwise; and `notes` holds a note in each source value pool of
+`a`. The theorem has no hypothesis on the list with splits. -/
 theorem runRequest_unsweptProposal_sound {r : SearchRun} {notes : Pool → List Note}
     {m m' : ChangeMode} {b b' : TransactionBalance} {modes? : Option (List ChangeMode)}
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b modes? = .passes m' b') :
     sc.PassesChecks ∧ lists.passesRange sc.params = true ∧ a ∈ sc.attempts lists ∧
-      sc.ProposalSound v a (modes?.getD (sc.changeModes a.kind a.sources)) notes m' b' ∧
+      sc.ProposalSound v a (modes?.getD (sc.listedModes a.kind a.sourceSummary)) notes m' b' ∧
       ∀ y, a.sources y = true → notes y ≠ [] := by
   obtain ⟨hc, hpass, ha, hsound, hnote⟩ := runRequest_result_sound hagree h hr
   refine ⟨hc, hpass, ha, ?_, hnote⟩

@@ -11,9 +11,9 @@ the cap 0; the attempts under each of the three policies for locked notes, with 
 one, two and three value pools; payouts in one value pool, also a payment of the value zero and a
 ZIP 233 amount, and payouts with a transparent payment, also one of the value zero, with an
 ephemeral output of ZIP 320, or with no payment; two attempts with the same source value pools and
-lock classes that differ in their kind; a value pool that is a source value pool in the second
-group alone; and an attempt of the first group with the kind `general` before the attempt of the
-second group in the value pool of the payments.
+lock classes that differ in their kind; the source summary of an attempt; a value pool that is a
+source value pool in the second group alone; and an attempt of the first group with the kind
+`general` before the attempt of the second group in the value pool of the payments.
 
 The note lists of the examples are written out (`listsOf`): their notes are not the result of a
 query, and only their counts enter the attempts. `decide` evaluates the attempts on these lists.
@@ -112,6 +112,16 @@ example :
       (paymentAttempt .ironwood unlockedAlone).locks = (generalAttempt i unlockedAlone).locks ∧
       paymentAttempt .ironwood unlockedAlone ≠ generalAttempt i unlockedAlone ∧ l.Nodup := by
   decide
+
+/-! ## The source summary of an attempt -/
+
+/-- The candidate of a Sapling note and an Orchard note has the source summary of the attempt with
+the source value pools Sapling and Orchard, by `Attempt.sourceSummary_ofNotes`. -/
+example :
+    (Candidate.ofNotes fun
+        | .ironwood => []
+        | _ => [note 50_000 0]).sourceSummary = (generalAttempt so unlockedAlone).sourceSummary :=
+  Attempt.sourceSummary_ofNotes (a := generalAttempt so unlockedAlone) (by decide)
 
 /-! ## Payouts in one value pool -/
 

@@ -26,7 +26,7 @@ namespace InputSelection
 namespace SearchContext
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
-  {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)}
+  {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
   {sweep? : Option SweepPlan}
 
 /-! ## The transparent outputs of a proposal -/

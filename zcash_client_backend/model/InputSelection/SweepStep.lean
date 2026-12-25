@@ -81,7 +81,7 @@ balance, `plan` is the sweep plan, and `extra` is the further notes. Write `note
 `some (m, b)` when five conditions hold:
 
 * `c` passes the test of the range (`Candidate.InRange`);
-* the choice over `sc.modesFor (splitsOf extra) a.kind a.sources` for `c` in the attempt `a`
+* the choice over `sc.modesFor (splitsOf extra) a.kind a.sourceSummary` for `c` in the attempt `a`
   returns `.passes m b`;
 * the conditions of `plan` on the layout hold for the layout of the unswept proposal in `mu` and
   the layout of `c` in `m` (`SweepPlan.LayoutHolds`);
@@ -94,20 +94,20 @@ balance, `plan` is the sweep plan, and `extra` is the further notes. Write `note
 
 The wallet tests the last three conditions on the change mode that the choice returns, and tries no
 other change mode. The result is `none` otherwise. The choice is over the change modes for the kind
-and the source value pools of `a`. These are the kind and the source value pools of the attempt of
-the proposal when the managed value pool is a source value pool of `a`
+and the source summary of `a`. These are the kind and the source summary of the attempt of the
+proposal when the managed value pool is a source value pool of `a`
 (`Attempt.withSources_ofNotes_appendIn`), as the wallet ensures when it sweeps. For the new
 candidate, the bound on the rise of the mode fee for one more spend in a source value pool still
 holds; no hypothesis of the model implies that the new candidate passes the tests, nor that it
 passes them in the change mode of the unswept proposal. So the wallet tests each new candidate. -/
 def sweepBalance? (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
     (plan : SweepPlan) (extra : List Note) :
     Option (ChangeMode × TransactionBalance) :=
   if (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).InRange then
     match sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra))
-        (sc.modesFor (splitsOf extra) a.kind a.sources) with
+        (sc.modesFor (splitsOf extra) a.kind a.sourceSummary) with
     | .passes m b =>
       if plan.LayoutHolds
             (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
@@ -149,7 +149,7 @@ theorem layout_transparent_appendIn_iff (sc : SearchContext) (a : Attempt)
         (Candidate.notesOnly_ofNotes _) hk) hout sc.layout _
 
 variable {sc : SearchContext}
-  {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)} {a : Attempt}
+  {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
   {notes : Pool → List Note} {mu : ChangeMode} {bu : TransactionBalance} {plan : SweepPlan}
 
 /-- The wallet keeps the new candidate with the further notes `extra`, with the change mode `m`
@@ -158,14 +158,14 @@ returns `.passes m b`, the conditions of the plan on the layout hold, the transa
 most as much above its mode fee as the transaction of `bu` above its own, and the transaction of `b`
 pays at most the fee of `bu` plus the total value of `extra`. -/
 theorem sweepBalance?_eq_some_iff (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
     (plan : SweepPlan) (extra : List Note)
     (m : ChangeMode) (b : TransactionBalance) :
     sc.sweepBalance? splitsOf a notes mu bu plan extra = some (m, b) ↔
       (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).InRange ∧
         sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra))
-          (sc.modesFor (splitsOf extra) a.kind a.sources) = .passes m b ∧
+          (sc.modesFor (splitsOf extra) a.kind a.sourceSummary) = .passes m b ∧
         plan.LayoutHolds
           (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
           (sc.layout.layout (sc.attemptContext a) m
@@ -180,7 +180,7 @@ theorem sweepBalance?_eq_some_iff (sc : SearchContext)
   by_cases hrange : (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).InRange
   · rw [ite_eq_left hrange]
     cases hch : sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra))
-        (sc.modesFor (splitsOf extra) a.kind a.sources) with
+        (sc.modesFor (splitsOf extra) a.kind a.sourceSummary) with
     | passes m' b' =>
       by_cases hkeep : plan.LayoutHolds
             (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
@@ -226,7 +226,7 @@ The result is `some (j, m, b)` for the first count `j` whose new candidate, with
 notes of `l`, the wallet keeps with the change mode `m` and the balance `b`, and `none` when the
 wallet keeps no count. -/
 def sweepList? (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
     (plan : SweepPlan) (l : List Note) :
     Option (Nat × ChangeMode × TransactionBalance) :=
@@ -238,7 +238,7 @@ from 1 to the length of `l`, the wallet keeps the new candidate with the first `
 with `m` and `b`, and the wallet keeps no new candidate with a greater count up to the length of
 `l`. -/
 theorem sweepList?_eq_some_iff (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
     (plan : SweepPlan) (l : List Note) (j : Nat)
     (m : ChangeMode) (b : TransactionBalance) :
@@ -251,7 +251,7 @@ theorem sweepList?_eq_some_iff (sc : SearchContext)
 /-- The wallet keeps no count of the list `l` exactly when it keeps no new candidate with the first
 `i` notes of `l`, for every count `i` from 1 to the length of `l`. -/
 theorem sweepList?_eq_none_iff (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
     (plan : SweepPlan) (l : List Note) :
     sc.sweepList? splitsOf a notes mu bu plan l = none ↔
@@ -266,7 +266,7 @@ theorem sweepList?_eq_none_iff (sc : SearchContext)
 (`SearchContext.sweepList?`), with that count `j`, the change mode `m` and the balance `b`, and
 `none` when the wallet keeps no count of any list. -/
 def sweepLists? (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
     Option (List Note × ChangeMode × TransactionBalance) :=
   plan.lists.findSome? fun l =>
@@ -276,7 +276,7 @@ def sweepLists? (sc : SearchContext)
 are `pre ++ l :: post`, the wallet keeps no count of any list of `pre`, the wallet keeps the count
 `j` of `l` with `m` and `b`, and `extra` is the first `j` notes of `l`. -/
 theorem sweepLists?_eq_some_iff (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
     (plan : SweepPlan) (extra : List Note)
     (m : ChangeMode) (b : TransactionBalance) :
@@ -302,7 +302,7 @@ theorem sweepLists?_eq_some_iff (sc : SearchContext)
 
 /-- The wallet keeps no further notes exactly when it keeps no count of any list of the plan. -/
 theorem sweepLists?_eq_none_iff (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
     sc.sweepLists? splitsOf a notes mu bu plan = none ↔
       ∀ l ∈ plan.lists, sc.sweepList? splitsOf a notes mu bu plan l = none := by
@@ -319,11 +319,10 @@ wallet keeps the further notes `extra` with the change mode `m` and the balance 
 `Note.appendIn notes plan.pool extra` with `m` and `b` (`Proposal.withNotes`). Otherwise the result
 is the unswept proposal: the attempt `a`, the notes `notes`, the change mode `mu` and the balance
 `bu`. The procedure has no error. The change modes of each new candidate are those for the kind and
-the source value pools of `a` (`SearchContext.sweepBalance?`); these are the kind and the source
-value pools of the attempt of the proposal when the managed value pool is a source value pool of
-`a`. -/
+the source summary of `a` (`SearchContext.sweepBalance?`); these are the kind and the source summary
+of the attempt of the proposal when the managed value pool is a source value pool of `a`. -/
 def sweep (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
     Proposal :=
   match sc.sweepLists? splitsOf a notes mu bu plan with
@@ -367,7 +366,7 @@ of `P` pays at most the fee of `bu` plus the total value of the further notes of
 value pool (`TransactionBalance.PaysAtMost`, `Proposal.furtherNotes`). Each layout and each mode fee
 is for its own change mode and spend counts, in the rule context of `a`. -/
 theorem sweep_eq_or_kept (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
     sc.sweep splitsOf a notes mu bu plan =
         { attempt := a, notes := notes, changeMode := mu, balance := bu } ∨
@@ -402,7 +401,7 @@ theorem sweep_eq_or_kept (sc : SearchContext)
 /-- The proposal of a sweep is the unswept proposal, or it has more notes than the result in the
 managed value pool (`SearchContext.sweep_eq_or_kept`). -/
 theorem sweep_eq_or_lt (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
     sc.sweep splitsOf a notes mu bu plan =
         { attempt := a, notes := notes, changeMode := mu, balance := bu } ∨
@@ -413,7 +412,7 @@ theorem sweep_eq_or_lt (sc : SearchContext)
 /-- The proposal `P` of a sweep is the unswept proposal, or it passes the conditions of the plan on
 the layout and the two conditions on the fee (`SearchContext.sweep_eq_or_kept`). -/
 theorem sweep_eq_or_passes (sc : SearchContext)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)) (a : Attempt)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance) (plan : SweepPlan) :
     sc.sweep splitsOf a notes mu bu plan =
         { attempt := a, notes := notes, changeMode := mu, balance := bu } ∨

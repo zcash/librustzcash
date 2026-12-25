@@ -103,7 +103,7 @@ theorem noChangeOutput_of_balanceCall {c : Candidate} {m : ChangeMode} {b : Tran
   obtain ⟨hvalues, hfee⟩ := RuleV1Result.mk.inj (eq_of_noChangeRuleV1_eq_some hv1)
   exact ⟨List.map_eq_nil_iff.mp hvalues, hfee⟩
 
-variable {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)}
+variable {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
   {sweep? : Option SweepPlan}
 
 /-- A proposal without a change output. Let the lists agree with the view `v`, let the function for
@@ -138,7 +138,7 @@ theorem runRequest_finishProposal_of_not_hasChangeOutput {r : SearchRun} {notes 
     {m mu : ChangeMode} {b bu : TransactionBalance} (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
-    (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) =
+    (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
       .passes mu bu)
     (hchange : ¬ mu.HasChangeOutput) (hplan : a.sweepPlan? sweep? = none) :
     sc.finishProposal lists splitsOf sweep? a notes m b =

@@ -123,7 +123,7 @@ unswept proposal. When the wallet sweeps with a plan `plan` (`Attempt.sweepPlan?
 the proposal of the sweep `sc.sweep splitsOf a notes mu bu plan`. Otherwise the result is the
 proposal with free inputs `sc.addFreeInputs lists (splitsOf []) a notes mu bu`. -/
 def addFurtherNotes (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (a : Attempt) (notes : Pool → List Note) (mu : ChangeMode)
     (bu : TransactionBalance) : Proposal :=
   match a.sweepPlan? sweep? with
@@ -133,7 +133,7 @@ def addFurtherNotes (sc : SearchContext) (lists : SearchLists)
 /-- The proposal of a result. The arguments `sc`, `lists`, `splitsOf` and `sweep?` are those of
 `SearchContext.addFurtherNotes`, and `a`, `notes`, `m` and `b` are the attempt, the notes, the
 change mode and the balance of the result. When the unswept proposal for the list
-`(splitsOf []).map fun f => f a.kind a.sources` is `.passes mu bu`, the result is
+`(splitsOf []).map fun f => f a.kind a.sourceSummary` is `.passes mu bu`, the result is
 `sc.addFurtherNotes lists splitsOf sweep? a notes mu bu`. With a list with splits for the list of
 the change strategy for `a` (`SearchContext.SplitsFor`), the choice returns a change mode
 (`SearchContext.runRequest_unsweptProposal_passes`). Over a list of change modes that is not a list
@@ -144,10 +144,10 @@ lists with splits for the rest of the request: the result is
 proposal is sound (`SearchContext.runRequest_finishProposal_fallback_sound_of_none`,
 `SearchContext.runRequest_finishProposal_fallback_sound_of_some`). -/
 def finishProposal (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (a : Attempt) (notes : Pool → List Note) (m : ChangeMode)
     (b : TransactionBalance) : Proposal :=
-  match sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) with
+  match sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) with
   | .passes mu bu => sc.addFurtherNotes lists splitsOf sweep? a notes mu bu
   | .noChangeMode => sc.addFurtherNotes lists (fun _ => none) sweep? a notes m b
   | .error _ => sc.addFurtherNotes lists (fun _ => none) sweep? a notes m b
@@ -159,7 +159,7 @@ value is `.result` of the finished proposal
 `sc.finishProposal lists splitsOf sweep? P.attempt P.notes P.changeMode P.balance`. A failure and an
 error stay as they are. -/
 def finishOutcome (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) : RequestOutcome → RequestOutcome
   | .result P =>
     .result (sc.finishProposal lists splitsOf sweep? P.attempt P.notes P.changeMode P.balance)
@@ -170,12 +170,12 @@ def finishOutcome (sc : SearchContext) (lists : SearchLists)
 result is the error of the request when `sc.runRequestReport lists` returns one, and
 `.ok (sc.finishOutcome lists splitsOf sweep? o)` when it returns the outcome `o`. -/
 def proposeRequest (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) : Except RequestError RequestOutcome :=
   (sc.runRequestReport lists).map (sc.finishOutcome lists splitsOf sweep?)
 
 variable {sc : SearchContext} {lists : SearchLists} {v v' : WalletView}
-  {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)}
+  {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
   {sweep? : Option SweepPlan} {a : Attempt} {notes : Pool → List Note} {m mu : ChangeMode}
   {b bu : TransactionBalance}
 
@@ -198,7 +198,7 @@ theorem addFurtherNotes_of_none (h : a.sweepPlan? sweep? = none) :
 /-- When the unswept proposal is `.passes mu bu`, the proposal of the result is the proposal with
 further notes for `mu` and `bu`. -/
 theorem finishProposal_of_passes
-    (h : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) =
+    (h : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
       .passes mu bu) :
     sc.finishProposal lists splitsOf sweep? a notes m b =
       sc.addFurtherNotes lists splitsOf sweep? a notes mu bu := by
@@ -208,11 +208,13 @@ theorem finishProposal_of_passes
 does without lists with splits: the proposal of the result is the proposal with further notes for
 the change mode and the balance of the result, with no lists with splits for any candidate. -/
 theorem finishProposal_of_not_passes
-    (h : ∀ mu bu, sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) ≠
+    (h : ∀ mu bu, sc.unsweptProposal a notes m b
+      ((splitsOf []).map fun f => f a.kind a.sourceSummary) ≠
       .passes mu bu) :
     sc.finishProposal lists splitsOf sweep? a notes m b =
       sc.addFurtherNotes lists (fun _ => none) sweep? a notes m b := by
-  cases hu : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) with
+  cases hu : sc.unsweptProposal a notes m b
+    ((splitsOf []).map fun f => f a.kind a.sourceSummary) with
   | passes mu bu => exact absurd hu (h mu bu)
   | noChangeMode => rw [finishProposal, hu]
   | error e => rw [finishProposal, hu]
@@ -222,7 +224,7 @@ theorem finishProposal_of_not_passes
 /-- The errors of a request. The function returns the error `err` exactly when the function for a
 request with its report returns `err`. -/
 theorem proposeRequest_eq_error_iff (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (err : RequestError) :
     sc.proposeRequest lists splitsOf sweep? = .error err ↔
       sc.runRequestReport lists = .error err := by
@@ -237,7 +239,7 @@ theorem proposeRequest_eq_error_iff (sc : SearchContext) (lists : SearchLists)
 with its report returns a result `.result R` with
 `sc.finishProposal lists splitsOf sweep? R.attempt R.notes R.changeMode R.balance = P`. -/
 theorem proposeRequest_eq_result_iff (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (P : Proposal) :
     sc.proposeRequest lists splitsOf sweep? = .ok (.result P) ↔
       ∃ R, sc.runRequestReport lists = .ok (.result R) ∧
@@ -260,7 +262,7 @@ theorem proposeRequest_eq_result_iff (sc : SearchContext) (lists : SearchLists)
 /-- A failure. The function returns the failure with the reason `r` exactly when the function for a
 request with its report returns it. -/
 theorem proposeRequest_eq_failure_iff (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (r : Option FailureReason) :
     sc.proposeRequest lists splitsOf sweep? = .ok (.failure r) ↔
       sc.runRequestReport lists = .ok (.failure r) := by
@@ -276,7 +278,7 @@ theorem proposeRequest_eq_failure_iff (sc : SearchContext) (lists : SearchLists)
 /-- An error that ends the search. The function returns `.ok (.error e)` exactly when the function
 for a request with its report returns it. -/
 theorem proposeRequest_eq_searchError_iff (sc : SearchContext) (lists : SearchLists)
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (e : SearchError) :
     sc.proposeRequest lists splitsOf sweep? = .ok (.error e) ↔
       sc.runRequestReport lists = .ok (.error e) := by
@@ -297,7 +299,7 @@ the outcome of `r` is `.result a notes m b`, then the function returns the resul
 never an error and never a failure. -/
 theorem runRequest_proposeRequest {r : SearchRun} (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b) (splitsOf : List Note →
-      Option (AttemptKind → PoolSet → List ChangeMode)) (sweep? : Option SweepPlan) :
+      Option (AttemptKind → SourceSummary → List ChangeMode)) (sweep? : Option SweepPlan) :
     sc.proposeRequest lists splitsOf sweep? =
       .ok (.result (sc.finishProposal lists splitsOf sweep? a notes m b)) := by
   rw [proposeRequest, (runRequestReport_eq_result_iff ..).mpr ⟨r, h, hr⟩]
@@ -311,12 +313,13 @@ theorem runRequest_finishProposal_of_none {r : SearchRun} (h : sc.runRequest lis
     (hr : r.outcome = .result a notes m b) (hsplits : sc.SplitsFor (splitsOf []))
     (hplan : a.sweepPlan? sweep? = none) :
     ∃ mu bu,
-      sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) =
+      sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
         .passes mu bu ∧
       sc.finishProposal lists splitsOf sweep? a notes m b =
         sc.addFreeInputs lists (splitsOf []) a notes mu bu := by
   obtain ⟨mu, bu, hp, _⟩ :=
-    runRequest_unsweptProposal_passes h hr (listWithSplits_of_mem_map hsplits a.kind a.sources)
+    runRequest_unsweptProposal_passes h hr
+      (listWithSplits_of_mem_map hsplits a.kind a.sourceSummary)
   exact ⟨mu, bu, hp, by rw [finishProposal_of_passes hp, addFurtherNotes_of_none hplan]⟩
 
 /-- With a sweep, the proposal of the sweep. If the function for a request returns a result,
@@ -327,12 +330,13 @@ theorem runRequest_finishProposal_of_some {r : SearchRun} {plan : SweepPlan}
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b)
     (hsplits : sc.SplitsFor (splitsOf [])) (hplan : a.sweepPlan? sweep? = some plan) :
     ∃ mu bu,
-      sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) =
+      sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
         .passes mu bu ∧
       sc.finishProposal lists splitsOf sweep? a notes m b =
         sc.sweep splitsOf a notes mu bu plan := by
   obtain ⟨mu, bu, hp, _⟩ :=
-    runRequest_unsweptProposal_passes h hr (listWithSplits_of_mem_map hsplits a.kind a.sources)
+    runRequest_unsweptProposal_passes h hr
+      (listWithSplits_of_mem_map hsplits a.kind a.sourceSummary)
   exact ⟨mu, bu, hp, by rw [finishProposal_of_passes hp, addFurtherNotes_of_some hplan]⟩
 
 /-- Soundness without a sweep.
@@ -347,7 +351,7 @@ the balance `bu`. The theorem has no hypothesis on a sweep plan. -/
 theorem runRequest_finishProposal_sound_of_none {r : SearchRun} (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
-    (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) =
+    (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
       .passes mu bu)
     (hplan : a.sweepPlan? sweep? = none) :
     sc.FreeInputsSound v lists (splitsOf []) a notes mu bu
@@ -370,7 +374,7 @@ notes `e` in the managed value pool and no further note in any other value pool.
 theorem runRequest_finishProposal_sound_of_some {r : SearchRun} {plan : SweepPlan}
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
-    (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) =
+    (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
       .passes mu bu)
     (hplan : a.sweepPlan? sweep? = some plan) (hvalid : plan.ListsValid v' a notes) :
     sc.finishProposal lists splitsOf sweep? a notes m b = sc.sweep splitsOf a notes mu bu plan ∧
@@ -400,9 +404,9 @@ and none on a sweep plan. -/
 theorem runRequest_finishProposal_fallback_sound_of_none {r : SearchRun} (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
-    (hnp : ∀ mu bu, sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) ≠
-      .passes mu bu)
-    (hplan : a.sweepPlan? sweep? = none) :
+    (hnp : ∀ mu bu, sc.unsweptProposal a notes m b
+      ((splitsOf []).map fun f => f a.kind a.sourceSummary) ≠
+      .passes mu bu) (hplan : a.sweepPlan? sweep? = none) :
     sc.FreeInputsSound v lists none a notes m b
       (sc.finishProposal lists splitsOf sweep? a notes m b) := by
   rw [finishProposal_of_not_passes hnp, addFurtherNotes_of_none hplan]
@@ -425,9 +429,10 @@ mode and another balance. The theorem has no hypothesis on the lists with splits
 theorem runRequest_finishProposal_fallback_sound_of_some {r : SearchRun} {plan : SweepPlan}
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
-    (hnp : ∀ mu bu, sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sources) ≠
-      .passes mu bu)
-    (hplan : a.sweepPlan? sweep? = some plan) (hvalid : plan.ListsValid v' a notes) :
+    (hnp : ∀ mu bu, sc.unsweptProposal a notes m b
+      ((splitsOf []).map fun f => f a.kind a.sourceSummary) ≠
+      .passes mu bu) (hplan : a.sweepPlan? sweep? = some plan)
+        (hvalid : plan.ListsValid v' a notes) :
     sc.finishProposal lists splitsOf sweep? a notes m b =
         sc.sweep (fun _ => none) a notes m b plan ∧
       sc.FurtherNotesSound v lists none none a notes m b
@@ -453,7 +458,7 @@ theorem DustReportFacts.proposeRequest_result {run : SearchRun} {rec : AttemptRe
       sc.LowerBoundModeFor rec.attempt rec.record.changeMode)
     (hnofee : ∀ a' ∈ (sc.withDustAction .allowDustChange).searched lists,
       ¬ (sc.withDustAction .allowDustChange).FeeErrorCall lists a')
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) :
     ∃ P, (sc.withDustAction .allowDustChange).proposeRequest lists splitsOf sweep? =
       .ok (.result P) := by

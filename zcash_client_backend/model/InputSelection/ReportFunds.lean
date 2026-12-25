@@ -226,7 +226,7 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
   selection passes rule V0 in a listed change mode that is not a split, or in a split in the same
   value pool. -/
   exact : ∀ a ∈ sc.attempts lists, ∀ m : ChangeMode,
-    m.withoutSplit ∈ sc.changeModes a.kind a.sources →
+    m.withoutSplit ∈ sc.listedModes a.kind a.sourceSummary →
     ∀ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
       (∀ y, a.sources y = true → s.notes y ≠ []) →
         ¬ RuleV0 (sc.attemptContext a) s.candidate m

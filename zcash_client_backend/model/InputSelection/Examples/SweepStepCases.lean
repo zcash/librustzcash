@@ -85,7 +85,7 @@ bundle has three logical actions, and the wallet keeps the candidate. -/
 example :
     sweepSearch.chooseChangeMode payIronwood
         (Candidate.ofNotes (Note.appendIn resultNotes .ironwood threeNotes))
-        (sweepSearch.modesFor (noSplits threeNotes) payIronwood.kind payIronwood.sources) =
+        (sweepSearch.modesFor (noSplits threeNotes) payIronwood.kind payIronwood.sourceSummary) =
       .passes ironwoodOne { changeValues := [zat 8_100], feePaid := zat 4_000 } ∧
       sweepSearch.sweepBalance? noSplits payIronwood resultNotes ironwoodOne resultBalance
         threeActionsPlan threeNotes = none ∧
@@ -213,9 +213,9 @@ outputs in Sapling with the least values 2,000 and 2,000 before the list of `oth
 every other number of further notes, `none`, the list of the change strategy with one change output
 for that candidate. Storage gave an answer to the request to storage before the choice of the change
 mode, and a policy can return different lists for different further notes. -/
-def splitOnTwo : List Note → Option (AttemptKind → PoolSet → List ChangeMode) := fun e =>
+def splitOnTwo : List Note → Option (AttemptKind → SourceSummary → List ChangeMode) := fun e =>
   if e.length = 2 then
-    some (fun k U => splitOf .sapling [2_000, 2_000] :: otherSearch.changeModes k U)
+    some (fun k src => splitOf .sapling [2_000, 2_000] :: otherSearch.listedModes k src)
   else none
 
 /-- `splitOnTwo` holds lists with splits for every list of further notes. -/
@@ -247,7 +247,7 @@ example :
       otherSearch.chooseChangeMode ironwoodAttempt
           (Candidate.ofNotes (notesOf [] [] [note 50_000 0, note 1_000 1, note 1_000 2]))
           (otherSearch.modesFor (splitOnTwo [note 1_000 1, note 1_000 2]) ironwoodAttempt.kind
-            ironwoodAttempt.sources) =
+            ironwoodAttempt.sourceSummary) =
         .passes (splitOf .sapling [2_000, 2_000])
           { changeValues := [zat 3_000, zat 3_000], feePaid := zat 6_000 } ∧
       otherSearch.sweepBalance? splitOnTwo ironwoodAttempt resultNotes saplingOne

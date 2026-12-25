@@ -109,12 +109,12 @@ attempts. It does not cover a call for the candidate of all eligible notes of an
 eligible notes than the cap of a source value pool: the wallet makes such a call only for a
 report. -/
 def FeeAtCaps (sc : SearchContext) (lists : SearchLists) : Prop :=
-  ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources,
+  ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.listedModes a.kind a.sourceSummary,
     (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m (sc.capCounts a)).isSome = true
 
 /-- `FeeAtCaps` is decidable. -/
 instance (sc : SearchContext) (lists : SearchLists) : Decidable (sc.FeeAtCaps lists) :=
-  inferInstanceAs (Decidable (∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources,
+  inferInstanceAs (Decidable (∀ a ∈ sc.attempts lists, ∀ m ∈ sc.listedModes a.kind a.sourceSummary,
     (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m (sc.capCounts a)).isSome = true))
 
 /-- The checked mode fee for every spend counts up to the caps implies `FeeAtCaps`. Let the checked
@@ -123,7 +123,7 @@ mode fee be present for every attempt of the list, every listed change mode and 
 the notes of each value pool `y`, and 0 in every other input class. Then `sc.FeeAtCaps lists`
 holds. -/
 theorem feeAtCaps_of_forall
-    (h : ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.changeModes a.kind a.sources, ∀ n : SpendCounts,
+    (h : ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.listedModes a.kind a.sourceSummary, ∀ n : SpendCounts,
       (∀ k, n k ≤ InputClass.ofPools sc.cap 0 k) →
         (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m n).isSome = true) :
     sc.FeeAtCaps lists := by
@@ -134,7 +134,7 @@ theorem feeAtCaps_of_forall
 /-- Under `FeeAtCaps`, the mode fee of spend counts at most `sc.capCounts a` is at most `MAX_MONEY`,
 for an attempt `a` of the list and a listed change mode `m`. -/
 theorem modeFeeUnder_le_of_feeAtCaps (hfee : sc.FeeAtCaps lists) {a : Attempt}
-    (ha : a ∈ sc.attempts lists) {m : ChangeMode} (hm : m ∈ sc.changeModes a.kind a.sources)
+    (ha : a ∈ sc.attempts lists) {m : ChangeMode} (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     {n : SpendCounts} (hn : ∀ k, n k ≤ sc.capCounts a k) :
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m n ≤ MAX_MONEY :=
   Nat.le_trans (LayoutContext.modeFeeUnder_le_of_counts_le hn _ _ _ _)

@@ -142,7 +142,7 @@ example :
         totals := fun k => if k = (.notes .ironwood) then 5_000 else 0 }
     c.CountsAgree ∧ sc.feeRule.floor < c.totals (.notes .ironwood) ∧ c.sources = a.sources ∧
       ironwoodSplit.IsSplit ∧ ¬ ironwoodOne.IsSplit ∧
-      ironwoodSplit ∈ sc.changeModes a.kind a.sources ∧
+      ironwoodSplit ∈ sc.listedModes a.kind a.sourceSummary ∧
       ¬ RuleV3 (sc.attemptContext a) c ironwoodOne ∧
       ¬ RuleV3 (sc.attemptContext a) c ironwoodSplit := by
   decide

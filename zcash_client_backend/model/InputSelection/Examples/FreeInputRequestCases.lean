@@ -426,12 +426,13 @@ def closedSourcesLists : SearchLists :=
 /-- The notes of the result: the Sapling note of 70,000 and the Orchard note of 30,000. -/
 def closedSourcesNotes : Pool → List Note := notesOf [note 70_000 0] [note 30_000 0] []
 
-/-- Lists with splits for every kind and set of source value pools: two change outputs in Orchard
-with the least values 11,000 each and then one change output in Orchard, for every set with Orchard,
-followed by one change output in Sapling, for every set with Sapling. -/
-def closedSourcesSplits : AttemptKind → PoolSet → List ChangeMode := fun _ U =>
-  (if U .orchard then [orchardSplitEleven, orchardOne] else []) ++
-    (if U .sapling then [saplingOne] else [])
+/-- Lists with splits for every kind and source summary: two change outputs in Orchard with the
+least values 11,000 each and then one change output in Orchard, for every source summary with the
+value pool Orchard, followed by one change output in Sapling, for every source summary with the
+value pool Sapling. -/
+def closedSourcesSplits : AttemptKind → SourceSummary → List ChangeMode := fun _ src =>
+  (if src.pools .orchard then [orchardSplitEleven, orchardOne] else []) ++
+    (if src.pools .sapling then [saplingOne] else [])
 
 /-- The attempt of a proposal with the source value pools Sapling, Orchard and Ironwood. -/
 def threePoolAttempt : Attempt := saplingOrchardAttempt.withSources (PoolSet.ofBools true true true)
@@ -452,7 +453,8 @@ example :
           { changeValues := [zat 30_000], feePaid := zat 30_000 }) ∧
       closedSourcesSearch.unsweptProposal saplingOrchardAttempt closedSourcesNotes saplingOne
           { changeValues := [zat 30_000], feePaid := zat 30_000 }
-          (some (closedSourcesSplits saplingOrchardAttempt.kind saplingOrchardAttempt.sources)) =
+          (some (closedSourcesSplits saplingOrchardAttempt.kind
+            saplingOrchardAttempt.sourceSummary)) =
         .passes orchardSplitEleven
           { changeValues := [zat 12_500, zat 12_500], feePaid := zat 35_000 } ∧
       closedSourcesSearch.searchesFreeInputs saplingOrchardAttempt orchardSplitEleven .ironwood =

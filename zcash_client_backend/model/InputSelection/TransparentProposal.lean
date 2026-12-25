@@ -64,7 +64,7 @@ theorem DustReportFacts.proposeRequest_result_transparent {run : SearchRun} {rec
     (hm : rec.record.changeMode = .transparent o) (hle : relayDustThreshold o.size ≤ surplus.val)
     (hnofee : ∀ a' ∈ (sc.withDustAction .allowDustChange).searched lists,
       ¬ (sc.withDustAction .allowDustChange).FeeErrorCall lists a')
-    (splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode))
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) :
     ∃ P, (sc.withDustAction .allowDustChange).proposeRequest lists splitsOf sweep? =
       .ok (.result P) := by
@@ -93,7 +93,7 @@ theorem transparentChange_of_balanceCall {c : Candidate} {o : TransparentChange}
   obtain ⟨value, hvalue, hval⟩ := List.map_eq_singleton_iff.mp hvalues
   exact ⟨⟨value, hvalue, by rw [hval]; exact hle⟩, hfee⟩
 
-variable {splitsOf : List Note → Option (AttemptKind → PoolSet → List ChangeMode)}
+variable {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
   {sweep? : Option SweepPlan}
 
 /-! ## The proposals of a request -/

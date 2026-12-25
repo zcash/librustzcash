@@ -42,7 +42,7 @@ notes, and the change strategy lists its change modes that are not splits for ev
 (`SearchContext.modesFor`). With a sweep plan, storage gave an answer to the request to storage
 before the choice of the change mode, so this function does not stand for a failed read: it returns
 the base list of the change strategy for every candidate. -/
-def noSplits : List Note → Option (AttemptKind → PoolSet → List ChangeMode) := fun _ => none
+def noSplits : List Note → Option (AttemptKind → SourceSummary → List ChangeMode) := fun _ => none
 
 /-- `SearchContext.SplitsFor` holds for `noSplits e`, for every list `e` of further notes:
 `noSplits e` is `none`. -/
