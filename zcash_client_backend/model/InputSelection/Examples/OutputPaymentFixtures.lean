@@ -92,7 +92,8 @@ def outputPayment (payouts : Payouts) (classes : List TransparentClass) : Search
     settings :=
       { dustPolicy := { action := .allowDustChange, dustThreshold := 1_000 }
         maxSurplusToFee := 20_000
-        splitDivision := .equalParts }
+        splitDivision := .equalParts
+        hasMemo := false }
     canReceiveChange := PoolSet.single .ironwood
     transparentSources := classSources classes
     policy := .exclude
@@ -120,17 +121,17 @@ def withoutShieldedReceiver (sc : SearchContext) : SearchContext :=
 
 /-! ## Change strategies -/
 
-/-- The change strategy `strategyWith` with the policy `transparentChangeFromTransparentInputs` and
-no change memo. For a transaction without a note and without a coinbase output, the list has the
-change mode without a change output first, and then the transparent change output: a post-quantum
-one when the transaction spends a post-quantum output, and a P2PKH one otherwise. -/
-def toP2pkh : ChangeStrategy := strategyWith .transparentChangeFromTransparentInputs false
+/-- The change strategy `strategyWith` with the policy `transparentChangeFromTransparentInputs`.
+Without a change memo, for a transaction without a note and without a coinbase output, the list has
+the change mode without a change output first, and then the transparent change output. That output
+is a post-quantum one when the transaction spends a post-quantum output, and a P2PKH one otherwise.
+-/
+def toP2pkh : ChangeStrategy := strategyWith .transparentChangeFromTransparentInputs
 
 /-- The change strategy `toP2pkh` for an account without a receiver for a transparent change output.
-The value `hasMemo` is `true` when the caller gave a change memo. -/
-def withoutReceivers (hasMemo : Bool) : ChangeStrategy :=
-  { toP2pkh with
-    hasMemo := hasMemo, accountTransparentChange? := none, postQuantumChange? := none }
+-/
+def withoutReceivers : ChangeStrategy :=
+  { toP2pkh with accountTransparentChange? := none, postQuantumChange? := none }
 
 /-! ## The value of a request -/
 

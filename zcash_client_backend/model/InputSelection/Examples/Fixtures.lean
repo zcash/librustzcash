@@ -85,11 +85,13 @@ def noPayouts : Payouts :=
   { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none, zip233Amount := 0 }
 
 /-- The settings of rule V1 with the dust action `reject`, the policy dust threshold
-5,000, the cap `maxSurplusToFee` 100,000 and the division in equal parts. -/
+5,000, the cap `maxSurplusToFee` 100,000 and the division in equal parts, and without a change
+memo. -/
 def rejectSettings : ChangeSettings :=
   { dustPolicy := { action := .reject, dustThreshold := 5_000 }
     maxSurplusToFee := 100_000
-    splitDivision := .equalParts }
+    splitDivision := .equalParts
+    hasMemo := false }
 
 /-- The set of all value pools. -/
 def allPools : PoolSet := fun _ => true

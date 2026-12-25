@@ -14,12 +14,11 @@ namespace InputSelection.Examples.ChangeStrategyFixtures
 open InputSelection
 open InputSelection.Examples.TransparentFixtures (p2pkhChange pqChange)
 
-/-- The change strategy with the policy `policy`, a change memo when `hasMemo` is `true`, the
-fallback value pool Sapling, the P2PKH change output `p2pkhChange`, and the size and the size slot
-of the change output `pqChange` for a source class with post-quantum outputs. -/
-def strategyWith (policy : TransparentChangePolicy) (hasMemo : Bool) : ChangeStrategy :=
+/-- The change strategy with the policy `policy`, the fallback value pool Sapling, the P2PKH change
+output `p2pkhChange`, and the size and the size slot of the change output `pqChange` for a source
+class with post-quantum outputs. -/
+def strategyWith (policy : TransparentChangePolicy) : ChangeStrategy :=
   { policy := policy
-    hasMemo := hasMemo
     fallbackPool := .sapling
     accountTransparentChange? := some p2pkhChange
     postQuantumChange? := some { size := pqChange.size, slot := pqChange.slot } }

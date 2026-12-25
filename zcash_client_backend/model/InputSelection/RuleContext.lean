@@ -8,7 +8,8 @@ This module defines the fixed values that the wallet uses when it applies rules 
 V3 to a candidate in a change mode (`RuleContext`). The module also defines the facts about these
 values that the wallet guarantees before it applies the rules (`RuleContext.Guarantees`), which do
 not depend on the dust action (`RuleContext.Guarantees.withDustAction`), and the condition that
-every source value pool of a candidate is usable (`RuleContext.SourcesUsable`).
+every source value pool of a candidate is usable (`RuleContext.SourcesUsable`). The context with or
+without a change memo is `RuleContext.withMemo`.
 
 A closed value pool holds no payment under the guarantees. So the payments there are worth 0
 (`RuleContext.NoClosedPoolPayment.paymentValue_eq_zero`), and every output there is a change output
@@ -72,6 +73,11 @@ def auxiliaryFee? (ctx : RuleContext) (m : ChangeMode) (counts : SpendCounts) : 
 the value of `ctx`. -/
 def withDustAction (ctx : RuleContext) (action : DustAction) : RuleContext :=
   { ctx with settings := ctx.settings.withDustAction action }
+
+/-- The context `ctx` with or without a change memo: `hasMemo` is `true` when the caller gave one.
+Every other value of the result is the value of `ctx`, also the listed change modes. -/
+def withMemo (ctx : RuleContext) (hasMemo : Bool) : RuleContext :=
+  { ctx with settings := ctx.settings.withMemo hasMemo }
 
 /-- The closure states of `ctx.withDustAction action` are those of `ctx`. -/
 @[simp]

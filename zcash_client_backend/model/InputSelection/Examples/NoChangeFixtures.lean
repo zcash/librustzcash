@@ -41,7 +41,8 @@ def noChangeSearchWith (modes : List ChangeMode) (action : DustAction) (threshol
     settings :=
       { dustPolicy := { action := action, dustThreshold := threshold }
         maxSurplusToFee := 20_000
-        splitDivision := .equalParts }
+        splitDivision := .equalParts
+        hasMemo := false }
     policy := .exclude
     layout := v7Layout
     feeRule := fromNU8Rule

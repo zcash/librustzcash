@@ -28,11 +28,12 @@ open InputSelection.Examples.TransparentFixtures
 /-! ## Rule V1 -/
 
 /-- The settings with the dust action `action`, the policy dust threshold `threshold` for every
-change output, and the cap 20,000. -/
+change output, and the cap 20,000, without a change memo. -/
 def settings (action : DustAction) (threshold : Nat) : ChangeSettings :=
   { dustPolicy := { action := action, dustThreshold := threshold }
     maxSurplusToFee := 20_000
-    splitDivision := .equalParts }
+    splitDivision := .equalParts
+    hasMemo := false }
 
 /-- The result for one P2PKH change output with the fee argument 3,000: the values of the change
 outputs and the fee that the transaction pays, for the settings `s` and the surplus `surplus`. -/

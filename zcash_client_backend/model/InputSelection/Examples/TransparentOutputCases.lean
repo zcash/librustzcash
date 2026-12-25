@@ -31,7 +31,7 @@ open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 change strategy. The request has two transparent payments of 25,000, and the account can receive
 shielded change in no value pool. -/
 def paymentsSearch : SearchContext :=
-  (noChangeSearch .reject 1_000).withStrategy (strategyWith .shieldChange false)
+  (noChangeSearch .reject 1_000).withStrategy (strategyWith .shieldChange)
 
 /-- The proposal with the Ironwood note of 60,000 and one P2PKH change output of 5,000. The
 transaction has two logical actions in Ironwood and three transparent output actions, so the fee is
@@ -102,7 +102,7 @@ example (s : ChangeStrategy) (k : AttemptKind) (m : ChangeMode)
 policy `transparentChangeFromTransparentInputs`, so the example before is not empty. -/
 example :
     RuleV3 ((coinbaseSearch.withStrategy
-        (strategyWith .transparentChangeFromTransparentInputs false)).ruleContext .general)
+        (strategyWith .transparentChangeFromTransparentInputs)).ruleContext .general)
       (oneInput p2pkhCoinbase 60_000) ironwoodOne := by
   decide
 
@@ -111,7 +111,7 @@ P2PKH coinbase outputs is no source class of the request. Rule V3 still holds fo
 one such input and change in Ironwood, and the layout has the outputs of the two payments. -/
 example :
     let sc := { coinbaseSearch with payouts := twoTransparentPayments }
-    let ctx := (sc.withStrategy (strategyWith .shieldChange false)).ruleContext .general
+    let ctx := (sc.withStrategy (strategyWith .shieldChange)).ruleContext .general
     let c := oneInput p2pkhCoinbase 60_000
     sc.isSourceClass p2pkhCoinbase = false ∧ RuleV3 ctx c ironwoodOne ∧
       (v7Layout.layout ctx ironwoodOne c.counts).transparent.outputSizes = [34, 34] := by

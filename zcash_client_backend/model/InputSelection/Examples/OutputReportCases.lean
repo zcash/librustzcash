@@ -51,7 +51,7 @@ example :
 strategy lists the change mode without a change output alone. The output of 25,000 leaves the
 surplus 4,000, which the wallet does not admit under `allowDustChange`. -/
 example :
-    proposalFor (withoutShieldedReceiver payment) (withoutReceivers false)
+    proposalFor (withoutShieldedReceiver payment) withoutReceivers
         (viewWith .ironwood [] [output p2pkh 25_000 0]) =
       .ok (.failure (some (.surplusHasNoDestination (zat 4_000)))) := by
   decide +kernel
@@ -75,8 +75,8 @@ memo, so the output of 50,000 alone has no listed change mode. With the Orchard 
 Orchard change would be 34,000, more than the Orchard inputs. -/
 example :
     proposalFor
-        { payment with canReceiveChange := PoolSet.single .orchard }
-        (strategyWith .shieldChange true)
+        { payment.withMemo true with canReceiveChange := PoolSet.single .orchard }
+        (strategyWith .shieldChange)
         (viewWith .orchard [note 5_000 0] [output p2pkh 50_000 0]) =
       .ok (.failure (some (.closedValuePool .orchard))) := by
   decide +kernel
@@ -121,15 +121,16 @@ example :
 
 /-! ## A last set without a listed change mode -/
 
-/-- The change strategy with the policy `shieldChange` and no change memo, for an account whose only
-receiver for a transparent change output is a P2PKH receiver. Let a payment in a value pool be worth
-more than 0, and let the transaction spend no coinbase output. For a set alone, the list is that of
-`ChangeStrategy.modes_of_shieldedValue`: shielded change alone. With a note, it is that of
-`ChangeStrategy.modes_of_source_or_memo`: shielded change, or transparent change when the account
-can receive no shielded change. With a post-quantum output in the set, there is no transparent
-change output, so the list is empty for an account that can receive no shielded change. -/
+/-- The change strategy with the policy `shieldChange`, for an account whose only receiver for a
+transparent change output is a P2PKH receiver. Let the request have no change memo, let a payment in
+a value pool be worth more than 0, and let the transaction spend no coinbase output. For a set
+alone, the list is that of `ChangeStrategy.modes_of_shieldedValue`: shielded change alone. With a
+note, it is that of `ChangeStrategy.modes_of_source_or_memo`: shielded change, or transparent change
+when the account can receive no shielded change. With a post-quantum output in the set, there is no
+transparent change output, so the list is empty for an account that can receive no shielded change.
+-/
 def noPostQuantumChange : ChangeStrategy :=
-  { strategyWith .shieldChange false with postQuantumChange? := none }
+  { strategyWith .shieldChange with postQuantumChange? := none }
 
 /-- The fixed context of a payment of 20,000 in Ironwood with the transparent source classes
 `classes`, for an account that can receive shielded change in no value pool. -/
@@ -174,7 +175,7 @@ example :
         .ok (.failure (some (.insufficientFunds (zat 15_000) (some (zat 21_000))))) ∧
       proposalFor both noPostQuantumChange v =
         .ok (.failure (some (.insufficientFunds (zat 0) (some (zat 21_000))))) ∧
-      proposalFor both (strategyWith .shieldChange false) v =
+      proposalFor both (strategyWith .shieldChange) v =
         .ok (.result (paymentProposal [output p2pkh 10_000 0, output pqSingle 30_000 1]
           [note 5_000 0] (.transparent pqChange) (zat 24_000))) := by
   decide +kernel
@@ -231,7 +232,7 @@ the output of 25,000 pays, with P2PKH change of 4,000. -/
 example :
     let sc := withoutShieldedReceiver payment
     let v := viewWith .ironwood [] [output p2pkh 25_000 0]
-    proposalFor sc { toP2pkh with hasMemo := true } v = .error .noChangeOutputForMemo ∧
+    proposalFor (sc.withMemo true) toP2pkh v = .error .noChangeOutputForMemo ∧
       proposalFor sc toP2pkh v =
         .ok (.result (paymentProposal [output p2pkh 25_000 0] [] p2pkhMode (zat 4_000))) := by
   decide +kernel
@@ -242,8 +243,8 @@ mode without a change output alone, and the output of 21,000 pays the payment an
 example :
     let sc := withoutShieldedReceiver payment
     let v := viewWith .ironwood [] [output p2pkh 21_000 0]
-    proposalFor sc (withoutReceivers true) v = .error .noChangeOutputForMemo ∧
-      proposalFor sc (withoutReceivers false) v =
+    proposalFor (sc.withMemo true) withoutReceivers v = .error .noChangeOutputForMemo ∧
+      proposalFor sc withoutReceivers v =
         .ok (.result
           { paymentProposal [output p2pkh 21_000 0] [] (.noChangeOutput none) (zat 0) with
           balance := { changeValues := [], feePaid := zat 1_000 } }) := by

@@ -27,7 +27,6 @@ namespace InputSelection.Examples.FreeOutputFeeCases
 open InputSelection
 open InputSelection.Examples.Fixtures (note zat notesOf ironwoodOne orchardOne unlockedAlone)
 open InputSelection.Examples.TransparentFixtures
-open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures
 open InputSelection.Examples.FreeOutputFixtures
 
@@ -189,17 +188,18 @@ example :
     let payouts : Payouts :=
       { transparentPayoutOf 10_000 with
         transparentPayments := [⟨10_000, p2pkhOutputSize⟩, ⟨10_000, p2pkhOutputSize⟩] }
-    let sc := { gracePayment payouts [p2pkh] 2 with canReceiveChange := PoolSet.single .orchard }
-    let withMemo := strategyWith .shieldChange true
+    let sc :=
+      { (gracePayment payouts [p2pkh] 2).withMemo true with
+        canReceiveChange := PoolSet.single .orchard }
     let onOrchard := fun outputs : List SpendableOutput =>
       let P := proposalWithFee outputs [] orchardOne (zat 4_999) (zat 4_000)
       { P with
         attempt := { P.attempt with sources := PoolSet.single .orchard }
         notes := notesOf [] [note 5_000 0] [] }
-    proposalFor sc withMemo
+    proposalFor sc toShielded
         (viewWith .orchard [note 5_000 0] [output p2pkh 23_999 0, output p2pkh 1 1]) =
         .ok (.result (onOrchard [output p2pkh 23_999 0])) ∧
-      proposalFor sc withMemo
+      proposalFor sc toShielded
         (viewWith .orchard [note 5_000 0] [output p2pkh 23_998 0, output p2pkh 1 1]) =
         .ok (.result (onOrchard [output p2pkh 23_998 0, output p2pkh 1 1])) := by
   decide +kernel

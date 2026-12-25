@@ -27,12 +27,13 @@ def policy (action : DustAction) (threshold : Nat) : DustOutputPolicy :=
   { action := action, dustThreshold := threshold }
 
 /-- The settings with the dust action `action`, the policy dust threshold `threshold`,
-the cap `maxSurplusToFee` 100,000 and the way of division `division`. -/
+the cap `maxSurplusToFee` 100,000 and the way of division `division`, without a change memo. -/
 def settingsWith (action : DustAction) (threshold : Nat) (division : SplitDivision) :
     ChangeSettings :=
   { dustPolicy := policy action threshold
     maxSurplusToFee := 100_000
-    splitDivision := division }
+    splitDivision := division
+    hasMemo := false }
 
 /-- The result with one change output worth `value`, and the fee paid `feePaid`. -/
 def oneOutput (value feePaid : Nat) : Option RuleV1Result :=

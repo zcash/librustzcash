@@ -276,7 +276,8 @@ def fixedFeeContext (cap : Nat) : RuleContext :=
       settings :=
         { dustPolicy := { action := .addDustToFee, dustThreshold := 30_000 }
           maxSurplusToFee := cap
-          splitDivision := .equalParts } }).withModeFee nu8Layout (.fixed 7_000)
+          splitDivision := .equalParts
+          hasMemo := false } }).withModeFee nu8Layout (.fixed 7_000)
 
 /-- The cap of rule V1 comes from the standard rule, also for a fixed fee. One Ironwood
 note of 72,000 pays the payment of 40,000 and the fixed fee of 7,000, with the surplus

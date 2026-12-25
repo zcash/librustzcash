@@ -31,8 +31,8 @@ def gracePayment (payouts : Payouts) (classes : List TransparentClass) (grace : 
 /-- The post-quantum class of the size slot 0 whose outputs are coinbase outputs. -/
 def pqCoinbase : TransparentClass := { pqSingle with coinbase := true }
 
-/-- The change strategy `strategyWith` with the policy `shieldChange` and no change memo. -/
-def toShielded : ChangeStrategy := strategyWith .shieldChange false
+/-- The change strategy `strategyWith` with the policy `shieldChange`. -/
+def toShielded : ChangeStrategy := strategyWith .shieldChange
 
 /-- The proposal `paymentProposal outputs notes m change` with the fee `fee` in place of 1,000. -/
 def proposalWithFee (outputs : List SpendableOutput) (notes : List Note) (m : ChangeMode)

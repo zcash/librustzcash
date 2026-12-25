@@ -38,7 +38,9 @@ The module holds these theorems:
 * the fixed context with another dust action (`SearchContext.withDustAction`) has the rule
   contexts of the fixed context with that dust action (`SearchContext.ruleContext_withDustAction`),
   the same parameters of the call (`SearchContext.params_withDustAction`), and the guarantees when
-  the fixed context has them (`SearchContext.Guarantees.withDustAction`).
+  the fixed context has them (`SearchContext.Guarantees.withDustAction`);
+* the fixed context with or without a change memo (`SearchContext.withMemo`) is the fixed context
+  itself when the value for the change memo is the same (`SearchContext.withMemo_eq_self`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -213,6 +215,26 @@ theorem ruleContext_withDustAction (sc : SearchContext) (action : DustAction)
     (sc.withDustAction action).ruleContext k = (sc.ruleContext k).withDustAction action := by
   rw [ruleContext, ruleContext, RuleContext.withModeFee_withDustAction]
   rfl
+
+/-! ## The fixed context with or without a change memo -/
+
+/-- The fixed context with or without a change memo. The argument `sc` is the fixed context, and
+`hasMemo` is `true` when the caller gave a change memo. The result has the settings
+`sc.settings.withMemo hasMemo`, and every other value of `sc`.
+
+The lists of change modes stay those of `sc`, although the list of a change strategy depends on the
+change memo. To get the lists of the change strategy `s` for the value `hasMemo`, apply
+`withMemo` before `SearchContext.withStrategy`: `(sc.withMemo hasMemo).withStrategy s`. In
+`(sc.withStrategy s).withMemo hasMemo`, the lists are those for `sc.settings.hasMemo`. -/
+def withMemo (sc : SearchContext) (hasMemo : Bool) : SearchContext :=
+  { sc with settings := sc.settings.withMemo hasMemo }
+
+/-- A fixed context stays the same with its own value for the change memo. If
+`sc.settings.hasMemo = hasMemo`, then `sc.withMemo hasMemo = sc`. -/
+theorem withMemo_eq_self {sc : SearchContext} {hasMemo : Bool} (h : sc.settings.hasMemo = hasMemo) :
+    sc.withMemo hasMemo = sc := by
+  unfold withMemo ChangeSettings.withMemo
+  rw [← h]
 
 /-! ## The value pools with queries and the parameters of the call -/
 

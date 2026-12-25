@@ -72,11 +72,12 @@ def ironwoodSplit : ChangeMode :=
     (.split { leastValues := [10, 5], two_le_length := by decide, largestFirst := by decide })
 
 /-- The settings of rule V1 with the dust action `action`, the policy dust threshold 5,
-the cap `maxSurplusToFee` 100 and the division in equal parts. -/
+the cap `maxSurplusToFee` 100 and the division in equal parts, without a change memo. -/
 def settingsWith (action : DustAction) : ChangeSettings :=
   { dustPolicy := { action := action, dustThreshold := 5 }
     maxSurplusToFee := 100
-    splitDivision := .equalParts }
+    splitDivision := .equalParts
+    hasMemo := false }
 
 /-- The closure states from NU8, one payment of 60 in Ironwood, the dust action `reject`
 with the policy dust threshold 5, every value pool usable, the account able to receive

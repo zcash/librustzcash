@@ -114,9 +114,9 @@ change mode without a change output, whose successor is Ironwood change. -/
 example :
     let sc := outputPayment (transparentPayoutOf 20_000) [p2pkh]
     let v := viewWith .ironwood [] [output p2pkh 21_000 0]
-    proposalFor sc (strategyWith .shieldChange true) v =
+    proposalFor (sc.withMemo true) (strategyWith .shieldChange) v =
       .ok (.result (paymentProposal [output p2pkh 21_000 0] [] ironwoodOne (zat 0))) ∧
-    proposalFor sc (strategyWith .shieldChange false) v =
+    proposalFor sc (strategyWith .shieldChange) v =
       .ok (.result { paymentProposal [output p2pkh 21_000 0] []
           (.noChangeOutput (some (.shielded .ironwood))) (zat 0) with
         balance := { changeValues := [], feePaid := zat 1_000 } }) := by

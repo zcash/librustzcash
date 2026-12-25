@@ -21,9 +21,12 @@ The settings of rule V1 (`ChangeSettings`) are these:
   also less than the policy dust threshold. The wallet sets `maxSurplusToFee` to ten times the least
   ZIP 317 fee of any transaction at the target height;
 * the way in which the wallet divides an amount among the outputs of a split
-  (`splitDivision`).
+  (`splitDivision`);
+* whether the caller gave a change memo (`hasMemo`). The list of change modes of a change strategy
+  depends on this value (`ChangeStrategy.modes`), and rule V1 does not.
 
-The settings with another dust action are `ChangeSettings.withDustAction`.
+The settings with another dust action are `ChangeSettings.withDustAction`, and the settings with or
+without a change memo are `ChangeSettings.withMemo`.
 
 The fee `fee` is the fee under the fee rule of the wallet for the layout of the
 transaction, before the wallet adds any part of the surplus to the fee. The surplus
@@ -98,7 +101,7 @@ structure DustOutputPolicy where
   of this field. -/
   transparentDustThreshold : TransparentClass → Nat := fun _ => dustThreshold
 
-/-- The settings of the wallet for rule V1. -/
+/-- The settings of the wallet for rule V1, and whether the caller gave a change memo. -/
 structure ChangeSettings where
   /-- The dust output policy. -/
   dustPolicy : DustOutputPolicy
@@ -107,6 +110,9 @@ structure ChangeSettings where
   maxSurplusToFee : Nat
   /-- The way in which the wallet divides an amount among the outputs of a split. -/
   splitDivision : SplitDivision
+  /-- `true` when the caller gave a change memo, and `false` otherwise. Only a shielded change
+  output can carry a change memo. -/
+  hasMemo : Bool
 
 /-- The settings with another dust action. The argument `settings` is the settings of rule V1, and
 `action` is the dust action. The result has the dust action `action`, and every other value of
@@ -114,6 +120,12 @@ structure ChangeSettings where
 def ChangeSettings.withDustAction (settings : ChangeSettings) (action : DustAction) :
     ChangeSettings :=
   { settings with dustPolicy := { settings.dustPolicy with action := action } }
+
+/-- The settings with or without a change memo. The argument `settings` is the settings of rule V1,
+and `hasMemo` is `true` when the caller gave a change memo. The result has the value `hasMemo`, and
+every other value of `settings`. -/
+def ChangeSettings.withMemo (settings : ChangeSettings) (hasMemo : Bool) : ChangeSettings :=
+  { settings with hasMemo := hasMemo }
 
 /-! ## Rule V1 -/
 

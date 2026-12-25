@@ -8,8 +8,9 @@ import InputSelection.Examples.OutputSetFixtures
 
 Requests of an account that can receive shielded change in no value pool, with P2PKH outputs as the
 only sources, with and without a change memo: the error of the change memo, the error of the change
-modes, and the error of an earlier check. The module also has the theorems about these errors,
-instantiated.
+modes, and the error of an earlier check. One example has the lists of change modes for the two
+orders of the change memo and the change strategy. The module also has the theorems about these
+errors, instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -19,9 +20,10 @@ namespace InputSelection.Examples.MemoErrorCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (ironwoodPayment)
-open InputSelection.Examples.TransparentFixtures (p2pkh classSources twoTransparentPayments)
-open InputSelection.Examples.ChangeStrategyFixtures (strategyWith noPools)
-open InputSelection.Examples.NoChangeFixtures (noChangeSearch)
+open InputSelection.Examples.TransparentFixtures
+  (p2pkh p2pkhMode classSources twoTransparentPayments)
+open InputSelection.Examples.ChangeStrategyFixtures (strategyWith noPools withoutNotes)
+open InputSelection.Examples.NoChangeFixtures (noChangeSearch noChangeThenP2pkh)
 open InputSelection.Examples.OutputSetFixtures (outputLists)
 
 /-- The fixed context `noChangeSearch` with the payouts `payouts` and P2PKH outputs as the only
@@ -37,29 +39,47 @@ change alone, and the account can receive none, so the error is that of the chan
 the change memo, it lists no change output and P2PKH change, and the checks pass. The function for
 the request, its report and its proposal return the same error. -/
 example :
-    let sc := memoSearch twoTransparentPayments
-    let s := strategyWith .transparentChangeAllowed true
+    let sc := (memoSearch twoTransparentPayments).withMemo true
+    let s := strategyWith .transparentChangeAllowed
     let lists := outputLists []
     sc.checkErrorFor? s = some .noChangeOutputForMemo ∧
-      sc.checkErrorFor? s.withoutMemo = none ∧
+      (sc.withMemo false).checkErrorFor? s = none ∧
       (sc.runRequestFor s lists).map SearchRun.outcome = .error .noChangeOutputForMemo ∧
       sc.runRequestReportFor s lists = .error .noChangeOutputForMemo ∧
       sc.proposeRequestFor s lists (fun _ => none) none = .error .noChangeOutputForMemo := by
+  decide
+
+/-- The order of the change memo and the change strategy, for a transaction that spends P2PKH
+outputs alone. The request is the one above. When the change strategy comes first, the fixed context
+keeps the lists for a request without a change memo: a change mode without a change output, and
+P2PKH change. The check of the change modes then passes. When the change memo comes first, the list
+is empty, and the check fails. The second order gives the lists of the change strategy for the
+request with the change memo. It is the order in the functions for a request, such as
+`SearchContext.checkErrorFor?`. -/
+example :
+    let sc := memoSearch twoTransparentPayments
+    let s := strategyWith .transparentChangeAllowed
+    ((sc.withStrategy s).withMemo true).listedModes .general (withoutNotes false) =
+        [noChangeThenP2pkh, p2pkhMode] ∧
+      ((sc.withStrategy s).withMemo true).checkError? = none ∧
+      ((sc.withMemo true).withStrategy s).listedModes .general (withoutNotes false) = [] ∧
+      ((sc.withMemo true).withStrategy s).checkError? = some .noPotentialChangeMode := by
   decide
 
 /-- A request with a payment of 40,000 in Ironwood, and the policy `shieldChange`. The change
 strategy lists shielded change alone, with a change memo and without one, so the error is that of
 the change modes in both cases. -/
 example :
-    ∀ hasMemo, (memoSearch ironwoodPayment).checkErrorFor? (strategyWith .shieldChange hasMemo) =
+    ∀ hasMemo, ((memoSearch ironwoodPayment).withMemo hasMemo).checkErrorFor?
+        (strategyWith .shieldChange) =
       some .noPotentialChangeMode := by
   decide
 
 /-- With a change memo, an earlier check that fails keeps its error: here Ironwood holds a payment
 and is not usable. -/
 example :
-    { memoSearch ironwoodPayment with usable := noPools }.checkErrorFor?
-      (strategyWith .transparentChangeAllowed true) = some .paymentPoolNotUsable := by
+    { (memoSearch ironwoodPayment).withMemo true with usable := noPools }.checkErrorFor?
+      (strategyWith .transparentChangeAllowed) = some .paymentPoolNotUsable := by
   decide
 
 /-- The errors of a request, by `SearchContext.checkErrorFor?_eq_noChangeOutputForMemo_iff`,
@@ -89,21 +109,22 @@ example (sc : SearchContext) (s : ChangeStrategy) :
 `SearchContext.checkErrorFor?_of_not_hasMemo` and
 `SearchContext.checkError?_ne_noChangeOutputForMemo`. -/
 example (sc : SearchContext) (policy : TransparentChangePolicy) :
-    sc.checkErrorFor? (strategyWith policy false) ≠ some .noChangeOutputForMemo := by
-  rw [sc.checkErrorFor?_of_not_hasMemo rfl]
+    (sc.withMemo false).checkErrorFor? (strategyWith policy) ≠ some .noChangeOutputForMemo := by
+  rw [SearchContext.checkErrorFor?_of_not_hasMemo _ rfl]
   exact SearchContext.checkError?_ne_noChangeOutputForMemo _
 
 /-- To take the change memo away twice is to take it away once, by
-`ChangeStrategy.withoutMemo_eq_self`. -/
-example (s : ChangeStrategy) : s.withoutMemo.withoutMemo = s.withoutMemo :=
-  ChangeStrategy.withoutMemo_eq_self rfl
+`SearchContext.withMemo_eq_self`. -/
+example (sc : SearchContext) : (sc.withMemo false).withMemo false = sc.withMemo false :=
+  SearchContext.withMemo_eq_self rfl
 
 /-- In the first request, no change mode that the change strategy lists without the change memo has
 a shielded change output, by `SearchContext.changePool_eq_none_of_noChangeOutputForMemo`. -/
-example {p : PotentialAttempt} (hp : p ∈ (memoSearch twoTransparentPayments).potentialAttempts)
+example {p : PotentialAttempt}
+    (hp : p ∈ ((memoSearch twoTransparentPayments).withMemo true).potentialAttempts)
     {m : ChangeMode}
-    (hm : m ∈ ((memoSearch twoTransparentPayments).withStrategy
-      (strategyWith .transparentChangeAllowed true).withoutMemo).listedModes p.kind
+    (hm : m ∈ ((((memoSearch twoTransparentPayments).withMemo true).withMemo false).withStrategy
+      (strategyWith .transparentChangeAllowed)).listedModes p.kind
         p.sourceSummary) : changePool m.destination = none :=
   SearchContext.changePool_eq_none_of_noChangeOutputForMemo (by decide) hp hm
 
