@@ -173,7 +173,8 @@ value pool. -/
 theorem not_ruleV0_of_valueTooLow (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) {r : Option Zatoshis} (hr : e.result = .error (.valueTooLow r))
-    {s : Selection (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks)}
+    {s : Selection
+      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks e.attempt.outputs)}
     (hsome : ∀ y, e.attempt.sources y = true → s.notes y ≠ []) {m' : ChangeMode}
     (hmode : m'.withoutSplit = e.changeMode) :
     ¬ RuleV0 (sc.attemptContext e.attempt) s.candidate m' := by
@@ -227,7 +228,7 @@ structure FundsReportFacts (sc : SearchContext) (lists : SearchLists) (v : Walle
   value pool. -/
   exact : ∀ a ∈ sc.attempts lists, ∀ m : ChangeMode,
     m.withoutSplit ∈ sc.listedModes a.kind a.sourceSummary →
-    ∀ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
+    ∀ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
       (∀ y, a.sources y = true → s.notes y ≠ []) →
         ¬ RuleV0 (sc.attemptContext a) s.candidate m
 

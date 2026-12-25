@@ -124,8 +124,9 @@ source value pools of `a`, let `notes` hold a note in the managed value pool, an
 keep the new candidate with the further notes `extra`, with `m` and `b`. Then the proposal of the
 notes with `extra` after the notes of the managed value pool, with `m` and `b`, passes the tests of
 a candidate with further notes for the lists with splits `splitsOf extra`. -/
-theorem testedProposal_of_sweepBalance? (hsrc : (Candidate.ofNotes notes).sources = a.sources)
-    (hx : notes plan.pool ≠ []) {extra : List Note} {m : ChangeMode} {b : TransactionBalance}
+theorem testedProposal_of_sweepBalance?
+    (hsrc : (Candidate.ofNotes notes a.outputs).sources = a.sources) (hx : notes plan.pool ≠ [])
+    {extra : List Note} {m : ChangeMode} {b : TransactionBalance}
     (h : sc.sweepBalance? splitsOf a notes mu bu plan extra = some (m, b)) :
     sc.TestedProposal (splitsOf extra) a
       (Proposal.withNotes a (Note.appendIn notes plan.pool extra) m b) := by
@@ -134,19 +135,20 @@ theorem testedProposal_of_sweepBalance? (hsrc : (Candidate.ofNotes notes).source
   obtain ⟨pre, post, hl, _, hlim, hb, _⟩ := chooseChangeMode_passes_facts hch
   refine { attempt_eq := rfl, tests := { listsChangeMode := ?_, limitTest := ?_, balance := ?_ } }
   · show m ∈ sc.modesFor (splitsOf extra)
-      (a.withSources (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources).kind
       (a.withSources
-        (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources).sourceSummary
+        (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).sources).kind
+      (a.withSources
+        (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).sources).sourceSummary
     rw [ha', hl]
     exact List.mem_append_right pre List.mem_cons_self
   · show sc.PassesLimitTest
-      (a.withSources (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources)
-      (Candidate.ofNotes (Note.appendIn notes plan.pool extra)) m
+      (a.withSources (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).sources)
+      (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs) m
     rw [ha']
     exact hlim
   · show sc.balanceCall
-      (a.withSources (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).sources)
-      (Candidate.ofNotes (Note.appendIn notes plan.pool extra)) m = .ok b
+      (a.withSources (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).sources)
+      (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs) m = .ok b
     rw [ha']
     exact hb
 

@@ -191,17 +191,19 @@ instance (sc : SearchContext) (a : Attempt) (counts : SpendCounts) :
 
 /-- Every listed change mode fails the limit test with `k` spends in `x`. The argument `sc` is the
 fixed context, `a` is the attempt, `x` is the value pool, and `k` is the count. The proposition is
-`sc.BreaksAllAt a (InputClass.ofPools (Pool.update (fun _ => 0) x k) 0)`: for every change mode
-`m` that the change strategy lists for `a`, the layout of `m` with `k` spends in the notes of `x`
-and none in any other input class is not within the limits. -/
+`sc.BreaksAllAt a counts` for the spend counts `counts` with `k` spends in the notes of `x`, none in
+the notes of any other value pool, and the number of the transparent outputs that every candidate of
+`a` spends in each transparent input class. For every change mode `m` that the change strategy lists
+for `a`, the layout of `m` with these spend counts is not within the limits. -/
 def BreaksAll (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) : Prop :=
-  sc.BreaksAllAt a (InputClass.ofPools (Pool.update (fun _ => 0) x k) 0)
+  sc.BreaksAllAt a
+    (InputClass.ofParts (Pool.update (fun _ => 0) x k) (SpendableOutput.countIn a.outputs))
 
 /-- `BreaksAll` is decidable. -/
 instance (sc : SearchContext) (a : Attempt) (x : Pool) (k : Nat) :
     Decidable (sc.BreaksAll a x k) :=
-  inferInstanceAs
-      (Decidable (sc.BreaksAllAt a (InputClass.ofPools (Pool.update (fun _ => 0) x k) 0)))
+  inferInstanceAs (Decidable (sc.BreaksAllAt a
+    (InputClass.ofParts (Pool.update (fun _ => 0) x k) (SpendableOutput.countIn a.outputs))))
 
 /-- The bound on the size of the candidates of a sequence. The argument `sc` is the fixed context,
 `a` is the attempt, `x` is the value pool, and `len` is the length of the note list of the attempt.
@@ -262,7 +264,7 @@ theorem breaksAll_of_sizeBound_lt (hmono : sc.layout.EstimateMonotone) {len k : 
   obtain ⟨_, hbreak⟩ := breaksAll_sizeBound_of_lt (Nat.lt_of_lt_of_le hB hk)
   intro m hm
   refine Limits.not_withinLimits_of_counts_le hmono (hbreak m hm)
-    (InputClass.ofPools_le_ofPools fun y => ?_)
+    (InputClass.ofParts_le_ofParts (fun y => ?_) _)
   by_cases hy : y = x
   · rw [hy, Pool.update_self, Pool.update_self]
     exact Nat.le_of_lt hB

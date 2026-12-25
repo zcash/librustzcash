@@ -62,21 +62,23 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 /-- The fee of the unswept proposal is at least `F` and at most `F` plus the surplus `r` of the
 unswept proposal. -/
 theorem ProposalSound.modeFee_le_feePaid_le (hu : sc.ProposalSound v a modes notes m b) :
-    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts ≤
+    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes notes a.outputs).counts ≤
         b.feePaid.val ∧
       b.feePaid.val ≤
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-            (Candidate.ofNotes notes).counts +
-          (sc.attemptContext a).surplus (Candidate.ofNotes notes) m := by
+            (Candidate.ofNotes notes a.outputs).counts +
+          (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m := by
   have hv1 := hu.ruleV1
   rw [RuleContext.ruleV1Result?_eq] at hv1
   rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq] at hv1
   have h : (b.changeValues.map Zatoshis.val).sum + b.feePaid.val =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts +
-        (sc.attemptContext a).surplus (Candidate.ofNotes notes) m :=
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts +
+        (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m :=
     ChangeMode.applyRuleV1_sum_add_feePaid hv1
   have hle : (b.changeValues.map Zatoshis.val).sum ≤
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes) m :=
+      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m :=
     ChangeMode.applyRuleV1_sum_changeValues_le hv1
   omega
 
@@ -88,31 +90,33 @@ total value of the further notes. -/
 theorem surplus_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     (hext : P.ExtendsNotes notes extra)
     (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes).counts =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts) :
-    (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) m =
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes := by
+        (Candidate.ofNotes P.notes a.outputs).counts =
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts) :
+    (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes a.outputs) m =
+      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes := by
   have hv0 : sc.payouts.total +
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts ≤
-      sumClasses (Candidate.ofNotes notes).totals := by
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts ≤
+      sumClasses (Candidate.ofNotes notes a.outputs).totals := by
     have h := hu.admissible.v0
     rw [ruleV0_iff, (sc.ruleContext_hasModeFee a.kind).modeFee_eq] at h
     exact h
-  have h₁ : (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) m =
-      sumClasses (Candidate.ofNotes P.notes).totals - (sc.payouts.total +
+  have h₁ : (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes a.outputs) m =
+      sumClasses (Candidate.ofNotes P.notes a.outputs).totals - (sc.payouts.total +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext P.attempt) m
-          (Candidate.ofNotes P.notes).counts) := by
+          (Candidate.ofNotes P.notes a.outputs).counts) := by
     unfold RuleContext.surplus
     rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq]
     rfl
-  have h₀ : (sc.attemptContext a).surplus (Candidate.ofNotes notes) m =
-      sumClasses (Candidate.ofNotes notes).totals - (sc.payouts.total +
+  have h₀ : (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m =
+      sumClasses (Candidate.ofNotes notes a.outputs).totals - (sc.payouts.total +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts) := by
+          (Candidate.ofNotes notes a.outputs).counts) := by
     unfold RuleContext.surplus
     rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq]
     rfl
-  have htot := hext.sumClasses_totals []
+  have htot := hext.sumClasses_totals a.outputs
   rw [h₁, h₀, sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hmode]
   omega
 
@@ -125,27 +129,29 @@ plus the total value of the further notes returns those of the balance of `P`. -
 theorem ruleV1_pair_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     (hext : P.ExtendsNotes notes extra)
     (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes).counts =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
-    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes) m = .ok P.balance) :
+        (Candidate.ofNotes P.notes a.outputs).counts =
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts)
+    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance) :
     m.applyRuleV1 sc.settings
-        ((sc.attemptContext a).auxiliaryFee? m (Candidate.ofNotes notes).counts)
+        ((sc.attemptContext a).auxiliaryFee? m (Candidate.ofNotes notes a.outputs).counts)
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts)
-        ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m) =
+          (Candidate.ofNotes notes a.outputs).counts)
+        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m) =
       some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } ∧
     m.applyRuleV1 sc.settings
-        ((sc.attemptContext P.attempt).auxiliaryFee? m (Candidate.ofNotes P.notes).counts)
+        ((sc.attemptContext P.attempt).auxiliaryFee? m (Candidate.ofNotes P.notes a.outputs).counts)
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts)
-        ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes) =
+          (Candidate.ofNotes notes a.outputs).counts)
+        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes) =
       some
         { changeValues := P.balance.changeValues.map Zatoshis.val
           feePaid := P.balance.feePaid.val } := by
-  have hF₀ := (sc.ruleContext_hasModeFee a.kind).modeFee_eq m (Candidate.ofNotes notes).counts
-  have hF : (sc.attemptContext P.attempt).modeFee m (Candidate.ofNotes P.notes).counts =
+  have hF₀ := (sc.ruleContext_hasModeFee a.kind).modeFee_eq m
+    (Candidate.ofNotes notes a.outputs).counts
+  have hF : (sc.attemptContext P.attempt).modeFee m (Candidate.ofNotes P.notes a.outputs).counts =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts := by
+        (Candidate.ofNotes notes a.outputs).counts := by
     rw [(sc.ruleContext_hasModeFee P.attempt.kind).modeFee_eq,
       sc.modeFeeUnder_ruleContext P.attempt.kind a.kind, hmode]
   have hv1₀ := hu.ruleV1
@@ -163,27 +169,30 @@ surplus (`ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt`). -/
 theorem feePaid_eq_or_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     (hext : P.ExtendsNotes notes extra)
     (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes).counts =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
-    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes) m = .ok P.balance) :
+        (Candidate.ofNotes P.notes a.outputs).counts =
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts)
+    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance) :
     P.balance.feePaid.val =
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts ∨
+          (Candidate.ofNotes notes a.outputs).counts ∨
       P.balance.feePaid.val =
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-            (Candidate.ofNotes notes).counts +
-          ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes) := by
+            (Candidate.ofNotes notes a.outputs).counts +
+          ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
+            P.freeValue notes) := by
   obtain ⟨_, hv1⟩ := ruleV1_pair_of_extendsNotes hu hext hmode hbal
   have h : (P.balance.changeValues.map Zatoshis.val).sum + P.balance.feePaid.val =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts +
-        ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes) :=
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts +
+        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes) :=
     ChangeMode.applyRuleV1_sum_add_feePaid hv1
   have hle : (P.balance.changeValues.map Zatoshis.val).sum ≤
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes :=
+      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes :=
     ChangeMode.applyRuleV1_sum_changeValues_le hv1
   cases Nat.lt_or_ge
       (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts) P.balance.feePaid.val with
+        (Candidate.ofNotes notes a.outputs).counts) P.balance.feePaid.val with
   | inl hlt => exact Or.inr (ChangeMode.applyRuleV1_feePaid_eq_of_fee_lt hv1 hlt)
   | inr hge => exact Or.inl (by omega)
 
@@ -195,14 +204,15 @@ of `b`, which is at most `F + r`, only for `D = 0`, and then the notes are those
 theorem feePaid_eq_modeFee_of_extendsNotes (hu : sc.ProposalSound v a modes notes m b)
     (hext : P.ExtendsNotes notes extra)
     (hmode : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes P.notes).counts =
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
-    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes) m = .ok P.balance)
-    (hpos : ∀ x, ∀ note ∈ extra x, 0 < note.value)
-    (hmost : P.balance.feePaid.val ≤ b.feePaid.val) (hne : P.notes ≠ notes) :
+        (Candidate.ofNotes P.notes a.outputs).counts =
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts)
+    (hbal : sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance)
+    (hpos : ∀ x, ∀ note ∈ extra x, 0 < note.value) (hmost : P.balance.feePaid.val ≤ b.feePaid.val)
+    (hne : P.notes ≠ notes) :
     P.balance.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts := by
+        (Candidate.ofNotes notes a.outputs).counts := by
   rcases feePaid_eq_or_of_extendsNotes hu hext hmode hbal with h | h
   · exact h
   · obtain ⟨_, hle⟩ := hu.modeFee_le_feePaid_le
@@ -215,23 +225,23 @@ namespace FreeInputsSound
 /-- The input totals of the proposal sum to the input totals of the result plus the total value of
 the free inputs. -/
 theorem sumClasses_totals (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    sumClasses (Candidate.ofNotes P.notes).totals =
-      sumClasses (Candidate.ofNotes notes).totals + P.freeValue notes :=
-  hs.further.extendsNotes.sumClasses_totals []
+    sumClasses (Candidate.ofNotes P.notes a.outputs).totals =
+      sumClasses (Candidate.ofNotes notes a.outputs).totals + P.freeValue notes :=
+  hs.further.extendsNotes.sumClasses_totals a.outputs
 
 /-- The surplus of the proposal. The surplus of the candidate of the proposal in `m`, in the rule
 context of its attempt, is the surplus of the unswept proposal plus the total value of the free
 inputs. -/
 theorem surplus_eq (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes) m =
-      (sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes :=
+    (sc.attemptContext P.attempt).surplus (Candidate.ofNotes P.notes a.outputs) m =
+      (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes :=
   surplus_of_extendsNotes hs.further.unswept hs.further.extendsNotes hs.kept.modeFee_eq
 
 /-! ## The fee of a sound proposal with free inputs -/
 
 /-- The balance call of the proposal in the change mode of the unswept proposal. -/
 theorem balanceCall_eq_ok (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    sc.balanceCall P.attempt (Candidate.ofNotes P.notes) m = .ok P.balance := by
+    sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) m = .ok P.balance := by
   rw [← hs.kept.changeMode_eq]
   exact hs.further.balance
 
@@ -255,7 +265,8 @@ theorem eq_unswept_of_notes_eq (hs : sc.FreeInputsSound v lists splits? a notes 
 
 /-- The transaction of the proposal pays at least `F`. -/
 theorem modeFee_le_feePaid (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
-    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts ≤
+    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes notes a.outputs).counts ≤
       P.balance.feePaid.val := by
   rcases feePaid_eq_or_of_extendsNotes hs.further.unswept hs.further.extendsNotes hs.kept.modeFee_eq
     hs.balanceCall_eq_ok with h | h <;> omega
@@ -269,7 +280,7 @@ theorem feePaid_eq_modeFee_of_notes_ne (hs : sc.FreeInputsSound v lists splits? 
     (hne : P.notes ≠ notes) :
     P.balance.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts :=
+        (Candidate.ofNotes notes a.outputs).counts :=
   feePaid_eq_modeFee_of_extendsNotes hs.further.unswept hs.further.extendsNotes
     hs.kept.modeFee_eq hs.balanceCall_eq_ok (fun _ _ hmem => value_pos_of_mem_freeInputLists hmem)
     hs.kept.paysAtMost hne
@@ -290,7 +301,7 @@ theorem eq_unswept_of_not_hasChangeOutput (hs : sc.FreeInputsSound v lists split
   have hlt := (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1).mpr
     (Or.inr ⟨hchange, Nat.add_pos_right _ (Nat.pos_of_ne_zero hfree)⟩)
   have hlt' : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (Candidate.ofNotes notes).counts < P.balance.feePaid.val := hlt
+      (Candidate.ofNotes notes a.outputs).counts < P.balance.feePaid.val := hlt
   omega
 
 /-- The fee falls exactly when the surplus with the free inputs no longer goes to the fee. The
@@ -305,7 +316,7 @@ theorem feePaid_lt_iff (hs : sc.FreeInputsSound v lists splits? a notes m b P) :
     P.balance.feePaid.val < b.feePaid.val ↔
       P.notes ≠ notes ∧
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-            (Candidate.ofNotes notes).counts <
+            (Candidate.ofNotes notes a.outputs).counts <
           b.feePaid.val := by
   constructor
   · intro hlt
@@ -325,9 +336,10 @@ surplus no longer goes to the fee. -/
 theorem threshold_le_or_cap_lt_of_feePaid_lt (hs : sc.FreeInputsSound v lists splits? a notes m b P)
     (hlt : P.balance.feePaid.val < b.feePaid.val) :
     sc.settings.dustPolicy.dustThreshold ≤
-        (sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes ∨
+        (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m + P.freeValue notes ∨
       sc.settings.maxSurplusToFee <
-        (sc.attemptContext a).surplus (Candidate.ofNotes notes) m + P.freeValue notes := by
+        (sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
+          P.freeValue notes := by
   obtain ⟨hne, hF⟩ := hs.feePaid_lt_iff.mp hlt
   have hP := hs.feePaid_eq_modeFee_of_notes_ne hne
   obtain ⟨hv1₀, hv1⟩ := ruleV1_pair_of_extendsNotes hs.further.unswept hs.further.extendsNotes
@@ -340,14 +352,14 @@ theorem threshold_le_or_cap_lt_of_feePaid_lt (hs : sc.FreeInputsSound v lists sp
     · exact Or.inl ⟨hone, hadd, by omega, by omega, by omega⟩
     · exact Or.inr ⟨hchange, by omega⟩
   have hP'' : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (Candidate.ofNotes notes).counts < P.balance.feePaid.val := hP'
+      (Candidate.ofNotes notes a.outputs).counts < P.balance.feePaid.val := hP'
   omega
 
 /-- The fee saved is 0 when the unswept proposal pays `F`. -/
 theorem feeSaved_eq_zero_of_feePaid_eq (hs : sc.FreeInputsSound v lists splits? a notes m b P)
     (hb : b.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts) :
+        (Candidate.ofNotes notes a.outputs).counts) :
     P.feeSaved b = 0 := by
   have hge := hs.modeFee_le_feePaid
   unfold Proposal.feeSaved
@@ -364,7 +376,7 @@ theorem feeSaved_eq_zero_of_split (hs : sc.FreeInputsSound v lists splits? a not
   rw [(sc.ruleContext_hasModeFee a.kind).modeFee_eq] at hv1₀
   have hnot :
       ¬ sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts <
+          (Candidate.ofNotes notes a.outputs).counts <
         b.feePaid.val := fun hlt => by
     rcases (ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1₀).mp hlt with ⟨hone, _⟩ | ⟨hchange, _⟩
     · rw [hm] at hone
@@ -388,11 +400,11 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
     (hfresh : Q.notes p = notes p) :
     sc.keptSearch lists splits? a m
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts)
+          (Candidate.ofNotes notes a.outputs).counts)
         b.feePaid Q p =
       sc.keptSearch lists splits? a m
         (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-          (Candidate.ofNotes notes).counts)
+          (Candidate.ofNotes notes a.outputs).counts)
         Q.balance.feePaid Q p := by
   rcases hk.unswept_or_tested with hQ | ⟨hQne, hQt⟩
   · rw [hQ]
@@ -401,8 +413,9 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
   obtain ⟨hFb, hbr⟩ := hu.modeFee_le_feePaid_le
   have hQF : Q.balance.feePaid.val =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts := by
-    have hQbal : sc.balanceCall Q.attempt (Candidate.ofNotes Q.notes) m = .ok Q.balance := by
+        (Candidate.ofNotes notes a.outputs).counts := by
+    have hQbal : sc.balanceCall Q.attempt (Candidate.ofNotes Q.notes a.outputs) m =
+      .ok Q.balance := by
       rw [hQt.attempt_eq, ← hk.kept.changeMode_eq]
       exact hQt.tests.balance
     exact feePaid_eq_modeFee_of_extendsNotes hu hk.extendsNotes hk.kept.modeFee_eq hQbal hpos
@@ -420,7 +433,7 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
     let T := Proposal.withNotes a
       (Note.appendIn Q.notes p ((sc.freeInputLists lists a m p).take i)) m b'
     have hText : T.ExtendsNotes notes (sc.freeInputLists lists a m) := hext T rfl
-    have hTbal : sc.balanceCall T.attempt (Candidate.ofNotes T.notes) m = .ok T.balance :=
+    have hTbal : sc.balanceCall T.attempt (Candidate.ofNotes T.notes a.outputs) m = .ok T.balance :=
       htests.balance
     have hTF := feePaid_eq_or_of_extendsNotes hu hText hmode hTbal
     have hTD : 0 < T.freeValue notes := Nat.pos_of_ne_zero fun h0 =>
@@ -428,11 +441,12 @@ theorem keptSearch_feeBound_eq {Q : Proposal} (hu : sc.ProposalSound v a modes n
     have hiff : b'.PaysAtMost b.feePaid.val ↔ b'.PaysAtMost Q.balance.feePaid.val := by
       have hTF' : b'.feePaid.val =
             sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-              (Candidate.ofNotes notes).counts ∨
+              (Candidate.ofNotes notes a.outputs).counts ∨
           b'.feePaid.val =
             sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-                (Candidate.ofNotes notes).counts +
-              ((sc.attemptContext a).surplus (Candidate.ofNotes notes) m + T.freeValue notes) :=
+                (Candidate.ofNotes notes a.outputs).counts +
+              ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
+                T.freeValue notes) :=
         hTF
       show b'.feePaid.val ≤ b.feePaid.val ↔ b'.feePaid.val ≤ Q.balance.feePaid.val
       omega

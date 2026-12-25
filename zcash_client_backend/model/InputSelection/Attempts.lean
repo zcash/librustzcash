@@ -28,8 +28,9 @@ The module holds these theorems:
   other attempts come in the increasing order of the number of their source value pools
   (`SearchContext.attempts_pairwise_card`);
 * the list has no two equal attempts (`SearchContext.attempts_nodup`);
-* a candidate of notes with the source value pools of an attempt has the source summary of the
-  attempt (`Attempt.sourceSummary`, `Attempt.sourceSummary_ofNotes`);
+* a candidate with the source value pools of an attempt and with the transparent outputs that every
+  candidate of the attempt spends has the source summary of the attempt (`Attempt.sourceSummary`,
+  `Attempt.sourceSummary_ofNotes`);
 * the rule context of an attempt is the rule context of its kind
   (`SearchContext.attemptContext_eq`), and the list does not depend on the dust action
   (`SearchContext.attempts_withDustAction`).
@@ -44,9 +45,10 @@ namespace InputSelection
 /-! ## Attempts -/
 
 /-- An attempt: one try of the wallet during input selection. The structure holds the source
-value pools of the attempt (`sources`), its lock classes (`locks`), and its kind (`kind`). The
-change mode is not part of an attempt. Two attempts can have the same source value pools and lock
-classes and differ in their kind. -/
+value pools of the attempt (`sources`), its lock classes (`locks`), its kind (`kind`), and the
+transparent outputs that every candidate of the attempt spends (`outputs`). The change mode is not
+part of an attempt. Two attempts can have the same source value pools and lock classes and differ in
+their kind. -/
 @[ext]
 structure Attempt where
   /-- The source value pools of the attempt. -/
@@ -55,16 +57,20 @@ structure Attempt where
   locks : AttemptLocks
   /-- The kind of the attempt. -/
   kind : AttemptKind
+  /-- The transparent outputs that every candidate of the attempt spends. The default is the empty
+  list: the candidates of the attempt spend no transparent output. -/
+  outputs : List SpendableOutput := []
 
 namespace Attempt
 
-/-- Equality of attempts is decidable. Two attempts are equal exactly when they have the same
-source value pools, the same lock classes and the same kind. The instance is the conjunction of
-the equalities of the three fields. A derived instance would cast along the proof of
-`a.sources = b.sources`. For two sets of value pools that are equal only value pool by value
+/-- Equality of attempts is decidable. Two attempts are equal exactly when they have the same source
+value pools, the same lock classes, the same kind and the same transparent outputs. The instance is
+the conjunction of the equalities of the four fields. A derived instance would cast along the proof
+of `a.sources = b.sources`. For two sets of value pools that are equal only value pool by value
 pool, that proof does not reduce, so `decide` could not evaluate the derived instance. -/
 instance : DecidableEq Attempt := fun a b =>
-  decidable_of_iff (a.sources = b.sources ∧ a.locks = b.locks ∧ a.kind = b.kind)
+  decidable_of_iff
+    (a.sources = b.sources ∧ a.locks = b.locks ∧ a.kind = b.kind ∧ a.outputs = b.outputs)
     (Attempt.ext_iff).symm
 
 /-- The attempt of a group in the value pool of the payments, before the test of its change
@@ -146,19 +152,45 @@ theorem pairwise_card_generalAttempts (pools : PoolSet) (L : AttemptLocks) :
   omega
 
 /-- The source summary of the candidates of an attempt. The argument `a` is the attempt. The result
-is the source summary of the notes of the source value pools of `a`,
-`SourceSummary.ofPools a.sources`. The change strategy lists the change modes of an attempt from its
-kind and this summary. -/
+has the source value pools of `a`. Its field `coinbase` is `true` exactly when some output of
+`a.outputs` has a class of coinbase outputs, and its field `postQuantum` is `true` exactly when some
+output of `a.outputs` has a post-quantum class. The change strategy lists the change modes of an
+attempt from its kind and this summary. -/
 def sourceSummary (a : Attempt) : SourceSummary :=
-  .ofPools a.sources
+  { pools := a.sources
+    coinbase := a.outputs.any fun o => (InputClass.transparent o.cls).isCoinbase
+    postQuantum := a.outputs.any fun o => (InputClass.transparent o.cls).isPostQuantum }
 
-/-- A candidate of notes with the source value pools of an attempt has the source summary of the
-attempt. Let the candidate of the lists of notes `notes` have the source value pools of `a`. Then
-its source summary is `a.sourceSummary`. -/
+/-- The source summary of an attempt without a transparent output is that of the notes of its source
+value pools: if `a.outputs = []`, then `a.sourceSummary = .ofPools a.sources`. -/
+theorem sourceSummary_of_outputs_eq_nil {a : Attempt} (h : a.outputs = []) :
+    a.sourceSummary = .ofPools a.sources := by
+  unfold sourceSummary
+  rw [h]
+  rfl
+
+/-- A candidate with the source value pools of an attempt and with the transparent outputs that
+every candidate of the attempt spends has the source summary of the attempt. Let the candidate of
+the lists of notes `notes` and the outputs `a.outputs` have the source value pools of `a`. Then its
+source summary is `a.sourceSummary`. -/
 theorem sourceSummary_ofNotes {a : Attempt} {notes : Pool → List Note}
-    (h : (Candidate.ofNotes notes).sources = a.sources) :
-    (Candidate.ofNotes notes).sourceSummary = a.sourceSummary := by
-  rw [(Candidate.notesOnly_ofNotes notes).sourceSummary_eq, h, sourceSummary]
+    (h : (Candidate.ofNotes notes a.outputs).sources = a.sources) :
+    (Candidate.ofNotes notes a.outputs).sourceSummary = a.sourceSummary := by
+  have hbit : ∀ p : TransparentClass → Bool,
+      decide (∃ k, 0 < (Candidate.ofNotes notes a.outputs).counts k ∧
+        k.transparent?.any p = true) = a.outputs.any fun o => p o.cls := by
+    intro p
+    rw [Bool.eq_iff_iff, decide_eq_true_iff, InputClass.exists_any_transparent?_iff,
+      List.any_eq_true]
+    constructor
+    · intro ⟨t, ht, hp⟩
+      obtain ⟨o, ho, rfl⟩ := (SpendableOutput.countIn_pos_iff a.outputs t).mp ht
+      exact ⟨o, ho, hp⟩
+    · intro ⟨o, ho, hp⟩
+      exact ⟨o.cls, (SpendableOutput.countIn_pos_iff a.outputs o.cls).mpr ⟨o, ho, rfl⟩, hp⟩
+  show SourceSummary.mk _ _ _ = SourceSummary.mk _ _ _
+  rw [SourceSummary.mk.injEq]
+  exact ⟨h, hbit _, hbit _⟩
 
 end Attempt
 

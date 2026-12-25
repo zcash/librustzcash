@@ -107,13 +107,13 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 theorem furtherBalance?_of_proposalSound
     (hs : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sourceSummary) notes m b) :
     sc.furtherBalance? splits? a m notes = some b := by
-  have ha : a.withSources (Candidate.ofNotes notes).sources = a := by
+  have ha : a.withSources (Candidate.ofNotes notes a.outputs).sources = a := by
     rw [hs.sources]
     exact a.withSources_self
   refine (furtherBalance?_eq_some_iff ..).mpr
     { listsChangeMode := ?_, limitTest := ?_, balance := ?_ }
-  · show m ∈ sc.modesFor splits? (a.withSources (Candidate.ofNotes notes).sources).kind
-      (a.withSources (Candidate.ofNotes notes).sources).sourceSummary
+  · show m ∈ sc.modesFor splits? (a.withSources (Candidate.ofNotes notes a.outputs).sources).kind
+      (a.withSources (Candidate.ofNotes notes a.outputs).sources).sourceSummary
     rw [ha]
     exact hs.listed
   · rw [ha]
@@ -127,7 +127,7 @@ theorem testedProposal_of_proposalSound
     (hs : sc.ProposalSound v a (sc.modesFor splits? a.kind a.sourceSummary) notes m b) :
     sc.TestedProposal splits? a { attempt := a, notes := notes, changeMode := m, balance := b } :=
   { attempt_eq := by
-      show a = a.withSources (Candidate.ofNotes notes).sources
+      show a = a.withSources (Candidate.ofNotes notes a.outputs).sources
       rw [hs.sources, a.withSources_self]
     tests := (furtherBalance?_eq_some_iff ..).mp (furtherBalance?_of_proposalSound hs) }
 
@@ -176,27 +176,28 @@ variable {extra : Pool → List Note} {P : Proposal}
 /-- The call of the balance function for the candidate of the proposal, in its change mode and the
 rule context of its attempt, returns its balance. -/
 theorem balance (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sc.balanceCall P.attempt (Candidate.ofNotes P.notes) P.changeMode = .ok P.balance := by
+    sc.balanceCall P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode =
+      .ok P.balance := by
   rw [hs.tested.attempt_eq]
   exact hs.tested.tests.balance
 
 /-- The candidate of the proposal passes the limit test in its change mode. -/
 theorem limitTest (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sc.PassesLimitTest P.attempt (Candidate.ofNotes P.notes) P.changeMode := by
+    sc.PassesLimitTest P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode := by
   rw [hs.tested.attempt_eq]
   exact hs.tested.tests.limitTest
 
 /-- The candidate of the proposal is admissible in its change mode, in the rule context of its
 attempt. -/
 theorem admissible (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    Admissible (sc.attemptContext P.attempt) (Candidate.ofNotes P.notes) P.changeMode :=
+    Admissible (sc.attemptContext P.attempt) (Candidate.ofNotes P.notes a.outputs) P.changeMode :=
   (Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee P.attempt.kind) _ _).mp
     ⟨_, hs.balance⟩
 
 /-- Conservation: the input totals of the candidate of the proposal sum to the payouts with the
 ZIP 233 amount, the fee of its balance, and the values of its change outputs. -/
 theorem conservation (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sumClasses (Candidate.ofNotes P.notes).totals =
+    sumClasses (Candidate.ofNotes P.notes a.outputs).totals =
       sc.payouts.total + P.balance.feePaid.val + (P.balance.changeValues.map Zatoshis.val).sum :=
   conservation_of_balanceCall hs.balance
 
@@ -209,19 +210,20 @@ theorem change_add_feePaid
       (b.changeValues.map Zatoshis.val).sum + b.feePaid.val + P.freeValue notes := by
   have hcons := hs.conservation
   have hcons₀ := hs.unswept.conservation
-  have htot := hs.extendsNotes.sumClasses_totals []
+  have htot := hs.extendsNotes.sumClasses_totals a.outputs
   omega
 
 /-- Rule V2 holds for the candidate of the proposal and the change of its balance. -/
 theorem ruleV2 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    RuleV2 sc.closures (Candidate.ofNotes P.notes).counts (Candidate.ofNotes P.notes).totals
+    RuleV2 sc.closures (Candidate.ofNotes P.notes a.outputs).counts
+      (Candidate.ofNotes P.notes a.outputs).totals
       sc.payouts P.changeMode.destination (P.balance.changeValues.map Zatoshis.val).sum :=
   ruleV2_of_balanceCall hs.balance
 
 /-- Rule V1 for the mode fee and the surplus of the candidate of the proposal, in the rule context
 of its attempt, returns the change values and the fee of its balance. -/
 theorem ruleV1 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    (sc.attemptContext P.attempt).ruleV1Result? (Candidate.ofNotes P.notes) P.changeMode =
+    (sc.attemptContext P.attempt).ruleV1Result? (Candidate.ofNotes P.notes a.outputs) P.changeMode =
       some
         { changeValues := P.balance.changeValues.map Zatoshis.val
           feePaid := P.balance.feePaid.val } :=
@@ -229,7 +231,7 @@ theorem ruleV1 (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m 
 
 /-- The facts of the fee hold for the proposal (`SearchContext.FeeFacts`). -/
 theorem fee (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    sc.FeeFacts P.attempt (Candidate.ofNotes P.notes) P.changeMode P.balance :=
+    sc.FeeFacts P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode P.balance :=
   feeFacts_of_balanceCall hs.balance
 
 /-- The change mode of the proposal is in the list of change modes for the kind and the source
@@ -247,10 +249,12 @@ modes for the attempt of the proposal (`SearchContext.FurtherNotesSound.listed`)
 theorem ruleV3_of_listed
     (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P)
     (hg : sc.Guarantees) (hsplits : sc.SplitsFor testSplits?) :
-    RuleV3 (sc.attemptContext P.attempt) (Candidate.ofNotes P.notes) P.changeMode := by
-  have hsrc : (Candidate.ofNotes P.notes).sources = P.attempt.sources := by
-    rw [hs.tested.attempt_eq]
+    RuleV3 (sc.attemptContext P.attempt) (Candidate.ofNotes P.notes a.outputs) P.changeMode := by
+  have houtputs := hs.tested.outputs_eq
+  have hsrc : (Candidate.ofNotes P.notes P.attempt.outputs).sources = P.attempt.sources := by
+    rw [houtputs, hs.tested.attempt_eq]
     rfl
+  rw [← houtputs]
   exact ruleV3_of_mem_listWithSplits
     (listWithSplits_modesFor hg hsplits P.attempt.kind P.attempt.sourceSummary)
     (Attempt.sourceSummary_ofNotes hsrc) hs.listed
@@ -278,7 +282,7 @@ theorem mem_notes_or_mem_extra
 /-- The spend counts and the input totals of the candidate of the proposal agree: the notes of the
 result are eligible notes, and the further notes are worth more than 0. -/
 theorem countsAgree (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    (Candidate.ofNotes P.notes).CountsAgree := by
+    (Candidate.ofNotes P.notes a.outputs).CountsAgree := by
   obtain ⟨s, hsel⟩ := hs.unswept.selection
   refine Candidate.countsAgree_ofNotes (fun x note hmem => ?_) _
   rcases hs.mem_notes_or_mem_extra hmem with he | hd
@@ -287,7 +291,7 @@ theorem countsAgree (hs : sc.FurtherNotesSound v lists splits? testSplits? a not
 
 /-- Every source value pool of the candidate of the proposal is usable. -/
 theorem sourcesUsable (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P) :
-    (sc.attemptContext P.attempt).SourcesUsable (Candidate.ofNotes P.notes) := by
+    (sc.attemptContext P.attempt).SourcesUsable (Candidate.ofNotes P.notes a.outputs) := by
   obtain ⟨s, hsel⟩ := hs.unswept.selection
   intro x hpos
   rw [Candidate.ofNotes_counts] at hpos
@@ -304,7 +308,7 @@ theorem sourcesUsable (hs : sc.FurtherNotesSound v lists splits? testSplits? a n
 the guarantees. -/
 theorem closureRules (hs : sc.FurtherNotesSound v lists splits? testSplits? a notes m b extra P)
     (hg : sc.Guarantees) :
-    sc.ClosureRuleFacts P.attempt (Candidate.ofNotes P.notes) P.changeMode P.balance :=
+    sc.ClosureRuleFacts P.attempt (Candidate.ofNotes P.notes a.outputs) P.changeMode P.balance :=
   closureRuleFacts_of_balanceCall hg hs.countsAgree hs.sourcesUsable hs.balance
 
 /-- No bundle in a value pool that is not usable. Let the fixed context have the guarantees, and
@@ -316,7 +320,7 @@ theorem noBundle_of_notUsable
     (hg : sc.Guarantees) (hreq : sc.RequiredBundlesUsable) :
     ∀ x, sc.usable x = false →
       (sc.layout.layout (sc.attemptContext P.attempt) P.changeMode
-        (Candidate.ofNotes P.notes).counts).shielded x = BundleLayout.empty :=
+        (Candidate.ofNotes P.notes a.outputs).counts).shielded x = BundleLayout.empty :=
   noBundle_of_ruleV3 hg hreq hs.sourcesUsable hs.admissible.v3
 
 end FurtherNotesSound

@@ -222,8 +222,10 @@ theorem noClosedPoolPayment_iff (sc : SearchContext) (k : AttemptKind) :
 attempts of a search is not empty: for an attempt `a` of the list, the change strategy lists a
 change mode for the potential attempt `a.toPotential`. -/
 theorem hasPotentialChangeMode_of_mem_attempts {lists : SearchLists} {a : Attempt}
-    (ha : a ∈ sc.attempts lists) : sc.HasPotentialChangeMode :=
-  ⟨a.toPotential, toPotential_mem_potentialAttempts ha, changeModes_ne_nil_of_mem_attempts ha⟩
+    (ha : a ∈ sc.attempts lists) : sc.HasPotentialChangeMode := by
+  have hmodes := changeModes_ne_nil_of_mem_attempts ha
+  rw [Attempt.sourceSummary_of_outputs_eq_nil (outputs_eq_nil_of_mem_attempts ha)] at hmodes
+  exact ⟨a.toPotential, toPotential_mem_potentialAttempts ha, hmodes⟩
 
 /-- When the spend policy of the caller permits no value pool, the change strategy lists a change
 mode for no potential attempt: if `sc.permitted x = false` for every value pool `x`, then

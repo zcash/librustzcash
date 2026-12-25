@@ -208,10 +208,10 @@ example (r : SearchRun) (a : Attempt) (notes : Pool → List Note) (m₀ m : Cha
     (hp : addDustSearch.unsweptProposal a notes m₀ b₀ none = .passes m b)
     (hlt : (addDustSearch.addFreeInputs (dustToFeeView.searchLists addDustSearch.params) none a
       notes m b).balance.feePaid.val < b.feePaid.val) :
-    1_000 ≤ (addDustSearch.attemptContext a).surplus (Candidate.ofNotes notes) m +
+    1_000 ≤ (addDustSearch.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
         (addDustSearch.addFreeInputs (dustToFeeView.searchLists addDustSearch.params) none a
           notes m b).freeValue notes ∨
-      100_000 < (addDustSearch.attemptContext a).surplus (Candidate.ofNotes notes) m +
+      100_000 < (addDustSearch.attemptContext a).surplus (Candidate.ofNotes notes a.outputs) m +
         (addDustSearch.addFreeInputs (dustToFeeView.searchLists addDustSearch.params) none a
           notes m b).freeValue notes :=
   (SearchContext.runRequest_addFreeInputs_sound (splits? := none) addDustSearch_guarantees

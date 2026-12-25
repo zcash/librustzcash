@@ -9,9 +9,10 @@ transparent input classes with the weight of an input byte of a class
 (`TransparentClass.byteWeight`, with its value 1 for the weight 1 in
 `TransparentClass.byteWeight_one`), the input classes with their list, the transparent input class
 of an input class (`InputClass.transparent?`) with the lemmas on the input classes without a value
-pool (`InputClass.pool?_eq_none_iff`, `InputClass.pool?_eq_none_of_any_transparent?`) and on unequal
-input classes (`InputClass.notes_ne_transparent`, `InputClass.transparent_ne_transparent`), whether
-an input class holds coinbase outputs or post-quantum outputs (`InputClass.isCoinbase`,
+pool (`InputClass.pool?_eq_none_iff`, `InputClass.pool?_eq_none_of_any_transparent?`), on a test of
+the transparent input class (`InputClass.exists_any_transparent?_iff`) and on unequal input classes
+(`InputClass.notes_ne_transparent`, `InputClass.transparent_ne_transparent`), whether an input class
+holds coinbase outputs or post-quantum outputs (`InputClass.isCoinbase`,
 `InputClass.isPostQuantum`), and the functions on the input classes from a function on the value
 pools and a function on the transparent input classes (`InputClass.ofParts`) and from a function on
 the value pools alone (`InputClass.ofPools`).
@@ -219,6 +220,21 @@ theorem pool?_eq_none_of_any_transparent? {k : InputClass} {p : TransparentClass
   match k, h with
   | transparent _, _ => rfl
 
+/-- Some input class has a property, and its transparent input class satisfies a test, exactly when
+some transparent input class has the property and satisfies the test. The argument `P` is the
+property, a predicate on the input classes, and `p` is the test, a function on the transparent input
+classes. The notes of a value pool satisfy no such test. The functions `InputClass.isCoinbase` and
+`InputClass.isPostQuantum` have the form `k.transparent?.any p`, each for its own test. -/
+theorem exists_any_transparent?_iff {P : InputClass → Prop} {p : TransparentClass → Bool} :
+    (∃ k, P k ∧ k.transparent?.any p = true) ↔ ∃ t, P (.transparent t) ∧ p t = true := by
+  constructor
+  · intro ⟨k, hk, hp⟩
+    cases k with
+    | notes x => nomatch hp
+    | transparent t => exact ⟨t, hk, hp⟩
+  · intro ⟨t, ht, hp⟩
+    exact ⟨.transparent t, ht, hp⟩
+
 /-- The notes of a value pool are not a transparent input class: `notes x ≠ transparent t`. -/
 theorem notes_ne_transparent (x : Pool) (t : TransparentClass) : notes x ≠ transparent t :=
   fun h => nomatch h
@@ -297,6 +313,14 @@ theorem ofParts_eq_of_pool?_eq_none {α : Type} (f g : Pool → α) (h : Transpa
   obtain ⟨t, rfl⟩ := (pool?_eq_none_iff k).mp hk
   rfl
 
+/-- Let `f x ≤ h (notes x)` at every value pool `x`, and `g t ≤ h (transparent t)` at every
+transparent input class `t`. Then `InputClass.ofParts f g` is at most `h` at every input class. -/
+theorem ofParts_le {f : Pool → Nat} {g : TransparentClass → Nat} {h : InputClass → Nat}
+    (hnotes : ∀ x, f x ≤ h (notes x)) (htransparent : ∀ t, g t ≤ h (transparent t)) :
+    ∀ k, ofParts f g k ≤ h k
+  | notes x => hnotes x
+  | transparent t => htransparent t
+
 /-- Let `f x ≤ g x` at every value pool `x`, and let `h` be a function on the transparent input
 classes. Then `InputClass.ofParts f h` is at most `InputClass.ofParts g h` at every input class. -/
 theorem ofParts_le_ofParts {f g : Pool → Nat} (hfg : ∀ x, f x ≤ g x) (h : TransparentClass → Nat) :
@@ -323,20 +347,6 @@ theorem ofPools_of_pool?_eq_none {α : Type} (f : Pool → α) (other : α) {k :
     (hk : k.pool? = none) : ofPools f other k = other := by
   obtain ⟨t, rfl⟩ := (pool?_eq_none_iff k).mp hk
   rfl
-
-/-- Let `f x ≤ g (notes x)` at every value pool `x`. Then `InputClass.ofPools f 0` is at most `g`
-at every input class. -/
-theorem ofPools_le {f : Pool → Nat} {g : InputClass → Nat}
-    (h : ∀ x, f x ≤ g (notes x)) : ∀ k, ofPools f 0 k ≤ g k :=
-  of_notes_of_pool?_eq_none (P := fun j => ofPools f 0 j ≤ g j) h fun _ hp => by
-    rw [ofPools_of_pool?_eq_none f 0 hp]
-    exact Nat.zero_le _
-
-/-- Let `f x ≤ g x` at every value pool `x`. Then `InputClass.ofPools f 0` is at most
-`InputClass.ofPools g 0` at every input class. -/
-theorem ofPools_le_ofPools {f g : Pool → Nat} (h : ∀ x, f x ≤ g x) :
-    ∀ k, ofPools f 0 k ≤ ofPools g 0 k :=
-  ofParts_le_ofParts h _
 
 end InputClass
 

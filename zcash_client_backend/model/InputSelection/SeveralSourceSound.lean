@@ -55,7 +55,7 @@ and that `x` is a source value pool of `a`. -/
 theorem exists_selection_memberNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder)
     (k : Nat) :
-    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
+    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
       s.notes = lists.memberNotes sc.params a.sources a.locks n x o k := by
   have hearlier : lists.earlierNotes sc.params a.sources a.locks n =
       (v.searchLists sc.params).earlierNotes sc.params a.sources a.locks n :=
@@ -63,12 +63,12 @@ theorem exists_selection_memberNotes (hagree : lists.AgreesWith v sc.params)
       (sc.locks_mem_of_mem_attempts ha) sc.params n
   cases o with
   | byAge =>
-    refine ⟨(v.ageListFamily sc.params a.sources a.locks [] n x hx).member k, ?_⟩
+    refine ⟨(v.ageListFamily sc.params a.sources a.locks a.outputs n x hx).member k, ?_⟩
     rw [SearchLists.memberNotes, SearchLists.familyList, hearlier,
       eligibleByAge_eq_view hagree ha hx]
     rfl
   | byValue =>
-    refine ⟨(v.valueListFamily sc.params a.sources a.locks [] n x hx).member k, ?_⟩
+    refine ⟨(v.valueListFamily sc.params a.sources a.locks a.outputs n x hx).member k, ?_⟩
     rw [SearchLists.memberNotes, SearchLists.familyList, hearlier,
       eligibleByValue_eq_view hagree ha hx]
     rfl
@@ -80,7 +80,7 @@ value pools of the attempt. The hypotheses are those of
 theorem sources_memberNotes (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) {n : NoteCounts} (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y)
     {k : Nat} (hk : 1 ≤ k) (o : FamilyOrder) :
-    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).sources =
+    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).sources =
       a.sources := by
   cases o with
   | byAge =>
@@ -93,9 +93,9 @@ selection of the eligible notes of the attempt. The hypotheses are that the list
 view and that `a` is an attempt of the list. -/
 theorem exists_selection_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) :
-    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
+    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
       s.notes = lists.allByValueNotes sc.params a.sources a.locks := by
-  refine ⟨v.listEarlier sc.params a.sources a.locks []
+  refine ⟨v.listEarlier sc.params a.sources a.locks a.outputs
     (fun y => (lists.eligibleByValue sc.params a.locks y).length), ?_⟩
   rw [WalletView.listEarlier_notes_eq, SearchLists.allByValueNotes,
     SearchLists.earlierNotes_congr hagree (sc.queried_of_mem_attempts ha)
@@ -106,7 +106,7 @@ source value pools of the attempt, under the hypotheses of
 `SearchContext.exists_selection_allByValueNotes`. -/
 theorem sources_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) :
-    (Candidate.ofNotes (lists.allByValueNotes sc.params a.sources a.locks)).sources =
+    (Candidate.ofNotes (lists.allByValueNotes sc.params a.sources a.locks) a.outputs).sources =
       a.sources := by
   funext y
   rw [Bool.eq_iff_iff, Candidate.sources_eq_true_iff, Candidate.ofNotes_counts]
@@ -150,9 +150,10 @@ counts and input totals agree. -/
 theorem selection_of_mem_severalSourceCandidates (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hlast : a.lastPool? = some x) {notes : Pool → List Note}
     (hmem : notes ∈ sc.severalSourceCandidates lists a x) :
-    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
+    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
       s.notes = notes ∧ (∀ y, a.sources y = true → notes y ≠ []) ∧
-      (Candidate.ofNotes notes).sources = a.sources ∧ (Candidate.ofNotes notes).CountsAgree := by
+      (Candidate.ofNotes notes a.outputs).sources = a.sources ∧
+        (Candidate.ofNotes notes a.outputs).CountsAgree := by
   have hx := Attempt.source_of_lastPool? hlast
   obtain ⟨l, hl, hn⟩ := AttemptStep.exists_of_mem_candidatesOf hmem
   rw [severalSourceSteps, List.mem_append, List.mem_flatMap, List.mem_singleton] at hl
@@ -275,7 +276,8 @@ theorem attemptSearch_record (sc : SearchContext) (lists : SearchLists) (a : Att
 
 /-- A result of the search within an attempt. The search returns `.result notes m b` exactly when
 the candidates of the search are `pre ++ notes :: post`, no change mode passes for any candidate of
-`pre`, and the evaluation of `Candidate.ofNotes notes` passes in `m` with the balance `b`. -/
+`pre`, and the evaluation of `Candidate.ofNotes notes a.outputs` passes in `m` with the balance `b`.
+-/
 theorem attemptSearch_outcome_eq_result_iff (sc : SearchContext) (lists : SearchLists)
     (a : Attempt) (records : Records SurplusRecord) (notes : Pool → List Note) (m : ChangeMode)
     (b : TransactionBalance) :
@@ -299,9 +301,9 @@ theorem attemptSearch_outcome_eq_noResult_iff (sc : SearchContext) (lists : Sear
 
 /-- An error of the search within an attempt. The search returns `.error e` exactly when one of two
 cases holds. In the first, the candidates of the search are `pre ++ notes :: post`, no change mode
-passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes` ends with `e`. In
-the second, no change mode passes for any candidate of the search, and the first error of the steps
-of the search, the error of a search for a least count, is `e`. -/
+passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes a.outputs` ends
+with `e`. In the second, no change mode passes for any candidate of the search, and the first error
+of the steps of the search, the error of a search for a least count, is `e`. -/
 theorem attemptSearch_outcome_eq_error_iff (sc : SearchContext) (lists : SearchLists)
     (a : Attempt) (records : Records SurplusRecord) (e : SearchError) :
     (sc.attemptSearch lists a records).outcome = .error e ↔
@@ -346,8 +348,8 @@ theorem severalSourceSearch_of_familyError {records : Records SurplusRecord} {n 
 the search within `a` with the last value pool `x` returns `.error e`, then one of two cases holds.
 
 * An evaluation ends with `e`: the candidates of the search are `pre ++ notes :: post`, no change
-  mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes` ends with
-  `e`.
+  mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes a.outputs`
+  ends with `e`.
 * A search for a least count returns `e`: the pairs of a kept choice and a family order are
   `pre ++ (n, o) :: post`; for every pair of `pre`, the searches for the least counts return results
   without an error and no change mode passes for any member that the wallet evaluates for them; and

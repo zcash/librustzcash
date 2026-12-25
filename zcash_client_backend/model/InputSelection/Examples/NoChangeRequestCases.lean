@@ -217,7 +217,7 @@ example {lists : SearchLists} {v : WalletView} {P : Proposal} (action : DustActi
     P.balance.feePaid.val -
         (noChangeSearch action 1_000).layout.modeFeeUnder (noChangeSearch action 1_000).feeRule
             ((noChangeSearch action 1_000).attemptContext P.attempt) P.changeMode
-            (Candidate.ofNotes P.notes).counts ≤ 20_000 ∧
+            (Candidate.ofNotes P.notes P.attempt.outputs).counts ≤ 20_000 ∧
       (¬ P.changeMode.HasChangeOutput → P.balance.changeValues = []) :=
   ⟨(SearchContext.proposeRequest_feeFacts hagree h).excess_le,
     fun hchange => (SearchContext.proposeRequest_noChangeOutput hagree h hchange).1⟩

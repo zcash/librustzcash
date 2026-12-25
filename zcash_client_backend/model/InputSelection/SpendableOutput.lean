@@ -9,8 +9,10 @@ list of such outputs, the number of outputs of a transparent input class
 the list (`SpendableOutput.valueSum`).
 
 The module holds these theorems: a list has no output of a class exactly when its outputs of the
-class are worth 0 in all (`SpendableOutput.countIn_eq_zero_iff`); and the total values of all
-classes sum to the total value of the list (`SpendableOutput.sum_valueIn`).
+class are worth 0 in all (`SpendableOutput.countIn_eq_zero_iff`); it has a positive number of
+outputs of a class exactly when some output of the list has the class
+(`SpendableOutput.countIn_pos_iff`); and the total values of all classes sum to the total value of
+the list (`SpendableOutput.sum_valueIn`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -60,6 +62,18 @@ theorem countIn_eq_zero_iff (outputs : List SpendableOutput) (t : TransparentCla
     countIn outputs t = 0 ↔ valueIn outputs t = 0 := by
   rw [countIn, valueIn, List.length_eq_zero_iff,
     ListSum.sum_map_eq_zero_iff fun o _ => o.value_pos]
+
+/-- The list `outputs` has a positive number of outputs in the class `t` exactly when some output of
+the list has the class `t`. -/
+theorem countIn_pos_iff (outputs : List SpendableOutput) (t : TransparentClass) :
+    0 < countIn outputs t ↔ ∃ o ∈ outputs, o.cls = t := by
+  rw [countIn, List.length_pos_iff_exists_mem]
+  constructor
+  · intro ⟨o, ho⟩
+    obtain ⟨hmem, hcls⟩ := List.mem_filter.mp ho
+    exact ⟨o, hmem, of_decide_eq_true hcls⟩
+  · intro ⟨o, ho, ht⟩
+    exact ⟨o, List.mem_filter.mpr ⟨ho, decide_eq_true ht⟩⟩
 
 /-- The sum of `valueIn outputs t` over the list of all transparent input classes `t` is the total
 value of `outputs`. -/

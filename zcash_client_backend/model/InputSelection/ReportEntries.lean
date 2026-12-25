@@ -101,7 +101,8 @@ theorem candidate_eq_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params
     (hpass : lists.passesRange sc.params = true) (h : sc.allNotesCalls lists = .ok entries)
     (he : e ∈ entries) :
     e.candidate =
-      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks).allNotes.candidate := by
+      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks
+        e.attempt.outputs).allNotes.candidate := by
   obtain ⟨ha, _, _⟩ := entry_pair_of_mem_allNotesCalls h he
   obtain ⟨_, hall⟩ := (sc.allNotesCalls_eq_ok_iff lists entries).mp h
   obtain ⟨hcand, _⟩ := hall e he
@@ -138,6 +139,7 @@ theorem notesOnly_of_mem_allNotesCalls (h : sc.allNotesCalls lists = .ok entries
     (he : e ∈ entries) : e.candidate.NotesOnly := by
   obtain ⟨_, hall⟩ := (sc.allNotesCalls_eq_ok_iff lists entries).mp h
   obtain ⟨hcand, _⟩ := hall e he
+  rw [outputs_eq_nil_of_mem_attempts (entry_pair_of_mem_allNotesCalls h he).1] at hcand
   exact SearchLists.notesOnly_of_allNotesCandidate?_eq_some hcand
 
 /-! ## The result of an entry -/
@@ -169,7 +171,8 @@ theorem result_cases_of_mem_allNotesCalls (hagree : lists.AgreesWith v sc.params
       rw [candidate_eq_of_mem_allNotesCalls hagree hpass h he] at hfails
       exact absurd hfails (balanceCall_ne_changeModeNotPermitted hns hm
         (Attempt.sourceSummary_ofNotes (Selection.sources_candidate_eq_of_ne_nil
-          (s := (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks).allNotes)
+          (s := (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks
+            e.attempt.outputs).allNotes)
           fun x hx => sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hx)))
 
 /-- An entry whose value is too low. Let the all-notes calls return the entries `entries`, and let

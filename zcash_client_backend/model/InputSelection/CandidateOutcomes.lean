@@ -31,7 +31,7 @@ variable {sc : SearchContext} {a : Attempt}
 /-- The three outcomes of a run. Either no change mode passes for any candidate of the list and the
 outcome is `.noResult`; or the list is `pre ++ notes :: post`, no change mode passes for any
 candidate of `pre`, and the outcome of the run is the result or the error of the evaluation of
-`Candidate.ofNotes notes`. -/
+`Candidate.ofNotes notes a.outputs`. -/
 theorem runCandidates_outcome_cases (sc : SearchContext) (a : Attempt)
     (l : List (Pool → List Note)) (records : Records SurplusRecord) :
     ((∀ n ∈ l, sc.candidateOutcome a n = .noChangeMode) ∧
@@ -65,8 +65,8 @@ theorem runCandidates_outcome_cases (sc : SearchContext) (a : Attempt)
     | noChangeMode => exact absurd hn hnot
 
 /-- The run has the outcome `.result notes m b` exactly when the list is `pre ++ notes :: post`, no
-change mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes`
-passes in `m` with the balance `b`. -/
+change mode passes for any candidate of `pre`, and the evaluation of
+`Candidate.ofNotes notes a.outputs` passes in `m` with the balance `b`. -/
 theorem runCandidates_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
     (l : List (Pool → List Note)) (records : Records SurplusRecord) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) :
@@ -88,8 +88,8 @@ theorem runCandidates_outcome_eq_result_iff (sc : SearchContext) (a : Attempt)
       ((evaluate_outcome_eq_candidateOutcome ..).trans hpass)]
 
 /-- The run has the outcome `.error e` exactly when the list is `pre ++ notes :: post`, no change
-mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes` ends with
-`e`. -/
+mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes a.outputs`
+ends with `e`. -/
 theorem runCandidates_outcome_eq_error_iff (sc : SearchContext) (a : Attempt)
     (l : List (Pool → List Note)) (records : Records SurplusRecord) (e : SearchError) :
     (sc.runCandidates a l records).outcome = .error e ↔
@@ -125,9 +125,9 @@ theorem runCandidates_outcome_eq_noResult_iff (sc : SearchContext) (a : Attempt)
     exact runCandidates_outcome_of_forall_noChangeMode hall records
 
 /-- A result. If the run returns `.result notes m b`, then the list is `pre ++ notes :: post`, no
-change mode passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes`
-passes in `m` with the balance `b`. The wallet evaluates the candidates of `pre` and `notes`, and no
-candidate after `notes`. -/
+change mode passes for any candidate of `pre`, and the evaluation of
+`Candidate.ofNotes notes a.outputs` passes in `m` with the balance `b`. The wallet evaluates the
+candidates of `pre` and `notes`, and no candidate after `notes`. -/
 theorem runCandidates_result {l : List (Pool → List Note)} {records : Records SurplusRecord}
     {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
     (h : (sc.runCandidates a l records).outcome = .result notes m b) :
@@ -140,8 +140,9 @@ theorem runCandidates_result {l : List (Pool → List Note)} {records : Records 
     runEvaluated_cons_of_ne (fun h' => nomatch hpass.symm.trans h')]
 
 /-- An error. If the run returns `.error e`, then the list is `pre ++ notes :: post`, no change mode
-passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes` ends with `e`.
-The wallet evaluates the candidates of `pre` and `notes`, and no candidate after `notes`. -/
+passes for any candidate of `pre`, and the evaluation of `Candidate.ofNotes notes a.outputs` ends
+with `e`. The wallet evaluates the candidates of `pre` and `notes`, and no candidate after `notes`.
+-/
 theorem runCandidates_error {l : List (Pool → List Note)} {records : Records SurplusRecord}
     {e : SearchError} (h : (sc.runCandidates a l records).outcome = .error e) :
     ∃ pre notes post, l = pre ++ notes :: post ∧

@@ -38,7 +38,7 @@ theorem sumClasses_memberNotes_le_of_mem_attempts (hagree : lists.AgreesWith v s
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {x : Pool} (hx : a.sources x = true) (n : NoteCounts) (o : FamilyOrder) (k : Nat) :
     sumClasses (Candidate.ofNotes
-      (lists.memberNotes sc.params a.sources a.locks n x o k)).totals ≤ MAX_MONEY := by
+      (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).totals ≤ MAX_MONEY := by
   cases o with
   | byAge => exact sumClasses_ageMember_le_of_mem_attempts hagree hpass ha hx k
   | byValue => exact sumClasses_valueMember_le_of_mem_attempts hagree hpass ha hx k
@@ -68,10 +68,10 @@ inductive FeeErrorCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) 
   /-- An evaluation of a candidate of the search within `a`. -/
   | evaluation {notes : Pool → List Note} {m : ChangeMode}
       (hmem : notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a))
-      (hcalled : m ∈ sc.calls a (Candidate.ofNotes notes))
+      (hcalled : m ∈ sc.calls a (Candidate.ofNotes notes a.outputs))
       (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
-      (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes) m)
-      (hcall : sc.balanceCall a (Candidate.ofNotes notes) m = .ends .feeUnavailable)
+      (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes a.outputs) m)
+      (hcall : sc.balanceCall a (Candidate.ofNotes notes a.outputs) m = .ends .feeUnavailable)
   /-- A step of a search for the least count of a family of the search within `a`. -/
   | leastCountStep {x : Pool} {n : NoteCounts} {o : FamilyOrder} {m : ChangeMode} {k : Nat}
       {ppre ppost : List (NoteCounts × FamilyOrder)} {mpre mpost : List ChangeMode}
@@ -82,17 +82,20 @@ inductive FeeErrorCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) 
           sc.candidateOutcome a notes = .noChangeMode)
       (hmodes : sc.lowerBoundModes a = mpre ++ m :: mpost)
       (hmpre : ∀ m' ∈ mpre,
-        (lists.familyLeastCountErr sc.params a.sources a.locks [] n x o sc.layout
+        (lists.familyLeastCountErr sc.params a.sources a.locks a.outputs n x o sc.layout
         sc.feeRule (sc.attemptContext a) m').isOk = true)
       (hprobes : LeastCount.probes (fun j => LeastCount.okTrue
-        ((Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o j)).searchStep
+        ((Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o j)
+          a.outputs).searchStep
           sc.layout sc.feeRule (sc.attemptContext a) m)) 1
         (lists.familyList sc.params a.locks x o).length = kpre ++ k :: kpost)
       (hkpre : ∀ j ∈ kpre, ((Candidate.ofNotes
-        (lists.memberNotes sc.params a.sources a.locks n x o j)).searchStep sc.layout sc.feeRule
+        (lists.memberNotes sc.params a.sources a.locks n x o j) a.outputs).searchStep
+          sc.layout sc.feeRule
           (sc.attemptContext a) m).isOk = true)
       (hstep : (Candidate.ofNotes
-        (lists.memberNotes sc.params a.sources a.locks n x o k)).searchStep sc.layout sc.feeRule
+        (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).searchStep
+          sc.layout sc.feeRule
           (sc.attemptContext a) m = .error .feeUnavailable)
 
 /-- An evaluation that ends the search within an attempt of the list. Let the lists agree with the
@@ -115,7 +118,7 @@ theorem feeErrorCall_of_evaluation (hagree : lists.AgreesWith v sc.params)
   have hm : m ∈ sc.listedModes a.kind a.sourceSummary := by
     rw [hmodes]
     exact List.mem_append_cons_self
-  have hcalled : m ∈ sc.calls a (Candidate.ofNotes notes) := by
+  have hcalled : m ∈ sc.calls a (Candidate.ofNotes notes a.outputs) := by
     rw [hcalls]
     exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
   obtain ⟨he, _⟩ := Candidate.eq_feeUnavailable_of_balanceCall_eq_ends
@@ -254,11 +257,12 @@ theorem FeeErrorCall.exists_candidate (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (h : sc.FeeErrorCall lists a) :
     ∃ (notes : Pool → List Note) (m : ChangeMode),
-      (∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks), s.notes = notes) ∧
+      (∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
+        s.notes = notes) ∧
       m ∈ sc.listedModes a.kind a.sourceSummary ∧
-      sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
+      sumClasses (Candidate.ofNotes notes a.outputs).totals ≤ MAX_MONEY ∧
       MAX_MONEY < sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts := by
+        (Candidate.ofNotes notes a.outputs).counts := by
   cases h with
   | @evaluation notes m hmem _ hm _ hcall =>
     have hcand := mem_of_mem_runEvaluated hmem

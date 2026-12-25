@@ -90,9 +90,11 @@ most as many eligible notes as its cap by the counts from the lists exactly when
 many eligible notes of the attempt in the view as its cap. -/
 theorem allNotesFit_iff (hagree : lists.AgreesWith v sc.params) (ha : a ∈ sc.attempts lists) :
     sc.AllNotesFit lists a ↔ ∀ y, a.sources y = true →
-      ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length ≤ sc.cap y := by
+      ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes
+        y).length ≤ sc.cap y := by
   have hcount : ∀ y, a.sources y = true → lists.eligibleCount a.locks y =
-      ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length := fun y hy =>
+      ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes
+        y).length := fun y hy =>
     WalletView.eligibleCount_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
       (sc.locks_mem_of_mem_attempts ha) hy
   constructor
@@ -108,8 +110,8 @@ candidate of the attempt, for lists that agree with the view, an attempt of the 
 source value pool with at most as many eligible notes as its cap. -/
 theorem ofNotes_allByValueNotes (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hfit : sc.AllNotesFit lists a) :
-    Candidate.ofNotes (lists.allByValueNotes sc.params a.sources a.locks) =
-      (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate := by
+    Candidate.ofNotes (lists.allByValueNotes sc.params a.sources a.locks) a.outputs =
+      (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate := by
   refine Candidate.ofNotes_eq_of_perm (fun y => ?_) _
   cases hy : a.sources y with
   | true =>
@@ -118,8 +120,8 @@ theorem ofNotes_allByValueNotes (hagree : lists.AgreesWith v sc.params)
       (sc.locks_mem_of_mem_attempts ha) hy (hfit y hy)
   | false =>
     rw [SearchLists.allByValueNotes, SearchLists.earlierNotes_of_not_source hy]
-    show [].Perm ((v.attemptEligible sc.params.floor a.sources a.locks).notes y)
-    rw [(v.attemptEligible sc.params.floor a.sources a.locks).notes_of_not_source y hy]
+    show [].Perm ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes y)
+    rw [(v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes_of_not_source y hy]
 
 /-- The all-notes candidate after no result. Let the lists agree with the view, and let `a` be an
 attempt of the list in which every source value pool has at most as many eligible notes of the
@@ -130,10 +132,10 @@ theorem severalSourceSearch_noResult_allNotes (hagree : lists.AgreesWith v sc.pa
     (ha : a ∈ sc.attempts lists) {records : Records SurplusRecord}
     (h : (sc.severalSourceSearch lists a x records).outcome = .noResult)
     (hfit : ∀ y, a.sources y = true →
-      ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length ≤ sc.cap y) :
+      ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes y).length ≤ sc.cap y) :
     ∃ notes ∈ sc.runEvaluated a (sc.severalSourceCandidates lists a x),
-      Candidate.ofNotes notes =
-          (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate ∧
+      Candidate.ofNotes notes a.outputs =
+          (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate ∧
         sc.candidateOutcome a notes = .noChangeMode := by
   have hfit' := (allNotesFit_iff hagree ha).mpr hfit
   obtain ⟨hevald, _, hallNotes⟩ := severalSourceSearch_noResult h
@@ -153,14 +155,15 @@ of `n` with the count `c` passes or ends with an error: its outcome is not `.noC
 theorem severalSourceSearch_witness_of_sufficient
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate) (hlast : a.lastPool? = some x)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : sc.LowerBoundModeFor a m) (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
     ∃ n c, n ∈ sc.earlierChoices lists a ∧ ¬ sc.ChoiceLeftOut a n x ∧
       m ∈ sc.lowerBoundModes a ∧
-      lists.familyLeastCountErr sc.params a.sources a.locks [] n x .byValue sc.layout sc.feeRule
+      lists.familyLeastCountErr sc.params a.sources a.locks a.outputs n x .byValue
+        sc.layout sc.feeRule
         (sc.attemptContext a) m = .ok (some c) ∧
       sc.candidateOutcome a (lists.memberNotes sc.params a.sources a.locks n x .byValue c) ≠
         .noChangeMode := by
@@ -195,7 +198,8 @@ theorem severalSourceSearch_witness_of_sufficient
         exact s.counts_eq_zero_of_not_source (hy.resolve_right hyx)
   have hkept : ¬ sc.ChoiceLeftOut a (Pool.update (NoteCounts.ofNotes s.notes) x 0) x := fun hleft =>
     not_withinLimits_of_choiceLeftOut hvalid.monotone hleft
-      (fun y hy => (Pool.update_of_ne hy (NoteCounts.ofNotes s.notes) 0).symm) hb hm hwithin
+      (fun y hy => (Pool.update_of_ne hy (NoteCounts.ofNotes s.notes) 0).symm) hb
+      (fun _ => Nat.le_refl _) hm hwithin
   obtain ⟨c, hcErr, _, hsuffc, hwithinc⟩ :=
     valueLeastCountErr_cap_of_mem_attempts hagree hpass ha hvalid hcounts hb hlbC hsuff hwithin
   obtain ⟨hc1, _, _⟩ := LeastCount.leastErr_sound hcErr
@@ -223,7 +227,7 @@ error. -/
 theorem severalSourceSearch_result_or_error
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate) (hlast : a.lastPool? = some x)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : sc.LowerBoundModeFor a m) (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
@@ -259,7 +263,7 @@ error. -/
 theorem attemptSearch_result_or_error (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)

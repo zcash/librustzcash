@@ -49,7 +49,7 @@ theorem map_size_proposalTransparentOutputs (hagree : lists.AgreesWith v sc.para
     (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
     (sc.proposalTransparentOutputs P).map TransparentOutput.size =
       (sc.layout.layout (sc.attemptContext P.attempt) P.changeMode
-        (Candidate.ofNotes P.notes).counts).transparent.outputSizes := by
+        (Candidate.ofNotes P.notes P.attempt.outputs).counts).transparent.outputSizes := by
   rw [LayoutContext.layout_transparent_outputSizes, proposalTransparentOutputs, List.map_append,
     List.map_map]
   refine congrArg (sc.payouts.transparentOutputSizes ++ ·) ?_

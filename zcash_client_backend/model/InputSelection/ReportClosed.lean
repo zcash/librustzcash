@@ -117,7 +117,8 @@ structure ClosedEntryFacts (sc : SearchContext) (v : WalletView) (e : AllNotesEn
   kindEq : sc.Guarantees → e.attempt.kind = .general
   /-- Under the guarantees, the payouts with the ZIP 233 amount plus the mode fee of `A` in `m` are
   at most the sum of the input totals of `A` in the input classes other than the notes of `x`. When
-  `x` is the only source value pool of `a`, that sum is 0. -/
+  `x` is the only source value pool of `a`, that sum is the total value of the transparent outputs
+  that every candidate of `a` spends, so 0 when `a` has no such output. -/
   outflowLe : sc.Guarantees →
     sc.payouts.total + (sc.attemptContext e.attempt).modeFee e.changeMode e.candidate.counts ≤
       sumClassesExcept e.candidate.totals (.notes x)
@@ -125,7 +126,8 @@ structure ClosedEntryFacts (sc : SearchContext) (v : WalletView) (e : AllNotesEn
   the eligible notes of `a` with a note in each source value pool of `a`, if rule V0 holds for the
   candidate of `s` in `m`, then rule V2 at the surplus fails at `x` for the candidate of `s`. -/
   selections : sc.Guarantees → e.attempt.sources = PoolSet.single x →
-    ∀ s : Selection (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks),
+    ∀ s : Selection
+      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks e.attempt.outputs),
       (∀ y, e.attempt.sources y = true → s.notes y ≠ []) →
       RuleV0 (sc.attemptContext e.attempt) s.candidate e.changeMode →
       ¬ RuleV2At sc.closures s.candidate.counts s.candidate.totals sc.payouts
@@ -196,7 +198,8 @@ structure ClosedReportFacts (sc : SearchContext) (lists : SearchLists) (v : Wall
   resultEq : e.result = .error (.closedPoolDeposit x r)
   /-- The candidate of `e` is the candidate of all eligible notes of its attempt in the view. -/
   candidateEq : e.candidate =
-    (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks).allNotes.candidate
+    (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks
+      e.attempt.outputs).allNotes.candidate
   /-- The facts of `SearchContext.ClosedEntryFacts` hold for `e` and `x`. -/
   entry : sc.ClosedEntryFacts v e x
 

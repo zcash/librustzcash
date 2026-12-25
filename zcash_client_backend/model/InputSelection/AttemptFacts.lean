@@ -9,8 +9,9 @@ This module defines the value pools of each group from the view of the wallet
 
 * Each attempt of the list is well formed. Its source value pools are not empty, and each has
   queries and a positive count of eligible notes in the lock classes of the attempt. Its lock
-  classes are those of a group of the policy. The change strategy lists a change mode for it
-  (`SearchContext.exists_source_of_mem_attempts` and the theorems after it).
+  classes are those of a group of the policy. The change strategy lists a change mode for it. Its
+  candidates spend no transparent output (`SearchContext.outputs_eq_nil_of_mem_attempts`,
+  `SearchContext.exists_source_of_mem_attempts` and the theorems after it).
 * For lists that agree with the view, the list of the attempts is the list for the value pools
   from the view, `sc.viewPools v` (`SearchContext.attempts_eq_attemptsFrom_viewPools`). So an
   attempt is in the list exactly when it satisfies the conditions for those value pools
@@ -20,15 +21,16 @@ This module defines the value pools of each group from the view of the wallet
   (`SearchContext.attemptNotes_ne_nil_of_mem_attempts`,
   `SearchContext.exists_selection_of_mem_attempts`).
 * For lists that agree with the view and pass the test of the range, the eligible notes of an
-  attempt of the list are worth at most `MAX_MONEY` in all
-  (`SearchContext.totalValue_le_of_mem_attempts`), and the least count that the wallet computes from
-  the lists is within the limits under the hypotheses of `WalletView.valueLeastCount_cap_of_agreeOn`
-  that do not follow from the fixed context (`SearchContext.valueLeastCount_cap_of_mem_attempts`). A
-  candidate with the source value pools of the attempt has usable sources
-  (`SearchContext.sourcesUsable_of_mem_attempts`). For a candidate with the source summary of the
-  attempt, rule V3 holds exactly when the change strategy lists the change mode without a split
-  (`ChangeMode.withoutSplit`, `SearchContext.ruleV3_attemptContext_iff`). For a change mode that is
-  not a split, rule V3 holds exactly when the change strategy lists that change mode
+  attempt of the list and the transparent outputs that every candidate of the attempt spends are
+  worth at most `MAX_MONEY` in all (`SearchContext.totalValue_le_of_mem_attempts`), and the least
+  count that the wallet computes from the lists is within the limits under the hypotheses of
+  `WalletView.valueLeastCount_cap_of_agreeOn` that do not follow from the fixed context
+  (`SearchContext.valueLeastCount_cap_of_mem_attempts`). A candidate with the source value pools of
+  the attempt has usable sources (`SearchContext.sourcesUsable_of_mem_attempts`). For a candidate
+  with the source summary of the attempt, rule V3 holds exactly when the change strategy lists the
+  change mode without a split (`ChangeMode.withoutSplit`,
+  `SearchContext.ruleV3_attemptContext_iff`). For a change mode that is not a split, rule V3 holds
+  exactly when the change strategy lists that change mode
   (`SearchContext.ruleV3_attemptContext_iff_mem`).
 * A value pool with the cap 0 is a source value pool of no attempt of the list, and is not the
   value pool of an attempt of the kind `paymentPool`
@@ -79,6 +81,13 @@ theorem AttemptOf.pools_of_source (h : sc.AttemptOf pools a) {x : Pool}
     rw [(PoolSet.single_eq_true_iff _ x).mp hx]
     exact hy
   | general _ _ _ _ => exact PoolSet.eq_true_of_firstPools hx
+
+/-- An attempt that satisfies the conditions has no transparent output that every candidate of the
+attempt spends: `a.outputs = []`. -/
+theorem AttemptOf.outputs_eq_nil (h : sc.AttemptOf pools a) : a.outputs = [] := by
+  cases h with
+  | paymentPool _ _ _ _ => rfl
+  | general _ _ _ _ => rfl
 
 /-- An attempt that satisfies the conditions has a source value pool. -/
 theorem AttemptOf.exists_source (h : sc.AttemptOf pools a) : ∃ x, a.sources x = true := by
@@ -132,6 +141,10 @@ theorem eligiblePools_eq_true_iff (sc : SearchContext) (lists : SearchLists) (L 
 theorem locks_mem_of_mem_attempts (ha : a ∈ sc.attempts lists) :
     a.locks ∈ sc.policy.attemptLocks :=
   ((sc.mem_attempts_iff lists a).mp ha).locks_mem
+
+/-- The candidates of an attempt of the list spend no transparent output: `a.outputs = []`. -/
+theorem outputs_eq_nil_of_mem_attempts (ha : a ∈ sc.attempts lists) : a.outputs = [] :=
+  ((sc.mem_attempts_iff lists a).mp ha).outputs_eq_nil
 
 /-- The change strategy lists a change mode for each attempt of the list. -/
 theorem changeModes_ne_nil_of_mem_attempts (ha : a ∈ sc.attempts lists) :
@@ -237,7 +250,7 @@ theorem mem_attempts_iff_of_agreesWith (hagree : lists.AgreesWith v sc.params) (
 eligible note of the attempt in the view. -/
 theorem attemptNotes_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) {x : Pool} (hx : a.sources x = true) :
-    (v.attemptEligible sc.params.floor a.sources a.locks).notes x ≠ [] := by
+    (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes x ≠ [] := by
   obtain ⟨_, hpos⟩ := (sc.viewPools_eq_true_iff v a.locks x).mp
     (((sc.mem_attempts_iff_of_agreesWith hagree a).mp ha).pools_of_source hx)
   rw [WalletView.attemptEligible_notes, WalletView.attemptNotes_of_source hx]
@@ -248,21 +261,23 @@ notes with a note in each source value pool. The source value pools of the candi
 selection are the source value pools of the attempt. -/
 theorem exists_selection_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) :
-    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
+    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
       (∀ x, a.sources x = true → s.notes x ≠ []) ∧ s.candidate.sources = a.sources := by
   have hne : ∀ x, a.sources x = true →
-      (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.notes x ≠ [] :=
+      (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.notes x ≠ [] :=
     fun _ hx => sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hx
   exact ⟨_, hne, Selection.sources_candidate_eq_of_ne_nil hne⟩
 
 /-! ## The bound on the total value and the least count, for an attempt of the list -/
 
 /-- For lists that agree with the view and pass the test of the range, the eligible notes of each
-attempt of the list are worth at most `MAX_MONEY` in all. -/
+attempt of the list and the transparent outputs that every candidate of the attempt spends are worth
+at most `MAX_MONEY` in all. -/
 theorem totalValue_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists) :
-    (v.attemptEligible sc.params.floor a.sources a.locks).totalValue ≤ MAX_MONEY :=
-  WalletView.totalValue_le_of_agreeOn hagree hpass (sc.queried_of_mem_attempts ha)
+    (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).totalValue ≤ MAX_MONEY := by
+  rw [outputs_eq_nil_of_mem_attempts ha]
+  exact WalletView.totalValue_le_of_agreeOn hagree hpass (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha)
 
 /-- The least count that the wallet computes from the lists, for an attempt of the list.
@@ -277,7 +292,7 @@ Conclusion: the conclusion of `WalletView.valueLeastCount_cap_of_agreeOn` for th
 the call, the rule context of `a`, the layout context, the fee rule and the limits of the fixed
 context. -/
 theorem valueLeastCount_cap_of_mem_attempts {m : ChangeMode}
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {n : NoteCounts}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {n : NoteCounts}
     {x : Pool} {b : Nat} (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hvalid : sc.layout.ValidEstimate) (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b)
@@ -285,11 +300,12 @@ theorem valueLeastCount_cap_of_mem_attempts {m : ChangeMode}
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
-    ∃ c, lists.valueLeastCount sc.params a.sources a.locks [] n x sc.layout sc.feeRule
+    ∃ c, lists.valueLeastCount sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m = some c ∧ c ≤ b ∧
-      Sufficient (sc.attemptContext a) (lists.valueMember sc.params a.sources a.locks [] n x c) m ∧
+      Sufficient (sc.attemptContext a)
+        (lists.valueMember sc.params a.sources a.locks a.outputs n x c) m ∧
       sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m
-        (lists.valueMember sc.params a.sources a.locks [] n x c).counts) :=
+        (lists.valueMember sc.params a.sources a.locks a.outputs n x c).counts) :=
   WalletView.valueLeastCount_cap_of_agreeOn hagree (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha) sc.params_floor (sc.params_cap a.kind)
     (sc.ruleContext_hasModeFee a.kind) (sc.totalValue_le_of_mem_attempts hagree hpass ha)
@@ -363,7 +379,7 @@ theorem changePool_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
   obtain ⟨x, hpay, _, hsrc⟩ := sources_eq_single_of_mem_attempts ha hk
   have hx : sc.canReceiveChange x = true := hrecv x (by rw [hsrc]; exact PoolSet.single_self x)
   refine ⟨x, hsrc, ?_⟩
-  rw [hk, Attempt.sourceSummary, hsrc]
+  rw [hk, Attempt.sourceSummary_of_outputs_eq_nil (outputs_eq_nil_of_mem_attempts ha), hsrc]
   exact hg.paymentPoolChange x hpay hx
 
 /-- Under the guarantees of the fixed context, the attempt of the list in the value pool of the
@@ -381,7 +397,7 @@ theorem changeModes_of_mem_attempts_of_paymentPool (hg : sc.Guarantees)
   obtain ⟨x, hpay, _, hsrc⟩ := sources_eq_single_of_mem_attempts ha hk
   have hx : sc.canReceiveChange x = false := hnot x (by rw [hsrc]; exact PoolSet.single_self x)
   refine ⟨by
-    rw [hk, Attempt.sourceSummary, hsrc]
+    rw [hk, Attempt.sourceSummary_of_outputs_eq_nil (outputs_eq_nil_of_mem_attempts ha), hsrc]
     exact hg.paymentPoolFallback x hpay hx, fun m hm y hy => ?_⟩
   have hrecv : sc.canReceiveChange y = true :=
     (hg.rules a.kind).listedCanReceiveChange a.sourceSummary m

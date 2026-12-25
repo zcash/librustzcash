@@ -78,12 +78,6 @@ theorem NotesOnly.totals_eq_zero {c : Candidate} (h : c.NotesOnly) (hagree : c.C
     {k : InputClass} (hk : k.pool? = none) : c.totals k = 0 :=
   (hagree k).mp (h k hk)
 
-/-- Two candidates of notes have the same spend count, 0, in every input class without a value pool:
-if `c` and `c'` are candidates of notes and `k.pool? = none`, then `c'.counts k = c.counts k`. -/
-theorem NotesOnly.counts_eq {c c' : Candidate} (h : c.NotesOnly) (h' : c'.NotesOnly)
-    {k : InputClass} (hk : k.pool? = none) : c'.counts k = c.counts k := by
-  rw [h' k hk, h k hk]
-
 /-- Two candidates with the same spend counts have the same source value pools: if
 `c.counts = c'.counts`, then `c.sources = c'.sources`. -/
 theorem sources_eq_of_counts_eq {c c' : Candidate} (h : c.counts = c'.counts) :

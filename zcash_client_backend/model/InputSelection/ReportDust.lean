@@ -54,7 +54,7 @@ theorem runRequest_allowDustChange (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : a ∈ sc.attempts lists)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) {m : ChangeMode} (hns : ¬ m.IsSplit)
     (hlim : sc.PassesLimitTest a s.candidate m)
     (hsuff : Sufficient ((sc.attemptContext a).withDustAction .allowDustChange) s.candidate m)

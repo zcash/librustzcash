@@ -62,9 +62,9 @@ candidate of `P` in the change mode of `P`, both in the rule context of `a`. -/
 theorem sweep_layoutHolds
     (hne : (sc.sweep splitsOf a notes mu bu plan).notes plan.pool ≠ notes plan.pool) :
     plan.LayoutHolds
-      (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
+      (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes a.outputs).counts)
       (sc.layout.layout (sc.attemptContext a) (sc.sweep splitsOf a notes mu bu plan).changeMode
-        (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts) := by
+        (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts) := by
   rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨hlay, _⟩
   · rw [h] at hne
     exact absurd rfl hne
@@ -83,9 +83,9 @@ theorem sweep_excessAtMost :
     (sc.sweep splitsOf a notes mu bu plan).balance.ExcessAtMost
       (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a)
         (sc.sweep splitsOf a notes mu bu plan).changeMode
-        (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts)
+        (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts)
       bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-        (Candidate.ofNotes notes).counts) := by
+        (Candidate.ofNotes notes a.outputs).counts) := by
   rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨_, hex, _⟩
   · rw [h]
     exact Nat.le_refl _
@@ -122,10 +122,11 @@ the unswept proposal, whose bundle can have more logical actions than `plan.maxA
 theorem sweep_modeFee_le :
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a)
         (sc.sweep splitsOf a notes mu bu plan).changeMode
-        (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts ≤
-      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu (Candidate.ofNotes notes).counts +
+        (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts ≤
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
+        (Candidate.ofNotes notes a.outputs).counts +
         (plan.maxActions - ((sc.layout.layout (sc.attemptContext a) mu
-          (Candidate.ofNotes notes).counts).shielded plan.pool).logicalActions) *
+          (Candidate.ofNotes notes a.outputs).counts).shielded plan.pool).logicalActions) *
           sc.feeRule.floor := by
   rcases sweep_eq_or_passes sc splitsOf a notes mu bu plan with h | ⟨hlay, _⟩
   · rw [h]
@@ -150,11 +151,11 @@ theorem sweep_change_add_modeFee_le
     (bu.changeValues.map Zatoshis.val).sum +
         (sc.sweep splitsOf a notes mu bu plan).freeValue notes +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-          (Candidate.ofNotes notes).counts ≤
+          (Candidate.ofNotes notes a.outputs).counts ≤
       ((sc.sweep splitsOf a notes mu bu plan).balance.changeValues.map Zatoshis.val).sum +
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a)
           (sc.sweep splitsOf a notes mu bu plan).changeMode
-          (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts := by
+          (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts := by
   have hsum := (sweep_sound (bu := bu) hu ha hx hvalid).change_add_feePaid
   have hex := sweep_excessAtMost (sc := sc) (splitsOf := splitsOf) (a := a) (notes := notes)
     (mu := mu) (bu := bu) (plan := plan)

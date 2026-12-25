@@ -143,20 +143,25 @@ theorem search_record_facts {k : RecordKind} {rec : AttemptRecord}
     rec.attempt ∈ sc.searched lists ∧ rec.attempt ∈ sc.attempts lists ∧
       (sc.attemptSearch lists rec.attempt .empty).records.get k = some rec.record ∧
       ∃ notes ∈ sc.runEvaluated rec.attempt (sc.attemptCandidates lists rec.attempt),
-        (sc.evaluate rec.attempt (Candidate.ofNotes notes) .empty).records.get k =
+        (sc.evaluate rec.attempt (Candidate.ofNotes notes rec.attempt.outputs)
+          .empty).records.get k =
           some rec.record ∧
-        rec.record.candidate = Candidate.ofNotes notes ∧ rec.record.changeMode.recordKind = k ∧
+        rec.record.candidate = Candidate.ofNotes notes rec.attempt.outputs ∧
+          rec.record.changeMode.recordKind = k ∧
         rec.record.changeMode ∈ sc.listedModes rec.attempt.kind rec.attempt.sourceSummary ∧
-        sc.PassesLimitTest rec.attempt (Candidate.ofNotes notes) rec.record.changeMode ∧
-        RuleV3 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes) rec.record.changeMode ∧
-        sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY ∧
-        RuleV0 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes) rec.record.changeMode ∧
-        (sc.attemptContext rec.attempt).RuleV2Holds (Candidate.ofNotes notes)
+        sc.PassesLimitTest rec.attempt (Candidate.ofNotes notes rec.attempt.outputs)
           rec.record.changeMode ∧
-        ¬ (sc.attemptContext rec.attempt).RuleV1Holds (Candidate.ofNotes notes)
+        RuleV3 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes rec.attempt.outputs)
+          rec.record.changeMode ∧
+        sumClasses (Candidate.ofNotes notes rec.attempt.outputs).totals ≤ MAX_MONEY ∧
+        RuleV0 (sc.attemptContext rec.attempt) (Candidate.ofNotes notes rec.attempt.outputs)
+          rec.record.changeMode ∧
+        (sc.attemptContext rec.attempt).RuleV2Holds (Candidate.ofNotes notes rec.attempt.outputs)
+          rec.record.changeMode ∧
+        ¬ (sc.attemptContext rec.attempt).RuleV1Holds (Candidate.ofNotes notes rec.attempt.outputs)
           rec.record.changeMode ∧
         rec.record.surplus.val =
-          (sc.attemptContext rec.attempt).surplus (Candidate.ofNotes notes)
+          (sc.attemptContext rec.attempt).surplus (Candidate.ofNotes notes rec.attempt.outputs)
             rec.record.changeMode := by
   rw [search_eq] at h
   obtain ⟨pre, post, hsearched, _, hd⟩ := (searchFrom_record_eq_some_iff ..).mp h
@@ -179,7 +184,7 @@ theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .n
     (hmem : notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a))
     (hnc : sc.candidateOutcome a notes = .noChangeMode) {m : ChangeMode}
     (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
-    {k : RecordKind} (hs : sc.SetsRecord a (Candidate.ofNotes notes) k m) :
+    {k : RecordKind} (hs : sc.SetsRecord a (Candidate.ofNotes notes a.outputs) k m) :
     ((sc.search lists).records.get k).isSome = true := by
   have hcand : ((sc.candidateRecords a notes).get k).isSome = true :=
     evaluate_record_isSome_of_setsRecord hnc hm hs

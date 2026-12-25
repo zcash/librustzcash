@@ -155,11 +155,13 @@ theorem change_split (hs : sc.FreeInputsSound v lists splits? a notes m b P) {x 
   obtain ⟨_, hval⟩ := ruleV1_split_changeValues hv1
   have hval₀ : b.changeValues.map Zatoshis.val =
       sc.settings.splitDivision.divide s.leastValues
-        ((sc.attemptContext a).surplus (Candidate.ofNotes notes) (.shielded x (.split s)) -
+        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs)
+          (.shielded x (.split s)) -
           s.leastValues.sum) := hval₀
   have hval : P.balance.changeValues.map Zatoshis.val =
       sc.settings.splitDivision.divide s.leastValues
-        ((sc.attemptContext a).surplus (Candidate.ofNotes notes) (.shielded x (.split s)) +
+        ((sc.attemptContext a).surplus (Candidate.ofNotes notes a.outputs)
+          (.shielded x (.split s)) +
           P.freeValue notes - s.leastValues.sum) := hval
   refine ⟨_, hval₀, ?_⟩
   rw [hval]
@@ -177,9 +179,9 @@ the change is higher by `D - D_x + S`. The net value of the value pool of the ch
 only when all free inputs are in that value pool and `S` is 0. -/
 theorem netValue (hs : sc.FreeInputsSound v lists splits? a notes m b P) (x : Pool) :
     (sc.payouts.outputValueIn m.destination (P.balance.changeValues.map Zatoshis.val).sum x :
-        Int) - (Candidate.ofNotes P.notes).totals (.notes x) =
+        Int) - (Candidate.ofNotes P.notes a.outputs).totals (.notes x) =
       (sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x : Int) -
-          (Candidate.ofNotes notes).totals (.notes x) -
+          (Candidate.ofNotes notes a.outputs).totals (.notes x) -
         (Note.valueSum (P.furtherNotes notes x) : Int) +
         (if changePool m.destination = some x then ((P.freeValue notes + P.feeSaved b : Nat) : Int)
           else 0) := by

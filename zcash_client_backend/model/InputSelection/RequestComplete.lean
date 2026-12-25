@@ -64,7 +64,7 @@ theorem runRequest_ne_noResult (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
@@ -85,9 +85,11 @@ theorem runRequest_ne_noResult (hg : sc.Guarantees) (hc : sc.PassesChecks)
 
 /-- The spend counts at the caps of the source value pools of an attempt. The argument `sc` is the
 fixed context, and `a` is the attempt. The result is `sc.cap y` in the notes of each source value
-pool `y` of `a`, and 0 in every other input class. -/
+pool `y` of `a`, 0 in the notes of every other value pool, and the number of the transparent outputs
+that every candidate of `a` spends in each transparent input class. -/
 def capCounts (sc : SearchContext) (a : Attempt) : SpendCounts :=
-  InputClass.ofPools (fun y => if a.sources y then sc.cap y else 0) 0
+  InputClass.ofParts (fun y => if a.sources y then sc.cap y else 0)
+    (SpendableOutput.countIn a.outputs)
 
 /-- In the notes of a source value pool `y` of `a`, `sc.capCounts a` is the cap of `y`. -/
 theorem capCounts_of_source {a : Attempt} {y : Pool} (hy : a.sources y = true) :
@@ -118,17 +120,18 @@ instance (sc : SearchContext) (lists : SearchLists) : Decidable (sc.FeeAtCaps li
     (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m (sc.capCounts a)).isSome = true))
 
 /-- The checked mode fee for every spend counts up to the caps implies `FeeAtCaps`. Let the checked
-mode fee be present for every attempt of the list, every listed change mode and all spend counts
-`n` with `n k ≤ InputClass.ofPools sc.cap 0 k` in every input class `k`: at most the cap of `y` in
-the notes of each value pool `y`, and 0 in every other input class. Then `sc.FeeAtCaps lists`
-holds. -/
+mode fee be present for every attempt of the list, every listed change mode and all spend counts `n`
+with `n k ≤ InputClass.ofParts sc.cap (SpendableOutput.countIn a.outputs) k` in every input class
+`k`: at most the cap of `y` in the notes of each value pool `y`, and at most the number of the
+transparent outputs that every candidate of `a` spends in each transparent input class. Then
+`sc.FeeAtCaps lists` holds. -/
 theorem feeAtCaps_of_forall
     (h : ∀ a ∈ sc.attempts lists, ∀ m ∈ sc.listedModes a.kind a.sourceSummary, ∀ n : SpendCounts,
-      (∀ k, n k ≤ InputClass.ofPools sc.cap 0 k) →
+      (∀ k, n k ≤ InputClass.ofParts sc.cap (SpendableOutput.countIn a.outputs) k) →
         (sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext a) m n).isSome = true) :
     sc.FeeAtCaps lists := by
   intro a ha m hm
-  refine h a ha m hm (sc.capCounts a) (InputClass.ofPools_le_ofPools fun y => ?_)
+  refine h a ha m hm (sc.capCounts a) (InputClass.ofParts_le_ofParts (fun y => ?_) _)
   split <;> omega
 
 /-- Under `FeeAtCaps`, the mode fee of spend counts at most `sc.capCounts a` is at most `MAX_MONEY`,
@@ -166,13 +169,14 @@ theorem counts_le_capCounts_of_passesLimitTest (hvalid : sc.layout.ValidEstimate
 theorem counts_memberNotes_le_capCounts (hagree : lists.AgreesWith v sc.params) {a : Attempt}
     (ha : a ∈ sc.attempts lists) {x : Pool} (hlast : a.lastPool? = some x) (n : NoteCounts)
     (o : FamilyOrder) (k : Nat) (j : InputClass) :
-    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).counts j ≤
+    (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).counts j ≤
       sc.capCounts a j := by
   have hx := Attempt.source_of_lastPool? hlast
-  refine InputClass.ofPools_le_ofPools
+  refine InputClass.ofParts_le_ofParts
     (f := NoteCounts.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k))
-    (g := fun y => if a.sources y then sc.cap y else 0) (fun y => ?_) j
-  change (Candidate.ofNotes (lists.memberNotes sc.params a.sources a.locks n x o k)).counts
+    (g := fun y => if a.sources y then sc.cap y else 0) (fun y => ?_) _ j
+  change (Candidate.ofNotes
+    (lists.memberNotes sc.params a.sources a.locks n x o k) a.outputs).counts
     (.notes y) ≤ sc.capCounts a (.notes y)
   rw [Candidate.ofNotes_counts, SearchLists.memberNotes]
   by_cases hyx : y = x
@@ -201,9 +205,9 @@ with the view, let the size estimate satisfy `LayoutContext.ValidEstimate`, let 
 the list, and let `sc.FeeAtCaps lists` hold. Then no call in the search within `a` returns the error
 of the fee rule: no evaluation and no step of a search for a least count. This theorem covers the
 evaluations and the steps of the searches for the least count within the attempts. It gives no
-guarantee for a call that the wallet makes for a report with more spends in a source value pool
-than the cap of that value pool. The spend counts at the caps (`SearchContext.capCounts`) are those
-of candidates of notes: 0 in every input class without a value pool. -/
+guarantee for a call that the wallet makes for a report with more spends in a source value pool than
+the cap of that value pool. The spend counts at the caps (`SearchContext.capCounts`) hold the
+transparent outputs that every candidate of the attempt spends. -/
 theorem not_feeErrorCall (hagree : lists.AgreesWith v sc.params)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (hfee : sc.FeeAtCaps lists) : ¬ sc.FeeErrorCall lists a := by
@@ -215,7 +219,7 @@ theorem not_feeErrorCall (hagree : lists.AgreesWith v sc.params)
       selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
     have hle := modeFeeUnder_le_of_feeAtCaps hfee ha hm
       (counts_le_capCounts_of_passesLimitTest hvalid hsrc
-        (fun _ hj => (Candidate.notesOnly_ofNotes _ _ hj) ▸ Nat.zero_le _) hlim)
+        (fun _ hj => Nat.le_of_eq (InputClass.ofParts_eq_of_pool?_eq_none _ _ _ hj)) hlim)
     omega
   | @leastCountStep x n o m k _ _ mpre mpost _ _ hlast _ _ _ hmodes _ _ _ hstep =>
     obtain ⟨_, _, hgt⟩ := (Candidate.balanceCall_eq_ends_feeUnavailable_iff ..).mp
@@ -238,7 +242,7 @@ result. -/
 theorem runRequest_result_of_searched (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (hvalid : sc.layout.ValidEstimate) {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
@@ -271,7 +275,7 @@ theorem runRequest_result_of_not_feeErrorCall (hg : sc.Guarantees)
     (hc : sc.PassesChecks) (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
@@ -288,14 +292,14 @@ theorem runRequest_result_of_not_feeErrorCall (hg : sc.Guarantees)
 Hypotheses: those of `SearchContext.runRequest_ne_noResult`, and the checked mode fee is present at
 the caps (`SearchContext.FeeAtCaps`).
 
-Conclusion: the function for a request returns the value `r` of a search whose outcome is a
-result. The spend counts at the caps (`SearchContext.capCounts`) are those of candidates of notes: 0
-in every input class without a value pool. -/
+Conclusion: the function for a request returns the value `r` of a search whose outcome is a result.
+The spend counts at the caps (`SearchContext.capCounts`) hold the transparent outputs that every
+candidate of the attempt spends. -/
 theorem runRequest_result (hg : sc.Guarantees) (hc : sc.PassesChecks)
     (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (hvalid : sc.layout.ValidEstimate)
     {a : Attempt} (ha : sc.AttemptOf (sc.viewPools v) a)
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)} {m : ChangeMode}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)} {m : ChangeMode}
     (hnote : ∀ y, a.sources y = true → s.notes y ≠ []) (hns : ¬ m.IsSplit)
     (hlb : 2 ≤ a.sources.card → sc.LowerBoundModeFor a m)
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)

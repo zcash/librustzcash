@@ -40,10 +40,11 @@ limit test in `m`, and the call of the balance function for `m` returns `b`, the
 `sc.ProposalSound v a modes notes m b` holds. -/
 theorem ProposalSound.of_balanceCall {modes : List ChangeMode} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance}
-    (hsel : ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks), s.notes = notes)
-    (hsrc : (Candidate.ofNotes notes).sources = a.sources) (hmem : m ∈ modes)
-    (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes) m)
-    (hb : sc.balanceCall a (Candidate.ofNotes notes) m = .ok b) :
+    (hsel : ∃ s : Selection
+      (v.attemptEligible sc.params.floor a.sources a.locks a.outputs), s.notes = notes)
+    (hsrc : (Candidate.ofNotes notes a.outputs).sources = a.sources) (hmem : m ∈ modes)
+    (hlim : sc.PassesLimitTest a (Candidate.ofNotes notes a.outputs) m)
+    (hb : sc.balanceCall a (Candidate.ofNotes notes a.outputs) m = .ok b) :
     sc.ProposalSound v a modes notes m b :=
   { selection := hsel
     sources := hsrc
@@ -61,7 +62,7 @@ is not empty. -/
 theorem ProposalSound.notes_ne_nil {modes : List ChangeMode} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b) {x : Pool}
     (hx : a.sources x = true) : notes x ≠ [] := by
-  have hpos : 0 < (Candidate.ofNotes notes).counts (.notes x) := by
+  have hpos : 0 < (Candidate.ofNotes notes a.outputs).counts (.notes x) := by
     rw [← Candidate.sources_eq_true_iff, hs.sources]
     exact hx
   rw [Candidate.ofNotes_counts] at hpos
@@ -82,11 +83,11 @@ theorem ruleV1Result?_of_balanceCall {c : Candidate} {m : ChangeMode} {b : Trans
   exact hv1
 
 /-- Rule V1 for a sound proposal. If `sc.ProposalSound v a modes notes m b` holds, then rule V1 for
-the mode fee and the surplus of the candidate `Candidate.ofNotes notes` in `m`, in the rule context
-of `a`, returns the change values and the fee of `b`. -/
+the mode fee and the surplus of the candidate `Candidate.ofNotes notes a.outputs` in `m`, in the
+rule context of `a`, returns the change values and the fee of `b`. -/
 theorem ProposalSound.ruleV1 {modes : List ChangeMode} {notes : Pool → List Note}
     {m : ChangeMode} {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b) :
-    (sc.attemptContext a).ruleV1Result? (Candidate.ofNotes notes) m =
+    (sc.attemptContext a).ruleV1Result? (Candidate.ofNotes notes a.outputs) m =
       some { changeValues := b.changeValues.map Zatoshis.val, feePaid := b.feePaid.val } :=
   ruleV1Result?_of_balanceCall hs.balance
 
@@ -169,10 +170,10 @@ theorem feeFacts_of_balanceCall {c : Candidate} {m : ChangeMode} {b : Transactio
       modeFee_lt_iff := ChangeMode.applyRuleV1_fee_lt_feePaid_iff hv1 }
 
 /-- The fee of a sound proposal. If `sc.ProposalSound v a modes notes m b` holds, then the facts of
-the fee `sc.FeeFacts a (Candidate.ofNotes notes) m b` hold. -/
+the fee `sc.FeeFacts a (Candidate.ofNotes notes a.outputs) m b` hold. -/
 theorem ProposalSound.fee {modes : List ChangeMode} {notes : Pool → List Note} {m : ChangeMode}
     {b : TransactionBalance} (hs : sc.ProposalSound v a modes notes m b) :
-    sc.FeeFacts a (Candidate.ofNotes notes) m b :=
+    sc.FeeFacts a (Candidate.ofNotes notes a.outputs) m b :=
   feeFacts_of_balanceCall hs.balance
 
 end SearchContext

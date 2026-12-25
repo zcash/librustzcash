@@ -46,10 +46,10 @@ theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v s
     (hno : sc.attemptOutcome lists a = .noResult) {m : ChangeMode}
     (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     (hwithin : sc.PassesLimitTest a
-      (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate m) :
+      (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate m) :
     ∃ notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a),
-      Candidate.ofNotes notes =
-          (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate ∧
+      Candidate.ofNotes notes a.outputs =
+          (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate ∧
         sc.candidateOutcome a notes = .noChangeMode := by
   rcases sc.attemptSearch_cases lists a .empty with ⟨hmembers, _, _⟩ |
     ⟨x, hsrc, hsearch, hsteps⟩ | ⟨x, hlast, _, hsearch, hsteps⟩
@@ -74,7 +74,8 @@ theorem allNotes_mem_runEvaluated_of_withinLimits (hagree : lists.AgreesWith v s
       rw [attemptCandidates, hsteps]
       rfl
     have hfit : ∀ y, a.sources y = true →
-        ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length ≤ sc.cap y :=
+        ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes
+          y).length ≤ sc.cap y :=
       fun y _ => Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos y) hwithin
     rw [hcands]
     exact severalSourceSearch_noResult_allNotes hagree ha h hfit
@@ -88,20 +89,21 @@ theorem allNotes_perm_of_withinLimits (hagree : lists.AgreesWith v sc.params)
     (hno : sc.attemptOutcome lists a = .noResult) {m : ChangeMode}
     (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
     (hwithin : sc.PassesLimitTest a
-      (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate m) :
+      (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate m) :
     ∃ notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a),
-      (∀ y, (notes y).Perm ((v.attemptEligible sc.params.floor a.sources a.locks).notes y)) ∧
+      (∀ y, (notes y).Perm
+        ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes y)) ∧
         sc.candidateOutcome a notes = .noChangeMode := by
   obtain ⟨notes, hmem, hcand, hnc⟩ :=
     allNotes_mem_runEvaluated_of_withinLimits hagree hvalid ha hno hm hwithin
   obtain ⟨s, hs, _⟩ := selection_of_mem_attemptCandidates hagree ha (mem_of_mem_runEvaluated hmem)
   refine ⟨notes, hmem, fun y => ?_, hnc⟩
   have hlen : (notes y).length =
-      ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length :=
+      ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).notes y).length :=
     congrFun (congrArg Candidate.counts hcand) (.notes y)
   rw [← hs] at hlen ⊢
   exact ListPerm.perm_of_subset_of_length_eq (s.distinctPositions y).nodup
-    ((v.attemptEligible sc.params.floor a.sources a.locks).distinctPositions y).nodup
+    ((v.attemptEligible sc.params.floor a.sources a.locks a.outputs).distinctPositions y).nodup
     (s.mem_eligible y) hlen
 
 /-- Every entry that covers the payouts breaks a limit.
@@ -122,7 +124,8 @@ theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
   have hcand := candidate_eq_of_mem_allNotesCalls hagree hpass h he
   intro hwithin
   have hlim : sc.PassesLimitTest e.attempt
-      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks).allNotes.candidate
+      (v.attemptEligible sc.params.floor e.attempt.sources e.attempt.locks
+        e.attempt.outputs).allNotes.candidate
       e.changeMode := by
     rw [← hcand]
     exact hwithin
@@ -138,8 +141,8 @@ theorem entryLayout_not_withinLimits (hagree : lists.AgreesWith v sc.params)
     · rw [balanceCall_eq_ok_of_mem_allNotesCalls h he hb] at hf
       nomatch hf
   · have hcbt := balanceCall_eq_fails_of_mem_allNotesCalls h he hs
-    have hset : sc.SetsRecord e.attempt (Candidate.ofNotes notes) e.changeMode.recordKind
-        e.changeMode := by
+    have hset : sc.SetsRecord e.attempt (Candidate.ofNotes notes e.attempt.outputs)
+        e.changeMode.recordKind e.changeMode := by
       rw [hnotes, ← hcand]
       exact ⟨rfl, hwithin, s, hcbt⟩
     have hsome := search_record_isSome_of_setsRecord hno ha hmem hnc hm hset

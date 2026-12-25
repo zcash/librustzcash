@@ -64,20 +64,21 @@ theorem runRequest_unsweptProposal_sound {r : SearchRun} {notes : Pool → List 
 
 /-- The closure rules for the unswept proposal. Under the hypotheses of
 `SearchContext.runRequest_unsweptProposal_sound`, and with the guarantees of the fixed context, the
-facts of the closure states `sc.ClosureRuleFacts a (Candidate.ofNotes notes) m' b'` hold. -/
+facts of the closure states `sc.ClosureRuleFacts a (Candidate.ofNotes notes a.outputs) m' b'` hold.
+-/
 theorem runRequest_unsweptProposal_closureRules {r : SearchRun} {notes : Pool → List Note}
     {m m' : ChangeMode} {b b' : TransactionBalance} {modes? : Option (List ChangeMode)}
     (hg : sc.Guarantees) (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b modes? = .passes m' b') :
-    sc.ClosureRuleFacts a (Candidate.ofNotes notes) m' b' := by
+    sc.ClosureRuleFacts a (Candidate.ofNotes notes a.outputs) m' b' := by
   obtain ⟨_, _, ha, hs, _⟩ := runRequest_unsweptProposal_sound hagree h hr hp
   exact hs.closureRules hg ha
 
 /-- No bundle in a value pool that is not usable, for the unswept proposal. Under the hypotheses of
 `SearchContext.runRequest_unsweptProposal_sound`, and with the guarantees of the fixed context, for
 every value pool `x` that is not usable, the bundle of `x` in the layout
-`sc.layout.layout (sc.attemptContext a) m' (Candidate.ofNotes notes).counts` is
+`sc.layout.layout (sc.attemptContext a) m' (Candidate.ofNotes notes a.outputs).counts` is
 `BundleLayout.empty`. -/
 theorem runRequest_unsweptProposal_noBundle_of_notUsable {r : SearchRun}
     {notes : Pool → List Note} {m m' : ChangeMode} {b b' : TransactionBalance}
@@ -86,20 +87,21 @@ theorem runRequest_unsweptProposal_noBundle_of_notUsable {r : SearchRun}
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b modes? = .passes m' b') :
     ∀ x, sc.usable x = false →
-      (sc.layout.layout (sc.attemptContext a) m' (Candidate.ofNotes notes).counts).shielded x =
+      (sc.layout.layout (sc.attemptContext a) m'
+        (Candidate.ofNotes notes a.outputs).counts).shielded x =
         BundleLayout.empty := by
   obtain ⟨hc, _, ha, hs, _⟩ := runRequest_unsweptProposal_sound hagree h hr hp
   exact hs.noBundle_of_notUsable hg hc.requiredBundlesUsable ha
 
 /-- The fee of the unswept proposal. Under the hypotheses of
 `SearchContext.runRequest_unsweptProposal_sound`, the facts of the fee
-`sc.FeeFacts a (Candidate.ofNotes notes) m' b'` hold. -/
+`sc.FeeFacts a (Candidate.ofNotes notes a.outputs) m' b'` hold. -/
 theorem runRequest_unsweptProposal_fee {r : SearchRun} {notes : Pool → List Note}
     {m m' : ChangeMode} {b b' : TransactionBalance} {modes? : Option (List ChangeMode)}
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b modes? = .passes m' b') :
-    sc.FeeFacts a (Candidate.ofNotes notes) m' b' := by
+    sc.FeeFacts a (Candidate.ofNotes notes a.outputs) m' b' := by
   obtain ⟨_, _, _, hs, _⟩ := runRequest_unsweptProposal_sound hagree h hr hp
   exact hs.fee
 

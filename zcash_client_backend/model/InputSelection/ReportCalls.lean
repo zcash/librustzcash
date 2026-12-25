@@ -154,12 +154,12 @@ namespace SearchContext
 
 /-- The entry of a pair. The argument `sc` is the fixed context, `lists` is the note lists of the
 search, and `p` is the pair of an attempt and a change mode. When
-`lists.allNotesCandidate? p.1.sources p.1.locks` returns the candidate `c`, the result is
-`AllNotesEntry.ofCall p.1 p.2 c (sc.balanceCall p.1 c p.2)`: the entry of the call, or the error
+`lists.allNotesCandidate? p.1.sources p.1.locks p.1.outputs` returns the candidate `c`, the result
+is `AllNotesEntry.ofCall p.1 p.2 c (sc.balanceCall p.1 c p.2)`: the entry of the call, or the error
 with which the call ends the search. Otherwise the result is `.error .poolTotalOutOfRange`. -/
 def allNotesEntry (sc : SearchContext) (lists : SearchLists) (p : Attempt × ChangeMode) :
     Except SearchError AllNotesEntry :=
-  match lists.allNotesCandidate? p.1.sources p.1.locks with
+  match lists.allNotesCandidate? p.1.sources p.1.locks p.1.outputs with
   | some c => AllNotesEntry.ofCall p.1 p.2 c (sc.balanceCall p.1 c p.2)
   | none => .error .poolTotalOutOfRange
 
@@ -172,18 +172,19 @@ def allNotesCalls (sc : SearchContext) (lists : SearchLists) :
     Except SearchError (List AllNotesEntry) :=
   (sc.allNotesPairs lists).mapM (sc.allNotesEntry lists)
 
-/-- When `lists.allNotesCandidate? p.1.sources p.1.locks` returns the candidate `c`, the entry of
-the pair `p` is the entry of the call of the balance function for `c`. -/
+/-- When `lists.allNotesCandidate? p.1.sources p.1.locks p.1.outputs` returns the candidate `c`, the
+entry of the pair `p` is the entry of the call of the balance function for `c`. -/
 theorem allNotesEntry_of_eq_some (sc : SearchContext) {lists : SearchLists}
     {p : Attempt × ChangeMode} {c : Candidate}
-    (h : lists.allNotesCandidate? p.1.sources p.1.locks = some c) :
+    (h : lists.allNotesCandidate? p.1.sources p.1.locks p.1.outputs = some c) :
     sc.allNotesEntry lists p = AllNotesEntry.ofCall p.1 p.2 c (sc.balanceCall p.1 c p.2) := by
   rw [allNotesEntry, h]
 
-/-- When `lists.allNotesCandidate? p.1.sources p.1.locks` returns `none`, the entry of the pair `p`
-is the error `.poolTotalOutOfRange`. -/
+/-- When `lists.allNotesCandidate? p.1.sources p.1.locks p.1.outputs` returns `none`, the entry of
+the pair `p` is the error `.poolTotalOutOfRange`. -/
 theorem allNotesEntry_of_eq_none (sc : SearchContext) {lists : SearchLists}
-    {p : Attempt × ChangeMode} (h : lists.allNotesCandidate? p.1.sources p.1.locks = none) :
+    {p : Attempt × ChangeMode}
+      (h : lists.allNotesCandidate? p.1.sources p.1.locks p.1.outputs = none) :
     sc.allNotesEntry lists p = .error .poolTotalOutOfRange := by
   rw [allNotesEntry, h]
 
@@ -192,25 +193,27 @@ theorem allNotesEntry_of_eq_none (sc : SearchContext) {lists : SearchLists}
 `lists` is the note lists of the search, `a` is the attempt, and `m` is the change mode. The result
 is the call of the entry of the pair `(a, m)`:
 `AllNotesEntry.callOf (sc.allNotesEntry lists (a, m))`. The call is `sc.balanceCall a c m` when
-`lists.allNotesCandidate? a.sources a.locks` returns the candidate `c`: the call of the balance
-function in the rule context of `a`, without a limit test (`SearchContext.allNotesCall_of_eq_some`).
-The call is `.ends .poolTotalOutOfRange` when `lists.allNotesCandidate? a.sources a.locks` returns
-`none` (`SearchContext.allNotesCall_of_eq_none`). -/
+`lists.allNotesCandidate? a.sources a.locks a.outputs` returns the candidate `c`: the call of the
+balance function in the rule context of `a`, without a limit test
+(`SearchContext.allNotesCall_of_eq_some`). The call is `.ends .poolTotalOutOfRange` when
+`lists.allNotesCandidate? a.sources a.locks a.outputs` returns `none`
+(`SearchContext.allNotesCall_of_eq_none`). -/
 def allNotesCall (sc : SearchContext) (lists : SearchLists) (a : Attempt) (m : ChangeMode) :
     BalanceCall :=
   AllNotesEntry.callOf (sc.allNotesEntry lists (a, m))
 
-/-- When `lists.allNotesCandidate? a.sources a.locks` returns the candidate `c`, the all-notes call
-is the call of the balance function for `c`. -/
+/-- When `lists.allNotesCandidate? a.sources a.locks a.outputs` returns the candidate `c`, the
+all-notes call is the call of the balance function for `c`. -/
 theorem allNotesCall_of_eq_some (sc : SearchContext) {lists : SearchLists} {a : Attempt}
-    {c : Candidate} (h : lists.allNotesCandidate? a.sources a.locks = some c) (m : ChangeMode) :
+    {c : Candidate} (h : lists.allNotesCandidate? a.sources a.locks a.outputs = some c)
+    (m : ChangeMode) :
     sc.allNotesCall lists a m = sc.balanceCall a c m := by
   rw [allNotesCall, allNotesEntry_of_eq_some sc (p := (a, m)) h, AllNotesEntry.callOf_ofCall]
 
-/-- When `lists.allNotesCandidate? a.sources a.locks` returns `none`, the all-notes call ends with
-`.poolTotalOutOfRange`. -/
+/-- When `lists.allNotesCandidate? a.sources a.locks a.outputs` returns `none`, the all-notes call
+ends with `.poolTotalOutOfRange`. -/
 theorem allNotesCall_of_eq_none (sc : SearchContext) {lists : SearchLists} {a : Attempt}
-    (h : lists.allNotesCandidate? a.sources a.locks = none) (m : ChangeMode) :
+    (h : lists.allNotesCandidate? a.sources a.locks a.outputs = none) (m : ChangeMode) :
     sc.allNotesCall lists a m = .ends .poolTotalOutOfRange := by
   rw [allNotesCall, allNotesEntry_of_eq_none sc (p := (a, m)) h]
   rfl
@@ -223,19 +226,21 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView}
 all-notes candidate of every attempt of the list. -/
 theorem allNotesCandidate?_isSome_of_mem_attempts (hpass : lists.passesRange sc.params = true)
     {a : Attempt} (ha : a ∈ sc.attempts lists) :
-    (lists.allNotesCandidate? a.sources a.locks).isSome = true :=
-  SearchLists.allNotesCandidate?_isSome_of_passesRange hpass (sc.queried_of_mem_attempts ha)
+    (lists.allNotesCandidate? a.sources a.locks a.outputs).isSome = true := by
+  rw [outputs_eq_nil_of_mem_attempts ha]
+  exact SearchLists.allNotesCandidate?_isSome_of_passesRange hpass (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha)
 
 /-- The candidate of the all-notes call is the all-notes candidate of the view. For lists that agree
 with the view and pass the test of the range, and an attempt `a` of the list,
-`lists.allNotesCandidate? a.sources a.locks` returns the all-notes candidate of the eligible notes
-of `a` in the view. -/
+`lists.allNotesCandidate? a.sources a.locks a.outputs` returns the all-notes candidate of the
+eligible notes of `a` in the view. -/
 theorem allNotesCandidate?_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists) :
-    lists.allNotesCandidate? a.sources a.locks =
-      some (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate :=
-  WalletView.allNotesCandidate?_of_agreeOn hagree hpass (sc.queried_of_mem_attempts ha)
+    lists.allNotesCandidate? a.sources a.locks a.outputs =
+      some (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate := by
+  rw [outputs_eq_nil_of_mem_attempts ha]
+  exact WalletView.allNotesCandidate?_of_agreeOn hagree hpass (sc.queried_of_mem_attempts ha)
     (sc.locks_mem_of_mem_attempts ha)
 
 /-- The all-notes call is the call of the balance function for the all-notes candidate of the view.
@@ -246,7 +251,8 @@ theorem allNotesCall_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     (m : ChangeMode) :
     sc.allNotesCall lists a m =
-      sc.balanceCall a (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate m :=
+      sc.balanceCall a
+        (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate m :=
   allNotesCall_of_eq_some sc (allNotesCandidate?_of_mem_attempts hagree hpass ha) m
 
 /-- Only the error of the fee rule. For lists that agree with the view and pass the test of the
@@ -258,7 +264,8 @@ theorem eq_feeUnavailable_of_allNotesCall_eq_ends (hagree : lists.AgreesWith v s
     e = .feeUnavailable := by
   rw [allNotesCall_of_mem_attempts hagree hpass ha m] at h
   have hsum :
-      sumClasses (v.attemptEligible sc.params.floor a.sources a.locks).allNotes.candidate.totals ≤
+      sumClasses
+        (v.attemptEligible sc.params.floor a.sources a.locks a.outputs).allNotes.candidate.totals ≤
         MAX_MONEY := by
     rw [EligibleNotes.sumClasses_allNotes_totals]
     exact sc.totalValue_le_of_mem_attempts hagree hpass ha
@@ -286,10 +293,11 @@ theorem allNotesEntry_eq_ok_iff (sc : SearchContext) (lists : SearchLists)
     (p : Attempt × ChangeMode) (ent : AllNotesEntry) :
     sc.allNotesEntry lists p = .ok ent ↔
       ent.pair = p ∧
-        (lists.allNotesCandidate? ent.attempt.sources ent.attempt.locks = some ent.candidate ∧
+        (lists.allNotesCandidate? ent.attempt.sources ent.attempt.locks ent.attempt.outputs =
+          some ent.candidate ∧
           sc.allNotesCall lists ent.attempt ent.changeMode = ent.call) := by
   obtain ⟨a, m⟩ := p
-  cases hc : lists.allNotesCandidate? a.sources a.locks with
+  cases hc : lists.allNotesCandidate? a.sources a.locks a.outputs with
   | some c =>
     rw [allNotesEntry_of_eq_some sc (p := (a, m)) hc, AllNotesEntry.ofCall_eq_ok_iff]
     constructor
@@ -351,7 +359,8 @@ theorem allNotesCalls_eq_ok_iff (sc : SearchContext) (lists : SearchLists)
     sc.allNotesCalls lists = .ok entries ↔
       entries.map AllNotesEntry.pair = sc.allNotesPairs lists ∧
         ∀ e ∈ entries,
-          lists.allNotesCandidate? e.attempt.sources e.attempt.locks = some e.candidate ∧
+          lists.allNotesCandidate? e.attempt.sources e.attempt.locks e.attempt.outputs =
+            some e.candidate ∧
             sc.allNotesCall lists e.attempt e.changeMode = e.call :=
   ListExcept.mapM_eq_ok_iff (sc.allNotesEntry_eq_ok_iff lists) _ _
 

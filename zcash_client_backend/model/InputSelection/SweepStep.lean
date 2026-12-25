@@ -77,8 +77,8 @@ further notes count as spent; with `none`, the change strategy lists its change 
 splits (`SearchContext.modesFor`). The argument `a` is the attempt of the result, `notes` holds the
 notes of the result in each value pool, `mu` is the change mode of the unswept proposal, `bu` is its
 balance, `plan` is the sweep plan, and `extra` is the further notes. Write `notes'` for
-`Note.appendIn notes plan.pool extra`, and `c` for `Candidate.ofNotes notes'`. The result is
-`some (m, b)` when five conditions hold:
+`Note.appendIn notes plan.pool extra`, and `c` for `Candidate.ofNotes notes' a.outputs`. The result
+is `some (m, b)` when five conditions hold:
 
 * `c` passes the test of the range (`Candidate.InRange`);
 * the choice over `sc.modesFor (splitsOf extra) a.kind a.sourceSummary` for `c` in the attempt `a`
@@ -105,19 +105,19 @@ def sweepBalance? (sc : SearchContext)
     (notes : Pool → List Note) (mu : ChangeMode) (bu : TransactionBalance)
     (plan : SweepPlan) (extra : List Note) :
     Option (ChangeMode × TransactionBalance) :=
-  if (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).InRange then
-    match sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra))
+  if (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).InRange then
+    match sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs)
         (sc.modesFor (splitsOf extra) a.kind a.sourceSummary) with
     | .passes m b =>
       if plan.LayoutHolds
-            (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
+            (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes a.outputs).counts)
             (sc.layout.layout (sc.attemptContext a) m
-              (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts) ∧
+              (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).counts) ∧
           b.ExcessAtMost
             (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-              (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts)
+              (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).counts)
             bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-              (Candidate.ofNotes notes).counts) ∧
+              (Candidate.ofNotes notes a.outputs).counts) ∧
           b.PaysAtMost (bu.feePaid.val + Note.valueSum extra) then
         some (m, b)
       else none
@@ -128,14 +128,15 @@ def sweepBalance? (sc : SearchContext)
 /-- The transparent part of the layout of a new candidate. The layout of the candidate of
 `Note.appendIn notes x extra` in `m` has the transparent part of the layout of the candidate of
 `notes` in `mu`, both in the rule context of `a`, exactly when `m` and `mu` have the same sizes of
-transparent change outputs: neither candidate has a transparent input. So the condition of a sweep
-plan on the transparent part (`SweepPlan.LayoutHolds`) is a condition on the change mode that the
-choice returns. -/
+transparent change outputs: both candidates spend the transparent outputs that every candidate of
+`a` spends. So the condition of a sweep plan on the transparent part (`SweepPlan.LayoutHolds`) is a
+condition on the change mode that the choice returns. -/
 theorem layout_transparent_appendIn_iff (sc : SearchContext) (a : Attempt)
     (notes : Pool → List Note) (mu m : ChangeMode) (x : Pool) (extra : List Note) :
     (sc.layout.layout (sc.attemptContext a) m
-        (Candidate.ofNotes (Note.appendIn notes x extra)).counts).transparent =
-      (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts).transparent ↔
+        (Candidate.ofNotes (Note.appendIn notes x extra) a.outputs).counts).transparent =
+      (sc.layout.layout (sc.attemptContext a) mu
+        (Candidate.ofNotes notes a.outputs).counts).transparent ↔
       m.transparentOutputSizes = mu.transparentOutputSizes := by
   constructor
   · intro h
@@ -145,8 +146,7 @@ theorem layout_transparent_appendIn_iff (sc : SearchContext) (a : Attempt)
     exact List.append_cancel_left hout
   · intro hout
     exact LayoutContext.layout_transparent_eq
-      (fun _ hk => Candidate.NotesOnly.counts_eq (Candidate.notesOnly_ofNotes _)
-        (Candidate.notesOnly_ofNotes _) hk) hout sc.layout _
+      (fun _ hk => InputClass.ofParts_eq_of_pool?_eq_none _ _ _ hk) hout sc.layout _
 
 variable {sc : SearchContext}
   {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)} {a : Attempt}
@@ -163,34 +163,35 @@ theorem sweepBalance?_eq_some_iff (sc : SearchContext)
     (plan : SweepPlan) (extra : List Note)
     (m : ChangeMode) (b : TransactionBalance) :
     sc.sweepBalance? splitsOf a notes mu bu plan extra = some (m, b) ↔
-      (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).InRange ∧
-        sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra))
+      (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).InRange ∧
+        sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs)
           (sc.modesFor (splitsOf extra) a.kind a.sourceSummary) = .passes m b ∧
         plan.LayoutHolds
-          (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
+          (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes a.outputs).counts)
           (sc.layout.layout (sc.attemptContext a) m
-            (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts) ∧
+            (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).counts) ∧
         b.ExcessAtMost
           (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-            (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts)
+            (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).counts)
           bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-            (Candidate.ofNotes notes).counts) ∧
+            (Candidate.ofNotes notes a.outputs).counts) ∧
         b.PaysAtMost (bu.feePaid.val + Note.valueSum extra) := by
   unfold sweepBalance?
-  by_cases hrange : (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).InRange
+  by_cases hrange : (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).InRange
   · rw [ite_eq_left hrange]
-    cases hch : sc.chooseChangeMode a (Candidate.ofNotes (Note.appendIn notes plan.pool extra))
+    cases hch : sc.chooseChangeMode a
+      (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs)
         (sc.modesFor (splitsOf extra) a.kind a.sourceSummary) with
     | passes m' b' =>
       by_cases hkeep : plan.LayoutHolds
-            (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
+            (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes a.outputs).counts)
             (sc.layout.layout (sc.attemptContext a) m'
-              (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts) ∧
+              (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).counts) ∧
           b'.ExcessAtMost
             (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m'
-              (Candidate.ofNotes (Note.appendIn notes plan.pool extra)).counts)
+              (Candidate.ofNotes (Note.appendIn notes plan.pool extra) a.outputs).counts)
             bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-              (Candidate.ofNotes notes).counts) ∧
+              (Candidate.ofNotes notes a.outputs).counts) ∧
           b'.PaysAtMost (bu.feePaid.val + Note.valueSum extra)
       · dsimp only
         rw [ite_eq_left hkeep, Option.some.injEq, Prod.mk.injEq, EvaluationOutcome.passes.injEq]
@@ -373,15 +374,15 @@ theorem sweep_eq_or_kept (sc : SearchContext)
       ((notes plan.pool).length <
         ((sc.sweep splitsOf a notes mu bu plan).notes plan.pool).length ∧
         plan.LayoutHolds
-          (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
+          (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes a.outputs).counts)
           (sc.layout.layout (sc.attemptContext a) (sc.sweep splitsOf a notes mu bu plan).changeMode
-            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts) ∧
+            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts) ∧
         (sc.sweep splitsOf a notes mu bu plan).balance.ExcessAtMost
           (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a)
             (sc.sweep splitsOf a notes mu bu plan).changeMode
-            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts)
+            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts)
           bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-            (Candidate.ofNotes notes).counts) ∧
+            (Candidate.ofNotes notes a.outputs).counts) ∧
         (sc.sweep splitsOf a notes mu bu plan).balance.PaysAtMost (bu.feePaid.val + Note.valueSum
           ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool))) := by
   cases h : sc.sweepLists? splitsOf a notes mu bu plan with
@@ -417,15 +418,15 @@ theorem sweep_eq_or_passes (sc : SearchContext)
     sc.sweep splitsOf a notes mu bu plan =
         { attempt := a, notes := notes, changeMode := mu, balance := bu } ∨
       (plan.LayoutHolds
-          (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes).counts)
+          (sc.layout.layout (sc.attemptContext a) mu (Candidate.ofNotes notes a.outputs).counts)
           (sc.layout.layout (sc.attemptContext a) (sc.sweep splitsOf a notes mu bu plan).changeMode
-            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts) ∧
+            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts) ∧
         (sc.sweep splitsOf a notes mu bu plan).balance.ExcessAtMost
           (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a)
             (sc.sweep splitsOf a notes mu bu plan).changeMode
-            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes).counts)
+            (Candidate.ofNotes (sc.sweep splitsOf a notes mu bu plan).notes a.outputs).counts)
           bu (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) mu
-            (Candidate.ofNotes notes).counts) ∧
+            (Candidate.ofNotes notes a.outputs).counts) ∧
         (sc.sweep splitsOf a notes mu bu plan).balance.PaysAtMost (bu.feePaid.val + Note.valueSum
           ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool))) :=
   (sweep_eq_or_kept sc splitsOf a notes mu bu plan).imp_right And.right

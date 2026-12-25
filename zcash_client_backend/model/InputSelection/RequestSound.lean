@@ -119,12 +119,12 @@ theorem closureRuleFacts_of_balanceCall {a : Attempt} {c : Candidate} {m : Chang
 
 /-- The closure rules for a sound proposal. Let the fixed context have the guarantees, let `a` be an
 attempt of the list, and let `sc.ProposalSound v a modes notes m b` hold. Then the facts of the
-closure states `sc.ClosureRuleFacts a (Candidate.ofNotes notes) m b` hold. -/
+closure states `sc.ClosureRuleFacts a (Candidate.ofNotes notes a.outputs) m b` hold. -/
 theorem ProposalSound.closureRules {a : Attempt} {modes : List ChangeMode}
     {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
     (ha : a ∈ sc.attempts lists) (hs : sc.ProposalSound v a modes notes m b) :
-    sc.ClosureRuleFacts a (Candidate.ofNotes notes) m b := by
-  have hcounts : (Candidate.ofNotes notes).CountsAgree := by
+    sc.ClosureRuleFacts a (Candidate.ofNotes notes a.outputs) m b := by
+  have hcounts : (Candidate.ofNotes notes a.outputs).CountsAgree := by
     obtain ⟨s, hsel⟩ := hs.selection
     rw [← hsel]
     exact s.countsAgree_candidate
@@ -153,21 +153,22 @@ theorem noBundle_of_ruleV3 {a : Attempt} {c : Candidate} {m : ChangeMode} (hg : 
 the guarantees, let every value pool whose bundle the padding of the caller requires be usable, let
 `a` be an attempt of the list, and let `sc.ProposalSound v a modes notes m b` hold. Then for every
 value pool `x` that is not usable, the bundle of `x` in the layout
-`sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts` is
+`sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes a.outputs).counts` is
 `BundleLayout.empty`. -/
 theorem ProposalSound.noBundle_of_notUsable {a : Attempt} {modes : List ChangeMode}
     {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance} (hg : sc.Guarantees)
     (hreq : sc.RequiredBundlesUsable) (ha : a ∈ sc.attempts lists)
     (hs : sc.ProposalSound v a modes notes m b) :
     ∀ x, sc.usable x = false →
-      (sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts).shielded x =
+      (sc.layout.layout (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts).shielded x =
         BundleLayout.empty :=
   noBundle_of_ruleV3 hg hreq (sourcesUsable_of_mem_attempts ha hs.sources) hs.admissible.v3
 
 /-- The evaluation of the candidate of a result. If the function for a request returns the value `r`
 of a search, and the outcome of `r` is `.result a notes m b`, then the evaluation of the candidate
-`Candidate.ofNotes notes` in the attempt `a`, with no record before it, passes in `m` with the
-balance `b`. -/
+`Candidate.ofNotes notes a.outputs` in the attempt `a`, with no record before it, passes in `m` with
+the balance `b`. -/
 theorem runRequest_result_candidateOutcome {r : SearchRun} {a : Attempt}
     {notes : Pool → List Note} {m : ChangeMode} {b : TransactionBalance}
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b) :
@@ -183,8 +184,8 @@ theorem runRequest_result_candidateOutcome {r : SearchRun} {a : Attempt}
 Hypotheses: the fixed context has the guarantees; the lists agree with the view; the function for a
 request returns the value `r` of a search; and the outcome of `r` is `.result a notes m b`.
 
-Conclusion, for the candidate `Candidate.ofNotes notes`, the change destination of `m` and the
-change that the balance `b` returns:
+Conclusion, for the candidate `Candidate.ofNotes notes a.outputs`, the change destination of `m` and
+the change that the balance `b` returns:
 
 * for every value pool `x`, the rule of the closure state of `x` holds for the spends of the
   candidate in `x` and the outputs of the transaction in `x`: the payments in `x`, and the change
@@ -200,8 +201,8 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b) :
     (∀ x, (sc.closures x).Rule
-      { spendCount := (Candidate.ofNotes notes).counts (.notes x)
-        spendValue := (Candidate.ofNotes notes).totals (.notes x)
+      { spendCount := (Candidate.ofNotes notes a.outputs).counts (.notes x)
+        spendValue := (Candidate.ofNotes notes a.outputs).totals (.notes x)
         outputCount := sc.payouts.outputCountIn m.destination x
         outputValue :=
           sc.payouts.outputValueIn m.destination (b.changeValues.map Zatoshis.val).sum x }) ∧
@@ -209,10 +210,10 @@ theorem runRequest_result_closureRules {r : SearchRun} {a : Attempt} {notes : Po
     (∀ x, sc.closures x = .secondStage →
       sc.payouts.paymentCount x = 0 ∧ changePool m.destination ≠ some x) ∧
     (∀ x, sc.closures x = .notActive →
-      (Candidate.ofNotes notes).counts (.notes x) = 0 ∧ sc.payouts.paymentCount x = 0 ∧
+      (Candidate.ofNotes notes a.outputs).counts (.notes x) = 0 ∧ sc.payouts.paymentCount x = 0 ∧
         changePool m.destination ≠ some x) ∧
-    RuleV2Forms sc.closures (Candidate.ofNotes notes).totals sc.payouts m.destination
-      ((sc.attemptContext a).modeFee m (Candidate.ofNotes notes).counts) := by
+    RuleV2Forms sc.closures (Candidate.ofNotes notes a.outputs).totals sc.payouts m.destination
+      ((sc.attemptContext a).modeFee m (Candidate.ofNotes notes a.outputs).counts) := by
   obtain ⟨_, _, ha, hsound, _⟩ := runRequest_result_sound hagree h hr
   have hf := ProposalSound.closureRules hg ha hsound
   exact ⟨hf.rules, hf.firstStage, hf.secondStage, hf.notActive, hf.forms⟩
@@ -223,7 +224,7 @@ Hypotheses: the fixed context has the guarantees; the lists agree with the view;
 request returns the value `r` of a search; and the outcome of `r` is `.result a notes m b`.
 
 Conclusion: for every value pool `x` that is not usable, the bundle of `x` in the layout of the
-result, `sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts`, is
+result, `sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes a.outputs).counts`, is
 `BundleLayout.empty`. The candidate spends no note of `x`, the transaction has no real output in
 `x`, and the padding of the caller does not require the bundle of `x`, because the checks of the
 request passed. -/
@@ -232,7 +233,8 @@ theorem runRequest_result_noBundle_of_notUsable {r : SearchRun} {a : Attempt}
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b) :
     ∀ x, sc.usable x = false →
-      (sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts).shielded x =
+      (sc.layout.layout (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts).shielded x =
         BundleLayout.empty := by
   obtain ⟨hc, _, ha, hsound, _⟩ := runRequest_result_sound hagree h hr
   exact ProposalSound.noBundle_of_notUsable hg hc.requiredBundlesUsable ha hsound
@@ -247,7 +249,8 @@ theorem runRequest_result_noBundle_of_notActive {r : SearchRun} {a : Attempt}
     (hagree : lists.AgreesWith v sc.params) (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b) :
     ∀ x, sc.closures x = .notActive →
-      (sc.layout.layout (sc.attemptContext a) m (Candidate.ofNotes notes).counts).shielded x =
+      (sc.layout.layout (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts).shielded x =
         BundleLayout.empty :=
   fun x hx => runRequest_result_noBundle_of_notUsable hg hagree h hr x
     (Bool.eq_false_iff.mpr fun hu => (hg.rules .general).usableActive x hu hx)
@@ -260,8 +263,8 @@ of `a`. -/
 theorem selection_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.params) {a : Attempt}
     (ha : a ∈ sc.attempts lists) {notes : Pool → List Note}
     (hmem : notes ∈ sc.attemptCandidates lists a) :
-    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks),
-      s.notes = notes ∧ (Candidate.ofNotes notes).sources = a.sources := by
+    ∃ s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs),
+      s.notes = notes ∧ (Candidate.ofNotes notes a.outputs).sources = a.sources := by
   rw [attemptCandidates] at hmem
   rcases sc.attemptSearch_cases lists a .empty with ⟨_, _, hsteps⟩ | ⟨x, hsrc, _, hsteps⟩ |
     ⟨x, hlast, _, _, hsteps⟩
@@ -279,7 +282,7 @@ list, the input totals of each candidate of the search within `a` sum to at most
 theorem sumClasses_le_of_mem_attemptCandidates (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) {a : Attempt} (ha : a ∈ sc.attempts lists)
     {notes : Pool → List Note} (hmem : notes ∈ sc.attemptCandidates lists a) :
-    sumClasses (Candidate.ofNotes notes).totals ≤ MAX_MONEY := by
+    sumClasses (Candidate.ofNotes notes a.outputs).totals ≤ MAX_MONEY := by
   obtain ⟨s, hs, _⟩ := selection_of_mem_attemptCandidates hagree ha hmem
   rw [← hs]
   exact Selection.sumClasses_totals_le_maxMoney (sc.totalValue_le_of_mem_attempts hagree hpass ha) s

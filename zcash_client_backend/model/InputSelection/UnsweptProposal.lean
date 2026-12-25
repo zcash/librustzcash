@@ -136,7 +136,7 @@ that the change strategy lists for `a`, or `none` when storage gives no answer t
 function returns:
 
 * `.passes m b` for `none`: the wallet keeps the change mode and the balance of the result;
-* the choice `sc.chooseChangeMode a (Candidate.ofNotes notes) modes` for `some modes`.
+* the choice `sc.chooseChangeMode a (Candidate.ofNotes notes a.outputs) modes` for `some modes`.
 
 The value `.passes m' b'` holds the change mode `m'` and the balance `b'` of the unswept proposal.
 For a result, the function returns `.passes m' b'` for some `m'` and `b'`
@@ -144,7 +144,7 @@ For a result, the function returns `.passes m' b'` for some `m'` and `b'`
 def unsweptProposal (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) : Option (List ChangeMode) → EvaluationOutcome
   | none => .passes m b
-  | some modes => sc.chooseChangeMode a (Candidate.ofNotes notes) modes
+  | some modes => sc.chooseChangeMode a (Candidate.ofNotes notes a.outputs) modes
 
 /-- Without an answer from storage, the unswept proposal has the change mode and the balance of the
 result. -/
@@ -157,7 +157,7 @@ theorem unsweptProposal_none (sc : SearchContext) (a : Attempt) (notes : Pool �
 theorem unsweptProposal_some (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) (modes : List ChangeMode) :
     sc.unsweptProposal a notes m b (some modes) =
-      sc.chooseChangeMode a (Candidate.ofNotes notes) modes :=
+      sc.chooseChangeMode a (Candidate.ofNotes notes a.outputs) modes :=
   rfl
 
 variable {lists : SearchLists}
@@ -168,14 +168,14 @@ Hypotheses: the function for a request returns the value `r` of a search; the ou
 `.result a notes m b`; and `modes` is a list with splits for the list of the change strategy for
 `a`.
 
-Conclusion: the choice over `modes` for the candidate `Candidate.ofNotes notes` returns a change
-mode `m'` with a balance `b'`. Either `m'` is `m` and `b'` is `b`, or `m'` is a split and `modes` is
-`pre ++ m' :: post` with `m` in `post`. -/
+Conclusion: the choice over `modes` for the candidate `Candidate.ofNotes notes a.outputs` returns a
+change mode `m'` with a balance `b'`. Either `m'` is `m` and `b'` is `b`, or `m'` is a split and
+`modes` is `pre ++ m' :: post` with `m` in `post`. -/
 theorem runRequest_chooseChangeMode {r : SearchRun} {notes : Pool → List Note} {m : ChangeMode}
     {b : TransactionBalance} {modes : List ChangeMode} (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b)
     (hmodes : ListWithSplits (sc.listedModes a.kind a.sourceSummary) modes) :
-    ∃ m' b', sc.chooseChangeMode a (Candidate.ofNotes notes) modes = .passes m' b' ∧
+    ∃ m' b', sc.chooseChangeMode a (Candidate.ofNotes notes a.outputs) modes = .passes m' b' ∧
       ((m' = m ∧ b' = b) ∨
         (m'.IsSplit ∧ ∃ pre post, modes = pre ++ m' :: post ∧ m ∈ post)) :=
   chooseChangeMode_of_evaluate_passes (runRequest_result_candidateOutcome h hr) hmodes

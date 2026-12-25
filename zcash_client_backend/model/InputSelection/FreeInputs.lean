@@ -39,9 +39,9 @@ namespace SearchContext
 /-- The proposal with free inputs. The argument `sc` is the fixed context, `lists` is the note lists
 of the search, `splits?` is the optional lists with splits, `a` and `notes` are the attempt and the
 notes of the result, and `m` and `b` are the change mode and the balance of the unswept proposal.
-Write `F` for the mode fee of `m` for the spend counts of `Candidate.ofNotes notes`, in the rule
-context of `a`. The wallet starts with the unswept proposal: the attempt `a`, the notes `notes`, the
-change mode `m` and the balance `b`. It makes the step
+Write `F` for the mode fee of `m` for the spend counts of `Candidate.ofNotes notes a.outputs`, in
+the rule context of `a`. The wallet starts with the unswept proposal: the attempt `a`, the notes
+`notes`, the change mode `m` and the balance `b`. It makes the step
 `sc.freeInputStep lists splits? a m F b.feePaid` for each value pool in which it looks for free
 inputs, in the pool order. The bound on the fee is the fee of the unswept proposal for every step,
 also after the wallet has kept a candidate that pays less. -/
@@ -50,7 +50,8 @@ def addFreeInputs (sc : SearchContext) (lists : SearchLists)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) : Proposal :=
   (Pool.all.filter (sc.searchesFreeInputs a m)).foldl
     (sc.freeInputStep lists splits? a m
-      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
+      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts)
       b.feePaid)
     { attempt := a, notes := notes, changeMode := m, balance := b }
 
@@ -60,8 +61,8 @@ def addFreeInputs (sc : SearchContext) (lists : SearchLists)
 context, `a` and `notes` are the attempt and the notes of the result, `m` and `b` are the change
 mode and the balance of the unswept proposal, and `P` is the kept proposal. The structure holds
 three facts: the change mode of `P` is `m`; the mode fee of `m` for the spend counts of the
-candidate of `P` is the mode fee of `m` for the spend counts of `Candidate.ofNotes notes`, in the
-rule context of `a`; and the transaction of `P` pays at most the fee of `b`
+candidate of `P` is the mode fee of `m` for the spend counts of `Candidate.ofNotes notes a.outputs`,
+in the rule context of `a`; and the transaction of `P` pays at most the fee of `b`
 (`TransactionBalance.PaysAtMost`). -/
 structure FreeInputsKept (sc : SearchContext) (a : Attempt) (notes : Pool → List Note)
     (m : ChangeMode) (b : TransactionBalance) (P : Proposal) : Prop where
@@ -69,8 +70,9 @@ structure FreeInputsKept (sc : SearchContext) (a : Attempt) (notes : Pool → Li
   changeMode_eq : P.changeMode = m
   /-- The mode fee is the mode fee of the unswept proposal. -/
   modeFee_eq : sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (Candidate.ofNotes P.notes).counts =
-    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts
+      (Candidate.ofNotes P.notes a.outputs).counts =
+    sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes notes a.outputs).counts
   /-- The transaction pays at most the fee of the unswept proposal. -/
   paysAtMost : P.balance.PaysAtMost b.feePaid.val
 
@@ -118,18 +120,20 @@ the unswept proposal. -/
 theorem FreeInputsFold.trial {P : Proposal} (hk : sc.FreeInputsFold lists splits? a notes m b P)
     {p : Pool} (hfresh : P.notes p = notes p) {j : Nat} (hj1 : 1 ≤ j)
     (hjk : j ≤ sc.freeCount a m
-      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
+      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts)
       (NoteCounts.ofNotes P.notes) p (sc.freeInputLists lists a m p).length) :
     (∀ Q : Proposal, Q.notes = Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j) →
       Q.ExtendsNotes notes (sc.freeInputLists lists a m)) ∧
     Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j) ≠ notes ∧
     sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
         (Candidate.ofNotes (Note.appendIn P.notes p
-          ((sc.freeInputLists lists a m p).take j))).counts =
+          ((sc.freeInputLists lists a m p).take j)) a.outputs).counts =
       sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-        (Candidate.ofNotes notes).counts := by
+        (Candidate.ofNotes notes a.outputs).counts := by
   have hkn := sc.freeCount_le a m
-    (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
+    (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+      (Candidate.ofNotes notes a.outputs).counts)
     (NoteCounts.ofNotes P.notes) p (sc.freeInputLists lists a m p).length
   have hjn : j ≤ (sc.freeInputLists lists a m p).length := by omega
   have hlen : ((sc.freeInputLists lists a m p).take j).length = j := List.length_take_of_le hjn
@@ -150,9 +154,9 @@ theorem FreeInputsFold.trial {P : Proposal} (hk : sc.FreeInputsFold lists splits
     obtain ⟨hfeeEq, _⟩ := (sc.sameModeFee_eq_true_iff ..).mp
       ((sameModeFee_iff_le_freeCount h0 hjn).mpr hjk)
     change sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-      (InputClass.ofPools
-            (NoteCounts.ofNotes
-                  (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j))) 0) = _
+      (InputClass.ofParts
+        (NoteCounts.ofNotes (Note.appendIn P.notes p ((sc.freeInputLists lists a m p).take j)))
+        (SpendableOutput.countIn a.outputs)) = _
     rw [NoteCounts.ofNotes_appendIn, hlen]
     exact hfeeEq
 
@@ -164,10 +168,12 @@ theorem FreeInputsFold.freeInputStep {P : Proposal}
     (hfresh : P.notes p = notes p) :
     sc.FreeInputsFold lists splits? a notes m b
       (sc.freeInputStep lists splits? a m
-        (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
+        (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+          (Candidate.ofNotes notes a.outputs).counts)
         b.feePaid P p) := by
   cases hs : sc.keptSearch lists splits? a m
-      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m (Candidate.ofNotes notes).counts)
+      (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
+        (Candidate.ofNotes notes a.outputs).counts)
       b.feePaid P p with
   | none =>
     rw [freeInputStep_of_none hs]
@@ -193,7 +199,7 @@ theorem freeInputsFold_foldl :
         (ps.foldl
           (sc.freeInputStep lists splits? a m
             (sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) m
-              (Candidate.ofNotes notes).counts)
+              (Candidate.ofNotes notes a.outputs).counts)
             b.feePaid) P)
   | [], _, _, _, hk => hk
   | p :: rest, P, hnd, hfresh, hk => by

@@ -43,7 +43,7 @@ structure RecordFacts (sc : SearchContext) (lists : SearchLists) (v : WalletView
   candidate of `s` that starts with no record ends with the record `rec.record` of the kind `k`, and
   `c` is the candidate of `s`. -/
   selection : ∃ s : Selection (v.attemptEligible sc.params.floor rec.attempt.sources
-      rec.attempt.locks),
+      rec.attempt.locks rec.attempt.outputs),
     (∀ y, rec.attempt.sources y = true → s.notes y ≠ []) ∧
     s.notes ∈ sc.runEvaluated rec.attempt (sc.attemptCandidates lists rec.attempt) ∧
     (sc.evaluate rec.attempt s.candidate .empty).records.get k = some rec.record ∧
@@ -80,7 +80,7 @@ theorem record_facts_of_runRequest (hg : sc.Guarantees) (hagree : lists.AgreesWi
   subst hsnotes
   have hnote : ∀ y, rec.attempt.sources y = true → s.notes y ≠ [] := by
     intro y hy hnil
-    have hpos : 0 < (Candidate.ofNotes s.notes).counts (.notes y) := by
+    have hpos : 0 < (Candidate.ofNotes s.notes rec.attempt.outputs).counts (.notes y) := by
       rw [← Candidate.sources_eq_true_iff, hsrc]
       exact hy
     rw [Candidate.ofNotes_counts, hnil] at hpos

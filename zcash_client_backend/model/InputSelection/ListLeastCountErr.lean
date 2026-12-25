@@ -149,11 +149,11 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
 /-- The members by value from lists that agree with the view are the members of the family of the
 view. Let the lists agree with the view, let `a` be an attempt of the list, and let `x` be one of
 its source value pools. Then the member by value with the count `c` is the candidate of the member
-with the count `c` of `v.valueListFamily sc.params a.sources a.locks [] n x hx`. -/
+with the count `c` of `v.valueListFamily sc.params a.sources a.locks a.outputs n x hx`. -/
 theorem valueMember_eq_valueListFamily (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (c : Nat) :
-    lists.valueMember sc.params a.sources a.locks [] n x c =
-      ((v.valueListFamily sc.params a.sources a.locks [] n x hx).member c).candidate := by
+    lists.valueMember sc.params a.sources a.locks a.outputs n x c =
+      ((v.valueListFamily sc.params a.sources a.locks a.outputs n x hx).member c).candidate := by
   rw [SearchLists.valueMember_congr hagree (sc.queried_of_mem_attempts ha)
     (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha) sc.params n]
@@ -163,8 +163,8 @@ theorem valueMember_eq_valueListFamily (hagree : lists.AgreesWith v sc.params)
 view, under the hypotheses of `SearchContext.valueMember_eq_valueListFamily`. -/
 theorem ageMember_eq_ageListFamily (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (c : Nat) :
-    lists.ageMember sc.params a.sources a.locks [] n x c =
-      ((v.ageListFamily sc.params a.sources a.locks [] n x hx).member c).candidate := by
+    lists.ageMember sc.params a.sources a.locks a.outputs n x c =
+      ((v.ageListFamily sc.params a.sources a.locks a.outputs n x hx).member c).candidate := by
   rw [SearchLists.ageMember_congr hagree (sc.queried_of_mem_attempts ha)
     (sc.queried_of_mem_attempts ha x hx)
     (sc.locks_mem_of_mem_attempts ha) sc.params n]
@@ -179,7 +179,8 @@ theorem eligibleByValue_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.p
     (sc.locks_mem_of_mem_attempts ha) hy]
   apply List.length_pos_iff.mp
   rw [List.length_take, MostValuableArrangement.length_notes]
-  have hne := List.length_pos_iff.mpr (sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hy)
+  have hne : 0 < ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length :=
+    List.length_pos_iff.mpr (sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hy)
   obtain ⟨_, _, hcap⟩ := (sc.queried_eq_true_iff y).mp (sc.queried_of_mem_attempts ha y hy)
   have hcap' : 1 ≤ sc.params.cap y := hcap
   omega
@@ -194,7 +195,8 @@ theorem eligibleByAge_ne_nil_of_mem_attempts (hagree : lists.AgreesWith v sc.par
   apply List.length_pos_iff.mp
   rw [List.length_take,
     (v.attemptByAge_perm sc.params.floor a.sources a.locks y).length_eq]
-  have hne := List.length_pos_iff.mpr (sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hy)
+  have hne : 0 < ((v.attemptEligible sc.params.floor a.sources a.locks).notes y).length :=
+    List.length_pos_iff.mpr (sc.attemptNotes_ne_nil_of_mem_attempts hagree ha hy)
   obtain ⟨_, _, hcap⟩ := (sc.queried_eq_true_iff y).mp (sc.queried_of_mem_attempts ha y hy)
   have hcap' : 1 ≤ sc.params.cap y := hcap
   omega
@@ -206,7 +208,7 @@ pools of `a`. -/
 theorem valueMember_sources_of_mem_attempts {c : Nat} (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true)
     (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y) (hc : 1 ≤ c) :
-    (lists.valueMember sc.params a.sources a.locks [] n x c).sources = a.sources :=
+    (lists.valueMember sc.params a.sources a.locks a.outputs n x c).sources = a.sources :=
   SearchLists.valueMember_sources_eq hx hn hc
     fun _ hy => eligibleByValue_ne_nil_of_mem_attempts hagree ha hy
 
@@ -216,7 +218,7 @@ source value pools of `a`. -/
 theorem ageMember_sources_of_mem_attempts {c : Nat} (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true)
     (hn : ∀ y, y ≠ x → a.sources y = true → 1 ≤ n y) (hc : 1 ≤ c) :
-    (lists.ageMember sc.params a.sources a.locks [] n x c).sources = a.sources :=
+    (lists.ageMember sc.params a.sources a.locks a.outputs n x c).sources = a.sources :=
   SearchLists.ageMember_sources_eq hx hn hc
     (fun _ hy => eligibleByValue_ne_nil_of_mem_attempts hagree ha hy)
     (eligibleByAge_ne_nil_of_mem_attempts hagree ha hx)
@@ -225,7 +227,7 @@ theorem ageMember_sources_of_mem_attempts {c : Nat} (hagree : lists.AgreesWith v
 view, an attempt `a` of the list, and a source value pool `x` of `a`. -/
 theorem valueMember_countsAgree_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (c : Nat) :
-    (lists.valueMember sc.params a.sources a.locks [] n x c).CountsAgree := by
+    (lists.valueMember sc.params a.sources a.locks a.outputs n x c).CountsAgree := by
   rw [valueMember_eq_valueListFamily hagree ha hx]
   exact Family.countsAgree_member _ c
 
@@ -233,7 +235,7 @@ theorem valueMember_countsAgree_of_mem_attempts (hagree : lists.AgreesWith v sc.
 `SearchContext.valueMember_countsAgree_of_mem_attempts`. -/
 theorem ageMember_countsAgree_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (hx : a.sources x = true) (c : Nat) :
-    (lists.ageMember sc.params a.sources a.locks [] n x c).CountsAgree := by
+    (lists.ageMember sc.params a.sources a.locks a.outputs n x c).CountsAgree := by
   rw [ageMember_eq_ageListFamily hagree ha hx]
   exact Family.countsAgree_member _ c
 
@@ -243,7 +245,8 @@ view and pass the test of the range, an attempt `a` of the list, and a source va
 theorem sumClasses_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
-    sumClasses (lists.valueMember sc.params a.sources a.locks [] n x c).totals ≤ MAX_MONEY := by
+    sumClasses
+      (lists.valueMember sc.params a.sources a.locks a.outputs n x c).totals ≤ MAX_MONEY := by
   rw [valueMember_eq_valueListFamily hagree ha hx]
   exact Family.sumClasses_totals_member_le_maxMoney _
     (sc.totalValue_le_of_mem_attempts hagree hpass ha) c
@@ -253,7 +256,8 @@ theorem sumClasses_valueMember_le_of_mem_attempts (hagree : lists.AgreesWith v s
 theorem sumClasses_ageMember_le_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hpass : lists.passesRange sc.params = true) (ha : a ∈ sc.attempts lists)
     (hx : a.sources x = true) (c : Nat) :
-    sumClasses (lists.ageMember sc.params a.sources a.locks [] n x c).totals ≤ MAX_MONEY := by
+    sumClasses
+      (lists.ageMember sc.params a.sources a.locks a.outputs n x c).totals ≤ MAX_MONEY := by
   rw [ageMember_eq_ageListFamily hagree ha hx]
   exact Family.sumClasses_totals_member_le_maxMoney _
     (sc.totalValue_le_of_mem_attempts hagree hpass ha) c
@@ -275,13 +279,14 @@ theorem valueStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
-      (lists.valueMember sc.params a.sources a.locks [] n x b) m)
+      (lists.valueMember sc.params a.sources a.locks a.outputs n x b) m)
     (hsuff : Sufficient (sc.attemptContext a)
-      (lists.valueMember sc.params a.sources a.locks [] n x b) m) (k : Nat) :
-    (lists.valueStep sc.params a.sources a.locks [] n x sc.layout sc.feeRule (sc.attemptContext a) m
+      (lists.valueMember sc.params a.sources a.locks a.outputs n x b) m) (k : Nat) :
+    (lists.valueStep sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
+      (sc.attemptContext a) m
       k).isOk = true := by
   have hmem := valueMember_eq_valueListFamily (n := n) hagree ha hx
-  let F := v.valueListFamily sc.params a.sources a.locks [] n x hx
+  let F := v.valueListFamily sc.params a.sources a.locks a.outputs n x hx
   have hrange := sc.totalValue_le_of_mem_attempts hagree hpass ha
   rw [hmem] at hlb hsuff
   have hlb1 := (F.lowerBoundMode_member_iff (Nat.le_refl 1) hb (sc.attemptContext a) m).mpr hlb
@@ -302,13 +307,14 @@ theorem ageStep_isOk_of_mem_attempts (hagree : lists.AgreesWith v sc.params)
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
-      (lists.ageMember sc.params a.sources a.locks [] n x b) m)
+      (lists.ageMember sc.params a.sources a.locks a.outputs n x b) m)
     (hsuff : Sufficient (sc.attemptContext a)
-      (lists.ageMember sc.params a.sources a.locks [] n x b) m) (k : Nat) :
-    (lists.ageStep sc.params a.sources a.locks [] n x sc.layout sc.feeRule (sc.attemptContext a) m
+      (lists.ageMember sc.params a.sources a.locks a.outputs n x b) m) (k : Nat) :
+    (lists.ageStep sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
+      (sc.attemptContext a) m
       k).isOk = true := by
   have hmem := ageMember_eq_ageListFamily (n := n) hagree ha hx
-  let F := v.ageListFamily sc.params a.sources a.locks [] n x hx
+  let F := v.ageListFamily sc.params a.sources a.locks a.outputs n x hx
   have hrange := sc.totalValue_le_of_mem_attempts hagree hpass ha
   rw [hmem] at hlb hsuff
   have hlb1 := (F.lowerBoundMode_member_iff (Nat.le_refl 1) hb (sc.attemptContext a) m).mpr hlb
@@ -328,12 +334,12 @@ theorem valueLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
-      (lists.valueMember sc.params a.sources a.locks [] n x b) m)
+      (lists.valueMember sc.params a.sources a.locks a.outputs n x b) m)
     (hsuff : Sufficient (sc.attemptContext a)
-      (lists.valueMember sc.params a.sources a.locks [] n x b) m) :
-    lists.valueLeastCountErr sc.params a.sources a.locks [] n x sc.layout sc.feeRule
+      (lists.valueMember sc.params a.sources a.locks a.outputs n x b) m) :
+    lists.valueLeastCountErr sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m =
-      .ok (lists.valueLeastCount sc.params a.sources a.locks [] n x sc.layout sc.feeRule
+      .ok (lists.valueLeastCount sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m) :=
   SearchLists.valueLeastCountErr_eq_ok fun k _ _ =>
     valueStep_isOk_of_mem_attempts hagree hpass ha hx hb hlb hsuff k
@@ -346,12 +352,12 @@ theorem ageLeastCountErr_eq_ok_of_mem_attempts (hagree : lists.AgreesWith v sc.p
     (hx : a.sources x = true)
     (hb : 1 ≤ b)
     (hlb : LowerBoundMode (sc.attemptContext a)
-      (lists.ageMember sc.params a.sources a.locks [] n x b) m)
+      (lists.ageMember sc.params a.sources a.locks a.outputs n x b) m)
     (hsuff : Sufficient (sc.attemptContext a)
-      (lists.ageMember sc.params a.sources a.locks [] n x b) m) :
-    lists.ageLeastCountErr sc.params a.sources a.locks [] n x sc.layout sc.feeRule
+      (lists.ageMember sc.params a.sources a.locks a.outputs n x b) m) :
+    lists.ageLeastCountErr sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m =
-      .ok (lists.ageLeastCount sc.params a.sources a.locks [] n x sc.layout sc.feeRule
+      .ok (lists.ageLeastCount sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m) :=
   SearchLists.ageLeastCountErr_eq_ok fun k _ _ =>
     ageStep_isOk_of_mem_attempts hagree hpass ha hx hb hlb hsuff k
@@ -369,7 +375,7 @@ of `a`.
 Conclusion: the search with errors by value for `m` returns `.ok (some c)` with `c ≤ b`. The member
 by value with the count `c` is sufficient in `m`, and its layout in `m` is within the limits. -/
 theorem valueLeastCountErr_cap_of_mem_attempts
-    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks)}
+    {s : Selection (v.attemptEligible sc.params.floor a.sources a.locks a.outputs)}
     (hagree : lists.AgreesWith v sc.params) (hpass : lists.passesRange sc.params = true)
     (ha : a ∈ sc.attempts lists) (hvalid : sc.layout.ValidEstimate)
     (hcounts : NoteCounts.ofNotes s.notes = Pool.update n x b) (hb : 1 ≤ b)
@@ -377,20 +383,22 @@ theorem valueLeastCountErr_cap_of_mem_attempts
     (hsuff : Sufficient (sc.attemptContext a) s.candidate m)
     (hwithin : sc.limits.WithinLimits sc.layout
       (sc.layout.layout (sc.attemptContext a) m s.candidate.counts)) :
-    ∃ c, lists.valueLeastCountErr sc.params a.sources a.locks [] n x sc.layout sc.feeRule
+    ∃ c, lists.valueLeastCountErr sc.params a.sources a.locks a.outputs n x sc.layout sc.feeRule
         (sc.attemptContext a) m = .ok (some c) ∧ c ≤ b ∧
-      Sufficient (sc.attemptContext a) (lists.valueMember sc.params a.sources a.locks [] n x c) m ∧
+      Sufficient (sc.attemptContext a)
+        (lists.valueMember sc.params a.sources a.locks a.outputs n x c) m ∧
       sc.limits.WithinLimits sc.layout (sc.layout.layout (sc.attemptContext a) m
-        (lists.valueMember sc.params a.sources a.locks [] n x c).counts) := by
+        (lists.valueMember sc.params a.sources a.locks a.outputs n x c).counts) := by
   obtain ⟨c, hc, hcb, hsuffc, hwithinc⟩ :=
     valueLeastCount_cap_of_mem_attempts hagree hpass ha hvalid hcounts hb hlb hsuff hwithin
   obtain ⟨hc1, _, _⟩ := LeastCount.least_sound hc
   have hx : a.sources x = true := WalletView.source_of_counts_eq_update hcounts hb
   have hlbc : LowerBoundMode (sc.attemptContext a)
-      (lists.valueMember sc.params a.sources a.locks [] n x c) m := by
+      (lists.valueMember sc.params a.sources a.locks a.outputs n x c) m := by
     refine hlb.of_counts_le (Candidate.ofNotes_counts_le (fun y => ?_) _)
-    have hle := SearchLists.valueMember_counts_le lists sc.params a.sources a.locks [] n x c y
-    show (lists.valueMember sc.params a.sources a.locks [] n x c).counts (.notes y) ≤
+    have hle := SearchLists.valueMember_counts_le lists sc.params a.sources
+      a.locks a.outputs n x c y
+    show (lists.valueMember sc.params a.sources a.locks a.outputs n x c).counts (.notes y) ≤
       NoteCounts.ofNotes s.notes y
     rw [hcounts]
     by_cases hy : y = x
