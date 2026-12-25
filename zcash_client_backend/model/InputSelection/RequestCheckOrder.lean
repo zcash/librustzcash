@@ -53,7 +53,10 @@ inductive RequestError where
   | onlyCoinbaseWithTransparentPayout
   /-- The request names an ephemeral receiver together with another source. -/
   | ephemeralWithOtherSource
-  /-- The lists of the search fail the test of the range (`SearchContext.passesRange`). -/
+  /-- The lists fail the test of the range of the request. For a payment, it is the test
+  `SearchContext.passesRange` of the lists of the search. For an all-funds request, it is the test
+  over all named input classes, and the function for the inputs that one transaction can spend
+  returns this error too. -/
   | inputsOutOfRange
   deriving DecidableEq, Repr
 

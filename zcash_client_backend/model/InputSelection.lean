@@ -183,3 +183,6 @@ import InputSelection.AllFundsView
 import InputSelection.AllFundsRange
 import InputSelection.AllFundsProposal
 import InputSelection.AllFundsGreatest
+import InputSelection.AllFundsNumbers
+import InputSelection.AllFundsReasons
+import InputSelection.AllFundsMaxSpendable

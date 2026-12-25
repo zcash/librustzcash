@@ -13,8 +13,8 @@ transparent outputs (`outputBytesLayout`), the fixed context of a payment with t
 view (`proposalFor`), and the proposals of the examples (`paymentProposal`). The modules
 `OutputPaymentCases`, `OutputReportCases`, `FurtherOutputCases`, `ClassInputCases`,
 `FreeOutputFixtures`, `FreeOutputCases`, `FreeOutputRequestCases`, `FreeOutputFeeCases`,
-`FreeOutputListCases`, `FreeOutputChoiceCases`, `SweepOutputCases` and `AllFundsFixtures` use these
-values.
+`FreeOutputListCases`, `FreeOutputChoiceCases`, `SweepOutputCases`, `AllFundsFixtures` and
+`AllFundsFailureFixtures` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
