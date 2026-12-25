@@ -252,7 +252,8 @@ theorem sameModeFee_iff_le_freeCount {a : Attempt} {m : ChangeMode} {F : Nat} {c
     {k : InputClass} {n : Nat} (h0 : sc.sameModeFee a m F counts k 0 = true) {j : Nat}
     (hj : j ≤ n) :
     sc.sameModeFee a m F counts k j = true ↔ j ≤ sc.freeCount a m F counts k n :=
-  DownwardSearch.eq_true_iff_le_greatest h0 (fun _ _ hij h => sameModeFee_of_le h0 hij h) hj
+  DownwardSearch.eq_true_iff_le_greatest (fun _ _ hij h => sameModeFee_of_le h0 hij h)
+    (fun _ => h0) hj
 
 /-- With the greatest number of further spends, when it is positive, the mode fee is the mode fee of
 the unswept proposal. -/

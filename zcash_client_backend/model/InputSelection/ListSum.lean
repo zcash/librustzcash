@@ -59,16 +59,22 @@ theorem sum_map_ite_eq_zero {α : Type} [DecidableEq α] {f : α → Nat} {x : �
     · rw [ite_eq_right hp]
       exact h p hp) l
 
-/-- Let `f a ≤ g a` for every `a`. Then the sum of `f` over the list `l` is at most the sum of `g`
-over `l`. -/
-theorem sum_map_le_sum_map {α : Type} {f g : α → Nat} (h : ∀ a, f a ≤ g a) :
-    ∀ l : List α, (l.map f).sum ≤ (l.map g).sum
-  | [] => Nat.le_refl 0
-  | a :: rest => by
-    have ha := h a
-    have ih := sum_map_le_sum_map h rest
+/-- Let `f a ≤ g a` for every element `a` of the list `l`. Then the sum of `f` over `l` is at most
+the sum of `g` over `l`. -/
+theorem sum_map_le_sum_map_of_mem {α : Type} {f g : α → Nat} :
+    ∀ {l : List α}, (∀ a ∈ l, f a ≤ g a) → (l.map f).sum ≤ (l.map g).sum
+  | [], _ => Nat.le_refl 0
+  | a :: rest, h => by
+    have ha := h a List.mem_cons_self
+    have ih := sum_map_le_sum_map_of_mem fun b hb => h b (List.mem_cons_of_mem a hb)
     rw [List.map_cons, List.map_cons, List.sum_cons, List.sum_cons]
     omega
+
+/-- Let `f a ≤ g a` for every `a`. Then the sum of `f` over the list `l` is at most the sum of `g`
+over `l`. -/
+theorem sum_map_le_sum_map {α : Type} {f g : α → Nat} (h : ∀ a, f a ≤ g a) (l : List α) :
+    (l.map f).sum ≤ (l.map g).sum :=
+  sum_map_le_sum_map_of_mem fun a _ => h a
 
 /-- Let the list `l` have no duplicates and hold `x`. Then the sum of `f` over `l` is `f x` plus the
 sum over `l` of the function with the value 0 at `x` and the value of `f` at every other

@@ -153,7 +153,7 @@ example :
       (smallLayout.layout nu8Context saplingOne (countsAt p2pkh 3)).transparent.totalInputBytes =
         300 :=
   ⟨LayoutContext.totalInputBytes_layout_le (fun k => by
-      unfold countsAt SpendCounts.single
+      unfold countsAt SpendCounts.single Fun.update
       split <;> omega) smallLayout nu8Context ironwoodOne saplingOne, by decide⟩
 
 /-! ## Candidates of notes -/

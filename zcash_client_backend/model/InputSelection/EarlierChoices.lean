@@ -65,9 +65,8 @@ variable {a : Attempt} {x : Pool}
 /-- The source value pools of an attempt with the last value pool `x` are its earlier value pools
 followed by `x`. -/
 theorem members_eq_earlierPools_append (h : a.lastPool? = some x) :
-    a.sources.members = a.earlierPools ++ [x] := by
-  obtain ⟨ys, hys⟩ := List.getLast?_eq_some_iff.mp h
-  rw [earlierPools, hys, List.dropLast_concat]
+    a.sources.members = a.earlierPools ++ [x] :=
+  (ListLast.dropLast_append_of_getLast? h).symm
 
 /-- The last value pool is a source value pool of the attempt. -/
 theorem source_of_lastPool? (h : a.lastPool? = some x) : a.sources x = true := by

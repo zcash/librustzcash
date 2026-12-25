@@ -25,10 +25,9 @@ The module holds these theorems:
   `DownwardSearch.greatest_spec`, `DownwardSearch.eq_false_of_greatest_lt`);
 * the two searches are `List.findSome?` and `List.find?` over the counts from the bound down to 1
   (`DownwardSearch.firstSome_eq_findSome?`, `DownwardSearch.greatest_eq_find?`);
-* for a predicate that holds at 0 and that holds at every count below a count at which it holds,
-  the counts up to the bound that satisfy the predicate are the counts from 0 to `greatest`
-  (`DownwardSearch.eq_true_iff_le_greatest`).
-
+* for a predicate that holds at every count below a count at which it holds, the counts from 1 to
+  the bound that satisfy the predicate are the counts from 1 to `greatest`; the same holds from 0
+  for a predicate that holds at 0 (`DownwardSearch.eq_true_iff_le_greatest`).
 -/
 
 namespace InputSelection.DownwardSearch
@@ -204,12 +203,11 @@ theorem eq_false_of_greatest_lt {i : Nat} (hlt : greatest P n < i) (hle : i ≤ 
     rw [greatest_of_firstSome_eq_some h] at hlt
     exact Option.guard_eq_none_iff.mp (habove i hlt hle)
 
-/-- The counts with the property form an initial segment. Let `P 0 = true`, and let `P` hold at
-every count below a count at which it holds. Then a count `j` up to `n` satisfies `P` exactly when
-`j` is at most `greatest P n`. -/
-theorem eq_true_iff_le_greatest (h0 : P 0 = true)
-    (hdown : ∀ i j, i ≤ j → P j = true → P i = true) {j : Nat} (hj : j ≤ n) :
-    P j = true ↔ j ≤ greatest P n := by
+/-- The counts with the property form an initial segment. Let `P` hold at every count below a count
+at which it holds. Then a count `j` up to `n` satisfies `P` exactly when `j` is at most
+`greatest P n`. For the count 0, let `P 0 = true`: the search does not evaluate `P` at 0. -/
+theorem eq_true_iff_le_greatest (hdown : ∀ i j, i ≤ j → P j = true → P i = true) {j : Nat}
+    (h0 : j = 0 → P 0 = true) (hj : j ≤ n) : P j = true ↔ j ≤ greatest P n := by
   constructor
   · intro hP
     apply Nat.le_of_not_lt
@@ -217,7 +215,12 @@ theorem eq_true_iff_le_greatest (h0 : P 0 = true)
     rw [eq_false_of_greatest_lt hlt hj] at hP
     nomatch hP
   · intro hle
-    exact hdown j (greatest P n) hle (greatest_spec h0 n)
+    cases Nat.eq_zero_or_pos j with
+    | inl hz =>
+      rw [hz]
+      exact h0 hz
+    | inr hpos =>
+      exact hdown j (greatest P n) hle (greatest_spec_of_pos (Nat.lt_of_lt_of_le hpos hle))
 
 /-! ## The searches of core Lean -/
 

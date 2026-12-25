@@ -168,15 +168,15 @@ theorem le_addOne (counts : SpendCounts) (k j : InputClass) : counts j ≤ count
 /-- The spend counts with `n` spends in the input class `k` and no other spend. The result is `n`
 at `k`, and 0 at every other input class. -/
 def single (k : InputClass) (n : Nat) : SpendCounts :=
-  fun j => if j = k then n else 0
+  Fun.update (fun _ => 0) k n
 
 /-- `single k n` has `n` spends in the input class `k`. -/
 theorem single_self (k : InputClass) (n : Nat) : single k n k = n :=
-  ite_eq_left rfl
+  Fun.update_self ..
 
 /-- `single k n` has no spend in any input class `j` other than `k`. -/
 theorem single_of_ne {j k : InputClass} (h : j ≠ k) (n : Nat) : single k n j = 0 :=
-  ite_eq_right h
+  Fun.update_of_ne h ..
 
 end SpendCounts
 

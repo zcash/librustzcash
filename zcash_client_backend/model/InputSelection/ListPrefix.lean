@@ -4,9 +4,10 @@
 This module holds lemmas about the first elements of a list: the elements before the result of
 `List.find?` do not satisfy its predicate, which the model of the limits uses; the first elements of
 the first elements of a list, of a merge of first elements, and of a filtered list whose elements
-before an element that passes the filter also pass it, which the model of the note lists uses; and
-the elements of a list without duplicates that are elements of a sublist, in the order of the list,
-which the model of the sets of value pools uses. Core Lean has no equivalent of these items. -/
+before an element that passes the filter also pass it, which the model of the note lists uses; the
+elements of a list without duplicates that are elements of a sublist, in the order of the list,
+which the model of the sets of value pools uses; and the elements of a list but the last, which the
+model of the earlier value pools uses. Core Lean has no equivalent of these items. -/
 
 /-! ## The first element that satisfies a predicate -/
 
@@ -143,3 +144,16 @@ theorem filter_mem_eq_of_sublist {α : Type} [DecidableEq α] {l xs : List α}
     rw [hcongr, ih ht]
 
 end InputSelection.ListFilter
+
+/-! ## The elements but the last -/
+
+namespace InputSelection.ListLast
+
+/-- A list as its elements but the last, followed by the last. If `l.getLast? = some a`, then
+`l.dropLast ++ [a] = l`. -/
+theorem dropLast_append_of_getLast? {α : Type} {l : List α} {a : α} (h : l.getLast? = some a) :
+    l.dropLast ++ [a] = l := by
+  obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.mp h
+  rw [List.dropLast_concat]
+
+end InputSelection.ListLast

@@ -1,4 +1,5 @@
 import InputSelection.InputClass
+import InputSelection.ListNat
 
 /-!
 # Spendable transparent outputs
@@ -109,17 +110,8 @@ theorem valueSum_eq_of_perm {l l' : List SpendableOutput} (h : l.Perm l') :
 /-- A list whose outputs are some of the outputs of another list, in the same order, is worth at
 most the other list. -/
 theorem valueSum_le_of_sublist {l l' : List SpendableOutput} (h : l.Sublist l') :
-    valueSum l ≤ valueSum l' := by
-  induction h with
-  | slnil => exact Nat.le_refl _
-  | cons o _ ih =>
-    unfold valueSum at ih ⊢
-    rw [List.map_cons, List.sum_cons]
-    omega
-  | cons_cons o _ ih =>
-    unfold valueSum at ih ⊢
-    rw [List.map_cons, List.map_cons, List.sum_cons, List.sum_cons]
-    omega
+    valueSum l ≤ valueSum l' :=
+  ListNat.sum_le_sum_of_sublist (h.map _)
 
 /-- The total value of the lists `f i` in sequence, for the elements `i` of a list, is the sum of
 their total values. -/

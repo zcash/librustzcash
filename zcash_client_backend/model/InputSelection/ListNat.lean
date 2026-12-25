@@ -1,9 +1,9 @@
 /-!
 # Lists of natural numbers
 
-This module defines functions, predicates and lemmas about lists of natural numbers, which the model
-of change outputs uses: sums of lists, the addition of an amount to the first element of a list
-(`ListNat.addToFirst`), and the comparison of two lists at each position
+This module defines functions, predicates and lemmas about lists of natural numbers, which the
+models of change outputs and of spendable outputs use: sums of lists, the addition of an amount to
+the first element of a list (`ListNat.addToFirst`), and the comparison of two lists at each position
 (`ListNat.PointwiseLe`). Core Lean has no equivalent of these items.
 -/
 
@@ -22,6 +22,18 @@ theorem le_sum_of_mem {l : List Nat} {v : Nat} (hmem : v ∈ l) : v ≤ l.sum :=
     | tail _ h =>
       have := ih h
       omega
+
+/-- A list of natural numbers whose elements are some of the elements of another list, in the same
+order, sums to at most the sum of the other list. -/
+theorem sum_le_sum_of_sublist {l l' : List Nat} (h : l.Sublist l') : l.sum ≤ l'.sum := by
+  induction h with
+  | slnil => exact Nat.le_refl _
+  | cons a _ ih =>
+    rw [List.sum_cons]
+    omega
+  | cons_cons a _ ih =>
+    rw [List.sum_cons, List.sum_cons]
+    omega
 
 /-- The sum of a list of natural numbers with `q` added to each element is the sum of the
 list plus `l.length * q`. -/
