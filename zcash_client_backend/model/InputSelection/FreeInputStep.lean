@@ -41,7 +41,8 @@ This module defines:
 
 The module holds these theorems:
 
-* a value pool in which the wallet looks for free inputs has queries, under the guarantees
+* a value pool in which the wallet looks for free inputs has queries, when the rule context of the
+  attempt has the guarantees of a context of the rules
   (`SearchContext.queried_of_searchesFreeNotes`), and every note of a list of free inputs is a dust
   note of its value pool, worth more than 0 (`SearchContext.mem_freeNoteLists`,
   `SearchContext.value_pos_of_mem_freeNoteLists`);
@@ -99,17 +100,19 @@ theorem searchesFreeNotes_eq_true_iff (sc : SearchContext) (a : Attempt) (m : Ch
   rw [searchesFreeNotes, Bool.and_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.or_eq_true,
     decide_eq_true_iff, decide_eq_true_iff, decide_eq_true_iff, or_assoc, and_assoc]
 
-/-- A value pool in which the wallet looks for free inputs has queries. Let the fixed context have
-the guarantees, let every source value pool of `a` be usable, and let rule V3 hold for a candidate
-`c` and `m` in the rule context of `a`. Then every value pool in which the wallet looks for free
-inputs is usable, permitted and has a cap of at least 1, so the wallet has its lists. -/
-theorem queried_of_searchesFreeNotes (hg : sc.Guarantees) {a : Attempt} {m : ChangeMode}
-    {c : Candidate}
+/-- A value pool in which the wallet looks for free inputs has queries.
+
+Hypotheses: the rule context of `a` has the guarantees of a context of the rules; every source value
+pool of `a` is usable; rule V3 holds for a candidate `c` and `m` in the rule context of `a`; and the
+wallet looks for free inputs in `x`.
+
+Conclusion: `x` is usable, permitted and has a cap of at least 1, so the wallet has its lists. -/
+theorem queried_of_searchesFreeNotes {a : Attempt} {m : ChangeMode} {c : Candidate}
+    (hrules : (sc.attemptContext a).Guarantees)
     (hsrc : ∀ y, a.sources y = true → sc.usable y = true)
     (hv3 : RuleV3 (sc.attemptContext a) c m) {x : Pool} (h : sc.searchesFreeNotes a m x = true) :
     sc.queried x = true := by
   obtain ⟨hcases, hperm, hcap⟩ := (sc.searchesFreeNotes_eq_true_iff a m x).mp h
-  have hrules := hg.rules a.kind
   have husable : sc.usable x = true := by
     rcases hcases with hs | hpay | hdest
     · exact hsrc x hs

@@ -84,7 +84,7 @@ theorem usable_of_mem_freeNoteLists_of_mem_attempts (hg : sc.Guarantees)
     obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff y).mp (sc.queried_of_mem_attempts ha y hy)
     exact hu
   obtain ⟨hu, _⟩ := (sc.queried_eq_true_iff x).mp
-    (queried_of_searchesFreeNotes hg hsrc hv3 (mem_freeNoteLists hmem).1)
+    (queried_of_searchesFreeNotes (hg.rules _) hsrc hv3 (mem_freeNoteLists hmem).1)
   exact hu
 
 namespace FreeInputsSound
@@ -105,7 +105,7 @@ theorem mem_dust (hs : sc.FreeInputsSound v lists splits? a notes m b P) (hg : s
     exact hu
   obtain ⟨hsearch, hdust⟩ := mem_freeNoteLists (hs.further.mem_extra hmem)
   exact WalletView.mem_dust_of_mem_dustNotes hagree
-    (queried_of_searchesFreeNotes hg hsrc hs.further.unswept.admissible.v3 hsearch)
+    (queried_of_searchesFreeNotes (hg.rules _) hsrc hs.further.unswept.admissible.v3 hsearch)
     (locks_mem_of_mem_attempts hs.further.memAttempts) hdust
 
 end FreeInputsSound
@@ -162,7 +162,7 @@ theorem runRequest_addFreeInputs_sound {r : SearchRun} {m₀ : ChangeMode}
   | true =>
     rw [freeNoteLists_of_searches hsearch]
     have hq : sc.params.queried x = true :=
-      queried_of_searchesFreeNotes hg hsrc hs.admissible.v3 hsearch
+      queried_of_searchesFreeNotes (hg.rules _) hsrc hs.admissible.v3 hsearch
     have hL := locks_mem_of_mem_attempts ha
     have hdust := (WalletView.distinctPositions_dustNotes hagree hq hL).sublist
       (List.take_sublist j _)

@@ -154,8 +154,9 @@ theorem proposeRequest_transparentInputs (hagree : lists.AgreesWith v sc.params)
     rw [Proposal.outputs_eq_append hprefix] at ho
     rcases List.mem_append.mp ho with ho | ho
     · exact (isOutputSet_of_mem_attempts ha).mem_view hagree (locks_mem_of_mem_attempts ha) ho
-    · exact List.mem_flatMap.mp (mem_view_of_mem_uneconomicOutputsIn hagree
-        (locks_mem_of_mem_attempts ha) hsourceO (hfurther o ho))
+    · exact List.mem_flatMap.mp (mem_view_of_mem_uneconomicOutputsIn
+        (outputs_sublist_of_agreesWith hagree (locks_mem_of_mem_attempts ha) hsourceO).subset
+        (hfurther o ho))
   · rw [hj]
     exact outpoints_nodup_append_uneconomicOutputs hagree ha P.changeMode j
 

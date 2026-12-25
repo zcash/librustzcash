@@ -29,10 +29,13 @@ The module holds these theorems:
   (`SearchContext.mem_freeOutputClasses_iff`), each once (`SearchContext.freeOutputClasses_nodup`).
   The kinds that the wallet spends before notes come first, and the classes of one kind are in the
   order of `SearchContext.classBefore` (`SearchContext.freeOutputClasses_pairwise`);
-* for lists that agree with the view, an uneconomic output of a source class is a spendable output
-  of the view in a lock class of the attempt (`SearchContext.mem_view_of_mem_uneconomicOutputsIn`),
-  and the outputs of the attempt followed by first uneconomic outputs of each class have distinct
-  outpoints (`SearchContext.outpoints_nodup_append_uneconomicOutputs`).
+* an uneconomic output of a class is a spendable output of the view in a lock class of the attempt,
+  when the list of the class holds outputs of the view
+  (`SearchContext.mem_view_of_mem_uneconomicOutputsIn`). Outputs of the view worth more than their
+  floors, followed by first uneconomic outputs of several classes, then have distinct outpoints
+  (`SearchContext.outpoints_nodup_append_uneconomicOutputs_of_sublist`). For lists that agree with
+  the view, this holds for the outputs of an attempt of the search
+  (`SearchContext.outpoints_nodup_append_uneconomicOutputs`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -146,15 +149,52 @@ theorem mem_uneconomicOutputsIn_iff {t : TransparentClass} {o : SpendableOutput}
       o ∈ lists.outputs a.locks t ∧ o.cls = t ∧ o.value ≤ sc.params.outputFloor t := by
   rw [uneconomicOutputsIn, List.mem_filter, decide_eq_true_iff]
 
-/-- For lists that agree with the view, an uneconomic output of a source class is a spendable output
-of the view in a lock class of the attempt. -/
-theorem mem_view_of_mem_uneconomicOutputsIn (hagree : lists.AgreesWith v sc.params)
-    (hL : a.locks ∈ sc.policy.attemptLocks) {t : TransparentClass}
-    (ht : sc.isSourceClass t = true) {o : SpendableOutput}
-    (ho : o ∈ sc.uneconomicOutputsIn lists a t) :
-    o ∈ a.locks.classes.flatMap v.outputs :=
+/-- An uneconomic output of a class is a spendable output of the view.
+
+Hypotheses: every output of the list of the class `t` for the lock classes of `a` is an output of
+`t` in the view, for these lock classes; and `o` is an uneconomic output of `t`.
+
+Conclusion: `o` is a spendable output of the view in a lock class of `a`. For lists that agree with
+the view, the first hypothesis holds for every source class
+(`SearchContext.outputs_sublist_of_agreesWith`). -/
+theorem mem_view_of_mem_uneconomicOutputsIn {t : TransparentClass}
+    (hsub : lists.outputs a.locks t ⊆ v.outputsFor a.locks t) {o : SpendableOutput}
+    (ho : o ∈ sc.uneconomicOutputsIn lists a t) : o ∈ a.locks.classes.flatMap v.outputs :=
   (List.mem_filter.mp ((v.outputsFor_perm a.locks t).mem_iff.mp
-    ((outputs_sublist_of_agreesWith hagree hL ht).subset (mem_uneconomicOutputsIn_iff.mp ho).1))).1
+    (hsub (mem_uneconomicOutputsIn_iff.mp ho).1))).1
+
+/-- Outputs worth more than their floors and first uneconomic outputs of several classes have
+distinct outpoints.
+
+Hypotheses: `classes` has no class twice; for each class `t` of `classes`, the list of `t` for the
+lock classes of `a` is a sublist of the outputs of `t` in the view, for these lock classes, most
+valuable first; no two of the outputs `outputs` have the same outpoint; and each of them is an
+output of the view in a lock class of `a`, worth more than the floor of its class.
+
+Conclusion: take `outputs`, followed by the first `j t` uneconomic outputs of each class `t` of
+`classes`, in order. Then no outpoint occurs twice. -/
+theorem outpoints_nodup_append_uneconomicOutputs_of_sublist {outputs : List SpendableOutput}
+    {classes : List TransparentClass} (hclasses : classes.Nodup)
+    (hsub : ∀ t ∈ classes, (lists.outputs a.locks t).Sublist (v.outputsFor a.locks t))
+    (hnodup : (outputs.map SpendableOutput.outpoint).Nodup)
+    (hview : ∀ o ∈ outputs, o ∈ a.locks.classes.flatMap v.outputs ∧
+      sc.params.outputFloor o.cls < o.value) (j : TransparentClass → Nat) :
+    ((outputs ++ classes.flatMap fun t =>
+      (sc.uneconomicOutputsIn lists a t).take (j t)).map SpendableOutput.outpoint).Nodup := by
+  rw [List.map_append]
+  refine List.nodup_append.mpr ⟨hnodup, ?_, fun x hx y hy => ?_⟩
+  · exact WalletView.outpoints_nodup_flatMap hclasses fun t ht =>
+      (List.take_sublist _ _).trans (List.filter_sublist.trans (hsub t ht))
+  · obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hx
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hy
+    obtain ⟨t, ht, hp⟩ := List.mem_flatMap.mp hp
+    have hp := List.mem_of_mem_take hp
+    obtain ⟨hov, hlt⟩ := hview o ho
+    refine WalletView.outpoint_ne_of_ne hov
+      (mem_view_of_mem_uneconomicOutputsIn (hsub t ht).subset hp) fun heq => ?_
+    obtain ⟨_, hcls, hle⟩ := mem_uneconomicOutputsIn_iff.mp hp
+    rw [heq, hcls] at hlt
+    omega
 
 /-- The outputs of an attempt and first uneconomic outputs of each class have distinct outpoints.
 Let the lists agree with the view, and let `a` be an attempt of the list. Take the outputs that
@@ -163,27 +203,14 @@ every candidate of `a` spends, followed by the first `j t` uneconomic outputs of
 theorem outpoints_nodup_append_uneconomicOutputs (hagree : lists.AgreesWith v sc.params)
     (ha : a ∈ sc.attempts lists) (m : ChangeMode) (j : TransparentClass → Nat) :
     ((a.outputs ++ (sc.freeOutputClasses a m).flatMap fun t =>
-      (sc.uneconomicOutputsIn lists a t).take (j t)).map SpendableOutput.outpoint).Nodup := by
+      (sc.uneconomicOutputsIn lists a t).take (j t)).map SpendableOutput.outpoint).Nodup :=
   have hL := locks_mem_of_mem_attempts ha
   have hset := isOutputSet_of_mem_attempts ha
-  have hsource : ∀ t ∈ sc.freeOutputClasses a m, sc.isSourceClass t = true := fun t ht =>
-    (Bool.and_eq_true_iff.mp ((sc.mem_freeOutputClasses_iff a m t).mp ht)).2
-  rw [List.map_append]
-  refine List.nodup_append.mpr ⟨hset.outpoints_nodup hagree hL, ?_, fun x hx y hy => ?_⟩
-  · exact WalletView.outpoints_nodup_flatMap (sc.freeOutputClasses_nodup a m) fun t ht =>
-      (List.take_sublist _ _).trans (List.filter_sublist.trans
-        (outputs_sublist_of_agreesWith hagree hL (hsource t ht)))
-  · obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hx
-    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hy
-    obtain ⟨t, ht, hp⟩ := List.mem_flatMap.mp hp
-    have hp := List.mem_of_mem_take hp
-    obtain ⟨c, hc, hov⟩ := hset.mem_view hagree hL ho
-    refine WalletView.outpoint_ne_of_ne (List.mem_flatMap.mpr ⟨c, hc, hov⟩)
-      (mem_view_of_mem_uneconomicOutputsIn hagree hL (hsource t ht) hp) fun heq => ?_
-    obtain ⟨_, _, hlt⟩ := hset.of_mem ho
-    obtain ⟨_, hcls, hle⟩ := mem_uneconomicOutputsIn_iff.mp hp
-    rw [heq, hcls] at hlt
-    omega
+  outpoints_nodup_append_uneconomicOutputs_of_sublist (sc.freeOutputClasses_nodup a m)
+    (fun t ht => outputs_sublist_of_agreesWith hagree hL
+      (Bool.and_eq_true_iff.mp ((sc.mem_freeOutputClasses_iff a m t).mp ht)).2)
+    (hset.outpoints_nodup hagree hL)
+    (fun _ ho => ⟨List.mem_flatMap.mpr (hset.mem_view hagree hL ho), (hset.of_mem ho).2.2⟩) j
 
 end SearchContext
 

@@ -24,7 +24,8 @@ The examples of the module:
   set of source value pools (`otherListSearch`);
 * the dust notes of two lock classes from the one most-valuable list for both lock classes: no
   dust note where the eligible notes fill the list, and dust notes of both lock classes, of equal
-  value, with the dust note of the preferred lock class first;
+  value, with the dust note of the preferred lock class first; and the dust notes of lists that
+  agree with a view, from the greatest value;
 * a value pool whose bundle only the padding requires, in which the wallet does not look for free
   inputs (`requiredSearch`);
 * lists with splits for every kind and source summary, with which free inputs are added as without
@@ -224,6 +225,15 @@ the list bounded by the cap 2 holds the two eligible notes of the unlocked lock 
 note. -/
 #guard ((WalletView.searchLists twoClassView capTwoParams).byValueWithDust bothLocks
     .ironwood).filter (fun note => decide (0 < note.value) && decide (note.value ≤ 1_000)) == []
+
+/-- For lists that agree with a view for one set `L` of lock classes, the dust notes of a value pool
+with queries come from the greatest value, by `WalletView.ordered_dustNotes`. -/
+example {lists : SearchLists} {v : WalletView} {params : SearchParams} {L : AttemptLocks} {x : Pool}
+    (hagree : lists.AgreesFor v params [L]) (hx : params.queried x = true) :
+    (lists.dustNotes params.floor L x).Pairwise fun a b => b.value ≤ a.value := by
+  refine (WalletView.ordered_dustNotes hagree hx (List.mem_singleton_self L)).imp fun h => ?_
+  simp only [NoteOrder.listsBefore, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+  omega
 
 /-! ## A bundle that only the padding requires -/
 

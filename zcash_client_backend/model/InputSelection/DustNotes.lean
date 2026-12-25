@@ -26,8 +26,8 @@ The module holds these theorems:
   of the lock classes (`WalletView.dustNotes_searchLists`); a value pool has a dust note only when
   the lock classes of the attempt together have fewer eligible notes than the cap
   (`WalletView.lt_cap_of_mem_dustNotes_searchLists`);
-* for lists that agree with the view, every dust note of a value pool with queries is a dust note of
-  the view in that value pool, with a lock class of the attempt
+* for lists that agree with the view for some sets of lock classes, every dust note of a value pool
+  with queries is a dust note of the view in that value pool, with a lock class of the attempt
   (`WalletView.mem_dust_of_mem_dustNotes`); the dust notes have distinct positions
   (`WalletView.distinctPositions_dustNotes`), and they are in the order by value from the greatest,
   among notes of equal value the notes of the preferred lock class first, and within one lock class
@@ -151,10 +151,15 @@ theorem dustNotes_sublist (v : WalletView) (params : SearchParams) (L : AttemptL
 variable {v : WalletView} {params : SearchParams} {lists : SearchLists}
 
 /-- The dust notes of a value pool of lists that agree with the view are the dust notes of the lists
-of the view. Let the lists agree with the view, let `x` have queries, and let `L` be the lock
-classes of an attempt of the policy. -/
-theorem dustNotes_of_agreeOn (hagree : lists.AgreesWith v params) {x : Pool}
-    (hx : params.queried x = true) {L : AttemptLocks} (hL : L ∈ params.policy.attemptLocks) :
+of the view.
+
+Hypotheses: the lists agree with the view for the sets of lock classes `locks`
+(`SearchLists.AgreesFor`); `x` has queries; and `L` is in `locks`.
+
+Conclusion: the dust notes of `x` for `L` in `lists` are those in the lists of the view. -/
+theorem dustNotes_of_agreeOn {locks : List AttemptLocks}
+    (hagree : lists.AgreesFor v params locks) {x : Pool} (hx : params.queried x = true)
+    {L : AttemptLocks} (hL : L ∈ locks) :
     lists.dustNotes params.floor L x = (v.searchLists params).dustNotes params.floor L x :=
   SearchLists.dustNotes_congr hagree.notes hx hL params.floor
 
@@ -162,8 +167,9 @@ theorem dustNotes_of_agreeOn (hagree : lists.AgreesWith v params) {x : Pool}
 `WalletView.dustNotes_of_agreeOn`: every note of `lists.dustNotes params.floor L x` is a dust note
 of a lock class of `L` in the spendable notes `v x`, a spendable note of that lock class worth more
 than 0 and at most the floor. -/
-theorem mem_dust_of_mem_dustNotes (hagree : lists.AgreesWith v params) {x : Pool}
-    (hx : params.queried x = true) {L : AttemptLocks} (hL : L ∈ params.policy.attemptLocks)
+theorem mem_dust_of_mem_dustNotes {locks : List AttemptLocks}
+    (hagree : lists.AgreesFor v params locks) {x : Pool} (hx : params.queried x = true)
+    {L : AttemptLocks} (hL : L ∈ locks)
     {note : Note} (h : note ∈ lists.dustNotes params.floor L x) :
     ∃ c, c ∈ L.classes ∧ note ∈ (v x).dust c params.floor := by
   rw [dustNotes_of_agreeOn hagree hx hL] at h
@@ -175,8 +181,9 @@ theorem mem_dust_of_mem_dustNotes (hagree : lists.AgreesWith v params) {x : Pool
 `NoteOrder.mostValuableFirst.listsBefore ((v x).inClass L.preferred) a b = true`: by value from the
 greatest, among notes of equal value the notes of the preferred lock class first, and within one
 lock class by position. -/
-theorem ordered_dustNotes (hagree : lists.AgreesWith v params) {x : Pool}
-    (hx : params.queried x = true) {L : AttemptLocks} (hL : L ∈ params.policy.attemptLocks) :
+theorem ordered_dustNotes {locks : List AttemptLocks}
+    (hagree : lists.AgreesFor v params locks) {x : Pool} (hx : params.queried x = true)
+    {L : AttemptLocks} (hL : L ∈ locks) :
     (lists.dustNotes params.floor L x).Pairwise
       fun a b =>
         NoteOrder.mostValuableFirst.listsBefore ((v x).inClass L.preferred) a b = true := by
@@ -185,8 +192,9 @@ theorem ordered_dustNotes (hagree : lists.AgreesWith v params) {x : Pool}
 
 /-- The dust notes of a value pool have distinct positions, under the hypotheses of
 `WalletView.dustNotes_of_agreeOn`. -/
-theorem distinctPositions_dustNotes (hagree : lists.AgreesWith v params) {x : Pool}
-    (hx : params.queried x = true) {L : AttemptLocks} (hL : L ∈ params.policy.attemptLocks) :
+theorem distinctPositions_dustNotes {locks : List AttemptLocks}
+    (hagree : lists.AgreesFor v params locks) {x : Pool} (hx : params.queried x = true)
+    {L : AttemptLocks} (hL : L ∈ locks) :
     Note.DistinctPositions (lists.dustNotes params.floor L x) := by
   rw [dustNotes_of_agreeOn hagree hx hL]
   exact Note.DistinctPositions.sublist (dustNotes_sublist v params L x)
