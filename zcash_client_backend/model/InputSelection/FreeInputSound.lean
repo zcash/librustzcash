@@ -23,8 +23,7 @@ proof uses them through the first part.
 The module holds these theorems:
 
 * every note of a list of free inputs is in a usable value pool, under the guarantees, for an
-  attempt of the list (`SearchContext.usable_of_mem_freeNoteLists_of_mem_attempts`) and for a
-  sound proposal with free inputs (`SearchContext.FreeInputsSound.usable_of_mem_freeNoteLists`);
+  attempt of the list (`SearchContext.usable_of_mem_freeNoteLists_of_mem_attempts`);
 * every free note is a dust note of the view (`SearchContext.FreeInputsSound.mem_dust`);
 * the proposal with free inputs of a result is a sound proposal with free inputs
   (`SearchContext.runRequest_addFreeInputs_sound`), and its layout has no bundle in a value pool
@@ -91,12 +90,6 @@ theorem usable_of_mem_freeNoteLists_of_mem_attempts (hg : sc.Guarantees)
 namespace FreeInputsSound
 
 variable {P : Proposal}
-
-/-- Every value pool whose list of free inputs has a note is usable, under the guarantees. -/
-theorem usable_of_mem_freeNoteLists (hs : sc.FreeInputsSound v lists splits? a notes m b P)
-    (hg : sc.Guarantees) : ∀ x, ∀ note ∈ sc.freeNoteLists lists a m x, sc.usable x = true :=
-  usable_of_mem_freeNoteLists_of_mem_attempts hg hs.further.memAttempts
-    hs.further.unswept.admissible.v3
 
 /-- Every free note is a dust note of the view. Let the fixed context have the guarantees, and let
 the lists agree with the view. Then every further note of the proposal in the value pool `x`
