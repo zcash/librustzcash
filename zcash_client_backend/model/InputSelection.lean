@@ -159,6 +159,7 @@ import InputSelection.FurtherTests
 import InputSelection.FurtherSound
 import InputSelection.FreeInputStep
 import InputSelection.FreeInputs
+import InputSelection.FreeInputsInView
 import InputSelection.FreeInputSound
 import InputSelection.FreeInputFee
 import InputSelection.FreeInputValue
