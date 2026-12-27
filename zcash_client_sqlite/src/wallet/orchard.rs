@@ -732,15 +732,24 @@ fn mark_note_spent(
 #[cfg(test)]
 pub(crate) mod tests {
 
-    use zcash_client_backend::data_api::testing::{
-        TestBuilder, orchard::OrchardPoolTester, sapling::SaplingPoolTester,
+    use zcash_client_backend::{
+        DecryptedOutput, TransferType,
+        data_api::testing::{TestBuilder, orchard::OrchardPoolTester, sapling::SaplingPoolTester},
     };
 
-    use crate::testing::{self, db::TestDbFactory};
-    use orchard::note::NoteVersion;
+    use crate::{
+        TxRef,
+        testing::{self, db::TestDbFactory},
+    };
+    use orchard::{
+        ValuePool,
+        keys::{FullViewingKey, SpendingKey},
+        note::{AssetBase, Note, NoteVersion, RandomSeed, Rho},
+        value::NoteValue,
+    };
     use rusqlite::named_params;
     use zcash_primitives::block::BlockHash;
-    use zcash_protocol::ShieldedPool;
+    use zcash_protocol::{ShieldedPool, memo::MemoBytes};
     #[cfg(feature = "orchard")]
     use {
         crate::testing::BlockCache,
@@ -1168,22 +1177,6 @@ pub(crate) mod tests {
     /// tables.
     #[test]
     fn put_received_note_records_to_caller_selected_table() {
-        use orchard::{
-            ValuePool,
-            keys::{FullViewingKey, SpendingKey},
-            note::{AssetBase, Note, NoteVersion, RandomSeed, Rho},
-            value::NoteValue,
-        };
-        use rusqlite::named_params;
-        use zcash_client_backend::{
-            DecryptedOutput, TransferType,
-            data_api::{Account as _, testing::TestBuilder},
-        };
-        use zcash_primitives::block::BlockHash;
-        use zcash_protocol::{ShieldedPool, memo::MemoBytes};
-
-        use crate::{TxRef, testing::db::TestDbFactory};
-
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
             .with_account_from_sapling_activation(BlockHash([0; 32]))

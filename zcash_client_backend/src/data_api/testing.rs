@@ -71,7 +71,13 @@ use zip321::Payment;
 use {
     super::ORCHARD_SHARD_HEIGHT,
     crate::proto::compact_formats::CompactOrchardAction,
-    ::orchard::{note::Note as OrchardNote, tree::MerkleHashOrchard},
+    ::orchard::{
+        note::{
+            AssetBase, ExtractedNoteCommitment, Note as OrchardNote, NoteVersion, RandomSeed, Rho,
+        },
+        note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
+        tree::MerkleHashOrchard,
+    },
     pasta_curves::{group::ff::Field as _, group::ff::PrimeField, pallas},
     zcash_note_encryption::ShieldedOutput,
 };
@@ -2694,10 +2700,6 @@ fn compact_ironwood_action<R: RngCore + CryptoRng>(
     sender_ovk: Option<&::orchard::keys::OutgoingViewingKey>,
     rng: &mut R,
 ) -> (CompactOrchardAction, ::orchard::Note) {
-    use ::orchard::note::{AssetBase, ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho};
-    use ::orchard::note_encryption::{IronwoodDomain, IronwoodNoteEncryption};
-    use zcash_note_encryption::Domain;
-
     // Derive `rho` from the revealed nullifier exactly as the crate does internally
     // (`Rho::from_nf_old(nf) == Rho(nf.inner())`), so that the domain the scanner reconstructs via
     // `IronwoodDomain::for_compact_action(nf_old)` matches and decryption succeeds.

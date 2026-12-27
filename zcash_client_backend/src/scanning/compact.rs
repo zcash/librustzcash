@@ -806,7 +806,19 @@ mod tests {
         crate::proto::compact_formats::{
             ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx,
         },
+        orchard::{
+            keys::Scope,
+            note::{AssetBase, ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho},
+            note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
+            value::NoteValue,
+        },
+        pasta_curves::{
+            group::ff::{Field, PrimeField},
+            pallas,
+        },
         proptest::prelude::*,
+        rand_core::{OsRng, RngCore},
+        zcash_note_encryption::Domain,
         zcash_protocol::ShieldedPool,
     };
 
@@ -931,24 +943,6 @@ mod tests {
             diversifier_index in 0u32..8,
             internal in proptest::bool::ANY,
         ) {
-            use orchard::{
-                keys::Scope,
-                note::{AssetBase, ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho},
-                note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
-                value::NoteValue,
-            };
-            use pasta_curves::{
-                group::ff::{Field, PrimeField},
-                pallas,
-            };
-            use proptest::prelude::*;
-            use rand_core::{OsRng, RngCore};
-            use zcash_note_encryption::Domain;
-
-            use crate::proto::compact_formats::{
-                ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx,
-            };
-
             let network = Network::TestNetwork;
             let account = AccountId::ZERO;
             let usk =

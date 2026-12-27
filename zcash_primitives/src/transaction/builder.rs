@@ -2444,6 +2444,7 @@ mod tests {
             tree::MerkleHashOrchard,
             value::NoteValue,
         },
+        rand_core::RngCore,
         shardtree::{ShardTree, store::memory::MemoryShardStore},
         zcash_note_encryption::try_note_decryption,
         zcash_protocol::{PoolType, memo::Memo},
@@ -4203,8 +4204,6 @@ mod tests {
     #[cfg(all(feature = "circuits", zcash_unstable = "nuzsa"))]
     #[test]
     fn transfer_custom_asset_in_vzsa() {
-        use rand_core::RngCore;
-
         const ZEC_NOTE_VALUE: u64 = 10_000_000;
         const ASSET_VALUE: u64 = 42;
 
@@ -4529,8 +4528,6 @@ mod tests {
     #[cfg(all(feature = "circuits", zcash_unstable = "nuzsa"))]
     #[test]
     fn burn_custom_asset_in_vzsa() {
-        use rand_core::RngCore;
-
         const ZEC_NOTE_VALUE: u64 = 10_000_000;
         const BURN_VALUE: u64 = 7;
 
