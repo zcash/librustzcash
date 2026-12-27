@@ -764,15 +764,14 @@ pub mod testing {
         }
     }
 
-    /// The Orchard-slot [`BundleVersion`] for a transaction version: `orchard_v3()` from v6 onward
-    /// (where the Orchard pool forbids cross-address transfers), `orchard_v2()` otherwise. The
-    /// Ironwood pool exists exactly from that point, so `has_ironwood` identifies it.
+    /// The Orchard-slot [`BundleVersion`] for a transaction version: `orchard_v3()` in v6 (where
+    /// the Orchard pool forbids cross-address transfers), `orchard_v2()` otherwise.
     fn orchard_bundle_version(v: TxVersion) -> BundleVersion {
-        if v.has_ironwood() {
-            BundleVersion::orchard_v3()
-        } else {
-            BundleVersion::orchard_v2()
+        if matches!(v, TxVersion::V6) {
+            return BundleVersion::orchard_v3();
         }
+        let _ = v;
+        BundleVersion::orchard_v2()
     }
 
     /// Rebuilds an arbitrary bundle under `bundle_version`, choosing a cross-address flag value
