@@ -5,16 +5,17 @@ import InputSelection.Examples.FreeOutputFixtures
 # Examples of requests with free transparent inputs
 
 Payments of 20,000 in Ironwood with the ZIP 317 rule with the marginal fee 1,000, each with a view
-and the proposal that the wallet returns:
+and the proposal that the wallet returns. The outputs of one kind and one size slot are at one
+address, unless the example says otherwise. The examples cover:
 
 * a free P2PKH output beside a P2PKH output of the result, and a further one that would raise the
   fee;
-* a free P2PKH output for a result of the attempt in the value pool of the payments with P2PKH
-  change, which changes the kind of the attempt and no fact of the source summary;
+* no free output for a result with P2PKH change and no transparent input;
 * an uneconomic coinbase output, which the wallet adds beside Ironwood change and not beside P2PKH
   change;
-* uneconomic post-quantum outputs, of which the wallet adds a coinbase output beside Ironwood
-  change, and none beside P2PKH change;
+* uneconomic outputs at the address of a post-quantum input: the wallet adds a coinbase output
+  beside Ironwood change and not beside post-quantum change, and adds there an output that is no
+  coinbase output;
 * the theorems about the transparent inputs of a proposal, instantiated.
 
 The lists of a view use `List.mergeSort`, which does not reduce under plain `decide`, so these
@@ -28,9 +29,11 @@ namespace InputSelection.Examples.FreeOutputRequestCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (note zat ironwoodOne)
-open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhCoinbase pqSingle p2pkhMode output)
+open InputSelection.Examples.TransparentFixtures
+  (p2pkh p2pkhCoinbase pqSingle p2pkhMode pqChange output)
 open InputSelection.Examples.OutputPaymentFixtures
-open InputSelection.Examples.FreeOutputFixtures (gracePayment pqCoinbase toShielded)
+open InputSelection.Examples.FreeOutputFixtures
+  (gracePayment pqCoinbase toShielded proposalWithFee)
 
 /-- A free input beside a fixed input, with 4 grace actions. The P2PKH output of 30,000 pays, with
 Ironwood change. The Ironwood bundle has two logical actions, and one or two P2PKH inputs of 151
@@ -46,31 +49,28 @@ example :
         balance := { changeValues := [zat 6_500], feePaid := zat 4_000 } }) := by
   decide +kernel
 
-/-- A free input for a result of the attempt in the value pool of the payments, with 2 grace actions
-and an account that can receive P2PKH change alone. The Ironwood note of 30,000 pays, and the
-transaction has a P2PKH change output of 7,000 and no transparent input. The logical action of that
-output covers one P2PKH input, so the fee stays 3,000, and the wallet adds the output of 500. The
-source value pools and the two facts of the source summary stay the same, and the attempt of the
-proposal has the kind `general`. With shielded change, the transaction has no transparent input and
-no transparent output, the wallet adds no transparent output, and the kind stays `paymentPool`. -/
+/-- A transparent change output alone, with 2 grace actions and an account that can receive P2PKH
+change alone. The Ironwood note of 30,000 pays, and the transaction has a P2PKH change output and no
+transparent input. The logical action of the change output covers one P2PKH input, so the fee would
+stay 3,000 with the output of 500. No input is at the address of that output, and the wallet does
+not add it. The change stays 7,000, and the attempt keeps the kind `paymentPool`. -/
 example :
     let sc := gracePayment (ironwoodPayoutOf 20_000) [p2pkh] 2
-    let v := viewWith .ironwood [note 30_000 0] [output p2pkh 500 0]
-    let onNote := paymentProposal [] [note 30_000 0] ironwoodOne (zat 8_000)
-    proposalFor (withoutShieldedReceiver sc) toP2pkh v =
-        .ok (.result { paymentProposal [output p2pkh 500 0] [note 30_000 0] p2pkhMode
-            (zat 7_500) with
-          balance := { changeValues := [zat 7_500], feePaid := zat 3_000 } }) ∧
-      proposalFor sc toShielded v =
+    let onNote := paymentProposal [] [note 30_000 0] p2pkhMode (zat 7_000)
+    proposalFor (withoutShieldedReceiver sc) toP2pkh
+        (viewWith .ironwood [note 30_000 0] [output p2pkh 500 0]) =
         .ok (.result { onNote with
           attempt := { onNote.attempt with kind := .paymentPool }
-          balance := { changeValues := [zat 8_000], feePaid := zat 2_000 } }) := by
+          balance := { changeValues := [zat 7_000], feePaid := zat 3_000 } }) ∧
+      sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext onNote.attempt) p2pkhMode
+        (Candidate.ofNotes onNote.notes [output p2pkh 500 0]).counts = 3_000 := by
   decide +kernel
 
 /-- An uneconomic coinbase output of 500, with 12 grace actions. The P2PKH output of 40,000 pays.
-With Ironwood change, the wallet adds the coinbase output, and the change is 8,500. With P2PKH
-change, the change strategy lists no transparent change output for a transaction that spends a
-coinbase output, and the proposal is the unswept proposal, with the change 8,000. -/
+The coinbase output is at the address of that output. With Ironwood change, the wallet adds the
+coinbase output, and the change is 8,500. With P2PKH change, the change strategy lists no
+transparent change output for a transaction that spends a coinbase output, and the proposal is the
+unswept proposal, with the change 8,000. -/
 example :
     let sc := gracePayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase] 12
     let v := viewWith .ironwood [] [output p2pkh 40_000 0, output p2pkhCoinbase 500 1]
@@ -83,29 +83,28 @@ example :
           balance := { changeValues := [zat 8_000], feePaid := zat 12_000 } }) := by
   decide +kernel
 
-/-- Uneconomic post-quantum outputs of 500 beside a P2PKH output of 40,000, with 14 grace actions.
-The post-quantum input has 7,903 bytes, and with the P2PKH input the transparent inputs have 11
-logical actions. So the fee stays 14,000. With Ironwood change, the wallet adds a post-quantum
-coinbase output, and the change is 6,500. Both facts of the source summary change. With P2PKH
-change, the wallet does not add a post-quantum output that is no coinbase output: the change
-strategy then lists a post-quantum change output in place of the P2PKH one. -/
+/-- Uneconomic outputs of 500 at the address of a post-quantum input, with 22 grace actions. The
+post-quantum output of 60,000 pays. One input has 7,903 bytes and 10 logical actions, and two have
+20. So the fee stays 22,000. With Ironwood change, the wallet adds a coinbase output, and the change
+is 18,500. The fact about coinbase outputs changes, and the fact about post-quantum outputs held
+before. With post-quantum change, the wallet does not add the coinbase output: the change strategy
+lists no transparent change output for a transaction that spends one. It adds an output that is no
+coinbase output. -/
 example :
-    let sc := gracePayment (ironwoodPayoutOf 20_000) [p2pkh, pqSingle, pqCoinbase] 14
-    let fixed := paymentProposal [output p2pkh 40_000 0] [] p2pkhMode (zat 6_000)
-    let free := paymentProposal [output p2pkh 40_000 0, output pqCoinbase 500 1] [] ironwoodOne
-      (zat 6_500)
-    proposalFor sc toShielded
-        (viewWith .ironwood [] [output p2pkh 40_000 0, output pqCoinbase 500 1]) =
-        .ok (.result { free with
-          balance := { changeValues := [zat 6_500], feePaid := zat 14_000 } }) ∧
-      (free.attempt.sourceSummary.coinbase, free.attempt.sourceSummary.postQuantum) =
-        (true, true) ∧
-      (fixed.attempt.sourceSummary.coinbase, fixed.attempt.sourceSummary.postQuantum) =
-        (false, false) ∧
-      proposalFor sc toP2pkh
-        (viewWith .ironwood [] [output p2pkh 40_000 0, output pqSingle 500 1]) =
-        .ok (.result { fixed with
-          balance := { changeValues := [zat 6_000], feePaid := zat 14_000 } }) := by
+    let sc := gracePayment (ironwoodPayoutOf 20_000) [pqSingle, pqCoinbase] 22
+    let fixed := output pqSingle 60_000 0
+    let facts := fun P : Proposal =>
+      (P.attempt.sourceSummary.coinbase, P.attempt.sourceSummary.postQuantum)
+    let unswept := fun m => proposalWithFee [fixed] [] m (zat 18_000) (zat 22_000)
+    let withFree := fun free m => proposalWithFee [fixed, free] [] m (zat 18_500) (zat 22_000)
+    proposalFor sc toShielded (viewWith .ironwood [] [fixed, output pqCoinbase 500 1]) =
+        .ok (.result (withFree (output pqCoinbase 500 1) ironwoodOne)) ∧
+      facts (unswept ironwoodOne) = (false, true) ∧
+      facts (withFree (output pqCoinbase 500 1) ironwoodOne) = (true, true) ∧
+      proposalFor sc toP2pkh (viewWith .ironwood [] [fixed, output pqCoinbase 500 1]) =
+        .ok (.result (unswept (.transparent pqChange))) ∧
+      proposalFor sc toP2pkh (viewWith .ironwood [] [fixed, output pqSingle 500 1]) =
+        .ok (.result (withFree (output pqSingle 500 1) (.transparent pqChange))) := by
   decide +kernel
 
 /-- With a further post-quantum output that is no coinbase output, the source summary keeps the fact

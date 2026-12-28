@@ -14,9 +14,10 @@ gets no free input.
 The wallet looks for free inputs in a value pool of a class with "all" with a cap of at least 1 that
 is a source value pool of the first proposal, or that has its change output. It looks for free
 inputs among the legacy outputs too, when the request takes all of them: the transaction has a
-transparent output. The free inputs are the dust notes and the uneconomic outputs of the lists from
-storage, for all lock classes of the policy together. They are behind the eligible inputs, which the
-two selections read.
+transparent output. The free inputs are dust notes and uneconomic outputs of the lists from storage,
+for all lock classes of the policy together. The wallet takes only the uneconomic outputs at the
+address of a transparent input of the first proposal (`SearchContext.freeOutputsIn`). The free
+inputs are behind the eligible inputs, which the two selections read.
 
 The test of a new candidate is `ClassRequest.testFreeInputs`. The value of a free input goes to the
 output of the request. The notes of the exact classes, the change mode and the balance stay those of

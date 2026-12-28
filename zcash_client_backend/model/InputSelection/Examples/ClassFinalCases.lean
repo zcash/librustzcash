@@ -5,13 +5,13 @@ import InputSelection.Examples.ClassRequestFixtures
 /-!
 # Examples for the final proposal of a request by class
 
-Uneconomic legacy outputs as free inputs at the same fee; dust in the value pool of the change
-beside a change output, which stays the same; an exact class, which gets no free note; free inputs
-that the mode fee, the test of the range or a limit refuses; a failure, which stays the same; a
-final proposal without an auxiliary fee, although the first proposal has one; and the theorems on
-the final proposal, instantiated. The root module `InputSelection` and the model modules import no
-example module. `lake build` checks every example module.
--/
+An uneconomic legacy output as a free input at the same fee, and one at another address, which is
+none; dust in the value pool of the change beside a change output, which stays the same; an exact
+class, which gets no free note; free inputs that the mode fee, the test of the range or a limit
+refuses; a failure, which stays the same; a final proposal without an auxiliary fee, although the
+first proposal has one; and the theorems on the final proposal, instantiated. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module. -/
 
 namespace InputSelection.Examples.ClassFinalCases
 
@@ -25,26 +25,31 @@ open InputSelection.Examples.ClassRequestFixtures
 
 /-! ## Free inputs -/
 
-/-- Two legacy outputs of 500 and 400, below the floor of 1,000 of their class, beside an Orchard
-note that gives the exact amount 30,000. The first proposal does not have them. The final proposal
-has both at the same fee of 4,000, and the output has 900 more. When the request does not take the
-legacy outputs, the final proposal is the first one. -/
+/-- An uneconomic legacy output beside an eligible one. An Orchard note gives the exact amount
+30,000, and the request takes all legacy outputs. The first proposal spends the note and the P2PKH
+output of 20,000, and the output of the request has 46,000. When the output of 500 is at the address
+of that input, the final proposal has it at the same fee of 4,000, and the output of the request has
+46,500. When it is at another address, the final proposal is the first one. So it is for outputs of
+500 and 400 without an eligible legacy output: the first proposal then has no transparent input. -/
 example :
-    let q := fun legacy =>
-      classRequest fromNU8Rule rejectFive .nothing (.exact 30_000) .nothing legacy
+    let q := classRequest fromNU8Rule rejectFive .nothing (.exact 30_000) .nothing
+      (.all .maxSpendable)
     let notes := notesOf [] [note 30_000 0] []
-    let outputs := [output p2pkh 500 0, output p2pkh 400 1]
     let mode := ChangeMode.noChangeOutput (some (.shielded .ironwood))
-    let lists := fun legacy => classLists (q legacy) notes notes outputs
-    let all := ClassTake.all .maxSpendable
-    (q all).outcome noReports (lists all) =
-        .ok (.result (allFundsProposal notes [] mode [] (zat 4_000))) ∧
-      (q all).outcomeFinal noReports (lists all) =
-        .ok (.result (allFundsProposal notes outputs mode [] (zat 4_000))) ∧
-      ((q all).residualContext notes mode).residualOf (Candidate.ofNotes notes []) = 26_000 ∧
-      ((q all).residualContext notes mode).residualOf (Candidate.ofNotes notes outputs) = 26_900 ∧
-      (q .nothing).outcomeFinal noReports (lists .nothing) =
-        .ok (.result (allFundsProposal notes [] mode [] (zat 4_000))) := by
+    let proposal := fun outputs => allFundsProposal notes outputs mode [] (zat 4_000)
+    let valueOf := fun outputs =>
+      (q.residualContext notes mode).residualOf (Candidate.ofNotes notes outputs)
+    let lists := classLists q notes notes [output p2pkh 20_000 0, output p2pkh 500 1]
+    let otherAddress := classLists q notes notes
+      [output p2pkh 20_000 0, output p2pkh 500 1 (number := 1)]
+    let uneconomicAlone := classLists q notes notes [output p2pkh 500 0, output p2pkh 400 1]
+    q.outcome noReports lists = .ok (.result (proposal [output p2pkh 20_000 0])) ∧
+      q.outcomeFinal noReports lists =
+        .ok (.result (proposal [output p2pkh 20_000 0, output p2pkh 500 1])) ∧
+      q.outcomeFinal noReports otherAddress = .ok (.result (proposal [output p2pkh 20_000 0])) ∧
+      q.outcomeFinal noReports uneconomicAlone = .ok (.result (proposal [])) ∧
+      valueOf [output p2pkh 20_000 0] = 46_000 ∧
+      valueOf [output p2pkh 20_000 0, output p2pkh 500 1] = 46_500 := by
   decide
 
 /-- Dust in the value pool of the change. An Orchard note of 36,000 gives the exact amount 30,000,
@@ -67,18 +72,22 @@ example :
 
 /-! ## Free inputs that a test refuses -/
 
-/-- The test of the range. An Orchard note of `MAX_MONEY - 400` gives the exact amount. A legacy
-output of 500 would take the input totals above `MAX_MONEY`, and the wallet does not add it. It adds
-an output of 400. The note is an artificial value at the boundary of the range. -/
+/-- The test of the range. An Orchard note of `MAX_MONEY - 2_400` gives the exact amount, and the
+first proposal also spends a legacy output of 2,000. A legacy output of 500 at its address would
+take the input totals above `MAX_MONEY`, and the wallet does not add it. It adds an output of 400.
+The note is an artificial value at the boundary of the range. -/
 example :
-    let q := classRequest fromNU8Rule rejectFive .nothing (.exact (MAX_MONEY - 400)) .nothing
+    let q := classRequest fromNU8Rule rejectFive .nothing (.exact (MAX_MONEY - 2_400)) .nothing
       (.all .maxSpendable)
-    let notes := notesOf [] [note (MAX_MONEY - 400) 0] []
+    let notes := notesOf [] [note (MAX_MONEY - 2_400) 0] []
     let mode := ChangeMode.noChangeOutput (some (.shielded .ironwood))
-    q.outcomeFinal noReports (classLists q notes notes [output p2pkh 500 0]) =
-        .ok (.result (allFundsProposal notes [] mode [] (zat 4_000))) ∧
-      q.outcomeFinal noReports (classLists q notes notes [output p2pkh 400 0]) =
-        .ok (.result (allFundsProposal notes [output p2pkh 400 0] mode [] (zat 4_000))) := by
+    q.outcomeFinal noReports
+          (classLists q notes notes [output p2pkh 2_000 0, output p2pkh 500 1]) =
+        .ok (.result (allFundsProposal notes [output p2pkh 2_000 0] mode [] (zat 4_000))) ∧
+      q.outcomeFinal noReports
+          (classLists q notes notes [output p2pkh 2_000 0, output p2pkh 400 1]) =
+        .ok (.result (allFundsProposal notes [output p2pkh 2_000 0, output p2pkh 400 1] mode []
+          (zat 4_000))) := by
   decide
 
 /-- The test of the limits. Under a fee rule with ten grace actions, three dust notes in Ironwood do

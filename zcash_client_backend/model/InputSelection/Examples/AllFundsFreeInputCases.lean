@@ -5,12 +5,11 @@ import InputSelection.Examples.AllFundsFixtures
 # Examples for the free inputs of an all-funds request
 
 The step that adds free inputs to an unswept proposal (`AllFundsRequest.withFreeInputs`): which
-value pools and which transparent input classes take part, the bound of a coinbase shielding, the
-range of the input totals, and both lock classes; and the theorems, instantiated. The examples for
-the functions of a whole request are in the module `AllFundsFinalCases`. The root module
-`InputSelection` and the model modules import no example module. `lake build` checks every example
-module.
--/
+value pools and which transparent input classes take part, the address of a free transparent input,
+the bound of a coinbase shielding, the range of the input totals, and both lock classes; and the
+theorems, instantiated. The examples for the functions of a whole request are in the module
+`AllFundsFinalCases`. The root module `InputSelection` and the model modules import no example
+module. `lake build` checks every example module. -/
 
 namespace InputSelection.Examples.AllFundsFreeInputCases
 
@@ -22,50 +21,50 @@ open InputSelection.Examples.AllFundsFixtures
 
 /-! ## Which classes take part -/
 
-/-- A transparent payout lets the wallet spend the first transparent input as a free input. The
-unswept proposal spends an Ironwood note of 30,000 for a payment of 1,000 to a P2PKH address and the
-residual output in Ironwood. The Ironwood bundle has two logical actions, and the transparent output
-one, so the fee is 3,000 and the residual 26,000. The input of the uneconomic P2PKH output of 500
-shares the logical action of the transparent output. So the fee stays the same, and the residual is
-26,500. -/
+/-- A transparent payout alone. The unswept proposal spends an Ironwood note of 30,000 for a payment
+of 1,000 to a P2PKH address and the residual output in Ironwood. The Ironwood bundle has two logical
+actions, and the transparent output one, so the fee is 3,000 and the residual 26,000. The input of
+the uneconomic P2PKH output of 500 would share the logical action of the transparent output, and the
+residual would be 26,500 at the same fee. The unswept proposal spends no output at the address of
+that output, so the wallet does not add it. -/
 example :
     let q := sendMaxBeside (transparentPayoutOf 1_000) allPools [p2pkh]
     let notes := notesOf [] [] [note 30_000 0]
     let U := allFundsProposal notes [] (.noChangeOutput none) [] (zat 3_000)
-    let Q := allFundsProposal notes [output p2pkh 500 0] (.noChangeOutput none) [] (zat 3_000)
-    q.withFreeInputs (notesAndOutputs q.params notes [output p2pkh 500 0]) U = Q ∧
-      q.residualOf U.candidate = 26_000 ∧ q.residualOf Q.candidate = 26_500 := by
-  decide
-
-/-- Without the other payment, the transaction has no transparent output and no transparent input.
-No transparent input class takes part, so the wallet adds no transparent input. The residual is
-28,000 with two grace actions. With three grace actions, the fee is 3,000 with the output of 500 and
-without it. The wallet still does not add the output, and the residual stays 27,000. No standard
-rule has three grace actions. -/
-example :
-    let q := sendMaxBeside noPayouts allPools [p2pkh]
-    let threeGrace : AllFundsRequest :=
-      { q with context := { q.context with feeRule := .zip317 1_000 3 .standardFromNU8 } }
-    let notes := notesOf [] [] [note 30_000 0]
-    let U := fun fee => allFundsProposal notes [] (.noChangeOutput none) [] fee
     let with500 := Candidate.ofNotes notes [output p2pkh 500 0]
-    (q.contextWith 0).freeOutputClasses (U (zat 2_000)).attempt q.mode = [] ∧
-      q.withFreeInputs (notesAndOutputs q.params notes [output p2pkh 500 0]) (U (zat 2_000)) =
-        U (zat 2_000) ∧
-      q.residualOf (Candidate.ofNotes notes) = 28_000 ∧
-      threeGrace.modeFee with500.counts = 3_000 ∧
-      threeGrace.withFreeInputs (notesAndOutputs threeGrace.params notes [output p2pkh 500 0])
-        (U (zat 3_000)) = U (zat 3_000) ∧
-      threeGrace.residualOf (Candidate.ofNotes notes) = 27_000 := by
+    q.withFreeInputs (notesAndOutputs q.params notes [output p2pkh 500 0]) U = U ∧
+      q.residualOf U.candidate = 26_000 ∧ q.modeFee with500.counts = 3_000 ∧
+      q.residualOf with500 = 26_500 := by
   decide
 
-/-- A class that the request does not name. With the other payment and a spend policy that permits
-no transparent output, the wallet adds no free input. -/
+/-- The address. A shielding spends a P2PKH output of 20,000 with the fee 10,000. The wallet adds an
+uneconomic P2PKH output of 500 at the address of that output, and the residual goes from 10,000 to
+10,500. It does not add one at another address. -/
 example :
-    let q := sendMaxBeside (transparentPayoutOf 1_000) allPools []
-    let notes := notesOf [] [] [note 30_000 0]
-    let U := allFundsProposal notes [] (.noChangeOutput none) [] (zat 3_000)
-    q.withFreeInputs (notesAndOutputs q.params notes [output p2pkh 500 0]) U = U := by
+    let q := shieldAbove .allowDustChange graceTen 100
+    let eligible := output p2pkh 20_000 0
+    let U := allFundsProposal (fun _ => []) [eligible] ironwoodOne [zat 10_000] (zat 10_000)
+    q.withFreeInputs ((viewOf [eligible, output p2pkh 500 1]).searchLists q.params) U =
+        allFundsProposal (fun _ => []) [eligible, output p2pkh 500 1] ironwoodOne [zat 10_500]
+          (zat 10_000) ∧
+      q.withFreeInputs ((viewOf [eligible, output p2pkh 500 1 (number := 1)]).searchLists q.params)
+        U = U := by
+  decide
+
+/-- A class that the request does not name. A send-max to Ironwood spends a P2PKH output of 20,000,
+and a P2PKH coinbase output of 500 is at the same address. With a spend policy that permits P2PKH
+outputs that are no coinbase outputs alone, the wallet adds no free input. When the policy permits
+the coinbase outputs too, the wallet adds the output of 500. -/
+example :
+    let q := fun classes => AllFundsRequest.sendMaxToPool
+      (allFunds (fun _ => false) classes graceTen) .ironwood
+    let outputs := [output p2pkh 20_000 0, output p2pkhCoinbase 500 1]
+    let lists := fun classes => (viewOf outputs).searchLists (q classes).params
+    let U := allFundsProposal (fun _ => []) [output p2pkh 20_000 0] (.noChangeOutput none) []
+      (zat 10_000)
+    let Q := allFundsProposal (fun _ => []) outputs (.noChangeOutput none) [] (zat 10_000)
+    (q [p2pkh]).withFreeInputs (lists [p2pkh]) U = U ∧
+      (q [p2pkh, p2pkhCoinbase]).withFreeInputs (lists [p2pkh, p2pkhCoinbase]) U = Q := by
   decide
 
 /-- The value pool of the residual output. The unswept proposal spends a P2PKH output of 20,000. The

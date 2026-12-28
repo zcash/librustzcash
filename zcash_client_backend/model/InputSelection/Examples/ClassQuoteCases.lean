@@ -30,13 +30,13 @@ example :
     (worked .nothing).quote noReports (workedLists .nothing []) = .ok (.fee 20_000) := by
   decide
 
-/-- Free inputs do not change the quote. The final proposal has two legacy outputs of 500 and 400 as
-free inputs, and pays the fee of 4,000. The quote is 4,000. -/
+/-- Free inputs do not change the quote. The final proposal spends a legacy output of 20,000, has
+the output of 500 at its address as a free input, and pays the fee of 4,000. The quote is 4,000. -/
 example :
     let q := classRequest fromNU8Rule rejectFive .nothing (.exact 30_000) .nothing
       (.all .maxSpendable)
     let notes := notesOf [] [note 30_000 0] []
-    let outputs := [output p2pkh 500 0, output p2pkh 400 1]
+    let outputs := [output p2pkh 20_000 0, output p2pkh 500 1]
     let lists := classLists q notes notes outputs
     q.outcomeFinal noReports lists = .ok (.result (allFundsProposal notes outputs
         (.noChangeOutput (some (.shielded .ironwood))) [] (zat 4_000))) ∧

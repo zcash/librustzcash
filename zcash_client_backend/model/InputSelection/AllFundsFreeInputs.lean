@@ -17,8 +17,11 @@ The wallet looks for free inputs in a named value pool with a cap of at least 1 
 value pool of the unswept proposal, or that holds the residual output or another payout. It looks
 for free inputs among the outputs of a named transparent input class when the transaction of the
 unswept proposal has a transparent input or a transparent output, such as a transparent payout. The
-free inputs are the dust notes and the uneconomic outputs of the lists from storage, for all lock
-classes of the policy together. They are behind the eligible inputs, which the selection reads.
+free inputs are dust notes and uneconomic outputs of the lists from storage, for all lock classes of
+the policy together. The wallet takes only the uneconomic outputs at the address of a transparent
+input of the unswept proposal (`SearchContext.freeOutputsIn`). So it adds no transparent input to an
+unswept proposal that spends notes alone, also beside a transparent payout. The free inputs are
+behind the eligible inputs, which the selection reads.
 
 The module holds these theorems:
 

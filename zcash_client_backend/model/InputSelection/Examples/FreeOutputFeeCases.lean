@@ -5,12 +5,13 @@ import InputSelection.Examples.FreeOutputFixtures
 # Examples of the number of free transparent inputs
 
 Requests with uneconomic transparent outputs, each from a view, with the proposal that the wallet
-returns. The examples are about the tests that limit the number of the free inputs:
+returns. The outputs of one kind and one size slot are at one address, unless the example says
+otherwise. The examples are about the tests that limit the number of the free inputs:
 
 * the fee: the shared rounding of the transparent input bytes, and an uneconomic output that the
   wallet adds beside an eligible output that stays unspent, although it would cost nothing either;
 * the byte budget of a new candidate, which is for all its transparent inputs together;
-* the cap of a class, which bounds its list, also with the cap 0, and a class with the floor 0;
+* the cap of a class, which bounds its list, and a class with the floor 0;
 * a change mode without a change output;
 * the rule of the first stage of closure;
 * the policy dust threshold under `addDustToFee`.
@@ -33,34 +34,35 @@ open InputSelection.Examples.FreeOutputFixtures
 /-! ## The fee -/
 
 /-- The fixed context of a payment of 40,000 in Ironwood with `grace` grace actions. The sources are
-the class of P2PKH outputs with inputs of 151 bytes, the other legacy class with inputs of 170 bytes
-and the post-quantum class with inputs of 7,903 bytes. -/
+the legacy class of the size slot 1 with inputs of 165 bytes and the post-quantum class with inputs
+of 7,903 bytes. The size of 165 bytes is for the example. -/
 def roundingSearch (grace : Nat) : SearchContext :=
-  let sc := gracePayment (ironwoodPayoutOf 40_000) [p2pkh, otherLegacy, pqSingle] grace
+  let sc := gracePayment (ironwoodPayoutOf 40_000) [otherLegacy, pqSingle] grace
   { sc with
     layout :=
       { sc.layout with
         inputSize := fun
-          | .legacy, s => if s = slot0 then 151 else 170
+          | .legacy, s => if s = slot0 then 151 else 165
           | k, s => v7InputSize k s } }
 
-/-- The shared rounding of the input bytes. A P2PKH output and a post-quantum output of 30,000 each
-pay, and the output of 500 in the other legacy class is uneconomic. The transparent part has 12
-logical actions with all three inputs: under the rule, the sum of their weighted bytes is rounded
-once. The two legacy inputs alone have 3, and the post-quantum input alone has 10. With the two
-Ironwood actions, the transaction has 14 logical actions. With 14 grace actions, the wallet adds the
-output, for the fee 14,000. With 13 grace actions, it does not add the output. -/
+/-- The shared rounding of the input bytes. A legacy output and a post-quantum output of 30,000 each
+pay, and the legacy output of 500 is uneconomic. The transparent part has 12 logical actions with
+all three inputs: under the rule, the sum of their weighted bytes is rounded once. The two legacy
+inputs alone have 3, and the post-quantum input alone has 10. Without the output of 500, the
+transparent part has 11. With the two Ironwood actions, the transaction has 14 logical actions with
+that output. With 14 grace actions, the wallet adds the output, for the fee 14,000. With 13 grace
+actions, it does not add the output. -/
 example :
-    let fixed := [output p2pkh 30_000 0, output pqSingle 30_000 1]
+    let fixed := [output otherLegacy 30_000 0, output pqSingle 30_000 1]
     let free := output otherLegacy 500 2
-    let v := viewWith .ironwood [] [output p2pkh 30_000 0, output pqSingle 30_000 1,
+    let v := viewWith .ironwood [] [output otherLegacy 30_000 0, output pqSingle 30_000 1,
       output otherLegacy 500 2]
     let actions := fun outputs => TransparentRates.standardFromNU8.actions
       { inputs := SpendableOutput.countIn outputs
         inputSize := (roundingSearch 14).layout.classSize
         outputSizes := [] }
-    (actions (fixed ++ [free]), actions [output p2pkh 30_000 0, free],
-        actions [output pqSingle 30_000 1]) = (12, 3, 10) ∧
+    (actions (fixed ++ [free]), actions [output otherLegacy 30_000 0, free],
+        actions [output pqSingle 30_000 1], actions fixed) = (12, 3, 10, 11) ∧
       proposalFor (roundingSearch 14) toShielded v =
         .ok (.result
           (proposalWithFee (fixed ++ [free]) [] ironwoodOne (zat 6_500) (zat 14_000))) ∧
@@ -94,25 +96,26 @@ example :
 /-! ## The byte budget of a new candidate -/
 
 /-- The byte budget is for all transparent inputs together, with 5 grace actions. The P2PKH output
-of 40,000 has an input of 151 bytes, and the output of 500 in the other legacy class has one of 179
-bytes. With the budgets 329 and 330, the list of each class holds its output, and the fee is 5,000
-with both inputs. With the budget 330, the wallet adds the output of 500, for the change 15,500.
-With the budget 329, the bytes of the two inputs exceed the budget, and the change is 15,000. -/
+of 40,000 and the coinbase output of 500 at its address each have an input of 151 bytes, and are in
+two classes. With the budgets 301 and 302, the list of each class holds its output, and the fee is
+5,000 with both inputs. With the budget 302, the wallet adds the output of 500, for the change
+15,500. With the budget 301, the bytes of the two inputs exceed the budget, and the change is
+15,000. -/
 example :
     let sc := fun budget =>
-      withSizes (gracePayment (ironwoodPayoutOf 20_000) [p2pkh, otherLegacy] 5) budget 320_000
-    let v := viewWith .ironwood [] [output p2pkh 40_000 0, output otherLegacy 500 1]
+      withSizes (gracePayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase] 5) budget 320_000
+    let v := viewWith .ironwood [] [output p2pkh 40_000 0, output p2pkhCoinbase 500 1]
     let listed := fun budget t =>
       (listsFor (sc budget) toShielded v).outputs unlockedAlone t
-    (listed 329 p2pkh, listed 329 otherLegacy) =
-        ([output p2pkh 40_000 0], [output otherLegacy 500 1]) ∧
-      (listed 330 p2pkh, listed 330 otherLegacy) =
-        ([output p2pkh 40_000 0], [output otherLegacy 500 1]) ∧
-      proposalFor (sc 329) toShielded v =
+    (listed 301 p2pkh, listed 301 p2pkhCoinbase) =
+        ([output p2pkh 40_000 0], [output p2pkhCoinbase 500 1]) ∧
+      (listed 302 p2pkh, listed 302 p2pkhCoinbase) =
+        ([output p2pkh 40_000 0], [output p2pkhCoinbase 500 1]) ∧
+      proposalFor (sc 301) toShielded v =
         .ok (.result (proposalWithFee [output p2pkh 40_000 0] [] ironwoodOne (zat 15_000)
           (zat 5_000))) ∧
-      proposalFor (sc 330) toShielded v =
-        .ok (.result (proposalWithFee [output p2pkh 40_000 0, output otherLegacy 500 1] []
+      proposalFor (sc 302) toShielded v =
+        .ok (.result (proposalWithFee [output p2pkh 40_000 0, output p2pkhCoinbase 500 1] []
           ironwoodOne (zat 15_500) (zat 5_000))) := by
   decide +kernel
 
@@ -138,25 +141,13 @@ example :
           (zat 15_500) (zat 5_000))) := by
   decide +kernel
 
-/-- A class with the floor 0, and a class with the cap 0. With the fixed fee 1,000, the floor of the
-class of P2PKH outputs is 0. The output of 500 is then no uneconomic output, and the wallet does not
-add it. With the ZIP 317 rule, 14 grace actions and the byte budget 7,902, the cap of the class with
-inputs of 7,903 bytes is 0. The wallet then adds no output of that class. With the byte budget 8,054
-for one input of each class, it adds the output of 500. -/
+/-- A class with the floor 0. With the fixed fee 1,000, the floor of the class of P2PKH outputs is
+0. The output of 500 is then no uneconomic output, and the wallet does not add it. -/
 example :
-    let sc := gracePayment (ironwoodPayoutOf 20_000) [p2pkh, pqSingle] 14
-    let v := viewWith .ironwood [] [output p2pkh 40_000 0, output pqSingle 500 1]
     outputPaymentSearch.params.outputFloor p2pkh = 0 ∧
       proposalFor outputPaymentSearch toShielded
           (viewWith .ironwood [] [output p2pkh 40_000 0, output p2pkh 500 1]) =
-        .ok (.result (paymentProposal [output p2pkh 40_000 0] [] ironwoodOne (zat 19_000))) ∧
-      (withSizes sc 7_902 320_000).params.outputCap pqSingle = 0 ∧
-      proposalFor (withSizes sc 7_902 320_000) toShielded v =
-        .ok (.result (proposalWithFee [output p2pkh 40_000 0] [] ironwoodOne (zat 6_000)
-          (zat 14_000))) ∧
-      proposalFor (withSizes sc 8_054 320_000) toShielded v =
-        .ok (.result (proposalWithFee [output p2pkh 40_000 0, output pqSingle 500 1] [] ironwoodOne
-          (zat 6_500) (zat 14_000))) := by
+        .ok (.result (paymentProposal [output p2pkh 40_000 0] [] ironwoodOne (zat 19_000))) := by
   decide +kernel
 
 /-! ## A change mode without a change output -/
@@ -231,21 +222,20 @@ example :
           (zat 1_200) (zat 5_000))) := by
   decide +kernel
 
-/-- The wallet does not combine the outputs of two classes, with 6 grace actions and a change memo.
-The P2PKH output of 26,300 leaves the surplus 300. The transaction would have 6 logical actions with
-the outputs of 500 and 400, for the change 1,200. They are in two classes, so the wallet tries each
-alone and adds neither. -/
+/-- When the wallet passes over the outputs of a class, it does not try them again together with
+those of a later class. The request has 5 grace actions and a change memo. The P2PKH output of
+25,300 leaves the surplus 300. The P2PKH output of 500 and the coinbase output of 400 are at its
+address. The transaction would have 5 logical actions with both, for the change 1,200. The wallet
+first tries the output of 500, and passes over it. It then tries the output of 400 without that of
+500, and adds neither. -/
 example :
-    let sc := (dustToFee [p2pkh, otherLegacy] 6).withMemo true
-    proposalFor sc toShielded
-        (viewWith .ironwood []
-          [output p2pkh 26_300 0, output p2pkh 500 1, output otherLegacy 400 2]) =
-        .ok (.result (proposalWithFee [output p2pkh 26_300 0] [] ironwoodOne (zat 0)
-          (zat 6_300))) ∧
+    let sc := (dustToFee [p2pkh, p2pkhCoinbase] 5).withMemo true
+    let outputs := [output p2pkh 25_300 0, output p2pkh 500 1, output p2pkhCoinbase 400 2]
+    proposalFor sc toShielded (viewWith .ironwood [] outputs) =
+        .ok (.result (proposalWithFee [output p2pkh 25_300 0] [] ironwoodOne (zat 0)
+          (zat 5_300))) ∧
       sc.layout.modeFeeUnder? sc.feeRule (sc.attemptContext Fixtures.ironwoodAttempt) ironwoodOne
-        (Candidate.ofNotes (notesOf [] [] [])
-          [output p2pkh 26_300 0, output p2pkh 500 1, output otherLegacy 400 2]).counts =
-        some (zat 6_000) := by
+        (Candidate.ofNotes (notesOf [] [] []) outputs).counts = some (zat 5_000) := by
   decide +kernel
 
 end InputSelection.Examples.FreeOutputFeeCases

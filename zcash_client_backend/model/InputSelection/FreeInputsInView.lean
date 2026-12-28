@@ -137,7 +137,7 @@ theorem FreeInputsFold.freeInputsInView
         obtain ⟨hclass, hmem⟩ := mem_freeOutputsIn_of_mem_furtherOutputs hk.extendsOutputs ho
         rw [houtputFloor]
         exact ⟨hclasses _ hclass, mem_view_of_mem_freeOutputsIn (hsub _ hclass).subset hmem,
-          (mem_freeOutputsIn_iff.mp hmem).2.2⟩ }
+          (mem_freeOutputsIn_iff.mp hmem).2.2.1⟩ }
 
 end SearchContext
 

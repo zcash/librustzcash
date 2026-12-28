@@ -8,7 +8,9 @@ This module defines the transparent outputs among which the wallet looks for fre
 attempt of the result and the change mode of the unswept proposal. An uneconomic output is a
 spendable transparent output worth more than 0 and at most the floor of its class. The search
 selects no uneconomic output. The free outputs of a class are the outputs of the class that can be
-free inputs: its uneconomic outputs. The module defines:
+free inputs: its uneconomic outputs at the address of a transparent input of the unswept proposal.
+An uneconomic output at another address is no free output, because the transaction would then spend
+from an address from which it does not spend without that input. The module defines:
 
 * whether the transaction of the unswept proposal has a transparent input or a transparent output
   (`SearchContext.hasTransparentPart`);
@@ -134,22 +136,28 @@ theorem freeOutputClasses_pairwise (sc : SearchContext) (a : Attempt) (m : Chang
 /-- The free outputs of a transparent input class, for the attempt of the result: the outputs of the
 class that can be free inputs. The argument `sc` is the fixed context, `lists` is the lists of the
 search, `a` is the attempt of the result, and `t` is the class. The result is the outputs of the
-list `lists.outputs a.locks t` that have the class `t` and are worth at most its floor, in the order
-of the list. Every output is worth more than 0 (`SpendableOutput.value_pos`). A class with the floor
-0 has no free output. For lists that agree with a view, a class with the cap 0 has an empty list.
-The outputs that every candidate of an attempt of the search spends are worth more than the floors
-of their classes (`SearchContext.IsOutputSet.of_mem`), so none of them is in the result. -/
+list `lists.outputs a.locks t` that have the class `t`, are worth at most its floor, and are at the
+address of an output of `a.outputs`, in the order of the list. When the candidates of `a` spend no
+transparent output (`a.outputs = []`), the result is empty, also when the transaction has a
+transparent payout or transparent change. Every output is worth more than 0
+(`SpendableOutput.value_pos`). A class with the floor 0 has no free output. For lists that agree
+with a view, a class with the cap 0 has an empty list. The outputs that every candidate of an
+attempt of the search spends are worth more than the floors of their classes
+(`SearchContext.IsOutputSet.of_mem`), so none of them is in the result. -/
 def freeOutputsIn (sc : SearchContext) (lists : SearchLists) (a : Attempt)
     (t : TransparentClass) : List SpendableOutput :=
-  (lists.outputs a.locks t).filter fun o => decide (o.cls = t ∧ o.value ≤ sc.params.outputFloor t)
+  (lists.outputs a.locks t).filter fun o => decide (o.cls = t ∧
+    o.value ≤ sc.params.outputFloor t ∧ o.address ∈ a.outputs.map SpendableOutput.address)
 
 variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attempt} {m : ChangeMode}
 
 /-- An output is a free output of the class `t` exactly when it is in the list of `t` for the lock
-classes of `a`, has the class `t` and is worth at most the floor of `t`. -/
+classes of `a`, has the class `t`, is worth at most the floor of `t`, and is at the address of an
+output that every candidate of `a` spends. -/
 theorem mem_freeOutputsIn_iff {t : TransparentClass} {o : SpendableOutput} :
     o ∈ sc.freeOutputsIn lists a t ↔
-      o ∈ lists.outputs a.locks t ∧ o.cls = t ∧ o.value ≤ sc.params.outputFloor t := by
+      o ∈ lists.outputs a.locks t ∧ o.cls = t ∧ o.value ≤ sc.params.outputFloor t ∧
+        o.address ∈ a.outputs.map SpendableOutput.address := by
   rw [freeOutputsIn, List.mem_filter, decide_eq_true_iff]
 
 /-- A free output of a class is a spendable output of the view.

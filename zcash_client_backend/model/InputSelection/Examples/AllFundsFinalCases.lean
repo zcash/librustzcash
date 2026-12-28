@@ -108,22 +108,26 @@ example :
 
 /-! ## A request for everything -/
 
-/-- A send-max of everything, beside a payment of 1,000 to a P2PKH address. The two eligible
-Ironwood notes of 30,000 and 5,000 are the inputs of the first proposal. The Ironwood bundle has two
-logical actions with one spend and with two, so the fee is 3,000. The wallet adds the uneconomic
-P2PKH output of 500, and the residual goes from 31,000 to 31,500. A third Ironwood spend would cost
-a logical action, so the dust note of 700 stays unspent. It does not count as an input that does not
-qualify. -/
+/-- A send-max of everything, beside two payments of 1,000 to P2PKH addresses. The eligible inputs
+are the Ironwood notes of 30,000 and 5,000 and the P2PKH output of 10,000, and the first proposal
+spends them. The Ironwood bundle has two logical actions with one spend and with two, and the two
+transparent outputs have two, so the fee is 4,000. The wallet adds the uneconomic P2PKH output of
+500 at the address of the output of 10,000, and the residual goes from 39,000 to 39,500. A third
+Ironwood spend would cost a logical action, so the dust note of 700 stays unspent. It does not count
+as an input that does not qualify. -/
 example :
-    let q := sendMaxBeside (transparentPayoutOf 1_000) allPools [p2pkh]
+    let payouts := { transparentPayoutOf 1_000 with
+      transparentPayments := [⟨1_000, p2pkhOutputSize⟩, ⟨1_000, p2pkhOutputSize⟩] }
+    let q := sendMaxBeside payouts allPools [p2pkh]
     let eligible := notesOf [] [] [note 30_000 0, note 5_000 1]
+    let outputs := [output p2pkh 10_000 0, output p2pkh 500 1]
     let lists := notesAndOutputs q.params (notesOf [] [] [note 30_000 0, note 5_000 1, note 700 2])
-      [output p2pkh 500 0]
-    let P := allFundsProposal eligible [] (.noChangeOutput none) [] (zat 3_000)
-    let Q := allFundsProposal eligible [output p2pkh 500 0] (.noChangeOutput none) [] (zat 3_000)
+      outputs
+    let P := allFundsProposal eligible [output p2pkh 10_000 0] (.noChangeOutput none) [] (zat 4_000)
+    let Q := allFundsProposal eligible outputs (.noChangeOutput none) [] (zat 4_000)
     q.everything noReports lists = .ok (.result P) ∧
       q.everythingFinal noReports lists none = .ok (.result Q) ∧
-      q.residualOf P.candidate = 31_000 ∧ q.residualOf Q.candidate = 31_500 := by
+      q.residualOf P.candidate = 39_000 ∧ q.residualOf Q.candidate = 39_500 := by
   decide
 
 /-! ## What the two steps do not change -/
@@ -142,20 +146,21 @@ example :
       q.residualOf both = 1_500 ∧ (q.deliver? both).isSome = true := by
   decide
 
-/-- An eligible input stays unspent beside a free input of another class. Two outputs of a legacy
-class with inputs of 179 bytes are worth 39,000 and 38,000, and the byte budget is 330. One of them
-fits, and the first proposal spends that of 39,000. An uneconomic P2PKH output of 500 with an input
-of 151 bytes fits beside it, and the residual goes from 29,000 to 29,500. The final proposal is not
-claimed to have the greatest residual of any set of proposals. -/
+/-- An eligible input stays unspent beside a free input of another class. A P2PKH output of 39,000
+has an input of 151 bytes, an output of 38,000 in the other legacy class has one of 179 bytes, and
+the byte budget is 320. The two inputs together have 330 bytes, and the first proposal spends the
+output of 39,000 alone. An uneconomic P2PKH output of 500 at its address fits beside it, with 302
+bytes in all, and the residual goes from 29,000 to 29,500. The final proposal is not claimed to have
+the greatest residual of any set of proposals. -/
 example :
     let q := AllFundsRequest.shielding
-      (withSizes (allFunds allPools [p2pkh, otherLegacy] graceTen) 330 320_000) .ironwood 100
-    let lists := (viewOf [output otherLegacy 39_000 0, output otherLegacy 38_000 1,
+      (withSizes (allFunds allPools [p2pkh, otherLegacy] graceTen) 320 320_000) .ironwood 100
+    let lists := (viewOf [output p2pkh 39_000 0, output otherLegacy 38_000 1,
       output p2pkh 500 2]).searchLists q.params
     q.maxSpendable lists = .ok (.result (allFundsProposal (fun _ => [])
-        [output otherLegacy 39_000 0] ironwoodOne [zat 29_000] (zat 10_000))) ∧
+        [output p2pkh 39_000 0] ironwoodOne [zat 29_000] (zat 10_000))) ∧
       q.maxSpendableFinal lists none = .ok (.result (allFundsProposal (fun _ => [])
-        [output otherLegacy 39_000 0, output p2pkh 500 2] ironwoodOne [zat 29_500]
+        [output p2pkh 39_000 0, output p2pkh 500 2] ironwoodOne [zat 29_500]
         (zat 10_000))) := by
   decide
 

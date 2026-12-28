@@ -144,7 +144,7 @@ theorem proposeRequest_transparentInputs (hagree : lists.AgreesWith v sc.params)
     (mem_freeOutputsIn_of_mem_furtherOutputs houtputs ho).2
   obtain ⟨j, hj⟩ := houtputs
   refine ⟨⟨R, hreport, hprefix,
-    fun o ho => (mem_freeOutputsIn_iff.mp (hfurther o ho)).2.2, fun o ho => ?_⟩, ?_, hsource⟩
+    fun o ho => (mem_freeOutputsIn_iff.mp (hfurther o ho)).2.2.1, fun o ho => ?_⟩, ?_, hsource⟩
   · have hsourceO := hsource o ho
     rw [Proposal.outputs_eq_append hprefix] at ho
     rcases List.mem_append.mp ho with ho | ho
