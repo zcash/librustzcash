@@ -2756,6 +2756,13 @@ fn subtree_scan_progress<P: consensus::Parameters>(
         {unscanned_filter}",
     ))?;
 
+    let mut stmt_end_tree_size_at = conn.prepare_cached(&format!(
+        "SELECT {table_prefix}_commitment_tree_size
+        FROM blocks
+        WHERE height = :end_height
+        {unscanned_filter}",
+    ))?;
+
     // In case we didn't have information about the tree size at the birthday height,
     // get the tree size from a nearby subtree. It's fine for this to be approximate;
     // it just alters the magnitude of recovery progress a bit.
@@ -2799,9 +2806,14 @@ fn subtree_scan_progress<P: consensus::Parameters>(
         }
     };
 
+    // The pool's note commitment tree is empty at the start of each block up to and including
+    // the pool's activation block. The `blocks` rows for these heights can lack a tree size.
+    let empty_tree_size =
+        |start_height: BlockHeight| (start_height <= pool_activation_height).then_some(0);
+
     // Get the starting note commitment tree size from the wallet birthday, or failing that
     // from the blocks table.
-    let birthday_size = match conn
+    let recorded_birthday_size = conn
         .query_row(
             &format!(
                 "SELECT birthday_{table_prefix}_tree_size
@@ -2812,8 +2824,8 @@ fn subtree_scan_progress<P: consensus::Parameters>(
             |row| row.get::<_, Option<u64>>(0),
         )
         .optional()?
-        .flatten()
-    {
+        .flatten();
+    let birthday_size = match empty_tree_size(min_birthday_height).or(recorded_birthday_size) {
         Some(tree_size) => Some(tree_size),
         // If we don't have an explicit birthday tree size, find something nearby.
         None => get_tree_size_near(min_birthday_height)?,
@@ -2865,7 +2877,22 @@ fn subtree_scan_progress<P: consensus::Parameters>(
                 .optional()?
                 .flatten();
 
-            match size_from_blocks {
+            // The tree size at the end of the preceding block is the same size.
+            let size_from_preceding_block = stmt_end_tree_size_at
+                .query_row(
+                    named_params![
+                        ":end_height": u32::from(recover_until_height - 1),
+                        ":scanned_priority": scanned_priority,
+                    ],
+                    |row| row.get::<_, Option<u64>>(0),
+                )
+                .optional()?
+                .flatten();
+
+            match empty_tree_size(recover_until_height)
+                .or(size_from_blocks)
+                .or(size_from_preceding_block)
+            {
                 // We know the tree size as of the start of the recover-until height.
                 Some(size) => Ok::<_, SqliteClientError>(Some(size)),
 
@@ -2881,14 +2908,17 @@ fn subtree_scan_progress<P: consensus::Parameters>(
                 // we have.
                 // TODO: Use a closer lower bound if available.
                 None => {
+                    // The tree does not grow before the pool activates.
+                    let growth_start = min_birthday_height.max(pool_activation_height);
                     Ok(birthday_size
                         .zip(tip_tree_size)
                         .and_then(|(lower_size, upper_size)| {
                             let total_notes = upper_size.saturating_sub(lower_size);
-                            let total_range = u64::from(chain_tip_height)
-                                .saturating_sub(u64::from(min_birthday_height));
+                            // `upper_size` includes the notes of the chain tip block.
+                            let total_range = (u64::from(chain_tip_height) + 1)
+                                .saturating_sub(u64::from(growth_start));
                             let recovery_range = u64::from(recover_until_height)
-                                .saturating_sub(u64::from(min_birthday_height));
+                                .saturating_sub(u64::from(growth_start));
 
                             (total_notes * recovery_range).checked_div(total_range).map(
                                 |extrapolated_recovery_notes| {
@@ -6898,11 +6928,12 @@ mod tests {
 
     #[cfg(feature = "orchard")]
     use {
+        super::common::{TableConstants, table_constants},
         ::orchard::tree::MerkleHashOrchard,
         incrementalmerkletree::Hashable as _,
         proptest::{strategy::ValueTree, test_runner::TestRunner},
         shardtree::error::ShardTreeError,
-        zcash_client_backend::data_api::WalletCommitmentTrees,
+        zcash_client_backend::data_api::{Progress, Ratio, WalletCommitmentTrees},
         zcash_primitives::transaction::components::orchard::testing::arb_ironwood_bundle_for_version,
     };
 
@@ -8163,6 +8194,159 @@ mod tests {
             birthday = sapling_activation_height,
             first = initial_height,
         );
+    }
+
+    /// The offset from Sapling activation at which the pool under test activates in
+    /// [`progress_across_pool_activation`].
+    #[cfg(feature = "orchard")]
+    const POOL_ACTIVATION_OFFSET: u32 = 10;
+
+    /// The offset from Sapling activation of the chain tip in
+    /// [`progress_across_pool_activation`].
+    #[cfg(feature = "orchard")]
+    const CHAIN_TIP_OFFSET: u32 = POOL_ACTIVATION_OFFSET + 2;
+
+    /// The size of the note commitment tree of the pool under test at the chain tip in
+    /// [`progress_across_pool_activation`].
+    #[cfg(feature = "orchard")]
+    const CHAIN_TIP_TREE_SIZE: u32 = 9;
+
+    /// Returns the progress in `pool` of a wallet that has scanned blocks on both sides of the
+    /// activation of `pool`, and that holds no `pool` tree sizes for the blocks before it.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `upgrade` is the network upgrade that activates `pool`. `recover_until_offset`
+    ///   is the offset of the recover-until height from Sapling activation, which is also the
+    ///   wallet birthday.
+    /// - Outputs: the progress of the wallet. The function panics if there is none.
+    /// - Side effects: None.
+    #[cfg(feature = "orchard")]
+    fn progress_across_pool_activation(
+        pool: ShieldedPool,
+        upgrade: NetworkUpgrade,
+        recover_until_offset: u32,
+    ) -> Progress {
+        const BLOCKS_BEFORE_POOL_ACTIVATION: u32 = 5;
+
+        let default_network = TestBuilder::<(), ()>::DEFAULT_NETWORK;
+        let overwinter = default_network
+            .activation_height(NetworkUpgrade::Overwinter)
+            .expect("the default test network activates Overwinter");
+        let birthday = default_network
+            .activation_height(NetworkUpgrade::Sapling)
+            .expect("the default test network activates Sapling");
+        let pool_activation = birthday + POOL_ACTIVATION_OFFSET;
+        let network = LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, overwinter),
+            (NetworkUpgrade::Sapling, birthday),
+        ])
+        .and_then(|network| network.activating_through(upgrade, pool_activation))
+        .expect("the activation heights are in activation order");
+        let mut st = TestBuilder::new()
+            .with_network(network)
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+
+        let dfvk = SaplingPoolTester::test_account_fvk(&st);
+        let value = Zatoshis::const_from_u64(10_000);
+        for _ in 0..BLOCKS_BEFORE_POOL_ACTIVATION {
+            st.generate_next_block(&dfvk, AddressType::DefaultExternal, value);
+        }
+        st.scan_cached_blocks(
+            birthday,
+            usize::try_from(BLOCKS_BEFORE_POOL_ACTIVATION).unwrap(),
+        );
+
+        let chain_tip = birthday + CHAIN_TIP_OFFSET;
+        let (orchard_tree_size, ironwood_tree_size) = match pool {
+            ShieldedPool::Sapling => (0, 0),
+            ShieldedPool::Orchard => (CHAIN_TIP_TREE_SIZE, 0),
+            ShieldedPool::Ironwood => (0, CHAIN_TIP_TREE_SIZE),
+        };
+        st.generate_block_at(
+            chain_tip,
+            BlockHash([1; 32]),
+            &[FakeCompactOutput::new(
+                &dfvk,
+                AddressType::DefaultExternal,
+                value,
+            )],
+            BLOCKS_BEFORE_POOL_ACTIVATION,
+            orchard_tree_size,
+            ironwood_tree_size,
+            false,
+        );
+        st.scan_cached_blocks(chain_tip, 1);
+
+        // Remove the data that a wallet lacks when it scanned these blocks before the wallet
+        // software supported the pool.
+        let TableConstants {
+            table_prefix,
+            output_count_col,
+            ..
+        } = table_constants::<SqliteClientError>(pool).unwrap();
+        let conn = st.wallet().conn();
+        conn.execute(
+            &format!(
+                "UPDATE blocks
+                 SET {table_prefix}_commitment_tree_size = NULL, {output_count_col} = NULL
+                 WHERE height < :pool_activation"
+            ),
+            named_params! {":pool_activation": u32::from(pool_activation)},
+        )
+        .unwrap();
+        conn.execute(
+            &format!("UPDATE accounts SET birthday_{table_prefix}_tree_size = NULL"),
+            [],
+        )
+        .unwrap();
+
+        super::subtree_scan_progress(
+            conn,
+            st.network(),
+            pool,
+            pool_activation,
+            birthday,
+            Some(birthday + recover_until_offset),
+            chain_tip,
+        )
+        .unwrap()
+        .expect("the wallet has scanned the chain tip")
+    }
+
+    /// Checks progress in `pool` when recovery ends before, and after, the activation of `pool`.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `upgrade` is the network upgrade that activates `pool`.
+    /// - Outputs: None. The function panics if a check fails.
+    /// - Side effects: None.
+    #[cfg(feature = "orchard")]
+    fn check_progress_across_pool_activation(pool: ShieldedPool, upgrade: NetworkUpgrade) {
+        let tip_tree_size = u64::from(CHAIN_TIP_TREE_SIZE);
+
+        // The pool has no notes to recover, so all of its notes count towards scanning.
+        let ends_before =
+            progress_across_pool_activation(pool, upgrade, POOL_ACTIVATION_OFFSET - 1);
+        let exp_ends_before = Progress::new(Ratio::new(0, tip_tree_size), Some(Ratio::new(0, 0)));
+        assert_eq!(ends_before, exp_ends_before);
+
+        // The pool is active in three blocks. Recovery includes one of them, and so the estimate
+        // for recovery is a third of the notes.
+        let ends_after = progress_across_pool_activation(pool, upgrade, POOL_ACTIVATION_OFFSET + 1);
+        let exp_recovery_notes = tip_tree_size / 3;
+        let exp_ends_after = Progress::new(
+            Ratio::new(0, tip_tree_size - exp_recovery_notes),
+            Some(Ratio::new(0, exp_recovery_notes)),
+        );
+        assert_eq!(ends_after, exp_ends_after);
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn orchard_notes_are_not_expected_before_nu5_activation() {
+        check_progress_across_pool_activation(ShieldedPool::Orchard, NetworkUpgrade::Nu5);
     }
 
     #[test]
