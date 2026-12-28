@@ -318,29 +318,21 @@ impl SpendableOps for Sapling {
 
 #[cfg(test)]
 pub(crate) mod testing {
+    use core::ops::RangeInclusive;
+
     use ::sapling::zip32::testing::arb_extended_spending_key;
     use proptest::prelude::*;
-    use zcash_protocol::{
-        consensus::{BlockHeight, NetworkUpgrade, ZIP212_GRACE_PERIOD},
-        local_consensus::LocalNetwork,
-        value::COIN,
-    };
+    use zcash_pool_migration_memory::NU8_HEIGHT;
+    use zcash_protocol::{consensus::BlockHeight, value::COIN};
+
+    pub(crate) use zcash_pool_migration_memory::nu8_regtest_network as network;
 
     use super::*;
-    use crate::build::test_util::{TARGET_HEIGHT, regtest_network};
 
-    /// A height past the ZIP 212 grace period, within which a PCZT cannot hold Sapling outputs.
-    pub(crate) const TARGET: BlockHeight =
-        BlockHeight::from_u32(TARGET_HEIGHT + ZIP212_GRACE_PERIOD);
+    /// A height at which a V7 transaction can be built.
+    pub(crate) const TARGET: BlockHeight = BlockHeight::from_u32(NU8_HEIGHT);
     /// The largest note value the tests draw: well above any fee, well below the money supply.
     const MAX_NOTE_VALUE: u64 = 10_000 * COIN;
-
-    /// A regtest network on which NU8, and with it V7, is active at [`TARGET`].
-    pub(crate) fn network() -> LocalNetwork {
-        regtest_network(true)
-            .activating_through(NetworkUpgrade::Nu8, TARGET)
-            .expect("NU8 activates after NU6.3")
-    }
 
     /// A mined note of `account`, received at its external or its internal address, before or after
     /// ZIP 212 changed how the randomness of a note is derived.
@@ -364,6 +356,16 @@ pub(crate) mod testing {
                 }
                 SaplingNote::mined(note, Position::from(u64::from(position)))
             })
+    }
+
+    /// An account and `counts` of its notes.
+    pub(crate) fn arb_account_and_notes(
+        counts: RangeInclusive<usize>,
+    ) -> impl Strategy<Value = (ExtendedSpendingKey, Vec<SaplingNote>)> {
+        arb_extended_spending_key().prop_flat_map(move |account| {
+            let notes = prop::collection::vec(arb_note(account.clone()), counts.clone());
+            (Just(account), notes)
+        })
     }
 
     /// An account and one of its notes.
