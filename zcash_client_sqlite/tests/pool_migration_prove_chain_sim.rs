@@ -32,7 +32,7 @@
     feature = "expensive-tests"
 ))]
 
-use std::{collections::BTreeSet, convert::Infallible, num::NonZeroU32};
+use std::{collections::BTreeSet, convert::Infallible, num::NonZeroU32, sync::LazyLock};
 
 use pczt::{Pczt, roles::tx_extractor::TransactionExtractor};
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
@@ -45,8 +45,8 @@ use zcash_client_backend::{
         anchor_retention::AnchorRetentionInterval,
         locking::{LockOwner, OutputLockStore},
         testing::{
-            AddressType, TestBuilder, TestState, ironwood_active_network,
-            orchard::OrchardPoolTester, pool::ShieldedPoolTester,
+            AddressType, TestBuilder, ironwood_active_network, orchard::OrchardPoolTester,
+            pool::ShieldedPoolTester, sapling::SaplingPoolTester,
         },
         wallet::{
             TargetHeight,
@@ -62,6 +62,7 @@ use zcash_client_sqlite::{
     pool_migration::{
         CancelOutcome,
         orchard_ironwood::{self, Error},
+        sapling_ironwood,
     },
     testing::{
         BlockCache,
@@ -80,16 +81,20 @@ use zcash_pool_migration::{
     pools::{
         Spendable,
         binding::BindingTime,
-        crossing::{Crossing, OrchardToIronwood, Preparable, SourceSpendingKey},
+        crossing::{Crossing, OrchardToIronwood, Preparable, SaplingToIronwood, SourceSpendingKey},
     },
     satisfiability::{self, AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold},
     scheduling::{AnchorBucketInterval, AnchorGrid, BlockSpacing, SchedulingParams},
     state::{AdvanceStep, Blocker},
     testing::{MIGRATION_SCENARIOS, MigrationScenario},
-    wallet::{WalletMigration, WalletMigrationProver, WalletProveError, source::WalletSource},
+    wallet::{
+        WalletMigration, WalletMigrationProver, WalletProveError, prover::SaplingProver,
+        source::WalletSource,
+    },
 };
 use zcash_pool_migration_memory::MemoryStore;
 use zcash_primitives::{block::BlockHash, transaction::Transaction};
+use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
     PoolType, TxId,
     consensus::BlockHeight,
@@ -98,8 +103,8 @@ use zcash_protocol::{
     zip318::{Zip318Classification, Zip318TxKind},
 };
 
-/// The wallet of a simulation, and the chain that it scans.
-type State = TestState<BlockCache, TestDb, LocalNetwork>;
+mod common;
+use common::{State, empty_sapling_wallet};
 
 /// The error of a prover of the crossing `X` over the wallets of these simulations.
 type SimulatedProveError<X> = WalletProveError<
@@ -116,6 +121,9 @@ type WalletNotes = ReceivedNotes<<TestDb as InputSource>::NoteRef>;
 /// The hash of the block before the first one of each wallet. It is fixed because no simulation
 /// depends on it, and each one runs once, with real proofs.
 const PRIOR_HASH: BlockHash = BlockHash([0; 32]);
+
+/// The Sapling proving parameters.
+static SAPLING_PARAMETERS: LazyLock<LocalTxProver> = LazyLock::new(LocalTxProver::bundled);
 
 /// A crossing that the simulations run for: what they need to know about it that the engine and the
 /// wallet do not already abstract.
@@ -255,6 +263,93 @@ impl SimulatedCrossing for OrchardToIronwood {
 
     fn classification(kind: Zip318TxKind) -> Zip318Classification {
         Zip318Classification::Conforms(kind)
+    }
+}
+
+impl SimulatedCrossing for SaplingToIronwood {
+    type Pool = SaplingPoolTester;
+    type Store<'a> =
+        sapling_ironwood::PoolMigrations<&'a mut Connection, LocalNetwork, SystemClock>;
+
+    const TABLE_PREFIX: &'static str = "sapling";
+
+    fn wallet(retention: AnchorRetentionInterval) -> State {
+        empty_sapling_wallet(PRIOR_HASH, retention)
+    }
+
+    fn store(params: LocalNetwork, conn: &mut Connection, account: AccountUuid) -> Self::Store<'_> {
+        sapling_ironwood::PoolMigrations::for_account(params, SystemClock, conn, account)
+            .expect("the account has a pool-migration store")
+    }
+
+    fn latest_migration(store: &Self::Store<'_>) -> Option<MigrationState<Self>> {
+        store.latest_migration().expect("the history reads back")
+    }
+
+    fn cancel_migration(store: &mut Self::Store<'_>) -> CancelOutcome {
+        store.cancel_migration().expect("cancel succeeds")
+    }
+
+    fn take_for_broadcast(
+        store: &mut Self::Store<'_>,
+        state: &MigrationState<Self>,
+        id: MigrationTransferId,
+    ) -> Result<Transaction, Error> {
+        let (spend_vk, output_vk) = SAPLING_PARAMETERS.verifying_keys();
+        store.take_transaction_for_broadcast(UnwrapErr(SysRng), &spend_vk, &output_vk, state, id)
+    }
+
+    fn prover(
+        st: &mut State,
+    ) -> impl MigrationProver<Crossing = Self, Error = SimulatedProveError<Self>> {
+        let account = st.test_account().expect("the test account exists").id();
+        let fvk = Self::Pool::test_account_fvk(st);
+        let source = SaplingProver::new(&*SAPLING_PARAMETERS, &*SAPLING_PARAMETERS);
+        let rng = UnwrapErr(SysRng);
+        WalletMigrationProver::new_sapling(st.wallet_mut(), rng, account, fvk, source)
+    }
+
+    fn extract(pczt: Pczt) -> Transaction {
+        let (spend_vk, output_vk) = SAPLING_PARAMETERS.verifying_keys();
+        TransactionExtractor::new(pczt)
+            .with_sapling(&spend_vk, &output_vk)
+            .extract(UnwrapErr(SysRng))
+            .expect("extracts and verifies the transaction's proofs")
+    }
+
+    fn source_value_balance(tx: &Transaction) -> Option<ZatBalance> {
+        tx.sapling_bundle().map(|bundle| *bundle.value_balance())
+    }
+
+    fn source_notes(notes: &WalletNotes) -> Vec<(OutputRef, Zatoshis)> {
+        notes
+            .sapling()
+            .iter()
+            .map(|note| {
+                let output =
+                    OutputRef::new(*note.txid(), PoolType::SAPLING, note.output_index().into());
+                (output, Self::Pool::note_value(note.note()))
+            })
+            .collect()
+    }
+
+    fn expected(notes: SourceNotes) -> Outcome {
+        let (preparations, transfers, migrated) = match notes {
+            SourceNotes::Smallest => (1, 1, COIN / 100),
+            SourceNotes::SmallHolder => (1, 7, 199 * COIN / 100),
+            SourceNotes::Exchange => (1, 5, 49 * COIN),
+            SourceNotes::ManySmall => (7, 3, 17 * COIN / 100),
+        };
+        Outcome {
+            preparations,
+            transfers,
+            migrated: zats(migrated),
+        }
+    }
+
+    /// ZIP 318 specifies no migration out of Sapling.
+    fn classification(_: Zip318TxKind) -> Zip318Classification {
+        Zip318Classification::Nonconforming
     }
 }
 
@@ -2675,6 +2770,92 @@ where
     }
 }
 
+/// The simulation of what only a migration out of Sapling does: a reorg can void a signature, since
+/// the nullifiers that it covers depend on where the notes are mined.
+mod late_signing {
+    use std::collections::BTreeSet;
+
+    use sapling::Nullifier;
+
+    use super::*;
+
+    /// The nullifiers of the transfers that are signed.
+    fn signed_transfer_nullifiers(
+        state: &MigrationState<SaplingToIronwood>,
+    ) -> BTreeSet<Nullifier> {
+        state
+            .transactions()
+            .iter()
+            .filter(|tx| matches!(tx.kind(), MigrationTxKind::Transfer { .. }))
+            .filter(|tx| tx.state() == MigrationTxState::Signed)
+            .flat_map(|tx| tx.spend_nullifiers().clone())
+            .collect()
+    }
+
+    /// A reorg after the transfers are signed mines the preparation again, behind an output of
+    /// somebody else. The funding notes move in the commitment tree, which changes their
+    /// nullifiers, so the signed transfers are void. The engine asks to build them again, and the
+    /// migration ends as planned.
+    #[test]
+    #[cfg_attr(
+        feature = "ignore-expensive-tests",
+        ignore = "covered by the expensive-test CI matrix"
+    )]
+    fn a_reorg_that_moves_the_funding_notes_rebuilds_the_transfers() {
+        let scenario = Scenario::new::<SaplingToIronwood>(SourceNotes::Smallest);
+        let mut run = Run::<SaplingToIronwood>::setup(&scenario);
+        let mut committed = run.plan_and_commit(&scenario);
+        run.drive_preparations(&mut committed);
+        let mined_height = run.tip();
+        let AdvanceStep::Build { ids: exp_ids } = run.advance(&mut committed.state) else {
+            panic!("the transfers are built once the notes that they spend are mined");
+        };
+        run.perform_build(&mut committed.state, &exp_ids);
+        let old_nullifiers = signed_transfer_nullifiers(&committed.state);
+        assert_eq!(old_nullifiers.len(), exp_ids.len());
+        let preparation = committed
+            .state
+            .transactions()
+            .iter()
+            .find(|tx| matches!(tx.kind(), MigrationTxKind::Preparation { .. }))
+            .and_then(|tx| tx.txid())
+            .expect("the preparation is built");
+        let preparation = run
+            .st
+            .wallet()
+            .get_transaction(preparation)
+            .expect("queries the wallet")
+            .expect("the wallet recorded the preparation at its broadcast");
+
+        // The reorg.
+        run.st.truncate_to_height(mined_height - 1);
+        committed.state = run
+            .stored_migration()
+            .expect("the migration is in progress");
+        for id in &exp_ids {
+            let state = committed.state.transaction(*id).map(|tx| tx.state());
+            assert_eq!(state, Some(MigrationTxState::Planned));
+        }
+        let other_fvk = SaplingPoolTester::sk_to_fvk(&SaplingPoolTester::sk(&[0xf5; 32]));
+        let (height, _, _) =
+            run.st
+                .generate_next_block(&other_fvk, AddressType::DefaultExternal, zats(COIN));
+        run.st.scan_cached_blocks(height, 1);
+        let (height, _) = run.st.generate_next_block_from_tx(1, &preparation);
+        run.st.scan_cached_blocks(height, 1);
+
+        let AdvanceStep::Build { ids } = run.advance(&mut committed.state) else {
+            panic!("the engine asks to build the transfers again");
+        };
+        assert_eq!(ids, exp_ids);
+        run.perform_build(&mut committed.state, &ids);
+        let new_nullifiers = signed_transfer_nullifiers(&committed.state);
+        assert_eq!(new_nullifiers.len(), exp_ids.len());
+        assert!(new_nullifiers.is_disjoint(&old_nullifiers));
+        run.drive_to_completion(&mut committed, &scenario);
+    }
+}
+
 /// Runs each of the simulations for the crossing `$crossing`, in the module `$module`.
 macro_rules! simulate {
     ($module:ident, $crossing:ty) => {
@@ -2717,3 +2898,4 @@ macro_rules! simulate {
 }
 
 simulate!(orchard_to_ironwood, OrchardToIronwood);
+simulate!(sapling_to_ironwood, SaplingToIronwood);

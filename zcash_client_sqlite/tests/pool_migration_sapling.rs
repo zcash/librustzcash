@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use incrementalmerkletree::{Position, frontier::Frontier};
+use incrementalmerkletree::Position;
 use pczt::roles::tx_extractor::TransactionExtractor;
 use proptest::prelude::*;
 use rand_chacha::ChaCha8Rng;
@@ -16,19 +16,16 @@ use rand_core::SeedableRng;
 use sapling::Nullifier;
 use zcash_client_backend::data_api::{
     Account, InputSource, NullifierQuery, WalletRead,
-    chain::ChainState,
+    anchor_retention::AnchorRetentionInterval,
     locking::OutputLockStore,
     testing::{
-        AddressType, InitialChainState, TestBuilder, TestState, arb_received_note,
-        pool::ShieldedPoolTester, sapling::SaplingPoolTester,
+        AddressType, TestBuilder, arb_received_note, pool::ShieldedPoolTester,
+        sapling::SaplingPoolTester,
     },
     wallet::{TargetHeight, input_selection::LockFilter},
 };
 use zcash_client_backend::wallet::OutputRef;
-use zcash_client_sqlite::testing::{
-    BlockCache,
-    db::{TestDb, TestDbFactory},
-};
+use zcash_client_sqlite::testing::db::TestDb;
 use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
 use zcash_pool_migration::{
     engine::{
@@ -43,11 +40,13 @@ use zcash_primitives::block::{BlockHash, testing::arb_block_hash};
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
     PoolType, ShieldedPool, TxId,
-    consensus::{BlockHeight, BranchId, NetworkUpgrade, Parameters, ZIP212_GRACE_PERIOD},
-    local_consensus::LocalNetwork,
+    consensus::{BlockHeight, BranchId},
     value::{COIN, MAX_MONEY, ZatBalance, Zatoshis},
     zip315::default_tx_expiry_delta,
 };
+
+mod common;
+use common::{State, empty_sapling_wallet};
 
 /// The number of cases of each property: a case builds a wallet database.
 const CASES: u32 = 8;
@@ -62,43 +61,12 @@ const MIN_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(COIN);
 /// The largest generated note: the total balance of a wallet must stay a valid amount.
 const MAX_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(MAX_MONEY / MAX_NOTES as u64);
 
-type State = TestState<BlockCache, TestDb, LocalNetwork>;
 type SaplingFvk = <SaplingPoolTester as ShieldedPoolTester>::Fvk;
-
-/// A wallet whose first block is the first of NU8, past the ZIP 212 grace period, within which a
-/// PCZT cannot hold Sapling outputs. `prior_hash` is the hash of the block before it.
-fn empty_wallet(prior_hash: BlockHash) -> State {
-    let default = TestBuilder::<(), ()>::DEFAULT_NETWORK;
-    let canopy = default
-        .activation_height(NetworkUpgrade::Canopy)
-        .expect("Canopy activates");
-    let first_block = canopy + ZIP212_GRACE_PERIOD;
-    let network = default
-        .activating_through(NetworkUpgrade::Nu8, first_block)
-        .expect("the activation heights are in activation order");
-    TestBuilder::new()
-        .with_network(network)
-        .with_data_store_factory(TestDbFactory::default())
-        .with_block_cache(BlockCache::new())
-        .with_initial_chain_state(move |_, _| InitialChainState {
-            chain_state: ChainState::new(
-                first_block - 1,
-                prior_hash,
-                Frontier::empty(),
-                Frontier::empty(),
-                Frontier::empty(),
-            ),
-            prior_sapling_roots: vec![],
-            prior_orchard_roots: vec![],
-        })
-        .with_account_having_current_birthday()
-        .build()
-}
 
 /// A wallet that received a Sapling note of each of `values`, in that order, one per block from the
 /// block after `prior_hash`.
 fn wallet_with_notes(prior_hash: BlockHash, values: &[(AddressType, Zatoshis)]) -> State {
-    let mut st = empty_wallet(prior_hash);
+    let mut st = empty_sapling_wallet(prior_hash, AnchorRetentionInterval::ZIP_318);
     let fvk = SaplingPoolTester::test_account_fvk(&st);
     for &(address_type, value) in values {
         let (height, _, _) = st.generate_next_block(&fvk, address_type, value);
