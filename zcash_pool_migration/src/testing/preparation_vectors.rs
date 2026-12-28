@@ -14,7 +14,10 @@
 use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_protocol::value::{COIN, Zatoshis};
 
-use crate::preparation::PREP_TX_ACTIONS;
+use crate::{
+    pools::crossing::{OrchardToIronwood, Preparable},
+    preparation::{PREP_TX_ACTIONS, PreparationRules},
+};
 
 use alloc::vec::Vec;
 
@@ -22,6 +25,17 @@ use alloc::vec::Vec;
 /// planner reserves per transaction. Every vector below is sized against this.
 pub fn preparation_fee_per_tx() -> Zatoshis {
     Zatoshis::const_from_u64(PREP_TX_ACTIONS as u64 * MARGINAL_FEE.into_u64())
+}
+
+/// The rules of a preparation transaction of the Orchard to Ironwood crossing that pays `fee`.
+pub fn preparation_rules_with_fee(fee: Zatoshis) -> PreparationRules {
+    PreparationRules::new(OrchardToIronwood::PREPARATION_LIMIT, fee)
+}
+
+/// The rules that the vectors are planned with, whose fee is [`preparation_fee_per_tx`].
+pub fn preparation_rules() -> PreparationRules {
+    let fee = preparation_fee_per_tx();
+    preparation_rules_with_fee(fee)
 }
 
 /// Wrap raw zatoshi values as [`Zatoshis`], so a fixture table can stay in the readable u64 domain.

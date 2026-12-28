@@ -10,8 +10,8 @@
 //! The quantities that matter, and why:
 //!
 //! - TRANSACTIONS. Every wallet note the preparation CONSOLIDATES must be consumed by some
-//!   preparation transaction (at most [`CONSOLIDATION_INPUTS_PER_TX`] per transaction), every
-//!   funding note it MINTS must be an output of one (at most [`FUNDING_OUTPUTS_PER_TX`] per
+//!   preparation transaction (at most `CONSOLIDATION_INPUTS_PER_TX` per transaction), every
+//!   funding note it MINTS must be an output of one (at most `FUNDING_OUTPUTS_PER_TX` per
 //!   transaction), and one transaction moves the live note count by at most `PREP_TX_ACTIONS - 2`
 //!   (the count it moves the notes toward includes the residuals the preparation leaves, not just
 //!   the funding notes). Directly-funded notes touch no preparation transaction, so they are
@@ -46,13 +46,18 @@ use rand_core::SeedableRng;
 
 use zcash_pool_migration::{
     engine::{MigrationPlan, plan_migration},
-    preparation::{
-        CONSOLIDATION_INPUTS_PER_TX, FUNDING_OUTPUTS_PER_TX, PREP_TX_ACTIONS, PrepInput,
-    },
+    pools::crossing::{OrchardToIronwood, Preparable},
+    preparation::{PREP_TX_ACTIONS, PrepInput},
     signing_rounds::{PREPARATION_ACTIONS, SigningRoundBudget},
     testing::{WalletShape, generate_notes, sub_quantum_count},
 };
 use zcash_pool_migration_memory::{CommitMock, regtest_network};
+
+/// The most notes one Orchard preparation transaction merges.
+const CONSOLIDATION_INPUTS_PER_TX: usize = OrchardToIronwood::PREPARATION_LIMIT.max_merged_inputs();
+
+/// The most funding notes one Orchard preparation transaction creates.
+const FUNDING_OUTPUTS_PER_TX: usize = OrchardToIronwood::PREPARATION_LIMIT.max_funding_outputs();
 
 /// The note counts the fast sweep covers: hundreds, where a messy wallet already costs an order of
 /// magnitude more preparation than a tidy one.

@@ -87,8 +87,10 @@ use crate::{
         DenominationPlan, MIGRATION_MAX_PREPARED_NOTES_PER_RUN, balance_has_canonical_split,
         plan_denominations,
     },
-    pools::crossing::{Crossing, Preparable},
-    preparation::{PrepError, PrepInput, PrepOutput, PreparationPlan, plan_preparation_with},
+    pools::crossing::{Crossing, ExternallySignable, Preparable},
+    preparation::{
+        PrepError, PrepInput, PrepOutput, PreparationPlan, PreparationRules, plan_preparation_with,
+    },
     satisfiability::{ReorgSettleDepth, ReplanThreshold, StepSatisfiability, UnsatisfiableKind},
     scheduling::{self, Schedule},
     signing_rounds::{
@@ -1750,6 +1752,9 @@ impl MigrationPlan {
     /// [`SigningRoundBudget::KEYSTONE`]); it is a QUERY parameter, so a plan can be evaluated for any
     /// signer without re-planning. See [`signing_rounds_with`](Self::signing_rounds_with) to choose
     /// a different [`SigningRoundStrategy`].
+    ///
+    /// The rounds, like every count of actions or rounds of a plan, are meaningful only for a
+    /// crossing that is [`ExternallySignable`], which the plan does not record.
     pub fn signing_rounds(&self, budget: SigningRoundBudget) -> Vec<PlannedSigningRound> {
         self.signing_rounds_with(&MinRounds, budget)
     }
@@ -1859,10 +1864,10 @@ where
 }
 
 /// Fails to compile unless the crossing `C` has the signer weights of [`crate::signing_rounds`],
-/// which size every run whatever its crossing, and no action that those weights do not count.
+/// which size a run to what a signer signs, and no action that those weights do not count.
 const fn assert_signer_weights<C>()
 where
-    C: Preparable,
+    C: Preparable + ExternallySignable,
 {
     assert!(C::PREPARATION_SHAPE.orchard_family_actions() == PREPARATION_ACTIONS as u64);
     assert!(C::PREPARATION_SHAPE.logical_actions() == PREPARATION_ACTIONS as u64);
@@ -1870,21 +1875,21 @@ where
     assert!(C::TRANSFER_SHAPE.logical_actions() == TRANSFER_ACTIONS as u64);
 }
 
-/// The two canonical ZIP-317 fees of a migration along the crossing `C`: the fee of one preparation
-/// transaction, of shape [`Preparable::PREPARATION_SHAPE`], and the transfer-fee buffer each
-/// prepared note carries ([`canonical_transfer_fee`]).
-fn canonical_fees<C, P>(
+/// The rules and the fee that a migration along the crossing `C` is planned with: the limit and the
+/// ZIP 317 fee of one preparation transaction, of shape [`Preparable::PREPARATION_SHAPE`], and the
+/// transfer-fee buffer each prepared note carries ([`canonical_transfer_fee`]).
+fn canonical_rules<C, P>(
     params: &P,
     target_height: TargetHeight,
-) -> Result<(Zatoshis, Zatoshis), zip317::FeeError>
+) -> Result<(PreparationRules, Zatoshis), zip317::FeeError>
 where
     C: Preparable,
     P: zcash_protocol::consensus::Parameters,
 {
-    const { assert_signer_weights::<C>() };
     let prep_tx_fee = C::PREPARATION_SHAPE.zip317_fee(params, BlockHeight::from(target_height))?;
+    let rules = PreparationRules::new(C::PREPARATION_LIMIT, prep_tx_fee);
     let transfer_fee_buffer = canonical_transfer_fee::<C, P>(params, target_height)?;
-    Ok((prep_tx_fee, transfer_fee_buffer))
+    Ok((rules, transfer_fee_buffer))
 }
 
 /// Plan a migration for the account the `backend` represents: decompose its spendable balance into
@@ -1949,7 +1954,7 @@ where
     B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
-    plan_migration_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
+    plan_migration_within(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
 }
 
 /// As [`plan_migration`], sizing the run to what an external signer of `capacity` will sign rather
@@ -1975,7 +1980,7 @@ pub fn plan_migration_for_signer<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_for_signer_with(
@@ -2005,7 +2010,7 @@ where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     plan_migration_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -2050,7 +2055,7 @@ fn plan_run_denominations<Pf, R>(
     balance: Zatoshis,
     max_notes: NonZeroUsize,
     transfer_fee_buffer: Zatoshis,
-    prep_tx_fee: Zatoshis,
+    rules: PreparationRules,
     rng: &mut R,
 ) -> DenominationPlan
 where
@@ -2062,9 +2067,9 @@ where
         notes.len(),
         max_notes,
         transfer_fee_buffer,
-        prep_tx_fee,
+        rules,
         &|funding: &[Zatoshis]| {
-            plan_preparation_with(portfolio, notes, funding, prep_tx_fee)
+            plan_preparation_with(portfolio, notes, funding, rules)
                 .ok()
                 .map(|plan| plan.transaction_count())
         },
@@ -2088,7 +2093,7 @@ fn run_shape_at<Pf, R>(
     balance: Zatoshis,
     max_notes: NonZeroUsize,
     transfer_fee_buffer: Zatoshis,
-    prep_tx_fee: Zatoshis,
+    rules: PreparationRules,
     rng: &mut R,
 ) -> Option<RunShape>
 where
@@ -2101,14 +2106,14 @@ where
         balance,
         max_notes,
         transfer_fee_buffer,
-        prep_tx_fee,
+        rules,
         rng,
     )
     .migration_outputs();
     if funding.is_empty() {
         return Some(RunShape::new(0, 0));
     }
-    plan_preparation_with(portfolio, notes, &funding, prep_tx_fee)
+    plan_preparation_with(portfolio, notes, &funding, rules)
         .ok()
         .map(|plan| RunShape::new(plan.transaction_count(), funding.len()))
 }
@@ -2121,7 +2126,7 @@ fn resolve_max_notes<Pf, R>(
     notes: &[Zatoshis],
     balance: Zatoshis,
     transfer_fee_buffer: Zatoshis,
-    prep_tx_fee: Zatoshis,
+    rules: PreparationRules,
     rng: &mut R,
 ) -> NonZeroUsize
 where
@@ -2137,7 +2142,7 @@ where
                 balance,
                 max_notes,
                 transfer_fee_buffer,
-                prep_tx_fee,
+                rules,
                 rng,
             )
         }),
@@ -2149,6 +2154,28 @@ where
 /// bound as a value; the fixed-bound entry points ([`plan_migration_with`],
 /// [`plan_migration_for_signer_with`]) are this function with one variant pre-chosen.
 pub fn plan_migration_sized_with<Pf, P, B, R>(
+    portfolio: &Pf,
+    sizing: RunSizing,
+    params: &P,
+    backend: &B,
+    rng: &mut R,
+) -> Result<MigrationPlan, MigrationError<B::Error>>
+where
+    Pf: crate::preparation::Portfolio,
+    P: zcash_protocol::consensus::Parameters,
+    B: MigrationBackend,
+    B::Crossing: Preparable + ExternallySignable,
+    R: Rng + rand_core::CryptoRng,
+{
+    const { assert_signer_weights::<B::Crossing>() };
+    plan_migration_within(portfolio, sizing, params, backend, rng)
+}
+
+/// Plans a migration as [`plan_migration_sized_with`] does, for any crossing that can prepare.
+///
+/// `sizing` must be [`RunSizing::Notes`] unless the crossing is [`ExternallySignable`]: the weights
+/// that size a run to a signer are those of such a crossing.
+fn plan_migration_within<Pf, P, B, R>(
     portfolio: &Pf,
     sizing: RunSizing,
     params: &P,
@@ -2190,8 +2217,8 @@ where
 
     // The canonical fees, computed once from the canonical transaction shapes and reused throughout,
     // at the height after the tip: the first a planned transaction can be mined at.
-    let (prep_tx_fee, transfer_fee_buffer) =
-        canonical_fees::<B::Crossing, P>(params, TargetHeight::from(commit_height + 1))
+    let (rules, transfer_fee_buffer) =
+        canonical_rules::<B::Crossing, P>(params, TargetHeight::from(commit_height + 1))
             .map_err(MigrationError::Fee)?;
 
     // This run's note cap: the caller's, or the largest one an external signer of the given capacity
@@ -2202,7 +2229,7 @@ where
         &notes,
         balance,
         transfer_fee_buffer,
-        prep_tx_fee,
+        rules,
         rng,
     );
 
@@ -2212,7 +2239,7 @@ where
         balance,
         max_notes,
         transfer_fee_buffer,
-        prep_tx_fee,
+        rules,
         rng,
     );
     let funding_notes = denominations.migration_outputs();
@@ -2226,7 +2253,7 @@ where
                 notes.len(),
                 max_notes,
                 transfer_fee_buffer,
-                prep_tx_fee,
+                rules,
             ) {
                 MigrationError::UnfundableSplit
             } else {
@@ -2238,7 +2265,7 @@ where
     // The decomposition's reconciliation verified this multiset against the preparation planner,
     // so this final planning pass succeeds by construction; the error path is kept for safety.
     let preparation =
-        crate::preparation::plan_preparation_with(portfolio, &notes, &funding_notes, prep_tx_fee)
+        crate::preparation::plan_preparation_with(portfolio, &notes, &funding_notes, rules)
             .map_err(MigrationError::Preparation)?;
 
     // Schedule the PREPARATION broadcasts: each transaction gets its own drawn height (temporal
@@ -2542,7 +2569,7 @@ where
     B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
-    estimate_migration_runs_sized_with(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
+    estimate_migration_runs_within(portfolio, RunSizing::Notes(max_notes), params, backend, rng)
 }
 
 /// As [`estimate_migration_runs`], previewing the runs [`plan_migration_for_signer`] will plan: each
@@ -2561,7 +2588,7 @@ pub fn estimate_migration_runs_for_signer<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_for_signer_with(
@@ -2590,7 +2617,7 @@ where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     estimate_migration_runs_sized_with(portfolio, RunSizing::Signer(capacity), params, backend, rng)
@@ -2610,6 +2637,29 @@ where
     Pf: crate::preparation::Portfolio,
     P: zcash_protocol::consensus::Parameters,
     B: MigrationBackend,
+    B::Crossing: Preparable + ExternallySignable,
+    R: Rng + rand_core::CryptoRng,
+{
+    const { assert_signer_weights::<B::Crossing>() };
+    estimate_migration_runs_within(portfolio, sizing, params, backend, rng)
+}
+
+/// Estimates the runs of a migration as [`estimate_migration_runs_sized_with`] does, for any
+/// crossing that can prepare.
+///
+/// `sizing` must be [`RunSizing::Notes`] unless the crossing is [`ExternallySignable`]: the weights
+/// that size a run to a signer are those of such a crossing.
+fn estimate_migration_runs_within<Pf, P, B, R>(
+    portfolio: &Pf,
+    sizing: RunSizing,
+    params: &P,
+    backend: &B,
+    rng: &mut R,
+) -> Result<MigrationRunEstimate, MigrationError<B::Error>>
+where
+    Pf: crate::preparation::Portfolio,
+    P: zcash_protocol::consensus::Parameters,
+    B: MigrationBackend,
     B::Crossing: Preparable,
     R: Rng + rand_core::CryptoRng,
 {
@@ -2617,8 +2667,8 @@ where
         .chain_tip_height()
         .map_err(MigrationError::Backend)?;
     // Priced at the height after the tip, as `plan_migration` prices the plan it estimates.
-    let (prep_tx_fee, transfer_fee_buffer) =
-        canonical_fees::<B::Crossing, P>(params, TargetHeight::from(height + 1))
+    let (rules, transfer_fee_buffer) =
+        canonical_rules::<B::Crossing, P>(params, TargetHeight::from(height + 1))
             .map_err(MigrationError::Fee)?;
     // The note structure the migration works on, evolving run by run: initially the wallet's own
     // spendable notes, then each run's unspent notes plus its preparation residuals.
@@ -2648,7 +2698,7 @@ where
             &notes,
             balance,
             transfer_fee_buffer,
-            prep_tx_fee,
+            rules,
             rng,
         );
 
@@ -2658,7 +2708,7 @@ where
             balance,
             max_notes,
             transfer_fee_buffer,
-            prep_tx_fee,
+            rules,
             rng,
         );
 
@@ -2676,7 +2726,7 @@ where
         // the note-preparation side of the estimate, and which notes it spends and which residuals it
         // leaves give the next run's note structure. The denomination plan only ever proposes a funding
         // multiset the preparation planner accepted, so this plan succeeds by construction.
-        let preparation = plan_preparation_with(portfolio, &notes, &funding, prep_tx_fee)
+        let preparation = plan_preparation_with(portfolio, &notes, &funding, rules)
             .map_err(MigrationError::Preparation)?;
         runs.push(RunEstimate {
             migratable: denominations.total_migratable(),
@@ -3856,6 +3906,7 @@ pub fn rebuild_expired_transfer_unsigned<P, B, R>(
 where
     P: zcash_protocol::consensus::Parameters,
     B: MigrationCrypto,
+    B::Crossing: ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::External;
@@ -4666,7 +4717,7 @@ where
             Error = <B as MigrationBackend>::Error,
             Crossing = <B as MigrationBackend>::Crossing,
         > + PoolMigrationWrite,
-    <B as MigrationBackend>::Crossing: Preparable,
+    <B as MigrationBackend>::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     commit_preparation_inner::<<B as MigrationBackend>::Crossing, _, _, _>(
@@ -5660,7 +5711,7 @@ pub fn build_planned_transaction_unsigned<P, B, R>(
 where
     P: Parameters,
     B: MigrationCrypto,
-    B::Crossing: Preparable,
+    B::Crossing: Preparable + ExternallySignable,
     R: Rng + rand_core::CryptoRng,
 {
     let signing = Signing::External;
@@ -6964,6 +7015,7 @@ mod signer_weight_tests {
         sealed::{CrossingOps, Internal, PreparableOps, Sealed},
         shape::BundleShape,
     };
+    use crate::preparation::PreparationLimit;
 
     /// The Orchard -> Ironwood crossing, with `PREPARATION` more Orchard actions in a preparation,
     /// and `TRANSFER` more Orchard actions and `SAPLING` Sapling spends in a transfer.
@@ -6995,7 +7047,11 @@ mod signer_weight_tests {
     impl<const P: u32, const T: u32, const S: u32> Preparable for Heavier<P, T, S> {
         const PREPARATION_SHAPE: BundleShape =
             OrchardToIronwood::PREPARATION_SHAPE.plus(BundleShape::orchard(P));
+
+        const PREPARATION_LIMIT: PreparationLimit = OrchardToIronwood::PREPARATION_LIMIT;
     }
+
+    impl<const P: u32, const T: u32, const S: u32> ExternallySignable for Heavier<P, T, S> {}
 
     impl<const P: u32, const T: u32, const S: u32> CrossingOps for Heavier<P, T, S> {
         fn transfer_builder<N: Parameters>(
@@ -7060,7 +7116,7 @@ mod commit_tests {
         },
         denomination::DenominationPlan,
         engine,
-        preparation::{FUNDING_OUTPUTS_PER_TX, PREP_TX_ACTIONS, plan_preparation},
+        preparation::{PREP_TX_ACTIONS, PreparationLimit, plan_preparation},
         satisfiability,
         scheduling::{AnchorBucketInterval, SchedulingParams},
     };
@@ -7082,7 +7138,10 @@ mod commit_tests {
     use crate::{
         pools::{crossing::OrchardToIronwood, late_bound::LateBoundCrossing},
         state::AdvanceStep,
-        testing::{minted_orchard_note, orchard_nullifier},
+        testing::{
+            assert_preparation_laws, minted_orchard_note, orchard_nullifier,
+            preparation_rules_with_fee,
+        },
     };
 
     // These tests migrate from Orchard to Ironwood.
@@ -7093,8 +7152,10 @@ mod commit_tests {
     /// `plan_migration` computes them.
     fn commit_test_fees() -> (Zatoshis, Zatoshis) {
         let target_height = TargetHeight::from(TARGET_HEIGHT);
-        canonical_fees::<OrchardToIronwood, _>(&regtest_network(true), target_height)
-            .expect("the canonical fees compute")
+        let (rules, transfer_fee_buffer) =
+            canonical_rules::<OrchardToIronwood, _>(&regtest_network(true), target_height)
+                .expect("the canonical fees compute");
+        (rules.fee(), transfer_fee_buffer)
     }
 
     fn prep_fee() -> Zatoshis {
@@ -7150,8 +7211,14 @@ mod commit_tests {
             }
         }
 
-        /// The same wallet, migrating along [`LateBoundCrossing`], with no migration stored.
-        fn late_bound(self) -> CommitMock<LateBoundCrossing> {
+        /// The same wallet, migrating along [`LateBoundCrossing`] with preparation transactions of
+        /// the Orchard size, with no migration stored.
+        fn late_bound(self) -> LateBoundMock {
+            self.late_bound_with_actions()
+        }
+
+        /// As [`Self::late_bound`], with preparation transactions of `ACTIONS` actions.
+        fn late_bound_with_actions<const ACTIONS: u32>(self) -> LateBoundMock<ACTIONS> {
             CommitMock {
                 wallet_notes: self.wallet_notes,
                 fvk: self.fvk,
@@ -7393,7 +7460,8 @@ mod commit_tests {
 
     /// The fewest crossings whose funding notes one preparation transaction cannot mint, so that
     /// their fan-out takes two layers.
-    const TWO_LAYER_CROSSINGS: usize = FUNDING_OUTPUTS_PER_TX + 1;
+    const TWO_LAYER_CROSSINGS: usize =
+        OrchardToIronwood::PREPARATION_LIMIT.max_funding_outputs() + 1;
 
     /// The most crossings a generated fan-out has: enough to span several preparation layers.
     const MAX_FANOUT_CROSSINGS: usize = 2 * TWO_LAYER_CROSSINGS;
@@ -7412,17 +7480,21 @@ mod commit_tests {
     }
 
     /// [`CommitMock`] migrating along [`LateBoundCrossing`]: the same wallet and builders, but a
-    /// source pool whose nullifiers are fixed only once the notes they spend are mined.
-    type LateBoundMock = CommitMock<LateBoundCrossing>;
+    /// source pool whose nullifiers are fixed only once the notes they spend are mined, and
+    /// preparation transactions of `ACTIONS` actions.
+    type LateBoundMock<const ACTIONS: u32 = { PREP_TX_ACTIONS as u32 }> =
+        CommitMock<LateBoundCrossing<ACTIONS>>;
 
-    type LateBoundState = engine::MigrationState<LateBoundCrossing>;
+    type LateBoundState<const ACTIONS: u32 = { PREP_TX_ACTIONS as u32 }> =
+        engine::MigrationState<LateBoundCrossing<ACTIONS>>;
 
     /// Commit `plan` in process along [`LateBoundCrossing`].
-    fn commit_late_bound(
-        backend: &mut LateBoundMock,
+    fn commit_late_bound<const ACTIONS: u32>(
+        backend: &mut LateBoundMock<ACTIONS>,
         plan: &MigrationPlan,
         seed: u64,
-    ) -> Result<CommitOutput<LateBoundCrossing>, CommitError<core::convert::Infallible>> {
+    ) -> Result<CommitOutput<LateBoundCrossing<ACTIONS>>, CommitError<core::convert::Infallible>>
+    {
         let key = sk(seed);
         commit_preparation_with_funding(
             &regtest_network(true),
@@ -7771,9 +7843,9 @@ mod commit_tests {
     }
 
     /// Build, in process along [`LateBoundCrossing`], the planned transaction `id` of `state`.
-    fn build_late_bound(
-        backend: &LateBoundMock,
-        state: &mut LateBoundState,
+    fn build_late_bound<const ACTIONS: u32>(
+        backend: &LateBoundMock<ACTIONS>,
+        state: &mut LateBoundState<ACTIONS>,
         id: MigrationTransferId,
         seed: u64,
     ) -> Result<BuildOutcome<()>, BuildPlannedError<core::convert::Infallible>> {
@@ -7814,7 +7886,10 @@ mod commit_tests {
     }
 
     /// The ids the kernel offers to build at the tip of `backend`.
-    fn offered_builds(backend: &LateBoundMock, state: &LateBoundState) -> Vec<MigrationTransferId> {
+    fn offered_builds<const ACTIONS: u32>(
+        backend: &LateBoundMock<ACTIONS>,
+        state: &LateBoundState<ACTIONS>,
+    ) -> Vec<MigrationTransferId> {
         let targets = DuenessTargets::at(TargetHeight::from(backend.tip + 1));
         match state.next_step(targets, &[]) {
             AdvanceStep::Build { ids } => ids,
@@ -7830,9 +7905,9 @@ mod commit_tests {
 
     /// Mark every built, unmined transaction of `state` mined in the next block, persist it through
     /// `backend` as a driver does, and return the ids mined.
-    fn mine_built(
-        backend: &mut LateBoundMock,
-        state: &mut LateBoundState,
+    fn mine_built<const ACTIONS: u32>(
+        backend: &mut LateBoundMock<ACTIONS>,
+        state: &mut LateBoundState<ACTIONS>,
     ) -> Vec<MigrationTransferId> {
         let ids: Vec<MigrationTransferId> = state
             .transactions
@@ -7854,9 +7929,9 @@ mod commit_tests {
 
     /// Drive a committed late-bound migration until nothing is planned: mine what is built, build
     /// what that makes buildable, and persist each step. Returns the ids each round built.
-    fn build_to_completion(
-        backend: &mut LateBoundMock,
-        state: &mut LateBoundState,
+    fn build_to_completion<const ACTIONS: u32>(
+        backend: &mut LateBoundMock<ACTIONS>,
+        state: &mut LateBoundState<ACTIONS>,
         seed: u64,
     ) -> Vec<Vec<MigrationTransferId>> {
         let mut rounds = Vec::new();
@@ -8467,7 +8542,7 @@ mod commit_tests {
             assert_eq!(tx.pczt(), Some(built.pczt.as_slice()));
             assert_eq!(
                 built.actions,
-                signer_actions(LateBoundCrossing::TRANSFER_SHAPE)
+                signer_actions(<LateBoundCrossing>::TRANSFER_SHAPE)
             );
             let pczt = pczt::Pczt::parse(&built.pczt).expect("the PCZT parses");
             let signed = sign_pczt(&mut rng, pczt, network.network_type(), &backend.ask)
@@ -8655,6 +8730,53 @@ mod commit_tests {
             );
             prop_assert_eq!(estimate, exp_estimate);
         }
+    }
+
+    /// Plan, commit and build a whole migration along a crossing whose preparation transactions
+    /// have `ACTIONS` actions, and check each of them against the shape of the crossing.
+    fn check_migration_with_actions<const ACTIONS: u32>() {
+        /// Derives the keys and the draws of the migration. Any value works.
+        const SEED: u64 = 51;
+
+        let network = regtest_network(true);
+        let target_height = TargetHeight::from(TARGET_HEIGHT);
+        let height = BlockHeight::from(target_height);
+        let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+        let mut backend =
+            CommitMock::new(SEED, &[SINGLE_NOTE_VALUE]).late_bound_with_actions::<ACTIONS>();
+        let plan = plan_migration(&network, &backend, &mut rng).expect("the migration plans");
+        let mut state = commit_late_bound(&mut backend, &plan, SEED)
+            .expect("the migration commits")
+            .state;
+
+        let rounds = build_to_completion(&mut backend, &mut state, SEED);
+
+        assert_eq!(rounds.len(), plan.preparation_layer_count());
+        for tx in state.transactions() {
+            let stored = tx.pczt().expect("the transaction is built");
+            let pczt = pczt::Pczt::parse(stored).expect("the stored PCZT parses");
+            match tx.kind() {
+                MigrationTxKind::Preparation { .. } => {
+                    assert_preparation_laws::<LateBoundCrossing<ACTIONS>, _>(
+                        &network, height, &pczt,
+                    );
+                }
+                MigrationTxKind::Transfer { .. } => {}
+            }
+        }
+    }
+
+    /// The engine migrates with any size of preparation transaction: the smallest that the planner
+    /// supports, one between, the Orchard one, and a larger one.
+    #[test]
+    fn migrates_with_any_size_of_preparation_transaction() {
+        const SMALLEST: u32 = PreparationLimit::MIN as u32;
+        const ORCHARD: u32 = PREP_TX_ACTIONS as u32;
+
+        check_migration_with_actions::<SMALLEST>();
+        check_migration_with_actions::<{ ORCHARD / 2 }>();
+        check_migration_with_actions::<ORCHARD>();
+        check_migration_with_actions::<{ 2 * ORCHARD }>();
     }
 
     /// Proving takes the crossing from the prover: along [`LateBoundCrossing`], the preparation is
@@ -9164,11 +9286,11 @@ mod commit_tests {
         let mut backend = CommitMock::new(seed, &[78 * COIN]);
         let reduction = backend.tip;
         let params = network_reducing_fees_at(reduction);
-        let (prep_fee_before, buffer_before) =
-            canonical_fees::<OrchardToIronwood, _>(&params, TargetHeight::from(reduction - 1))
+        let (rules_before, buffer_before) =
+            canonical_rules::<OrchardToIronwood, _>(&params, TargetHeight::from(reduction - 1))
                 .expect("the fees compute");
-        let (prep_fee_after, buffer_after) =
-            canonical_fees::<OrchardToIronwood, _>(&params, TargetHeight::from(reduction))
+        let (rules_after, buffer_after) =
+            canonical_rules::<OrchardToIronwood, _>(&params, TargetHeight::from(reduction))
                 .expect("the fees compute");
         assert!(
             buffer_after < buffer_before,
@@ -9190,7 +9312,7 @@ mod commit_tests {
         assert_eq!(plan.denominations().note_fee_buffer(), buffer_before);
         assert_eq!(
             plan.denominations().prep_fees(),
-            (prep_fee_before * prep_count(&plan)).expect("the fees are representable")
+            (rules_before.fee() * prep_count(&plan)).expect("the fees are representable")
         );
 
         // Committed at the reduction height, its buffers no longer fund the canonical fee.
@@ -9240,7 +9362,7 @@ mod commit_tests {
             let pczt = pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
                 .expect("the stored PCZT parses");
             let fee = match tx.kind() {
-                MigrationTxKind::Preparation { .. } => prep_fee_after,
+                MigrationTxKind::Preparation { .. } => rules_after.fee(),
                 MigrationTxKind::Transfer { .. } => buffer_after,
             };
             assert_eq!(pczt_fee(&pczt), fee, "{:?} pays the reduced fee", tx.kind());
@@ -9282,8 +9404,8 @@ mod commit_tests {
         let params = network_reducing_fees_at(BlockHeight::from(reduction));
         let plan = plan_migration(&params, &backend, &mut ChaCha8Rng::seed_from_u64(seed))
             .expect("a fundable balance plans");
-        let (prep_fee, buffer) =
-            canonical_fees::<OrchardToIronwood, _>(&params, target).expect("the fees compute");
+        let (rules, buffer) =
+            canonical_rules::<OrchardToIronwood, _>(&params, target).expect("the fees compute");
         assert_eq!(plan.denominations().note_fee_buffer(), buffer);
         let before = plan
             .schedule()
@@ -9318,7 +9440,7 @@ mod commit_tests {
             assert_eq!(status.source_change(), tx.source_change());
             match tx.kind() {
                 MigrationTxKind::Preparation { .. } => {
-                    assert_eq!(pczt_fee(&pczt), prep_fee, "priced at the commit target");
+                    assert_eq!(pczt_fee(&pczt), rules.fee(), "priced at the commit target");
                     assert_eq!(tx.source_change(), None);
                 }
                 MigrationTxKind::Transfer { .. } => {
@@ -10057,8 +10179,10 @@ mod commit_tests {
             .iter()
             .map(|&v| Zatoshis::from_u64(v).expect("test funding values are valid"))
             .collect();
-        let preparation = plan_preparation(&wallet_zats, &funding_zats, prep_fee())
-            .expect("a fundable wallet plans");
+        let fee = prep_fee();
+        let rules = preparation_rules_with_fee(fee);
+        let preparation =
+            plan_preparation(&wallet_zats, &funding_zats, rules).expect("a fundable wallet plans");
 
         let denominations = DenominationPlan::from_stored_parts(
             crossings
