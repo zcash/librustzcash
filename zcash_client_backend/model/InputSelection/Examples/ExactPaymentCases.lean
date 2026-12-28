@@ -12,7 +12,8 @@ request. The fixed contexts `fixedFeePayment` and `twoPayments` are those of the
 * a note that pays exactly, for every policy for transparent change and every dust action, and the
   same request with a change memo;
 * the first note alone, when a further note is not necessary;
-* an account that can receive no change;
+* an account that can receive no change, and one that can receive transparent change alone, with
+  each policy for transparent change, also beside a transparent input;
 * a payment for which the mode fee is higher with a change output than without one: inputs that pay
   exactly without a change output and with one, and a small surplus above each of the two amounts,
   under each dust action; and inputs that pay exactly with a change output, for a request with a
@@ -30,7 +31,8 @@ namespace InputSelection.Examples.ExactPaymentCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (note zat ironwoodOne)
-open InputSelection.Examples.NoChangeFixtures (noChangeThenIronwood noChangeLast)
+open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhMode output)
+open InputSelection.Examples.NoChangeFixtures (noChangeThenIronwood noChangeThenP2pkh noChangeLast)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures
 open InputSelection.Examples.FreeOutputFixtures (toShielded)
@@ -67,6 +69,49 @@ example :
       proposalFor sc withoutReceivers (viewWith .ironwood [note 21_500 0] []) =
         .ok (.failure (some (.surplusHasNoDestination (zat 500)))) := by
   decide +kernel
+
+/-- An account that can receive transparent change alone: it has no receiver for shielded change,
+and a P2PKH receiver. With a policy other than `shieldChange`, the note of 30,000 leaves P2PKH
+change of 9,000. With the policy `shieldChange`, the change strategy lists a change mode without a
+change output alone, and the surplus 9,000 has no destination. The outcome is the same under every
+dust action, also under `addDustToFee`: that change mode has no successor, so the wallet pays no
+surplus as fee. The note of 21,000 pays exactly with every policy. -/
+example (policy : TransparentChangePolicy) (action : DustAction) :
+    let sc := withoutShieldedReceiver (fixedFeePayment action)
+    let s := strategyWith policy
+    proposalFor sc s (viewWith .ironwood [note 30_000 0] []) =
+        (if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 9_000))))
+        else paid 30_000 p2pkhMode [zat 9_000] (zat 1_000)) ∧
+      proposalFor sc s (viewWith .ironwood [note 21_000 0] []) =
+        paid 21_000 (if policy = .shieldChange then noChangeLast else noChangeThenP2pkh) []
+          (zat 1_000) := by
+  cases policy <;> cases action <;> decide +kernel
+
+/-- A small surplus under `addDustToFee`, for the same account. The note of 21,500 leaves the
+surplus 500, which is below the policy dust threshold 1,000. With a policy other than
+`shieldChange`, the change mode without a change output has the P2PKH change output as its
+successor, and the transaction pays the surplus as fee, 1,500 in all. With the policy
+`shieldChange`, it has no successor, and the surplus has no destination. -/
+example (policy : TransparentChangePolicy) :
+    proposalFor (withoutShieldedReceiver (fixedFeePayment .addDustToFee)) (strategyWith policy)
+        (viewWith .ironwood [note 21_500 0] []) =
+      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 500))))
+      else paid 21_500 noChangeThenP2pkh [] (zat 1_500) := by
+  cases policy <;> decide +kernel
+
+/-- A note beside a transparent input, for an account that can receive transparent change alone. The
+payment is 20,000 in Ironwood, and the fee is 1,000. The P2PKH output of 10,000 does not cover the
+payment and the mode fee alone. Together with the Ironwood note of 15,000 it does. With a policy
+other than `shieldChange`, the P2PKH change is 4,000. With the policy `shieldChange`, the surplus
+4,000 has no destination, although the transaction spends a transparent output. -/
+example (policy : TransparentChangePolicy) :
+    let sc := withoutShieldedReceiver (outputPayment (ironwoodPayoutOf 20_000) [p2pkh])
+    let v := viewWith .ironwood [note 15_000 0] [output p2pkh 10_000 0]
+    proposalFor sc (strategyWith policy) v =
+      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 4_000))))
+      else .ok (.result (paymentProposal [output p2pkh 10_000 0] [note 15_000 0] p2pkhMode
+        (zat 4_000))) := by
+  cases policy <;> decide +kernel
 
 /-! ## A higher fee with a change output
 

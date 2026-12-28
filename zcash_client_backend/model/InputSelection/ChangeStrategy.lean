@@ -20,12 +20,14 @@ The parts of the list are:
   is a post-quantum change output when a source class holds post-quantum outputs.
 
 The change outputs of the list are the shielded change or the transparent change output
-(`ChangeStrategy.changeOutputs`). The module has one theorem for each case:
+(`ChangeStrategy.changeOutputs`). The module has one theorem for each case. The cases are in order,
+and each is for the transactions to which no case before it applies:
 
 * a source class holds coinbase outputs, or the caller gave a change memo: the shielded change
   (`ChangeStrategy.changeOutputs_of_coinbase_or_memo`);
-* a value pool is a source value pool: the shielded change, and without one the transparent change
-  output (`ChangeStrategy.changeOutputs_of_source`);
+* a value pool is a source value pool: the shielded change; without shielded change and with a
+  policy other than `shieldChange`, the transparent change output
+  (`ChangeStrategy.changeOutputs_of_source`);
 * no value pool is a source value pool, and the policy is `transparentChangeFromTransparentInputs`,
   or it is `transparentChangeAllowed` and no payment in a value pool is worth more than 0: the
   transparent change output (`ChangeStrategy.changeOutputs_of_transparent`);
@@ -40,8 +42,9 @@ The module also defines the fixed context of a search with the lists of a change
 (`SearchContext.withStrategy_withDustAction`).
 
 The list has no value pool in which the account cannot receive change, and no transparent change
-output without a receiver of the account or without a known input size. The successor of a change
-mode without a change output is the change mode after it in the list.
+output without a receiver of the account or without a known input size. With the policy
+`shieldChange`, it has no transparent change output at all. The successor of a change mode without a
+change output is the change mode after it in the list.
 
 No definition or theorem of this module names a particular value pool or a kind of transparent
 output.
@@ -51,17 +54,23 @@ namespace InputSelection
 
 /-! ## Change strategies -/
 
-/-- The policy of a change strategy for the change of a transaction without a source value pool. The
-values are those of the type `TransparentChangePolicy` of `zcash_client_backend::fees`. The policy
-has no effect when the caller gave a change memo, and when a source class holds coinbase outputs. -/
+/-- The policy of a change strategy for transparent change. The values are those of the type
+`TransparentChangePolicy` of `zcash_client_backend::fees`. The policy has no effect when the caller
+gave a change memo, or when a source class holds coinbase outputs: change then goes to a value pool.
+In the other cases, the policy says where the change goes, if the transaction has change.
+Transparent change needs a transparent change output that the account has
+(`ChangeStrategy.transparentChange?`). -/
 inductive TransparentChangePolicy where
-  /-- The value `ShieldChange`: the change goes to a value pool. -/
+  /-- The value `ShieldChange`: the change goes to a value pool. When there is no shielded change,
+  the list has no change output. -/
   | shieldChange
-  /-- The value `TransparentChangeAllowed`: the change is transparent when no payment in a value
-  pool is worth more than 0, and goes to a value pool otherwise. -/
+  /-- The value `TransparentChangeAllowed`. Without a source value pool, the change is transparent
+  when no payment in a value pool is worth more than 0, and goes to a value pool otherwise. With a
+  source value pool, the change is transparent only when there is no shielded change. -/
   | transparentChangeAllowed
-  /-- The value `TransparentChangeFromTransparentInputs`: the change is transparent, also with a
-  payment in a value pool. -/
+  /-- The value `TransparentChangeFromTransparentInputs`. Without a source value pool, the change is
+  transparent, also with a payment in a value pool. With a source value pool, the change is
+  transparent only when there is no shielded change. -/
   | transparentChangeFromTransparentInputs
   deriving DecidableEq, Repr
 
@@ -79,7 +88,7 @@ the receivers of the account and from the input sizes that it knows. The model h
 between them: the first can have an output of any kind, also a post-quantum one, when the second is
 `none`. -/
 structure ChangeStrategy where
-  /-- The policy for the change of a transaction without a source value pool. -/
+  /-- The policy for transparent change. -/
   policy : TransparentChangePolicy
   /-- The fallback value pool: the first choice for the shielded change of a transaction without a
   source value pool. -/
@@ -234,19 +243,20 @@ first of these cases whose condition holds.
 * A source class holds coinbase outputs, or the caller gave a change memo. The result is
   `shieldedChange`.
 * A value pool is a source value pool. The result is `shieldedChange`. When `shieldedChange` is
-  empty, it is `transparentChange` instead.
+  empty and the policy is not `shieldChange`, it is `transparentChange` instead.
 * The policy is `transparentChangeFromTransparentInputs`, or it is `transparentChangeAllowed` and no
   payment in a value pool is worth more than 0. The result is `transparentChange`.
 * In every other case, the result is `shieldedChange`.
 
 The list `transparentChange` is empty when the account has no transparent change output for `src`.
--/
+With the policy `shieldChange`, the result is `shieldedChange` in every case. -/
 def changeOutputs (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures)
     (canReceive : PoolSet) (po : Payouts) (k : AttemptKind) (src : SourceSummary) :
     List Successor :=
   if src.coinbase = true ∨ hasMemo = true then s.shieldedChange closures canReceive k src
   else if ∃ x, src.pools x = true then
-    if s.shieldedChange closures canReceive k src = [] then s.transparentChange src
+    if s.shieldedChange closures canReceive k src = [] ∧ s.policy ≠ .shieldChange then
+      s.transparentChange src
     else s.shieldedChange closures canReceive k src
   else if s.policy = .transparentChangeFromTransparentInputs ∨
       (s.policy = .transparentChangeAllowed ∧ po.NoShieldedValue) then s.transparentChange src
@@ -261,10 +271,11 @@ theorem changeOutputs_of_coinbase_or_memo (h : src.coinbase = true ∨ hasMemo =
 
 /-- The change outputs when no source class holds coinbase outputs, some value pool is a source
 value pool, and the caller gave no change memo: the shielded change, or the transparent change
-output when there is no shielded change. -/
+output when there is no shielded change and the policy is not `shieldChange`. -/
 theorem changeOutputs_of_source (hcb : src.coinbase = false) (hU : ∃ x, src.pools x = true) :
     s.changeOutputs false closures canReceive po k src =
-      if s.shieldedChange closures canReceive k src = [] then s.transparentChange src
+      if s.shieldedChange closures canReceive k src = [] ∧ s.policy ≠ .shieldChange then
+        s.transparentChange src
       else s.shieldedChange closures canReceive k src := by
   rw [changeOutputs, ite_eq_right (by rw [hcb]; decide), ite_eq_left hU]
 

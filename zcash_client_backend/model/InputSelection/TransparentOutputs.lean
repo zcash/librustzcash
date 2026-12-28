@@ -17,7 +17,9 @@ This module holds theorems about the transparent outputs of a transaction.
   input classes. So a proposal of a request that spends a coinbase output has no transparent output
   (`SearchContext.proposeRequest_outputSizes_of_coinbase`), also when the coinbase output is a free
   input. A transparent change output of a proposal that spends a post-quantum output is itself a
-  post-quantum output (`SearchContext.proposeRequest_isPostQuantum_change`).
+  post-quantum output (`SearchContext.proposeRequest_isPostQuantum_change`). With a change strategy
+  whose policy is `shieldChange`, no proposal has transparent change
+  (`SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -109,7 +111,7 @@ theorem outputSizes_eq_nil_of_coinbase {s : ChangeStrategy} {k : AttemptKind} {c
   have hpay : sc.payouts.transparentOutputs = [] :=
     ((sc.isSourceClass_eq_true_iff t).mp hsource).2 hcoinbase
   have hsummary : c.sourceSummary.coinbase = true := decide_eq_true ⟨.transparent t, ht, hcoinbase⟩
-  have hm := ChangeStrategy.transparentOutputSizes_of_mem_modes (s := s) (Or.inr hsummary) hv3
+  have hm := ChangeStrategy.transparentOutputSizes_of_mem_modes (s := s) (.inr (.inl hsummary)) hv3
   rw [ChangeMode.transparentOutputSizes_withoutSplit] at hm
   rw [LayoutContext.layout_transparent_outputSizes, hm, List.append_nil]
   show sc.payouts.transparentOutputs.map TransparentOutput.size = []
@@ -139,6 +141,23 @@ theorem proposeRequest_outputSizes_of_coinbase {s : ChangeStrategy} {P : Proposa
     (isSourceClass_of_extendsOutputs ha houtputs o ho)
     ((SpendableOutput.countIn_pos_iff _ _).mpr ⟨o, ho, rfl⟩)
     (proposeRequest_ruleV3 hagree h) sc.layout
+
+/-- With the policy `shieldChange`, no proposal has transparent change.
+
+Hypotheses: the lists agree with the view `v`; the function for the proposal of a request returns
+the result `P` for the change modes of the change strategy `s`; and the policy of `s` is
+`shieldChange`.
+
+Conclusion: the change mode of `P` has no transparent change output. So the transparent outputs of
+the transaction are those that the request fixes. The theorem holds for every `splitsOf`, and with
+and without a sweep. -/
+theorem proposeRequest_transparentOutputSizes_of_shieldChange {s : ChangeStrategy} {P : Proposal}
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
+    (hp : s.policy = .shieldChange) : P.changeMode.transparentOutputSizes = [] := by
+  have hm := ChangeStrategy.transparentOutputSizes_of_mem_modes (s := s) (.inr (.inr hp))
+    (proposeRequest_ruleV3 hagree h)
+  rwa [ChangeMode.transparentOutputSizes_withoutSplit] at hm
 
 /-- Transparent change beside a post-quantum input is a post-quantum output.
 

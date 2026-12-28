@@ -11,18 +11,20 @@ can receive change, and all payouts.
 
 * The form of the list: change modes with one change output, after a change mode without a change
   output or alone. The change outputs are the shielded change outputs, or the one transparent change
-  output (`ChangeStrategy.changeOutputs_cases`). Each occurs once, and the transparent change output
-  is the only change output of its list (`ChangeStrategy.changeOutputs_nodup`). The list has no
-  split, and its successors follow (`ChangeStrategy.baseList_modes`). Without a change memo, the
-  first change mode of the list has no change output (`ChangeStrategy.modes_of_not_hasMemo`).
+  output (`ChangeStrategy.changeOutputs_cases`). With the policy `shieldChange`, they are the
+  shielded change outputs (`ChangeStrategy.changeOutputs_of_shieldChange`). Each change output
+  occurs once, and the transparent change output is the only change output of its list
+  (`ChangeStrategy.changeOutputs_nodup`). The list has no split, and its successors follow
+  (`ChangeStrategy.baseList_modes`). Without a change memo, the first change mode of the list has no
+  change output (`ChangeStrategy.modes_of_not_hasMemo`).
 * The shielded change goes to a value pool in which the account can receive change, and to a value
   pool that is open or a source value pool (`ChangeStrategy.canReceive_of_mem_modes`,
   `ChangeStrategy.open_or_source_of_mem_modes`). Without a source value pool and with at most one
   open value pool, all shielded change of the list goes to one value pool
   (`ChangeStrategy.changePool_eq_of_mem_modes`).
 * With a change memo, every change mode of the list has a change output
-  (`ChangeStrategy.hasChangeOutput_of_hasMemo`). With a change memo, and with a source class with
-  coinbase outputs, no change mode of the list has a transparent change output
+  (`ChangeStrategy.hasChangeOutput_of_hasMemo`). With a change memo, or a source class with coinbase
+  outputs, or the policy `shieldChange`, no change mode of the list has a transparent change output
   (`ChangeStrategy.transparentOutputSizes_of_mem_modes`). With a source class with post-quantum
   outputs, every transparent change output of the list is a post-quantum change output
   (`ChangeStrategy.isPostQuantum_of_mem_modes`).
@@ -110,27 +112,42 @@ theorem nodup_changePools (s : ChangeStrategy) (closures : PoolClosures) (canRec
 /-! ## The form of the list -/
 
 /-- The change outputs of the list have one of two forms. They are the shielded change. Or they are
-the transparent change output, the caller gave no change memo, and no source class holds coinbase
-outputs. -/
+the transparent change output, the caller gave no change memo, no source class holds coinbase
+outputs, and the policy is not `shieldChange`. -/
 theorem changeOutputs_cases (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures)
     (canReceive : PoolSet) (po : Payouts) (k : AttemptKind) (src : SourceSummary) :
     s.changeOutputs hasMemo closures canReceive po k src =
         s.shieldedChange closures canReceive k src ∨
       (s.changeOutputs hasMemo closures canReceive po k src = s.transparentChange src ∧
-        hasMemo = false ∧ src.coinbase = false) := by
+        hasMemo = false ∧ src.coinbase = false ∧ s.policy ≠ .shieldChange) := by
   unfold changeOutputs
   split
   next => exact Or.inl rfl
   next h =>
     obtain ⟨hcb, hmemo⟩ := not_or.mp h
-    have hfacts := And.intro (Bool.eq_false_iff.mpr hmemo) (Bool.eq_false_iff.mpr hcb)
+    have hmemo := Bool.eq_false_iff.mpr hmemo
+    have hcb := Bool.eq_false_iff.mpr hcb
     split
     · split
-      · exact Or.inr ⟨rfl, hfacts⟩
-      · exact Or.inl rfl
+      next h => exact Or.inr ⟨rfl, hmemo, hcb, h.2⟩
+      next => exact Or.inl rfl
     · split
-      · exact Or.inr ⟨rfl, hfacts⟩
-      · exact Or.inl rfl
+      next h =>
+        refine Or.inr ⟨rfl, hmemo, hcb, fun hp => ?_⟩
+        rw [hp] at h
+        rcases h with h | ⟨h, _⟩ <;> nomatch h
+      next => exact Or.inl rfl
+
+/-- With the policy `shieldChange`, the change outputs of the list are the shielded change. This
+holds with and without a change memo, for every closure states, every set of value pools in which
+the account can receive change, all payouts, both kinds of attempt and every source summary. -/
+theorem changeOutputs_of_shieldChange (hp : s.policy = .shieldChange) (hasMemo : Bool)
+    (closures : PoolClosures) (canReceive : PoolSet) (po : Payouts) (k : AttemptKind)
+    (src : SourceSummary) :
+    s.changeOutputs hasMemo closures canReceive po k src =
+      s.shieldedChange closures canReceive k src :=
+  (s.changeOutputs_cases hasMemo closures canReceive po k src).resolve_right
+    fun ⟨_, _, _, hne⟩ => hne hp
 
 /-- Each change output of the list occurs once. The list `changeOutputs` has no element twice. If a
 transparent change output is an element of it, then that is the only element. So the list of change
@@ -233,20 +250,27 @@ theorem hasChangeOutput_of_hasMemo (hmemo : hasMemo = true) {m : ChangeMode}
     nomatch hb
   · exact t.hasChangeOutput_toMode
 
-/-- With a change memo, and with a source class with coinbase outputs, no change mode of the list
-has a transparent change output. Let `hasMemo = true` or `src.coinbase = true`. Then
+/-- With a change memo, or a source class with coinbase outputs, or the policy `shieldChange`, no
+change mode of the list has a transparent change output. Each of the three conditions is enough. Let
+`hasMemo = true`, `src.coinbase = true` or `s.policy = .shieldChange`. Then
 `m.transparentOutputSizes = []` for every change mode `m` of the list. -/
-theorem transparentOutputSizes_of_mem_modes (h : hasMemo = true ∨ src.coinbase = true)
+theorem transparentOutputSizes_of_mem_modes
+    (h : hasMemo = true ∨ src.coinbase = true ∨ s.policy = .shieldChange)
     {m : ChangeMode} (hm : m ∈ s.modes hasMemo closures canReceive po k src) :
     m.transparentOutputSizes = [] := by
-  rcases s.changeOutputs_cases hasMemo closures canReceive po k src with hout | ⟨_, hmemo, hcb⟩
+  rcases s.changeOutputs_cases hasMemo closures canReceive po k src with
+    hout | ⟨_, hmemo, hcb, hne⟩
   · rcases mem_baseListOf_iff.mp hm with ⟨_, rfl⟩ | ⟨t, ht, rfl⟩
     · rfl
     · rw [hout] at ht
       obtain ⟨_, _, rfl⟩ := List.mem_map.mp ht
       rfl
-  · rw [hmemo, hcb] at h
-    exact absurd h (by decide)
+  · rcases h with h | h | h
+    · rw [hmemo] at h
+      nomatch h
+    · rw [hcb] at h
+      nomatch h
+    · exact absurd h hne
 
 /-- With a source class with post-quantum outputs, every transparent change output of the list has
 the kind `postQuantum`. Let `src.postQuantum = true`. If the change mode with the transparent change
@@ -285,7 +309,8 @@ theorem modes_paymentPool_of_canReceive {x : Pool} (hx : canReceive x = true) :
       (.ofPools (PoolSet.single x)) = [.shielded x] := by
     cases hasMemo with
     | true => rw [changeOutputs_of_coinbase_or_memo (Or.inr rfl), hs]
-    | false => rw [changeOutputs_of_source rfl hU, hs, ite_eq_right (List.cons_ne_nil _ _)]
+    | false =>
+      rw [changeOutputs_of_source rfl hU, hs, ite_eq_right fun h => List.cons_ne_nil _ _ h.1]
   exact congrArg (baseListOf (!hasMemo)) hout
 
 /-- The list for the kind `paymentPool` and the notes of one value pool in which the account cannot

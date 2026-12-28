@@ -7,9 +7,10 @@ import InputSelection.Examples.SweepFixtures
 /-!
 # Examples for requests with transparent change
 
-Requests with notes in Ironwood. Most requests have one transparent payment and a change strategy
-that lists transparent change alone. One request has its payment in Ironwood, and one change
-strategy lists shielded change before transparent change. The examples are: a search of notes whose
+Requests with notes in Ironwood. Most requests have one transparent payment and a fixed context
+whose list of change modes is written by hand: one P2PKH change output alone. No change strategy of
+the model returns that list. One request has its payment in Ironwood, and the list of one fixed
+context has shielded change before transparent change. The examples are: a search of notes whose
 result has a transparent change output; reports "change would be dust" with a surplus of 0, below
 the relay dust threshold, and between that threshold and the policy dust threshold, each with the
 outcome of the request under `allowDustChange`; a report without a change threshold; the theorem on
@@ -32,10 +33,11 @@ open InputSelection.Examples.SweepFixtures (noSplits onePlan)
 open InputSelection.Examples.RequestFixtures (generalIronwood oneIronwood)
 
 /-- The fixed context `requestSearch` with one transparent payment of 40,000 with an output of 34
-bytes, the policy `exclude`, the layout context `v7Layout`, the standard ZIP 317 rule from NU8, an
-account that can receive shielded change in no value pool, and a change strategy that lists one
-P2PKH change output for every attempt. The dust action is `reject`, with the policy dust threshold
-5,000 for every change output. -/
+bytes, the policy `exclude`, the layout context `v7Layout`, the standard ZIP 317 rule from NU8, and
+an account that can receive shielded change in no value pool. The list of change modes of the fixed
+context is a fixed value, written by hand: one P2PKH change output alone, for every attempt. No
+change strategy of the model returns this list. The dust action is `reject`, with the policy dust
+threshold 5,000 for every change output. -/
 def transparentChangeSearch : SearchContext :=
   { requestSearch with
     payouts :=

@@ -155,17 +155,18 @@ example :
 
 /-! ## A last set with a change mode without a change output alone -/
 
-/-- The change strategy with the policy `shieldChange`, for an account whose only receiver for a
-transparent change output is a P2PKH receiver. Let the request have no change memo, and let the
-transaction spend no coinbase output. The list starts with a change mode without a change output.
-For a set alone, the change outputs after it are those of
-`ChangeStrategy.changeOutputs_of_shielded`: shielded change. With a note, they are those of
-`ChangeStrategy.changeOutputs_of_source`: shielded change, or transparent change when the account
-can receive no shielded change. With a post-quantum output in the set, there is no transparent
-change output. For an account that can receive no shielded change, the list is then the change mode
-without a change output alone. -/
+/-- The change strategy with the policy `transparentChangeAllowed`, for an account whose only
+receiver for a transparent change output is a P2PKH receiver. Let the request have a payment in a
+value pool worth more than 0 and no change memo, and let the transaction spend no coinbase output.
+The list starts with a change mode without a change output. For a set alone, the change outputs
+after it are those of `ChangeStrategy.changeOutputs_of_shielded`: shielded change. With a note, they
+are those of `ChangeStrategy.changeOutputs_of_source`: shielded change, or transparent change when
+the account can receive no shielded change. With the policy `shieldChange`, the list with a note
+would have no transparent change output either. With a post-quantum output in the set, there is no
+transparent change output. For an account that can receive no shielded change, the list is then the
+change mode without a change output alone. -/
 def noPostQuantumChange : ChangeStrategy :=
-  { strategyWith .shieldChange with postQuantumChange? := none }
+  { strategyWith .transparentChangeAllowed with postQuantumChange? := none }
 
 /-- The fixed context of a payment of 20,000 in Ironwood with the transparent source classes
 `classes`, for an account that can receive shielded change in no value pool. -/
@@ -211,7 +212,7 @@ example :
         .ok (.failure (some (.insufficientFunds (zat 15_000) (some (zat 21_000))))) ∧
       proposalFor both noPostQuantumChange v =
         .ok (.failure (some (.surplusHasNoDestination (zat 19_000)))) ∧
-      proposalFor both (strategyWith .shieldChange) v =
+      proposalFor both (strategyWith .transparentChangeAllowed) v =
         .ok (.result (paymentProposal [output p2pkh 10_000 0, output pqSingle 30_000 1]
           [note 5_000 0] (.transparent pqChange) (zat 24_000))) := by
   decide +kernel

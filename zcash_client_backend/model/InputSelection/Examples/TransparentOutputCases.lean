@@ -8,8 +8,9 @@ import InputSelection.Examples.RequestFixtures
 
 A proposal with two transparent payments and transparent change, with its transparent outputs, and
 the theorems about them instantiated; and a candidate with a coinbase input, whose layout has no
-transparent output, with a request for which the premise of the theorem does not hold; and the
-theorem about a proposal that spends a coinbase output, instantiated.
+transparent output, with a request for which the premise of the theorem does not hold; the theorem
+about a proposal that spends a coinbase output, instantiated; and the theorem that no proposal has
+transparent change with the policy `shieldChange`, instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -28,10 +29,11 @@ open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 /-! ## The transparent outputs of a proposal -/
 
 /-- The fixed context `noChangeSearch` with the policy dust threshold 1,000 and the lists of a
-change strategy. The request has two transparent payments of 25,000, and the account can receive
-shielded change in no value pool. -/
+change strategy with the policy `transparentChangeAllowed`. The request has two transparent payments
+of 25,000, and the account can receive shielded change in no value pool. With the policy
+`shieldChange`, a transaction that spends a note would have no transparent change. -/
 def paymentsSearch : SearchContext :=
-  (noChangeSearch .reject 1_000).withStrategy (strategyWith .shieldChange)
+  (noChangeSearch .reject 1_000).withStrategy (strategyWith .transparentChangeAllowed)
 
 /-- The proposal with the Ironwood note of 60,000 and one P2PKH change output of 5,000. The
 transaction has two logical actions in Ironwood and three transparent output actions, so the fee is
@@ -130,5 +132,20 @@ example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : Wal
     (sc.withStrategy s).proposalTransparentOutputs P = [] :=
   List.map_eq_nil_iff.mp ((SearchContext.map_size_proposalTransparentOutputs hagree h).trans
     (SearchContext.proposeRequest_outputSizes_of_coinbase hagree h ho rfl))
+
+/-! ## The policy `shieldChange` -/
+
+/-- With the policy `shieldChange`, the transparent outputs of a proposal are those that the request
+fixes, by `SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange`. The example holds
+for every request and every sweep. -/
+example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : WalletView}
+    {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
+    {sweep? : Option SweepPlan} {P : Proposal} (hp : s.policy = .shieldChange)
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    sc.proposalTransparentOutputs P = sc.payouts.transparentOutputs := by
+  unfold SearchContext.proposalTransparentOutputs
+  rw [SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange hagree h hp]
+  exact List.append_nil _
 
 end InputSelection.Examples.TransparentOutputCases

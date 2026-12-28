@@ -10,8 +10,9 @@ import InputSelection.Examples.RequestFixtures
 The theorems about the list of change modes of a change strategy instantiated; the closure states
 from NU8 with a transaction that spends no note, for which the list has at most one shielded change
 mode; and requests whose lists are those of a change strategy (`SearchContext.withStrategy`): the
-guarantees, rule V3 for candidates without notes, a result with shielded change, and a result with
-transparent change.
+guarantees, rule V3 for candidates without notes, a result with shielded change, and a request of an
+account without a shielded receiver, which has a result with transparent change unless the policy is
+`shieldChange`.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -95,6 +96,21 @@ example (s : ChangeStrategy) (canReceive : PoolSet) (k : AttemptKind) (src : Sou
       m.HasChangeOutput ∧ m.transparentOutputSizes = [] :=
   fun _ hm => ⟨ChangeStrategy.hasChangeOutput_of_hasMemo rfl hm,
     ChangeStrategy.transparentOutputSizes_of_mem_modes (Or.inl rfl) hm⟩
+
+/-- With the policy `shieldChange`, the change outputs of every list are the shielded change, and no
+change mode of a list has a transparent change output, by
+`ChangeStrategy.changeOutputs_of_shieldChange` and
+`ChangeStrategy.transparentOutputSizes_of_mem_modes`. The statement holds for all closure states,
+every set of value pools in which the account can receive change, all payouts, both kinds of attempt
+and all sources, with and without a change memo. -/
+example (s : ChangeStrategy) (hp : s.policy = .shieldChange) (hasMemo : Bool)
+    (closures : PoolClosures) (canReceive : PoolSet) (po : Payouts) (k : AttemptKind)
+    (src : SourceSummary) :
+    s.changeOutputs hasMemo closures canReceive po k src =
+        s.shieldedChange closures canReceive k src ∧
+      ∀ m ∈ s.modes hasMemo closures canReceive po k src, m.transparentOutputSizes = [] :=
+  ⟨ChangeStrategy.changeOutputs_of_shieldChange hp .., fun _ hm =>
+    ChangeStrategy.transparentOutputSizes_of_mem_modes (.inr (.inr hp)) hm⟩
 
 /-- Without a change memo, the list starts with a change mode without a change output, for every
 change strategy, all closure states, all payouts and all sources, by
@@ -212,15 +228,19 @@ example (policy : TransparentChangePolicy) :
           balance := { changeValues := [zat 10_000], feePaid := zat 10_000 } }) := by
   cases policy <;> decide
 
-/-- A result with transparent change, for an account that can receive shielded change in no value
-pool, for every policy. The request has one payment of 40,000 in Ironwood. The transaction has two
-logical actions in Ironwood and one transparent output action, so the mode fee is 3,000, and the
-Ironwood note of 48,000 leaves a P2PKH change output of 5,000. -/
+/-- A request of an account that can receive shielded change in no value pool, and has a P2PKH
+receiver. The request has one payment of 40,000 in Ironwood, and the Ironwood note of 48,000 covers
+the payment and the mode fee. With a policy other than `shieldChange`, the transaction has two
+logical actions in Ironwood and one transparent output action. So the mode fee is 3,000, and the
+P2PKH change output is worth 5,000. With the policy `shieldChange`, the change strategy lists a
+change mode without a change output alone. The mode fee is then 2,000, and the surplus 6,000 has no
+destination. -/
 example (policy : TransparentChangePolicy) :
     let sc := ({ noChangeSearch .reject 1_000 with payouts := ironwoodPayment }).withStrategy
       (strategyWith policy)
     sc.proposeRequest (oneIronwood 48_000) (fun _ => none) none =
-      .ok (.result
+      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 6_000))))
+      else .ok (.result
         { attempt := payIronwood, notes := notesOf [] [] [note 48_000 0], changeMode := p2pkhMode
           balance := { changeValues := [zat 5_000], feePaid := zat 3_000 } }) := by
   cases policy <;> decide
