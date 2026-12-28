@@ -2047,6 +2047,16 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
             })
         };
 
+        // The only Orchard-style bundle of a vZSA is the ZSA bundle, which has its own circuit.
+        #[cfg(zcash_unstable = "nuzsa")]
+        let orchard_circuit_version = orchard_circuit_version.map(|circuit_version| {
+            if unauthed_tx.version.supports_zsa() {
+                ironwood_bundle_version(unauthed_tx.version).circuit_version()
+            } else {
+                circuit_version
+            }
+        });
+
         // Reuse a process-wide cached proving key rather than reconstructing it on
         // every `build` call. See `cached_orchard_proving_key`.
         #[cfg(feature = "std")]
@@ -2092,20 +2102,12 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         let ironwood_bundle = unauthed_tx
             .ironwood_bundle
             .map(|b| {
-                // In a vZSA transaction the Ironwood slot carries the ZSA bundle, which is proved
-                // under the ZSA circuit rather than the branch's Orchard circuit.
-                #[cfg(all(zcash_unstable = "nuzsa", feature = "std"))]
-                let proving_key = cached_orchard_proving_key(
-                    ironwood_bundle_version(unauthed_tx.version).circuit_version(),
-                );
-                #[cfg(all(zcash_unstable = "nuzsa", not(feature = "std")))]
-                let proving_key = &orchard::circuit::ProvingKey::build(
-                    ironwood_bundle_version(unauthed_tx.version).circuit_version(),
-                );
-                #[cfg(not(zcash_unstable = "nuzsa"))]
-                let proving_key = orchard_proving_key
-                    .expect("proving key is built when an Ironwood bundle is present");
-                b.create_proof(proving_key, &mut rng).and_then(|b| {
+                b.create_proof(
+                    orchard_proving_key
+                        .expect("proving key is built when an Ironwood bundle is present"),
+                    &mut rng,
+                )
+                .and_then(|b| {
                     // Ironwood actions use the Orchard bundle type and the same
                     // Orchard spend authority. The `IronwoodNu6_3Onward` pool
                     // restrictions select the Ironwood circuit and flag rules;
