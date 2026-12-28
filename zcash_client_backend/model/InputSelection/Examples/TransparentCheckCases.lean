@@ -93,9 +93,9 @@ def sourcesSearch (payouts : Payouts) (pools : PoolSet) (sources : TransparentSo
 fails the check. With an ephemeral output in the place of the transparent payments, it fails too. -/
 example :
     (sourcesSearch twoTransparentPayments noPools (classSources [p2pkhCoinbase])).checkError? =
-        some .onlyCoinbaseWithTransparentPayout ∧
+        some .onlyCoinbaseSources ∧
       (sourcesSearch { ironwoodPayment with ephemeralOutput := some 10_000 } noPools
-        (classSources [p2pkhCoinbase])).checkError? = some .onlyCoinbaseWithTransparentPayout := by
+        (classSources [p2pkhCoinbase])).checkError? = some .onlyCoinbaseSources := by
   decide
 
 /-- The four ways to pass the check: a permitted value pool, although it is not usable; a permitted
@@ -120,15 +120,15 @@ example :
   decide
 
 /-- The conditions of the failed check for every request with two transparent payments, by
-`SearchContext.checkError?_eq_onlyCoinbaseWithTransparentPayout_iff` and
-`SearchContext.not_notOnlyCoinbase_iff`: if the error is that of the coinbase outputs, then every
-permitted transparent input class has coinbase outputs, and no value pool is permitted. -/
+`SearchContext.checkError?_eq_onlyCoinbaseSources_iff` and `SearchContext.not_notOnlyCoinbase_iff`:
+if the error is that of the coinbase outputs, then every permitted transparent input class has
+coinbase outputs, and no value pool is permitted. -/
 example (pools : PoolSet) (sources : TransparentSources)
     (h : (sourcesSearch twoTransparentPayments pools sources).checkError? =
-      some .onlyCoinbaseWithTransparentPayout) :
+      some .onlyCoinbaseSources) :
     (∀ t, sources.permitted t = true → t.coinbase = true) ∧ ∀ x, pools x = false :=
   ((SearchContext.not_notOnlyCoinbase_iff _).mp
-    ((SearchContext.checkError?_eq_onlyCoinbaseWithTransparentPayout_iff _).mp h).2.2.2.2).2.2
+    ((SearchContext.checkError?_eq_onlyCoinbaseSources_iff _).mp h).2.2.2.2).2.2
 
 /-- The transparent source classes of a request that permits P2PKH outputs with both coinbase
 statuses. With transparent payments, the class of the coinbase outputs is no source class. With a
@@ -214,7 +214,7 @@ example (sc : SearchContext) (h : sc.checkError? = some .ephemeralWithOtherSourc
 the required bundles holds Orchard. -/
 def errorsInOrder : List RequestError :=
   [.closedPoolPayment, .paymentPoolNotUsable, .requiredBundleNotUsable .orchard,
-    .payoutBelowRelayDust, .onlyCoinbaseWithTransparentPayout, .ephemeralWithOtherSource,
+    .payoutBelowRelayDust, .onlyCoinbaseSources, .ephemeralWithOtherSource,
     .noPotentialChangeMode]
 
 /-- A request in which the checks with the errors `errors` fail. The payouts are one payment in
@@ -238,7 +238,7 @@ def failing (errors : List RequestError) : SearchContext :=
       padding := Fun.update nu8Layout.padding .orchard
         (if .requiredBundleNotUsable .orchard ∈ errors then
           { bundleRequired := true, minimum := 2 } else .default) }
-    permitted := fun _ => decide (.onlyCoinbaseWithTransparentPayout ∉ errors)
+    permitted := fun _ => decide (.onlyCoinbaseSources ∉ errors)
     transparentSources :=
       { classSources [p2pkhCoinbase] with
         ephemeralReceivers := if .ephemeralWithOtherSource ∈ errors then 1 else 0 }
