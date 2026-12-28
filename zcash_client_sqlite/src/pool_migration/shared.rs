@@ -123,7 +123,6 @@ pub(crate) trait StoredCrossing: Crossing {
 /// which leave the judgment unable to conclude, which is exactly what `None` tells it. Only a
 /// genuine database or deserialization failure is an error; those are conditions the caller cannot
 /// act on by waiting.
-#[cfg_attr(not(feature = "orchard"), allow(dead_code))]
 pub(super) fn root_at<S, const DEPTH: u8, const SHARD_HEIGHT: u8>(
     tree: Result<ShardTree<S, DEPTH, SHARD_HEIGHT>, ShardTreeError<commitment_tree::Error>>,
     height: BlockHeight,

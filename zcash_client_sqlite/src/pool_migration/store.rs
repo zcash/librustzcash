@@ -67,6 +67,9 @@ use super::error::Error;
 ///
 /// It also supplies what differs between source pools and is not a name.
 pub(crate) struct Tables {
+    /// The name of the crossing in the `crossing` column of `v_migration_transactions`: that of its
+    /// public submodule, which holds the store to read the migration of a row from.
+    pub(crate) crossing: &'static str,
     /// The migration-state table (one row per account; holds the denomination scalars).
     pub(crate) migrations: &'static str,
     /// The denomination crossing values (an ordered list).
@@ -144,8 +147,9 @@ impl SourceRoot {
 /// that height, or the retained shard data cannot complete one).
 ///
 /// This is a CAPABILITY the caller passes in rather than something the generic store reconstructs:
-/// a shard tree is typed by its hash and shard height, both pool-specific, so table names — the
-/// only per-pool knowledge [`Tables`] carries — cannot reach it. A facade whose build cannot read
+/// a shard tree is typed by its hash and shard height, both pool-specific, so nothing that
+/// [`Tables`] carries (the names of the tables, and what else differs between source pools) can
+/// reach it. A facade whose build cannot read
 /// its source pool's tree at all passes `None` for the capability, and every anchor-validity
 /// judgment then declines, exactly as it does for a boundary whose checkpoint is gone.
 pub(crate) type SourceRootAt =
@@ -389,7 +393,8 @@ pub(crate) fn create_tx_due_index_sql(t: &Tables) -> String {
 /// receives the crossing plus whatever of that buffer it returns as change, so its fee is
 /// the buffer net of that change; a preparation's values are the sums of its input and output
 /// rows. Every wire name, classification code, and the terminal-status list are generated from
-/// their defining types. The view reads the migrations of every crossing in `crossings`.
+/// their defining types. The view reads the migrations of every crossing in `crossings`, and its
+/// `crossing` column names the crossing of each row ([`Tables::crossing`]).
 pub(crate) fn create_migration_tx_view_sql(crossings: &[&Tables]) -> String {
     let selects: Vec<String> = crossings
         .iter()
@@ -414,6 +419,7 @@ fn migration_tx_select_sql(t: &Tables) -> String {
     format!(
         "SELECT accounts.uuid AS account_uuid,
                m.uuid AS migration_uuid,
+               '{crossing}' AS crossing,
                mt.txid AS txid,
                mt.kind AS kind,
                mt.state AS state,
@@ -452,6 +458,7 @@ fn migration_tx_select_sql(t: &Tables) -> String {
         WHERE m.status NOT IN ({terminal})
           AND mt.state IN ({pending_states})
           AND NOT EXISTS (SELECT 1 FROM transactions tt WHERE tt.txid = mt.txid)",
+        crossing = t.crossing,
         transfer = transfer.as_ref(),
         transfer_code = (t.classification)(Zip318TxKind::Transfer).to_code(),
         prep_code = (t.classification)(Zip318TxKind::Preparation).to_code(),
@@ -495,9 +502,9 @@ pub(crate) fn create_account_index_sql(t: &Tables) -> String {
 /// existing wallet got there. A published schema migration's effect cannot follow an evolving DDL,
 /// so `orchard_ironwood_migration_tables` carries a frozen copy of the text it shipped with and the
 /// migrations after it evolve that into this shape — which is why the transfer ordinal is created
-/// as `transfer_id` here but renamed into it there. The two are held together by
-/// `canonical_pool_migration_ddl_matches_the_migration_path`; a pool whose tables have no released
-/// creating migration yet can be created from this directly.
+/// as `transfer_id` here but renamed into it there. `sapling_ironwood_migration_tables` carries a
+/// frozen copy too. The two descriptions are held together by
+/// `canonical_pool_migration_ddl_matches_the_migration_path`.
 pub(crate) fn init(conn: &Connection, t: &Tables) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
         "{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};\n{};",
@@ -1724,8 +1731,9 @@ where
     X: Crossing,
 {
     // An empty nullifier cache on a non-mined transaction is corruption, never vacuous
-    // satisfiability (see `classify_input_observations`): every validly committed transaction
-    // caches its real-spend nullifiers, and only a mined row is exempt from the backfill that
+    // satisfiability (see `classify_input_observations`): every built transaction caches its
+    // real-spend nullifiers, the engine never asks about one that is not built, and only a mined
+    // row is exempt from the backfill that
     // supplies the cache for transactions committed before it existed. That exemption is the
     // `orchard_ironwood_migration_unsatisfiability` schema migration's, and it is why the empty
     // cache is admissible at all: a stored PCZT that has been PROVEN no longer says which of its

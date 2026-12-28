@@ -41,6 +41,7 @@ pub use super::error::FinalizeError;
 
 /// The Orchard -> Ironwood table and index names this store operates over.
 static TABLES: Tables = Tables {
+    crossing: "orchard_ironwood",
     migrations: "orchard_ironwood_migrations",
     crossing_values: "orchard_ironwood_migration_crossing_values",
     prep_inputs: "orchard_ironwood_migration_prep_inputs",

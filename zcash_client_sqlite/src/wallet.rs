@@ -47,7 +47,10 @@
 //!   treated as an ordinary payment.
 //!
 //! `v_transactions_with_pending_migrations` also exposes these columns, with zeros for scheduled
-//! migration transactions that have not been broadcast.
+//! migration transactions that have not been broadcast. It lists only the scheduled transactions
+//! that are built. In a Sapling to Ironwood migration, a transaction that spends a note of the
+//! migration itself is built once that note is mined, and a truncation of the wallet (a reorg, or a
+//! rewind on an unchanged chain) can require it to be built again; until then it has no row.
 //!
 //! ### Seed Phrase with Single Account
 //!
@@ -882,8 +885,9 @@ pub(crate) fn delete_account(
 
     // At this point, the only information remaining about the account is its entry in the
     // accounts table and its addresses; delete them. Any in-progress pool migration for this
-    // account is removed by the `ON DELETE CASCADE` on `orchard_ironwood_migrations.account_id`
-    // (its own child rows cascade from it in turn).
+    // account is removed by the `ON DELETE CASCADE` on the `account_id` of
+    // `orchard_ironwood_migrations` and `sapling_ironwood_migrations` (their own child rows cascade
+    // from them in turn).
     conn.execute(
         "DELETE FROM accounts WHERE uuid = :account_uuid",
         named_params![

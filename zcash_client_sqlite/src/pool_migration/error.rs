@@ -105,7 +105,6 @@ impl Error {
 
     /// A failure to read the note commitment tree `tree`: a database error surfaces as itself, and
     /// anything else means that the stored tree cannot be read back as it was written.
-    #[cfg_attr(not(feature = "orchard"), allow(dead_code))]
     pub(super) fn from_tree_error(
         e: ShardTreeError<commitment_tree::Error>,
         tree: &'static str,
