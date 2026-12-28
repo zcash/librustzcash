@@ -27,7 +27,7 @@ use zip32::{AccountId, fingerprint::SeedFingerprint};
 use super::PqKeyOrigin;
 
 mod encoding;
-pub use encoding::{BatchExport, ExportError, PolicyExport};
+pub use encoding::{BatchExport, ExportError, PolicyExport, PolicyMismatch};
 
 /// The fewest cosigners of a policy. A wallet with one key uses the single-key body of
 /// ZIP 273 instead.

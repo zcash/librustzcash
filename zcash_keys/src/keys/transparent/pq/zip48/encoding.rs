@@ -75,6 +75,62 @@ impl fmt::Display for ExportError {
 
 impl core::error::Error for ExportError {}
 
+/// A reason that an export cannot contribute keys to a [`PqWalletPolicy`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PolicyMismatch {
+    /// The export and the policy have different networks.
+    Network,
+    /// The export and the policy require different numbers of signatures.
+    Threshold {
+        /// The number that the export requires.
+        export: u8,
+        /// The number that the policy requires.
+        policy: u8,
+    },
+    /// The export and the policy have different numbers of cosigners.
+    CosignerCount {
+        /// The number of cosigners of the export.
+        export: usize,
+        /// The number of cosigners of the policy.
+        policy: usize,
+    },
+    /// A key list has no origin. The value is the zero-based position of the list in the
+    /// export, which is 0 for a standalone batch.
+    MissingOrigin(usize),
+    /// The origin at this zero-based position does not identify the cosigner that the
+    /// policy has there.
+    Cosigner(usize),
+}
+
+impl fmt::Display for PolicyMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Network => f.write_str("the ZIP 48 export is for a different network"),
+            Self::Threshold { export, policy } => write!(
+                f,
+                "the ZIP 48 export requires {export} signatures, but the policy requires {policy}"
+            ),
+            Self::CosignerCount { export, policy } => write!(
+                f,
+                "the ZIP 48 export has {export} cosigners, but the policy has {policy}"
+            ),
+            Self::MissingOrigin(position) => {
+                write!(
+                    f,
+                    "the ZIP 48 key list at position {position} has no origin"
+                )
+            }
+            Self::Cosigner(position) => write!(
+                f,
+                "the ZIP 48 export and the policy have different cosigners at position {position}"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for PolicyMismatch {}
+
 fn network_id(network: NetworkType) -> u8 {
     u8::from(network != NetworkType::Main)
 }
@@ -314,8 +370,24 @@ impl BatchExport {
         &self.keys
     }
 
-    /// Extracts a contribution if an origin was supplied. This does not authenticate it.
-    pub fn into_batch(self) -> Option<KeyBatch> {
+    /// Extracts the contribution, for use with [`PqWalletPolicy::extend`] on `policy`.
+    ///
+    /// This does not authenticate the contribution. [`PqWalletPolicy::extend`] checks that
+    /// its cosigner belongs to the policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolicyMismatch::Network`] if the policy has a different network, or
+    /// [`PolicyMismatch::MissingOrigin`] if the batch has no origin.
+    pub fn into_batch(self, policy: &PqWalletPolicy) -> Result<KeyBatch, PolicyMismatch> {
+        if self.network != policy.network {
+            return Err(PolicyMismatch::Network);
+        }
+        self.into_key_batch()
+            .ok_or(PolicyMismatch::MissingOrigin(0))
+    }
+
+    fn into_key_batch(self) -> Option<KeyBatch> {
         Some(KeyBatch {
             cosigner: self.cosigner?,
             start: self.start,
@@ -432,12 +504,49 @@ impl PolicyExport {
         Some(ThresholdBody::new(self.required, keys).expect("validated threshold and unique keys"))
     }
 
-    /// Extracts the ordered contributions only if every origin is present.
-    /// Authenticate each contribution and check the agreed parameters before use.
-    pub fn into_batches(self) -> Option<Vec<KeyBatch>> {
+    /// Extracts the contributions in policy order, for use with [`PqWalletPolicy::extend`]
+    /// on `policy`.
+    ///
+    /// `policy` holds the parameters that the cosigners agreed on. This does not
+    /// authenticate the contributions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolicyMismatch::Network`], [`PolicyMismatch::Threshold`] or
+    /// [`PolicyMismatch::CosignerCount`] if that parameter differs from the policy's,
+    /// [`PolicyMismatch::MissingOrigin`] if a key list has no origin, or
+    /// [`PolicyMismatch::Cosigner`] if an origin does not identify the cosigner at the same
+    /// position of the policy.
+    pub fn into_batches(self, policy: &PqWalletPolicy) -> Result<Vec<KeyBatch>, PolicyMismatch> {
+        if self.network() != policy.network {
+            return Err(PolicyMismatch::Network);
+        }
+        if self.required != policy.required {
+            return Err(PolicyMismatch::Threshold {
+                export: self.required,
+                policy: policy.required,
+            });
+        }
+        if self.batches.len() != policy.cosigners.len() {
+            return Err(PolicyMismatch::CosignerCount {
+                export: self.batches.len(),
+                policy: policy.cosigners.len(),
+            });
+        }
         self.batches
             .into_iter()
-            .map(BatchExport::into_batch)
+            .zip(&policy.cosigners)
+            .enumerate()
+            .map(|(position, (batch, cosigner))| {
+                let batch = batch
+                    .into_key_batch()
+                    .ok_or(PolicyMismatch::MissingOrigin(position))?;
+                if batch.cosigner == cosigner.id {
+                    Ok(batch)
+                } else {
+                    Err(PolicyMismatch::Cosigner(position))
+                }
+            })
             .collect()
     }
 }
@@ -488,7 +597,10 @@ impl PqWalletPolicy {
 #[cfg(test)]
 mod tests {
     use super::super::testing::arb_pq_wallet_policy;
-    use super::{BatchExport, ExportError, PolicyExport, PqKeyIndex, PqWalletPolicy};
+    use super::{
+        BatchExport, CosignerId, ExportError, PolicyExport, PolicyMismatch, PqKeyIndex,
+        PqWalletPolicy,
+    };
     use alloc::vec::Vec;
     use proptest::prelude::*;
     use zcash_protocol::consensus::NetworkType::{Main, Regtest, Test};
@@ -557,6 +669,16 @@ mod tests {
         PqKeyIndex::from_u32(n).unwrap()
     }
 
+    /// The cosigners of the `POLICY` example, in policy order.
+    fn policy_ids() -> Vec<CosignerId> {
+        PolicyExport::decode(Test, &hex::decode(POLICY).unwrap())
+            .unwrap()
+            .batches()
+            .iter()
+            .map(|b| *b.cosigner().unwrap())
+            .collect()
+    }
+
     #[test]
     fn testnet_batches() {
         let batch = BatchExport::decode(Test, &hex::decode(BATCH).unwrap()).unwrap();
@@ -569,14 +691,26 @@ mod tests {
             BatchExport::decode(Test, &anonymous.encode()).unwrap(),
             anonymous
         );
-        assert!(anonymous.into_batch().is_none());
-        let contribution = batch.into_batch().unwrap();
+        let mut ids = policy_ids();
+        ids.push(*batch.cosigner().unwrap());
+        let policy = PqWalletPolicy::new(Regtest, 1, &ids).unwrap();
+        assert_eq!(
+            anonymous.into_batch(&policy),
+            Err(PolicyMismatch::MissingOrigin(0))
+        );
+        let mainnet_policy = PqWalletPolicy::new(Main, 1, &ids).unwrap();
+        assert_eq!(
+            batch.clone().into_batch(&mainnet_policy),
+            Err(PolicyMismatch::Network)
+        );
+        let contribution = batch.into_batch(&policy).unwrap();
         assert_eq!(contribution.start(), child(9));
         assert_eq!(u32::from(contribution.cosigner().account()), 3);
     }
 
     #[test]
     fn testnet_exports() {
+        let policy = PqWalletPolicy::new(Test, 1, &policy_ids()).unwrap();
         for (vector, start, commitment) in [
             (
                 POLICY,
@@ -615,7 +749,7 @@ mod tests {
                 ),
                 commitment
             );
-            assert_eq!(export.into_batches().is_some(), vector == POLICY);
+            assert_eq!(export.into_batches(&policy).is_ok(), vector == POLICY);
         }
     }
 
@@ -753,6 +887,66 @@ mod tests {
     }
 
     #[test]
+    fn mismatched_policy() {
+        let export = PolicyExport::decode(Test, &hex::decode(POLICY).unwrap()).unwrap();
+        let ids = policy_ids();
+        let reversed = ids.iter().rev().copied().collect::<Vec<_>>();
+        let batch = BatchExport::decode(Test, &hex::decode(BATCH).unwrap()).unwrap();
+        let mut extra = ids.clone();
+        extra.push(*batch.cosigner().unwrap());
+        for (network, required, ids, exp_mismatch) in [
+            (Main, 1, &ids, PolicyMismatch::Network),
+            (
+                Test,
+                2,
+                &ids,
+                PolicyMismatch::Threshold {
+                    export: 1,
+                    policy: 2,
+                },
+            ),
+            (
+                Test,
+                1,
+                &extra,
+                PolicyMismatch::CosignerCount {
+                    export: 2,
+                    policy: 3,
+                },
+            ),
+            (Test, 1, &reversed, PolicyMismatch::Cosigner(0)),
+        ] {
+            let policy = PqWalletPolicy::new(network, required, ids).unwrap();
+            assert_eq!(export.clone().into_batches(&policy), Err(exp_mismatch));
+        }
+    }
+
+    // Applies every single-byte substitution, insertion and deletion to one example of each
+    // encoding. Each input that decodes must be the canonical encoding of its value.
+    #[test]
+    fn decoding_is_canonical() {
+        let batch = |input: &[u8]| BatchExport::decode(Test, input).ok().map(|b| b.encode());
+        let policy = |input: &[u8]| PolicyExport::decode(Test, input).ok().map(|p| p.encode());
+        let check = |vector: &str, reencode: &dyn Fn(&[u8]) -> Option<Vec<u8>>| {
+            let original = hex::decode(vector).unwrap();
+            for offset in 0..original.len() {
+                let (head, tail) = original.split_at(offset);
+                let substitutions = (0..=u8::MAX).map(|byte| [head, &[byte], &tail[1..]].concat());
+                let insertions = (0..=u8::MAX).map(|byte| [head, &[byte], tail].concat());
+                let deletion = [head, &tail[1..]].concat();
+                for input in substitutions.chain(insertions).chain([deletion]) {
+                    if let Some(encoded) = reencode(&input) {
+                        assert_eq!(encoded, input);
+                    }
+                }
+            }
+        };
+        check(BATCH, &batch);
+        // This example has one list with an origin and one without.
+        check(PARTIAL, &policy);
+    }
+
+    #[test]
     fn origin_free_policy() {
         let mut export = PolicyExport::decode(Test, &hex::decode(POLICY).unwrap()).unwrap();
         let exp_commitment = export.threshold_body(child(0)).unwrap().commitment();
@@ -767,20 +961,21 @@ mod tests {
             decoded.threshold_body(child(0)).unwrap().commitment(),
             exp_commitment
         );
-        assert!(decoded.into_batches().is_none());
+        let policy = PqWalletPolicy::new(Test, 1, &policy_ids()).unwrap();
+        assert_eq!(
+            decoded.into_batches(&policy),
+            Err(PolicyMismatch::MissingOrigin(0))
+        );
     }
 
     #[test]
     fn disjoint_ranges() {
         let export = PolicyExport::decode(Test, &hex::decode(POLICY).unwrap()).unwrap();
-        let ids = export
-            .batches()
-            .iter()
-            .map(|b| *b.cosigner().unwrap())
-            .collect::<Vec<_>>();
+        let ids = policy_ids();
+        let policy = PqWalletPolicy::new(Test, 1, &ids).unwrap();
         let start = child(128);
         let batches = export
-            .into_batches()
+            .into_batches(&policy)
             .unwrap()
             .into_iter()
             .map(|mut b| {
@@ -788,10 +983,7 @@ mod tests {
                 b
             })
             .collect::<Vec<_>>();
-        let policy = PqWalletPolicy::new(Main, 1, &ids)
-            .unwrap()
-            .extend(&batches)
-            .unwrap();
+        let policy = policy.extend(&batches).unwrap();
         assert_eq!(
             policy.export_range(child(127)..=start, |_| false),
             Err(ExportError::MissingKey(child(127)))
@@ -807,7 +999,7 @@ mod tests {
         let range = policy
             .export_range(start..=start, |id| id == &ids[1])
             .unwrap();
-        assert_eq!(range, PolicyExport::decode(Main, &range.encode()).unwrap());
+        assert_eq!(range, PolicyExport::decode(Test, &range.encode()).unwrap());
         assert_eq!(range.batches()[0].keys().len(), 1);
         assert!(range.batches()[0].cosigner().is_none());
         assert_eq!(range.batches()[1].cosigner(), Some(&ids[1]));
