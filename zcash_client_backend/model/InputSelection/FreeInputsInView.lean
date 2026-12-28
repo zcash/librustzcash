@@ -45,10 +45,10 @@ structure FreeInputsInView (sc : SearchContext) (lists : SearchLists) (v : Walle
   /-- The notes of each value pool are those before the free inputs, followed by first dust notes of
   the list from storage, when the wallet looks for free inputs in the value pool. -/
   extendsNotes : Q.ExtendsNotes notes (sc.freeNoteLists lists a m)
-  /-- The transparent inputs are those before the free inputs, followed by first uneconomic outputs
-  of each class among whose outputs the wallet looks for free inputs. -/
+  /-- The transparent inputs are those before the free inputs, followed by first free outputs of
+  each class among whose outputs the wallet looks for free inputs. -/
   extendsOutputs : Q.ExtendsOutputs a.outputs (sc.freeOutputClasses a m)
-    (sc.uneconomicOutputsIn lists a)
+    (sc.freeOutputsIn lists a)
   /-- No two notes of one value pool have the same position. -/
   distinctPositions : ∀ x, Note.DistinctPositions (Q.notes x)
   /-- No two transparent inputs have the same outpoint. -/
@@ -124,7 +124,7 @@ theorem FreeInputsFold.freeInputsInView
       outpoints_nodup := by
         obtain ⟨j, hj⟩ := hk.extendsOutputs
         rw [hj]
-        exact outpoints_nodup_append_uneconomicOutputs_of_sublist (freeOutputClasses_nodup ..) hsub
+        exact outpoints_nodup_append_freeOutputs_of_sublist (freeOutputClasses_nodup ..) hsub
           houtpoints houtputs j
       mem_furtherNotes := fun x note hnote => by
         obtain ⟨j, hx⟩ := hk.extendsNotes x
@@ -134,10 +134,10 @@ theorem FreeInputsFold.freeInputsInView
         exact ⟨hqueried x (mem_freeNoteLists hmem).1,
           mem_dust_of_mem_freeNoteLists hagree hfloor hL (hqueried x) hmem⟩
       mem_furtherOutputs := fun o ho => by
-        obtain ⟨hclass, hmem⟩ := mem_uneconomicOutputsIn_of_mem_furtherOutputs hk.extendsOutputs ho
+        obtain ⟨hclass, hmem⟩ := mem_freeOutputsIn_of_mem_furtherOutputs hk.extendsOutputs ho
         rw [houtputFloor]
-        exact ⟨hclasses _ hclass, mem_view_of_mem_uneconomicOutputsIn (hsub _ hclass).subset hmem,
-          (mem_uneconomicOutputsIn_iff.mp hmem).2.2⟩ }
+        exact ⟨hclasses _ hclass, mem_view_of_mem_freeOutputsIn (hsub _ hclass).subset hmem,
+          (mem_freeOutputsIn_iff.mp hmem).2.2⟩ }
 
 end SearchContext
 

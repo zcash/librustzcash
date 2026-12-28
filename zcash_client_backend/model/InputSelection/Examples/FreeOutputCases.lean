@@ -100,20 +100,20 @@ example :
     let lists := outputLists [output p2pkh 30_000 0, output p2pkh 1_001 1, output p2pkh 1_000 2,
       output p2pkh 500 3, output pqSingle 10_000 4]
     let fixedFee := outputPayment (ironwoodPayoutOf 20_000) [p2pkh]
-    manyClasses.uneconomicOutputsIn lists payIronwood p2pkh =
+    manyClasses.freeOutputsIn lists payIronwood p2pkh =
         [output p2pkh 1_000 2, output p2pkh 500 3] ∧
-      manyClasses.uneconomicOutputsIn lists payIronwood pqSingle = [output pqSingle 10_000 4] ∧
-      fixedFee.uneconomicOutputsIn lists payIronwood p2pkh = [] := by
+      manyClasses.freeOutputsIn lists payIronwood pqSingle = [output pqSingle 10_000 4] ∧
+      fixedFee.freeOutputsIn lists payIronwood p2pkh = [] := by
   decide
 
 /-- For lists that agree with a view, the outputs of an attempt of the search and all uneconomic
 outputs of the classes have distinct outpoints, by
-`SearchContext.outpoints_nodup_append_uneconomicOutputs`. -/
+`SearchContext.outpoints_nodup_append_freeOutputs`. -/
 example {lists : SearchLists} {v : WalletView} {a : Attempt}
     (hagree : lists.AgreesWith v manyClasses.params) (ha : a ∈ manyClasses.attempts lists) :
     ((a.outputs ++ (manyClasses.freeOutputClasses a ironwoodOne).flatMap fun t =>
-      (manyClasses.uneconomicOutputsIn lists a t).take
-        (manyClasses.uneconomicOutputsIn lists a t).length).map SpendableOutput.outpoint).Nodup :=
-  SearchContext.outpoints_nodup_append_uneconomicOutputs hagree ha ironwoodOne _
+      (manyClasses.freeOutputsIn lists a t).take
+        (manyClasses.freeOutputsIn lists a t).length).map SpendableOutput.outpoint).Nodup :=
+  SearchContext.outpoints_nodup_append_freeOutputs hagree ha ironwoodOne _
 
 end InputSelection.Examples.FreeOutputCases

@@ -13,9 +13,8 @@ inputs (`SearchContext.FreeInputsSound`) in three parts:
   (`SearchContext.freeNoteLists`);
 * the facts of the free inputs (`SearchContext.FreeInputsKept`): the change mode and the mode fee of
   the unswept proposal, and a fee that is at most the fee of the unswept proposal;
-* the transparent inputs (`Proposal.ExtendsOutputs`): those of the result, followed by first
-  uneconomic outputs of each transparent input class among whose outputs the wallet looks for free
-  inputs.
+* the transparent inputs (`Proposal.ExtendsOutputs`): those of the result, followed by first free
+  outputs of each transparent input class among whose outputs the wallet looks for free inputs.
 
 The facts that every sound proposal with further inputs has are in the module `FurtherSound`. A
 proof uses them through the first part.
@@ -56,7 +55,7 @@ of the unswept proposal, and `P` is the proposal. The structure holds three part
 * the change mode and the mode fee are those of the unswept proposal, and the transaction pays at
   most the fee of the unswept proposal (`SearchContext.FreeInputsKept`);
 * the transparent inputs of `P` are those that every candidate of `a` spends, followed by first
-  outputs of `sc.uneconomicOutputsIn lists a t` for each class `t` of `sc.freeOutputClasses a m`, in
+  outputs of `sc.freeOutputsIn lists a t` for each class `t` of `sc.freeOutputClasses a m`, in
   order (`Proposal.ExtendsOutputs`). -/
 structure FreeInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchLists)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
@@ -67,10 +66,10 @@ structure FreeInputsSound (sc : SearchContext) (v : WalletView) (lists : SearchL
   /-- The change mode and the mode fee are those of the unswept proposal, and the fee is at most
   the fee of the unswept proposal. -/
   kept : sc.FreeInputsKept a notes m b P
-  /-- The transparent inputs are those of the result followed by first uneconomic outputs of each
-  class among whose outputs the wallet looks for free inputs. -/
+  /-- The transparent inputs are those of the result followed by first free outputs of each class
+  among whose outputs the wallet looks for free inputs. -/
   extendsOutputs : P.ExtendsOutputs a.outputs (sc.freeOutputClasses a m)
-    (sc.uneconomicOutputsIn lists a)
+    (sc.freeOutputsIn lists a)
 
 /-- Every value pool whose list of free inputs has a note is usable. Let the fixed context have the
 guarantees, let `a` be an attempt of the list, and let rule V3 hold for a candidate `c` and the

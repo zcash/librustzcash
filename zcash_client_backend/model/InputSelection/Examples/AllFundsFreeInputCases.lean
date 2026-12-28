@@ -115,7 +115,7 @@ example :
     let large := output p2pkh 2_099_999_999_999_500 0
     let lists := (viewOf [large, output p2pkh 600 1, output p2pkh 500 2]).searchLists q.params
     let U := allFundsProposal (fun _ => []) [large] (.noChangeOutput none) [] (zat 10_000)
-    (q.contextWith 0).uneconomicOutputsIn lists U.attempt p2pkh =
+    (q.contextWith 0).freeOutputsIn lists U.attempt p2pkh =
         [output p2pkh 600 1, output p2pkh 500 2] ∧
       q.withFreeInputs lists U = U ∧
       (q.deliver? (Candidate.ofNotes (fun _ => []) [large, output p2pkh 500 2])).isSome = true := by
