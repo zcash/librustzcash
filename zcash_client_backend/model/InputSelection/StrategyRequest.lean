@@ -41,7 +41,8 @@ empty.
 
 The errors of the three functions are those of `SearchContext.checkErrorFor?` and of the test of the
 range (`SearchContext.runRequestFor_eq_error_iff`, `SearchContext.runRequestReportFor_eq`,
-`SearchContext.proposeRequestFor_eq`).
+`SearchContext.proposeRequestFor_eq`). With the policy `requireTransparentChange`, the proposal does
+not depend on the sweep plan (`SearchContext.proposeRequestFor_of_requireTransparentChange`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -316,6 +317,17 @@ theorem proposeRequestFor_eq (sc : SearchContext) (s : ChangeStrategy) (lists : 
         ((sc.withStrategy s).finishOutcome lists splitsOf sweep?) := by
   unfold proposeRequestFor runRequestReportFor proposeRequest
   cases (sc.withStrategy s).runRequestReport lists <;> rfl
+
+/-- With the policy `requireTransparentChange`, a request has no sweep. Let the policy of `s` be
+`requireTransparentChange`. Then the proposal of a request with the change strategy `s` is the same
+for every sweep plan `sweep?` as for `none`. -/
+theorem proposeRequestFor_of_requireTransparentChange (sc : SearchContext) {s : ChangeStrategy}
+    (hp : s.policy = .requireTransparentChange) (lists : SearchLists)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
+    (sweep? : Option SweepPlan) :
+    sc.proposeRequestFor s lists splitsOf sweep? = sc.proposeRequestFor s lists splitsOf none :=
+  congrArg (Except.mapError (sc.strategyError s))
+    (proposeRequest_of_requiresTransparentChange (decide_eq_true hp) lists splitsOf sweep?)
 
 end SearchContext
 

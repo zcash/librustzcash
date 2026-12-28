@@ -74,7 +74,8 @@ inductive TransparentChangePolicy where
   change. -/
   | transparentChangeAllowed
   /-- The change goes to the transparent change output, and the list has no shielded change. No
-  class with coinbase outputs is a source class of a payment with this policy. -/
+  class with coinbase outputs is a source class of a payment with this policy, and such a payment
+  has no sweep. -/
   | requireTransparentChange
   deriving DecidableEq, Repr
 

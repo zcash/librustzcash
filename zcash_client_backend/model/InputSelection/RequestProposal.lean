@@ -17,14 +17,15 @@ search and a failure, the function returns what the function for a request with 
   with no lists with splits for any candidate; for lists with splits, the choice always returns a
   change mode;
 * it then adds further inputs (`SearchContext.addFurtherInputs`). The wallet sweeps exactly when it
-  has a sweep plan and the managed value pool is the only source value pool of the result
-  (`SearchContext.sweepPlan?`). Otherwise it adds free inputs (`SearchContext.addFreeInputs`). A
-  candidate of a sweep passes six tests (`SearchContext.sweepBalance?`): the range, the choice of
-  the change mode, the change output of that change mode, the conditions of the plan on the layout,
-  and the two conditions on the fee. The transaction of the candidate pays at most as much above its
-  mode fee as the transaction of the unswept proposal, and at most the fee of the unswept proposal
-  plus the total value of the notes of the sweep. When the wallet keeps no candidate of a sweep, the
-  proposal is the unswept proposal, and the wallet then adds no free input.
+  has a sweep plan, the managed value pool is the only source value pool of the result, and the
+  policy of the change strategy is not `requireTransparentChange` (`SearchContext.sweepPlan?`).
+  Otherwise it adds free inputs (`SearchContext.addFreeInputs`). A candidate of a sweep passes six
+  tests (`SearchContext.sweepBalance?`): the range, the choice of the change mode, the change output
+  of that change mode, the conditions of the plan on the layout, and the two conditions on the fee.
+  The transaction of the candidate pays at most as much above its mode fee as the transaction of the
+  unswept proposal, and at most the fee of the unswept proposal plus the total value of the notes of
+  the sweep. When the wallet keeps no candidate of a sweep, the proposal is the unswept proposal,
+  and the wallet then adds no free input.
 
 The inputs of the function are the fixed context, the lists of the search, the function `splitsOf`
 that returns the lists with splits for the further notes of a candidate, and the sweep plan. The
@@ -33,8 +34,8 @@ reads what the note-management policy needs, before it chooses the change mode o
 proposal. The two failures of storage are two inputs. When storage gives no answer to the request to
 storage before the choice of the change mode, `splitsOf` returns `none` for every list of further
 notes, and the wallet has no sweep plan (`none`): the wallet adds free inputs. When storage gives no
-answer to a query of a sweep, the sweep plan has no list (`lists := []`): the proposal is the
-unswept proposal, with no free input.
+answer to a query of a sweep, the sweep plan has no list (`lists := []`). When the wallet sweeps
+with that plan, the proposal is the unswept proposal, with no free input.
 
 The module holds these theorems:
 
@@ -43,6 +44,9 @@ The module holds these theorems:
   value of each step (`SearchContext.addFurtherInputs_of_some`,
   `SearchContext.addFurtherInputs_of_none`, `SearchContext.finishProposal_of_passes`,
   `SearchContext.finishProposal_of_not_passes`);
+* with the policy `requireTransparentChange`, no sweep
+  (`SearchContext.sweepPlan?_of_requiresTransparentChange`), and the same proposal of a request for
+  every sweep plan as for none (`SearchContext.proposeRequest_of_requiresTransparentChange`);
 * the outcome of the function for each outcome of the function for a request with its report
   (`SearchContext.proposeRequest_eq_error_iff`, `SearchContext.proposeRequest_eq_result_iff`,
   `SearchContext.proposeRequest_eq_failure_iff`, `SearchContext.proposeRequest_eq_searchError_iff`);
@@ -73,46 +77,53 @@ namespace InputSelection
 
 namespace SearchContext
 
-/-- The sweep plan with which the wallet sweeps. The argument `_sc` is the fixed context, `a` is the
+/-- The sweep plan with which the wallet sweeps. The argument `sc` is the fixed context, `a` is the
 attempt of the result, and `sweep?` is the sweep plan of the policy, or `none` without one. The
-result is `sweep?` when the managed value pool of the plan is the only source value pool of `a`, and
-`none` otherwise. It is the same for every fixed context. -/
-def sweepPlan? (_sc : SearchContext) (a : Attempt) (sweep? : Option SweepPlan) : Option SweepPlan :=
-  sweep?.filter fun plan => decide (a.sources = PoolSet.single plan.pool)
+result is `sweep?` when two conditions hold, and `none` otherwise: the managed value pool of the
+plan is the only source value pool of `a`, and `sc.requiresTransparentChange = false`. With the
+policy `requireTransparentChange` of a change strategy, the change of a sweep is transparent. A
+sweep could then move value from the managed value pool to the transparent change output. -/
+def sweepPlan? (sc : SearchContext) (a : Attempt) (sweep? : Option SweepPlan) : Option SweepPlan :=
+  sweep?.filter fun plan =>
+    !sc.requiresTransparentChange && decide (a.sources = PoolSet.single plan.pool)
 
-/-- The wallet sweeps with `plan` exactly when `sweep?` is `plan` and the managed value pool of
-`plan` is the only source value pool of `a`. -/
+/-- The wallet sweeps with `plan` exactly when `sweep?` is `plan`,
+`sc.requiresTransparentChange = false`, and the managed value pool of `plan` is the only source
+value pool of `a`. -/
 theorem sweepPlan?_eq_some_iff (sc : SearchContext) (a : Attempt) (sweep? : Option SweepPlan)
     (plan : SweepPlan) :
     sc.sweepPlan? a sweep? = some plan ↔
-      sweep? = some plan ∧ a.sources = PoolSet.single plan.pool := by
-  rw [sweepPlan?, Option.filter_eq_some_iff, decide_eq_true_iff]
+      sweep? = some plan ∧ sc.requiresTransparentChange = false ∧
+        a.sources = PoolSet.single plan.pool := by
+  rw [sweepPlan?, Option.filter_eq_some_iff, Bool.and_eq_true, Bool.not_eq_true',
+    decide_eq_true_iff]
 
 /-- When the wallet sweeps with `plan`, the managed value pool of `plan` is a source value pool of
 `a`. -/
 theorem sources_of_sweepPlan?_eq_some {sc : SearchContext} {a : Attempt}
     {sweep? : Option SweepPlan} {plan : SweepPlan} (h : sc.sweepPlan? a sweep? = some plan) :
     a.sources plan.pool = true := by
-  obtain ⟨_, hsrc⟩ := (sweepPlan?_eq_some_iff sc a sweep? plan).mp h
+  obtain ⟨_, _, hsrc⟩ := (sweepPlan?_eq_some_iff sc a sweep? plan).mp h
   rw [hsrc]
   exact PoolSet.single_self plan.pool
 
-/-- The wallet does not sweep exactly when, for every sweep plan `plan` that `sweep?` holds, the
-managed value pool of `plan` is not the only source value pool of `a`. -/
+/-- The wallet does not sweep exactly when, for every sweep plan `plan` that `sweep?` holds,
+`sc.requiresTransparentChange = true` or the managed value pool of `plan` is not the only source
+value pool of `a`. -/
 theorem sweepPlan?_eq_none_iff (sc : SearchContext) (a : Attempt) (sweep? : Option SweepPlan) :
     sc.sweepPlan? a sweep? = none ↔
-      ∀ plan, sweep? = some plan → a.sources ≠ PoolSet.single plan.pool := by
-  cases sweep? with
-  | none => exact ⟨fun _ _ h => (nomatch h), fun _ => rfl⟩
-  | some plan =>
-    rw [sweepPlan?, Option.filter_some]
-    by_cases hs : a.sources = PoolSet.single plan.pool
-    · rw [decide_eq_true hs]
-      exact ⟨fun h => (nomatch h), fun h => absurd hs (h plan rfl)⟩
-    · rw [decide_eq_false hs]
-      refine ⟨fun _ plan' hp => ?_, fun _ => rfl⟩
-      rw [← Option.some.inj hp]
-      exact hs
+      ∀ plan, sweep? = some plan →
+        sc.requiresTransparentChange = true ∨ a.sources ≠ PoolSet.single plan.pool := by
+  rw [sweepPlan?, Option.filter_eq_none_iff]
+  refine forall_congr' fun plan => imp_congr Iff.rfl ?_
+  cases sc.requiresTransparentChange <;> simp
+
+/-- With `sc.requiresTransparentChange = true`, the wallet does not sweep, for every attempt and
+every sweep plan. -/
+theorem sweepPlan?_of_requiresTransparentChange {sc : SearchContext}
+    (h : sc.requiresTransparentChange = true) (a : Attempt) (sweep? : Option SweepPlan) :
+    sc.sweepPlan? a sweep? = none :=
+  (sweepPlan?_eq_none_iff sc a sweep?).mpr fun _ _ => .inl h
 
 /-! ## The proposal of a result -/
 
@@ -225,6 +236,23 @@ theorem finishProposal_of_not_passes
   | passes mu bu => exact absurd hu (h mu bu)
   | noChangeMode => rw [finishProposal, hu]
   | error e => rw [finishProposal, hu]
+
+/-- With `sc.requiresTransparentChange = true`, the proposal of a request does not depend on the
+sweep plan. The function returns the same value for every `sweep?` as for `none`. -/
+theorem proposeRequest_of_requiresTransparentChange (h : sc.requiresTransparentChange = true)
+    (lists : SearchLists)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
+    (sweep? : Option SweepPlan) :
+    sc.proposeRequest lists splitsOf sweep? = sc.proposeRequest lists splitsOf none := by
+  have hfurther : ∀ splitsOf a notes mu bu,
+      sc.addFurtherInputs lists splitsOf sweep? a notes mu bu =
+        sc.addFurtherInputs lists splitsOf none a notes mu bu := fun splitsOf a notes mu bu => by
+    rw [addFurtherInputs_of_none (sweepPlan?_of_requiresTransparentChange h a sweep?),
+      addFurtherInputs_of_none (sweepPlan?_of_requiresTransparentChange h a none)]
+  have hfinish : sc.finishResult lists splitsOf sweep? = sc.finishResult lists splitsOf none := by
+    funext P
+    simp only [finishResult, finishProposal, hfurther]
+  rw [proposeRequest, proposeRequest, hfinish]
 
 /-! ### The outcome of the function -/
 

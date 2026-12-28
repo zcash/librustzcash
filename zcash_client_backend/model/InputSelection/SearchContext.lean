@@ -131,7 +131,8 @@ structure SearchContext where
   policy it is `false`, also when the account has no receiver for shielded change.
   `SearchContext.withStrategy` sets it. With the value `true`, no transparent input class with
   coinbase outputs is a source class (`SearchContext.isSourceClass`), and coinbase outputs alone are
-  no sources of the request (`SearchContext.NotOnlyCoinbase`). Only a payment depends on the value
+  no sources of the request (`SearchContext.NotOnlyCoinbase`). The wallet then also makes no sweep
+  (`SearchContext.sweepPlan?`). Only a payment depends on the value
   (`AllFundsRequest.contextWith_requiresTransparentChange`). -/
   requiresTransparentChange : Bool := false
 

@@ -12,7 +12,8 @@ Payments of 20,000 in Ironwood from a P2PKH output, and a sweep plan for Ironwoo
   that gives a sweep, or of which every part of the list fails, and which it adds without a sweep
   plan;
 * a result with a P2PKH output and no note, for which the wallet does not sweep;
-* a sweep with the policy `requireTransparentChange`, whose value goes to the P2PKH change;
+* no sweep with the policy `requireTransparentChange`, for a plan with a note that is no free input,
+  and for a plan with a dust note, which the wallet adds as a free input;
 * the theorem that a proposal of a sweep has the transparent inputs of the result, instantiated.
 
 The lists of a view use `List.mergeSort`, which does not reduce under plain `decide`, so the proofs
@@ -139,22 +140,62 @@ example :
         (some plan) = .ok (.result P) := by
   decide +kernel
 
-/-! A sweep with the policy `requireTransparentChange`, with the fixed fee 1,000. The view has
-Ironwood notes of 30,000 and 300. Without a sweep plan, the proposal spends the note of 30,000, with
-P2PKH change of 9,000. With the note of 300 in the plan, the wallet sweeps it, and the P2PKH change
-is 9,300. The transparent part of the layout is the same in both proposals: one P2PKH change output.
-The value of the swept note leaves Ironwood. `List.mergeSort` does not reduce for the two notes of
-the view under `decide +kernel`, so `#guard` evaluates the request. -/
+/-! ## No sweep with the policy `requireTransparentChange` -/
+
+/-! A plan with a note that is no free input, with the fixed fee 1,000. The view has Ironwood notes
+of 30,000 and 300, and the plan has the note of 300. With the policy `shieldChange`, the wallet
+sweeps the note, and the Ironwood change is 9,300. With the policy `requireTransparentChange`, the
+wallet does not sweep. The floor is 0 for a fixed fee, so the note of 300 is no dust note, and the
+wallet does not add it as a free input. The P2PKH change is 9,000, with the plan and without it.
+`List.mergeSort` does not reduce for the two notes of the view under `decide +kernel`, so `#guard`
+evaluates the request. -/
 #guard
     let sc := outputPayment (ironwoodPayoutOf 20_000) []
-    let lists := listsFor sc toP2pkh (viewWith .ironwood [note 30_000 0, note 300 7] [])
-    let onNotes := fun notes change =>
-      let P := paymentProposal [] notes p2pkhMode change
+    let v := viewWith .ironwood [note 30_000 0, note 300 7] []
+    let propose := fun s sweep? => sc.proposeRequestFor s (listsFor sc s v) noSplits sweep?
+    let onNotes := fun notes m change =>
+      let P := paymentProposal [] notes m change
       { P with attempt := { P.attempt with kind := .paymentPool } }
-    sc.proposeRequestFor toP2pkh lists noSplits none =
-        .ok (.result (onNotes [note 30_000 0] (zat 9_000))) ∧
-      sc.proposeRequestFor toP2pkh lists noSplits (some (planOf [[note 300 7]])) =
-        .ok (.result (onNotes [note 30_000 0, note 300 7] (zat 9_300)))
+    let plan := planOf [[note 300 7]]
+    propose toShielded (some plan) =
+        .ok (.result (onNotes [note 30_000 0, note 300 7] ironwoodOne (zat 9_300))) ∧
+      propose toP2pkh (some plan) =
+        .ok (.result (onNotes [note 30_000 0] p2pkhMode (zat 9_000))) ∧
+      propose toP2pkh none = .ok (.result (onNotes [note 30_000 0] p2pkhMode (zat 9_000)))
+
+/-! A plan with a dust note and a note above the floor, with the ZIP 317 rule and 5 grace actions.
+The floor is 1,000, and the fee stays 5,000. The view has Ironwood notes of 30,000, 2,000 and 300,
+and the plan has the last two. With the policy `shieldChange`, the wallet sweeps both, and the
+Ironwood change is 7,300. With the policy `requireTransparentChange`, the wallet does not sweep. It
+adds the note of 300 as a free input and not the note of 2,000, and the P2PKH change is 5,300, with
+the plan and without it. `#guard` evaluates the request, as above. -/
+#guard
+    let sc := gracePayment (ironwoodPayoutOf 20_000) [] 5
+    let v := viewWith .ironwood [note 30_000 0, note 2_000 6, note 300 7] []
+    let propose := fun s sweep? => sc.proposeRequestFor s (listsFor sc s v) noSplits sweep?
+    let onNotes := fun notes m change =>
+      let P := proposalWithFee [] notes m change (zat 5_000)
+      { P with attempt := { P.attempt with kind := .paymentPool } }
+    let plan := planOf [[note 2_000 6, note 300 7]]
+    propose toShielded (some plan) =
+        .ok (.result (onNotes [note 30_000 0, note 2_000 6, note 300 7] ironwoodOne
+          (zat 7_300))) ∧
+      propose toP2pkh (some plan) =
+        .ok (.result (onNotes [note 30_000 0, note 300 7] p2pkhMode (zat 5_300))) ∧
+      propose toP2pkh none =
+        .ok (.result (onNotes [note 30_000 0, note 300 7] p2pkhMode (zat 5_300)))
+
+/-- With the policy `requireTransparentChange`, the proposal of a request is the same for every
+sweep plan as without one, by `SearchContext.proposeRequestFor_of_requireTransparentChange`, for
+every request, every view and every function `splitsOf`. -/
+example (sc : SearchContext) (lists : SearchLists)
+    (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
+    (plan : SweepPlan) :
+    sc.proposeRequestFor toP2pkh lists splitsOf (some plan) =
+      sc.proposeRequestFor toP2pkh lists splitsOf none :=
+  sc.proposeRequestFor_of_requireTransparentChange rfl lists splitsOf (some plan)
+
+/-! ## The transparent inputs of a sweep -/
 
 /-- The proposal of a sweep for a plan of `planOf` has the transparent inputs that every candidate
 of the attempt `a` of the result spends, by `SearchContext.sweep_attempt`. The hypotheses are that
