@@ -43,8 +43,14 @@ inductive FailureReason where
   | changeWouldBeDust (surplus : Zatoshis) (changeThreshold : Option Zatoshis)
   /-- The surplus has no destination: a candidate has the surplus `surplus` in a change mode without
   a change output, and the wallet does not admit that surplus. The candidate is that of a record, or
-  the all-notes candidate of an entry. -/
-  | surplusHasNoDestination (surplus : Zatoshis)
+  the all-notes candidate of an entry. In a report of a request, under the hypotheses of
+  `SearchContext.runRequestReport_surplusHasNoDestination_facts`, the value `changeOutputListed` is
+  `true` when the change strategy lists, for the attempt of that candidate, a change mode with a
+  change output. It is `false` when the change strategy lists the change mode without a change
+  output alone. The value is about the list of that attempt. It is not about the request or the
+  account: the change strategy can list a change mode with a change output for another attempt of
+  the same request. -/
+  | surplusHasNoDestination (surplus : Zatoshis) (changeOutputListed : Bool)
   /-- Limit exceeded. The wallet takes the first entry that covers the payouts and whose layout
   breaks a limit. `limit` is the first limit that the layout of that entry breaks. -/
   | limitExceeded (limit : Limit)

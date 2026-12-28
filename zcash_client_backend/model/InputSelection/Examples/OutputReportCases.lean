@@ -58,11 +58,12 @@ example :
 
 /-- The surplus has no destination. The account has no receiver for a change output, so the change
 strategy lists the change mode without a change output alone. The output of 25,000 leaves the
-surplus 4,000, which the wallet does not admit under `allowDustChange`. -/
+surplus 4,000, which the wallet does not admit under `allowDustChange`. The value in the report is
+`false`: the list has no change output. -/
 example :
     proposalFor (withoutShieldedReceiver payment) withoutReceivers
         (viewWith .ironwood [] [output p2pkh 25_000 0]) =
-      .ok (.failure (some (.surplusHasNoDestination (zat 4_000)))) := by
+      .ok (.failure (some (.surplusHasNoDestination (zat 4_000) false))) := by
   decide +kernel
 
 /-- Limit exceeded. The set alone is short: the output is worth 10,000. With the note of 30,000 the
@@ -107,10 +108,11 @@ def orchardChangeView : WalletView :=
 the surplus 29,000 without a change output. No value pool can take its change, because Orchard is no
 source value pool, so the change strategy lists no other change mode. That record stays through the
 attempt with the Orchard note. There the Orchard change would be 34,000, more than the Orchard
-inputs, so rule V2 fails. The report is about the record. -/
+inputs, so rule V2 fails. The report is about the record. Its value `false` is about the list for
+the output alone. The list for the output with the note has Orchard change. -/
 example :
     proposalFor orchardChangePayment (strategyWith .shieldChange) orchardChangeView =
-      .ok (.failure (some (.surplusHasNoDestination (zat 29_000)))) := by
+      .ok (.failure (some (.surplusHasNoDestination (zat 29_000) false))) := by
   decide +kernel
 
 /-- Closed value pool: the same request with a change memo. The output of 50,000 alone has no listed
@@ -161,22 +163,24 @@ example (policy : TransparentChangePolicy) :
   cases policy <;> decide +kernel
 
 /-- The request with the view `orchardChangeView`, with each policy. With the policy `shieldChange`,
-the surplus 29,000 of the output of 50,000 alone has no destination. With the two other policies,
-the output alone pays, with P2PKH change of 29,000. The wallet makes that attempt first, and the
-search ends with its result. -/
+the surplus 29,000 of the output of 50,000 alone has no destination, and the list for that attempt
+has no change output (`false`). With the two other policies, the output alone pays, with P2PKH
+change of 29,000. The wallet makes that attempt first, and the search ends with its result. -/
 example (policy : TransparentChangePolicy) :
     proposalFor orchardChangePayment (strategyWith policy) orchardChangeView =
-      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 29_000))))
+      if policy = .shieldChange then
+        .ok (.failure (some (.surplusHasNoDestination (zat 29_000) false)))
       else .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) := by
   cases policy <;> decide +kernel
 
 /-- A note alone that could pay with shielded change, with each policy. The view has an Orchard note
 of 50,000 and a P2PKH output of 50,000. The wallet makes the attempt with the output alone first,
 and no attempt with the note alone. With the policy `shieldChange`, the request fails: the surplus
-29,000 has no destination. With the two other policies, the output pays, with P2PKH change of
-29,000. Without a transparent source class, the same view gives a proposal that spends the note
-alone. Its change of 29,000 is P2PKH change with the policy `requireTransparentChange`, and Orchard
-change with the two other policies. -/
+29,000 has no destination, and the list for the output alone has no change output (`false`). With
+the two other policies, the output pays, with P2PKH change of 29,000. Without a transparent source
+class, the same view gives a proposal that spends the note alone. Its change of 29,000 is P2PKH
+change with the policy `requireTransparentChange`, and Orchard change with the two other policies.
+-/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
     let v := viewWith .orchard [note 50_000 0] [output p2pkh 50_000 0]
@@ -184,7 +188,7 @@ example (policy : TransparentChangePolicy) :
       (if policy = .requireTransparentChange then p2pkhMode else orchardOne) (zat 29_000)
     proposalFor orchardChangePayment s v =
         (if policy = .shieldChange then
-          .ok (.failure (some (.surplusHasNoDestination (zat 29_000))))
+          .ok (.failure (some (.surplusHasNoDestination (zat 29_000) false)))
         else .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000)))) ∧
       proposalFor { orchardChangePayment with transparentSources := classSources [] } s v =
         .ok (.result { onNote with
@@ -268,15 +272,16 @@ example :
 of 10,000 and a post-quantum output of 30,000. With P2PKH outputs as the only transparent source,
 the inputs are worth 15,000, and the report is "insufficient funds". With post-quantum outputs as a
 source too, the last set has both outputs, worth 40,000. The change strategy lists no change output
-for it, and the surplus 19,000 has no destination. With a receiver for post-quantum change, both
-outputs alone pay, with post-quantum change of 19,000, and the note stays unspent. -/
+for it (`false` in the report), and the surplus 19,000 has no destination. With a receiver for
+post-quantum change, both outputs alone pay, with post-quantum change of 19,000, and the note stays
+unspent. -/
 example :
     let v := viewWith .ironwood [note 5_000 0] [output p2pkh 10_000 0, output pqSingle 30_000 1]
     let both := noShieldedChange [p2pkh, pqSingle]
     proposalFor (noShieldedChange [p2pkh]) noPostQuantumChange v =
         .ok (.failure (some (.insufficientFunds (zat 15_000) (some (zat 21_000))))) ∧
       proposalFor both noPostQuantumChange v =
-        .ok (.failure (some (.surplusHasNoDestination (zat 19_000)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 19_000) false))) ∧
       proposalFor both (strategyWith .transparentChangeAllowed) v =
         .ok (.result (paymentProposal [output p2pkh 10_000 0, output pqSingle 30_000 1] []
           (.transparent pqChange) (zat 19_000))) := by
@@ -286,7 +291,8 @@ example :
 admitted-locked, and the policy is `preferUnlocked`. The group with the unlocked class alone has the
 last set with the P2PKH output, and the group with both lock classes has the last set with both
 outputs. Each group has two attempts of the report: its last set alone, and with the note. The
-record of the second group gives the report. -/
+record of the second group gives the report. For its set with the post-quantum output, the list has
+no change output (`false`). -/
 #guard
     let sc := { noShieldedChange [p2pkh, pqSingle] with policy := .preferUnlocked }
     let v := viewWith .ironwood [note 5_000 0] [output p2pkh 10_000 0] [output pqSingle 30_000 1]
@@ -295,7 +301,7 @@ record of the second group gives the report. -/
     ((sc.withStrategy noPostQuantumChange).reportAttempts lists).map Attempt.outputs =
         [[output p2pkh 10_000 0], [output p2pkh 10_000 0], both, both] ∧
       proposalFor sc noPostQuantumChange v =
-        .ok (.failure (some (.surplusHasNoDestination (zat 19_000))))
+        .ok (.failure (some (.surplusHasNoDestination (zat 19_000) false)))
 
 /-- The report says nothing of an earlier set. Under `reject`, the P2PKH output of 16,500 and the
 note of 5,000 are worth 21,500. With them the wallet can pay 21,000, and the surplus 500 is below
@@ -303,7 +309,7 @@ the policy dust threshold 1,000, so the candidate sets a record. With P2PKH outp
 transparent source, the report is "change would be dust". With post-quantum outputs as a source too,
 the group has a later set, with the output of 30,000. The wallet discards the record. The change
 strategy lists no change output for the later set, which leaves the surplus 25,500 alone. The report
-is that this surplus has no destination. -/
+is that this surplus has no destination, with a list without a change output (`false`). -/
 example :
     let v := viewWith .ironwood [note 5_000 0] [output p2pkh 16_500 0, output pqSingle 30_000 1]
     let legacyAlone := (noShieldedChange [p2pkh]).withDustAction .reject
@@ -311,7 +317,7 @@ example :
     proposalFor legacyAlone noPostQuantumChange v =
         .ok (.failure (some (.changeWouldBeDust (zat 500) (some (zat 1_000))))) ∧
       proposalFor both noPostQuantumChange v =
-        .ok (.failure (some (.surplusHasNoDestination (zat 25_500)))) := by
+        .ok (.failure (some (.surplusHasNoDestination (zat 25_500) false))) := by
   decide +kernel
 
 /-! ## No all-notes call -/
@@ -321,7 +327,7 @@ shielded change in Orchard alone, and the view has a P2PKH output of 50,000 and 
 output alone, no value pool can take the change, so the change strategy lists no change mode. The
 wallet makes no attempt and no all-notes call. The report has the sum 0, although the output is
 worth more than the payment and the fee. Without the change memo, the surplus 29,000 has no
-destination. -/
+destination, and the list has no change output (`false`). -/
 example :
     let sc := orchardChangePayment.withMemo true
     let s := strategyWith .shieldChange
@@ -333,7 +339,7 @@ example :
       proposalFor sc s v =
         .ok (.failure (some (.insufficientFunds (zat 0) (some (zat 21_000))))) ∧
       proposalFor orchardChangePayment s v =
-        .ok (.failure (some (.surplusHasNoDestination (zat 29_000)))) := by
+        .ok (.failure (some (.surplusHasNoDestination (zat 29_000) false))) := by
   decide +kernel
 
 /-- The sum 0 does not show that a receiver is missing. With a byte budget of 150, no P2PKH input of

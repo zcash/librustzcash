@@ -19,7 +19,12 @@ layout is within the limits, and rule V0 or rule V2 fails for a change output
 The module also holds the facts of the report "the surplus has no destination"
 (`SearchContext.runRequestReport_surplusHasNoDestination_facts`). The report is about a record of
 the kind `RecordKind.withoutChange`, or about an entry of the all-notes calls
-(`SearchContext.EntrySurplusFacts`).
+(`SearchContext.EntrySurplusFacts`). The report also has whether the change strategy lists a change
+mode with a change output for the attempt of that record or entry. For an entry with the facts of
+`SearchContext.EntrySurplusFacts`, it does when `SuccessorsFollow` holds for the list
+(`SearchContext.EntrySurplusFacts.listsChangeOutput`). The entry of a report has these facts, and
+its list satisfies `SuccessorsFollow`, under the guarantees, for lists that agree with the view and
+a valid size estimate.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -210,48 +215,70 @@ structure EntrySurplusFacts (sc : SearchContext) (lists : SearchLists) (surplus 
       ∃ m ∈ laterModes m₀ (sc.listedModes e.attempt.kind e.attempt.sourceSummary),
         ¬ sc.PassesLimitTest e.attempt e.candidate m
 
+/-- The list of a report from an all-notes call has a change mode with a change output. Let the
+facts of `SearchContext.EntrySurplusFacts` hold for the entry `e`, and let `SuccessorsFollow` hold
+for the list of the change strategy for the attempt of `e`. Then that list has a change mode with a
+change output. -/
+theorem EntrySurplusFacts.listsChangeOutput {surplus : Zatoshis}
+    {entries pre post : List AllNotesEntry} {e : AllNotesEntry}
+    (h : sc.EntrySurplusFacts lists surplus entries pre e post)
+    (hs : SuccessorsFollow (sc.listedModes e.attempt.kind e.attempt.sourceSummary)) :
+    ListsChangeOutput (sc.listedModes e.attempt.kind e.attempt.sourceSummary) := by
+  obtain ⟨m₀, hm₀, _, m, hm, _⟩ := h.laterBreaks
+  refine Decidable.byContradiction fun hno => ?_
+  have hl := hs.eq_noChangeOutput_of_not_listsChangeOutput (List.ne_nil_of_mem hm₀) hno
+  rw [hl] at hm₀ hm
+  rw [List.mem_singleton.mp hm₀] at hm
+  exact absurd (laterModes_append (pre := []) List.not_mem_nil [] ▸ hm) List.not_mem_nil
+
 /-- The reason "the surplus has no destination".
 
 Hypotheses: the fixed context has the guarantees; the lists agree with the view; the size estimate
 satisfies `LayoutContext.ValidEstimate`; and the function for a request with its report returns a
-failure with that reason and the surplus `surplus`.
+failure with that reason, the surplus `surplus` and the value `listed`.
 
 Conclusion: the function for a request returns a value `run` of a search without a result and
 without a record of the kind `RecordKind.withChange`. One of two cases holds:
 
 * the search has the record `rec` of the kind `RecordKind.withoutChange`, `surplus` is the surplus
-  of `rec`, and the facts of `SearchContext.RecordFacts` hold for `rec`;
-* the search has no record, and the all-notes calls return entries with the facts of
-  `SearchContext.EntrySurplusFacts` for `surplus`. -/
+  of `rec`, `listed` is `true` exactly when the change strategy lists a change mode with a change
+  output for the attempt of `rec`, and the facts of `SearchContext.RecordFacts` hold for `rec`;
+* the search has no record, `listed` is `true`, and the all-notes calls return entries with the
+  facts of `SearchContext.EntrySurplusFacts` for `surplus`. -/
 theorem runRequestReport_surplusHasNoDestination_facts (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hvalid : sc.layout.ValidEstimate) {surplus : Zatoshis}
-    (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
+    {listed : Bool} (h : sc.runRequestReport lists =
+      .ok (.failure (some (.surplusHasNoDestination surplus listed)))) :
     ∃ run, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
       run.records.withChange = none ∧
       ((∃ rec, run.records.withoutChange = some rec ∧ surplus = rec.record.surplus ∧
+          (listed = true ↔ ListsChangeOutput
+            (sc.listedModes rec.attempt.kind rec.attempt.sourceSummary)) ∧
           sc.RecordFacts lists v .withoutChange rec) ∨
-        (run.records = .empty ∧ ∃ entries pre e post,
+        (run.records = .empty ∧ listed = true ∧ ∃ entries pre e post,
           sc.EntrySurplusFacts lists surplus entries pre e post)) := by
   obtain ⟨run, hrun, hno, hrep⟩ := (sc.runRequestReport_eq_failure_iff lists _).mp h
   rcases failureReport_cases sc lists run.records with ⟨_, _, hr⟩ | ⟨hnone, rec, hrec, hr⟩ | hrec
   · rw [hr] at hrep
     nomatch hrep
   · rw [hr] at hrep
-    have hs := FailureReason.surplusHasNoDestination.inj (Option.some.inj (Except.ok.inj hrep))
+    obtain ⟨hs, hlisted⟩ :=
+      FailureReason.surplusHasNoDestination.inj (Option.some.inj (Except.ok.inj hrep))
     exact ⟨run, hrun, hno, hnone, Or.inl ⟨rec, hrec, hs.symm,
+      by rw [← hlisted]; exact decide_eq_true_iff,
       record_facts_of_runRequest (k := .withoutChange) hg hagree hrun hrec⟩⟩
   · have hempty := hrec
     rw [hrec, failureReport_empty_eq_ok_iff] at hrep
     obtain ⟨entries, hcalls, hchoice⟩ := hrep
-    obtain ⟨hwithin, pre, e, post, hl, hpre, hs⟩ :=
-      (sc.chooseReason_eq_surplusHasNoDestination_iff lists entries surplus).mp hchoice
+    obtain ⟨hlisted, hwithin, pre, e, post, hl, hpre, hs⟩ :=
+      (sc.chooseReason_eq_surplusHasNoDestination_iff lists entries surplus listed).mp hchoice
     have he : e ∈ entries := by
       rw [hl]
       exact List.mem_append_cons_self
     have hcov : e.CoversPayouts := Or.inr ⟨surplus, hs⟩
     obtain ⟨hchange, _, hbreak⟩ := noChangeOutput_of_entryLayout_withinLimits hagree hvalid hrun hno
       hempty hcalls he hcov (hwithin e he hcov)
-    exact ⟨run, hrun, hno, by rw [hempty]; rfl, Or.inr ⟨hempty, entries, pre, e, post,
+    exact ⟨run, hrun, hno, by rw [hempty]; rfl, Or.inr ⟨hempty, hlisted, entries, pre, e, post,
       { calls := hcalls
         within := hwithin
         entriesEq := hl

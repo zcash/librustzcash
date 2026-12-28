@@ -261,12 +261,13 @@ the payment and the mode fee. With a policy other than `shieldChange`, the trans
 logical actions in Ironwood and one transparent output action. So the mode fee is 3,000, and the
 P2PKH change output is worth 5,000. With the policy `shieldChange`, the change strategy lists a
 change mode without a change output alone. The mode fee is then 2,000, and the surplus 6,000 has no
-destination. -/
+destination. The value in the report is `false`: the list has no change output. -/
 example (policy : TransparentChangePolicy) :
     let sc := ({ noChangeSearch .reject 1_000 with payouts := ironwoodPayment }).withStrategy
       (strategyWith policy)
     sc.proposeRequest (oneIronwood 48_000) (fun _ => none) none =
-      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 6_000))))
+      if policy = .shieldChange then
+        .ok (.failure (some (.surplusHasNoDestination (zat 6_000) false)))
       else .ok (.result
         { attempt := payIronwood, notes := notesOf [] [] [note 48_000 0], changeMode := p2pkhMode
           balance := { changeValues := [zat 5_000], feePaid := zat 3_000 } }) := by

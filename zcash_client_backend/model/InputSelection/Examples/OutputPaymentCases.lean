@@ -230,11 +230,13 @@ example :
 
 /-- A P2PKH output of 25,000 and a payment of 20,000 in Ironwood, for an account that can receive
 change in no value pool and has a P2PKH receiver. With the policy `shieldChange`, the surplus 4,000
-has no destination. With the two other policies, the transaction has P2PKH change of 4,000. -/
+has no destination, and the list has no change output (`false`). With the two other policies, the
+transaction has P2PKH change of 4,000. -/
 example (policy : TransparentChangePolicy) :
     proposalFor (withoutShieldedReceiver (outputPayment (ironwoodPayoutOf 20_000) [p2pkh]))
         (strategyWith policy) (viewWith .ironwood [] [output p2pkh 25_000 0]) =
-      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 4_000))))
+      if policy = .shieldChange then
+        .ok (.failure (some (.surplusHasNoDestination (zat 4_000) false)))
       else .ok (.result (paymentProposal [output p2pkh 25_000 0] [] p2pkhMode (zat 4_000))) := by
   cases policy <;> decide +kernel
 

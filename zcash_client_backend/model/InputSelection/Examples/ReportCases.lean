@@ -113,9 +113,10 @@ attempt with both lock classes uses `List.merge`, so `#guard` runs the function 
 
 /-- The order of the two records in the report, for records written out. With a record of the kind
 `RecordKind.withoutChange` alone, with the surplus 7, the report is the reason "the surplus has no
-destination" with the surplus 7. With a record of the kind `RecordKind.withChange` too, with the
-surplus 1, the report is "change would be dust". The wallet makes no all-notes call, although the
-call for change in Orchard would end with the error of the fee rule. -/
+destination" with the surplus 7. Its value `true` is about the list of `dustSearch` for the attempt
+of the record, which has a change output. With a record of the kind `RecordKind.withChange` too,
+with the surplus 1, the report is "change would be dust". The wallet makes no all-notes call,
+although the call for change in Orchard would end with the error of the fee rule. -/
 example :
     let record (m : ChangeMode) (s : Zatoshis) : AttemptRecord :=
       { attempt := generalSapling
@@ -124,7 +125,7 @@ example :
             changeMode := m, surplus := s } }
     dustSearch.failureReport boundarySaplingLists
         { withChange := none, withoutChange := some (record (.noChangeOutput none) (zat 7)) } =
-        .ok (some (.surplusHasNoDestination (zat 7))) ∧
+        .ok (some (.surplusHasNoDestination (zat 7) true)) ∧
       dustSearch.failureReport boundarySaplingLists
           { withChange := some (record ironwoodOne (zat 1))
             withoutChange := some (record (.noChangeOutput none) (zat 7)) } =
@@ -333,18 +334,18 @@ def refusedEntry : AllNotesEntry :=
     result := .error (.changeBelowThreshold (zat 100)) }
 
 /-- A surplus from an entry. The entry `refusedEntry` covers the payouts and is within the limits,
-so the reason is "the surplus has no destination" with the surplus 100. That reason comes after
-"limit exceeded" (`manySpendsEntry`), and before "closed value pool" and "insufficient funds", also
-when the entry comes last. -/
+so the reason is "the surplus has no destination" with the surplus 100, and with the value `true` as
+for every entry. That reason comes after "limit exceeded" (`manySpendsEntry`), and before "closed
+value pool" and "insufficient funds", also when the entry comes last. -/
 example :
     let closedEntry := { passingEntry with result := .error (.closedPoolDeposit .ironwood none) }
     requestSearch.chooseReason emptyLists [refusedEntry] =
-        some (.surplusHasNoDestination (zat 100)) ∧
+        some (.surplusHasNoDestination (zat 100) true) ∧
       requestSearch.chooseReason emptyLists [refusedEntry, manySpendsEntry] =
         some (.limitExceeded (.bundle .ironwood)) ∧
       requestSearch.chooseReason emptyLists
           [closedEntry, tooLowEntry 10_000 (some (zat 50_000)), refusedEntry] =
-        some (.surplusHasNoDestination (zat 100)) := by
+        some (.surplusHasNoDestination (zat 100) true) := by
   decide
 
 /-! ## Requests with no attempt -/

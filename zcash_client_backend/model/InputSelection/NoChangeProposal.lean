@@ -61,16 +61,23 @@ theorem RecordFacts.noChangeOutput {rec : AttemptRecord}
 
 Hypotheses: the fixed context has the guarantees; the lists agree with the view; the size estimate
 satisfies `LayoutContext.ValidEstimate`; and the function for a request with its report returns a
-failure with that reason and the surplus `surplus`.
+failure with that reason, the surplus `surplus` and the value `listed`.
 
-Conclusion: the surplus is positive. For some attempt `a` of the list, some candidate `c` and some
-`successor?`, the change strategy lists `noChangeOutput successor?` for `a`, `c` passes the limit
-test in it, and rule V1 does not hold for `c` in it. The input totals of `c` sum to the payouts with
-the ZIP 233 amount, plus the mode fee without a change output, plus `surplus`. -/
+Conclusion: the surplus is positive, and there are an attempt `a` of the list, a candidate `c`
+and a `successor?` with these properties:
+
+* `listed` is `true` exactly when the change strategy lists a change mode with a change output for
+  `a`;
+* the change strategy lists `noChangeOutput successor?` for `a`, `c` passes the limit test in it,
+  and rule V1 does not hold for `c` in it;
+* the input totals of `c` sum to the payouts with the ZIP 233 amount, plus the mode fee without a
+  change output, plus `surplus`. -/
 theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarantees)
     (hagree : lists.AgreesWith v sc.params) (hvalid : sc.layout.ValidEstimate) {surplus : Zatoshis}
-    (h : sc.runRequestReport lists = .ok (.failure (some (.surplusHasNoDestination surplus)))) :
+    {listed : Bool} (h : sc.runRequestReport lists =
+      .ok (.failure (some (.surplusHasNoDestination surplus listed)))) :
     0 < surplus.val ∧ ∃ a ∈ sc.attempts lists, ∃ c successor?,
+      (listed = true ↔ ListsChangeOutput (sc.listedModes a.kind a.sourceSummary)) ∧
       .noChangeOutput successor? ∈ sc.listedModes a.kind a.sourceSummary ∧
       sc.PassesLimitTest a c (.noChangeOutput successor?) ∧
       ¬ (sc.attemptContext a).RuleV1Holds c (.noChangeOutput successor?) ∧
@@ -78,14 +85,15 @@ theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarant
         sc.layout.modeFeeUnder sc.feeRule (sc.attemptContext a) (.noChangeOutput successor?)
           c.counts + surplus.val := by
   obtain ⟨_, _, _, _, hcases⟩ := runRequestReport_surplusHasNoDestination_facts hg hagree hvalid h
-  rcases hcases with ⟨rec, _, hs, hfacts⟩ | ⟨_, entries, pre, e, post, hfacts⟩
+  rcases hcases with
+    ⟨rec, _, hs, hlisted, hfacts⟩ | ⟨_, hlisted, entries, pre, e, post, hfacts⟩
   · obtain ⟨⟨successor?, hm⟩, hpos, hsum⟩ := hfacts.noChangeOutput
     have hl := hfacts.listed
     have hlim := hfacts.limitTest
     have hv1 := hfacts.notRuleV1
     rw [hm] at hl hlim hv1 hsum
     rw [hs]
-    exact ⟨hpos, rec.attempt, hfacts.attemptMem, _, successor?, hl, hlim, hv1, hsum⟩
+    exact ⟨hpos, rec.attempt, hfacts.attemptMem, _, successor?, hlisted, hl, hlim, hv1, hsum⟩
   · have he : e ∈ entries := by
       rw [hfacts.entriesEq]
       exact List.mem_append_cons_self
@@ -99,7 +107,9 @@ theorem runRequestReport_surplusHasNoDestination_noChangeOutput (hg : sc.Guarant
     have hbal := ruleV0_balance hv0
     rw [(sc.ruleContext_hasModeFee e.attempt.kind).modeFee_eq, ruleContext_payouts, ← hs] at hbal
     rw [hm] at hl hlim hbal hs hv1
-    refine ⟨Nat.pos_of_ne_zero fun hzero => hv1 ?_, e.attempt, ha, e.candidate, successor?, hl,
+    refine ⟨Nat.pos_of_ne_zero fun hzero => hv1 ?_, e.attempt, ha, e.candidate, successor?,
+      iff_of_true hlisted (hfacts.listsChangeOutput
+        (hg.baseLists e.attempt.kind e.attempt.sourceSummary).successorsFollow), hl,
       hlim, hv1, hbal⟩
     rw [hs] at hzero
     exact ruleV1Holds_noChangeOutput_of_surplus_eq_zero hzero

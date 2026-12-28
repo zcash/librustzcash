@@ -60,12 +60,12 @@ def limitedPayments (hasMemo : Bool) : SearchContext :=
 no record. The note of 22,500 leaves the surplus 500 without a change output, and is short by 500 of
 the mode fee with one. No all-notes call covers the payouts and breaks a limit, and the reason is
 "the surplus has no destination" with the surplus 500 of the all-notes call without a change output.
-The note of 23,500 pays for the change output, which breaks the limit, and the reason is "limit
-exceeded". -/
+The value is `true`: the list has a change output, which breaks the limit here. The note of 23,500
+pays for the change output, which breaks the limit, and the reason is "limit exceeded". -/
 example :
     recordsOf (limitedPayments false) (oneIronwood 22_500) = .ok (true, none, none) ∧
       (limitedPayments false).proposeRequest (oneIronwood 22_500) noSplits none =
-        .ok (.failure (some (.surplusHasNoDestination (zat 500)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) true))) ∧
       recordsOf (limitedPayments false) (oneIronwood 23_500) = .ok (true, none, none) ∧
       (limitedPayments false).proposeRequest (oneIronwood 23_500) noSplits none =
         .ok (.failure (some (.limitExceeded (.bundle .ironwood)))) := by
@@ -83,11 +83,12 @@ example :
 
 /-- The same payments with the note of 22,500 and the default limits. The change output is within
 the limits, and the inputs do not pay for it. The search has the record of the surplus 500, and the
-report is the same as with the limit of two Ironwood actions, for which the search has no record. -/
+report is the same as with the limit of two Ironwood actions, for which the search has no record.
+The value in the report is `true`: the list has Ironwood change. -/
 example :
     recordsOf (listedPayments .reject) (oneIronwood 22_500) = .ok (true, none, some (zat 500)) ∧
       (listedPayments .reject).proposeRequest (oneIronwood 22_500) noSplits none =
-        .ok (.failure (some (.surplusHasNoDestination (zat 500)))) := by
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) true))) := by
   decide
 
 /-! ## The record of an earlier candidate -/
@@ -113,13 +114,13 @@ def fiveOrchardLists : SearchLists :=
 500 without a change output. The change output is within the limit of 4 for it, and the inputs do
 not pay for it, so the wallet keeps the record. All five notes pay for the change output. The
 transaction then has 5 Orchard and 2 Ironwood actions, and these 7 shielded actions break the limit.
-The report is about the record: the surplus 500 has no destination. With a limit of 7, the five
-notes pay, with change of 1,460. The fee of 8,000 is for 8 logical actions: the 7 shielded ones and
-one for the transparent payment. -/
+The report is about the record: the surplus 500 has no destination, for a list with Ironwood change
+(`true`). With a limit of 7, the five notes pay, with change of 1,460. The fee of 8,000 is for 8
+logical actions: the 7 shielded ones and one for the transparent payment. -/
 example :
     recordsOf (severalNotes 4) fiveOrchardLists = .ok (true, none, some (zat 500)) ∧
       (severalNotes 4).proposeRequest fiveOrchardLists noSplits none =
-        .ok (.failure (some (.surplusHasNoDestination (zat 500)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) true))) ∧
       (severalNotes 7).proposeRequest fiveOrchardLists noSplits none =
         .ok (.result
           { attempt := { generalIronwood with sources := .single .orchard }
@@ -144,13 +145,14 @@ def twoLaterModes : SearchContext :=
 /-- One of two later change modes breaks a limit, so the wallet keeps no record of the surplus. The
 note of 54,100 leaves the surplus 100. Change in Sapling breaks the limit, and the inputs do not pay
 for the P2PKH change output. The reason is "the surplus has no destination", from the all-notes
-call. With the note of 55,500, the P2PKH change output would hold 500, below the policy dust
-threshold. The wallet keeps the record of that change mode, and the reason is "change would be
-dust". The proof is `decide +kernel`, because plain `decide` reaches the maximum recursion depth. -/
+call, for a list with a change output (`true`). With the note of 55,500, the P2PKH change output
+would hold 500, below the policy dust threshold. The wallet keeps the record of that change mode,
+and the reason is "change would be dust". The proof is `decide +kernel`, because plain `decide`
+reaches the maximum recursion depth. -/
 example :
     recordsOf twoLaterModes (oneIronwood 54_100) = .ok (true, none, none) ∧
       twoLaterModes.proposeRequest (oneIronwood 54_100) noSplits none =
-        .ok (.failure (some (.surplusHasNoDestination (zat 100)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 100) true))) ∧
       recordsOf twoLaterModes (oneIronwood 55_500) = .ok (true, some (zat 500), none) ∧
       twoLaterModes.proposeRequest (oneIronwood 55_500) noSplits none =
         .ok (.failure (some (.changeWouldBeDust (zat 500) (some (zat 1_000))))) := by

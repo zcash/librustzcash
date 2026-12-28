@@ -67,26 +67,29 @@ example (policy : TransparentChangePolicy) (action : DustAction) :
 /-- An account that can receive no change: it has no receiver for shielded change and none for a
 transparent change output. The change strategy lists a change mode without a change output alone.
 The note of 21,000 pays exactly. The note of 21,500 leaves the surplus 500, which has no
-destination. -/
+destination. The value in the report is `false`: the list has no change mode with a change output.
+-/
 example :
     let sc := withoutShieldedReceiver (fixedFeePayment .allowDustChange)
     proposalFor sc withoutReceivers (viewWith .ironwood [note 21_000 0] []) =
         paid 21_000 noChangeLast [] (zat 1_000) ∧
       proposalFor sc withoutReceivers (viewWith .ironwood [note 21_500 0] []) =
-        .ok (.failure (some (.surplusHasNoDestination (zat 500)))) := by
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) false))) := by
   decide +kernel
 
 /-- An account that can receive transparent change alone: it has no receiver for shielded change,
 and a P2PKH receiver. With a policy other than `shieldChange`, the note of 30,000 leaves P2PKH
 change of 9,000. With the policy `shieldChange`, the change strategy lists a change mode without a
-change output alone, and the surplus 9,000 has no destination. The outcome is the same under every
-dust action, also under `addDustToFee`: that change mode has no successor, so the wallet pays no
-surplus as fee. The note of 21,000 pays exactly with every policy. -/
+change output alone, and the surplus 9,000 has no destination. The value in the report is `false`:
+the list has no change output. The outcome is the same under every dust action, also under
+`addDustToFee`: that change mode has no successor, so the wallet pays no surplus as fee. The note of
+21,000 pays exactly with every policy. -/
 example (policy : TransparentChangePolicy) (action : DustAction) :
     let sc := withoutShieldedReceiver (fixedFeePayment action)
     let s := strategyWith policy
     proposalFor sc s (viewWith .ironwood [note 30_000 0] []) =
-        (if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 9_000))))
+        (if policy = .shieldChange then
+          .ok (.failure (some (.surplusHasNoDestination (zat 9_000) false)))
         else paid 30_000 p2pkhMode [zat 9_000] (zat 1_000)) ∧
       proposalFor sc s (viewWith .ironwood [note 21_000 0] []) =
         paid 21_000 (if policy = .shieldChange then noChangeLast else noChangeThenP2pkh) []
@@ -97,11 +100,13 @@ example (policy : TransparentChangePolicy) (action : DustAction) :
 surplus 500, which is below the policy dust threshold 1,000. With a policy other than
 `shieldChange`, the change mode without a change output has the P2PKH change output as its
 successor, and the transaction pays the surplus as fee, 1,500 in all. With the policy
-`shieldChange`, it has no successor, and the surplus has no destination. -/
+`shieldChange`, it has no successor, the list has no change output (`false`), and the surplus has no
+destination. -/
 example (policy : TransparentChangePolicy) :
     proposalFor (withoutShieldedReceiver (fixedFeePayment .addDustToFee)) (strategyWith policy)
         (viewWith .ironwood [note 21_500 0] []) =
-      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 500))))
+      if policy = .shieldChange then
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) false)))
       else paid 21_500 noChangeThenP2pkh [] (zat 1_500) := by
   cases policy <;> decide +kernel
 
@@ -109,12 +114,14 @@ example (policy : TransparentChangePolicy) :
 payment is 20,000 in Ironwood, and the fee is 1,000. The P2PKH output of 10,000 does not cover the
 payment and the mode fee alone. Together with the Ironwood note of 15,000 it does. With a policy
 other than `shieldChange`, the P2PKH change is 4,000. With the policy `shieldChange`, the surplus
-4,000 has no destination, although the transaction spends a transparent output. -/
+4,000 has no destination, and the list has no change output (`false`), although the transaction
+spends a transparent output. -/
 example (policy : TransparentChangePolicy) :
     let sc := withoutShieldedReceiver (outputPayment (ironwoodPayoutOf 20_000) [p2pkh])
     let v := viewWith .ironwood [note 15_000 0] [output p2pkh 10_000 0]
     proposalFor sc (strategyWith policy) v =
-      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 4_000))))
+      if policy = .shieldChange then
+        .ok (.failure (some (.surplusHasNoDestination (zat 4_000) false)))
       else .ok (.result (paymentProposal [output p2pkh 10_000 0] [note 15_000 0] p2pkhMode
         (zat 4_000))) := by
   cases policy <;> decide +kernel
@@ -138,13 +145,14 @@ does not reduce for two notes under `decide +kernel`, so `#guard` evaluates the 
 
 /-- A surplus of 500 above the exact amount without a change output. The note of 22,500 does not
 cover the mode fee with a change output. Under `reject` and `allowDustChange` the surplus has no
-destination. Under `addDustToFee` the transaction pays it as fee. -/
+destination. The value in the report is `true`: the list has Ironwood change, for which the inputs
+are too low. Under `addDustToFee` the transaction pays it as fee. -/
 example :
     let v := viewWith .ironwood [note 22_500 0] []
     proposalFor (twoPayments .reject) toShielded v =
-        .ok (.failure (some (.surplusHasNoDestination (zat 500)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) true))) ∧
       proposalFor (twoPayments .allowDustChange) toShielded v =
-        .ok (.failure (some (.surplusHasNoDestination (zat 500)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) true))) ∧
       proposalFor (twoPayments .addDustToFee) toShielded v =
         paid 22_500 noChangeThenIronwood [] (zat 2_500) := by
   decide +kernel

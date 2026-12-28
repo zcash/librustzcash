@@ -54,11 +54,12 @@ example (action : DustAction) :
   cases action <;> decide
 
 /-- The other edges under `reject`. With 22,001 and with 22,999, the inputs do not cover the mode
-fee with a change output, and the surplus without one, 1 and 999, has no destination. With 23,001
-and with 23,999, the change would be dust: 1 and 999. -/
+fee with a change output, and the surplus without one, 1 and 999, has no destination. The value in
+the report is `true`: the list has a change output. With 23,001 and with 23,999, the change would be
+dust: 1 and 999. -/
 example :
-    payWith .reject 22_001 = .ok (.failure (some (.surplusHasNoDestination (zat 1)))) ∧
-      payWith .reject 22_999 = .ok (.failure (some (.surplusHasNoDestination (zat 999)))) ∧
+    payWith .reject 22_001 = .ok (.failure (some (.surplusHasNoDestination (zat 1) true))) ∧
+      payWith .reject 22_999 = .ok (.failure (some (.surplusHasNoDestination (zat 999) true))) ∧
       payWith .reject 23_001 =
         .ok (.failure (some (.changeWouldBeDust (zat 1) (some (zat 1_000))))) ∧
       payWith .reject 23_999 =
@@ -68,9 +69,10 @@ example :
 /-- The other edges under `allowDustChange`. With 22,001 and with 22,999, the outcome is that under
 `reject`. With 23,001 and with 23,999, the change output is worth 1 and 999. -/
 example :
-    payWith .allowDustChange 22_001 = .ok (.failure (some (.surplusHasNoDestination (zat 1)))) ∧
+    payWith .allowDustChange 22_001 =
+        .ok (.failure (some (.surplusHasNoDestination (zat 1) true))) ∧
       payWith .allowDustChange 22_999 =
-        .ok (.failure (some (.surplusHasNoDestination (zat 999)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 999) true))) ∧
       payWith .allowDustChange 23_001 = paid 23_001 ironwoodOne [zat 1] (zat 3_000) ∧
       payWith .allowDustChange 23_999 = paid 23_999 ironwoodOne [zat 999] (zat 3_000) := by
   decide

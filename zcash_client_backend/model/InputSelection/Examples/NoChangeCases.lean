@@ -141,14 +141,14 @@ def reportOf (sc : SearchContext) (value : Nat) : Except SearchError (Option Fai
       { attempt := generalIronwood, record := d })
 
 /-- The reports under `reject`. With 52,100, the wallet has only the record of the change mode
-without a change output, and reports that the surplus 100 has no destination. With 53,200, and with
-53,000 for the cap 999, the wallet also has the record of the P2PKH change output, and reports
-"change would be dust" with the surplus of that record: 200 and 0. The proof is `decide +kernel`,
-because plain `decide` reaches the maximum recursion depth. -/
+without a change output, and reports that the surplus 100 has no destination, for a list with a
+change output (`true`). With 53,200, and with 53,000 for the cap 999, the wallet also has the record
+of the P2PKH change output, and reports "change would be dust" with the surplus of that record: 200
+and 0. The proof is `decide +kernel`, because plain `decide` reaches the maximum recursion depth. -/
 example :
     let sc := noChangeSearch .reject 1_000
     reportOf sc 52_100 =
-        .ok (some (.surplusHasNoDestination (zat 100))) ∧
+        .ok (some (.surplusHasNoDestination (zat 100) true)) ∧
       reportOf { sc with settings := { sc.settings with maxSurplusToFee := 999 } } 53_000 =
         .ok (some (.changeWouldBeDust (zat 0) (some (zat 1_000)))) ∧
       reportOf (noChangeSearch .reject 500) 53_200 =

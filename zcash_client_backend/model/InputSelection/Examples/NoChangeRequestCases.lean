@@ -55,12 +55,13 @@ example (action : DustAction) :
 
 /-- One Ironwood note of 54,100 leaves the surplus 100. Under `reject` and under `allowDustChange`,
 the request has no result, and the reason is "the surplus has no destination" with the surplus 100.
-Under `addDustToFee`, the transaction has no change output and pays 4,100. -/
+The value is `true`: the list has P2PKH change, for which the inputs are too low. Under
+`addDustToFee`, the transaction has no change output and pays 4,100. -/
 example :
     (noChangeSearch .reject 1_000).runRequestReport (oneIronwood 54_100) =
-        .ok (.failure (some (.surplusHasNoDestination (zat 100)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 100) true))) ∧
       (noChangeSearch .allowDustChange 1_000).runRequestReport (oneIronwood 54_100) =
-        .ok (.failure (some (.surplusHasNoDestination (zat 100)))) ∧
+        .ok (.failure (some (.surplusHasNoDestination (zat 100) true))) ∧
       (noChangeSearch .addDustToFee 1_000).proposeRequest (oneIronwood 54_100) noSplits none =
         .ok (.result (withoutChange [note 54_100 0] (zat 4_100))) := by
   decide
@@ -93,14 +94,14 @@ example :
 
 /-- A change mode without a change output as the only change mode of every attempt. A note of 54,000
 pays exactly. With a note of 54,001, the request has no result under every dust action, and the
-surplus 1 has no destination. -/
+surplus 1 has no destination. The value in the report is `false`: the list has no change output. -/
 example (action : DustAction) :
     let sc := noChangeSearchWith [noChangeLast] action 1_000
     sc.proposeRequest (oneIronwood 54_000) noSplits none =
         .ok (.result
           { withoutChange [note 54_000 0] (zat 4_000) with changeMode := noChangeLast }) ∧
       sc.runRequestReport (oneIronwood 54_001) =
-        .ok (.failure (some (.surplusHasNoDestination (zat 1)))) := by
+        .ok (.failure (some (.surplusHasNoDestination (zat 1) false))) := by
   cases action <;> decide
 
 /-- The fixed context with the marginal fee 450,000,000,000,000, the limit 1 on the Sapling bundle,
@@ -195,10 +196,11 @@ example :
 
 /-- The reason "the surplus has no destination" has a positive surplus, by
 `SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput`. -/
-example {lists : SearchLists} {v : WalletView} {surplus : Zatoshis} (action : DustAction)
+example {lists : SearchLists} {v : WalletView} {surplus : Zatoshis}
+    {listed : Bool} (action : DustAction)
     (hagree : lists.AgreesWith v (noChangeSearch action 1_000).params)
     (h : (noChangeSearch action 1_000).runRequestReport lists =
-      .ok (.failure (some (.surplusHasNoDestination surplus)))) : 0 < surplus.val :=
+      .ok (.failure (some (.surplusHasNoDestination surplus listed)))) : 0 < surplus.val :=
   (SearchContext.runRequestReport_surplusHasNoDestination_noChangeOutput
     (noChangeSearch_guarantees action) hagree v7Layout_validEstimate h).1
 

@@ -221,7 +221,8 @@ destination". Then the function for a request returns a value `run` of the searc
 no record, the lists pass the test of the range, the all-notes calls return entries `entries`, and
 the choice of the reason from `entries` is `reason`. -/
 theorem exists_entries_of_runRequestReport_eq_failure {reason : FailureReason}
-    (hne : ∀ s t, reason ≠ .changeWouldBeDust s t) (hne' : ∀ s, reason ≠ .surplusHasNoDestination s)
+    (hne : ∀ s t, reason ≠ .changeWouldBeDust s t)
+    (hne' : ∀ s listed, reason ≠ .surplusHasNoDestination s listed)
     (h : sc.runRequestReport lists = .ok (.failure (some reason))) :
     ∃ run entries, sc.runRequest lists = .ok run ∧ run.outcome = .noResult ∧
       run.records = .empty ∧ sc.passesRange lists = true ∧
@@ -231,7 +232,7 @@ theorem exists_entries_of_runRequestReport_eq_failure {reason : FailureReason}
   · rw [hr] at hrep
     exact absurd (Option.some.inj (Except.ok.inj hrep)).symm (hne _ _)
   · rw [hr] at hrep
-    exact absurd (Option.some.inj (Except.ok.inj hrep)).symm (hne' _)
+    exact absurd (Option.some.inj (Except.ok.inj hrep)).symm (hne' _ _)
   · rw [hrec, failureReport_empty_eq_ok_iff] at hrep
     obtain ⟨entries, hcalls, hchoice⟩ := hrep
     obtain ⟨_, hpass, _⟩ := (sc.runRequest_eq_ok_iff lists run).mp hrun

@@ -13,10 +13,11 @@ When the search has a record of the kind `RecordKind.withChange`, the wallet rep
 "change would be dust" with the surplus of the record and the change threshold of the change mode of
 the record (`SearchContext.dustReason`), and makes no all-notes call. Otherwise, when the search has
 a record of the kind `RecordKind.withoutChange`, the wallet reports the reason "the surplus has no
-destination" with the surplus of that record, and makes no all-notes call. Without a record, the
-wallet makes the all-notes calls (`SearchContext.allNotesCalls`): an error of a call ends the
-reporting with that error, and otherwise the wallet chooses the reason from the entries
-(`SearchContext.chooseReason`).
+destination" with the surplus of that record, and with whether the change strategy lists a change
+mode with a change output for the attempt of the record (`SearchContext.surplusReason`), and makes
+no all-notes call. Without a record, the wallet makes the all-notes calls
+(`SearchContext.allNotesCalls`): an error of a call ends the reporting with that error, and
+otherwise the wallet chooses the reason from the entries (`SearchContext.chooseReason`).
 
 For an error of the request, a result of the search and an error that ends the search, the value of
 the function for a request with its report is that error or result, unchanged. For a search without
@@ -58,21 +59,31 @@ def dustReason (sc : SearchContext) (rec : AttemptRecord) : FailureReason :=
   .changeWouldBeDust rec.record.surplus
     (rec.record.changeMode.changeThreshold? (sc.attemptContext rec.attempt).settings)
 
+/-- The reason "the surplus has no destination" for a record of the kind `RecordKind.withoutChange`
+of the search. The argument `sc` is the fixed context, and `rec` is the record with its attempt. The
+result holds the surplus of the record, and whether the change strategy lists a change mode with a
+change output for the attempt of the record (`ListsChangeOutput`). The wallet evaluated the
+candidate of the record over that list. The second value is about that attempt, and not about the
+request or the account. -/
+def surplusReason (sc : SearchContext) (rec : AttemptRecord) : FailureReason :=
+  .surplusHasNoDestination rec.record.surplus
+    (decide (ListsChangeOutput (sc.listedModes rec.attempt.kind rec.attempt.sourceSummary)))
+
 /-- The report of a search without a result. The argument `sc` is the fixed context, `lists` is the
 lists of the search, and `records` holds the records of the search. With the record `rec` of the
 kind `RecordKind.withChange`, the result is `.ok (some (sc.dustReason rec))`. Without a record of
-that kind, and with the record `rec` of the kind `RecordKind.withoutChange`, the result is the
-reason "the surplus has no destination" with the surplus of `rec`. In both cases the wallet makes no
-all-notes call. Without a record, the result is the error of the all-notes calls when a call ends
-the search, and otherwise `.ok` of the choice of the reason from their entries, which is `none` when
-no reason applies. -/
+that kind, and with the record `rec` of the kind `RecordKind.withoutChange`, the result is
+`.ok (some (sc.surplusReason rec))`, the reason "the surplus has no destination". In both cases the
+wallet makes no all-notes call. Without a record, the result is the error of the all-notes calls
+when a call ends the search, and otherwise `.ok` of the choice of the reason from their entries,
+which is `none` when no reason applies. -/
 def failureReport (sc : SearchContext) (lists : SearchLists) (records : Records AttemptRecord) :
     Except SearchError (Option FailureReason) :=
   match records.withChange with
   | some rec => .ok (some (sc.dustReason rec))
   | none =>
     match records.withoutChange with
-    | some rec => .ok (some (.surplusHasNoDestination rec.record.surplus))
+    | some rec => .ok (some (sc.surplusReason rec))
     | none => (sc.allNotesCalls lists).map (sc.chooseReason lists)
 
 variable {sc : SearchContext} {lists : SearchLists}
@@ -86,12 +97,12 @@ theorem failureReport_of_withChange_eq_some {records : Records AttemptRecord} {r
   rw [failureReport, h]
 
 /-- The report without a record of the kind `withChange`, and with the record `rec` of the kind
-`withoutChange`, is the reason "the surplus has no destination" with the surplus of `rec`, whatever
-the all-notes calls would return. -/
+`withoutChange`, is the reason "the surplus has no destination" with the values of `rec`
+(`SearchContext.surplusReason`), whatever the all-notes calls would return. -/
 theorem failureReport_of_withoutChange_eq_some {records : Records AttemptRecord}
     {rec : AttemptRecord} (h : records.withChange = none) (h' : records.withoutChange = some rec) :
     sc.failureReport lists records =
-      .ok (some (.surplusHasNoDestination rec.record.surplus)) := by
+      .ok (some (sc.surplusReason rec)) := by
   rw [failureReport, h]
   dsimp only
   rw [h']
@@ -107,7 +118,7 @@ theorem failureReport_empty (sc : SearchContext) (lists : SearchLists) :
 * some record `rec` is the record of the kind `withChange`, and the report is the reason "change
   would be dust" with the values of `rec`;
 * there is no record of the kind `withChange`, some record `rec` is the record of the kind
-  `withoutChange`, and the report is the reason "the surplus has no destination" with the surplus of
+  `withoutChange`, and the report is the reason "the surplus has no destination" with the values of
   `rec`;
 * there is no record. -/
 theorem failureReport_cases (sc : SearchContext) (lists : SearchLists)
@@ -116,7 +127,7 @@ theorem failureReport_cases (sc : SearchContext) (lists : SearchLists)
         sc.failureReport lists records = .ok (some (sc.dustReason rec))) ∨
       (records.withChange = none ∧ ∃ rec, records.withoutChange = some rec ∧
         sc.failureReport lists records =
-          .ok (some (.surplusHasNoDestination rec.record.surplus))) ∨
+          .ok (some (sc.surplusReason rec))) ∨
       records = .empty := by
   cases h : records.withChange with
   | some rec => exact Or.inl ⟨rec, rfl, failureReport_of_withChange_eq_some h⟩
