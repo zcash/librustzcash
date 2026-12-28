@@ -22,10 +22,16 @@
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
+use core::fmt;
 
 use getset::{CopyGetters, Getters};
 use rand_core::{CryptoRng, Rng};
-use zcash_protocol::{TxId, consensus::BlockHeight, value::Zatoshis, zip315::TargetHeight};
+use zcash_protocol::{
+    ShieldedPool, TxId,
+    consensus::{BlockHeight, NetworkType},
+    value::Zatoshis,
+    zip315::TargetHeight,
+};
 
 use crate::engine::{
     MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction, MigrationTransferId,
@@ -36,7 +42,175 @@ use crate::satisfiability::{DuenessTargets, StepSatisfiability, UnsatisfiableKin
 use crate::scheduling::{self, SyncWakeup, WakeupParams, WakeupScheduleError};
 
 #[cfg(feature = "orchard")]
-use crate::pczt_txid::stored_pczt_txid;
+use {
+    crate::pczt_txid::pczt_txid,
+    pczt::{
+        Pczt,
+        roles::signer::{Error as SignerError, Signer},
+    },
+};
+
+/// Why [`MigrationState::apply_signature`] refused a signed PCZT.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApplySignatureError {
+    /// No transaction with the given id belongs to the migration.
+    UnknownTransaction(MigrationTransferId),
+    /// The transaction is not awaiting a signature: it is already signed, not built yet, or already
+    /// broadcast or mined.
+    NotAwaitingSignature(MigrationTransferId),
+    /// The bytes are not a PCZT of the transaction as it was last built.
+    WrongTransaction(MigrationTransferId),
+    /// The transaction was built for another network than the given one.
+    WrongNetwork,
+    /// The spend at `index` of the `pool` bundle has no signature.
+    MissingSignature {
+        /// The pool of the bundle.
+        pool: ShieldedPool,
+        /// The index of the spend in the bundle.
+        index: usize,
+    },
+    /// The signature of the spend at `index` of the `pool` bundle is not valid for the transaction.
+    InvalidSignature {
+        /// The pool of the bundle.
+        pool: ShieldedPool,
+        /// The index of the spend in the bundle.
+        index: usize,
+    },
+    /// The PCZT that the migration stores for the transaction cannot be signed. The string says
+    /// why.
+    InconsistentState(alloc::string::String),
+}
+
+impl fmt::Display for ApplySignatureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownTransaction(id) => {
+                write!(f, "the migration has no transaction {}", u32::from(*id))
+            }
+            Self::NotAwaitingSignature(id) => write!(
+                f,
+                "transaction {} of the migration is not awaiting a signature",
+                u32::from(*id)
+            ),
+            Self::WrongTransaction(id) => write!(
+                f,
+                "the bytes are not a PCZT of transaction {} of the migration as it was last built",
+                u32::from(*id)
+            ),
+            Self::WrongNetwork => f.write_str("the transaction was built for another network"),
+            Self::MissingSignature { pool, index } => {
+                write!(f, "the {pool:?} spend {index} has no signature")
+            }
+            Self::InvalidSignature { pool, index } => {
+                write!(
+                    f,
+                    "the signature of the {pool:?} spend {index} is not valid"
+                )
+            }
+            Self::InconsistentState(reason) => {
+                write!(f, "the stored PCZT cannot be signed: {reason}")
+            }
+        }
+    }
+}
+
+impl core::error::Error for ApplySignatureError {}
+
+/// The encoding of a spend authorization signature, as a PCZT stores it: a RedJubjub signature for
+/// a Sapling spend, and a RedPallas one for an Orchard or Ironwood spend.
+#[cfg(feature = "orchard")]
+type EncodedSignature = [u8; 64];
+
+/// The signatures to add to the spends of one bundle of a PCZT that awaits them, each with the
+/// index of its spend. `stored` holds the signature of each spend of that bundle, if it has one,
+/// and `signed` those of the same bundle in the PCZT that the signer returned.
+///
+/// Fails with [`ApplySignatureError::MissingSignature`] if `signed` lacks a signature for a spend
+/// that `stored` leaves unsigned.
+#[cfg(feature = "orchard")]
+fn signatures_to_add<'a, S>(
+    pool: ShieldedPool,
+    stored: impl Iterator<Item = &'a Option<EncodedSignature>>,
+    signed: impl Iterator<Item = &'a Option<EncodedSignature>>,
+) -> Result<Vec<(usize, S)>, ApplySignatureError>
+where
+    S: From<EncodedSignature>,
+{
+    // A PCZT of the same transaction has the same spends. Should `signed` have fewer, the ones
+    // that it lacks have no signature.
+    let signed = signed.chain(core::iter::repeat(&None));
+    stored
+        .zip(signed)
+        .enumerate()
+        .filter(|(_, (stored, _))| stored.is_none())
+        .map(|(index, (_, signed))| {
+            let signature = signed.ok_or(ApplySignatureError::MissingSignature { pool, index })?;
+            Ok((index, S::from(signature)))
+        })
+        .collect()
+}
+
+/// The encoding of `stored`, the PCZT of a transaction that awaits signatures, with a signature on
+/// each spend that had none. The signatures are those of `signed`, a PCZT of the same transaction,
+/// and each one is verified. `network` is the network of the transaction.
+#[cfg(feature = "orchard")]
+fn with_signatures_of(
+    stored: &[u8],
+    signed: &Pczt,
+    network: NetworkType,
+) -> Result<Vec<u8>, ApplySignatureError> {
+    fn sapling_signature(spend: &pczt::sapling::Spend) -> &Option<EncodedSignature> {
+        spend.spend_auth_sig()
+    }
+    fn orchard_signature(action: &pczt::orchard::Action) -> &Option<EncodedSignature> {
+        action.spend().spend_auth_sig()
+    }
+    fn inconsistent(reason: impl fmt::Debug) -> ApplySignatureError {
+        ApplySignatureError::InconsistentState(alloc::format!("{reason:?}"))
+    }
+    fn invalid(pool: ShieldedPool, index: usize) -> ApplySignatureError {
+        ApplySignatureError::InvalidSignature { pool, index }
+    }
+
+    let stored = Pczt::parse(stored).map_err(inconsistent)?;
+    let sapling = signatures_to_add(
+        ShieldedPool::Sapling,
+        stored.sapling().spends().iter().map(sapling_signature),
+        signed.sapling().spends().iter().map(sapling_signature),
+    );
+    let orchard = signatures_to_add(
+        ShieldedPool::Orchard,
+        stored.orchard().actions().iter().map(orchard_signature),
+        signed.orchard().actions().iter().map(orchard_signature),
+    );
+    let ironwood = signatures_to_add(
+        ShieldedPool::Ironwood,
+        stored.ironwood().actions().iter().map(orchard_signature),
+        signed.ironwood().actions().iter().map(orchard_signature),
+    );
+
+    let mut signer = Signer::new(stored, network).map_err(|e| match e {
+        SignerError::WrongNetwork { .. } => ApplySignatureError::WrongNetwork,
+        other => inconsistent(other),
+    })?;
+    // The signer verifies each signature against the key and the digest of its spend.
+    for (index, signature) in sapling? {
+        signer
+            .apply_sapling_signature(index, signature)
+            .map_err(|_| invalid(ShieldedPool::Sapling, index))?;
+    }
+    for (index, signature) in orchard? {
+        signer
+            .apply_orchard_signature(index, signature)
+            .map_err(|_| invalid(ShieldedPool::Orchard, index))?;
+    }
+    for (index, signature) in ironwood? {
+        signer
+            .apply_ironwood_signature(index, signature)
+            .map_err(|_| invalid(ShieldedPool::Ironwood, index))?;
+    }
+    signer.finish().serialize().map_err(inconsistent)
+}
 
 /// The next thing to do to advance a committed migration, decided purely from its state. The consumer
 /// performs the corresponding I/O and updates the state (via the commit functions and
@@ -1346,17 +1520,32 @@ where
     /// the caller has it signed out of band and returns the signed PCZT here, matched by `id`. Persist
     /// the state afterwards (`replace_migration`).
     ///
-    /// Returns `true` if the signature was applied. Returns `false`, leaving the state unchanged, if no
-    /// transaction has that `id`, if it is not awaiting a signature (already signed, still an unbuilt
-    /// placeholder, or already broadcast or mined), or if `signed_pczt` is not a PCZT of the transaction
-    /// as it was last built, so a caller can detect a stale or misrouted signature. The last case arises
-    /// when an expired transfer is rebuilt under its `id` before the signature of the expired one arrives.
+    /// `network` is the network of the migration.
     ///
-    /// The signatures themselves are not checked: a PCZT of the right transaction is accepted even if
-    /// some of its spends have no signature or an invalid one.
+    /// # Errors
     ///
-    /// The check that `signed_pczt` is a PCZT of the transaction as it was last built requires the
-    /// `orchard` feature. Without it, any bytes are accepted for a transaction awaiting a signature.
+    /// The state is unchanged if this fails:
+    /// - [`ApplySignatureError::UnknownTransaction`] if no transaction has that `id`;
+    /// - [`ApplySignatureError::NotAwaitingSignature`] if it is not awaiting a signature (already
+    ///   signed, still an unbuilt placeholder, or already broadcast or mined);
+    /// - [`ApplySignatureError::WrongTransaction`] if `signed_pczt` is not a PCZT of the transaction
+    ///   as it was last built, so a caller can detect a stale or misrouted signature. This arises
+    ///   when an expired transfer is rebuilt under its `id` before the signature of the expired one
+    ///   arrives.
+    ///
+    /// - [`ApplySignatureError::WrongNetwork`] if the transaction was built for another network than
+    ///   `network`;
+    /// - [`ApplySignatureError::MissingSignature`] if a spend that the migration left unsigned has
+    ///   no signature in `signed_pczt`;
+    /// - [`ApplySignatureError::InvalidSignature`] if such a signature is not valid for the
+    ///   transaction;
+    /// - [`ApplySignatureError::InconsistentState`] if the stored PCZT cannot be signed.
+    ///
+    /// Only the signatures are taken from `signed_pczt`: each one is checked and copied into the
+    /// PCZT that the migration stores, so nothing else that `signed_pczt` holds is kept.
+    ///
+    /// These checks require the `orchard` feature. Without it, any bytes are accepted for a
+    /// transaction awaiting a signature.
     #[cfg_attr(
         feature = "orchard",
         doc = "",
@@ -1367,27 +1556,36 @@ where
         doc = "",
         doc = "[`build_preparation_unsigned`]: crate::engine"
     )]
-    #[must_use]
-    pub fn apply_signature(&mut self, id: MigrationTransferId, signed_pczt: Vec<u8>) -> bool {
-        let Some(tx) = self
+    pub fn apply_signature(
+        &mut self,
+        network: NetworkType,
+        id: MigrationTransferId,
+        signed_pczt: Vec<u8>,
+    ) -> Result<(), ApplySignatureError> {
+        let tx = self
             .transactions
             .iter_mut()
-            .find(|t| t.id == id && matches!(t.state, MigrationTxState::AwaitingSignature))
-        else {
-            return false;
+            .find(|t| t.id == id)
+            .ok_or(ApplySignatureError::UnknownTransaction(id))?;
+        let built = match (tx.state, tx.built.as_mut()) {
+            (MigrationTxState::AwaitingSignature, Some(built)) => built,
+            _ => return Err(ApplySignatureError::NotAwaitingSignature(id)),
         };
-        let Some(built) = tx.built.as_mut() else {
-            return false;
-        };
-        // Signing does not change the transaction id, so another id is another transaction. Without
-        // the `orchard` feature this crate can neither build a PCZT nor read one.
+        // Without the `orchard` feature this crate can neither build a PCZT nor read one.
         #[cfg(feature = "orchard")]
-        if stored_pczt_txid(&signed_pczt) != Ok(built.txid) {
-            return false;
-        }
+        let signed_pczt = {
+            let signed = Pczt::parse(&signed_pczt)
+                .ok()
+                // Signing does not change the transaction id, so another id is another transaction.
+                .filter(|signed| pczt_txid(signed) == Ok(built.txid))
+                .ok_or(ApplySignatureError::WrongTransaction(id))?;
+            with_signatures_of(&built.pczt, &signed, network)?
+        };
+        #[cfg(not(feature = "orchard"))]
+        let _ = network;
         built.pczt = signed_pczt;
         tx.state = MigrationTxState::Signed;
-        true
+        Ok(())
     }
 
     /// Decides the next step to advance the migration, purely from the persisted state: the single
@@ -1957,6 +2155,9 @@ mod tests {
 
     use crate::scheduling::WakeupParams;
     use proptest::prelude::*;
+
+    /// The network of the PCZTs that the tests pass to [`MigrationState::apply_signature`].
+    const NETWORK: NetworkType = NetworkType::Main;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
 
@@ -2228,22 +2429,27 @@ mod tests {
             let mut awaiting = tx(0, prep(0, 0), MigrationTxState::AwaitingSignature);
             let built = awaiting.built.as_mut().expect("the transaction is built");
             built.txid = txid;
+            built.pczt = signed.clone();
             let mut state = state_with(vec![awaiting]);
 
             // Check: anything but the transaction as built is refused, and changes nothing.
             let exp_awaiting = state.clone();
-            prop_assert!(!state.apply_signature(id, other));
-            prop_assert!(!state.apply_signature(id, not_a_pczt));
+            let wrong_transaction = ApplySignatureError::WrongTransaction(id);
+            prop_assert_eq!(state.apply_signature(NETWORK, id, other), Err(wrong_transaction.clone()));
+            prop_assert_eq!(state.apply_signature(NETWORK, id, not_a_pczt), Err(wrong_transaction));
             prop_assert_eq!(&state, &exp_awaiting);
 
             // Check: the transaction as built is accepted.
-            prop_assert!(state.apply_signature(id, signed.clone()));
+            prop_assert_eq!(state.apply_signature(NETWORK, id, signed.clone()), Ok(()));
             prop_assert_eq!(state.transactions[0].state, MigrationTxState::Signed);
             prop_assert_eq!(state.transactions[0].pczt(), Some(signed.as_slice()));
 
             // Check: it is accepted only once, although the id still matches.
             let exp_signed = state.clone();
-            prop_assert!(!state.apply_signature(id, signed));
+            prop_assert_eq!(
+                state.apply_signature(NETWORK, id, signed),
+                Err(ApplySignatureError::NotAwaitingSignature(id))
+            );
             prop_assert_eq!(state, exp_signed);
         }
     }
@@ -2260,7 +2466,10 @@ mod tests {
 
         state.mark_broadcast(id);
         state.mark_mined(id, BlockHeight::from_u32(10));
-        assert!(!state.apply_signature(id, vec![1u8]));
+        assert_eq!(
+            state.apply_signature(NETWORK, id, vec![1u8]),
+            Err(ApplySignatureError::NotAwaitingSignature(id))
+        );
         state.set_transaction_proved(id, vec![2u8], None);
 
         assert_eq!(state.transactions[0], planned);
@@ -2274,8 +2483,16 @@ mod tests {
         ]);
         // An unknown id, and a transaction not awaiting a signature (already signed), are both
         // rejected without changing any state.
-        assert!(!state.apply_signature(MigrationTransferId(9), vec![1u8]));
-        assert!(!state.apply_signature(MigrationTransferId(1), vec![1u8]));
+        let unknown = MigrationTransferId(9);
+        let signed = MigrationTransferId(1);
+        assert_eq!(
+            state.apply_signature(NETWORK, unknown, vec![1u8]),
+            Err(ApplySignatureError::UnknownTransaction(unknown))
+        );
+        assert_eq!(
+            state.apply_signature(NETWORK, signed, vec![1u8]),
+            Err(ApplySignatureError::NotAwaitingSignature(signed))
+        );
         assert_eq!(
             state.transactions[0].state,
             MigrationTxState::AwaitingSignature

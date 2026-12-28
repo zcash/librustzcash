@@ -75,7 +75,13 @@ fn sign_round_and_apply(
         let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
         let signed = sign_pczt(ChaCha8Rng::seed_from_u64(0), unsigned, network, ask)
             .expect("the signer authorizes the transaction");
-        assert!(state.apply_signature(id, signed.serialize().expect("serializes the signed PCZT")));
+        state
+            .apply_signature(
+                network,
+                id,
+                signed.serialize().expect("the signed PCZT serializes"),
+            )
+            .expect("the signature applies");
     }
 }
 

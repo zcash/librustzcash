@@ -10,15 +10,16 @@
 #![cfg(feature = "orchard")]
 
 use orchard::keys::SpendAuthorizingKey;
+use pczt::roles::signer::Signer;
+use proptest::prelude::*;
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
-use zcash_protocol::TxId;
-use zcash_protocol::consensus::{BlockHeight, Parameters as _};
+use zcash_protocol::consensus::{BlockHeight, NetworkType, Parameters as _};
 use zcash_protocol::value::COIN;
 use zcash_protocol::zip315::TargetHeight;
+use zcash_protocol::{ShieldedPool, TxId};
 
 use zcash_pool_migration::build::sign_pczt;
-#[cfg(feature = "test-dependencies")]
 use zcash_pool_migration::engine::MigrationTransferId;
 use zcash_pool_migration::engine::{
     MigrationPlan, MigrationState, MigrationStatus, MigrationTxKind, MigrationTxState,
@@ -32,7 +33,7 @@ use zcash_pool_migration::satisfiability::{
     AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold, advance_migration,
 };
 use zcash_pool_migration::signing_rounds::SigningRoundBudget;
-use zcash_pool_migration::state::{AdvanceStep, NextAction};
+use zcash_pool_migration::state::{AdvanceStep, ApplySignatureError, NextAction};
 #[cfg(feature = "test-dependencies")]
 use zcash_pool_migration::testing::MIGRATION_SCENARIOS;
 use zcash_pool_migration_memory::{
@@ -663,7 +664,9 @@ fn external_signing_batches_by_action_budget() {
             let unsigned = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
             let signed = sign_pczt(&mut rng, unsigned, network, &ask)
                 .expect("the device signs the transaction");
-            assert!(state.apply_signature(id, signed.serialize().expect("serializes")));
+            state
+                .apply_signature(network, id, signed.serialize().expect("serializes"))
+                .expect("the signature applies");
         }
     }
     backend.replace_migration(&state).unwrap();
@@ -868,5 +871,176 @@ fn orchard_migrations_never_leave_a_transaction_to_build() {
             "{}: the whole migration mines",
             scenario.label
         );
+    }
+}
+
+/// The length of the encoding of a spend authorization signature.
+const SIGNATURE_LENGTH: usize = 64;
+
+/// The value of the note of [`awaiting_signatures`]. Any value that needs a preparation works.
+const NOTE_VALUE: u64 = 3 * COIN;
+
+/// A migration built for an external signer, the id of a transaction of it in which several spends
+/// need a signature, and the unsigned PCZT of that transaction. All are derived from `seed`.
+///
+/// Besides the note that it spends, a preparation has a zero-valued spend of the account for each
+/// output that it returns to the account. The signer signs all of them.
+fn awaiting_signatures(
+    seed: u64,
+) -> (
+    MigrationState<OrchardToIronwood>,
+    MigrationTransferId,
+    pczt::Pczt,
+) {
+    let (mut backend, plan) = plan_notes(seed, &[NOTE_VALUE]);
+    let params = regtest_network(true);
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let (state, unsigned) = build_preparation_unsigned(
+        &params,
+        TargetHeight::from(TARGET_HEIGHT),
+        &mut backend,
+        &plan,
+        &mut rng,
+        ReplanThreshold::DEFAULT,
+    )
+    .expect("builds the migration unsigned");
+    let (id, pczt) = unsigned
+        .into_iter()
+        .map(|tx| {
+            let (id, bytes) = tx.into_parts();
+            let pczt = pczt::Pczt::parse(&bytes).expect("the unsigned PCZT parses");
+            (id, pczt)
+        })
+        .find(|(_, pczt)| unsigned_spends(pczt).len() > 1)
+        .expect("the preparation has several spends to sign");
+    (state, id, pczt)
+}
+
+/// The indexes of the Orchard spends of `pczt` that have no signature.
+fn unsigned_spends(pczt: &pczt::Pczt) -> Vec<usize> {
+    let actions = pczt.orchard().actions().iter().enumerate();
+    actions
+        .filter(|(_, action)| action.spend().spend_auth_sig().is_none())
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// `pczt` with the Orchard spends `indexes` signed by the account of `seed`.
+fn sign_spends(seed: u64, pczt: &pczt::Pczt, indexes: &[usize]) -> pczt::Pczt {
+    let network = regtest_network(true).network_type();
+    let ask = SpendAuthorizingKey::from(&spending_key(seed));
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut signer = Signer::new(pczt.clone(), network).expect("the PCZT is signable");
+    for index in indexes {
+        signer
+            .sign_orchard(&mut rng, *index, &ask)
+            .expect("the account authorizes the spend");
+    }
+    signer.finish()
+}
+
+proptest! {
+    /// A PCZT that comes back as it was sent, without a signature, is refused.
+    #[test]
+    fn apply_signature_refuses_an_unsigned_pczt(seed in any::<u64>()) {
+        let network = regtest_network(true).network_type();
+        let (mut state, id, unsigned) = awaiting_signatures(seed);
+        let exp_state = state.clone();
+        let index = unsigned_spends(&unsigned)[0];
+        let exp_error = ApplySignatureError::MissingSignature { pool: ShieldedPool::Orchard, index };
+        let bytes = unsigned.serialize().expect("the PCZT serializes");
+
+        let result = state.apply_signature(network, id, bytes);
+
+        prop_assert_eq!(result, Err(exp_error));
+        prop_assert_eq!(state, exp_state);
+    }
+
+    /// A PCZT in which one of the spends that need a signature has none is refused.
+    #[test]
+    fn apply_signature_refuses_a_pczt_with_a_spend_left_unsigned(
+        seed in any::<u64>(),
+        left_unsigned in any::<prop::sample::Index>(),
+    ) {
+        let network = regtest_network(true).network_type();
+        let (mut state, id, unsigned) = awaiting_signatures(seed);
+        let exp_state = state.clone();
+        let mut spends = unsigned_spends(&unsigned);
+        let index = spends.remove(left_unsigned.index(spends.len()));
+        let exp_error = ApplySignatureError::MissingSignature { pool: ShieldedPool::Orchard, index };
+        let partly_signed = sign_spends(seed, &unsigned, &spends);
+        let bytes = partly_signed.serialize().expect("the PCZT serializes");
+
+        let result = state.apply_signature(network, id, bytes);
+
+        prop_assert_eq!(result, Err(exp_error));
+        prop_assert_eq!(state, exp_state);
+    }
+
+    /// A signed PCZT in which one bit or more of a signature changed is refused.
+    #[test]
+    fn apply_signature_refuses_a_changed_signature(
+        seed in any::<u64>(),
+        changed_spend in any::<prop::sample::Index>(),
+        changed_byte in 0..SIGNATURE_LENGTH,
+        change in 1..=u8::MAX,
+    ) {
+        let network = regtest_network(true).network_type();
+        let (mut state, id, unsigned) = awaiting_signatures(seed);
+        let exp_state = state.clone();
+        let spends = unsigned_spends(&unsigned);
+        let index = spends[changed_spend.index(spends.len())];
+        let exp_error = ApplySignatureError::InvalidSignature { pool: ShieldedPool::Orchard, index };
+        let signed = sign_spends(seed, &unsigned, &spends);
+        let signature = signed.orchard().actions()[index]
+            .spend()
+            .spend_auth_sig()
+            .expect("the spend is signed");
+        let mut bytes = signed.serialize().expect("the PCZT serializes");
+        let at = bytes
+            .windows(SIGNATURE_LENGTH)
+            .position(|window| window == signature)
+            .expect("the encoding holds the signature");
+        bytes[at + changed_byte] ^= change;
+
+        let result = state.apply_signature(network, id, bytes);
+
+        prop_assert_eq!(result, Err(exp_error));
+        prop_assert_eq!(state, exp_state);
+    }
+
+    /// A PCZT with a valid signature on each spend that needs one is accepted. The transaction is
+    /// then signed, and is the same transaction.
+    #[test]
+    fn apply_signature_accepts_a_pczt_with_every_spend_signed(seed in any::<u64>()) {
+        let network = regtest_network(true).network_type();
+        let (mut state, id, unsigned) = awaiting_signatures(seed);
+        let exp_txid = pczt_txid(&unsigned).expect("the PCZT has a transaction id");
+        let signed = sign_spends(seed, &unsigned, &unsigned_spends(&unsigned));
+        let bytes = signed.serialize().expect("the PCZT serializes");
+
+        let result = state.apply_signature(network, id, bytes);
+
+        prop_assert_eq!(result, Ok(()));
+        let transaction = state.transaction(id).expect("the transaction exists");
+        prop_assert_eq!(transaction.state(), MigrationTxState::Signed);
+        let stored = transaction.pczt().expect("the transaction is built");
+        let stored = pczt::Pczt::parse(stored).expect("the stored PCZT parses");
+        prop_assert_eq!(unsigned_spends(&stored), Vec::<usize>::new());
+        prop_assert_eq!(pczt_txid(&stored), Ok(exp_txid));
+    }
+
+    /// A signed PCZT is refused for another network than that of the migration.
+    #[test]
+    fn apply_signature_refuses_another_network(seed in any::<u64>()) {
+        let (mut state, id, unsigned) = awaiting_signatures(seed);
+        let exp_state = state.clone();
+        let signed = sign_spends(seed, &unsigned, &unsigned_spends(&unsigned));
+        let bytes = signed.serialize().expect("the PCZT serializes");
+
+        let result = state.apply_signature(NetworkType::Main, id, bytes);
+
+        prop_assert_eq!(result, Err(ApplySignatureError::WrongNetwork));
+        prop_assert_eq!(state, exp_state);
     }
 }
