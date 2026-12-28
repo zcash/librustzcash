@@ -4764,6 +4764,54 @@ pub trait WalletWrite:
         range: Range<BlockHeight>,
     ) -> Result<(), <Self as WalletRead>::Error>;
 
+    /// Raises the unscanned blocks of the note commitment tree shards of `pool` that hold the
+    /// blocks from `from` up to, but not including, `to` to
+    /// [`ScanPriority::PriorityRecovery`], so that they are scanned before the rest of the
+    /// wallet's history. With `to` set to `None`, the blocks end at the chain tip.
+    ///
+    /// Use this when the caller expects notes in those blocks, as for a gift card or a paper
+    /// wallet. The wallet raises whole shards, because it needs every block of a shard to
+    /// build the witness of a note in that shard. A note that the wallet finds in the raised
+    /// blocks still becomes spendable only when the wallet has also scanned the blocks up
+    /// to the anchor height that the confirmations policy of the spend selects. The work of
+    /// higher priority covers those blocks.
+    ///
+    /// The wallet takes the block range of each shard from the subtree roots that the caller
+    /// stored earlier, for example with
+    /// [`WalletCommitmentTrees::put_sapling_subtree_roots`]: a shard starts in the block that
+    /// completes the previous shard and ends in the block that completes it, so that block
+    /// is in both shards. The shard that is not yet complete ends at the chain tip. The
+    /// raised blocks can therefore start below `from` and end at or above `to`. A wallet
+    /// that has no subtree roots for `pool` treats all the blocks of the pool as one shard.
+    /// A request that ends at or below the activation of `pool` raises nothing.
+    ///
+    /// No block above the chain tip that the wallet knows is raised, also when the subtree
+    /// roots are newer than that chain tip: the next chain tip update queues those blocks.
+    /// The blocks below the wallet birthday are left out.
+    ///
+    /// [`WalletRead::suggest_scan_ranges`] offers the raised blocks ahead of
+    /// [`ScanPriority::FoundNote`], [`ScanPriority::OpenAdjacent`] and
+    /// [`ScanPriority::Historic`] work, and after [`ScanPriority::ChainTip`],
+    /// [`ScanPriority::Anchor`] and [`ScanPriority::Verify`] work. Queue entries that record
+    /// blocks as [`ScanPriority::Scanned`], or that have a higher priority than
+    /// [`ScanPriority::PriorityRecovery`], are left as they are. A caller learns which
+    /// blocks were raised from the priorities that [`WalletRead::suggest_scan_ranges`]
+    /// returns.
+    ///
+    /// A caller that downloads the suggested ranges from a server downloads the raised
+    /// blocks earlier than it would otherwise. The server can infer from that order that the
+    /// caller has an interest in those blocks. The server does not learn which note or
+    /// which transaction the caller looks for.
+    ///
+    /// A `to` at or below `from` queues nothing and is not an error. Returns an error, and
+    /// leaves the queue unchanged, when the wallet does not know the chain tip.
+    fn queue_recovery(
+        &mut self,
+        pool: ShieldedPool,
+        from: BlockHeight,
+        to: Option<BlockHeight>,
+    ) -> Result<(), <Self as WalletRead>::Error>;
+
     /// Updates the state of the wallet database by persisting the provided block information,
     /// along with the note commitments that were detected when scanning the block for transactions
     /// pertaining to this wallet.
