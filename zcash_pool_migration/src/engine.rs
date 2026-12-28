@@ -1112,7 +1112,7 @@ where
     }
 
     /// The transaction `id`, or `None` if this migration has none with that id.
-    pub(crate) fn transaction(&self, id: MigrationTransferId) -> Option<&MigrationTransaction<C>> {
+    pub fn transaction(&self, id: MigrationTransferId) -> Option<&MigrationTransaction<C>> {
         self.transactions.iter().find(|tx| tx.id == id)
     }
 
