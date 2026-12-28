@@ -7,12 +7,12 @@ This module defines the procedure by which the wallet adds free inputs to an uns
 any test of a new candidate (`SearchContext.addInputsBy`), and the procedure for a payment
 (`SearchContext.addFreeInputs`). The wallet goes through the value pools in which it looks for free
 inputs (`SearchContext.searchesFreeNotes`), in the pool order, and then through the transparent
-input classes among whose outputs it does so (`SearchContext.freeOutputClasses`), in their order. It
-goes through each value pool and each class once. For the inputs of each of them
-(`SearchContext.stepInputs`), it makes the step of one input class (`SearchContext.freeInputStep`)
-on the proposal that it kept from the steps before, starting with the unswept proposal. The value of
-the procedure is the proposal with free inputs. The procedure has no error: when there is no new
-candidate of a step for which the test returns a balance, the wallet keeps the proposal that it had.
+source classes of the request, in order (`SearchContext.orderedSourceClasses`). It goes through each
+value pool and each class once. For the inputs of each of them (`SearchContext.stepInputs`), it
+makes the step of one input class (`SearchContext.freeInputStep`) on the proposal that it kept from
+the steps before, starting with the unswept proposal. The value of the procedure is the proposal
+with free inputs. The procedure has no error: when there is no new candidate of a step for which the
+test returns a balance, the wallet keeps the proposal that it had.
 
 The module holds these theorems, for every unswept proposal and every test:
 
@@ -343,15 +343,15 @@ theorem freeInputsFold_outputs :
         (hk.trialsExtend_outputs ht))
 
 /-- The proposal after the steps of the procedure has the facts of a proposal in the procedure, for
-the classes `sc.freeOutputClasses a m`. -/
+the classes `sc.orderedSourceClasses`. -/
 theorem addInputsBy_fold (sc : SearchContext) (lists : SearchLists)
     (test : CandidateTest) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
-    sc.FreeInputsFold lists test a notes m b (sc.freeOutputClasses a m)
+    sc.FreeInputsFold lists test a notes m b sc.orderedSourceClasses
       (sc.addInputsBy lists test a notes m b) := by
   unfold addInputsBy stepInputs
   rw [List.foldl_append]
-  exact freeInputsFold_outputs _ [] _ (sc.freeOutputClasses_nodup a m)
+  exact freeInputsFold_outputs _ [] _ (sc.orderedClasses_nodup _)
     (freeInputsFold_notes _ _ (Pool.all_nodup.filter _) (fun _ hx => (List.mem_filter.mp hx).2)
       (fun _ _ => rfl) (freeInputsFold_init sc lists test a notes m b))
 
@@ -422,12 +422,12 @@ theorem FreeInputsFold.unswept_or_testedProposal
       tests := hk.changeMode_eq.symm ▸ ((freeInputBalance?_eq_some_iff ..).mp ht).1 }⟩
 
 /-- The proposal with free inputs of a payment has the facts of a proposal in the procedure, for the
-test of a payment and the classes `sc.freeOutputClasses a m`. -/
+test of a payment and the classes `sc.orderedSourceClasses`. -/
 theorem addFreeInputs_fold (sc : SearchContext) (lists : SearchLists)
     (splits? : Option (AttemptKind → SourceSummary → List ChangeMode)) (a : Attempt)
     (notes : Pool → List Note) (m : ChangeMode) (b : TransactionBalance) :
     sc.FreeInputsFold lists (sc.freeInputBalance? splits? a m b.feePaid) a notes m b
-      (sc.freeOutputClasses a m) (sc.addFreeInputs lists splits? a notes m b) :=
+      sc.orderedSourceClasses (sc.addFreeInputs lists splits? a notes m b) :=
   sc.addInputsBy_fold lists _ a notes m b
 
 /-- The proposal with free inputs of a payment is the unswept proposal, or it has more notes than

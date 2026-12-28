@@ -7,9 +7,8 @@ This module holds theorems about every change mode and every proposal, with and 
 
 * the proposal with further inputs passes the tests of a candidate with further inputs, and its
   transparent inputs are those of the attempt of the result followed by first free outputs of each
-  class among whose outputs the wallet looks for free inputs
-  (`SearchContext.addFurtherInputs_tested`). With a sweep, they are those of the attempt of the
-  result alone (`SearchContext.sweep_attempt`);
+  source class of the request (`SearchContext.addFurtherInputs_tested`). With a sweep, they are
+  those of the attempt of the result alone (`SearchContext.sweep_attempt`);
 * so does every proposal of a request, for the attempt of the result that the function for a request
   with its report returns (`SearchContext.proposeRequest_tested`), when the lists agree with a view.
   The theorem has no hypothesis on the lists with splits, on the sweep plan or on the guarantees of
@@ -36,21 +35,20 @@ variable {sc : SearchContext} {lists : SearchLists} {v : WalletView} {a : Attemp
 /-- The proposal with further inputs passes the tests of a candidate with further inputs
 (`SearchContext.TestedProposal`), for some optional lists with splits. Its transparent inputs are
 those that every candidate of `a` spends, followed by first free outputs of each class of
-`sc.freeOutputClasses a m'`, for its change mode `m'` (`Proposal.ExtendsOutputs`). The hypothesis is
-that the unswept proposal is sound for the list `sc.modesFor (splitsOf []) a.kind a.sourceSummary`.
--/
+`sc.orderedSourceClasses` (`Proposal.ExtendsOutputs`). The hypothesis is that the unswept proposal
+is sound for the list `sc.modesFor (splitsOf []) a.kind a.sourceSummary`. -/
 theorem addFurtherInputs_tested
     (hs : sc.ProposalSound v a (sc.modesFor (splitsOf []) a.kind a.sourceSummary) notes m b) :
     ∃ splits?, sc.TestedProposal splits? a
         (sc.addFurtherInputs lists splitsOf sweep? a notes m b) ∧
       (sc.addFurtherInputs lists splitsOf sweep? a notes m b).ExtendsOutputs a.outputs
-        (sc.freeOutputClasses a (sc.addFurtherInputs lists splitsOf sweep? a notes m b).changeMode)
+        sc.orderedSourceClasses
         (sc.freeOutputsIn lists a) := by
   cases hplan : a.sweepPlan? sweep? with
   | none =>
     rw [addFurtherInputs_of_none hplan]
     have hk := sc.addFreeInputs_fold lists (splitsOf []) a notes m b
-    refine ⟨splitsOf [], ?_, by rw [hk.changeMode_eq]; exact hk.extendsOutputs⟩
+    refine ⟨splitsOf [], ?_, hk.extendsOutputs⟩
     rcases hk.unswept_or_testedProposal with heq | ⟨_, htested⟩
     · rw [heq]
       exact testedProposal_of_proposalSound hs
@@ -74,15 +72,14 @@ theorem addFurtherInputs_tested
 The result is the proposal `R` that the function for a request with its report returns
 (`SearchContext.runRequestReport`), and `R.attempt` is an attempt of the search. The transparent
 outputs of `P` are those that every candidate of `R.attempt` spends, followed by first free outputs
-of each class of `sc.freeOutputClasses R.attempt P.changeMode`, in the order of the classes
-(`Proposal.ExtendsOutputs`). The hypotheses are that the lists agree with the view `v`, and that the
-function for the proposal of a request returns the result `P`. The theorem has no hypothesis on
-`splitsOf` and `sweep?`. -/
+of each class of `sc.orderedSourceClasses`, in the order of the classes (`Proposal.ExtendsOutputs`).
+The hypotheses are that the lists agree with the view `v`, and that the function for the proposal of
+a request returns the result `P`. The theorem has no hypothesis on `splitsOf` and `sweep?`. -/
 theorem proposeRequest_tested (hagree : lists.AgreesWith v sc.params) {P : Proposal}
     (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
     ∃ R splits?, sc.runRequestReport lists = .ok (.result R) ∧
       R.attempt ∈ sc.attempts lists ∧ sc.TestedProposal splits? R.attempt P ∧
-      P.ExtendsOutputs R.attempt.outputs (sc.freeOutputClasses R.attempt P.changeMode)
+      P.ExtendsOutputs R.attempt.outputs sc.orderedSourceClasses
         (sc.freeOutputsIn lists R.attempt) := by
   obtain ⟨⟨a, notes, m, b⟩, hreport, hfinish⟩ := (proposeRequest_eq_result_iff ..).mp h
   obtain ⟨r, hrun, hr⟩ := (runRequestReport_eq_result_iff ..).mp hreport
@@ -103,10 +100,10 @@ theorem proposeRequest_tested (hagree : lists.AgreesWith v sc.params) {P : Propo
 
 /-- Every transparent input of a proposal has a source class of the request. Let `a` be an attempt
 of the list, and let the transparent outputs that `P` spends be those that every candidate of `a`
-spends, followed by first free outputs of each class of `sc.freeOutputClasses a m`. Then the class
-of each of them is a source class of the request. -/
+spends, followed by first free outputs of each class of `sc.orderedSourceClasses`. Then the class of
+each of them is a source class of the request. -/
 theorem isSourceClass_of_extendsOutputs {P : Proposal} (ha : a ∈ sc.attempts lists)
-    (h : P.ExtendsOutputs a.outputs (sc.freeOutputClasses a m) (sc.freeOutputsIn lists a)) :
+    (h : P.ExtendsOutputs a.outputs sc.orderedSourceClasses (sc.freeOutputsIn lists a)) :
     ∀ o ∈ P.attempt.outputs, sc.isSourceClass o.cls = true := by
   intro o ho
   obtain ⟨j, hj⟩ := h
@@ -115,7 +112,7 @@ theorem isSourceClass_of_extendsOutputs {P : Proposal} (ha : a ∈ sc.attempts l
   · exact ((isOutputSet_of_mem_attempts ha).of_mem ho).1
   · obtain ⟨t, ht, ho⟩ := List.mem_flatMap.mp ho
     rw [(mem_freeOutputsIn_iff.mp (List.mem_of_mem_take ho)).2.1]
-    exact (Bool.and_eq_true_iff.mp ((sc.mem_freeOutputClasses_iff a m t).mp ht)).2
+    exact (sc.mem_orderedClasses_iff _ t).mp ht
 
 /-- The transparent inputs of every proposal of a request.
 
@@ -153,7 +150,7 @@ theorem proposeRequest_transparentInputs (hagree : lists.AgreesWith v sc.params)
         (outputs_sublist_of_agreesWith hagree (locks_mem_of_mem_attempts ha) hsourceO).subset
         (hfurther o ho))
   · rw [hj]
-    exact outpoints_nodup_append_freeOutputs hagree ha P.changeMode j
+    exact outpoints_nodup_append_freeOutputs hagree ha j
 
 /-- The facts of the fee hold for every proposal of a request (`SearchContext.FeeFacts`): its
 transaction pays at least the mode fee, and at most `maxSurplusToFee` above it. The hypotheses are

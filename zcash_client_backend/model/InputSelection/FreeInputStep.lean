@@ -28,7 +28,7 @@ This module defines:
   no note otherwise;
 * the inputs of the steps of the procedure, in order (`SearchContext.stepInputs`): the dust notes of
   each value pool in which the wallet looks for free inputs, and then the free outputs of each
-  transparent input class among whose outputs it does so (`SearchContext.freeOutputClasses`);
+  source class of the request, in order (`SearchContext.orderedSourceClasses`);
 * whether the mode fee with a number of further spends in an input class is the mode fee of the
   unswept proposal (`SearchContext.sameModeFee`), and the greatest such number, up to the number of
   the inputs of the step (`SearchContext.freeCount`);
@@ -226,12 +226,12 @@ theorem distinctPositions_append_take_freeNoteLists {lists : SearchLists} {v : W
 argument `sc` is the fixed context, `lists` is the note lists of the search, `a` is the attempt of
 the result, and `m` is the change mode of the unswept proposal. The result holds, for each value
 pool `x` in which the wallet looks for free inputs, in the pool order, the notes
-`sc.dustIn lists a x` of `x`, and then, for each class `t` of `sc.freeOutputClasses a m`, in order,
+`sc.dustIn lists a x` of `x`, and then, for each class `t` of `sc.orderedSourceClasses`, in order,
 the outputs `sc.freeOutputsIn lists a t` of `t`. -/
 def stepInputs (sc : SearchContext) (lists : SearchLists) (a : Attempt) (m : ChangeMode) :
     List ClassInputs :=
   ((Pool.all.filter (sc.searchesFreeNotes a m)).map fun x => .notes x (sc.dustIn lists a x)) ++
-    (sc.freeOutputClasses a m).map fun t => .outputs t (sc.freeOutputsIn lists a t)
+    sc.orderedSourceClasses.map fun t => .outputs t (sc.freeOutputsIn lists a t)
 
 /-! ## The number of further spends with the mode fee of the unswept proposal -/
 

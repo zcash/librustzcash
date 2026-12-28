@@ -9,7 +9,8 @@ classes, the one with the smaller input comes first, and for equal sizes the one
 outputs (`SearchContext.classBefore`). The wallet goes through the classes with a property in this
 order: first the classes of the kinds that it spends before notes (`TransparentKind.beforeNotes`),
 and then those of the other kinds, each part by `SearchContext.classBefore`
-(`SearchContext.orderedClasses`, `SearchContext.orderedClassesOf`).
+(`SearchContext.orderedClasses`, `SearchContext.orderedClassesOf`). The source classes of the
+request in this order are `SearchContext.orderedSourceClasses`.
 
 The module holds these theorems:
 
@@ -83,6 +84,12 @@ the other kinds after them. Each of the two parts is in the order of `SearchCont
 def orderedClasses (sc : SearchContext) (p : TransparentClass → Bool) : List TransparentClass :=
   sc.orderedClassesOf p TransparentKind.beforeNotes ++
     sc.orderedClassesOf p fun kind => !kind.beforeNotes
+
+/-- The source classes of the request (`SearchContext.isSourceClass`), in the order in which the
+wallet goes through classes (`SearchContext.orderedClasses`). The argument `sc` is the fixed
+context. -/
+def orderedSourceClasses (sc : SearchContext) : List TransparentClass :=
+  sc.orderedClasses sc.isSourceClass
 
 /-- A class is in `sc.orderedClassesOf p keep` exactly when it has the property and its kind
 satisfies `keep`. -/

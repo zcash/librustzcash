@@ -12,9 +12,8 @@ Ironwood note of 30,000, the wallet adds both outputs, and the attempt of the pr
 
 The inputs are arguments of the helper functions here, and no example has the choice of these inputs
 by the wallet. In the context `outputPaymentSearch` the fee is fixed, so the floor of every input
-class is 0, and the inputs of these examples are no free inputs of a request. The transaction of the
-result has no transparent input and no transparent output, so for this result the wallet looks for
-no free input among transparent outputs.
+class is 0, and the inputs of these examples are no free inputs of a request. The result has no
+transparent input, so no transparent output can be a free input for this result.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.

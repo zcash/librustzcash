@@ -25,7 +25,7 @@ from those of a payment in the value pools with queries alone.
 The module defines:
 
 * the named input classes in order (`AllFundsRequest.classes`): the value pools in the pool order,
-  and then the transparent input classes in the order of `SearchContext.orderedClasses`;
+  and then the source classes of the request in order (`SearchContext.orderedSourceClasses`);
 * the values of the inputs of the list of each input class (`AllFundsRequest.values`), with their
   number (`AllFundsRequest.lengths`);
 * the selection of counts of the request (`AllFundsRequest.selection`, module `CountSelection`),
@@ -71,7 +71,7 @@ of each named value pool in the pool order, and then the source classes of the r
 in which the wallet goes through classes. -/
 def classes (q : AllFundsRequest) : List InputClass :=
   (Pool.all.filter q.namedPool).map .notes ++
-    ((q.contextWith 0).orderedClasses q.params.sourceClasses).map .transparent
+    (q.contextWith 0).orderedSourceClasses.map .transparent
 
 /-- The notes of the value pool `x` are a named input class exactly when `x` is a named value
 pool. -/

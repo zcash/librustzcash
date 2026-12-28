@@ -13,11 +13,11 @@ gets no free input.
 
 The wallet looks for free inputs in a value pool of a class with "all" with a cap of at least 1 that
 is a source value pool of the first proposal, or that has its change output. It looks for free
-inputs among the legacy outputs too, when the request takes all of them: the transaction has a
-transparent output. The free inputs are dust notes and uneconomic outputs of the lists from storage,
-for all lock classes of the policy together. The wallet takes only the uneconomic outputs at the
-address of a transparent input of the first proposal (`SearchContext.freeOutputsIn`). The free
-inputs are behind the eligible inputs, which the two selections read.
+inputs among the legacy outputs too, when the request takes all of them. The free inputs are dust
+notes and uneconomic outputs of the lists from storage, for all lock classes of the policy together.
+The wallet takes only the uneconomic outputs at the address of a transparent input of the first
+proposal (`SearchContext.freeOutputsIn`). The free inputs are behind the eligible inputs, which the
+two selections read.
 
 The test of a new candidate is `ClassRequest.testFreeInputs`. The value of a free input goes to the
 output of the request. The notes of the exact classes, the change mode and the balance stay those of
@@ -159,7 +159,7 @@ Conclusion: the facts of `ClassRequest.IsFinal` hold for `q.withFreeInputs lists
 theorem withFreeInputs_isFinal (ha : q.Assumptions lists v) (h : q.IsAnswer lists v stage s P) :
     q.IsFinal lists v s P (q.withFreeInputs lists P) := by
   have hk : (q.contextWith 0).FreeInputsFold lists (q.testFreeInputs P) P.attempt P.notes
-      P.changeMode P.balance ((q.contextWith 0).freeOutputClasses P.attempt P.changeMode)
+      P.changeMode P.balance (q.contextWith 0).orderedSourceClasses
       (q.withFreeInputs lists P) :=
     (q.contextWith 0).addInputsBy_fold lists _ P.attempt P.notes P.changeMode P.balance
   generalize q.withFreeInputs lists P = Q at hk
@@ -197,9 +197,7 @@ theorem withFreeInputs_isFinal (ha : q.Assumptions lists v) (h : q.IsAnswer list
     { toFreeInputsInView := hk.freeInputsInView ha.allPart.agrees rfl rfl
         (fun x hx => (AllFundsRequest.notes_mem_classes_iff _ x).mp
           (mem_allPart_of_searchesFreeNotes ha h hx))
-        (fun _ ht => (Bool.and_eq_true_iff.mp
-          ((SearchContext.mem_freeOutputClasses_iff ..).mp ht)).2)
-        hkind hlocks hsources h.selection.distinctPositions
+        rfl hkind hlocks hsources h.selection.distinctPositions
         (fun x note hnote => by
           obtain ⟨c, _, hc⟩ :=
             ((v x).mem_eligibleFor_iff ..).mp (h.selection.mem_notes x note hnote).2

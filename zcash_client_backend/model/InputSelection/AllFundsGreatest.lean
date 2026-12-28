@@ -89,7 +89,7 @@ theorem eligibleSelection_first (hagree : lists.AgreesFor v q.params [q.locks])
     fun t ht => by
       rw [eligibleOutputsIn_eq hagree ht]
       exact (List.take_sublist _ _).trans List.filter_sublist
-  have hsource : ∀ t ∈ (q.contextWith 0).orderedClasses q.params.sourceClasses,
+  have hsource : ∀ t ∈ (q.contextWith 0).orderedSourceClasses,
       q.params.sourceClasses t = true := fun t =>
     ((q.contextWith 0).mem_orderedClasses_iff _ t).mp
   refine ⟨fun x => ?_, fun x note hnote => ?_, ?_, fun o ho => ?_⟩

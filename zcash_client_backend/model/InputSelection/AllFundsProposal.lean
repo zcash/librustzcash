@@ -40,7 +40,7 @@ choice of counts. Of the source class `t`, the result has the first `counts (.tr
 eligible outputs of the list. -/
 def firstOutputs (q : AllFundsRequest) (lists : SearchLists) (counts : SpendCounts) :
     List SpendableOutput :=
-  ((q.contextWith 0).orderedClasses q.params.sourceClasses).flatMap fun t =>
+  (q.contextWith 0).orderedSourceClasses.flatMap fun t =>
     ((q.contextWith 0).eligibleOutputsIn lists q.locks t).take (counts (.transparent t))
 
 /-- The proposal of a choice of counts. The argument `q` is the request, `lists` is the lists,
@@ -70,10 +70,11 @@ theorem ofNotes_first_eq_candidateOf {q : AllFundsRequest} {lists : SearchLists}
   have houtputs : ∀ t, (q.firstOutputs lists counts).filter (fun o => decide (o.cls = t)) =
       ((q.contextWith 0).eligibleOutputsIn lists q.locks t).take (counts (.transparent t)) := by
     intro t
-    refine (SpendableOutput.filter_flatMap_of_cls (fun u o ho =>
+    refine (SpendableOutput.filter_flatMap_of_cls
+      (l := (q.contextWith 0).orderedSourceClasses) (fun u o ho =>
       (SearchContext.mem_eligibleOutputsIn_iff.mp (List.mem_of_mem_take ho)).2.1) t
       ((q.contextWith 0).orderedClasses_nodup _)).trans ?_
-    by_cases ht : t ∈ (q.contextWith 0).orderedClasses q.params.sourceClasses
+    by_cases ht : t ∈ (q.contextWith 0).orderedSourceClasses
     · exact ite_eq_left ht
     · have hzero : counts (.transparent t) = 0 := Nat.eq_zero_of_not_pos fun hpos =>
         ht (((q.contextWith 0).mem_orderedClasses_iff _ t).mpr

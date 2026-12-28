@@ -14,20 +14,18 @@ The value of a free input goes to the residual output. For a split, the wallet d
 residual among the change outputs. The request, and so the split, stay the same for the whole step.
 
 The wallet looks for free inputs in a named value pool with a cap of at least 1 that is a source
-value pool of the unswept proposal, or that holds the residual output or another payout. It looks
-for free inputs among the outputs of a named transparent input class when the transaction of the
-unswept proposal has a transparent input or a transparent output, such as a transparent payout. The
-free inputs are dust notes and uneconomic outputs of the lists from storage, for all lock classes of
-the policy together. The wallet takes only the uneconomic outputs at the address of a transparent
-input of the unswept proposal (`SearchContext.freeOutputsIn`). So it adds no transparent input to an
-unswept proposal that spends notes alone, also beside a transparent payout. The free inputs are
-behind the eligible inputs, which the selection reads.
+value pool of the unswept proposal, or that holds the residual output or another payout. It then
+goes through the named transparent input classes. The free inputs are dust notes and uneconomic
+outputs of the lists from storage, for all lock classes of the policy together. The wallet takes
+only the uneconomic outputs at the address of a transparent input of the unswept proposal
+(`SearchContext.freeOutputsIn`). So it adds no transparent input to an unswept proposal that spends
+notes alone, also beside a transparent payout. The free inputs are behind the eligible inputs, which
+the selection reads.
 
 The module holds these theorems:
 
-* every value pool and every transparent input class in which the wallet looks for free inputs is a
-  named input class (`AllFundsRequest.namedPool_of_searchesFreeNotes`,
-  `AllFundsRequest.sourceClass_of_mem_freeOutputClasses`);
+* every value pool in which the wallet looks for free inputs is a named value pool
+  (`AllFundsRequest.namedPool_of_searchesFreeNotes`);
 * the facts of the proposal with free inputs (`AllFundsRequest.IsFinal`,
   `AllFundsRequest.withFreeInputs_isFinal`): the inputs of the unswept proposal come first; the free
   inputs are distinct inputs of the view, of named input classes, worth more than 0 and at most the
@@ -64,7 +62,7 @@ def withFreeInputs (q : AllFundsRequest) (lists : SearchLists) (U : Proposal) : 
 
 variable {q : AllFundsRequest} {lists : SearchLists} {v : WalletView} {U : Proposal} {r : Nat}
 
-/-! ## The classes among which the wallet looks for free inputs -/
+/-! ## The value pools in which the wallet looks for free inputs -/
 
 /-- A value pool in which the wallet looks for free inputs is a named value pool.
 
@@ -95,12 +93,6 @@ theorem namedPool_of_searchesFreeNotes (hpre : q.MeetsPreconditions)
   obtain ⟨hu, hp, _⟩ := ((q.contextWith 0).queried_eq_true_iff x).mp
     (SearchContext.queried_of_searchesFreeNotes hrules husable hv3 h)
   exact Bool.and_eq_true_iff.mpr ⟨hu, hp⟩
-
-/-- A transparent input class among whose outputs the wallet looks for free inputs is a source class
-of the request. -/
-theorem sourceClass_of_mem_freeOutputClasses {a : Attempt} {t : TransparentClass}
-    (h : t ∈ (q.contextWith 0).freeOutputClasses a q.mode) : q.params.sourceClasses t = true :=
-  (Bool.and_eq_true_iff.mp ((SearchContext.mem_freeOutputClasses_iff ..).mp h)).2
 
 /-! ## The facts of the proposal with free inputs -/
 
@@ -134,7 +126,7 @@ theorem withFreeInputs_isFinal (hpre : q.MeetsPreconditions)
     q.IsFinal lists v U (q.withFreeInputs lists U) r := by
   have hk : (q.contextWith 0).FreeInputsFold lists
       (fun notes outputs => q.deliver? (Candidate.ofNotes notes outputs)) U.attempt U.notes
-      U.changeMode U.balance ((q.contextWith 0).freeOutputClasses U.attempt U.changeMode)
+      U.changeMode U.balance (q.contextWith 0).orderedSourceClasses
       (q.withFreeInputs lists U) :=
     (q.contextWith 0).addInputsBy_fold lists _ U.attempt U.notes U.changeMode U.balance
   rw [hU.changeMode_eq] at hk
@@ -164,7 +156,7 @@ theorem withFreeInputs_isFinal (hpre : q.MeetsPreconditions)
     { toProposalDelivers := hdelivers
       toFreeInputsInView := hk.freeInputsInView hagree rfl rfl
         (fun _ => namedPool_of_searchesFreeNotes hpre hkind hsources hselection)
-        (fun _ => sourceClass_of_mem_freeOutputClasses) hkind hlocks hsources
+        rfl hkind hlocks hsources
         hselection.distinctPositions
         (fun x note hnote => by
           obtain ⟨c, _, hc⟩ :=
