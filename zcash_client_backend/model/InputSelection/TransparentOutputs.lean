@@ -134,12 +134,11 @@ theorem proposeRequest_outputSizes_of_coinbase {s : ChangeStrategy} {P : Proposa
     {o : SpendableOutput} (ho : o ∈ P.attempt.outputs) (hcoinbase : o.cls.coinbase = true) :
     (sc.layout.layout ((sc.withStrategy s).attemptContext P.attempt) P.changeMode
       P.candidate.counts).transparent.outputSizes = [] := by
-  obtain ⟨_, _, _, ha, htested, houtputs⟩ := proposeRequest_tested hagree h
+  obtain ⟨_, _, _, ha, _, houtputs⟩ := proposeRequest_tested hagree h
   exact outputSizes_eq_nil_of_coinbase (sc := sc) hcoinbase
     (isSourceClass_of_extendsOutputs ha houtputs o ho)
     ((SpendableOutput.countIn_pos_iff _ _).mpr ⟨o, ho, rfl⟩)
-    ((Candidate.balanceCall_isOk_iff ((sc.withStrategy s).ruleContext_hasModeFee _) _ _).mp
-      ⟨_, htested.balanceCall_eq⟩).v3 sc.layout
+    (proposeRequest_ruleV3 hagree h) sc.layout
 
 /-- Transparent change beside a post-quantum input is a post-quantum output.
 
@@ -155,9 +154,7 @@ theorem proposeRequest_isPostQuantum_change {s : ChangeStrategy} {P : Proposal}
     {o : SpendableOutput} (ho : o ∈ P.attempt.outputs)
     (hpq : (InputClass.transparent o.cls).isPostQuantum = true) {t : TransparentChange}
     (ht : P.changeMode = .transparent t) : t.IsPostQuantum := by
-  obtain ⟨_, _, _, _, htested, _⟩ := proposeRequest_tested hagree h
-  have hv3 := ((Candidate.balanceCall_isOk_iff ((sc.withStrategy s).ruleContext_hasModeFee _) _
-    _).mp ⟨_, htested.balanceCall_eq⟩).v3
+  have hv3 := proposeRequest_ruleV3 hagree h
   rw [ht] at hv3
   exact ChangeStrategy.isPostQuantum_of_mem_modes (s := s) (decide_eq_true
     ⟨.transparent o.cls, (SpendableOutput.countIn_pos_iff _ _).mpr ⟨o, ho, rfl⟩, hpq⟩) hv3

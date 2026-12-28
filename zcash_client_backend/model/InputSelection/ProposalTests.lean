@@ -20,8 +20,8 @@ This module holds theorems about every change mode and every proposal, with and 
   (`SearchContext.proposeRequest_transparentInputs`);
 * every proposal of a request spends from the addresses of the result
   (`SearchContext.proposeRequest_sameAddresses`);
-* the facts of the fee hold for every proposal of a request
-  (`SearchContext.proposeRequest_feeFacts`), when the lists agree with a view.
+* rule V3 holds for every proposal of a request (`SearchContext.proposeRequest_ruleV3`), and so do
+  the facts of the fee (`SearchContext.proposeRequest_feeFacts`), when the lists agree with a view.
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -169,6 +169,20 @@ theorem proposeRequest_sameAddresses (hagree : lists.AgreesWith v sc.params) {P 
       SpendableOutput.SameAddresses P.attempt.outputs R.attempt.outputs := by
   obtain ⟨R, _, hreport, _, _, houtputs⟩ := proposeRequest_tested hagree h
   exact ⟨R, hreport, sameAddresses_of_extendsOutputs houtputs⟩
+
+/-- Rule V3 holds for every proposal of a request.
+
+Hypotheses: the lists agree with the view `v`, and the function for the proposal of a request
+returns the result `P`.
+
+Conclusion: rule V3 holds for the candidate and the change mode of `P`, in the rule context of the
+attempt of `P`. The theorem holds for every `splitsOf`, and with and without a sweep. -/
+theorem proposeRequest_ruleV3 (hagree : lists.AgreesWith v sc.params) {P : Proposal}
+    (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    RuleV3 (sc.attemptContext P.attempt) P.candidate P.changeMode := by
+  obtain ⟨_, _, _, _, htested, _⟩ := proposeRequest_tested hagree h
+  exact ((Candidate.balanceCall_isOk_iff (sc.ruleContext_hasModeFee _) _ _).mp
+    ⟨_, htested.balanceCall_eq⟩).v3
 
 /-- The facts of the fee hold for every proposal of a request (`SearchContext.FeeFacts`): its
 transaction pays at least the mode fee, and at most `maxSurplusToFee` above it. The hypotheses are
