@@ -296,6 +296,8 @@ impl TxVersion {
             BranchId::Nu8 => TxVersion::V6,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => TxVersion::V7,
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => Self::suggested_for_branch(id.assumed_rules()),
         }
     }
 
@@ -331,6 +333,8 @@ impl TxVersion {
                 Nu8 => false,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => false,
+                #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+                Unrecognized(id) => self.valid_in_branch(id.assumed_rules()),
             },
             TxVersion::V5 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy => false,
@@ -340,6 +344,8 @@ impl TxVersion {
                 Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
+                #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+                Unrecognized(id) => self.valid_in_branch(id.assumed_rules()),
             },
             TxVersion::V6 => match consensus_branch_id {
                 Sprout | Overwinter | Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6
@@ -349,6 +355,8 @@ impl TxVersion {
                 Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 NuTachyon => true,
+                #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+                Unrecognized(id) => self.valid_in_branch(id.assumed_rules()),
             },
             TxVersion::V7 => consensus_branch_id.supports_v7_transactions(),
         }
@@ -4820,6 +4828,8 @@ pub mod testing {
             BranchId::Nu8 => Just(TxVersion::V7).boxed(),
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => Just(TxVersion::V7).boxed(),
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => arb_tx_version(id.assumed_rules()).boxed(),
         }
     }
 

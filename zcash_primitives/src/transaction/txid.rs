@@ -1894,6 +1894,98 @@ mod tests {
     };
     use crate::transaction::TxVersion;
 
+    /// The digests of an unrecognized branch commit to its ID: in the header digest, and in
+    /// the personalization of the transaction ID hash.
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    mod unrecognized_branch {
+        use alloc::vec;
+
+        use proptest::prelude::*;
+        use zcash_protocol::{
+            consensus::{
+                BranchId,
+                testing::{arb_block_height, arb_unrecognized_branch_id},
+            },
+            value::{ZatBalance, Zatoshis},
+        };
+
+        use super::super::{
+            Blake2bHash, ZCASH_HEADERS_HASH_PERSONALIZATION, ZCASH_TX_PERSONALIZATION_PREFIX,
+            hash_header_txid_data, to_txid, tx_hash_personalization,
+        };
+        use crate::transaction::{
+            EffectsOnly, TransactionData, TxVersion,
+            bytes::{TransactionBytes, V7TransactionBodyBytes},
+        };
+
+        proptest! {
+            #[test]
+            fn v5_and_v6_digests_commit_to_the_id(
+                id in arb_unrecognized_branch_id(),
+                version in prop_oneof![Just(TxVersion::V5), Just(TxVersion::V6)],
+                lock_time in any::<u32>(),
+                expiry_height in arb_block_height(),
+            ) {
+                let branch = BranchId::from_u32_allowing_unrecognized(id);
+
+                let header: Blake2bHash =
+                    hash_header_txid_data(version, branch, lock_time, expiry_height);
+                let personalization = tx_hash_personalization(branch);
+
+                let preimage = [
+                    version.header(),
+                    version.version_group_id(),
+                    id,
+                    lock_time,
+                    expiry_height.into(),
+                ]
+                .map(u32::to_le_bytes)
+                .concat();
+                let exp_header = blake2b_simd::Params::new()
+                    .hash_length(32)
+                    .personal(ZCASH_HEADERS_HASH_PERSONALIZATION)
+                    .hash(&preimage);
+                prop_assert_eq!(header, exp_header);
+                let exp_personalization =
+                    [&ZCASH_TX_PERSONALIZATION_PREFIX[..], &id.to_le_bytes()].concat();
+                prop_assert_eq!(&personalization[..], &exp_personalization[..]);
+            }
+
+            /// The byte-level form of a transaction holds the branch ID as an integer, and
+            /// computes the transaction ID without a [`BranchId`].
+            #[test]
+            fn v7_txid_equals_the_byte_level_txid(
+                id in arb_unrecognized_branch_id(),
+                expiry_height in arb_block_height(),
+            ) {
+                let branch = BranchId::from_u32_allowing_unrecognized(id);
+                let data = TransactionData::<EffectsOnly>::from_parts_v7(
+                    branch,
+                    0,
+                    expiry_height,
+                    ZatBalance::zero(),
+                    |_| None,
+                    Zatoshis::ZERO,
+                    Zatoshis::ZERO,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let body = V7TransactionBodyBytes::from_parts(vec![], vec![], vec![]).unwrap();
+                let bytes =
+                    TransactionBytes::from_v7_parts(id, expiry_height, body).unwrap();
+
+                let digests = data.txid_digests(&()).unwrap();
+                let txid = to_txid(TxVersion::V7, branch, &digests).unwrap();
+
+                let exp_txid = bytes.v7_txid(&()).unwrap();
+                prop_assert_eq!(txid, exp_txid);
+            }
+        }
+    }
+
     /// [ZIP 248 §T.3.2a.ii] hashes `cv || rk` per spend under ZIP 229's
     /// `ZTxIdSSpendNH_v6` personalization. Only v5 and earlier hash
     /// `cv || anchor || rk`, under ZIP 244's `ZTxIdSSpendNHash`.

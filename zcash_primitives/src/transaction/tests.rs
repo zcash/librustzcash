@@ -37,6 +37,9 @@ use zcash_protocol::constants::{V7_TX_VERSION, V7_VERSION_GROUP_ID};
 #[cfg(test)]
 use super::sighash_v7::v7_signature_hash;
 
+#[cfg(all(test, zcash_unrecognized_consensus_branch = "allow"))]
+use zcash_protocol::consensus::testing::arb_unrecognized_branch_id;
+
 #[cfg(any(test, feature = "test-dependencies"))]
 pub mod data;
 
@@ -412,6 +415,27 @@ fn suggested_version_for_nu8_is_v6() {
         TxVersion::V6
     );
     assert!(TxVersion::V7.valid_in_branch(BranchId::Nu8));
+}
+
+/// An unrecognized branch permits and suggests the versions of the branch whose rules the
+/// crate assumes for it.
+#[cfg(zcash_unrecognized_consensus_branch = "allow")]
+#[test]
+fn an_unrecognized_branch_permits_the_versions_of_the_last_upgrade() {
+    proptest!(|(id in arb_unrecognized_branch_id())| {
+        let branch = BranchId::from_u32_allowing_unrecognized(id);
+        let exp_branch = UPGRADES_IN_ORDER.last().unwrap().branch_id();
+        for version in [TxVersion::V3, TxVersion::V4, TxVersion::V5, TxVersion::V6, TxVersion::V7] {
+            prop_assert_eq!(
+                version.valid_in_branch(branch),
+                version.valid_in_branch(exp_branch),
+            );
+        }
+        prop_assert_eq!(
+            TxVersion::suggested_for_branch(branch),
+            TxVersion::suggested_for_branch(exp_branch),
+        );
+    });
 }
 
 #[test]
