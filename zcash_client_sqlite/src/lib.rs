@@ -723,9 +723,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletDb<
         self.params
             .activation_height(consensus::NetworkUpgrade::Nu6_3)
             .map(|from_height| {
-                let committed = pool_migration::orchard_ironwood::active_anchor_bucket_intervals(
-                    self.conn.borrow(),
-                )?;
+                let committed = pool_migration::active_anchor_bucket_intervals(self.conn.borrow())?;
                 Ok(AnchorRetention::union(
                     from_height,
                     zcash_protocol::zip318::BlockSpacing::for_network(&self.params),

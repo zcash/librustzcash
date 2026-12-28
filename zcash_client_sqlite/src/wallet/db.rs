@@ -1643,7 +1643,7 @@ JOIN transparent_received_outputs rn ON rn.id = s.transparent_received_output_id
 /// counts, and its ZIP 318 classification code. Generated from the pool-migration store's
 /// tables; see `pool_migration::store::create_migration_tx_view_sql`.
 pub(super) fn view_migration_transactions() -> String {
-    crate::pool_migration::orchard_ironwood::migration_tx_view_sql()
+    crate::pool_migration::migration_tx_view_sql()
 }
 
 /// `v_transactions` plus the scheduled pool-migration transactions of

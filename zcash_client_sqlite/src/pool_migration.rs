@@ -25,11 +25,9 @@
 //! in a private `error` submodule. Because the schema is normalized, the store maps the engine
 //! types to and from typed columns and child-table rows directly (only the opaque `pczt` is stored
 //! as bytes), rather than through a blob codec. Each pool migration is a public submodule that
-//! instantiates the store with its own table names and exposes the concrete API; the generic store
-//! type never appears in the public surface. This lets future pool migrations reuse the same
-//! machinery under their own tables. Currently the only such submodule is [`orchard_ironwood`]
-//! (the Orchard -> Ironwood migration), whose tables are all prefixed
-//! `orchard_ironwood_migration[s]_`.
+//! supplies its own table names, and whose `PoolMigrations` is the store to use. The only such
+//! submodule is [`orchard_ironwood`], the Orchard -> Ironwood migration, whose tables are all
+//! prefixed `orchard_ironwood_migration[s]_`.
 //!
 //! # Schema registration
 //!
@@ -82,13 +80,47 @@
 //! [`PoolMigrationWrite`]: zcash_pool_migration::engine::PoolMigrationWrite
 
 mod error;
+mod shared;
 mod store;
 
 pub mod orchard_ironwood;
 
+use std::collections::BTreeSet;
+
+use rusqlite::Connection;
 use uuid::Uuid;
-use zcash_pool_migration::engine::{MigrationStatus, MigrationTransferId};
+use zcash_client_backend::data_api::anchor_retention::AnchorRetentionInterval;
+use zcash_pool_migration::{
+    engine::{MigrationStatus, MigrationTransferId},
+    pools::crossing::OrchardToIronwood,
+};
 use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
+
+use crate::error::SqliteClientError;
+use shared::StoredCrossing;
+
+/// The `v_migration_transactions` view DDL over the migrations of every crossing, from the store's
+/// one generator: the current definition, which the schema migrations converge on.
+pub(crate) fn migration_tx_view_sql() -> String {
+    store::create_migration_tx_view_sql(&[OrchardToIronwood::tables()])
+}
+
+/// The anchor bucket grids, in blocks, of every migration in this database that is not yet
+/// complete, whatever its crossing. The wallet retains the checkpoints of all of them.
+pub(crate) fn active_anchor_bucket_intervals(
+    conn: &Connection,
+) -> Result<BTreeSet<AnchorRetentionInterval>, SqliteClientError> {
+    OrchardToIronwood::active_anchor_bucket_intervals(conn)
+}
+
+/// Roll every stored migration, whatever its crossing, back to `height`, as part of the wallet's
+/// own truncation in `tx`.
+pub(crate) fn truncate_to_height(
+    tx: &rusqlite::Transaction,
+    height: BlockHeight,
+) -> Result<(), SqliteClientError> {
+    OrchardToIronwood::truncate_to_height(tx, height)
+}
 
 /// The stable external identity of one pool-migration record, following the
 /// [`AccountUuid`](crate::AccountUuid) precedent: random per record, preserved across every
@@ -196,7 +228,7 @@ impl MigrationSummary {
     }
 }
 
-/// What a [`cancel_migration`](orchard_ironwood::PoolMigrations::cancel_migration) call found and
+/// What a `cancel_migration` call on the store of a pool found and
 /// did, transaction by transaction: cancel is honest about what it cannot undo, so it SUCCEEDS
 /// and reports rather than refusing once something is in flight (refusal would reintroduce the
 /// stuck state cancel exists to remove).

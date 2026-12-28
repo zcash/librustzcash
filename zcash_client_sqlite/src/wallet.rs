@@ -5086,7 +5086,7 @@ pub(crate) fn truncate_to_height_internal<P: consensus::Parameters>(
     // either is noticeable, so it is driven here rather than left to the consumer to remember, and
     // it runs in the same transaction, at the height actually ACHIEVED — which a caller that asked
     // for a lower one never sees.
-    crate::pool_migration::orchard_ironwood::truncate_to_height(conn, truncation_height)?;
+    crate::pool_migration::truncate_to_height(conn, truncation_height)?;
 
     // A note's settled height asserts that every block after the note's block, through that
     // height, has been scanned. Blocks above the truncation height are discarded, so a settled
