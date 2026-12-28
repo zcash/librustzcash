@@ -4,8 +4,9 @@ import InputSelection.ListNat
 /-!
 # Spendable transparent outputs
 
-This module defines a transparent output that the wallet can spend (`SpendableOutput`), and, for a
-list of such outputs, the number of outputs of a transparent input class
+This module defines the address of a transparent output (`OutputAddress`), a transparent output that
+the wallet can spend (`SpendableOutput`) with its transparent input class (`SpendableOutput.cls`),
+and, for a list of such outputs, the number of outputs of a transparent input class
 (`SpendableOutput.countIn`), their total value (`SpendableOutput.valueIn`), and the total value of
 the list (`SpendableOutput.valueSum`).
 
@@ -24,16 +25,41 @@ kind of transparent output.
 
 namespace InputSelection
 
-/-- A transparent output that the wallet can spend: the transparent input class of an input that
-spends it, its value in zatoshis, and its place in the order of the outpoints. An outpoint is the
-transaction identifier and the index of an output. The outpoints are ordered by the bytes of the
-transaction identifier, and then by the index. The type does not require that two different outputs
-have different places. The view of the wallet holds that fact (`WalletView.outpoints_nodup`). Every
-output of a list that the wallet reads from storage is worth more than 0, so the structure holds a
-proof that its value is positive. -/
+/-- The address of a transparent output, as the wallet knows it: the receiver that the output pays.
+The structure has the kind of the outputs at the address, the size slot of an input that spends one
+of them, and a number. The number tells apart the addresses of one kind and one size slot, and has
+no other meaning.
+
+The model assumes that all outputs at one address have one kind and one input size. A receiver is of
+one kind. The size of an input is a function of its receiver for each sort of receiver that the
+wallet can spend from. A P2PKH input has the standard size. Storage computes the size of a P2SH
+input from the redeem script of the address. The wallet sets the size of a post-quantum input from
+the spending key of the receiver.
+
+The wallet must make sure of two facts when it forms a view. One receiver has one `OutputAddress`,
+in every list, in every lock class and for both coinbase statuses. Two receivers have two. So a
+receiver has one size slot, and the wallet has one input size for all outputs at the receiver. -/
+structure OutputAddress where
+  /-- The kind of the outputs at the address. -/
+  kind : TransparentKind
+  /-- The size slot of an input that spends an output at the address. -/
+  slot : SizeSlot
+  /-- The number of the address among the addresses of its kind and its size slot. -/
+  number : Nat
+  deriving DecidableEq, Repr
+
+/-- A transparent output that the wallet can spend: its address, its coinbase status, its value in
+zatoshis, and its place in the order of the outpoints. An outpoint is the transaction identifier and
+the index of an output. The outpoints are ordered by the bytes of the transaction identifier, and
+then by the index. The type does not require that two different outputs have different places. The
+view of the wallet holds that fact (`WalletView.outpoints_nodup`). Every output of a list that the
+wallet reads from storage is worth more than 0, so the structure holds a proof that its value is
+positive. -/
 structure SpendableOutput where
-  /-- The transparent input class of an input that spends the output. -/
-  cls : TransparentClass
+  /-- The address of the output. -/
+  address : OutputAddress
+  /-- The coinbase status of the output, as storage records it (`TransparentClass.coinbase`). -/
+  coinbase : Bool
   /-- The value of the output in zatoshis. -/
   value : Nat
   /-- The place of the outpoint of the output in the order of the outpoints. -/
@@ -41,6 +67,13 @@ structure SpendableOutput where
   /-- The output is worth more than 0. -/
   value_pos : 0 < value
   deriving DecidableEq, Repr
+
+/-- The transparent input class of an input that spends an output. The argument `o` is the output.
+The result has the kind and the size slot of the address of `o`, and the coinbase status of `o`. So
+two outputs at one address have the same class, or two classes that differ in the coinbase status
+alone. -/
+def SpendableOutput.cls (o : SpendableOutput) : TransparentClass :=
+  { kind := o.address.kind, slot := o.address.slot, coinbase := o.coinbase }
 
 namespace SpendableOutput
 

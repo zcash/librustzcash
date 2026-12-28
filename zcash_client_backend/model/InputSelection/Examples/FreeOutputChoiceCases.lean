@@ -49,10 +49,9 @@ example :
 
 /-! The same payment with the policy `preferUnlocked` and a further admitted-locked P2PKH output of
 5,000. The first attempts have the unlocked class alone, and one of them has a result. So the wallet
-never reaches the eligible output of 5,000, and the proposal is the same. An output of the model has
-an outpoint and no address: the example shows which outpoints the proposal spends. The note lists
-for both lock classes use `List.merge`, which does not reduce under `decide +kernel`, also for empty
-lists, so `#guard` evaluates the request. -/
+never reaches the eligible output of 5,000, and the proposal is the same. The example shows which
+outpoints the proposal spends. The note lists for both lock classes use `List.merge`, which does not
+reduce under `decide +kernel`, also for empty lists, so `#guard` evaluates the request. -/
 #guard decide (proposalFor
     { gracePayment (transparentPayoutOf 20_000) [p2pkh] 3 with policy := .preferUnlocked }
     toShielded

@@ -134,11 +134,16 @@ def oneInput (t : TransparentClass) (value : Nat) : Candidate :=
   { counts := countsAt t 1, totals := countsAt t value }
 
 /-- The spendable transparent output in the transparent input class `t`, worth `value`, with the
-place `outpoint` in the order of the outpoints. The argument `h` is a proof that `value` is
-positive, which `decide` supplies for a literal `value`. -/
-def output (t : TransparentClass) (value outpoint : Nat) (h : 0 < value := by decide) :
-    SpendableOutput :=
-  { cls := t, value := value, outpoint := outpoint, value_pos := h }
+place `outpoint` in the order of the outpoints. Its address has the kind and the size slot of `t`
+and the number `number`, by default 0. So all outputs of one kind and one size slot are at one
+address, for both coinbase statuses, unless an example gives another number. The default number is a
+device of the examples: for two receivers of one kind and one size slot, a wallet has two numbers.
+The argument `h` is a proof that `value` is positive, which `decide` supplies for a literal `value`.
+-/
+def output (t : TransparentClass) (value outpoint : Nat) (h : 0 < value := by decide)
+    (number : Nat := 0) : SpendableOutput :=
+  { address := { kind := t.kind, slot := t.slot, number := number }, coinbase := t.coinbase
+    value := value, outpoint := outpoint, value_pos := h }
 
 /-! ## Payouts -/
 
