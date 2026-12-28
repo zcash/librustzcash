@@ -1239,11 +1239,13 @@ where
 /// the same call is what lets the replan threshold trip immediately rather than one transfer at a
 /// time over the weeks a privacy-preserving broadcast schedule spans.
 ///
-/// Every PENDING transaction whose dependencies have mined is checked, and nothing else: a
+/// Every BUILT, PENDING transaction whose dependencies have mined is checked, and nothing else: a
 /// transaction already in `batch` has been answered, mined ones are final, in-flight ones belong
 /// to the drive API's own in-flight sweep, already-marked ones would learn nothing, and one whose
 /// dependencies are still unmined could only answer "not yet" (its death, if any, arrives through
-/// the durable dependency closure).
+/// the durable dependency closure). A [`Planned`](MigrationTxState::Planned) transaction caches no
+/// nullifier for the store to observe, so it is not asked about either: building it resolves each
+/// note that it spends.
 fn broaden_after_discovery<St: PoolMigrationRead>(
     store: &St,
     state: &MigrationState<St::Crossing>,
@@ -1251,9 +1253,10 @@ fn broaden_after_discovery<St: PoolMigrationRead>(
     settle: ReorgSettleDepth,
 ) -> Result<(), St::Error> {
     for tx in state.transactions() {
-        // Unanswered this call, pending, unmarked, and with its dependencies mined: exactly the
-        // transactions this sweep is about.
+        // Unanswered this call, built, pending, unmarked, and with its dependencies mined: exactly
+        // the transactions this sweep is about.
         if !batch.iter().any(|(id, _)| *id == tx.id())
+            && tx.state().is_built()
             && !matches!(
                 tx.state(),
                 MigrationTxState::Broadcast { .. } | MigrationTxState::Mined { .. }
@@ -2126,6 +2129,44 @@ mod advance_tests {
         let id = MigrationTransferId(1);
         assert_eq!(advance.step(), &AdvanceStep::Rebuild { id });
         assert_eq!(store.queries.get(), 0);
+    }
+
+    /// The broaden sweep does not ask about a planned transaction, even one whose dependencies are
+    /// mined: it caches no nullifier, which a store reports as corruption.
+    #[test]
+    fn advance_broaden_sweep_skips_a_planned_transaction() {
+        let mut planned = scheduled_transfer(2, 1, 1440, 90_000, MigrationTxState::Planned);
+        planned.depends_on = vec![MigrationTransferId(0)];
+        let mut state = state_with_crossings(
+            &[5_000_000, 95_000_000],
+            vec![
+                tx(0, prep(0, 0), mined(10)),
+                // The candidate: proved, due, and dead.
+                scheduled_transfer(1, 0, 1440, 1500, MigrationTxState::Proved),
+                planned,
+            ],
+        );
+        let mut store = TestStore::new(
+            1600,
+            [
+                (MigrationTransferId(1), spent(1600)),
+                // Answered only if asked, and the sweep must not ask.
+                (MigrationTransferId(2), spent(1600)),
+            ],
+        );
+
+        let targets = DuenessTargets::at(TargetHeight::from(1601));
+        let advance = advance_migration(&mut store, &mut state, targets, &config(), &mut rng())
+            .expect("the store never fails");
+
+        let ids = vec![MigrationTransferId(2)];
+        assert_eq!(advance.step(), &AdvanceStep::Build { ids });
+        assert_eq!(store.queries.get(), 1);
+        assert_eq!(
+            state.transactions()[1].unsatisfiable_at().map(u32::from),
+            Some(1600)
+        );
+        assert_eq!(state.transactions()[2].unsatisfiable_at(), None);
     }
 
     /// An `Expired` answer confirms a derivation the kernel already makes from the same
