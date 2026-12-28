@@ -43,19 +43,25 @@ open InputSelection.Examples.ExactPaymentFixtures (paid fixedFeePayment twoPayme
 For `fixedFeePayment`, the mode fee is 1,000 with and without a change output. -/
 
 /-- An exact payment. The note of 21,000 pays the payment of 20,000 and the fee 1,000. The
-transaction has no change output, for every policy for transparent change and every dust action. -/
+transaction has no change output, for every policy for transparent change and every dust action. The
+successor of its change mode is P2PKH change with the policy `requireTransparentChange`, and
+Ironwood change with the two other policies. -/
 example (policy : TransparentChangePolicy) (action : DustAction) :
     proposalFor (fixedFeePayment action) (strategyWith policy)
         (viewWith .ironwood [note 21_000 0] []) =
-      paid 21_000 noChangeThenIronwood [] (zat 1_000) := by
+      paid 21_000 (if policy = .requireTransparentChange then noChangeThenP2pkh
+        else noChangeThenIronwood) [] (zat 1_000) := by
   cases policy <;> cases action <;> decide +kernel
 
-/-- The same request with a change memo. The transaction has one Ironwood change output, which is
-worth 0 and carries the change memo. -/
+/-- The same request with a change memo. With the policy `requireTransparentChange`, no change mode
+carries the change memo, and the request has the error for a change memo. With the two other
+policies, the transaction has one Ironwood change output, which is worth 0 and carries the change
+memo. -/
 example (policy : TransparentChangePolicy) (action : DustAction) :
     proposalFor ((fixedFeePayment action).withMemo true) (strategyWith policy)
         (viewWith .ironwood [note 21_000 0] []) =
-      paid 21_000 ironwoodOne [zat 0] (zat 1_000) := by
+      if policy = .requireTransparentChange then .error .noChangeOutputForMemo
+      else paid 21_000 ironwoodOne [zat 0] (zat 1_000) := by
   cases policy <;> cases action <;> decide +kernel
 
 /-- An account that can receive no change: it has no receiver for shielded change and none for a

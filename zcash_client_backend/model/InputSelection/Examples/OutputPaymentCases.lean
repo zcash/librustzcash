@@ -16,13 +16,16 @@ that the wallet returns:
 * two groups of lock classes, with a locked output and an unlocked note that can each pay;
 * a request without a result, although one output and the note would pay, without a change memo and
   with one;
-* a set alone with the policy `transparentChangeAllowed`, for an account with a receiver for
-  shielded change and for one without.
+* a payment from a transparent output and one from a note, with each policy for transparent change;
+  and the policy `requireTransparentChange` with a change memo and with a coinbase output, which can
+  make a request fail that other inputs would pay.
 
-The change strategy of most examples is `toP2pkh`. The fee is the fixed fee 1,000, and each view
-gives the lists of the search (`WalletView.searchLists`). These lists use `List.mergeSort`, which
-does not reduce under plain `decide`, so the proofs are `decide +kernel`. For the example with both
-lock classes, `#guard` runs the function.
+Before the examples for each policy, a request with Ironwood change has a change strategy with the
+policy `shieldChange`, and a request with P2PKH change or post-quantum change has `toP2pkh`, with
+the policy `requireTransparentChange`. The later examples name each policy or have `toP2pkh`. The
+fee is the fixed fee 1,000, and each view gives the lists of the search (`WalletView.searchLists`).
+These lists use `List.mergeSort`, which does not reduce under plain `decide`, so the proofs are
+`decide +kernel`. For the example with both lock classes, `#guard` runs the function.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -62,7 +65,7 @@ example :
 two outputs are worth 35,000, so no set alone pays. With the note of 10,000, the inputs are worth
 45,000, and the Ironwood change is 4,000. -/
 example :
-    proposalFor (outputPayment (transparentPayoutOf 40_000) [p2pkh]) toP2pkh
+    proposalFor (outputPayment (transparentPayoutOf 40_000) [p2pkh]) (strategyWith .shieldChange)
         (twoOutputView 10_000) =
       .ok (.result (paymentProposal [output p2pkh 25_000 0, output p2pkh 10_000 1] [note 10_000 0]
         ironwoodOne (zat 4_000))) := by
@@ -74,11 +77,12 @@ also when notes alone would pay. For a transparent payment of 40,000 with the fe
 the Ironwood change is 44,000. Without a transparent source, it spends the note alone, and the
 change is 9,000. -/
 example :
-    proposalFor (outputPayment (transparentPayoutOf 40_000) [p2pkh]) toP2pkh
+    proposalFor (outputPayment (transparentPayoutOf 40_000) [p2pkh]) (strategyWith .shieldChange)
         (twoOutputView 50_000) =
       .ok (.result (paymentProposal [output p2pkh 25_000 0, output p2pkh 10_000 1] [note 50_000 0]
         ironwoodOne (zat 44_000))) ∧
-    proposalFor (outputPayment (transparentPayoutOf 40_000) []) toP2pkh (twoOutputView 50_000) =
+    proposalFor (outputPayment (transparentPayoutOf 40_000) []) (strategyWith .shieldChange)
+        (twoOutputView 50_000) =
       .ok (.result (paymentProposal [] [note 50_000 0] ironwoodOne (zat 9_000))) := by
   decide +kernel
 
@@ -96,10 +100,12 @@ With a note of 3,000, one post-quantum output is the first number with a result.
 the output of 9,000 and the note are worth 22,000, and the Ironwood change is 1,000. Without one of
 the two post-quantum outputs and without a note, the inputs are worth at most 19,000. So without a
 note, two post-quantum outputs are the first number with a result. The inputs are worth 27,000, and
-the post-quantum change is 6,000. -/
+the change is 6,000. The first request has the policy `shieldChange`, so its change goes to
+Ironwood. The second has the policy `requireTransparentChange`, so its change is post-quantum
+change. -/
 example :
     let sc := outputPayment (transparentPayoutOf 20_000) [p2pkh, pqSingle]
-    proposalFor sc toP2pkh (postQuantumView [note 3_000 0]) =
+    proposalFor sc (strategyWith .shieldChange) (postQuantumView [note 3_000 0]) =
       .ok (.result (paymentProposal [output p2pkh 10_000 0, output pqSingle 9_000 1] [note 3_000 0]
         ironwoodOne (zat 1_000))) ∧
     proposalFor sc toP2pkh (postQuantumView []) =
@@ -135,17 +141,16 @@ def coinbaseView : WalletView :=
 permits both P2PKH classes. For a transparent payment, the coinbase class is no source class, and
 the proposal spends the note alone, with Ironwood change of 4,000. For a payment in Ironwood, it is
 a source class, and the proposal spends the coinbase output alone, with Ironwood change of 9,000.
-That transaction has no transparent output, although the policy of the change strategy is
-`transparentChangeFromTransparentInputs`. -/
+That transaction has no transparent output. The policy of the change strategy is `shieldChange`. -/
 example :
     let classes := [p2pkh, p2pkhCoinbase]
     let toTransparent := outputPayment (transparentPayoutOf 20_000) classes
     let toIronwood := outputPayment (ironwoodPayoutOf 20_000) classes
     let P := paymentProposal [output p2pkhCoinbase 30_000 0] [] ironwoodOne (zat 9_000)
     toTransparent.isSourceClass p2pkhCoinbase = false ∧
-      proposalFor toTransparent toP2pkh coinbaseView =
+      proposalFor toTransparent (strategyWith .shieldChange) coinbaseView =
         .ok (.result (paymentProposal [] [note 25_000 0] ironwoodOne (zat 4_000))) ∧
-      proposalFor toIronwood toP2pkh coinbaseView = .ok (.result P) ∧
+      proposalFor toIronwood (strategyWith .shieldChange) coinbaseView = .ok (.result P) ∧
       toIronwood.proposalTransparentOutputs P = [] := by
   decide +kernel
 
@@ -163,12 +168,14 @@ of 20,000, the fee 1,000 and the policy `preferUnlocked`. The locked output of 5
 pay, and so would the unlocked note of 30,000. The proposal comes from the group with the unlocked
 class alone: it spends the note and the unlocked output of 5,000, with Ironwood change of 14,000.
 Without the note, no unlocked input pays, and the proposal spends the locked output alone, with
-P2PKH change of 29,000. The search within an attempt with both lock classes uses `List.merge`, which
-does not reduce under `decide`, so `#guard` runs the function. -/
+P2PKH change of 29,000. The first request has the policy `shieldChange`, and the second the policy
+`requireTransparentChange`, so the change also has another destination. The search within an attempt
+with both lock classes uses `List.merge`, which does not reduce under `decide`, so `#guard` runs the
+function. -/
 #guard
     let sc := { outputPayment (transparentPayoutOf 20_000) [p2pkh] with policy := .preferUnlocked }
     let spendLocked := paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000)
-    proposalFor sc toP2pkh (lockedOutputView [note 30_000 0]) =
+    proposalFor sc (strategyWith .shieldChange) (lockedOutputView [note 30_000 0]) =
       .ok (.result (paymentProposal [output p2pkh 5_000 1] [note 30_000 0] ironwoodOne
         (zat 14_000))) ∧
     proposalFor sc toP2pkh (lockedOutputView []) =
@@ -202,9 +209,9 @@ The inputs would pay for the change output, and the report is "limit exceeded" w
 Without the output of 19,000, the last legacy set is the output of 20,000. It pays with the note,
 and the Ironwood change is 4,000. -/
 example :
-    proposalFor oneInputPayment toP2pkh noteAndTwoOutputs =
+    proposalFor oneInputPayment (strategyWith .shieldChange) noteAndTwoOutputs =
       .ok (.failure (some (.limitExceeded .size))) ∧
-    proposalFor oneInputPayment toP2pkh noteAndOneOutput =
+    proposalFor oneInputPayment (strategyWith .shieldChange) noteAndOneOutput =
       .ok (.result (paymentProposal [output p2pkh 20_000 0] [note 25_000 0] ironwoodOne
         (zat 4_000))) := by
   decide +kernel
@@ -212,26 +219,117 @@ example :
 /-- The same requests with a change memo. The change strategy lists Ironwood change alone, and each
 request has the same outcome. -/
 example :
-    proposalFor (oneInputPayment.withMemo true) toP2pkh noteAndTwoOutputs =
+    proposalFor (oneInputPayment.withMemo true) (strategyWith .shieldChange) noteAndTwoOutputs =
       .ok (.failure (some (.limitExceeded .size))) ∧
-    proposalFor (oneInputPayment.withMemo true) toP2pkh noteAndOneOutput =
+    proposalFor (oneInputPayment.withMemo true) (strategyWith .shieldChange) noteAndOneOutput =
       .ok (.result (paymentProposal [output p2pkh 20_000 0] [note 25_000 0] ironwoodOne
         (zat 4_000))) := by
   decide +kernel
 
-/-! ## The policy `transparentChangeAllowed` -/
+/-! ## The policy for transparent change -/
 
-/-- A payment of 20,000 with the fee 1,000 from a P2PKH output of 25,000, with the policy
-`transparentChangeAllowed`. An account that can receive change in no value pool has P2PKH change of
-4,000 for a payment in Ironwood. An account that can receive change in Ironwood has Ironwood change
-of 4,000, also when the payment is transparent. -/
+/-- A P2PKH output of 25,000 and a payment of 20,000 in Ironwood, for an account that can receive
+change in no value pool and has a P2PKH receiver. With the policy `shieldChange`, the surplus 4,000
+has no destination. With the two other policies, the transaction has P2PKH change of 4,000. -/
+example (policy : TransparentChangePolicy) :
+    proposalFor (withoutShieldedReceiver (outputPayment (ironwoodPayoutOf 20_000) [p2pkh]))
+        (strategyWith policy) (viewWith .ironwood [] [output p2pkh 25_000 0]) =
+      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 4_000))))
+      else .ok (.result (paymentProposal [output p2pkh 25_000 0] [] p2pkhMode (zat 4_000))) := by
+  cases policy <;> decide +kernel
+
+/-- A P2PKH output of 25,000 and a transparent payment of 20,000, for an account that can receive
+change in Ironwood. The change of 4,000 is P2PKH change with the policy `requireTransparentChange`,
+and Ironwood change with the two other policies. -/
+example (policy : TransparentChangePolicy) :
+    proposalFor (outputPayment (transparentPayoutOf 20_000) [p2pkh]) (strategyWith policy)
+        (viewWith .ironwood [] [output p2pkh 25_000 0]) =
+      .ok (.result (paymentProposal [output p2pkh 25_000 0] []
+        (if policy = .requireTransparentChange then p2pkhMode else ironwoodOne) (zat 4_000))) := by
+  cases policy <;> decide +kernel
+
+/-- An Ironwood note of 30,000 and a payment of 20,000 in Ironwood, for an account that can receive
+change in Ironwood. The change of 9,000 is P2PKH change with the policy `requireTransparentChange`,
+and Ironwood change with the two other policies. The attempt is the one in the value pool of the
+payment. -/
+example (policy : TransparentChangePolicy) :
+    let onNote := paymentProposal [] [note 30_000 0]
+      (if policy = .requireTransparentChange then p2pkhMode else ironwoodOne) (zat 9_000)
+    proposalFor (outputPayment (ironwoodPayoutOf 20_000) []) (strategyWith policy)
+        (viewWith .ironwood [note 30_000 0] []) =
+      .ok (.result { onNote with attempt := { onNote.attempt with kind := .paymentPool } }) := by
+  cases policy <;> decide +kernel
+
+/-- The same payment with a change memo. With the policy `requireTransparentChange`, the request has
+the error for a change memo, although the account can receive change in Ironwood. With the two other
+policies, the Ironwood change of 9,000 carries the memo. -/
+example (policy : TransparentChangePolicy) :
+    let onNote := paymentProposal [] [note 30_000 0] ironwoodOne (zat 9_000)
+    proposalFor ((outputPayment (ironwoodPayoutOf 20_000) []).withMemo true) (strategyWith policy)
+        (viewWith .ironwood [note 30_000 0] []) =
+      if policy = .requireTransparentChange then .error .noChangeOutputForMemo
+      else .ok (.result { onNote with
+        attempt := { onNote.attempt with kind := .paymentPool } }) := by
+  cases policy <;> decide +kernel
+
+/-! ## A coinbase output with the policy `requireTransparentChange`
+
+A transaction that spends a coinbase output has no transparent output. With the policy
+`requireTransparentChange`, it has no shielded change either. So a set with a coinbase output pays
+only when it pays exactly. The payments of these examples are worth 20,000 in Ironwood, and the fee
+is 1,000. The spend policy of the last three examples permits both P2PKH classes. -/
+
+/-- A P2PKH coinbase output alone. The output of 21,000 pays exactly, and the change mode has no
+successor. The output of 30,000 leaves the surplus 9,000, which has no destination. -/
 example :
-    let s := strategyWith .transparentChangeAllowed
-    let v := viewWith .ironwood [] [output p2pkh 25_000 0]
-    proposalFor (withoutShieldedReceiver (outputPayment (ironwoodPayoutOf 20_000) [p2pkh])) s v =
-        .ok (.result (paymentProposal [output p2pkh 25_000 0] [] p2pkhMode (zat 4_000))) ∧
-      proposalFor (outputPayment (transparentPayoutOf 20_000) [p2pkh]) s v =
-        .ok (.result (paymentProposal [output p2pkh 25_000 0] [] ironwoodOne (zat 4_000))) := by
+    let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkhCoinbase]
+    proposalFor sc toP2pkh (viewWith .ironwood [] [output p2pkhCoinbase 21_000 0]) =
+        .ok (.result { paymentProposal [output p2pkhCoinbase 21_000 0] [] (.noChangeOutput none)
+            (zat 0) with
+          balance := { changeValues := [], feePaid := zat 1_000 } }) ∧
+      proposalFor sc toP2pkh (viewWith .ironwood [] [output p2pkhCoinbase 30_000 0]) =
+        .ok (.failure (some (.surplusHasNoDestination (zat 9_000)))) := by
+  decide +kernel
+
+/-- A coinbase output of 30,000 and an Ironwood note of 25,000. The request fails: the wallet makes
+the attempt with the coinbase output alone first, and no attempt with the note alone. The report is
+about the coinbase output alone, whose surplus 9,000 has no destination. The note alone would pay,
+with P2PKH change of 4,000. It does so for the view without the coinbase output. -/
+example :
+    let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]
+    let onNote := paymentProposal [] [note 25_000 0] p2pkhMode (zat 4_000)
+    proposalFor sc toP2pkh coinbaseView =
+        .ok (.failure (some (.surplusHasNoDestination (zat 9_000)))) ∧
+      proposalFor sc toP2pkh (viewWith .ironwood [note 25_000 0] []) =
+        .ok (.result { onNote with attempt := { onNote.attempt with kind := .paymentPool } }) := by
+  decide +kernel
+
+/-- A coinbase output of 50,000 and a P2PKH output of 40,000 that is no coinbase output. The request
+fails: the first set has the coinbase output, and so has the last. The report is about the last set,
+whose surplus 69,000 has no destination. The P2PKH output of 40,000 alone would pay, with P2PKH
+change of 19,000. It does so for the view without the coinbase output. -/
+example :
+    let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]
+    proposalFor sc toP2pkh
+        (viewWith .ironwood [] [output p2pkhCoinbase 50_000 0, output p2pkh 40_000 1]) =
+        .ok (.failure (some (.surplusHasNoDestination (zat 69_000)))) ∧
+      proposalFor sc toP2pkh (viewWith .ironwood [] [output p2pkh 40_000 1]) =
+        .ok (.result (paymentProposal [output p2pkh 40_000 1] [] p2pkhMode (zat 19_000))) := by
+  decide +kernel
+
+/-- A coinbase output of 5,000, a P2PKH output of 10,000 that is no coinbase output, and an Ironwood
+note of 30,000. The request fails: both outputs alone are short, and the wallet forms candidates
+with the note for the last set alone, which has the coinbase output. The surplus 24,000 of the note
+and both outputs has no destination. The note with the P2PKH output would pay, with P2PKH change of
+19,000. It does so for the view without the coinbase output. -/
+example :
+    let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]
+    proposalFor sc toP2pkh (viewWith .ironwood [note 30_000 0]
+          [output p2pkhCoinbase 5_000 0, output p2pkh 10_000 1]) =
+        .ok (.failure (some (.surplusHasNoDestination (zat 24_000)))) ∧
+      proposalFor sc toP2pkh (viewWith .ironwood [note 30_000 0] [output p2pkh 10_000 1]) =
+        .ok (.result (paymentProposal [output p2pkh 10_000 1] [note 30_000 0] p2pkhMode
+          (zat 19_000))) := by
   decide +kernel
 
 end InputSelection.Examples.OutputPaymentCases

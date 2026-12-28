@@ -21,7 +21,7 @@ Requests with a set of transparent outputs and without a result, each with a vie
 The module also has the two ways in which a request that fails with the error for a change memo has
 a result without the memo: transparent change, and no change output. For an account that can receive
 change in Orchard alone, in the first stage of closure, it has the lists of the attempts with the
-policy `transparentChangeAllowed`, and results with Orchard change and with P2PKH change.
+policy `transparentChangeAllowed`, and the outcomes with each policy for transparent change.
 
 The fee is the fixed fee 1,000. Each view gives the lists of the search (`WalletView.searchLists`).
 These lists use `List.mergeSort`, which does not reduce under plain `decide`, so the proofs are
@@ -70,24 +70,25 @@ inputs are worth 40,000. With Ironwood change, the size estimate is 12,809 bytes
 bound 10,000. Without a change output, the transaction is within the size bound and has the surplus
 19,000, which the wallet does not admit. Ironwood change breaks the limit, so the wallet keeps no
 record of that surplus, and the report is "limit exceeded". With the default size bound, the same
-request has a result, with Ironwood change of 19,000. -/
+request has a result, with Ironwood change of 19,000. The policy is `shieldChange`, so the change
+goes to Ironwood. -/
 example :
     let v := viewWith .ironwood [note 30_000 0] [output p2pkh 10_000 0]
-    proposalFor (withSizes payment 302 10_000) toP2pkh v =
+    proposalFor (withSizes payment 302 10_000) (strategyWith .shieldChange) v =
       .ok (.failure (some (.limitExceeded .size))) ∧
-    proposalFor payment toP2pkh v =
+    proposalFor payment (strategyWith .shieldChange) v =
       .ok (.result
         (paymentProposal [output p2pkh 10_000 0] [note 30_000 0] (.shielded .ironwood .one)
         (zat 19_000))) := by
   decide +kernel
 
-/-- The same requests with a change memo. The change strategy lists Ironwood change alone, and each
-request has the same outcome. -/
+/-- The same requests with a change memo. The policy is `shieldChange`, so the change strategy lists
+Ironwood change alone, and each request has the same outcome. -/
 example :
     let v := viewWith .ironwood [note 30_000 0] [output p2pkh 10_000 0]
-    proposalFor (withSizes (payment.withMemo true) 302 10_000) toP2pkh v =
+    proposalFor (withSizes (payment.withMemo true) 302 10_000) (strategyWith .shieldChange) v =
       .ok (.failure (some (.limitExceeded .size))) ∧
-    proposalFor (payment.withMemo true) toP2pkh v =
+    proposalFor (payment.withMemo true) (strategyWith .shieldChange) v =
       .ok (.result
         (paymentProposal [output p2pkh 10_000 0] [note 30_000 0] (.shielded .ironwood .one)
         (zat 19_000))) := by
@@ -133,47 +134,63 @@ example :
 /-- The lists of the attempts of a request of `orchardChangePayment` with the policy
 `transparentChangeAllowed`. The view has an Orchard note of 30,000 and an unlocked P2PKH output of
 10,000. The attempts are the output alone, and the output with the note. The first has the P2PKH
-change output, because Orchard is no source value pool. The second has Orchard change. The output
-alone is short, and the second attempt pays, with Orchard change of 19,000. -/
+change output, because Orchard is no source value pool. The second has Orchard change. -/
 example :
     let s := strategyWith .transparentChangeAllowed
     let sc := orchardChangePayment.withStrategy s
-    let v := viewWith .orchard [note 30_000 0] [output p2pkh 10_000 0]
-    let P := paymentProposal [output p2pkh 10_000 0] [] orchardOne (zat 19_000)
-    (sc.attempts (listsFor orchardChangePayment s v)).map
+    let lists := listsFor orchardChangePayment s
+      (viewWith .orchard [note 30_000 0] [output p2pkh 10_000 0])
+    (sc.attempts lists).map
         (fun a => (a.outputs, a.sources .orchard, sc.listedModes a.kind a.sourceSummary)) =
       [([output p2pkh 10_000 0], false, [noChangeThenP2pkh, p2pkhMode]),
         ([output p2pkh 10_000 0], true,
-          [.noChangeOutput (some (.shielded .orchard)), orchardOne])] ∧
-      proposalFor orchardChangePayment s v = .ok (.result { P with
+          [.noChangeOutput (some (.shielded .orchard)), orchardOne])] := by
+  decide +kernel
+
+/-- The proposal for the same view, with each policy. The output alone is short, and the output with
+the note pays, with change of 19,000. The change is P2PKH change with the policy
+`requireTransparentChange`, and Orchard change with the two other policies. -/
+example (policy : TransparentChangePolicy) :
+    let P := paymentProposal [output p2pkh 10_000 0] []
+      (if policy = .requireTransparentChange then p2pkhMode else orchardOne) (zat 19_000)
+    proposalFor orchardChangePayment (strategyWith policy)
+        (viewWith .orchard [note 30_000 0] [output p2pkh 10_000 0]) =
+      .ok (.result { P with
         attempt := { P.attempt with sources := PoolSet.single .orchard }
         notes := notesOf [] [note 30_000 0] [] }) := by
-  decide +kernel
+  cases policy <;> decide +kernel
 
-/-- Transparent change with the policy `transparentChangeAllowed`, for the request with the view
-`orchardChangeView`. The output of 50,000 alone pays, with P2PKH change of 29,000. The wallet makes
-that attempt first, and the search ends with its result. -/
-example :
-    proposalFor orchardChangePayment (strategyWith .transparentChangeAllowed) orchardChangeView =
-      .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) := by
-  decide +kernel
+/-- The request with the view `orchardChangeView`, with each policy. With the policy `shieldChange`,
+the surplus 29,000 of the output of 50,000 alone has no destination. With the two other policies,
+the output alone pays, with P2PKH change of 29,000. The wallet makes that attempt first, and the
+search ends with its result. -/
+example (policy : TransparentChangePolicy) :
+    proposalFor orchardChangePayment (strategyWith policy) orchardChangeView =
+      if policy = .shieldChange then .ok (.failure (some (.surplusHasNoDestination (zat 29_000))))
+      else .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) := by
+  cases policy <;> decide +kernel
 
-/-- Transparent change, although a note alone could pay with shielded change, with the policy
-`transparentChangeAllowed`. The view has an Orchard note of 50,000 and a P2PKH output of 50,000. The
-wallet makes the attempt with the output alone first, and the output pays with P2PKH change of
+/-- A note alone that could pay with shielded change, with each policy. The view has an Orchard note
+of 50,000 and a P2PKH output of 50,000. The wallet makes the attempt with the output alone first,
+and no attempt with the note alone. With the policy `shieldChange`, the request fails: the surplus
+29,000 has no destination. With the two other policies, the output pays, with P2PKH change of
 29,000. Without a transparent source class, the same view gives a proposal that spends the note
-alone, with Orchard change of 29,000. -/
-example :
-    let s := strategyWith .transparentChangeAllowed
+alone. Its change of 29,000 is P2PKH change with the policy `requireTransparentChange`, and Orchard
+change with the two other policies. -/
+example (policy : TransparentChangePolicy) :
+    let s := strategyWith policy
     let v := viewWith .orchard [note 50_000 0] [output p2pkh 50_000 0]
-    let onNote := paymentProposal [] [] orchardOne (zat 29_000)
+    let onNote := paymentProposal [] []
+      (if policy = .requireTransparentChange then p2pkhMode else orchardOne) (zat 29_000)
     proposalFor orchardChangePayment s v =
-        .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) ∧
+        (if policy = .shieldChange then
+          .ok (.failure (some (.surplusHasNoDestination (zat 29_000))))
+        else .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000)))) ∧
       proposalFor { orchardChangePayment with transparentSources := classSources [] } s v =
         .ok (.result { onNote with
           attempt := { onNote.attempt with sources := PoolSet.single .orchard }
           notes := notesOf [] [note 50_000 0] [] }) := by
-  decide +kernel
+  cases policy <;> decide +kernel
 
 /-! ## A record that the wallet discards -/
 

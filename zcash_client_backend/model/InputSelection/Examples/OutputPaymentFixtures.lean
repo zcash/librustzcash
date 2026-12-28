@@ -125,12 +125,11 @@ def withoutShieldedReceiver (sc : SearchContext) : SearchContext :=
 
 /-! ## Change strategies -/
 
-/-- The change strategy `strategyWith` with the policy `transparentChangeFromTransparentInputs`.
-Without a change memo, for a transaction without a note and without a coinbase output, the list has
-the change mode without a change output first, and then the transparent change output. That output
-is a post-quantum one when the transaction spends a post-quantum output, and a P2PKH one otherwise.
--/
-def toP2pkh : ChangeStrategy := strategyWith .transparentChangeFromTransparentInputs
+/-- The change strategy `strategyWith` with the policy `requireTransparentChange`. Without a change
+memo, for a transaction without a coinbase output, the list has the change mode without a change
+output first, and then the transparent change output. That output is a post-quantum one when the
+transaction spends a post-quantum output, and a P2PKH one otherwise. No list has shielded change. -/
+def toP2pkh : ChangeStrategy := strategyWith .requireTransparentChange
 
 /-- The change strategy `toP2pkh` for an account without a receiver for a transparent change output.
 -/

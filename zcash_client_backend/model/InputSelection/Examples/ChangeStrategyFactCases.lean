@@ -10,7 +10,7 @@ import InputSelection.Examples.RequestFixtures
 The theorems about the list of change modes of a change strategy instantiated; the closure states
 from NU8 with a transaction that spends no note, for which the list has at most one shielded change
 mode; and requests whose lists are those of a change strategy (`SearchContext.withStrategy`): the
-guarantees, rule V3 for candidates without notes, a result with shielded change, and a request of an
+guarantees, rule V3 for candidates without notes, a result for each policy, and a request of an
 account without a shielded receiver, which has a result with transparent change unless the policy is
 `shieldChange`.
 
@@ -60,12 +60,14 @@ example (s : ChangeStrategy) (k : AttemptKind) (hs : s.fallbackPool ≠ .ironwoo
   · exact Or.inr h
   · exact absurd (List.mem_singleton.mp h) hs
 
-/-- With a change memo, the list of a change strategy has the shielded change modes alone, by
-`ChangeStrategy.changeOutputs_of_coinbase_or_memo`. -/
-example (s : ChangeStrategy) (k : AttemptKind) (src : SourceSummary) :
+/-- With a change memo and a policy other than `requireTransparentChange`, the list of a change
+strategy has the shielded change modes alone, by `ChangeStrategy.changeOutputs_of_coinbase_or_memo`.
+-/
+example (s : ChangeStrategy) (hp : s.policy ≠ .requireTransparentChange) (k : AttemptKind)
+    (src : SourceSummary) :
     s.modes true fromNU8 allPools k src =
       baseListOf false (s.shieldedChange fromNU8 allPools k src) :=
-  congrArg (baseListOf false) (ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inr rfl))
+  congrArg (baseListOf false) (ChangeStrategy.changeOutputs_of_coinbase_or_memo hp (Or.inr rfl))
 
 /-- Every list of every change strategy is a list without splits, with its successors, and has each
 change output once, by `ChangeStrategy.baseList_modes` and `ChangeStrategy.changeOutputs_nodup`. -/
@@ -109,8 +111,31 @@ example (s : ChangeStrategy) (hp : s.policy = .shieldChange) (hasMemo : Bool)
     s.changeOutputs hasMemo closures canReceive k src =
         s.shieldedChange closures canReceive k src ∧
       ∀ m ∈ s.modes hasMemo closures canReceive k src, m.transparentOutputSizes = [] :=
-  ⟨ChangeStrategy.changeOutputs_of_shieldChange hp .., fun _ hm =>
+  ⟨ChangeStrategy.changeOutputs_of_shieldChange hp, fun _ hm =>
     ChangeStrategy.transparentOutputSizes_of_mem_modes (.inr (.inr hp)) hm⟩
+
+/-- With the policy `requireTransparentChange`, no change mode of a list has shielded change, and
+the list is empty with a change memo, by `ChangeStrategy.changePool_eq_none_of_mem_modes` and
+`ChangeStrategy.modes_eq_nil_of_requireTransparentChange`. The statement holds for all closure
+states, every set of value pools in which the account can receive change, both kinds of attempt and
+all sources. -/
+example (s : ChangeStrategy) (hp : s.policy = .requireTransparentChange) (hasMemo : Bool)
+    (closures : PoolClosures) (canReceive : PoolSet) (k : AttemptKind) (src : SourceSummary) :
+    (∀ m ∈ s.modes hasMemo closures canReceive k src, changePool m.destination = none) ∧
+      s.modes true closures canReceive k src = [] :=
+  ⟨fun _ hm => ChangeStrategy.changePool_eq_none_of_mem_modes hp hm,
+    ChangeStrategy.modes_eq_nil_of_requireTransparentChange hp rfl⟩
+
+/-- With the policy `transparentChangeAllowed`, no list has a transparent change output when the
+account can receive change in Ironwood from NU8, by
+`ChangeStrategy.shieldedChange_eq_nil_of_mem_modes` and `ChangeStrategy.shieldedChange_eq_nil_iff`:
+for every such change strategy, with and without a change memo, and for all sources. -/
+example (s : ChangeStrategy) (hp : s.policy = .transparentChangeAllowed) (hasMemo : Bool)
+    (canReceive : PoolSet) (hrecv : canReceive .ironwood = true) (src : SourceSummary)
+    (o : TransparentChange) :
+    .transparent o ∉ s.modes hasMemo fromNU8 canReceive .general src := fun hm =>
+  (((ChangeStrategy.shieldedChange_eq_nil_iff s fromNU8 canReceive src).mp
+    (ChangeStrategy.shieldedChange_eq_nil_of_mem_modes hp hm)) .ironwood hrecv).1 rfl
 
 /-- Without a change memo, the list starts with a change mode without a change output, for every
 change strategy, all closure states and all sources, by `ChangeStrategy.modes_of_not_hasMemo`. -/
@@ -166,18 +191,18 @@ example (policy : TransparentChangePolicy) (hasMemo coinbase postQuantum : Bool)
 
 /-- The lists for the kind `paymentPool` and the notes of Ironwood, by
 `ChangeStrategy.modes_paymentPool_of_canReceive` and
-`ChangeStrategy.modes_paymentPool_of_not_canReceive`, for every change strategy. When the account
-can receive change in Ironwood, the change is there. Without a change memo, a change mode without a
-change output comes before it. -/
-example (s : ChangeStrategy) (hasMemo : Bool) :
+`ChangeStrategy.modes_paymentPool_of_not_canReceive`, for every change strategy whose policy is not
+`requireTransparentChange`. When the account can receive change in Ironwood, the change is there.
+Without a change memo, a change mode without a change output comes before it. -/
+example (s : ChangeStrategy) (hp : s.policy ≠ .requireTransparentChange) (hasMemo : Bool) :
     s.modes false fromNU8 allPools .paymentPool (.ofPools (.single .ironwood)) =
         [noChangeThenIronwood, ironwoodOne] ∧
       s.modes true fromNU8 allPools .paymentPool (.ofPools (.single .ironwood)) =
         [ironwoodOne] ∧
       s.modes hasMemo fromNU8 noPools .paymentPool (.ofPools (.single .ironwood)) =
         s.modes hasMemo fromNU8 noPools .general (.ofPools (.single .ironwood)) :=
-  ⟨ChangeStrategy.modes_paymentPool_of_canReceive rfl,
-    ChangeStrategy.modes_paymentPool_of_canReceive rfl,
+  ⟨ChangeStrategy.modes_paymentPool_of_canReceive hp rfl,
+    ChangeStrategy.modes_paymentPool_of_canReceive hp rfl,
     ChangeStrategy.modes_paymentPool_of_not_canReceive rfl⟩
 
 /-! ## Requests with the lists of a change strategy -/
@@ -218,12 +243,15 @@ example (s : ChangeStrategy) (k : AttemptKind) :
     absurd (ChangeStrategy.isPostQuantum_of_mem_modes (by decide) hm) (by decide)⟩
 
 /-- A result with the lists of a change strategy, for every policy. The Ironwood note of 60,000 pays
-the payment of 40,000 in Ironwood and the fee 10,000, and the change of 10,000 goes to Ironwood. -/
+the payment of 40,000 in Ironwood and the fee 10,000, and the change is worth 10,000. With the
+policy `requireTransparentChange`, the change is P2PKH change. With the two other policies, it goes
+to Ironwood. -/
 example (policy : TransparentChangePolicy) :
     (requestSearch.withStrategy (strategyWith policy)).proposeRequest (oneIronwood 60_000)
         (fun _ => none) none =
       .ok (.result
-        { attempt := payIronwood, notes := notesOf [] [] [note 60_000 0], changeMode := ironwoodOne
+        { attempt := payIronwood, notes := notesOf [] [] [note 60_000 0]
+          changeMode := if policy = .requireTransparentChange then p2pkhMode else ironwoodOne
           balance := { changeValues := [zat 10_000], feePaid := zat 10_000 } }) := by
   cases policy <;> decide
 

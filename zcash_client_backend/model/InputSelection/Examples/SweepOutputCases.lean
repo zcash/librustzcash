@@ -12,6 +12,7 @@ Payments of 20,000 in Ironwood from a P2PKH output, and a sweep plan for Ironwoo
   that gives a sweep, or of which every part of the list fails, and which it adds without a sweep
   plan;
 * a result with a P2PKH output and no note, for which the wallet does not sweep;
+* a sweep with the policy `requireTransparentChange`, whose value goes to the P2PKH change;
 * the theorem that a proposal of a sweep has the transparent inputs of the result, instantiated.
 
 The lists of a view use `List.mergeSort`, which does not reduce under plain `decide`, so the proofs
@@ -26,7 +27,7 @@ namespace InputSelection.Examples.SweepOutputCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (note zat ironwoodOne)
-open InputSelection.Examples.TransparentFixtures (p2pkh output)
+open InputSelection.Examples.TransparentFixtures (p2pkh p2pkhMode output)
 open InputSelection.Examples.OutputPaymentFixtures
 open InputSelection.Examples.SweepFixtures (noSplits planOf)
 open InputSelection.Examples.FreeOutputFixtures
@@ -137,6 +138,23 @@ example :
         (viewWith .ironwood [note 15_000 0] [output p2pkh 30_000 0, output p2pkh 500 1])
         (some plan) = .ok (.result P) := by
   decide +kernel
+
+/-! A sweep with the policy `requireTransparentChange`, with the fixed fee 1,000. The view has
+Ironwood notes of 30,000 and 300. Without a sweep plan, the proposal spends the note of 30,000, with
+P2PKH change of 9,000. With the note of 300 in the plan, the wallet sweeps it, and the P2PKH change
+is 9,300. The transparent part of the layout is the same in both proposals: one P2PKH change output.
+The value of the swept note leaves Ironwood. `List.mergeSort` does not reduce for the two notes of
+the view under `decide +kernel`, so `#guard` evaluates the request. -/
+#guard
+    let sc := outputPayment (ironwoodPayoutOf 20_000) []
+    let lists := listsFor sc toP2pkh (viewWith .ironwood [note 30_000 0, note 300 7] [])
+    let onNotes := fun notes change =>
+      let P := paymentProposal [] notes p2pkhMode change
+      { P with attempt := { P.attempt with kind := .paymentPool } }
+    sc.proposeRequestFor toP2pkh lists noSplits none =
+        .ok (.result (onNotes [note 30_000 0] (zat 9_000))) ∧
+      sc.proposeRequestFor toP2pkh lists noSplits (some (planOf [[note 300 7]])) =
+        .ok (.result (onNotes [note 30_000 0, note 300 7] (zat 9_300)))
 
 /-- The proposal of a sweep for a plan of `planOf` has the transparent inputs that every candidate
 of the attempt `a` of the result spends, by `SearchContext.sweep_attempt`. The hypotheses are that

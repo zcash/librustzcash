@@ -19,7 +19,12 @@ This module holds theorems about the transparent outputs of a transaction.
   input. A transparent change output of a proposal that spends a post-quantum output is itself a
   post-quantum output (`SearchContext.proposeRequest_isPostQuantum_change`). With a change strategy
   whose policy is `shieldChange`, no proposal has transparent change
-  (`SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange`).
+  (`SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange`). With the policy
+  `requireTransparentChange`, no proposal has shielded change
+  (`SearchContext.proposeRequest_changePool_of_requireTransparentChange`). With the policy
+  `transparentChangeAllowed`, a proposal has transparent change only when the change strategy has no
+  shielded change for it
+  (`SearchContext.proposeRequest_shieldedChange_of_transparentChangeAllowed`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -158,6 +163,46 @@ theorem proposeRequest_transparentOutputSizes_of_shieldChange {s : ChangeStrateg
   have hm := ChangeStrategy.transparentOutputSizes_of_mem_modes (s := s) (.inr (.inr hp))
     (proposeRequest_ruleV3 hagree h)
   rwa [ChangeMode.transparentOutputSizes_withoutSplit] at hm
+
+/-- With the policy `requireTransparentChange`, no proposal has shielded change.
+
+Hypotheses: the lists agree with the view `v`; the function for the proposal of a request returns
+the result `P` for the change modes of the change strategy `s`; and the policy of `s` is
+`requireTransparentChange`.
+
+Conclusion: the change of `P` goes to no value pool. So `P` has a transparent change output or no
+change output. The theorem holds for every `splitsOf`, and with and without a sweep. -/
+theorem proposeRequest_changePool_of_requireTransparentChange {s : ChangeStrategy} {P : Proposal}
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
+    (hp : s.policy = .requireTransparentChange) : changePool P.changeMode.destination = none := by
+  cases hc : changePool P.changeMode.destination with
+  | none => rfl
+  | some x =>
+    obtain ⟨_, hm, hx⟩ := ruleV3_listed (proposeRequest_ruleV3 hagree h) hc
+    rw [ChangeStrategy.changePool_eq_none_of_mem_modes hp hm] at hx
+    nomatch hx
+
+/-- With the policy `transparentChangeAllowed`, a proposal has transparent change only when the
+change strategy has no shielded change for it.
+
+Hypotheses: the lists agree with the view `v`; the function for the proposal of a request returns
+the result `P` for the change modes of the change strategy `s`; the policy of `s` is
+`transparentChangeAllowed`; and the change mode of `P` is the transparent change output `t`.
+
+Conclusion: the shielded change of `s` is empty, for the kind of the attempt of `P` and the source
+summary of the candidate of `P`. Another attempt of the same request can have shielded change. The
+theorem holds for every `splitsOf`, and with and without a sweep. -/
+theorem proposeRequest_shieldedChange_of_transparentChangeAllowed {s : ChangeStrategy}
+    {P : Proposal} (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
+    (hp : s.policy = .transparentChangeAllowed) {t : TransparentChange}
+    (ht : P.changeMode = .transparent t) :
+    s.shieldedChange sc.closures sc.canReceiveChange P.attempt.kind P.candidate.sourceSummary =
+      [] := by
+  have hv3 := proposeRequest_ruleV3 hagree h
+  rw [ht] at hv3
+  exact ChangeStrategy.shieldedChange_eq_nil_of_mem_modes hp hv3
 
 /-- Transparent change beside a post-quantum input is a post-quantum output.
 

@@ -108,47 +108,43 @@ example (U : PoolSet) :
 
 /-! ## A source class with coinbase outputs -/
 
-/-- With a coinbase output as an input and no source value pool, the list has a change mode without
-a change output before the shielded change, for every policy. When the account can receive change in
-no value pool, the list is that change mode alone, without a successor. -/
+/-- With coinbase outputs as inputs, with and without a source value pool, the list has a change
+mode without a change output first. The shielded change follows when the account can receive change,
+with a policy other than `requireTransparentChange`. With that policy, and for an account that can
+receive change in no value pool, the list is the first change mode alone, without a successor. No
+list has the P2PKH change output, although the account has one. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
-    s.modes false fromNU8 allPools .general (coinbaseWith noPools) =
-        [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools .general (coinbaseWith noPools) =
-        [noChangeLast] := by
-  cases policy <;> decide
-
-/-- With a coinbase output as an input and a source value pool, the lists are those without a source
-value pool. When the account can receive change in no value pool, the list has no transparent
-change, although the account has a P2PKH change output. -/
-example (policy : TransparentChangePolicy) :
-    let s := strategyWith policy
-    s.modes false fromNU8 allPools .general (coinbaseWith (.single .orchard)) =
-        [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools .general (coinbaseWith (.single .orchard)) =
-        [noChangeLast] := by
+    ∀ U ∈ [noPools, .single .orchard],
+      s.modes false fromNU8 allPools .general (coinbaseWith U) =
+          (if policy = .requireTransparentChange then [noChangeLast]
+          else [noChangeThenIronwood, ironwoodOne]) ∧
+        s.modes false fromNU8 noPools .general (coinbaseWith U) = [noChangeLast] := by
   cases policy <;> decide
 
 /-! ## A source value pool -/
 
-/-- With notes of Orchard and no transparent input, for every policy. After the change mode without
-a change output, the list has the shielded change when the account can receive change in a value
-pool. When it cannot, the P2PKH change output comes there, with a policy other than `shieldChange`.
-With the policy `shieldChange`, the list is then the change mode without a change output alone. For
-an account without a transparent change output either, the list is that one change mode for every
-policy. -/
+/-- With notes of Orchard and no transparent input, for every policy. The list has a change mode
+without a change output first. With the policy `requireTransparentChange`, the P2PKH change output
+follows, also when the account can receive change in a value pool. With the two other policies, the
+shielded change follows when the account can receive change in a value pool. When it cannot, the
+P2PKH change output follows with the policy `transparentChangeAllowed`, and nothing follows with the
+policy `shieldChange`. For an account without a transparent change output either, the list is the
+first change mode alone for every policy. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
-    s.modes false fromNU8 allPools .general (.ofPools (.single .orchard)) =
-        [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 (onlyPool .orchard) .general
-        (.ofPools (.single .orchard)) =
-          [.noChangeOutput (some (.shielded .orchard)), orchardOne] ∧
-      s.modes false fromNU8 noPools .general (.ofPools (.single .orchard)) =
-        (if policy = .shieldChange then [noChangeLast] else [noChangeThenP2pkh, p2pkhMode]) ∧
-      ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools .general
-        (.ofPools (.single .orchard)) = [noChangeLast] := by
+    let src : SourceSummary := .ofPools (.single .orchard)
+    let p2pkhList := [noChangeThenP2pkh, p2pkhMode]
+    s.modes false fromNU8 allPools .general src =
+        (if policy = .requireTransparentChange then p2pkhList
+        else [noChangeThenIronwood, ironwoodOne]) ∧
+      s.modes false fromNU8 (onlyPool .orchard) .general src =
+        (if policy = .requireTransparentChange then p2pkhList
+        else [.noChangeOutput (some (.shielded .orchard)), orchardOne]) ∧
+      s.modes false fromNU8 noPools .general src =
+        (if policy = .shieldChange then [noChangeLast] else p2pkhList) ∧
+      ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools .general src =
+        [noChangeLast] := by
   cases policy <;> decide
 
 /-- Between NU5 and NU6.3, with every value pool that is active open, the list has more than one
@@ -162,11 +158,12 @@ example :
 
 /-! ## Transparent change by the policy -/
 
-/-- With the policy `transparentChangeFromTransparentInputs` and transparent inputs alone, the list
-has a change mode without a change output and then the P2PKH change output. When the account has no
-transparent change output, the list is the change mode without a change output alone. -/
+/-- With the policy `requireTransparentChange` and transparent inputs alone, the list has a change
+mode without a change output and then the P2PKH change output, although the account can receive
+change in every value pool. When the account has no transparent change output, the list is the
+change mode without a change output alone. -/
 example :
-    let s := strategyWith .transparentChangeFromTransparentInputs
+    let s := strategyWith .requireTransparentChange
     s.modes false fromNU8 allPools .general (withoutNotes false) =
         [noChangeThenP2pkh, p2pkhMode] ∧
       ({ s with accountTransparentChange? := none }).modes false fromNU8 allPools .general
@@ -216,28 +213,30 @@ example :
 
 /-! ## A change memo -/
 
-/-- With a change memo, the list has the shielded change alone in every case, and it is empty when
-the account can receive change in no value pool: with coinbase outputs as inputs, with a source
-value pool, and with other transparent inputs alone, for every policy. -/
+/-- With a change memo, the list has the shielded change alone, and it is empty when the account can
+receive change in no value pool. With the policy `requireTransparentChange`, it is always empty.
+This holds with coinbase outputs as inputs, with a source value pool, and with other transparent
+inputs alone. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
     ∀ src ∈ [coinbaseWith noPools, coinbaseWith (.single .orchard), .ofPools (.single .orchard),
         withoutNotes false, withoutNotes true],
-        s.modes true fromNU8 allPools .general src = [ironwoodOne] ∧
+        s.modes true fromNU8 allPools .general src =
+            (if policy = .requireTransparentChange then [] else [ironwoodOne]) ∧
           s.modes true fromNU8 noPools .general src = [] := by
   cases policy <;> decide
 
 /-! ## The post-quantum change output -/
 
 /-- When a source class holds post-quantum outputs, the transparent change output is the
-post-quantum one: with transparent inputs alone and the policy
-`transparentChangeFromTransparentInputs`, and with the policy `transparentChangeAllowed`, with and
-without a source value pool, when the account can receive change in no value pool. With the policy
-`shieldChange`, the last list is a change mode without a change output alone. -/
+post-quantum one: with transparent inputs alone and the policy `requireTransparentChange`, and with
+the policy `transparentChangeAllowed`, with and without a source value pool, when the account can
+receive change in no value pool. With the policy `shieldChange`, the last list is a change mode
+without a change output alone. -/
 example :
     let pqMode : ChangeMode := .transparent pqChange
     let noChangeThenPq : ChangeMode := .noChangeOutput (some (.transparent pqChange))
-    (strategyWith .transparentChangeFromTransparentInputs).modes false fromNU8 allPools
+    (strategyWith .requireTransparentChange).modes false fromNU8 allPools
         .general (withoutNotes true) = [noChangeThenPq, pqMode] ∧
       (strategyWith .transparentChangeAllowed).modes false fromNU8 noPools .general
         (withoutNotes true) = [noChangeThenPq, pqMode] ∧
@@ -269,7 +268,7 @@ example (s : ChangeStrategy) :
 the list has no transparent change output, although the account has a P2PKH change output: it is a
 change mode without a change output alone. -/
 example :
-    ({ strategyWith .transparentChangeFromTransparentInputs with
+    ({ strategyWith .requireTransparentChange with
         postQuantumChange? := none }).modes false fromNU8 allPools .general
       (withoutNotes true) = [noChangeLast] := by
   decide
@@ -277,56 +276,44 @@ example :
 /-! ## The theorem of each case -/
 
 /-- The change outputs of the list for a source class with coinbase outputs, and for a change memo,
-by `ChangeStrategy.changeOutputs_of_coinbase_or_memo`, for every change strategy: the shielded
-change. -/
-example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) (src : SourceSummary) :
+by `ChangeStrategy.changeOutputs_of_coinbase_or_memo`: the shielded change, for every change
+strategy whose policy is not `requireTransparentChange`. -/
+example (s : ChangeStrategy) (hp : s.policy ≠ .requireTransparentChange) (hasMemo : Bool)
+    (k : AttemptKind) (src : SourceSummary) :
     s.changeOutputs hasMemo fromNU8 allPools k (coinbaseWith noPools) =
         s.shieldedChange fromNU8 allPools k (coinbaseWith noPools) ∧
-      s.changeOutputs true fromNU8 allPools k src =
-        s.shieldedChange fromNU8 allPools k src :=
-  ⟨ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inl rfl),
-    ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inr rfl)⟩
+      s.changeOutputs true fromNU8 allPools k src = s.shieldedChange fromNU8 allPools k src :=
+  ⟨ChangeStrategy.changeOutputs_of_coinbase_or_memo hp (Or.inl rfl),
+    ChangeStrategy.changeOutputs_of_coinbase_or_memo hp (Or.inr rfl)⟩
 
-/-- The change outputs of the list for a source value pool, by
-`ChangeStrategy.changeOutputs_of_source`, for every change strategy with a policy other than
-`shieldChange`, no change memo and an account that can receive change in no value pool: the
-transparent change output of the account when it has one, and none otherwise. -/
-example (s : ChangeStrategy) (hp : s.policy ≠ .shieldChange) :
-    s.changeOutputs false fromNU8 noPools .general (.ofPools (.single .orchard)) =
-      s.transparentChange (.ofPools (.single .orchard)) := by
-  have h : ∃ x, (SourceSummary.ofPools (.single .orchard)).pools x = true := by decide
-  have hnone : s.shieldedChange fromNU8 noPools .general (.ofPools (.single .orchard)) = [] :=
-    congrArg (List.map Successor.shielded) (ChangeStrategy.changePools_general h (Or.inl rfl))
-  rw [ChangeStrategy.changeOutputs_of_source rfl h, ite_eq_left ⟨hnone, hp⟩]
+/-- The transparent change output that a transaction can have, for every change strategy, by
+`ChangeStrategy.transparentChange_of_coinbase_or_memo` and
+`ChangeStrategy.transparentChange_of_not_coinbase`: none with a source class with coinbase outputs
+or with a change memo, and otherwise the output of the account, when it has one. -/
+example (s : ChangeStrategy) (hasMemo : Bool) (src : SourceSummary) :
+    s.transparentChange hasMemo (coinbaseWith noPools) = [] ∧ s.transparentChange true src = [] ∧
+      s.transparentChange false (withoutNotes false) =
+        s.accountTransparentChange?.toList.map .transparent :=
+  ⟨ChangeStrategy.transparentChange_of_coinbase_or_memo (Or.inl rfl),
+    ChangeStrategy.transparentChange_of_coinbase_or_memo (Or.inr rfl),
+    ChangeStrategy.transparentChange_of_not_coinbase rfl⟩
 
-/-- The change outputs of the list for transparent inputs alone, for a change strategy with the
-policy `shieldChange`, by `ChangeStrategy.changeOutputs_of_shielded`: the shielded change, with and
-without a change memo. -/
-example (s : ChangeStrategy) (hp : s.policy = .shieldChange) (hasMemo : Bool) :
-    s.changeOutputs hasMemo fromNU8 allPools .general (withoutNotes false) =
-      s.shieldedChange fromNU8 allPools .general (withoutNotes false) :=
-  ChangeStrategy.changeOutputs_of_shielded (fun _ => rfl) fun h => by
-    rw [hp] at h
-    rcases h with h | ⟨h, _⟩ <;> nomatch h
-
-/-- The change outputs of the lists for transparent inputs alone without a coinbase output and
-without a change memo, by `ChangeStrategy.changeOutputs_of_transparent` and
-`ChangeStrategy.changeOutputs_of_shielded`. With the policy `transparentChangeAllowed`, they are the
-transparent change when the account can receive change in no value pool, and the shielded change
-when it can receive change in every value pool. -/
-example (canReceive : PoolSet) :
-    let src := withoutNotes false
-    let transparent := strategyWith .transparentChangeFromTransparentInputs
-    let allowed := strategyWith .transparentChangeAllowed
-    transparent.changeOutputs false fromNU8 canReceive .general src =
-        transparent.transparentChange src ∧
-      allowed.changeOutputs false fromNU8 noPools .general src =
-        allowed.transparentChange src ∧
-      allowed.changeOutputs false fromNU8 allPools .general src =
-        allowed.shieldedChange fromNU8 allPools .general src :=
-  ⟨ChangeStrategy.changeOutputs_of_transparent rfl (fun _ => rfl) (Or.inl rfl),
-    ChangeStrategy.changeOutputs_of_transparent rfl (fun _ => rfl) (Or.inr ⟨rfl, by decide⟩),
-    ChangeStrategy.changeOutputs_of_shielded (fun _ => rfl) (by decide)⟩
+/-- The change outputs of the list for each policy, for every change strategy, all closure states
+and all sources, by `ChangeStrategy.changeOutputs_of_shieldChange`,
+`ChangeStrategy.changeOutputs_of_transparentChangeAllowed` and
+`ChangeStrategy.changeOutputs_of_requireTransparentChange`. -/
+example (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures) (canReceive : PoolSet)
+    (k : AttemptKind) (src : SourceSummary) :
+    let shielded := s.shieldedChange closures canReceive k src
+    let transparent := s.transparentChange hasMemo src
+    let outputs := s.changeOutputs hasMemo closures canReceive k src
+    (s.policy = .shieldChange → outputs = shielded) ∧
+      (s.policy = .transparentChangeAllowed →
+        outputs = if shielded = [] then transparent else shielded) ∧
+      (s.policy = .requireTransparentChange → outputs = transparent) :=
+  ⟨ChangeStrategy.changeOutputs_of_shieldChange,
+    ChangeStrategy.changeOutputs_of_transparentChangeAllowed,
+    ChangeStrategy.changeOutputs_of_requireTransparentChange⟩
 
 /-! ## The fixed context with the lists of a change strategy -/
 

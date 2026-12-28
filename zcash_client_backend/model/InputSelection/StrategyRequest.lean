@@ -34,7 +34,9 @@ The module holds these theorems about `SearchContext.checkErrorFor?`:
 
 Without a change memo, the check of the change modes passes exactly when the request has a potential
 attempt (`SearchContext.hasPotentialChangeMode_withStrategy_iff`), because no list of a change
-strategy is then empty.
+strategy is then empty. With a change memo and the policy `requireTransparentChange`, it always
+fails (`SearchContext.not_hasPotentialChangeMode_of_requireTransparentChange`), because every list
+is then empty.
 
 The errors of the three functions are those of `SearchContext.checkErrorFor?` and of the test of the
 range (`SearchContext.runRequestFor_eq_error_iff`, `SearchContext.runRequestReportFor_eq`,
@@ -206,22 +208,28 @@ theorem changePool_eq_none_of_noChangeOutputForMemo {sc : SearchContext} {s : Ch
       exact absurd (withMemo_eq_self hs ▸ hwithout) hfails
   have hempty : (sc.withStrategy s).listedModes p.kind p.sourceSummary = [] :=
     Decidable.byContradiction fun hne => hfails ⟨p, hp, hne⟩
-  have hshielded :
-      s.shieldedChange sc.closures sc.canReceiveChange p.kind p.sourceSummary = [] := by
-    have hmodes := hempty
-    unfold withStrategy ChangeStrategy.modes at hmodes
-    dsimp only at hmodes
-    rw [hmemo, Bool.not_true, baseListOf_false,
-      ChangeStrategy.changeOutputs_of_coinbase_or_memo (.inr rfl), List.map_eq_nil_iff] at hmodes
-    exact hmodes
   cases hc : changePool m.destination with
   | none => rfl
   | some x =>
-    have hx : x ∈ s.changePools sc.closures sc.canReceiveChange p.kind
-        p.sourceSummary.pools := ChangeStrategy.mem_changePools_of_mem_modes hm hc
-    have hnil : s.changePools sc.closures sc.canReceiveChange p.kind p.sourceSummary.pools = [] :=
-      List.map_eq_nil_iff.mp hshielded
-    exact absurd (hnil ▸ (hx : x ∈ s.changePools _ _ _ _)) List.not_mem_nil
+    have hp : s.policy ≠ .requireTransparentChange := fun hp => by
+      rw [ChangeStrategy.changePool_eq_none_of_mem_modes hp hm] at hc
+      nomatch hc
+    have hx : x ∈ s.changePools sc.closures sc.canReceiveChange p.kind p.sourceSummary.pools :=
+      ChangeStrategy.mem_changePools_of_mem_modes hm hc
+    unfold withStrategy ChangeStrategy.modes at hempty
+    dsimp only at hempty
+    rw [hmemo, Bool.not_true, baseListOf_false,
+      ChangeStrategy.changeOutputs_of_coinbase_or_memo hp (.inr rfl), List.map_eq_nil_iff] at hempty
+    exact absurd (List.map_eq_nil_iff.mp hempty ▸ hx) List.not_mem_nil
+
+/-- With the policy `requireTransparentChange` and a change memo, the check of the change modes
+fails. Let the policy of `s` be `requireTransparentChange`, and let the caller give a change memo:
+`sc.settings.hasMemo = true`. Then the change strategy lists no change mode for any potential
+attempt. -/
+theorem not_hasPotentialChangeMode_of_requireTransparentChange {sc : SearchContext}
+    {s : ChangeStrategy} (hp : s.policy = .requireTransparentChange)
+    (hmemo : sc.settings.hasMemo = true) : ¬ (sc.withStrategy s).HasPotentialChangeMode :=
+  fun ⟨_, _, hne⟩ => hne (ChangeStrategy.modes_eq_nil_of_requireTransparentChange hp hmemo)
 
 /-! ## The functions for a request with a change strategy -/
 

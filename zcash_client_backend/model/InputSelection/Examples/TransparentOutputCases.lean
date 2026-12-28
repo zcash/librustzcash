@@ -9,8 +9,8 @@ import InputSelection.Examples.RequestFixtures
 A proposal with two transparent payments and transparent change, with its transparent outputs, and
 the theorems about them instantiated; and a candidate with a coinbase input, whose layout has no
 transparent output, with a request for which the premise of the theorem does not hold; the theorem
-about a proposal that spends a coinbase output, instantiated; and the theorem that no proposal has
-transparent change with the policy `shieldChange`, instantiated.
+about a proposal that spends a coinbase output, instantiated; and the theorems about the change of a
+proposal with each policy for transparent change, instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -31,7 +31,7 @@ open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 /-- The fixed context `noChangeSearch` with the policy dust threshold 1,000 and the lists of a
 change strategy with the policy `transparentChangeAllowed`. The request has two transparent payments
 of 25,000, and the account can receive shielded change in no value pool. With the policy
-`shieldChange`, a transaction that spends a note would have no transparent change. -/
+`shieldChange`, a transaction would have no transparent change. -/
 def paymentsSearch : SearchContext :=
   (noChangeSearch .reject 1_000).withStrategy (strategyWith .transparentChangeAllowed)
 
@@ -101,10 +101,10 @@ example (s : ChangeStrategy) (k : AttemptKind) (m : ChangeMode)
     v7Layout
 
 /-- Rule V3 holds for such a candidate with change in Ironwood, for a change strategy with the
-policy `transparentChangeFromTransparentInputs`, so the example before is not empty. -/
+policy `transparentChangeAllowed`, so the example before is not empty. -/
 example :
     RuleV3 ((coinbaseSearch.withStrategy
-        (strategyWith .transparentChangeFromTransparentInputs)).ruleContext .general)
+        (strategyWith .transparentChangeAllowed)).ruleContext .general)
       (oneInput p2pkhCoinbase 60_000) ironwoodOne := by
   decide
 
@@ -133,7 +133,7 @@ example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : Wal
   List.map_eq_nil_iff.mp ((SearchContext.map_size_proposalTransparentOutputs hagree h).trans
     (SearchContext.proposeRequest_outputSizes_of_coinbase hagree h ho rfl))
 
-/-! ## The policy `shieldChange` -/
+/-! ## The policy for transparent change -/
 
 /-- With the policy `shieldChange`, the transparent outputs of a proposal are those that the request
 fixes, by `SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange`. The example holds
@@ -147,5 +147,23 @@ example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : Wal
   unfold SearchContext.proposalTransparentOutputs
   rw [SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange hagree h hp]
   exact List.append_nil _
+
+/-- With the policy `requireTransparentChange`, no proposal has shielded change. With the policy
+`transparentChangeAllowed`, a proposal with P2PKH change is one for which the change strategy has no
+shielded change. The theorems are
+`SearchContext.proposeRequest_changePool_of_requireTransparentChange` and
+`SearchContext.proposeRequest_shieldedChange_of_transparentChangeAllowed`. The example holds for
+every request and every sweep. -/
+example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : WalletView}
+    {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
+    {sweep? : Option SweepPlan} {P : Proposal}
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    (s.policy = .requireTransparentChange → changePool P.changeMode.destination = none) ∧
+      (s.policy = .transparentChangeAllowed → P.changeMode = p2pkhMode →
+        s.shieldedChange sc.closures sc.canReceiveChange P.attempt.kind
+          P.candidate.sourceSummary = []) :=
+  ⟨SearchContext.proposeRequest_changePool_of_requireTransparentChange hagree h, fun hp ht =>
+    SearchContext.proposeRequest_shieldedChange_of_transparentChangeAllowed hagree h hp ht⟩
 
 end InputSelection.Examples.TransparentOutputCases

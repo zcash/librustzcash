@@ -8,9 +8,11 @@ import InputSelection.Examples.OutputSetFixtures
 
 Requests of an account that can receive shielded change in no value pool, with P2PKH outputs as the
 only sources, with and without a change memo: the error of the change memo, and the error of an
-earlier check. A request without a source has the error of the change modes. One example has the
-lists of change modes for the two orders of the change memo and the change strategy. The module also
-has the theorems about these errors, instantiated.
+earlier check. A request without a source has the error of the change modes. An account that can
+receive change in every value pool has the error of the change memo with the policy
+`requireTransparentChange`. One example has the lists of change modes for the two orders of the
+change memo and the change strategy. The module also has the theorems about these errors,
+instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -76,6 +78,24 @@ example :
       (sc.withStrategy s).listedModes .general (withoutNotes false) = [noChangeLast] ∧
       sc.checkErrorFor? s = none := by
   decide
+
+/-- The policy `requireTransparentChange` and a change memo, for an account that can receive change
+in every value pool. The request has the error of the change memo, because the change strategy lists
+no shielded change. Without the change memo, the checks pass. With the policy
+`transparentChangeAllowed`, the checks pass with the change memo too. -/
+example :
+    let sc := { memoSearch ironwoodPayment with canReceiveChange := fun _ => true }
+    (sc.withMemo true).checkErrorFor? (strategyWith .requireTransparentChange) =
+        some .noChangeOutputForMemo ∧
+      sc.checkErrorFor? (strategyWith .requireTransparentChange) = none ∧
+      (sc.withMemo true).checkErrorFor? (strategyWith .transparentChangeAllowed) = none := by
+  decide
+
+/-- Every request with a change memo and the policy `requireTransparentChange` fails the check of
+the change modes, by `SearchContext.not_hasPotentialChangeMode_of_requireTransparentChange`. -/
+example (sc : SearchContext) (s : ChangeStrategy) (hp : s.policy = .requireTransparentChange) :
+    ¬ ((sc.withMemo true).withStrategy s).HasPotentialChangeMode :=
+  SearchContext.not_hasPotentialChangeMode_of_requireTransparentChange hp rfl
 
 /-- The error of the change modes. The request has no source class, and the spend policy permits no
 value pool. So it has no potential attempt, and the error is the same with a change memo and without
