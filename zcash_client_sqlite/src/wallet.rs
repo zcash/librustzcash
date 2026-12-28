@@ -2670,7 +2670,8 @@ fn estimate_tree_size<P: consensus::Parameters>(
             // be the activation height for this shielded protocol.
             let subtree_notes = 1 << shard_height;
 
-            let subtree_range = u64::from(last_completed_subtree_end - pool_activation_height);
+            // The subtree includes notes from both the activation block and its end block.
+            let subtree_range = u64::from(last_completed_subtree_end - pool_activation_height) + 1;
             let unscanned_range = u64::from(chain_tip_height - last_completed_subtree_end);
 
             (subtree_notes * unscanned_range)
@@ -2685,7 +2686,8 @@ fn estimate_tree_size<P: consensus::Parameters>(
         // don't have any subtree data to draw on, we will interpolate based on the number of
         // blocks since the pool activation height
         last_scanned.and_then(|(last_scanned_height, last_scanned_tree_size)| {
-            let subtree_range = u64::from(last_scanned_height - pool_activation_height);
+            // The tree includes notes from both the activation block and the last scanned block.
+            let subtree_range = u64::from(last_scanned_height - pool_activation_height) + 1;
             let unscanned_range = u64::from(chain_tip_height - last_scanned_height);
 
             (last_scanned_tree_size * unscanned_range)
