@@ -753,10 +753,44 @@ pub enum BranchId {
     /// The consensus rules deployed by [`NetworkUpgrade::NuTachyon`].
     #[cfg(zcash_unstable = "nutachyon")]
     NuTachyon,
+    /// A set of consensus rules that this version of the crate does not recognize.
+    ///
+    /// The crate cannot know the rules of such a branch. The methods of [`BranchId`] that
+    /// describe consensus rules answer for the branch that
+    /// [`UnrecognizedBranchId::assumed_rules`] returns.
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    Unrecognized(UnrecognizedBranchId),
 }
 
 #[cfg(feature = "std")]
 memuse::impl_no_dynamic_usage!(BranchId);
+
+/// A consensus branch ID that no other variant of [`BranchId`] represents.
+///
+/// Use [`BranchId::from_u32_allowing_unrecognized`] to obtain a value of this type, and
+/// `u32::from` on the [`BranchId`] to obtain the ID.
+#[cfg(zcash_unrecognized_consensus_branch = "allow")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnrecognizedBranchId(u32);
+
+#[cfg(zcash_unrecognized_consensus_branch = "allow")]
+impl UnrecognizedBranchId {
+    /// Returns the branch whose consensus rules this crate assumes for the unrecognized
+    /// branch.
+    ///
+    /// The assumption can be wrong: a network upgrade can change any consensus rule.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: None.
+    /// - Outputs: the branch of the last network upgrade in [`UPGRADES_IN_ORDER`]. The
+    ///   result is never [`BranchId::Unrecognized`].
+    /// - Side effects: None.
+    pub fn assumed_rules(&self) -> BranchId {
+        UPGRADES_IN_ORDER
+            .last()
+            .map_or(BranchId::Sprout, |upgrade| upgrade.branch_id())
+    }
+}
 
 impl TryFrom<u32> for BranchId {
     type Error = &'static str;
@@ -801,11 +835,28 @@ impl From<BranchId> for u32 {
             BranchId::Nu8 => 0x42e1_3092,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => 0xffff_fffc,
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => id.0,
         }
     }
 }
 
 impl BranchId {
+    /// Returns the consensus branch with the given ID, whether or not this crate
+    /// recognizes the ID.
+    ///
+    /// Use `BranchId::try_from` to reject an unrecognized ID.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `id` is a consensus branch ID.
+    /// - Outputs: the variant for `id` if the crate recognizes `id`, and
+    ///   [`BranchId::Unrecognized`] otherwise.
+    /// - Side effects: None.
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    pub fn from_u32_allowing_unrecognized(id: u32) -> Self {
+        Self::try_from(id).unwrap_or(Self::Unrecognized(UnrecognizedBranchId(id)))
+    }
+
     /// Returns the branch ID corresponding to the consensus rule set that is active at
     /// the given height.
     ///
@@ -823,6 +874,10 @@ impl BranchId {
 
     /// Returns the network upgrade that activates this set of consensus rules, or
     /// `None` for the pre-Overwinter Sprout rules, which have no activation height.
+    #[cfg_attr(
+        zcash_unrecognized_consensus_branch = "allow",
+        doc = "Also returns `None` for [`BranchId::Unrecognized`]."
+    )]
     ///
     /// This is the inverse of [`NetworkUpgrade::branch_id`].
     pub fn network_upgrade(&self) -> Option<NetworkUpgrade> {
@@ -842,6 +897,8 @@ impl BranchId {
             BranchId::Nu8 => NetworkUpgrade::Nu8,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => NetworkUpgrade::NuTachyon,
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(_) => return None,
         })
     }
 
@@ -908,6 +965,8 @@ impl BranchId {
             BranchId::Nu8 => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => id.assumed_rules().supports_v7_transactions(),
         }
     }
 
@@ -922,6 +981,8 @@ impl BranchId {
             BranchId::Nu8 => false,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => false,
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => id.assumed_rules().has_sprout(),
         }
     }
 
@@ -936,6 +997,8 @@ impl BranchId {
             BranchId::Nu8 => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => id.assumed_rules().has_sapling(),
         }
     }
 
@@ -950,6 +1013,8 @@ impl BranchId {
             BranchId::Nu8 => true,
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon => true,
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => id.assumed_rules().has_orchard(),
         }
     }
 
@@ -967,6 +1032,8 @@ impl BranchId {
             Nu8 => Some(OrchardProtocolRevision::V3),
             #[cfg(zcash_unstable = "nutachyon")]
             NuTachyon => Some(OrchardProtocolRevision::V3),
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(id) => id.assumed_rules().orchard_protocol_revision(),
         }
     }
 }
@@ -1001,6 +1068,9 @@ pub mod testing {
 
     use super::{BlockHeight, BranchId, NetworkType, Parameters};
 
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    use proptest::arbitrary::any;
+
     /// An arbitrary [`NetworkType`].
     pub fn arb_network_type() -> impl Strategy<Value = NetworkType> {
         select(vec![
@@ -1028,6 +1098,14 @@ pub mod testing {
             #[cfg(zcash_unstable = "nutachyon")]
             BranchId::NuTachyon,
         ])
+    }
+
+    /// An arbitrary consensus branch ID that [`BranchId`] does not recognize.
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    pub fn arb_unrecognized_branch_id() -> impl Strategy<Value = u32> {
+        any::<u32>().prop_filter("the ID is recognized", |id| {
+            BranchId::try_from(*id).is_err()
+        })
     }
 
     /// An arbitrary [`BlockHeight`], within the range heights realistically take.
@@ -1071,6 +1149,61 @@ pub mod testing {
 #[cfg(test)]
 mod spacing_tests;
 
+#[cfg(all(test, zcash_unrecognized_consensus_branch = "allow"))]
+mod unrecognized_branch_tests {
+    use proptest::prelude::*;
+
+    use super::{
+        BranchId, MAIN_NETWORK, TEST_NETWORK, UPGRADES_IN_ORDER,
+        testing::{arb_branch_id, arb_unrecognized_branch_id},
+    };
+    use crate::zip315::default_tx_expiry_delta;
+
+    proptest! {
+        #[test]
+        fn a_recognized_id_gives_its_own_variant(exp_branch in arb_branch_id()) {
+            let branch = BranchId::from_u32_allowing_unrecognized(exp_branch.into());
+
+            prop_assert_eq!(branch, exp_branch);
+        }
+
+        #[test]
+        fn an_unrecognized_id_is_preserved(exp_id in arb_unrecognized_branch_id()) {
+            let branch = BranchId::from_u32_allowing_unrecognized(exp_id);
+
+            prop_assert!(matches!(branch, BranchId::Unrecognized(_)));
+            prop_assert_eq!(u32::from(branch), exp_id);
+        }
+
+        #[test]
+        fn an_unrecognized_branch_has_no_upgrade_and_no_heights(
+            id in arb_unrecognized_branch_id(),
+        ) {
+            let branch = BranchId::from_u32_allowing_unrecognized(id);
+
+            prop_assert_eq!(branch.network_upgrade(), None);
+            prop_assert_eq!(branch.height_bounds(&MAIN_NETWORK), None);
+            prop_assert_eq!(branch.height_bounds(&TEST_NETWORK), None);
+        }
+
+        #[test]
+        fn an_unrecognized_branch_has_the_rules_of_the_last_upgrade(
+            id in arb_unrecognized_branch_id(),
+        ) {
+            let branch = BranchId::from_u32_allowing_unrecognized(id);
+
+            let exp = UPGRADES_IN_ORDER.last().unwrap().branch_id();
+            prop_assert_eq!(branch.sprout_uses_groth_proofs(), exp.sprout_uses_groth_proofs());
+            prop_assert_eq!(branch.supports_v7_transactions(), exp.supports_v7_transactions());
+            prop_assert_eq!(branch.has_sprout(), exp.has_sprout());
+            prop_assert_eq!(branch.has_sapling(), exp.has_sapling());
+            prop_assert_eq!(branch.has_orchard(), exp.has_orchard());
+            prop_assert_eq!(branch.orchard_protocol_revision(), exp.orchard_protocol_revision());
+            prop_assert_eq!(default_tx_expiry_delta(branch), default_tx_expiry_delta(exp));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1099,6 +1232,8 @@ mod tests {
                 BranchId::Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 BranchId::NuTachyon => true,
+                #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+                BranchId::Unrecognized(_) => unreachable!("every network upgrade is recognized"),
             };
             assert_eq!(branch.supports_v7_transactions(), expected, "{branch:?}");
         }

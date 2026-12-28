@@ -124,6 +124,8 @@ pub fn default_tx_expiry_delta(consensus_branch_id: BranchId) -> u32 {
         BranchId::Nu8 => NU7_DEFAULT_TX_EXPIRY_DELTA,
         #[cfg(zcash_unstable = "nutachyon")]
         BranchId::NuTachyon => NU7_DEFAULT_TX_EXPIRY_DELTA,
+        #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+        BranchId::Unrecognized(id) => default_tx_expiry_delta(id.assumed_rules()),
     }
 }
 

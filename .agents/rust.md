@@ -261,6 +261,13 @@ in-development functionality:
 
 - `zcash_unstable="nutachyon"`
 
+This `cfg` flag enables functionality that is stable, but that a dependency must not be
+able to enable for every crate in a build:
+
+- `zcash_unrecognized_consensus_branch="allow"` — lets a signer sign for a consensus branch
+  that the build does not recognize. `zcash_client_backend` and `zcash_client_sqlite` do not
+  compile with this flag.
+
 ### Feature Flag Rules
 
 The maintainers use feature flags to control the dependency tree of each crate. A user
