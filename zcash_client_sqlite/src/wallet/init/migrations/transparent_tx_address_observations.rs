@@ -25,8 +25,8 @@ use uuid::Uuid;
 use zcash_protocol::consensus;
 
 use super::{
-    add_transparent_value_index, fix_bad_ironwood_change_flagging, ivk_item_cache,
-    orchard_ironwood_migration_planned_state, restore_ua_transparent_receivers,
+    add_transparent_value_index, fix_bad_ironwood_change_flagging, ironwood_birthday_tree_size,
+    ivk_item_cache, orchard_ironwood_migration_planned_state, restore_ua_transparent_receivers,
     standalone_address, transparent_spend_locator_map, tree_retained_checkpoints,
     tx_status_observation_intent, v_address_uses_ironwood, v_tx_outputs_diversifier_index,
     witness_settled_height,
@@ -49,6 +49,7 @@ pub const MIGRATION_ID: Uuid = Uuid::from_u128(0xc2ba7b74_738b_4669_a249_8203500
 pub(super) const DEPENDENCIES: &[Uuid] = &[
     add_transparent_value_index::MIGRATION_ID,
     fix_bad_ironwood_change_flagging::MIGRATION_ID,
+    ironwood_birthday_tree_size::MIGRATION_ID,
     ivk_item_cache::MIGRATION_ID,
     orchard_ironwood_migration_planned_state::MIGRATION_ID,
     restore_ua_transparent_receivers::MIGRATION_ID,

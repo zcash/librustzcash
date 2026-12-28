@@ -4361,7 +4361,8 @@ pub(crate) fn lower_account_birthday<P: consensus::Parameters>(
         "UPDATE accounts
          SET birthday_height = :height,
              birthday_sapling_tree_size = NULL,
-             birthday_orchard_tree_size = NULL
+             birthday_orchard_tree_size = NULL,
+             birthday_ironwood_tree_size = NULL
          WHERE uuid = :uuid AND birthday_height > :height",
         named_params! {
             ":height": u32::from(height),
