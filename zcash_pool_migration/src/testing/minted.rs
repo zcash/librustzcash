@@ -9,7 +9,7 @@ use orchard::{
 use pczt::Pczt;
 use zcash_protocol::TxId;
 
-use crate::engine::MigrationState;
+use crate::{engine::MigrationState, pools::crossing::Crossing};
 
 /// The Orchard note that action `position` of the built transaction `txid` of `state` outputs, read
 /// back from its stored PCZT: `None` when `state` holds no built transaction with that id, or that
@@ -18,7 +18,10 @@ use crate::engine::MigrationState;
 /// This is what [`MigrationCrypto::resolve_minted_note`](crate::engine::MigrationCrypto::resolve_minted_note)
 /// answers once a wallet has scanned the mined transaction, for a test wallet that holds the
 /// migration's state rather than a chain.
-pub fn minted_orchard_note(state: &MigrationState, txid: TxId, position: u32) -> Option<Note> {
+pub fn minted_orchard_note<C>(state: &MigrationState<C>, txid: TxId, position: u32) -> Option<Note>
+where
+    C: Crossing,
+{
     let pczt_bytes = state
         .transactions()
         .iter()

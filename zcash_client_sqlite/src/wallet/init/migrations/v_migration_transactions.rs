@@ -25,7 +25,7 @@ pub(super) const DEPENDENCIES: &[Uuid] = &[
 
 /// `v_migration_transactions` as this migration created it, frozen because what a migration does
 /// to a database must not follow an evolving definition; `orchard_ironwood_migration_transfer_change`
-/// recreates the view from the store's current builder.
+/// recreates the view.
 pub(super) const CREATE_VIEW_SQL: &str = "CREATE VIEW v_migration_transactions AS
 SELECT accounts.uuid AS account_uuid,
        m.uuid AS migration_uuid,

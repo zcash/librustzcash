@@ -105,13 +105,13 @@ const SHARD_COMPLETION_BLOCKS: usize = 5;
 /// ([`Self::holding`]), and the committed result is written straight back there.
 #[derive(Default)]
 struct MigrationTestStore {
-    state: Option<MigrationState>,
+    state: Option<MigrationState<OrchardToIronwood>>,
 }
 
 impl MigrationTestStore {
     /// A store presenting `state` — what the SQLite store was last read to hold — so the commit
     /// guard is put to the migration a wallet has actually persisted.
-    fn holding(state: Option<MigrationState>) -> Self {
+    fn holding(state: Option<MigrationState<OrchardToIronwood>>) -> Self {
         Self { state }
     }
 }
@@ -121,15 +121,15 @@ impl PoolMigrationRead for MigrationTestStore {
 
     type Crossing = OrchardToIronwood;
 
-    fn get_migration(&self) -> Result<Option<MigrationState>, Self::Error> {
+    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
         Ok(self.state.clone())
     }
 
     fn check_step_satisfiability(
         &self,
-        _tx: &engine::MigrationTransaction,
+        _tx: &engine::MigrationTransaction<Self::Crossing>,
         _settle: satisfiability::ReorgSettleDepth,
-    ) -> Result<satisfiability::StepSatisfiability, Self::Error> {
+    ) -> Result<satisfiability::StepSatisfiability<Self::Crossing>, Self::Error> {
         // Not exercised: this store is only ever handed to the plan-and-commit path, which never
         // consults the oracle. Every drive in this file runs against the SQLite store, whose
         // oracle answers from the wallet's own tables.
@@ -146,7 +146,10 @@ impl PoolMigrationRead for MigrationTestStore {
 }
 
 impl PoolMigrationWrite for MigrationTestStore {
-    fn replace_migration(&mut self, state: &MigrationState) -> Result<(), Self::Error> {
+    fn replace_migration(
+        &mut self,
+        state: &MigrationState<Self::Crossing>,
+    ) -> Result<(), Self::Error> {
         self.state = Some(state.clone());
         Ok(())
     }
@@ -166,7 +169,7 @@ impl PoolMigrationWrite for MigrationTestStore {
     /// store.
     fn store_proved_transaction(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<Self::Crossing>,
         proven: engine::ProvedTransaction,
     ) -> Result<(), Self::Error> {
         proven.apply(state);
@@ -239,7 +242,7 @@ struct Run {
 /// The committed migration produced by [`Run::plan_and_commit`] and advanced by the proving phases,
 /// with the planned amounts those phases hold the real chain state to.
 struct Committed {
-    state: MigrationState,
+    state: MigrationState<OrchardToIronwood>,
     funding_notes: Vec<Zatoshis>,
     change: u64,
 }
@@ -320,14 +323,14 @@ impl Run {
     }
 
     /// Write `state` through to the SQLite store, as a consumer does after performing a step.
-    fn persist(&mut self, state: &MigrationState) {
+    fn persist(&mut self, state: &MigrationState<OrchardToIronwood>) {
         self.store()
             .replace_migration(state)
             .expect("persists the migration state");
     }
 
     /// The migration the SQLite store holds, read back through the store's own reader.
-    fn stored_migration(&mut self) -> Option<MigrationState> {
+    fn stored_migration(&mut self) -> Option<MigrationState<OrchardToIronwood>> {
         self.store().get_migration().expect("reads the migration")
     }
 
@@ -354,7 +357,7 @@ impl Run {
 
     /// Ask `advance_migration` for the next step, against the SQLite store and the simulated
     /// chain's current tip.
-    fn advance(&mut self, state: &mut MigrationState) -> AdvanceStep {
+    fn advance(&mut self, state: &mut MigrationState<OrchardToIronwood>) -> AdvanceStep {
         let targets = self.targets();
         let mut store = self.store();
         // A seeded RNG per drive call (only the overdue shift's anchor redraw consumes it), so
@@ -391,7 +394,7 @@ impl Run {
     /// exactly as necessary then as it is after a successful proof.
     fn perform_prove(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<OrchardToIronwood>,
         id: MigrationTransferId,
         kind: MigrationTxKind,
     ) -> ProveStepOutcome {
@@ -453,7 +456,7 @@ impl Run {
     /// mined at.
     fn perform_broadcast(
         &mut self,
-        state: &mut MigrationState,
+        state: &mut MigrationState<OrchardToIronwood>,
         id: MigrationTransferId,
     ) -> (Transaction, BlockHeight) {
         let stored_txid = state
@@ -491,7 +494,7 @@ impl Run {
     /// depends on a preparation, so none is provable until the last one mines — which is where a
     /// test can interpose chain events of its own.
     fn drive_preparations(&mut self, committed: &mut Committed) {
-        let unmined_preparation = |state: &MigrationState| {
+        let unmined_preparation = |state: &MigrationState<OrchardToIronwood>| {
             state.transactions().iter().any(|t| {
                 matches!(t.kind(), MigrationTxKind::Preparation { .. })
                     && !matches!(t.state(), MigrationTxState::Mined { .. })
@@ -2453,7 +2456,7 @@ fn a_rejected_broadcast_is_withheld_until_the_wallet_can_adjudicate_it() {
     let mut committed = run.plan_and_commit(&scenario);
     let transfer_id = run.drive_to_first_transfer_broadcast(&mut committed);
 
-    let transfer = |state: &MigrationState| {
+    let transfer = |state: &MigrationState<OrchardToIronwood>| {
         state
             .transactions()
             .iter()
@@ -2583,7 +2586,10 @@ fn a_rejected_broadcast_is_withheld_until_the_wallet_can_adjudicate_it() {
 }
 
 /// The transaction the stored proven PCZT for `id` extracts to.
-fn extract_proven(state: &MigrationState, id: MigrationTransferId) -> Transaction {
+fn extract_proven(
+    state: &MigrationState<OrchardToIronwood>,
+    id: MigrationTransferId,
+) -> Transaction {
     let proven = state
         .transactions()
         .iter()

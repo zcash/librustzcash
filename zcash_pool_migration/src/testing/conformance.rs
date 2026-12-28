@@ -22,6 +22,7 @@ use core::num::NonZeroU32;
 use crate::engine::{
     MigrationState, MigrationTransferId, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
 };
+use crate::pools::crossing::Crossing;
 use crate::preparation::PreparationStrategy;
 use crate::signing_rounds::{
     PREPARATION_ACTIONS, PlannedTx, SigningRoundBudget, SigningRoundStrategy, TRANSFER_ACTIONS,
@@ -33,7 +34,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "orchard")]
 use {
     crate::pools::{
-        crossing::{Crossing, Preparable},
+        crossing::Preparable,
         sealed::{INTERNAL, PoolOps},
     },
     zcash_protocol::{
@@ -68,8 +69,9 @@ where
 /// contract is "the migration currently in progress, if any": a terminal migration is retained
 /// history, addressed through a store's history accessors rather than through the drive-loop
 /// read, and persisting one is precisely how a migration ENTERS that history.
-pub fn assert_put_get_roundtrip<S: PoolMigrationWrite>(store: &mut S, state: &MigrationState)
+pub fn assert_put_get_roundtrip<S>(store: &mut S, state: &MigrationState<S::Crossing>)
 where
+    S: PoolMigrationWrite,
     S::Error: Debug,
 {
     store
@@ -97,8 +99,8 @@ where
 /// history is a property of the store's history accessors, outside this trait-level suite.
 pub fn assert_put_replaces<S: PoolMigrationWrite>(
     store: &mut S,
-    first: &MigrationState,
-    second: &MigrationState,
+    first: &MigrationState<S::Crossing>,
+    second: &MigrationState<S::Crossing>,
 ) where
     S::Error: Debug,
 {
@@ -130,7 +132,7 @@ pub fn assert_put_replaces<S: PoolMigrationWrite>(
 /// represent something no engine transition can produce.
 pub fn assert_update_transaction<S: PoolMigrationWrite>(
     store: &mut S,
-    state: &MigrationState,
+    state: &MigrationState<S::Crossing>,
     id: MigrationTransferId,
     new: MigrationTxState,
 ) where
@@ -184,7 +186,10 @@ pub fn assert_update_transaction<S: PoolMigrationWrite>(
 
 /// The id of the first transaction of `state`, or `None` if it has no transactions. A convenience
 /// for driving [`assert_update_transaction`] from a generated [`MigrationState`].
-pub fn first_transaction_id(state: &MigrationState) -> Option<MigrationTransferId> {
+pub fn first_transaction_id<C>(state: &MigrationState<C>) -> Option<MigrationTransferId>
+where
+    C: Crossing,
+{
     state.transactions().first().map(|t| t.id())
 }
 

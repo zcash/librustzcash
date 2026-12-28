@@ -26,6 +26,7 @@ use zcash_protocol::zip315::TargetHeight;
 use crate::engine::{
     MigrationState, MigrationTransferId, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
 };
+use crate::pools::crossing::Crossing;
 use crate::scheduling::{BlockSpacing, DelayDistribution, PROVABLE_ANCHOR_DEPTH, SchedulingParams};
 use crate::state::{AdvanceStep, StepKind};
 
@@ -89,7 +90,10 @@ impl ReorgSettleDepth {
 /// executable now, not yet, or never is a complete classification of a step's disposition, and
 /// the consumers' cause-dependent responses are compiler-forced over it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StepSatisfiability {
+pub enum StepSatisfiability<C>
+where
+    C: Crossing,
+{
     /// Every queried input is among the account's unspent notes, and nothing else obstructs.
     Satisfiable {
         /// The fully-scanned height the observation rests on.
@@ -105,7 +109,7 @@ pub enum StepSatisfiability {
     /// Permanently obstructed.
     Unsatisfiable {
         /// Why the step can never execute.
-        cause: UnsatisfiableCause,
+        cause: UnsatisfiableCause<C>,
         /// The fully-scanned height the observation rests on.
         as_of_height: BlockHeight,
     },
@@ -115,12 +119,15 @@ pub enum StepSatisfiability {
 /// retention-grid change, note-lock conflicts) have a home without breaking consumers' matches.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UnsatisfiableCause {
+pub enum UnsatisfiableCause<C>
+where
+    C: Crossing,
+{
     /// The wallet has seen these inputs spent: their nullifiers were recognized in mined
     /// transactions.
     InputsSpent {
         /// The affected inputs' nullifiers, in the cache's action order.
-        nullifiers: Vec<[u8; 32]>,
+        nullifiers: Vec<C::Nullifier>,
     },
     /// The wallet knows notes for these inputs, but their creating transaction is unmined and can
     /// never mine: it was proven against an anchor a settled reorg permanently invalidated. The
@@ -140,7 +147,10 @@ pub enum UnsatisfiableCause {
     AnchorInvalidated,
 }
 
-impl UnsatisfiableCause {
+impl<C> UnsatisfiableCause<C>
+where
+    C: Crossing,
+{
     /// The [`UnsatisfiableKind`] recorded alongside the mark this cause applies, or `None` for a
     /// cause that applies no mark ([`Expired`](Self::Expired), which only confirms a derivation
     /// the kernel already makes from the same
@@ -296,12 +306,15 @@ pub enum InputObservation {
 /// deeper corruption — never vacuous satisfiability).
 ///
 /// [`spend_nullifiers`]: crate::engine::MigrationTransaction::spend_nullifiers
-pub fn classify_input_observations(
+pub fn classify_input_observations<C>(
     as_of_height: BlockHeight,
     expired: bool,
-    observations: &[([u8; 32], InputObservation)],
-) -> StepSatisfiability {
-    let spent: Vec<[u8; 32]> = observations
+    observations: &[(C::Nullifier, InputObservation)],
+) -> StepSatisfiability<C>
+where
+    C: Crossing,
+{
+    let spent: Vec<C::Nullifier> = observations
         .iter()
         .filter(|(_, o)| matches!(o, InputObservation::SeenSpent))
         .map(|(nf, _)| *nf)
@@ -749,7 +762,7 @@ impl Advance {
 )]
 pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
     store: &mut St,
-    state: &mut MigrationState,
+    state: &mut MigrationState<St::Crossing>,
     targets: DuenessTargets,
     config: &AdvanceConfig,
     rng: &mut R,
@@ -803,7 +816,7 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
     // check, or the broaden sweep after any discovery — is where those become determinations.
     let mut mined: Vec<(MigrationTransferId, BlockHeight)> = Vec::new();
     let mut unrecorded: Vec<(MigrationTransferId, BlockHeight)> = Vec::new();
-    let mut findings: Vec<(MigrationTransferId, StepSatisfiability)> = Vec::new();
+    let mut findings: Vec<(MigrationTransferId, StepSatisfiability<St::Crossing>)> = Vec::new();
     for tx in state.transactions() {
         let txid = match tx.state() {
             MigrationTxState::Broadcast { txid } => txid,
@@ -877,7 +890,7 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
     let mut reevaluation_pending = false;
     if !state.is_terminal() {
         let mut adjudicated: Vec<MigrationTransferId> = Vec::new();
-        let mut verdicts: Vec<(MigrationTransferId, StepSatisfiability)> = Vec::new();
+        let mut verdicts: Vec<(MigrationTransferId, StepSatisfiability<St::Crossing>)> = Vec::new();
         for tx in state.transactions() {
             let Some(reported_tip) = tx.broadcast_failure_at() else {
                 continue;
@@ -1075,7 +1088,8 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
         // because every member is about to cost proving work.
         let mut kept: Vec<MigrationTransferId> = Vec::new();
         let mut deferred: Vec<MigrationTransferId> = Vec::new();
-        let mut discoveries: Vec<(MigrationTransferId, StepSatisfiability)> = Vec::new();
+        let mut discoveries: Vec<(MigrationTransferId, StepSatisfiability<St::Crossing>)> =
+            Vec::new();
         for (id, _, _) in &schedule_data {
             let Some(tx) = state.transaction(*id) else {
                 break 'plan AdvanceStep::Waiting;
@@ -1157,12 +1171,15 @@ pub fn advance_migration<St: PoolMigrationWrite, R: Rng + CryptoRng>(
 /// `Replan` supersedes the plan, a `Reevaluate` re-decides it, and after `Complete` nothing
 /// follows. The clone is the cost of asking "and then?" without disturbing the state the caller
 /// holds; it is paid only when a step is actually surfaced, never per transaction.
-fn upcoming_after(
-    state: &MigrationState,
+fn upcoming_after<C>(
+    state: &MigrationState<C>,
     step: &AdvanceStep,
     targets: DuenessTargets,
     set_aside: &[MigrationTransferId],
-) -> Option<(TargetHeight, StepKind)> {
+) -> Option<(TargetHeight, StepKind)>
+where
+    C: Crossing,
+{
     match step {
         AdvanceStep::Complete
         | AdvanceStep::Replan
@@ -1192,13 +1209,19 @@ fn upcoming_after(
 /// Whether a satisfiability answer is a DISCOVERY for [`advance_migration`] to record and broaden
 /// on: an obstruction whose cause marks ([`UnsatisfiableCause::marks`], the single definition of
 /// that decision). The satisfiable and not-yet answers are not determinations at all.
-fn records_a_determination(answer: &StepSatisfiability) -> bool {
+fn records_a_determination<C>(answer: &StepSatisfiability<C>) -> bool
+where
+    C: Crossing,
+{
     matches!(answer, StepSatisfiability::Unsatisfiable { cause, .. } if cause.marks())
 }
 
 /// The fully-scanned height a satisfiability answer rests on, whichever answer it is: the height
 /// that decides whether the answer is ABOUT the chain state a question was raised at.
-fn answer_as_of_height(answer: &StepSatisfiability) -> BlockHeight {
+fn answer_as_of_height<C>(answer: &StepSatisfiability<C>) -> BlockHeight
+where
+    C: Crossing,
+{
     match answer {
         StepSatisfiability::Satisfiable { as_of_height }
         | StepSatisfiability::NotYetSatisfiable { as_of_height }
@@ -1223,8 +1246,8 @@ fn answer_as_of_height(answer: &StepSatisfiability) -> BlockHeight {
 /// the durable dependency closure).
 fn broaden_after_discovery<St: PoolMigrationRead>(
     store: &St,
-    state: &MigrationState,
-    batch: &mut Vec<(MigrationTransferId, StepSatisfiability)>,
+    state: &MigrationState<St::Crossing>,
+    batch: &mut Vec<(MigrationTransferId, StepSatisfiability<St::Crossing>)>,
     settle: ReorgSettleDepth,
 ) -> Result<(), St::Error> {
     for tx in state.transactions() {
@@ -1253,14 +1276,21 @@ fn broaden_after_discovery<St: PoolMigrationRead>(
 mod advance_tests {
     use super::*;
     use crate::pools::crossing::OrchardToIronwood;
+    use crate::testing::orchard_nullifier;
     use alloc::collections::BTreeMap;
     use core::cell::Cell;
     use zcash_protocol::{TxId, value::Zatoshis};
 
     use crate::denomination::DenominationPlan;
-    use crate::engine::{BuiltTransaction, MigrationStatus, MigrationTransaction, MigrationTxKind};
+    use crate::engine::{BuiltTransaction, MigrationStatus, MigrationTxKind};
     use crate::preparation::PreparationPlan;
     use crate::state::ProveTarget;
+
+    // These tests migrate from Orchard to Ironwood.
+    type MigrationState = crate::engine::MigrationState<OrchardToIronwood>;
+    type MigrationTransaction = crate::engine::MigrationTransaction<OrchardToIronwood>;
+    type StepSatisfiability = crate::satisfiability::StepSatisfiability<OrchardToIronwood>;
+    type UnsatisfiableCause = crate::satisfiability::UnsatisfiableCause<OrchardToIronwood>;
 
     /// A store that answers satisfiability from a fixed table — anything absent is satisfiable at
     /// `as_of_height`, the healthy default — and counts what the drive loop asks of it.
@@ -1396,7 +1426,7 @@ mod advance_tests {
             unsatisfiable: None,
             spend_nullifiers: Vec::new(),
             broadcast_failure_at: None,
-            orchard_change: None,
+            source_change: None,
         }
     }
 
@@ -1475,7 +1505,7 @@ mod advance_tests {
     fn spent(as_of_height: u32) -> StepSatisfiability {
         StepSatisfiability::Unsatisfiable {
             cause: UnsatisfiableCause::InputsSpent {
-                nullifiers: vec![[9; 32]],
+                nullifiers: vec![orchard_nullifier(9)],
             },
             as_of_height: BlockHeight::from_u32(as_of_height),
         }

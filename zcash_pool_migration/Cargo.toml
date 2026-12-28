@@ -21,7 +21,9 @@ all-features = true
 corez.workspace = true
 getset.workspace = true
 libm.workspace = true
+orchard.workspace = true
 rand_core.workspace = true
+sapling.workspace = true
 zcash_primitives.workspace = true
 zcash_protocol.workspace = true
 
@@ -30,8 +32,6 @@ zcash_protocol.workspace = true
 proptest = { workspace = true, optional = true }
 
 # Enabled by the `orchard` feature.
-orchard = { workspace = true, optional = true }
-sapling = { workspace = true, optional = true }
 zip32 = { workspace = true, optional = true }
 pczt = { workspace = true, optional = true, features = [
     "io-finalizer",
@@ -84,13 +84,10 @@ zcash_pool_migration_memory = { path = "../zcash_pool_migration_memory" }
 [features]
 ## Builds the pure PCZT transaction builder (the `build` module), which turns a note-split plan and
 ## the cryptographic ingredients a wallet supplies into an unproven migration PCZT. Requires the
-## Orchard pool; pulls in `orchard`, `sapling-crypto` and `pczt`. The caller supplies the RNG, so no
-## `rand` dependency is added.
+## Orchard pool; pulls in `pczt`. The caller supplies the RNG, so no `rand` dependency is added.
 orchard = [
     "dep:incrementalmerkletree",
-    "dep:orchard",
     "dep:pczt",
-    "dep:sapling",
     "dep:zcash_keys",
     "dep:zip32",
     "pczt/sapling",

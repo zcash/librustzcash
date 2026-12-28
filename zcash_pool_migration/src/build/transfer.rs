@@ -217,6 +217,7 @@ mod tests {
     };
     use crate::denomination::{MAX_RESIDUAL_VALUE, zat};
     use crate::engine::canonical_transfer_fee;
+    use crate::pczt_spends::real_spend_nullifiers;
     use crate::pools::{
         crossing::SaplingToIronwood,
         sapling::{
@@ -310,11 +311,8 @@ mod tests {
                 // no witness (the padding dummy keeps its arbitrary witness for the prover).
                 prop_assert!(orchard_bundle.anchor().is_none());
                 prop_assert!(pczt.ironwood().anchor().is_none());
-                let unwitnessed = actions
-                    .iter()
-                    .filter(|a| a.spend().witness().is_none())
-                    .count();
-                prop_assert_eq!(unwitnessed, 1);
+                let real_spends = real_spend_nullifiers(&pczt).map(|spends| spends.len());
+                prop_assert_eq!(real_spends, Ok(1));
                 prop_assert_eq!(assert_every_spend_is_identifiable(&pczt), 1);
             }
 

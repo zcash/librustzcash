@@ -29,6 +29,8 @@ mod generators;
 mod minted;
 mod preparation_vectors;
 mod scenarios;
+#[cfg(feature = "orchard")]
+mod transfer;
 mod wallets;
 
 pub use conformance::*;
@@ -37,4 +39,6 @@ pub use generators::*;
 pub use minted::*;
 pub use preparation_vectors::*;
 pub use scenarios::*;
+#[cfg(feature = "orchard")]
+pub use transfer::*;
 pub use wallets::*;

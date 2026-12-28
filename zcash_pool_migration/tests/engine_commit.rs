@@ -26,6 +26,7 @@ use zcash_pool_migration::engine::{
     build_preparation_unsigned, commit_preparation,
 };
 use zcash_pool_migration::pczt_txid::{pczt_txid, stored_pczt_txid};
+use zcash_pool_migration::pools::crossing::OrchardToIronwood;
 use zcash_pool_migration::preparation::PREP_TX_ACTIONS;
 use zcash_pool_migration::satisfiability::{
     AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold, advance_migration,
@@ -76,7 +77,7 @@ fn assert_preview_matches_commit(
     seed: u64,
     backend: &mut CommitMock,
     plan: &MigrationPlan,
-) -> MigrationState {
+) -> MigrationState<OrchardToIronwood> {
     let previewed = plan.planned_transactions();
 
     let mut rng = ChaCha8Rng::seed_from_u64(seed + 1);
@@ -146,14 +147,17 @@ fn assert_preview_matches_commit(
 /// involved, which is the point.
 #[cfg(feature = "test-dependencies")]
 fn assert_transfers_spend_their_producers_notes(
-    state: &MigrationState,
+    state: &MigrationState<OrchardToIronwood>,
     transfer_funding: &[(MigrationTransferId, orchard::note::Note)],
 ) {
     assert!(!transfer_funding.is_empty(), "the run has transfers");
 
     // Every action nullifier of each committed preparation transaction: the set of rhos its
     // outputs can carry.
-    let mint_actions = |tx: &zcash_pool_migration::engine::MigrationTransaction| -> Vec<[u8; 32]> {
+    let mint_actions = |tx: &zcash_pool_migration::engine::MigrationTransaction<
+        OrchardToIronwood,
+    >|
+     -> Vec<[u8; 32]> {
         pczt::Pczt::parse(tx.pczt().expect("the transaction is built"))
             .expect("the stored PCZT parses")
             .orchard()
@@ -524,7 +528,7 @@ fn commits_a_multi_layer_migration_in_one_pass() {
     // handling — and because the drive layer RE-SPREADS a schedule this overdue (the whole
     // pending schedule shifts forward before the first step of each backlog is served), the
     // target is recomputed from the current schedule before every call rather than fixed once.
-    let latest_scheduled = |state: &MigrationState| {
+    let latest_scheduled = |state: &MigrationState<OrchardToIronwood>| {
         state
             .transactions()
             .iter()
