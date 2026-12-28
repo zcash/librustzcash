@@ -2407,8 +2407,6 @@ pub(crate) mod tests {
                     None,
                     external_recipient,
                     Zatoshis::const_from_u64(90_000),
-                    #[cfg(zcash_unstable = "nuzsa")]
-                    ::orchard::note::AssetBase::zatoshi(),
                     MemoBytes::empty(),
                 )
                 .unwrap();
@@ -2560,7 +2558,6 @@ pub(crate) mod tests {
                     None,
                     external_recipient,
                     (RECEIVED_VALUE - fee).unwrap(),
-                    ::orchard::note::AssetBase::zatoshi(),
                     MemoBytes::empty(),
                 )
                 .unwrap();

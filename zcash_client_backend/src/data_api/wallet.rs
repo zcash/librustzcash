@@ -123,10 +123,6 @@ use {
     zcash_protocol::{consensus::NetworkConstants, value::BalanceError},
 };
 
-#[cfg(feature = "orchard")]
-#[cfg(zcash_unstable = "nuzsa")]
-use orchard::note::AssetBase;
-
 pub mod input_selection;
 use input_selection::{
     GreedyInputSelector, GreedyInputSelectorError, InputSelector, InputSelectorError,
@@ -2251,8 +2247,6 @@ where
                     external_ovk.map(|k| k.into()),
                     to,
                     payment_amount,
-                    #[cfg(zcash_unstable = "nuzsa")]
-                    AssetBase::zatoshi(),
                     memo.clone(),
                 )?;
                 ironwood_output_meta.push((
@@ -2449,8 +2443,6 @@ where
                         internal_ovk.map(|k| k.into()),
                         change_address,
                         change_value.value(),
-                        #[cfg(zcash_unstable = "nuzsa")]
-                        AssetBase::zatoshi(),
                         memo.clone(),
                     )?;
                     ironwood_output_meta.push((

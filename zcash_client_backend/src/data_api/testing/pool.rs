@@ -584,13 +584,7 @@ fn build_ironwood_coinbase_tx(
     let mut builder = Builder::new(*network, height, BuildConfig::Coinbase { miner_data });
     builder.propose_version::<Infallible>(version).unwrap();
     builder
-        .add_ironwood_output::<Infallible>(
-            None,
-            recipient,
-            value,
-            ::orchard::note::AssetBase::zatoshi(),
-            MemoBytes::empty(),
-        )
+        .add_ironwood_output::<Infallible>(None, recipient, value, MemoBytes::empty())
         .unwrap();
     if issue {
         let isk = IssueAuthKey::from_zip32_seed(&[1; 32], 1, 0).unwrap();

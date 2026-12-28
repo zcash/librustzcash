@@ -140,6 +140,12 @@ pub enum Error<FE> {
     /// A ZSA operation was requested in a transaction that is not vZSA.
     #[cfg(zcash_unstable = "nuzsa")]
     ZsaRequiresVZsa,
+    /// A ZSA output was requested for ZEC instead of a custom asset.
+    #[cfg(zcash_unstable = "nuzsa")]
+    CustomAssetRequired,
+    /// A ZSA output was requested in a coinbase transaction.
+    #[cfg(zcash_unstable = "nuzsa")]
+    CustomAssetInCoinbase,
     /// Anchors can be deferred to proving time only under a transaction version whose
     /// txid and sighash exclude shielded anchors (V6, NU6.3 onward); this version commits
     /// its signatures to the anchors, so they must be supplied at build time (use
@@ -217,6 +223,15 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
                 f,
                 "A ZSA operation requires a vZSA transaction, see `Builder::propose_version`"
             ),
+            #[cfg(zcash_unstable = "nuzsa")]
+            Error::CustomAssetRequired => write!(
+                f,
+                "A ZSA output requires a custom asset, see `Builder::add_ironwood_output` for ZEC"
+            ),
+            #[cfg(zcash_unstable = "nuzsa")]
+            Error::CustomAssetInCoinbase => {
+                write!(f, "A coinbase transaction cannot pay a custom asset")
+            }
             Error::AnchorDeferralUnsupported(version) => write!(
                 f,
                 "Transaction version {version:?} commits its signatures to shielded anchors, so anchors cannot be deferred to proving time"
@@ -1285,7 +1300,11 @@ impl<P: consensus::Parameters> Builder<P, ()> {
     /// Burning is a ZSA feature, so it targets the Ironwood slot, which carries the ZSA bundle in
     /// a vZSA transaction.
     #[cfg(zcash_unstable = "nuzsa")]
-    pub fn add_burn<FE>(&mut self, value: u64, asset: AssetBase) -> Result<(), Error<FE>> {
+    pub fn add_burn<FE>(
+        &mut self,
+        value: orchard::value::NoteValue,
+        asset: AssetBase,
+    ) -> Result<(), Error<FE>> {
         if !self.tx_version.supports_zsa() {
             return Err(Error::ZsaRequiresVZsa);
         }
@@ -1293,7 +1312,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
         self.ironwood_builder
             .as_mut()
             .ok_or(Error::IronwoodBuilderNotAvailable)?
-            .add_burn(asset, orchard::value::NoteValue::from_raw(value))
+            .add_burn(asset, value)
             .map_err(Error::IronwoodBuild)?;
 
         Ok(())
@@ -1350,7 +1369,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// Adds an Orchard recipient to the transaction.
     ///
     /// The Orchard slot carries ZEC only: ZSA lives in the Ironwood slot, so use
-    /// [`Self::add_ironwood_output`] to pay a custom asset.
+    /// `add_ironwood_output_zsa` to pay a custom asset.
     pub fn add_orchard_output<FE>(
         &mut self,
         ovk: Option<orchard::keys::OutgoingViewingKey>,
@@ -1465,31 +1484,18 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_err(Error::IronwoodSpend)
     }
 
-    /// Adds an Ironwood recipient to the transaction.
+    /// Adds an Ironwood recipient of ZEC to the transaction.
     ///
     /// The note uses the plaintext version of the transaction's Ironwood slot:
     /// [`orchard::note::NoteVersion::ZSA`] in a vZSA transaction, and
-    /// [`orchard::note::NoteVersion::V3`] otherwise. A non-ZEC `asset` is therefore
-    /// accepted only by a vZSA transaction.
-    // FIXME: `value` is `Zatoshis`, so a non-ZEC asset is capped at MAX_MONEY, while ZIP 227 caps
-    // an asset's total supply at 2^64 - 1. Take the wider value in a separate
-    // `add_ironwood_output_zsa`, which also returns this method to upstream's ZEC-only shape.
+    /// [`orchard::note::NoteVersion::V3`] otherwise.
     pub fn add_ironwood_output<FE>(
         &mut self,
         ovk: Option<orchard::keys::OutgoingViewingKey>,
         recipient: orchard::Address,
         value: Zatoshis,
-        #[cfg(zcash_unstable = "nuzsa")] asset: AssetBase,
         memo: MemoBytes,
     ) -> Result<(), Error<FE>> {
-        #[cfg(zcash_unstable = "nuzsa")]
-        if !bool::from(asset.is_zatoshi()) && !self.tx_version.supports_zsa() {
-            return Err(Error::ZsaRequiresVZsa);
-        }
-        // Without the ZSA gate the Ironwood slot carries ZEC only.
-        #[cfg(not(zcash_unstable = "nuzsa"))]
-        let asset = AssetBase::zatoshi();
-
         self.ironwood_builder
             .as_mut()
             .ok_or(Error::IronwoodBuilderNotAvailable)?
@@ -1497,9 +1503,46 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
                 ovk,
                 recipient,
                 orchard::value::NoteValue::from_raw(value.into()),
-                asset,
+                AssetBase::zatoshi(),
                 memo.into_bytes(),
             )
+            .map_err(Error::IronwoodRecipient)
+    }
+
+    /// Adds an Ironwood recipient of a custom asset to a vZSA transaction.
+    ///
+    /// `value` is in units of `asset`. The build fails unless the asset's spends equal its outputs
+    /// plus its burn.
+    ///
+    /// Returns an error:
+    /// - [`Error::ZsaRequiresVZsa`] if the transaction is not vZSA;
+    /// - [`Error::CustomAssetRequired`] if `asset` is ZEC;
+    /// - [`Error::CustomAssetInCoinbase`] if the transaction is a coinbase transaction;
+    /// - [`Error::IronwoodBuilderNotAvailable`] if the builder has no Ironwood anchor;
+    /// - [`Error::IronwoodRecipient`] if the Ironwood builder refuses the output.
+    #[cfg(zcash_unstable = "nuzsa")]
+    pub fn add_ironwood_output_zsa<FE>(
+        &mut self,
+        ovk: Option<orchard::keys::OutgoingViewingKey>,
+        recipient: orchard::Address,
+        value: orchard::value::NoteValue,
+        asset: AssetBase,
+        memo: MemoBytes,
+    ) -> Result<(), Error<FE>> {
+        if !self.tx_version.supports_zsa() {
+            return Err(Error::ZsaRequiresVZsa);
+        }
+        if asset.is_zatoshi().into() {
+            return Err(Error::CustomAssetRequired);
+        }
+        if self.build_config.is_coinbase() {
+            return Err(Error::CustomAssetInCoinbase);
+        }
+
+        self.ironwood_builder
+            .as_mut()
+            .ok_or(Error::IronwoodBuilderNotAvailable)?
+            .add_output(ovk, recipient, value, asset, memo.into_bytes())
             .map_err(Error::IronwoodRecipient)
     }
 
@@ -2444,7 +2487,7 @@ mod tests {
             note::{AssetBase, AssetId, Note, NoteVersion, RandomSeed, Rho},
             note_encryption::{NoteEncryptionDomain, ZSAVersion},
             tree::MerkleHashOrchard,
-            value::NoteValue,
+            value::{MAX_NOTE_VALUE, NoteValue},
         },
         rand_core::RngCore,
         shardtree::{ShardTree, store::memory::MemoryShardStore},
@@ -2629,8 +2672,6 @@ mod tests {
                 None,
                 recipient,
                 Zatoshis::const_from_u64(10_000),
-                #[cfg(zcash_unstable = "nuzsa")]
-                orchard::note::AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -2732,8 +2773,6 @@ mod tests {
                 None,
                 recipient,
                 Zatoshis::const_from_u64(10_000),
-                #[cfg(zcash_unstable = "nuzsa")]
-                orchard::note::AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -2776,8 +2815,6 @@ mod tests {
                 None,
                 recipient,
                 Zatoshis::const_from_u64(10_000),
-                #[cfg(zcash_unstable = "nuzsa")]
-                orchard::note::AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -2892,7 +2929,7 @@ mod tests {
         assert!(!builder.tx_version.supports_zsa());
         // A ZSA operation then gets an error that names the cause.
         assert_matches!(
-            builder.add_burn::<Infallible>(1, AssetBase::zatoshi()),
+            builder.add_burn::<Infallible>(NoteValue::from_raw(1), AssetBase::zatoshi()),
             Err(Error::ZsaRequiresVZsa)
         );
 
@@ -2958,7 +2995,6 @@ mod tests {
                 None,
                 recipient,
                 Zatoshis::const_from_u64(10_000),
-                AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -3386,8 +3422,6 @@ mod tests {
                 None,
                 recipient,
                 Zatoshis::const_from_u64(85_000),
-                #[cfg(zcash_unstable = "nuzsa")]
-                orchard::note::AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -4140,8 +4174,6 @@ mod tests {
                 Some(fvk.to_ovk(Scope::External)),
                 recipient,
                 Zatoshis::from_u64(OLD_NOTE_VALUE - EXPECTED_FEE).unwrap(),
-                #[cfg(zcash_unstable = "nuzsa")]
-                AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -4207,7 +4239,8 @@ mod tests {
     #[test]
     fn transfer_custom_asset_in_vzsa() {
         const ZEC_NOTE_VALUE: u64 = 10_000_000;
-        const ASSET_VALUE: u64 = 42;
+        // Far above `MAX_MONEY`, which limits ZEC only.
+        const ASSET_VALUE: u64 = MAX_NOTE_VALUE;
 
         // Two Ironwood actions, which is also the ZIP 317 grace count, so the fee is the
         // marginal fee twice over.
@@ -4303,10 +4336,10 @@ mod tests {
             .unwrap();
         // The custom asset moves in full; the ZEC note pays for itself minus the fee.
         builder
-            .add_ironwood_output::<zip317::FeeRule>(
+            .add_ironwood_output_zsa::<zip317::FeeRule>(
                 Some(fvk.to_ovk(Scope::External)),
                 recipient,
-                Zatoshis::from_u64(ASSET_VALUE).unwrap(),
+                NoteValue::from_raw(ASSET_VALUE),
                 asset,
                 MemoBytes::empty(),
             )
@@ -4316,8 +4349,6 @@ mod tests {
                 Some(fvk.to_ovk(Scope::External)),
                 recipient,
                 zec_output_value,
-                #[cfg(zcash_unstable = "nuzsa")]
-                AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -4408,6 +4439,59 @@ mod tests {
         );
     }
 
+    /// `add_ironwood_output_zsa` accepts only a custom asset in a non-coinbase vZSA transaction.
+    #[cfg(all(feature = "circuits", zcash_unstable = "nuzsa"))]
+    #[test]
+    fn zsa_output_refusals() {
+        let standard = |ironwood_anchor| BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        };
+        let empty_tree = standard(Some(orchard::Anchor::empty_tree()));
+        let coinbase = BuildConfig::Coinbase { miner_data: None };
+
+        let isk = IssueAuthKey::from_zip32_seed(&[7u8; 32], 1, 0).unwrap();
+        let asset_desc = compute_asset_desc_hash(&NonEmpty::from_slice(b"Asset").unwrap());
+        let asset = AssetBase::custom(&AssetId::new_v0(
+            &IssueValidatingKey::from(&isk),
+            &asset_desc,
+        ));
+        let (fvk, _, _) = ironwood_note_with_version(NoteVersion::ZSA);
+
+        let add_output = |tx_version, build_config, asset| {
+            let mut builder = Builder::new(nu_zsa_test_network(), 11u32.into(), build_config);
+            builder.propose_version::<Infallible>(tx_version).unwrap();
+            builder.add_ironwood_output_zsa::<Infallible>(
+                None,
+                fvk.address_at(0u32, Scope::External),
+                NoteValue::from_raw(1),
+                asset,
+                MemoBytes::empty(),
+            )
+        };
+
+        assert_matches!(
+            add_output(TxVersion::V6, empty_tree.clone(), asset),
+            Err(Error::ZsaRequiresVZsa)
+        );
+        assert_matches!(
+            add_output(TxVersion::VZsa, empty_tree.clone(), AssetBase::zatoshi()),
+            Err(Error::CustomAssetRequired)
+        );
+        assert_matches!(
+            add_output(TxVersion::VZsa, coinbase, asset),
+            Err(Error::CustomAssetInCoinbase)
+        );
+        assert_matches!(
+            add_output(TxVersion::VZsa, standard(None), asset),
+            Err(Error::IronwoodBuilderNotAvailable)
+        );
+        assert_matches!(add_output(TxVersion::VZsa, empty_tree, asset), Ok(()));
+    }
+
     /// A vZSA transaction can spend an Ironwood (V3) ZEC note, which is how ZEC reaches vZSA from a
     /// V6 transaction, and the spend can fund an issuance.
     #[cfg(all(feature = "circuits", zcash_unstable = "nuzsa"))]
@@ -4479,7 +4563,6 @@ mod tests {
                 Some(fvk.to_ovk(Scope::External)),
                 recipient,
                 (Zatoshis::const_from_u64(NOTE_VALUE) - expected_fee).unwrap(),
-                AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
@@ -4624,13 +4707,12 @@ mod tests {
                 Some(fvk.to_ovk(Scope::External)),
                 recipient,
                 zec_output_value,
-                AssetBase::zatoshi(),
                 MemoBytes::empty(),
             )
             .unwrap();
         // The asset is spent but not paid out: it is burned instead.
         builder
-            .add_burn::<zip317::FeeRule>(BURN_VALUE, asset)
+            .add_burn::<zip317::FeeRule>(NoteValue::from_raw(BURN_VALUE), asset)
             .unwrap();
 
         let build_result = builder
