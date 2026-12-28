@@ -6,12 +6,16 @@ import InputSelection.Mode
 This module defines the facts about a list of change modes that a change strategy lists when it is
 asked for one change output (`BaseList`): no change mode of the list is a split, and each change
 mode without a change output has as its successor the change mode directly after it in the list, or
-no successor at the end of the list (`SuccessorsFollow`). The module also defines the list with
-given change modes with one change output, after a change mode without a change output or alone
+no successor at the end of the list (`SuccessorsFollow`). It also defines whether a list has a
+change mode with a change output (`ListsChangeOutput`). When such a list is not empty and has none,
+it is one change mode without a change output and without a successor
+(`SuccessorsFollow.eq_noChangeOutput_of_not_listsChangeOutput`). The module also defines the list
+with given change modes with one change output, after a change mode without a change output or alone
 (`baseListOf`), and holds these theorems about it: its two values (`baseListOf_true`,
 `baseListOf_false`), its elements (`mem_baseListOf_iff`), that it satisfies `BaseList`
-(`baseList_baseListOf`), and the value pools of its shielded change and its transparent change
-outputs (`shielded_mem_of_mem_baseListOf`, `transparent_mem_of_mem_baseListOf`).
+(`baseList_baseListOf`), when it has a change mode with a change output
+(`listsChangeOutput_baseListOf_iff`), and the value pools of its shielded change and its transparent
+change outputs (`shielded_mem_of_mem_baseListOf`, `transparent_mem_of_mem_baseListOf`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -65,6 +69,42 @@ theorem SuccessorsFollow.head?_eq {l pre post : List ChangeMode} {m : ChangeMode
 instance (l : List ChangeMode) : Decidable (BaseList l) :=
   decidable_of_iff ((∀ m ∈ l, ¬ m.IsSplit) ∧ SuccessorsFollow l)
     ⟨fun ⟨h, h'⟩ => ⟨h, h'⟩, fun h => ⟨h.noSplit, h.successorsFollow⟩⟩
+
+/-! ## A change output in the list -/
+
+/-- A list of change modes has a change mode with a change output. The argument `l` is the list. The
+proposition is that `m.HasChangeOutput` holds for some change mode `m` of `l`. -/
+def ListsChangeOutput (l : List ChangeMode) : Prop :=
+  ∃ m ∈ l, m.HasChangeOutput
+
+/-- `ListsChangeOutput` is decidable. -/
+instance (l : List ChangeMode) : Decidable (ListsChangeOutput l) :=
+  inferInstanceAs (Decidable (∃ m ∈ l, m.HasChangeOutput))
+
+/-- A list without a change output. Let `SuccessorsFollow l` hold, and let `l` have a change mode
+and no change mode with a change output. Then `l` is `[.noChangeOutput none]`: one change mode
+without a change output and without a successor. -/
+theorem SuccessorsFollow.eq_noChangeOutput_of_not_listsChangeOutput {l : List ChangeMode}
+    (h : SuccessorsFollow l) (hne : l ≠ []) (hno : ¬ ListsChangeOutput l) :
+    l = [.noChangeOutput none] := by
+  cases l with
+  | nil => exact absurd rfl hne
+  | cons m rest =>
+    have hm : ¬ m.HasChangeOutput := fun hm => hno ⟨m, List.mem_cons_self, hm⟩
+    obtain ⟨successor?, rfl⟩ := ChangeMode.exists_eq_of_not_hasChangeOutput hm
+    have hhead := h.1.resolve_left hm
+    cases successor? with
+    | none =>
+      cases rest with
+      | nil => rfl
+      | cons _ _ => nomatch hhead
+    | some s =>
+      cases rest with
+      | nil => nomatch hhead
+      | cons m' _ =>
+        refine absurd ⟨m', List.mem_cons_of_mem _ List.mem_cons_self, ?_⟩ hno
+        rw [← Option.some.inj hhead]
+        exact s.hasChangeOutput_toMode
 
 /-! ## The list with given change modes with one change output -/
 
@@ -147,5 +187,19 @@ theorem transparent_mem_of_mem_baseListOf {startsWithoutChange : Bool} {outputs 
   · nomatch h
   · rw [← (s.toMode_eq_transparent_iff o).mp h]
     exact hs
+
+/-- The list `baseListOf startsWithoutChange outputs` has a change mode with a change output exactly
+when `outputs` is not empty. -/
+theorem listsChangeOutput_baseListOf_iff (startsWithoutChange : Bool) (outputs : List Successor) :
+    ListsChangeOutput (baseListOf startsWithoutChange outputs) ↔ outputs ≠ [] := by
+  constructor
+  · intro ⟨m, hm, hchange⟩ hnil
+    rcases mem_baseListOf_iff.mp hm with ⟨_, rfl⟩ | ⟨s, hs, _⟩
+    · exact hchange
+    · rw [hnil] at hs
+      nomatch hs
+  · intro hne
+    obtain ⟨s, hs⟩ := List.exists_mem_of_ne_nil _ hne
+    exact ⟨s.toMode, mem_baseListOf_iff.mpr (.inr ⟨s, hs, rfl⟩), s.hasChangeOutput_toMode⟩
 
 end InputSelection

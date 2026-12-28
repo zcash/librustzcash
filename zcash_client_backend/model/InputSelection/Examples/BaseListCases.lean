@@ -6,8 +6,9 @@ import InputSelection.Examples.NoChangeFixtures
 
 The change mode of a successor; the list `baseListOf` with a change mode without a change output and
 without one, for one shielded and one transparent change output, for two shielded change outputs,
-and for no change mode with a change output; its elements; the value pool of its shielded
-change; and its transparent change output.
+and for no change mode with a change output; its elements; the value pool of its shielded change;
+and its transparent change output. The module also has lists with and without a change mode with a
+change output.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -83,5 +84,24 @@ example (o : TransparentChange)
     (Successor.transparent p2pkhChange).toMode = .transparent o :=
   (Successor.toMode_eq_transparent_iff _ o).mpr
     (List.mem_singleton.mp (transparent_mem_of_mem_baseListOf hm)).symm
+
+/-- Whether a list has a change mode with a change output. The list `[noChangeLast]` has none. In
+the list `[ironwoodOne, noChangeLast]`, the change mode without a change output comes last and has
+no successor, and the list has a change mode with a change output. -/
+example :
+    ListsChangeOutput [noChangeThenIronwood, ironwoodOne] ∧ ¬ ListsChangeOutput [noChangeLast] ∧
+      BaseList [ironwoodOne, noChangeLast] ∧ ListsChangeOutput [ironwoodOne, noChangeLast] := by
+  decide
+
+/-- A list without splits that is not empty has a change mode with a change output, or it is the
+change mode without a change output alone, by
+`SuccessorsFollow.eq_noChangeOutput_of_not_listsChangeOutput`. The list `baseListOf true outputs`
+has one exactly when `outputs` is not empty, by `listsChangeOutput_baseListOf_iff`. -/
+example (l : List ChangeMode) (h : BaseList l) (hne : l ≠ []) (outputs : List Successor) :
+    (ListsChangeOutput l ∨ l = [noChangeLast]) ∧
+      (ListsChangeOutput (baseListOf true outputs) ↔ outputs ≠ []) :=
+  ⟨Decidable.or_iff_not_imp_left.mpr
+      (h.successorsFollow.eq_noChangeOutput_of_not_listsChangeOutput hne),
+    listsChangeOutput_baseListOf_iff true outputs⟩
 
 end InputSelection.Examples.BaseListCases
