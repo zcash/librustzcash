@@ -62,7 +62,7 @@ example :
     (paySearch.runRequest twoSourceLists).map SearchRun.outcome =
         .ok (.result saplingIronwood (notesOf [note 30_000 0] [] [note 20_000 0]) saplingOne
           { changeValues := [zat 6_000], feePaid := zat 4_000 }) ∧
-      saplingIronwood.sweepPlan? (some sevenHundredPlan) = none ∧
+      paySearch.sweepPlan? saplingIronwood (some sevenHundredPlan) = none ∧
       paySearch.proposeRequest twoSourceLists noSplits (some sevenHundredPlan) =
         .ok (.result
           { attempt := saplingIronwood,
@@ -157,13 +157,13 @@ that is not a source value pool of the result, the attempt of the proposal is no
 result: it has Sapling as a further source value pool and the kind `general`. So the facts of the
 notes (`SearchContext.sweep_sweptNotes`) have the hypothesis that the managed value pool is a source
 value pool of the result. The wallet sweeps only when the managed value pool is the only source
-value pool of the result (`Attempt.sweepPlan?`). -/
+value pool of the result (`SearchContext.sweepPlan?`). -/
 example :
     (sweepSearch.sweep noSplits payIronwood resultNotes ironwoodOne resultBalance
         saplingPlan).attempt ≠ payIronwood ∧
       (sweepSearch.sweep noSplits payIronwood resultNotes ironwoodOne resultBalance
         saplingPlan).attempt.kind = .general ∧
-      payIronwood.sweepPlan? (some saplingPlan) = none := by
+      sweepSearch.sweepPlan? payIronwood (some saplingPlan) = none := by
   decide
 
 /-! ## Lists without the facts of `SweepPlan.ListsValid` -/

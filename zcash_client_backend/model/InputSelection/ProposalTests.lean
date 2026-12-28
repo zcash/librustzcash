@@ -46,7 +46,7 @@ theorem addFurtherInputs_tested
       (sc.addFurtherInputs lists splitsOf sweep? a notes m b).ExtendsOutputs a.outputs
         sc.orderedSourceClasses
         (sc.freeOutputsIn lists a) := by
-  cases hplan : a.sweepPlan? sweep? with
+  cases hplan : sc.sweepPlan? a sweep? with
   | none =>
     rw [addFurtherInputs_of_none hplan]
     have hk := sc.addFreeInputs_fold lists (splitsOf []) a notes m b
@@ -66,7 +66,7 @@ theorem addFurtherInputs_tested
       obtain ⟨_, _, _, _, _, _, hbal⟩ := exists_of_sweepLists?_eq_some h
       rw [sweep_of_some h]
       exact ⟨splitsOf extra, testedProposal_of_sweepBalance? hs.sources
-        (hs.notes_ne_nil (Attempt.sources_of_sweepPlan?_eq_some hplan)) hbal,
+        (hs.notes_ne_nil (sources_of_sweepPlan?_eq_some hplan)) hbal,
         Proposal.extendsOutputs_of_eq rfl _ _⟩
 
 /-- Every proposal of a request passes the tests of a candidate with further inputs

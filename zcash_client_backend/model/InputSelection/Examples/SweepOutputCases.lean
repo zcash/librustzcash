@@ -133,7 +133,7 @@ example :
     let P := proposalWithFee [output p2pkh 30_000 0, output p2pkh 500 1] [] ironwoodOne (zat 5_500)
       (zat 5_000)
     let plan := planOf [[note 15_000 0]]
-    P.attempt.sweepPlan? (some plan) = none ∧
+    (sc.withStrategy toShielded).sweepPlan? P.attempt (some plan) = none ∧
       sweptFor sc
         (viewWith .ironwood [note 15_000 0] [output p2pkh 30_000 0, output p2pkh 500 1])
         (some plan) = .ok (.result P) := by

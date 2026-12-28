@@ -18,13 +18,13 @@ search and a failure, the function returns what the function for a request with 
   change mode;
 * it then adds further inputs (`SearchContext.addFurtherInputs`). The wallet sweeps exactly when it
   has a sweep plan and the managed value pool is the only source value pool of the result
-  (`Attempt.sweepPlan?`). Otherwise it adds free inputs (`SearchContext.addFreeInputs`). A candidate
-  of a sweep passes six tests (`SearchContext.sweepBalance?`): the range, the choice of the change
-  mode, the change output of that change mode, the conditions of the plan on the layout, and the two
-  conditions on the fee. The transaction of the candidate pays at most as much above its mode fee as
-  the transaction of the unswept proposal, and at most the fee of the unswept proposal plus the
-  total value of the notes of the sweep. When the wallet keeps no candidate of a sweep, the proposal
-  is the unswept proposal, and the wallet then adds no free input.
+  (`SearchContext.sweepPlan?`). Otherwise it adds free inputs (`SearchContext.addFreeInputs`). A
+  candidate of a sweep passes six tests (`SearchContext.sweepBalance?`): the range, the choice of
+  the change mode, the change output of that change mode, the conditions of the plan on the layout,
+  and the two conditions on the fee. The transaction of the candidate pays at most as much above its
+  mode fee as the transaction of the unswept proposal, and at most the fee of the unswept proposal
+  plus the total value of the notes of the sweep. When the wallet keeps no candidate of a sweep, the
+  proposal is the unswept proposal, and the wallet then adds no free input.
 
 The inputs of the function are the fixed context, the lists of the search, the function `splitsOf`
 that returns the lists with splits for the further notes of a candidate, and the sweep plan. The
@@ -38,10 +38,11 @@ unswept proposal, with no free input.
 
 The module holds these theorems:
 
-* the choice between a sweep and free inputs (`Attempt.sweepPlan?_eq_some_iff`,
-  `Attempt.sweepPlan?_eq_none_iff`, `Attempt.sources_of_sweepPlan?_eq_some`), and the value of each
-  step (`SearchContext.addFurtherInputs_of_some`, `SearchContext.addFurtherInputs_of_none`,
-  `SearchContext.finishProposal_of_passes`, `SearchContext.finishProposal_of_not_passes`);
+* the choice between a sweep and free inputs (`SearchContext.sweepPlan?_eq_some_iff`,
+  `SearchContext.sweepPlan?_eq_none_iff`, `SearchContext.sources_of_sweepPlan?_eq_some`), and the
+  value of each step (`SearchContext.addFurtherInputs_of_some`,
+  `SearchContext.addFurtherInputs_of_none`, `SearchContext.finishProposal_of_passes`,
+  `SearchContext.finishProposal_of_not_passes`);
 * the outcome of the function for each outcome of the function for a request with its report
   (`SearchContext.proposeRequest_eq_error_iff`, `SearchContext.proposeRequest_eq_result_iff`,
   `SearchContext.proposeRequest_eq_failure_iff`, `SearchContext.proposeRequest_eq_searchError_iff`);
@@ -70,33 +71,36 @@ namespace InputSelection
 
 /-! ## The choice between a sweep and free inputs -/
 
-namespace Attempt
+namespace SearchContext
 
-/-- The sweep plan with which the wallet sweeps. The argument `a` is the attempt of the result, and
-`sweep?` is the sweep plan of the policy, or `none` without one. The result is `sweep?` when the
-managed value pool of the plan is the only source value pool of `a`, and `none` otherwise. -/
-def sweepPlan? (a : Attempt) (sweep? : Option SweepPlan) : Option SweepPlan :=
+/-- The sweep plan with which the wallet sweeps. The argument `_sc` is the fixed context, `a` is the
+attempt of the result, and `sweep?` is the sweep plan of the policy, or `none` without one. The
+result is `sweep?` when the managed value pool of the plan is the only source value pool of `a`, and
+`none` otherwise. It is the same for every fixed context. -/
+def sweepPlan? (_sc : SearchContext) (a : Attempt) (sweep? : Option SweepPlan) : Option SweepPlan :=
   sweep?.filter fun plan => decide (a.sources = PoolSet.single plan.pool)
 
 /-- The wallet sweeps with `plan` exactly when `sweep?` is `plan` and the managed value pool of
 `plan` is the only source value pool of `a`. -/
-theorem sweepPlan?_eq_some_iff (a : Attempt) (sweep? : Option SweepPlan) (plan : SweepPlan) :
-    a.sweepPlan? sweep? = some plan ↔
+theorem sweepPlan?_eq_some_iff (sc : SearchContext) (a : Attempt) (sweep? : Option SweepPlan)
+    (plan : SweepPlan) :
+    sc.sweepPlan? a sweep? = some plan ↔
       sweep? = some plan ∧ a.sources = PoolSet.single plan.pool := by
   rw [sweepPlan?, Option.filter_eq_some_iff, decide_eq_true_iff]
 
 /-- When the wallet sweeps with `plan`, the managed value pool of `plan` is a source value pool of
 `a`. -/
-theorem sources_of_sweepPlan?_eq_some {a : Attempt} {sweep? : Option SweepPlan} {plan : SweepPlan}
-    (h : a.sweepPlan? sweep? = some plan) : a.sources plan.pool = true := by
-  obtain ⟨_, hsrc⟩ := (sweepPlan?_eq_some_iff a sweep? plan).mp h
+theorem sources_of_sweepPlan?_eq_some {sc : SearchContext} {a : Attempt}
+    {sweep? : Option SweepPlan} {plan : SweepPlan} (h : sc.sweepPlan? a sweep? = some plan) :
+    a.sources plan.pool = true := by
+  obtain ⟨_, hsrc⟩ := (sweepPlan?_eq_some_iff sc a sweep? plan).mp h
   rw [hsrc]
   exact PoolSet.single_self plan.pool
 
 /-- The wallet does not sweep exactly when, for every sweep plan `plan` that `sweep?` holds, the
 managed value pool of `plan` is not the only source value pool of `a`. -/
-theorem sweepPlan?_eq_none_iff (a : Attempt) (sweep? : Option SweepPlan) :
-    a.sweepPlan? sweep? = none ↔
+theorem sweepPlan?_eq_none_iff (sc : SearchContext) (a : Attempt) (sweep? : Option SweepPlan) :
+    sc.sweepPlan? a sweep? = none ↔
       ∀ plan, sweep? = some plan → a.sources ≠ PoolSet.single plan.pool := by
   cases sweep? with
   | none => exact ⟨fun _ _ h => (nomatch h), fun _ => rfl⟩
@@ -110,24 +114,20 @@ theorem sweepPlan?_eq_none_iff (a : Attempt) (sweep? : Option SweepPlan) :
       rw [← Option.some.inj hp]
       exact hs
 
-end Attempt
-
-namespace SearchContext
-
 /-! ## The proposal of a result -/
 
 /-- The proposal with further inputs. The argument `sc` is the fixed context, `lists` is the note
 lists of the search, `splitsOf` is the function that returns the optional lists with splits for the
 further notes of a candidate, `sweep?` is the sweep plan of the policy, `a` and `notes` are the
 attempt and the notes of the result, and `mu` and `bu` are the change mode and the balance of the
-unswept proposal. When the wallet sweeps with a plan `plan` (`Attempt.sweepPlan?`), the result is
-the proposal of the sweep `sc.sweep splitsOf a notes mu bu plan`. Otherwise the result is the
+unswept proposal. When the wallet sweeps with a plan `plan` (`SearchContext.sweepPlan?`), the result
+is the proposal of the sweep `sc.sweep splitsOf a notes mu bu plan`. Otherwise the result is the
 proposal with free inputs `sc.addFreeInputs lists (splitsOf []) a notes mu bu`. -/
 def addFurtherInputs (sc : SearchContext) (lists : SearchLists)
     (splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode))
     (sweep? : Option SweepPlan) (a : Attempt) (notes : Pool → List Note) (mu : ChangeMode)
     (bu : TransactionBalance) : Proposal :=
-  match a.sweepPlan? sweep? with
+  match sc.sweepPlan? a sweep? with
   | some plan => sc.sweep splitsOf a notes mu bu plan
   | none => sc.addFreeInputs lists (splitsOf []) a notes mu bu
 
@@ -190,14 +190,14 @@ variable {sc : SearchContext} {lists : SearchLists} {v v' : WalletView}
 
 /-- With a sweep plan with which the wallet sweeps, the proposal with further inputs is the proposal
 of the sweep. -/
-theorem addFurtherInputs_of_some {plan : SweepPlan} (h : a.sweepPlan? sweep? = some plan) :
+theorem addFurtherInputs_of_some {plan : SweepPlan} (h : sc.sweepPlan? a sweep? = some plan) :
     sc.addFurtherInputs lists splitsOf sweep? a notes mu bu =
       sc.sweep splitsOf a notes mu bu plan := by
   rw [addFurtherInputs, h]
 
 /-- Without a sweep plan with which the wallet sweeps, the proposal with further inputs is the
 proposal with free inputs. -/
-theorem addFurtherInputs_of_none (h : a.sweepPlan? sweep? = none) :
+theorem addFurtherInputs_of_none (h : sc.sweepPlan? a sweep? = none) :
     sc.addFurtherInputs lists splitsOf sweep? a notes mu bu =
       sc.addFreeInputs lists (splitsOf []) a notes mu bu := by
   rw [addFurtherInputs, h]
@@ -281,12 +281,12 @@ theorem runRequest_proposeRequest {r : SearchRun} (h : sc.runRequest lists = .ok
   rfl
 
 /-- Without a sweep, the proposal with free inputs. If the function for a request returns a result,
-`splitsOf []` holds lists with splits, and the wallet does not sweep (`Attempt.sweepPlan?`), then
-the unswept proposal is `.passes mu bu`, and the proposal of the result is the proposal with free
-inputs `sc.addFreeInputs lists (splitsOf []) a notes mu bu`. -/
+`splitsOf []` holds lists with splits, and the wallet does not sweep (`SearchContext.sweepPlan?`),
+then the unswept proposal is `.passes mu bu`, and the proposal of the result is the proposal with
+free inputs `sc.addFreeInputs lists (splitsOf []) a notes mu bu`. -/
 theorem runRequest_finishProposal_of_none {r : SearchRun} (h : sc.runRequest lists = .ok r)
     (hr : r.outcome = .result a notes m b) (hsplits : sc.SplitsFor (splitsOf []))
-    (hplan : a.sweepPlan? sweep? = none) :
+    (hplan : sc.sweepPlan? a sweep? = none) :
     ∃ mu bu,
       sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
         .passes mu bu ∧
@@ -298,12 +298,12 @@ theorem runRequest_finishProposal_of_none {r : SearchRun} (h : sc.runRequest lis
   exact ⟨mu, bu, hp, by rw [finishProposal_of_passes hp, addFurtherInputs_of_none hplan]⟩
 
 /-- With a sweep, the proposal of the sweep. If the function for a request returns a result,
-`splitsOf []` holds lists with splits, and the wallet sweeps with `plan` (`Attempt.sweepPlan?`),
-then the unswept proposal is `.passes mu bu`, and the proposal of the result is the proposal of the
-sweep `sc.sweep splitsOf a notes mu bu plan`. -/
+`splitsOf []` holds lists with splits, and the wallet sweeps with `plan`
+(`SearchContext.sweepPlan?`), then the unswept proposal is `.passes mu bu`, and the proposal of the
+result is the proposal of the sweep `sc.sweep splitsOf a notes mu bu plan`. -/
 theorem runRequest_finishProposal_of_some {r : SearchRun} {plan : SweepPlan}
     (h : sc.runRequest lists = .ok r) (hr : r.outcome = .result a notes m b)
-    (hsplits : sc.SplitsFor (splitsOf [])) (hplan : a.sweepPlan? sweep? = some plan) :
+    (hsplits : sc.SplitsFor (splitsOf [])) (hplan : sc.sweepPlan? a sweep? = some plan) :
     ∃ mu bu,
       sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
         .passes mu bu ∧
@@ -318,7 +318,7 @@ theorem runRequest_finishProposal_of_some {r : SearchRun} {plan : SweepPlan}
 
 Hypotheses: the fixed context has the guarantees; the lists agree with the view `v`; the function
 for a request returns the value `r` of a search; the outcome of `r` is `.result a notes m b`; the
-unswept proposal is `.passes mu bu`; and the wallet does not sweep (`Attempt.sweepPlan?`).
+unswept proposal is `.passes mu bu`; and the wallet does not sweep (`SearchContext.sweepPlan?`).
 
 Conclusion: the proposal of the result is a sound proposal with free inputs
 (`SearchContext.FreeInputsSound`) for the lists with splits `splitsOf []`, the change mode `mu` and
@@ -328,7 +328,7 @@ theorem runRequest_finishProposal_sound_of_none {r : SearchRun} (hg : sc.Guarant
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
       .passes mu bu)
-    (hplan : a.sweepPlan? sweep? = none) :
+    (hplan : sc.sweepPlan? a sweep? = none) :
     sc.FreeInputsSound v lists (splitsOf []) a notes mu bu
       (sc.finishProposal lists splitsOf sweep? a notes m b) := by
   rw [finishProposal_of_passes hp, addFurtherInputs_of_none hplan]
@@ -336,9 +336,9 @@ theorem runRequest_finishProposal_sound_of_none {r : SearchRun} (hg : sc.Guarant
 
 /-- Soundness with a sweep.
 
-Hypotheses: the lists agree with the view `v`; the function for a request returns the value `r` of
-a search; the outcome of `r` is `.result a notes m b`; the unswept proposal is `.passes mu bu`; the
-wallet sweeps with `plan` (`Attempt.sweepPlan?`); and the lists of `plan` satisfy
+Hypotheses: the lists agree with the view `v`; the function for a request returns the value `r` of a
+search; the outcome of `r` is `.result a notes m b`; the unswept proposal is `.passes mu bu`; the
+wallet sweeps with `plan` (`SearchContext.sweepPlan?`); and the lists of `plan` satisfy
 `SweepPlan.ListsValid` for a view `v'`.
 
 Conclusion: write `P` for the proposal of the sweep `sc.sweep splitsOf a notes mu bu plan` and `e`
@@ -351,7 +351,7 @@ theorem runRequest_finishProposal_sound_of_some {r : SearchRun} {plan : SweepPla
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
       .passes mu bu)
-    (hplan : a.sweepPlan? sweep? = some plan) (hvalid : plan.ListsValid v' a notes) :
+    (hplan : sc.sweepPlan? a sweep? = some plan) (hvalid : plan.ListsValid v' a notes) :
     sc.finishProposal lists splitsOf sweep? a notes m b = sc.sweep splitsOf a notes mu bu plan ∧
       sc.FurtherInputsSound v lists (splitsOf [])
         (splitsOf ((sc.sweep splitsOf a notes mu bu plan).furtherNotes notes plan.pool)) a notes
@@ -360,7 +360,7 @@ theorem runRequest_finishProposal_sound_of_some {r : SearchRun} {plan : SweepPla
         (sc.sweep splitsOf a notes mu bu plan) := by
   obtain ⟨_, _, ha, hs, _⟩ := runRequest_unsweptProposal_sound hagree h hr hp
   rw [getD_map_eq_modesFor] at hs
-  have hx := Attempt.sources_of_sweepPlan?_eq_some hplan
+  have hx := sources_of_sweepPlan?_eq_some hplan
   exact ⟨by rw [finishProposal_of_passes hp, addFurtherInputs_of_some hplan],
     sweep_sound hs ha hx hvalid⟩
 
@@ -369,7 +369,7 @@ theorem runRequest_finishProposal_sound_of_some {r : SearchRun} {plan : SweepPla
 Hypotheses: the fixed context has the guarantees; the lists agree with the view `v`; the function
 for a request returns the value `r` of a search; the outcome of `r` is `.result a notes m b`; the
 choice for the candidate of the result over the list of `splitsOf []` returns no change mode or an
-error; and the wallet does not sweep (`Attempt.sweepPlan?`).
+error; and the wallet does not sweep (`SearchContext.sweepPlan?`).
 
 Conclusion: the proposal of the result is a sound proposal with free inputs
 (`SearchContext.FreeInputsSound`) with no lists with splits, the change mode `m` and the balance
@@ -381,7 +381,7 @@ theorem runRequest_finishProposal_fallback_sound_of_none {r : SearchRun} (hg : s
     (hr : r.outcome = .result a notes m b)
     (hnp : ∀ mu bu, sc.unsweptProposal a notes m b
       ((splitsOf []).map fun f => f a.kind a.sourceSummary) ≠
-      .passes mu bu) (hplan : a.sweepPlan? sweep? = none) :
+      .passes mu bu) (hplan : sc.sweepPlan? a sweep? = none) :
     sc.FreeInputsSound v lists none a notes m b
       (sc.finishProposal lists splitsOf sweep? a notes m b) := by
   rw [finishProposal_of_not_passes hnp, addFurtherInputs_of_none hplan]
@@ -389,10 +389,11 @@ theorem runRequest_finishProposal_fallback_sound_of_none {r : SearchRun} (hg : s
 
 /-- Soundness without lists with splits for the result and with a sweep.
 
-Hypotheses: the lists agree with the view `v`; the function for a request returns the value `r` of
-a search; the outcome of `r` is `.result a notes m b`; the choice for the candidate of the result
-over the list of `splitsOf []` returns no change mode or an error; the wallet sweeps with `plan`
-(`Attempt.sweepPlan?`); and the lists of `plan` satisfy `SweepPlan.ListsValid` for a view `v'`.
+Hypotheses: the lists agree with the view `v`; the function for a request returns the value `r` of a
+search; the outcome of `r` is `.result a notes m b`; the choice for the candidate of the result over
+the list of `splitsOf []` returns no change mode or an error; the wallet sweeps with `plan`
+(`SearchContext.sweepPlan?`); and the lists of `plan` satisfy `SweepPlan.ListsValid` for a view
+`v'`.
 
 Conclusion: write `P` for the proposal of the sweep with no lists with splits
 `sc.sweep (fun _ => none) a notes m b plan`, and `e` for its further notes in the managed value
@@ -406,7 +407,7 @@ theorem runRequest_finishProposal_fallback_sound_of_some {r : SearchRun} {plan :
     (hr : r.outcome = .result a notes m b)
     (hnp : ∀ mu bu, sc.unsweptProposal a notes m b
       ((splitsOf []).map fun f => f a.kind a.sourceSummary) ≠
-      .passes mu bu) (hplan : a.sweepPlan? sweep? = some plan)
+      .passes mu bu) (hplan : sc.sweepPlan? a sweep? = some plan)
         (hvalid : plan.ListsValid v' a notes) :
     sc.finishProposal lists splitsOf sweep? a notes m b =
         sc.sweep (fun _ => none) a notes m b plan ∧
@@ -415,7 +416,7 @@ theorem runRequest_finishProposal_fallback_sound_of_some {r : SearchRun} {plan :
           plan.pool ((sc.sweep (fun _ => none) a notes m b plan).furtherNotes notes plan.pool))
         (sc.sweep (fun _ => none) a notes m b plan) := by
   obtain ⟨_, _, ha, hs, _⟩ := runRequest_result_sound hagree h hr
-  have hx := Attempt.sources_of_sweepPlan?_eq_some hplan
+  have hx := sources_of_sweepPlan?_eq_some hplan
   exact ⟨by rw [finishProposal_of_not_passes hnp, addFurtherInputs_of_some hplan],
     sweep_sound (splitsOf := fun _ => none) hs ha hx hvalid⟩
 

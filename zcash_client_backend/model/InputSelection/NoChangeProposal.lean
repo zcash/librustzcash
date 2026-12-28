@@ -146,7 +146,7 @@ theorem proposeRequest_noChangeOutput (hagree : lists.AgreesWith v sc.params) {P
 Hypotheses: the fixed context has the guarantees; the lists agree with the view `v`; the function
 for a request returns the value `r` of a search; the outcome of `r` is `.result a notes m b`; the
 unswept proposal is `.passes mu bu`; the change mode `mu` has no change output; and the wallet does
-not sweep (`Attempt.sweepPlan?`).
+not sweep (`SearchContext.sweepPlan?`).
 
 Conclusion: the proposal of the result is the unswept proposal, with the attempt `a`, the notes
 `notes`, the change mode `mu` and the balance `bu`. -/
@@ -156,7 +156,7 @@ theorem runRequest_finishProposal_of_not_hasChangeOutput {r : SearchRun} {notes 
     (hr : r.outcome = .result a notes m b)
     (hp : sc.unsweptProposal a notes m b ((splitsOf []).map fun f => f a.kind a.sourceSummary) =
       .passes mu bu)
-    (hchange : ¬ mu.HasChangeOutput) (hplan : a.sweepPlan? sweep? = none) :
+    (hchange : ¬ mu.HasChangeOutput) (hplan : sc.sweepPlan? a sweep? = none) :
     sc.finishProposal lists splitsOf sweep? a notes m b =
       { attempt := a, notes := notes, changeMode := mu, balance := bu } :=
   FreeInputsSound.eq_unswept_of_not_hasChangeOutput
