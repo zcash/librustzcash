@@ -23,10 +23,10 @@ namespace InputSelection.Examples.ChangeStrategyCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
-  (fromNU5UntilNU6_3 fromNU6_3 fromNU8 allPools onlyPool ironwoodPayment ironwoodOne orchardOne
-    saplingOne requestSearch)
+  (fromNU5UntilNU6_3 fromNU6_3 fromNU8 allPools onlyPool ironwoodOne orchardOne saplingOne
+    requestSearch)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkhChange p2pkhMode pqChange twoTransparentPayments)
+  (p2pkhChange p2pkhMode pqChange)
 open InputSelection.Examples.NoChangeFixtures (noChangeThenP2pkh noChangeThenIronwood noChangeLast)
 open InputSelection.Examples.ChangeStrategyFixtures
 
@@ -113,9 +113,9 @@ a change output before the shielded change, for every policy. When the account c
 no value pool, the list is that change mode alone, without a successor. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
-    s.modes false fromNU8 allPools ironwoodPayment .general (coinbaseWith noPools) =
+    s.modes false fromNU8 allPools .general (coinbaseWith noPools) =
         [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools ironwoodPayment .general (coinbaseWith noPools) =
+      s.modes false fromNU8 noPools .general (coinbaseWith noPools) =
         [noChangeLast] := by
   cases policy <;> decide
 
@@ -124,9 +124,9 @@ value pool. When the account can receive change in no value pool, the list has n
 change, although the account has a P2PKH change output. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
-    s.modes false fromNU8 allPools ironwoodPayment .general (coinbaseWith (.single .orchard)) =
+    s.modes false fromNU8 allPools .general (coinbaseWith (.single .orchard)) =
         [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools ironwoodPayment .general (coinbaseWith (.single .orchard)) =
+      s.modes false fromNU8 noPools .general (coinbaseWith (.single .orchard)) =
         [noChangeLast] := by
   cases policy <;> decide
 
@@ -140,15 +140,15 @@ an account without a transparent change output either, the list is that one chan
 policy. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
-    s.modes false fromNU8 allPools ironwoodPayment .general (.ofPools (.single .orchard)) =
+    s.modes false fromNU8 allPools .general (.ofPools (.single .orchard)) =
         [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 (onlyPool .orchard) ironwoodPayment .general
+      s.modes false fromNU8 (onlyPool .orchard) .general
         (.ofPools (.single .orchard)) =
           [.noChangeOutput (some (.shielded .orchard)), orchardOne] ∧
-      s.modes false fromNU8 noPools ironwoodPayment .general (.ofPools (.single .orchard)) =
+      s.modes false fromNU8 noPools .general (.ofPools (.single .orchard)) =
         (if policy = .shieldChange then [noChangeLast] else [noChangeThenP2pkh, p2pkhMode]) ∧
-      ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools ironwoodPayment
-        .general (.ofPools (.single .orchard)) = [noChangeLast] := by
+      ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools .general
+        (.ofPools (.single .orchard)) = [noChangeLast] := by
   cases policy <;> decide
 
 /-- Between NU5 and NU6.3, with every value pool that is active open, the list has more than one
@@ -156,38 +156,36 @@ shielded change mode, the last value pool of the pool order first. The first of 
 successor of the change mode without a change output. -/
 example :
     (strategyWith .shieldChange).modes false fromNU5UntilNU6_3 (PoolSet.ofBools true true false)
-      ironwoodPayment .general (.ofPools (.single .orchard)) =
+      .general (.ofPools (.single .orchard)) =
         [.noChangeOutput (some (.shielded .orchard)), orchardOne, saplingOne] := by
   decide
 
 /-! ## Transparent change by the policy -/
 
 /-- With the policy `transparentChangeFromTransparentInputs` and transparent inputs alone, the list
-has a change mode without a change output and then the P2PKH change output, also with a payment in
-Ironwood. When the account has no transparent change output, the list is the change mode without a
-change output alone. -/
+has a change mode without a change output and then the P2PKH change output. When the account has no
+transparent change output, the list is the change mode without a change output alone. -/
 example :
     let s := strategyWith .transparentChangeFromTransparentInputs
-    s.modes false fromNU8 allPools ironwoodPayment .general (withoutNotes false) =
+    s.modes false fromNU8 allPools .general (withoutNotes false) =
         [noChangeThenP2pkh, p2pkhMode] ∧
-      ({ s with accountTransparentChange? := none }).modes false fromNU8 allPools ironwoodPayment
-        .general (withoutNotes false) = [noChangeLast] := by
+      ({ s with accountTransparentChange? := none }).modes false fromNU8 allPools .general
+        (withoutNotes false) = [noChangeLast] := by
   decide
 
 /-- With the policy `transparentChangeAllowed` and transparent inputs alone, the list has a change
-mode without a change output first, with a payment in Ironwood and with transparent payments alone.
-The shielded change follows when the account can receive change in every value pool. When the
-account can receive change in no value pool, the P2PKH change output follows. When it has no
-transparent change output either, the list is the change mode without a change output alone. -/
+mode without a change output first. The shielded change follows when the account can receive change
+in every value pool. When the account can receive change in no value pool, the P2PKH change output
+follows. When it has no transparent change output either, the list is the change mode without a
+change output alone. -/
 example :
     let s := strategyWith .transparentChangeAllowed
-    ∀ po ∈ [ironwoodPayment, twoTransparentPayments],
-      s.modes false fromNU8 allPools po .general (withoutNotes false) =
-          [noChangeThenIronwood, ironwoodOne] ∧
-        s.modes false fromNU8 noPools po .general (withoutNotes false) =
-          [noChangeThenP2pkh, p2pkhMode] ∧
-        ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools po .general
-          (withoutNotes false) = [noChangeLast] := by
+    s.modes false fromNU8 allPools .general (withoutNotes false) =
+        [noChangeThenIronwood, ironwoodOne] ∧
+      s.modes false fromNU8 noPools .general (withoutNotes false) =
+        [noChangeThenP2pkh, p2pkhMode] ∧
+      ({ s with accountTransparentChange? := none }).modes false fromNU8 noPools .general
+        (withoutNotes false) = [noChangeLast] := by
   decide
 
 /-- A value pool in the first stage of closure, with the policy `transparentChangeAllowed`. The
@@ -196,33 +194,23 @@ transparent output, the list has Orchard change. For a transaction that spends t
 output alone, Orchard is no source value pool, and the list has the P2PKH change output. -/
 example :
     let s := strategyWith .transparentChangeAllowed
-    s.modes false fromNU8 (onlyPool .orchard) ironwoodPayment .general
+    s.modes false fromNU8 (onlyPool .orchard) .general
         { withoutNotes false with pools := .single .orchard } =
           [.noChangeOutput (some (.shielded .orchard)), orchardOne] ∧
-      s.modes false fromNU8 (onlyPool .orchard) ironwoodPayment .general (withoutNotes false) =
+      s.modes false fromNU8 (onlyPool .orchard) .general (withoutNotes false) =
         [noChangeThenP2pkh, p2pkhMode] := by
   decide
 
 /-! ## Shielded change for transparent inputs alone -/
 
-/-- With the policy `shieldChange`, transparent inputs alone and transparent payments alone, the
-list has a change mode without a change output and then the shielded change. When the account can
-receive change in no value pool, the list is the change mode without a change output alone. -/
+/-- With the policy `shieldChange` and transparent inputs alone, the list has a change mode without
+a change output and then the shielded change. When the account can receive change in no value pool,
+the list is the change mode without a change output alone. -/
 example :
     let s := strategyWith .shieldChange
-    s.modes false fromNU8 allPools twoTransparentPayments .general (withoutNotes false) =
+    s.modes false fromNU8 allPools .general (withoutNotes false) =
         [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools twoTransparentPayments .general (withoutNotes false) =
-        [noChangeLast] := by
-  decide
-
-/-- With the policy `shieldChange`, transparent inputs alone and a payment of 40,000 in Ironwood,
-the lists are those for transparent payments alone. -/
-example :
-    let s := strategyWith .shieldChange
-    s.modes false fromNU8 allPools ironwoodPayment .general (withoutNotes false) =
-        [noChangeThenIronwood, ironwoodOne] ∧
-      s.modes false fromNU8 noPools ironwoodPayment .general (withoutNotes false) =
+      s.modes false fromNU8 noPools .general (withoutNotes false) =
         [noChangeLast] := by
   decide
 
@@ -230,15 +218,13 @@ example :
 
 /-- With a change memo, the list has the shielded change alone in every case, and it is empty when
 the account can receive change in no value pool: with coinbase outputs as inputs, with a source
-value pool, and with other transparent inputs alone, for every policy and with and without a payment
-in a value pool. -/
+value pool, and with other transparent inputs alone, for every policy. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
-    ∀ po ∈ [ironwoodPayment, twoTransparentPayments],
-      ∀ src ∈ [coinbaseWith noPools, coinbaseWith (.single .orchard), .ofPools (.single .orchard),
+    ∀ src ∈ [coinbaseWith noPools, coinbaseWith (.single .orchard), .ofPools (.single .orchard),
         withoutNotes false, withoutNotes true],
-        s.modes true fromNU8 allPools po .general src = [ironwoodOne] ∧
-          s.modes true fromNU8 noPools po .general src = [] := by
+        s.modes true fromNU8 allPools .general src = [ironwoodOne] ∧
+          s.modes true fromNU8 noPools .general src = [] := by
   cases policy <;> decide
 
 /-! ## The post-quantum change output -/
@@ -252,12 +238,12 @@ example :
     let pqMode : ChangeMode := .transparent pqChange
     let noChangeThenPq : ChangeMode := .noChangeOutput (some (.transparent pqChange))
     (strategyWith .transparentChangeFromTransparentInputs).modes false fromNU8 allPools
-        ironwoodPayment .general (withoutNotes true) = [noChangeThenPq, pqMode] ∧
-      (strategyWith .transparentChangeAllowed).modes false fromNU8 noPools twoTransparentPayments
         .general (withoutNotes true) = [noChangeThenPq, pqMode] ∧
-      (strategyWith .transparentChangeAllowed).modes false fromNU8 noPools ironwoodPayment .general
+      (strategyWith .transparentChangeAllowed).modes false fromNU8 noPools .general
+        (withoutNotes true) = [noChangeThenPq, pqMode] ∧
+      (strategyWith .transparentChangeAllowed).modes false fromNU8 noPools .general
         { withoutNotes true with pools := .single .orchard } = [noChangeThenPq, pqMode] ∧
-      (strategyWith .shieldChange).modes false fromNU8 noPools ironwoodPayment .general
+      (strategyWith .shieldChange).modes false fromNU8 noPools .general
         { withoutNotes true with pools := .single .orchard } = [noChangeLast] := by
   decide
 
@@ -284,7 +270,7 @@ the list has no transparent change output, although the account has a P2PKH chan
 change mode without a change output alone. -/
 example :
     ({ strategyWith .transparentChangeFromTransparentInputs with
-        postQuantumChange? := none }).modes false fromNU8 allPools ironwoodPayment .general
+        postQuantumChange? := none }).modes false fromNU8 allPools .general
       (withoutNotes true) = [noChangeLast] := by
   decide
 
@@ -294,9 +280,9 @@ example :
 by `ChangeStrategy.changeOutputs_of_coinbase_or_memo`, for every change strategy: the shielded
 change. -/
 example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) (src : SourceSummary) :
-    s.changeOutputs hasMemo fromNU8 allPools ironwoodPayment k (coinbaseWith noPools) =
+    s.changeOutputs hasMemo fromNU8 allPools k (coinbaseWith noPools) =
         s.shieldedChange fromNU8 allPools k (coinbaseWith noPools) ∧
-      s.changeOutputs true fromNU8 allPools ironwoodPayment k src =
+      s.changeOutputs true fromNU8 allPools k src =
         s.shieldedChange fromNU8 allPools k src :=
   ⟨ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inl rfl),
     ChangeStrategy.changeOutputs_of_coinbase_or_memo (Or.inr rfl)⟩
@@ -306,7 +292,7 @@ example (s : ChangeStrategy) (hasMemo : Bool) (k : AttemptKind) (src : SourceSum
 `shieldChange`, no change memo and an account that can receive change in no value pool: the
 transparent change output of the account when it has one, and none otherwise. -/
 example (s : ChangeStrategy) (hp : s.policy ≠ .shieldChange) :
-    s.changeOutputs false fromNU8 noPools ironwoodPayment .general (.ofPools (.single .orchard)) =
+    s.changeOutputs false fromNU8 noPools .general (.ofPools (.single .orchard)) =
       s.transparentChange (.ofPools (.single .orchard)) := by
   have h : ∃ x, (SourceSummary.ofPools (.single .orchard)).pools x = true := by decide
   have hnone : s.shieldedChange fromNU8 noPools .general (.ofPools (.single .orchard)) = [] :=
@@ -314,10 +300,10 @@ example (s : ChangeStrategy) (hp : s.policy ≠ .shieldChange) :
   rw [ChangeStrategy.changeOutputs_of_source rfl h, ite_eq_left ⟨hnone, hp⟩]
 
 /-- The change outputs of the list for transparent inputs alone, for a change strategy with the
-policy `shieldChange`, by `ChangeStrategy.changeOutputs_of_shielded`: the shielded change, for all
-payouts, with and without a change memo. -/
-example (s : ChangeStrategy) (hp : s.policy = .shieldChange) (hasMemo : Bool) (po : Payouts) :
-    s.changeOutputs hasMemo fromNU8 allPools po .general (withoutNotes false) =
+policy `shieldChange`, by `ChangeStrategy.changeOutputs_of_shielded`: the shielded change, with and
+without a change memo. -/
+example (s : ChangeStrategy) (hp : s.policy = .shieldChange) (hasMemo : Bool) :
+    s.changeOutputs hasMemo fromNU8 allPools .general (withoutNotes false) =
       s.shieldedChange fromNU8 allPools .general (withoutNotes false) :=
   ChangeStrategy.changeOutputs_of_shielded (fun _ => rfl) fun h => by
     rw [hp] at h
@@ -332,11 +318,11 @@ example (canReceive : PoolSet) :
     let src := withoutNotes false
     let transparent := strategyWith .transparentChangeFromTransparentInputs
     let allowed := strategyWith .transparentChangeAllowed
-    transparent.changeOutputs false fromNU8 canReceive ironwoodPayment .general src =
+    transparent.changeOutputs false fromNU8 canReceive .general src =
         transparent.transparentChange src ∧
-      allowed.changeOutputs false fromNU8 noPools ironwoodPayment .general src =
+      allowed.changeOutputs false fromNU8 noPools .general src =
         allowed.transparentChange src ∧
-      allowed.changeOutputs false fromNU8 allPools ironwoodPayment .general src =
+      allowed.changeOutputs false fromNU8 allPools .general src =
         allowed.shieldedChange fromNU8 allPools .general src :=
   ⟨ChangeStrategy.changeOutputs_of_transparent rfl (fun _ => rfl) (Or.inl rfl),
     ChangeStrategy.changeOutputs_of_transparent rfl (fun _ => rfl) (Or.inr ⟨rfl, by decide⟩),

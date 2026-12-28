@@ -7,8 +7,8 @@ This module defines the policy of a change strategy for transparent change
 (`TransparentChangePolicy`), a change strategy of the wallet (`ChangeStrategy`), and the list of
 change modes that it lists for a payment when it is asked for one change output
 (`ChangeStrategy.modes`). The list is a function of the change strategy, whether the caller gave a
-change memo, the closure states, the value pools in which the account can receive change, the
-payouts, the kind of the attempt and the source summary.
+change memo, the closure states, the value pools in which the account can receive change, the kind
+of the attempt and the source summary.
 
 The parts of the list are:
 
@@ -78,9 +78,9 @@ its settings, and the transparent change outputs of the account. The trait `Chan
 `zcash_client_backend` is another item with this name. The change strategies of that crate also have
 a fee rule, a dust policy and a change memo. This structure has none of them. In the model, they are
 values of the fixed context (`SearchContext`), and the list does not depend on the first two. The
-structure does not hold whether the caller gave a change memo, the closure states, the payouts and
-the value pools in which the account can receive change. They are arguments of the list of change
-modes (`ChangeStrategy.modes`). A transparent change output cannot carry a memo.
+structure does not hold whether the caller gave a change memo, the closure states and the value
+pools in which the account can receive change. They are arguments of the list of change modes
+(`ChangeStrategy.modes`). A transparent change output cannot carry a memo.
 
 The two fields for a transparent change output are inputs of the model. The wallet sets them from
 the receivers of the account and from the input sizes that it knows. The model has no relation
@@ -106,7 +106,7 @@ structure ChangeStrategy where
 
 namespace ChangeStrategy
 
-variable {s : ChangeStrategy} {closures : PoolClosures} {canReceive : PoolSet} {po : Payouts}
+variable {s : ChangeStrategy} {closures : PoolClosures} {canReceive : PoolSet}
   {k : AttemptKind} {hasMemo : Bool} {src : SourceSummary}
 
 /-! ## The value pools of the shielded change -/
@@ -235,9 +235,9 @@ def transparentChange (s : ChangeStrategy) (src : SourceSummary) : List Successo
 /-- The change outputs of the list of change modes that a change strategy of the wallet lists for a
 payment when it is asked for one change output, most preferred first. The argument `s` is the change
 strategy, `hasMemo` is `true` when the caller gave a change memo, `closures` is the closure states,
-`canReceive` is the set of the value pools in which the account can receive change, `_po` is the
-payouts, `k` is the kind of the attempt, and `src` is the source summary. The result is the same for
-all payouts. It is that of the first of these cases whose condition holds.
+`canReceive` is the set of the value pools in which the account can receive change, `k` is the kind
+of the attempt, and `src` is the source summary. The result is that of the first of these cases
+whose condition holds.
 
 * A source class holds coinbase outputs, or the caller gave a change memo. The result is
   `shieldedChange`.
@@ -250,7 +250,7 @@ all payouts. It is that of the first of these cases whose condition holds.
 The list `transparentChange` is empty when the account has no transparent change output for `src`.
 With the policy `shieldChange`, the result is `shieldedChange` in every case. -/
 def changeOutputs (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures)
-    (canReceive : PoolSet) (_po : Payouts) (k : AttemptKind) (src : SourceSummary) :
+    (canReceive : PoolSet) (k : AttemptKind) (src : SourceSummary) :
     List Successor :=
   if src.coinbase = true ∨ hasMemo = true then s.shieldedChange closures canReceive k src
   else if ∃ x, src.pools x = true then
@@ -265,7 +265,7 @@ def changeOutputs (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures
 /-- The change outputs when a source class holds coinbase outputs or the caller gave a change memo:
 the shielded change. -/
 theorem changeOutputs_of_coinbase_or_memo (h : src.coinbase = true ∨ hasMemo = true) :
-    s.changeOutputs hasMemo closures canReceive po k src =
+    s.changeOutputs hasMemo closures canReceive k src =
       s.shieldedChange closures canReceive k src :=
   ite_eq_left h
 
@@ -273,7 +273,7 @@ theorem changeOutputs_of_coinbase_or_memo (h : src.coinbase = true ∨ hasMemo =
 value pool, and the caller gave no change memo: the shielded change, or the transparent change
 output when there is no shielded change and the policy is not `shieldChange`. -/
 theorem changeOutputs_of_source (hcb : src.coinbase = false) (hU : ∃ x, src.pools x = true) :
-    s.changeOutputs false closures canReceive po k src =
+    s.changeOutputs false closures canReceive k src =
       if s.shieldedChange closures canReceive k src = [] ∧ s.policy ≠ .shieldChange then
         s.transparentChange src
       else s.shieldedChange closures canReceive k src := by
@@ -285,7 +285,7 @@ it is `transparentChangeAllowed` and there is no shielded change: the transparen
 theorem changeOutputs_of_transparent (hcb : src.coinbase = false) (hU : ∀ x, src.pools x = false)
     (hp : s.policy = .transparentChangeFromTransparentInputs ∨
       (s.policy = .transparentChangeAllowed ∧ s.shieldedChange closures canReceive k src = [])) :
-    s.changeOutputs false closures canReceive po k src = s.transparentChange src := by
+    s.changeOutputs false closures canReceive k src = s.transparentChange src := by
   rw [changeOutputs, ite_eq_right (by rw [hcb]; decide),
     ite_eq_right fun ⟨x, hx⟩ => Bool.eq_false_iff.mp (hU x) hx, ite_eq_left hp]
 
@@ -297,7 +297,7 @@ theorem changeOutputs_of_shielded (hU : ∀ x, src.pools x = false)
     (hp : ¬ (s.policy = .transparentChangeFromTransparentInputs ∨
       (s.policy = .transparentChangeAllowed ∧
         s.shieldedChange closures canReceive k src = []))) :
-    s.changeOutputs hasMemo closures canReceive po k src =
+    s.changeOutputs hasMemo closures canReceive k src =
       s.shieldedChange closures canReceive k src := by
   unfold changeOutputs
   split
@@ -307,17 +307,17 @@ theorem changeOutputs_of_shielded (hU : ∀ x, src.pools x = false)
 /-- The list of change modes that a change strategy of the wallet lists for a payment when it is
 asked for one change output, most preferred first. The argument `s` is the change strategy,
 `hasMemo` is `true` when the caller gave a change memo, `closures` is the closure states,
-`canReceive` is the set of the value pools in which the account can receive change, `po` is the
-payouts, `k` is the kind of the attempt, and `src` is the source summary. The list has one change
-mode for each element of `changeOutputs`, in the order of `changeOutputs`. A change mode without a
-change output comes before them exactly when the caller gave no change memo. So the list is never
-empty without a change memo. With a change memo, it is empty when `changeOutputs` is empty.
+`canReceive` is the set of the value pools in which the account can receive change, `k` is the kind
+of the attempt, and `src` is the source summary. The list has one change mode for each element of
+`changeOutputs`, in the order of `changeOutputs`. A change mode without a change output comes before
+them exactly when the caller gave no change memo. So the list is never empty without a change memo.
+With a change memo, it is empty when `changeOutputs` is empty.
 
 The successor of a change mode without a change output is the first element of `changeOutputs`, and
 it has none when `changeOutputs` is empty (`baseListOf`). -/
 def modes (s : ChangeStrategy) (hasMemo : Bool) (closures : PoolClosures) (canReceive : PoolSet)
-    (po : Payouts) (k : AttemptKind) (src : SourceSummary) : List ChangeMode :=
-  baseListOf (!hasMemo) (s.changeOutputs hasMemo closures canReceive po k src)
+    (k : AttemptKind) (src : SourceSummary) : List ChangeMode :=
+  baseListOf (!hasMemo) (s.changeOutputs hasMemo closures canReceive k src)
 
 end ChangeStrategy
 
@@ -328,10 +328,10 @@ namespace SearchContext
 /-- The fixed context with the lists of a change strategy. The argument `sc` is the fixed context,
 and `s` is the change strategy. In the result, the change modes that the change strategy lists for
 the kind `k` and the source summary `src` are
-`s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange sc.payouts k src`. Every other value of
-the result is that of `sc`. -/
+`s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange k src`. Every other value of the result
+is that of `sc`. -/
 def withStrategy (sc : SearchContext) (s : ChangeStrategy) : SearchContext :=
-  { sc with listedModes := s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange sc.payouts }
+  { sc with listedModes := s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange }
 
 /-- The lists of a change strategy do not depend on the dust action. For the fixed context `sc`, the
 change strategy `s` and the dust action `action`, the fixed context

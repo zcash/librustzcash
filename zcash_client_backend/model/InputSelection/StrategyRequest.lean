@@ -133,7 +133,7 @@ theorem hasPotentialChangeMode_withStrategy_iff {sc : SearchContext} (s : Change
   · intro hne
     obtain ⟨p, hp⟩ := List.exists_mem_of_ne_nil _ hne
     refine ⟨p, hp, ?_⟩
-    show s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange sc.payouts p.kind
+    show s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange p.kind
       p.sourceSummary ≠ []
     rw [h, ChangeStrategy.modes_of_not_hasMemo]
     exact List.cons_ne_nil _ _

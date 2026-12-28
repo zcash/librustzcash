@@ -80,19 +80,19 @@ pools with queries, the parameters of the call, and the context of rules V0 to V
 attempt are functions of the fixed context. The two kinds are the attempt in the value pool of the
 payments, and every other attempt. The list of change modes of a change strategy of the wallet for a
 payment is a function of its settings, the closure states, the value pools in which the account can
-receive change, the payouts, the kind of the attempt and the source summary. A fixed context can
-have these lists or any other lists. With these lists, it has the guarantees for every change
-strategy, under the four guarantees that are not about a list. From the lists of the search and the
-fixed context alone, the wallet computes the attempts of a search in their order. The groups of lock
-classes of the policy come in order. In each group, the wallet goes through its sets of transparent
-outputs, which grow: first the sets of legacy outputs, and then the sets that also have post-quantum
-outputs. A round is one group with one set, and has at most two steps. In the first step, the wallet
-evaluates the set alone. A round with the empty set does not have this step. In the second step, the
-wallet makes the attempts with notes. A round with a set of legacy outputs before the last such set
-does not have this step. In a round with the empty set, the attempt in the value pool of the
-payments comes first among the attempts with notes. The attempts whose source value pools are the
-first one, the first two, and so on up to all, of the value pools of the group come after it, in the
-pool order. The value pools of the group are the value pools with queries that have an eligible note
+receive change, the kind of the attempt and the source summary. A fixed context can have these lists
+or any other lists. With these lists, it has the guarantees for every change strategy, under the
+four guarantees that are not about a list. From the lists of the search and the fixed context alone,
+the wallet computes the attempts of a search in their order. The groups of lock classes of the
+policy come in order. In each group, the wallet goes through its sets of transparent outputs, which
+grow: first the sets of legacy outputs, and then the sets that also have post-quantum outputs. A
+round is one group with one set, and has at most two steps. In the first step, the wallet evaluates
+the set alone. A round with the empty set does not have this step. In the second step, the wallet
+makes the attempts with notes. A round with a set of legacy outputs before the last such set does
+not have this step. In a round with the empty set, the attempt in the value pool of the payments
+comes first among the attempts with notes. The attempts whose source value pools are the first one,
+the first two, and so on up to all, of the value pools of the group come after it, in the pool
+order. The value pools of the group are the value pools with queries that have an eligible note
 in its lock classes. The wallet makes no attempt for which the change strategy lists no change mode,
 and makes the other attempts of the group. The list has no two equal attempts. For lists that agree
 with the view, an attempt is in the list exactly when it satisfies the conditions for an attempt in
@@ -1237,12 +1237,12 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **List of a change strategy.** The list of change modes of a change strategy of the wallet for a
   payment, when it is asked for one change output (`ChangeStrategy.modes`). It is a function of the
   change strategy, whether the caller gave a change memo, the closure states, the value pools in
-  which the account can receive change, the payouts, the kind of the attempt and the source summary.
-  The list has one change mode for each of its change outputs. A change mode without a change output
-  comes before them exactly when the caller gave no change memo. So no list is empty without a
-  change memo (`ChangeStrategy.modes_of_not_hasMemo`), and the list is this one change mode when it
-  has no change output. With a change memo, the list is empty when it has no change output. The list
-  depends on no value of an input and not on the dust action.
+  which the account can receive change, the kind of the attempt and the source summary. The list has
+  one change mode for each of its change outputs. A change mode without a change output comes before
+  them exactly when the caller gave no change memo. So no list is empty without a change memo
+  (`ChangeStrategy.modes_of_not_hasMemo`), and the list is this one change mode when it has no
+  change output. With a change memo, the list is empty when it has no change output. The list
+  depends on no value of an input or of a payout, and not on the dust action.
 - **Change outputs of the list of a change strategy.** For the arguments of the list of a change
   strategy, the change outputs of the list, most preferred first (`ChangeStrategy.changeOutputs`).
   They are the shielded change, one change output in each of the value pools of the shielded change,
