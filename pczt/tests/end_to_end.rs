@@ -22,7 +22,7 @@ use pczt::{
         creator::Creator,
         io_finalizer::IoFinalizer,
         low_level_signer,
-        prover::Prover,
+        prover::{Prover, SaplingError},
         redactor::Redactor,
         signer::{
             Error as SignerError, OutputIndex, Signer, UserAddressError,
@@ -33,10 +33,12 @@ use pczt::{
         updater::{SpendWitnessUpdateError, Updater},
         verifier::Verifier,
     },
+    sapling::ParseError as SaplingParseError,
     v1, v2,
 };
 use rand::{SeedableRng, rand_core::UnwrapErr, rngs::SysRng};
 use rand_chacha::ChaCha20Rng;
+use sapling::builder::Padding;
 use shardtree::{ShardTree, store::memory::MemoryShardStore};
 use zcash_keys::{
     address::Receiver,
@@ -54,7 +56,7 @@ use zcash_protocol::{
     consensus::{BlockHeight, NetworkType, NetworkUpgrade},
     local_consensus::{LocalNetwork, testing::one_upgrade_per_height},
     memo::{Memo, MemoBytes},
-    value::Zatoshis,
+    value::{ZatBalance, Zatoshis},
 };
 use zcash_script::script::{self, Evaluable};
 
@@ -4031,13 +4033,263 @@ fn check_deferred_anchor_workflow(
     tx
 }
 
-/// A Sapling spend is built and signed with its position alone, then given its anchor and
-/// witness, proved, and extracted.
+/// The height that the transactions of [`deferred_sapling_builder`] target.
+const DEFERRED_SAPLING_TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(10_000_000);
+
+/// A Sapling account and the notes that it received, which are the first in the tree: the note at
+/// index `i` of `notes` is at position `i`.
+struct SaplingWallet<const N: usize> {
+    extsk: sapling::zip32::ExtendedSpendingKey,
+    fvk: sapling::keys::FullViewingKey,
+    recipient: sapling::PaymentAddress,
+    notes: [sapling::Note; N],
+    anchor: sapling::Anchor,
+    merkle_paths: [sapling::MerklePath; N],
+}
+
+impl<const N: usize> SaplingWallet<N> {
+    /// Returns a wallet that received `N` notes of the given value.
+    fn new(value: Zatoshis) -> Self {
+        let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32])
+            .expect("the seed yields a valid key");
+        let fvk = extsk.to_diversifiable_full_viewing_key().fvk().clone();
+        let (_, recipient) = extsk.default_address();
+        let notes = core::array::from_fn(|i| {
+            let rseed = [u8::try_from(i + 1).unwrap(); 32];
+            received_sapling_note(recipient, value, rseed)
+        });
+        let (anchor, merkle_paths) = witnessed_sapling_notes(notes.each_ref());
+        Self {
+            extsk,
+            fvk,
+            recipient,
+            notes,
+            anchor,
+            merkle_paths,
+        }
+    }
+
+    /// Returns the position in the tree of the note at `index`.
+    fn position(index: usize) -> Position {
+        Position::try_from(index).unwrap()
+    }
+
+    /// Returns the nullifier of the note at `index`.
+    fn nullifier(&self, index: usize) -> sapling::Nullifier {
+        let nk = self.fvk.vk.nk();
+        let position = u64::from(Self::position(index));
+        self.notes[index].nf(nk, position)
+    }
+}
+
+/// Returns the ZIP 317 fee of a transaction with only these Sapling spends and outputs and
+/// Ironwood actions.
+fn sapling_to_ironwood_fee(spends: usize, outputs: usize, ironwood_actions: usize) -> Zatoshis {
+    let transparent_input_sizes: [InputSize; 0] = [];
+    let transparent_output_sizes: [usize; 0] = [];
+    let orchard_actions = 0;
+    let params = nu8_test_network();
+    zip317::FeeRule::standard()
+        .fee_required(
+            &params,
+            DEFERRED_SAPLING_TARGET_HEIGHT,
+            transparent_input_sizes,
+            transparent_output_sizes,
+            spends,
+            outputs,
+            orchard_actions,
+            ironwood_actions,
+        )
+        .unwrap()
+}
+
+/// Returns the builder of a V7 transaction with deferred anchors and this Sapling padding.
+fn deferred_sapling_builder(padding: Padding) -> DeferredPcztBuilder<LocalNetwork> {
+    let orchard_padding = BundlePadding::DEFAULT;
+    let ironwood_padding = BundlePadding::DEFAULT;
+    let params = nu8_test_network();
+    let mut builder = DeferredPcztBuilder::new::<zip317::FeeRule>(
+        params,
+        DEFERRED_SAPLING_TARGET_HEIGHT,
+        orchard_padding,
+        ironwood_padding,
+    )
+    .unwrap()
+    .with_sapling_padding(padding);
+    builder
+        .propose_version::<zip317::FeeRule>(TxVersion::V7)
+        .unwrap();
+    builder
+}
+
+/// Serializes the PCZT and parses it back, as when one role sends it to the next.
+fn transport(pczt: Pczt) -> Pczt {
+    let encoded = pczt.serialize().unwrap();
+    Pczt::parse(&encoded).unwrap()
+}
+
+/// Finalizes the inputs and outputs of the PCZT, and signs its Sapling spends at these indices.
+fn sign_sapling_spends(
+    pczt: Pczt,
+    indices: &[usize],
+    extsk: &sapling::zip32::ExtendedSpendingKey,
+) -> Pczt {
+    let finalized = IoFinalizer::new(pczt)
+        .finalize_io(UnwrapErr(SysRng))
+        .unwrap();
+    // The signer checks each spend against its proof generation key.
+    let signable = indices.iter().fold(finalized, |pczt, index| {
+        set_sapling_proof_generation_key(pczt, *index, extsk)
+    });
+    let mut signer = Signer::new(signable, NetworkType::Regtest).unwrap();
+    let ask = extsk.expsk().ask();
+    for index in indices {
+        signer.sign_sapling(UnwrapErr(SysRng), *index, ask).unwrap();
+    }
+    signer.finish()
+}
+
+/// Returns the digest that the signature of the Sapling spend at `index` commits to.
+fn sapling_sighash(pczt: &Pczt, index: usize) -> [u8; 32] {
+    let pczt = pczt.clone();
+    Signer::new(pczt, NetworkType::Regtest)
+        .unwrap()
+        .sapling_sighash(index)
+        .unwrap()
+}
+
+/// Extracts the transaction and returns its Sapling bundle. Extraction verifies the proofs and
+/// the signatures. Panics unless the bundle has these numbers of spends and outputs, and every
+/// spend has this anchor.
+fn extract_sapling_bundle(
+    pczt: Pczt,
+    prover: &LocalTxProver,
+    exp_spends: usize,
+    exp_outputs: usize,
+    exp_anchor: sapling::Anchor,
+) -> sapling::Bundle<sapling::bundle::Authorized, ZatBalance> {
+    let (spend_vk, output_vk) = prover.verifying_keys();
+    let tx = TransactionExtractor::new(pczt)
+        .with_sapling(&spend_vk, &output_vk)
+        .extract(UnwrapErr(SysRng))
+        .unwrap();
+    let bundle = tx
+        .sapling_bundle()
+        .expect("the transaction spends from Sapling");
+    assert_eq!(bundle.shielded_spends().len(), exp_spends);
+    assert_eq!(bundle.shielded_outputs().len(), exp_outputs);
+    for spend in bundle.shielded_spends() {
+        assert_eq!(sapling::Anchor::from(*spend.anchor()), exp_anchor);
+    }
+    bundle.clone()
+}
+
 #[test]
 fn sapling_spend_is_signed_before_its_anchor_is_known() {
-    /// One spend and one output, padded to two outputs.
-    const SAPLING_SPENDS: usize = 1;
-    const SAPLING_OUTPUTS: usize = 2;
+    // One spend and one output, padded to two outputs by default.
+    let padding = Padding::NONE;
+    let (exp_spends, exp_outputs) = (1, 2);
+    check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
+}
+
+/// The dummy spends that pad a bundle are proved and verified against the anchor of the
+/// transaction, like the genuine one.
+#[test]
+fn padded_sapling_spends_share_the_deferred_anchor() {
+    let (exp_spends, exp_outputs) = (3, 4);
+    let padding = Padding::new(exp_spends, exp_outputs);
+    check_deferred_sapling_spend(padding, exp_spends, exp_outputs);
+}
+
+/// Transactions that split, merge or only move Sapling notes are padded to one shape, and pay the
+/// same fee, so that they cannot be told apart by either.
+#[test]
+fn padded_sapling_transactions_have_one_shape() {
+    /// The notes that the wallet holds, and the most that a transaction here spends or creates.
+    const NOTES: usize = 3;
+    const FUNDING: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+    /// The value of each output but the last.
+    const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(100_000);
+
+    let fee_rule = zip317::FeeRule::standard();
+    let ironwood_actions = 0;
+    let exp_fee = sapling_to_ironwood_fee(NOTES, NOTES, ironwood_actions);
+    let wallet = SaplingWallet::<NOTES>::new(FUNDING);
+    let prover = LocalTxProver::bundled();
+
+    // Split one note, merge every note, and move one note.
+    for (spent, created) in [(1, NOTES), (NOTES, 1), (1, 1)] {
+        let padding = Padding::new(NOTES, NOTES);
+        let mut builder = deferred_sapling_builder(padding);
+        for (i, note) in wallet.notes[..spent].iter().enumerate() {
+            let position = SaplingWallet::<NOTES>::position(i);
+            let fvk = wallet.fvk.clone();
+            let note = note.clone();
+            builder
+                .add_sapling_spend::<zip317::FeeRule>(fvk, note, position)
+                .unwrap();
+        }
+        // The last output takes what the others and the fee leave.
+        let mut remaining = ((FUNDING * spent).unwrap() - exp_fee).unwrap();
+        for i in 0..created {
+            let value = if i + 1 == created {
+                remaining
+            } else {
+                OUTPUT_VALUE
+            };
+            remaining = (remaining - value).unwrap();
+            let memo = MemoBytes::empty();
+            builder
+                .add_sapling_output::<zip317::FeeRule>(None, wallet.recipient, value, memo)
+                .unwrap();
+        }
+
+        let fee = builder.get_fee(&fee_rule).unwrap();
+        let PcztResult {
+            pczt_parts,
+            sapling_meta,
+            ..
+        } = builder
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
+            .unwrap();
+        let indices: Vec<usize> = (0..spent)
+            .map(|i| sapling_meta.spend_index(i).unwrap())
+            .collect();
+        let built = Creator::build_from_parts(pczt_parts).unwrap();
+        let created_pczt = transport(built);
+
+        // Sign the genuine spends, and only then add the anchor and prove every spend.
+        let signed_by_wallet = sign_sapling_spends(created_pczt, &indices, &wallet.extsk);
+        let signed = transport(signed_by_wallet);
+        let merkle_paths = wallet.merkle_paths.iter().cloned();
+        let witnesses = indices.iter().copied().zip(merkle_paths);
+        let updated = Updater::new(signed)
+            .expect("valid PCZT")
+            .set_sapling_anchor(wallet.anchor)
+            .unwrap()
+            .set_sapling_spend_witnesses(witnesses)
+            .unwrap()
+            .finish();
+        let proved = Prover::new(updated)
+            .expect("valid PCZT")
+            .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover)
+            .unwrap()
+            .finish();
+        let received = transport(proved);
+        let bundle = extract_sapling_bundle(received, &prover, NOTES, NOTES, wallet.anchor);
+
+        assert_eq!(fee, exp_fee);
+        assert_eq!(*bundle.value_balance(), ZatBalance::from(exp_fee));
+        for (i, index) in indices.iter().enumerate() {
+            let exp_nullifier = wallet.nullifier(i);
+            assert_eq!(bundle.shielded_spends()[*index].nullifier(), &exp_nullifier);
+        }
+    }
+}
+
+/// A Sapling spend is built and signed with its position alone, then given its anchor and
+/// witness, proved, and extracted.
+fn check_deferred_sapling_spend(padding: Padding, exp_spends: usize, exp_outputs: usize) {
     /// One output, padded to two actions.
     const IRONWOOD_ACTIONS: usize = 2;
     const FUNDING: Zatoshis = Zatoshis::const_from_u64(1_000_000);
@@ -4045,17 +4297,13 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
 
     // ---- Setup: the note to spend, the recipient, and the amounts. ----
 
-    let extsk =
-        sapling::zip32::ExtendedSpendingKey::master(&[1; 32]).expect("the seed yields a valid key");
-    let (_, sapling_recipient) = extsk.default_address();
-    let other_note = received_sapling_note(sapling_recipient, FUNDING, [1; 32]);
-    let note = received_sapling_note(sapling_recipient, FUNDING, [2; 32]);
     // The spent note is not the first in the tree, so that a position the builder ignored would
     // give another nullifier.
-    let position = Position::from(1);
-    let (anchor, [other_merkle_path, merkle_path]) = witnessed_sapling_notes([&other_note, &note]);
-    let sapling_fvk = extsk.to_diversifiable_full_viewing_key().fvk().clone();
-    let exp_nullifier = note.nf(sapling_fvk.vk.nk(), position.into());
+    const OTHER_NOTE: usize = 0;
+    const NOTE: usize = 1;
+    let wallet = SaplingWallet::<2>::new(FUNDING);
+    let position = SaplingWallet::<2>::position(NOTE);
+    let exp_nullifier = wallet.nullifier(NOTE);
 
     let orchard_sk = orchard::keys::SpendingKey::from_bytes([0; 32]).unwrap();
     let orchard_fvk = orchard::keys::FullViewingKey::from(&orchard_sk);
@@ -4063,53 +4311,26 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
     // The Ironwood bundle spends no note, so any anchor is valid for it.
     let ironwood_anchor = orchard::Anchor::empty_tree();
 
-    let params = nu8_test_network();
-    let target_height = BlockHeight::from_u32(10_000_000);
     let fee_rule = zip317::FeeRule::standard();
-    let transparent_input_sizes: [InputSize; 0] = [];
-    let transparent_output_sizes: [usize; 0] = [];
-    let orchard_actions = 0;
-    let exp_fee = fee_rule
-        .fee_required(
-            &params,
-            target_height,
-            transparent_input_sizes,
-            transparent_output_sizes,
-            SAPLING_SPENDS,
-            SAPLING_OUTPUTS,
-            orchard_actions,
-            IRONWOOD_ACTIONS,
-        )
-        .unwrap();
+    let exp_fee = sapling_to_ironwood_fee(exp_spends, exp_outputs, IRONWOOD_ACTIONS);
     let crossing = ((FUNDING - CHANGE).unwrap() - exp_fee).unwrap();
 
     let prover = LocalTxProver::bundled();
-    let (spend_vk, output_vk) = prover.verifying_keys();
-    let transport = |pczt: Pczt| Pczt::parse(&pczt.serialize().unwrap()).unwrap();
 
     // ---- Computation: build and sign, and only then add the anchor and prove. ----
 
     // Build, with the position of the note but neither its anchor nor its witness.
-    let orchard_padding = BundlePadding::DEFAULT;
-    let ironwood_padding = BundlePadding::DEFAULT;
-    let mut builder = DeferredPcztBuilder::new::<zip317::FeeRule>(
-        params,
-        target_height,
-        orchard_padding,
-        ironwood_padding,
-    )
-    .unwrap();
+    let mut builder = deferred_sapling_builder(padding);
+    let fvk = wallet.fvk.clone();
+    let note = wallet.notes[NOTE].clone();
     builder
-        .propose_version::<zip317::FeeRule>(TxVersion::V7)
-        .unwrap();
-    builder
-        .add_sapling_spend::<zip317::FeeRule>(sapling_fvk, note, position)
+        .add_sapling_spend::<zip317::FeeRule>(fvk, note, position)
         .unwrap();
     let sapling_ovk = None;
     let ironwood_ovk = None;
     let memo = MemoBytes::empty();
     builder
-        .add_sapling_output::<zip317::FeeRule>(sapling_ovk, sapling_recipient, CHANGE, memo.clone())
+        .add_sapling_output::<zip317::FeeRule>(sapling_ovk, wallet.recipient, CHANGE, memo.clone())
         .unwrap();
     builder
         .add_ironwood_output::<zip317::FeeRule>(ironwood_ovk, ironwood_recipient, crossing, memo)
@@ -4123,21 +4344,17 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
         .build_for_pczt(UnwrapErr(SysRng), &fee_rule)
         .unwrap();
     let index = sapling_meta.spend_index(0).unwrap();
-    let created = transport(Creator::build_from_parts(pczt_parts).unwrap());
+    let built = Creator::build_from_parts(pczt_parts).unwrap();
+    let created = transport(built);
 
-    // Sign. The signer checks the spend against its proof generation key.
-    let finalized = IoFinalizer::new(created.clone())
-        .finalize_io(UnwrapErr(SysRng))
-        .unwrap();
-    let signable = set_sapling_proof_generation_key(finalized, index, &extsk);
-    let mut signer = Signer::new(signable, NetworkType::Regtest).unwrap();
-    let signed_sighash = signer.sapling_sighash(index).unwrap();
-    signer
-        .sign_sapling(UnwrapErr(SysRng), index, extsk.expsk().ask())
-        .unwrap();
-    let signed = transport(signer.finish());
+    let to_sign = created.clone();
+    let signed_by_wallet = sign_sapling_spends(to_sign, &[index], &wallet.extsk);
+    let signed = transport(signed_by_wallet);
+    let signed_sighash = sapling_sighash(&signed, index);
 
     // Misuse the signed PCZT: give it the witness of the other note, or prove it as it is.
+    let [other_merkle_path, merkle_path] =
+        [OTHER_NOTE, NOTE].map(|i| wallet.merkle_paths[i].clone());
     let other_witness_result = Updater::new(signed.clone())
         .expect("valid PCZT")
         .set_sapling_spend_witnesses([(index, other_merkle_path)]);
@@ -4148,17 +4365,14 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
     // Add the anchors and the witness, prove, and extract.
     let updated = Updater::new(signed)
         .expect("valid PCZT")
-        .set_sapling_anchor(anchor)
+        .set_sapling_anchor(wallet.anchor)
         .unwrap()
         .set_sapling_spend_witnesses([(index, merkle_path)])
         .unwrap()
         .set_ironwood_anchor(ironwood_anchor)
         .unwrap()
         .finish();
-    let updated_sighash = Signer::new(updated.clone(), NetworkType::Regtest)
-        .unwrap()
-        .sapling_sighash(index)
-        .unwrap();
+    let updated_sighash = sapling_sighash(&updated, index);
     let proved = Prover::new(updated)
         .expect("valid PCZT")
         .create_sapling_proofs(UnwrapErr(SysRng), &prover, &prover)
@@ -4166,11 +4380,8 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
         .create_ironwood_proof(UnwrapErr(SysRng), post_nu6_3_orchard_proving_key())
         .unwrap()
         .finish();
-    // Extraction verifies the proofs and the signatures.
-    let tx = TransactionExtractor::new(transport(proved))
-        .with_sapling(&spend_vk, &output_vk)
-        .extract(UnwrapErr(SysRng))
-        .unwrap();
+    let received = transport(proved);
+    let bundle = extract_sapling_bundle(received, &prover, exp_spends, exp_outputs, wallet.anchor);
 
     // ---- Check. ----
 
@@ -4188,17 +4399,16 @@ fn sapling_spend_is_signed_before_its_anchor_is_known() {
     ));
 
     // A deferred anchor cannot be ignored.
-    assert!(missing_anchor_result.is_err());
+    assert!(matches!(
+        missing_anchor_result,
+        Err(SaplingError::Parser(SaplingParseError::MissingAnchor))
+    ));
 
     // The signature does not commit to the anchor or the witness.
     assert_eq!(updated_sighash, signed_sighash);
 
     // The transaction spends the note at its position.
-    let bundle = tx
-        .sapling_bundle()
-        .expect("the transaction spends from Sapling");
     assert_eq!(bundle.shielded_spends()[index].nullifier(), &exp_nullifier);
-    assert_eq!(bundle.shielded_outputs().len(), SAPLING_OUTPUTS);
 }
 
 #[test]

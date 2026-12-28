@@ -9,7 +9,10 @@ use corez::io;
 use incrementalmerkletree::Position;
 use rand_core::{CryptoRng, Rng};
 
-use ::sapling::{Note, PaymentAddress, builder::SaplingMetadata};
+use ::sapling::{
+    Note, PaymentAddress,
+    builder::{Padding, SaplingMetadata},
+};
 use ::transparent::{
     address::TransparentAddress,
     builder::TransparentBuilder,
@@ -99,6 +102,11 @@ impl<FE: fmt::Display> fmt::Display for FeeError<FE> {
 ///     }
 /// }
 /// ```
+#[cfg_attr(
+    not(feature = "circuits"),
+    doc = "",
+    doc = "[`Builder::build`]: Builder"
+)]
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error<FE, SE = Infallible> {
@@ -759,12 +767,10 @@ pub struct DeferredPcztBuilder<P> {
 }
 
 impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
-    /// The padding of the Sapling bundle, if there is one.
-    const SAPLING_BUNDLE_TYPE: sapling::builder::BundleType = sapling::builder::BundleType::DEFAULT;
-
     /// Creates a builder targeting the block at `target_height`, with the given
     /// transactional bundle padding for each Orchard-family pool. A Sapling bundle is padded as
-    /// [`sapling::builder::BundleType::DEFAULT`] prescribes.
+    /// [`sapling::builder::BundleType::DEFAULT`] prescribes, unless
+    /// [`Self::with_sapling_padding`] asks for more.
     ///
     /// Uses the branch's suggested transaction version (V6 at NU8); override it
     /// with [`Self::propose_version`].
@@ -808,7 +814,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         .map_err(Error::IronwoodBuild)?;
         let sapling_builder = sapling::builder::Builder::new_with_anchor_deferred(
             zip212_enforcement(&params, target_height),
-            Self::SAPLING_BUNDLE_TYPE,
+            sapling::builder::BundleType::DEFAULT,
         );
         Ok(DeferredPcztBuilder {
             params,
@@ -830,6 +836,26 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     /// the build height; the signatures commit to it.
     pub fn with_expiry_height(mut self, expiry_height: BlockHeight) -> Self {
         self.expiry_height = expiry_height;
+        self
+    }
+
+    /// Pads the Sapling bundle to at least the numbers of spends and outputs of `padding`. This has
+    /// no effect on a transaction without Sapling spends or outputs. Each call replaces the padding
+    /// that an earlier call set.
+    ///
+    /// If `padding` requires spends, a Sapling anchor that is valid on chain must be set before
+    /// proving, even if the transaction has no genuine Sapling spend.
+    ///
+    /// Each dummy spend carries its own witness, which proving requires. If the witnesses are
+    /// removed from the PCZT that a signer receives, combine the signed PCZT with the original one
+    /// before proving.
+    ///
+    /// The dummies count toward the fee that [`Self::get_fee`] reports.
+    pub fn with_sapling_padding(mut self, padding: Padding) -> Self {
+        self.sapling_builder = self
+            .sapling_builder
+            .with_padding(padding)
+            .expect("the Sapling bundle is transactional");
         self
     }
 
@@ -989,13 +1015,16 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
     }
 
     /// Reports the calculated fee given the specified fee rule, as a function of the
-    /// spends and outputs added so far (each pool's action count includes the padding its
-    /// bundle type prescribes).
+    /// spends and outputs added so far. The counts of each pool include the padding that its
+    /// bundle type prescribes, and those of Sapling also include the padding set by
+    /// [`Self::with_sapling_padding`].
     pub fn get_fee<FR: FeeRule>(&self, fee_rule: &FR) -> Result<Zatoshis, FeeError<FR::Error>> {
-        let sapling_spends = self.sapling_builder.inputs().len();
-        let sapling_outputs = Self::SAPLING_BUNDLE_TYPE
-            .num_outputs(sapling_spends, self.sapling_builder.outputs().len())
-            .map_err(FeeError::Bundle)?;
+        let (sapling_spends, sapling_outputs) = self
+            .sapling_builder
+            .bundle_counts()
+            .map_err(|_| FeeError::Bundle("the Sapling bundle cannot be built"))?;
+        let orchard_actions = self.orchard_actions().map_err(FeeError::Bundle)?;
+        let ironwood_actions = self.ironwood_actions().map_err(FeeError::Bundle)?;
         fee_rule
             .fee_required(
                 &self.params,
@@ -1004,16 +1033,21 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
                 core::iter::empty::<usize>(),
                 sapling_spends,
                 sapling_outputs,
-                orchard_action_count(&self.orchard_builder, false, self.orchard_bundle_version)
-                    .map_err(FeeError::Bundle)?,
-                orchard_action_count(
-                    &self.ironwood_builder,
-                    false,
-                    orchard::bundle::BundleVersion::ironwood_v3(),
-                )
-                .map_err(FeeError::Bundle)?,
+                orchard_actions,
+                ironwood_actions,
             )
             .map_err(FeeError::FeeRule)
+    }
+
+    /// The number of actions that the built Orchard bundle will have, or zero if none is built.
+    fn orchard_actions(&self) -> Result<usize, &'static str> {
+        orchard_action_count(&self.orchard_builder, false, self.orchard_bundle_version)
+    }
+
+    /// The number of actions that the built Ironwood bundle will have, or zero if none is built.
+    fn ironwood_actions(&self) -> Result<usize, &'static str> {
+        let bundle_version = orchard::bundle::BundleVersion::ironwood_v3();
+        orchard_action_count(&self.ironwood_builder, false, bundle_version)
     }
 
     /// Builds the added spends and outputs into the parts of an unproven PCZT whose
@@ -1032,12 +1066,6 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         mut rng: R,
         fee_rule: &FR,
     ) -> Result<PcztResult<P>, Error<FR::Error>> {
-        fn in_use(builder: &orchard::builder::Builder) -> bool {
-            !builder.spends().is_empty()
-                || !builder.outputs().is_empty()
-                || !builder.changes().is_empty()
-        }
-
         check_non_coinbase_expiry_height(self.tx_version, self.expiry_height)?;
         let sapling_balance = self.sapling_builder.value_balance::<ZatBalance>();
         check_sapling_pool_deposit(&self.params, self.target_height, sapling_balance)?;
@@ -1067,6 +1095,11 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
             Ordering::Equal => (),
         };
 
+        // A required bundle has actions, and is paid for, even without spends or outputs.
+        let bundle_error = |e| Error::Fee(FeeError::Bundle(e));
+        let orchard_actions = self.orchard_actions().map_err(bundle_error)?;
+        let ironwood_actions = self.ironwood_actions().map_err(bundle_error)?;
+
         let sapling_in_use =
             !self.sapling_builder.inputs().is_empty() || !self.sapling_builder.outputs().is_empty();
         let (sapling_bundle, sapling_meta) = if sapling_in_use {
@@ -1078,7 +1111,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         } else {
             (None, SaplingMetadata::empty())
         };
-        let (orchard_bundle, orchard_meta) = if in_use(&self.orchard_builder) {
+        let (orchard_bundle, orchard_meta) = if orchard_actions > 0 {
             let (bundle, meta) = self
                 .orchard_builder
                 .build_for_pczt(&mut rng)
@@ -1087,7 +1120,7 @@ impl<P: consensus::Parameters> DeferredPcztBuilder<P> {
         } else {
             (None, orchard::builder::BundleMetadata::empty())
         };
-        let (ironwood_bundle, ironwood_meta) = if in_use(&self.ironwood_builder) {
+        let (ironwood_bundle, ironwood_meta) = if ironwood_actions > 0 {
             let (bundle, meta) = self
                 .ironwood_builder
                 .build_for_pczt(&mut rng)
