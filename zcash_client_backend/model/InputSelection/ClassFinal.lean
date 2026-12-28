@@ -16,7 +16,10 @@ Under the assumptions of `ClassRequest.Assumptions`, every proposal of the funct
 the final proposal, for a first proposal with the facts of the first proposal
 (`ClassRequest.exists_isFinal`). The module holds these theorems on the final proposal:
 
-* the inputs of the first proposal come first (`ClassRequest.IsFinal.extends_first`);
+* the inputs of the first proposal come first (`ClassRequest.IsFinal.extends_first`), and the final
+  proposal spends from the addresses of the first proposal (`ClassRequest.IsFinal.sameAddresses`).
+  Each free transparent input has the class of a transparent input of the first proposal
+  (`ClassRequest.IsFinal.exists_cls_eq_of_mem_furtherOutputs`);
 * the output of the request has at least its least value, and the inputs are worth the output, the
   change and the fee paid (`ClassRequest.IsFinal.balance`);
 * rules V0, V2 and V3 hold, with the table for the excess in the place of rule V1
@@ -99,6 +102,34 @@ theorem extends_first (h : q.IsFinal lists v s P Q) :
   obtain ⟨j, hx⟩ := h.extendsNotes x
   rw [hx]
   exact List.prefix_append _ _
+
+/-- The final proposal spends from the addresses of the first proposal: the transparent inputs of
+`Q` have the same addresses as those of `P`. -/
+theorem sameAddresses (h : q.IsFinal lists v s P Q) :
+    SpendableOutput.SameAddresses Q.attempt.outputs P.attempt.outputs :=
+  SearchContext.sameAddresses_of_extendsOutputs h.extendsOutputs
+
+/-- A free transparent input of a request by class has the class of a transparent input of the first
+proposal.
+
+Hypotheses: `P` has the facts of a first proposal, and `Q` those of its final proposal; and `o` is a
+further transparent input of `Q`.
+
+Conclusion: some transparent input `p` of `P` has the address and the class of `o`. -/
+theorem exists_cls_eq_of_mem_furtherOutputs (h : q.IsFinal lists v s P Q)
+    (hP : q.IsAnswer lists v stage s P) {o : SpendableOutput}
+    (ho : o ∈ Q.furtherOutputs P.attempt) :
+    ∃ p ∈ P.attempt.outputs, o.address = p.address ∧ o.cls = p.cls := by
+  obtain ⟨p, hp, heq, _⟩ :=
+    SearchContext.exists_classSize_eq_of_mem_furtherOutputs h.extendsOutputs ho
+  have hstatus : ∀ o : SpendableOutput, q.allPart.params.sourceClasses o.cls = true →
+      o.coinbase = false := fun o hsource =>
+    Bool.eq_false_iff.mpr fun hc =>
+      nomatch ((SearchContext.isSourceClass_eq_true_iff _ _).mp hsource).2 hc
+  refine ⟨p, hp, heq, ?_⟩
+  rw [SpendableOutput.cls_eq_of_address_eq heq, hstatus o (h.mem_furtherOutputs o ho).1,
+    ← hstatus p (hP.selection.mem_outputs p hp).1]
+  rfl
 
 /-- The value of the output and the balance of the final proposal. Let `P` have the facts of a first
 proposal. Then the value of the output is at least its least value, and the inputs of `Q` are worth

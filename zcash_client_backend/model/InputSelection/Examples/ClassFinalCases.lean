@@ -185,6 +185,21 @@ example (q : ClassRequest) (lists : SearchLists) (v : WalletView) (s : SelectedI
   ⟨fun _ _ hnote => h.mem_allPart_of_mem_furtherNotes hnote,
     fun _ ho => h.mem_allPart_of_mem_furtherOutputs ho⟩
 
+/-- The final proposal spends from the addresses of the first proposal, and each free transparent
+input has the address and the class of a transparent input of the first proposal, by
+`ClassRequest.IsFinal.sameAddresses` and `ClassRequest.IsFinal.exists_cls_eq_of_mem_furtherOutputs`.
+-/
+example (q : ClassRequest) (lists : SearchLists) (v : WalletView) (ha : q.Assumptions lists v)
+    (reports : EverythingReports) (Q : Proposal)
+    (h : q.outcomeFinal reports lists = .ok (.result Q)) :
+    ∃ P, q.outcome reports lists = .ok (.result P) ∧
+      SpendableOutput.SameAddresses Q.attempt.outputs P.attempt.outputs ∧
+        ∀ o ∈ Q.furtherOutputs P.attempt,
+          ∃ p ∈ P.attempt.outputs, o.address = p.address ∧ o.cls = p.cls := by
+  obtain ⟨P, _, _, hP, _, hanswer, hfinal⟩ := ClassRequest.exists_isFinal ha h
+  exact ⟨P, hP, hfinal.sameAddresses,
+    fun _ ho => hfinal.exists_cls_eq_of_mem_furtherOutputs hanswer ho⟩
+
 /-- The rules hold for the final proposal. With nothing added to the fee, the ordinary call of the
 balance function returns its balance, also without an auxiliary fee. -/
 example (q : ClassRequest) (lists : SearchLists) (v : WalletView) (ha : q.Assumptions lists v)

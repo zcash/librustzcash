@@ -21,7 +21,8 @@ The module holds these theorems:
 
 * the facts of the final proposal of a first proposal that answers the request
   (`AllFundsRequest.finalProposal_isFinal`), and its inputs: those of the first proposal come first
-  (`AllFundsRequest.IsUnswept.extends_first`). The value of the free inputs is that of the inputs
+  (`AllFundsRequest.IsUnswept.extends_first`), and the transparent ones have the same addresses
+  (`AllFundsRequest.IsUnswept.sameAddresses`). The value of the free inputs is that of the inputs
   after those of the first proposal (`AllFundsRequest.IsUnswept.freeValue_eq`);
 * under the assumptions of `AllFundsRequest.Assumptions`, the first proposal of
   `AllFundsRequest.maxSpendableFinal` has the greatest residual, and the final proposal has its
@@ -127,6 +128,14 @@ theorem IsUnswept.extends_first (hU : q.IsUnswept u P U r r') (hQ : u.IsFinal li
     exact List.prefix_append _ _
   · rw [← hU.attempt_eq]
     exact hQ.extendsOutputs.outputs_prefix
+
+/-- The final proposal spends from the addresses of the first proposal. Let `U` be the unswept
+proposal of the first proposal `P`, and let `Q` have the facts of the proposal with free inputs of
+`U`. Then the transparent inputs of `Q` have the same addresses as those of `P`. -/
+theorem IsUnswept.sameAddresses (hU : q.IsUnswept u P U r r') (hQ : u.IsFinal lists v U Q r') :
+    SpendableOutput.SameAddresses Q.attempt.outputs P.attempt.outputs := by
+  rw [← hU.attempt_eq]
+  exact SearchContext.sameAddresses_of_extendsOutputs hQ.extendsOutputs
 
 /-- The value of the inputs of a proposal `Q` after those of the unswept proposal is the value of
 its inputs after those of the first proposal. -/

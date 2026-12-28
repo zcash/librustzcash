@@ -8,11 +8,11 @@ import InputSelection.Examples.SplitFixtures
 The two functions for a whole request (`AllFundsRequest.maxSpendableFinal`,
 `AllFundsRequest.everythingFinal`): a shielding with a split and a free input after it; a split that
 the wallet does not try again after the free inputs; a send-max to a recipient of ZIP 320; a request
-for everything that still spends every eligible input; a value that uneconomic inputs would supply;
-an eligible input that stays unspent beside a free input of another class; failures and errors; and
-the theorems, instantiated. The root module `InputSelection` and the model modules import no example
-module. `lake build` checks every example module.
--/
+for everything that still spends every eligible input; a transparent payout alone, beside which the
+wallet adds no transparent input; a value that uneconomic inputs would supply; an eligible input
+that stays unspent beside a free input of another class; failures and errors; and the theorems,
+instantiated. The root module `InputSelection` and the model modules import no example module.
+`lake build` checks every example module. -/
 
 namespace InputSelection.Examples.AllFundsFinalCases
 
@@ -130,6 +130,21 @@ example :
       q.residualOf P.candidate = 39_000 ∧ q.residualOf Q.candidate = 39_500 := by
   decide
 
+/-! ## A transparent payout alone -/
+
+/-- A send-max of an Ironwood note of 30,000, beside a payment of 1,000 to a P2PKH address. The
+P2PKH output of 500 is uneconomic. The first proposal spends the note, with the fee 3,000 and the
+residual 26,000. It has no transparent input, so the wallet does not add the output of 500, and the
+final proposal is the first one. -/
+example :
+    let q := sendMaxBeside (transparentPayoutOf 1_000) allPools [p2pkh]
+    let notes := notesOf [] [] [note 30_000 0]
+    let lists := notesAndOutputs q.params notes [output p2pkh 500 0]
+    let P := allFundsProposal notes [] (.noChangeOutput none) [] (zat 3_000)
+    q.maxSpendable lists = .ok (.result P) ∧ q.maxSpendableFinal lists none = .ok (.result P) ∧
+      q.residualOf P.candidate = 26_000 := by
+  decide
+
 /-! ## What the two steps do not change -/
 
 /-- Uneconomic inputs do not rescue a request. A shielding under `reject`, with the policy dust
@@ -211,6 +226,17 @@ example {q : AllFundsRequest} {lists : SearchLists} {v : WalletView}
   have hsum := hU.residual_add
   rw [hQ.modeFee_eq, hU.candidate_eq, hU.freeValue_eq]
   omega
+
+/-- The final proposal of a request for the inputs that one transaction can spend has transparent
+inputs at the addresses of the first proposal alone, and at each of them, by
+`AllFundsRequest.IsUnswept.sameAddresses`. -/
+example {q : AllFundsRequest} {lists : SearchLists} {v : WalletView}
+    {modes? : Option (List ChangeMode)} {Q : Proposal} (ha : q.Assumptions lists v)
+    (h : q.maxSpendableFinal lists modes? = .ok (.result Q)) :
+    ∃ P, q.maxSpendable lists = .ok (.result P) ∧
+      SpendableOutput.SameAddresses Q.attempt.outputs P.attempt.outputs := by
+  obtain ⟨P, _, _, _, _, hP, _, _, hU, hQ⟩ := AllFundsRequest.maxSpendableFinal_isFinal ha h
+  exact ⟨P, hP, hU.sameAddresses hQ⟩
 
 /-- With a request for everything, the final proposal spends every eligible note of a named value
 pool, by `AllFundsRequest.everythingFinal_isFinal`. -/

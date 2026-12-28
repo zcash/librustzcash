@@ -25,7 +25,15 @@ The module holds these theorems:
   more than their floors, followed by first free outputs of several classes, then have distinct
   outpoints (`SearchContext.outpoints_nodup_append_freeOutputs_of_sublist`). For lists that agree
   with the view, this holds for the outputs of an attempt of the search
-  (`SearchContext.outpoints_nodup_append_freeOutputs`).
+  (`SearchContext.outpoints_nodup_append_freeOutputs`);
+* a proposal with first free outputs of some classes spends from the addresses from which it spends
+  without them (`SearchContext.sameAddresses_of_extendsOutputs`). Each free transparent input has
+  the kind and the input size of a transparent input of the proposal without its free inputs
+  (`SearchContext.exists_classSize_eq_of_mem_furtherOutputs`). When it is the first coinbase input,
+  it is at the address of an input that is no coinbase output
+  (`SearchContext.exists_not_coinbase_of_first_coinbase`). In a search, a free transparent input
+  occurs only for an attempt of the kind `general`
+  (`SearchContext.kind_eq_general_of_furtherOutputs_ne_nil`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -95,6 +103,89 @@ theorem mem_freeOutputsIn_of_mem_furtherOutputs {classes : List TransparentClass
   have ho := List.mem_of_mem_take ho
   rw [(mem_freeOutputsIn_iff.mp ho).2.1]
   exact ⟨ht, ho⟩
+
+/-- A proposal with free outputs spends from the addresses from which it spends without them.
+
+Hypothesis: the transparent inputs of `P` are those that every candidate of `a` spends, followed by
+first free outputs of each class of `classes`, in order.
+
+Conclusion: the transparent inputs of `P` and `a.outputs` have the same addresses. So each further
+transparent input of `P` is at the address of an output that every candidate of `a` spends. The
+theorem has no hypothesis on the payouts or the change mode. -/
+theorem sameAddresses_of_extendsOutputs {classes : List TransparentClass} {P : Proposal}
+    (h : P.ExtendsOutputs a.outputs classes (sc.freeOutputsIn lists a)) :
+    SpendableOutput.SameAddresses P.attempt.outputs a.outputs := by
+  have heq := Proposal.outputs_eq_append h.outputs_prefix
+  constructor
+  · intro o ho
+    rw [heq] at ho
+    rcases List.mem_append.mp ho with ho | ho
+    · exact List.mem_map_of_mem ho
+    · exact (mem_freeOutputsIn_iff.mp (mem_freeOutputsIn_of_mem_furtherOutputs h ho).2).2.2.2
+  · intro o ho
+    rw [heq]
+    exact List.mem_map_of_mem (List.mem_append_left _ ho)
+
+/-- A free transparent input has the kind and the input size of a transparent input of the proposal
+without its free inputs.
+
+Hypotheses: the transparent inputs of `P` are those that every candidate of `a` spends, followed by
+first free outputs of each class of `classes`, in order; and `o` is a further transparent input of
+`P`.
+
+Conclusion: some output `p` that every candidate of `a` spends has the address of `o`, the kind of
+`o`, and the input size of `o` in the layout context. -/
+theorem exists_classSize_eq_of_mem_furtherOutputs {classes : List TransparentClass} {P : Proposal}
+    (h : P.ExtendsOutputs a.outputs classes (sc.freeOutputsIn lists a)) {o : SpendableOutput}
+    (ho : o ∈ P.furtherOutputs a) : ∃ p ∈ a.outputs, o.address = p.address ∧
+      o.cls.kind = p.cls.kind ∧ sc.layout.classSize o.cls = sc.layout.classSize p.cls := by
+  obtain ⟨p, hp, heq⟩ := List.mem_map.mp
+    (mem_freeOutputsIn_iff.mp (mem_freeOutputsIn_of_mem_furtherOutputs h ho).2).2.2.2
+  refine ⟨p, hp, heq.symm, ?_⟩
+  rw [SpendableOutput.cls_eq_of_address_eq heq.symm]
+  exact ⟨rfl, rfl⟩
+
+/-- A first coinbase input is at the address of an input that is no coinbase output.
+
+Hypotheses: the transparent inputs of `P` are those that every candidate of `a` spends, followed by
+first free outputs of each class of `classes`, in order; no output that every candidate of `a`
+spends is a coinbase output; and `P` spends a coinbase output.
+
+Conclusion: some further transparent input of `P` is a coinbase output, and is at the address of an
+output that every candidate of `a` spends and that is no coinbase output. -/
+theorem exists_not_coinbase_of_first_coinbase {classes : List TransparentClass} {P : Proposal}
+    (h : P.ExtendsOutputs a.outputs classes (sc.freeOutputsIn lists a))
+    (hfixed : a.sourceSummary.coinbase = false)
+    (hcoinbase : P.attempt.sourceSummary.coinbase = true) :
+    ∃ o ∈ P.furtherOutputs a, o.coinbase = true ∧
+      ∃ p ∈ a.outputs, o.address = p.address ∧ p.coinbase = false := by
+  have hnone : ∀ p ∈ a.outputs, p.coinbase = false := fun p hp =>
+    Bool.eq_false_iff.mpr fun hc => List.any_eq_false.mp hfixed p hp hc
+  obtain ⟨o, ho, hc⟩ := List.any_eq_true.mp hcoinbase
+  rw [Proposal.outputs_eq_append h.outputs_prefix] at ho
+  rcases List.mem_append.mp ho with ho | ho
+  · exact absurd ((hnone o ho).symm.trans hc) Bool.false_ne_true
+  · obtain ⟨p, hp, heq, _⟩ := exists_classSize_eq_of_mem_furtherOutputs h ho
+    exact ⟨o, ho, hc, p, hp, heq, hnone p hp⟩
+
+/-- A free transparent input occurs only for an attempt of the kind `general`.
+
+Hypotheses: the transparent inputs of `P` are those that every candidate of `a` spends, followed by
+first free outputs of each class of `classes`, in order; `a` is an attempt of the search; and `P`
+has a further transparent input.
+
+Conclusion: the kind of `a` is `general`. -/
+theorem kind_eq_general_of_furtherOutputs_ne_nil {classes : List TransparentClass} {P : Proposal}
+    (h : P.ExtendsOutputs a.outputs classes (sc.freeOutputsIn lists a))
+    (ha : a ∈ sc.attempts lists) (hne : P.furtherOutputs a ≠ []) : a.kind = .general := by
+  cases hk : a.kind with
+  | general => rfl
+  | paymentPool =>
+    obtain ⟨_, _, _, _, hnil⟩ := sources_eq_single_of_mem_attempts ha hk
+    obtain ⟨o, ho⟩ := List.exists_mem_of_ne_nil _ hne
+    obtain ⟨p, hp, _⟩ := exists_classSize_eq_of_mem_furtherOutputs h ho
+    rw [hnil] at hp
+    exact absurd hp List.not_mem_nil
 
 /-- Outputs worth more than their floors and first free outputs of several classes have distinct
 outpoints.

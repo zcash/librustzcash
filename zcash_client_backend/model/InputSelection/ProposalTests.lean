@@ -18,6 +18,8 @@ This module holds theorems about every change mode and every proposal, with and 
   result come first, each further one is worth at most the floor of its class, each is a spendable
   output of the view, and no outpoint occurs twice
   (`SearchContext.proposeRequest_transparentInputs`);
+* every proposal of a request spends from the addresses of the result
+  (`SearchContext.proposeRequest_sameAddresses`);
 * the facts of the fee hold for every proposal of a request
   (`SearchContext.proposeRequest_feeFacts`), when the lists agree with a view.
 
@@ -151,6 +153,22 @@ theorem proposeRequest_transparentInputs (hagree : lists.AgreesWith v sc.params)
         (hfurther o ho))
   · rw [hj]
     exact outpoints_nodup_append_freeOutputs hagree ha j
+
+/-- Every proposal of a request spends from the addresses of the result.
+
+Hypotheses: the lists agree with the view `v`, and the function for the proposal of a request
+returns the result `P`.
+
+Conclusion: the function for a request with its report returns a result `R`, and the transparent
+inputs of `P` have the same addresses as those of `R`. So a proposal for a result without a
+transparent input has none (`SpendableOutput.SameAddresses.eq_nil_iff`). The theorem holds for all
+payouts and every change mode, for every `splitsOf`, and with and without a sweep. -/
+theorem proposeRequest_sameAddresses (hagree : lists.AgreesWith v sc.params) {P : Proposal}
+    (h : sc.proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    ∃ R, sc.runRequestReport lists = .ok (.result R) ∧
+      SpendableOutput.SameAddresses P.attempt.outputs R.attempt.outputs := by
+  obtain ⟨R, _, hreport, _, _, houtputs⟩ := proposeRequest_tested hagree h
+  exact ⟨R, hreport, sameAddresses_of_extendsOutputs houtputs⟩
 
 /-- The facts of the fee hold for every proposal of a request (`SearchContext.FeeFacts`): its
 transaction pays at least the mode fee, and at most `maxSurplusToFee` above it. The hypotheses are

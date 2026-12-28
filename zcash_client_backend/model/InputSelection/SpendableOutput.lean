@@ -6,13 +6,18 @@ import InputSelection.ListNat
 
 This module defines the address of a transparent output (`OutputAddress`), a transparent output that
 the wallet can spend (`SpendableOutput`) with its transparent input class (`SpendableOutput.cls`),
+the relation of two lists of such outputs with the same addresses (`SpendableOutput.SameAddresses`),
 and, for a list of such outputs, the number of outputs of a transparent input class
 (`SpendableOutput.countIn`), their total value (`SpendableOutput.valueIn`), and the total value of
 the list (`SpendableOutput.valueSum`).
 
-The module holds these theorems: a list has no output of a class exactly when its outputs of the
-class are worth 0 in all (`SpendableOutput.countIn_eq_zero_iff`); it has a positive number of
-outputs of a class exactly when some output of the list has the class
+The module holds these theorems: two outputs at one address have classes that differ at most in the
+coinbase status (`SpendableOutput.cls_eq_of_address_eq`); of two lists with the same addresses, one
+is empty exactly when the other is (`SpendableOutput.SameAddresses.eq_nil_iff`), and one has a
+post-quantum output exactly when the other has one
+(`SpendableOutput.SameAddresses.any_isPostQuantum`); a list has no output of a class exactly when
+its outputs of the class are worth 0 in all (`SpendableOutput.countIn_eq_zero_iff`); it has a
+positive number of outputs of a class exactly when some output of the list has the class
 (`SpendableOutput.countIn_pos_iff`); among lists in sequence, one for each class, the outputs of a
 class are its list (`SpendableOutput.filter_flatMap_of_cls`); and the total values of all classes
 sum to the total value of the list (`SpendableOutput.sum_valueIn`). The total value of lists in
@@ -76,6 +81,51 @@ def SpendableOutput.cls (o : SpendableOutput) : TransparentClass :=
   { kind := o.address.kind, slot := o.address.slot, coinbase := o.coinbase }
 
 namespace SpendableOutput
+
+/-- The class of an output at the address of another output. If `o` and `p` have the same address,
+then the class of `o` is the class of `p` with the coinbase status of `o`. So the two classes have
+the same kind and the same size slot. -/
+theorem cls_eq_of_address_eq {o p : SpendableOutput} (h : o.address = p.address) :
+    o.cls = { p.cls with coinbase := o.coinbase } := by
+  unfold cls
+  rw [h]
+
+/-- Two lists of outputs have the same addresses. The arguments `outputs` and `outputs'` are the
+lists. The proposition is that each output of either list is at the address of an output of the
+other list. -/
+def SameAddresses (outputs outputs' : List SpendableOutput) : Prop :=
+  (∀ o ∈ outputs, o.address ∈ outputs'.map address) ∧
+    ∀ o ∈ outputs', o.address ∈ outputs.map address
+
+/-- `SameAddresses` is decidable. -/
+instance (outputs outputs' : List SpendableOutput) : Decidable (SameAddresses outputs outputs') :=
+  inferInstanceAs (Decidable ((∀ o ∈ outputs, o.address ∈ outputs'.map address) ∧
+    ∀ o ∈ outputs', o.address ∈ outputs.map address))
+
+/-- Of two lists with the same addresses, one is empty exactly when the other is. -/
+theorem SameAddresses.eq_nil_iff {outputs outputs' : List SpendableOutput}
+    (h : SameAddresses outputs outputs') : outputs = [] ↔ outputs' = [] := by
+  have hnil : ∀ {l l' : List SpendableOutput}, (∀ o ∈ l, o.address ∈ l'.map address) → l' = [] →
+      l = [] := fun hl heq => List.eq_nil_iff_forall_not_mem.mpr fun o ho => by
+    have hmem := hl o ho
+    rw [heq] at hmem
+    exact absurd hmem List.not_mem_nil
+  exact ⟨hnil h.2, hnil h.1⟩
+
+/-- Of two lists with the same addresses, one has a post-quantum output exactly when the other has
+one. The coinbase status has no such property: two outputs at one address can differ in it. -/
+theorem SameAddresses.any_isPostQuantum {outputs outputs' : List SpendableOutput}
+    (h : SameAddresses outputs outputs') :
+    (outputs.any fun o => (InputClass.transparent o.cls).isPostQuantum) =
+      outputs'.any fun o => (InputClass.transparent o.cls).isPostQuantum := by
+  have himp : ∀ {l l' : List SpendableOutput}, (∀ o ∈ l, o.address ∈ l'.map address) →
+      (∃ o ∈ l, (InputClass.transparent o.cls).isPostQuantum = true) →
+      ∃ o ∈ l', (InputClass.transparent o.cls).isPostQuantum = true := fun hl ⟨o, ho, hpq⟩ => by
+    obtain ⟨p, hp, heq⟩ := List.mem_map.mp (hl o ho)
+    rw [cls_eq_of_address_eq heq.symm] at hpq
+    exact ⟨p, hp, hpq⟩
+  rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
+  exact ⟨himp h.1, himp h.2⟩
 
 /-- The number of outputs of a class. The argument `outputs` is a list of outputs, and `t` is a
 transparent input class. The result is the number of outputs of the list in the class `t`. -/
