@@ -24,9 +24,10 @@ Under the guarantees of a context of the rules, a closed value pool holds no pay
 * for that request and lists that agree with a view, a report "closed value pool" whose value pool
   is the value pool of the change of one of the entries of the all-notes calls, and a result for
   which the rule of the closure state of the value pool of the change holds;
-* the attempt in the value pool of the payments, in which rule V2 holds for every candidate: with
-  change in that value pool, without a change output, with change in another open value pool, and
-  with transparent change.
+* the attempt in the value pool of the payments, whose shielded change goes to that value pool when
+  the account can receive change there and to another one when it cannot, and in which rule V2 holds
+  for every candidate: with change in that value pool, without a change output, with change in
+  another open value pool, and with transparent change.
 
 The closure states and the lists of change modes of this module are for tests of the general
 functions under the guarantees. An open Sapling value pool beside an Ironwood value pool in the
@@ -246,6 +247,18 @@ example (c : Candidate) (hc : c.sources = PoolSet.single .ironwood) (m : ChangeM
     SearchContext.ruleV2_of_mem_attempts_of_paymentPool paymentPoolSearch_guarantees ha rfl hc hv3
       r⟩
 
+/-- All shielded change of the list for the attempt `payIronwood` of `paymentPoolSearch` goes to
+Ironwood, the source value pool of the attempt, by
+`SearchContext.changePool_of_mem_attempts_of_paymentPool`. -/
+example (m : ChangeMode)
+    (hm : m ∈ paymentPoolSearch.listedModes .paymentPool payIronwood.sourceSummary) (y : Pool)
+    (hy : changePool m.destination = some y) : payIronwood.sources = PoolSet.single y := by
+  obtain ⟨x, hx, h⟩ := SearchContext.changePool_of_mem_attempts_of_paymentPool
+    (lists := oneIronwood 60_000) paymentPoolSearch_guarantees (a := payIronwood) (by decide) rfl
+    (fun _ _ => rfl)
+  rw [h m hm y hy]
+  exact hx
+
 /-- Rule V3 holds in the attempt `payIronwood` of `paymentPoolSearch` for a note of 60,000 and three
 change modes: without a change output, with one change output in Ironwood, and with a split in
 Ironwood. -/
@@ -291,6 +304,24 @@ theorem transparentOnlySearch_guarantees : transparentOnlySearch.Guarantees wher
   baseLists := fun k => by cases k <;> decide
   paymentPoolChange := by decide
   paymentPoolFallback := by decide
+
+/-- The account cannot receive change in Ironwood, the value pool of the payment. The list of
+`saplingChangeSearch` for the attempt `payIronwood` is that of the attempt of the kind `general`
+with the only source value pool Ironwood. Its shielded change goes to a value pool other than
+Ironwood, in which the account can receive change, by
+`SearchContext.changeModes_of_mem_attempts_of_paymentPool`. -/
+example (m : ChangeMode)
+    (hm : m ∈ saplingChangeSearch.listedModes .paymentPool payIronwood.sourceSummary) (y : Pool)
+    (hy : changePool m.destination = some y) :
+    m ∈ saplingChangeSearch.changeModes .general (.single .ironwood) ∧ y ≠ .ironwood ∧
+      saplingChangeSearch.canReceiveChange y = true := by
+  obtain ⟨hlist, h⟩ := SearchContext.changeModes_of_mem_attempts_of_paymentPool
+    (lists := oneIronwood 60_000) saplingChangeSearch_guarantees (a := payIronwood) (by decide) rfl
+    (by decide)
+  obtain ⟨hrecv, hsource⟩ := h m hm y hy
+  refine ⟨hlist ▸ hm, fun hne => ?_, hrecv⟩
+  rw [hne] at hsource
+  nomatch hsource
 
 /-- The account cannot receive change in the value pool of the payment. In the attempt
 `payIronwood`, rule V2 holds for every candidate `c` with the source value pool Ironwood and every

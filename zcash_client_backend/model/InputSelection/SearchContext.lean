@@ -320,19 +320,16 @@ theorem params_withDustAction (sc : SearchContext) (action : DustAction) :
 * each list that the change strategy returns when it is asked for one change output is a list
   without splits, with its successors (`BaseList`);
 * for a request whose payments are all in the value pool `x`, when the account can receive change in
-  `x`, every change mode with a change output that the change strategy lists for the attempt of the
-  kind `paymentPool` in `x` has shielded change in `x`;
+  `x`, all shielded change that the change strategy lists for the attempt of the kind `paymentPool`
+  in `x` goes to `x`;
 * for such a request, when the account cannot receive change in `x`, the change strategy lists for
   the attempt of the kind `paymentPool` in `x` the change modes of the attempt of the kind `general`
   with the only source value pool `x`.
 
 The change strategies of `zcash_client_backend` have the last two properties. In the model, they are
-fields of the guarantees. The list of an attempt of the kind `general` can hold transparent change,
-and every list can hold a change mode without a change output. By the third property, the list of
-the attempt of the kind `paymentPool` in `x` holds no transparent change when the account can
-receive change in `x`. When the account cannot receive change in `x`, that list is the list of the
-attempt of the kind `general`, which can have a transparent change output in the place of shielded
-change. -/
+fields of the guarantees. Every list can hold transparent change and a change mode without a change
+output. The third property is about the shielded change of a list alone, and it holds for a list
+without shielded change. -/
 structure Guarantees (sc : SearchContext) : Prop where
   /-- The rule context of each kind of attempt has the guarantees of a context of the rules. -/
   rules : ∀ k, (sc.ruleContext k).Guarantees
@@ -340,11 +337,12 @@ structure Guarantees (sc : SearchContext) : Prop where
   without splits, with its successors. -/
   baseLists : ∀ k src, BaseList (sc.listedModes k src)
   /-- For a request whose payments are all in the value pool `x`, and an account that can receive
-  change in `x`, every change mode with a change output that the change strategy lists for the
-  attempt of the kind `paymentPool` in `x` has shielded change in `x`. -/
+  change in `x`, all shielded change that the change strategy lists for the attempt of the kind
+  `paymentPool` in `x` goes to `x`: if the change of a listed change mode goes to the value pool
+  `y`, then `y = x`. -/
   paymentPoolChange : ∀ x, sc.payouts.InOnePool x → sc.canReceiveChange x = true →
-    ∀ m ∈ sc.changeModes .paymentPool (PoolSet.single x), m.HasChangeOutput →
-      changePool m.destination = some x
+    ∀ m ∈ sc.changeModes .paymentPool (PoolSet.single x), ∀ y,
+      changePool m.destination = some y → y = x
   /-- For a request whose payments are all in the value pool `x`, and an account that cannot receive
   change in `x`, the change strategy lists for the attempt of the kind `paymentPool` in `x` the
   change modes of the attempt of the kind `general` with the only source value pool `x`. -/

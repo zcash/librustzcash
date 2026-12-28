@@ -62,11 +62,6 @@ theorem destination_shielded (x : Pool) (outputs : ChangeOutputs) :
     (shielded x outputs).destination = some (outputs.toShieldedChange x) :=
   rfl
 
-/-- The change of the change mode `shielded x outputs` goes to the value pool `x`. -/
-theorem changePool_destination_shielded (x : Pool) (outputs : ChangeOutputs) :
-    changePool (shielded x outputs).destination = some x :=
-  rfl
-
 /-- The number of change outputs of a change mode, shielded or transparent. The argument `m` is the
 change mode. The result is `outputs.count` for the shielded change outputs `outputs`, 1 for
 transparent change, and 0 for a change mode without a change output. -/

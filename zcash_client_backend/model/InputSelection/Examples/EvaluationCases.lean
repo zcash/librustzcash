@@ -50,7 +50,8 @@ open InputSelection.Examples.Fixtures
 account can receive change in Ironwood, and the change strategy lists the change in Sapling for the
 attempt in Ironwood, so `SearchContext.Guarantees.paymentPoolChange` fails. -/
 example : ¬ evalSearch.Guarantees := fun hg =>
-  absurd (hg.paymentPoolChange .ironwood (by decide) rfl saplingOne (by decide)) (by decide)
+  absurd (hg.paymentPoolChange .ironwood (by decide) rfl saplingOne (by decide) .sapling rfl)
+    (by decide)
 
 /-- The mode fees of a candidate with one Ironwood note: 20,000 with the change in Sapling, and
 10,000 with the change in Ironwood. -/

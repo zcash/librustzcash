@@ -21,7 +21,9 @@ account can receive change.
   pool that is open or a source value pool (`ChangeStrategy.canReceive_of_mem_modes`,
   `ChangeStrategy.open_or_source_of_mem_modes`). Without a source value pool and with at most one
   open value pool, all shielded change of the list goes to one value pool
-  (`ChangeStrategy.changePool_eq_of_mem_modes`).
+  (`ChangeStrategy.changePool_eq_of_mem_modes`). For the attempt in the value pool of the payments,
+  it goes to that value pool when the account can receive change there
+  (`ChangeStrategy.changePool_eq_of_mem_modes_paymentPool`).
 * With a change memo, every change mode of the list has a change output
   (`ChangeStrategy.hasChangeOutput_of_hasMemo`). With a change memo, or a source class with coinbase
   outputs, or the policy `shieldChange`, no change mode of the list has a transparent change output
@@ -291,6 +293,16 @@ theorem isPostQuantum_of_mem_modes (hpq : src.postQuantum = true) {o : Transpare
 
 /-! ## The attempt in the value pool of the payments -/
 
+/-- The value pools of the shielded change for the kind `paymentPool` and one source value pool. Let
+the account be able to receive change in the value pool `x`, and let `x` be the only source value
+pool. Then the value pools of the shielded change are `x` alone. -/
+theorem changePools_paymentPool_single {x : Pool} (hx : canReceive x = true) :
+    s.changePools closures canReceive .paymentPool (PoolSet.single x) = [x] := by
+  have hf : (PoolSet.single x).members.filter canReceive = [x] := by
+    rw [PoolSet.members_single, List.filter_cons_of_pos hx, List.filter_nil]
+  exact (changePools_paymentPool ⟨x, PoolSet.single_self x⟩
+    (by rw [hf]; exact List.cons_ne_nil _ _)).trans hf
+
 /-- The list for the kind `paymentPool` and the notes of one value pool. If the account can receive
 change in the value pool `x`, then the list for the notes of `x` alone has one change output, which
 is shielded and in `x`. Without a change memo, a change mode without a change output comes before
@@ -299,12 +311,9 @@ theorem modes_paymentPool_of_canReceive {x : Pool} (hx : canReceive x = true) :
     s.modes hasMemo closures canReceive .paymentPool (.ofPools (PoolSet.single x)) =
       baseListOf (!hasMemo) [.shielded x] := by
   have hU : ∃ y, PoolSet.single x y = true := ⟨x, PoolSet.single_self x⟩
-  have hf : (PoolSet.single x).members.filter canReceive = [x] := by
-    rw [PoolSet.members_single, List.filter_cons_of_pos hx, List.filter_nil]
   have hs : s.shieldedChange closures canReceive .paymentPool (.ofPools (PoolSet.single x)) =
       [.shielded x] :=
-    congrArg (List.map Successor.shielded)
-      ((changePools_paymentPool hU (by rw [hf]; exact List.cons_ne_nil _ _)).trans hf)
+    congrArg (List.map Successor.shielded) (changePools_paymentPool_single hx)
   have hout : s.changeOutputs hasMemo closures canReceive .paymentPool
       (.ofPools (PoolSet.single x)) = [.shielded x] := by
     cases hasMemo with
@@ -312,6 +321,18 @@ theorem modes_paymentPool_of_canReceive {x : Pool} (hx : canReceive x = true) :
     | false =>
       rw [changeOutputs_of_source rfl hU, hs, ite_eq_right fun h => List.cons_ne_nil _ _ h.1]
   exact congrArg (baseListOf (!hasMemo)) hout
+
+/-- The shielded change of the list for the kind `paymentPool` and the notes of one value pool. Let
+the account be able to receive change in the value pool `x`. If the change of the change mode `m` of
+the list for the notes of `x` alone goes to the value pool `y`, then `y = x`. -/
+theorem changePool_eq_of_mem_modes_paymentPool {x y : Pool} (hx : canReceive x = true)
+    {m : ChangeMode}
+    (hm : m ∈ s.modes hasMemo closures canReceive .paymentPool (.ofPools (PoolSet.single x)))
+    (hy : changePool m.destination = some y) : y = x := by
+  have hmem : y ∈ s.changePools closures canReceive .paymentPool (PoolSet.single x) :=
+    mem_changePools_of_mem_modes hm hy
+  rw [changePools_paymentPool_single hx] at hmem
+  exact List.mem_singleton.mp hmem
 
 /-- The list for the kind `paymentPool` and the notes of one value pool in which the account cannot
 receive change. If `canReceive x = false`, then the list for the notes of `x` alone is the list for
@@ -366,12 +387,8 @@ theorem guarantees_withStrategy {sc : SearchContext} (s : ChangeStrategy)
         (ChangeStrategy.open_or_source_of_mem_modes hm hx).resolve_left fun hopen =>
           Closure.noConfusion (hopen.symm.trans hfirst) }
   baseLists := s.baseList_modes sc.settings.hasMemo sc.closures sc.canReceiveChange
-  paymentPoolChange := fun x _ hx m hm hchange => by
-    rcases mem_baseListOf_iff.mp ((ChangeStrategy.modes_paymentPool_of_canReceive hx).subst
-      (motive := fun l => m ∈ l) hm) with ⟨_, rfl⟩ | ⟨t, ht, rfl⟩
-    · exact absurd hchange id
-    · rw [List.mem_singleton.mp ht]
-      exact ChangeMode.changePool_destination_shielded x .one
+  paymentPoolChange := fun _ _ hx _ hm _ hy =>
+    ChangeStrategy.changePool_eq_of_mem_modes_paymentPool hx hm hy
   paymentPoolFallback := fun _ _ hx => ChangeStrategy.modes_paymentPool_of_not_canReceive hx
 
 end SearchContext
