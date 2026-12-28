@@ -119,6 +119,7 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
         sapling: &impl sapling_fees::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+        zip233_amount: Zatoshis,
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
@@ -155,6 +156,7 @@ impl<I: InputSource> ChangeStrategy for SingleOutputChangeStrategy<I> {
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
+            zip233_amount,
             ephemeral_balance,
         )
     }
@@ -228,6 +230,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -284,6 +287,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );

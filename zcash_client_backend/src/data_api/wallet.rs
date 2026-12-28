@@ -776,6 +776,14 @@ impl ConfirmationsPolicy {
 /// of transactions that can then be authorized and made ready for submission to the network with
 /// [`create_proposed_transactions`].
 ///
+/// The proposal funds the [ZIP 233] amount of `request`
+/// ([`zip321::TransactionRequest::zip233_amount`]) in addition to its payments. A nonzero amount
+/// requires a version 7 transaction: [`ProposalError::Zip233RequiresV7`] is returned if
+/// `proposed_version` is another version, or if `proposed_version` is `None` and version 7 is
+/// not valid at the target height. A `proposed_version` of version 7 that is not valid at the
+/// target height gets [`ProposalError::IncompatibleTxVersion`], as for a request without the
+/// amount.
+///
 /// Returns [`ProposalError::TransactionTooLarge`] if a transaction of the proposal would exceed
 /// `max_transaction_size` bytes, as [`Proposal::check_transaction_size`] decides, and locks no
 /// inputs. Pass [`MaxTransactionSize::ZIP_273_DEFAULT`]
@@ -814,6 +822,7 @@ impl ConfirmationsPolicy {
 /// [`WalletWrite::store_transactions_to_be_sent`]: crate::data_api::WalletWrite::store_transactions_to_be_sent
 /// [`OutputLockStore::clear_locked_outputs`]: crate::data_api::OutputLockStore::clear_locked_outputs
 /// [zcash/librustzcash#2161]: https://github.com/zcash/librustzcash/issues/2161
+/// [ZIP 233]: https://zips.z.cash/zip-0233
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn propose_transfer<DbT, ParamsT, InputsT, ChangeT, CommitmentTreeErrT>(
@@ -1000,7 +1009,8 @@ where
 }
 
 /// Returns whether `request` is worth attempting as a canonical ZIP 318 crossing: a single
-/// payment, of a canonical denomination, at a height where the Ironwood pool exists.
+/// payment, of a canonical denomination, with no ZIP 233 amount, at a height where the Ironwood
+/// pool exists.
 ///
 /// This is a cheap gate, not a decision. It deliberately does not resolve the recipient address to
 /// an output pool, nor consider which notes are available: those depend on input selection, which
@@ -1016,6 +1026,9 @@ fn canonical_crossing_candidate<ParamsT: consensus::Parameters>(
     target_height: TargetHeight,
 ) -> bool {
     params.is_nu_active(NetworkUpgrade::Nu6_3, target_height.into())
+        // A transaction that removes a ZIP 233 amount is never a canonical crossing (see
+        // `Step::is_canonical_crossing`), so the attempt would only be discarded.
+        && request.zip233_amount().is_zero()
         && match request.payments().values().collect::<Vec<_>>()[..] {
             [payment] => payment
                 .amount()
@@ -2866,6 +2879,12 @@ where
     if let Some(version) = proposed_version {
         builder.propose_version(version)?;
     }
+
+    // The step's inputs already cover the ZIP 233 amount of its request, so the builder removes
+    // exactly that amount from circulation. The builder rejects a nonzero amount for a
+    // transaction version that cannot represent it.
+    let zip233_amount = proposal_step.transaction_request().zip233_amount();
+    builder.set_zip233_amount(zip233_amount);
 
     #[cfg(all(feature = "transparent-inputs", not(feature = "orchard")))]
     let has_shielded_inputs = !sapling_inputs.is_empty();

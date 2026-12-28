@@ -178,6 +178,7 @@ where
         sapling: &impl sapling_fees::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+        zip233_amount: Zatoshis,
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
@@ -217,6 +218,7 @@ where
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
+            zip233_amount,
             ephemeral_balance,
         )
     }
@@ -340,6 +342,7 @@ where
         sapling: &impl sapling_fees::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] orchard: &impl orchard_fees::BundleView<NoteRefT>,
         #[cfg(feature = "orchard")] ironwood: &impl orchard_fees::BundleView<NoteRefT>,
+        zip233_amount: Zatoshis,
         ephemeral_balance: Option<EphemeralBalance>,
         wallet_meta: &Self::AccountMetaT,
     ) -> Result<TransactionBalance, ChangeError<Self::Error, NoteRefT>> {
@@ -378,6 +381,7 @@ where
             anchor_height,
             zip318,
             self.change_memo.as_ref(),
+            zip233_amount,
             ephemeral_balance,
         )
     }
@@ -411,10 +415,10 @@ mod tests {
     #[cfg(feature = "orchard")]
     use {
         crate::{
-            data_api::wallet::{TargetHeight, input_selection::OrchardPayment},
+            data_api::wallet::input_selection::OrchardPayment,
             fees::{canonical_crossing_fee, orchard as orchard_fees, tests::TestOrchardInput},
         },
-        zcash_protocol::zip318::{AnchorBucketInterval, MAX_RESIDUAL_VALUE},
+        zcash_protocol::zip318::{AnchorBucketInterval, AnchorGrid, MAX_RESIDUAL_VALUE},
     };
 
     #[cfg(feature = "transparent-inputs")]
@@ -424,7 +428,7 @@ mod tests {
             AccountMeta, ChangeReceivers, PoolMeta,
             anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
             testing::{MockWalletDb, pool::nu7_activating_network},
-            wallet::input_selection::SaplingPayment,
+            wallet::{TargetHeight, input_selection::SaplingPayment},
         },
         fees::{
             ChangeError, ChangeStrategy, ChangeValue, DustAction, DustOutputPolicy, SplitPolicy,
@@ -435,11 +439,13 @@ mod tests {
         },
     };
     use core::{convert::Infallible, num::NonZeroUsize};
+    use proptest::prelude::*;
     use zcash_protocol::{
         PoolType, ShieldedPool,
         consensus::{BlockHeight, Network, NetworkUpgrade, Parameters},
         local_consensus::LocalNetwork,
         value::Zatoshis,
+        zip318::BlockSpacing,
     };
 
     use ::transparent::{address::Script, bundle::TxOut};
@@ -500,6 +506,7 @@ mod tests {
                     &orchard_fees::EmptyBundleView,
                     #[cfg(feature = "orchard")]
                     &orchard_fees::EmptyBundleView,
+                    Zatoshis::ZERO,
                     None,
                     &all_change_receivers(),
                 )
@@ -572,6 +579,7 @@ mod tests {
                     &orchard_fees::EmptyBundleView,
                     #[cfg(feature = "orchard")]
                     &orchard_fees::EmptyBundleView,
+                    Zatoshis::ZERO,
                     None,
                     &all_change_receivers(),
                 )
@@ -617,6 +625,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -627,6 +636,217 @@ mod tests {
                 balance.proposed_change() == [ChangeValue::sapling(Zatoshis::const_from_u64(5000), None)] &&
                 balance.fee_required() == Zatoshis::const_from_u64(10000)
         );
+    }
+
+    /// The value of the Sapling note that the ZIP 233 balance tests spend.
+    const ZIP233_INPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+    /// The largest payment, and the largest ZIP 233 amount, of the ZIP 233 balance tests. The
+    /// note of [`ZIP233_INPUT_VALUE`] covers both, the fee, and change above the dust threshold.
+    const MAX_ZIP233_TEST_VALUE: u64 = 400_000;
+
+    /// A payment value or a ZIP 233 amount of the ZIP 233 balance tests.
+    fn arb_zip233_test_value() -> impl Strategy<Value = Zatoshis> {
+        (1..=MAX_ZIP233_TEST_VALUE).prop_map(Zatoshis::const_from_u64)
+    }
+
+    /// Balances a transaction of `tx_version` at NU8 activation on testnet. The transaction
+    /// spends one Sapling note of [`ZIP233_INPUT_VALUE`], pays `payment` to a Sapling
+    /// recipient, and removes `zip233_amount` from circulation.
+    fn zip233_sapling_balance(
+        tx_version: TxVersion,
+        payment: Zatoshis,
+        zip233_amount: Zatoshis,
+    ) -> Result<TransactionBalance, ChangeError<Zip317FeeError, u32>> {
+        let params = Network::TestNetwork;
+        let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let target_height = TargetHeight::from(nu8);
+        let anchor_height = nu8 - 1;
+        let zip318 =
+            PoolMigrationParams::new(BlockSpacing::UNIFORM, AnchorRetentionInterval::ZIP_318);
+        let sapling_inputs = [TestSaplingInput {
+            note_id: 0,
+            value: ZIP233_INPUT_VALUE,
+        }];
+        let sapling_outputs = [SaplingPayment::new(payment)];
+        let sapling_view = (
+            sapling::builder::BundleType::DEFAULT,
+            &sapling_inputs[..],
+            &sapling_outputs[..],
+        );
+        let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+            Zip317FeeRule::standard(),
+            None,
+            ShieldedPool::Sapling,
+            DustOutputPolicy::default(),
+        );
+        change_strategy.compute_balance(
+            &params,
+            target_height,
+            tx_version,
+            anchor_height,
+            &zip318,
+            &[] as &[TestTransparentInput],
+            &[] as &[TxOut<Zatoshis>],
+            &sapling_view,
+            #[cfg(feature = "orchard")]
+            &orchard_fees::EmptyBundleView,
+            #[cfg(feature = "orchard")]
+            &orchard_fees::EmptyBundleView,
+            zip233_amount,
+            None,
+            &all_change_receivers(),
+        )
+    }
+
+    proptest! {
+        /// The ZIP 233 amount comes out of the change, and the fee is the fee of the same
+        /// transaction without the amount.
+        #[test]
+        fn zip233_amount_is_funded_from_change_at_no_extra_fee(
+            payment in arb_zip233_test_value(),
+            zip233_amount in arb_zip233_test_value(),
+        ) {
+            let without =
+                zip233_sapling_balance(TxVersion::V7, payment, Zatoshis::ZERO).unwrap();
+            let exp_fee = without.fee_required();
+            let exp_total = (without.total() - zip233_amount).unwrap();
+
+            let balance = zip233_sapling_balance(TxVersion::V7, payment, zip233_amount).unwrap();
+
+            prop_assert_eq!(balance.fee_required(), exp_fee);
+            // The total is the change and the fee, so the change is lower by the amount.
+            prop_assert_eq!(balance.total(), exp_total);
+            prop_assert_eq!(balance.proposed_change().len(), without.proposed_change().len());
+        }
+
+        /// A ZIP 233 amount that the inputs do not cover, beside the payment and the fee, is
+        /// reported as insufficient funds.
+        #[test]
+        fn zip233_amount_counts_toward_insufficient_funds(
+            payment in arb_zip233_test_value(),
+            shortfall in arb_zip233_test_value(),
+        ) {
+            let exp_available = ZIP233_INPUT_VALUE;
+            let fee = zip233_sapling_balance(TxVersion::V7, payment, Zatoshis::ZERO)
+                .unwrap()
+                .fee_required();
+            let zip233_amount = (ZIP233_INPUT_VALUE - payment)
+                .and_then(|rest| rest - fee)
+                .and_then(|rest| rest + shortfall)
+                .unwrap();
+
+            let result = zip233_sapling_balance(TxVersion::V7, payment, zip233_amount);
+
+            let is_insufficient = matches!(
+                result,
+                Err(ChangeError::InsufficientFunds { available, required })
+                    if available == exp_available && required > exp_available
+            );
+            prop_assert!(is_insufficient);
+        }
+
+        /// A transaction version that cannot carry a ZIP 233 amount is balanced with a zero
+        /// amount, and rejected with a nonzero amount.
+        #[test]
+        fn zip233_amount_requires_v7(
+            payment in arb_zip233_test_value(),
+            zip233_amount in arb_zip233_test_value(),
+        ) {
+            let without = zip233_sapling_balance(TxVersion::V6, payment, Zatoshis::ZERO);
+            let with = zip233_sapling_balance(TxVersion::V6, payment, zip233_amount);
+
+            prop_assert!(without.is_ok());
+            prop_assert!(matches!(with, Err(ChangeError::BundleError(_))));
+        }
+    }
+
+    /// A transaction of the canonical ZIP 318 crossing shape keeps the default Ironwood padding
+    /// when it removes a ZIP 233 amount, which no migration transfer does.
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn zip233_amount_keeps_the_canonical_crossing_shape_padded() {
+        /// The amount removed from circulation.
+        const ZIP233_AMOUNT: Zatoshis = Zatoshis::const_from_u64(25_000);
+        /// Value of the Orchard note beyond the crossing and the ZIP 233 amount: enough for the
+        /// fee of the padded transaction and for change above the dust threshold.
+        const FUNDING_MARGIN: Zatoshis = Zatoshis::const_from_u64(100_000);
+        /// An unpadded Ironwood bundle has no dummy output.
+        const EXP_UNPADDED_DUMMY_OUTPUTS: usize = 0;
+        /// The default Ironwood padding of two actions, less the one real output.
+        const EXP_PADDED_DUMMY_OUTPUTS: usize = 1;
+
+        let params = Network::TestNetwork;
+        let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
+        let target_height = TargetHeight::from(nu8);
+        let zip318 =
+            PoolMigrationParams::new(BlockSpacing::UNIFORM, AnchorRetentionInterval::ZIP_318);
+        let anchor = AnchorGrid::new(AnchorBucketInterval::ZIP_318, BlockSpacing::UNIFORM)
+            .boundary_at_or_below(nu8 - 1);
+        let exp_canonical_fee = canonical_crossing_fee(&params, nu8)
+            .expect("the canonical shape is a valid input to the ZIP 317 rule");
+        let sapling_view = (
+            sapling::builder::BundleType::DEFAULT,
+            &[] as &[Infallible],
+            &[] as &[Infallible],
+        );
+        let orchard_inputs = [TestOrchardInput {
+            note_id: 0,
+            value: (MAX_RESIDUAL_VALUE + ZIP233_AMOUNT)
+                .and_then(|v| v + FUNDING_MARGIN)
+                .unwrap(),
+        }];
+        let orchard_view = (
+            ::orchard::bundle::BundleVersion::orchard_v3(),
+            &orchard_inputs[..],
+            &[] as &[Infallible],
+        );
+        let ironwood_outputs = [OrchardPayment::new(MAX_RESIDUAL_VALUE)];
+        let ironwood_view = (
+            ::orchard::bundle::BundleVersion::ironwood_v3(),
+            &[] as &[Infallible],
+            &ironwood_outputs[..],
+        );
+        let change_strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+            Zip317FeeRule::standard(),
+            None,
+            ShieldedPool::Orchard,
+            DustOutputPolicy::default(),
+        );
+        let balance_removing = |zip233_amount| {
+            change_strategy
+                .compute_balance::<_, u32>(
+                    &params,
+                    target_height,
+                    TxVersion::V7,
+                    anchor,
+                    &zip318,
+                    &[] as &[TestTransparentInput],
+                    &[] as &[TxOut<Zatoshis>],
+                    &sapling_view,
+                    &orchard_view,
+                    &ironwood_view,
+                    zip233_amount,
+                    None,
+                    &all_change_receivers(),
+                )
+                .unwrap()
+        };
+        let ironwood_dummy_outputs = |balance: &TransactionBalance| {
+            balance
+                .dummy_outputs()
+                .expect("the balance records its dummy outputs")
+                .ironwood()
+        };
+
+        let canonical = balance_removing(Zatoshis::ZERO);
+        let removing = balance_removing(ZIP233_AMOUNT);
+
+        assert_eq!(canonical.fee_required(), exp_canonical_fee);
+        assert_eq!(
+            ironwood_dummy_outputs(&canonical),
+            EXP_UNPADDED_DUMMY_OUTPUTS
+        );
+        assert_eq!(ironwood_dummy_outputs(&removing), EXP_PADDED_DUMMY_OUTPUTS);
     }
 
     #[test]
@@ -671,6 +891,7 @@ mod tests {
                     &orchard_fees::EmptyBundleView,
                     #[cfg(feature = "orchard")]
                     &orchard_fees::EmptyBundleView,
+                    Zatoshis::ZERO,
                     None,
                     &AccountMeta::new(
                         Some(PoolMeta::new(existing_notes, total)),
@@ -735,6 +956,7 @@ mod tests {
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 None,
                 &AccountMeta::new(
                     Some(PoolMeta::new(0, Zatoshis::ZERO)),
@@ -786,6 +1008,7 @@ mod tests {
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 None,
                 // after excluding the inputs we're spending, we have no notes in the wallet
                 &AccountMeta::new(
@@ -832,6 +1055,7 @@ mod tests {
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 None,
                 // after excluding the inputs we're spending, we have no notes in the wallet
                 &AccountMeta::new(
@@ -886,6 +1110,7 @@ mod tests {
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 None,
                 // after excluding the inputs we're spending, we have no notes in the wallet
                 &AccountMeta::new(
@@ -944,6 +1169,7 @@ mod tests {
                 &[OrchardPayment::new(Zatoshis::const_from_u64(30000))][..],
             ),
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -994,6 +1220,7 @@ mod tests {
                 &[OrchardPayment::new(Zatoshis::const_from_u64(30000))][..],
             ),
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1093,6 +1320,7 @@ mod tests {
             &sapling_view,
             &pre_nu6_3_orchard_view,
             &ironwood_view,
+            Zatoshis::ZERO,
             ephemeral_balance,
             &wallet_meta,
         );
@@ -1124,6 +1352,7 @@ mod tests {
             &sapling_view,
             &post_nu6_3_orchard_view,
             &ironwood_view,
+            Zatoshis::ZERO,
             ephemeral_balance,
             &wallet_meta,
         );
@@ -1201,6 +1430,7 @@ mod tests {
                     &sapling_view,
                     &orchard_view,
                     &ironwood_view,
+                    Zatoshis::ZERO,
                     None,
                     &all_change_receivers(),
                 )
@@ -1284,6 +1514,7 @@ mod tests {
                     &sapling_view,
                     &orchard_view,
                     &ironwood_view,
+                    Zatoshis::ZERO,
                     None,
                     &all_change_receivers(),
                 )
@@ -1354,6 +1585,7 @@ mod tests {
                 &sapling_view,
                 &orchard_view,
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 None,
                 &all_change_receivers(),
             )
@@ -1378,6 +1610,7 @@ mod tests {
                     &[] as &[Infallible],
                     &orchard_outputs[..],
                 ),
+                Zatoshis::ZERO,
                 None,
                 &all_change_receivers(),
             )
@@ -1448,6 +1681,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1499,6 +1733,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1550,6 +1785,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1607,6 +1843,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1664,6 +1901,7 @@ mod tests {
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 None,
                 &all_change_receivers(),
             )
@@ -1742,6 +1980,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1795,6 +2034,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1846,6 +2086,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -1904,6 +2145,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &AccountMeta::new(
                 Some(PoolMeta::new(0, Zatoshis::ZERO)),
@@ -1964,6 +2206,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -2021,6 +2264,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -2075,6 +2319,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -2144,6 +2389,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -2203,6 +2449,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         );
@@ -2264,6 +2511,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &all_change_receivers(),
         )
@@ -2495,6 +2743,7 @@ mod tests {
                 &[OrchardPayment::new(Zatoshis::const_from_u64(30000))][..],
             ),
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &ChangeReceivers::new(
                 true,
@@ -2548,6 +2797,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &ChangeReceivers::new(
                 false,
@@ -2603,6 +2853,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &ChangeReceivers::new(true, true, None),
         );
@@ -2649,6 +2900,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             None,
             &ChangeReceivers::new(true, true, None),
         );
@@ -2695,6 +2947,7 @@ mod tests {
             &orchard_fees::EmptyBundleView,
             #[cfg(feature = "orchard")]
             &orchard_fees::EmptyBundleView,
+            Zatoshis::ZERO,
             Some(EphemeralBalance::Input(
                 (PAYMENT_VALUE + MINIMUM_FEE).unwrap(),
             )),
@@ -2754,6 +3007,7 @@ mod tests {
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 None,
                 &ChangeReceivers::new(false, false, Some(kind)),
             )
@@ -2812,6 +3066,7 @@ mod tests {
                 &orchard_fees::EmptyBundleView,
                 #[cfg(feature = "orchard")]
                 &orchard_fees::EmptyBundleView,
+                Zatoshis::ZERO,
                 Some(EphemeralBalance::Output(Zatoshis::const_from_u64(50000))),
                 &ChangeReceivers::new(true, false, Some(kind)),
             )
