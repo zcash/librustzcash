@@ -8,7 +8,7 @@
 //! and it CANNOT move the scheme or its bounds.
 //!
 //! [ZIP 318]: https://zips.z.cash/zip-0318
-#![cfg(feature = "test-dependencies")]
+#![cfg(all(feature = "orchard", feature = "test-dependencies"))]
 
 use proptest::prelude::*;
 use rand_chacha::ChaCha8Rng;

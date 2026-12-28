@@ -65,10 +65,10 @@ sapling = { workspace = true, features = ["test-dependencies"] }
 shardtree.workspace = true
 # For `test-dependencies`, which exposes the `AnchorRetentionInterval::custom` constructor that the
 # `wallet`-gated conversion test uses; the crate itself reaches this dependency through the `wallet`
-# feature. It asks for `orchard` because the test mocks enable this crate's `orchard` feature, and so
-# `zcash_keys/orchard`: `zcash_client_backend` passes Orchard arguments to `zcash_keys` under its own
-# `orchard` feature, so it does not build with that feature off while `zcash_keys`'s is on.
-zcash_client_backend = { workspace = true, features = ["test-dependencies", "orchard"] }
+# feature. This crate's `orchard` feature enables its `orchard` feature. Do not enable it here: a
+# build of the workspace with its tests would then enable it for `zcash_client_sqlite`, whose own
+# `orchard` feature can be off.
+zcash_client_backend = { workspace = true, features = ["test-dependencies"] }
 
 # The `local-consensus` feature exposes `LocalNetwork`, used to build the migration transactions
 # against regtest params with the relevant network upgrades (including NU6.3) active.
@@ -78,20 +78,28 @@ zcash_primitives = { workspace = true, features = ["transparent-inputs", "non-st
 # Shared, test-only in-memory backends (`MockBackend`, `CommitMock`) and witness
 # helpers the engine tests use. The dev-dependency cycle back onto this crate is fine: dev-deps do
 # not enter the normal build graph (the same relationship zcash_client_memory has with
-# zcash_client_backend).
-zcash_pool_migration_memory = { path = "../zcash_pool_migration_memory" }
+# zcash_client_backend). This crate's `orchard` feature enables the mocks, for the reason above.
+#
+# Most tests of this crate need its `orchard` feature, which no default enables: run them with
+# `--features orchard` or `--all-features`. Without it, `cargo test` passes without running them.
+zcash_pool_migration_memory = { path = "../zcash_pool_migration_memory", default-features = false }
 
 [features]
 ## Builds the pure PCZT transaction builder (the `build` module), which turns a note-split plan and
 ## the cryptographic ingredients a wallet supplies into an unproven migration PCZT. Requires the
 ## Orchard pool; pulls in `pczt`. The caller supplies the RNG, so no `rand` dependency is added.
+##
+## `zcash_client_backend` does not build with its `orchard` feature off while that of `zcash_keys`
+## is on, so this enables both. `zcash_pool_migration_memory` is a dependency of the tests only.
 orchard = [
     "dep:incrementalmerkletree",
     "dep:pczt",
     "dep:zcash_keys",
     "dep:zip32",
     "pczt/sapling",
+    "zcash_client_backend?/orchard",
     "zcash_keys/sapling",
+    "zcash_pool_migration_memory/orchard",
 ]
 ## Builds the wallet-backed adapter (`wallet` module): a `WalletMigration` that implements the
 ## engine's backend/crypto/store traits over a `zcash_client_backend` wallet, so any such wallet is a
