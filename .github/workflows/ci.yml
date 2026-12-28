@@ -830,6 +830,33 @@ jobs:
             cargo check --lib "${flags[@]}"
           done
 
+  # The `--cfg` flag applies to a whole build, and `zcash_client_backend` does not compile
+  # with it. So this job names the crates that support the flag.
+  unrecognized-consensus-branch:
+    name: Test with unrecognized consensus branches allowed
+    runs-on: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
+    env:
+      RUSTFLAGS: '--cfg zcash_unrecognized_consensus_branch="allow"'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check standalone pczt roles
+        run: .github/helpers/check-pczt-features.sh
+      - name: Run clippy
+        run: >
+          cargo clippy
+          -p zcash_protocol -p zcash_primitives -p pczt
+          --all-features
+          --all-targets
+          -- --no-deps -D warnings
+      - name: Run tests
+        run: >
+          cargo test
+          -p zcash_protocol -p zcash_primitives -p pczt
+          --lib
+          --all-features
+
   bitrot:
     name: Bitrot check
     runs-on: ubuntu-latest
@@ -1168,6 +1195,7 @@ jobs:
       - build-nodefault
       - build-nostd
       - feature-boundaries
+      - unrecognized-consensus-branch
       - bitrot
       - changelogs
       - clippy
