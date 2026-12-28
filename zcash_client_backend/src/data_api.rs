@@ -1275,6 +1275,20 @@ impl<NoteRef> ReceivedNotes<NoteRef> {
             .ok_or(BalanceError::Overflow);
     }
 
+    /// Returns the number of notes of `pool` in the collection.
+    #[cfg(feature = "transparent-inputs")]
+    pub(crate) fn count_in_pool(&self, pool: ShieldedPool) -> usize {
+        match pool {
+            ShieldedPool::Sapling => self.sapling.len(),
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Orchard => self.orchard.len(),
+            #[cfg(feature = "orchard")]
+            ShieldedPool::Ironwood => self.ironwood.len(),
+            #[cfg(not(feature = "orchard"))]
+            ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
+        }
+    }
+
     /// Returns whether the collection contains no notes in any pool.
     pub fn is_empty(&self) -> bool {
         #[cfg(not(feature = "orchard"))]

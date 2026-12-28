@@ -50,6 +50,18 @@ pub enum Error<DataSourceError, CommitmentTreeError, SelectionError, FeeError, C
     /// * pay to an output pool for which the corresponding feature is not enabled;
     /// * pay to a TEX address if the "transparent-inputs" feature is not enabled.
     /// * a proposal step has no inputs
+    /// * send the maximum value from coinbase transparent outputs, which
+    ///   [`propose_shielding_coinbase`] sends instead.
+    #[cfg_attr(
+        feature = "transparent-inputs",
+        doc = "",
+        doc = "[`propose_shielding_coinbase`]: crate::data_api::wallet::propose_shielding_coinbase"
+    )]
+    #[cfg_attr(
+        not(feature = "transparent-inputs"),
+        doc = "",
+        doc = "[`propose_shielding_coinbase`]: crate::data_api::wallet"
+    )]
     ProposalNotSupported,
 
     /// No account could be found corresponding to a provided ID.

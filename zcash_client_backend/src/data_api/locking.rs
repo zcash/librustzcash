@@ -113,7 +113,11 @@ use zcash_primitives::transaction::TxId;
 use zcash_protocol::{PoolType, consensus::BlockHeight};
 
 use crate::{
-    data_api::{WalletRead, WalletWrite, error::Error, wallet::input_selection::NonEmptyBTreeSet},
+    data_api::{
+        WalletRead, WalletWrite,
+        error::Error,
+        wallet::{TargetHeight, input_selection::NonEmptyBTreeSet},
+    },
     proposal::{Proposal, ProposalError},
     wallet::OutputRef,
 };
@@ -406,6 +410,27 @@ where
             Err(Error::Proposal(ProposalError::InputsLocked(out_ref)))
         }
         Err(LockError::Storage(e)) => Err(Error::DataSource(e)),
+    }
+}
+
+/// Locks the inputs of `proposal` as `lock_inputs` requests: on behalf of its owner, until
+/// `target_height` plus the requested number of blocks. Locks nothing if `lock_inputs` is `None`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn lock_requested_inputs<DbT, FeeRuleT, NoteRef, TE, SE, FE, CE>(
+    wallet_db: &mut DbT,
+    proposal: &Proposal<FeeRuleT, NoteRef>,
+    target_height: TargetHeight,
+    lock_inputs: Option<LockRequest>,
+) -> Result<(), Error<<DbT as WalletRead>::Error, TE, SE, FE, CE, NoteRef>>
+where
+    DbT: WalletWrite,
+{
+    match lock_inputs {
+        Some(request) => {
+            let lock_expiry_height = target_height + request.for_blocks();
+            lock_proposal_inputs(wallet_db, proposal, request.owner(), lock_expiry_height)
+        }
+        None => Ok(()),
     }
 }
 

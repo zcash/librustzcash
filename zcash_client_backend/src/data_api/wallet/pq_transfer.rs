@@ -16,11 +16,10 @@ use zcash_keys::{
 use zcash_primitives::transaction::{
     TxVersion,
     builder::BundlePadding,
-    coinbase::is_coinbase,
     fees::{FeeRule, transparent::InputView},
 };
 use zcash_protocol::{
-    PoolType, ShieldedPool, TxId,
+    PoolType, ShieldedPool,
     consensus::{BlockHeight, BranchId, Parameters},
     value::{BalanceError, Zatoshis},
     zip218,
@@ -120,6 +119,9 @@ pub type PqTransferError<DbT> = ProposeSendMaxErrT<DbT, Infallible, StandardFeeR
 /// within the shielding input cap and the space left by the shielded bundles. Spending from
 /// multiple transparent addresses links them on chain. An ephemeral address cannot be combined
 /// with another address or with shielded inputs. The proposal does not modify the wallet.
+///
+/// The `send_max_to_pq` wallet flow of `zcash_client_sqlite`, in its `tests/wallet_flows`
+/// directory, shows the calls that a wallet application makes around this one.
 ///
 /// # Errors
 ///
@@ -316,15 +318,6 @@ where
         select_pool(ShieldedPool::Orchard, sources.orchard)?,
         select_pool(ShieldedPool::Ironwood, sources.ironwood)?,
     ];
-    let note_count = |pool, notes: &ReceivedNotes<DbT::NoteRef>| match pool {
-        ShieldedPool::Sapling => notes.sapling().len(),
-        #[cfg(feature = "orchard")]
-        ShieldedPool::Orchard => notes.orchard().len(),
-        #[cfg(feature = "orchard")]
-        ShieldedPool::Ironwood => notes.ironwood().len(),
-        #[cfg(not(feature = "orchard"))]
-        ShieldedPool::Orchard | ShieldedPool::Ironwood => 0,
-    };
     // The transaction: the post-quantum payment, the spends of each pool, and an Ironwood
     // change output if there is change. Legacy transparent inputs are added within the bytes
     // that it leaves.
@@ -372,7 +365,7 @@ where
         };
         let check_selection = |selection: &[(ReceivedNotes<DbT::NoteRef>, Zatoshis)]| {
             check_counts(
-                &SHIELDED_POOLS.map(|pool| note_count(pool, &selection[pool_index(pool)].0)),
+                &SHIELDED_POOLS.map(|pool| selection[pool_index(pool)].0.count_in_pool(pool)),
                 selection.iter().any(|(_, change)| change.is_positive()),
             )
         };
@@ -384,7 +377,7 @@ where
             let fixed_spends = SHIELDED_POOLS.map(|pool| {
                 let index = pool_index(pool);
                 if matches!(source_amounts[index], Some(PqTransferAmount::All(_))) {
-                    note_count(pool, &selected[index].0)
+                    selected[index].0.count_in_pool(pool)
                 } else {
                     0
                 }
@@ -455,7 +448,7 @@ where
         #[cfg(feature = "orchard")]
         ironwood.take_ironwood(),
     );
-    let spends = SHIELDED_POOLS.map(|pool| note_count(pool, &shielded));
+    let spends = SHIELDED_POOLS.map(|pool| shielded.count_in_pool(pool));
     let shape = size_shape(&spends, has_change);
     // The size check shared by the quote and the proposal: a selection whose shielded bundles
     // alone exceed the transaction size bound is refused, and legacy inputs are selected
@@ -706,12 +699,10 @@ where
         if matches!(utxo.recipient(), TransparentReceiver::PqP2sh(_)) {
             return Err(Error::ProposalNotSupported);
         }
-        if utxo.is_known_non_coinbase()
-            || wallet_db
-                .get_transaction(TxId::from_bytes(*utxo.outpoint().hash()))
-                .map_err(Error::DataSource)?
-                .is_some_and(|tx| !is_coinbase(&tx))
-        {
+        let known_non_coinbase = utxo
+            .funding_known_non_coinbase(wallet_db)
+            .map_err(Error::DataSource)?;
+        if known_non_coinbase {
             selected.push(utxo.redact_account_data());
         }
     }
