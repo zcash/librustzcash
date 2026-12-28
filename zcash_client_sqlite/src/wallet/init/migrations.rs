@@ -134,6 +134,7 @@ migration_modules!(
     fix_v_transactions_multi_account_totals,
     full_account_ids,
     initial_setup,
+    ironwood_birthday_tree_size,
     ironwood_pool_code_views,
     ironwood_received_notes,
     ironwood_shardtree,
@@ -361,6 +362,7 @@ pub(super) fn all_migrations<
     //                                                                                                           orchard_ironwood_migration_source_change
     //
     // zip48_cosigners (<- zip48_account_descriptors)
+    // ironwood_birthday_tree_size (<- ivk_item_cache)
     //
     // `transparent_tx_address_observations` depends on every leaf of the graph above it, not
     // only on `orchard_ironwood_migration_planned_state`, and so it follows all of them.
@@ -488,6 +490,7 @@ pub(super) fn all_migrations<
         Box::new(fix_v_transactions_multi_account_totals::Migration),
         Box::new(zip48_account_descriptors::Migration),
         Box::new(zip48_cosigners::Migration),
+        Box::new(ironwood_birthday_tree_size::Migration),
         Box::new(restore_ua_transparent_receivers::Migration {
             params: params.clone(),
         }),

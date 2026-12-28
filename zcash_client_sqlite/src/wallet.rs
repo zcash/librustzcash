@@ -554,6 +554,15 @@ pub(crate) fn add_account<P: consensus::Parameters>(
     let birthday_orchard_tree_size = Some(birthday.orchard_frontier().tree_size());
     #[cfg(not(feature = "orchard"))]
     let birthday_orchard_tree_size: Option<u64> = None;
+    #[cfg(feature = "orchard")]
+    let birthday_ironwood_tree_size = Some(
+        birthday
+            .prior_chain_state()
+            .final_ironwood_tree()
+            .tree_size(),
+    );
+    #[cfg(not(feature = "orchard"))]
+    let birthday_ironwood_tree_size: Option<u64> = None;
 
     #[cfg(feature = "zcashd-compat")]
     let zcashd_legacy_address_index =
@@ -578,6 +587,7 @@ pub(crate) fn add_account<P: consensus::Parameters>(
                 orchard_ivk_item_cache, sapling_ivk_item_cache, p2pkh_ivk_item_cache,
                 p2sh_ivk_item_cache,
                 birthday_height, birthday_sapling_tree_size, birthday_orchard_tree_size,
+                birthday_ironwood_tree_size,
                 recover_until_height,
                 has_spend_key
             )
@@ -591,6 +601,7 @@ pub(crate) fn add_account<P: consensus::Parameters>(
                 :orchard_ivk_item_cache, :sapling_ivk_item_cache, :p2pkh_ivk_item_cache,
                 :p2sh_ivk_item_cache,
                 :birthday_height, :birthday_sapling_tree_size, :birthday_orchard_tree_size,
+                :birthday_ironwood_tree_size,
                 :recover_until_height,
                 :has_spend_key
             )
@@ -613,6 +624,7 @@ pub(crate) fn add_account<P: consensus::Parameters>(
                 ":birthday_height": u32::from(birthday.height()),
                 ":birthday_sapling_tree_size": birthday_sapling_tree_size,
                 ":birthday_orchard_tree_size": birthday_orchard_tree_size,
+                ":birthday_ironwood_tree_size": birthday_ironwood_tree_size,
                 ":recover_until_height": birthday.recover_until().map(u32::from),
                 ":has_spend_key": i64::from(spending_key_available),
             ],
@@ -2516,6 +2528,16 @@ pub(crate) trait ProgressEstimator {
         recover_until_height: Option<BlockHeight>,
         chain_tip_height: BlockHeight,
     ) -> Result<Option<Progress>, SqliteClientError>;
+
+    #[cfg(feature = "orchard")]
+    fn ironwood_scan_progress<P: consensus::Parameters>(
+        &self,
+        conn: &rusqlite::Connection,
+        params: &P,
+        birthday_height: BlockHeight,
+        recover_until_height: Option<BlockHeight>,
+        chain_tip_height: BlockHeight,
+    ) -> Result<Option<Progress>, SqliteClientError>;
 }
 
 #[derive(Debug)]
@@ -2815,18 +2837,16 @@ fn subtree_scan_progress<P: consensus::Parameters>(
 
     // Get the starting note commitment tree size from the wallet birthday, or failing that
     // from the blocks table.
-    let recorded_birthday_size = conn
-        .query_row(
-            &format!(
-                "SELECT birthday_{table_prefix}_tree_size
+    // Accounts can share a birthday, and the size can be unknown for some of them.
+    let recorded_birthday_size = conn.query_row(
+        &format!(
+            "SELECT MAX(birthday_{table_prefix}_tree_size)
                      FROM accounts
                      WHERE birthday_height = :birthday_height",
-            ),
-            named_params![":birthday_height": u32::from(min_birthday_height)],
-            |row| row.get::<_, Option<u64>>(0),
-        )
-        .optional()?
-        .flatten();
+        ),
+        named_params![":birthday_height": u32::from(min_birthday_height)],
+        |row| row.get::<_, Option<u64>>(0),
+    )?;
     let birthday_size = match empty_tree_size(min_birthday_height).or(recorded_birthday_size) {
         Some(tree_size) => Some(tree_size),
         // If we don't have an explicit birthday tree size, find something nearby.
@@ -3035,6 +3055,56 @@ impl ProgressEstimator for SubtreeProgressEstimator {
             chain_tip_height,
         )
     }
+
+    #[cfg(feature = "orchard")]
+    #[tracing::instrument(skip(conn, params))]
+    fn ironwood_scan_progress<P: consensus::Parameters>(
+        &self,
+        conn: &rusqlite::Connection,
+        params: &P,
+        birthday_height: BlockHeight,
+        recover_until_height: Option<BlockHeight>,
+        chain_tip_height: BlockHeight,
+    ) -> Result<Option<Progress>, SqliteClientError> {
+        let nu6_3_activation_height = match params.activation_height(NetworkUpgrade::Nu6_3) {
+            Some(h) => h,
+            None => return Ok(None),
+        };
+
+        subtree_scan_progress(
+            conn,
+            params,
+            ShieldedPool::Ironwood,
+            nu6_3_activation_height,
+            birthday_height,
+            recover_until_height,
+            chain_tip_height,
+        )
+    }
+}
+
+/// Returns the sum of the progress in two pools, for which the cost to scan a note is the same.
+///
+/// - Preconditions: None.
+/// - Inputs: `a` and `b` are the progress in each pool.
+/// - Outputs: the sum of the notes scanned and of the notes expected, for scanning and for
+///   recovery. If only one input has recovery progress, the result has that recovery progress.
+/// - Side effects: None.
+fn combine_progress(a: Progress, b: Progress) -> Progress {
+    let add_ratios = |a: Ratio<u64>, b: Ratio<u64>| {
+        Ratio::new(
+            a.numerator() + b.numerator(),
+            a.denominator() + b.denominator(),
+        )
+    };
+    let scan = add_ratios(a.scan(), b.scan());
+    let recovery = a
+        .recovery()
+        .zip(b.recovery())
+        .map(|(a, b)| add_ratios(a, b))
+        .or(a.recovery())
+        .or(b.recovery());
+    Progress::new(scan, recovery)
 }
 
 fn next_subtree_index<H: HashSer, const SHARD_HEIGHT: u8>(
@@ -3434,30 +3504,21 @@ pub(crate) fn get_wallet_summary<P: consensus::Parameters>(
     #[cfg(not(feature = "orchard"))]
     let orchard_progress: Option<Progress> = None;
 
-    // Treat Sapling and Orchard outputs as having the same cost to scan.
-    let progress = sapling_progress
-        .as_ref()
-        .zip(orchard_progress.as_ref())
-        .map(|(s, o)| {
-            Progress::new(
-                Ratio::new(
-                    s.scan().numerator() + o.scan().numerator(),
-                    s.scan().denominator() + o.scan().denominator(),
-                ),
-                s.recovery()
-                    .zip(o.recovery())
-                    .map(|(s, o)| {
-                        Ratio::new(
-                            s.numerator() + o.numerator(),
-                            s.denominator() + o.denominator(),
-                        )
-                    })
-                    .or_else(|| s.recovery())
-                    .or_else(|| o.recovery()),
-            )
-        })
-        .or(sapling_progress)
-        .or(orchard_progress);
+    #[cfg(feature = "orchard")]
+    let ironwood_progress = progress.ironwood_scan_progress(
+        tx,
+        params,
+        birthday_height,
+        recover_until_height,
+        chain_tip_height,
+    )?;
+    #[cfg(not(feature = "orchard"))]
+    let ironwood_progress: Option<Progress> = None;
+
+    let progress = [sapling_progress, orchard_progress, ironwood_progress]
+        .into_iter()
+        .flatten()
+        .reduce(combine_progress);
 
     let progress = match progress {
         Some(p) => p,
@@ -5485,18 +5546,24 @@ pub(crate) fn rewind_to_chain_state<P: consensus::Parameters>(
     let new_orchard_tree_size = Some(chain_state.final_orchard_tree().tree_size());
     #[cfg(not(feature = "orchard"))]
     let new_orchard_tree_size: Option<u64> = None;
+    #[cfg(feature = "orchard")]
+    let new_ironwood_tree_size = Some(chain_state.final_ironwood_tree().tree_size());
+    #[cfg(not(feature = "orchard"))]
+    let new_ironwood_tree_size: Option<u64> = None;
 
     for uuid in &reset_account_birthdays {
         conn.execute(
             "UPDATE accounts
              SET birthday_height = :new_birthday,
                  birthday_sapling_tree_size = :new_sapling_tree_size,
-                 birthday_orchard_tree_size = :new_orchard_tree_size
+                 birthday_orchard_tree_size = :new_orchard_tree_size,
+                 birthday_ironwood_tree_size = :new_ironwood_tree_size
              WHERE uuid = :uuid AND birthday_height > :new_birthday",
             named_params![
                 ":new_birthday": u32::from(new_birthday),
                 ":new_sapling_tree_size": new_sapling_tree_size,
                 ":new_orchard_tree_size": new_orchard_tree_size,
+                ":new_ironwood_tree_size": new_ironwood_tree_size,
                 ":uuid": uuid.0,
             ],
         )
@@ -6934,8 +7001,13 @@ mod tests {
         ::orchard::tree::MerkleHashOrchard,
         incrementalmerkletree::Hashable as _,
         proptest::{strategy::ValueTree, test_runner::TestRunner},
+        rand_chacha::ChaChaRng,
+        rand_core::SeedableRng,
         shardtree::error::ShardTreeError,
-        zcash_client_backend::data_api::{Progress, Ratio, WalletCommitmentTrees},
+        zcash_client_backend::data_api::{
+            ORCHARD_SHARD_HEIGHT, Progress, Ratio, WalletCommitmentTrees,
+            testing::{IronwoodFvk, ironwood_active_network, orchard::OrchardPoolTester},
+        },
         zcash_primitives::transaction::components::orchard::testing::arb_ironwood_bundle_for_version,
     };
 
@@ -7182,6 +7254,21 @@ mod tests {
                     None,
                 )))
             }
+
+            fn ironwood_scan_progress<P: zcash_protocol::consensus::Parameters>(
+                &self,
+                _: &rusqlite::Connection,
+                _: &P,
+                _: BlockHeight,
+                _: Option<BlockHeight>,
+                _: BlockHeight,
+            ) -> Result<Option<zcash_client_backend::data_api::Progress>, SqliteClientError>
+            {
+                Ok(Some(zcash_client_backend::data_api::Progress::new(
+                    zcash_client_backend::data_api::Ratio::new(1, 1),
+                    None,
+                )))
+            }
         }
 
         let tx = st.wallet().conn().unchecked_transaction().unwrap();
@@ -7233,6 +7320,18 @@ mod tests {
             }
 
             fn orchard_scan_progress<P: zcash_protocol::consensus::Parameters>(
+                &self,
+                _: &rusqlite::Connection,
+                _: &P,
+                _: BlockHeight,
+                _: Option<BlockHeight>,
+                _: BlockHeight,
+            ) -> Result<Option<zcash_client_backend::data_api::Progress>, SqliteClientError>
+            {
+                Ok(None)
+            }
+
+            fn ironwood_scan_progress<P: zcash_protocol::consensus::Parameters>(
                 &self,
                 _: &rusqlite::Connection,
                 _: &P,
@@ -8349,6 +8448,288 @@ mod tests {
     #[cfg(feature = "orchard")]
     fn orchard_notes_are_not_expected_before_nu5_activation() {
         check_progress_across_pool_activation(ShieldedPool::Orchard, NetworkUpgrade::Nu5);
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn ironwood_notes_are_not_expected_before_nu6_3_activation() {
+        check_progress_across_pool_activation(ShieldedPool::Ironwood, NetworkUpgrade::Nu6_3);
+    }
+
+    /// Returns the progress that `get_wallet_summary` reports for a wallet that has scanned a
+    /// block with one Sapling note and a block with one Ironwood note, and whose chain tip is
+    /// two blocks higher.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `recover_until_offset` is the offset of the recover-until height from the
+    ///   wallet birthday, if the wallet has a recover-until height.
+    /// - Outputs: the progress. The function panics if there is no wallet summary.
+    /// - Side effects: None.
+    #[cfg(feature = "orchard")]
+    fn progress_with_sapling_and_ironwood_notes(recover_until_offset: Option<u32>) -> Progress {
+        const UNSCANNED_BLOCKS: u32 = 2;
+
+        let mut st = TestBuilder::new()
+            .with_network(ironwood_active_network())
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let birthday = st.sapling_activation_height();
+        st.wallet()
+            .conn()
+            .execute(
+                "UPDATE accounts SET recover_until_height = :recover_until_height",
+                named_params! {
+                    ":recover_until_height":
+                        recover_until_offset.map(|offset| u32::from(birthday + offset)),
+                },
+            )
+            .unwrap();
+
+        let sapling_fvk = SaplingPoolTester::test_account_fvk(&st);
+        let ironwood_fvk = IronwoodFvk(OrchardPoolTester::test_account_fvk(&st));
+        let value = Zatoshis::const_from_u64(10_000);
+        st.generate_next_block(&sapling_fvk, AddressType::DefaultExternal, value);
+        let (last_scanned, _, _) =
+            st.generate_next_block(&ironwood_fvk, AddressType::DefaultExternal, value);
+        st.scan_cached_blocks(birthday, 2);
+        st.wallet_mut()
+            .update_chain_tip(last_scanned + UNSCANNED_BLOCKS)
+            .unwrap();
+
+        st.get_wallet_summary(ConfirmationsPolicy::MIN)
+            .expect("the wallet has scanned blocks")
+            .progress()
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn scan_progress_counts_ironwood_notes() {
+        let progress = progress_with_sapling_and_ironwood_notes(None);
+
+        // Each pool has one note in the two scanned blocks. The wallet expects one more note in
+        // each pool in the two unscanned blocks.
+        let exp_progress = Progress::new(Ratio::new(2, 4), Some(Ratio::new(0, 0)));
+        assert_eq!(progress, exp_progress);
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn recovery_progress_counts_ironwood_notes() {
+        // The recover-until height is the first unscanned block.
+        let progress = progress_with_sapling_and_ironwood_notes(Some(2));
+
+        // Each pool has one note in the blocks to recover, and the wallet has scanned both. It
+        // expects one note in each pool in the two unscanned blocks.
+        let exp_progress = Progress::new(Ratio::new(0, 2), Some(Ratio::new(2, 2)));
+        assert_eq!(progress, exp_progress);
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn recovery_is_complete_when_every_block_to_recover_is_scanned() {
+        // The number of Ironwood notes in each block. The first block is the only block to
+        // recover, and it has more than its share of the notes.
+        const NOTES_PER_BLOCK: [usize; 3] = [5, 1, 2];
+
+        let mut st = TestBuilder::new()
+            .with_network(ironwood_active_network())
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let birthday = st.sapling_activation_height();
+        st.wallet()
+            .conn()
+            .execute(
+                "UPDATE accounts SET recover_until_height = :recover_until_height",
+                named_params! {":recover_until_height": u32::from(birthday + 1)},
+            )
+            .unwrap();
+        let ironwood_fvk = IronwoodFvk(OrchardPoolTester::test_account_fvk(&st));
+        for note_count in NOTES_PER_BLOCK {
+            let outputs = vec![
+                FakeCompactOutput::new(
+                    ironwood_fvk.clone(),
+                    AddressType::DefaultExternal,
+                    Zatoshis::const_from_u64(10_000),
+                );
+                note_count
+            ];
+            st.generate_next_block_multi(&outputs);
+        }
+
+        // Scan the block to recover and the chain tip, but not the block between them.
+        st.scan_cached_blocks(birthday, 1);
+        st.scan_cached_blocks(birthday + 2, 1);
+        let progress = st
+            .get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap()
+            .progress();
+
+        let exp_progress = Progress::new(Ratio::new(2, 3), Some(Ratio::new(5, 5)));
+        assert_eq!(progress, exp_progress);
+    }
+
+    /// The size of the Ironwood note commitment tree at the birthday of the account that
+    /// [`wallet_with_ironwood_notes_before_birthday`] adds.
+    #[cfg(feature = "orchard")]
+    const BIRTHDAY_IRONWOOD_TREE_SIZE: u32 = 1234;
+
+    /// The number of notes that [`scan_ironwood_note_above_birthday`] leaves unscanned.
+    #[cfg(feature = "orchard")]
+    const UNSCANNED_IRONWOOD_NOTES: u32 = 9;
+
+    /// Returns a wallet whose account has a birthday after Ironwood notes were added to the
+    /// chain.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: None.
+    /// - Outputs: the wallet, which has scanned no blocks.
+    /// - Side effects: None.
+    #[cfg(feature = "orchard")]
+    fn wallet_with_ironwood_notes_before_birthday() -> TestState<BlockCache, TestDb, LocalNetwork> {
+        const BIRTHDAY_OFFSET: u32 = 10;
+
+        let prior_block_hash = BlockHash([0; 32]);
+        TestBuilder::new()
+            .with_network(ironwood_active_network())
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_initial_chain_state(|rng, network| {
+                let sapling_activation =
+                    network.activation_height(NetworkUpgrade::Sapling).unwrap();
+                let (_, ironwood_tree) = Frontier::random_with_prior_subtree_roots(
+                    rng,
+                    BIRTHDAY_IRONWOOD_TREE_SIZE.into(),
+                    NonZeroU8::new(ORCHARD_SHARD_HEIGHT).unwrap(),
+                );
+                InitialChainState {
+                    chain_state: ChainState::new(
+                        sapling_activation + BIRTHDAY_OFFSET - 1,
+                        prior_block_hash,
+                        Frontier::empty(),
+                        Frontier::empty(),
+                        ironwood_tree,
+                    ),
+                    prior_sapling_roots: vec![],
+                    prior_orchard_roots: vec![],
+                }
+            })
+            .with_account_having_current_birthday()
+            .build()
+    }
+
+    /// Scans one block with one Ironwood note at the chain tip, and returns the progress.
+    ///
+    /// - Preconditions: `st` comes from [`wallet_with_ironwood_notes_before_birthday`], and has
+    ///   scanned no blocks.
+    /// - Inputs: `st` is the wallet.
+    /// - Outputs: the progress. The function panics if there is no wallet summary.
+    /// - Side effects: adds the block to the cache and to the wallet.
+    #[cfg(feature = "orchard")]
+    fn scan_ironwood_note_above_birthday(
+        st: &mut TestState<BlockCache, TestDb, LocalNetwork>,
+    ) -> Progress {
+        let birthday = st.test_account().unwrap().birthday().height();
+
+        // Scan only a block above the birthday block, so that the wallet can learn the tree size
+        // at the birthday only from the account.
+        let ironwood_fvk = IronwoodFvk(OrchardPoolTester::test_account_fvk(st));
+        let chain_tip = birthday + 5;
+        st.generate_block_at(
+            chain_tip,
+            BlockHash([1; 32]),
+            &[FakeCompactOutput::new(
+                &ironwood_fvk,
+                AddressType::DefaultExternal,
+                Zatoshis::const_from_u64(10_000),
+            )],
+            0,
+            0,
+            BIRTHDAY_IRONWOOD_TREE_SIZE + UNSCANNED_IRONWOOD_NOTES,
+            false,
+        );
+        st.scan_cached_blocks(chain_tip, 1);
+
+        st.get_wallet_summary(ConfirmationsPolicy::MIN)
+            .unwrap()
+            .progress()
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn a_birthday_tree_size_known_for_one_of_two_accounts_is_used() {
+        let mut st = wallet_with_ironwood_notes_before_birthday();
+        let first_account = st.test_account().unwrap().id();
+        let seed = SecretVec::new(st.test_seed().unwrap().expose_secret().clone());
+        let birthday = st.test_account().unwrap().birthday().clone();
+        st.wallet_mut()
+            .create_account("", &seed, &birthday, None)
+            .unwrap();
+        // An account that existed before the migration has no recorded tree size.
+        st.wallet()
+            .conn()
+            .execute(
+                "UPDATE accounts SET birthday_ironwood_tree_size = NULL WHERE uuid = :uuid",
+                named_params! {":uuid": first_account.expose_uuid()},
+            )
+            .unwrap();
+
+        let progress = scan_ironwood_note_above_birthday(&mut st);
+
+        let exp_progress = Progress::new(
+            Ratio::new(1, u64::from(UNSCANNED_IRONWOOD_NOTES) + 1),
+            Some(Ratio::new(0, 0)),
+        );
+        assert_eq!(progress, exp_progress);
+    }
+
+    #[test]
+    #[cfg(feature = "orchard")]
+    fn ironwood_progress_excludes_notes_before_the_birthday() {
+        const REWIND_IRONWOOD_TREE_SIZE: u32 = 1000;
+
+        let mut st = wallet_with_ironwood_notes_before_birthday();
+        let birthday = st.test_account().unwrap().birthday().height();
+        let account_id = st.test_account().unwrap().id();
+
+        let progress = scan_ironwood_note_above_birthday(&mut st);
+
+        let exp_progress = Progress::new(
+            Ratio::new(1, u64::from(UNSCANNED_IRONWOOD_NOTES) + 1),
+            Some(Ratio::new(0, 0)),
+        );
+        assert_eq!(progress, exp_progress);
+
+        // A rewind below the birthday moves the birthday, and replaces the tree size.
+        let (_, rewind_tree) = Frontier::random_with_prior_subtree_roots(
+            &mut ChaChaRng::seed_from_u64(0),
+            REWIND_IRONWOOD_TREE_SIZE.into(),
+            NonZeroU8::new(ORCHARD_SHARD_HEIGHT).unwrap(),
+        );
+        let rewind_state = ChainState::new(
+            birthday - 5,
+            BlockHash([2; 32]),
+            Frontier::empty(),
+            Frontier::empty(),
+            rewind_tree,
+        );
+        st.wallet_mut()
+            .rewind_to_chain_state(rewind_state, HashSet::from([account_id]))
+            .unwrap();
+
+        let tree_size: Option<u32> = st
+            .wallet()
+            .conn()
+            .query_row(
+                "SELECT birthday_ironwood_tree_size FROM accounts",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tree_size, Some(REWIND_IRONWOOD_TREE_SIZE));
     }
 
     #[test]

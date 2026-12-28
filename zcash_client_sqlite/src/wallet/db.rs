@@ -61,6 +61,8 @@ use crate::wallet::scanning::priority_code;
 ///   as of the start of the birthday block.
 /// - `birthday_orchard_tree_size`: A cache of the size of the Orchard note commitment tree
 ///   as of the start of the birthday block.
+/// - `birthday_ironwood_tree_size`: A cache of the size of the Ironwood note commitment tree
+///   as of the start of the birthday block. This is `NULL` if the wallet does not know the size.
 /// - `recover_until_height`: The boundary between recovery and regular scanning for this account.
 ///   Unscanned blocks up to and excluding this height are counted towards recovery progress. It
 ///   is initially set via the `AccountBirthday` parameter of the `WalletWrite::import_account_*`
@@ -99,6 +101,7 @@ CREATE TABLE "accounts" (
     recover_until_height INTEGER,
     has_spend_key INTEGER NOT NULL DEFAULT 1,
     zcashd_legacy_address_index INTEGER NOT NULL DEFAULT -1,
+    birthday_ironwood_tree_size INTEGER,
     CHECK (
       (
         account_kind = 0
