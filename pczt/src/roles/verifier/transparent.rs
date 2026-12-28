@@ -8,6 +8,7 @@ impl super::Verifier {
             &transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
         ) -> Result<(), TransparentError<E>>,
     {
+        let branch_policy = self.branch_policy;
         let Pczt {
             global,
             transparent,
@@ -30,6 +31,7 @@ impl super::Verifier {
                 orchard,
                 ironwood,
             },
+            branch_policy,
         })
     }
 }

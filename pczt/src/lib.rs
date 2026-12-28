@@ -108,12 +108,13 @@ use zcash_protocol::PoolType;
 #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
 use {
     common::{Global, determine_lock_time},
+    validation::BranchPolicy,
     zcash_primitives::transaction::{
         Authorization, TransactionBalanceError, TransactionData, TxVersion, sighash::SighashError,
         zip248::V7DigestError,
     },
     zcash_protocol::{
-        consensus::{BranchId, OrchardProtocolRevision},
+        consensus::OrchardProtocolRevision,
         constants::{
             V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION,
             V7_VERSION_GROUP_ID,
@@ -822,9 +823,11 @@ impl Pczt {
     /// This handles bundle parsing, version validation, consensus branch ID parsing,
     /// lock time computation, and final assembly, delegating bundle extraction to the
     /// caller via closures that receive references to the parsed bundles.
+    /// `branch_policy` selects the consensus branch IDs that the caller accepts.
     #[cfg(any(feature = "io-finalizer", feature = "signer", feature = "tx-extractor"))]
     pub(crate) fn extract_tx_data<A, E>(
         self,
+        branch_policy: BranchPolicy,
         anchor_requirement: common::AnchorRequirement,
         extract_transparent: impl FnOnce(
             &::transparent::pczt::Bundle<zcash_protocol::value::Zatoshis>,
@@ -864,8 +867,9 @@ impl Pczt {
         if !global.has_valid_v7_flags() {
             return Err(ExtractError::InvalidV7Flags.into());
         }
-        let consensus_branch_id = BranchId::try_from(global.consensus_branch_id)
-            .map_err(|_| ExtractError::UnknownConsensusBranchId)?;
+        let consensus_branch_id = branch_policy
+            .branch(global.consensus_branch_id)
+            .ok_or(ExtractError::UnknownConsensusBranchId)?;
 
         let version = match (global.tx_version, global.version_group_id) {
             (V5_TX_VERSION, V5_VERSION_GROUP_ID) => Ok(TxVersion::V5),
@@ -1097,6 +1101,7 @@ impl Pczt {
             common::AnchorRequirement::for_pre_authorization(self.global.tx_version);
 
         self.extract_tx_data(
+            BranchPolicy::RecognizedOnly,
             anchor_requirement,
             |t| {
                 t.extract_effects()

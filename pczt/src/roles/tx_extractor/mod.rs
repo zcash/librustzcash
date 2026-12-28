@@ -16,7 +16,7 @@ use zcash_primitives::transaction::{
     sighash::{PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext},
 };
 
-use crate::Pczt;
+use crate::{Pczt, validation::BranchPolicy};
 
 /// A borrowed view of the digests covering the signatures of one shielded bundle.
 #[derive(Clone, Copy)]
@@ -161,6 +161,7 @@ impl<'a> TransactionExtractor<'a> {
         // Checked here but reported after the bundle-independent extraction checks.
         let sighashes = pczt.validate_v7_sighashes();
         let crate::ParsedPczt { tx_data, .. } = pczt.extract_tx_data::<Unbound, Error>(
+            BranchPolicy::RecognizedOnly,
             crate::common::AnchorRequirement::Required,
             |t| {
                 sighashes.map_err(Error::InvalidPczt)?;

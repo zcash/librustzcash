@@ -179,6 +179,8 @@ impl Creator {
                 validate_v7_expiry_height(BlockHeight::from_u32(expiry_height))?;
                 (V7_TX_VERSION, V7_VERSION_GROUP_ID)
             }
+            #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+            BranchId::Unrecognized(_) => return Err(Error::UnknownConsensusBranchId),
         };
 
         Ok(Self {
@@ -455,6 +457,10 @@ impl Creator {
             zcash_primitives::transaction::TxVersion::V6 => V6_TX_VERSION,
             zcash_primitives::transaction::TxVersion::V7 => V7_TX_VERSION,
         };
+        #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+        if matches!(parts.consensus_branch_id, BranchId::Unrecognized(_)) {
+            return Err(Error::UnknownConsensusBranchId);
+        }
         if tx_version == V7_TX_VERSION {
             if !parts.consensus_branch_id.supports_v7_transactions() {
                 return Err(Error::V7NotActivated);

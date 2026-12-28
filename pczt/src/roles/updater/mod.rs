@@ -17,6 +17,9 @@ use zcash_protocol::{
 };
 
 #[cfg(feature = "orchard")]
+use crate::validation::BranchPolicy;
+
+#[cfg(feature = "orchard")]
 mod orchard;
 #[cfg(feature = "orchard")]
 pub use orchard::OrchardError;
@@ -440,7 +443,7 @@ fn check_orchard_witnesses(
     }
     let parsed = match pool {
         ::orchard::ValuePool::Orchard => bundle.clone().into_parsed_with_version(
-            crate::orchard::orchard_bundle_version(global)
+            crate::orchard::orchard_bundle_version(global, BranchPolicy::RecognizedOnly)
                 .ok_or(WitnessUpdateError::InvalidBundle)?,
             AnchorRequirement::Required,
         ),

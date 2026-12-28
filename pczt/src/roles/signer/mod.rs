@@ -91,6 +91,7 @@ use crate::{
         FLAG_TRANSPARENT_OUTPUTS_MODIFIABLE, Global,
     },
     precompute_sighash_data,
+    validation::BranchPolicy,
 };
 
 pub use crate::EffectsOnly;
@@ -542,6 +543,38 @@ impl Signer {
     ///
     /// [ZIP 374]: https://zips.z.cash/zip-0374
     pub fn new(pczt: Pczt, network: NetworkType) -> Result<Self, Error> {
+        Self::with_branch_policy(pczt, network, BranchPolicy::RecognizedOnly)
+    }
+
+    /// Instantiates the Signer role with the given PCZT, for a signer of the given network,
+    /// whether or not this build recognizes the consensus branch ID of the PCZT.
+    ///
+    /// Each signature commits to the consensus branch ID of the PCZT. The Signer cannot know
+    /// the rules of an unrecognized branch. It checks the PCZT under the rules of the latest
+    /// branch that this build recognizes, and those rules can be wrong for the branch of the
+    /// PCZT. Before signing, tell the user that the branch is unrecognized, and ask the user
+    /// to confirm.
+    ///
+    /// - Preconditions: None.
+    /// - Inputs: `pczt` is the PCZT to sign. `network` is the network of the keys of the
+    ///   signer.
+    /// - Outputs: the Signer, or an error for a PCZT that [`Self::new`] rejects for a
+    ///   reason other than an unrecognized branch.
+    /// - Side effects: None. With `pq-key-request`, the Signer removes every answer to a
+    ///   request for post-quantum public keys that the PCZT holds.
+    #[cfg(zcash_unrecognized_consensus_branch = "allow")]
+    pub fn new_allowing_unrecognized_branch(
+        pczt: Pczt,
+        network: NetworkType,
+    ) -> Result<Self, Error> {
+        Self::with_branch_policy(pczt, network, BranchPolicy::AllowUnrecognized)
+    }
+
+    fn with_branch_policy(
+        pczt: Pczt,
+        network: NetworkType,
+        branch_policy: BranchPolicy,
+    ) -> Result<Self, Error> {
         let coin_type = pczt.global.coin_type;
         if coin_type != network.coin_type() {
             return Err(Error::WrongNetwork { coin_type, network });
@@ -573,6 +606,7 @@ impl Signer {
             ironwood,
             tx_data,
         } = pczt.extract_tx_data(
+            branch_policy,
             anchor_requirement,
             |t| {
                 t.extract_effects()
@@ -2942,5 +2976,227 @@ mod pq_security_tests {
                 transparent::pczt::ParseError::WrongPqBody
             ))
         ));
+    }
+}
+
+/// The roles that a signing device uses, on a PCZT for a consensus branch that this build
+/// does not recognize.
+#[cfg(all(
+    test,
+    zcash_unrecognized_consensus_branch = "allow",
+    feature = "io-finalizer",
+    feature = "spend-finalizer",
+    feature = "tx-extractor"
+))]
+mod unrecognized_branch_tests {
+    use alloc::collections::BTreeMap;
+    use core::convert::Infallible;
+
+    use ::transparent::sighash::SighashType;
+    use proptest::prelude::*;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
+    use zcash_protocol::{
+        consensus::{
+            BlockHeight, BranchId, NetworkConstants, NetworkType,
+            testing::arb_unrecognized_branch_id,
+        },
+        constants::{V5_TX_VERSION, V5_VERSION_GROUP_ID, V6_TX_VERSION, V6_VERSION_GROUP_ID},
+    };
+
+    use super::{Error, Signer};
+    use crate::{
+        ExtractError, Pczt, ValidationError,
+        roles::{
+            io_finalizer::IoFinalizer,
+            low_level_signer,
+            spend_finalizer::SpendFinalizer,
+            tx_extractor::{self, TransactionExtractor},
+            verifier::{OrchardError, Verifier},
+        },
+        testing::empty_v7_pczt,
+        transparent::testing::p2pkh::{
+            P2PKH_INPUT_VALUE, SPENDABLE_OUTPUT_VALUE, p2pkh_input, p2pkh_secret_key, pubkey_hash,
+            spendable_output,
+        },
+    };
+
+    /// The expiry height of the fixture transactions.
+    const EXPIRY_HEIGHT: u32 = 100;
+
+    /// Returns a PCZT of each transaction version that a PCZT can hold. Each PCZT is for NU8,
+    /// has one P2PKH input that [`p2pkh_secret_key`] can spend, and is ready to sign.
+    fn arb_nu8_pczt() -> impl Strategy<Value = Pczt> {
+        let v7 = {
+            let pubkey = p2pkh_secret_key().public_key();
+            let preimage = (pubkey_hash(&pubkey), pubkey.serialize().to_vec());
+            let mut pczt = empty_v7_pczt(BlockHeight::from_u32(EXPIRY_HEIGHT));
+            pczt.transparent.inputs.push(crate::transparent::Input {
+                hash160_preimages: BTreeMap::from([preimage]),
+                ..p2pkh_input(SighashType::ALL)
+            });
+            pczt.transparent.outputs.push(spendable_output());
+            pczt.global.fee = P2PKH_INPUT_VALUE - SPENDABLE_OUTPUT_VALUE;
+            pczt
+        };
+        let with_version = |tx_version, version_group_id| {
+            let mut pczt = v7.clone();
+            pczt.global.tx_version = tx_version;
+            pczt.global.version_group_id = version_group_id;
+            pczt.global.fee = None;
+            pczt
+        };
+        let v5 = with_version(V5_TX_VERSION, V5_VERSION_GROUP_ID);
+        let v6 = with_version(V6_TX_VERSION, V6_VERSION_GROUP_ID);
+        prop_oneof![Just(v5), Just(v6), Just(v7)].prop_map(|pczt| {
+            IoFinalizer::new(pczt)
+                .finalize_io(UnwrapErr(SysRng))
+                .unwrap()
+        })
+    }
+
+    fn with_branch(mut pczt: Pczt, id: u32) -> Pczt {
+        pczt.global.consensus_branch_id = id;
+        pczt
+    }
+
+    proptest! {
+        #[test]
+        fn a_signer_signs_for_an_unrecognized_branch_only_on_request(
+            nu8_pczt in arb_nu8_pczt(),
+            id in arb_unrecognized_branch_id(),
+        ) {
+            let sk = p2pkh_secret_key();
+            let pczt = with_branch(nu8_pczt.clone(), id);
+
+            let strict = Signer::new(pczt.clone(), NetworkType::Main);
+            let mut signer =
+                Signer::new_allowing_unrecognized_branch(pczt, NetworkType::Main).unwrap();
+            let sighash = signer.transparent_sighash(0).unwrap();
+            signer.sign_transparent(0, &sk).unwrap();
+            let signed = signer.finish();
+
+            prop_assert!(matches!(
+                strict,
+                Err(Error::Extract(ExtractError::UnknownConsensusBranchId))
+            ));
+            let nu8_sighash = Signer::new(nu8_pczt, NetworkType::Main)
+                .unwrap()
+                .transparent_sighash(0)
+                .unwrap();
+            prop_assert_ne!(sighash, nu8_sighash);
+            prop_assert_eq!(signed.global.consensus_branch_id, id);
+            let pubkey = sk.public_key();
+            let signature =
+                signed.transparent.inputs[0].partial_signatures[&pubkey.serialize()].clone();
+            let (_, der) = signature.split_last().unwrap();
+            let verified = secp256k1::ecdsa::Signature::from_der(der)
+                .unwrap()
+                .verify(secp256k1::Message::from_digest(sighash), &pubkey);
+            prop_assert!(verified.is_ok());
+        }
+
+        #[test]
+        fn a_signer_treats_a_recognized_branch_the_same_on_request(nu8_pczt in arb_nu8_pczt()) {
+            let signer =
+                Signer::new_allowing_unrecognized_branch(nu8_pczt.clone(), NetworkType::Main)
+                    .unwrap();
+
+            let exp_signer = Signer::new(nu8_pczt, NetworkType::Main).unwrap();
+            prop_assert_eq!(
+                signer.transparent_sighash(0).unwrap(),
+                exp_signer.transparent_sighash(0).unwrap()
+            );
+        }
+
+        /// The low-level Signer validates the PCZT again after each callback, so this test
+        /// makes two calls.
+        #[test]
+        fn a_low_level_signer_accepts_an_unrecognized_branch_only_on_request(
+            nu8_pczt in arb_nu8_pczt(),
+            id in arb_unrecognized_branch_id(),
+        ) {
+            let is_v7 = nu8_pczt.global.is_v7();
+            let pczt = with_branch(nu8_pczt, id);
+
+            let strict = low_level_signer::Signer::new(pczt.clone()).and_then(|signer| {
+                match signer.sign_orchard_with::<Infallible, _>(|_, _, _| Ok(())) {
+                    Err(low_level_signer::Error::InvalidPczt(e)) => Err(e),
+                    // Before V7, the constructor does not check the branch.
+                    Err(low_level_signer::Error::OrchardParse(
+                        low_level_signer::OrchardParseError::UnsupportedConsensusBranchId,
+                    )) => Ok(false),
+                    Err(e) => panic!("unexpected error: {e:?}"),
+                    Ok(_) => Ok(true),
+                }
+            });
+            let signed = low_level_signer::Signer::new_allowing_unrecognized_branch(pczt)
+                .unwrap()
+                .sign_transparent_with::<Infallible, _>(|_, _, _| Ok(()))
+                .unwrap()
+                .sign_orchard_with::<Infallible, _>(|_, _, _| Ok(()))
+                .unwrap()
+                .finish();
+
+            let exp_strict = if is_v7 { Err(ValidationError::InvalidV7Header) } else { Ok(false) };
+            prop_assert_eq!(strict, exp_strict);
+            prop_assert_eq!(signed.global.consensus_branch_id, id);
+        }
+
+        #[test]
+        fn a_verifier_parses_orchard_for_an_unrecognized_branch_only_on_request(
+            nu8_pczt in arb_nu8_pczt(),
+            id in arb_unrecognized_branch_id(),
+        ) {
+            let pczt = with_branch(nu8_pczt, id);
+
+            let strict = Verifier::new(pczt.clone())
+                .unwrap()
+                .with_orchard::<Infallible, _>(|_| Ok(()));
+            let verified = Verifier::new_allowing_unrecognized_branch(pczt)
+                .unwrap()
+                .with_transparent::<Infallible, _>(|_| Ok(()))
+                .unwrap()
+                .with_orchard::<Infallible, _>(|_| Ok(()));
+
+            prop_assert!(matches!(strict, Err(OrchardError::UnsupportedConsensusBranchId)));
+            prop_assert!(verified.is_ok());
+        }
+
+        #[test]
+        fn a_transaction_for_an_unrecognized_branch_is_not_extracted(
+            nu8_pczt in arb_nu8_pczt(),
+            id in arb_unrecognized_branch_id(),
+        ) {
+            let mut signer = Signer::new_allowing_unrecognized_branch(
+                with_branch(nu8_pczt, id),
+                NetworkType::Main,
+            )
+            .unwrap();
+            signer.sign_transparent(0, &p2pkh_secret_key()).unwrap();
+            let pczt = SpendFinalizer::new(signer.finish()).finalize_spends().unwrap();
+
+            let result = TransactionExtractor::new(pczt).extract(UnwrapErr(SysRng));
+
+            prop_assert!(matches!(
+                result,
+                Err(tx_extractor::Error::Extract(ExtractError::UnknownConsensusBranchId))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_creator_rejects_an_unrecognized_branch() {
+        proptest!(|(id in arb_unrecognized_branch_id())| {
+            let branch = BranchId::from_u32_allowing_unrecognized(id);
+            let result = crate::roles::creator::Creator::new_v7(
+                branch,
+                BlockHeight::from_u32(EXPIRY_HEIGHT),
+                NetworkType::Main.coin_type(),
+            );
+            prop_assert!(matches!(
+                result,
+                Err(crate::roles::creator::Error::UnknownConsensusBranchId)
+            ));
+        });
     }
 }
