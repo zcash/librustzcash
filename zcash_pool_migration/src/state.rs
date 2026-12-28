@@ -1253,7 +1253,9 @@ where
     ///   until it expires.
     /// - A transaction that was broadcast without a call to [`Self::mark_broadcast`] is still
     ///   [`Proved`](MigrationTxState::Proved), so it can return to `Planned` and lose its txid. If it
-    ///   is mined, its input looks spent outside the migration.
+    ///   is mined, its input looks spent outside the migration. A caller that knows which
+    ///   transactions it handed out for broadcast avoids this by calling [`Self::mark_broadcast`]
+    ///   for each of them first.
     ///
     /// Returns the owners of the note locks that the transactions returned to `Planned` held. The
     /// caller releases those locks when it persists the state.

@@ -4015,6 +4015,19 @@ pub(crate) fn get_tx_height(
     Ok(tx_height.filter(|h| h <= &chain_tip_height))
 }
 
+/// Returns whether the wallet has a record of the transaction `txid`, mined or not, with or without
+/// its raw bytes.
+pub(crate) fn is_transaction_recorded(
+    conn: &rusqlite::Connection,
+    txid: TxId,
+) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE txid = ?)",
+        [txid.as_ref()],
+        |row| row.get(0),
+    )
+}
+
 /// Returns the block hash for the block at the specified height,
 /// if any.
 pub(crate) fn get_block_hash(

@@ -2023,7 +2023,10 @@ mod tests {
                 id INTEGER PRIMARY KEY,
                 lock_expiry_height INTEGER,
                 lock_owner BLOB
-             );",
+             );
+             -- A minimal stand-in for the wallet's `transactions` table, which the truncation
+             -- reads to tell whether a proved transaction was handed out for broadcast.
+             CREATE TABLE transactions (txid BLOB NOT NULL UNIQUE);",
         )
         .expect("create accounts table");
         init_migration_tables(&conn).expect("create tables");
@@ -2458,6 +2461,38 @@ mod tests {
         assert_eq!(transfer.lock_owner(), None);
         assert_eq!(transfer.spend_nullifiers(), &Vec::new());
         assert_eq!(locked_owners(&conn), vec![OTHER_LOCK]);
+    }
+
+    /// A proved transfer that the wallet recorded was handed out for broadcast, and may be on the
+    /// network. Rolling back the preparation that minted its note keeps it, as a broadcast
+    /// transaction with its txid and its note lock.
+    #[test]
+    fn truncation_keeps_a_void_proof_that_was_handed_out() {
+        let (mut conn, account) = funded_transfer_db();
+        let height = PREPARATION_MINED_AT - 1;
+        let exp_migration = funded_transfer_migration();
+        let exp_transfer = &exp_migration.transactions()[1];
+        let exp_txid = exp_transfer.txid().expect("the transfer is built");
+        conn.execute(
+            "INSERT INTO transactions (txid) VALUES (?)",
+            rusqlite::params![exp_txid.as_ref()],
+        )
+        .expect("records the transfer");
+
+        let tx = conn.transaction().expect("opens a transaction");
+        store::truncate_to_height::<OrchardToIronwood>(&tx, &LATE_BOUND_TABLES, height)
+            .expect("truncates");
+        tx.commit().expect("commits");
+
+        let migration = load_migration(&mut conn, account);
+        let transfer = &migration.transactions()[1];
+        assert_eq!(
+            transfer.state(),
+            MigrationTxState::Broadcast { txid: exp_txid }
+        );
+        assert_eq!(transfer.built(), exp_transfer.built());
+        assert_eq!(transfer.spend_nullifiers(), exp_transfer.spend_nullifiers());
+        assert_eq!(locked_owners(&conn), vec![TRANSFER_LOCK, OTHER_LOCK]);
     }
 
     /// A source pool whose nullifiers are fixed by the plan keeps the proof and its note lock when

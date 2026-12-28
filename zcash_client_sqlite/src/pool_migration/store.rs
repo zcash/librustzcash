@@ -893,6 +893,10 @@ pub(crate) fn active_anchor_bucket_intervals(
 /// reverts, and signatures the rollback voids are discarded with their note locks (see
 /// [`MigrationState::truncate_to_height`], which defines all four).
 ///
+/// A proved transaction that the wallet has recorded was handed out for broadcast, and may have
+/// been submitted even though the migration does not say so. Before its signature would be
+/// discarded, it is marked as broadcast, so that it stays in flight under its txid.
+///
 /// This is driven from the wallet's truncation rather than left to the consumer because the two
 /// must not be able to disagree: a migration whose marks and mined heights outlive the chain state
 /// they were derived from would strand live value behind observations nothing will revisit, and a
@@ -938,6 +942,9 @@ where
     for (migration_id, account_id) in rows {
         let before = read_migration_row::<X>(tx, t, migration_id)?;
         let mut truncated = before.clone();
+        for id in handed_out_void_proofs(tx, &before, height, t.nullifier_binding)? {
+            truncated.mark_broadcast(id);
+        }
         let released = truncated.truncate_to_height(height, t.nullifier_binding);
         release_lock_owners(tx, t, &released)?;
         if truncated != before {
@@ -951,6 +958,39 @@ where
         }
     }
     Ok(())
+}
+
+/// The proved transactions of `state` whose signatures a truncation to `height` would discard, and
+/// that the wallet has recorded in its own `transactions` table.
+///
+/// The wallet records a proved migration transaction only when it hands it out for broadcast (or
+/// when its scan finds it mined), so each of these may have reached the network.
+fn handed_out_void_proofs<X>(
+    conn: &Connection,
+    state: &MigrationState<X>,
+    height: BlockHeight,
+    nullifier_binding: BindingTime,
+) -> Result<Vec<MigrationTransferId>, Error>
+where
+    X: Crossing,
+{
+    let mut truncated = state.clone();
+    // The locks are released by the truncation that is persisted, not by this trial.
+    let _ = truncated.truncate_to_height(height, nullifier_binding);
+    let void_proofs = state.transactions().iter().filter(|tx| {
+        let is_discarded = truncated
+            .transaction(tx.id())
+            .is_some_and(|after| !after.state().is_built());
+        matches!(tx.state(), MigrationTxState::Proved) && is_discarded
+    });
+    let mut handed_out = Vec::new();
+    for tx in void_proofs {
+        let Some(txid) = tx.txid() else { continue };
+        if crate::wallet::is_transaction_recorded(conn, txid)? {
+            handed_out.push(tx.id());
+        }
+    }
+    Ok(handed_out)
 }
 
 /// What [`classify_for_cancel`] hands back: the outcome to report to the caller, paired with the
