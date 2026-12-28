@@ -32,6 +32,8 @@ allow = [
 exceptions = [
     { name = "arrayref", allow = ["BSD-2-Clause"] },
     { name = "async_executors", allow = ["Unlicense"] },
+    { name = "aws-lc-rs", allow = ["ISC"] },
+    { name = "aws-lc-sys", allow = ["BSD-3-Clause", "ISC"] },
     { name = "bounded-vec", allow = ["CC0-1.0"] },
     { name = "coarsetime", allow = ["BSD-2-Clause"] },
     { name = "curve25519-dalek", allow = ["BSD-3-Clause"] },

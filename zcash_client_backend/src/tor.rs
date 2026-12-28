@@ -3,13 +3,19 @@
 use std::{fmt, io, path::Path, sync::Arc, time::Duration};
 
 use arti_client::{TorClient, config::TorClientConfigBuilder};
-use tokio_rustls::rustls::crypto::{CryptoProvider, ring};
+use tokio_rustls::rustls::crypto::CryptoProvider;
 use tor_rtcompat::PreferredRuntime;
 use tracing::debug;
 
-// `tor` enables `tower` for the gRPC client in `grpc`, which also needs the
-// `lightwalletd-tonic-tls-webpki-roots` feature. Cargo cannot enable a dependency only when
-// two features are enabled, so with `tor` alone the crate is linked but unused.
+#[cfg(feature = "tor-aws-lc-rs")]
+use tokio_rustls::rustls::crypto::aws_lc_rs;
+#[cfg(all(feature = "tor-ring", not(feature = "tor-aws-lc-rs")))]
+use tokio_rustls::rustls::crypto::ring;
+
+// `tor-custom-provider` (which every `tor*` feature enables) enables `tower` for the gRPC
+// client in `grpc`, which also needs the `lightwalletd-tonic-tls-webpki-roots` feature. Cargo
+// cannot enable a dependency only when two features are enabled, so without that feature the
+// crate is linked but unused.
 #[cfg(not(feature = "lightwalletd-tonic-tls-webpki-roots"))]
 use tower as _;
 
@@ -22,21 +28,53 @@ pub mod http;
 // our minimal client API.
 pub use arti_client::DormantMode;
 
-/// Returns the `rustls` provider that uses `ring`.
+/// Returns the `rustls` provider that [`Client::create`] installs when the application has
+/// not installed one: the provider that uses `aws-lc-rs`.
 ///
-/// `rustls` deprecates this provider because it has no post-quantum key exchange. The
-/// alternative that `rustls` supplies, `aws-lc-rs`, needs a C toolchain for each target.
-#[allow(deprecated)]
-fn ring_provider() -> CryptoProvider {
-    ring::default_provider()
+/// This provider offers the hybrid post-quantum key exchange `X25519MLKEM768` first.
+#[cfg(feature = "tor-aws-lc-rs")]
+fn fallback_provider() -> Option<CryptoProvider> {
+    Some(aws_lc_rs::default_provider())
 }
 
-/// Returns the `rustls` provider of the process, or the `ring` provider if the process has
-/// none.
-fn crypto_provider() -> Arc<CryptoProvider> {
+/// Returns the `rustls` provider that [`Client::create`] installs when the application has
+/// not installed one: the provider that uses `ring`.
+///
+/// `rustls` deprecates this provider because it has no post-quantum key exchange. The
+/// alternative that `rustls` supplies, `aws-lc-rs`, offers one. Both providers compile C
+/// code for each target; `aws-lc-rs` builds a larger native library.
+#[cfg(all(feature = "tor-ring", not(feature = "tor-aws-lc-rs")))]
+#[allow(deprecated)]
+fn fallback_provider() -> Option<CryptoProvider> {
+    Some(ring::default_provider())
+}
+
+/// Returns `None`: without the `tor-ring` and `tor-aws-lc-rs` features, the application
+/// installs the `rustls` provider.
+#[cfg(not(any(feature = "tor-ring", feature = "tor-aws-lc-rs")))]
+fn fallback_provider() -> Option<CryptoProvider> {
+    None
+}
+
+/// Returns the `rustls` provider of the process, or the provider of [`fallback_provider`]
+/// if the process has none.
+///
+/// Returns [`Error::MissingCryptoProvider`] if neither exists.
+fn crypto_provider() -> Result<Arc<CryptoProvider>, Error> {
     CryptoProvider::get_default()
         .cloned()
-        .unwrap_or_else(|| Arc::new(ring_provider()))
+        .or_else(|| fallback_provider().map(Arc::new))
+        .ok_or(Error::MissingCryptoProvider)
+}
+
+/// Installs the provider of [`fallback_provider`] as the process default, as
+/// [`Client::create`] does, for tests that create a Tor runtime without a [`Client`].
+#[cfg(all(test, any(feature = "tor-ring", feature = "tor-aws-lc-rs")))]
+pub(crate) fn install_fallback_provider() {
+    let provider = fallback_provider().expect("a feature that selects a provider is enabled");
+    // An error means that another test installed a provider first. That provider stays
+    // in place.
+    let _provider_already_installed = provider.install_default();
 }
 
 /// Deadlines applied to network operations performed by a [`Client`].
@@ -142,10 +180,35 @@ impl Client {
     /// This default will enable permissions checks unless the
     /// `ARTI_FS_DISABLE_PERMISSION_CHECKS` env variable is set.
     ///
-    /// Tor requires a process-level `rustls` [`CryptoProvider`]. If the application has
-    /// not installed one, this installs the `ring` provider as the process default.
+    /// # TLS provider
     ///
-    /// Returns an error if `tor_dir` does not exist, or if bootstrapping fails.
+    /// Tor requires a process-level `rustls` [`CryptoProvider`]. The client uses it for its
+    /// TLS connections to Tor relays, and for the TLS connections that it makes through
+    /// Tor, to HTTPS and `lightwalletd` servers. If the application has not
+    /// installed one, this installs a provider of `rustls` as the process default:
+    ///
+    /// - With the `tor-aws-lc-rs` feature (enabled by the `tor` feature), the `aws-lc-rs`
+    ///   provider. With rustls 0.23.48 and later, it offers the key exchange groups
+    ///   `X25519MLKEM768` (hybrid post-quantum), P-384, X25519 and P-256, in this order.
+    /// - Otherwise, with the `tor-ring` feature, the `ring` provider. It offers only
+    ///   classical key exchange groups: P-384, X25519 and P-256. `rustls` deprecates this
+    ///   provider because it has no post-quantum key exchange.
+    /// - Otherwise, no provider: this returns [`Error::MissingCryptoProvider`].
+    ///
+    /// To use another provider, install it with [`CryptoProvider::install_default`] before
+    /// the first call to this function, and before any other code in the process installs
+    /// one. For example, an application that depends on `rustls` with its `aws-lc-rs`
+    /// feature calls `rustls::crypto::aws_lc_rs::default_provider().install_default()`.
+    /// The process default cannot be replaced once installed. An application that links
+    /// only its own provider enables `tor-custom-provider` instead of `tor`, and an
+    /// application that prefers `ring` enables `tor-ring` instead of `tor`, so that
+    /// `aws-lc-rs` is not linked through this crate.
+    ///
+    /// The circuit encryption of Tor itself is not affected by this provider, and is
+    /// classical.
+    ///
+    /// Returns an error if `tor_dir` does not exist, if no provider is available, or if
+    /// bootstrapping fails.
     pub async fn create(
         tor_dir: &Path,
         with_permissions: impl FnOnce(&mut fs_mistrust::MistrustBuilder),
@@ -164,9 +227,10 @@ impl Client {
         timeouts: Timeouts,
     ) -> Result<Self, Error> {
         if CryptoProvider::get_default().is_none() {
+            let provider = fallback_provider().ok_or(Error::MissingCryptoProvider)?;
             // An error means that another thread installed a provider first. That
             // provider stays in place.
-            let _provider_already_installed = ring_provider().install_default();
+            let _provider_already_installed = provider.install_default();
         }
 
         let runtime = PreferredRuntime::current()?;
@@ -256,6 +320,9 @@ impl Client {
 pub enum Error {
     /// The directory passed to [`Client::create`] does not exist.
     MissingTorDirectory,
+    /// The process has no `rustls` [`CryptoProvider`], and none of the features that
+    /// select a provider for [`Client::create`] to install is enabled.
+    MissingCryptoProvider,
     #[cfg(feature = "lightwalletd-tonic-tls-webpki-roots")]
     /// An error occurred while using gRPC-over-Tor.
     Grpc(self::grpc::GrpcError),
@@ -271,6 +338,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::MissingTorDirectory => write!(f, "Tor directory is missing"),
+            Error::MissingCryptoProvider => {
+                write!(f, "no rustls CryptoProvider is installed or enabled")
+            }
             #[cfg(feature = "lightwalletd-tonic-tls-webpki-roots")]
             Error::Grpc(e) => write!(f, "gRPC-over-Tor error: {e}"),
             Error::Http(e) => write!(f, "HTTP-over-Tor error: {e}"),
@@ -283,7 +353,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::MissingTorDirectory => None,
+            Error::MissingTorDirectory | Error::MissingCryptoProvider => None,
             #[cfg(feature = "lightwalletd-tonic-tls-webpki-roots")]
             Error::Grpc(e) => Some(e),
             Error::Http(e) => Some(e),
@@ -315,5 +385,51 @@ impl From<io::Error> for Error {
 impl From<arti_client::Error> for Error {
     fn from(e: arti_client::Error) -> Self {
         Error::Tor(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_provider;
+
+    #[cfg(any(feature = "tor-ring", feature = "tor-aws-lc-rs"))]
+    use tokio_rustls::rustls::NamedGroup;
+
+    #[cfg(feature = "tor-aws-lc-rs")]
+    #[test]
+    fn aws_lc_rs_fallback_offers_hybrid_post_quantum_key_exchange_first() {
+        let provider = fallback_provider().expect("tor-aws-lc-rs selects a provider");
+
+        let first_group = provider.kx_groups.first().map(|group| group.name());
+
+        let exp_first_group = Some(NamedGroup::X25519MLKEM768);
+        assert_eq!(first_group, exp_first_group);
+    }
+
+    #[cfg(all(feature = "tor-ring", not(feature = "tor-aws-lc-rs")))]
+    #[test]
+    fn ring_fallback_offers_only_classical_key_exchange() {
+        let provider = fallback_provider().expect("tor-ring selects a provider");
+
+        let groups: Vec<_> = provider
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+
+        let exp_groups = [
+            NamedGroup::secp384r1,
+            NamedGroup::X25519,
+            NamedGroup::secp256r1,
+        ];
+        assert_eq!(groups, exp_groups);
+    }
+
+    #[cfg(not(any(feature = "tor-ring", feature = "tor-aws-lc-rs")))]
+    #[test]
+    fn custom_provider_has_no_fallback() {
+        let provider = fallback_provider();
+
+        assert!(provider.is_none());
     }
 }
