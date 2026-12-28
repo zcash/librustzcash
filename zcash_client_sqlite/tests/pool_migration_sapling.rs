@@ -6,7 +6,7 @@
     feature = "test-dependencies"
 ))]
 
-use std::{collections::BTreeSet, convert::Infallible};
+use std::collections::BTreeSet;
 
 use incrementalmerkletree::{Position, frontier::Frontier};
 use pczt::roles::tx_extractor::TransactionExtractor;
@@ -32,14 +32,13 @@ use zcash_client_sqlite::testing::{
 use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
 use zcash_pool_migration::{
     engine::{
-        MigrationBackend, MigrationCrypto, MigrationProver, MigrationState, MigrationTransaction,
-        MintedNoteObservation, PoolMigrationRead, ProveFailure,
+        MigrationBackend, MigrationCrypto, MigrationProver, MintedNoteObservation, ProveFailure,
     },
     pools::{crossing::SaplingToIronwood, sapling::SaplingNote},
-    satisfiability::{ReorgSettleDepth, StepSatisfiability},
     testing::build_signed_transfer,
     wallet::{WalletMigration, WalletMigrationProver, WalletProveError, prover::SaplingProver},
 };
+use zcash_pool_migration_memory::MemoryStore;
 use zcash_primitives::block::{BlockHash, testing::arb_block_hash};
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::{
@@ -65,31 +64,6 @@ const MAX_NOTE_VALUE: Zatoshis = Zatoshis::const_from_u64(MAX_MONEY / MAX_NOTES 
 
 type State = TestState<BlockCache, TestDb, LocalNetwork>;
 type SaplingFvk = <SaplingPoolTester as ShieldedPoolTester>::Fvk;
-
-/// The store of a Sapling migration that was never started.
-struct EmptyStore;
-
-impl PoolMigrationRead for EmptyStore {
-    type Error = Infallible;
-
-    type Crossing = SaplingToIronwood;
-
-    fn get_migration(&self) -> Result<Option<MigrationState<Self::Crossing>>, Self::Error> {
-        Ok(None)
-    }
-
-    fn check_step_satisfiability(
-        &self,
-        _tx: &MigrationTransaction<Self::Crossing>,
-        _settle: ReorgSettleDepth,
-    ) -> Result<StepSatisfiability<Self::Crossing>, Self::Error> {
-        panic!("a store with no migration is asked about no step")
-    }
-
-    fn mined_height(&self, _txid: TxId) -> Result<Option<BlockHeight>, Self::Error> {
-        Ok(None)
-    }
-}
 
 /// A wallet whose first block is the first of NU8, past the ZIP 212 grace period, within which a
 /// PCZT cannot hold Sapling outputs. `prior_hash` is the hash of the block before it.
@@ -150,9 +124,12 @@ fn account_ufvk(st: &State) -> UnifiedFullViewingKey {
 }
 
 /// The adapter of a Sapling migration of the test account, viewing with `ufvk`.
-fn adapter(st: &State, ufvk: UnifiedFullViewingKey) -> WalletMigration<'_, TestDb, EmptyStore> {
+fn adapter(
+    st: &State,
+    ufvk: UnifiedFullViewingKey,
+) -> WalletMigration<'_, TestDb, MemoryStore<SaplingToIronwood>> {
     let account = st.test_account().expect("the test account exists").id();
-    WalletMigration::new(st.wallet(), account, ufvk, EmptyStore)
+    WalletMigration::new(st.wallet(), account, ufvk, MemoryStore::new(None))
 }
 
 /// The nullifier of `note` under the key `fvk` of the account that holds it.

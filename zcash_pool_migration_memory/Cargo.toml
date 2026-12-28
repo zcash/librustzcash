@@ -15,10 +15,11 @@ categories.workspace = true
 publish = false
 
 [dependencies]
-# The engine traits and types these mocks implement. The crypto mocks and the witness helpers need
-# the engine's Orchard surface (`MigrationCrypto`, `build::sign_pczt`), which this crate's
+# The engine traits and types these implementations use. The crypto mocks and the witness helpers
+# need the engine's Orchard surface (`MigrationCrypto`, `build::sign_pczt`), which this crate's
 # `orchard` feature enables.
-zcash_pool_migration = { path = "../zcash_pool_migration", optional = true }
+zcash_pool_migration = { path = "../zcash_pool_migration" }
+zcash_protocol.workspace = true
 
 orchard = { workspace = true, optional = true }
 pczt = { workspace = true, optional = true }
@@ -31,16 +32,11 @@ zcash_keys = { workspace = true, optional = true, features = ["orchard"] }
 rand_chacha = { workspace = true, optional = true }
 rand_core = { workspace = true, optional = true }
 incrementalmerkletree = { workspace = true, optional = true }
-# `local-consensus` exposes `LocalNetwork`, used to build regtest params with NU6.3 active.
-zcash_protocol = { workspace = true, optional = true, features = [
-    "local-consensus",
-    "test-dependencies",
-] }
 
 [features]
 default = ["orchard"]
-## Builds the mocks, which need the engine's Orchard surface. On by default; it is a feature only
-## so that a workspace build with `--no-default-features` does not switch on
+## Builds the mocks, which need the engine's Orchard surface; `MemoryStore` does not. On by
+## default; it is a feature only so that a workspace build with `--no-default-features` does not switch on
 ## `zcash_pool_migration/orchard` and with it `zcash_keys/orchard` while
 ## `zcash_client_backend/orchard` stays off, a combination `zcash_client_backend` does not build in.
 orchard = [
@@ -52,11 +48,12 @@ orchard = [
     "dep:sapling",
     "dep:zcash_address",
     "dep:zcash_keys",
-    "dep:zcash_pool_migration",
-    "dep:zcash_protocol",
     "dep:zip32",
     "zcash_pool_migration/orchard",
     "zcash_pool_migration/test-dependencies",
+    # Exposes `LocalNetwork`, used to build regtest params with NU6.3 active.
+    "zcash_protocol/local-consensus",
+    "zcash_protocol/test-dependencies",
 ]
 
 [lints]
