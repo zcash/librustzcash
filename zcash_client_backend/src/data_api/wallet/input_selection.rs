@@ -65,6 +65,9 @@ use crate::{
 
 pub use crate::data_api::locking::{LockFilter, LockedInputPolicy};
 
+mod send_max_within_size;
+pub(crate) use send_max_within_size::propose_send_max_within_size;
+
 use super::ConfirmationsPolicy;
 
 #[cfg(feature = "orchard")]

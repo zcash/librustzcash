@@ -44,10 +44,10 @@ pub use super::locking::{LockRequest, unlock_proposal_inputs};
 use super::{InputSource, locking::lock_proposal_inputs};
 use crate::{
     data_api::{
-        Account, MaxSpendMode, NoteCommitmentTree, SentTransaction, SentTransactionOutput,
-        WalletCommitmentTrees, WalletRead, WalletWrite,
+        Account, MaxSpendMode, NoteCommitmentTree, PoolMeta, SentTransaction,
+        SentTransactionOutput, WalletCommitmentTrees, WalletRead, WalletWrite,
         error::{AddressExpiryError, Error},
-        wallet::input_selection::propose_send_max,
+        wallet::input_selection::{propose_send_max, propose_send_max_within_size},
     },
     decrypt_transaction,
     fees::{
@@ -331,6 +331,79 @@ pub type ProposeSendMaxErrT<DbT, CommitmentTreeErrT, FeeRuleT> = Error<
     <FeeRuleT as FeeRule>::Error,
     <DbT as InputSource>::NoteRef,
 >;
+
+/// The spendable notes that a [`SendMaxProposal`] leaves unspent.
+///
+/// These are the notes that the data source offered for the proposal and that the proposal does
+/// not spend: notes that do not fit in the transaction, and notes that would cost more in fees
+/// than they are worth to it. Notes that the data source did not offer, such as unconfirmed
+/// notes, locked notes, and notes that it treats as uneconomic, are not counted.
+#[derive(Debug, Clone)]
+pub struct SendMaxRemainder {
+    // In `input_selection::SHIELDED_POOLS` order.
+    pools: [PoolMeta; input_selection::SHIELDED_POOLS.len()],
+}
+
+impl SendMaxRemainder {
+    /// Constructs a remainder from the notes left unspent in the Sapling, Orchard, and Ironwood
+    /// pools, in that order.
+    pub(crate) fn from_pools(pools: [PoolMeta; input_selection::SHIELDED_POOLS.len()]) -> Self {
+        Self { pools }
+    }
+
+    /// Returns the number and total value of the notes left unspent in the given pool.
+    pub fn pool(&self, pool: ShieldedPool) -> &PoolMeta {
+        &self.pools[input_selection::pool_index(pool)]
+    }
+
+    /// Returns the number of notes left unspent, across all shielded pools.
+    pub fn note_count(&self) -> usize {
+        self.pools.iter().map(|pool| pool.note_count()).sum()
+    }
+
+    /// Returns whether the proposal spends every note that the data source offered.
+    pub fn is_empty(&self) -> bool {
+        self.note_count() == 0
+    }
+}
+
+/// A proposal that sends the most that one transaction can pay, with the spendable notes that it
+/// leaves unspent.
+///
+/// Returned by [`propose_send_max_transfer_within_size`].
+#[derive(Debug, Clone)]
+pub struct SendMaxProposal<FeeRuleT, NoteRef> {
+    proposal: Proposal<FeeRuleT, NoteRef>,
+    remainder: SendMaxRemainder,
+}
+
+impl<FeeRuleT, NoteRef> SendMaxProposal<FeeRuleT, NoteRef> {
+    /// Constructs a send-max proposal from its constituent parts.
+    pub(crate) fn from_parts(
+        proposal: Proposal<FeeRuleT, NoteRef>,
+        remainder: SendMaxRemainder,
+    ) -> Self {
+        Self {
+            proposal,
+            remainder,
+        }
+    }
+
+    /// Returns the proposal, which may be executed using [`create_proposed_transactions`].
+    pub fn proposal(&self) -> &Proposal<FeeRuleT, NoteRef> {
+        &self.proposal
+    }
+
+    /// Returns the spendable notes that the proposal leaves unspent.
+    pub fn remainder(&self) -> &SendMaxRemainder {
+        &self.remainder
+    }
+
+    /// Consumes this value, returning the proposal and its remainder.
+    pub fn into_parts(self) -> (Proposal<FeeRuleT, NoteRef>, SendMaxRemainder) {
+        (self.proposal, self.remainder)
+    }
+}
 
 /// Errors that may be generated in construction of proposals for transparent->shielded
 /// wallet-internal transfers.
@@ -1255,6 +1328,99 @@ where
     }
 
     Ok(proposal)
+}
+
+/// Proposes sending to a single recipient the most that one transaction can pay from the given
+/// shielded pools, leaving unspent the notes that do not fit in it.
+///
+/// Where [`propose_send_max_transfer`] returns [`ProposalError::TransactionTooLarge`] or
+/// [`ProposalError::ShieldedActionLimitExceeded`] because the spendable notes do not fit in one
+/// transaction, this proposes a transaction that spends some of them. Among the selections of
+/// spendable notes whose transaction is within `max_transaction_size` and the [ZIP 218] shielded
+/// action limits, as [`Proposal::check_transaction_size`] and
+/// [`Proposal::check_shielded_action_limits`] decide, the proposal spends the one that pays
+/// `recipient` most. It can therefore also leave unspent a note that fits, where spending the
+/// note would add more to the fee than the value of the note. The returned
+/// [`SendMaxProposal::remainder`] reports the notes left unspent; a caller that wants to send
+/// them too calls this function again once the proposed transactions are mined.
+///
+/// Notes that are not currently spendable are skipped, as under [`MaxSpendMode::MaxSpendable`].
+///
+/// Under a `locked_input_policy` that prefers one lock tier, the proposal spends the selection
+/// that pays most from the preferred tier alone, and adds to it the notes that raise the payment
+/// most, taking each pool's remaining notes of the preferred tier before its other notes.
+///
+/// The other parameters are those of [`propose_send_max_transfer`].
+///
+/// # Errors
+///
+/// If no selection that fits pays the recipient, this returns the error that
+/// [`propose_send_max_transfer`] returns for the same arguments: the limit that the transaction
+/// spending every note exceeds, if that transaction could pay the recipient, and otherwise
+/// [`InputSelectorError::InsufficientFunds`]. The other errors are those of
+/// [`propose_send_max_transfer`]. No inputs are locked when an error is returned.
+///
+/// [ZIP 218]: https://zips.z.cash/zip-0218#shielded-pool-action-limits
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn propose_send_max_transfer_within_size<DbT, ParamsT, FeeRuleT, CommitmentTreeErrT>(
+    wallet_db: &mut DbT,
+    params: &ParamsT,
+    spend_from_account: <DbT as InputSource>::AccountId,
+    spend_pools: &[ShieldedPool],
+    fee_rule: &FeeRuleT,
+    recipient: ZcashAddress,
+    memo: Option<MemoBytes>,
+    confirmations_policy: ConfirmationsPolicy,
+    locked_input_policy: &input_selection::LockedInputPolicy,
+    max_transaction_size: MaxTransactionSize,
+    lock_inputs: Option<LockRequest>,
+) -> Result<
+    SendMaxProposal<FeeRuleT, <DbT as InputSource>::NoteRef>,
+    ProposeSendMaxErrT<DbT, CommitmentTreeErrT, FeeRuleT>,
+>
+where
+    DbT: WalletWrite + InputSource<Error = <DbT as WalletRead>::Error>,
+    <DbT as InputSource>::NoteRef: Copy + Eq + Ord,
+    ParamsT: consensus::Parameters + Clone,
+    FeeRuleT: FeeRule + Clone,
+{
+    let (target_height, anchor_height) = wallet_db
+        .get_target_and_anchor_heights(confirmations_policy.trusted())
+        .map_err(|e| Error::from(InputSelectorError::DataSource(e)))?
+        .ok_or_else(|| Error::from(InputSelectorError::SyncRequired))?;
+
+    if memo.is_some() && !recipient.can_receive_memo() {
+        return Err(Error::Payment(zip321::PaymentError::TransparentMemo));
+    }
+
+    // The selection checks the size and the action limits of the proposal that it returns.
+    let send_max = propose_send_max_within_size(
+        params,
+        wallet_db,
+        fee_rule,
+        spend_from_account,
+        spend_pools,
+        target_height,
+        anchor_height,
+        confirmations_policy,
+        recipient,
+        memo,
+        locked_input_policy,
+        max_transaction_size,
+    )?;
+
+    if let Some(request) = lock_inputs {
+        let lock_expiry_height = target_height + request.for_blocks();
+        lock_proposal_inputs(
+            wallet_db,
+            send_max.proposal(),
+            request.owner(),
+            lock_expiry_height,
+        )?;
+    }
+
+    Ok(send_max)
 }
 
 /// Constructs a proposal to shield all of the funds received at the provided transparent
