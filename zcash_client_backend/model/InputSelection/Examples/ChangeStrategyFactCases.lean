@@ -196,9 +196,10 @@ and the request has two transparent payments and no change memo. -/
 def transparentSearch (policy : TransparentChangePolicy) : SearchContext :=
   (noChangeSearch .reject 1_000).withStrategy (strategyWith policy)
 
-/-- Rule V3 for a candidate without notes. With the policy `transparentChangeAllowed` and
-transparent payments alone, rule V3 holds for the P2PKH change output with a P2PKH input. It does
-not hold with a P2PKH coinbase input. The two candidates have the same source value pools. -/
+/-- Rule V3 for a candidate without notes. With the policy `transparentChangeAllowed`, and an
+account that can receive shielded change in no value pool, rule V3 holds for the P2PKH change output
+with a P2PKH input. It does not hold with a P2PKH coinbase input. The two candidates have the same
+source value pools. -/
 example (k : AttemptKind) :
     let ctx := (transparentSearch .transparentChangeAllowed).ruleContext k
     RuleV3 ctx (oneInput p2pkh 60_000) p2pkhMode ∧

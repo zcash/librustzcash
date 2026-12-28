@@ -8,8 +8,7 @@ transparent outputs that a request fixes (`Payouts.transparentOutputs`), the siz
 output of ZIP 320 (`Payouts.ephemeralOutputSize`), the sizes of these transparent outputs
 (`Payouts.transparentOutputSizes`), the payouts of a payment request (`Payouts`), the payouts of a
 request without a payment (`Payouts.empty`), the payouts that are all payments in one value pool
-(`Payouts.InOnePool`, `Payouts.onePool?`), the payouts without a payment worth more than 0 in a
-value pool (`Payouts.NoShieldedValue`), the shielded change of a transaction (`ShieldedChange`,
+(`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of a transaction (`ShieldedChange`,
 `ChangeDestination`), and the number and the value of the outputs of a transaction in one value pool
 (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the number of shielded change outputs in one
 value pool (`changeCountIn`).
@@ -99,17 +98,6 @@ theorem paymentValue_eq_zero_of_paymentCount_eq_zero {po : Payouts} {x : Pool}
   cases hl : po.payments x with
   | nil => rfl
   | cons a l => simp [hl] at h
-
-/-- No payment in a value pool is worth more than 0. The argument `po` is the payouts. The
-proposition is that `po.paymentValue x = 0` for every value pool `x`. It holds for payouts without a
-payment in a value pool, and for payouts whose payments in the value pools all have the value
-zero. The transparent payments and the ephemeral output of ZIP 320 do not enter the proposition. -/
-def NoShieldedValue (po : Payouts) : Prop :=
-  ∀ x, po.paymentValue x = 0
-
-/-- `NoShieldedValue` is decidable. -/
-instance (po : Payouts) : Decidable po.NoShieldedValue :=
-  inferInstanceAs (Decidable (∀ x, po.paymentValue x = 0))
 
 /-- The total value that leaves a transaction for a request. The argument `po` is the
 payouts of the request. The result is the sum of the payments in all value pools plus

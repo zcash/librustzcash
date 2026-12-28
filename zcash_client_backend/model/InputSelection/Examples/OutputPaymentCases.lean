@@ -15,7 +15,9 @@ that the wallet returns:
 * a coinbase output, for a request with a transparent payment and for one without;
 * two groups of lock classes, with a locked output and an unlocked note that can each pay;
 * a request without a result, although one output and the note would pay, without a change memo and
-  with one.
+  with one;
+* a set alone with the policy `transparentChangeAllowed`, for an account with a receiver for
+  shielded change and for one without.
 
 The change strategy of most examples is `toP2pkh`. The fee is the fixed fee 1,000, and each view
 gives the lists of the search (`WalletView.searchLists`). These lists use `List.mergeSort`, which
@@ -215,6 +217,21 @@ example :
     proposalFor (oneInputPayment.withMemo true) toP2pkh noteAndOneOutput =
       .ok (.result (paymentProposal [output p2pkh 20_000 0] [note 25_000 0] ironwoodOne
         (zat 4_000))) := by
+  decide +kernel
+
+/-! ## The policy `transparentChangeAllowed` -/
+
+/-- A payment of 20,000 with the fee 1,000 from a P2PKH output of 25,000, with the policy
+`transparentChangeAllowed`. An account that can receive change in no value pool has P2PKH change of
+4,000 for a payment in Ironwood. An account that can receive change in Ironwood has Ironwood change
+of 4,000, also when the payment is transparent. -/
+example :
+    let s := strategyWith .transparentChangeAllowed
+    let v := viewWith .ironwood [] [output p2pkh 25_000 0]
+    proposalFor (withoutShieldedReceiver (outputPayment (ironwoodPayoutOf 20_000) [p2pkh])) s v =
+        .ok (.result (paymentProposal [output p2pkh 25_000 0] [] p2pkhMode (zat 4_000))) ∧
+      proposalFor (outputPayment (transparentPayoutOf 20_000) [p2pkh]) s v =
+        .ok (.result (paymentProposal [output p2pkh 25_000 0] [] ironwoodOne (zat 4_000))) := by
   decide +kernel
 
 end InputSelection.Examples.OutputPaymentCases

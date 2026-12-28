@@ -1,3 +1,4 @@
+import InputSelection.Examples.NoChangeFixtures
 import InputSelection.Examples.OutputPaymentFixtures
 
 /-!
@@ -18,7 +19,9 @@ Requests with a set of transparent outputs and without a result, each with a vie
   For both, the wallet makes no all-notes call, and the report has the sum 0.
 
 The module also has the two ways in which a request that fails with the error for a change memo has
-a result without the memo: transparent change, and no change output.
+a result without the memo: transparent change, and no change output. For an account that can receive
+change in Orchard alone, in the first stage of closure, it has the lists of the attempts with the
+policy `transparentChangeAllowed`, and results with Orchard change and with P2PKH change.
 
 The fee is the fixed fee 1,000. Each view gives the lists of the search (`WalletView.searchLists`).
 These lists use `List.mergeSort`, which does not reduce under plain `decide`, so the proofs are
@@ -32,8 +35,10 @@ every example module.
 namespace InputSelection.Examples.OutputReportCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (note zat saplingSecondStage)
-open InputSelection.Examples.TransparentFixtures (p2pkh pqSingle p2pkhMode pqChange output)
+open InputSelection.Examples.Fixtures (note notesOf zat orchardOne saplingSecondStage)
+open InputSelection.Examples.TransparentFixtures
+  (p2pkh pqSingle p2pkhMode pqChange classSources output)
+open InputSelection.Examples.NoChangeFixtures (noChangeThenP2pkh)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures
 
@@ -123,6 +128,53 @@ example :
       .ok (.failure (some (.insufficientFunds (zat 15_000) (some (zat 21_000))))) := by
   decide +kernel
 
+/-! ## Change in a value pool in the first stage of closure -/
+
+/-- The lists of the attempts of a request of `orchardChangePayment` with the policy
+`transparentChangeAllowed`. The view has an Orchard note of 30,000 and an unlocked P2PKH output of
+10,000. The attempts are the output alone, and the output with the note. The first has the P2PKH
+change output, because Orchard is no source value pool. The second has Orchard change. The output
+alone is short, and the second attempt pays, with Orchard change of 19,000. -/
+example :
+    let s := strategyWith .transparentChangeAllowed
+    let sc := orchardChangePayment.withStrategy s
+    let v := viewWith .orchard [note 30_000 0] [output p2pkh 10_000 0]
+    let P := paymentProposal [output p2pkh 10_000 0] [] orchardOne (zat 19_000)
+    (sc.attempts (listsFor orchardChangePayment s v)).map
+        (fun a => (a.outputs, a.sources .orchard, sc.listedModes a.kind a.sourceSummary)) =
+      [([output p2pkh 10_000 0], false, [noChangeThenP2pkh, p2pkhMode]),
+        ([output p2pkh 10_000 0], true,
+          [.noChangeOutput (some (.shielded .orchard)), orchardOne])] ∧
+      proposalFor orchardChangePayment s v = .ok (.result { P with
+        attempt := { P.attempt with sources := PoolSet.single .orchard }
+        notes := notesOf [] [note 30_000 0] [] }) := by
+  decide +kernel
+
+/-- Transparent change with the policy `transparentChangeAllowed`, for the request with the view
+`orchardChangeView`. The output of 50,000 alone pays, with P2PKH change of 29,000. The wallet makes
+that attempt first, and the search ends with its result. -/
+example :
+    proposalFor orchardChangePayment (strategyWith .transparentChangeAllowed) orchardChangeView =
+      .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) := by
+  decide +kernel
+
+/-- Transparent change, although a note alone could pay with shielded change, with the policy
+`transparentChangeAllowed`. The view has an Orchard note of 50,000 and a P2PKH output of 50,000. The
+wallet makes the attempt with the output alone first, and the output pays with P2PKH change of
+29,000. Without a transparent source class, the same view gives a proposal that spends the note
+alone, with Orchard change of 29,000. -/
+example :
+    let s := strategyWith .transparentChangeAllowed
+    let v := viewWith .orchard [note 50_000 0] [output p2pkh 50_000 0]
+    let onNote := paymentProposal [] [] orchardOne (zat 29_000)
+    proposalFor orchardChangePayment s v =
+        .ok (.result (paymentProposal [output p2pkh 50_000 0] [] p2pkhMode (zat 29_000))) ∧
+      proposalFor { orchardChangePayment with transparentSources := classSources [] } s v =
+        .ok (.result { onNote with
+          attempt := { onNote.attempt with sources := PoolSet.single .orchard }
+          notes := notesOf [] [note 50_000 0] [] }) := by
+  decide +kernel
+
 /-! ## A record that the wallet discards -/
 
 /-- The fixed context `payment` with the dust action `action`, the byte budget 302 and the size
@@ -156,15 +208,11 @@ example :
 /-! ## A last set with a change mode without a change output alone -/
 
 /-- The change strategy with the policy `transparentChangeAllowed`, for an account whose only
-receiver for a transparent change output is a P2PKH receiver. Let the request have a payment in a
-value pool worth more than 0 and no change memo, and let the transaction spend no coinbase output.
-The list starts with a change mode without a change output. For a set alone, the change outputs
-after it are those of `ChangeStrategy.changeOutputs_of_shielded`: shielded change. With a note, they
-are those of `ChangeStrategy.changeOutputs_of_source`: shielded change, or transparent change when
-the account can receive no shielded change. With the policy `shieldChange`, the list with a note
-would have no transparent change output either. With a post-quantum output in the set, there is no
-transparent change output. For an account that can receive no shielded change, the list is then the
-change mode without a change output alone. -/
+receiver for a transparent change output is a P2PKH receiver. Let the account be able to receive
+change in no value pool, let the caller give no change memo, and let the transaction spend no
+coinbase output. The list starts with a change mode without a change output. The P2PKH change output
+follows when the transaction spends no post-quantum output. When it spends one, there is no
+transparent change output, and the list is the change mode without a change output alone. -/
 def noPostQuantumChange : ChangeStrategy :=
   { strategyWith .transparentChangeAllowed with postQuantumChange? := none }
 
@@ -203,8 +251,8 @@ example :
 of 10,000 and a post-quantum output of 30,000. With P2PKH outputs as the only transparent source,
 the inputs are worth 15,000, and the report is "insufficient funds". With post-quantum outputs as a
 source too, the last set has both outputs, worth 40,000. The change strategy lists no change output
-for it, and the surplus 19,000 has no destination. With a receiver for post-quantum change, the
-request has a result: it spends the note and both outputs, worth 45,000. -/
+for it, and the surplus 19,000 has no destination. With a receiver for post-quantum change, both
+outputs alone pay, with post-quantum change of 19,000, and the note stays unspent. -/
 example :
     let v := viewWith .ironwood [note 5_000 0] [output p2pkh 10_000 0, output pqSingle 30_000 1]
     let both := noShieldedChange [p2pkh, pqSingle]
@@ -213,8 +261,8 @@ example :
       proposalFor both noPostQuantumChange v =
         .ok (.failure (some (.surplusHasNoDestination (zat 19_000)))) ∧
       proposalFor both (strategyWith .transparentChangeAllowed) v =
-        .ok (.result (paymentProposal [output p2pkh 10_000 0, output pqSingle 30_000 1]
-          [note 5_000 0] (.transparent pqChange) (zat 24_000))) := by
+        .ok (.result (paymentProposal [output p2pkh 10_000 0, output pqSingle 30_000 1] []
+          (.transparent pqChange) (zat 19_000))) := by
   decide +kernel
 
 /- The same outputs in two groups of lock classes. The post-quantum output of 30,000 is
