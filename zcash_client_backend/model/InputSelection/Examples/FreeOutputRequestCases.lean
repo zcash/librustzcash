@@ -11,11 +11,11 @@ address, unless the example says otherwise. The examples cover:
 * a free P2PKH output beside a P2PKH output of the result, and a further one that would raise the
   fee;
 * no free output for a result with P2PKH change and no transparent input;
-* an uneconomic coinbase output, which the wallet adds beside Ironwood change and not beside P2PKH
-  change;
+* an uneconomic coinbase output, which the wallet adds beside Ironwood change, and which it does not
+  read with the policy `requireTransparentChange`;
 * uneconomic outputs at the address of a post-quantum input: the wallet adds a coinbase output
-  beside Ironwood change and not beside post-quantum change, and adds there an output that is no
-  coinbase output;
+  beside Ironwood change. With the policy `requireTransparentChange`, it does not read that output,
+  and adds an output that is no coinbase output;
 * the theorems about the transparent inputs of a proposal, instantiated.
 
 The lists of a view use `List.mergeSort`, which does not reduce under plain `decide`, so these
@@ -31,6 +31,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures (note zat ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
   (p2pkh p2pkhCoinbase pqSingle p2pkhMode pqChange output)
+open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures
 open InputSelection.Examples.FreeOutputFixtures
   (gracePayment pqCoinbase toShielded proposalWithFee)
@@ -67,17 +68,18 @@ example :
   decide +kernel
 
 /-- An uneconomic coinbase output of 500, with 12 grace actions. The P2PKH output of 40,000 pays.
-The coinbase output is at the address of that output. With Ironwood change, the wallet adds the
-coinbase output, and the change is 8,500. With P2PKH change, the change strategy lists no
-transparent change output for a transaction that spends a coinbase output, and the proposal is the
-unswept proposal, with the change 8,000. -/
+The coinbase output is at the address of that output. With the policies `shieldChange` and
+`transparentChangeAllowed`, the wallet adds the coinbase output, and the Ironwood change is 8,500.
+With the policy `requireTransparentChange`, the class of the coinbase output is no source class, and
+the wallet does not read the output. The P2PKH change is 8,000. -/
 example :
     let sc := gracePayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase] 12
     let v := viewWith .ironwood [] [output p2pkh 40_000 0, output p2pkhCoinbase 500 1]
-    proposalFor sc toShielded v =
+    (∀ s ∈ [toShielded, strategyWith .transparentChangeAllowed], proposalFor sc s v =
         .ok (.result { paymentProposal [output p2pkh 40_000 0, output p2pkhCoinbase 500 1] []
             ironwoodOne (zat 8_500) with
-          balance := { changeValues := [zat 8_500], feePaid := zat 12_000 } }) ∧
+          balance := { changeValues := [zat 8_500], feePaid := zat 12_000 } })) ∧
+      (sc.withStrategy toP2pkh).isSourceClass p2pkhCoinbase = false ∧
       proposalFor sc toP2pkh v =
         .ok (.result { paymentProposal [output p2pkh 40_000 0] [] p2pkhMode (zat 8_000) with
           balance := { changeValues := [zat 8_000], feePaid := zat 12_000 } }) := by
@@ -87,9 +89,9 @@ example :
 post-quantum output of 60,000 pays. One input has 7,903 bytes and 10 logical actions, and two have
 20. So the fee stays 22,000. With Ironwood change, the wallet adds a coinbase output, and the change
 is 18,500. The fact about coinbase outputs changes, and the fact about post-quantum outputs held
-before. With post-quantum change, the wallet does not add the coinbase output: the change strategy
-lists no transparent change output for a transaction that spends one. It adds an output that is no
-coinbase output. -/
+before. With the policy `requireTransparentChange`, the class of the coinbase output is no source
+class, and the wallet does not read the output. It adds an output that is no coinbase output, beside
+post-quantum change. -/
 example :
     let sc := gracePayment (ironwoodPayoutOf 20_000) [pqSingle, pqCoinbase] 22
     let fixed := output pqSingle 60_000 0

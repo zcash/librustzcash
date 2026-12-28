@@ -6,18 +6,20 @@ import InputSelection.Examples.AllFundsFailureFixtures
 # Examples for the inputs and the paths of an all-funds request
 
 A request with a policy that admits locked inputs, and the preference among two inputs of equal
-value when one transaction has room for one; a send-max of a note and a transparent output; and the
-first transaction of a send-max to a recipient of ZIP 320, with the least value of its ephemeral
-output. Each example has the function for the inputs that one transaction can spend, and some have
-the function for a request for everything. The root module `InputSelection` and the model modules
-import no example module. `lake build` checks every example module.
--/
+value when one transaction has room for one; a send-max of a note and a transparent output; a
+coinbase shielding from a fixed context with the lists of a change strategy, for each policy for
+transparent change; and the first transaction of a send-max to a recipient of ZIP 320, with the
+least value of its ephemeral output. Each example has the function for the inputs that one
+transaction can spend, and some have the function for a request for everything. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module. -/
 
 namespace InputSelection.Examples.AllFundsPathCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures (countsOf notesOf note zat allPools noPayouts)
 open InputSelection.Examples.TransparentFixtures
+open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures (viewWith)
 open InputSelection.Examples.AllFundsFixtures
 open InputSelection.Examples.AllFundsFailureFixtures
@@ -81,6 +83,34 @@ example :
       q.residualOf both.candidate = 30_500 ∧
       q.residualOf (q.candidateOf lists (countsOf 0 0 1)) = 28_000 := by
   decide
+
+/-! ## The policy of a change strategy -/
+
+/-- A coinbase shielding does not depend on the policy for transparent change. The fixed context has
+the lists of a change strategy with each policy. The wallet has one P2PKH coinbase output of 30,000,
+the count of the caller is 1, the threshold is 1, and the fee is the fixed fee 1,000. With each
+policy, the class of the output is a source class of the request, and the payment to Ironwood is
+worth 29,000. The fixed context alone, for a payment, does not have that source class with the
+policy `requireTransparentChange`. -/
+example (policy : TransparentChangePolicy) :
+    let sc := (allFunds allPools [p2pkhCoinbase] (.fixed 1_000)).withStrategy (strategyWith policy)
+    let q := AllFundsRequest.coinbaseShielding sc .ironwood 1 1
+    let lists := (viewOf [output p2pkhCoinbase 30_000 0]).searchLists q.params
+    let P := allFundsProposal (fun _ => []) [output p2pkhCoinbase 30_000 0] (.noChangeOutput none)
+      [] (zat 1_000)
+    sc.isSourceClass p2pkhCoinbase = decide (policy ≠ .requireTransparentChange) ∧
+      q.params.sourceClasses p2pkhCoinbase = true ∧ q.MeetsPreconditions ∧
+      q.maxSpendable lists = .ok (.result P) ∧ q.everything noReports lists = .ok (.result P) ∧
+      q.residualOf P.candidate = 29_000 := by
+  cases policy <;> decide
+
+/-- The source classes of an all-funds request are the same for both values of
+`SearchContext.requiresTransparentChange` in its fixed context, by
+`AllFundsRequest.contextWith_requiresTransparentChange`. -/
+example (q : AllFundsRequest) (b : Bool) (t : TransparentClass) :
+    { q with context := { q.context with requiresTransparentChange := b } }.params.sourceClasses t =
+      q.params.sourceClasses t :=
+  congrArg (fun sc => sc.isSourceClass t) (q.contextWith_requiresTransparentChange b 0)
 
 /-! ## A recipient of ZIP 320 -/
 

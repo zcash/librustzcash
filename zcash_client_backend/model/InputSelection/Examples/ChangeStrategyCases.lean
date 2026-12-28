@@ -112,7 +112,9 @@ example (U : PoolSet) :
 mode without a change output first. The shielded change follows when the account can receive change,
 with a policy other than `requireTransparentChange`. With that policy, and for an account that can
 receive change in no value pool, the list is the first change mode alone, without a successor. No
-list has the P2PKH change output, although the account has one. -/
+list has the P2PKH change output, although the account has one. The list is defined for every source
+summary. No attempt of a payment with the policy `requireTransparentChange` has a source class with
+coinbase outputs. -/
 example (policy : TransparentChangePolicy) :
     let s := strategyWith policy
     ∀ U ∈ [noPools, .single .orchard],

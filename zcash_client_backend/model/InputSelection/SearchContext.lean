@@ -33,8 +33,9 @@ The module holds these theorems:
 * a value pool has queries exactly when it is usable, permitted and has a cap of at least 1
   (`SearchContext.queried_eq_true_iff`); the transparent source classes are the permitted
   transparent input classes, without the classes with coinbase outputs when the payouts have a
-  transparent output (`SearchContext.isSourceClass_eq_true_iff`): by a consensus rule, a transaction
-  that spends a coinbase output has no transparent output;
+  transparent output or the policy for transparent change is `requireTransparentChange`
+  (`SearchContext.isSourceClass_eq_true_iff`): by a consensus rule, a transaction that spends a
+  coinbase output has no transparent output;
 * the fixed context with another dust action (`SearchContext.withDustAction`) has the rule
   contexts of the fixed context with that dust action (`SearchContext.ruleContext_withDustAction`),
   the same parameters of the call (`SearchContext.params_withDustAction`), and the guarantees when
@@ -86,7 +87,8 @@ its attempts. The structure holds the closure states, the payouts, the settings 
 usable value pools, the value pools in which the account can receive change, the value pools that
 the spend policy of the caller permits as sources, the transparent sources that the request names,
 the policy for locked notes, the note selection of the spend policy, the layout context, the fee
-rule, the limits, and the change modes that the change strategy lists. -/
+rule, the limits, the change modes that the change strategy lists, and whether the policy of the
+change strategy of a payment is `requireTransparentChange`. -/
 structure SearchContext where
   /-- For each value pool, the closure state at the target height: the stricter of the state
   that the caller supplies and the state under the consensus rules. -/
@@ -124,6 +126,14 @@ structure SearchContext where
   change strategy lists when it is asked for one change output (the split policy
   `SplitPolicy::single_output()` of `zcash_client_backend::fees`), most preferred first. -/
   listedModes : AttemptKind → SourceSummary → List ChangeMode
+  /-- Whether the caller chose the policy `requireTransparentChange` for the change strategy of a
+  payment. The value is that of the policy, and not a fact about the transaction: with another
+  policy it is `false`, also when the account has no receiver for shielded change.
+  `SearchContext.withStrategy` sets it. With the value `true`, no transparent input class with
+  coinbase outputs is a source class (`SearchContext.isSourceClass`), and coinbase outputs alone are
+  no sources of the request (`SearchContext.NotOnlyCoinbase`). Only a payment depends on the value
+  (`AllFundsRequest.contextWith_requiresTransparentChange`). -/
+  requiresTransparentChange : Bool := false
 
 namespace SearchContext
 
@@ -257,22 +267,25 @@ theorem queried_eq_true_iff (sc : SearchContext) (x : Pool) :
 
 /-- Whether a transparent input class is a source class of the request. The argument `sc` is the
 fixed context, and `t` is the class. The result is `true` when the spend policy of the caller
-permits `t`, and `t` has no coinbase outputs or the payouts have no transparent output. The wallet
-builds no candidate with an input of any other transparent input class. -/
+permits `t`, and `t` has no coinbase outputs or two facts hold: the payouts have no transparent
+output, and `sc.requiresTransparentChange = false`. The wallet builds no candidate with an input of
+any other transparent input class. -/
 def isSourceClass (sc : SearchContext) (t : TransparentClass) : Bool :=
   sc.transparentSources.permitted t &&
-    !(t.coinbase && !sc.payouts.transparentOutputs.isEmpty)
+    !(t.coinbase && (sc.requiresTransparentChange || !sc.payouts.transparentOutputs.isEmpty))
 
 /-- The transparent input class `t` is a source class of the request exactly when the spend policy
-of the caller permits `t`, and the payouts have no transparent output if `t` has coinbase
-outputs. -/
+of the caller permits `t`, and two facts hold if `t` has coinbase outputs: the payouts have no
+transparent output, and `sc.requiresTransparentChange = false`. -/
 theorem isSourceClass_eq_true_iff (sc : SearchContext) (t : TransparentClass) :
     sc.isSourceClass t = true ↔
       sc.transparentSources.permitted t = true ∧
-        (t.coinbase = true → sc.payouts.transparentOutputs = []) := by
+        (t.coinbase = true →
+          sc.payouts.transparentOutputs = [] ∧ sc.requiresTransparentChange = false) := by
   rw [isSourceClass, Bool.and_eq_true, ← List.isEmpty_iff]
   refine and_congr Iff.rfl ?_
-  cases t.coinbase <;> cases sc.payouts.transparentOutputs.isEmpty <;> decide
+  cases t.coinbase <;> cases sc.payouts.transparentOutputs.isEmpty <;>
+    cases sc.requiresTransparentChange <;> decide
 
 /-- The parameters of the call of a search. The argument `sc` is the fixed context. The result
 holds the floor of the fee rule `sc.feeRule.floor`, the cap `sc.cap`, the value pools with

@@ -33,6 +33,7 @@ namespace InputSelection.Examples.FreeOutputListCases
 open InputSelection
 open InputSelection.Examples.Fixtures (zat ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
+open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures
 open InputSelection.Examples.NoChangeFixtures (noChangeThenIronwood noChangeLast)
 open InputSelection.Examples.SplitFixtures (splitOf)
@@ -60,23 +61,25 @@ example :
   decide +kernel
 
 /-- A first coinbase output for which the list has no change mode with a change output, with 4 grace
-actions. The account can receive shielded change in no value pool, and the P2PKH output of 30,000
-pays with P2PKH change. With a coinbase output, a transaction has no transparent change, and the
-change strategy lists a change mode without a change output alone. The wallet does not add the
-coinbase output of 500, and the proposal is the unswept proposal. The P2PKH output of 500 is at the
-same address and is no coinbase output. The wallet adds it. -/
+actions. The policy is `transparentChangeAllowed`, the account can receive shielded change in no
+value pool, and the P2PKH output of 30,000 pays with P2PKH change. With a coinbase output, a
+transaction has no transparent change, and the change strategy lists a change mode without a change
+output alone. The wallet does not add the coinbase output of 500, and the proposal is the unswept
+proposal. The P2PKH output of 500 is at the same address and is no coinbase output. The wallet adds
+it. -/
 example :
     let sc := withoutShieldedReceiver
       (gracePayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase] 4)
+    let s := strategyWith .transparentChangeAllowed
     let fixed := output p2pkh 30_000 0
     let unswept := proposalWithFee [fixed] [] p2pkhMode (zat 6_000) (zat 4_000)
     let withCoinbase := unswept.attempt.withSources unswept.attempt.sources
       [fixed, output p2pkhCoinbase 500 1]
-    (sc.withStrategy toP2pkh).listedModes withCoinbase.kind withCoinbase.sourceSummary =
+    (sc.withStrategy s).listedModes withCoinbase.kind withCoinbase.sourceSummary =
         [noChangeLast] ∧
-      proposalFor sc toP2pkh (viewWith .ironwood [] [fixed, output p2pkhCoinbase 500 1]) =
+      proposalFor sc s (viewWith .ironwood [] [fixed, output p2pkhCoinbase 500 1]) =
         .ok (.result unswept) ∧
-      proposalFor sc toP2pkh (viewWith .ironwood [] [fixed, output p2pkh 500 1]) =
+      proposalFor sc s (viewWith .ironwood [] [fixed, output p2pkh 500 1]) =
         .ok (.result (proposalWithFee [fixed, output p2pkh 500 1] [] p2pkhMode (zat 6_500)
           (zat 4_000))) := by
   decide +kernel

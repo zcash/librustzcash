@@ -8,8 +8,9 @@ outputs that the wallet holds:
 
 * each transparent output that the request fixes is worth at least its relay dust threshold
   (`SearchContext.PayoutsAboveRelayDust`);
-* a request with a transparent output among its payouts does not name coinbase outputs as its only
-  sources (`SearchContext.NotOnlyCoinbase`);
+* a request with a transparent output among its payouts, or with the policy
+  `requireTransparentChange`, does not name coinbase outputs as its only sources
+  (`SearchContext.NotOnlyCoinbase`);
 * a request that names an ephemeral receiver names no other source (`SearchContext.EphemeralAlone`).
 
 For each check there is a theorem with the condition under which it fails
@@ -57,17 +58,18 @@ theorem not_payoutsAboveRelayDust_iff (sc : SearchContext) :
 /-! ## Coinbase outputs as sources -/
 
 /-- The check that coinbase outputs are not the only sources of a request with a transparent output
-among its payouts. The argument `sc` is the fixed context. The proposition holds when one of these
-conditions holds:
+among its payouts, or with the policy `requireTransparentChange`. The argument `sc` is the fixed
+context. The proposition holds when one of these conditions holds:
 
-* the payouts have no transparent output, neither a transparent payment nor an ephemeral output;
+* the payouts have no transparent output, neither a transparent payment nor an ephemeral output, and
+  `sc.requiresTransparentChange = false`;
 * the spend policy of the caller permits no transparent input class;
 * it permits a transparent input class without coinbase outputs;
 * it permits a value pool, also one that is not usable.
 
 The check is about what the request names. A permitted class need not hold a spendable output. -/
 def NotOnlyCoinbase (sc : SearchContext) : Prop :=
-  sc.payouts.transparentOutputs = [] ∨
+  (sc.payouts.transparentOutputs = [] ∧ sc.requiresTransparentChange = false) ∨
     (∀ t ∈ TransparentClass.all, sc.transparentSources.permitted t = false) ∨
     (∃ t ∈ TransparentClass.all,
       sc.transparentSources.permitted t = true ∧ t.coinbase = false) ∨
@@ -78,16 +80,17 @@ instance (sc : SearchContext) : Decidable sc.NotOnlyCoinbase :=
   inferInstanceAs (Decidable (_ ∨ _ ∨ _ ∨ _))
 
 /-- The check of the coinbase outputs fails exactly when four conditions hold: the payouts have a
-transparent output; the spend policy of the caller permits some transparent input class; every
-transparent input class that it permits has coinbase outputs; and it permits no value pool. -/
+transparent output, or `sc.requiresTransparentChange = true`; the spend policy of the caller permits
+some transparent input class; every transparent input class that it permits has coinbase outputs;
+and it permits no value pool. -/
 theorem not_notOnlyCoinbase_iff (sc : SearchContext) :
     ¬ sc.NotOnlyCoinbase ↔
-      sc.payouts.transparentOutputs ≠ [] ∧
+      (sc.payouts.transparentOutputs ≠ [] ∨ sc.requiresTransparentChange = true) ∧
         (∃ t, sc.transparentSources.permitted t = true) ∧
         (∀ t, sc.transparentSources.permitted t = true → t.coinbase = true) ∧
         ∀ x, sc.permitted x = false := by
   simp only [NotOnlyCoinbase, not_or, not_exists, not_and, Bool.not_eq_false, Bool.not_eq_true]
-  refine and_congr Iff.rfl (and_congr ⟨fun h => ?_, fun ⟨t, ht⟩ h => ?_⟩ (and_congr
+  refine and_congr Decidable.imp_iff_not_or (and_congr ⟨fun h => ?_, fun ⟨t, ht⟩ h => ?_⟩ (and_congr
     ⟨fun h t => h t (TransparentClass.mem_all t), fun h t _ => h t⟩ Iff.rfl))
   · have hsome : ∃ t ∈ TransparentClass.all, sc.transparentSources.permitted t = true :=
       Decidable.byContradiction fun hno => h fun t ht =>

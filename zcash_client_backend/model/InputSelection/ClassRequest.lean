@@ -125,9 +125,10 @@ inductive ClassRequestError where
 -/
 structure ClassRequest where
   /-- The fixed context. The wallet does not use its payouts, its permitted value pools, its lists
-  of change modes, its note selection or its value for a change memo. The transparent input classes
-  that it permits are those of the legacy outputs, also the classes with coinbase outputs. No
-  coinbase output is an input: the transaction has a transparent output. -/
+  of change modes, its note selection, its value for a change memo or its value
+  `requiresTransparentChange`. The transparent input classes that it permits are those of the legacy
+  outputs, also the classes with coinbase outputs. No coinbase output is an input: the transaction
+  has a transparent output. -/
   context : SearchContext
   /-- What the request takes from each value pool. -/
   pools : Pool → ClassTake
@@ -255,7 +256,7 @@ theorem transparent_mem_over_iff (t : TransparentClass) :
   refine and_congr_right fun _ => and_congr_right fun _ => ?_
   cases t.coinbase
   · exact iff_of_true (fun h => (nomatch h)) rfl
-  · exact iff_of_false (fun h => hout (h rfl)) Bool.noConfusion
+  · exact iff_of_false (fun h => hout (h rfl).1) Bool.noConfusion
 
 /-- A part with fewer value pools, and with the legacy outputs only when the other part has them,
 has no further input class. -/

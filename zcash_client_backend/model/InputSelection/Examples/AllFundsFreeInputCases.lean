@@ -17,6 +17,7 @@ open InputSelection
 open InputSelection.Examples.Fixtures (allPools zat note notesOf noPayouts ironwoodOne)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.OutputPaymentFixtures (transparentPayoutOf viewWith)
+open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.AllFundsFixtures
 
 /-! ## Which classes take part -/
@@ -102,6 +103,20 @@ example :
     (q 1).withFreeInputs (lists 1) U = U ∧ (q 2).withFreeInputs (lists 2) U = Q ∧
       (q 2).residualOf U.candidate = 40_000 ∧ (q 2).residualOf Q.candidate = 40_600 := by
   decide
+
+/-- The free inputs of a coinbase shielding do not depend on the policy for transparent change. The
+request, the outputs and the fee are those above, with the count 2 of the caller, and the fixed
+context has the lists of a change strategy with each policy. The wallet adds the coinbase output of
+600 with each policy, also with `requireTransparentChange`. -/
+example (policy : TransparentChangePolicy) :
+    let sc := (allFunds allPools [p2pkhCoinbase] graceTen).withStrategy (strategyWith policy)
+    let q := AllFundsRequest.coinbaseShielding sc .ironwood 100 2
+    let eligible := output p2pkhCoinbase 50_000 0
+    let free := output p2pkhCoinbase 600 1
+    let U := allFundsProposal (fun _ => []) [eligible] (.noChangeOutput none) [] (zat 10_000)
+    q.withFreeInputs ((viewOf [eligible, free]).searchLists q.params) U =
+      allFundsProposal (fun _ => []) [eligible, free] (.noChangeOutput none) [] (zat 10_000) := by
+  cases policy <;> decide
 
 /-- The range of the input totals. Beside an output of 2,099,999,999,999,500, uneconomic outputs of
 600 and 500 have no room below `MAX_MONEY` together, and the first of them has none alone. The

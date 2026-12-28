@@ -10,9 +10,9 @@ Requests of an account that can receive shielded change in no value pool, with P
 only sources, with and without a change memo: the error of the change memo, and the error of an
 earlier check. A request without a source has the error of the change modes. An account that can
 receive change in every value pool has the error of the change memo with the policy
-`requireTransparentChange`. One example has the lists of change modes for the two orders of the
-change memo and the change strategy. The module also has the theorems about these errors,
-instantiated.
+`requireTransparentChange`, and the error of the coinbase outputs when they are the only permitted
+sources. One example has the lists of change modes for the two orders of the change memo and the
+change strategy. The module also has the theorems about these errors, instantiated.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -23,7 +23,7 @@ namespace InputSelection.Examples.MemoErrorCases
 open InputSelection
 open InputSelection.Examples.Fixtures (ironwoodPayment)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkh p2pkhMode classSources twoTransparentPayments)
+  (p2pkh p2pkhCoinbase p2pkhMode classSources twoTransparentPayments)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith noPools withoutNotes)
 open InputSelection.Examples.NoChangeFixtures (noChangeSearch noChangeThenP2pkh noChangeLast)
 open InputSelection.Examples.OutputSetFixtures (outputLists)
@@ -91,6 +91,21 @@ example :
       (sc.withMemo true).checkErrorFor? (strategyWith .transparentChangeAllowed) = none := by
   decide
 
+/-- Coinbase outputs as the only permitted sources, no permitted value pool, a change memo and a
+payment in Ironwood, for an account that can receive change in every value pool. With the policy
+`requireTransparentChange`, the request fails two checks: that of the coinbase outputs, and that of
+the change modes. The first of the two comes earlier, so the error is that of the coinbase outputs,
+and not that of the change memo. With the policy `transparentChangeAllowed`, every check passes. -/
+example :
+    let sc := { (memoSearch ironwoodPayment).withMemo true with
+      canReceiveChange := fun _ => true
+      transparentSources := classSources [p2pkhCoinbase] }
+    let require := sc.withStrategy (strategyWith .requireTransparentChange)
+    sc.checkErrorFor? (strategyWith .requireTransparentChange) = some .onlyCoinbaseSources ∧
+      ¬ require.NotOnlyCoinbase ∧ ¬ require.HasPotentialChangeMode ∧
+      sc.checkErrorFor? (strategyWith .transparentChangeAllowed) = none := by
+  decide
+
 /-- Every request with a change memo and the policy `requireTransparentChange` fails the check of
 the change modes, by `SearchContext.not_hasPotentialChangeMode_of_requireTransparentChange`. -/
 example (sc : SearchContext) (s : ChangeStrategy) (hp : s.policy = .requireTransparentChange) :
@@ -107,11 +122,12 @@ example :
         some .noPotentialChangeMode := by
   decide
 
-/-- The error of the change modes means that the request has no potential attempt, for every change
-strategy, with and without a change memo, by
+/-- The error of the change modes means that the request with the change strategy has no potential
+attempt, for every change strategy, with and without a change memo, by
 `SearchContext.checkErrorFor?_eq_noPotentialChangeMode_iff`. -/
 example (sc : SearchContext) (s : ChangeStrategy)
-    (h : sc.checkErrorFor? s = some .noPotentialChangeMode) : sc.potentialAttempts = [] :=
+    (h : sc.checkErrorFor? s = some .noPotentialChangeMode) :
+    (sc.withStrategy s).potentialAttempts = [] :=
   ((sc.checkErrorFor?_eq_noPotentialChangeMode_iff s).mp h).2
 
 /-- With a change memo, an earlier check that fails keeps its error: here Ironwood holds a payment
@@ -160,7 +176,8 @@ example (sc : SearchContext) : (sc.withMemo false).withMemo false = sc.withMemo 
 /-- In the first request, no change mode that the change strategy lists without the change memo has
 a shielded change output, by `SearchContext.changePool_eq_none_of_noChangeOutputForMemo`. -/
 example {p : PotentialAttempt}
-    (hp : p ∈ ((memoSearch twoTransparentPayments).withMemo true).potentialAttempts)
+    (hp : p ∈ (((memoSearch twoTransparentPayments).withMemo true).withStrategy
+      (strategyWith .transparentChangeAllowed)).potentialAttempts)
     {m : ChangeMode}
     (hm : m ∈ ((((memoSearch twoTransparentPayments).withMemo true).withMemo false).withStrategy
       (strategyWith .transparentChangeAllowed)).listedModes p.kind

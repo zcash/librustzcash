@@ -34,14 +34,17 @@ theorem for each policy:
 With a change memo, or a source class with coinbase outputs, a transaction cannot have a transparent
 change output (`ChangeStrategy.transparentChange_of_coinbase_or_memo`). The change outputs are then
 the shielded change with the first two policies
-(`ChangeStrategy.changeOutputs_of_coinbase_or_memo`), and there is none with the third.
+(`ChangeStrategy.changeOutputs_of_coinbase_or_memo`), and there is none with the third. No payment
+with the third policy spends a coinbase output: no class with coinbase outputs is a source class of
+it (`SearchContext.isSourceClass_eq_false_of_requireTransparentChange`).
 
 A change mode without a change output comes before the change modes with these change outputs
 exactly when the caller gave no change memo.
 
 The module also defines the fixed context of a search with the lists of a change strategy
 (`SearchContext.withStrategy`). These lists do not depend on the dust action
-(`SearchContext.withStrategy_withDustAction`).
+(`SearchContext.withStrategy_withDustAction`). That fixed context also holds whether the policy is
+`requireTransparentChange` (`SearchContext.requiresTransparentChange`).
 
 The list has no value pool in which the account cannot receive change, and no transparent change
 output without a receiver of the account or without a known input size. With the policy
@@ -70,7 +73,8 @@ inductive TransparentChangePolicy where
   /-- The change goes to a value pool, or to the transparent change output when there is no shielded
   change. -/
   | transparentChangeAllowed
-  /-- The change goes to the transparent change output, and the list has no shielded change. -/
+  /-- The change goes to the transparent change output, and the list has no shielded change. No
+  class with coinbase outputs is a source class of a payment with this policy. -/
   | requireTransparentChange
   deriving DecidableEq, Repr
 
@@ -334,10 +338,13 @@ namespace SearchContext
 /-- The fixed context with the lists of a change strategy. The argument `sc` is the fixed context,
 and `s` is the change strategy. In the result, the change modes that the change strategy lists for
 the kind `k` and the source summary `src` are
-`s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange k src`. Every other value of the result
-is that of `sc`. -/
+`s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange k src`. The value
+`requiresTransparentChange` of the result is `true` exactly when the policy of `s` is
+`requireTransparentChange`. Every other value of the result is that of `sc`. -/
 def withStrategy (sc : SearchContext) (s : ChangeStrategy) : SearchContext :=
-  { sc with listedModes := s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange }
+  { sc with
+    listedModes := s.modes sc.settings.hasMemo sc.closures sc.canReceiveChange
+    requiresTransparentChange := decide (s.policy = .requireTransparentChange) }
 
 /-- The lists of a change strategy do not depend on the dust action. For the fixed context `sc`, the
 change strategy `s` and the dust action `action`, the fixed context
@@ -346,6 +353,16 @@ theorem withStrategy_withDustAction (sc : SearchContext) (s : ChangeStrategy)
     (action : DustAction) :
     (sc.withDustAction action).withStrategy s = (sc.withStrategy s).withDustAction action :=
   rfl
+
+/-- With the policy `requireTransparentChange`, no class with coinbase outputs is a source class of
+the payment. Let the policy of the change strategy `s` be `requireTransparentChange`, and let the
+transparent input class `t` have coinbase outputs. Then `t` is no source class of the request of
+`sc.withStrategy s`, also when the spend policy permits `t`. -/
+theorem isSourceClass_eq_false_of_requireTransparentChange (sc : SearchContext) {s : ChangeStrategy}
+    (hp : s.policy = .requireTransparentChange) {t : TransparentClass}
+    (hcoinbase : t.coinbase = true) : (sc.withStrategy s).isSourceClass t = false :=
+  Bool.eq_false_iff.mpr fun h =>
+    absurd hp (of_decide_eq_false (((isSourceClass_eq_true_iff _ t).mp h).2 hcoinbase).2)
 
 end SearchContext
 

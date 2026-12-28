@@ -48,8 +48,8 @@ inductive RequestError where
   | closedPoolPayment
   /-- A transparent output that the request fixes is worth less than its relay dust threshold. -/
   | payoutBelowRelayDust
-  /-- The payouts have a transparent output, and coinbase outputs are the only sources that the
-  request names. -/
+  /-- The payouts have a transparent output, or the policy for transparent change is
+  `requireTransparentChange`, and coinbase outputs are the only sources that the request names. -/
   | onlyCoinbaseSources
   /-- The request names an ephemeral receiver together with another source. -/
   | ephemeralWithOtherSource
@@ -90,15 +90,15 @@ first or the second stage of closure holds a payment, then that every value pool
 payment is usable, then that every value pool whose bundle the padding of the caller requires is
 usable, then that each transparent output that the request fixes is worth at least its relay dust
 threshold, then that coinbase outputs are not the only sources of a request with a transparent
-output among its payouts, then that a request that names an ephemeral receiver names no other
-source, and then that the change strategy lists a change mode for some potential attempt. The result
-is the error of the first check that fails: `some .closedPoolPayment`, `some .paymentPoolNotUsable`,
-`some (.requiredBundleNotUsable x)` for the first value pool `x` that fails the check of the
-required bundles, `some .payoutBelowRelayDust`, `some .onlyCoinbaseSources`,
-`some .ephemeralWithOtherSource`, or `some .noPotentialChangeMode`; and `none` when every check
-passes. The last check fails for every request without a permitted value pool and without a
-transparent source class. The checks about transparent sources come before it, so such a request can
-also have one of their errors. -/
+output among its payouts or with the policy `requireTransparentChange`, then that a request that
+names an ephemeral receiver names no other source, and then that the change strategy lists a change
+mode for some potential attempt. The result is the error of the first check that fails:
+`some .closedPoolPayment`, `some .paymentPoolNotUsable`, `some (.requiredBundleNotUsable x)` for the
+first value pool `x` that fails the check of the required bundles, `some .payoutBelowRelayDust`,
+`some .onlyCoinbaseSources`, `some .ephemeralWithOtherSource`, or `some .noPotentialChangeMode`; and
+`none` when every check passes. The last check fails for every request without a permitted value
+pool and without a transparent source class. The checks about transparent sources come before it, so
+such a request can also have one of their errors. -/
 def checkError? (sc : SearchContext) : Option RequestError :=
   (RequestError.unless sc.NoClosedPoolPayment .closedPoolPayment).or <|
   (RequestError.unless sc.PaymentPoolsUsable .paymentPoolNotUsable).or <|

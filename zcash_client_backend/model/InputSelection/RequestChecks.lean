@@ -18,8 +18,9 @@ The wallet makes the seven checks in this order:
 * every value pool whose bundle the padding of the caller requires is usable;
 * each transparent output that the request fixes is worth at least its relay dust threshold
   (`SearchContext.PayoutsAboveRelayDust`);
-* a request with a transparent output among its payouts does not name coinbase outputs as its only
-  sources (`SearchContext.NotOnlyCoinbase`);
+* a request with a transparent output among its payouts, or with the policy
+  `requireTransparentChange`, does not name coinbase outputs as its only sources
+  (`SearchContext.NotOnlyCoinbase`);
 * a request that names an ephemeral receiver names no other source (`SearchContext.EphemeralAlone`);
 * the change strategy lists a change mode for some potential attempt.
 
@@ -164,9 +165,10 @@ second stage of closure holds a payment (`NoClosedPoolPayment`); every value poo
 payment is usable (`PaymentPoolsUsable`); every value pool whose bundle the padding of the caller
 requires is usable (`RequiredBundlesUsable`); each transparent output that the request fixes is
 worth at least its relay dust threshold (`PayoutsAboveRelayDust`); a request with a transparent
-output among its payouts does not name coinbase outputs as its only sources (`NotOnlyCoinbase`); a
-request that names an ephemeral receiver names no other source (`EphemeralAlone`); and the change
-strategy lists a change mode for some potential attempt (`HasPotentialChangeMode`). -/
+output among its payouts, or with the policy `requireTransparentChange`, does not name coinbase
+outputs as its only sources (`NotOnlyCoinbase`); a request that names an ephemeral receiver names no
+other source (`EphemeralAlone`); and the change strategy lists a change mode for some potential
+attempt (`HasPotentialChangeMode`). -/
 structure PassesChecks (sc : SearchContext) : Prop where
   /-- No value pool in the first or the second stage of closure holds a payment. -/
   noClosedPoolPayment : sc.NoClosedPoolPayment
@@ -176,8 +178,8 @@ structure PassesChecks (sc : SearchContext) : Prop where
   requiredBundlesUsable : sc.RequiredBundlesUsable
   /-- Each transparent output that the request fixes is worth at least its relay dust threshold. -/
   payoutsAboveRelayDust : sc.PayoutsAboveRelayDust
-  /-- A request with a transparent output among its payouts does not name coinbase outputs as its
-  only sources. -/
+  /-- A request with a transparent output among its payouts, or with the policy
+  `requireTransparentChange`, does not name coinbase outputs as its only sources. -/
   notOnlyCoinbase : sc.NotOnlyCoinbase
   /-- A request that names an ephemeral receiver names no other source. -/
   ephemeralAlone : sc.EphemeralAlone

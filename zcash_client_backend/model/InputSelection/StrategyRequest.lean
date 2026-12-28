@@ -22,7 +22,7 @@ The module holds these theorems about `SearchContext.checkErrorFor?`:
   modes pass, and that check fails with the change strategy and passes without the change memo
   (`SearchContext.checkErrorFor?_eq_noChangeOutputForMemo_iff`);
 * it is `RequestError.noPotentialChangeMode` exactly when the checks before pass, that check fails,
-  and the request has no potential attempt
+  and the request with the change strategy has no potential attempt
   (`SearchContext.checkErrorFor?_eq_noPotentialChangeMode_iff`);
 * every other error is that of `SearchContext.checkError?`
   (`SearchContext.checkErrorFor?_eq_some_iff_of_ne`);
@@ -32,11 +32,12 @@ The module holds these theorems about `SearchContext.checkErrorFor?`:
   lists without the change memo for a potential attempt of the request has a shielded change output
   (`SearchContext.changePool_eq_none_of_noChangeOutputForMemo`).
 
-Without a change memo, the check of the change modes passes exactly when the request has a potential
-attempt (`SearchContext.hasPotentialChangeMode_withStrategy_iff`), because no list of a change
-strategy is then empty. With a change memo and the policy `requireTransparentChange`, it always
-fails (`SearchContext.not_hasPotentialChangeMode_of_requireTransparentChange`), because every list
-is then empty.
+Without a change memo, the check of the change modes passes exactly when the request with the change
+strategy has a potential attempt (`SearchContext.hasPotentialChangeMode_withStrategy_iff`), because
+no list of a change strategy is then empty. With a change memo and the policy
+`requireTransparentChange`, it always fails
+(`SearchContext.not_hasPotentialChangeMode_of_requireTransparentChange`), because every list is then
+empty.
 
 The errors of the three functions are those of `SearchContext.checkErrorFor?` and of the test of the
 range (`SearchContext.runRequestFor_eq_error_iff`, `SearchContext.runRequestReportFor_eq`,
@@ -124,11 +125,12 @@ theorem checkErrorFor?_eq_noChangeOutputForMemo_iff (sc : SearchContext) (s : Ch
 
 /-- The check of the change modes without a change memo. Let the caller give no change memo:
 `sc.settings.hasMemo = false`. Then the change strategy `s` lists a change mode for some potential
-attempt exactly when the request has a potential attempt: every list of `s` starts with a change
-mode without a change output. -/
+attempt exactly when the request of `sc.withStrategy s` has a potential attempt: every list of `s`
+starts with a change mode without a change output. -/
 theorem hasPotentialChangeMode_withStrategy_iff {sc : SearchContext} (s : ChangeStrategy)
     (h : sc.settings.hasMemo = false) :
-    (sc.withStrategy s).HasPotentialChangeMode ↔ sc.potentialAttempts ≠ [] := by
+    (sc.withStrategy s).HasPotentialChangeMode ↔
+      (sc.withStrategy s).potentialAttempts ≠ [] := by
   constructor
   · intro ⟨_, hp, _⟩
     exact List.ne_nil_of_mem hp
@@ -142,13 +144,13 @@ theorem hasPotentialChangeMode_withStrategy_iff {sc : SearchContext} (s : Change
 
 /-- The error of the change modes. It is the result exactly when the checks before the check of the
 change modes pass, the change strategy lists no change mode for any potential attempt, and the
-request has no potential attempt. The second fact follows from the third. -/
+request of `sc.withStrategy s` has no potential attempt. The second fact follows from the third. -/
 theorem checkErrorFor?_eq_noPotentialChangeMode_iff (sc : SearchContext) (s : ChangeStrategy) :
     sc.checkErrorFor? s = some .noPotentialChangeMode ↔
       (sc.withStrategy s).checkError? = some .noPotentialChangeMode ∧
-        sc.potentialAttempts = [] := by
+        (sc.withStrategy s).potentialAttempts = [] := by
   have hwithout : ¬ ((sc.withMemo false).withStrategy s).HasPotentialChangeMode ↔
-      sc.potentialAttempts = [] :=
+      (sc.withStrategy s).potentialAttempts = [] :=
     (not_congr (hasPotentialChangeMode_withStrategy_iff (sc := sc.withMemo false) s rfl)).trans
       Decidable.not_not
   rw [checkErrorFor?, Option.map_eq_some_iff, ← hwithout]
@@ -191,12 +193,13 @@ theorem checkErrorFor?_of_not_hasMemo {sc : SearchContext} (s : ChangeStrategy)
     · exact .inr ⟨hp, rfl⟩
 
 /-- The meaning of the error of the change memo. When the result is that error, every change mode
-that the change strategy lists without the change memo for a potential attempt has no shielded
-change output: it has transparent change or no change output. A change memo needs a shielded change
-output, so no change output that the request can have carries it. -/
+that the change strategy lists without the change memo for a potential attempt of
+`sc.withStrategy s` has no shielded change output: it has transparent change or no change output. A
+change memo needs a shielded change output, so no change output that the request can have carries
+it. -/
 theorem changePool_eq_none_of_noChangeOutputForMemo {sc : SearchContext} {s : ChangeStrategy}
     (h : sc.checkErrorFor? s = some .noChangeOutputForMemo) {p : PotentialAttempt}
-    (hp : p ∈ sc.potentialAttempts) {m : ChangeMode}
+    (hp : p ∈ (sc.withStrategy s).potentialAttempts) {m : ChangeMode}
     (hm : m ∈ ((sc.withMemo false).withStrategy s).listedModes p.kind p.sourceSummary) :
     changePool m.destination = none := by
   obtain ⟨herror, hwithout⟩ := (sc.checkErrorFor?_eq_noChangeOutputForMemo_iff s).mp h

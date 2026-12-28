@@ -125,7 +125,7 @@ theorem exists_cls_eq_of_mem_furtherOutputs (h : q.IsFinal lists v s P Q)
   have hstatus : ∀ o : SpendableOutput, q.allPart.params.sourceClasses o.cls = true →
       o.coinbase = false := fun o hsource =>
     Bool.eq_false_iff.mpr fun hc =>
-      nomatch ((SearchContext.isSourceClass_eq_true_iff _ _).mp hsource).2 hc
+      nomatch (((SearchContext.isSourceClass_eq_true_iff _ _).mp hsource).2 hc).1
   refine ⟨p, hp, heq, ?_⟩
   rw [SpendableOutput.cls_eq_of_address_eq heq, hstatus o (h.mem_furtherOutputs o ho).1,
     ← hstatus p (hP.selection.mem_outputs p hp).1]

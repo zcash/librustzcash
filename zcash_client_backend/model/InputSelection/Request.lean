@@ -15,8 +15,9 @@ up to the end of the search over the attempts. The wallet checks the request in 
    (`SearchContext.RequiredBundlesUsable`);
 4. each transparent output that the request fixes is worth at least its relay dust threshold
    (`SearchContext.PayoutsAboveRelayDust`);
-5. a request with a transparent output among its payouts does not name coinbase outputs as its only
-   sources (`SearchContext.NotOnlyCoinbase`);
+5. a request with a transparent output among its payouts, or with the policy
+   `requireTransparentChange`, does not name coinbase outputs as its only sources
+   (`SearchContext.NotOnlyCoinbase`);
 6. a request that names an ephemeral receiver names no other source
    (`SearchContext.EphemeralAlone`);
 7. the change strategy lists a change mode for some potential attempt

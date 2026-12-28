@@ -90,15 +90,26 @@ def coinbaseSearch : SearchContext :=
     transparentSources := classSources [p2pkhCoinbase] }
 
 /-- The layout of a transaction with one P2PKH coinbase input has no transparent output, by
-`SearchContext.outputSizes_eq_nil_of_coinbase`, for every change strategy, both kinds of attempt and
-every change mode for which rule V3 holds. -/
-example (s : ChangeStrategy) (k : AttemptKind) (m : ChangeMode)
+`SearchContext.outputSizes_eq_nil_of_coinbase`, for every change strategy whose policy is not
+`requireTransparentChange`, both kinds of attempt and every change mode for which rule V3 holds.
+With that policy, the class is no source class of the request, by
+`SearchContext.isSourceClass_eq_false_of_requireTransparentChange`. -/
+example (s : ChangeStrategy) (hp : s.policy ≠ .requireTransparentChange) (k : AttemptKind)
+    (m : ChangeMode)
     (hv3 : RuleV3 ((coinbaseSearch.withStrategy s).ruleContext k) (oneInput p2pkhCoinbase 60_000)
       m) :
     (v7Layout.layout ((coinbaseSearch.withStrategy s).ruleContext k) m
       (oneInput p2pkhCoinbase 60_000).counts).transparent.outputSizes = [] :=
-  SearchContext.outputSizes_eq_nil_of_coinbase (t := p2pkhCoinbase) rfl (by decide) (by decide) hv3
-    v7Layout
+  SearchContext.outputSizes_eq_nil_of_coinbase (t := p2pkhCoinbase) rfl
+    ((SearchContext.isSourceClass_eq_true_iff _ _).mpr ⟨rfl, fun _ => ⟨rfl, decide_eq_false hp⟩⟩)
+    (by decide) hv3 v7Layout
+
+/-- With the policy `requireTransparentChange`, the class of P2PKH coinbase outputs is no source
+class of the request, although the spend policy permits it. -/
+example (s : ChangeStrategy) (hp : s.policy = .requireTransparentChange) :
+    coinbaseSearch.isSourceClass p2pkhCoinbase = true ∧
+      (coinbaseSearch.withStrategy s).isSourceClass p2pkhCoinbase = false :=
+  ⟨by decide, SearchContext.isSourceClass_eq_false_of_requireTransparentChange _ hp rfl⟩
 
 /-- Rule V3 holds for such a candidate with change in Ironwood, for a change strategy with the
 policy `transparentChangeAllowed`, so the example before is not empty. -/
@@ -165,5 +176,28 @@ example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : Wal
           P.candidate.sourceSummary = []) :=
   ⟨SearchContext.proposeRequest_changePool_of_requireTransparentChange hagree h, fun hp ht =>
     SearchContext.proposeRequest_shieldedChange_of_transparentChangeAllowed hagree h hp ht⟩
+
+/-- With the policy `requireTransparentChange`, no proposal spends a coinbase output, by
+`SearchContext.proposeRequest_coinbase_eq_false_of_requireTransparentChange`, for every request and
+every sweep. -/
+example {sc : SearchContext} {s : ChangeStrategy} {lists : SearchLists} {v : WalletView}
+    {splitsOf : List Note → Option (AttemptKind → SourceSummary → List ChangeMode)}
+    {sweep? : Option SweepPlan} {P : Proposal} (hp : s.policy = .requireTransparentChange)
+    (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P)) :
+    output p2pkhCoinbase 60_000 1 ∉ P.attempt.outputs := fun ho => nomatch
+  SearchContext.proposeRequest_coinbase_eq_false_of_requireTransparentChange hagree h hp _ ho
+
+/-- With the policy `requireTransparentChange` and without a change memo, the list of every attempt
+without a post-quantum output has the P2PKH change output of the account, by
+`SearchContext.transparent_mem_listedModes_of_requireTransparentChange`. The example holds for every
+request, also when its spend policy permits coinbase outputs. -/
+example (sc : SearchContext) (hmemo : sc.settings.hasMemo = false) (lists : SearchLists)
+    (a : Attempt) (hpq : a.sourceSummary.postQuantum = false)
+    (ha : a ∈ (sc.withStrategy (strategyWith .requireTransparentChange)).attempts lists) :
+    p2pkhMode ∈ (sc.withStrategy (strategyWith .requireTransparentChange)).listedModes a.kind
+      a.sourceSummary :=
+  SearchContext.transparent_mem_listedModes_of_requireTransparentChange rfl hmemo ha
+    (ChangeStrategy.transparentChange?_of_not_postQuantum hpq)
 
 end InputSelection.Examples.TransparentOutputCases

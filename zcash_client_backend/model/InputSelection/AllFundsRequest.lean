@@ -14,8 +14,10 @@ The fixed context of a request (`AllFundsRequest.context`) holds the other payou
 residual output. For a residual `r`, the wallet puts the residual output at the value `r` into the
 payouts, and the change mode of the request, without its split, takes the place of the lists of the
 change strategy (`AllFundsRequest.contextWith`). So the layout, the limits, the mode fee, the rules
-and the balance call of the model apply to an all-funds request. The numbers of the layout and the
-mode fee do not depend on `r` (`AllFundsRequest.layout_rules`, `AllFundsRequest.modeFee_rules`). The
+and the balance call of the model apply to an all-funds request. The policy of a change strategy for
+transparent change has no effect on the request
+(`AllFundsRequest.contextWith_requiresTransparentChange`). The numbers of the layout and the mode
+fee do not depend on `r` (`AllFundsRequest.layout_rules`, `AllFundsRequest.modeFee_rules`). The
 wallet computes them, and the source classes of the request, at the value 0 of the residual output.
 No amount of the residual output is known at that time, and the wallet compares no value 0 with a
 threshold.
@@ -50,7 +52,8 @@ namespace InputSelection
 value pools that the spend policy permits, and the source classes of the context. -/
 structure AllFundsRequest where
   /-- The fixed context, with the other payouts and the ZIP 233 amount, and without the residual
-  output. The wallet does not use its lists of change modes or its note selection. -/
+  output. The wallet does not use its lists of change modes, its note selection or its value
+  `requiresTransparentChange`. -/
   context : SearchContext
   /-- The residual output. -/
   residualOutput : ResidualOutput
@@ -67,12 +70,24 @@ namespace AllFundsRequest
 /-- The fixed context with the residual output at a value. The argument `q` is the request, and `r`
 is the value. The result has the payouts `q.residualOutput.payouts q.context.payouts r`. For every
 kind of attempt and every source summary, it lists the change mode of the request without its split,
-`q.residualOutput.changeMode.withoutSplit`, and no other. Every other value is that of
-`q.context`. -/
+`q.residualOutput.changeMode.withoutSplit`, and no other. Its value `requiresTransparentChange` is
+`false`, because an all-funds request does not depend on the policy for transparent change. Every
+other value is that of `q.context`. -/
 def contextWith (q : AllFundsRequest) (r : Nat) : SearchContext :=
   { q.context with
     payouts := q.residualOutput.payouts q.context.payouts r
-    listedModes := fun _ _ => [q.residualOutput.changeMode.withoutSplit] }
+    listedModes := fun _ _ => [q.residualOutput.changeMode.withoutSplit]
+    requiresTransparentChange := false }
+
+/-- The fixed context with the residual output does not depend on the value
+`requiresTransparentChange` of the fixed context of the request. For every request `q`, every value
+`b` of that field and every value `r` of the residual output, the request with `b` in its fixed
+context has the fixed context `q.contextWith r`. So the request has the same source classes for both
+values of the field, for the selection and for the free inputs. -/
+theorem contextWith_requiresTransparentChange (q : AllFundsRequest) (b : Bool) (r : Nat) :
+    { q with context := { q.context with requiresTransparentChange := b } }.contextWith r =
+      q.contextWith r :=
+  rfl
 
 /-- The context of rules V0 to V3 with the residual output at a value. The argument `q` is the
 request, and `r` is the value. An all-funds request has no attempt in the value pool of the

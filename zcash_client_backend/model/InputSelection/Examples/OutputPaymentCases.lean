@@ -17,8 +17,8 @@ that the wallet returns:
 * a request without a result, although one output and the note would pay, without a change memo and
   with one;
 * a payment from a transparent output and one from a note, with each policy for transparent change;
-  and the policy `requireTransparentChange` with a change memo and with a coinbase output, which can
-  make a request fail that other inputs would pay.
+  and the policy `requireTransparentChange` with a change memo, and with coinbase outputs, which the
+  wallet then does not spend.
 
 Before the examples for each policy, a request with Ironwood change has a change strategy with the
 policy `shieldChange`, and a request with P2PKH change or post-quantum change has `toP2pkh`, with
@@ -275,61 +275,57 @@ example (policy : TransparentChangePolicy) :
 /-! ## A coinbase output with the policy `requireTransparentChange`
 
 A transaction that spends a coinbase output has no transparent output. With the policy
-`requireTransparentChange`, it has no shielded change either. So a set with a coinbase output pays
-only when it pays exactly. The payments of these examples are worth 20,000 in Ironwood, and the fee
-is 1,000. The spend policy of the last three examples permits both P2PKH classes. -/
+`requireTransparentChange`, no class with coinbase outputs is a source class of a payment, so the
+wallet does not spend a coinbase output, also when the spend policy permits its class. The payments
+of these examples are worth 20,000 in Ironwood, and the fee is 1,000. -/
 
-/-- A P2PKH coinbase output alone. The output of 21,000 pays exactly, and the change mode has no
-successor. The output of 30,000 leaves the surplus 9,000, which has no destination. -/
+/-- A spend policy that permits P2PKH coinbase outputs alone, and a coinbase output of 30,000. When
+it permits no value pool, the request with the policy `requireTransparentChange` has the error for
+coinbase outputs as the only sources. It has that error also for an output of 21,000, which would
+pay exactly. With the policy `transparentChangeAllowed`, the output of 30,000 pays, with Ironwood
+change of 9,000. When the spend policy permits every value pool too, the check passes, and the
+request with the policy `requireTransparentChange` has the report "insufficient funds" with the sum
+0. The class of the output is no source class, and the view has no note. -/
 example :
     let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkhCoinbase]
-    proposalFor sc toP2pkh (viewWith .ironwood [] [output p2pkhCoinbase 21_000 0]) =
-        .ok (.result { paymentProposal [output p2pkhCoinbase 21_000 0] [] (.noChangeOutput none)
-            (zat 0) with
-          balance := { changeValues := [], feePaid := zat 1_000 } }) ∧
-      proposalFor sc toP2pkh (viewWith .ironwood [] [output p2pkhCoinbase 30_000 0]) =
-        .ok (.failure (some (.surplusHasNoDestination (zat 9_000)))) := by
+    let coinbaseAlone := { sc with permitted := fun _ => false }
+    let v := viewWith .ironwood [] [output p2pkhCoinbase 30_000 0]
+    proposalFor coinbaseAlone toP2pkh v = .error .onlyCoinbaseSources ∧
+      proposalFor coinbaseAlone toP2pkh (viewWith .ironwood [] [output p2pkhCoinbase 21_000 0]) =
+        .error .onlyCoinbaseSources ∧
+      proposalFor coinbaseAlone (strategyWith .transparentChangeAllowed) v =
+        .ok (.result (paymentProposal [output p2pkhCoinbase 30_000 0] [] ironwoodOne
+          (zat 9_000))) ∧
+      proposalFor sc toP2pkh v =
+        .ok (.failure (some (.insufficientFunds (zat 0) (some (zat 21_000))))) := by
   decide +kernel
 
-/-- A coinbase output of 30,000 and an Ironwood note of 25,000. The request fails: the wallet makes
-the attempt with the coinbase output alone first, and no attempt with the note alone. The report is
-about the coinbase output alone, whose surplus 9,000 has no destination. The note alone would pay,
-with P2PKH change of 4,000. It does so for the view without the coinbase output. -/
+/-- A coinbase output of 30,000 and an Ironwood note of 25,000. The spend policy permits both P2PKH
+classes. The note pays, with P2PKH change of 4,000. -/
 example :
-    let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]
     let onNote := paymentProposal [] [note 25_000 0] p2pkhMode (zat 4_000)
-    proposalFor sc toP2pkh coinbaseView =
-        .ok (.failure (some (.surplusHasNoDestination (zat 9_000)))) ∧
-      proposalFor sc toP2pkh (viewWith .ironwood [note 25_000 0] []) =
-        .ok (.result { onNote with attempt := { onNote.attempt with kind := .paymentPool } }) := by
+    proposalFor (outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]) toP2pkh
+        coinbaseView =
+      .ok (.result { onNote with attempt := { onNote.attempt with kind := .paymentPool } }) := by
   decide +kernel
 
-/-- A coinbase output of 50,000 and a P2PKH output of 40,000 that is no coinbase output. The request
-fails: the first set has the coinbase output, and so has the last. The report is about the last set,
-whose surplus 69,000 has no destination. The P2PKH output of 40,000 alone would pay, with P2PKH
-change of 19,000. It does so for the view without the coinbase output. -/
+/-- A coinbase output of 50,000 and a P2PKH output of 40,000 that is no coinbase output. The second
+output alone pays, with P2PKH change of 19,000. -/
 example :
-    let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]
-    proposalFor sc toP2pkh
+    proposalFor (outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]) toP2pkh
         (viewWith .ironwood [] [output p2pkhCoinbase 50_000 0, output p2pkh 40_000 1]) =
-        .ok (.failure (some (.surplusHasNoDestination (zat 69_000)))) ∧
-      proposalFor sc toP2pkh (viewWith .ironwood [] [output p2pkh 40_000 1]) =
-        .ok (.result (paymentProposal [output p2pkh 40_000 1] [] p2pkhMode (zat 19_000))) := by
+      .ok (.result (paymentProposal [output p2pkh 40_000 1] [] p2pkhMode (zat 19_000))) := by
   decide +kernel
 
 /-- A coinbase output of 5,000, a P2PKH output of 10,000 that is no coinbase output, and an Ironwood
-note of 30,000. The request fails: both outputs alone are short, and the wallet forms candidates
-with the note for the last set alone, which has the coinbase output. The surplus 24,000 of the note
-and both outputs has no destination. The note with the P2PKH output would pay, with P2PKH change of
-19,000. It does so for the view without the coinbase output. -/
+note of 30,000. The P2PKH output of 10,000 alone is short. It pays with the note, with P2PKH change
+of 19,000. -/
 example :
-    let sc := outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]
-    proposalFor sc toP2pkh (viewWith .ironwood [note 30_000 0]
+    proposalFor (outputPayment (ironwoodPayoutOf 20_000) [p2pkh, p2pkhCoinbase]) toP2pkh
+        (viewWith .ironwood [note 30_000 0]
           [output p2pkhCoinbase 5_000 0, output p2pkh 10_000 1]) =
-        .ok (.failure (some (.surplusHasNoDestination (zat 24_000)))) ∧
-      proposalFor sc toP2pkh (viewWith .ironwood [note 30_000 0] [output p2pkh 10_000 1]) =
-        .ok (.result (paymentProposal [output p2pkh 10_000 1] [note 30_000 0] p2pkhMode
-          (zat 19_000))) := by
+      .ok (.result (paymentProposal [output p2pkh 10_000 1] [note 30_000 0] p2pkhMode
+        (zat 19_000))) := by
   decide +kernel
 
 end InputSelection.Examples.OutputPaymentCases

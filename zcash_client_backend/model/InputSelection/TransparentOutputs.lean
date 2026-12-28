@@ -20,10 +20,13 @@ This module holds theorems about the transparent outputs of a transaction.
   post-quantum output (`SearchContext.proposeRequest_isPostQuantum_change`). With a change strategy
   whose policy is `shieldChange`, no proposal has transparent change
   (`SearchContext.proposeRequest_transparentOutputSizes_of_shieldChange`). With the policy
-  `requireTransparentChange`, no proposal has shielded change
-  (`SearchContext.proposeRequest_changePool_of_requireTransparentChange`). With the policy
-  `transparentChangeAllowed`, a proposal has transparent change only when the change strategy has no
-  shielded change for it
+  `requireTransparentChange`, no proposal spends a coinbase output
+  (`SearchContext.proposeRequest_coinbase_eq_false_of_requireTransparentChange`), and no proposal
+  has shielded change (`SearchContext.proposeRequest_changePool_of_requireTransparentChange`). With
+  that policy and without a change memo, the list of every attempt has the transparent change output
+  that the account has (`SearchContext.transparent_mem_listedModes_of_requireTransparentChange`).
+  With the policy `transparentChangeAllowed`, a proposal has transparent change only when the change
+  strategy has no shielded change for it
   (`SearchContext.proposeRequest_shieldedChange_of_transparentChangeAllowed`).
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
@@ -99,9 +102,9 @@ theorem proposeRequest_transparentOutputs (hagree : lists.AgreesWith v sc.params
 /-- A transaction that spends a coinbase output has no transparent output.
 
 Hypotheses: the transparent input class `t` has coinbase outputs and is a source class of the
-request (`SearchContext.isSourceClass`); the candidate `c` has an input of `t`; and rule V3 holds
-for `c` in the change mode `m`, for the lists of the change strategy `s` and an attempt of the kind
-`k`.
+request of `sc.withStrategy s` (`SearchContext.isSourceClass`); the candidate `c` has an input of
+`t`; and rule V3 holds for `c` in the change mode `m`, for the lists of the change strategy `s` and
+an attempt of the kind `k`.
 
 Conclusion: the layout of the transaction, for every layout context `lctx`, has no transparent
 output, neither a payout nor transparent change. The change mode `m` can be a split.
@@ -109,12 +112,12 @@ output, neither a payout nor transparent change. The change mode `m` can be a sp
 The candidate `c` can have inputs of any input classes. -/
 theorem outputSizes_eq_nil_of_coinbase {s : ChangeStrategy} {k : AttemptKind} {c : Candidate}
     {m : ChangeMode} {t : TransparentClass}
-    (hcoinbase : t.coinbase = true) (hsource : sc.isSourceClass t = true)
+    (hcoinbase : t.coinbase = true) (hsource : (sc.withStrategy s).isSourceClass t = true)
     (ht : 0 < c.counts (.transparent t))
     (hv3 : RuleV3 ((sc.withStrategy s).ruleContext k) c m) (lctx : LayoutContext) :
     (lctx.layout ((sc.withStrategy s).ruleContext k) m c.counts).transparent.outputSizes = [] := by
   have hpay : sc.payouts.transparentOutputs = [] :=
-    ((sc.isSourceClass_eq_true_iff t).mp hsource).2 hcoinbase
+    ((((sc.withStrategy s).isSourceClass_eq_true_iff t).mp hsource).2 hcoinbase).1
   have hsummary : c.sourceSummary.coinbase = true := decide_eq_true ⟨.transparent t, ht, hcoinbase⟩
   have hm := ChangeStrategy.transparentOutputSizes_of_mem_modes (s := s) (.inr (.inl hsummary)) hv3
   rw [ChangeMode.transparentOutputSizes_withoutSplit] at hm
@@ -182,6 +185,44 @@ theorem proposeRequest_changePool_of_requireTransparentChange {s : ChangeStrateg
     obtain ⟨_, hm, hx⟩ := ruleV3_listed (proposeRequest_ruleV3 hagree h) hc
     rw [ChangeStrategy.changePool_eq_none_of_mem_modes hp hm] at hx
     nomatch hx
+
+/-- With the policy `requireTransparentChange`, no proposal spends a coinbase output.
+
+Hypotheses: the lists agree with the view `v`; the function for the proposal of a request returns
+the result `P` for the change modes of the change strategy `s`; and the policy of `s` is
+`requireTransparentChange`.
+
+Conclusion: no transparent output that `P` spends has a class with coinbase outputs, neither an
+output of the attempt of the result nor a free input. The coinbase status is the one that the wallet
+has for the output. The theorem holds for every `splitsOf`, and with and without a sweep. -/
+theorem proposeRequest_coinbase_eq_false_of_requireTransparentChange {s : ChangeStrategy}
+    {P : Proposal} (hagree : lists.AgreesWith v (sc.withStrategy s).params)
+    (h : (sc.withStrategy s).proposeRequest lists splitsOf sweep? = .ok (.result P))
+    (hp : s.policy = .requireTransparentChange) :
+    ∀ o ∈ P.attempt.outputs, o.cls.coinbase = false := fun o ho =>
+  Bool.eq_false_iff.mpr fun hc =>
+    Bool.eq_false_iff.mp (isSourceClass_eq_false_of_requireTransparentChange sc hp hc)
+      ((proposeRequest_transparentInputs hagree h).2.2 o ho)
+
+/-- With the policy `requireTransparentChange` and without a change memo, the list of every attempt
+has the transparent change output that the account has for it.
+
+Hypotheses: the policy of the change strategy `s` is `requireTransparentChange`; the caller gave no
+change memo; `a` is an attempt of the list for `sc.withStrategy s`; and the account has the
+transparent change output `o` for the source summary of `a` (`ChangeStrategy.transparentChange?`).
+
+Conclusion: the change strategy lists the change mode with `o` for `a`. -/
+theorem transparent_mem_listedModes_of_requireTransparentChange {s : ChangeStrategy} {a : Attempt}
+    (hp : s.policy = .requireTransparentChange) (hmemo : sc.settings.hasMemo = false)
+    (ha : a ∈ (sc.withStrategy s).attempts lists) {o : TransparentChange}
+    (ho : s.transparentChange? a.sourceSummary = some o) :
+    .transparent o ∈ (sc.withStrategy s).listedModes a.kind a.sourceSummary := by
+  have hcoinbase : a.sourceSummary.coinbase = false := List.any_eq_false.mpr fun o ho hc =>
+    Bool.eq_false_iff.mp (isSourceClass_eq_false_of_requireTransparentChange sc hp hc)
+      (isSourceClass_of_mem_attempts ha o ho)
+  refine mem_baseListOf_iff.mpr (.inr ⟨.transparent o, ?_, rfl⟩)
+  rw [ChangeStrategy.changeOutputs_of_requireTransparentChange hp]
+  exact ChangeStrategy.mem_transparentChange_iff.mpr ⟨hcoinbase, hmemo, o, ho, rfl⟩
 
 /-- With the policy `transparentChangeAllowed`, a proposal has transparent change only when the
 change strategy has no shielded change for it.
