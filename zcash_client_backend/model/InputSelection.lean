@@ -173,6 +173,7 @@ import InputSelection.ProposalTests
 import InputSelection.TransparentProposal
 import InputSelection.TransparentOutputs
 import InputSelection.NoChangeProposal
+import InputSelection.StrategyReport
 import InputSelection.WholeSurplus
 import InputSelection.ResidualContext
 import InputSelection.ResidualOutput

@@ -234,8 +234,7 @@ change in no value pool, let the caller give no change memo, and let the transac
 coinbase output. The list starts with a change mode without a change output. The P2PKH change output
 follows when the transaction spends no post-quantum output. When it spends one, there is no
 transparent change output, and the list is the change mode without a change output alone. -/
-def noPostQuantumChange : ChangeStrategy :=
-  { strategyWith .transparentChangeAllowed with postQuantumChange? := none }
+def noPostQuantumChange : ChangeStrategy := withP2pkhChangeAlone .transparentChangeAllowed
 
 /-- The fixed context of a payment of 20,000 in Ironwood with the transparent source classes
 `classes`, for an account that can receive shielded change in no value pool. -/

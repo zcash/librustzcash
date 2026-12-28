@@ -9,15 +9,16 @@ Payouts with one payment (`ironwoodPayoutOf`, `transparentPayoutOf`), a view wit
 value pool and transparent outputs (`viewWith`), a layout context whose size estimate counts the
 transparent outputs (`outputBytesLayout`), the fixed context of a payment with transparent sources
 (`outputPayment`), one such context with the notes of a candidate (`outputPaymentSearch`,
-`ironwoodThirty`), change strategies (`toP2pkh`, `withoutReceivers`), the value of a request for a
-view (`proposalFor`), and the proposals of the examples (`paymentProposal`). The modules
-`OutputPaymentCases`, `OutputReportCases`, `ExactPaymentFixtures`, `ExactPaymentCases`,
-`RecordLimitCases`, `SuccessorTableCases`, `CoveringCountCases`, `FurtherOutputCases`,
-`ClassInputCases`, `FreeOutputFixtures`, `FreeOutputCases`, `FreeOutputRequestCases`,
-`FreeOutputFeeCases`, `FreeOutputListCases`, `FreeOutputChoiceCases`, `FreeOutputAddressCases`,
-`SweepOutputCases`, `AllFundsFixtures`, `AllFundsFailureFixtures`, `AllFundsPathCases`,
-`AllFundsFreeInputCases`, `AllFundsFinalCases`, `ClassRequestCases`, `ClassSelectionCases` and
-`ClassAnswerCases` use these values.
+`ironwoodThirty`), change strategies (`toP2pkh`, `withoutTransparentChange`, `withP2pkhChangeAlone`,
+`withoutReceivers`), the value of a request for a view (`proposalFor`), and the proposals of the
+examples (`paymentProposal`). The modules `OutputPaymentCases`, `OutputReportCases`,
+`ExactPaymentFixtures`, `ExactPaymentCases`, `RecordLimitCases`, `SuccessorTableCases`,
+`CoveringCountCases`, `FurtherOutputCases`, `ClassInputCases`, `FreeOutputFixtures`,
+`FreeOutputCases`, `FreeOutputRequestCases`, `FreeOutputFeeCases`, `FreeOutputListCases`,
+`FreeOutputChoiceCases`, `FreeOutputAddressCases`, `SweepOutputCases`, `AllFundsFixtures`,
+`AllFundsFailureFixtures`, `AllFundsPathCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases`,
+`ClassRequestCases`, `ClassSelectionCases`, `ClassAnswerCases` and `StrategyReportCases` use these
+values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -131,10 +132,19 @@ output first, and then the transparent change output. That output is a post-quan
 transaction spends a post-quantum output, and a P2PKH one otherwise. No list has shielded change. -/
 def toP2pkh : ChangeStrategy := strategyWith .requireTransparentChange
 
+/-- The change strategy `strategyWith policy` for an account without a receiver for a transparent
+change output. -/
+def withoutTransparentChange (policy : TransparentChangePolicy) : ChangeStrategy :=
+  { strategyWith policy with accountTransparentChange? := none, postQuantumChange? := none }
+
+/-- The change strategy `strategyWith policy` for an account whose only receiver for a transparent
+change output is a P2PKH receiver. -/
+def withP2pkhChangeAlone (policy : TransparentChangePolicy) : ChangeStrategy :=
+  { strategyWith policy with postQuantumChange? := none }
+
 /-- The change strategy `toP2pkh` for an account without a receiver for a transparent change output.
 -/
-def withoutReceivers : ChangeStrategy :=
-  { toP2pkh with accountTransparentChange? := none, postQuantumChange? := none }
+def withoutReceivers : ChangeStrategy := withoutTransparentChange .requireTransparentChange
 
 /-! ## The value of a request -/
 
