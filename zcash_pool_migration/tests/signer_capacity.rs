@@ -11,7 +11,7 @@
 //! not the note cap. These tests pin that difference: the same wallets that need several Keystone
 //! rounds under the default note cap plan in one round when sized for the signer, the note-cap API
 //! keeps behaving exactly as before, and the estimate previews the runs the planner will build.
-#![cfg(feature = "test-dependencies")]
+#![cfg(all(feature = "orchard", feature = "test-dependencies"))]
 
 use core::num::NonZeroUsize;
 

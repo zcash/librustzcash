@@ -47,7 +47,10 @@
 //!   treated as an ordinary payment.
 //!
 //! `v_transactions_with_pending_migrations` also exposes these columns, with zeros for scheduled
-//! migration transactions that have not been broadcast.
+//! migration transactions that have not been broadcast. It lists only the scheduled transactions
+//! that are built. In a Sapling to Ironwood migration, a transaction that spends a note of the
+//! migration itself is built once that note is mined, and a truncation of the wallet (a reorg, or a
+//! rewind on an unchanged chain) can require it to be built again; until then it has no row.
 //!
 //! ### Seed Phrase with Single Account
 //!
@@ -894,8 +897,9 @@ pub(crate) fn delete_account(
 
     // At this point, the only information remaining about the account is its entry in the
     // accounts table and its addresses; delete them. Any in-progress pool migration for this
-    // account is removed by the `ON DELETE CASCADE` on `orchard_ironwood_migrations.account_id`
-    // (its own child rows cascade from it in turn).
+    // account is removed by the `ON DELETE CASCADE` on the `account_id` of
+    // `orchard_ironwood_migrations` and `sapling_ironwood_migrations` (their own child rows cascade
+    // from them in turn).
     conn.execute(
         "DELETE FROM accounts WHERE uuid = :account_uuid",
         named_params![
@@ -4108,6 +4112,19 @@ pub(crate) fn get_tx_height(
     Ok(tx_height.filter(|h| h <= &chain_tip_height))
 }
 
+/// Returns whether the wallet has a record of the transaction `txid`, mined or not, with or without
+/// its raw bytes.
+pub(crate) fn is_transaction_recorded(
+    conn: &rusqlite::Connection,
+    txid: TxId,
+) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE txid = ?)",
+        [txid.as_ref()],
+        |row| row.get(0),
+    )
+}
+
 /// Returns the block hash for the block at the specified height,
 /// if any.
 pub(crate) fn get_block_hash(
@@ -5179,7 +5196,7 @@ pub(crate) fn truncate_to_height_internal<P: consensus::Parameters>(
     // either is noticeable, so it is driven here rather than left to the consumer to remember, and
     // it runs in the same transaction, at the height actually ACHIEVED — which a caller that asked
     // for a lower one never sees.
-    crate::pool_migration::orchard_ironwood::truncate_to_height(conn, truncation_height)?;
+    crate::pool_migration::truncate_to_height(conn, truncation_height)?;
 
     // A note's settled height asserts that every block after the note's block, through that
     // height, has been scanned. Blocks above the truncation height are discarded, so a settled

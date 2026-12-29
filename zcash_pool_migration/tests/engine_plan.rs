@@ -8,6 +8,8 @@
 //! inside the test binary. An integration test links the same library instance the mock was built
 //! against, so the types unify.
 
+#![cfg(feature = "orchard")]
+
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use zcash_protocol::TxId;

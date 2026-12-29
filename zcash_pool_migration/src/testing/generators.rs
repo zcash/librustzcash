@@ -22,7 +22,7 @@ use crate::engine::{
     BuiltTransaction, MigrationLockOwner, MigrationState, MigrationStatus, MigrationTransaction,
     MigrationTransferId, MigrationTxKind, MigrationTxState,
 };
-use crate::pools::crossing::{Crossing, OrchardToIronwood};
+use crate::pools::crossing::{Crossing, OrchardToIronwood, SaplingToIronwood};
 use crate::preparation::{
     PREP_TX_ACTIONS, PrepInput, PrepOutput, PrepTransaction, PreparationLimit, PreparationPlan,
 };
@@ -406,6 +406,59 @@ pub fn arb_migration_state() -> impl Strategy<Value = MigrationState<OrchardToIr
                 )
             },
         )
+}
+
+/// An arbitrary whole [`MigrationState`] of a migration from Sapling: a value of
+/// [`arb_migration_state`] with Sapling nullifiers.
+///
+/// Any 32 bytes encode a Sapling nullifier, while an Orchard one is a canonical field element. Each
+/// nullifier is therefore the Orchard one with a drawn mask added to its encoding bit by bit: the
+/// nullifiers of a state stay distinct, and most of them are no Orchard nullifier.
+pub fn arb_sapling_migration_state() -> impl Strategy<Value = MigrationState<SaplingToIronwood>> {
+    (arb_migration_state(), any::<[u8; 32]>()).prop_map(|(state, mask)| {
+        let transactions = state
+            .transactions()
+            .iter()
+            .map(|tx| {
+                let spend_nullifiers = tx
+                    .spend_nullifiers()
+                    .iter()
+                    .map(|nullifier| {
+                        let mut bytes = OrchardToIronwood::nullifier_to_bytes(nullifier);
+                        for (byte, mask) in bytes.iter_mut().zip(mask) {
+                            *byte ^= mask;
+                        }
+                        SaplingToIronwood::nullifier_from_bytes(&bytes)
+                            .expect("every encoding is a Sapling nullifier")
+                    })
+                    .collect();
+                MigrationTransaction::from_parts(
+                    tx.id(),
+                    tx.kind(),
+                    tx.built().cloned(),
+                    tx.depends_on().clone(),
+                    tx.scheduled_height(),
+                    tx.expiry_height(),
+                    tx.anchor_boundary(),
+                    tx.state(),
+                    tx.lock_owner(),
+                    tx.unsatisfiable(),
+                    spend_nullifiers,
+                    tx.broadcast_failure_at(),
+                    tx.source_change(),
+                )
+                .expect("the artifact still matches the state")
+            })
+            .collect();
+        MigrationState::from_parts(
+            state.status(),
+            state.denominations().clone(),
+            state.preparation().clone(),
+            transactions,
+            state.anchor_bucket_interval(),
+            state.replan_threshold(),
+        )
+    })
 }
 
 // --- conformance suite over the store traits ---

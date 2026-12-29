@@ -914,6 +914,15 @@ mod tests {
             db::TABLE_ORCHARD_TREE_CHECKPOINTS,
             db::TABLE_ORCHARD_TREE_RETAINED_CHECKPOINTS,
             db::TABLE_ORCHARD_TREE_SHARDS,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_CROSSING_VALUES,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_MINTED_OUTPUTS,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_DIRECT_FUNDING,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_INPUTS,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_OUTPUTS,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_SPEND_NULLIFIERS,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_TRANSACTION_DEPS,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATION_TRANSACTIONS,
+            db::TABLE_SAPLING_IRONWOOD_MIGRATIONS,
             db::TABLE_SAPLING_RECEIVED_NOTE_SPENDS,
             db::TABLE_SAPLING_RECEIVED_NOTES,
             db::TABLE_SAPLING_TREE_CAP,
@@ -973,6 +982,8 @@ mod tests {
             db::INDEX_ORCHARD_RECEIVED_NOTES_ADDRESS,
             db::INDEX_ORCHARD_RECEIVED_NOTES_TX,
             db::INDEX_ORCHARD_RECEIVED_NOTES_WITNESS_SETTLED_HEIGHT,
+            db::INDEX_SAPLING_IRONWOOD_MIGRATION_TX_DUE,
+            db::INDEX_SAPLING_IRONWOOD_MIGRATIONS_ACCOUNT,
             db::INDEX_SAPLING_RNS_NOTE,
             db::INDEX_SAPLING_RNS_TX,
             db::INDEX_SAPLING_RECEIVED_NOTES_ACCOUNT,
@@ -1061,6 +1072,7 @@ mod tests {
     fn canonical_pool_migration_ddl_matches_the_migration_path() {
         let conn = Connection::open_in_memory().unwrap();
         crate::pool_migration::orchard_ironwood::init_migration_tables(&conn).unwrap();
+        crate::pool_migration::sapling_ironwood::init_migration_tables(&conn).unwrap();
 
         let expected = [
             (
@@ -1106,6 +1118,50 @@ mod tests {
             (
                 "idx_orchard_ironwood_migrations_account",
                 db::INDEX_ORCHARD_IRONWOOD_MIGRATIONS_ACCOUNT,
+            ),
+            (
+                "sapling_ironwood_migrations",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATIONS,
+            ),
+            (
+                "sapling_ironwood_migration_crossing_values",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_CROSSING_VALUES,
+            ),
+            (
+                "sapling_ironwood_migration_prep_inputs",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_INPUTS,
+            ),
+            (
+                "sapling_ironwood_migration_prep_outputs",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_OUTPUTS,
+            ),
+            (
+                "sapling_ironwood_migration_prep_direct_funding",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_PREP_DIRECT_FUNDING,
+            ),
+            (
+                "sapling_ironwood_migration_transactions",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_TRANSACTIONS,
+            ),
+            (
+                "sapling_ironwood_migration_transaction_deps",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_TRANSACTION_DEPS,
+            ),
+            (
+                "sapling_ironwood_migration_spend_nullifiers",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_SPEND_NULLIFIERS,
+            ),
+            (
+                "sapling_ironwood_migration_minted_outputs",
+                db::TABLE_SAPLING_IRONWOOD_MIGRATION_MINTED_OUTPUTS,
+            ),
+            (
+                "idx_sapling_ironwood_migration_tx_due",
+                db::INDEX_SAPLING_IRONWOOD_MIGRATION_TX_DUE,
+            ),
+            (
+                "idx_sapling_ironwood_migrations_account",
+                db::INDEX_SAPLING_IRONWOOD_MIGRATIONS_ACCOUNT,
             ),
         ];
 

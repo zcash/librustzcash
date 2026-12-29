@@ -2,7 +2,10 @@
 
 use std::fmt;
 
+use shardtree::error::ShardTreeError;
 use zcash_pool_migration::engine::MigrationTransferId;
+
+use crate::{error::SqliteClientError, wallet::commitment_tree};
 
 /// A failure reading or writing the pool-migration store.
 #[derive(Debug)]
@@ -29,10 +32,10 @@ pub enum Error {
     /// coordinates silently renumbered; a plan produced by the engine never contains these. The
     /// `&'static str` names the offending structure.
     Unrepresentable(&'static str),
-    /// The migration state handed to `store_proved_transaction` contains no transaction with the
-    /// given id, so there is nothing to finalize.
+    /// The migration state handed to `take_transaction_for_broadcast` contains no transaction with
+    /// the given id, so there is nothing to finalize.
     UnknownTransaction(MigrationTransferId),
-    /// The transaction handed to `store_proved_transaction` is not in the `Proved` lifecycle
+    /// The transaction handed to `take_transaction_for_broadcast` is not in the `Proved` lifecycle
     /// state, so its stored bytes are not a proven PCZT and no transaction can be finalized from
     /// them.
     NotProved(MigrationTransferId),
@@ -43,7 +46,7 @@ pub enum Error {
     #[cfg(feature = "orchard")]
     Finalize(FinalizeError),
     /// Persisting a finalized migration transaction to the wallet's own transaction tables failed.
-    Wallet(Box<crate::error::SqliteClientError>),
+    Wallet(Box<SqliteClientError>),
 }
 
 /// Why a proven migration PCZT could not be finalized into the `Transaction` the wallet's
@@ -77,6 +80,44 @@ impl fmt::Display for FinalizeError {
             FinalizeError::Balance(e) => {
                 write!(f, "computing the transaction's fee failed: {e:?}")
             }
+        }
+    }
+}
+
+impl Error {
+    /// This failure as the wallet's own error type reports it: a database error surfaces as itself,
+    /// and everything else is data that the store could not reconstruct.
+    pub(super) fn into_wallet_error(self) -> SqliteClientError {
+        match self {
+            Error::Db(e) => SqliteClientError::DbError(e),
+            e @ (Error::AccountUnknown
+            | Error::Corrupt(_)
+            | Error::ChainStateUnavailable
+            | Error::Unrepresentable(_)
+            | Error::UnknownTransaction(_)
+            | Error::NotProved(_)
+            | Error::ViewingKeyUnavailable
+            | Error::Wallet(_)) => SqliteClientError::CorruptedData(e.to_string()),
+            #[cfg(feature = "orchard")]
+            e @ Error::Finalize(_) => SqliteClientError::CorruptedData(e.to_string()),
+        }
+    }
+
+    /// A failure to read the note commitment tree `tree`: a database error surfaces as itself, and
+    /// anything else means that the stored tree cannot be read back as it was written.
+    pub(super) fn from_tree_error(
+        e: ShardTreeError<commitment_tree::Error>,
+        tree: &'static str,
+    ) -> Self {
+        match e {
+            ShardTreeError::Storage(commitment_tree::Error::Query(e)) => Error::Db(e),
+            ShardTreeError::Storage(
+                commitment_tree::Error::Serialization(_)
+                | commitment_tree::Error::CheckpointConflict { .. }
+                | commitment_tree::Error::SubtreeDiscontinuity { .. },
+            )
+            | ShardTreeError::Query(_)
+            | ShardTreeError::Insert(_) => Error::Corrupt(tree),
         }
     }
 }

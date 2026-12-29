@@ -163,6 +163,7 @@ migration_modules!(
     receiving_key_scopes,
     repair_funding_attribution,
     restore_ua_transparent_receivers,
+    sapling_ironwood_migration_tables,
     sapling_memo_consistency,
     sent_notes_to_internal,
     shardtree_support,
@@ -361,6 +362,8 @@ pub(super) fn all_migrations<
     //                                                                                                           orchard_ironwood_migration_minted_outputs
     //                                                                                                                               |
     //                                                                                                           orchard_ironwood_migration_source_change
+    //                                                                                                                               |
+    //                                                                                                              sapling_ironwood_migration_tables
     //
     // zip48_cosigners (<- zip48_account_descriptors)
     // ironwood_birthday_tree_size (<- ivk_item_cache)
@@ -514,6 +517,7 @@ pub(super) fn all_migrations<
         Box::new(pq_address_history::Migration),
         Box::new(orchard_ironwood_migration_minted_outputs::Migration),
         Box::new(orchard_ironwood_migration_source_change::Migration),
+        Box::new(sapling_ironwood_migration_tables::Migration),
         Box::new(pq_spending_keys::Migration),
         Box::new(pq_transparent_pool_code::Migration),
     ]
