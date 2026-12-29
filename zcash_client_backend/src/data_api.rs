@@ -5799,6 +5799,7 @@ mod tests {
         {
             assert!(receivers.can_receive(PoolType::LEGACY_TRANSPARENT));
             assert_eq!(receivers.transparent(), Some(TransparentChangeKind::P2sh));
+            assert!(!receivers.can_receive(PoolType::ZIP273_TRANSPARENT));
         }
 
         let nothing = ChangeReceivers::new(
