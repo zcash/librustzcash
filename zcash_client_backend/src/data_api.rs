@@ -123,6 +123,7 @@ use {
         },
     },
     zcash_primitives::transaction::fees::transparent::OutputView as _,
+    zcash_protocol::TransparentPool,
 };
 
 #[cfg(any(
@@ -1716,11 +1717,16 @@ pub struct ChangeReceivers {
     orchard: bool,
     #[cfg(feature = "transparent-inputs")]
     transparent: Option<TransparentChangeKind>,
+    #[cfg(feature = "transparent-inputs")]
+    pq: bool,
 }
 
 impl ChangeReceivers {
     /// Returns the given outputs, for a caller that determines where change goes without
     /// an account viewing key to read it from.
+    ///
+    /// The transparent argument describes legacy change only. For post-quantum change,
+    /// use [`Self::from_uivk`].
     ///
     /// The Orchard and Ironwood pools share one flag, as they share the account's Orchard
     /// key. A value in which nothing can receive is permitted, and means change cannot be
@@ -1735,6 +1741,8 @@ impl ChangeReceivers {
             orchard,
             #[cfg(feature = "transparent-inputs")]
             transparent,
+            #[cfg(feature = "transparent-inputs")]
+            pq: false,
         }
     }
 
@@ -1743,6 +1751,8 @@ impl ChangeReceivers {
         Self {
             sapling: uivk.has_sapling(),
             orchard: uivk.has_orchard(),
+            #[cfg(feature = "transparent-inputs")]
+            pq: uivk.has_pq_p2sh(),
             #[cfg(feature = "transparent-inputs")]
             transparent: match (uivk.p2pkh(), uivk.p2sh()) {
                 (Some(_), _) => Some(TransparentChangeKind::P2pkh),
@@ -1759,13 +1769,16 @@ impl ChangeReceivers {
             PoolType::Shielded(ShieldedPool::Sapling) => self.sapling,
             PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => self.orchard,
             #[cfg(feature = "transparent-inputs")]
-            PoolType::Transparent(_) => self.transparent.is_some(),
+            PoolType::Transparent(TransparentPool::Legacy) => self.transparent.is_some(),
+            #[cfg(feature = "transparent-inputs")]
+            PoolType::Transparent(TransparentPool::Zip273) => self.pq,
             #[cfg(not(feature = "transparent-inputs"))]
             PoolType::Transparent(_) => false,
         }
     }
 
-    /// Returns the kind of output in which the account receives transparent change, if it can.
+    /// Returns the legacy transparent change kind, or `None` without a legacy receiver.
+    /// Use [`Self::can_receive`] to check for post-quantum change.
     #[cfg(feature = "transparent-inputs")]
     pub fn transparent(&self) -> Option<TransparentChangeKind> {
         self.transparent
