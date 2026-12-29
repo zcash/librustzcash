@@ -18,10 +18,6 @@ open InputSelection.Examples.Fixtures (countsOf notesOf note defaultLimits allPo
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.AllFundsFixtures
 
-/-- The counts of `a` P2PKH outputs and `b` outputs of the other legacy class. -/
-def legacyCounts (a b : Nat) : SpendCounts :=
-  transparentCounts fun t => if t = p2pkh then a else if t = otherLegacy then b else 0
-
 /-! ## The named input classes and their lists -/
 
 /-- The named input classes: the value pools in the pool order, and then the transparent classes, by

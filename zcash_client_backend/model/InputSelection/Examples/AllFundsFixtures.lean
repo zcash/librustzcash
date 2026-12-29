@@ -9,18 +9,19 @@ actions (`graceTen`), and requests: a send-max to Ironwood beside other payouts 
 send-max of notes to Ironwood (`sendMaxNotes`), a shielding of P2PKH outputs with the dust action,
 the fee rule and the threshold as arguments (`shieldAbove`), and one with a fixed fee
 (`shieldP2pkh`), a coinbase shielding of the outputs of two classes (`shieldCoinbase`), a send-max
-of the outputs of two classes with a byte budget (`sendMaxOutputs`), `sendMaxNotes` with a smaller
-bundle limit (`sendMaxThree`), and a send-max with a ZIP 233 amount (`sendMaxZip233`). The function
-`allFundsProposal` builds a proposal for the comparison with a result. The module also has a view
-with transparent outputs alone (`viewOf`), lists of written-out notes and of outputs from a view
-(`notesAndOutputs`), written-out lists of notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`,
-`threeOfFiveNotes`), the last two of a view with five notes (`fiveNotesView`), and the properties of
-the size estimate of the fixed context (`outputBytesLayout_validEstimate`,
-`outputBytesLayout_coversTransparentInputs`). The modules `ResidualCases`, `AllFundsDeliveryCases`,
-`AllFundsSplitCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases`, `AllFundsCases`,
-`AllFundsViewCases`, `AllFundsFailureFixtures`, `AllFundsFailureCases`, `EverythingCases`,
-`AllFundsPathCases` and `PostQuantumOutputCases` use these values. The root module `InputSelection`
-and the model modules import no example module. `lake build` checks every example module. -/
+of the outputs of two classes with a byte budget (`sendMaxOutputs`) and the counts of such outputs
+(`legacyCounts`), `sendMaxNotes` with a smaller bundle limit (`sendMaxThree`), and a send-max with a
+ZIP 233 amount (`sendMaxZip233`). The function `allFundsProposal` builds a proposal for the
+comparison with a result. The module also has a view with transparent outputs alone (`viewOf`),
+lists of written-out notes and of outputs from a view (`notesAndOutputs`), written-out lists of
+notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two of a
+view with five notes (`fiveNotesView`), and the properties of the size estimate of the fixed context
+(`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). The modules
+`ResidualCases`, `AllFundsDeliveryCases`, `AllFundsSplitCases`, `AllFundsFreeInputCases`,
+`AllFundsFinalCases`, `AllFundsCases`, `AllFundsViewCases`, `AllFundsFailureFixtures`,
+`AllFundsFailureCases`, `EverythingCases`, `AllFundsPathCases`, `PostQuantumOutputCases` and
+`AllFundsFirstGreatestCases` use these values. The root module `InputSelection` and the model
+modules import no example module. `lake build` checks every example module. -/
 
 namespace InputSelection.Examples.AllFundsFixtures
 
@@ -29,7 +30,7 @@ open InputSelection.Examples.Fixtures
   (allPools noPayouts defaultLimits zat note notesOf listWith unlockedLists unlockedAlone
     partialContext_validEstimate stylesFromNU6_3 partialEstimate)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkh p2pkhCoinbase otherCoinbase otherLegacy fromNU8Rule)
+  (p2pkh p2pkhCoinbase otherCoinbase otherLegacy fromNU8Rule transparentCounts)
 open InputSelection.Examples.OutputPaymentFixtures
   (outputPayment withSizes viewWith outputBytesLayout)
 
@@ -77,6 +78,10 @@ with the fixed fee 1,000 and the byte budget `budget`. The inputs of the two cla
 def sendMaxOutputs (budget : Nat) : AllFundsRequest :=
   .sendMaxToTransparent (withSizes (allFunds (fun _ => false) [p2pkh, otherLegacy] (.fixed 1_000))
     budget 320_000) p2pkhOutputSize
+
+/-- The counts of `a` P2PKH outputs and `b` outputs of the other legacy class. -/
+def legacyCounts (a b : Nat) : SpendCounts :=
+  transparentCounts fun t => if t = p2pkh then a else if t = otherLegacy then b else 0
 
 /-- A send-max of P2PKH outputs alone to a recipient in Ironwood, with a ZIP 233 amount of 500
 and the fixed fee 1,000. -/

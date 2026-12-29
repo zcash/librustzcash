@@ -180,8 +180,10 @@ import InputSelection.AllFundsPaths
 import InputSelection.AllFundsAdmissible
 import InputSelection.AllFundsDelivery
 import InputSelection.TakenChoices
+import InputSelection.ChoiceOrder
 import InputSelection.AllFundsLists
 import InputSelection.AllFundsSelection
+import InputSelection.AllFundsFirstGreatest
 import InputSelection.AllFundsView
 import InputSelection.AllFundsRange
 import InputSelection.AllFundsProposal

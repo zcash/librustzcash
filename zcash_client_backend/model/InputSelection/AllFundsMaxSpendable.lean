@@ -152,11 +152,10 @@ theorem withinLimits_eq_false_of_select_eq_none (hagree : lists.AgreesFor v q.pa
     (hsize : ∀ t, q.params.sourceClasses t = true → 0 < q.context.layout.classSize t)
     (h : q.select lists = .ok none) {counts : SpendCounts} (hsome : ∃ k, 0 < counts k)
     (hle : ∀ k, counts k ≤ q.eligibleCounts lists k) : q.withinLimits counts = false := by
-  refine Bool.eq_false_iff.mpr fun hwithin => ?_
-  obtain ⟨_, hc, _⟩ := select_greatest h hsome
-    (fun k hk => mem_classes_of_eligibleCounts_pos (Nat.lt_of_lt_of_le hk (hle k)))
-    (le_lengths_of_withinLimits hagree hvalid hcover hsize hle hwithin) hwithin
-  nomatch hc
+  exact Bool.eq_false_iff.mpr fun hwithin =>
+    select_eq_none_iff_forall_not_choiceWithinLimits.mp h counts ⟨hsome,
+      fun k hk => mem_classes_of_eligibleCounts_pos (Nat.lt_of_lt_of_le hk (hle k)),
+      le_lengths_of_withinLimits hagree hvalid hcover hsize hle hwithin, hwithin⟩
 
 /-- The spend counts of one eligible input are at most the numbers of eligible inputs. -/
 theorem single_le_eligibleCounts {k : InputClass} (h : 0 < q.eligibleCounts lists k)

@@ -12,13 +12,17 @@ This module defines the selection by which the wallet looks for the greatest res
 classes with a non-empty list (`AllFundsRequest.takenChoices`, from the module `TakenChoices`). For
 each taken choice, it computes the mode fee first, and then tests the range of the input totals
 (`AllFundsRequest.price`). It keeps the choice with the greatest residual, and of two with the same
-residual the first. The first error ends the selection, also when the wallet has kept a choice
-before: a mode fee that exceeds `MAX_MONEY`, or input totals whose sum exceeds `MAX_MONEY`. The
-limit tests need no fee, so the model has the list of the taken choices before the prices, and the
-result is that of a wallet that computes each price as soon as it takes the choice.
+residual the first. A choice within the limits (`AllFundsRequest.ChoiceWithinLimits`) has an input,
+has inputs of named input classes alone, has at most as many inputs of each class as its list, and
+is within the limits of the request. The first error ends the selection, also when the wallet has
+kept a choice before: a mode fee that exceeds `MAX_MONEY`, or input totals whose sum exceeds
+`MAX_MONEY`. The limit tests need no fee, so the model has the list of the taken choices before the
+prices, and the result is that of a wallet that computes each price as soon as it takes the choice.
 
 The module holds these theorems:
 
+* for every choice within the limits, some taken choice has the same sources and at least as many
+  inputs of each class (`AllFundsRequest.exists_mem_takenChoices`);
 * with the same sources and at least as many inputs of each class, the residual is at least as great
   (`AllFundsRequest.residualOf_candidateOf_le`). The comparison is of mode fees as natural numbers,
   so it needs no checked mode fee, and it holds for residuals below 0. With one more input of some
@@ -29,6 +33,8 @@ The module holds these theorems:
 * a selection without an error keeps no choice exactly when the wallet takes none, and a kept choice
   is the first taken choice with the greatest residual of all taken choices
   (`AllFundsRequest.select_eq_none_iff`, `AllFundsRequest.select_eq_some`);
+* the selection ends without an error and keeps no choice exactly when no choice is within the
+  limits (`AllFundsRequest.select_eq_none_iff_forall_not_choiceWithinLimits`);
 * after a selection without an error, the kept choice has the greatest residual of all choices of
   counts within the limits, of which each has at least one input
   (`AllFundsRequest.select_greatest`).
@@ -84,6 +90,19 @@ choice. -/
 def select (q : AllFundsRequest) (lists : SearchLists) :
     Except SearchError (Option PricedChoice) :=
   ((q.takenChoices lists).mapM (q.price lists)).map (List.maxOn? PricedChoice.residual)
+
+/-- A choice of counts within the limits. The argument `q` is the request, `lists` is the lists, and
+`counts` is the choice. The wallet need not take the choice. -/
+structure ChoiceWithinLimits (q : AllFundsRequest) (lists : SearchLists) (counts : SpendCounts) :
+    Prop where
+  /-- The choice has at least one input. -/
+  hasInput : ∃ k, 0 < counts k
+  /-- Each input is of a named input class. -/
+  mem_classes : ∀ k, 0 < counts k → k ∈ q.classes
+  /-- The choice has at most as many inputs of each class as the list of the class. -/
+  le_lengths : ∀ k, counts k ≤ q.lengths lists k
+  /-- The spend counts are within the limits of the request. -/
+  withinLimits : q.withinLimits counts = true
 
 variable {q : AllFundsRequest} {lists : SearchLists}
 
@@ -149,6 +168,23 @@ theorem of_mem_takenChoices {counts : SpendCounts} (h : counts ∈ q.takenChoice
   obtain ⟨hwithin, hsome, hkeys, hle⟩ := CountChoices.of_mem_taken (q.nodup_populated lists)
     (fun k hk => ((mem_populated_iff ..).mp hk).2) h
   exact ⟨hwithin, hsome, fun k hk => ((mem_populated_iff ..).mp (hkeys k hk)).1, hle⟩
+
+/-- The taken choices are choices within the limits. -/
+theorem choiceWithinLimits_of_mem_takenChoices {counts : SpendCounts}
+    (h : counts ∈ q.takenChoices lists) :
+    q.ChoiceWithinLimits lists counts :=
+  have ⟨hwithin, hsome, hclasses, hlen⟩ := of_mem_takenChoices h
+  ⟨hsome, hclasses, hlen, hwithin⟩
+
+/-- The taken choices cover the choices within the limits. Let `counts` be a choice within the
+limits. Then some taken choice has at least the count of `counts` in each input class, and no input
+of a class of which `counts` has none. -/
+theorem exists_mem_takenChoices {counts : SpendCounts} (h : q.ChoiceWithinLimits lists counts) :
+    ∃ counts' ∈ q.takenChoices lists, (∀ k, counts k ≤ counts' k) ∧
+      ∀ k, counts k = 0 → counts' k = 0 :=
+  CountChoices.exists_mem_taken (q.nodup_populated lists) h.hasInput (fun k hk =>
+    (mem_populated_iff ..).mpr ⟨h.mem_classes k hk, Nat.lt_of_lt_of_le hk (h.le_lengths k)⟩)
+    h.le_lengths h.withinLimits
 
 /-- One more input of a source. Let `counts` have an input of the input class `k`, and fewer inputs
 of it than its list has. Then the residual of the candidate of `counts` is less than that of the
@@ -262,6 +298,19 @@ theorem select_eq_none_iff : q.select lists = .ok none ↔ q.takenChoices lists 
     rw [select, h]
     rfl
 
+/-- The selection ends without an error and keeps no choice exactly when no choice of counts is
+within the limits. The proposition on the right is about every choice, also one that the wallet does
+not take. -/
+theorem select_eq_none_iff_forall_not_choiceWithinLimits :
+    q.select lists = .ok none ↔ ∀ counts, ¬ q.ChoiceWithinLimits lists counts := by
+  rw [select_eq_none_iff]
+  constructor
+  · intro hnil counts hcounts
+    obtain ⟨other, hmem, _⟩ := exists_mem_takenChoices hcounts
+    exact absurd (hnil ▸ hmem) List.not_mem_nil
+  · exact fun hnone => List.eq_nil_iff_forall_not_mem.mpr fun counts hmem =>
+      hnone counts (choiceWithinLimits_of_mem_takenChoices hmem)
+
 /-- The kept choice of a selection without an error. The taken choices are
 `pre ++ c.counts :: post`. The choice has its residual, a mode fee of at most `MAX_MONEY` and input
 totals that sum to at most `MAX_MONEY`. The residual of every taken choice is at most that of `c`,
@@ -301,10 +350,8 @@ theorem select_greatest {kept : Option PricedChoice} (h : q.select lists = .ok k
     (hclasses : ∀ k, 0 < counts k → k ∈ q.classes) (hlen : ∀ k, counts k ≤ q.lengths lists k)
     (hwithin : q.withinLimits counts = true) :
     ∃ c, kept = some c ∧ q.residualOf (q.candidateOf lists counts) ≤ c.residual := by
-  obtain ⟨counts', hmem, hle, hzero⟩ := CountChoices.exists_mem_taken (q.nodup_populated lists)
-    hsome (fun k hk => (mem_populated_iff ..).mpr
-      ⟨hclasses k hk, Nat.lt_of_lt_of_le hk (hlen k)⟩) hlen hwithin
-  have hmem : counts' ∈ q.takenChoices lists := hmem
+  obtain ⟨counts', hmem, hle, hzero⟩ :=
+    exists_mem_takenChoices ⟨hsome, hclasses, hlen, hwithin⟩
   cases kept with
   | none =>
     exact absurd (select_eq_none_iff.mp h ▸ hmem) List.not_mem_nil
