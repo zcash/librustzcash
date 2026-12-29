@@ -6,12 +6,11 @@ import InputSelection.Sums
 This module defines a transparent output with its value and its size (`TransparentOutput`), the
 transparent outputs that a request fixes (`Payouts.transparentOutputs`), the size of the ephemeral
 output of ZIP 320 (`Payouts.ephemeralOutputSize`), the sizes of these transparent outputs
-(`Payouts.transparentOutputSizes`), the payouts of a payment request (`Payouts`), the payouts of a
-request without a payment (`Payouts.empty`), the payouts that are all payments in one value pool
-(`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of a transaction (`ShieldedChange`,
-`ChangeDestination`), and the number and the value of the outputs of a transaction in one value pool
-(`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the number of shielded change outputs in one
-value pool (`changeCountIn`).
+(`Payouts.transparentOutputSizes`), the payouts of a payment request (`Payouts`), the payouts that
+are all payments in one value pool (`Payouts.InOnePool`, `Payouts.onePool?`), the shielded change of
+a transaction (`ShieldedChange`, `ChangeDestination`), and the number and the value of the outputs
+of a transaction in one value pool (`Payouts.outputCountIn`, `Payouts.outputValueIn`), and the
+number of shielded change outputs in one value pool (`changeCountIn`).
 
 The module `InputSelection.PayoutsRange` holds the range lemmas.
 -/
@@ -47,11 +46,6 @@ structure Payouts where
   zip233Amount : Nat
 
 namespace Payouts
-
-/-- The payouts of a request without a payment, without a ZIP 320 payment and without a ZIP 233
-amount. -/
-def empty : Payouts :=
-  { payments := fun _ => [], transparentPayments := [], ephemeralOutput := none, zip233Amount := 0 }
 
 /-- The total value of everything else that leaves the transaction for the request. The
 argument `po` is the payouts. The result is the sum of the values of the transparent
