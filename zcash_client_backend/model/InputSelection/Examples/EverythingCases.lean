@@ -139,9 +139,9 @@ example :
 /-- A send-max to a P2PKH recipient under a spend policy that permits P2PKH outputs with and without
 coinbase status. The transaction has a transparent output, and excludes the coinbase outputs. For
 coinbase outputs of 3,000, 1,500 and 500, the reason has two outputs worth 4,500 together. For
-outputs of 3,000, 1,000 and 1,000, it has one output of 3,000. An output of 2,000 at an ephemeral
-receiver is in a list of its own. For the inputs that one transaction can spend, the wallet spends
-the other output. -/
+outputs of 3,000, 1,000 and 1,000, it has one output of 3,000. For a request that names all
+receivers of the account, a reported output of 2,000 at an ephemeral receiver is in a list of its
+own. For the inputs that one transaction can spend, the wallet spends the other output. -/
 example :
     let q := AllFundsRequest.sendMaxToTransparent
       (allFunds (fun _ => false) [p2pkh, p2pkhCoinbase] fromNU8Rule) p2pkhOutputSize

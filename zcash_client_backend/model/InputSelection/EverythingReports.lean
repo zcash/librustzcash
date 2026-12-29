@@ -8,24 +8,35 @@ request cannot spend, from the view of the wallet of which it returns the lists.
 the four reports (`EverythingReports`):
 
 * the inputs at the receivers of the request that qualify in no lock class of the policy, for each
-  named input class, such as a locked note or an immature coinbase output, without the outputs of
-  the second report;
-* for a request that names all receivers of the account, the outputs at the ephemeral receivers of
-  the account, for each transparent input class that the spend policy permits;
+  named input class, such as a locked note or an immature coinbase output, without the outputs at
+  ephemeral receivers when the request names all receivers of the account;
+* for a request that names all receivers of the account, unspent outputs at the ephemeral receivers
+  of the account, for each transparent input class that the spend policy permits. The paragraph
+  after this list has the condition for such an output;
 * the outputs at the receivers of the request in a class that the spend policy permits and the
-  transaction excludes, for each such class, without the outputs of the second report. A transaction
-  with a transparent payout has no coinbase class as a source. A transparent residual output is such
-  a payout;
+  transaction excludes, for each such class, without the outputs at ephemeral receivers when the
+  request names all receivers of the account. A transaction with a transparent payout has no
+  coinbase class as a source. A transparent residual output is such a payout;
 * the notes of the account in a value pool that the spend policy permits and that is not usable, for
   each such value pool, whatever the lock class and the confirmations of a note.
+
+For a request that names all receivers of the account, an unspent output at an ephemeral receiver of
+the account, of a class that the spend policy permits, is in the second report when the transaction
+that created it has no input of the wallet, or when storage has seen the output unspent at a height
+above the expiry height of that transaction. The lock class, the confirmations and the maturity of
+the output do not matter for the report. For such a request, every other unspent output at an
+ephemeral receiver is in no report. Such a request does not ask for that output, and can have a
+proposal without it.
 
 Each unspent note or output is in at most one report. The notes of a value pool that is not usable
 are not in the first report, because the notes of such a value pool are no named input class. For a
 request that names all receivers, an output at an ephemeral receiver is in no other report than the
 second. An output of a class that the transaction excludes is not in the first report, also when it
-is locked or immature. When it is worth more than the floor and is not in the second report, it is
-in the third. A request can name one ephemeral receiver alone. Then the second report is empty, and
-that receiver is a receiver of the request.
+is locked or immature. For a request that names all receivers of the account, an output of such a
+class that is worth more than the floor and is not at an ephemeral receiver is in the third report.
+For another request, every output of such a class at a receiver of the request that is worth more
+than the floor is in the third report. A request can name one ephemeral receiver alone. Then the
+second report is empty, and that receiver is a receiver of the request.
 
 The first, the second and the fourth report hold a count, a total value and a greatest value of all
 reported inputs of a class (`UnqualifiedInputs`). The class of the notes of a value pool is the
@@ -114,15 +125,21 @@ report, and no reported input is in a list or in a total of the test of the rang
 the contract as given. -/
 structure EverythingReports where
   /-- For each named input class, the unspent inputs at the receivers of the request that qualify in
-  no lock class of the policy, without the outputs of `ephemeral`. -/
+  no lock class of the policy, without the outputs at ephemeral receivers when the request names all
+  receivers of the account. -/
   unqualified : InputClass → UnqualifiedInputs
-  /-- For each transparent input class that the spend policy permits, also a class that the
-  transaction excludes: the unspent outputs at the ephemeral receivers of the account, for a request
-  that names all receivers of the account. The numbers are 0 for another request. -/
+  /-- For a request that names all receivers of the account, and for each transparent input class
+  that the spend policy permits, also a class that the transaction excludes: unspent outputs at the
+  ephemeral receivers of the account. Such an output is in the report when the transaction that
+  created it has no input of the wallet, or when storage has seen the output unspent at a height
+  above the expiry height of that transaction. The lock class, the confirmations and the maturity of
+  the output do not matter for the report. For such a request, every other unspent output at an
+  ephemeral receiver is in no report. The numbers are 0 for another request. -/
   ephemeral : TransparentClass → UnqualifiedInputs
   /-- For each transparent input class that the spend policy permits and the transaction excludes:
   the unspent outputs at the receivers of the request worth more than the floor of the class, also
-  locked and immature ones, without the outputs of `ephemeral`. -/
+  locked and immature ones, without the outputs at ephemeral receivers when the request names all
+  receivers of the account. -/
   excluded : TransparentClass → ExcludedOutputs
   /-- For each value pool that the spend policy permits and that is not usable: the unspent notes of
   the account in the value pool, whatever their lock class and their confirmations. -/

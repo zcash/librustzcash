@@ -6,16 +6,17 @@ import InputSelection.RequestCheckOrder
 # The function for a request for everything
 
 An all-funds request for everything asks for every unspent input that the spend policy permits and
-that is worth more than the floor of its class. The request fails when a report of storage has an
-input worth more than the floor of its class, in a named input class or outside the named input
-classes. The wallet makes no selection: the candidate has every eligible input
-(`AllFundsRequest.everything`). The function makes the test of the range first. It then tests the
-conditions of the reasons that need no fee, in this order (`AllFundsRequest.everythingReason?`):
-some report of storage has an input worth more than the floor of its class; there is no eligible
-input; the spend counts do not satisfy the bound of the request; the layout breaks a limit. The
-spend counts are the numbers of eligible inputs (`AllFundsRequest.eligibleCounts`), and not the
-lengths of the lists. When none of these reasons applies, the wallet computes the mode fee and the
-residual.
+that is worth more than the floor of its class. A request that names all receivers of the account
+does not ask for an output at an ephemeral receiver that is in no report of storage
+(`EverythingReports`). The request fails when a report of storage has an input worth more than the
+floor of its class, in a named input class or outside the named input classes. The wallet makes no
+selection: the candidate has every eligible input (`AllFundsRequest.everything`). The function makes
+the test of the range first. It then tests the conditions of the reasons that need no fee, in this
+order (`AllFundsRequest.everythingReason?`): some report of storage has an input worth more than the
+floor of its class; there is no eligible input; the spend counts do not satisfy the bound of the
+request; the layout breaks a limit. The spend counts are the numbers of eligible inputs
+(`AllFundsRequest.eligibleCounts`), and not the lengths of the lists. When none of these reasons
+applies, the wallet computes the mode fee and the residual.
 
 When the numbers of eligible inputs are within the limits, the lists hold every eligible input. So
 the wallet has the inputs of the proposal. The proposal is the first proposal of the request: the
@@ -60,12 +61,12 @@ def unqualifiedInputs (q : AllFundsRequest) (reports : EverythingReports) :
   reportedClasses q.classes reports.unqualified fun k numbers =>
     decide (q.context.layout.classFloor q.context.feeRule k < numbers.greatest)
 
-/-- The transparent input classes that the spend policy permits and that have an output at an
-ephemeral receiver worth more than the floor of the class. The argument `q` is the request, and
-`reports` is the reports of storage. The result has each such class, in the order of
-`SearchContext.orderedClasses`, with the numbers that storage reports for it. A class that the
-transaction excludes counts too, and a class that the spend policy does not permit is not in the
-result. -/
+/-- The transparent input classes that the spend policy permits and that have a reported output at
+an ephemeral receiver (`EverythingReports.ephemeral`) worth more than the floor of the class. The
+argument `q` is the request, and `reports` is the reports of storage. The result has each such
+class, in the order of `SearchContext.orderedClasses`, with the numbers that storage reports for it.
+A class that the transaction excludes counts too, and a class that the spend policy does not permit
+is not in the result. -/
 def ephemeralOutputs (q : AllFundsRequest) (reports : EverythingReports) :
     List (TransparentClass × UnqualifiedInputs) :=
   reportedClasses (q.context.orderedClasses q.context.transparentSources.permitted)
