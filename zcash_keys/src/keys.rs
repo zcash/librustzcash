@@ -2120,13 +2120,16 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Outputs: the key. Returns [`UnifiedEncodingError::NotRepresentable`] if the result
     /// has no [ZIP 316] Revision 2 encoding, or if this key holds a data item with a
-    /// typecode that this crate does not recognize. Under ZIP 273, a producer may place
-    /// only an Orchard item and metadata items beside a post-quantum P2SH item, so a key
-    /// with a Sapling item, a transparent item or an item with an unrecognized typecode
-    /// cannot gain the list. A key with an Orchard item can gain the list in every build,
-    /// including a build without the `orchard` feature. A decoded key can hold an item
-    /// with an unrecognized typecode beside the list, because a consumer must ignore such
-    /// an item.
+    /// typecode that this crate does not recognize:
+    /// - A key with a Sapling item, an Orchard item or both can gain the list. This is
+    ///   also true in a build without the `sapling` or `orchard` feature.
+    /// - A key with a P2PKH or P2SH item cannot gain the list. ZIP 316 requires an index
+    ///   mapping in such a key, and this type cannot hold an index mapping.
+    /// - A key with an item of an unrecognized typecode cannot gain the list. A decoded key
+    ///   can hold such an item beside the list, because a consumer must ignore the item.
+    ///
+    /// An address with a post-quantum P2SH receiver never contains a Sapling receiver, even
+    /// if this key holds a Sapling item.
     ///
     /// Side effects: None.
     ///
@@ -2138,8 +2141,9 @@ impl UnifiedIncomingViewingKey {
     ) -> Result<Self, UnifiedEncodingError> {
         // `render` accepts a data item with an unrecognized typecode beside the list, as a
         // decoder must. A producer must not create that combination. `render` rejects
-        // every other data item that cannot accompany the list. Without the `orchard`
-        // feature, `self.unknown` also holds an Orchard item, which may accompany the list.
+        // every other data item that cannot accompany the list. Without the `orchard` or
+        // `sapling` feature, `self.unknown` also holds the Orchard or Sapling item, which may
+        // accompany the list.
         let unrecognized_typecode =
             self.unknown
                 .iter()
@@ -2900,7 +2904,15 @@ impl UnifiedIncomingViewingKey {
     }
 
     /// Constructs the [`ReceiverRequirements`] that requires a receiver for each supported
-    /// data item of this UIVK.
+    /// data item of this UIVK, except as follows for a key with a list of post-quantum P2SH
+    /// receivers.
+    ///
+    /// For a key with such a list, the result requires a post-quantum P2SH receiver, and an
+    /// Orchard receiver if the key has an Orchard item. The result omits the Sapling and
+    /// legacy transparent receivers, because [ZIP 273] does not permit them beside a
+    /// post-quantum P2SH receiver. To derive an address with a Sapling receiver from such a
+    /// key, use a request that omits the post-quantum P2SH receiver, such as
+    /// [`UnifiedAddressRequest::SHIELDED`].
     ///
     /// A key that has nothing but a transparent item describes a transparent-only account, and
     /// yields [`ReceiverRequirements::TRANSPARENT_ONLY`]; addresses generated from it are
@@ -2908,9 +2920,10 @@ impl UnifiedIncomingViewingKey {
     ///
     /// Returns an error if this key has no item for which a receiver can be derived, and also
     /// if the only receiver it can derive is legacy transparent but the key has a data item
-    /// that this build cannot interpret. For a post-quantum P2SH list, unrecognized data items
-    /// are ignored as required by [ZIP 273], but a known shielded item whose feature is disabled
-    /// still prevents a transparent-only result. A metadata item never prevents address generation.
+    /// that this build cannot interpret. For a key with a post-quantum P2SH list, this method
+    /// ignores data items of unrecognized typecodes, as [ZIP 273] requires. It returns an error
+    /// if such a key has an Orchard item and the `orchard` feature is disabled. A metadata item
+    /// never prevents address generation.
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     /// [ZIP 316]: https://zips.z.cash/zip-0316
@@ -2925,26 +2938,22 @@ impl UnifiedIncomingViewingKey {
             Omit
         };
 
-        // ZIP 273 requires ignoring unrecognized items beside the list. A known shielded
-        // item whose feature is disabled must not silently become a PQ-only request.
+        // ZIP 273 requires a wallet to ignore unrecognized items beside the list, and permits
+        // only an Orchard receiver beside a post-quantum P2SH receiver. If the `orchard`
+        // feature is disabled, an Orchard item must not silently become a request for a
+        // post-quantum P2SH receiver alone.
         if self.has_pq_p2sh() {
-            let has_uninterpretable_shielded_item = self
+            let has_uninterpretable_orchard_item = self
                 .unknown
                 .iter()
                 .map(|(typecode, _)| typecode)
                 .chain(self.unconverted_typecodes.iter())
-                .any(|typecode| {
-                    matches!(
-                        Typecode::try_from(*typecode),
-                        Ok(Typecode::SAPLING | Typecode::ORCHARD)
-                    )
-                });
+                .any(|typecode| matches!(Typecode::try_from(*typecode), Ok(Typecode::ORCHARD)));
 
-            return match (orchard, sapling, p2pkh) {
-                (Omit, Omit, Omit) if !has_uninterpretable_shielded_item => {
-                    Ok(ReceiverRequirements::PQ_P2SH_ONLY)
-                }
-                _ => ReceiverRequirements::new(orchard, sapling, p2pkh)?.with_pq_p2sh(Require),
+            return if orchard == Omit && !has_uninterpretable_orchard_item {
+                Ok(ReceiverRequirements::PQ_P2SH_ONLY)
+            } else {
+                ReceiverRequirements::new(orchard, Omit, Omit)?.with_pq_p2sh(Require)
             };
         }
 
@@ -4605,20 +4614,64 @@ mod tests {
             );
         }
 
+        /// The Sapling incoming viewing key item of a fixed test account.
         #[cfg(feature = "sapling")]
-        #[test]
-        fn pq_p2sh_receivers_may_not_be_added_to_a_key_with_a_sapling_item() {
+        fn sapling_ivk_item() -> Ivk {
             let extsk = crate::keys::sapling::spending_key(&[0; 32], 1, AccountId::ZERO)
                 .expect("the derivation path yields a valid key");
-            let sapling_ivk = extsk
-                .to_diversifiable_full_viewing_key()
-                .to_external_ivk()
-                .to_bytes();
-            assert!(matches!(
-                uivk_from_items(vec![Ivk::Sapling(sapling_ivk)])
-                    .with_pq_p2sh_receivers(receivers(&[1])),
-                Err(UnifiedEncodingError::NotRepresentable { .. })
-            ));
+            Ivk::Sapling(
+                extsk
+                    .to_diversifiable_full_viewing_key()
+                    .to_external_ivk()
+                    .to_bytes(),
+            )
+        }
+
+        #[cfg(feature = "sapling")]
+        #[test]
+        fn pq_p2sh_receivers_may_be_added_to_a_key_with_a_sapling_item() {
+            let list = receivers(&[1]);
+            let with_list = uivk_from_items(vec![sapling_ivk_item()])
+                .with_pq_p2sh_receivers(list.clone())
+                .expect("a Sapling item may accompany a post-quantum P2SH item");
+            assert!(with_list.has_sapling());
+            assert_eq!(
+                with_list,
+                uivk_from_items(vec![sapling_ivk_item(), Ivk::Zip273(list)])
+            );
+        }
+
+        #[cfg(feature = "sapling")]
+        #[test]
+        fn default_address_of_a_key_with_sapling_and_pq_p2sh_items_omits_the_sapling_receiver() {
+            let keys = [
+                (false, vec![sapling_ivk_item()]),
+                #[cfg(feature = "orchard")]
+                (true, vec![sapling_ivk_item(), orchard_ivk_item()]),
+            ];
+
+            for (exp_orchard, mut items) in keys {
+                items.push(Ivk::Zip273(receivers(&[1])));
+                let (ua, j) = uivk_from_items(items)
+                    .default_address(UnifiedAddressRequest::AllAvailableKeys)
+                    .expect("index 0 is within the list");
+                assert_eq!(j, DiversifierIndex::new());
+                assert!(!ua.has_sapling());
+                assert_eq!(ua.has_orchard(), exp_orchard);
+                assert_eq!(ua.pq_p2sh(), Some(&receiver(1)));
+            }
+        }
+
+        #[cfg(feature = "sapling")]
+        #[test]
+        fn shielded_request_to_a_key_with_sapling_and_pq_p2sh_items_gives_a_sapling_receiver() {
+            let uivk = uivk_from_items(vec![sapling_ivk_item(), Ivk::Zip273(receivers(&[1]))]);
+            let request = UnifiedAddressRequest::unsafe_custom(Omit, Require, Omit);
+            let (ua, _) = uivk
+                .default_address(request)
+                .expect("a valid Sapling diversifier index exists");
+            assert!(ua.has_sapling());
+            assert!(!ua.has_pq_p2sh());
         }
 
         #[test]

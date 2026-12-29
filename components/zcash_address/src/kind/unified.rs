@@ -528,8 +528,8 @@ pub enum ParseError {
     InvalidEncodedLength(usize),
     /// The unified container holds a post-quantum P2SH item and a data item of this
     /// typecode, which the container cannot hold together:
-    /// - No container can hold a Sapling item beside a post-quantum P2SH item.
-    /// - A Unified Address cannot hold a P2PKH or P2SH item beside it.
+    /// - A Unified Address cannot hold a Sapling, P2PKH or P2SH item beside a post-quantum
+    ///   P2SH item.
     /// - A Unified Full Viewing Key cannot hold an Orchard item beside a post-quantum P2SH
     ///   item for ZIP 48 threshold receivers.
     NotPermittedBesideZip273(DataTypecode),
@@ -1197,8 +1197,9 @@ pub(crate) mod private {
             }
 
             // A Revision 0 container must also contain at least one Sapling or Orchard item.
-            // ZIP 273's companion check above rules out Sapling beside a post-quantum
-            // P2SH item, so such a Revision 0 address must contain Orchard.
+            // The check above rejects a Sapling item beside a post-quantum P2SH item in an
+            // address, so a Revision 0 address with a post-quantum P2SH item must contain
+            // an Orchard item.
             // Revision 2 does not have this requirement. For an address, the `zu`/`tu`
             // HRP rules apply instead: `with_decoded_hrp` checks them when decoding, and
             // `from_inner` chooses an HRP that satisfies them.
@@ -1286,8 +1287,7 @@ pub(crate) mod private {
     /// hold every other data item beside it. Otherwise
     /// `Err(ParseError::NotPermittedBesideZip273(t))`, where `t` is the typecode of the first
     /// item that the container cannot hold beside the post-quantum P2SH item:
-    /// - a Sapling item in any container;
-    /// - a P2PKH or P2SH item in an address;
+    /// - a Sapling, P2PKH or P2SH item in an address;
     /// - an Orchard item, if the post-quantum P2SH item is a full viewing key item for ZIP 48
     ///   threshold receivers.
     ///
@@ -1301,10 +1301,9 @@ pub(crate) mod private {
             return Ok(());
         };
         let forbidden = find_data_item(items, |d| match d.typecode() {
-            super::DataTypecode::Sapling => true,
-            super::DataTypecode::P2pkh | super::DataTypecode::P2sh => {
-                kind == ContainerKind::Address
-            }
+            super::DataTypecode::Sapling
+            | super::DataTypecode::P2pkh
+            | super::DataTypecode::P2sh => kind == ContainerKind::Address,
             super::DataTypecode::Orchard => pq_item.is_zip48_threshold(),
             super::DataTypecode::Zip273 | super::DataTypecode::Unknown(_) => false,
         });

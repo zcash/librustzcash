@@ -836,13 +836,19 @@ mod tests {
         }
 
         #[test]
-        fn a_sapling_item_beside_a_pq_p2sh_item_is_rejected() {
-            check_rejected(
+        fn a_uivk_with_sapling_and_pq_p2sh_items_round_trips() {
+            let uivk = Uivk::try_from_items(
+                Revision::R2,
                 vec![
-                    Uitem::Data(one_receiver()),
                     Uitem::Data(Ivk::Sapling([0; 64])),
+                    Uitem::Data(one_receiver()),
                 ],
-                ParseError::NotPermittedBesideZip273(DataTypecode::Sapling),
+            )
+            .unwrap();
+            let encoded = uivk.encode(&NetworkType::Main);
+            assert_eq!(
+                Uivk::decode(&encoded),
+                Ok((NetworkType::Main, Revision::R2, uivk))
             );
         }
 

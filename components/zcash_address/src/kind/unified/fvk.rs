@@ -1036,16 +1036,23 @@ mod tests {
         }
 
         #[test]
-        fn a_sapling_item_beside_a_pq_item_is_rejected() {
-            check_rejected(
-                Revision::R2,
-                vec![
-                    Uitem::Data(Fvk::Sapling([1; 128])),
-                    Uitem::Data(single_key_item(1)),
-                    mapping_item(Zip273IndexMapping::empty()),
-                ],
-                ParseError::NotPermittedBesideZip273(DataTypecode::Sapling),
-            );
+        fn a_ufvk_with_sapling_and_pq_items_round_trips() {
+            for pq_item in [single_key_item(1), threshold_item(ZIP48_POLICY)] {
+                let ufvk = Ufvk::try_from_items(
+                    Revision::R2,
+                    vec![
+                        Uitem::Data(Fvk::Sapling([1; 128])),
+                        Uitem::Data(pq_item),
+                        mapping_item(Zip273IndexMapping::empty()),
+                    ],
+                )
+                .unwrap();
+                let encoded = ufvk.encode(&NetworkType::Main);
+                assert_eq!(
+                    Ufvk::decode(&encoded),
+                    Ok((NetworkType::Main, Revision::R2, ufvk))
+                );
+            }
         }
 
         #[test]
