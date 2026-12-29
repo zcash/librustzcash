@@ -149,10 +149,6 @@ impl<V> PqInputInfo<V> {
     pub fn is_single_key(&self) -> bool {
         self.single_key_body().is_some()
     }
-
-    pub(super) fn input(&self) -> &pq::Input<EffectsOnly> {
-        &self.input
-    }
 }
 
 #[cfg(test)]

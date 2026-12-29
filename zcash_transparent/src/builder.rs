@@ -475,6 +475,7 @@ pub struct TransparentBuilder<V> {
     pq_inputs: Vec<PqInputInfo<V>>,
     vout: Vec<TxOut<V>>,
     pq_vout: Vec<pq_bundle::Output<V>>,
+    sequence: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -516,7 +517,17 @@ impl<V> TransparentBuilder<V> {
             pq_inputs: vec![],
             vout: vec![],
             pq_vout: vec![],
+            sequence: u32::MAX,
         }
+    }
+
+    /// Sets the sequence number used for transparent inputs in the built bundle.
+    ///
+    /// This applies to both legacy and post-quantum transparent inputs. The default
+    /// is `u32::MAX`, which makes the inputs final. Set a value below `u32::MAX` to
+    /// allow the transaction's lock time to take effect.
+    pub fn set_input_sequence(&mut self, sequence: u32) {
+        self.sequence = sequence;
     }
 
     /// Returns the list of transparent inputs that will be consumed by the transaction being
@@ -618,10 +629,13 @@ impl<V: fmt::Debug> TransparentBuilder<V> {
     /// Returns `None` when all four lists are empty.
     pub fn build(self) -> Option<Bundle<Unauthorized<V>, V>> {
         #[cfg(feature = "transparent-inputs")]
+        let sequence = self.sequence;
+
+        #[cfg(feature = "transparent-inputs")]
         let vin: Vec<TxIn<Unauthorized<V>>> = self
             .inputs
             .iter()
-            .map(|i| TxIn::new(i.utxo.clone()))
+            .map(|i| TxIn::from_parts(i.utxo.clone(), (), sequence))
             .collect();
 
         #[cfg(not(feature = "transparent-inputs"))]
@@ -631,7 +645,10 @@ impl<V: fmt::Debug> TransparentBuilder<V> {
         let pq_vin = self
             .pq_inputs
             .iter()
-            .map(|input| input.input().clone().map_script_sig(|()| ()))
+            .map(|input| {
+                pq_bundle::Input::new(input.outpoint().clone(), (), sequence)
+                    .expect("validated PQ input outpoints are non-null")
+            })
             .collect::<Vec<_>>();
         #[cfg(not(feature = "transparent-inputs"))]
         let pq_vin = vec![];
@@ -681,13 +698,16 @@ impl<V: Copy> TransparentBuilder<V> {
         }
 
         #[cfg(feature = "transparent-inputs")]
+        let sequence = (self.sequence != u32::MAX).then_some(self.sequence);
+
+        #[cfg(feature = "transparent-inputs")]
         let inputs = self
             .inputs
             .into_iter()
             .map(|i| pczt::Input {
                 prevout_txid: i.utxo.hash,
                 prevout_index: i.utxo.n,
-                sequence: None,
+                sequence,
                 required_time_lock_time: None,
                 required_height_lock_time: None,
                 script_sig: None,
@@ -719,7 +739,7 @@ impl<V: Copy> TransparentBuilder<V> {
             .map(|i| pczt::PqInput {
                 prevout_txid: *i.outpoint().hash(),
                 prevout_index: i.outpoint().n(),
-                sequence: None,
+                sequence,
                 required_time_lock_time: None,
                 required_height_lock_time: None,
                 input_script: None,
@@ -1400,6 +1420,43 @@ mod pq_tests {
             assert_eq!(bundle.authorization.spent_pq_outputs().len(), 0);
         }
         assert!(TransparentBuilder::<u64>::empty().build().is_none());
+    }
+
+    #[cfg(feature = "transparent-inputs")]
+    #[test]
+    fn input_sequence_applies_to_legacy_and_pq_inputs() {
+        const NON_FINAL: u32 = u32::MAX - 1;
+        let coin = pq::Output::new(
+            PQ_VALUES[0],
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_body(&[0]),
+        );
+        let pq_info =
+            PqInputInfo::from_parts(OutPoint::new([2; 32], 0), coin, script::Code(vec![0]))
+                .unwrap();
+
+        for sequence in [u32::MAX, NON_FINAL] {
+            let mut builder = TransparentBuilder::<u64>::empty();
+            builder.set_input_sequence(sequence);
+            builder.add_input(legacy_input(0).1);
+            builder.add_pq_input(pq_info.clone());
+            builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+
+            let bundle = builder.build().unwrap();
+            assert_eq!(bundle.vin()[0].sequence(), sequence);
+            assert_eq!(bundle.pq_inputs()[0].sequence(), sequence);
+
+            let mut builder = TransparentBuilder::<u64>::empty();
+            builder.set_input_sequence(sequence);
+            builder.add_input(legacy_input(0).1);
+            builder.add_pq_input(pq_info.clone());
+            builder.add_output(&RECIPIENT, LEGACY_VALUE).unwrap();
+
+            let bundle = builder.build_for_pczt().unwrap().unwrap();
+            let expected = (sequence != u32::MAX).then_some(sequence);
+            assert_eq!(bundle.inputs[0].sequence, expected);
+            assert_eq!(bundle.pq_inputs[0].sequence, expected);
+        }
     }
 
     #[cfg(feature = "transparent-inputs")]
