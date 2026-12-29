@@ -700,6 +700,83 @@ fn v7_freeze_rejects_mixed_sapling_spend_anchors() {
     assert_eq!(error.kind(), corez::io::ErrorKind::InvalidInput);
 }
 
+/// Versions 5 and 6 encode one Sapling anchor for the whole bundle, like v7.
+#[test]
+fn v5_and_v6_reject_mixed_sapling_spend_anchors() {
+    use crate::transaction::zip248::V7DigestError;
+
+    let mut runner = proptest::test_runner::TestRunner::default();
+    let mixed = sapling_bundle_with_distinct_spend_anchors(&test_sapling_bundle(&mut runner));
+
+    let v5 = TransactionData::<Authorized>::from_parts(
+        TxVersion::V5,
+        BranchId::Nu5,
+        0,
+        100u32.into(),
+        None,
+        None,
+        Some(mixed.clone()),
+        None,
+    )
+    .unwrap();
+    let v5_tx = Transaction {
+        txid: super::TxId::from_bytes([0; 32]),
+        data: v5.clone(),
+    };
+    assert_invalid(v5.clone().freeze().map(|_| ()));
+    assert_invalid(v5_tx.write(Vec::new()).map(|_| ()));
+    let expected = V7DigestError::InconsistentSaplingAnchors;
+    assert_eq!(v5.txid_digests(&()).unwrap_err(), expected);
+    assert_eq!(
+        v5.digest(BlockTxCommitmentDigester, &()).unwrap_err(),
+        expected
+    );
+
+    let v6 = TransactionData::<Authorized>::from_parts_v6(
+        BranchId::Nu6_3,
+        0,
+        100u32.into(),
+        None,
+        Some(mixed),
+        None,
+        None,
+    );
+    let v6_tx = Transaction {
+        txid: super::TxId::from_bytes([0; 32]),
+        data: v6.clone(),
+    };
+    assert_invalid(v6.clone().freeze().map(|_| ()));
+    assert_invalid(v6_tx.write(Vec::new()).map(|_| ()));
+    assert_eq!(v6.txid_digests(&()).unwrap_err(), expected);
+    assert_eq!(
+        v6.digest(BlockTxCommitmentDigester, &()).unwrap_err(),
+        expected
+    );
+}
+
+#[test]
+fn v4_allows_distinct_sapling_spend_anchors() {
+    let mut runner = proptest::test_runner::TestRunner::default();
+    let mixed = sapling_bundle_with_distinct_spend_anchors(&test_sapling_bundle(&mut runner));
+
+    let v4 = TransactionData::<Authorized>::from_parts(
+        TxVersion::V4,
+        BranchId::Sapling,
+        0,
+        1u32.into(),
+        None,
+        None,
+        Some(mixed),
+        None,
+    )
+    .unwrap();
+    let tx = v4.freeze().unwrap();
+    let mut bytes = Vec::new();
+    tx.write(&mut bytes).unwrap();
+    assert!(!bytes.is_empty());
+    assert!(tx.txid_digests(&()).is_ok());
+}
+
 /// ZIP 248 omits an empty effecting bundle, but the typed transparent bundle
 /// slot can hold one.
 #[test]
