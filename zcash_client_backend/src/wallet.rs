@@ -567,7 +567,8 @@ impl<AccountId> WalletTransparentOutput<AccountId> {
         self.known_non_coinbase
     }
 
-    /// Returns the identity of this coin for proposal validation and locking.
+    /// Returns the reference to this coin: the transaction that created it, the pool of its
+    /// value, and its outpoint index.
     pub(crate) fn output_ref(&self) -> OutputRef {
         let txid = TxId::from_bytes(*self.outpoint.hash());
         let pool = PoolType::Transparent(self.coin.pool());

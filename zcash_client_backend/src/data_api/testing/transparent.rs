@@ -31,6 +31,7 @@ use zcash_primitives::{
     transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
 };
 use zcash_protocol::{
+    PoolType,
     consensus::{BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade, Parameters},
     local_consensus::LocalNetwork,
     value::{COIN, Zatoshis},
@@ -4728,7 +4729,7 @@ impl ConfirmationsTestCoin {
         confirmations_policy.confirmations_until_spendable(
             target_height,
             spend_purpose,
-            zcash_protocol::PoolType::LEGACY_TRANSPARENT,
+            PoolType::LEGACY_TRANSPARENT,
             Some(self.receiving_key_scope),
             self.mined_height,
             self.tx_trusted,
@@ -5298,7 +5299,7 @@ where
         .unwrap()
         .into_iter()
         .find(|output| {
-            output.pool_type() == zcash_protocol::PoolType::LEGACY_TRANSPARENT
+            output.pool_type() == PoolType::LEGACY_TRANSPARENT
                 && output.output_index() == output_index
         })
         .expect("the wallet received the output")
@@ -5427,7 +5428,7 @@ where
                         policy.confirmations_until_spendable(
                             target_height,
                             spend_purpose,
-                            zcash_protocol::PoolType::LEGACY_TRANSPARENT,
+                            PoolType::LEGACY_TRANSPARENT,
                             Some(zip32::Scope::External),
                             Some(mined_height),
                             false,
