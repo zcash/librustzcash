@@ -583,8 +583,18 @@ mod tests {
         unified::{Receiver, Uitem},
     };
 
+    /// The length of a raw Sprout payment address.
+    const SPROUT_ADDRESS_BYTES: usize = 64;
+
     /// The length of a raw Sapling payment address.
     const SAPLING_ADDRESS_BYTES: usize = 43;
+
+    /// The length of a raw Orchard receiver.
+    const ORCHARD_RECEIVER_BYTES: usize = 43;
+
+    /// The number of receiver kinds that a generated unified address can hold: the five
+    /// known kinds, and one unknown kind.
+    const MAX_RECEIVER_KINDS: usize = 6;
 
     /// Returns whether `net` uses the transparent encodings of `address_net`: Testnet and
     /// Regtest share them.
@@ -646,7 +656,7 @@ mod tests {
             ]),
             1 => arb_unknown_typecode(),
         ];
-        let arb_unified = btree_set(arb_typecode, 0..=6)
+        let arb_unified = btree_set(arb_typecode, 0..=MAX_RECEIVER_KINDS)
             .prop_flat_map(arb_unified_address_for_typecodes)
             .prop_map(|items| {
                 AddressKind::Unified(UnifiedAddress {
@@ -657,7 +667,8 @@ mod tests {
         // Unified addresses get half of the weight, because they hold the receivers whose
         // pools differ from the address kind.
         let arb_kind = prop_oneof![
-            1 => vec(any::<u8>(), 64).prop_map(|data| AddressKind::Sprout(data.try_into().unwrap())),
+            1 => vec(any::<u8>(), SPROUT_ADDRESS_BYTES)
+                .prop_map(|data| AddressKind::Sprout(data.try_into().unwrap())),
             1 => vec(any::<u8>(), SAPLING_ADDRESS_BYTES)
                 .prop_map(|data| AddressKind::Sapling(data.try_into().unwrap())),
             1 => uniform20(any::<u8>()).prop_map(AddressKind::P2pkh),
@@ -699,21 +710,25 @@ mod tests {
             let exp_transparent_only = holds_transparent && !holds_shielded;
             prop_assert_eq!(transparent_only, exp_transparent_only);
         }
-    }
 
-    #[test]
-    fn an_address_with_an_orchard_receiver_can_receive_ironwood_value() {
-        let address = ZcashAddress {
-            net: NetworkType::Main,
-            kind: AddressKind::Unified(UnifiedAddress {
-                hrp: AddressHrp::R2ShieldedOnly,
-                items: vec![Uitem::Data(Receiver::Orchard([1; 43]))],
-            }),
-        };
+        #[test]
+        fn an_address_with_an_orchard_receiver_can_receive_ironwood_value(
+            net in arb_network_type(),
+            raw in vec(any::<u8>(), ORCHARD_RECEIVER_BYTES),
+        ) {
+            let receiver = Receiver::Orchard(raw.try_into().unwrap());
+            let address = ZcashAddress {
+                net,
+                kind: AddressKind::Unified(UnifiedAddress {
+                    hrp: AddressHrp::R2ShieldedOnly,
+                    items: vec![Uitem::Data(receiver)],
+                }),
+            };
 
-        let can_receive_ironwood = address.can_receive_as(PoolType::IRONWOOD);
+            let can_receive_ironwood = address.can_receive_as(PoolType::IRONWOOD);
 
-        assert!(can_receive_ironwood);
+            prop_assert!(can_receive_ironwood);
+        }
     }
 
     proptest! {
