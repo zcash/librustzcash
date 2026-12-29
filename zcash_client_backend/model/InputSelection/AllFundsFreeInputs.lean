@@ -1,5 +1,5 @@
 import InputSelection.AllFundsGreatest
-import InputSelection.FreeInputsInView
+import InputSelection.FreeInputs
 import InputSelection.FurtherSound
 
 /-!
@@ -99,16 +99,38 @@ theorem namedPool_of_searchesFreeNotes (hpre : q.MeetsPreconditions)
 /-- The facts of the proposal with free inputs. The argument `q` is the request of the unswept
 proposal, `lists` is the lists, `v` is the view, `U` is the unswept proposal, `Q` is the proposal,
 and `r` is the residual of `U`. The proposal `Q` delivers the residual `r` plus the value of its
-free inputs (`AllFundsRequest.ProposalDelivers`, `Proposal.freeValue`). Its inputs have the facts of
-`SearchContext.FreeInputsInView`, for the parameters of the request: a value pool with queries is a
-named value pool, and the lock classes are all lock classes of the policy together. The structure
-does not say that the inputs of `U` are eligible, and claims no greatest residual. -/
+free inputs (`AllFundsRequest.ProposalDelivers`, `Proposal.freeValue`). The structure does not say
+that the inputs of `U` are eligible, and claims no greatest residual. -/
 structure IsFinal (q : AllFundsRequest) (lists : SearchLists) (v : WalletView) (U Q : Proposal)
-    (r : Nat) : Prop
-    extends q.ProposalDelivers Q (r + Q.freeValue U.attempt U.notes),
-      (q.contextWith 0).FreeInputsInView lists v q.params q.locks U.attempt U.notes q.mode Q where
+    (r : Nat) : Prop extends q.ProposalDelivers Q (r + Q.freeValue U.attempt U.notes) where
   /-- The mode fee is that of the unswept proposal. -/
   modeFee_eq : q.modeFee Q.candidate.counts = q.modeFee U.candidate.counts
+  /-- The source value pools of the attempt are those of the candidate. -/
+  sources_eq : Q.attempt.sources = Q.candidate.sources
+  /-- The lock classes of the attempt are all lock classes of the policy together. -/
+  locks_eq : Q.attempt.locks = q.locks
+  /-- The attempt has the kind `general`. -/
+  kind_eq : Q.attempt.kind = .general
+  /-- The notes of each value pool are those of the unswept proposal, followed by first dust notes
+  of the list from storage, when the wallet looks for free inputs in the value pool. -/
+  extendsNotes : Q.ExtendsNotes U.notes ((q.contextWith 0).freeNoteLists lists U.attempt q.mode)
+  /-- The transparent inputs are those of the unswept proposal, followed by first free outputs of
+  each source class of the request. -/
+  extendsOutputs : Q.ExtendsOutputs U.attempt.outputs (q.contextWith 0).orderedSourceClasses
+    ((q.contextWith 0).freeOutputsIn lists U.attempt)
+  /-- No two notes of one value pool have the same position. -/
+  distinctPositions : ∀ x, Note.DistinctPositions (Q.notes x)
+  /-- No two transparent inputs have the same outpoint. -/
+  outpoints_nodup : (Q.attempt.outputs.map SpendableOutput.outpoint).Nodup
+  /-- Each free note is of a named value pool, and is a dust note of the view in a lock class of the
+  policy: it is worth more than 0 and at most the floor. -/
+  mem_furtherNotes : ∀ x, ∀ note ∈ Q.furtherNotes U.notes x, q.namedPool x = true ∧
+    ∃ c ∈ q.locks.classes, note ∈ (v x).dust c q.params.floor
+  /-- Each free transparent input has a source class of the request, is an output of the view in a
+  lock class of the policy, and is worth at most the floor of its class. Every output is worth more
+  than 0. -/
+  mem_furtherOutputs : ∀ o ∈ Q.furtherOutputs U.attempt, q.params.sourceClasses o.cls = true ∧
+    o ∈ q.locks.classes.flatMap v.outputs ∧ o.value ≤ q.params.outputFloor o.cls
 
 /-- The proposal with free inputs has its facts.
 
@@ -152,18 +174,61 @@ theorem withFreeInputs_isFinal (hpre : q.MeetsPreconditions)
     · obtain ⟨r', hadm, hcall⟩ := deliver?_eq_some_iff.mp htest
       rw [← Int.ofNat_inj.mp (hadm.residualOf_eq.1.symm.trans hresidual)]
       exact ⟨hk.changeMode_eq, hcall, hadm⟩
+  have hqueried : ∀ x, (q.contextWith 0).searchesFreeNotes U.attempt q.mode x = true →
+      q.namedPool x = true := fun _ =>
+    namedPool_of_searchesFreeNotes hpre hkind hsources hselection
+  have hnotes : ∀ x, ∀ note ∈ U.notes x, ∃ c, note ∈ (v x).eligible c q.params.floor :=
+    fun x note hnote => by
+      obtain ⟨c, _, hc⟩ := ((v x).mem_eligibleFor_iff ..).mp (hselection.mem_notes x note hnote).2
+      exact ⟨c, hc⟩
+  have hL : U.attempt.locks ∈ [q.locks] := List.mem_singleton.mpr hlocks
+  have hsource : ∀ t ∈ (q.contextWith 0).orderedSourceClasses, q.params.sourceClasses t = true :=
+    fun t => ((q.contextWith 0).mem_orderedClasses_iff _ t).mp
+  have hsub : ∀ t ∈ (q.contextWith 0).orderedSourceClasses,
+      (lists.outputs U.attempt.locks t).Sublist (v.outputsFor U.attempt.locks t) := fun _ ht =>
+    SearchContext.outputs_sublist_of_agreesWith hagree hL (hsource _ ht)
+  have hattempt : Q.attempt.sources = Q.candidate.sources ∧ Q.attempt.locks = q.locks ∧
+      Q.attempt.kind = .general := by
+    rcases hk.unswept_or_tested with heq | ⟨_, hattempt, _⟩
+    · rw [heq]
+      exact ⟨hsources, hlocks, hkind⟩
+    · rw [hattempt]
+      refine ⟨rfl, hlocks, ?_⟩
+      unfold Attempt.withSources
+      dsimp only
+      rw [hkind]
+      exact ite_self _
   exact
     { toProposalDelivers := hdelivers
-      toFreeInputsInView := hk.freeInputsInView hagree rfl rfl
-        (fun _ => namedPool_of_searchesFreeNotes hpre hkind hsources hselection)
-        rfl hkind hlocks hsources
-        hselection.distinctPositions
-        (fun x note hnote => by
-          obtain ⟨c, _, hc⟩ :=
-            ((v x).mem_eligibleFor_iff ..).mp (hselection.mem_notes x note hnote).2
-          exact ⟨c, hc⟩)
-        hselection.outpoints_nodup fun o ho => (hselection.mem_outputs o ho).2
-      modeFee_eq := hfee }
+      modeFee_eq := hfee
+      sources_eq := hattempt.1
+      locks_eq := hattempt.2.1
+      kind_eq := hattempt.2.2
+      extendsNotes := hk.extendsNotes
+      extendsOutputs := hk.extendsOutputs
+      distinctPositions := fun x => by
+        obtain ⟨j, hx⟩ := hk.extendsNotes x
+        rw [hx]
+        exact SearchContext.distinctPositions_append_take_freeNoteLists hagree rfl hL (hqueried x)
+          (hselection.distinctPositions x) (hnotes x) j
+      outpoints_nodup := by
+        obtain ⟨j, hj⟩ := hk.extendsOutputs
+        rw [hj]
+        exact SearchContext.outpoints_nodup_append_freeOutputs_of_sublist
+          (SearchContext.orderedClasses_nodup ..) hsub hselection.outpoints_nodup
+          (fun o ho => hlocks ▸ (hselection.mem_outputs o ho).2) j
+      mem_furtherNotes := fun x note hnote => by
+        obtain ⟨j, hx⟩ := hk.extendsNotes x
+        rw [Proposal.furtherNotes_eq_of_append hx] at hnote
+        have hmem := List.mem_of_mem_take hnote
+        exact ⟨hqueried x (SearchContext.mem_freeNoteLists hmem).1,
+          hlocks ▸ SearchContext.mem_dust_of_mem_freeNoteLists hagree rfl hL (hqueried x) hmem⟩
+      mem_furtherOutputs := fun o ho => by
+        obtain ⟨hclass, hmem⟩ :=
+          SearchContext.mem_freeOutputsIn_of_mem_furtherOutputs hk.extendsOutputs ho
+        exact ⟨hsource _ hclass,
+          hlocks ▸ SearchContext.mem_view_of_mem_freeOutputsIn (hsub _ hclass).subset hmem,
+          (SearchContext.mem_freeOutputsIn_iff.mp hmem).2.2.1⟩ }
 
 /-! ## The tests of a new candidate -/
 
