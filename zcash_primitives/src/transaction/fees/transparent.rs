@@ -4,13 +4,14 @@
 use core::convert::Infallible;
 
 use transparent::bundle::{Authorized, OutPoint, TxOut, pq};
-use zcash_protocol::value::Zatoshis;
+use zcash_protocol::{TransparentPool, value::Zatoshis};
 
 use crate::transaction::{
     TxVersion,
     components::transparent::script_serialized_size,
     fees::zip317::{
-        MAX_TRANSPARENT_INPUT_SIZE, P2PKH_STANDARD_INPUT_SIZE, V7_P2PKH_STANDARD_INPUT_SIZE,
+        MAX_TRANSPARENT_INPUT_SIZE, P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE,
+        V7_P2PKH_STANDARD_INPUT_SIZE,
     },
     zip248::V7_SIGHASH_V0_INFO_WIRE,
 };
@@ -111,6 +112,19 @@ pub fn standard_p2pkh_input_size(version: TxVersion) -> usize {
 /// Side effects: None.
 pub fn max_legacy_input_size(version: TxVersion) -> usize {
     MAX_TRANSPARENT_INPUT_SIZE + sighash_info_size(version)
+}
+
+/// Returns the size in bytes that fee and size estimates charge for a transparent output of
+/// the given pool.
+///
+/// A legacy output is charged [`P2PKH_STANDARD_OUTPUT_SIZE`], which is at least the size of
+/// any P2PKH or P2SH output. A post-quantum output is charged [`pq::OUTPUT_BYTES`], the size
+/// of every post-quantum output.
+pub fn standard_output_size(pool: TransparentPool) -> usize {
+    match pool {
+        TransparentPool::Legacy => P2PKH_STANDARD_OUTPUT_SIZE,
+        TransparentPool::Zip273 => pq::OUTPUT_BYTES,
+    }
 }
 
 impl From<&pq::Input<Authorized>> for InputSize {
@@ -560,6 +574,42 @@ pub(crate) mod pq_tests {
             ),
             (zip317::marginal_fee(&MAIN_NETWORK, TARGET_HEIGHT) * 57usize).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod output_size_tests {
+    use proptest::prelude::*;
+    use transparent::{
+        address::{Script, testing::arb_transparent_addr},
+        bundle::{TxOut, pq::testing::arb_output},
+    };
+    use zcash_protocol::{TransparentPool, value::testing::arb_zatoshis};
+
+    use super::{OutputView, standard_output_size};
+
+    proptest! {
+        #[test]
+        fn a_pq_output_has_the_standard_size_of_its_pool(output in arb_output(arb_zatoshis())) {
+            let size = OutputView::serialized_size(&output);
+
+            let exp_size = standard_output_size(TransparentPool::Zip273);
+            prop_assert_eq!(size, exp_size);
+        }
+
+        #[test]
+        fn a_legacy_output_is_no_larger_than_the_standard_size_of_its_pool(
+            value in arb_zatoshis(),
+            address in arb_transparent_addr(),
+        ) {
+            let script_pubkey = Script::from(address.script());
+            let output = TxOut::new(value, script_pubkey);
+
+            let size = OutputView::serialized_size(&output);
+
+            let size_bound = standard_output_size(TransparentPool::Legacy);
+            prop_assert!(size <= size_bound);
+        }
     }
 }
 
