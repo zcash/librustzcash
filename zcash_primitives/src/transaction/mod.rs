@@ -1571,9 +1571,10 @@ impl<A: Authorization> TransactionData<A> {
     ///
     /// Returns an error if version 7 fields are structurally inconsistent with
     /// their wire encoding, an effecting payload exceeds the per-entry size
-    /// limit, or a required retained bundle digest is missing or is not 32 bytes.
-    /// This does not check consensus or require pruned authorization data.
-    /// Pre-v7 transactions do not consult `provider`.
+    /// limit, a version 5 or 6 transaction has Sapling spends with different
+    /// known anchors, or a required retained bundle digest is missing or is not
+    /// 32 bytes. This does not check consensus or require pruned authorization
+    /// data. Pre-v7 transactions do not consult `provider`.
     pub fn digest<D: TransactionDigest<A>>(
         &self,
         digester: D,
@@ -1587,6 +1588,8 @@ impl<A: Authorization> TransactionData<A> {
         let version = self.version;
         if version == TxVersion::V7 {
             self.check_v7_representability()?;
+        } else if matches!(version, TxVersion::V5 | TxVersion::V6) {
+            self.check_sapling_anchor_consistency()?;
         }
         let header_digest = digester.digest_header(
             version,
@@ -2108,20 +2111,28 @@ impl<A: Authorization> TransactionData<A> {
             bundle.effects().check_payload_size()?;
         }
 
+        self.check_sapling_anchor_consistency()?;
+        bytes::check_v7_typed_effect_payload_sizes(self)
+    }
+
+    /// Rejects a Sapling bundle whose spends have different known anchors.
+    ///
+    /// Versions 5, 6, and 7 encode a single anchor for the whole Sapling
+    /// bundle. Only compare known anchors, since signing and effects-only
+    /// states may omit authorization data altogether.
+    fn check_sapling_anchor_consistency(&self) -> Result<(), V7DigestError> {
         if let Some(bundle) = &self.sapling_bundle {
             let mut anchors = bundle
                 .shielded_spends()
                 .iter()
                 .filter_map(|spend| -> Option<jubjub::Base> { (*spend.anchor()).into() });
-            // Only compare known anchors. Signing and effects-only states may
-            // omit authorization data altogether.
             if let Some(first) = anchors.next()
                 && anchors.any(|anchor| anchor != first)
             {
                 return Err(V7DigestError::InconsistentSaplingAnchors);
             }
         }
-        bytes::check_v7_typed_effect_payload_sizes(self)
+        Ok(())
     }
 
     /// Checks that the version-dependent fields this data carries can be
@@ -2144,12 +2155,18 @@ impl<A: Authorization> TransactionData<A> {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if the effects cannot be
-    /// represented by `body_version`. Does not check activation or authorization.
+    /// represented by `body_version`. This includes Sapling spends with
+    /// different known anchors in a version 5 or 6 body. Does not check
+    /// activation or authorization.
     fn validate_effects_version_consistency(&self, body_version: TxVersion) -> io::Result<()> {
         if body_version == TxVersion::V7 {
             return self
                 .check_v7_representability()
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error));
+        }
+        if matches!(body_version, TxVersion::V5 | TxVersion::V6) {
+            self.check_sapling_anchor_consistency()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         }
         if self.transparent_bundle.as_ref().is_some_and(|b| b.has_pq()) {
             return Err(io::Error::new(
