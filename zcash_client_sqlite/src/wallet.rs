@@ -10117,7 +10117,8 @@ mod tests {
             Encoding as _, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision, Uitem, Uivk,
         };
         use zcash_client_backend::data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletWrite,
+            Account as _, AccountBirthday, AccountPurpose, AccountSource, ChangeReceivers,
+            WalletWrite,
             chain::ChainState,
             testing::{TestBuilder, TestState},
         };
@@ -10134,6 +10135,7 @@ mod tests {
         };
         use zcash_primitives::block::BlockHash;
         use zcash_protocol::{
+            PoolType,
             consensus::{Network, NetworkType, Parameters as _},
             local_consensus::LocalNetwork,
         };
@@ -10300,6 +10302,9 @@ mod tests {
             let uivk =
                 UnifiedIncomingViewingKey::decode(st.network(), &container.encode(&network_type))
                     .unwrap();
+            let change = ChangeReceivers::from_uivk(&uivk);
+            assert!(change.can_receive(PoolType::ZIP273_TRANSPARENT));
+            assert!(!change.can_receive(PoolType::LEGACY_TRANSPARENT));
             let account = st
                 .wallet_mut()
                 .db_mut()

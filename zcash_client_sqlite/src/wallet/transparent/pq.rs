@@ -1463,7 +1463,10 @@ mod tests {
 
     #[cfg(feature = "pq-transparent-tests")]
     use {
-        crate::testing::db::{test_clock, test_rng},
+        crate::{
+            testing::db::{test_clock, test_rng},
+            wallet::encoding::pool_code,
+        },
         core::convert::Infallible,
         sapling::prover::mock::{MockOutputProver, MockSpendProver},
         std::num::NonZeroU32,
@@ -5156,22 +5159,23 @@ mod tests {
                 TransparentReceiver::from(exp_change_receiver)
             );
             assert_eq!(stored.value(), exp_change);
-            let sent: (u64, u32) = self
+            let sent: (u64, u32, u32) = self
                 .state
                 .wallet()
                 .conn()
                 .query_row(
-                    "SELECT SUM(sn.value), COUNT(*) FROM sent_notes sn
+                    "SELECT SUM(sn.value), COUNT(*), SUM(sn.output_pool = :pq) FROM sent_notes sn
                  JOIN transactions t ON t.id_tx = sn.transaction_id WHERE t.txid = :txid",
-                    named_params![":txid": txid.as_ref()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    named_params![":txid": txid.as_ref(), ":pq": pool_code(PoolType::ZIP273_TRANSPARENT)],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .unwrap();
             assert_eq!(
                 sent,
                 (
                     u64::from((Self::PAYMENT + Self::PAYMENT + exp_change).unwrap()),
-                    3
+                    3,
+                    u32::try_from(outputs.len()).unwrap()
                 )
             );
 
