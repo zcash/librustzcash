@@ -1473,12 +1473,13 @@ mod tests {
         zcash_client_backend::{
             data_api::{
                 MaxSpendMode, OutputLockStore,
-                error::Error,
+                error::{Error, LockError},
                 wallet::{
                     SpendingKeys, create_proposed_transactions,
                     input_selection::{
                         GreedyInputSelector, LockedInputPolicy, SpendPolicy, TransparentSpendPolicy,
                     },
+                    unlock_proposal_inputs,
                 },
             },
             fees::{DustOutputPolicy, TransparentChangePolicy, zip317::SingleOutputChangeStrategy},
@@ -5452,7 +5453,7 @@ mod tests {
         let paid_pq_receiver = pq_receiver(&fixture.paid_key);
         let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
         let txid = TxId::from_bytes(*fixture.outpoint.hash());
-        let output = OutputRef::new(txid, PoolType::LEGACY_TRANSPARENT, fixture.outpoint.n());
+        let output = OutputRef::new(txid, PoolType::ZIP273_TRANSPARENT, fixture.outpoint.n());
         let owner = LockOwner::random(&mut test_rng());
         let lock_expiry = BlockHeight::from(target_height);
         fixture
@@ -5933,7 +5934,7 @@ mod tests {
 
         let output = OutputRef::new(
             TxId::from_bytes(*fixture.outpoint.hash()),
-            PoolType::LEGACY_TRANSPARENT,
+            PoolType::ZIP273_TRANSPARENT,
             fixture.outpoint.n(),
         );
         let owner = LockOwner::random(&mut test_rng());
@@ -6193,6 +6194,40 @@ mod tests {
                 &format!("{confirmations} confirmations"),
             );
         }
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_locks_distinguish_the_pool_at_an_outpoint() {
+        let mut fixture = PqSpendFixture::receive();
+        let proposal = fixture.proposal();
+        let expiry = BlockHeight::from(next_height(&fixture.state));
+        let txid = TxId::from_bytes(*fixture.outpoint.hash());
+        let index = fixture.outpoint.n();
+        let pq = OutputRef::new(txid, PoolType::ZIP273_TRANSPARENT, index);
+        let legacy = OutputRef::new(txid, PoolType::LEGACY_TRANSPARENT, index);
+        let owner = LockOwner::random(&mut test_rng());
+        let wallet = fixture.state.wallet_mut();
+
+        let result = wallet.lock_outputs(&[pq, legacy], owner, expiry);
+        assert!(matches!(result, Err(LockError::LockFailure(output)) if output == legacy));
+        assert!(
+            wallet
+                .get_locked_outputs(fixture.account)
+                .unwrap()
+                .is_empty()
+        );
+
+        wallet.lock_outputs(&[pq], owner, expiry).unwrap();
+        assert!(!wallet.unlock_output(&legacy, owner).unwrap());
+        assert_eq!(wallet.get_locked_outputs(fixture.account).unwrap(), [pq]);
+        unlock_proposal_inputs(wallet, &proposal, owner).unwrap();
+        assert!(
+            wallet
+                .get_locked_outputs(fixture.account)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]

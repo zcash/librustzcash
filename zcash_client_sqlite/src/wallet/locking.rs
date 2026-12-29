@@ -99,13 +99,14 @@ pub(crate) fn lock_outputs(
         let updated = conn
             .execute(
                 &format!(
-                    "UPDATE {table} SET
+                    "UPDATE {table} AS rn SET
                         lock_expiry_height = :expiry_height,
                         lock_owner = :owner
                     WHERE {index_col} = :idx
                     AND transaction_id = (SELECT id_tx FROM transactions WHERE txid = :txid)
-                    AND ({})",
+                    AND ({}) {}",
                     output_lockable_condition(),
+                    coin_kind_condition(output.pool()),
                 ),
                 named_params![
                     ":expiry_height": u32::from(lock_expiry_height),
@@ -157,10 +158,11 @@ pub(crate) fn unlock_output(
     // is still cleared (and reported as such), tidying the stale row.
     let rows_updated = conn.execute(
         &format!(
-            "UPDATE {table} SET lock_expiry_height = NULL, lock_owner = NULL
+            "UPDATE {table} AS rn SET lock_expiry_height = NULL, lock_owner = NULL
              WHERE {index_col} = :idx
                AND transaction_id = (SELECT id_tx FROM transactions WHERE txid = :txid)
-               AND lock_owner = :owner"
+               AND lock_owner = :owner {}",
+            coin_kind_condition(output.pool()),
         ),
         named_params![
             ":idx": output.output_index(),
