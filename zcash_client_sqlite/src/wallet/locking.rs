@@ -22,7 +22,7 @@ use zcash_client_backend::{
     wallet::{LockOwner, OutputRef},
 };
 use zcash_primitives::transaction::TxId;
-use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight};
+use zcash_protocol::{PoolType, ShieldedPool, TransparentPool, consensus::BlockHeight};
 
 use crate::{
     AccountUuid, TxRef,
@@ -96,6 +96,8 @@ pub(crate) fn lock_outputs(
     let mut rows_updated = 0;
     for output in outputs {
         let (table, index_col) = received_outputs_table(output.pool());
+        let lockable_condition = output_lockable_condition();
+        let pool_condition = coin_kind_condition(output.pool());
         let updated = conn
             .execute(
                 &format!(
@@ -104,9 +106,7 @@ pub(crate) fn lock_outputs(
                         lock_owner = :owner
                     WHERE {index_col} = :idx
                     AND transaction_id = (SELECT id_tx FROM transactions WHERE txid = :txid)
-                    AND ({}) {}",
-                    output_lockable_condition(),
-                    coin_kind_condition(output.pool()),
+                    AND ({lockable_condition}) {pool_condition}"
                 ),
                 named_params![
                     ":expiry_height": u32::from(lock_expiry_height),
@@ -143,7 +143,9 @@ fn received_outputs_table(pool: PoolType) -> (&'static str, &'static str) {
         PoolType::Shielded(ShieldedPool::Sapling) => ("sapling_received_notes", "output_index"),
         PoolType::Shielded(ShieldedPool::Orchard) => ("orchard_received_notes", "action_index"),
         PoolType::Shielded(ShieldedPool::Ironwood) => ("ironwood_received_notes", "action_index"),
-        PoolType::Transparent(_) => ("transparent_received_outputs", "output_index"),
+        PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => {
+            ("transparent_received_outputs", "output_index")
+        }
     }
 }
 
@@ -153,6 +155,7 @@ pub(crate) fn unlock_output(
     owner: LockOwner,
 ) -> Result<bool, SqliteClientError> {
     let (table, index_col) = received_outputs_table(output.pool());
+    let pool_condition = coin_kind_condition(output.pool());
     // Unlocking is scoped to the owner: a lock held by a different owner is left in place, so
     // one flow cannot accidentally release another's locks. An expired lock held by the owner
     // is still cleared (and reported as such), tidying the stale row.
@@ -161,8 +164,7 @@ pub(crate) fn unlock_output(
             "UPDATE {table} AS rn SET lock_expiry_height = NULL, lock_owner = NULL
              WHERE {index_col} = :idx
                AND transaction_id = (SELECT id_tx FROM transactions WHERE txid = :txid)
-               AND lock_owner = :owner {}",
-            coin_kind_condition(output.pool()),
+               AND lock_owner = :owner {pool_condition}"
         ),
         named_params![
             ":idx": output.output_index(),
