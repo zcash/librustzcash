@@ -281,7 +281,7 @@ mod tests {
 
     use ::transparent::{builder::TransparentSigningSet, bundle as transparent};
     use zcash_client_backend::{
-        TransferType,
+        DecryptionOperation, TransferType,
         data_api::{
             BlockMetadata, SAPLING_SHARD_HEIGHT, WalletCommitmentTrees, ll::ReceivedSaplingOutput,
         },
@@ -547,6 +547,7 @@ mod tests {
             None,
             tx,
             &[(account_id, ufvk0)].into_iter().collect(),
+            DecryptionOperation::ALL,
         );
 
         db_data
