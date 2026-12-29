@@ -1809,9 +1809,11 @@ where
             let recipient_address = select_receiving_address(lookup_account, &receiver)?
                 .unwrap_or_else(|| receiver.to_zcash_address(params.network_type()));
 
+            let output_pool = PoolType::Transparent(output.coin().pool());
+
             Recipient::External {
                 recipient_address,
-                output_pool: PoolType::Transparent(output.coin().pool()),
+                output_pool,
             }
         }
     };

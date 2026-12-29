@@ -714,16 +714,17 @@ impl proposal::Proposal {
                 let inputs = step
                     .transparent_inputs()
                     .iter()
-                    .map(|utxo| proposal::ProposedInput {
-                        value: Some(proposed_input::Value::ReceivedOutput(ReceivedOutput {
-                            txid: utxo.outpoint().hash().to_vec(),
-                            value_pool: proposal::ValuePool::from(PoolType::Transparent(
-                                utxo.coin().pool(),
-                            ))
-                            .into(),
-                            index: utxo.outpoint().n(),
-                            value: utxo.value().into(),
-                        })),
+                    .map(|utxo| {
+                        let pool = PoolType::Transparent(utxo.coin().pool());
+                        let value_pool = i32::from(proposal::ValuePool::from(pool));
+                        proposal::ProposedInput {
+                            value: Some(proposed_input::Value::ReceivedOutput(ReceivedOutput {
+                                txid: utxo.outpoint().hash().to_vec(),
+                                value_pool,
+                                index: utxo.outpoint().n(),
+                                value: utxo.value().into(),
+                            })),
+                        }
                     })
                     .chain(step.shielded_inputs().iter().flat_map(|s_in| {
                         s_in.notes().iter().map(|rec_note| proposal::ProposedInput {
