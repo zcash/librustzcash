@@ -1099,7 +1099,7 @@ pub(crate) fn select_addrs_to_reserve<P: consensus::Parameters>(
         let stored = stored_child_indices(conn, account_id, key_scope, window.indices())?;
         let added = generate_address_list(
             &account.uivk(),
-            account.ufvk(),
+            account.stored_ufvk(),
             key_scope,
             request,
             window.indices(),
@@ -1302,7 +1302,7 @@ pub(crate) fn recognize_internal_addresses<P: consensus::Parameters>(
             };
             let derived = generate_address_list(
                 &account.uivk(),
-                account.ufvk(),
+                account.stored_ufvk(),
                 key_scope,
                 UnifiedAddressRequest::unsafe_custom(Allow, Allow, Require),
                 next_index..=next_index.saturating_add(gap_limits.internal().get() - 1),
@@ -1537,7 +1537,7 @@ pub(crate) fn generate_address_range<P: consensus::Parameters>(
         params,
         account_id,
         &account.uivk(),
-        account.ufvk(),
+        account.stored_ufvk(),
         key_scope,
         request,
         range_to_store,
@@ -1767,7 +1767,7 @@ pub(crate) fn generate_gap_addresses<P: consensus::Parameters>(
 
         let address_list = generate_address_list(
             &account.uivk(),
-            account.ufvk(),
+            account.stored_ufvk(),
             key_scope,
             request,
             window.indices(),
