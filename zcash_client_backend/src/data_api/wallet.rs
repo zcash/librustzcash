@@ -5478,19 +5478,25 @@ where
                             PcztError::Invalid("Invalid ZIP 333 change receiver".into()).into()
                         );
                     }
-                    let owned = wallet_db
-                        .get_unspent_transparent_outpoints()
-                        .map_err(Error::DataSource)?;
-                    if !bundle
-                        .pq_inputs()
-                        .iter()
-                        .any(|input| owned.get(input.prevout()) == Some(&receiving_account))
-                    {
-                        return Err(PcztError::Invalid(
-                            "ZIP 333 change requires an input owned by the receiving account"
-                                .into(),
-                        )
-                        .into());
+                    // Under ZIP 333's initial restrictions, the funding account may receive
+                    // PQ change even when the transaction spends only legacy or shielded funds.
+                    // If PQ inputs are present, however, ZIP 333's initial restrictions require
+                    // that change outputs return to the same account.
+                    if !bundle.pq_inputs().is_empty() {
+                        let owned = wallet_db
+                            .get_unspent_transparent_outpoints()
+                            .map_err(Error::DataSource)?;
+                        if !bundle
+                            .pq_inputs()
+                            .iter()
+                            .any(|input| owned.get(input.prevout()) == Some(&receiving_account))
+                        {
+                            return Err(PcztError::Invalid(
+                                "No PQ input belongs to the account receiving ZIP 333 change"
+                                    .into(),
+                            )
+                            .into());
+                        }
                     }
                     Recipient::InternalPq {
                         receiving_account,

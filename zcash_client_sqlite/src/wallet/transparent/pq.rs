@@ -1511,7 +1511,10 @@ mod tests {
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
     use {
         pczt::roles::{signer::Signer, updater::Updater},
-        zcash_client_backend::data_api::wallet::extract_and_store_transaction_from_pczt,
+        zcash_client_backend::{
+            data_api::wallet::extract_and_store_transaction_from_pczt,
+            fees::{ChangeValue, TransactionBalance},
+        },
         zcash_protocol::constants::V7_TX_VERSION,
     };
 
@@ -6258,6 +6261,80 @@ mod tests {
 
         let exp_locked: [OutputRef; 0] = [];
         assert_eq!(locked, exp_locked);
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
+    #[test]
+    fn zip333_pczt_stores_pq_change_from_a_legacy_input() {
+        let mut fixture = PqSpendFixture::receive();
+        let state = &mut fixture.state;
+        let usk = state.test_account().unwrap().usk();
+        let (address, index) = usk.default_transparent_address();
+        let key = usk
+            .transparent()
+            .unwrap()
+            .derive_external_secret_key(index)
+            .unwrap();
+        let value = PqSpendFixture::RECEIPT;
+        let (height, _, funding_txid) =
+            state.generate_next_block_transparent(&[], &[(address, value)]);
+        state.scan_cached_blocks(height, 1);
+        let outpoint = OutPoint::new(funding_txid.into(), 0);
+        let script = Script::from(address.script());
+        let coin = TxOut::new(value, script);
+        let input =
+            WalletTransparentOutput::from_parts(outpoint, coin, Some(height), None, None, None)
+                .unwrap();
+        let target = next_height(state);
+        let fee = zip317::minimum_fee(state.network(), target.into());
+        let exp_change = (value - fee).unwrap();
+        let balance =
+            TransactionBalance::new(vec![ChangeValue::pq_transparent(exp_change)], fee).unwrap();
+        let proposal = Proposal::single_step(
+            TransactionRequest::empty(),
+            Default::default(),
+            vec![input],
+            None,
+            height,
+            balance,
+            StandardFeeRule::Zip317,
+            target,
+            ConfirmationsPolicy::MIN,
+            false,
+            true,
+        )
+        .unwrap()
+        .with_proposed_version(Some(TxVersion::V7));
+        let pczt = state
+            .create_pczt_from_proposal::<Infallible, _, Infallible>(
+                fixture.account,
+                OvkPolicy::Sender,
+                &proposal,
+                None,
+            )
+            .unwrap();
+        let network = state.network().network_type();
+        let mut signer = Signer::new(pczt, network).unwrap();
+        signer.sign_transparent(0, &key).unwrap();
+
+        let txid = extract_and_store_transaction_from_pczt::<_, <TestDb as InputSource>::NoteRef>(
+            state.wallet_mut(),
+            &test_clock(),
+            &mut test_rng(),
+            signer.finish(),
+            None,
+            None,
+        )
+        .unwrap();
+        let change = OutPoint::new(txid.into(), 0);
+        let stored =
+            get_wallet_transparent_output(state.wallet().conn(), state.network(), &change, None)
+                .unwrap()
+                .unwrap();
+
+        let exp_receiver = TransparentReceiver::from(pq_receiver(&fixture.change_key));
+        assert_eq!(stored.recipient(), exp_receiver);
+        assert_eq!(stored.value(), exp_change);
     }
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
