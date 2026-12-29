@@ -15,7 +15,7 @@ use zcash_primitives::transaction::components::orchard::{
     SPEND_AUTH_SIG_SIZE as ORCHARD_AUTH_SIG_SIZE,
 };
 use zcash_primitives::transaction::{
-    TxId, TxVersion,
+    TxVersion,
     builder::BundlePadding,
     components::sapling::{
         BUNDLE_OVERHEAD as SAPLING_BUNDLE_OVERHEAD, OUTPUT_DESCRIPTION_SIZE, SPEND_DESCRIPTION_SIZE,
@@ -24,7 +24,7 @@ use zcash_primitives::transaction::{
     fees::zip317::{P2PKH_STANDARD_OUTPUT_SIZE, TRANSPARENT_BUNDLE_OVERHEAD, TX_HEADER_SIZE},
 };
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{self, BlockHeight, BranchId},
     constants::MAX_BLOCK_BYTES,
     value::Zatoshis,
@@ -561,7 +561,8 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
         confirmations_policy: ConfirmationsPolicy,
         steps: NonEmpty<Step<NoteRef>>,
     ) -> Result<Self, ProposalError> {
-        let mut consumed_chain_inputs: BTreeSet<OutputRef> = BTreeSet::new();
+        let mut consumed_shielded_inputs = BTreeSet::new();
+        let mut consumed_outpoints = BTreeSet::new();
         let mut consumed_prior_inputs: BTreeSet<StepOutput> = BTreeSet::new();
 
         for (i, step) in steps.iter().enumerate() {
@@ -591,13 +592,9 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
             }
 
             for t_out in step.transparent_inputs() {
-                let output_ref = OutputRef::new(
-                    TxId::from_bytes(*t_out.outpoint().hash()),
-                    PoolType::TRANSPARENT,
-                    t_out.outpoint().n(),
-                );
-                if !consumed_chain_inputs.insert(output_ref) {
-                    return Err(ProposalError::ChainDoubleSpend(output_ref));
+                // Legacy and post-quantum outputs share one outpoint index space.
+                if !consumed_outpoints.insert(t_out.outpoint()) {
+                    return Err(ProposalError::ChainDoubleSpend(t_out.output_ref()));
                 }
             }
 
@@ -607,7 +604,7 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
                     PoolType::Shielded(s_out.note().pool()),
                     s_out.output_index().into(),
                 );
-                if !consumed_chain_inputs.insert(output_ref) {
+                if !consumed_shielded_inputs.insert(output_ref) {
                     return Err(ProposalError::ChainDoubleSpend(output_ref));
                 }
             }
@@ -720,8 +717,8 @@ impl<FeeRuleT, NoteRef> Proposal<FeeRuleT, NoteRef> {
     /// given pool.
     ///
     /// For a shielded pool this is the number of spent notes of that pool (Ironwood notes are
-    /// counted for [`PoolType::IRONWOOD`], not [`PoolType::ORCHARD`]); for
-    /// [`PoolType::Transparent`] it is the number of transparent inputs. See
+    /// counted for [`PoolType::IRONWOOD`], not [`PoolType::ORCHARD`]); for a transparent pool
+    /// it is the number of transparent inputs that spend coins of that pool. See
     /// [`Step::input_count_in_pool`].
     pub fn input_count_in_pool(&self, pool_type: PoolType) -> usize {
         self.steps
@@ -973,18 +970,10 @@ impl<NoteRef> Step<NoteRef> {
         }
         for (idx, pool) in &payment_pools {
             if let Some(payment) = transaction_request.payments().get(idx) {
-                // Ironwood notes are Orchard-shaped and delivered to the recipient's Orchard
-                // receiver, so an Ironwood-pool payment is valid whenever the recipient can
-                // receive Orchard.
-                let deliverable = payment.recipient_address().can_receive_as(*pool)
-                    || (*pool == PoolType::IRONWOOD
-                        && payment
-                            .recipient_address()
-                            .can_receive_as(PoolType::ORCHARD));
-                if !deliverable {
+                if !payment.recipient_address().can_receive_as(*pool) {
                     return Err(ProposalError::PaymentPoolsMismatch);
                 }
-                if *pool == PoolType::TRANSPARENT && payment.memo().is_some() {
+                if matches!(pool, PoolType::Transparent(_)) && payment.memo().is_some() {
                     return Err(ProposalError::Zip321(Zip321Error::TransparentMemo(*idx)));
                 }
                 if payment.amount().is_none() {
@@ -1176,12 +1165,14 @@ impl<NoteRef> Step<NoteRef> {
 
     /// Returns whether or not this step spends any inputs from the given pool.
     ///
-    /// For a shielded pool this is true when a note of that protocol is spent; for
-    /// [`PoolType::Transparent`] it is true when the step is a shielding step or has any
-    /// transparent inputs.
+    /// For a shielded pool this is true when a note of that protocol is spent; for a transparent
+    /// pool it is true when the step spends a transparent coin of that pool.
     pub fn input_in_pool(&self, pool_type: PoolType) -> bool {
         match pool_type {
-            PoolType::Transparent => self.is_shielding() || !self.transparent_inputs().is_empty(),
+            PoolType::Transparent(pool) => self
+                .transparent_inputs()
+                .iter()
+                .any(|input| input.coin().pool() == pool),
             PoolType::SAPLING => self.shielded_inputs().iter().any(|s_in| {
                 s_in.notes()
                     .iter()
@@ -1217,11 +1208,15 @@ impl<NoteRef> Step<NoteRef> {
 
     /// Returns the number of inputs to this step that belong to the given pool.
     ///
-    /// For a shielded pool this is the number of spent notes of that protocol; for
-    /// [`PoolType::Transparent`] it is the number of transparent inputs.
+    /// For a shielded pool this is the number of spent notes of that protocol; for a transparent
+    /// pool it is the number of transparent inputs that spend coins of that pool.
     pub fn input_count_in_pool(&self, pool_type: PoolType) -> usize {
         match pool_type {
-            PoolType::Transparent => self.transparent_inputs().len(),
+            PoolType::Transparent(pool) => self
+                .transparent_inputs()
+                .iter()
+                .filter(|input| input.coin().pool() == pool)
+                .count(),
             PoolType::SAPLING => self
                 .shielded_inputs()
                 .iter()
@@ -1336,7 +1331,8 @@ impl<NoteRef> Step<NoteRef> {
             && self.change_count_in_pool(PoolType::ORCHARD) <= 1
             // Change anywhere else adds a bundle no migration transfer carries.
             && self.change_count_in_pool(PoolType::SAPLING) == 0
-            && self.change_count_in_pool(PoolType::TRANSPARENT) == 0
+            && self.change_count_in_pool(PoolType::LEGACY_TRANSPARENT) == 0
+            && self.change_count_in_pool(PoolType::ZIP273_TRANSPARENT) == 0
             && self
                 .sole_ironwood_payment_value()
                 .is_some_and(|value| params.is_canonical_denomination(value))
@@ -1489,7 +1485,7 @@ impl<NoteRef> Step<NoteRef> {
     )]
     pub fn shielded_counts(&self, branch_id: BranchId) -> Result<ShieldedCounts, ProposalError> {
         self.shielded_counts_with_padding(branch_id, BundlePadding::DEFAULT, |_| {
-            PoolType::Transparent
+            PoolType::LEGACY_TRANSPARENT
         })
     }
 
@@ -1685,7 +1681,7 @@ impl<NoteRef> Step<NoteRef> {
         for s_ref in self.prior_step_inputs() {
             let pool = resolve_prior_pool(s_ref);
             match pool {
-                PoolType::Transparent => {
+                PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => {
                     let size = match s_ref.output_index() {
                         StepOutputIndex::Payment(_) => {
                             transparent_fees::max_legacy_input_size(version)
@@ -1711,25 +1707,20 @@ impl<NoteRef> Step<NoteRef> {
             .map(|input| estimated_transparent_input_bytes(input, version))
             .sum::<usize>();
 
-        // Transparent outputs. A transparent payment may be to a legacy address or to a
-        // post-quantum P2SH receiver, so charge each one the larger of the two sizes.
-        let transparent_payment_outputs =
-            self.output_count_in_pool(PoolType::Transparent) * TRANSPARENT_PAYMENT_OUTPUT_SIZE;
-        let pays_pq_change = self
-            .transparent_inputs()
-            .iter()
-            .any(|input| matches!(input.coin(), crate::wallet::WalletTransparentCoin::Pq(_)));
+        // Transparent outputs. The pool of each payment and each change output determines the
+        // kind of its output. A legacy output is charged the size of a P2PKH output, the larger
+        // of the two legacy output sizes.
+        let transparent_payment_outputs = self.output_count_in_pool(PoolType::LEGACY_TRANSPARENT)
+            * transparent_fees::standard_output_size(TransparentPool::Legacy)
+            + self.output_count_in_pool(PoolType::ZIP273_TRANSPARENT)
+                * transparent_fees::standard_output_size(TransparentPool::Zip273);
         let transparent_change_outputs = self
             .balance()
             .proposed_change()
             .iter()
-            .filter(|change| change.output_pool() == PoolType::Transparent)
-            .map(|change| {
-                if pays_pq_change && !change.is_ephemeral() {
-                    pq::OUTPUT_BYTES
-                } else {
-                    P2PKH_STANDARD_OUTPUT_SIZE
-                }
+            .filter_map(|change| match change.output_pool() {
+                PoolType::Transparent(pool) => Some(transparent_fees::standard_output_size(pool)),
+                PoolType::Shielded(_) => None,
             })
             .sum::<usize>();
         let transparent_present = !self.transparent_inputs().is_empty()
@@ -1777,8 +1768,8 @@ impl<NoteRef> Step<NoteRef> {
 #[cfg(feature = "transparent-inputs")]
 const SHIELDING_OUTPUT_COUNT: usize = 2;
 
-/// The size charged for a transparent payment output, which may be to a legacy address or to a
-/// post-quantum P2SH receiver: the larger of the two sizes.
+/// The size charged for a transparent output of unknown kind, which may be a legacy output or a
+/// post-quantum output: the larger of the two sizes.
 const TRANSPARENT_PAYMENT_OUTPUT_SIZE: usize = if pq::OUTPUT_BYTES > P2PKH_STANDARD_OUTPUT_SIZE {
     pq::OUTPUT_BYTES
 } else {
@@ -2183,16 +2174,48 @@ mod tests {
 
     #[cfg(feature = "transparent-inputs")]
     use {
-        crate::wallet::WalletTransparentOutput,
+        crate::wallet::{WalletTransparentOutput, testing::arb_pq_wallet_output},
         transparent::{
-            address::TransparentAddress,
+            address::{Script, TransparentAddress, testing::arb_transparent_addr},
             bundle::{OutPoint, TxOut},
         },
         zcash_primitives::transaction::fees::{
             transparent::{InputSize, InputView as _},
             zip317::{P2PKH_STANDARD_INPUT_SIZE, V7_P2PKH_STANDARD_INPUT_SIZE},
         },
+        zcash_protocol::{value::testing::arb_zatoshis, zip315::testing::arb_target_height},
     };
+
+    #[cfg(feature = "transparent-inputs")]
+    proptest! {
+        #[test]
+        fn duplicate_transparent_outpoint_reports_the_second_coins_pool(
+            pq in arb_pq_wallet_output::<()>(arb_zatoshis()),
+            address in arb_transparent_addr(),
+            height in arb_target_height(),
+        ) {
+            let outpoint = pq.outpoint().clone();
+            let exp_txid = TxId::from_bytes(*outpoint.hash());
+            let exp_index = outpoint.n();
+            let script_pubkey = Script::from(address.script());
+            let coin = TxOut::new(pq.value(), script_pubkey);
+            let legacy = WalletTransparentOutput::from_parts(
+                outpoint, coin, None, None, None, None,
+            ).unwrap();
+            let step = Step {
+                transparent_inputs: vec![legacy, pq],
+                ..step_with_notes(vec![])
+            };
+            let steps = NonEmpty::singleton(step);
+            let result = Proposal::multi_step((), height, ConfirmationsPolicy::MIN, steps);
+            let Err(ProposalError::ChainDoubleSpend(output)) = result else {
+                panic!("expected a duplicate outpoint");
+            };
+            prop_assert_eq!(*output.txid(), exp_txid);
+            prop_assert_eq!(output.output_index(), exp_index);
+            prop_assert_eq!(output.pool(), PoolType::ZIP273_TRANSPARENT);
+        }
+    }
 
     // Builds an Orchard note of the given version and value. The recipient, rho, and rseed are
     // fixed; only the version and value vary, which is all `Note::pool`/`Note::protocol` depend on.
@@ -2739,7 +2762,7 @@ mod tests {
             anchor_height: None,
             prior_step_inputs: vec![],
             balance: TransactionBalance::new(
-                vec![ChangeValue::transparent(Zatoshis::const_from_u64(
+                vec![ChangeValue::legacy_transparent(Zatoshis::const_from_u64(
                     u64::from(INPUT_COUNT),
                 ))],
                 Zatoshis::ZERO,
@@ -2786,7 +2809,7 @@ mod tests {
             StepOutput::new(0, StepOutputIndex::Change(0)),
         ];
         let estimate =
-            |version| step.estimated_serialized_size(version, &|_| PoolType::Transparent);
+            |version| step.estimated_serialized_size(version, &|_| PoolType::LEGACY_TRANSPARENT);
         // Each prior transparent input grows in v7, the payment by its sighash information and
         // the change by the difference of the standard P2PKH sizes.
         assert_eq!(
@@ -3608,12 +3631,15 @@ mod v7_size_tests {
                 shielded_inputs: None,
                 anchor_height: None,
                 prior_step_inputs: vec![],
-                balance: TransactionBalance::new(vec![ChangeValue::transparent(change)], FEE)
-                    .unwrap(),
+                balance: TransactionBalance::new(
+                    vec![ChangeValue::legacy_transparent(change)],
+                    FEE,
+                )
+                .unwrap(),
                 is_shielding: false,
             };
             let estimate =
-                step.estimated_serialized_size(TxVersion::V7, &|_| PoolType::Transparent);
+                step.estimated_serialized_size(TxVersion::V7, &|_| PoolType::LEGACY_TRANSPARENT);
 
             let script_sig = Script(script::Code(vec![0; MAX_P2PKH_SCRIPT_SIG_LEN]));
             let bundle = Bundle::from_legacy_parts(

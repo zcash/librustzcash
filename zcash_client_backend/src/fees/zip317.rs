@@ -1673,7 +1673,7 @@ mod tests {
         // transparent pool.
         assert_matches!(
             compute_balance(None, &[]),
-            Ok(balance) if balance.proposed_change() == [ChangeValue::transparent(
+            Ok(balance) if balance.proposed_change() == [ChangeValue::legacy_transparent(
                 ((input_value - payment_value).unwrap() - balance.fee_required()).unwrap()
             )]
         );
@@ -1749,7 +1749,7 @@ mod tests {
         assert_matches!(
             result,
             Ok(balance) if
-                balance.proposed_change() == [ChangeValue::transparent(Zatoshis::const_from_u64(13000))] &&
+                balance.proposed_change() == [ChangeValue::legacy_transparent(Zatoshis::const_from_u64(13000))] &&
                 balance.fee_required() == Zatoshis::const_from_u64(10000)
         );
     }
@@ -1916,7 +1916,7 @@ mod tests {
         assert_matches!(
             result,
             Ok(balance) if
-                balance.proposed_change() == [ChangeValue::transparent(Zatoshis::const_from_u64(649_0000))] &&
+                balance.proposed_change() == [ChangeValue::legacy_transparent(Zatoshis::const_from_u64(649_0000))] &&
                 balance.fee_required() == Zatoshis::const_from_u64(10000)
         );
     }
@@ -2028,7 +2028,7 @@ mod tests {
         assert_matches!(
             result,
             Ok(balance) if
-                balance.proposed_change() == [ChangeValue::transparent(Zatoshis::const_from_u64(100))] &&
+                balance.proposed_change() == [ChangeValue::legacy_transparent(Zatoshis::const_from_u64(100))] &&
                 balance.fee_required() == Zatoshis::const_from_u64(10000)
         );
     }
@@ -2609,7 +2609,7 @@ mod tests {
 
         assert_matches!(
             result,
-            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::TRANSPARENT
+            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::LEGACY_TRANSPARENT
         );
     }
 
@@ -2762,13 +2762,13 @@ mod tests {
         assert_matches!(
             balance(TransparentChangeKind::P2sh),
             Ok(balance) if
-                balance.proposed_change() == [ChangeValue::transparent(Zatoshis::const_from_u64(40000))] &&
+                balance.proposed_change() == [ChangeValue::legacy_transparent(Zatoshis::const_from_u64(40000))] &&
                 balance.fee_required() == Zatoshis::const_from_u64(80000)
         );
         assert_matches!(
             balance(TransparentChangeKind::P2pkh),
             Ok(balance) if
-                balance.proposed_change() == [ChangeValue::transparent(Zatoshis::const_from_u64(35000))] &&
+                balance.proposed_change() == [ChangeValue::legacy_transparent(Zatoshis::const_from_u64(35000))] &&
                 balance.fee_required() == Zatoshis::const_from_u64(85000)
         );
     }
@@ -2819,7 +2819,7 @@ mod tests {
 
         assert_matches!(
             balance(TransparentChangeKind::P2sh),
-            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::TRANSPARENT
+            Err(ChangeError::UnsupportedChangePool(pool)) if pool == PoolType::LEGACY_TRANSPARENT
         );
         assert_matches!(
             balance(TransparentChangeKind::P2pkh),

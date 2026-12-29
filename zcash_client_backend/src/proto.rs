@@ -24,7 +24,7 @@ use zcash_primitives::{
     transaction::{TxId, TxVersion},
 };
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{self, BlockHeight, NetworkType},
     memo::{self, MemoBytes},
     value::Zatoshis,
@@ -653,7 +653,8 @@ impl<E: std::error::Error + 'static> std::error::Error for ProposalDecodingError
 
 fn pool_type<T>(pool_id: i32) -> Result<PoolType, ProposalDecodingError<T>> {
     match proposal::ValuePool::try_from(pool_id) {
-        Ok(proposal::ValuePool::Transparent) => Ok(PoolType::TRANSPARENT),
+        Ok(proposal::ValuePool::Transparent) => Ok(PoolType::LEGACY_TRANSPARENT),
+        Ok(proposal::ValuePool::Zip273PqTransparent) => Ok(PoolType::ZIP273_TRANSPARENT),
         Ok(proposal::ValuePool::Sapling) => Ok(PoolType::SAPLING),
         Ok(proposal::ValuePool::Orchard) => Ok(PoolType::ORCHARD),
         Ok(proposal::ValuePool::Ironwood) => Ok(PoolType::IRONWOOD),
@@ -680,7 +681,10 @@ impl proposal::ChangeValue {
 impl From<PoolType> for proposal::ValuePool {
     fn from(value: PoolType) -> Self {
         match value {
-            PoolType::Transparent => proposal::ValuePool::Transparent,
+            PoolType::Transparent(TransparentPool::Legacy) => proposal::ValuePool::Transparent,
+            PoolType::Transparent(TransparentPool::Zip273) => {
+                proposal::ValuePool::Zip273PqTransparent
+            }
             PoolType::Shielded(p) => p.into(),
         }
     }
@@ -712,13 +716,17 @@ impl proposal::Proposal {
                 let inputs = step
                     .transparent_inputs()
                     .iter()
-                    .map(|utxo| proposal::ProposedInput {
-                        value: Some(proposed_input::Value::ReceivedOutput(ReceivedOutput {
-                            txid: utxo.outpoint().hash().to_vec(),
-                            value_pool: proposal::ValuePool::Transparent.into(),
-                            index: utxo.outpoint().n(),
-                            value: utxo.value().into(),
-                        })),
+                    .map(|utxo| {
+                        let pool = PoolType::Transparent(utxo.coin().pool());
+                        let value_pool = i32::from(proposal::ValuePool::from(pool));
+                        proposal::ProposedInput {
+                            value: Some(proposed_input::Value::ReceivedOutput(ReceivedOutput {
+                                txid: utxo.outpoint().hash().to_vec(),
+                                value_pool,
+                                index: utxo.outpoint().n(),
+                                value: utxo.value().into(),
+                            })),
+                        }
                     })
                     .chain(step.shielded_inputs().iter().flat_map(|s_in| {
                         s_in.notes().iter().map(|rec_note| proposal::ProposedInput {
@@ -928,12 +936,14 @@ impl proposal::Proposal {
                                     .map_err(ProposalDecodingError::TxIdInvalid)?;
 
                                 match out.pool_type()? {
-                                    PoolType::Transparent => {
+                                    PoolType::Transparent(_pool) => {
                                         #[cfg(not(feature = "transparent-inputs"))]
                                         return Err(ProposalDecodingError::ValuePoolNotSupported(
                                             out.value_pool,
                                         ));
 
+                                        // The wallet's coin at the outpoint must hold value of
+                                        // the pool that the proposal names.
                                         #[cfg(feature = "transparent-inputs")]
                                         {
                                             let outpoint = OutPoint::new(txid.into(), out.index);
@@ -944,10 +954,11 @@ impl proposal::Proposal {
                                                         target_height,
                                                     )
                                                     .map_err(ProposalDecodingError::InputRetrieval)?
+                                                    .filter(|output| output.coin().pool() == _pool)
                                                     .ok_or({
                                                         ProposalDecodingError::InputNotFound(
                                                             txid,
-                                                            PoolType::TRANSPARENT,
+                                                            PoolType::Transparent(_pool),
                                                             out.index,
                                                         )
                                                     })?
@@ -1042,16 +1053,25 @@ impl proposal::Proposal {
                                     (PoolType::Shielded(ShieldedPool::Ironwood), false) => Ok(
                                         ChangeValue::shielded(ShieldedPool::Ironwood, value, memo),
                                     ),
-                                    (PoolType::Transparent, _) if memo.is_some() => {
+                                    (
+                                        PoolType::Transparent(
+                                            TransparentPool::Legacy | TransparentPool::Zip273,
+                                        ),
+                                        _,
+                                    ) if memo.is_some() => {
                                         Err(ProposalDecodingError::TransparentMemo)
                                     }
                                     #[cfg(feature = "transparent-inputs")]
-                                    (PoolType::Transparent, true) => {
+                                    (PoolType::Transparent(TransparentPool::Legacy), true) => {
                                         Ok(ChangeValue::ephemeral_transparent(value))
                                     }
                                     #[cfg(feature = "transparent-inputs")]
-                                    (PoolType::Transparent, false) => {
-                                        Ok(ChangeValue::transparent(value))
+                                    (PoolType::Transparent(TransparentPool::Legacy), false) => {
+                                        Ok(ChangeValue::legacy_transparent(value))
+                                    }
+                                    #[cfg(feature = "transparent-inputs")]
+                                    (PoolType::Transparent(TransparentPool::Zip273), false) => {
+                                        Ok(ChangeValue::zip273_pq_transparent(value))
                                     }
                                     // When all pool features are enabled, the explicit arms above
                                     // are exhaustive over the non-ephemeral cases; this fallback

@@ -17,7 +17,7 @@ use zcash_protocol::zip318::PoolMigrationConstants;
 
 use crate::data_api::anchor_retention::PoolMigrationParams;
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{self, BlockHeight, NetworkUpgrade},
     memo::MemoBytes,
     value::{BalanceError, Zatoshis},
@@ -430,15 +430,20 @@ where
     // account receives it at. An account with no transparent receiver has no size here. Any
     // transparent change proposed for such an account is rejected below, when the change is
     // known. An earlier rejection would hide insufficient funds and changeless transactions.
+    //
+    // A transaction that spends a post-quantum coin sends its transparent change to a
+    // post-quantum output.
+    #[cfg(feature = "transparent-inputs")]
+    let spends_pq_coin = transparent_inputs.iter().any(|input| {
+        matches!(
+            input.serialized_size(tx_version),
+            transparent::InputSize::Pq(_)
+        )
+    });
     #[cfg(feature = "transparent-inputs")]
     let transparent_change_size = wants_transparent_change
         .then(|| {
-            if transparent_inputs.iter().any(|input| {
-                matches!(
-                    input.serialized_size(tx_version),
-                    transparent::InputSize::Pq(_)
-                )
-            }) {
+            if spends_pq_coin {
                 Some(::transparent::bundle::pq::OUTPUT_BYTES)
             } else {
                 change_receivers
@@ -819,8 +824,10 @@ where
                             // reveal additional information, because transparent output values
                             // are already publicly visible.
                             vec![]
+                        } else if spends_pq_coin {
+                            vec![ChangeValue::zip273_pq_transparent(total_change)]
                         } else {
-                            vec![ChangeValue::transparent(total_change)]
+                            vec![ChangeValue::legacy_transparent(total_change)]
                         },
                         total_fee,
                     );
@@ -930,7 +937,7 @@ where
     let final_change = OutputManifest {
         transparent: change
             .iter()
-            .filter(|c| c.output_pool() == PoolType::TRANSPARENT)
+            .filter(|c| matches!(c.output_pool(), PoolType::Transparent(_)))
             .count(),
         sapling: change
             .iter()
@@ -986,7 +993,9 @@ fn can_receive_change(
         );
     }
     match change.output_pool() {
-        PoolType::Transparent => transparent_change_size.is_some(),
+        PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => {
+            transparent_change_size.is_some()
+        }
         pool @ PoolType::Shielded(_) => change_receivers.can_receive(pool),
     }
 }

@@ -4235,7 +4235,7 @@ pub(crate) fn store_transaction_to_be_sent<P: consensus::Parameters>(
                 // it's not necessary to add them here, and we don't have the note information
                 // needed to do so.
                 #[cfg(feature = "transparent-inputs")]
-                if _pool == &PoolType::Transparent {
+                if matches!(_pool, PoolType::Transparent(_)) {
                     let address = Address::try_from_zcash_address(params, _zaddr.clone())
                         .expect("recipient is an understood Zcash address.");
                     if let Some(taddr) = address.to_transparent_address()
@@ -6225,7 +6225,7 @@ fn recipient_params<P: consensus::Parameters>(
                 from_account_id,
                 Some(ephemeral_address.encode(_params)),
                 Some(to_account),
-                PoolType::TRANSPARENT,
+                PoolType::LEGACY_TRANSPARENT,
             ))
         }
         #[cfg(feature = "transparent-inputs")]
@@ -6238,7 +6238,7 @@ fn recipient_params<P: consensus::Parameters>(
                 from_account_id,
                 Some(recipient_address.encode(_params)),
                 Some(to_account),
-                PoolType::TRANSPARENT,
+                PoolType::LEGACY_TRANSPARENT,
             ))
         }
         #[cfg(feature = "transparent-inputs")]
@@ -6252,7 +6252,7 @@ fn recipient_params<P: consensus::Parameters>(
                 from_account_id,
                 Some(address),
                 Some(to_account),
-                PoolType::TRANSPARENT,
+                PoolType::ZIP273_TRANSPARENT,
             ))
         }
         Recipient::InternalShielded {
@@ -6811,7 +6811,7 @@ pub(crate) fn get_received_outputs(
                     .transpose()?;
                 let tx_trusted = row.get::<_, bool>("tx_trust_status")?;
                 // `confirmations_until_spendable` reads this fact only for transparent outputs.
-                let sent_by_wallet_to_self = pool_type == PoolType::Transparent
+                let sent_by_wallet_to_self = matches!(pool_type, PoolType::Transparent(_))
                     && row.get::<_, bool>("sent_by_wallet_to_self")?;
 
                 let confirmations_until_spendable = confirmations_policy
@@ -10117,7 +10117,8 @@ mod tests {
             Encoding as _, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision, Uitem, Uivk,
         };
         use zcash_client_backend::data_api::{
-            Account as _, AccountBirthday, AccountPurpose, AccountSource, WalletWrite,
+            Account as _, AccountBirthday, AccountPurpose, AccountSource, ChangeReceivers,
+            WalletWrite,
             chain::ChainState,
             testing::{TestBuilder, TestState},
         };
@@ -10134,6 +10135,7 @@ mod tests {
         };
         use zcash_primitives::block::BlockHash;
         use zcash_protocol::{
+            PoolType,
             consensus::{Network, NetworkType, Parameters as _},
             local_consensus::LocalNetwork,
         };
@@ -10300,6 +10302,9 @@ mod tests {
             let uivk =
                 UnifiedIncomingViewingKey::decode(st.network(), &container.encode(&network_type))
                     .unwrap();
+            let change = ChangeReceivers::from_uivk(&uivk);
+            assert!(change.can_receive(PoolType::ZIP273_TRANSPARENT));
+            assert!(!change.can_receive(PoolType::LEGACY_TRANSPARENT));
             let account = st
                 .wallet_mut()
                 .db_mut()

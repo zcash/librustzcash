@@ -4,6 +4,7 @@ use rand::rngs::SysRng;
 use rand_core::UnwrapErr;
 use transparent::bundle::pq;
 use zcash_protocol::{
+    PoolType,
     consensus::{BlockHeight, BranchId},
     local_consensus::LocalNetwork,
     value::Zatoshis,
@@ -59,7 +60,7 @@ fn pq_output_requires_explicit_v7_and_nu8() {
         Err(Error::TargetIncompatible(
             BranchId::Nu8,
             TxVersion::V6,
-            Some(zcash_protocol::PoolType::TRANSPARENT),
+            Some(PoolType::ZIP273_TRANSPARENT),
         ))
     ));
     assert!(matches!(

@@ -1431,7 +1431,7 @@ mod tests {
         transaction::{Transaction, TransactionData, TxVersion, fees::zip317},
     };
     use zcash_protocol::{
-        PoolType, TxId,
+        PoolType, TransparentPool, TxId,
         consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters as _},
         local_consensus::LocalNetwork,
         value::{MAX_MONEY, ZatBalance, Zatoshis, testing::arb_zatoshis},
@@ -1448,7 +1448,7 @@ mod tests {
         },
         wallet::{
             KeyScope, ViewingKey, add_account,
-            encoding::{TransparentCoinKind, encode_diversifier_index_be},
+            encoding::{coin_kind_code, encode_diversifier_index_be},
             transparent::get_wallet_transparent_output,
         },
     };
@@ -1463,19 +1463,23 @@ mod tests {
 
     #[cfg(feature = "pq-transparent-tests")]
     use {
-        crate::testing::db::{test_clock, test_rng},
+        crate::{
+            testing::db::{test_clock, test_rng},
+            wallet::encoding::pool_code,
+        },
         core::convert::Infallible,
         sapling::prover::mock::{MockOutputProver, MockSpendProver},
         std::num::NonZeroU32,
         zcash_client_backend::{
             data_api::{
                 MaxSpendMode, OutputLockStore,
-                error::Error,
+                error::{Error, LockError},
                 wallet::{
                     SpendingKeys, create_proposed_transactions,
                     input_selection::{
                         GreedyInputSelector, LockedInputPolicy, SpendPolicy, TransparentSpendPolicy,
                     },
+                    unlock_proposal_inputs,
                 },
             },
             fees::{DustOutputPolicy, TransparentChangePolicy, zip317::SingleOutputChangeStrategy},
@@ -1507,7 +1511,10 @@ mod tests {
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
     use {
         pczt::roles::{signer::Signer, updater::Updater},
-        zcash_client_backend::data_api::wallet::extract_and_store_transaction_from_pczt,
+        zcash_client_backend::{
+            data_api::wallet::extract_and_store_transaction_from_pczt,
+            fees::{ChangeValue, TransactionBalance},
+        },
         zcash_protocol::constants::V7_TX_VERSION,
     };
 
@@ -1903,7 +1910,7 @@ mod tests {
             named_params![
                 ":tx_id": tx_id,
                 ":account_id": account_ref,
-                ":coin_kind": TransparentCoinKind::PqP2sh.encode(),
+                ":coin_kind": coin_kind_code(TransparentPool::Zip273),
                 ":receiver": receiver,
                 ":address_id": row_id,
             ],
@@ -3356,9 +3363,13 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(index, receiver)| {
+                    let output_pool = match receiver {
+                        TransparentReceiver::Legacy(_) => PoolType::LEGACY_TRANSPARENT,
+                        TransparentReceiver::PqP2sh(_) => PoolType::ZIP273_TRANSPARENT,
+                    };
                     let recipient = Recipient::External {
                         recipient_address: Address::from(receiver).to_zcash_address(st.network()),
-                        output_pool: PoolType::Transparent,
+                        output_pool,
                     };
                     SentTransactionOutput::from_parts(index, recipient, output_value, None)
                 })
@@ -4520,7 +4531,7 @@ mod tests {
                 .execute(
                     "UPDATE transparent_received_outputs
                      SET coin_kind = :legacy_coin_kind, script = zeroblob(25)",
-                    named_params![":legacy_coin_kind": TransparentCoinKind::Legacy.encode()],
+                    named_params![":legacy_coin_kind": coin_kind_code(TransparentPool::Legacy)],
                 )
                 .unwrap();
 
@@ -4534,7 +4545,7 @@ mod tests {
                     row.get(0)
                 })
                 .unwrap();
-            prop_assert_eq!(kind, TransparentCoinKind::PqP2sh.encode());
+            prop_assert_eq!(kind, coin_kind_code(TransparentPool::Zip273));
             let balances = st.wallet().get_transparent_balances(
                 account,
                 next_height(&st),
@@ -5152,22 +5163,23 @@ mod tests {
                 TransparentReceiver::from(exp_change_receiver)
             );
             assert_eq!(stored.value(), exp_change);
-            let sent: (u64, u32) = self
+            let sent: (u64, u32, u32) = self
                 .state
                 .wallet()
                 .conn()
                 .query_row(
-                    "SELECT SUM(sn.value), COUNT(*) FROM sent_notes sn
+                    "SELECT SUM(sn.value), COUNT(*), SUM(sn.output_pool = :pq) FROM sent_notes sn
                  JOIN transactions t ON t.id_tx = sn.transaction_id WHERE t.txid = :txid",
-                    named_params![":txid": txid.as_ref()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    named_params![":txid": txid.as_ref(), ":pq": pool_code(PoolType::ZIP273_TRANSPARENT)],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .unwrap();
             assert_eq!(
                 sent,
                 (
                     u64::from((Self::PAYMENT + Self::PAYMENT + exp_change).unwrap()),
-                    3
+                    3,
+                    u32::try_from(outputs.len()).unwrap()
                 )
             );
 
@@ -5444,7 +5456,7 @@ mod tests {
         let paid_pq_receiver = pq_receiver(&fixture.paid_key);
         let paid_receiver = TransparentReceiver::from(paid_pq_receiver);
         let txid = TxId::from_bytes(*fixture.outpoint.hash());
-        let output = OutputRef::new(txid, PoolType::TRANSPARENT, fixture.outpoint.n());
+        let output = OutputRef::new(txid, PoolType::ZIP273_TRANSPARENT, fixture.outpoint.n());
         let owner = LockOwner::random(&mut test_rng());
         let lock_expiry = BlockHeight::from(target_height);
         fixture
@@ -5925,7 +5937,7 @@ mod tests {
 
         let output = OutputRef::new(
             TxId::from_bytes(*fixture.outpoint.hash()),
-            PoolType::TRANSPARENT,
+            PoolType::ZIP273_TRANSPARENT,
             fixture.outpoint.n(),
         );
         let owner = LockOwner::random(&mut test_rng());
@@ -6187,6 +6199,145 @@ mod tests {
         }
     }
 
+    /// Returns the references to the coin of `fixture` in the post-quantum pool, which holds
+    /// the coin, and in the legacy pool, which does not.
+    #[cfg(feature = "pq-transparent-tests")]
+    fn pq_and_legacy_refs(fixture: &PqSpendFixture) -> (OutputRef, OutputRef) {
+        let txid = TxId::from_bytes(*fixture.outpoint.hash());
+        let index = fixture.outpoint.n();
+        let pq = OutputRef::new(txid, PoolType::ZIP273_TRANSPARENT, index);
+        let legacy = OutputRef::new(txid, PoolType::LEGACY_TRANSPARENT, index);
+        (pq, legacy)
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_lock_request_with_the_wrong_pool_locks_nothing() {
+        let mut fixture = PqSpendFixture::receive();
+        let expiry = BlockHeight::from(next_height(&fixture.state));
+        let (pq, exp_failed) = pq_and_legacy_refs(&fixture);
+        let owner = LockOwner::random(&mut test_rng());
+        let wallet = fixture.state.wallet_mut();
+
+        let result = wallet.lock_outputs(&[pq, exp_failed], owner, expiry);
+        let locked = wallet.get_locked_outputs(fixture.account).unwrap();
+
+        let exp_locked: [OutputRef; 0] = [];
+        assert!(matches!(result, Err(LockError::LockFailure(output)) if output == exp_failed));
+        assert_eq!(locked, exp_locked);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_unlock_with_the_wrong_pool_keeps_the_lock() {
+        let mut fixture = PqSpendFixture::receive();
+        let expiry = BlockHeight::from(next_height(&fixture.state));
+        let (pq, legacy) = pq_and_legacy_refs(&fixture);
+        let owner = LockOwner::random(&mut test_rng());
+        let wallet = fixture.state.wallet_mut();
+        wallet.lock_outputs(&[pq], owner, expiry).unwrap();
+
+        let unlocked = wallet.unlock_output(&legacy, owner).unwrap();
+        let locked = wallet.get_locked_outputs(fixture.account).unwrap();
+
+        let exp_locked = [pq];
+        assert!(!unlocked);
+        assert_eq!(locked, exp_locked);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_unlocking_the_inputs_of_a_proposal_releases_a_pq_coin() {
+        let mut fixture = PqSpendFixture::receive();
+        let proposal = fixture.proposal();
+        let expiry = BlockHeight::from(next_height(&fixture.state));
+        let (pq, _) = pq_and_legacy_refs(&fixture);
+        let owner = LockOwner::random(&mut test_rng());
+        let wallet = fixture.state.wallet_mut();
+        wallet.lock_outputs(&[pq], owner, expiry).unwrap();
+
+        unlock_proposal_inputs(wallet, &proposal, owner).unwrap();
+        let locked = wallet.get_locked_outputs(fixture.account).unwrap();
+
+        let exp_locked: [OutputRef; 0] = [];
+        assert_eq!(locked, exp_locked);
+    }
+
+    #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
+    #[test]
+    fn zip333_pczt_stores_pq_change_from_a_legacy_input() {
+        let mut fixture = PqSpendFixture::receive();
+        let state = &mut fixture.state;
+        let usk = state.test_account().unwrap().usk();
+        let (address, index) = usk.default_transparent_address();
+        let key = usk
+            .transparent()
+            .unwrap()
+            .derive_external_secret_key(index)
+            .unwrap();
+        let value = PqSpendFixture::RECEIPT;
+        let (height, _, funding_txid) =
+            state.generate_next_block_transparent(&[], &[(address, value)]);
+        state.scan_cached_blocks(height, 1);
+        let outpoint = OutPoint::new(funding_txid.into(), 0);
+        let script = Script::from(address.script());
+        let coin = TxOut::new(value, script);
+        let input =
+            WalletTransparentOutput::from_parts(outpoint, coin, Some(height), None, None, None)
+                .unwrap();
+        let target = next_height(state);
+        let fee = zip317::minimum_fee(state.network(), target.into());
+        let exp_change = (value - fee).unwrap();
+        let balance =
+            TransactionBalance::new(vec![ChangeValue::zip273_pq_transparent(exp_change)], fee)
+                .unwrap();
+        let proposal = Proposal::single_step(
+            TransactionRequest::empty(),
+            Default::default(),
+            vec![input],
+            None,
+            height,
+            balance,
+            StandardFeeRule::Zip317,
+            target,
+            ConfirmationsPolicy::MIN,
+            false,
+            true,
+        )
+        .unwrap()
+        .with_proposed_version(Some(TxVersion::V7));
+        let pczt = state
+            .create_pczt_from_proposal::<Infallible, _, Infallible>(
+                fixture.account,
+                OvkPolicy::Sender,
+                &proposal,
+                None,
+            )
+            .unwrap();
+        let network = state.network().network_type();
+        let mut signer = Signer::new(pczt, network).unwrap();
+        signer.sign_transparent(0, &key).unwrap();
+
+        let txid = extract_and_store_transaction_from_pczt::<_, <TestDb as InputSource>::NoteRef>(
+            state.wallet_mut(),
+            &test_clock(),
+            &mut test_rng(),
+            signer.finish(),
+            None,
+            None,
+        )
+        .unwrap();
+        let change = OutPoint::new(txid.into(), 0);
+        let stored =
+            get_wallet_transparent_output(state.wallet().conn(), state.network(), &change, None)
+                .unwrap()
+                .unwrap();
+
+        let exp_receiver = TransparentReceiver::from(pq_receiver(&fixture.change_key));
+        assert_eq!(stored.recipient(), exp_receiver);
+        assert_eq!(stored.value(), exp_change);
+    }
+
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
     #[test]
     fn zip333_pczt_spends_discovered_coin_and_stores_change() {
@@ -6309,7 +6460,7 @@ mod tests {
                 .unwrap()
                 .into_iter()
                 .find(|output| {
-                    output.pool_type() == PoolType::Transparent
+                    matches!(output.pool_type(), PoolType::Transparent(_))
                         && output.output_index() == output_index
                 })
                 .expect("the wallet received the output")
