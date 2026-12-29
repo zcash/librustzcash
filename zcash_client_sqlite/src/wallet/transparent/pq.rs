@@ -6289,7 +6289,8 @@ mod tests {
         let fee = zip317::minimum_fee(state.network(), target.into());
         let exp_change = (value - fee).unwrap();
         let balance =
-            TransactionBalance::new(vec![ChangeValue::pq_transparent(exp_change)], fee).unwrap();
+            TransactionBalance::new(vec![ChangeValue::zip273_pq_transparent(exp_change)], fee)
+                .unwrap();
         let proposal = Proposal::single_step(
             TransactionRequest::empty(),
             Default::default(),

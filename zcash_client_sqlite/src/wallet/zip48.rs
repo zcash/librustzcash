@@ -1450,7 +1450,7 @@ pub(crate) mod tests {
         let funded = (RECEIVED_VALUE + RECEIVED_VALUE).unwrap();
         assert_eq!(
             step.balance().proposed_change(),
-            [ChangeValue::transparent(
+            [ChangeValue::legacy_transparent(
                 ((funded - payment_value).unwrap() - expected_fee).unwrap()
             )]
         );

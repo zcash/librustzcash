@@ -2762,7 +2762,7 @@ mod tests {
             anchor_height: None,
             prior_step_inputs: vec![],
             balance: TransactionBalance::new(
-                vec![ChangeValue::transparent(Zatoshis::const_from_u64(
+                vec![ChangeValue::legacy_transparent(Zatoshis::const_from_u64(
                     u64::from(INPUT_COUNT),
                 ))],
                 Zatoshis::ZERO,
@@ -3631,8 +3631,11 @@ mod v7_size_tests {
                 shielded_inputs: None,
                 anchor_height: None,
                 prior_step_inputs: vec![],
-                balance: TransactionBalance::new(vec![ChangeValue::transparent(change)], FEE)
-                    .unwrap(),
+                balance: TransactionBalance::new(
+                    vec![ChangeValue::legacy_transparent(change)],
+                    FEE,
+                )
+                .unwrap(),
                 is_shielding: false,
             };
             let estimate =

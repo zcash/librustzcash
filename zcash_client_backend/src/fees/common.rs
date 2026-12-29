@@ -825,9 +825,9 @@ where
                             // are already publicly visible.
                             vec![]
                         } else if spends_pq_coin {
-                            vec![ChangeValue::pq_transparent(total_change)]
+                            vec![ChangeValue::zip273_pq_transparent(total_change)]
                         } else {
-                            vec![ChangeValue::transparent(total_change)]
+                            vec![ChangeValue::legacy_transparent(total_change)]
                         },
                         total_fee,
                     );

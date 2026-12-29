@@ -4574,7 +4574,7 @@ where
     assert_eq!(step.balance().fee_required(), expected_fee);
     assert_eq!(
         step.balance().proposed_change(),
-        [ChangeValue::transparent(expected_change)],
+        [ChangeValue::legacy_transparent(expected_change)],
     );
     assert!(!step.balance().proposed_change()[0].is_ephemeral());
 

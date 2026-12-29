@@ -1065,11 +1065,11 @@ impl proposal::Proposal {
                                     }
                                     #[cfg(feature = "transparent-inputs")]
                                     (PoolType::Transparent(TransparentPool::Legacy), false) => {
-                                        Ok(ChangeValue::transparent(value))
+                                        Ok(ChangeValue::legacy_transparent(value))
                                     }
                                     #[cfg(feature = "transparent-inputs")]
                                     (PoolType::Transparent(TransparentPool::Zip273), false) => {
-                                        Ok(ChangeValue::pq_transparent(value))
+                                        Ok(ChangeValue::zip273_pq_transparent(value))
                                     }
                                     // When all pool features are enabled, the explicit arms above
                                     // are exhaustive over the non-ephemeral cases; this fallback

@@ -132,9 +132,9 @@ enum ChangeValueInner {
     #[cfg(feature = "transparent-inputs")]
     EphemeralTransparent { value: Zatoshis },
     #[cfg(feature = "transparent-inputs")]
-    Transparent { value: Zatoshis },
+    LegacyTransparent { value: Zatoshis },
     #[cfg(feature = "transparent-inputs")]
-    PqTransparent { value: Zatoshis },
+    Zip273PqTransparent { value: Zatoshis },
 }
 
 impl ChangeValue {
@@ -144,18 +144,23 @@ impl ChangeValue {
         Self(ChangeValueInner::EphemeralTransparent { value })
     }
 
-    /// Constructs a new change value that will be created as a non-ephemeral transparent output
-    /// sent according to [`TransparentChangePolicy`].
+    /// Constructs a new change value that will be created as a non-ephemeral legacy transparent
+    /// output, paid to the next available internal-scope address of the account.
+    ///
+    /// The output is a legacy output even if the transaction spends a post-quantum coin. Use
+    /// [`Self::zip273_pq_transparent`] to return change to a post-quantum output.
     #[cfg(feature = "transparent-inputs")]
-    pub fn transparent(value: Zatoshis) -> Self {
-        Self(ChangeValueInner::Transparent { value })
+    pub fn legacy_transparent(value: Zatoshis) -> Self {
+        Self(ChangeValueInner::LegacyTransparent { value })
     }
 
-    /// Constructs a new change value that will be created as a post-quantum transparent output,
-    /// paid to the first post-quantum P2SH receiver of the account.
+    /// Constructs a new change value that will be created as a post-quantum transparent output
+    /// of [ZIP 273], paid to the first post-quantum P2SH receiver of the account.
+    ///
+    /// [ZIP 273]: https://zips.z.cash/zip-0273
     #[cfg(feature = "transparent-inputs")]
-    pub fn pq_transparent(value: Zatoshis) -> Self {
-        Self(ChangeValueInner::PqTransparent { value })
+    pub fn zip273_pq_transparent(value: Zatoshis) -> Self {
+        Self(ChangeValueInner::Zip273PqTransparent { value })
     }
 
     /// Constructs a new change value that will be created as a shielded output.
@@ -191,9 +196,9 @@ impl ChangeValue {
             #[cfg(feature = "transparent-inputs")]
             ChangeValueInner::EphemeralTransparent { .. } => PoolType::LEGACY_TRANSPARENT,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::Transparent { .. } => PoolType::LEGACY_TRANSPARENT,
+            ChangeValueInner::LegacyTransparent { .. } => PoolType::LEGACY_TRANSPARENT,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::PqTransparent { .. } => PoolType::ZIP273_TRANSPARENT,
+            ChangeValueInner::Zip273PqTransparent { .. } => PoolType::ZIP273_TRANSPARENT,
         }
     }
 
@@ -204,9 +209,9 @@ impl ChangeValue {
             #[cfg(feature = "transparent-inputs")]
             ChangeValueInner::EphemeralTransparent { value } => *value,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::Transparent { value } => *value,
+            ChangeValueInner::LegacyTransparent { value } => *value,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::PqTransparent { value } => *value,
+            ChangeValueInner::Zip273PqTransparent { value } => *value,
         }
     }
 
@@ -217,9 +222,9 @@ impl ChangeValue {
             #[cfg(feature = "transparent-inputs")]
             ChangeValueInner::EphemeralTransparent { .. } => None,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::Transparent { .. } => None,
+            ChangeValueInner::LegacyTransparent { .. } => None,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::PqTransparent { .. } => None,
+            ChangeValueInner::Zip273PqTransparent { .. } => None,
         }
     }
 
@@ -235,7 +240,8 @@ impl ChangeValue {
             #[cfg(feature = "transparent-inputs")]
             ChangeValueInner::EphemeralTransparent { .. } => true,
             #[cfg(feature = "transparent-inputs")]
-            ChangeValueInner::Transparent { .. } | ChangeValueInner::PqTransparent { .. } => false,
+            ChangeValueInner::LegacyTransparent { .. }
+            | ChangeValueInner::Zip273PqTransparent { .. } => false,
         }
     }
 }
