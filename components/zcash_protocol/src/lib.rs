@@ -96,8 +96,6 @@ pub enum TransparentPool {
     Legacy,
     /// The value of the post-quantum transparent outputs that [ZIP 273] specifies.
     ///
-    /// A later post-quantum transparent protocol would have a variant of its own.
-    ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
     Zip273,
 }
