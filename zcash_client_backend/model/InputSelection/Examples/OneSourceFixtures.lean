@@ -11,7 +11,7 @@ change memo (`oneMemoSearch`). The attempt of the kind `paymentPool` in Ironwood
 (`paymentIronwood`), written-out note lists of Ironwood notes (`ironwoodLists`), the notes of a
 candidate in Ironwood (`ironwoodOnly`, `ironwoodNotes`), the record after a search as values that
 `decide` compares (`recordOf`), and three limits (`globalThree`, `globalTwo`, `capTwo`). The modules
-`OneSourceCases`, `OneSourceModeCases`, `RoundFixtures`, `RoundsSearchCases` and
+`OneSourceCases`, `OneSourceModeCases`, `RoundFixtures`, `RequestSearchCases` and
 `AttemptOutputCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks

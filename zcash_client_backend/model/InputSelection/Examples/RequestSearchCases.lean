@@ -2,7 +2,7 @@ import InputSelection.SearchRecord
 import InputSelection.Examples.RoundFixtures
 
 /-!
-# Examples for the search over rounds
+# Examples for the search over the attempts of rounds
 
 The payment of 40,000 in Ironwood of the fixed context `sizedSearch`, for lists of rounds with
 transparent outputs that the examples write out. An output of 62,000 alone pays 40,000 and the fee
@@ -21,7 +21,7 @@ The root module `InputSelection` and the model modules import no example module.
 every example module.
 -/
 
-namespace InputSelection.Examples.RoundsSearchCases
+namespace InputSelection.Examples.RequestSearchCases
 
 open InputSelection
 open InputSelection.Examples.Fixtures
@@ -153,4 +153,4 @@ example :
       run.records.withoutChange.map recordFacts = none := by
   decide
 
-end InputSelection.Examples.RoundsSearchCases
+end InputSelection.Examples.RequestSearchCases

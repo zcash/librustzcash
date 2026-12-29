@@ -8,7 +8,7 @@ import InputSelection.Examples.TransparentFixtures
 The fixed context `oneSearch` with the input sizes of version 7 (`sizedSearch`), a P2PKH output
 (`p2pkhOutput`), a round with the unlocked class alone (`unlockedRound`), and Ironwood as the only
 value pool of every group (`ironwoodPools`). The modules `AttemptOutputCases`, `RoundCases`,
-`RoundsSearchCases` and `ReportAttemptCases` use these values.
+`RequestSearchCases` and `ReportAttemptCases` use these values.
 
 The outputs, the rounds and the value pools of these values are for tests of the general functions.
 The fixed context `sizedSearch` permits no transparent source, so every round of its requests has

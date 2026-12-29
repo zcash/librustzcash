@@ -35,8 +35,8 @@ The module holds these theorems:
   (`SearchContext.mem_of_mem_searchedFrom`).
 
 The search of a request is the search over the list of its attempts (`SearchContext.search` of the
-module `RoundsSearch`). The records of the search over a list of attempts, and their relation to the
-sequence of the searches within the attempts with the records carried through, are in the module
+module `RequestSearch`). The records of the search over a list of attempts, and their relation to
+the sequence of the searches within the attempts with the records carried through, are in the module
 `SearchRecord`.
 
 No definition or theorem of this module names a particular value pool.

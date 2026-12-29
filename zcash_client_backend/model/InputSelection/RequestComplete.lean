@@ -31,7 +31,7 @@ This module holds the theorems about the completeness of the function for a requ
   than the cap of that value pool.
 * The preference of the order: a result of the search over the attempts of a request comes from the
   first attempt, in the order of `SearchContext.attempts`, whose search does not return "no result"
-  (`SearchContext.search_result` of the module `RoundsSearch`). So the search within every attempt
+  (`SearchContext.search_result` of the module `RequestSearch`). So the search within every attempt
   with the preferred lock class alone returns no result when the result comes from an attempt with
   both lock classes (`SearchContext.search_result_preferredLocks`). Within a group, the search
   within every attempt with an earlier set of transparent outputs returns no result
