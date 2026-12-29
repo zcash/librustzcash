@@ -11,7 +11,7 @@ This module holds the theorems about the records of the search over the attempts
   attempt (`SearchContext.searchFrom_record`, `SearchContext.searchFrom_record_eq_some_iff`,
   `SearchContext.attemptRecords_get_eq_some_iff`). When the search of a request has no result, and a
   listed change mode sets a record of a kind that the wallet keeps, for a candidate that it
-  evaluated in an attempt of the report, the search ends with a record of that kind
+  evaluated in an attempt of the list, the search ends with a record of that kind
   (`SearchContext.search_record_isSome_of_setsRecord`).
 * The search over the attempts is the sequence of the searches within the attempts with the records
   carried through, without the attempts of the result and of the records
@@ -19,9 +19,10 @@ This module holds the theorems about the records of the search over the attempts
   record given, and the outcome is the same, because the outcome of the search within an attempt
   does not depend on the records before that search.
 * A record of the search over the attempts of a request names an attempt of the list that the wallet
-  searched. The candidate of the record is a candidate that the wallet evaluated in that attempt,
-  and the facts of `SearchContext.evaluate_record_facts` hold for the record in the rule context of
-  that attempt (`SearchContext.search_record_facts`).
+  searched, with any set of transparent outputs of any group. The candidate of the record is a
+  candidate that the wallet evaluated in that attempt, and the facts of
+  `SearchContext.evaluate_record_facts` hold for the record in the rule context of that attempt
+  (`SearchContext.search_record_facts`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -123,52 +124,6 @@ theorem seq_map_attemptSearch (sc : SearchContext) (lists : SearchLists) :
         SearchOutcome.toAttemptOutcome_ofAttempt, hmap]
       exact ⟨hout, hrec⟩
 
-/-! ## The records of the search over the rounds -/
-
-/-- A record of the search over a list of rounds comes from an attempt that the wallet searched. If
-the record of the kind `k` of the search over the rounds `rs` is `rec`, then the wallet searches
-`rec.attempt` in the search over the list of all their attempts, and the search within `rec.attempt`
-with no record given ends with the record `rec.record` of the kind `k`. The statement holds for
-every outcome. -/
-theorem searchRounds_record {pools : AttemptLocks → PoolSet} {k : RecordKind}
-    {rec : AttemptRecord} :
-    ∀ {rs : List Round}, (sc.searchRounds lists pools rs).records.get k = some rec →
-      rec.attempt ∈ sc.searchedFrom lists (sc.attemptsFrom pools rs) ∧
-        (sc.attemptSearch lists rec.attempt .empty).records.get k = some rec.record := by
-  have hlist : ∀ l : List Attempt, (sc.searchFrom lists l).records.get k = some rec →
-      rec.attempt ∈ sc.searchedFrom lists l ∧
-        (sc.attemptSearch lists rec.attempt .empty).records.get k = some rec.record := by
-    intro l hl
-    obtain ⟨pre, post, hsearched, _, hd⟩ := (searchFrom_record_eq_some_iff ..).mp hl
-    rw [hsearched]
-    exact ⟨List.mem_append_cons_self, hd⟩
-  intro rs
-  induction rs with
-  | nil => exact fun h => nomatch (Records.get_empty (α := AttemptRecord) k).symm.trans h
-  | cons r rest ih =>
-    intro h
-    rw [attemptsFrom, List.flatMap_cons]
-    by_cases hr : (sc.searchFrom lists (sc.roundAttempts (pools r.locks) r)).outcome = .noResult
-    · obtain ⟨hall, hs⟩ := searchFrom_noResult hr
-      rw [searchedFrom_append_of_noResult hall]
-      rw [searchRounds, hr] at h
-      dsimp only [SearchRun.afterRecords] at h
-      rw [Records.get_or, Option.or_eq_some_iff] at h
-      rcases h with h | ⟨_, h⟩
-      · split at h
-        · obtain ⟨hmem, hd⟩ := hlist _ h
-          exact ⟨List.mem_append_left _ (hs ▸ hmem), hd⟩
-        · rw [Records.get_empty] at h
-          nomatch h
-      · obtain ⟨hmem, hd⟩ := ih h
-        exact ⟨List.mem_append_right _ hmem, hd⟩
-    · rw [(searchFrom_append_of_ne hr _).2]
-      refine hlist _ ?_
-      rw [searchRounds] at h
-      split at h
-      · next hno => exact absurd hno hr
-      · exact h
-
 /-! ## The records of the search over the attempts of a request -/
 
 /-- The facts of a record of the search over the attempts of a request. If the record of the kind
@@ -209,22 +164,24 @@ theorem search_record_facts {k : RecordKind} {rec : AttemptRecord}
         rec.record.surplus.val =
           (sc.attemptContext rec.attempt).surplus (Candidate.ofNotes notes rec.attempt.outputs)
             rec.record.changeMode := by
-  obtain ⟨hmem, hd⟩ := searchRounds_record h
+  obtain ⟨pre, post, hsearched, _, hd⟩ := (searchFrom_record_eq_some_iff ..).mp h
+  have hmem : rec.attempt ∈ sc.searched lists := by
+    rw [searched, hsearched]
+    exact List.mem_append_cons_self
   refine ⟨hmem, mem_of_mem_searchedFrom hmem, hd, ?_⟩
   rw [attemptSearch_record, Records.get_empty, Option.none_or] at hd
   obtain ⟨notes, hnotes, hrec⟩ := List.exists_of_findSome?_eq_some hd
   exact ⟨notes, hnotes, hrec, evaluate_record_facts hrec⟩
 
 /-- The search of a request ends with a record of a kind when a change mode sets one for an
-evaluated candidate of an attempt of the report. Let the search of a request return no result, and
-let `a` be an attempt of the report (`SearchContext.reportAttempts`). Let the wallet evaluate the
-candidate of `notes` in the search within `a`, with no change mode that passes. Let a change mode
-that the change strategy lists for `a` set a record of the kind `k` for that candidate
-(`SearchContext.SetsRecord`). For the kind `withoutChange`, let every change mode after a listed
-change mode without a change output pass the limit test for the candidate. Then the search ends with
-a record of the kind `k`. -/
+evaluated candidate of an attempt. Let the search of a request return no result, and let `a` be an
+attempt of the list (`SearchContext.attempts`). Let the wallet evaluate the candidate of `notes` in
+the search within `a`, with no change mode that passes. Let a change mode that the change strategy
+lists for `a` set a record of the kind `k` for that candidate (`SearchContext.SetsRecord`). For the
+kind `withoutChange`, let every change mode after a listed change mode without a change output pass
+the limit test for the candidate. Then the search ends with a record of the kind `k`. -/
 theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .noResult)
-    {a : Attempt} (ha : a ∈ sc.reportAttempts lists) {notes : Pool → List Note}
+    {a : Attempt} (ha : a ∈ sc.attempts lists) {notes : Pool → List Note}
     (hmem : notes ∈ sc.runEvaluated a (sc.attemptCandidates lists a))
     (hnc : sc.candidateOutcome a notes = .noChangeMode) {m : ChangeMode}
     (hm : m ∈ sc.listedModes a.kind a.sourceSummary)
@@ -239,8 +196,7 @@ theorem search_record_isSome_of_setsRecord (hno : (sc.search lists).outcome = .n
     rw [attemptRecords, Records.get_map, Option.isSome_map, attemptSearch_record,
       Records.get_empty, Option.none_or]
     exact List.findSome?_isSome_iff.mpr ⟨notes, hmem, hcand⟩
-  obtain ⟨_, hsearched, hrecords⟩ := search_noResult_reportAttempts hno
-  rw [hrecords, searchFrom_record, hsearched]
+  rw [search, searchFrom_record, (searchFrom_noResult hno).2]
   exact List.findSome?_isSome_iff.mpr ⟨a, ha, hatt⟩
 
 end SearchContext

@@ -9,8 +9,8 @@ transparent outputs that the examples write out. An output of 62,000 alone pays 
 20,000 in the change mode `ironwoodOne`. The surplus of 2,000 is below the dust threshold of 5,000,
 so the search has no result and has a record with this surplus. With one more output of 1,000, no
 change mode covers the payment and its fee, so the wallet sets no record. With the note of 100, the
-surplus is 2,100, and the attempt sets a record too. The examples show for which later rounds the
-record of 2,000 stays.
+surplus is 2,100, and the attempt sets a record too. The examples show that the record of 2,000
+stays when a later round has another set of outputs, in the same group or in another.
 
 The lists and the rounds of this module are for tests of the general functions. The note of 100 is
 worth less than the floor of the fee rule, so it is in no oldest-first list that agrees with a view.
@@ -46,11 +46,11 @@ def moreOutputs : List SpendableOutput := dustOutputs ++ [p2pkhOutput 1_000 1]
 def recordFacts (r : AttemptRecord) : List SpendableOutput × Nat :=
   (r.attempt.outputs, r.record.surplus.val)
 
-/-- The records of the search over the rounds `rs` in the fixed context `sc`, for each kind of
-record, when the search returns no result. The value is `none` for another outcome. -/
+/-- The records of the search over the attempts of the rounds `rs` in the fixed context `sc`, for
+each kind of record, when the search returns no result. The value is `none` for another outcome. -/
 def recordsOf (sc : SearchContext) (rs : List Round) :
     Option (Option (List SpendableOutput × Nat) × Option (List SpendableOutput × Nat)) :=
-  let run := sc.searchRounds smallLists ironwoodPools rs
+  let run := sc.searchFrom smallLists (sc.attemptsFrom ironwoodPools rs)
   match run.outcome with
   | .noResult =>
     some (run.records.withChange.map recordFacts, run.records.withoutChange.map recordFacts)
@@ -73,21 +73,21 @@ example :
       run.records.withoutChange.map SurplusRecord.surplus = none := by
   decide
 
-/-- The record of an output alone stays for the attempts with notes of the same round. The first
-attempt of the round sets the record with the surplus 2,000. The attempt with the note would set the
-record with the surplus 2,100, and the wallet keeps the first record of each kind. -/
+/-- The record of an output alone comes before those of the attempts with notes of the same round.
+The first attempt of the round sets the record with the surplus 2,000. The attempt with the note
+would set the record with the surplus 2,100, and the wallet keeps the first record of each kind. -/
 example : recordsOf sizedSearch [unlockedRound dustOutputs true] = dustRecord := by
   decide
 
-/-- The wallet discards the record when the next round of the group has a larger set. The set
-`moreOutputs` sets no record, so the search has none. -/
+/-- The record stays when the next round of the group has a larger set. The set `moreOutputs` sets
+no record of its own. -/
 example :
-    recordsOf sizedSearch [unlockedRound dustOutputs false, unlockedRound moreOutputs true] =
-      some (none, none) := by
+    recordsOf sizedSearch [unlockedRound moreOutputs true] = some (none, none) ∧
+      recordsOf sizedSearch [unlockedRound dustOutputs false, unlockedRound moreOutputs true] =
+        dustRecord := by
   decide
 
-/-- The records of the last round of the first group stay when the second group follows, also when
-the round of the second group has another set. -/
+/-- The record stays when the next round is of another group and has another set. -/
 example :
     recordsOf sizedSearch
         [unlockedRound dustOutputs true,
@@ -107,144 +107,50 @@ def coinbaseOutputs : List SpendableOutput := [output p2pkhCoinbase 62_000 1]
 /-- The outputs `dustOutputs` with one more output, the one of `coinbaseOutputs`. -/
 def withCoinbase : List SpendableOutput := dustOutputs ++ coinbaseOutputs
 
-/-- The wallet discards the record when the next round of the group has a larger set and no attempt:
-the change strategy lists no change mode for a set with a coinbase output, with or without notes. -/
+/-- The record stays when the next round of the group has a larger set and no attempt: the change
+strategy lists no change mode for a set with a coinbase output, with or without notes. -/
 example :
     noCoinbaseModes.roundAttempts (ironwoodPools unlockedAlone) (unlockedRound withCoinbase true) =
         [] ∧
-      recordsOf noCoinbaseModes [unlockedRound dustOutputs true] = dustRecord ∧
       recordsOf noCoinbaseModes
           [unlockedRound dustOutputs false, unlockedRound withCoinbase true] =
-        some (none, none) := by
+        dustRecord := by
   decide
 
 /-- The same with a set that replaces the output of the first round by the coinbase output. -/
 example :
     recordsOf noCoinbaseModes
         [unlockedRound dustOutputs true, unlockedRound coinbaseOutputs true] =
-      some (none, none) := by
+      dustRecord := by
   decide
 
-/-! ## The rule -/
-
-/-- Four rounds: the unlocked class alone with `dustOutputs` and then with `moreOutputs`, and both
-lock classes with the same two sets. -/
-def fourRounds : List Round :=
-  [unlockedRound dustOutputs false, unlockedRound moreOutputs true,
-    { locks := unlockedFirst, outputs := dustOutputs, withNotes := false },
-    { locks := unlockedFirst, outputs := moreOutputs, withNotes := true }]
-
-/-- The records of the last round of each group stay. -/
-example :
-    Round.lastRounds fourRounds =
-      [unlockedRound moreOutputs true,
-        { locks := unlockedFirst, outputs := moreOutputs, withNotes := true }] := by
-  decide
-
-/-- The wallet keeps the records of a round for every list of later rounds with other lock classes,
-by `Round.keepsRecords_eq_true_iff`. -/
-example (later : List Round) (h : ∀ r ∈ later, r.locks = unlockedFirst) :
-    (unlockedRound dustOutputs true).keepsRecords later = true :=
-  (Round.keepsRecords_eq_true_iff _ _).mpr fun r hr hl =>
-    absurd (hl.symm.trans (h r hr)) (by decide)
-
-/-- The records of a search without a result over `fourRounds` are those of the search over the
-attempts of its second and fourth rounds, by `SearchContext.searchRounds_records`. -/
-example (lists : SearchLists)
-    (h : (sizedSearch.searchRounds lists ironwoodPools fourRounds).outcome = .noResult) :
-    (sizedSearch.searchRounds lists ironwoodPools fourRounds).records =
-      (sizedSearch.searchFrom lists (sizedSearch.attemptsFrom ironwoodPools
-        [unlockedRound moreOutputs true,
-          { locks := unlockedFirst, outputs := moreOutputs, withNotes := true }])).records :=
-  SearchContext.searchRounds_records h
-
-/-- Every record of the search over `fourRounds` comes from an attempt that the wallet searched, by
-`SearchContext.searchRounds_record`. -/
-example (lists : SearchLists) (k : RecordKind) (rec : AttemptRecord)
-    (h : (sizedSearch.searchRounds lists ironwoodPools fourRounds).records.get k = some rec) :
-    rec.attempt ∈
-      sizedSearch.searchedFrom lists (sizedSearch.attemptsFrom ironwoodPools fourRounds) :=
-  (SearchContext.searchRounds_record h).1
-
-/-- The rounds of `fourRounds` whose records stay are rounds of `fourRounds` in the same order, by
-`Round.lastRounds_sublist`. For a request without a transparent source, the records of every round
-stay, by `Round.lastRounds_eq_self` and `SearchContext.rounds_pairwise_eq_of_no_sources`. -/
-example (lists : SearchLists) : (Round.lastRounds fourRounds).Sublist fourRounds ∧
-    Round.lastRounds (sizedSearch.rounds lists) = sizedSearch.rounds lists :=
-  ⟨Round.lastRounds_sublist _, Round.lastRounds_eq_self
-    (SearchContext.rounds_pairwise_eq_of_no_sources (fun _ => rfl) lists)⟩
-
-/-- In a list with one group, the records of the last round stay and those of the rounds before it
-do not, by `Round.lastRounds_append_cons`. -/
-example :
-    Round.lastRounds ([unlockedRound [] true, unlockedRound dustOutputs false] ++
-        unlockedRound moreOutputs true :: []) = [unlockedRound moreOutputs true] :=
-  Round.lastRounds_append_cons (by decide) (by decide)
-
-/-! ## The search over two lists of attempts -/
-
-/-- Let the search over the attempts `l` return no result. Then the search over `l ++ l'` has the
-outcome of the search over `l'`, and the records of the search over `l` before those of the search
-over `l'`, by `SearchContext.searchFrom_append_outcome` and
-`SearchContext.searchFrom_append_records`. -/
-example (sc : SearchContext) (lists : SearchLists) (l l' : List Attempt)
-    (h : (sc.searchFrom lists l).outcome = .noResult) :
-    (sc.searchFrom lists (l ++ l')).outcome = (sc.searchFrom lists l').outcome ∧
-      (sc.searchFrom lists (l ++ l')).records =
-        (sc.searchFrom lists l).records.or (sc.searchFrom lists l').records :=
-  ⟨by rw [SearchContext.searchFrom_append_outcome, h],
-    SearchContext.searchFrom_append_records h l'⟩
-
-/-- When the search over `l` ends with an error, the search over `l ++ l'` is the search over `l`,
-by `SearchContext.searchFrom_append_of_ne`. -/
-example (sc : SearchContext) (lists : SearchLists) (l l' : List Attempt) (e : SearchError)
-    (h : (sc.searchFrom lists l).outcome = .error e) :
-    sc.searchFrom lists (l ++ l') = sc.searchFrom lists l :=
-  (SearchContext.searchFrom_append_of_ne (fun h0 => nomatch h0.symm.trans h) l').1
+/-- The record of a kind of the search of a request is that of the first attempt that sets one, by
+`SearchContext.searchFrom_record_eq_some_iff`: the wallet searched the attempt of the record, and
+the search within no attempt before it sets a record of that kind. -/
+example (sc : SearchContext) (lists : SearchLists) (k : RecordKind) (rec : AttemptRecord)
+    (h : (sc.search lists).records.get k = some rec) :
+    ∃ pre post, sc.searched lists = pre ++ rec.attempt :: post ∧
+      ∀ a ∈ pre, (sc.attemptRecords lists a).get k = none :=
+  let ⟨pre, post, hsearched, hpre, _⟩ := (SearchContext.searchFrom_record_eq_some_iff ..).mp h
+  ⟨pre, post, hsearched, hpre⟩
 
 /-! ## The outcome -/
 
 /-- An output worth 60,000 pays 40,000 and the fee 20,000, for a request with a change memo. In the
 list of a round with 62,000 and a round with 60,000, the search returns the result of the second
-round, without a note. Its records are none: the wallet discarded that of the first round. -/
+round, without a note. The record of the first round stays, and the wallet reads no record of a
+search with a result. -/
 example :
-    let run := (sizedSearch.withMemo true).searchRounds smallLists ironwoodPools
-      [unlockedRound dustOutputs false, unlockedRound [p2pkhOutput 60_000 2] true]
+    let sc := sizedSearch.withMemo true
+    let run := sc.searchFrom smallLists (sc.attemptsFrom ironwoodPools
+      [unlockedRound dustOutputs false, unlockedRound [p2pkhOutput 60_000 2] true])
     run.outcome =
         .result
           { sources := fun _ => false, locks := unlockedAlone, kind := .general,
             outputs := [p2pkhOutput 60_000 2] }
           (fun _ => []) ironwoodOne { changeValues := [zat 0], feePaid := zat 20_000 } ∧
-      run.records.withChange = none ∧ run.records.withoutChange = none := by
+      run.records.withChange.map recordFacts = some (dustOutputs, 2_000) ∧
+      run.records.withoutChange.map recordFacts = none := by
   decide
-
-/-- The search over `fourRounds` has the outcome of the search over the list of all their attempts,
-by `SearchContext.searchRounds_outcome`. -/
-example (lists : SearchLists) :
-    (sizedSearch.searchRounds lists ironwoodPools fourRounds).outcome =
-      (sizedSearch.searchFrom lists (sizedSearch.attemptsFrom ironwoodPools fourRounds)).outcome :=
-  sizedSearch.searchRounds_outcome lists ironwoodPools fourRounds
-
-/-- For one round in each group, the search over the rounds is the search over the list of all their
-attempts, with the same records, by `SearchContext.searchRounds_eq`. -/
-example (lists : SearchLists) :
-    let rs := [unlockedRound moreOutputs true,
-      { locks := unlockedFirst, outputs := moreOutputs, withNotes := true }]
-    sizedSearch.searchRounds lists ironwoodPools rs =
-      sizedSearch.searchFrom lists (sizedSearch.attemptsFrom ironwoodPools rs) :=
-  SearchContext.searchRounds_eq (by decide)
-
-/-- The outcome of the search of a request is that of the search over the list of its attempts, by
-`SearchContext.search_outcome`. -/
-example (lists : SearchLists) :
-    (sizedSearch.search lists).outcome =
-      (sizedSearch.searchFrom lists (sizedSearch.attempts lists)).outcome :=
-  sizedSearch.search_outcome lists
-
-/-- For a request without a transparent source, the search is the search over the list of its
-attempts, with the same records, by `SearchContext.search_of_no_sources`. -/
-example (lists : SearchLists) :
-    sizedSearch.search lists = sizedSearch.searchFrom lists (sizedSearch.attempts lists) :=
-  SearchContext.search_of_no_sources (fun _ => rfl) lists
 
 end InputSelection.Examples.RoundsSearchCases

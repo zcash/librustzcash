@@ -9,7 +9,9 @@ Requests with a set of transparent outputs and without a result, each with a vie
 * each of the five reasons, with a set that is not empty;
 * a set alone that is short, and the same set with a note over the size bound with Ironwood change,
   without a change memo and with one; and the closed value pool, without a change memo and with one;
-* a record of the first set that the wallet discards, and the same request under `allowDustChange`;
+* a record of the first set of a group whose last set breaks a limit, of each kind, and the same
+  request under the other dust actions and with another payment; a first record that
+  `allowDustChange` does not help; and records of two sets;
 * a last set for which the account can receive no change, so that the change strategy lists a change
   mode without a change output alone. One request has no legacy output, and one has a legacy output
   beside the post-quantum output;
@@ -23,10 +25,10 @@ a result without the memo: transparent change, and no change output. For an acco
 change in Orchard alone, in the first stage of closure, it has the lists of the attempts with the
 policy `transparentChangeAllowed`, and the outcomes with each policy for transparent change.
 
-The fee is the fixed fee 1,000. Each view gives the lists of the search (`WalletView.searchLists`).
-These lists use `List.mergeSort`, which does not reduce under plain `decide`, so the proofs are
-`decide +kernel`. For the example with both lock classes, `#guard` runs the function, because
-`List.merge` does not reduce under `decide`.
+The fee is the fixed fee 1,000, but in one example with the standard ZIP 317 rule. Each view gives
+the lists of the search (`WalletView.searchLists`). These lists use `List.mergeSort`, which does not
+reduce under plain `decide`, so the proofs are `decide +kernel`. For the example with both lock
+classes, `#guard` runs the function, because `List.merge` does not reduce under `decide`.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
@@ -37,7 +39,7 @@ namespace InputSelection.Examples.OutputReportCases
 open InputSelection
 open InputSelection.Examples.Fixtures (note notesOf zat orchardOne saplingSecondStage)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkh pqSingle p2pkhMode pqChange classSources output)
+  (p2pkh pqSingle p2pkhMode pqChange classSources output twoTransparentPayments fromNU8Rule)
 open InputSelection.Examples.NoChangeFixtures (noChangeThenP2pkh)
 open InputSelection.Examples.ChangeStrategyFixtures (strategyWith)
 open InputSelection.Examples.OutputPaymentFixtures
@@ -196,34 +198,116 @@ example (policy : TransparentChangePolicy) :
           notes := notesOf [] [note 50_000 0] [] }) := by
   cases policy <;> decide +kernel
 
-/-! ## A record that the wallet discards -/
+/-! ## A record of an earlier set -/
 
-/-- The fixed context `payment` with the dust action `action`, the byte budget 302 and the size
-bound 310. The cap of P2PKH outputs is 2. The size estimate of a transaction with P2PKH change is
-219 bytes with one input, and 370 bytes with two. Without a change output, it is 336 bytes with two
-inputs. -/
-def smallPayment (action : DustAction) : SearchContext :=
-  (withSizes payment 302 310).withDustAction action
+/-- The fixed context of a transparent payment of `value` with P2PKH outputs as a source, with the
+dust action `action`, the byte budget 302 and the size bound 310. The cap of P2PKH outputs is 2. The
+size estimate of a transaction with P2PKH change is 219 bytes with one input, and 370 bytes with
+two. Without a change output, it is 336 bytes with two inputs. -/
+def smallPaymentOf (value : Nat) (action : DustAction) : SearchContext :=
+  (withSizes (outputPayment (transparentPayoutOf value) [p2pkh]) 302 310).withDustAction action
+
+/-- The fixed context `smallPaymentOf` of a payment of 20,000. -/
+def smallPayment : DustAction → SearchContext := smallPaymentOf 20_000
 
 /-- The view with P2PKH outputs of 21,500 and 10,000, and no note. -/
 def recordView : WalletView :=
   viewWith .ironwood [] [output p2pkh 21_500 0, output p2pkh 10_000 1]
 
-/-- The report is about the last set alone. Under `reject`, the first set has the output of 21,500,
-which leaves the surplus 500 and sets a record. The wallet discards that record, because the group
-has a later set. The last set has both outputs, and breaks the size bound, so the report is "limit
-exceeded". When the view has the first output alone, the record stays, and the report is "change
-would be dust" with the surplus 500. Under `allowDustChange`, the request with both outputs has a
-result: the first set, with P2PKH change of 500. -/
+/-- The proposal that spends the P2PKH output of `value` alone in the change mode `m`, has no change
+output, and pays the fee `fee`. -/
+def withoutChange (value : Nat) (h : 0 < value) (m : ChangeMode) (fee : Zatoshis) : Proposal :=
+  { paymentProposal [output p2pkh value 0 h] [] m (zat 0) with
+    balance := { changeValues := [], feePaid := fee } }
+
+/-- The first set nearly pays, and the last set breaks a limit. The first set has the output of
+21,500, which leaves the surplus 500. The last set has both outputs, and breaks the size bound.
+Under `reject`, the record is that of the first set, and the report is "change would be dust" with
+the surplus 500. Under `allowDustChange`, the first set pays, with P2PKH change of 500. Under
+`addDustToFee`, the first set pays without a change output, with the fee 1,500. -/
 example :
+    let lists := listsFor (smallPayment .reject) toP2pkh recordView
     ((smallPayment .reject).withStrategy toP2pkh).params.outputCap p2pkh = 2 ∧
+      (((smallPayment .reject).withStrategy toP2pkh).search lists).records.withChange.map
+        (fun rec => rec.attempt.outputs) = some [output p2pkh 21_500 0] ∧
       proposalFor (smallPayment .reject) toP2pkh recordView =
-        .ok (.failure (some (.limitExceeded .size))) ∧
-      proposalFor (smallPayment .reject) toP2pkh
-          (viewWith .ironwood [] [output p2pkh 21_500 0]) =
         .ok (.failure (some (.changeWouldBeDust (zat 500) (some (zat 1_000))))) ∧
       proposalFor (smallPayment .allowDustChange) toP2pkh recordView =
-        .ok (.result (paymentProposal [output p2pkh 21_500 0] [] p2pkhMode (zat 500))) := by
+        .ok (.result (paymentProposal [output p2pkh 21_500 0] [] p2pkhMode (zat 500))) ∧
+      proposalFor (smallPayment .addDustToFee) toP2pkh recordView =
+        .ok (.result (withoutChange 21_500 (by decide) noChangeThenP2pkh (zat 1_500))) := by
+  decide +kernel
+
+/-- A surplus below the relay dust threshold 54 of the P2PKH change output. The first set has the
+output of 21,010, which leaves the surplus 10. The last set breaks the size bound. The report is
+"change would be dust" with the surplus 10 under `reject`. It is the same under `allowDustChange`,
+with which the wallet admits no P2PKH change below 54. Under `addDustToFee`, the first set pays,
+with the fee 1,010. Under `reject`, a payment greater by the surplus has a proposal, with the fee
+1,000. -/
+example :
+    let v := viewWith .ironwood [] [output p2pkh 21_010 0, output p2pkh 10_000 1]
+    proposalFor (smallPayment .reject) toP2pkh v =
+        .ok (.failure (some (.changeWouldBeDust (zat 10) (some (zat 1_000))))) ∧
+      proposalFor (smallPayment .allowDustChange) toP2pkh v =
+        .ok (.failure (some (.changeWouldBeDust (zat 10) (some (zat 54))))) ∧
+      proposalFor (smallPayment .addDustToFee) toP2pkh v =
+        .ok (.result (withoutChange 21_010 (by decide) noChangeThenP2pkh (zat 1_010))) ∧
+      proposalFor (smallPaymentOf 20_010 .reject) toP2pkh v =
+        .ok (.result (withoutChange 21_010 (by decide) noChangeThenP2pkh (zat 1_000))) := by
+  decide +kernel
+
+/-- Two sets that each set a record. The first set has the output of 21,010 and the surplus 10. The
+second has one more output of 490 and the surplus 500, and both fit the size bound 320,000. Under
+`reject`, the report has the surplus 10 of the first set. Under `allowDustChange`, the second set
+pays, with P2PKH change of 500. -/
+example :
+    let sc := withSizes payment 302 320_000
+    let v := viewWith .ironwood [] [output p2pkh 21_010 0, output p2pkh 490 1]
+    proposalFor (sc.withDustAction .reject) toP2pkh v =
+        .ok (.failure (some (.changeWouldBeDust (zat 10) (some (zat 1_000))))) ∧
+      proposalFor (sc.withDustAction .allowDustChange) toP2pkh v =
+        .ok (.result (paymentProposal [output p2pkh 21_010 0, output p2pkh 490 1] [] p2pkhMode
+          (zat 500))) := by
+  decide +kernel
+
+/-- A surplus of the first set without a destination. The account has no receiver for a change
+output, so the list is the change mode without a change output alone (`false` in the report). The
+first set leaves the surplus 500, and the last set breaks the size bound. The report has the surplus
+500 of the first set. A payment greater by the surplus, 20,500, has a proposal. The smaller payment
+of 19,000 has none, and its report has the surplus 1,500. -/
+example :
+    proposalFor (smallPayment .reject) withoutReceivers recordView =
+        .ok (.failure (some (.surplusHasNoDestination (zat 500) false))) ∧
+      proposalFor (smallPaymentOf 20_500 .reject) withoutReceivers recordView =
+        .ok (.result (withoutChange 21_500 (by decide) (.noChangeOutput none) (zat 1_000))) ∧
+      proposalFor (smallPaymentOf 19_000 .reject) withoutReceivers recordView =
+        .ok (.failure (some (.surplusHasNoDestination (zat 1_500) false))) := by
+  decide +kernel
+
+/-- Records of two kinds from two sets. Two payments of 25,000 and the standard ZIP 317 rule with
+the marginal fee 1,000. The first set has the output of 52,100. Without a change output its surplus
+is 100, and with one it is short. So it sets the record of a surplus without a change output. The
+second set has one more output of 1,500, and P2PKH change of 600, which is below the policy dust
+threshold 1,000. The report is "change would be dust" with the surplus 600 of the second set,
+because that reason comes first. Under `allowDustChange`, both outputs pay, with P2PKH change of 600
+and the fee 3,000. -/
+example :
+    let sc := fun action => SearchContext.withDustAction
+      { outputPayment twoTransparentPayments [p2pkh] with feeRule := fromNU8Rule } action
+    let v := viewWith .ironwood [] [output p2pkh 52_100 0, output p2pkh 1_500 1]
+    let records := (((sc .reject).withStrategy toP2pkh).search
+      (listsFor (sc .reject) toP2pkh v)).records
+    records.withoutChange.map (fun rec => (rec.attempt.outputs, rec.record.surplus)) =
+        some ([output p2pkh 52_100 0], zat 100) ∧
+      records.withChange.map (fun rec => (rec.attempt.outputs, rec.record.surplus)) =
+        some ([output p2pkh 52_100 0, output p2pkh 1_500 1], zat 600) ∧
+      proposalFor (sc .reject) toP2pkh v =
+        .ok (.failure (some (.changeWouldBeDust (zat 600) (some (zat 1_000))))) ∧
+      proposalFor (sc .allowDustChange) toP2pkh v =
+        .ok (.result
+          { paymentProposal [output p2pkh 52_100 0, output p2pkh 1_500 1] [] p2pkhMode
+              (zat 600) with
+            balance := { changeValues := [zat 600], feePaid := zat 3_000 } }) := by
   decide +kernel
 
 /-! ## A last set with a change mode without a change output alone -/
@@ -302,21 +386,27 @@ no change output (`false`). -/
       proposalFor sc noPostQuantumChange v =
         .ok (.failure (some (.surplusHasNoDestination (zat 19_000) false)))
 
-/-- The report says nothing of an earlier set. Under `reject`, the P2PKH output of 16,500 and the
-note of 5,000 are worth 21,500. With them the wallet can pay 21,000, and the surplus 500 is below
-the policy dust threshold 1,000, so the candidate sets a record. With P2PKH outputs as the only
-transparent source, the report is "change would be dust". With post-quantum outputs as a source too,
-the group has a later set, with the output of 30,000. The wallet discards the record. The change
-strategy lists no change output for the later set, which leaves the surplus 25,500 alone. The report
-is that this surplus has no destination, with a list without a change output (`false`). -/
+/-- A request whose later set leaves the report as it is. Under `reject`, the P2PKH output of 16,500
+and the note of 5,000 are worth 21,500. The payment and the fee need 21,000. The surplus 500 has no
+destination without a change output, and is below the policy dust threshold 1,000 with P2PKH change.
+So this candidate sets a record of each kind. With P2PKH outputs as the only transparent source, the
+report is "change would be dust". With post-quantum outputs as a source too, the group has a later
+set, with the output of 30,000. The change strategy lists no change output for the later set, which
+leaves the surplus 25,500. Both records are of the first set, and the report is the same as without
+that source. -/
 example :
     let v := viewWith .ironwood [note 5_000 0] [output p2pkh 16_500 0, output pqSingle 30_000 1]
     let legacyAlone := (noShieldedChange [p2pkh]).withDustAction .reject
     let both := (noShieldedChange [p2pkh, pqSingle]).withDustAction .reject
-    proposalFor legacyAlone noPostQuantumChange v =
+    let records := ((both.withStrategy noPostQuantumChange).search
+      (listsFor both noPostQuantumChange v)).records
+    let facts := fun rec : AttemptRecord => (rec.attempt.outputs, rec.record.surplus)
+    records.withChange.map facts = some ([output p2pkh 16_500 0], zat 500) ∧
+      records.withoutChange.map facts = some ([output p2pkh 16_500 0], zat 500) ∧
+      proposalFor legacyAlone noPostQuantumChange v =
         .ok (.failure (some (.changeWouldBeDust (zat 500) (some (zat 1_000))))) ∧
       proposalFor both noPostQuantumChange v =
-        .ok (.failure (some (.surplusHasNoDestination (zat 25_500) false))) := by
+        .ok (.failure (some (.changeWouldBeDust (zat 500) (some (zat 1_000))))) := by
   decide +kernel
 
 /-! ## No all-notes call -/

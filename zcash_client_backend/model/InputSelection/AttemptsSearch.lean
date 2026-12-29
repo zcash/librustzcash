@@ -22,10 +22,8 @@ module `SearchRecord`).
 The module holds these theorems:
 
 * the value for each first attempt of the list (`SearchContext.searchFrom_nil` and the lemmas after
-  it); the search over a list whose first attempts have no result
-  (`SearchContext.searchFrom_append_of_noResult`); and the search over two lists in sequence
-  (`SearchContext.searchFrom_append_outcome`, `SearchContext.searchFrom_append_records`,
-  `SearchContext.searchFrom_append_of_ne`);
+  it), and the search over a list whose first attempts have no result
+  (`SearchContext.searchFrom_append_of_noResult`);
 * the three outcomes (`SearchContext.searchFrom_outcome_cases`): a result is the result of the first
   attempt whose search does not return "no result", after attempts whose searches return no result,
   and the wallet searches no attempt after it (`SearchContext.searchFrom_outcome_eq_result_iff`,
@@ -36,8 +34,8 @@ The module holds these theorems:
 * every attempt that the wallet searches is an attempt of the list
   (`SearchContext.mem_of_mem_searchedFrom`).
 
-The search of a request goes through its rounds (`SearchContext.search` of the module
-`RoundsSearch`). The records of the search over a list of attempts, and their relation to the
+The search of a request is the search over the list of its attempts (`SearchContext.search` of the
+module `RoundsSearch`). The records of the search over a list of attempts, and their relation to the
 sequence of the searches within the attempts with the records carried through, are in the module
 `SearchRecord`.
 
@@ -281,65 +279,6 @@ theorem searchedFrom_append_of_noResult {pre : List Attempt}
   | cons a pre ih =>
     rw [List.cons_append, searchedFrom_cons_of_noResult (hpre a List.mem_cons_self),
       ih fun a' ha' => hpre a' (List.mem_cons_of_mem a ha'), List.cons_append]
-
-/-- The outcome of the search over `l ++ l'` is the outcome of the search over `l`, when that is a
-result or an error, and the outcome of the search over `l'` otherwise. -/
-theorem searchFrom_append_outcome (sc : SearchContext) (lists : SearchLists)
-    (l l' : List Attempt) :
-    (sc.searchFrom lists (l ++ l')).outcome =
-      match (sc.searchFrom lists l).outcome with
-      | .noResult => (sc.searchFrom lists l').outcome
-      | o => o := by
-  induction l with
-  | nil => rfl
-  | cons a rest ih =>
-    rw [List.cons_append]
-    by_cases ha : sc.attemptOutcome lists a = .noResult
-    · rw [searchFrom_cons_of_noResult ha, searchFrom_cons_of_noResult ha]
-      exact ih
-    · rw [searchFrom_cons_of_ne ha, searchFrom_cons_of_ne ha]
-      cases h : sc.attemptOutcome lists a with
-      | noResult => exact absurd h ha
-      | result _ _ _ => rfl
-      | error _ => rfl
-
-/-- When the search over `l` returns no result, the records of the search over `l ++ l'` are those
-of the search over `l`, completed with those of the search over `l'`. -/
-theorem searchFrom_append_records {l : List Attempt}
-    (h : (sc.searchFrom lists l).outcome = .noResult) (l' : List Attempt) :
-    (sc.searchFrom lists (l ++ l')).records =
-      (sc.searchFrom lists l).records.or (sc.searchFrom lists l').records := by
-  induction l with
-  | nil => exact (Records.empty_or _).symm
-  | cons a rest ih =>
-    have ha : sc.attemptOutcome lists a = .noResult := by
-      refine Decidable.byContradiction fun ha => ha ?_
-      rw [searchFrom_cons_of_ne ha] at h
-      exact (SearchOutcome.ofAttempt_eq_noResult_iff ..).mp h
-    rw [searchFrom_cons_of_noResult ha] at h
-    rw [List.cons_append, searchFrom_cons_of_noResult ha, searchFrom_cons_of_noResult ha]
-    show (sc.attemptRecords lists a).or _ = ((sc.attemptRecords lists a).or _).or _
-    rw [ih h, Records.or_assoc]
-
-/-- When the search over `l` returns a result or ends with an error, the search over `l ++ l'` is
-the search over `l`: the wallet searches no attempt of `l'`. -/
-theorem searchFrom_append_of_ne {l : List Attempt}
-    (h : (sc.searchFrom lists l).outcome ≠ .noResult) (l' : List Attempt) :
-    sc.searchFrom lists (l ++ l') = sc.searchFrom lists l ∧
-      sc.searchedFrom lists (l ++ l') = sc.searchedFrom lists l := by
-  induction l with
-  | nil => exact absurd rfl h
-  | cons a rest ih =>
-    rw [List.cons_append]
-    by_cases ha : sc.attemptOutcome lists a = .noResult
-    · rw [searchFrom_cons_of_noResult ha] at h
-      obtain ⟨hs, hd⟩ := ih h
-      rw [searchFrom_cons_of_noResult ha, searchFrom_cons_of_noResult ha, hs,
-        searchedFrom_cons_of_noResult ha, searchedFrom_cons_of_noResult ha, hd]
-      exact ⟨rfl, rfl⟩
-    · rw [searchFrom_cons_of_ne ha, searchFrom_cons_of_ne ha, searchedFrom_cons_of_ne ha,
-        searchedFrom_cons_of_ne ha]
-      exact ⟨rfl, rfl⟩
 
 /-! ### The outcome of the search over the attempts -/
 

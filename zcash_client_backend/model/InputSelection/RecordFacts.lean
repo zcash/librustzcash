@@ -144,14 +144,6 @@ theorem record_laterModes_of_runRequest (hg : sc.Guarantees) (hagree : lists.Agr
   obtain ⟨_, ha, _, notes, hmem, hev, hcand, _⟩ := search_record_facts hget
   obtain ⟨_, _, _, s₀, hl, hpre, hk₀, hlim₀, hcm₀, hlater, hd⟩ :=
     (evaluate_record_eq_some_iff ..).mp hev
-  have hreport : rec.attempt ∈ sc.reportAttempts lists := by
-    obtain ⟨_, hsearched, hrecords⟩ := search_noResult_reportAttempts hno
-    rw [hrecords, searchFrom_record, hsearched] at hget
-    obtain ⟨a, ha', hrecA⟩ := List.exists_of_findSome?_eq_some hget
-    rw [attemptRecords, Records.get_map] at hrecA
-    obtain ⟨_, _, heq⟩ := Option.map_eq_some_iff.mp hrecA
-    rw [← heq]
-    exact ha'
   obtain ⟨hall, _⟩ := search_noResult hno
   obtain ⟨hout, _⟩ := (attemptSearch_outcome_eq_noResult_iff ..).mp (hall _ ha)
   have hnc := hout _ (mem_of_mem_runEvaluated hmem)
@@ -182,7 +174,7 @@ theorem record_laterModes_of_runRequest (hg : sc.Guarantees) (hagree : lists.Agr
       cases hk : m.recordKind with
       | withChange => rfl
       | withoutChange => exact absurd hchange ((ChangeMode.recordKind_eq_withoutChange_iff _).mp hk)
-    have hsome := search_record_isSome_of_setsRecord hno hreport hmem hnc hlisted
+    have hsome := search_record_isSome_of_setsRecord hno ha hmem hnc hlisted
       ⟨hk, hlim, s, herr⟩ (fun h => nomatch h)
     have hn : (sc.search lists).records.get .withChange = none := hnone
     rw [hn] at hsome

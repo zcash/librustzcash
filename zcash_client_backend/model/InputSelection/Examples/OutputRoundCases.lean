@@ -60,24 +60,23 @@ example :
 
 /-! ## The last rounds -/
 
-/-- The rounds whose records stay are the last round of each group, by
-`SearchContext.lastRounds_rounds`. Here the change strategy lists no change mode for a source
-summary with post-quantum outputs, and the wallet has no note. So the last round of each group has
-no attempt, and the report has none. The list of the attempts has the four attempts with the legacy
-sets. -/
+/-- The last round of each group (`SearchContext.lastRounds`), of which the report has the attempts.
+Here the change strategy lists no change mode for a source summary with post-quantum outputs, and
+the wallet has no note. So the last round of each group has no attempt, and the report has none. The
+list of the attempts has the four attempts with the legacy sets. -/
 example :
     let sc := { outputSearch [p2pkh, pqSingle] 500 with
       listedModes := fun _ src => if src.postQuantum then [] else [ironwoodOne] }
-    roundFacts (Round.lastRounds (sc.rounds fiveOutputLists)) =
+    roundFacts (sc.lastRounds fiveOutputLists) =
         [(unlockedAlone, [1, 3, 7, 8], true), (unlockedFirst, [1, 3, 7, 8], true)] ∧
       sc.reportAttempts fiveOutputLists = [] ∧ (sc.attempts fiveOutputLists).length = 4 := by
   decide
 
-/-- For every request, the last rounds are as many as the groups, and each has notes. -/
+/-- For every request, the last rounds are as many as the groups, and each has `withNotes = true`.
+-/
 example (sc : SearchContext) (lists : SearchLists) :
-    (Round.lastRounds (sc.rounds lists)).length = sc.policy.attemptLocks.length ∧
-      ∀ r ∈ Round.lastRounds (sc.rounds lists), r.withNotes = true := by
-  rw [sc.lastRounds_rounds]
+    (sc.lastRounds lists).length = sc.policy.attemptLocks.length ∧
+      ∀ r ∈ sc.lastRounds lists, r.withNotes = true := by
   refine ⟨List.length_map _, fun r hr => ?_⟩
   obtain ⟨_, _, rfl⟩ := List.mem_map.mp hr
   rfl

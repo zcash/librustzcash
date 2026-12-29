@@ -184,7 +184,8 @@ theorem noChangeOutput_of_entryLayout_withinLimits (hagree : lists.AgreesWith v 
             sc.PassesLimitTest e.attempt (Candidate.ofNotes notes e.attempt.outputs) m) := by
       intro hlater
       have hsome := search_record_isSome_of_setsRecord hno
-        (attempt_mem_reportAttempts_of_mem_allNotesCalls h he) hmem hnc hm hset hlater
+        (mem_attempts_of_mem_reportAttempts (attempt_mem_reportAttempts_of_mem_allNotesCalls h he))
+        hmem hnc hm hset hlater
       rw [hrec, Records.get_empty] at hsome
       nomatch hsome
     rw [hnotes] at hnot
