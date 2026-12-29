@@ -22,9 +22,11 @@ The module holds these theorems:
 * the outcome of the search over a list of rounds is that of the search over the list of all their
   attempts (`SearchContext.searchRounds_outcome`); without a result, its records are those of the
   search over the attempts of the rounds whose records stay (`SearchContext.searchRounds_records`);
-* for the rounds of a request, the rounds whose records stay are the last round of each group, also
-  when that round has no attempt (`Round.lastRounds_append_cons`,
-  `SearchContext.lastRounds_rounds`);
+* the last round of each group (`SearchContext.lastRounds`) is a round of the request
+  (`SearchContext.mem_rounds_of_mem_lastRounds`), and for a request without a source class these are
+  all its rounds (`SearchContext.lastRounds_of_no_sources`). For the rounds of a request, the rounds
+  whose records stay are these, also when the last round of a group has no attempt
+  (`Round.lastRounds_append_cons`, `SearchContext.lastRounds_rounds`);
 * for a list without two rounds of the same lock classes and different sets of outputs, all records
   stay (`Round.lastRounds_eq_self`), and the search over the rounds is the search over the list of
   all their attempts, with the same outcome and the same records (`SearchContext.searchRounds_eq`);
@@ -148,15 +150,22 @@ pools that the wallet computes from the lists (`SearchContext.eligiblePools`). -
 def search (sc : SearchContext) (lists : SearchLists) : SearchRun :=
   sc.searchRounds lists (sc.eligiblePools lists) (sc.rounds lists)
 
+/-- The last round of each group of a request, in the order of the groups. The argument `sc` is the
+fixed context, and `lists` is the lists of the search. For the lock classes `L` of each group of the
+policy, the result holds the round with `L`, with the last set of transparent outputs of the group
+(`SearchContext.lastSet`), and with notes. -/
+def lastRounds (sc : SearchContext) (lists : SearchLists) : List Round :=
+  sc.policy.attemptLocks.map fun L =>
+    { locks := L, outputs := sc.lastSet lists L, withNotes := true }
+
 /-- The attempts of the report of a search without a result. The argument `sc` is the fixed context,
-and `lists` is the lists of the search. The result is the attempts of the rounds whose records stay
-(`Round.lastRounds`), in the order of the search: for each group of lock classes, the attempts of
-its last round. The rounds of the request determine which rounds these are: when the last round of a
-group has no attempt, the result has no attempt of an earlier round of the group in its place. The
-attempts of a round also depend on the value pools with eligible notes and on the change modes that
-the change strategy lists. -/
+and `lists` is the lists of the search. The result is the attempts of the last round of each group
+(`SearchContext.lastRounds`), in the order of the search. When the last round of a group has no
+attempt, the result has no attempt of an earlier round of the group in its place. The attempts of a
+round also depend on the value pools with eligible notes and on the change modes that the change
+strategy lists. -/
 def reportAttempts (sc : SearchContext) (lists : SearchLists) : List Attempt :=
-  sc.attemptsFrom (sc.eligiblePools lists) (Round.lastRounds (sc.rounds lists))
+  sc.attemptsFrom (sc.eligiblePools lists) (sc.lastRounds lists)
 
 /-- The attempts that the wallet searches for a request:
 `sc.searchedFrom lists (sc.attempts lists)`. The arguments are those of `SearchContext.search`. -/
@@ -237,12 +246,10 @@ theorem searchRounds_eq {pools : AttemptLocks → PoolSet} : ∀ {rs : List Roun
 /-! ## The search of a request -/
 
 /-- The rounds of a request whose records stay at the end of a search without a result are the last
-round of each group, in the order of the groups: the round with the last set of transparent outputs
-of the group and with notes. The statement holds also when the last round of a group has no attempt.
--/
+round of each group (`SearchContext.lastRounds`). The statement holds also when the last round of a
+group has no attempt. -/
 theorem lastRounds_rounds (sc : SearchContext) (lists : SearchLists) :
-    Round.lastRounds (sc.rounds lists) = sc.policy.attemptLocks.map fun L =>
-      { locks := L, outputs := sc.lastSet lists L, withNotes := true } := by
+    Round.lastRounds (sc.rounds lists) = sc.lastRounds lists := by
   have hlast : ∀ L, ∃ init, sc.groupRounds lists L =
       init ++ [{ locks := L, outputs := sc.lastSet lists L, withNotes := true }] := by
     intro L
@@ -302,17 +309,37 @@ theorem search_outcome (sc : SearchContext) (lists : SearchLists) :
     (sc.search lists).outcome = (sc.searchFrom lists (sc.attempts lists)).outcome :=
   searchRounds_outcome ..
 
+/-- The last round of a group is a round of the request. -/
+theorem mem_rounds_of_mem_lastRounds {r : Round} (h : r ∈ sc.lastRounds lists) :
+    r ∈ sc.rounds lists := by
+  obtain ⟨L, hL, rfl⟩ := List.mem_map.mp h
+  refine List.mem_flatMap.mpr
+    ⟨L, hL, (sc.mem_groupRounds_iff lists L _).mpr ⟨rfl, .inr ⟨rfl, ?_⟩⟩⟩
+  dsimp only [lastSet]
+  cases hlast : (sc.laterSets lists L).getLast? with
+  | none => exact .inl rfl
+  | some X => exact .inr (List.mem_of_getLast? hlast)
+
+/-- The last rounds of a request without a source class are all its rounds: each group has one
+round. -/
+theorem lastRounds_of_no_sources (h : ∀ t, sc.isSourceClass t = false) (lists : SearchLists) :
+    sc.lastRounds lists = sc.rounds lists := by
+  rw [rounds_of_no_sources h, lastRounds]
+  refine List.map_congr_left fun L _ => ?_
+  rw [lastSet, laterSets_of_no_sources h, lastFirstSet_of_no_sources h]
+  rfl
+
 /-- Every attempt of the report is an attempt of the list. -/
 theorem mem_attempts_of_mem_reportAttempts {a : Attempt} (h : a ∈ sc.reportAttempts lists) :
     a ∈ sc.attempts lists := by
   obtain ⟨r, hr, ha⟩ := List.mem_flatMap.mp h
-  exact List.mem_flatMap.mpr ⟨r, (Round.lastRounds_sublist _).subset hr, ha⟩
+  exact List.mem_flatMap.mpr ⟨r, mem_rounds_of_mem_lastRounds hr, ha⟩
 
 /-- The attempts of the report of a request without a source class are all its attempts: each group
 has one round. -/
 theorem reportAttempts_of_no_sources (h : ∀ t, sc.isSourceClass t = false) (lists : SearchLists) :
     sc.reportAttempts lists = sc.attempts lists := by
-  rw [reportAttempts, Round.lastRounds_eq_self (rounds_pairwise_eq_of_no_sources h lists), attempts]
+  rw [reportAttempts, lastRounds_of_no_sources h, attempts]
 
 /-- The records of a search without a result. If the search of a request returns no result, then the
 search over the attempts of the report returns no result, the wallet searches each of them, and the
@@ -325,7 +352,8 @@ theorem search_noResult_reportAttempts (h : (sc.search lists).outcome = .noResul
   have hno : (sc.searchFrom lists (sc.reportAttempts lists)).outcome = .noResult :=
     (searchFrom_outcome_eq_noResult_iff ..).mpr fun a ha =>
       hall a (mem_attempts_of_mem_reportAttempts ha)
-  exact ⟨hno, (searchFrom_noResult hno).2, searchRounds_records h⟩
+  refine ⟨hno, (searchFrom_noResult hno).2, (searchRounds_records h).trans ?_⟩
+  rw [lastRounds_rounds, reportAttempts]
 
 /-- A result of the search over the attempts of a request. If the search returns
 `.result a notes m b`, then the list of the attempts is `pre ++ a :: post`, the search within every
