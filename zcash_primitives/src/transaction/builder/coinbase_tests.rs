@@ -342,6 +342,31 @@ fn v7_coinbase_builder_rejects_sapling_outputs() {
 }
 
 #[test]
+fn coinbase_builders_reject_nonzero_lock_time() {
+    const LOCK_TIME: u32 = 100;
+
+    let mut legacy = Builder::new(
+        nu8_test_network(),
+        BlockHeight::from_u32(HEIGHT - 1),
+        BuildConfig::Coinbase { miner_data: None },
+    )
+    .with_lock_time(LOCK_TIME);
+    legacy
+        .add_transparent_output(&RECIPIENT, Zatoshis::const_from_u64(1))
+        .unwrap();
+    assert!(matches!(
+        build(legacy),
+        Err(Error::LockTimeWithoutEligibleInput { lock_time }) if lock_time == LOCK_TIME
+    ));
+
+    let v7 = builder(config(HEIGHT, 1, 0, 0), 1).with_lock_time(LOCK_TIME);
+    assert!(matches!(
+        build(v7),
+        Err(Error::LockTimeWithoutEligibleInput { lock_time }) if lock_time == LOCK_TIME
+    ));
+}
+
+#[test]
 fn legacy_coinbase_builder_offers_sapling_outputs_only_before_nu8() {
     let params = nu8_test_network();
     let extsk = sapling::zip32::ExtendedSpendingKey::master(&[1; 32]).unwrap();
