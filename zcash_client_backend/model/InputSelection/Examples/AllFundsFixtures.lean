@@ -12,16 +12,18 @@ the fee rule and the threshold as arguments (`shieldAbove`), and one with a fixe
 of the outputs of two classes with a byte budget (`sendMaxOutputs`) and the counts of such outputs
 (`legacyCounts`), `sendMaxNotes` with a smaller bundle limit (`sendMaxThree`), and a send-max with a
 ZIP 233 amount (`sendMaxZip233`). The function `allFundsProposal` builds a proposal for the
-comparison with a result. The module also has a view with transparent outputs alone (`viewOf`),
-lists of written-out notes and of outputs from a view (`notesAndOutputs`), written-out lists of
-notes (`notesByValue`, `orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two of a
-view with five notes (`fiveNotesView`), and the properties of the size estimate of the fixed context
+comparison with a result. The module also has a view with transparent outputs alone (`viewOf`), one
+with two outputs of each of two classes (`fourOutputsView`), lists of written-out notes and of
+outputs from a view (`notesAndOutputs`), written-out lists of notes (`notesByValue`,
+`orchardAndIronwood`, `fiveNotes`, `threeOfFiveNotes`), the last two of a view with five notes
+(`fiveNotesView`), and the properties of the size estimate of the fixed context
 (`outputBytesLayout_validEstimate`, `outputBytesLayout_coversTransparentInputs`). The modules
 `ResidualCases`, `AllFundsDeliveryCases`, `AllFundsSplitCases`, `AllFundsFreeInputCases`,
 `AllFundsFinalCases`, `AllFundsCases`, `AllFundsViewCases`, `AllFundsFailureFixtures`,
-`AllFundsFailureCases`, `EverythingCases`, `AllFundsPathCases`, `PostQuantumOutputCases` and
-`AllFundsFirstGreatestCases` use these values. The root module `InputSelection` and the model
-modules import no example module. `lake build` checks every example module. -/
+`AllFundsFailureCases`, `EverythingCases`, `AllFundsPathCases`, `PostQuantumOutputCases`,
+`AllFundsFirstGreatestCases` and `AllFundsWorkCases` use these values. The root module
+`InputSelection` and the model modules import no example module. `lake build` checks every example
+module. -/
 
 namespace InputSelection.Examples.AllFundsFixtures
 
@@ -30,7 +32,7 @@ open InputSelection.Examples.Fixtures
   (allPools noPayouts defaultLimits zat note notesOf listWith unlockedLists unlockedAlone
     partialContext_validEstimate stylesFromNU6_3 partialEstimate)
 open InputSelection.Examples.TransparentFixtures
-  (p2pkh p2pkhCoinbase otherCoinbase otherLegacy fromNU8Rule transparentCounts)
+  (p2pkh p2pkhCoinbase otherCoinbase otherLegacy fromNU8Rule transparentCounts output)
 open InputSelection.Examples.OutputPaymentFixtures
   (outputPayment withSizes viewWith outputBytesLayout)
 
@@ -134,6 +136,12 @@ def notesAndOutputs (params : SearchParams) (notes : Pool → List Note)
     outputs := fromView.outputs
     outputTotal? := fromView.outputTotal?
     outputCount := fromView.outputCount }
+
+/-- A view with two outputs of 5,000 of the P2PKH class and two of 5,000 of the other legacy class,
+and no other input. -/
+def fourOutputsView : WalletView :=
+  viewOf [output p2pkh 5_000 0, output p2pkh 5_000 1, output otherLegacy 5_000 2,
+    output otherLegacy 5_000 3]
 
 /-- One Orchard note of 1,001 and one Ironwood note of 30,000. -/
 def orchardAndIronwood : SearchLists := notesByValue (notesOf [] [note 1_001 0] [note 30_000 0])

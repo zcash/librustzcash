@@ -98,8 +98,7 @@ one class and one of the other fit, and both have the residual 14,000. The walle
 with two outputs of the first class. -/
 example :
     let q := sendMaxOutputs 509
-    let lists := (viewOf [output p2pkh 5_000 0, output p2pkh 5_000 1, output otherLegacy 5_000 2,
-      output otherLegacy 5_000 3]).searchLists q.params
+    let lists := fourOutputsView.searchLists q.params
     q.takenChoices lists =
         [legacyCounts 2 1, legacyCounts 1 2, legacyCounts 2 0, legacyCounts 0 2] ∧
       q.residualOf (q.candidateOf lists (legacyCounts 1 2)) = 14_000 ∧
