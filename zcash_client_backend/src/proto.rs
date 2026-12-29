@@ -654,7 +654,7 @@ impl<E: std::error::Error + 'static> std::error::Error for ProposalDecodingError
 fn pool_type<T>(pool_id: i32) -> Result<PoolType, ProposalDecodingError<T>> {
     match proposal::ValuePool::try_from(pool_id) {
         Ok(proposal::ValuePool::Transparent) => Ok(PoolType::LEGACY_TRANSPARENT),
-        Ok(proposal::ValuePool::PqTransparent) => Ok(PoolType::ZIP273_TRANSPARENT),
+        Ok(proposal::ValuePool::Zip273PqTransparent) => Ok(PoolType::ZIP273_TRANSPARENT),
         Ok(proposal::ValuePool::Sapling) => Ok(PoolType::SAPLING),
         Ok(proposal::ValuePool::Orchard) => Ok(PoolType::ORCHARD),
         Ok(proposal::ValuePool::Ironwood) => Ok(PoolType::IRONWOOD),
@@ -682,7 +682,9 @@ impl From<PoolType> for proposal::ValuePool {
     fn from(value: PoolType) -> Self {
         match value {
             PoolType::Transparent(TransparentPool::Legacy) => proposal::ValuePool::Transparent,
-            PoolType::Transparent(TransparentPool::Zip273) => proposal::ValuePool::PqTransparent,
+            PoolType::Transparent(TransparentPool::Zip273) => {
+                proposal::ValuePool::Zip273PqTransparent
+            }
             PoolType::Shielded(p) => p.into(),
         }
     }

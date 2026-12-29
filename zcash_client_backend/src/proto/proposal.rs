@@ -210,7 +210,7 @@ pub enum ValuePool {
     /// wallet distinguishes the two kinds of output. Older decoders that do not
     /// recognize this value will reject the proposal rather than misattribute it
     /// to the legacy transparent pool.
-    PqTransparent = 5,
+    Zip273PqTransparent = 5,
 }
 impl ValuePool {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -224,7 +224,7 @@ impl ValuePool {
             Self::Sapling => "Sapling",
             Self::Orchard => "Orchard",
             Self::Ironwood => "Ironwood",
-            Self::PqTransparent => "PqTransparent",
+            Self::Zip273PqTransparent => "Zip273PqTransparent",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -235,7 +235,7 @@ impl ValuePool {
             "Sapling" => Some(Self::Sapling),
             "Orchard" => Some(Self::Orchard),
             "Ironwood" => Some(Self::Ironwood),
-            "PqTransparent" => Some(Self::PqTransparent),
+            "Zip273PqTransparent" => Some(Self::Zip273PqTransparent),
             _ => None,
         }
     }

@@ -83,7 +83,7 @@ enum ValuePool {
     // wallet distinguishes the two kinds of output. Older decoders that do not
     // recognize this value will reject the proposal rather than misattribute it
     // to the legacy transparent pool.
-    PqTransparent = 5;
+    Zip273PqTransparent = 5;
 }
 
 // A mapping from ZIP 321 payment index to the output pool that has been chosen
