@@ -4345,7 +4345,7 @@ mod greedy_selection_tests {
         #[cfg(feature = "transparent-inputs")]
         use {
             transparent::{address::TransparentAddress, bundle::testing::arb_outpoint},
-            zcash_address::unified::{PqP2shReceiver, PqScheme},
+            zcash_address::unified::{Zip273Receiver, Zip273Scheme},
             zcash_primitives::transaction::fees::transparent::testing::SINGLE_KEY_INPUT_BYTES,
         };
 
@@ -4701,7 +4701,7 @@ mod greedy_selection_tests {
             let params = Network::TestNetwork;
             let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
             let commitment = [1; pq::COMMITMENT_BYTES];
-            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitment);
             let outpoint = OutPoint::new([1; 32], 0);
             let output = WalletTransparentOutput::from_pq_parts(
                 outpoint,
@@ -4993,7 +4993,7 @@ mod greedy_selection_tests {
             ) {
                 let params = Network::TestNetwork;
                 let nu8 = params.activation_height(NetworkUpgrade::Nu8).unwrap();
-                let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, pq_commitment);
+                let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, pq_commitment);
                 let coin = pq::Output::new(
                     large_values[0],
                     pq::Scheme::BONSAI,
@@ -6052,8 +6052,8 @@ mod greedy_selection_tests {
         use zcash_address::{
             ToAddress as _,
             unified::{
-                Address as EncodedUa, Encoding as _, PqP2shReceiver, PqScheme, Receiver, Revision,
-                Uitem,
+                Address as EncodedUa, Encoding as _, Receiver, Revision, Uitem, Zip273Receiver,
+                Zip273Scheme,
             },
         };
         use zcash_primitives::transaction::fees::zip317::marginal_fee;
@@ -6084,8 +6084,8 @@ mod greedy_selection_tests {
         }
 
         /// A unified address whose only receiver is a post-quantum P2SH receiver of `scheme`.
-        fn pq_address(scheme: PqScheme) -> ZcashAddress {
-            let receiver = PqP2shReceiver::from_parts(scheme, [0x5a; 32]);
+        fn pq_address(scheme: Zip273Scheme) -> ZcashAddress {
+            let receiver = Zip273Receiver::from_parts(scheme, [0x5a; 32]);
             Address::Unified(Box::new(UnifiedAddress::from_pq_p2sh_receiver(
                 #[cfg(feature = "orchard")]
                 None,
@@ -6098,7 +6098,7 @@ mod greedy_selection_tests {
 
         /// A unified address whose only receiver is a Bonsai post-quantum P2SH receiver.
         fn pq_only_address() -> ZcashAddress {
-            pq_address(PqScheme::BONSAI)
+            pq_address(Zip273Scheme::BONSAI)
         }
 
         fn orchard_pq_address() -> ZcashAddress {
@@ -6120,8 +6120,8 @@ mod greedy_selection_tests {
                 Revision::R2,
                 vec![
                     Uitem::Data(Receiver::Orchard(orchard_bytes)),
-                    Uitem::Data(Receiver::PqP2sh(PqP2shReceiver::from_parts(
-                        PqScheme::BONSAI,
+                    Uitem::Data(Receiver::Zip273(Zip273Receiver::from_parts(
+                        Zip273Scheme::BONSAI,
                         [0x5a; 32],
                     ))),
                 ],
@@ -6205,7 +6205,7 @@ mod greedy_selection_tests {
             let request = TransactionRequest::new(vec![payment]).unwrap();
 
             let commitment = [0x5a; pq::COMMITMENT_BYTES];
-            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitment);
             let make_pq_input = |index, value| {
                 let outpoint = OutPoint::new([1; 32], index);
                 let coin = pq::Output::new(
@@ -6305,10 +6305,10 @@ mod greedy_selection_tests {
             let legacy = TransparentAddress::PublicKeyHash([1; 20]);
             let legacy_receiver = TransparentReceiver::from(legacy);
             let pq_receiver =
-                PqP2shReceiver::from_parts(PqScheme::BONSAI, [2; pq::COMMITMENT_BYTES]);
+                Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [2; pq::COMMITMENT_BYTES]);
             let pq_source = TransparentReceiver::from(pq_receiver);
             let other_receiver =
-                PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; pq::COMMITMENT_BYTES]);
+                Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [3; pq::COMMITMENT_BYTES]);
             let exp_legacy = OutPoint::new([4; 32], 0);
             let exp_pq = OutPoint::new([5; 32], 0);
             let other_pq = OutPoint::new([6; 32], 0);
@@ -6324,7 +6324,7 @@ mod greedy_selection_tests {
                 None,
             )
             .unwrap();
-            let make_pq = |outpoint, receiver: PqP2shReceiver| {
+            let make_pq = |outpoint, receiver: Zip273Receiver| {
                 let commitment = pq::Commitment::from_bytes(*receiver.commitment());
                 let coin = pq::Output::new(funded_value, pq::Scheme::BONSAI, commitment);
                 WalletTransparentOutput::from_pq_parts(
@@ -6448,7 +6448,7 @@ mod greedy_selection_tests {
         #[test]
         fn a_pq_receiver_of_an_unknown_scheme_is_still_paid() {
             let proposal = propose(
-                pq_address(PqScheme::from_u8(0xff)),
+                pq_address(Zip273Scheme::from_u8(0xff)),
                 PAYMENT,
                 DustAction::Reject,
                 NetworkUpgrade::Nu8,
@@ -6467,7 +6467,7 @@ mod greedy_selection_tests {
                     .expect("the fixed bytes are a valid spending key");
             let orchard =
                 ::orchard::keys::FullViewingKey::from(&sk).address_at(0u32, zip32::Scope::External);
-            let receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5a; 32]);
+            let receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [0x5a; 32]);
             let recipient = Address::Unified(Box::new(UnifiedAddress::from_pq_p2sh_receiver(
                 Some(orchard),
                 receiver,
@@ -6685,7 +6685,7 @@ mod greedy_selection_tests {
             address::{Script, TransparentAddress},
             bundle::{pq, testing::arb_outpoint},
         };
-        use zcash_address::unified::{PqP2shReceiver, PqScheme};
+        use zcash_address::unified::{Zip273Receiver, Zip273Scheme};
         use zcash_keys::keys::transparent::pq::receiver_output;
         use zcash_primitives::transaction::fees::{
             transparent::testing::{NU8_SINGLE_KEY_INPUT_ACTIONS, SINGLE_KEY_INPUT_BYTES},
@@ -6717,8 +6717,8 @@ mod greedy_selection_tests {
         /// generated values fall on both sides of that fee.
         const MAX_GENERATED_VALUE: u64 = 200_000;
 
-        fn pq_receiver() -> PqP2shReceiver {
-            PqP2shReceiver::from_parts(PqScheme::BONSAI, PQ_COMMITMENT)
+        fn pq_receiver() -> Zip273Receiver {
+            Zip273Receiver::from_parts(Zip273Scheme::BONSAI, PQ_COMMITMENT)
         }
 
         fn sources() -> [TransparentReceiver; 2] {

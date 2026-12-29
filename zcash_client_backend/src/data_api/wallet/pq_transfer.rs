@@ -8,7 +8,7 @@ use std::{
 use nonempty::NonEmpty;
 use sapling::builder::BundleType;
 use transparent::bundle::pq;
-use zcash_address::unified::PqP2shReceiver;
+use zcash_address::unified::Zip273Receiver;
 use zcash_keys::{
     address::{Receiver, TransparentReceiver},
     keys::transparent::pq::PqKeyIndex,
@@ -243,7 +243,7 @@ where
 }
 
 struct PqTransferSelection<NoteRef> {
-    receiver: PqP2shReceiver,
+    receiver: Zip273Receiver,
     transparent: Vec<WalletTransparentOutput<()>>,
     shielded: ReceivedNotes<NoteRef>,
     target_height: TargetHeight,

@@ -10114,7 +10114,8 @@ mod tests {
         use rusqlite::named_params;
         use transparent::address::TransparentAddress;
         use zcash_address::unified::{
-            Encoding as _, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme, Revision, Uitem, Uivk,
+            Encoding as _, Ivk, Revision, Uitem, Uivk, Zip273Receiver, Zip273Receivers,
+            Zip273Scheme,
         };
         use zcash_client_backend::data_api::{
             Account as _, AccountBirthday, AccountPurpose, AccountSource, ChangeReceivers,
@@ -10290,13 +10291,13 @@ mod tests {
         fn pq_p2sh_only_account_reports_no_satisfiable_receiver() {
             let (mut st, birthday) = test_state();
             let commitments = draw((uniform32(any::<u8>()), uniform32(any::<u8>())));
-            let receivers = PqP2shReceivers::from_receivers(&[
-                PqP2shReceiver::from_parts(PqScheme::BONSAI, commitments.0),
-                PqP2shReceiver::from_parts(PqScheme::BONSAI, commitments.1),
+            let receivers = Zip273Receivers::from_receivers(&[
+                Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitments.0),
+                Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitments.1),
             ])
             .unwrap();
             let container =
-                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::PqP2sh(receivers))])
+                Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Zip273(receivers))])
                     .unwrap();
             let network_type: NetworkType = st.network().network_type();
             let uivk =

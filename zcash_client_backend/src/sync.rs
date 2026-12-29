@@ -790,7 +790,7 @@ mod utxo_tests {
     use futures_util::FutureExt;
     use proptest::prelude::*;
     use prost::Message;
-    use zcash_address::unified::testing::arb_pq_p2sh_receiver;
+    use zcash_address::unified::testing::arb_zip273_receiver;
     use zcash_keys::address::{Address, TransparentReceiver};
     use zcash_protocol::{
         consensus::{TEST_NETWORK, testing::arb_block_height},
@@ -804,7 +804,7 @@ mod utxo_tests {
         #[test]
         fn refresh_queries_respect_server_support_and_account_birthday(
             legacy in arb_transparent_addr(),
-            pq in prop::collection::vec(arb_pq_p2sh_receiver(), 3),
+            pq in prop::collection::vec(arb_zip273_receiver(), 3),
             birthday in arb_block_height(),
         ) {
             let legacy = TransparentReceiver::from(legacy);
@@ -844,7 +844,7 @@ mod utxo_tests {
         #[test]
         fn utxo_reply_must_pay_a_requested_receiver(
             legacy in arb_transparent_addr(),
-            pq in arb_pq_p2sh_receiver(),
+            pq in arb_zip273_receiver(),
             outpoint in arb_outpoint(),
             height in arb_block_height(),
             value in arb_zatoshis(),

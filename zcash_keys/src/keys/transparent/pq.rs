@@ -19,7 +19,7 @@ use transparent::bundle::pq::{
     Commitment, Output, Scheme, SpendBody,
     bonsai::{KeyMode, PublicKey},
 };
-use zcash_address::unified::{PqP2shReceiver, PqScheme};
+use zcash_address::unified::{Zip273Receiver, Zip273Scheme};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zip32::{AccountId, Scope, fingerprint::SeedFingerprint};
 
@@ -552,7 +552,7 @@ fn derive_signing_key(seed: &[u8], origin: &PqKeyOrigin) -> Result<SigningKey, P
 /// Bonsai scheme and the format 0 commitment to the key's single-key body.
 ///
 /// [ZIP 333]: https://zips.z.cash/zip-0333#receiver-derivation
-pub fn pq_receiver(public_key: &PublicKey) -> PqP2shReceiver {
+pub fn pq_receiver(public_key: &PublicKey) -> Zip273Receiver {
     let body = SpendBody::SingleKey(*public_key);
     spend_body_receiver(&body)
 }
@@ -575,36 +575,36 @@ pub fn pq_receiver(public_key: &PublicKey) -> PqP2shReceiver {
 /// [`ThresholdBody::parse`]: transparent::bundle::pq::threshold::ThresholdBody::parse
 /// [`ThresholdBody::has_sorted_keys`]: transparent::bundle::pq::threshold::ThresholdBody::has_sorted_keys
 /// [`UnifiedAddress::from_pq_p2sh_receiver`]: crate::address::UnifiedAddress::from_pq_p2sh_receiver
-pub fn spend_body_receiver(body: &SpendBody) -> PqP2shReceiver {
+pub fn spend_body_receiver(body: &SpendBody) -> Zip273Receiver {
     let commitment = body.commitment();
     let commitment_bytes = *commitment.as_bytes();
-    PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment_bytes)
+    Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitment_bytes)
 }
 
 /// Returns the post-quantum P2SH receiver that `output` pays: the receiver with the output's
 /// scheme and commitment.
-pub fn output_receiver<V>(output: &Output<V>) -> PqP2shReceiver {
+pub fn output_receiver<V>(output: &Output<V>) -> Zip273Receiver {
     receiver_of(output.scheme(), output.commitment())
 }
 
 /// Returns the post-quantum P2SH receiver that a PQ output of a PCZT pays: the receiver with
 /// the output's scheme and commitment.
-pub fn pczt_output_receiver<V>(output: &transparent::pczt::PqOutput<V>) -> PqP2shReceiver {
+pub fn pczt_output_receiver<V>(output: &transparent::pczt::PqOutput<V>) -> Zip273Receiver {
     receiver_of(*output.scheme(), output.commitment())
 }
 
 /// Returns the post-quantum P2SH receiver with the given scheme and commitment.
-fn receiver_of(scheme: Scheme, commitment: &Commitment) -> PqP2shReceiver {
-    let scheme = PqScheme::from_u8(scheme.to_byte());
+fn receiver_of(scheme: Scheme, commitment: &Commitment) -> Zip273Receiver {
+    let scheme = Zip273Scheme::from_u8(scheme.to_byte());
     let commitment = *commitment.as_bytes();
-    PqP2shReceiver::from_parts(scheme, commitment)
+    Zip273Receiver::from_parts(scheme, commitment)
 }
 
 /// Returns the post-quantum output that pays `value` to `receiver`, with the receiver's
 /// scheme and commitment, whether or not the scheme is assigned.
 ///
 /// [`output_receiver`] of the output is `receiver`.
-pub fn receiver_output<V>(receiver: &PqP2shReceiver, value: V) -> Output<V> {
+pub fn receiver_output<V>(receiver: &Zip273Receiver, value: V) -> Output<V> {
     let scheme = Scheme::from_byte(receiver.scheme().to_u8());
     let commitment = Commitment::from_bytes(*receiver.commitment());
     Output::new(value, scheme, commitment)
@@ -933,7 +933,7 @@ mod tests {
         },
         pczt::PqOutput,
     };
-    use zcash_address::unified::{PqP2shReceiver, PqScheme, testing::arb_pq_p2sh_receiver};
+    use zcash_address::unified::{Zip273Receiver, Zip273Scheme, testing::arb_zip273_receiver};
     use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
     use zip32::{AccountId, Scope};
 
@@ -1145,7 +1145,7 @@ mod tests {
     proptest! {
         #[test]
         fn receiver_output_pays_its_receiver(
-            exp_receiver in arb_pq_p2sh_receiver(),
+            exp_receiver in arb_zip273_receiver(),
             value in any::<u64>(),
         ) {
             let output = receiver_output(&exp_receiver, value);
@@ -1174,7 +1174,7 @@ mod tests {
 
             let receiver = pczt_output_receiver(&output);
 
-            let exp_receiver = PqP2shReceiver::from_parts(PqScheme::BONSAI, commitment);
+            let exp_receiver = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, commitment);
             prop_assert_eq!(receiver, exp_receiver);
         }
 
@@ -1255,7 +1255,7 @@ mod tests {
 
             let receiver = spend_body_receiver(&body);
 
-            prop_assert_eq!(receiver.scheme(), PqScheme::BONSAI);
+            prop_assert_eq!(receiver.scheme(), Zip273Scheme::BONSAI);
             prop_assert_eq!(receiver.commitment(), exp_commitment.as_bytes());
         }
     }

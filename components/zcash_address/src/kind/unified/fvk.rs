@@ -84,7 +84,7 @@ impl SealedItem for Fvk {
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),
             // No ZIP defines a full viewing key item with the post-quantum P2SH typecode.
-            DataTypecode::PqP2sh => Ok(Fvk::Unknown {
+            DataTypecode::Zip273 => Ok(Fvk::Unknown {
                 typecode: u32::from(typecode),
                 data,
             }),
@@ -767,7 +767,7 @@ mod tests {
     fn ufvk_with_pq_p2sh_typecode_item_decodes_with_the_item_as_unknown() {
         // ZIP 273 assigns this typecode to a post-quantum P2SH receiver. No ZIP defines a
         // full viewing key item with this typecode.
-        let pq_p2sh_typecode = u32::from(DataTypecode::PqP2sh);
+        let pq_p2sh_typecode = u32::from(DataTypecode::Zip273);
         let unknown_item = Fvk::Unknown {
             typecode: pq_p2sh_typecode,
             data: vec![0; 33],

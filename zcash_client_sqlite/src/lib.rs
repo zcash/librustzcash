@@ -152,7 +152,7 @@ use {
     },
     ReceiverRequirement::*,
     std::time::SystemTime,
-    zcash_address::unified::PqP2shReceiver,
+    zcash_address::unified::Zip273Receiver,
     zcash_client_backend::{
         data_api::{
             CoinbaseFilter, PqReceiverRequest, TransactionExpiry, TransactionsInvolvingAddress,
@@ -1773,7 +1773,7 @@ impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletRea
         &self,
         account: Self::AccountId,
         index: PqKeyIndex,
-    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+    ) -> Result<Option<Zip273Receiver>, Self::Error> {
         wallet::transparent::pq::receiver_for_index(self.conn.borrow(), account, index)
     }
 
@@ -2468,7 +2468,7 @@ impl<C: BorrowMut<rusqlite::Connection>, P: consensus::Parameters, CL: Clock, R:
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         start: PqKeyIndex,
-        receivers: &[PqP2shReceiver],
+        receivers: &[Zip273Receiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         self.transactionally(|wdb| wdb.store_pq_p2sh_receivers(account_id, start, receivers))
     }
@@ -3164,7 +3164,7 @@ impl<P: consensus::Parameters, CL: Clock, R: Rng> WalletWrite
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         start: PqKeyIndex,
-        receivers: &[PqP2shReceiver],
+        receivers: &[Zip273Receiver],
     ) -> Result<(), <Self as WalletRead>::Error> {
         let account_ref = wallet::get_account_ref(self.conn.0, account_id)?;
         wallet::transparent::pq::store_receivers(
@@ -3339,7 +3339,7 @@ impl<'a, C: Borrow<rusqlite::Transaction<'a>>, P: consensus::Parameters, CL: Clo
     #[cfg(feature = "transparent-inputs")]
     fn find_account_for_pq_p2sh_receiver(
         &self,
-        receiver: &PqP2shReceiver,
+        receiver: &Zip273Receiver,
     ) -> Result<Option<Self::AccountId>, Self::Error> {
         wallet::transparent::pq::account_for_receiver(self.conn.borrow(), receiver)
     }
@@ -4799,7 +4799,7 @@ mod tests {
         rusqlite::named_params,
         secp256k1::{PublicKey, SecretKey},
         std::{collections::BTreeSet, num::NonZeroU8},
-        zcash_address::unified::testing::arb_pq_p2sh_receiver,
+        zcash_address::unified::testing::arb_zip273_receiver,
         zcash_client_backend::{data_api::TransactionDataRequest, wallet::WalletTransparentOutput},
         zcash_keys::keys::transparent::{
             TransparentKeyScope,
@@ -6342,7 +6342,7 @@ mod tests {
         #[test]
         fn unsupported_pq_receiver_has_no_metadata_or_schedule_and_rolls_back_exposure(
             prev_hash in arb_block_hash(),
-            pq in arb_pq_p2sh_receiver(),
+            pq in arb_zip273_receiver(),
             offset_seconds in 1..=3600u32,
         ) {
             let mut st = TestBuilder::new()
@@ -6387,7 +6387,7 @@ mod tests {
         #[test]
         fn untracked_pq_coin_does_not_advance_the_chain_tip(
             prev_hash in arb_block_hash(),
-            pq in arb_pq_p2sh_receiver(),
+            pq in arb_zip273_receiver(),
             value in arb_zatoshis(),
         ) {
             let mut st = TestBuilder::new()

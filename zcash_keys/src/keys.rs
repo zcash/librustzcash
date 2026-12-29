@@ -1924,7 +1924,7 @@ pub struct UnifiedIncomingViewingKey {
     sapling: Option<::sapling::zip32::IncomingViewingKey>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::keys::IncomingViewingKey>,
-    pq_p2sh: Option<unified::PqP2shReceivers>,
+    pq_p2sh: Option<unified::Zip273Receivers>,
     unknown: Vec<(u32, Vec<u8>)>,
     /// The typecodes of the data items of the full viewing key that this key was derived from
     /// that could not be carried over, because this build cannot interpret them.
@@ -2048,7 +2048,7 @@ impl UnifiedIncomingViewingKey {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn with_pq_p2sh_receivers(
         self,
-        receivers: unified::PqP2shReceivers,
+        receivers: unified::Zip273Receivers,
     ) -> Result<Self, UnifiedEncodingError> {
         // `render` accepts a data item with an unrecognized typecode beside the list, as a
         // decoder must. A producer must not create that combination. `render` rejects
@@ -2067,7 +2067,7 @@ impl UnifiedIncomingViewingKey {
         if let Some(typecode) = unrecognized_typecode {
             return Err(UnifiedEncodingError::NotRepresentable {
                 revision: Revision::R2,
-                cause: unified::ParseError::NotPermittedBesidePqP2sh(
+                cause: unified::ParseError::NotPermittedBesideZip273(
                     unified::DataTypecode::Unknown(typecode),
                 ),
             });
@@ -2170,7 +2170,7 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
-                Uitem::Data(unified::Ivk::PqP2sh(receivers)) => {
+                Uitem::Data(unified::Ivk::Zip273(receivers)) => {
                     pq_p2sh = Some(receivers.clone());
                 }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
@@ -2274,7 +2274,7 @@ impl UnifiedIncomingViewingKey {
             }
             TransparentIvk::P2sh(p) => unified::Ivk::P2sh(p.to_bytes()),
         }));
-        let data_items = data_items.chain(self.pq_p2sh.clone().map(unified::Ivk::PqP2sh));
+        let data_items = data_items.chain(self.pq_p2sh.clone().map(unified::Ivk::Zip273));
 
         let meta_items = core::iter::empty()
             .chain(self.unknown_metadata.iter().map(|(typecode, data)| {
@@ -2382,7 +2382,7 @@ impl UnifiedIncomingViewingKey {
     }
 
     /// Returns the list of post-quantum P2SH receivers of this key, if present.
-    pub fn pq_p2sh(&self) -> Option<&unified::PqP2shReceivers> {
+    pub fn pq_p2sh(&self) -> Option<&unified::Zip273Receivers> {
         self.pq_p2sh.as_ref()
     }
 
@@ -2635,7 +2635,7 @@ impl UnifiedIncomingViewingKey {
             let entry = match &self.pq_p2sh {
                 Some(list) => usize::try_from(_j).ok().and_then(|index| list.get(index)),
                 None if request.pq_p2sh == Require => {
-                    return Err(AddressGenerationError::KeyNotAvailable(Typecode::PQ_P2SH));
+                    return Err(AddressGenerationError::KeyNotAvailable(Typecode::ZIP273));
                 }
                 None => None,
             };
@@ -2790,7 +2790,7 @@ impl UnifiedIncomingViewingKey {
 
                 if req.pq_p2sh() == Require && !self.has_pq_p2sh() {
                     return Err(AddressGenerationError::ReceiverTypeNotSupported(
-                        Typecode::PQ_P2SH,
+                        Typecode::ZIP273,
                     ));
                 }
 
@@ -4302,8 +4302,8 @@ mod tests {
         use alloc::vec::Vec;
 
         use zcash_address::unified::{
-            self, Container, Encoding, Ivk, ParseError, PqP2shReceiver, PqP2shReceivers, PqScheme,
-            Revision, Typecode, Uitem,
+            self, Container, Encoding, Ivk, ParseError, Revision, Typecode, Uitem, Zip273Receiver,
+            Zip273Receivers, Zip273Scheme,
         };
         use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType};
         use zip32::{AccountId, DiversifierIndex, Scope};
@@ -4323,14 +4323,14 @@ mod tests {
 
         /// A post-quantum P2SH receiver for the Bonsai scheme whose commitment is 32 copies
         /// of `byte`.
-        fn receiver(byte: u8) -> PqP2shReceiver {
-            PqP2shReceiver::from_parts(PqScheme::BONSAI, [byte; 32])
+        fn receiver(byte: u8) -> Zip273Receiver {
+            Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [byte; 32])
         }
 
         /// The list of post-quantum P2SH receivers whose commitment bytes are `bytes`.
-        fn receivers(bytes: &[u8]) -> PqP2shReceivers {
+        fn receivers(bytes: &[u8]) -> Zip273Receivers {
             let receivers: Vec<_> = bytes.iter().copied().map(receiver).collect();
-            PqP2shReceivers::from_receivers(&receivers).expect("the list is not empty")
+            Zip273Receivers::from_receivers(&receivers).expect("the list is not empty")
         }
 
         /// Decodes a Revision 2 UIVK whose data items are `items`.
@@ -4362,7 +4362,7 @@ mod tests {
         #[test]
         fn ufvk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
             let unknown_item = (
-                u32::from(unified::DataTypecode::PqP2sh),
+                u32::from(unified::DataTypecode::Zip273),
                 receivers(&[1]).as_bytes().to_vec(),
             );
 
@@ -4390,7 +4390,7 @@ mod tests {
         #[test]
         fn r0_uivk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
             let unknown_item = (
-                u32::from(unified::DataTypecode::PqP2sh),
+                u32::from(unified::DataTypecode::Zip273),
                 receivers(&[1]).as_bytes().to_vec(),
             );
             let container = unified::Uivk::try_from_items(
@@ -4416,7 +4416,7 @@ mod tests {
         #[test]
         fn imported_pq_p2sh_only_uivk_keeps_its_list_and_encodes_at_revision_2() {
             let list = receivers(&[1, 2]);
-            let uivk = uivk_from_items(vec![Ivk::PqP2sh(list.clone())]);
+            let uivk = uivk_from_items(vec![Ivk::Zip273(list.clone())]);
             assert_eq!(
                 uivk.pq_p2sh()
                     .map(|list| list.receivers().collect::<Vec<_>>()),
@@ -4429,7 +4429,7 @@ mod tests {
                 Err(UnifiedEncodingError::NotRepresentable {
                     revision: Revision::R0,
                     cause: ParseError::NotDefinedInRevision {
-                        typecode: Typecode::PQ_P2SH,
+                        typecode: Typecode::ZIP273,
                         revision: Revision::R0,
                     },
                 })
@@ -4442,7 +4442,7 @@ mod tests {
             let (_, revision, container) =
                 unified::Uivk::decode(&encoded).expect("the encoding is a valid UIVK");
             assert_eq!(revision, Revision::R2);
-            assert_eq!(container.items(), vec![Ivk::PqP2sh(list)]);
+            assert_eq!(container.items(), vec![Ivk::Zip273(list)]);
             assert_eq!(
                 UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded),
                 Ok(uivk)
@@ -4453,7 +4453,7 @@ mod tests {
         #[test]
         fn uivk_with_orchard_and_pq_p2sh_items_round_trips_at_revision_2() {
             let list = receivers(&[1, 2]);
-            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(list.clone())]);
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(list.clone())]);
             assert!(uivk.has_orchard());
             assert_eq!(uivk.pq_p2sh(), Some(&list));
             assert!(uivk.unknown.is_empty());
@@ -4480,7 +4480,7 @@ mod tests {
                 .expect("an Orchard item may accompany a post-quantum P2SH item");
             assert_eq!(
                 with_list,
-                uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(list)])
+                uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(list)])
             );
         }
 
@@ -4510,7 +4510,7 @@ mod tests {
             let container = unified::Uivk::try_from_items(
                 Revision::R2,
                 vec![
-                    Uitem::Data(Ivk::PqP2sh(list.clone())),
+                    Uitem::Data(Ivk::Zip273(list.clone())),
                     Uitem::Data(Ivk::Unknown {
                         typecode: EXPERIMENTAL_TYPECODE,
                         data: vec![0; 32],
@@ -4557,7 +4557,7 @@ mod tests {
                 imported.with_pq_p2sh_receivers(list),
                 Err(UnifiedEncodingError::NotRepresentable {
                     revision: Revision::R2,
-                    cause: unified::ParseError::NotPermittedBesidePqP2sh(
+                    cause: unified::ParseError::NotPermittedBesideZip273(
                         unified::DataTypecode::Unknown(EXPERIMENTAL_TYPECODE)
                     ),
                 })
@@ -4574,14 +4574,14 @@ mod tests {
                 .expect("an Orchard item may accompany a post-quantum P2SH item");
             assert_eq!(
                 with_list,
-                uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(list)])
+                uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(list)])
             );
         }
 
         #[cfg(not(feature = "orchard"))]
         #[test]
         fn disabled_orchard_item_prevents_pq_p2sh_only_default_address() {
-            let imported = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1]))]);
+            let imported = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1]))]);
             // A UIVK derived from a UFVK records disabled items as unconverted typecodes.
             let derived = UnifiedIncomingViewingKey {
                 unknown: vec![],
@@ -4603,8 +4603,8 @@ mod tests {
 
         #[test]
         fn extended_receiver_list_subsumes_the_list_it_extends() {
-            let first = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
-            let second = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2, 3]))]);
+            let first = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2]))]);
+            let second = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2, 3]))]);
             assert!(second.subsumes(&first));
             assert!(!first.subsumes(&second));
             assert_ne!(first, second);
@@ -4612,8 +4612,8 @@ mod tests {
 
         #[test]
         fn receiver_list_with_a_changed_entry_does_not_subsume_the_original() {
-            let original = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
-            let changed = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 9, 3]))]);
+            let original = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2]))]);
+            let changed = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 9, 3]))]);
             assert!(!changed.subsumes(&original));
             assert!(!original.subsumes(&changed));
         }
@@ -4632,7 +4632,7 @@ mod tests {
         #[cfg(feature = "orchard")]
         #[test]
         fn address_within_receiver_list_holds_the_entry_at_its_index() {
-            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1, 2]))]);
             let j = DiversifierIndex::from(1u32);
             let ua = uivk
                 .address(j, orchard_and_pq_p2sh_request(Require))
@@ -4644,7 +4644,7 @@ mod tests {
         #[cfg(feature = "orchard")]
         #[test]
         fn address_beyond_receiver_list_fails_when_receiver_is_required() {
-            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1, 2]))]);
             let j = DiversifierIndex::from(2u32);
             assert!(matches!(
                 uivk.address(j, orchard_and_pq_p2sh_request(Require)),
@@ -4659,7 +4659,7 @@ mod tests {
         #[cfg(feature = "orchard")]
         #[test]
         fn address_beyond_receiver_list_omits_receiver_when_receiver_is_allowed() {
-            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1, 2]))]);
             let ua = uivk
                 .address(
                     DiversifierIndex::from(2u32),
@@ -4677,7 +4677,7 @@ mod tests {
             assert!(matches!(
                 uivk.receiver_requirements(orchard_and_pq_p2sh_request(Require)),
                 Err(AddressGenerationError::ReceiverTypeNotSupported(
-                    Typecode::PQ_P2SH
+                    Typecode::ZIP273
                 ))
             ));
             assert!(matches!(
@@ -4692,7 +4692,7 @@ mod tests {
         #[cfg(feature = "orchard")]
         #[test]
         fn requirements_of_orchard_and_pq_p2sh_key_require_both_receivers() {
-            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::PqP2sh(receivers(&[1]))]);
+            let uivk = uivk_from_items(vec![orchard_ivk_item(), Ivk::Zip273(receivers(&[1]))]);
             let requirements = uivk.to_receiver_requirements().unwrap();
             assert_eq!(requirements.orchard(), Require);
             assert_eq!(requirements.sapling(), Omit);
@@ -4709,7 +4709,7 @@ mod tests {
 
         #[test]
         fn all_available_keys_of_pq_p2sh_only_key_give_pq_p2sh_only_address() {
-            let uivk = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
+            let uivk = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2]))]);
             let (ua, j) = uivk
                 .default_address(UnifiedAddressRequest::AllAvailableKeys)
                 .expect("index 0 is within the list");
@@ -4720,8 +4720,8 @@ mod tests {
 
         #[test]
         fn reimported_extended_list_keeps_the_receivers_at_earlier_indices() {
-            let first = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2]))]);
-            let second = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1, 2, 3]))]);
+            let first = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2]))]);
+            let second = uivk_from_items(vec![Ivk::Zip273(receivers(&[1, 2, 3]))]);
             let request = UnifiedAddressRequest::PQ_P2SH_ONLY;
 
             for j in 0u32..2 {
@@ -4745,7 +4745,7 @@ mod tests {
 
         #[test]
         fn key_without_receiver_list_does_not_subsume_a_key_with_one() {
-            let with_list = uivk_from_items(vec![Ivk::PqP2sh(receivers(&[1]))]);
+            let with_list = uivk_from_items(vec![Ivk::Zip273(receivers(&[1]))]);
             #[cfg(feature = "orchard")]
             {
                 let without_list = uivk_from_items(vec![orchard_ivk_item()]);
@@ -4854,7 +4854,7 @@ mod tests {
 
         use proptest::{array::uniform32, prelude::*};
         use zcash_address::unified::{
-            self, Container, Encoding, Ivk, PqP2shReceiver, PqP2shReceivers, PqScheme,
+            self, Container, Encoding, Ivk, Zip273Receiver, Zip273Receivers, Zip273Scheme,
         };
         use zcash_protocol::consensus::{MAIN_NETWORK, Network};
         use zip32::DiversifierIndex;
@@ -4919,17 +4919,17 @@ mod tests {
                 shapes.push((uivk, has_t && !has_s && !has_o));
             }
 
-            let list = PqP2shReceivers::from_receivers(
-                &commitments.map(|c| PqP2shReceiver::from_parts(PqScheme::BONSAI, c)),
+            let list = Zip273Receivers::from_receivers(
+                &commitments.map(|c| Zip273Receiver::from_parts(Zip273Scheme::BONSAI, c)),
             )
             .expect("the list is not empty");
-            shapes.push((uivk_from_items(vec![Ivk::PqP2sh(list.clone())]), false));
+            shapes.push((uivk_from_items(vec![Ivk::Zip273(list.clone())]), false));
 
             let orchard_only = UnifiedFullViewingKey::new(None, None, orchard)
                 .expect("the key has an item")
                 .to_unified_incoming_viewing_key();
             let mut orchard_and_list = items_of(&orchard_only);
-            orchard_and_list.push(Ivk::PqP2sh(list));
+            orchard_and_list.push(Ivk::Zip273(list));
             shapes.push((uivk_from_items(orchard_and_list), false));
 
             let transparent_only = UnifiedFullViewingKey::new(transparent, None, None)

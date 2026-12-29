@@ -14,7 +14,7 @@ use transparent::{
     address::{Script, TransparentAddress},
     bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
 };
-use zcash_address::unified::{PqP2shReceiver, PqScheme};
+use zcash_address::unified::{Zip273Receiver, Zip273Scheme};
 use zcash_keys::{
     address::{Address, TransparentReceiver},
     keys::{
@@ -4109,7 +4109,7 @@ where
         "an unnamed address's UTXO must not be selected",
     );
 
-    let pq = PqP2shReceiver::from_parts(PqScheme::BONSAI, [3; 32]);
+    let pq = Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [3; 32]);
     let pq_receiver = TransparentReceiver::from(pq);
     let pq_only = TransparentSpendPolicy::from_receivers(NonEmpty::singleton(pq_receiver));
     let result = st.propose_transfer_with_policy(

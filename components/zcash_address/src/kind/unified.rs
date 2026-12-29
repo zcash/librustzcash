@@ -17,14 +17,14 @@ use zcash_protocol::consensus::NetworkType;
 pub(crate) mod address;
 pub(crate) mod fvk;
 pub(crate) mod ivk;
-mod pq;
 mod revision;
+mod zip273;
 
 pub use address::{Address, Receiver};
 pub use fvk::{Fvk, Ufvk};
 pub use ivk::{Ivk, Uivk};
-pub use pq::{PqP2shReceiver, PqP2shReceivers, PqScheme};
 pub use revision::Revision;
+pub use zip273::{Zip273Receiver, Zip273Receivers, Zip273Scheme};
 
 #[cfg(feature = "test-dependencies")]
 pub use address::testing;
@@ -78,7 +78,7 @@ pub enum DataTypecode {
     /// P2SH item or a Sapling item.
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
-    PqP2sh,
+    Zip273,
     /// An unknown data typecode.
     Unknown(u32),
 }
@@ -100,7 +100,7 @@ impl DataTypecode {
     pub fn is_transparent(&self) -> bool {
         match self {
             DataTypecode::P2pkh | DataTypecode::P2sh => true,
-            DataTypecode::PqP2sh => true,
+            DataTypecode::Zip273 => true,
             DataTypecode::Sapling | DataTypecode::Orchard | DataTypecode::Unknown(_) => false,
         }
     }
@@ -125,7 +125,7 @@ impl DataTypecode {
             (Orchard, Orchard) | (Sapling, Sapling) | (P2sh, P2sh) | (P2pkh, P2pkh) => {
                 cmp::Ordering::Equal
             }
-            (PqP2sh, PqP2sh) => cmp::Ordering::Equal,
+            (Zip273, Zip273) => cmp::Ordering::Equal,
 
             (Unknown(a), Unknown(b)) => b.cmp(a),
 
@@ -135,8 +135,8 @@ impl DataTypecode {
             (Sapling, _) => cmp::Ordering::Less,
             (_, Sapling) => cmp::Ordering::Greater,
 
-            (PqP2sh, _) => cmp::Ordering::Less,
-            (_, PqP2sh) => cmp::Ordering::Greater,
+            (Zip273, _) => cmp::Ordering::Less,
+            (_, Zip273) => cmp::Ordering::Greater,
 
             (P2sh, _) => cmp::Ordering::Less,
             (_, P2sh) => cmp::Ordering::Greater,
@@ -154,7 +154,7 @@ impl From<DataTypecode> for u32 {
             DataTypecode::P2sh => 0x01,
             DataTypecode::Sapling => 0x02,
             DataTypecode::Orchard => 0x03,
-            DataTypecode::PqP2sh => 0x04,
+            DataTypecode::Zip273 => 0x04,
             DataTypecode::Unknown(tc) => tc,
         }
     }
@@ -222,7 +222,7 @@ impl Typecode {
     /// Orchard data typecode.
     pub const ORCHARD: Typecode = Typecode::Data(DataTypecode::Orchard);
     /// Post-quantum P2SH data typecode.
-    pub const PQ_P2SH: Typecode = Typecode::Data(DataTypecode::PqP2sh);
+    pub const ZIP273: Typecode = Typecode::Data(DataTypecode::Zip273);
 }
 
 impl From<DataTypecode> for Typecode {
@@ -287,7 +287,7 @@ impl TryFrom<u32> for Typecode {
             0x01 => Ok(Typecode::Data(DataTypecode::P2sh)),
             0x02 => Ok(Typecode::Data(DataTypecode::Sapling)),
             0x03 => Ok(Typecode::Data(DataTypecode::Orchard)),
-            0x04 => Ok(Typecode::Data(DataTypecode::PqP2sh)),
+            0x04 => Ok(Typecode::Data(DataTypecode::Zip273)),
             0x05..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
             tc @ METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX => {
                 match tc {
@@ -507,7 +507,7 @@ pub enum ParseError {
     /// The unified container holds a post-quantum P2SH item and a data item of this
     /// typecode. A container that holds a post-quantum P2SH item cannot also hold a
     /// P2PKH item, a P2SH item or a Sapling item.
-    NotPermittedBesidePqP2sh(DataTypecode),
+    NotPermittedBesideZip273(DataTypecode),
     /// A Unified Address holds a metadata item of a type that only a unified viewing key
     /// can hold.
     NotPermittedInAddress(MetadataTypecode),
@@ -577,7 +577,7 @@ impl fmt::Display for ParseError {
                     typecode.typecode_value()
                 )
             }
-            ParseError::NotPermittedBesidePqP2sh(typecode) => {
+            ParseError::NotPermittedBesideZip273(typecode) => {
                 write!(
                     f,
                     "Typecode 0x{:02X} is not permitted beside a post-quantum P2SH item",
@@ -733,9 +733,9 @@ pub(crate) mod private {
                     super::DataTypecode::P2sh,
                     ContainerKind::FullViewingKey | ContainerKind::IncomingViewingKey,
                 ) => is_r2,
-                (super::DataTypecode::PqP2sh, ContainerKind::Address) => true,
-                (super::DataTypecode::PqP2sh, ContainerKind::FullViewingKey) => false,
-                (super::DataTypecode::PqP2sh, ContainerKind::IncomingViewingKey) => is_r2,
+                (super::DataTypecode::Zip273, ContainerKind::Address) => true,
+                (super::DataTypecode::Zip273, ContainerKind::FullViewingKey) => false,
+                (super::DataTypecode::Zip273, ContainerKind::IncomingViewingKey) => is_r2,
                 (
                     super::DataTypecode::P2pkh
                     | super::DataTypecode::Sapling
@@ -1110,7 +1110,7 @@ pub(crate) mod private {
 
             // Duplicate typecodes are rejected above, so `items` holds at most one
             // post-quantum P2SH item.
-            check_pq_p2sh_companions(&items)?;
+            check_zip273_companions(&items)?;
 
             // A birthday height must not be greater than the expiry height.
             let birthday_height = items.iter().find_map(|item| match item {
@@ -1200,7 +1200,7 @@ pub(crate) mod private {
         let forbidden_to_producer = role == Role::Producer
             && C::KIND == ContainerKind::Address
             && revision == Revision::R0
-            && typecode == super::DataTypecode::PqP2sh;
+            && typecode == super::DataTypecode::Zip273;
         C::KIND.defines_data_typecode(revision, typecode) && !forbidden_to_producer
     }
 
@@ -1234,18 +1234,18 @@ pub(crate) mod private {
     ///
     /// Outputs: `Ok(())` if `items` holds no post-quantum P2SH item, or if `items` holds
     /// no P2PKH item, no P2SH item and no Sapling item. Otherwise
-    /// `Err(ParseError::NotPermittedBesidePqP2sh(t))`, where `t` is the typecode of the
+    /// `Err(ParseError::NotPermittedBesideZip273(t))`, where `t` is the typecode of the
     /// first P2PKH, P2SH or Sapling item in `items`.
     ///
     /// Side effects: None.
-    fn check_pq_p2sh_companions<T: SealedItem>(items: &[Uitem<T>]) -> Result<(), ParseError> {
+    fn check_zip273_companions<T: SealedItem>(items: &[Uitem<T>]) -> Result<(), ParseError> {
         let data_typecodes = || {
             items.iter().filter_map(|item| match item {
                 Uitem::Data(d) => Some(d.typecode()),
                 Uitem::Metadata(_) => None,
             })
         };
-        let has_pq_p2sh = holds_data_item(items, super::DataTypecode::PqP2sh);
+        let has_pq_p2sh = holds_data_item(items, super::DataTypecode::Zip273);
         match data_typecodes().find(|tc| {
             has_pq_p2sh
                 && match tc {
@@ -1253,11 +1253,11 @@ pub(crate) mod private {
                     | super::DataTypecode::P2sh
                     | super::DataTypecode::Sapling => true,
                     super::DataTypecode::Orchard
-                    | super::DataTypecode::PqP2sh
+                    | super::DataTypecode::Zip273
                     | super::DataTypecode::Unknown(_) => false,
                 }
         }) {
-            Some(tc) => Err(ParseError::NotPermittedBesidePqP2sh(tc)),
+            Some(tc) => Err(ParseError::NotPermittedBesideZip273(tc)),
             None => Ok(()),
         }
     }

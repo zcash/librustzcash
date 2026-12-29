@@ -12,7 +12,7 @@ use assert_matches::assert_matches;
 use transparent::address::TransparentAddress;
 use zcash_address::{
     ZcashAddress,
-    unified::{self, Encoding as _, PqP2shReceiver, PqScheme, Receiver, Revision, Uitem},
+    unified::{self, Encoding as _, Receiver, Revision, Uitem, Zip273Receiver, Zip273Scheme},
 };
 use zcash_keys::{address::Address, keys::transparent::pq::receiver_output};
 use zcash_primitives::{block::BlockHash, transaction::TxVersion};
@@ -53,8 +53,8 @@ use pczt::{EncodingVersion, Pczt};
 const PAYMENT: Zatoshis = Zatoshis::const_from_u64(10000);
 
 /// The post-quantum P2SH receiver that these tests pay.
-fn pq_receiver() -> PqP2shReceiver {
-    PqP2shReceiver::from_parts(PqScheme::BONSAI, [0x5A; 32])
+fn pq_receiver() -> Zip273Receiver {
+    Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [0x5A; 32])
 }
 
 /// Returns the Unified Address whose only receiver is [`pq_receiver`].
@@ -64,10 +64,10 @@ fn pq_only_address<P: Parameters>(params: &P) -> ZcashAddress {
 
 /// Returns the Unified Address whose only receiver is `receiver`, encoded for the network of
 /// `params`.
-fn pq_only_address_for<P: Parameters>(params: &P, receiver: PqP2shReceiver) -> ZcashAddress {
+fn pq_only_address_for<P: Parameters>(params: &P, receiver: Zip273Receiver) -> ZcashAddress {
     let recipient = unified::Address::try_from_items(
         Revision::R2,
-        vec![Uitem::Data(Receiver::PqP2sh(receiver))],
+        vec![Uitem::Data(Receiver::Zip273(receiver))],
     )
     .unwrap();
     ZcashAddress::try_from_encoded(&recipient.encode(&params.network_type())).unwrap()

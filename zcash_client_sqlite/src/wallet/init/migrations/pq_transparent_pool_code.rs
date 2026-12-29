@@ -421,7 +421,7 @@ mod tests {
     use secrecy::Secret;
     use tempfile::NamedTempFile;
     use transparent::address::testing::arb_transparent_addr;
-    use zcash_address::unified::{PqP2shReceiver, testing::arb_pq_p2sh_receiver};
+    use zcash_address::unified::{Zip273Receiver, testing::arb_zip273_receiver};
     use zcash_keys::{
         address::{Address, TransparentReceiver},
         keys::UnifiedSpendingKey,
@@ -479,7 +479,7 @@ mod tests {
 
     /// Returns the encoding of a unified address that holds only the given post-quantum P2SH
     /// receiver.
-    fn pq_address(receiver: PqP2shReceiver) -> String {
+    fn pq_address(receiver: Zip273Receiver) -> String {
         Address::from(TransparentReceiver::from(receiver)).encode(&NETWORK)
     }
 
@@ -591,7 +591,7 @@ mod tests {
 
         #[test]
         fn a_sent_output_to_a_pq_receiver_moves_to_the_pq_pool_and_a_legacy_one_stays(
-            pq_receiver in arb_pq_p2sh_receiver(),
+            pq_receiver in arb_zip273_receiver(),
             legacy_address in arb_transparent_addr(),
         ) {
             let (_data_file, mut db_data) = wallet_before_migration();
@@ -619,7 +619,7 @@ mod tests {
 
         #[test]
         fn a_failed_migration_leaves_every_sent_output_in_its_pool(
-            pq_receiver in arb_pq_p2sh_receiver(),
+            pq_receiver in arb_zip273_receiver(),
         ) {
             let (_data_file, mut db_data) = wallet_before_migration();
             // The migration visits the rows in id order, so it recodes the post-quantum

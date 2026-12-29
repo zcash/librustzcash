@@ -13,7 +13,7 @@ use transparent::bundle::pq::{
     Scheme,
     bonsai::{KeyMode, PublicKey},
 };
-use zcash_address::unified::PqP2shReceiver;
+use zcash_address::unified::Zip273Receiver;
 use zcash_client_backend::{
     data_api::{
         Account as _, OutputStatusFilter, TransactionDataRequest, TransactionStatusFilter,
@@ -228,7 +228,7 @@ pub(crate) fn watched_receivers(
     conn: &rusqlite::Connection,
     account_id: AccountRef,
     window_size: NonZeroU32,
-) -> Result<Vec<(PqP2shReceiver, TransparentAddressMetadata)>, SqliteClientError> {
+) -> Result<Vec<(Zip273Receiver, TransparentAddressMetadata)>, SqliteClientError> {
     let incoming_only: bool = conn
         .query_row(
             "SELECT ufvk IS NULL FROM accounts WHERE id = :account_id",
@@ -401,7 +401,7 @@ pub(crate) fn history_requests<P: consensus::Parameters>(
 pub(crate) fn complete_history_request<P: consensus::Parameters>(
     conn: &rusqlite::Transaction,
     params: &P,
-    receiver: PqP2shReceiver,
+    receiver: Zip273Receiver,
     request: TransactionsInvolvingAddress,
     checked_at: BlockHeight,
 ) -> Result<(), SqliteClientError> {
@@ -476,7 +476,7 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
     params: &P,
     account_id: AccountRef,
     start: PqKeyIndex,
-    receivers: &[PqP2shReceiver],
+    receivers: &[Zip273Receiver],
 ) -> Result<(), SqliteClientError> {
     let provisioned_end = provisioned_len(conn, account_id)?;
     if start.to_u32() > provisioned_end {
@@ -563,7 +563,7 @@ pub(crate) fn store_receivers<P: consensus::Parameters>(
 /// Returns the account that stores `receiver` at key index 0, if any.
 pub(crate) fn account_for_first_receiver(
     conn: &rusqlite::Connection,
-    receiver: &PqP2shReceiver,
+    receiver: &Zip273Receiver,
 ) -> Result<Option<AccountRef>, SqliteClientError> {
     let receiver_bytes = receiver.to_bytes();
     let account_id = conn
@@ -587,7 +587,7 @@ pub(crate) fn receiver_for_index(
     conn: &rusqlite::Connection,
     account: AccountUuid,
     index: PqKeyIndex,
-) -> Result<Option<PqP2shReceiver>, SqliteClientError> {
+) -> Result<Option<Zip273Receiver>, SqliteClientError> {
     let encoded: Option<Vec<u8>> = conn
         .query_row(
             "SELECT addresses.cached_pq_p2sh_receiver FROM addresses
@@ -609,7 +609,7 @@ pub(crate) fn receiver_for_index(
 pub(crate) fn address_metadata(
     conn: &rusqlite::Connection,
     account: AccountUuid,
-    receiver: &PqP2shReceiver,
+    receiver: &Zip273Receiver,
     gap_limit: NonZeroU32,
 ) -> Result<Option<TransparentAddressMetadata>, SqliteClientError> {
     let receiver = receiver.to_bytes();
@@ -880,7 +880,7 @@ fn unregistered_receivers(
     conn: &rusqlite::Connection,
     account_id: AccountRef,
     last: PqKeyIndex,
-) -> Result<Vec<(PqKeyIndex, PqP2shReceiver)>, SqliteClientError> {
+) -> Result<Vec<(PqKeyIndex, Zip273Receiver)>, SqliteClientError> {
     let mut stmt = conn.prepare_cached(
         "SELECT pq_key_index, cached_pq_p2sh_receiver FROM addresses
          WHERE account_id = :account_id AND key_scope = :key_scope
@@ -1079,7 +1079,7 @@ pub(crate) fn provision_new_account<P: consensus::Parameters>(
 /// Returns the wallet account that stores `receiver`, if any.
 pub(crate) fn account_for_receiver(
     conn: &rusqlite::Connection,
-    receiver: &PqP2shReceiver,
+    receiver: &Zip273Receiver,
 ) -> Result<Option<AccountUuid>, SqliteClientError> {
     let receiver_bytes = receiver.to_bytes();
     Ok(conn
@@ -1266,7 +1266,7 @@ fn issue_window(
 fn pq_only_address(
     account: &Account,
     key_index: PqKeyIndex,
-    receiver: PqP2shReceiver,
+    receiver: Zip273Receiver,
 ) -> UnifiedAddress {
     let uivk = account.uivk();
     let listed_receiver = uivk.pq_p2sh().and_then(|list| {
@@ -1366,14 +1366,14 @@ pub(crate) fn expose_stored_address<P: consensus::Parameters>(
 
 /// Decodes a stored post-quantum P2SH receiver, or returns [`SqliteClientError::CorruptedData`]
 /// if `bytes` does not have the length of one.
-pub(super) fn decode_receiver(bytes: &[u8]) -> Result<PqP2shReceiver, SqliteClientError> {
+pub(super) fn decode_receiver(bytes: &[u8]) -> Result<Zip273Receiver, SqliteClientError> {
     let len = bytes.len();
     let bytes = bytes.try_into().map_err(|_| {
         SqliteClientError::CorruptedData(format!(
             "Invalid post-quantum P2SH receiver length: {len}"
         ))
     })?;
-    Ok(PqP2shReceiver::from_bytes(bytes))
+    Ok(Zip273Receiver::from_bytes(bytes))
 }
 
 #[cfg(test)]
@@ -1393,9 +1393,9 @@ mod tests {
         },
     };
     use zcash_address::unified::{
-        Address as AddressContainer, Container as _, Encoding as _, Ivk, MetadataItem,
-        PqP2shReceiver, PqP2shReceivers, PqScheme, Receiver, Revision, Typecode, Uitem, Uivk,
-        testing::{arb_pq_p2sh_receiver, arb_pq_p2sh_receivers},
+        Address as AddressContainer, Container as _, Encoding as _, Ivk, MetadataItem, Receiver,
+        Revision, Typecode, Uitem, Uivk, Zip273Receiver, Zip273Receivers, Zip273Scheme,
+        testing::{arb_zip273_receiver, arb_zip273_receivers},
     };
     use zcash_client_backend::{
         data_api::{
@@ -1523,8 +1523,8 @@ mod tests {
     /// The sequence number of an input that does not use a relative lock time.
     const FINAL_SEQUENCE: u32 = u32::MAX;
 
-    fn receiver(byte: u8) -> PqP2shReceiver {
-        PqP2shReceiver::from_parts(PqScheme::BONSAI, [byte; 32])
+    fn receiver(byte: u8) -> Zip273Receiver {
+        Zip273Receiver::from_parts(Zip273Scheme::BONSAI, [byte; 32])
     }
 
     fn index(i: u32) -> PqKeyIndex {
@@ -1601,7 +1601,7 @@ mod tests {
             .unwrap()
     }
 
-    fn stored_receivers(st: &TestStateT, account_id: AccountUuid) -> Vec<PqP2shReceiver> {
+    fn stored_receivers(st: &TestStateT, account_id: AccountUuid) -> Vec<Zip273Receiver> {
         let conn = &st.wallet().db().conn;
         let mut stmt = conn
             .prepare(
@@ -1620,7 +1620,7 @@ mod tests {
             |row| row.get::<_, Vec<u8>>(0),
         )
         .unwrap()
-        .map(|bytes| PqP2shReceiver::from_bytes(bytes.unwrap().try_into().unwrap()))
+        .map(|bytes| Zip273Receiver::from_bytes(bytes.unwrap().try_into().unwrap()))
         .collect()
     }
 
@@ -1666,10 +1666,10 @@ mod tests {
 
     /// A UIVK whose only item is the post-quantum list `receivers`. Under ZIP 273, a key that
     /// carries the list holds no Sapling or transparent item.
-    fn pq_only_uivk(st: &TestStateT, receivers: &[PqP2shReceiver]) -> UnifiedIncomingViewingKey {
-        let list = PqP2shReceivers::from_receivers(receivers).unwrap();
+    fn pq_only_uivk(st: &TestStateT, receivers: &[Zip273Receiver]) -> UnifiedIncomingViewingKey {
+        let list = Zip273Receivers::from_receivers(receivers).unwrap();
         let container =
-            Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::PqP2sh(list))]).unwrap();
+            Uivk::try_from_items(Revision::R2, vec![Uitem::Data(Ivk::Zip273(list))]).unwrap();
         UnifiedIncomingViewingKey::decode(
             st.network(),
             &container.encode(&st.network().network_type()),
@@ -1707,8 +1707,8 @@ mod tests {
     fn key_index_zero_receiver_or(
         st: &TestStateT,
         account_id: AccountUuid,
-        receiver: PqP2shReceiver,
-    ) -> PqP2shReceiver {
+        receiver: Zip273Receiver,
+    ) -> Zip273Receiver {
         st.wallet()
             .get_pq_receiver_for_index(account_id, PqKeyIndex::ZERO)
             .unwrap()
@@ -1726,8 +1726,8 @@ mod tests {
     fn from_key_index_zero_receiver(
         st: &TestStateT,
         account_id: AccountUuid,
-        receivers: &[PqP2shReceiver],
-    ) -> Vec<PqP2shReceiver> {
+        receivers: &[Zip273Receiver],
+    ) -> Vec<Zip273Receiver> {
         let first = key_index_zero_receiver_or(st, account_id, receivers[0]);
         core::iter::once(first)
             .chain(receivers[1..].iter().copied())
@@ -2222,7 +2222,7 @@ mod tests {
     fn orchard_uivk(
         st: &TestStateT,
         seed_byte: u8,
-        receivers: Option<&[PqP2shReceiver]>,
+        receivers: Option<&[Zip273Receiver]>,
     ) -> UnifiedIncomingViewingKey {
         let orchard_ivk =
             UnifiedSpendingKey::from_seed(st.network(), &[seed_byte; 32], zip32::AccountId::ZERO)
@@ -2242,7 +2242,7 @@ mod tests {
         );
         match receivers {
             Some(receivers) => uivk
-                .with_pq_p2sh_receivers(PqP2shReceivers::from_receivers(receivers).unwrap())
+                .with_pq_p2sh_receivers(Zip273Receivers::from_receivers(receivers).unwrap())
                 .unwrap(),
             None => uivk,
         }
@@ -2266,8 +2266,8 @@ mod tests {
     }
 
     /// Lists of receivers, as a UIVK carries them, in which no receiver occurs twice.
-    fn arb_distinct_pq_p2sh_receivers() -> impl Strategy<Value = Vec<PqP2shReceiver>> {
-        arb_pq_p2sh_receivers()
+    fn arb_distinct_pq_p2sh_receivers() -> impl Strategy<Value = Vec<Zip273Receiver>> {
+        arb_zip273_receivers()
             .prop_map(|list| list.receivers().collect::<Vec<_>>())
             .prop_filter("the receivers are distinct", |list| {
                 let encodings = list.iter().map(|receiver| receiver.to_bytes());
@@ -2278,7 +2278,7 @@ mod tests {
     /// Two lists that hold the same receiver at key index 0, and different receivers at key
     /// index 1.
     fn arb_list_and_changed_list()
-    -> impl Strategy<Value = (Vec<PqP2shReceiver>, Vec<PqP2shReceiver>)> {
+    -> impl Strategy<Value = (Vec<Zip273Receiver>, Vec<Zip273Receiver>)> {
         const MIN_RECEIVERS: usize = 3;
         arb_distinct_pq_p2sh_receivers()
             .prop_filter("the list holds enough receivers", |list| {
@@ -2403,7 +2403,7 @@ mod tests {
         (include_change, include_standalone): (bool, bool),
     ) -> (
         HashMap<TransparentAddress, TransparentAddressMetadata>,
-        HashMap<PqP2shReceiver, TransparentAddressMetadata>,
+        HashMap<Zip273Receiver, TransparentAddressMetadata>,
     ) {
         let mut legacy = HashMap::new();
         let mut pq = HashMap::new();
@@ -2617,11 +2617,11 @@ mod tests {
         let mut st = setup();
         let expiry_height = BlockHeight::from_u32(1_000_000);
         let expiry_time = 2_000_000_000;
-        let list = PqP2shReceivers::from_receivers(&[receiver(0), receiver(1)]).unwrap();
+        let list = Zip273Receivers::from_receivers(&[receiver(0), receiver(1)]).unwrap();
         let container = Uivk::try_from_items(
             Revision::R2,
             vec![
-                Uitem::Data(Ivk::PqP2sh(list)),
+                Uitem::Data(Ivk::Zip273(list)),
                 Uitem::Metadata(MetadataItem::ExpiryHeight(expiry_height.into())),
                 Uitem::Metadata(MetadataItem::ExpiryTime(expiry_time)),
             ],
@@ -3132,7 +3132,7 @@ mod tests {
     }
 
     /// The post-quantum P2SH receiver that `output` pays.
-    fn paid_receiver<A>(output: &WalletTransparentOutput<A>) -> PqP2shReceiver {
+    fn paid_receiver<A>(output: &WalletTransparentOutput<A>) -> Zip273Receiver {
         match output.recipient() {
             TransparentReceiver::PqP2sh(receiver) => receiver,
             TransparentReceiver::Legacy(_) => panic!("the output pays a legacy receiver"),
@@ -3234,7 +3234,7 @@ mod tests {
     fn receiver_balance(
         st: &TestStateT,
         account: AccountUuid,
-        receiver: PqP2shReceiver,
+        receiver: Zip273Receiver,
     ) -> Option<(TransparentKeyOrigin, Balance)> {
         let target_height = next_height(st);
         st.wallet()
@@ -3281,8 +3281,8 @@ mod tests {
     struct CreatedPayment {
         sender: AccountUuid,
         other_account: AccountUuid,
-        own: PqP2shReceiver,
-        other: PqP2shReceiver,
+        own: Zip273Receiver,
+        other: Zip273Receiver,
         prevout: OutPoint,
         mined_height: Option<BlockHeight>,
         target_height: TargetHeight,
@@ -3300,7 +3300,7 @@ mod tests {
         /// registers its key.
         fn new(
             st: &mut TestStateT,
-            receivers: [PqP2shReceiver; 3],
+            receivers: [Zip273Receiver; 3],
             prevout: OutPoint,
             output_excess: Zatoshis,
         ) -> Self {
@@ -3405,8 +3405,8 @@ mod tests {
     }
 
     /// Generates three distinct PQ receivers.
-    fn arb_distinct_receivers() -> impl Strategy<Value = [PqP2shReceiver; 3]> {
-        prop::array::uniform3(arb_pq_p2sh_receiver())
+    fn arb_distinct_receivers() -> impl Strategy<Value = [Zip273Receiver; 3]> {
+        prop::array::uniform3(arb_zip273_receiver())
             .prop_filter("three distinct receivers", |[a, b, c]| {
                 a != b && a != c && b != c
             })
@@ -3454,7 +3454,7 @@ mod tests {
     proptest! {
         #[test]
         fn lookup_address_is_a_pq_only_revision_2_unified_address(
-            exp_receiver in arb_pq_p2sh_receiver(),
+            exp_receiver in arb_zip273_receiver(),
             start in 0..u32::MAX,
         ) {
             let start = BlockHeight::from(start);
@@ -3472,7 +3472,7 @@ mod tests {
 
                 prop_assert_eq!(actual_network, network.network_type());
                 prop_assert_eq!(revision, Revision::R2);
-                let exp_items = [Uitem::Data(Receiver::PqP2sh(exp_receiver))];
+                let exp_items = [Uitem::Data(Receiver::Zip273(exp_receiver))];
                 prop_assert_eq!(ua.items_as_parsed(), &exp_items);
             }
         }
@@ -3498,7 +3498,7 @@ mod tests {
     /// Stores `receivers` for the test account of a wallet on `network`, on which NU8 activates,
     /// and moves the chain tip past one default expiry delta from the first height of their
     /// history.
-    fn watched_receiver(network: LocalNetwork, receivers: &[PqP2shReceiver]) -> WatchedReceiver {
+    fn watched_receiver(network: LocalNetwork, receivers: &[Zip273Receiver]) -> WatchedReceiver {
         let mut st = setup_on(network);
         let account = st.test_account().unwrap();
         let account_id = account.id();
@@ -3540,8 +3540,8 @@ mod tests {
 
     /// Generates a list of at least two distinct receivers, which extends past the default
     /// window.
-    fn arb_several_distinct_pq_p2sh_receivers() -> impl Strategy<Value = Vec<PqP2shReceiver>> {
-        collection::vec(arb_pq_p2sh_receiver(), 2..=MAX_IMPORTED_RECEIVERS).prop_filter(
+    fn arb_several_distinct_pq_p2sh_receivers() -> impl Strategy<Value = Vec<Zip273Receiver>> {
+        collection::vec(arb_zip273_receiver(), 2..=MAX_IMPORTED_RECEIVERS).prop_filter(
             "the receivers are distinct",
             |list| {
                 let encodings = list.iter().map(|receiver| receiver.to_bytes());
@@ -3754,7 +3754,7 @@ mod tests {
 
         #[test]
         fn mixed_transparent_balances_keep_legacy_and_pq_separate(
-            receiver in arb_pq_p2sh_receiver(),
+            receiver in arb_zip273_receiver(),
             pq_outpoint in arb_outpoint(),
             legacy_outpoint in arb_outpoint(),
             pq_excess in arb_economic_excess(),
@@ -4835,7 +4835,7 @@ mod tests {
     /// Derives, from the test seed, the receivers that the wallet requests for the test
     /// account's ZIP 333 window, and stores them. Returns the stored receivers.
     #[cfg(feature = "pq-transparent-tests")]
-    fn provision_pq_receivers(st: &mut TestStateT) -> Vec<PqP2shReceiver> {
+    fn provision_pq_receivers(st: &mut TestStateT) -> Vec<Zip273Receiver> {
         let account_id = st.test_account().unwrap().id();
         let zip32_account = test_account_index(st);
 
@@ -4858,7 +4858,7 @@ mod tests {
     #[cfg(feature = "pq-transparent-tests")]
     fn serve_pq_history(
         st: &mut TestStateT,
-        history: &[(PqP2shReceiver, BlockHeight, &Transaction)],
+        history: &[(Zip273Receiver, BlockHeight, &Transaction)],
     ) {
         let params = *st.network();
         loop {
@@ -5036,7 +5036,7 @@ mod tests {
             .unwrap()
         }
 
-        fn payment_receiver() -> PqP2shReceiver {
+        fn payment_receiver() -> Zip273Receiver {
             receiver(255)
         }
 
@@ -5968,7 +5968,7 @@ mod tests {
     fn assert_pq_balance(
         st: &TestStateT,
         account: AccountUuid,
-        receiver: PqP2shReceiver,
+        receiver: Zip273Receiver,
         confirmations_policy: ConfirmationsPolicy,
         expected: Balance,
         context: &str,
@@ -6593,7 +6593,7 @@ mod tests {
         #[test]
         fn restore_pq_receipts_and_spend_from_seed_and_address_history(
             external_txid in any::<[u8; 32]>(),
-            outside_receiver in arb_pq_p2sh_receiver(),
+            outside_receiver in arb_zip273_receiver(),
         ) {
             restore_pq_receipts_and_spend(external_txid, outside_receiver);
         }
@@ -6603,7 +6603,7 @@ mod tests {
     /// payments, funded by outputs of the transaction `external_txid` outside the wallet, pay
     /// two receivers of the wallet; the second is spent to `outside_receiver` in its own block.
     #[cfg(feature = "pq-transparent-tests")]
-    fn restore_pq_receipts_and_spend(external_txid: [u8; 32], outside_receiver: PqP2shReceiver) {
+    fn restore_pq_receipts_and_spend(external_txid: [u8; 32], outside_receiver: Zip273Receiver) {
         // A non-dust payment.
         const PAYMENT: Zatoshis = Zatoshis::const_from_u64(100_000);
 
