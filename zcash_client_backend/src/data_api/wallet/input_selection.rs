@@ -36,12 +36,12 @@ use zcash_primitives::transaction::{
     builder::BundlePadding,
     fees::{
         FeeRule,
-        transparent::{OutputView, PQ_OUTPUT_DUST_THRESHOLD},
+        transparent::{OutputView, PQ_OUTPUT_DUST_THRESHOLD, standard_output_size},
         zip317::P2PKH_STANDARD_OUTPUT_SIZE,
     },
 };
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{self, BlockHeight},
     memo::MemoBytes,
     value::{BalanceError, MAX_MONEY, Zatoshis},
@@ -59,7 +59,6 @@ use crate::{
     },
     proposal::{
         MaxTransactionSize, Proposal, ProposalError, ShieldedInputs, Step, TransactionSizeEstimate,
-        transparent_output_size,
     },
     wallet::{ReceivedNote, WalletTransparentOutput},
 };
@@ -2899,19 +2898,20 @@ where
     // delivered by the ephemeral second step. A post-quantum P2SH receiver requires a
     // version 7 transaction; before that version is valid, the receiver is unusable.
     let direct_transparent_pool = match &recipient_address {
-        Address::Transparent(_) => Some(PoolType::LEGACY_TRANSPARENT),
+        Address::Transparent(_) => Some(TransparentPool::Legacy),
         Address::Unified(addr) if payment_pools.is_empty() => match addr.transparent() {
-            Some(TransparentReceiver::Legacy(_)) => Some(PoolType::LEGACY_TRANSPARENT),
-            Some(TransparentReceiver::PqP2sh(_)) => pq_receivers_supported(params, target_height)
-                .then_some(PoolType::ZIP273_TRANSPARENT),
+            Some(TransparentReceiver::Legacy(_)) => Some(TransparentPool::Legacy),
+            Some(TransparentReceiver::PqP2sh(_)) => {
+                pq_receivers_supported(params, target_height).then_some(TransparentPool::Zip273)
+            }
             None => None,
         },
         Address::Sapling(_) | Address::Unified(_) | Address::Tex(_) => None,
     };
     if let Some(pool) = direct_transparent_pool {
-        payment_pools.insert(0, pool);
+        payment_pools.insert(0, PoolType::Transparent(pool));
     }
-    let pays_pq_receiver = direct_transparent_pool == Some(PoolType::ZIP273_TRANSPARENT);
+    let pays_pq_receiver = direct_transparent_pool == Some(TransparentPool::Zip273);
 
     // A unified address that has been assigned no payment pool by this point contains
     // no receiver that this build is able to pay (for example, an address containing
@@ -2952,8 +2952,7 @@ where
             )
             .map(|fee| (fee, None)),
         Address::Unified(_) => {
-            let direct_transparent_output_size =
-                direct_transparent_pool.and_then(transparent_output_size);
+            let direct_transparent_output_size = direct_transparent_pool.map(standard_output_size);
             fee_rule
                 .fee_required(
                     params,

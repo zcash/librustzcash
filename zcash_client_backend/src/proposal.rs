@@ -1711,13 +1711,17 @@ impl<NoteRef> Step<NoteRef> {
         // kind of its output. A legacy output is charged the size of a P2PKH output, the larger
         // of the two legacy output sizes.
         let transparent_payment_outputs = self.output_count_in_pool(PoolType::LEGACY_TRANSPARENT)
-            * P2PKH_STANDARD_OUTPUT_SIZE
-            + self.output_count_in_pool(PoolType::ZIP273_TRANSPARENT) * pq::OUTPUT_BYTES;
+            * transparent_fees::standard_output_size(TransparentPool::Legacy)
+            + self.output_count_in_pool(PoolType::ZIP273_TRANSPARENT)
+                * transparent_fees::standard_output_size(TransparentPool::Zip273);
         let transparent_change_outputs = self
             .balance()
             .proposed_change()
             .iter()
-            .filter_map(|change| transparent_output_size(change.output_pool()))
+            .filter_map(|change| match change.output_pool() {
+                PoolType::Transparent(pool) => Some(transparent_fees::standard_output_size(pool)),
+                PoolType::Shielded(_) => None,
+            })
             .sum::<usize>();
         let transparent_present = !self.transparent_inputs().is_empty()
             || prior_transparent_input_bytes > 0
@@ -1771,17 +1775,6 @@ const TRANSPARENT_PAYMENT_OUTPUT_SIZE: usize = if pq::OUTPUT_BYTES > P2PKH_STAND
 } else {
     P2PKH_STANDARD_OUTPUT_SIZE
 };
-
-/// Returns the size charged for a transparent output in the given pool, or `None` for a shielded
-/// pool. A legacy output is charged the size of a P2PKH output, the larger of the two legacy
-/// output sizes.
-pub(crate) fn transparent_output_size(pool: PoolType) -> Option<usize> {
-    match pool {
-        PoolType::Transparent(TransparentPool::Legacy) => Some(P2PKH_STANDARD_OUTPUT_SIZE),
-        PoolType::Transparent(TransparentPool::Zip273) => Some(pq::OUTPUT_BYTES),
-        PoolType::Shielded(_) => None,
-    }
-}
 
 /// Returns the input's known size, or the consensus maximum for an unknown legacy input.
 pub(crate) fn estimated_transparent_input_bytes(
