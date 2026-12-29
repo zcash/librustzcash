@@ -2905,7 +2905,7 @@ where
                 .then_some(PoolType::ZIP273_TRANSPARENT),
             None => None,
         },
-        _ => None,
+        Address::Sapling(_) | Address::Unified(_) | Address::Tex(_) => None,
     };
     if let Some(pool) = direct_transparent_pool {
         payment_pools.insert(0, pool);
@@ -2950,24 +2950,27 @@ where
                 ironwood_action_count,
             )
             .map(|fee| (fee, None)),
-        Address::Unified(_) => fee_rule
-            .fee_required(
-                params,
-                BlockHeight::from(target_height),
-                [],
-                direct_transparent_pool.map(|pool| {
-                    if pool == PoolType::ZIP273_TRANSPARENT {
-                        pq::OUTPUT_BYTES
-                    } else {
-                        P2PKH_STANDARD_OUTPUT_SIZE
-                    }
-                }),
-                spendable_notes.sapling().len(),
-                sapling_output_count,
-                orchard_action_count,
-                ironwood_action_count,
-            )
-            .map(|fee| (fee, None)),
+        Address::Unified(_) => {
+            let direct_transparent_output_size = direct_transparent_pool.map(|pool| {
+                if pool == PoolType::ZIP273_TRANSPARENT {
+                    pq::OUTPUT_BYTES
+                } else {
+                    P2PKH_STANDARD_OUTPUT_SIZE
+                }
+            });
+            fee_rule
+                .fee_required(
+                    params,
+                    BlockHeight::from(target_height),
+                    [],
+                    direct_transparent_output_size,
+                    spendable_notes.sapling().len(),
+                    sapling_output_count,
+                    orchard_action_count,
+                    ironwood_action_count,
+                )
+                .map(|fee| (fee, None))
+        }
         // Paying a TEX recipient requires a second, purely transparent transaction that
         // spends an ephemeral output of the first; constructing that ZIP 320 pair is
         // only supported when the `transparent-inputs` feature is enabled.
