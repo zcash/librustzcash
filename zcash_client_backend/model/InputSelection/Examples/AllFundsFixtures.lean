@@ -18,9 +18,9 @@ with transparent outputs alone (`viewOf`), lists of written-out notes and of out
 the size estimate of the fixed context (`outputBytesLayout_validEstimate`,
 `outputBytesLayout_coversTransparentInputs`). The modules `ResidualCases`, `AllFundsDeliveryCases`,
 `AllFundsSplitCases`, `AllFundsFreeInputCases`, `AllFundsFinalCases`, `AllFundsCases`,
-`AllFundsViewCases`, `AllFundsFailureFixtures`, `AllFundsFailureCases`, `EverythingCases` and
-`AllFundsPathCases` use these values. The root module `InputSelection` and the model modules import
-no example module. `lake build` checks every example module. -/
+`AllFundsViewCases`, `AllFundsFailureFixtures`, `AllFundsFailureCases`, `EverythingCases`,
+`AllFundsPathCases` and `PostQuantumOutputCases` use these values. The root module `InputSelection`
+and the model modules import no example module. `lake build` checks every example module. -/
 
 namespace InputSelection.Examples.AllFundsFixtures
 

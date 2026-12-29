@@ -9,8 +9,8 @@ the proposals of the examples for any fee (`proposalWithFee`), and a fixed conte
 action `addDustToFee` (`dustToFee`). The modules `FreeOutputCases`, `FreeOutputRequestCases`,
 `FreeOutputFeeCases`, `FreeOutputListCases`, `FreeOutputChoiceCases`, `FreeOutputAddressCases`,
 `SweepOutputCases`, `ExactPaymentFixtures`, `ExactPaymentCases`, `RecordLimitCases`,
-`SweepChangeCases`, `CoveringCountCases`, `StrategyReportCases` and `SuccessorTableCases` use these
-values.
+`SweepChangeCases`, `CoveringCountCases`, `StrategyReportCases`, `SuccessorTableCases` and
+`PostQuantumOutputCases` use these values.
 
 The root module `InputSelection` and the model modules import no example module. `lake build` checks
 every example module.
