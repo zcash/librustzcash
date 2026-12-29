@@ -731,7 +731,7 @@ impl ConfirmationsPolicy {
         let confs_for_untrusted =
             mined_height.map_or(u32::from(self.untrusted), |h| h - untrusted_height);
         match pool_type {
-            PoolType::Transparent(_) => {
+            PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => {
                 #[cfg(feature = "transparent-inputs")]
                 let zc_shielding = self.allow_zero_conf_shielding;
                 #[cfg(not(feature = "transparent-inputs"))]
@@ -3267,7 +3267,7 @@ where
                     }
                 }
             }
-            PoolType::Transparent(_) => {
+            PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => {
                 // Transparent change outputs (both ephemeral outputs used in multi-step
                 // proposals and non-ephemeral change sent to internal-scope addresses)
                 // are added to the transaction below, after address reservation.

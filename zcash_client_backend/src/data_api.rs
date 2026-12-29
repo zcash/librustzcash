@@ -83,7 +83,7 @@ use zcash_keys::{
 };
 use zcash_primitives::{block::BlockHash, transaction::Transaction};
 use zcash_protocol::{
-    PoolType, ShieldedPool, TxId,
+    PoolType, ShieldedPool, TransparentPool, TxId,
     consensus::{self, BlockHeight, TxIndex},
     memo::{Memo, MemoBytes},
     value::{BalanceError, Zatoshis},
@@ -123,7 +123,6 @@ use {
         },
     },
     zcash_primitives::transaction::fees::transparent::OutputView as _,
-    zcash_protocol::TransparentPool,
 };
 
 #[cfg(any(
@@ -1773,7 +1772,7 @@ impl ChangeReceivers {
             #[cfg(feature = "transparent-inputs")]
             PoolType::Transparent(TransparentPool::Zip273) => self.pq,
             #[cfg(not(feature = "transparent-inputs"))]
-            PoolType::Transparent(_) => false,
+            PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => false,
         }
     }
 

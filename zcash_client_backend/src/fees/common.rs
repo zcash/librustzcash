@@ -17,7 +17,7 @@ use zcash_protocol::zip318::PoolMigrationConstants;
 
 use crate::data_api::anchor_retention::PoolMigrationParams;
 use zcash_protocol::{
-    PoolType, ShieldedPool,
+    PoolType, ShieldedPool, TransparentPool,
     consensus::{self, BlockHeight, NetworkUpgrade},
     memo::MemoBytes,
     value::{BalanceError, Zatoshis},
@@ -993,7 +993,9 @@ fn can_receive_change(
         );
     }
     match change.output_pool() {
-        PoolType::Transparent(_) => transparent_change_size.is_some(),
+        PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => {
+            transparent_change_size.is_some()
+        }
         pool @ PoolType::Shielded(_) => change_receivers.can_receive(pool),
     }
 }

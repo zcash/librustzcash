@@ -1681,7 +1681,7 @@ impl<NoteRef> Step<NoteRef> {
         for s_ref in self.prior_step_inputs() {
             let pool = resolve_prior_pool(s_ref);
             match pool {
-                PoolType::Transparent(_) => {
+                PoolType::Transparent(TransparentPool::Legacy | TransparentPool::Zip273) => {
                     let size = match s_ref.output_index() {
                         StepOutputIndex::Payment(_) => {
                             transparent_fees::max_legacy_input_size(version)

@@ -1051,7 +1051,12 @@ impl proposal::Proposal {
                                     (PoolType::Shielded(ShieldedPool::Ironwood), false) => Ok(
                                         ChangeValue::shielded(ShieldedPool::Ironwood, value, memo),
                                     ),
-                                    (PoolType::Transparent(_), _) if memo.is_some() => {
+                                    (
+                                        PoolType::Transparent(
+                                            TransparentPool::Legacy | TransparentPool::Zip273,
+                                        ),
+                                        _,
+                                    ) if memo.is_some() => {
                                         Err(ProposalDecodingError::TransparentMemo)
                                     }
                                     #[cfg(feature = "transparent-inputs")]
