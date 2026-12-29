@@ -3,9 +3,11 @@ import InputSelection.RequestChecks
 /-!
 # The errors of a request and the order of its checks
 
-This module defines the errors of a request (`RequestError`), and the error of the first check of a
-request that fails, in the order in which the wallet makes the checks (`SearchContext.checkError?`).
-The checks are those of the modules `RequestChecks` and `TransparentChecks`.
+This module defines the errors of a request (`RequestError`), among them two that are no failed
+check: a failed test of the range, and a selection of an all-funds request that is too large. It
+also defines the error of the first check of a request that fails, in the order in which the wallet
+makes the checks (`SearchContext.checkError?`). The checks are those of the modules `RequestChecks`
+and `TransparentChecks`.
 
 The module holds these theorems:
 
@@ -30,8 +32,9 @@ namespace InputSelection
 
 /-! ## The errors of a request -/
 
-/-- An error of a request: a failed check of the request, or a failed test of the range. An error
-of a request is not an error that ends a search (`SearchError`). -/
+/-- An error of a request: a failed check of the request, a failed test of the range, or a selection
+of an all-funds request that is too large. An error of a request is not an error that ends a search
+(`SearchError`). -/
 inductive RequestError where
   /-- A value pool that holds a payment is not usable. -/
   | paymentPoolNotUsable
@@ -57,6 +60,12 @@ inductive RequestError where
   `SearchContext.passesRange` of the lists of the search. For an all-funds request, it is the test
   over all named input classes, and the two functions for such a request return this error too. -/
   | inputsOutOfRange
+  /-- The selection of an all-funds request is too large for the work limit `limit` of the wallet.
+  The number `work` is more than `limit`, and at most the work of the selection. It is the number of
+  the sets of sources when that number alone is more than `limit`, and otherwise the work. The
+  wallet returns this error before the selection, so the error does not say whether some choice is
+  within the limits. A payment never has this error. -/
+  | selectionTooLarge (work limit : Nat)
   deriving DecidableEq, Repr
 
 /-- The error of one check of a request. The argument `p` is the proposition of the check, and `e`
