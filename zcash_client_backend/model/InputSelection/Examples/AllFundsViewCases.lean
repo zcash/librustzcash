@@ -6,16 +6,14 @@ import InputSelection.Examples.AllFundsFixtures
 
 The test of the range over all named input classes; the proposals of a send-max of notes, a send-max
 of transparent outputs, a shielding and a coinbase shielding; requests for which the function
-returns `none`; the theorems on the proposal with the greatest residual, for a view with two
-transparent outputs of which one fits the byte budget; and the claim of the greatest residual with a
-fixed input. The root module `InputSelection` and the model modules import no example module.
-`lake build` checks every example module.
--/
+returns `none`; and the theorems on the proposal with the greatest residual, for a view with two
+transparent outputs of which one fits the byte budget. The root module `InputSelection` and the
+model modules import no example module. `lake build` checks every example module. -/
 
 namespace InputSelection.Examples.AllFundsViewCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (notesOf note oneNote zat)
+open InputSelection.Examples.Fixtures (notesOf note zat)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.AllFundsFixtures
 
@@ -129,32 +127,6 @@ example :
   · rw [List.mem_singleton.mp ho]
     decide
   · exact (AllFundsRequest.admissibleAt_iff (by decide) (by decide) (by decide) _).mpr (by decide)
-
-/-- The claim with a fixed input, by `CountSelection.IsOver.le_residual_of_select`. The fixed input
-is an Ironwood note of 20,000, in a value pool that the request does not name. The kept choice has
-the output of 9,000, and its residual is 28,000. Every selection of eligible inputs of the view that
-is within the limits with the fixed note has a residual of at most 28,000 with that note. The
-selection can be empty. -/
-example :
-    let s : CountSelection :=
-      { oneInputRequest.selection (twoOutputView.searchLists oneInputRequest.params) with
-        fixed := oneNote .ironwood 20_000 }
-    s.select = .ok (some { counts := countsAt p2pkh 1, residual := 28_000 }) ∧
-      ∀ notes outputs, oneInputRequest.EligibleSelection twoOutputView notes outputs →
-        s.withinLimits ((Candidate.ofNotes notes outputs).add s.fixed).counts = true →
-          s.residualOf ((Candidate.ofNotes notes outputs).add s.fixed) ≤ 28_000 := by
-  intro s
-  have h : s.select = .ok (some { counts := countsAt p2pkh 1, residual := 28_000 }) := by decide
-  refine ⟨h, fun notes outputs hs hwithin => ?_⟩
-  have ha := twoOutputView_assumptions
-  have hfixed : 0 < (oneNote .ironwood 20_000).counts (.notes .ironwood) := by decide
-  have hover : s.IsOver oneInputRequest (twoOutputView.searchLists oneInputRequest.params) :=
-    { oneInputRequest.selection_isOver _ with }
-  obtain ⟨_, hc, hle⟩ := hover.le_residual_of_select ha.agrees ha.validEstimate
-    ha.coversTransparentInputs ha.classSize_pos h hs
-    ⟨.notes .ironwood, Nat.lt_of_lt_of_le hfixed (Nat.le_add_left ..)⟩ hwithin
-  cases hc
-  exact hle
 
 /-- When the function returns `none`, no selection of one output is admissible, by
 `AllFundsRequest.not_admissibleAt_of_greatestProposal_eq_none`. -/

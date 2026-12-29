@@ -36,11 +36,11 @@ open InputSelection.Examples.OutputPaymentFixtures
 open InputSelection.Examples.FreeOutputFixtures
   (gracePayment pqCoinbase toShielded proposalWithFee)
 
-/-- A free input beside a fixed input, with 4 grace actions. The P2PKH output of 30,000 pays, with
-Ironwood change. The Ironwood bundle has two logical actions, and one or two P2PKH inputs of 151
-bytes have one or two. So the fee is 4,000 with one input and with two, and 5,000 with three. The
-wallet adds the output of 500 and not the output of 400, and the change is 6,500. The transparent
-output of the result comes first. -/
+/-- A free input beside the transparent input of the result, with 4 grace actions. The P2PKH output
+of 30,000 pays, with Ironwood change. The Ironwood bundle has two logical actions, and one or two
+P2PKH inputs of 151 bytes have one or two. So the fee is 4,000 with one input and with two, and
+5,000 with three. The wallet adds the output of 500 and not the output of 400, and the change is
+6,500. The transparent output of the result comes first. -/
 example :
     proposalFor (gracePayment (ironwoodPayoutOf 20_000) [p2pkh] 4) toShielded
         (viewWith .ironwood []

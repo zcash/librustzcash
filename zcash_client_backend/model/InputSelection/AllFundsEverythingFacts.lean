@@ -328,7 +328,7 @@ theorem everything_cases (ha : q.Assumptions lists v) :
       rw [everything, ite_eq_left ha.passesRange, hreason]
       dsimp only
       rw [show q.price lists (q.eligibleCounts lists) = .error .feeUnavailable from
-        CountSelection.price_eq_feeUnavailable (s := q.selection lists) hlt]
+        price_eq_feeUnavailable hlt]
 
 end AllFundsRequest
 

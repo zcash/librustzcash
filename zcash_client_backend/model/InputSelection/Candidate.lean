@@ -6,7 +6,7 @@ import InputSelection.Payouts
 This module defines candidates (`Candidate`), candidates of notes (`Candidate.NotesOnly`), the
 comparison of two candidates with the same spend counts (`Candidate.TotalsLe`) and a candidate with
 one more input (`Candidate.AddsInput`). It also defines the candidate without an input
-(`Candidate.empty`) and the inputs of two candidates together (`Candidate.add`).
+(`Candidate.empty`).
 
 A candidate is a set of inputs of a transaction: notes and transparent outputs. The model
 represents a candidate by its spend counts and its input totals, with one value for each input
@@ -35,12 +35,6 @@ namespace Candidate
 /-- The candidate without an input: every spend count and every input total is 0. -/
 def empty : Candidate :=
   { counts := fun _ => 0, totals := fun _ => 0 }
-
-/-- The inputs of two candidates together. The arguments `c` and `d` are the candidates. In each
-input class, the spend count of the result is the sum of those of `c` and `d`, and so is the input
-total. The two candidates have no input in common, and the definition does not test this. -/
-def add (c d : Candidate) : Candidate :=
-  { counts := fun k => c.counts k + d.counts k, totals := fun k => c.totals k + d.totals k }
 
 /-- The source value pools of a candidate. The argument `c` is the candidate. A value pool
 `x` is in the result when `0 < c.counts (.notes x)`: the candidate holds at least one note of

@@ -22,17 +22,6 @@ The module holds these theorems:
   residual of a selection within the limits is at most the residual of the choice with its counts
   (`AllFundsRequest.EligibleSelection.residualOf_le`).
 
-The last two theorems are cases of theorems with fixed inputs, about a selection of counts over the
-lists of the request (`CountSelection.IsOver`):
-
-* spend counts within the limits of a residual context with the limits of the request are at most
-  the caps (`ResidualContext.HasLimitsOf`, `ResidualContext.HasLimitsOf.counts_le_caps`);
-* the residual of a selection of eligible inputs with the fixed inputs is at most that of the choice
-  with its counts (`CountSelection.IsOver.residualOf_le`);
-* the kept choice has the greatest residual of all selections of eligible inputs of the view with
-  the same fixed inputs that are within the limits (`CountSelection.IsOver.le_residual_of_select`).
-  The claim is about a selection of counts that ends without an error of the fee rule.
-
 The theorems on selections within the limits have two hypotheses on the size estimate: it does not
 fall as a layout grows, and it covers the spends and the transparent inputs. They also have the
 hypothesis that an input of each transparent source class has a positive size. No theorem of this
@@ -164,141 +153,6 @@ theorem EligibleSelection.mem_classes {notes : Pool → List Note} {outputs : Li
   · obtain ⟨o, ho, hcls⟩ := (SpendableOutput.countIn_pos_iff outputs t).mp hpos
     exact (q.transparent_mem_classes_iff t).mpr (hcls ▸ (hs.mem_outputs o ho).1)
 
-end AllFundsRequest
-
-/-- A residual context with the limits of an all-funds request. The argument `s` is the residual
-context, and `q` is the request. The two have the same layout context, the same limits and the same
-closure states, so the caps of the request apply to `s`. The payouts, the change mode and the bound
-can differ. -/
-structure ResidualContext.HasLimitsOf (s : ResidualContext) (q : AllFundsRequest) : Prop where
-  /-- The layout context is that of the request. -/
-  layout_eq : s.layout = q.context.layout
-  /-- The limits are those of the request. -/
-  limits_eq : s.limits = q.context.limits
-  /-- The closure states are those of the request. -/
-  closures_eq : s.rules.closures = q.context.closures
-
-/-- Spend counts within the limits are at most the caps of the request. The residual context `s` has
-the limits of the request `q`, and the size estimate covers the spends and the transparent inputs.
-The bound of a transparent input class holds when an input of the class has a positive size. -/
-theorem ResidualContext.HasLimitsOf.counts_le_caps {s : ResidualContext} {q : AllFundsRequest}
-    (h : s.HasLimitsOf q) (hvalid : q.context.layout.ValidEstimate)
-    (hcover : q.context.layout.EstimateCoversTransparentInputs) {counts : SpendCounts}
-    (hwithin : s.withinLimits counts = true) :
-    (∀ x, counts (.notes x) ≤ q.params.cap x) ∧
-      ∀ t, 0 < q.context.layout.classSize t →
-        counts (.transparent t) ≤ q.params.outputCap t := by
-  have hlimits := ((s.withinLimits_eq_true_iff counts).mp hwithin).1
-  unfold ResidualContext.layoutOf at hlimits
-  rw [h.layout_eq, h.limits_eq] at hlimits
-  refine ⟨fun x => ?_, fun t hsize => Limits.counts_le_transparentCap hcover hsize hlimits⟩
-  have hle := Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hlimits
-  rw [h.closures_eq] at hle
-  exact hle
-
-namespace CountSelection
-
-/-- A selection of counts over the lists of an all-funds request. The argument `s` is the selection,
-`q` is the request, and `lists` is the lists. The selection has the named input classes of the
-request, the values of their lists, the fee rule of the request, and its limits
-(`ResidualContext.HasLimitsOf`). The fixed inputs are any candidate. The selection of the request
-itself has none. The proposition is about the values of the lists alone. It does not say that the
-lists agree with a view, which is `SearchLists.AgreesFor`, or that no fixed input is in a list. -/
-structure IsOver (s : CountSelection) (q : AllFundsRequest) (lists : SearchLists) : Prop
-    extends s.toResidualContext.HasLimitsOf q where
-  /-- The fee rule is that of the request. -/
-  feeRule_eq : s.feeRule = q.context.feeRule
-  /-- The classes of the choices are the named input classes of the request. -/
-  classes_eq : s.classes = q.classes
-  /-- The values are those of the lists of the request. -/
-  values_eq : s.values = q.values lists
-
-variable {s : CountSelection} {q : AllFundsRequest} {lists : SearchLists} {v : WalletView}
-
-/-- A selection of eligible inputs beside the fixed inputs, against the choice with its counts.
-
-Hypotheses: the selection of counts `s` is over the lists of the request `q`; the lists agree with
-the view; the size estimate covers the spends and the transparent inputs; the inputs of the source
-classes have a positive size; `notes` and `outputs` are a selection of eligible inputs of the view;
-and these inputs and the fixed inputs together are within the limits.
-
-Conclusion: the selection has at most as many inputs of each class as the list. The residual with
-the fixed inputs is at most that of the candidate of the choice with the same counts, which has the
-first inputs of each list and the fixed inputs. -/
-theorem IsOver.residualOf_le (h : s.IsOver q lists) {notes : Pool → List Note}
-    {outputs : List SpendableOutput} (hs : q.EligibleSelection v notes outputs)
-    (hagree : lists.AgreesFor v q.params [q.locks]) (hvalid : q.context.layout.ValidEstimate)
-    (hcover : q.context.layout.EstimateCoversTransparentInputs)
-    (hsize : ∀ t, q.params.sourceClasses t = true → 0 < q.context.layout.classSize t)
-    (hwithin : s.withinLimits ((Candidate.ofNotes notes outputs).add s.fixed).counts = true) :
-    (∀ k, (Candidate.ofNotes notes outputs).counts k ≤ s.lengths k) ∧
-      s.residualOf ((Candidate.ofNotes notes outputs).add s.fixed) ≤
-        s.residualOf (s.candidateOf (Candidate.ofNotes notes outputs).counts) := by
-  obtain ⟨hcap, houtputCap⟩ := h.counts_le_caps hvalid hcover hwithin
-  have hfirst := hs.le_first hagree (fun x => Nat.le_trans (Nat.le_add_right ..) (hcap x))
-    fun t => by
-      cases Nat.eq_zero_or_pos (SpendableOutput.countIn outputs t) with
-      | inl hzero =>
-        rw [hzero]
-        exact Nat.zero_le _
-      | inr hpos =>
-        exact Nat.le_trans (Nat.le_add_right ..) (houtputCap t
-          (hsize t ((q.transparent_mem_classes_iff t).mp (hs.mem_classes _ hpos))))
-  refine ⟨fun k => ?_, s.residualOf_le_of_totalsLe ⟨rfl, fun k => ?_⟩⟩
-  · rw [lengths, h.values_eq]
-    exact (hfirst k).1
-  · unfold candidateOf
-    rw [h.values_eq]
-    exact Nat.add_le_add_right (hfirst k).2 _
-
-/-- The kept choice has the greatest residual of all selections of eligible inputs with the fixed
-inputs.
-
-Hypotheses: the selection of counts `s` is over the lists of the request `q`; the lists agree with
-the view; the size estimate covers the spends and the transparent inputs; the inputs of the source
-classes have a positive size; the selection of counts ends without an error, so without an error of
-the fee rule, with the value `kept`; `notes` and `outputs` are a selection of eligible inputs of the
-view in the named input classes; these inputs and the fixed inputs together have at least one input
-and are within the limits. The selection of eligible inputs can be empty when some input is fixed,
-and it can hold inputs that are in no list.
-
-Conclusion: the wallet keeps a choice, and the residual of the selected and the fixed inputs
-together is at most that of the kept choice. The theorem compares selections with the same fixed
-inputs, those of `s`. -/
-theorem IsOver.le_residual_of_select (h : s.IsOver q lists)
-    (hagree : lists.AgreesFor v q.params [q.locks]) (hvalid : q.context.layout.ValidEstimate)
-    (hcover : q.context.layout.EstimateCoversTransparentInputs)
-    (hsize : ∀ t, q.params.sourceClasses t = true → 0 < q.context.layout.classSize t)
-    {kept : Option PricedChoice} (hselect : s.select = .ok kept) {notes : Pool → List Note}
-    {outputs : List SpendableOutput} (hs : q.EligibleSelection v notes outputs)
-    (hsome : ∃ k, 0 < ((Candidate.ofNotes notes outputs).add s.fixed).counts k)
-    (hwithin : s.withinLimits ((Candidate.ofNotes notes outputs).add s.fixed).counts = true) :
-    ∃ c, kept = some c ∧
-      s.residualOf ((Candidate.ofNotes notes outputs).add s.fixed) ≤ c.residual := by
-  obtain ⟨hlen, hle⟩ := h.residualOf_le hs hagree hvalid hcover hsize hwithin
-  obtain ⟨c, hc, hgreatest⟩ := select_greatest (h.classes_eq ▸ q.nodup_classes)
-    (by
-      rw [h.values_eq, h.layout_eq, h.feeRule_eq]
-      exact q.classFloor_lt_of_mem_values lists)
-    hselect hsome (h.classes_eq ▸ hs.mem_classes) hlen hwithin
-  exact ⟨c, hc, Int.le_trans hle hgreatest⟩
-
-end CountSelection
-
-namespace AllFundsRequest
-
-variable {q : AllFundsRequest} {lists : SearchLists} {v : WalletView}
-
-/-- The selection of counts of a request is over the lists of the request. -/
-theorem selection_isOver (q : AllFundsRequest) (lists : SearchLists) :
-    (q.selection lists).IsOver q lists where
-  layout_eq := rfl
-  limits_eq := rfl
-  closures_eq := rfl
-  feeRule_eq := rfl
-  classes_eq := rfl
-  values_eq := rfl
-
 /-- Spend counts within the limits of the request are at most the caps. The size estimate covers the
 spends and the transparent inputs. An input of a transparent input class with a positive count has a
 positive size. -/
@@ -308,14 +162,14 @@ theorem counts_le_caps (hvalid : q.context.layout.ValidEstimate)
     (hwithin : q.withinLimits counts = true) :
     (∀ x, counts (.notes x) ≤ q.params.cap x) ∧
       ∀ t, counts (.transparent t) ≤ q.params.outputCap t := by
-  have h : q.residualContext.HasLimitsOf q := ⟨rfl, rfl, rfl⟩
-  obtain ⟨hcap, houtputCap⟩ := h.counts_le_caps hvalid hcover hwithin
-  refine ⟨hcap, fun t => ?_⟩
+  have hlimits := ((q.withinLimits_eq_true_iff counts).mp hwithin).1
+  refine ⟨fun x => Limits.counts_le_cap hvalid.coversSpends (hvalid.spendSize_pos x) hlimits,
+    fun t => ?_⟩
   cases Nat.eq_zero_or_pos (counts (.transparent t)) with
   | inl hzero =>
     rw [hzero]
     exact Nat.zero_le _
-  | inr hpos => exact houtputCap t (hsize t hpos)
+  | inr hpos => exact Limits.counts_le_transparentCap hcover (hsize t hpos) hlimits
 
 /-- A selection within the limits, against the choice with its counts. Let the lists agree with the
 view, let the size estimate cover the spends and the transparent inputs, and let the inputs of the
@@ -331,8 +185,11 @@ theorem EligibleSelection.residualOf_le {notes : Pool → List Note} {outputs : 
     (hwithin : q.withinLimits (Candidate.ofNotes notes outputs).counts = true) :
     (∀ k, (Candidate.ofNotes notes outputs).counts k ≤ q.lengths lists k) ∧
       q.residualOf (Candidate.ofNotes notes outputs) ≤
-        q.residualOf (q.candidateOf lists (Candidate.ofNotes notes outputs).counts) :=
-  (q.selection_isOver lists).residualOf_le hs hagree hvalid hcover hsize hwithin
+        q.residualOf (q.candidateOf lists (Candidate.ofNotes notes outputs).counts) := by
+  obtain ⟨hcap, houtputCap⟩ := counts_le_caps hvalid hcover (fun t hpos =>
+    hsize t ((q.transparent_mem_classes_iff t).mp (hs.mem_classes _ hpos))) hwithin
+  have hfirst := hs.le_first hagree hcap houtputCap
+  exact ⟨fun k => (hfirst k).1, q.residualOf_le_of_totalsLe ⟨rfl, fun k => (hfirst k).2⟩⟩
 
 end AllFundsRequest
 
