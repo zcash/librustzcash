@@ -218,6 +218,13 @@ pub enum Error<FE, SE = Infallible> {
         /// The configured expiry height.
         expiry_height: BlockHeight,
     },
+    /// The height-based lock time equals or exceeds the nonzero expiry height.
+    EmptyMiningWindow {
+        /// The transaction can be mined only after this height.
+        lock_height: BlockHeight,
+        /// The last height at which the transaction has not expired.
+        expiry_height: BlockHeight,
+    },
     /// A nonzero lock time was configured, but the transaction has no eligible
     /// transparent input whose non-final sequence number would make the lock time
     /// take effect.
@@ -333,6 +340,13 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             Error::InvalidExpiryHeight { expiry_height } => write!(
                 f,
                 "Transaction expiry height {expiry_height} exceeds the ZIP 248 maximum"
+            ),
+            Error::EmptyMiningWindow {
+                lock_height,
+                expiry_height,
+            } => write!(
+                f,
+                "Lock height {lock_height} must be below expiry height {expiry_height}"
             ),
             Error::LockTimeWithoutEligibleInput { lock_time } => write!(
                 f,
@@ -1741,12 +1755,16 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
 
     /// Sets the lock time of the transaction under construction.
     ///
-    /// The default is 0. Values below 500,000,000 are interpreted as block heights;
-    /// values of 500,000,000 or greater are interpreted as Unix timestamps in seconds.
-    /// The lock time is the earliest height or time at which the transaction may be
-    /// mined. The transaction's expiry height bounds the other end of the mining
-    /// window: the transaction must be mined before its expiry height. See
-    /// [`Self::with_expiry_height`].
+    /// Preconditions: None.
+    ///
+    /// Inputs: `lock_time` defaults to zero (no lock). A nonzero value below
+    /// 500,000,000 is a block height. Values at or above 500,000,000
+    /// are Unix timestamps in seconds.
+    ///
+    /// Outputs: The builder with the specified lock time. For a nonzero lock
+    /// time, the block height or applicable block time must strictly exceed
+    /// the lock time. The last eligible height is the [expiry height](Self::with_expiry_height)
+    /// unless expiry is disabled.
     ///
     /// A nonzero lock time requires a non-coinbase transaction with at least one
     /// transparent input (legacy or post-quantum); otherwise building the transaction
@@ -1755,8 +1773,13 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// `0xffff_fffe` so that the lock time takes effect under ZIP 248. Setting the
     /// lock time back to 0 restores final sequences (`u32::MAX`).
     ///
+    /// If a height-based lock time equals or exceeds a nonzero expiry height,
+    /// building the transaction fails with [`Error::EmptyMiningWindow`].
+    ///
     /// For PCZT construction, use this method rather than modifying
     /// [`PcztParts::lock_time`] after calling [`Self::build_for_pczt`].
+    ///
+    /// Side effects: None.
     pub fn with_lock_time(mut self, lock_time: u32) -> Self {
         self.lock_time = lock_time;
         self.transparent_builder
@@ -1781,7 +1804,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         }
     }
 
-    /// Refuses a nonzero lock time when no transparent input can enforce it.
+    /// Checks that a transparent input can enforce a nonzero lock time and
+    /// that a height-based lock leaves at least one block before expiry.
     fn check_lock_time<FE, SE>(&self) -> Result<(), Error<FE, SE>> {
         if self.lock_time == 0 {
             return Ok(());
@@ -1795,6 +1819,14 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         if self.build_config.is_coinbase() || !has_transparent_input {
             Err(Error::LockTimeWithoutEligibleInput {
                 lock_time: self.lock_time,
+            })
+        } else if self.lock_time <= zip248::MAX_EXPIRY_HEIGHT
+            && u32::from(self.expiry_height) != 0
+            && self.lock_time >= u32::from(self.expiry_height)
+        {
+            Err(Error::EmptyMiningWindow {
+                lock_height: BlockHeight::from_u32(self.lock_time),
+                expiry_height: self.expiry_height,
             })
         } else {
             Ok(())
@@ -2254,6 +2286,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// A failure of `pq_signer` returns [`Error::PqSigner`] with the signer's error.
     /// A nonzero lock time without an eligible transparent input returns
     /// [`Error::LockTimeWithoutEligibleInput`].
+    /// A height-based lock time at or above a nonzero expiry height returns
+    /// [`Error::EmptyMiningWindow`].
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
@@ -2826,6 +2860,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// transaction version at NU8 is V6. A PQ coin with a scheme unsupported
     /// by PCZT v3 returns [`Error::TransparentBuild`]. A nonzero lock time without
     /// an eligible transparent input returns [`Error::LockTimeWithoutEligibleInput`].
+    /// A height-based lock time at or above a nonzero expiry height returns
+    /// [`Error::EmptyMiningWindow`].
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,

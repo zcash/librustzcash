@@ -16,6 +16,7 @@ use super::{NOTE_VALUE, fee_rule, network, ordinary, with_input};
 use crate::transaction::{
     TxVersion, V7ConsensusError,
     builder::{Builder, Error, MAX_V7_SIGNATURE_COUNT},
+    zip248,
 };
 
 fn with_legacy_and_pq_inputs(mut builder: Builder<LocalNetwork, ()>) -> Builder<LocalNetwork, ()> {
@@ -64,6 +65,31 @@ fn pczt_builder_lock_time_sets_non_final_input_sequences() {
     let bundle = parts.transparent.unwrap();
     assert_eq!(bundle.inputs()[0].sequence(), &Some(u32::MAX - 1));
     assert_eq!(bundle.pq_inputs()[0].sequence(), &Some(u32::MAX - 1));
+}
+
+#[test]
+fn pczt_builder_checks_lock_time_against_expiry() {
+    let expiry = network().1;
+    let height = u32::from(expiry);
+    let build = |lock_time, expiry| {
+        with_legacy_and_pq_inputs(ordinary(TxVersion::V7))
+            .with_lock_time(lock_time)
+            .with_expiry_height(expiry)
+            .build_for_pczt(UnwrapErr(SysRng), &fee_rule())
+    };
+
+    for lock_time in [height, height + 1] {
+        assert!(matches!(
+            build(lock_time, expiry),
+            Err(Error::EmptyMiningWindow { lock_height, expiry_height })
+                if u32::from(lock_height) == lock_time && expiry_height == expiry
+        ));
+    }
+
+    // One eligible block, no expiry, and the first timestamp, respectively.
+    build(height - 1, expiry).unwrap();
+    build(height, 0u32.into()).unwrap();
+    build(zip248::MAX_EXPIRY_HEIGHT + 1, expiry).unwrap();
 }
 
 #[test]
