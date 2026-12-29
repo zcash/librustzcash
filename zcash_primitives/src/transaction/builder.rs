@@ -218,6 +218,13 @@ pub enum Error<FE, SE = Infallible> {
         /// The configured expiry height.
         expiry_height: BlockHeight,
     },
+    /// A nonzero lock time was configured, but the transaction has no eligible
+    /// transparent input whose non-final sequence number would make the lock time
+    /// take effect.
+    LockTimeWithoutEligibleInput {
+        /// The configured lock time.
+        lock_time: u32,
+    },
     /// A v7 coinbase bundle's height differs from the target block height.
     CoinbaseBlockHeightMismatch {
         /// The builder's target height.
@@ -326,6 +333,10 @@ impl<FE: fmt::Display, SE: fmt::Display> fmt::Display for Error<FE, SE> {
             Error::InvalidExpiryHeight { expiry_height } => write!(
                 f,
                 "Transaction expiry height {expiry_height} exceeds the ZIP 248 maximum"
+            ),
+            Error::LockTimeWithoutEligibleInput { lock_time } => write!(
+                f,
+                "Lock time {lock_time} requires at least one transparent input in a non-coinbase transaction"
             ),
             Error::CoinbaseBlockHeightMismatch {
                 target_height,
@@ -1223,6 +1234,11 @@ pub struct PcztParts<P: Parameters> {
     pub params: P,
     pub version: TxVersion,
     pub consensus_branch_id: BranchId,
+    /// The transaction lock time to use if no input requires a different one.
+    ///
+    /// Setting this field directly after [`Builder::build_for_pczt`] does not make
+    /// the transparent inputs non-final, so the lock time has no effect under ZIP 248.
+    /// Use [`Builder::with_lock_time`] instead.
     pub lock_time: u32,
     pub expiry_height: BlockHeight,
     pub transparent: Option<transparent::pczt::Bundle<Zatoshis>>,
@@ -1371,6 +1387,7 @@ pub struct Builder<P, U> {
     consensus_branch_id: BranchId,
     build_config: BuildConfig,
     target_height: BlockHeight,
+    lock_time: u32,
     expiry_height: BlockHeight,
     zip233_amount: Zatoshis,
     transparent_builder: TransparentBuilder<Zatoshis>,
@@ -1390,6 +1407,15 @@ impl<P, U> Builder<P, U> {
     /// Returns the target height of the transaction under construction.
     pub fn target_height(&self) -> BlockHeight {
         self.target_height
+    }
+
+    /// Returns the lock time of the transaction under construction.
+    ///
+    /// A value of 0 means no lock time. Values below 500,000,000 are block heights;
+    /// values of 500,000,000 or greater are Unix timestamps in seconds. See
+    /// [`Self::with_lock_time`].
+    pub fn lock_time(&self) -> u32 {
+        self.lock_time
     }
 
     /// Returns the expiry height of the transaction under construction.
@@ -1653,6 +1679,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             consensus_branch_id,
             build_config,
             target_height,
+            lock_time: 0,
             expiry_height,
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
@@ -1681,6 +1708,7 @@ impl<P: consensus::Parameters> Builder<P, ()> {
             consensus_branch_id: self.consensus_branch_id,
             build_config: self.build_config,
             target_height: self.target_height,
+            lock_time: self.lock_time,
             expiry_height: self.expiry_height,
             zip233_amount: self.zip233_amount,
             transparent_builder: self.transparent_builder,
@@ -1711,6 +1739,35 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         self
     }
 
+    /// Sets the lock time of the transaction under construction.
+    ///
+    /// The default is 0. Values below 500,000,000 are interpreted as block heights;
+    /// values of 500,000,000 or greater are interpreted as Unix timestamps in seconds.
+    /// The lock time is the earliest height or time at which the transaction may be
+    /// mined. The transaction's expiry height bounds the other end of the mining
+    /// window: the transaction must be mined before its expiry height. See
+    /// [`Self::with_expiry_height`].
+    ///
+    /// A nonzero lock time requires a non-coinbase transaction with at least one
+    /// transparent input (legacy or post-quantum); otherwise building the transaction
+    /// fails with [`Error::LockTimeWithoutEligibleInput`]. When the lock time is
+    /// nonzero, transparent inputs are built with the non-final sequence number
+    /// `0xffff_fffe` so that the lock time takes effect under ZIP 248. Setting the
+    /// lock time back to 0 restores final sequences (`u32::MAX`).
+    ///
+    /// For PCZT construction, use this method rather than modifying
+    /// [`PcztParts::lock_time`] after calling [`Self::build_for_pczt`].
+    pub fn with_lock_time(mut self, lock_time: u32) -> Self {
+        self.lock_time = lock_time;
+        self.transparent_builder
+            .set_input_sequence(if lock_time == 0 {
+                u32::MAX
+            } else {
+                u32::MAX - 1
+            });
+        self
+    }
+
     /// Verifies that a coinbase transaction's expiry height matches its target
     /// block height, as required for coinbase transactions.
     fn check_coinbase_expiry_height<FE, SE>(&self) -> Result<(), Error<FE, SE>> {
@@ -1718,6 +1775,26 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             Err(Error::CoinbaseExpiryHeightMismatch {
                 target_height: self.target_height,
                 expiry_height: self.expiry_height,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Refuses a nonzero lock time when no transparent input can enforce it.
+    fn check_lock_time<FE, SE>(&self) -> Result<(), Error<FE, SE>> {
+        if self.lock_time == 0 {
+            return Ok(());
+        }
+        #[cfg(feature = "transparent-inputs")]
+        let has_transparent_input = !self.transparent_builder.inputs().is_empty()
+            || !self.transparent_builder.pq_inputs().is_empty();
+        #[cfg(not(feature = "transparent-inputs"))]
+        let has_transparent_input = false;
+
+        if self.build_config.is_coinbase() || !has_transparent_input {
+            Err(Error::LockTimeWithoutEligibleInput {
+                lock_time: self.lock_time,
             })
         } else {
             Ok(())
@@ -2175,6 +2252,8 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     /// [`transparent::builder::NoPqKeys`]. A missing key returns
     /// [`Error::TransparentBuild`] with [`transparent::builder::Error::MissingSigningKey`].
     /// A failure of `pq_signer` returns [`Error::PqSigner`] with the signer's error.
+    /// A nonzero lock time without an eligible transparent input returns
+    /// [`Error::LockTimeWithoutEligibleInput`].
     ///
     /// [Sapling metadata]: ::sapling::builder::SaplingMetadata
     /// [Orchard metadata]: ::orchard::builder::BundleMetadata
@@ -2198,6 +2277,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         output_prover: &OP,
         fee_rule: &FR,
     ) -> Result<BuildResult, Error<FR::Error, S::Error>> {
+        self.check_lock_time::<FR::Error, S::Error>()?;
         match &self.build_config {
             BuildConfig::V7Coinbase(_) => self.build_internal::<Unauthorized, _, _, _, _, _>(
                 |b| Ok(b.build()),
@@ -2465,7 +2545,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
         let unauthed_tx: TransactionData<A> = TransactionData::from_parts_with_value_pool_deltas(
             self.tx_version,
             self.consensus_branch_id,
-            0,
+            self.lock_time,
             self.expiry_height,
             vp_deltas,
             transparent_bundle,
@@ -2744,7 +2824,8 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
     /// PQ inputs and outputs require V7 and NU8 activation at the target height;
     /// otherwise this method returns [`Error::TargetIncompatible`]. The default
     /// transaction version at NU8 is V6. A PQ coin with a scheme unsupported
-    /// by PCZT v3 returns [`Error::TransparentBuild`].
+    /// by PCZT v3 returns [`Error::TransparentBuild`]. A nonzero lock time without
+    /// an eligible transparent input returns [`Error::LockTimeWithoutEligibleInput`].
     pub fn build_for_pczt<R: Rng + CryptoRng, FR: FeeRule>(
         self,
         mut rng: R,
@@ -2753,6 +2834,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         if self.build_config.is_coinbase() {
             return Err(Error::CoinbaseUnsupportedByPczt);
         }
+        self.check_lock_time::<FR::Error, Infallible>()?;
         if self.zip233_amount != Zatoshis::ZERO && self.tx_version != TxVersion::V7 {
             return Err(Error::Zip233UnsupportedByPczt);
         }
@@ -2832,7 +2914,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             self.params,
             self.tx_version,
             self.consensus_branch_id,
-            0,
+            self.lock_time,
             self.expiry_height,
             transparent_bundle,
             sapling_bundle,
@@ -5007,6 +5089,7 @@ mod tests {
                 ironwood_padding: BundlePadding::DEFAULT,
             },
             target_height: sapling_activation_height,
+            lock_time: 0,
             expiry_height: sapling_activation_height + default_tx_expiry_delta(consensus_branch_id),
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
@@ -5067,6 +5150,7 @@ mod tests {
                 ironwood_padding: BundlePadding::DEFAULT,
             },
             target_height: tx_height,
+            lock_time: 0,
             expiry_height: tx_height + default_tx_expiry_delta(consensus_branch_id),
             zip233_amount: Zatoshis::ZERO,
             transparent_builder: TransparentBuilder::empty(),
@@ -5150,6 +5234,89 @@ mod tests {
             .mock_build(&transparent_signing_set, &[], &[], UnwrapErr(SysRng))
             .unwrap();
         assert_eq!(res.transaction().expiry_height(), 0u32.into());
+    }
+
+    #[test]
+    #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]
+    fn build_rejects_lock_time_without_transparent_inputs() {
+        const LOCK_TIME: u32 = 100;
+        let tx_height = TEST_NETWORK
+            .activation_height(NetworkUpgrade::Sapling)
+            .unwrap();
+        let build_config = BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor: None,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        };
+        let mut builder =
+            Builder::new(TEST_NETWORK, tx_height, build_config).with_lock_time(LOCK_TIME);
+        builder
+            .add_transparent_output(&TransparentAddress::PublicKeyHash([0; 20]), Zatoshis::ZERO)
+            .unwrap();
+
+        assert!(matches!(
+            builder.mock_build(
+                &TransparentSigningSet::new(),
+                &[],
+                &[],
+                UnwrapErr(SysRng),
+            ),
+            Err(Error::LockTimeWithoutEligibleInput { lock_time }) if lock_time == LOCK_TIME
+        ));
+    }
+
+    #[test]
+    #[cfg(all(feature = "circuits", feature = "transparent-inputs"))]
+    fn build_uses_lock_time_with_non_final_input_sequences() {
+        const LOCK_TIME: u32 = 100;
+        let tx_height = TEST_NETWORK
+            .activation_height(NetworkUpgrade::Sapling)
+            .unwrap();
+        let build_config = BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: None,
+            ironwood_anchor: None,
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        };
+        let mut builder =
+            Builder::new(TEST_NETWORK, tx_height, build_config).with_lock_time(LOCK_TIME);
+        assert_eq!(builder.lock_time(), LOCK_TIME);
+
+        let mut transparent_signing_set = TransparentSigningSet::new();
+        let sk = secp256k1::SecretKey::from_secret_bytes(TEST_TRANSPARENT_SECRET_KEY).unwrap();
+        let pubkey = transparent_signing_set.add_key(sk);
+        let prev_coin = TxOut::new(
+            Zatoshis::const_from_u64(50_000),
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        builder
+            .add_transparent_p2pkh_input(pubkey, OutPoint::fake(), prev_coin)
+            .unwrap();
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                Zatoshis::const_from_u64(40_000),
+            )
+            .unwrap();
+
+        let res = builder
+            .mock_build(&transparent_signing_set, &[], &[], UnwrapErr(SysRng))
+            .unwrap();
+        let transaction = res.transaction();
+        assert_eq!(transaction.lock_time(), LOCK_TIME);
+        assert_eq!(
+            transaction
+                .transparent_bundle()
+                .unwrap()
+                .vin()
+                .first()
+                .unwrap()
+                .sequence(),
+            u32::MAX - 1
+        );
     }
 
     #[test]
