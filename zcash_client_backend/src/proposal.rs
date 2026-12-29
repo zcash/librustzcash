@@ -2183,7 +2183,7 @@ mod tests {
     use {
         crate::wallet::{WalletTransparentOutput, testing::arb_pq_wallet_output},
         transparent::{
-            address::{TransparentAddress, testing::arb_transparent_addr},
+            address::{Script, TransparentAddress, testing::arb_transparent_addr},
             bundle::{OutPoint, TxOut},
         },
         zcash_primitives::transaction::fees::{
@@ -2204,7 +2204,8 @@ mod tests {
             let outpoint = pq.outpoint().clone();
             let exp_txid = TxId::from_bytes(*outpoint.hash());
             let exp_index = outpoint.n();
-            let coin = TxOut::new(pq.value(), address.script().into());
+            let script_pubkey = Script::from(address.script());
+            let coin = TxOut::new(pq.value(), script_pubkey);
             let legacy = WalletTransparentOutput::from_parts(
                 outpoint, coin, None, None, None, None,
             ).unwrap();
