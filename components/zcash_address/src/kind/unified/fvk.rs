@@ -4,7 +4,7 @@ use core::{convert::TryInto, fmt};
 use zcash_protocol::consensus::NetworkType;
 
 use super::{
-    Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem,
+    Container, DataTypecode, Encoding, P2shItemKind, ParseError, Uitem, Zip273Fvk,
     private::{ContainerKind, SealedContainer, SealedItem, validate_p2sh_item},
 };
 use crate::{constants, unified::Revision};
@@ -48,6 +48,15 @@ pub enum Fvk {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     P2sh(Vec<u8>),
 
+    /// The public keys and the script pattern of a list of post-quantum P2SH receivers, as
+    /// specified in [ZIP 316]. Only a Revision 2 UFVK can hold this item.
+    ///
+    /// If a consumer does not support the scheme and the script pattern of the item, the
+    /// consumer must report that it cannot scan for the receivers.
+    ///
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
+    Zip273(Zip273Fvk),
+
     Unknown {
         typecode: u32,
         data: Vec<u8>,
@@ -61,6 +70,7 @@ impl fmt::Debug for Fvk {
             Fvk::Sapling(_) => f.debug_tuple("Fvk::Sapling").field(&"...").finish(),
             Fvk::P2pkh(_) => f.debug_tuple("Fvk::P2pkh").field(&"...").finish(),
             Fvk::P2sh(_) => f.debug_tuple("Fvk::P2sh").field(&"...").finish(),
+            Fvk::Zip273(_) => f.debug_tuple("Fvk::Zip273").field(&"...").finish(),
             Fvk::Unknown { typecode, .. } => f
                 .debug_struct("Fvk::Unknown")
                 .field("typecode", typecode)
@@ -77,17 +87,18 @@ impl SealedItem for Fvk {
                 .map_err(ParseError::InvalidP2shItem)?;
             return Ok(Fvk::P2sh(data.to_vec()));
         }
+        if typecode == DataTypecode::Zip273 {
+            return Zip273Fvk::from_bytes(data)
+                .map(Fvk::Zip273)
+                .map_err(ParseError::InvalidZip273Fvk);
+        }
         let data = data.to_vec();
         match typecode {
             DataTypecode::P2pkh => data.try_into().map(Fvk::P2pkh),
             DataTypecode::P2sh => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),
-            // No ZIP defines a full viewing key item with the post-quantum P2SH typecode.
-            DataTypecode::Zip273 => Ok(Fvk::Unknown {
-                typecode: u32::from(typecode),
-                data,
-            }),
+            DataTypecode::Zip273 => unreachable!("handled above"),
             DataTypecode::Unknown(tc) => Ok(Fvk::Unknown { typecode: tc, data }),
         }
         .map_err(|e| {
@@ -102,6 +113,7 @@ impl SealedItem for Fvk {
         match self {
             Fvk::P2pkh(_) => DataTypecode::P2pkh,
             Fvk::P2sh(_) => DataTypecode::P2sh,
+            Fvk::Zip273(_) => DataTypecode::Zip273,
             Fvk::Sapling(_) => DataTypecode::Sapling,
             Fvk::Orchard(_) => DataTypecode::Orchard,
             Fvk::Unknown { typecode, .. } => DataTypecode::Unknown(*typecode),
@@ -112,10 +124,22 @@ impl SealedItem for Fvk {
         match self {
             Fvk::P2pkh(data) => data,
             Fvk::P2sh(data) => data,
+            Fvk::Zip273(item) => item.as_bytes(),
             Fvk::Sapling(data) => data,
             Fvk::Orchard(data) => data,
             Fvk::Unknown { data, .. } => data,
         }
+    }
+
+    fn zip273_entry_count(&self) -> Option<u64> {
+        match self {
+            Fvk::Zip273(item) => Some(u64::from(item.entry_count())),
+            _ => None,
+        }
+    }
+
+    fn is_zip48_threshold(&self) -> bool {
+        matches!(self, Fvk::Zip273(item) if item.is_zip48_threshold())
     }
 }
 
@@ -763,41 +787,364 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ufvk_with_pq_p2sh_typecode_item_decodes_with_the_item_as_unknown() {
-        // ZIP 273 assigns this typecode to a post-quantum P2SH receiver. No ZIP defines a
-        // full viewing key item with this typecode.
-        let pq_p2sh_typecode = u32::from(DataTypecode::Zip273);
-        let unknown_item = Fvk::Unknown {
-            typecode: pq_p2sh_typecode,
-            data: vec![0; 33],
+    mod pq_p2sh {
+        use alloc::vec::Vec;
+
+        use proptest::prelude::*;
+        use zcash_protocol::consensus::{NetworkType, testing::arb_network_type};
+
+        use super::super::{Fvk, ParseError, Ufvk};
+        use super::{p2sh_item_payload, uniform65, uniform96};
+        use crate::kind::unified::{
+            Container, DataTypecode, Encoding, Item, MetadataItem, Revision, Typecode, Uitem,
+            Zip273Fvk, Zip273FvkError, Zip273IndexMapping, Zip273IndexMappingError,
+            Zip273IndexRecord, Zip273Scheme, Zip273ScriptPattern,
+            address::testing::{arb_zip273_fvk, arb_zip273_index_mapping},
+            tests::arb_metadata_items,
         };
 
-        for revision in [Revision::R0, Revision::R2] {
-            let encoded = Ufvk {
-                revision,
-                items: vec![
-                    Uitem::Data(Fvk::Orchard([0; 96])),
-                    Uitem::Data(unknown_item.clone()),
-                ],
-            }
-            .encode(&NetworkType::Main);
+        /// The complete policy in the section "Encoded wallet policy on Testnet" of ZIP 48,
+        /// which discloses the origins of both cosigners.
+        const ZIP48_POLICY: &str = "\
+            5a34385001000000\
+            010001010002\
+            01\
+            0707070707070707070707070707070707070707070707070707070707070707\
+            3005010399910800000100\
+            02\
+            03030303030303030303030303030303030303030303030303030303030303030303030303030303\
+            02020202020202020202020202020202020202020202020202020202020202020202020202020202\
+            01\
+            0606060606060606060606060606060606060606060606060606060606060606\
+            3005010399910800000101\
+            01\
+            01010101010101010101010101010101010101010101010101010101010101010101010101010101";
 
-            let (network, decoded_revision, decoded) = Ufvk::decode(&encoded).unwrap();
-            assert_eq!(network, NetworkType::Main);
-            assert_eq!(decoded_revision, revision);
+        /// The export in the section "Export with one origin omitted" of ZIP 48.
+        const ZIP48_POLICY_WITH_ONE_ORIGIN: &str = "\
+            5a34385001000000\
+            010001010002\
+            01\
+            0707070707070707070707070707070707070707070707070707070707070707\
+            3005010399910800000100\
+            02\
+            03030303030303030303030303030303030303030303030303030303030303030303030303030303\
+            02020202020202020202020202020202020202020202020202020202020202020202020202020202\
+            00\
+            01\
+            01010101010101010101010101010101010101010101010101010101010101010101010101010101";
+
+        /// The export in the section "Partial policy export on Testnet" of ZIP 48, which
+        /// covers only child 9.
+        const ZIP48_PARTIAL_POLICY: &str = "\
+            5a34385001000000\
+            010001010902\
+            01\
+            0808080808080808080808080808080808080808080808080808080808080808\
+            3005010399910800090100\
+            01\
+            04040404040404040404040404040404040404040404040404040404040404040404040404040404\
+            00\
+            01\
+            05050505050505050505050505050505050505050505050505050505050505050505050505050505";
+
+        fn decode_hex(hex: &str) -> Vec<u8> {
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect()
+        }
+
+        /// Constructs a single-key item with `entry_count` keys.
+        fn single_key_item(entry_count: u32) -> Fvk {
+            const KEY_LEN: usize = 40;
+            let key_data = vec![7; KEY_LEN * usize::try_from(entry_count).unwrap()];
+            Fvk::Zip273(
+                Zip273Fvk::from_parts(
+                    Zip273Scheme::BONSAI,
+                    Zip273ScriptPattern::SINGLE_KEY,
+                    entry_count,
+                    &key_data,
+                )
+                .unwrap(),
+            )
+        }
+
+        /// Constructs a threshold item with one entry from the hex encoding of a policy.
+        fn threshold_item(policy: &str) -> Fvk {
+            Fvk::Zip273(
+                Zip273Fvk::from_parts(
+                    Zip273Scheme::BONSAI,
+                    Zip273ScriptPattern::ZIP48_THRESHOLD,
+                    1,
+                    &decode_hex(policy),
+                )
+                .unwrap(),
+            )
+        }
+
+        fn mapping_item<T>(mapping: Zip273IndexMapping) -> Uitem<T> {
+            Uitem::Metadata(MetadataItem::Zip273IndexMapping(mapping))
+        }
+
+        /// Checks that both `try_from_items` and `decode` return `exp_error` for a UFVK with
+        /// the given items.
+        fn check_rejected(revision: Revision, mut items: Vec<Uitem<Fvk>>, exp_error: ParseError) {
+            let constructed = Ufvk::try_from_items(revision, items.clone());
+
+            items.sort_unstable_by(Uitem::encoding_order);
+            // Construct the container directly, because `try_from_items` rejects it.
+            let encoded = Ufvk { revision, items }.encode(&NetworkType::Main);
+            let decoded = Ufvk::decode(&encoded).map(|(_, _, ufvk)| ufvk);
+
+            let exp_result = Err(exp_error);
+            assert_eq!(constructed, exp_result);
+            assert_eq!(decoded, exp_result);
+        }
+
+        prop_compose! {
+            fn arb_pq_item_and_mapping()(item in arb_zip273_fvk())(
+                mapping in arb_zip273_index_mapping(item.entry_count()),
+                item in Just(item),
+            ) -> (Zip273Fvk, Zip273IndexMapping) {
+                (item, mapping)
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn a_ufvk_with_a_pq_item_survives_its_encoding(
+                network in arb_network_type(),
+                (pq_item, mapping) in arb_pq_item_and_mapping(),
+                orchard in prop::option::of(uniform96()),
+                p2pkh in prop::option::of(uniform65()),
+                omit_mapping in any::<bool>(),
+                metadata in arb_metadata_items(),
+            ) {
+                // Only a key without a P2PKH item can omit the mapping.
+                let mapping = (p2pkh.is_some() || !omit_mapping).then_some(mapping);
+                let items = p2pkh
+                    .map(Fvk::P2pkh)
+                    .into_iter()
+                    .chain(orchard.map(Fvk::Orchard))
+                    .chain(Some(Fvk::Zip273(pq_item)))
+                    .map(Uitem::Data)
+                    .chain(metadata)
+                    .chain(mapping.map(mapping_item))
+                    .collect();
+                let exp_ufvk = Ufvk::try_from_items(Revision::R2, items).unwrap();
+
+                let decoded = Ufvk::decode(&exp_ufvk.encode(&network));
+
+                prop_assert_eq!(decoded, Ok((network, Revision::R2, exp_ufvk)));
+            }
+        }
+
+        #[test]
+        fn a_threshold_item_has_the_encoding_of_the_zip_316_examples() {
+            for policy in [
+                ZIP48_POLICY,
+                ZIP48_POLICY_WITH_ONE_ORIGIN,
+                ZIP48_PARTIAL_POLICY,
+            ] {
+                let item = threshold_item(policy);
+                let policy = decode_hex(policy);
+                assert_eq!(item.typed_encoding()[..], {
+                    let data = [&[1, 1, 1][..], &policy].concat();
+                    [&[0x04, u8::try_from(data.len()).unwrap()][..], &data].concat()
+                });
+
+                let ufvk = Ufvk::try_from_items(
+                    Revision::R2,
+                    vec![Uitem::Data(item), mapping_item(Zip273IndexMapping::empty())],
+                )
+                .unwrap();
+                assert_eq!(
+                    Ufvk::decode(&ufvk.encode(&NetworkType::Test)),
+                    Ok((NetworkType::Test, Revision::R2, ufvk))
+                );
+            }
+        }
+
+        #[test]
+        fn an_absent_mapping_and_an_empty_mapping_decode_to_different_keys() {
+            let absent =
+                Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(single_key_item(2))]).unwrap();
+            let empty = Ufvk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(single_key_item(2)),
+                    mapping_item(Zip273IndexMapping::empty()),
+                ],
+            )
+            .unwrap();
+
+            let decode = |ufvk: &Ufvk| Ufvk::decode(&ufvk.encode(&NetworkType::Main)).unwrap().2;
+            let (absent, empty) = (decode(&absent), decode(&empty));
+
+            assert!(absent.metadata_items().is_empty());
             assert_eq!(
-                decoded.items_as_parsed(),
-                &[
-                    Uitem::Data(Fvk::Orchard([0; 96])),
-                    Uitem::Data(unknown_item.clone()),
+                empty.metadata_items(),
+                [&MetadataItem::Zip273IndexMapping(
+                    Zip273IndexMapping::empty()
+                )]
+            );
+        }
+
+        #[test]
+        fn an_unknown_item_with_the_pq_typecode_is_interpreted_on_construction() {
+            let exp_item = single_key_item(1);
+            let alias = Fvk::Unknown {
+                typecode: u32::from(DataTypecode::Zip273),
+                data: match &exp_item {
+                    Fvk::Zip273(item) => item.as_bytes().to_vec(),
+                    other => panic!("{other:?} is not a post-quantum item"),
+                },
+            };
+            let ufvk = Ufvk::try_from_items(Revision::R2, vec![Uitem::Data(alias)]).unwrap();
+            assert_eq!(ufvk.items(), [exp_item]);
+        }
+
+        #[test]
+        fn a_malformed_pq_item_is_rejected() {
+            check_rejected(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Fvk::Orchard([1; 96])),
+                    Uitem::Data(Fvk::Unknown {
+                        typecode: u32::from(DataTypecode::Zip273),
+                        data: vec![1, 0, 0, 7],
+                    }),
+                ],
+                ParseError::InvalidZip273Fvk(Zip273FvkError::EntryCount(0)),
+            );
+        }
+
+        #[test]
+        fn a_revision_0_ufvk_with_a_pq_item_is_rejected() {
+            check_rejected(
+                Revision::R0,
+                vec![
+                    Uitem::Data(Fvk::Orchard([1; 96])),
+                    Uitem::Data(single_key_item(1)),
+                ],
+                ParseError::NotDefinedInRevision {
+                    typecode: Typecode::ZIP273,
+                    revision: Revision::R0,
+                },
+            );
+        }
+
+        #[test]
+        fn a_sapling_item_beside_a_pq_item_is_rejected() {
+            check_rejected(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Fvk::Sapling([1; 128])),
+                    Uitem::Data(single_key_item(1)),
+                    mapping_item(Zip273IndexMapping::empty()),
+                ],
+                ParseError::NotPermittedBesideZip273(DataTypecode::Sapling),
+            );
+        }
+
+        #[test]
+        fn an_orchard_item_is_rejected_only_beside_a_threshold_item() {
+            let with_orchard = |pq_item| {
+                vec![
+                    Uitem::Data(Fvk::Orchard([1; 96])),
+                    Uitem::Data(pq_item),
+                    mapping_item(Zip273IndexMapping::empty()),
                 ]
+            };
+            assert!(Ufvk::try_from_items(Revision::R2, with_orchard(single_key_item(1))).is_ok());
+            check_rejected(
+                Revision::R2,
+                with_orchard(threshold_item(ZIP48_POLICY)),
+                ParseError::NotPermittedBesideZip273(DataTypecode::Orchard),
             );
-            assert_eq!(decoded.encode(&NetworkType::Main), encoded);
-            assert_eq!(
-                Ufvk::try_from_items(revision, decoded.items_as_parsed().to_vec()),
-                Ok(decoded)
+        }
+
+        #[test]
+        fn a_legacy_transparent_item_beside_a_pq_item_requires_a_mapping() {
+            let policy = p2sh_item_payload("sh(sortedmulti(2,@0/**,@1/**,@2/**))", 3);
+            for legacy in [Fvk::P2pkh([2; 65]), Fvk::P2sh(policy)] {
+                let items = vec![Uitem::Data(legacy), Uitem::Data(single_key_item(1))];
+                check_rejected(
+                    Revision::R2,
+                    items.clone(),
+                    ParseError::MissingZip273IndexMapping,
+                );
+
+                let with_mapping = items
+                    .into_iter()
+                    .chain(Some(mapping_item(Zip273IndexMapping::empty())))
+                    .collect();
+                assert!(Ufvk::try_from_items(Revision::R2, with_mapping).is_ok());
+            }
+        }
+
+        #[test]
+        fn a_mapping_without_a_pq_item_is_rejected() {
+            check_rejected(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Fvk::Orchard([1; 96])),
+                    mapping_item(Zip273IndexMapping::empty()),
+                ],
+                ParseError::UnexpectedZip273IndexMapping,
             );
+        }
+
+        #[test]
+        fn a_mapping_beyond_the_entry_count_is_rejected_for_every_script_pattern() {
+            const ENTRY_COUNT: u32 = 2;
+
+            let mapping =
+                Zip273IndexMapping::from_records(&[
+                    Zip273IndexRecord::from_parts(0, ENTRY_COUNT).unwrap()
+                ])
+                .unwrap();
+            let unknown_pattern = Zip273Fvk::from_parts(
+                Zip273Scheme::BONSAI,
+                Zip273ScriptPattern::from_u8(0xFF),
+                ENTRY_COUNT,
+                &[7; 32],
+            )
+            .unwrap();
+            for item in [single_key_item(ENTRY_COUNT), Fvk::Zip273(unknown_pattern)] {
+                check_rejected(
+                    Revision::R2,
+                    vec![Uitem::Data(item), mapping_item(mapping.clone())],
+                    ParseError::InvalidZip273IndexMapping(
+                        Zip273IndexMappingError::ArrayIndexOutOfRange {
+                            array_index: ENTRY_COUNT,
+                            entry_count: u64::from(ENTRY_COUNT),
+                        },
+                    ),
+                );
+            }
+        }
+
+        #[test]
+        fn a_mapping_with_a_partial_record_is_rejected() {
+            const PARTIAL_LEN: usize = 7;
+            check_rejected(
+                Revision::R2,
+                vec![
+                    Uitem::Data(single_key_item(1)),
+                    Uitem::Metadata(MetadataItem::Unknown {
+                        typecode: 0xE2,
+                        data: vec![0; PARTIAL_LEN],
+                    }),
+                ],
+                ParseError::InvalidZip273IndexMapping(Zip273IndexMappingError::Length(PARTIAL_LEN)),
+            );
+        }
+
+        #[test]
+        fn pq_item_debug_output_is_redacted() {
+            assert_eq!(format!("{:?}", single_key_item(1)), "Fvk::Zip273(\"...\")");
         }
     }
 

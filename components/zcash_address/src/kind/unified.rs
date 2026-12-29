@@ -19,12 +19,16 @@ pub(crate) mod fvk;
 pub(crate) mod ivk;
 mod revision;
 mod zip273;
+mod zip273_fvk;
+mod zip273_index;
 
 pub use address::{Address, Receiver};
 pub use fvk::{Fvk, Ufvk};
 pub use ivk::{Ivk, Uivk};
 pub use revision::Revision;
 pub use zip273::{Zip273Receiver, Zip273Receivers, Zip273Scheme};
+pub use zip273_fvk::{Zip273Fvk, Zip273FvkError, Zip273ScriptPattern};
+pub use zip273_index::{Zip273IndexMapping, Zip273IndexMappingError, Zip273IndexRecord};
 
 #[cfg(feature = "test-dependencies")]
 pub use address::testing;
@@ -65,19 +69,22 @@ pub enum DataTypecode {
     /// In an address, a post-quantum pay-to-script-hash receiver for post-quantum output
     /// format 0, as specified in [ZIP 273]. This is a transparent receiver.
     ///
-    /// In a Revision 2 incoming viewing key, a list of such receivers. No ZIP defines an
-    /// item of this typecode in a full viewing key of any revision, or in a Revision 0
-    /// incoming viewing key. In those keys, a decoder returns an item of this typecode
-    /// as an unknown item, with the typecode `Unknown(0x04)`.
+    /// In a Revision 2 incoming viewing key, a list of such receivers. In a Revision 2
+    /// full viewing key, the public keys and the script pattern of such receivers, as
+    /// specified in [ZIP 316]. A Revision 0 viewing key cannot hold an item of this
+    /// typecode, and a decoder rejects a key that does.
     ///
     /// A producer must not put an item of this typecode in a Revision 0 address. A
     /// consumer accepts a Revision 0 address that holds the item beside an Orchard item,
     /// if the address is otherwise valid.
     ///
-    /// A container that holds an item of this typecode cannot also hold a P2PKH item, a
-    /// P2SH item or a Sapling item.
+    /// A container that holds an item of this typecode cannot also hold a Sapling item. An
+    /// address that holds an item of this typecode cannot also hold a P2PKH or P2SH item. A
+    /// viewing key can hold one P2PKH or P2SH item beside it, if the key also holds a
+    /// [`MetadataItem::Zip273IndexMapping`].
     ///
     /// [ZIP 273]: https://zips.z.cash/zip-0273
+    /// [ZIP 316]: https://zips.z.cash/zip-0316
     Zip273,
     /// An unknown data typecode.
     Unknown(u32),
@@ -169,6 +176,9 @@ pub enum MetadataTypecode {
     ExpiryHeight,
     /// Expiry time (typecode 0xE1). 8-byte little-endian Unix timestamp.
     ExpiryTime,
+    /// Index mapping of a post-quantum P2SH viewing key item (typecode 0xE2). A sequence of
+    /// 8-byte records.
+    Zip273IndexMapping,
     /// An unknown metadata typecode.
     Unknown(u32),
 }
@@ -191,6 +201,7 @@ impl From<MetadataTypecode> for u32 {
             MetadataTypecode::BirthdayHeight => 0xC0,
             MetadataTypecode::ExpiryHeight => 0xE0,
             MetadataTypecode::ExpiryTime => 0xE1,
+            MetadataTypecode::Zip273IndexMapping => 0xE2,
             MetadataTypecode::Unknown(tc) => tc,
         }
     }
@@ -294,8 +305,9 @@ impl TryFrom<u32> for Typecode {
                     0xC0 => Ok(Typecode::Metadata(MetadataTypecode::BirthdayHeight)),
                     0xE0 => Ok(Typecode::Metadata(MetadataTypecode::ExpiryHeight)),
                     0xE1 => Ok(Typecode::Metadata(MetadataTypecode::ExpiryTime)),
+                    0xE2 => Ok(Typecode::Metadata(MetadataTypecode::Zip273IndexMapping)),
                     // 0xC1..=0xDF: unknown SHOULD-understand metadata
-                    // 0xE2..=0xFC: unknown MUST-understand metadata
+                    // 0xE3..=0xFC: unknown MUST-understand metadata
                     _ => Ok(Typecode::Metadata(MetadataTypecode::Unknown(tc))),
                 }
             }
@@ -329,6 +341,14 @@ pub enum MetadataItem {
     ExpiryHeight(u32),
     /// An expiry time, encoded as an 8-byte little-endian Unix timestamp.
     ExpiryTime(u64),
+    /// The mapping from diversifier indices to entries of the post-quantum P2SH item of a
+    /// viewing key. Only a Revision 2 viewing key that holds a post-quantum P2SH item can
+    /// hold this item.
+    ///
+    /// Software that copies a viewing key must copy this item. Without this item, the
+    /// holder of the copy may issue an address for every entry of the post-quantum P2SH
+    /// item.
+    Zip273IndexMapping(Zip273IndexMapping),
     /// An unknown metadata item.
     Unknown { typecode: u32, data: Vec<u8> },
 }
@@ -340,6 +360,7 @@ impl MetadataItem {
             MetadataItem::BirthdayHeight(_) => MetadataTypecode::BirthdayHeight,
             MetadataItem::ExpiryHeight(_) => MetadataTypecode::ExpiryHeight,
             MetadataItem::ExpiryTime(_) => MetadataTypecode::ExpiryTime,
+            MetadataItem::Zip273IndexMapping(_) => MetadataTypecode::Zip273IndexMapping,
             MetadataItem::Unknown { typecode, .. } => MetadataTypecode::Unknown(*typecode),
         }
     }
@@ -350,6 +371,7 @@ impl MetadataItem {
             MetadataItem::BirthdayHeight(h) => h.to_le_bytes().to_vec(),
             MetadataItem::ExpiryHeight(h) => h.to_le_bytes().to_vec(),
             MetadataItem::ExpiryTime(t) => t.to_le_bytes().to_vec(),
+            MetadataItem::Zip273IndexMapping(mapping) => mapping.to_bytes(),
             MetadataItem::Unknown { data, .. } => data.clone(),
         }
     }
@@ -505,9 +527,21 @@ pub enum ParseError {
     /// bytes, which is outside the range [`f4jumble::VALID_LENGTH`] that F4Jumble accepts.
     InvalidEncodedLength(usize),
     /// The unified container holds a post-quantum P2SH item and a data item of this
-    /// typecode. A container that holds a post-quantum P2SH item cannot also hold a
-    /// P2PKH item, a P2SH item or a Sapling item.
+    /// typecode, which the container cannot hold together:
+    /// - No container can hold a Sapling item beside a post-quantum P2SH item.
+    /// - A Unified Address cannot hold a P2PKH or P2SH item beside it.
+    /// - A Unified Full Viewing Key cannot hold an Orchard item beside a post-quantum P2SH
+    ///   item for ZIP 48 threshold receivers.
     NotPermittedBesideZip273(DataTypecode),
+    /// A post-quantum P2SH full viewing key item is structurally invalid.
+    InvalidZip273Fvk(Zip273FvkError),
+    /// The index mapping of a post-quantum P2SH viewing key item is invalid.
+    InvalidZip273IndexMapping(Zip273IndexMappingError),
+    /// A unified viewing key holds an index mapping, but holds no post-quantum P2SH item.
+    UnexpectedZip273IndexMapping,
+    /// A unified viewing key holds a post-quantum P2SH item and a P2PKH or P2SH item, but
+    /// holds no index mapping.
+    MissingZip273IndexMapping,
     /// A Unified Address holds a metadata item of a type that only a unified viewing key
     /// can hold.
     NotPermittedInAddress(MetadataTypecode),
@@ -584,6 +618,24 @@ impl fmt::Display for ParseError {
                     u32::from(*typecode)
                 )
             }
+            ParseError::InvalidZip273Fvk(e) => {
+                write!(f, "Invalid post-quantum P2SH full viewing key item: {e}")
+            }
+            ParseError::InvalidZip273IndexMapping(e) => {
+                write!(f, "Invalid post-quantum index mapping: {e}")
+            }
+            ParseError::UnexpectedZip273IndexMapping => {
+                write!(
+                    f,
+                    "Viewing key contains an index mapping but no post-quantum P2SH item"
+                )
+            }
+            ParseError::MissingZip273IndexMapping => {
+                write!(
+                    f,
+                    "Viewing key contains post-quantum P2SH and legacy transparent items but no index mapping"
+                )
+            }
             ParseError::NotPermittedInAddress(typecode) => {
                 write!(
                     f,
@@ -616,7 +668,7 @@ pub(crate) mod private {
 
     use super::{
         MUST_UNDERSTAND_METADATA_MIN, MetadataItem, MetadataTypecode, PADDING_LEN, ParseError,
-        Typecode, Uitem,
+        Typecode, Uitem, Zip273IndexMapping,
     };
     use crate::unified::Revision;
     use zcash_encoding::CompactSize;
@@ -627,6 +679,18 @@ pub(crate) mod private {
         fn parse(typecode: super::DataTypecode, data: &[u8]) -> Result<Self, ParseError>;
         fn typecode(&self) -> super::DataTypecode;
         fn data(&self) -> &[u8];
+
+        /// Returns the number of entries in this item if it is a post-quantum P2SH viewing
+        /// key item, and `None` for every other item.
+        fn zip273_entry_count(&self) -> Option<u64> {
+            None
+        }
+
+        /// Returns whether this item describes ZIP 48 threshold receivers. An exporter must
+        /// not put an Orchard item beside such an item.
+        fn is_zip48_threshold(&self) -> bool {
+            false
+        }
 
         fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
             match super::DataTypecode::preference_order(&a.typecode(), &b.typecode()) {
@@ -696,12 +760,12 @@ pub(crate) mod private {
     }
 
     impl ContainerKind {
-        /// Returns whether [ZIP 316] or [ZIP 273] defines a data item of a typecode in a
-        /// container of this kind at a revision.
+        /// Returns whether a consumer interprets a data item of a typecode in a container of
+        /// this kind at a revision.
         ///
-        /// Under ZIP 316, a consumer must treat an item of a typecode without a defined
-        /// meaning as an item with a typecode that the consumer does not recognise. The
-        /// decoder therefore returns such an item as an unknown item.
+        /// Under [ZIP 316], a consumer must treat a P2SH item in a Revision 0 viewing key as
+        /// an item with a typecode that the consumer does not recognise. The decoder
+        /// therefore returns such an item as an unknown item.
         ///
         /// Preconditions: None.
         ///
@@ -709,15 +773,14 @@ pub(crate) mod private {
         /// - `revision`: the revision of the container.
         /// - `typecode`: the typecode of a data item.
         ///
-        /// Outputs: `false` for the P2SH typecode in a Revision 0 viewing key. `false` for
-        /// the post-quantum P2SH typecode in a full viewing key of any revision, and in a
-        /// Revision 0 incoming viewing key. `true` in every other case, which includes
-        /// every unknown typecode.
+        /// Outputs: `false` for the P2SH typecode in a Revision 0 viewing key. `true` in
+        /// every other case, which includes every unknown typecode. The result is also
+        /// `true` for the post-quantum P2SH typecode in a Revision 0 viewing key, because a
+        /// consumer must reject that key instead of ignoring the item.
         ///
         /// Side effects: None.
         ///
         /// [ZIP 316]: https://zips.z.cash/zip-0316
-        /// [ZIP 273]: https://zips.z.cash/zip-0273
         pub fn defines_data_typecode(
             self,
             revision: Revision,
@@ -733,11 +796,9 @@ pub(crate) mod private {
                     super::DataTypecode::P2sh,
                     ContainerKind::FullViewingKey | ContainerKind::IncomingViewingKey,
                 ) => is_r2,
-                (super::DataTypecode::Zip273, ContainerKind::Address) => true,
-                (super::DataTypecode::Zip273, ContainerKind::FullViewingKey) => false,
-                (super::DataTypecode::Zip273, ContainerKind::IncomingViewingKey) => is_r2,
                 (
                     super::DataTypecode::P2pkh
+                    | super::DataTypecode::Zip273
                     | super::DataTypecode::Sapling
                     | super::DataTypecode::Orchard
                     | super::DataTypecode::Unknown(_),
@@ -1055,16 +1116,14 @@ pub(crate) mod private {
                         }
                     }
                     Uitem::Metadata(m) => match m.typecode() {
-                        // Only a unified viewing key can hold a birthday height. The check
-                        // uses the typecode value, so that it also covers an unknown item
-                        // with that typecode.
-                        _ if Self::KIND == ContainerKind::Address
-                            && t.typecode_value()
-                                == u32::from(MetadataTypecode::BirthdayHeight) =>
+                        // Only a unified viewing key can hold these items. Both callers
+                        // interpret every item before this check, so an unknown item cannot
+                        // hold one of these typecodes.
+                        typecode @ (MetadataTypecode::BirthdayHeight
+                        | MetadataTypecode::Zip273IndexMapping)
+                            if Self::KIND == ContainerKind::Address =>
                         {
-                            return Err(ParseError::NotPermittedInAddress(
-                                MetadataTypecode::BirthdayHeight,
-                            ));
+                            return Err(ParseError::NotPermittedInAddress(typecode));
                         }
                         // No revision permits a MUST-understand item that this
                         // implementation does not recognize.
@@ -1110,7 +1169,8 @@ pub(crate) mod private {
 
             // Duplicate typecodes are rejected above, so `items` holds at most one
             // post-quantum P2SH item.
-            check_zip273_companions(&items)?;
+            check_zip273_companions(Self::KIND, &items)?;
+            check_zip273_index_mapping(Self::KIND, &items)?;
 
             // A birthday height must not be greater than the expiry height.
             let birthday_height = items.iter().find_map(|item| match item {
@@ -1184,8 +1244,8 @@ pub(crate) mod private {
     /// - `revision`: the revision of the container.
     /// - `typecode`: the typecode of a data item in the container.
     ///
-    /// Outputs: `false` if no ZIP defines `typecode` in a container of type `C` at
-    /// `revision`, as [`ContainerKind::defines_data_typecode`] reports. `false` for the
+    /// Outputs: `false` for the P2SH typecode in a Revision 0 viewing key, and for the
+    /// post-quantum P2SH typecode in a Revision 0 viewing key. `false` for the
     /// post-quantum P2SH typecode in a Revision 0 address if `role` is
     /// [`Role::Producer`], because under ZIP 273 a producer must not put that receiver
     /// in a Revision 0 address. `true` in every other case. An unknown typecode is
@@ -1197,68 +1257,112 @@ pub(crate) mod private {
         revision: Revision,
         typecode: super::DataTypecode,
     ) -> bool {
-        let forbidden_to_producer = role == Role::Producer
-            && C::KIND == ContainerKind::Address
-            && revision == Revision::R0
-            && typecode == super::DataTypecode::Zip273;
-        C::KIND.defines_data_typecode(revision, typecode) && !forbidden_to_producer
+        let is_forbidden_pq_p2sh = revision == Revision::R0
+            && typecode == super::DataTypecode::Zip273
+            && (C::KIND != ContainerKind::Address || role == Role::Producer);
+        C::KIND.defines_data_typecode(revision, typecode) && !is_forbidden_pq_p2sh
     }
 
-    /// Returns whether a container holds a data item of the given typecode.
-    ///
-    /// Preconditions: None.
-    ///
-    /// Inputs:
-    /// - `items`: the items of the container.
-    /// - `typecode`: the typecode of the data item to look for.
-    ///
-    /// Outputs: `true` if `items` holds a data item of `typecode`, and `false` otherwise.
-    ///
-    /// Side effects: None.
-    fn holds_data_item<T: SealedItem>(items: &[Uitem<T>], typecode: super::DataTypecode) -> bool {
-        items
-            .iter()
-            .any(|item| matches!(item, Uitem::Data(d) if d.typecode() == typecode))
+    /// Returns the first item of a container that a predicate selects among its data items.
+    fn find_data_item<T: SealedItem>(
+        items: &[Uitem<T>],
+        predicate: impl Fn(&T) -> bool,
+    ) -> Option<&T> {
+        items.iter().find_map(|item| match item {
+            Uitem::Data(d) if predicate(d) => Some(d),
+            Uitem::Data(_) | Uitem::Metadata(_) => None,
+        })
     }
 
     /// Checks the data items that a container holds beside a post-quantum P2SH item.
     ///
-    /// A container that holds a post-quantum P2SH item cannot also hold a P2PKH item, a
-    /// P2SH item or a Sapling item. The container may hold an Orchard item, and data items
-    /// with typecodes that this crate does not recognize.
+    /// Preconditions: None.
+    ///
+    /// Inputs:
+    /// - `kind`: the type of the container.
+    /// - `items`: the items of the container.
+    ///
+    /// Outputs: `Ok(())` if `items` holds no post-quantum P2SH item, or if the container can
+    /// hold every other data item beside it. Otherwise
+    /// `Err(ParseError::NotPermittedBesideZip273(t))`, where `t` is the typecode of the first
+    /// item that the container cannot hold beside the post-quantum P2SH item:
+    /// - a Sapling item in any container;
+    /// - a P2PKH or P2SH item in an address;
+    /// - an Orchard item, if the post-quantum P2SH item is a full viewing key item for ZIP 48
+    ///   threshold receivers.
+    ///
+    /// Side effects: None.
+    fn check_zip273_companions<T: SealedItem>(
+        kind: ContainerKind,
+        items: &[Uitem<T>],
+    ) -> Result<(), ParseError> {
+        let Some(pq_item) = find_data_item(items, |d| d.typecode() == super::DataTypecode::Zip273)
+        else {
+            return Ok(());
+        };
+        let forbidden = find_data_item(items, |d| match d.typecode() {
+            super::DataTypecode::Sapling => true,
+            super::DataTypecode::P2pkh | super::DataTypecode::P2sh => {
+                kind == ContainerKind::Address
+            }
+            super::DataTypecode::Orchard => pq_item.is_zip48_threshold(),
+            super::DataTypecode::Zip273 | super::DataTypecode::Unknown(_) => false,
+        });
+        match forbidden {
+            Some(d) => Err(ParseError::NotPermittedBesideZip273(d.typecode())),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks the index mapping of a viewing key against its data items.
     ///
     /// Preconditions: None.
     ///
     /// Inputs:
+    /// - `kind`: the type of the container.
     /// - `items`: the items of the container.
     ///
-    /// Outputs: `Ok(())` if `items` holds no post-quantum P2SH item, or if `items` holds
-    /// no P2PKH item, no P2SH item and no Sapling item. Otherwise
-    /// `Err(ParseError::NotPermittedBesideZip273(t))`, where `t` is the typecode of the
-    /// first P2PKH, P2SH or Sapling item in `items`.
+    /// Outputs: `Ok(())` for an address, and for a viewing key whose index mapping is valid
+    /// or may be absent. Otherwise, one of these errors:
+    /// - [`ParseError::UnexpectedZip273IndexMapping`] if there is a mapping, but no
+    ///   post-quantum P2SH item;
+    /// - [`ParseError::MissingZip273IndexMapping`] if there is no mapping, but there is a
+    ///   post-quantum P2SH item and a P2PKH or P2SH item;
+    /// - [`ParseError::InvalidZip273IndexMapping`] if the mapping refers to a position beyond the
+    ///   end of the post-quantum P2SH item.
     ///
     /// Side effects: None.
-    fn check_zip273_companions<T: SealedItem>(items: &[Uitem<T>]) -> Result<(), ParseError> {
-        let data_typecodes = || {
-            items.iter().filter_map(|item| match item {
-                Uitem::Data(d) => Some(d.typecode()),
-                Uitem::Metadata(_) => None,
-            })
-        };
-        let has_pq_p2sh = holds_data_item(items, super::DataTypecode::Zip273);
-        match data_typecodes().find(|tc| {
-            has_pq_p2sh
-                && match tc {
-                    super::DataTypecode::P2pkh
-                    | super::DataTypecode::P2sh
-                    | super::DataTypecode::Sapling => true,
-                    super::DataTypecode::Orchard
-                    | super::DataTypecode::Zip273
-                    | super::DataTypecode::Unknown(_) => false,
-                }
-        }) {
-            Some(tc) => Err(ParseError::NotPermittedBesideZip273(tc)),
-            None => Ok(()),
+    fn check_zip273_index_mapping<T: SealedItem>(
+        kind: ContainerKind,
+        items: &[Uitem<T>],
+    ) -> Result<(), ParseError> {
+        if kind == ContainerKind::Address {
+            return Ok(());
+        }
+
+        let mapping = items.iter().find_map(|item| match item {
+            Uitem::Metadata(MetadataItem::Zip273IndexMapping(mapping)) => Some(mapping),
+            Uitem::Metadata(_) | Uitem::Data(_) => None,
+        });
+        let entry_count = items.iter().find_map(|item| match item {
+            Uitem::Data(d) => d.zip273_entry_count(),
+            Uitem::Metadata(_) => None,
+        });
+        let has_legacy_item = find_data_item(items, |d| {
+            matches!(
+                d.typecode(),
+                super::DataTypecode::P2pkh | super::DataTypecode::P2sh
+            )
+        })
+        .is_some();
+
+        match (mapping, entry_count) {
+            (Some(mapping), Some(entry_count)) => mapping
+                .check_array_indices(entry_count)
+                .map_err(ParseError::InvalidZip273IndexMapping),
+            (Some(_), None) => Err(ParseError::UnexpectedZip273IndexMapping),
+            (None, Some(_)) if has_legacy_item => Err(ParseError::MissingZip273IndexMapping),
+            (None, _) => Ok(()),
         }
     }
 
@@ -1414,6 +1518,9 @@ pub(crate) mod private {
                         })?;
                 Ok(MetadataItem::ExpiryTime(u64::from_le_bytes(data)))
             }
+            MetadataTypecode::Zip273IndexMapping => Zip273IndexMapping::from_bytes(&data)
+                .map(MetadataItem::Zip273IndexMapping)
+                .map_err(ParseError::InvalidZip273IndexMapping),
             MetadataTypecode::Unknown(tc) if tc >= MUST_UNDERSTAND_METADATA_MIN => {
                 // An item in the MUST-understand range that this implementation does not
                 // recognize renders the whole container unsupported.
@@ -1526,6 +1633,11 @@ pub trait Container {
     fn revision(&self) -> Revision;
 
     /// Returns the data items contained within this container, sorted in preference order.
+    ///
+    /// The result omits the metadata items. To construct a copy of a viewing key, use
+    /// [`Container::items_as_parsed`] instead. A copy without its metadata items can give its
+    /// holder more authority than the original key, for example if the copy lacks a
+    /// [`MetadataItem::Zip273IndexMapping`].
     fn items(&self) -> Vec<Self::Item> {
         let mut items: Vec<_> = self
             .items_as_parsed()
@@ -1730,6 +1842,7 @@ mod tests {
     fn expiry_metadata_is_must_understand() {
         assert!(MetadataTypecode::ExpiryHeight.is_must_understand());
         assert!(MetadataTypecode::ExpiryTime.is_must_understand());
+        assert!(MetadataTypecode::Zip273IndexMapping.is_must_understand());
     }
 
     #[test]

@@ -148,9 +148,14 @@ impl Zip273Receiver {
 /// Unified Incoming Viewing Key carries.
 ///
 /// A watch-only wallet cannot derive a post-quantum receiver from a key. The holder of
-/// the spending keys therefore exports the receivers themselves. A Unified Address
-/// derived at index `j` contains the receiver at position `j` of the list. No such
-/// address exists at an index at or beyond the length of the list.
+/// the spending keys therefore exports the receivers themselves.
+///
+/// If the viewing key holds a [`Zip273IndexMapping`], the mapping gives the position in the
+/// list of the receiver for a Unified Address at each diversifier index. If the viewing key
+/// holds no mapping, a Unified Address at index `j` contains the receiver at position `j`,
+/// and no such address exists at an index at or beyond the length of the list.
+///
+/// [`Zip273IndexMapping`]: super::Zip273IndexMapping
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Zip273Receivers(Vec<u8>);
 
@@ -160,7 +165,7 @@ impl Zip273Receivers {
     /// Preconditions: None.
     ///
     /// Inputs:
-    /// - `receivers`: the receivers, in the order of the indices that they serve.
+    /// - `receivers`: the receivers, in the order of their positions in the list.
     ///
     /// Outputs: the list, or `None` if `receivers` is empty.
     ///
@@ -218,7 +223,7 @@ impl Zip273Receivers {
         other.0.starts_with(&self.0)
     }
 
-    /// Returns the receiver for a Unified Address at the given index.
+    /// Returns the receiver at the given position in the list.
     ///
     /// Preconditions: None.
     ///
@@ -248,6 +253,11 @@ impl Zip273Receivers {
     /// Side effects: None.
     pub fn receivers(&self) -> impl Iterator<Item = Zip273Receiver> + '_ {
         self.encoded_receivers().iter().copied().map(Zip273Receiver)
+    }
+
+    /// Returns the number of receivers in this list.
+    pub(super) fn entry_count(&self) -> u64 {
+        self.encoded_receivers().len() as u64
     }
 
     /// Returns the encodings of the receivers of this list, in index order.

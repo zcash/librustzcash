@@ -224,6 +224,10 @@ pub enum DecodingError {
     #[cfg(feature = "unstable")]
     Empty,
     /// The key data could not be decoded from its string representation to a valid key.
+    ///
+    /// This error also reports an index mapping of a post-quantum P2SH item, with
+    /// [`unified::MetadataTypecode::Zip273IndexMapping`], because this crate cannot apply the
+    /// mapping.
     KeyDataInvalid(Typecode),
 }
 
@@ -1376,7 +1380,8 @@ impl UnifiedFullViewingKey {
     /// - [`UnifiedDecodingError::NetworkMismatch`] if the key is for a network other than
     ///   that of `params`.
     /// - [`UnifiedDecodingError::InvalidItem`] if an item's data is not a valid key of its
-    ///   type.
+    ///   type, or if the key holds an index mapping for post-quantum P2SH receivers, which
+    ///   this crate cannot apply.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn decode<P: consensus::Parameters>(
@@ -1396,7 +1401,8 @@ impl UnifiedFullViewingKey {
     /// Constructs a `UnifiedFullViewingKey` from a parsed [ZIP 316] unified container.
     ///
     /// Returns [`DecodingError::KeyDataInvalid`] if an item's data is not a valid key of
-    /// its type.
+    /// its type, or if `ufvk` holds an index mapping for post-quantum P2SH receivers, which this
+    /// crate cannot apply.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn parse(ufvk: &unified::Ufvk) -> Result<Self, DecodingError> {
@@ -1465,6 +1471,12 @@ impl UnifiedFullViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                // This crate cannot derive the receivers of this item, so it keeps the item as
+                // opaque data. An incoming viewing key derived from this key reports the
+                // typecode among the items that it lacks.
+                Uitem::Data(unified::Fvk::Zip273(item)) => {
+                    unknown.push((u32::from(Typecode::ZIP273), item.as_bytes().to_vec()));
+                }
                 Uitem::Data(unified::Fvk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -1476,6 +1488,11 @@ impl UnifiedFullViewingKey {
                 }
                 Uitem::Metadata(MetadataItem::BirthdayHeight(h)) => {
                     birthday_height = Some(consensus::BlockHeight::from_u32(*h));
+                }
+                // This crate cannot apply the mapping. Without the mapping, the key would
+                // authorize addresses that its exporter did not authorize.
+                Uitem::Metadata(item @ MetadataItem::Zip273IndexMapping(_)) => {
+                    return Err(item.combined_typecode());
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
                     unknown_metadata.push((*typecode, data.clone()));
@@ -1620,7 +1637,7 @@ impl UnifiedFullViewingKey {
             sapling: self.sapling.as_ref().map(|s| s.to_external_ivk()),
             #[cfg(feature = "orchard")]
             orchard: self.orchard.as_ref().map(|o| o.to_ivk(Scope::External)),
-            // A full viewing key never holds post-quantum P2SH receivers.
+            // This crate cannot derive the post-quantum P2SH receivers of a full viewing key.
             pq_p2sh: None,
             birthday_height: self.birthday_height,
             expiry_height: self.expiry_height,
@@ -2090,7 +2107,8 @@ impl UnifiedIncomingViewingKey {
     /// - [`UnifiedDecodingError::NetworkMismatch`] if the key is for a network other than
     ///   that of `params`.
     /// - [`UnifiedDecodingError::InvalidItem`] if an item's data is not a valid key of its
-    ///   type.
+    ///   type, or if the key holds an index mapping for post-quantum P2SH receivers, which
+    ///   this crate cannot apply.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub fn decode<P: consensus::Parameters>(
@@ -2184,6 +2202,11 @@ impl UnifiedIncomingViewingKey {
                 }
                 Uitem::Metadata(MetadataItem::BirthdayHeight(h)) => {
                     birthday_height = Some(consensus::BlockHeight::from_u32(*h));
+                }
+                // This crate cannot apply the mapping. Without the mapping, the key would
+                // authorize addresses that its exporter did not authorize.
+                Uitem::Metadata(item @ MetadataItem::Zip273IndexMapping(_)) => {
+                    return Err(item.combined_typecode());
                 }
                 Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
                     unknown_metadata.push((*typecode, data.clone()));
@@ -4302,16 +4325,16 @@ mod tests {
         use alloc::vec::Vec;
 
         use zcash_address::unified::{
-            self, Container, Encoding, Ivk, ParseError, Revision, Typecode, Uitem, Zip273Receiver,
-            Zip273Receivers, Zip273Scheme,
+            self, Container, Encoding, Ivk, MetadataItem, ParseError, Revision, Typecode, Uitem,
+            Zip273Receiver, Zip273Receivers, Zip273Scheme,
         };
         use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType};
         use zip32::{AccountId, DiversifierIndex, Scope};
 
         use crate::{
-            encoding::UnifiedEncodingError,
+            encoding::{UnifiedDecodingError, UnifiedEncodingError},
             keys::{
-                AddressGenerationError,
+                AddressGenerationError, DecodingError,
                 ReceiverRequirement::{Allow, Omit, Require},
                 ReceiverRequirementError, ReceiverRequirements, UnifiedAddressRequest,
                 UnifiedFullViewingKey, UnifiedIncomingViewingKey,
@@ -4359,58 +4382,76 @@ mod tests {
             unified::Fvk::Orchard(orchard::keys::FullViewingKey::from(&sk).to_bytes())
         }
 
-        #[test]
-        fn ufvk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
-            let unknown_item = (
-                u32::from(unified::DataTypecode::Zip273),
-                receivers(&[1]).as_bytes().to_vec(),
-            );
-
-            for revision in [Revision::R0, Revision::R2] {
-                let container = unified::Ufvk::try_from_items(
-                    revision,
-                    vec![
-                        Uitem::Data(orchard_fvk_item()),
-                        Uitem::Data(unified::Fvk::Unknown {
-                            typecode: unknown_item.0,
-                            data: unknown_item.1.clone(),
-                        }),
-                    ],
-                )
-                .expect("a UFVK may hold an unknown item with this typecode");
-                let encoded = container.encode(&NetworkType::Main);
-
-                let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &encoded)
-                    .expect("the decoder keeps the item as an unknown item");
-                assert!(ufvk.unknown.contains(&unknown_item));
-                assert_eq!(ufvk.encode_revision(&MAIN_NETWORK, revision), Ok(encoded));
-            }
+        /// A full viewing key item for one receiver, with a script pattern that no ZIP
+        /// assigns.
+        fn pq_fvk_item() -> unified::Zip273Fvk {
+            let pattern = unified::Zip273ScriptPattern::from_u8(0xFF);
+            unified::Zip273Fvk::from_parts(Zip273Scheme::BONSAI, pattern, 1, &[7; 32])
+                .expect("the entry count is in range and the key data is not empty")
         }
 
         #[test]
-        fn r0_uivk_with_pq_p2sh_typecode_item_decodes_and_encodes_with_the_item_as_unknown() {
-            let unknown_item = (
-                u32::from(unified::DataTypecode::Zip273),
-                receivers(&[1]).as_bytes().to_vec(),
-            );
-            let container = unified::Uivk::try_from_items(
-                Revision::R0,
+        fn ufvk_with_a_pq_p2sh_item_keeps_the_item_and_its_uivk_reports_the_item_as_missing() {
+            let typecode = u32::from(unified::DataTypecode::Zip273);
+            let item = pq_fvk_item();
+            let container = unified::Ufvk::try_from_items(
+                Revision::R2,
                 vec![
-                    Uitem::Data(orchard_ivk_item()),
-                    Uitem::Data(Ivk::Unknown {
-                        typecode: unknown_item.0,
-                        data: unknown_item.1.clone(),
-                    }),
+                    Uitem::Data(orchard_fvk_item()),
+                    Uitem::Data(unified::Fvk::Zip273(item.clone())),
                 ],
             )
-            .expect("a Revision 0 UIVK may hold an unknown item with this typecode");
+            .expect("a Revision 2 UFVK may hold both items");
             let encoded = container.encode(&NetworkType::Main);
 
-            let uivk = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded)
-                .expect("the decoder keeps the item as an unknown item");
-            assert!(uivk.unknown.contains(&unknown_item));
+            let ufvk = UnifiedFullViewingKey::decode(&MAIN_NETWORK, &encoded)
+                .expect("the decoder keeps the item as opaque data");
+            let uivk = ufvk.to_unified_incoming_viewing_key();
+
+            assert!(ufvk.unknown.contains(&(typecode, item.as_bytes().to_vec())));
+            assert_eq!(ufvk.encode(&MAIN_NETWORK), Ok(encoded));
             assert_eq!(uivk.pq_p2sh(), None);
-            assert_eq!(uivk.encode(&MAIN_NETWORK), Ok(encoded));
+            assert!(uivk.unconverted_typecodes.contains(&typecode));
+        }
+
+        #[test]
+        fn a_viewing_key_with_a_pq_index_mapping_is_rejected() {
+            let mapping = MetadataItem::Zip273IndexMapping(unified::Zip273IndexMapping::empty());
+            let exp_typecode = Typecode::Metadata(unified::MetadataTypecode::Zip273IndexMapping);
+
+            let ufvk = unified::Ufvk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(unified::Fvk::Zip273(pq_fvk_item())),
+                    Uitem::Metadata(mapping.clone()),
+                ],
+            )
+            .expect("the items form a valid Revision 2 UFVK");
+            assert!(matches!(
+                UnifiedFullViewingKey::decode(&MAIN_NETWORK, &ufvk.encode(&NetworkType::Main)),
+                Err(UnifiedDecodingError::InvalidItem(typecode)) if typecode == exp_typecode
+            ));
+            assert!(matches!(
+                UnifiedFullViewingKey::parse(&ufvk),
+                Err(DecodingError::KeyDataInvalid(typecode))
+                    if typecode == exp_typecode
+            ));
+
+            let uivk = unified::Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    Uitem::Data(Ivk::Zip273(receivers(&[1, 2]))),
+                    Uitem::Metadata(mapping),
+                ],
+            )
+            .expect("the items form a valid Revision 2 UIVK");
+            assert!(matches!(
+                UnifiedIncomingViewingKey::decode(
+                    &MAIN_NETWORK,
+                    &uivk.encode(&NetworkType::Main)
+                ),
+                Err(UnifiedDecodingError::InvalidItem(typecode)) if typecode == exp_typecode
+            ));
         }
 
         #[test]

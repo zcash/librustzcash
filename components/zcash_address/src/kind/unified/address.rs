@@ -349,8 +349,8 @@ pub mod testing {
 
     use super::{Address, AddressHrp, Receiver};
     use crate::unified::{
-        DataTypecode, METADATA_TYPECODE_MIN, MetadataItem, Uitem, Zip273Receiver, Zip273Receivers,
-        Zip273Scheme,
+        DataTypecode, METADATA_TYPECODE_MIN, MetadataItem, Uitem, Zip273Fvk, Zip273IndexMapping,
+        Zip273IndexRecord, Zip273Receiver, Zip273Receivers, Zip273Scheme, Zip273ScriptPattern,
     };
 
     /// The largest number of receivers in a list that [`arb_zip273_receivers`]
@@ -412,6 +412,79 @@ pub mod testing {
             Zip273Receivers::from_receivers(&receivers)
                 .expect("the strategy generates at least one receiver")
         }
+    }
+
+    /// A strategy to generate an arbitrary Bonsai single-key full viewing key item.
+    pub fn arb_zip273_single_key_fvk() -> impl Strategy<Value = Zip273Fvk> {
+        vec(
+            [uniform32(any::<u8>()), uniform32(any::<u8>())],
+            1..=MAX_ZIP273_RECEIVERS,
+        )
+        .prop_map(|keys| {
+            /// The length in bytes of a Bonsai public key.
+            const KEY_LEN: usize = 40;
+
+            let entry_count = u32::try_from(keys.len()).expect("the list is short");
+            let key_data: Vec<u8> = keys
+                .iter()
+                .flat_map(|key| key.as_flattened()[..KEY_LEN].to_vec())
+                .collect();
+            Zip273Fvk::from_parts(
+                Zip273Scheme::BONSAI,
+                Zip273ScriptPattern::SINGLE_KEY,
+                entry_count,
+                &key_data,
+            )
+            .expect("the key data has one key for each entry")
+        })
+    }
+
+    prop_compose! {
+        /// A strategy to generate an arbitrary full viewing key item with a script pattern
+        /// that no ZIP assigns.
+        ///
+        /// The item is long enough to be the only item of a Unified Full Viewing Key.
+        pub fn arb_zip273_unknown_pattern_fvk()(
+            scheme in arb_zip273_scheme(),
+            script_pattern in 2u8..,
+            entry_count in 1..=Zip273Fvk::MAX_ENTRIES,
+            key_data in vec(any::<u8>(), 32..128),
+        ) -> Zip273Fvk {
+            let script_pattern = Zip273ScriptPattern::from_u8(script_pattern);
+            Zip273Fvk::from_parts(scheme, script_pattern, entry_count, &key_data)
+                .expect("the entry count is in range and the key data is not empty")
+        }
+    }
+
+    /// A strategy to generate an arbitrary post-quantum P2SH full viewing key item that an
+    /// Orchard item can accompany.
+    pub fn arb_zip273_fvk() -> impl Strategy<Value = Zip273Fvk> {
+        prop_oneof![
+            arb_zip273_single_key_fvk(),
+            arb_zip273_unknown_pattern_fvk()
+        ]
+    }
+
+    /// A strategy to generate an arbitrary index mapping, which can be empty, for a
+    /// post-quantum P2SH item with `entry_count` entries.
+    pub fn arb_zip273_index_mapping(entry_count: u32) -> impl Strategy<Value = Zip273IndexMapping> {
+        let len = 0..=MAX_ZIP273_RECEIVERS;
+        (
+            prop::collection::btree_set(0..=Zip273IndexMapping::MAX_DIVERSIFIER_INDEX, len.clone()),
+            prop::collection::hash_set(0..entry_count, 0..=(entry_count as usize).min(*len.end())),
+        )
+            .prop_map(|(diversifier_indices, array_indices)| {
+                let records: Vec<_> = diversifier_indices
+                    .into_iter()
+                    .zip(array_indices)
+                    .map(|(diversifier_index, array_index)| {
+                        Zip273IndexRecord::from_parts(diversifier_index, array_index)
+                            .expect("the diversifier index is in range")
+                    })
+                    .collect();
+                Zip273IndexMapping::from_records(&records)
+                    .expect("the records are in order and have distinct array indices")
+            })
     }
 
     /// A strategy to generate an arbitrary set of data typecodes that is valid for a
@@ -1491,7 +1564,8 @@ mod tests {
         use crate::{
             constants,
             kind::unified::{
-                Container, Encoding, Item, Uitem, Zip273Receiver, Zip273Scheme,
+                Container, Encoding, Item, MetadataItem, MetadataTypecode, Uitem,
+                Zip273IndexMapping, Zip273Receiver, Zip273Scheme,
                 private::{SealedContainer, SealedItem},
             },
             unified::{DataTypecode, Revision, Typecode, address::testing::arb_r2_zip273_address},
@@ -1513,6 +1587,29 @@ mod tests {
                 Zip273Scheme::BONSAI,
                 SPEC_EXAMPLE_COMMITMENT,
             ))
+        }
+
+        #[test]
+        fn an_address_with_an_index_mapping_is_rejected() {
+            let items = vec![
+                Uitem::Data(spec_example_receiver()),
+                Uitem::Metadata(MetadataItem::Zip273IndexMapping(Zip273IndexMapping::empty())),
+            ];
+            let exp_result = Err(ParseError::NotPermittedInAddress(
+                MetadataTypecode::Zip273IndexMapping,
+            ));
+
+            let constructed = Address::try_from_items(Revision::R2, items.clone());
+            // Construct the address directly, because `try_from_items` rejects it.
+            let encoded = Address {
+                hrp: AddressHrp::R2TransparentIncluding,
+                items,
+            }
+            .encode(&NetworkType::Main);
+            let decoded = Address::decode(&encoded).map(|(_, _, address)| address);
+
+            assert_eq!(constructed, exp_result);
+            assert_eq!(decoded, exp_result);
         }
 
         #[test]

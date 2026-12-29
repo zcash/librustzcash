@@ -235,6 +235,12 @@ impl UnifiedAddress {
                 // A consumer must ignore a birthday height in a Unified Address.
                 Uitem::Metadata(MetadataItem::BirthdayHeight(_)) => {}
 
+                // No Unified Address can hold an index mapping, and the decoder rejects an
+                // address that does.
+                Uitem::Metadata(item @ MetadataItem::Zip273IndexMapping(_)) => {
+                    return Err(item.combined_typecode());
+                }
+
                 Uitem::Metadata(MetadataItem::Unknown { typecode, data }) => {
                     unknown_metadata.push((*typecode, data.clone()));
                 }
