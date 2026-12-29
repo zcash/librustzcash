@@ -8,6 +8,17 @@ This module defines the choices of counts for a list of keys with a greatest cou
 an element of a type with decidable equality, for example a value pool. A choice of counts has a
 count of at least 1 for each key of the list, and the count 0 for every other key.
 
+The comparison `CountChoices.GreaterFirst` is decidable. The module holds these laws of it:
+
+* the comparison for a list with a first key (`CountChoices.greaterFirst_cons_iff`);
+* no counts come before themselves (`CountChoices.not_greaterFirst_self`), and the comparison is
+  transitive (`CountChoices.GreaterFirst.trans`);
+* of two counts, one comes before the other, or the two have the same count at each key of the list
+  (`CountChoices.greaterFirst_or_greaterFirst_or_eq`);
+* the comparison depends on the counts at the keys of the list alone
+  (`CountChoices.GreaterFirst.congr`), and it stays the same for a longer list when the counts are
+  the same at every other key (`CountChoices.GreaterFirst.of_sublist`).
+
 The module holds these theorems, for a list of keys without duplicates:
 
 * counts are a choice exactly when the count of each key of the list is from 1 to its greatest
@@ -23,7 +34,125 @@ namespace InputSelection
 
 namespace CountChoices
 
-variable {κ : Type} [DecidableEq κ]
+variable {κ : Type}
+
+/-! ## The comparison of counts -/
+
+/-- The order of the choices for a list of keys. The argument `keys` is the list, and `n` and `n'`
+are counts. The proposition is that `n'` has a smaller count than `n` at the first key of `keys` at
+which the two differ: `keys` is `pre ++ y :: post`, `n` and `n'` have the same count at each key of
+`pre`, and `n' y < n y`. -/
+def GreaterFirst (keys : List κ) (n n' : κ → Nat) : Prop :=
+  ∃ pre y post, keys = pre ++ y :: post ∧ (∀ z ∈ pre, n z = n' z) ∧ n' y < n y
+
+/-- No counts come before any counts for the empty list of keys. -/
+theorem not_greaterFirst_nil (n n' : κ → Nat) : ¬ GreaterFirst [] n n' := by
+  intro ⟨pre, y, post, h, _⟩
+  cases pre <;> nomatch h
+
+/-- The comparison for a list with a first key. The counts `n` come before `n'` for `y :: rest`
+exactly when `n` has the greater count at `y`, or the two have the same count at `y` and `n` comes
+before `n'` for `rest`. -/
+theorem greaterFirst_cons_iff {y : κ} {rest : List κ} {n n' : κ → Nat} :
+    GreaterFirst (y :: rest) n n' ↔ n' y < n y ∨ n y = n' y ∧ GreaterFirst rest n n' := by
+  constructor
+  · intro ⟨pre, z, post, hkeys, hpre, hlt⟩
+    cases pre with
+    | nil =>
+      rw [(List.cons.inj hkeys).1]
+      exact Or.inl hlt
+    | cons w pre =>
+      obtain ⟨hw, hrest⟩ := List.cons.inj hkeys
+      rw [hw]
+      exact Or.inr ⟨hpre w List.mem_cons_self, pre, z, post, hrest,
+        fun x hx => hpre x (List.mem_cons_of_mem w hx), hlt⟩
+  · rintro (hlt | ⟨heq, pre, z, post, hrest, hpre, hlt⟩)
+    · exact ⟨[], y, rest, rfl, fun _ h => absurd h List.not_mem_nil, hlt⟩
+    · refine ⟨y :: pre, z, post, by rw [hrest]; rfl, fun x hx => ?_, hlt⟩
+      cases List.mem_cons.mp hx with
+      | inl hxy => rw [hxy, heq]
+      | inr hx => exact hpre x hx
+
+/-- `GreaterFirst` is decidable. The instance recurses on the list of keys, so `decide` can evaluate
+it. -/
+instance decidableGreaterFirst (n n' : κ → Nat) : ∀ keys, Decidable (GreaterFirst keys n n')
+  | [] => .isFalse (not_greaterFirst_nil n n')
+  | _ :: rest =>
+    have := decidableGreaterFirst n n' rest
+    decidable_of_iff _ greaterFirst_cons_iff.symm
+
+/-- No counts come before themselves. -/
+theorem not_greaterFirst_self (keys : List κ) (n : κ → Nat) : ¬ GreaterFirst keys n n :=
+  fun ⟨_, _, _, _, _, hlt⟩ => Nat.lt_irrefl _ hlt
+
+/-- The comparison depends on the counts at the keys of the list alone. Let `m` have the counts of
+`n` at each key of the list, and let `m'` have those of `n'`. If `n` comes before `n'`, then `m`
+comes before `m'`. -/
+theorem GreaterFirst.congr {keys : List κ} {n n' m m' : κ → Nat} (h : GreaterFirst keys n n')
+    (hm : ∀ k ∈ keys, n k = m k) (hm' : ∀ k ∈ keys, n' k = m' k) : GreaterFirst keys m m' := by
+  obtain ⟨pre, y, post, hkeys, hpre, hlt⟩ := h
+  have hy : y ∈ keys := hkeys ▸ List.mem_append_right _ List.mem_cons_self
+  refine ⟨pre, y, post, hkeys, fun z hz => ?_, by rw [← hm y hy, ← hm' y hy]; exact hlt⟩
+  have hz' : z ∈ keys := hkeys ▸ List.mem_append_left _ hz
+  rw [← hm z hz', ← hm' z hz']
+  exact hpre z hz
+
+/-- The comparison is transitive: if `n` comes before `n'` and `n'` before `n''`, then `n` comes
+before `n''`. -/
+theorem GreaterFirst.trans {keys : List κ} {n n' n'' : κ → Nat} (h : GreaterFirst keys n n')
+    (h' : GreaterFirst keys n' n'') : GreaterFirst keys n n'' := by
+  induction keys with
+  | nil => exact absurd h (not_greaterFirst_nil _ _)
+  | cons y rest ih =>
+    rw [greaterFirst_cons_iff] at h h' ⊢
+    rcases h with h | ⟨heq, h⟩ <;> rcases h' with h' | ⟨heq', h'⟩
+    · exact Or.inl (Nat.lt_trans h' h)
+    · exact Or.inl (heq' ▸ h)
+    · exact Or.inl (heq ▸ h')
+    · exact Or.inr ⟨heq.trans heq', ih h h'⟩
+
+/-- Of two counts, one comes before the other, or the two have the same count at each key of the
+list. -/
+theorem greaterFirst_or_greaterFirst_or_eq (keys : List κ) (n n' : κ → Nat) :
+    GreaterFirst keys n n' ∨ GreaterFirst keys n' n ∨ ∀ k ∈ keys, n k = n' k := by
+  induction keys with
+  | nil => exact Or.inr (Or.inr fun _ h => absurd h List.not_mem_nil)
+  | cons y rest ih =>
+    rw [greaterFirst_cons_iff, greaterFirst_cons_iff]
+    rcases Nat.lt_trichotomy (n y) (n' y) with h | heq | h
+    · exact Or.inr (Or.inl (Or.inl h))
+    · rcases ih with h | h | h
+      · exact Or.inl (Or.inr ⟨heq, h⟩)
+      · exact Or.inr (Or.inl (Or.inr ⟨heq.symm, h⟩))
+      · refine Or.inr (Or.inr fun k hk => ?_)
+        cases List.mem_cons.mp hk with
+        | inl hky => rw [hky, heq]
+        | inr hk => exact h k hk
+    · exact Or.inl (Or.inl h)
+
+/-- The comparison for a longer list of keys. Let `keys` be a sublist of `keys'`, which has no
+duplicate, and let `n` and `n'` have the same count at every key that is not in `keys`. If `n` comes
+before `n'` for `keys`, then it does so for `keys'`. -/
+theorem GreaterFirst.of_sublist [DecidableEq κ] {keys keys' : List κ} {n n' : κ → Nat}
+    (h : GreaterFirst keys n n') (hsub : keys.Sublist keys') (hnd : keys'.Nodup)
+    (hout : ∀ k, k ∉ keys → n k = n' k) : GreaterFirst keys' n n' := by
+  induction hsub with
+  | slnil => exact h
+  | cons y hsub ih =>
+    obtain ⟨hy, hrest⟩ := List.nodup_cons.mp hnd
+    exact greaterFirst_cons_iff.mpr
+      (Or.inr ⟨hout y fun hmem => hy (hsub.subset hmem), ih h hrest hout⟩)
+  | cons_cons y hsub ih =>
+    obtain ⟨hy, hrest⟩ := List.nodup_cons.mp hnd
+    refine greaterFirst_cons_iff.mpr ((greaterFirst_cons_iff.mp h).imp id fun ⟨heq, h⟩ =>
+      ⟨heq, ih h hrest fun k hk => ?_⟩)
+    by_cases hky : k = y
+    · rw [hky, heq]
+    · exact hout k fun hmem => (List.mem_cons.mp hmem).elim hky hk
+
+/-! ## The choices -/
+
+variable [DecidableEq κ]
 
 /-- The choices of counts for a list of keys. The argument `bounds` holds the greatest count of each
 key, and `keys` is the list of keys. The result holds all counts that are from 1 to `bounds y` at
@@ -35,13 +164,6 @@ def choicesFrom (bounds : κ → Nat) : List κ → List (κ → Nat)
   | [] => [fun _ => 0]
   | y :: rest => (List.range' 1 (bounds y)).reverse.flatMap fun k =>
       (choicesFrom bounds rest).map fun n => Fun.update n y k
-
-/-- The order of the choices for a list of keys. The argument `keys` is the list, and `n` and `n'`
-are counts. The proposition is that `n'` has a smaller count than `n` at the first key of `keys` at
-which the two differ: `keys` is `pre ++ y :: post`, `n` and `n'` have the same count at each key of
-`pre`, and `n' y < n y`. -/
-def GreaterFirst (keys : List κ) (n n' : κ → Nat) : Prop :=
-  ∃ pre y post, keys = pre ++ y :: post ∧ (∀ z ∈ pre, n z = n' z) ∧ n' y < n y
 
 /-- Counts are a choice for a list of keys without duplicates exactly when the count is from 1 to
 `bounds y` at each key `y` of the list, and 0 at every other key. -/
@@ -131,9 +253,9 @@ theorem pairwise_choicesFrom (bounds : κ → Nat) :
 /-- The choices for a list of keys without duplicates hold no choice twice. -/
 theorem nodup_choicesFrom (bounds : κ → Nat) {keys : List κ} (hnd : keys.Nodup) :
     (choicesFrom bounds keys).Nodup :=
-  (pairwise_choicesFrom bounds hnd).imp fun {n n'} ⟨_, y, _, _, _, hlt⟩ heq => by
-    rw [heq] at hlt
-    exact Nat.lt_irrefl _ hlt
+  (pairwise_choicesFrom bounds hnd).imp fun {n n'} h heq => by
+    rw [heq] at h
+    exact not_greaterFirst_self keys n' h
 
 end CountChoices
 

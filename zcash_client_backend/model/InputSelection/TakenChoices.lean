@@ -17,6 +17,8 @@ The module defines:
 * the sets of sources in order (`CountChoices.sourceSets`): the non-empty sublists of the list of
   keys. Of two sets, the one that has the first key at which they differ comes first
   (`CountChoices.HasFirst`);
+* the sources of a choice (`CountChoices.sources`): the keys with a positive count
+  (`CountChoices.mem_sources_iff`);
 * the choice with the greatest count of every key of a set (`CountChoices.fullChoice`);
 * the greatest count of the last key for given counts of the other keys
   (`CountChoices.lastCount`);
@@ -64,6 +66,16 @@ list of keys, and `S` and `S'` are the sets. The proposition is that `keys` is `
 the two sets have the same keys of `pre`, and `k` is in `S` and not in `S'`. -/
 def HasFirst (keys S S' : List κ) : Prop :=
   ∃ pre k post, keys = pre ++ k :: post ∧ (∀ j ∈ pre, j ∈ S ↔ j ∈ S') ∧ k ∈ S ∧ k ∉ S'
+
+/-- The sources of a choice of counts: the keys with a positive count. The argument `keys` is the
+list of keys, and `n` is the choice. The result has the keys in the order of `keys`. -/
+def sources (keys : List κ) (n : κ → Nat) : List κ :=
+  keys.filter fun k => decide (0 < n k)
+
+/-- The sources of a choice are the keys of the list with a positive count. -/
+theorem mem_sources_iff {keys : List κ} {n : κ → Nat} {k : κ} :
+    k ∈ sources keys n ↔ k ∈ keys ∧ 0 < n k := by
+  rw [sources, List.mem_filter, decide_eq_true_iff]
 
 /-- A list is a set of sources exactly when it is a sublist of the list of keys and is not empty. -/
 theorem mem_sourceSets_iff {keys S : List κ} : S ∈ sourceSets keys ↔ S.Sublist keys ∧ S ≠ [] := by
@@ -343,9 +355,8 @@ count 0 at each key at which `n` has it. -/
 theorem exists_mem_taken (hnd : keys.Nodup) {n : κ → Nat} (hsome : ∃ k, 0 < n k)
     (hkeys : ∀ k, 0 < n k → k ∈ keys) (hle : ∀ k, n k ≤ bounds k) (htest : test n = true) :
     ∃ n' ∈ taken test bounds keys, (∀ k, n k ≤ n' k) ∧ ∀ k, n k = 0 → n' k = 0 := by
-  have hS : ∀ k, 0 < n k ↔ k ∈ keys.filter fun k => decide (0 < n k) := fun k => by
-    rw [List.mem_filter, decide_eq_true_iff]
-    exact ⟨fun h => ⟨hkeys k h, h⟩, fun h => h.2⟩
+  have hS : ∀ k, 0 < n k ↔ k ∈ sources keys n := fun k =>
+    ⟨fun h => mem_sources_iff.mpr ⟨hkeys k h, h⟩, fun h => (mem_sources_iff.mp h).2⟩
   obtain ⟨k, hk⟩ := hsome
   have hne := List.ne_nil_of_mem ((hS k).mp hk)
   obtain ⟨n', hn', hcover⟩ := exists_mem_takenFrom (hnd.filter _) hne hS hle htest
