@@ -181,6 +181,7 @@ import InputSelection.AllFundsAdmissible
 import InputSelection.AllFundsDelivery
 import InputSelection.TakenChoices
 import InputSelection.ChoiceOrder
+import InputSelection.ChoiceWork
 import InputSelection.AllFundsLists
 import InputSelection.AllFundsSelection
 import InputSelection.AllFundsFirstGreatest

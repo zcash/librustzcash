@@ -31,7 +31,8 @@ The module holds these theorems:
 
 * a list is a set of sources exactly when it is a non-empty sublist of the list of keys
   (`CountChoices.mem_sourceSets_iff`), and the sets have the order above
-  (`CountChoices.pairwise_sourceSets`);
+  (`CountChoices.pairwise_sourceSets`). Their number is two to the power of the number of keys, less
+  one (`CountChoices.length_sourceSets`);
 * for a test that smaller counts pass when greater ones do, the counts of the last key from 1 that
   pass are those up to `CountChoices.lastCount` (`CountChoices.eq_true_iff_le_lastCount`). So a
   wallet can find the count by a binary search. The model has it as the result of a search from the
@@ -81,6 +82,19 @@ theorem mem_sources_iff {keys : List κ} {n : κ → Nat} {k : κ} :
 theorem mem_sourceSets_iff {keys S : List κ} : S ∈ sourceSets keys ↔ S.Sublist keys ∧ S ≠ [] := by
   rw [sourceSets, List.mem_filter, List.mem_reverse, ListSublists.mem_sublists_iff,
     Bool.not_eq_true', List.isEmpty_eq_false_iff]
+
+/-- The number of the sets of sources is two to the power of the number of keys, less one. The
+statement has the one on the other side. -/
+theorem length_sourceSets : ∀ keys : List κ, (sourceSets keys).length + 1 = 2 ^ keys.length
+  | [] => rfl
+  | a :: rest => by
+    have ih := length_sourceSets rest
+    have hall : (ListSublists.sublists rest).reverse.filter ((fun S => !S.isEmpty) ∘ List.cons a) =
+        (ListSublists.sublists rest).reverse := List.filter_eq_self.mpr fun _ _ => rfl
+    rw [sourceSets] at ih ⊢
+    rw [ListSublists.sublists, List.reverse_append, List.filter_append, List.length_append,
+      ← List.map_reverse, List.filter_map, List.length_map, hall, List.length_reverse,
+      ListSublists.length_sublists, Nat.add_assoc, ih, List.length_cons, Nat.pow_succ, Nat.mul_two]
 
 /-- For a list of keys without duplicates, each set of sources has the first key at which it differs
 from a set after it. -/

@@ -25,7 +25,12 @@ The module holds these theorems, for a list of keys without duplicates:
   count, and the count of every other key is 0 (`CountChoices.mem_choicesFrom_iff`);
 * of two choices, the one that comes first has the greater count at the first key of the list at
   which they differ (`CountChoices.pairwise_choicesFrom`);
-* no choice comes twice (`CountChoices.nodup_choicesFrom`).
+* no choice comes twice (`CountChoices.nodup_choicesFrom`);
+* the choices with a property are the same for smaller greatest counts, when no choice with the
+  property is above them (`CountChoices.filter_choicesFrom_eq`).
+
+The number of the choices is the product of the greatest counts, for every list of keys
+(`CountChoices.length_choicesFrom`).
 
 No definition or theorem of this module names a particular value pool or a particular input class.
 -/
@@ -256,6 +261,38 @@ theorem nodup_choicesFrom (bounds : κ → Nat) {keys : List κ} (hnd : keys.Nod
   (pairwise_choicesFrom bounds hnd).imp fun {n n'} h heq => by
     rw [heq] at h
     exact not_greaterFirst_self keys n' h
+
+/-- The number of the choices for a list of keys: the product of the greatest counts of the keys. -/
+theorem length_choicesFrom (bounds : κ → Nat) :
+    ∀ keys : List κ, (choicesFrom bounds keys).length = (keys.map bounds).prod
+  | [] => rfl
+  | y :: rest => by
+    rw [choicesFrom, List.length_flatMap, List.map_cons, List.prod_cons,
+      ← length_choicesFrom bounds rest,
+      List.map_congr_left (g := fun _ => (choicesFrom bounds rest).length)
+        fun _ _ => List.length_map _,
+      List.map_const', List.sum_replicate_nat, List.length_reverse, List.length_range']
+
+/-- The choices with a property, for smaller greatest counts. Let the list of keys have no
+duplicate, and let `bounds' k` be at most `bounds k` at each key `k`. Let every choice for `bounds`
+with the property `P` have at most the count `bounds' k` at each key `k`. Then the choices with the
+property `P` are the same for `bounds` and for `bounds'`, in the same order. -/
+theorem filter_choicesFrom_eq {bounds bounds' : κ → Nat} {keys : List κ} {P : (κ → Nat) → Bool}
+    (hnd : keys.Nodup) (hbounds : ∀ k ∈ keys, bounds' k ≤ bounds k)
+    (hP : ∀ n ∈ choicesFrom bounds keys, P n = true → ∀ k ∈ keys, n k ≤ bounds' k) :
+    (choicesFrom bounds keys).filter P = (choicesFrom bounds' keys).filter P := by
+  refine List.Perm.eq_of_pairwise (le := GreaterFirst keys)
+    (fun n _ _ _ h h' => absurd (h.trans h') (not_greaterFirst_self keys n))
+    ((pairwise_choicesFrom bounds hnd).filter _) ((pairwise_choicesFrom bounds' hnd).filter _)
+    ((List.perm_ext_iff_of_nodup ((nodup_choicesFrom bounds hnd).filter _)
+      ((nodup_choicesFrom bounds' hnd).filter _)).mpr fun n => ?_)
+  rw [List.mem_filter, List.mem_filter]
+  refine and_congr_left fun hn => ⟨fun h => ?_, fun h => ?_⟩
+  · have hle := hP n h hn
+    rw [mem_choicesFrom_iff _ hnd] at h ⊢
+    exact ⟨fun k hk => ⟨(h.1 k hk).1, hle k hk⟩, h.2⟩
+  · rw [mem_choicesFrom_iff _ hnd] at h ⊢
+    exact ⟨fun k hk => ⟨(h.1 k hk).1, Nat.le_trans (h.1 k hk).2 (hbounds k hk)⟩, h.2⟩
 
 end CountChoices
 

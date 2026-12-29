@@ -2,8 +2,9 @@
 # The sublists of a list
 
 This module defines the list of all sublists of a list (`ListSublists.sublists`): each list with
-some elements of the list in the order of the list. It holds one theorem: a list is in the result
-exactly when it is a sublist (`ListSublists.mem_sublists_iff`).
+some elements of the list in the order of the list. It holds two theorems: a list is in the result
+exactly when it is a sublist (`ListSublists.mem_sublists_iff`), and the number of the sublists is
+two to the power of the length of the list (`ListSublists.length_sublists`).
 
 No definition or theorem of this module names a particular value pool.
 -/
@@ -35,6 +36,13 @@ theorem mem_sublists_iff {α : Type} : ∀ {l s : List α}, s ∈ sublists l ↔
       cases h with
       | cons _ h => exact .inl (mem_sublists_iff.mpr h)
       | cons_cons _ h => exact .inr ⟨_, mem_sublists_iff.mpr h, rfl⟩
+
+/-- A list has two to the power of its length sublists, counted by position. -/
+theorem length_sublists {α : Type} : ∀ l : List α, (sublists l).length = 2 ^ l.length
+  | [] => rfl
+  | a :: rest => by
+    rw [sublists, List.length_append, List.length_map, length_sublists rest, List.length_cons,
+      Nat.pow_succ, Nat.mul_two]
 
 end ListSublists
 
