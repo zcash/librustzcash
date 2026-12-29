@@ -5,7 +5,7 @@ import InputSelection.InputClass
 
 For an all-funds request that asks for every input, storage reports the unspent inputs that the
 request cannot spend, from the view of the wallet of which it returns the lists. This module defines
-the three reports (`EverythingReports`):
+the four reports (`EverythingReports`):
 
 * the inputs at the receivers of the request that qualify in no lock class of the policy, for each
   named input class, such as a locked note or an immature coinbase output, without the outputs of
@@ -15,24 +15,28 @@ the three reports (`EverythingReports`):
 * the outputs at the receivers of the request in a class that the spend policy permits and the
   transaction excludes, for each such class, without the outputs of the second report. A transaction
   with a transparent payout has no coinbase class as a source. A transparent residual output is such
-  a payout.
+  a payout;
+* the notes of the account in a value pool that the spend policy permits and that is not usable, for
+  each such value pool, whatever the lock class and the confirmations of a note.
 
-Each unspent output is in at most one report. For a request that names all receivers, an output at
-an ephemeral receiver is in no other report than the second. An output of a class that the
-transaction excludes is not in the first report, also when it is locked or immature. When it is
-worth more than the floor and is not in the second report, it is in the third. A request can name
-one ephemeral receiver alone. Then the second report is empty, and that receiver is a receiver of
-the request.
+Each unspent note or output is in at most one report. The notes of a value pool that is not usable
+are not in the first report, because the notes of such a value pool are no named input class. For a
+request that names all receivers, an output at an ephemeral receiver is in no other report than the
+second. An output of a class that the transaction excludes is not in the first report, also when it
+is locked or immature. When it is worth more than the floor and is not in the second report, it is
+in the third. A request can name one ephemeral receiver alone. Then the second report is empty, and
+that receiver is a receiver of the request.
 
-The first two reports hold a count, a total value and a greatest value of all reported inputs of a
-class (`UnqualifiedInputs`). The wallet compares the greatest value with the floor of the class.
-Storage has no floor for these reports, so the count and the total value can have inputs worth at
-most the floor. The third report holds the count and the total value of the outputs worth more than
-the floor alone (`ExcludedOutputs`). Lists with a different number of such outputs can agree in all
-three numbers of `UnqualifiedInputs`.
+The first, the second and the fourth report hold a count, a total value and a greatest value of all
+reported inputs of a class (`UnqualifiedInputs`). The class of the notes of a value pool is the
+input class of these notes, also when the value pool is not usable. The wallet compares the greatest
+value with the floor of the class. Storage has no floor for these reports, so the count and the
+total value can have inputs worth at most the floor. The third report holds the count and the total
+value of the outputs worth more than the floor alone (`ExcludedOutputs`). Lists with a different
+number of such outputs can agree in all three numbers of `UnqualifiedInputs`.
 
-The model takes the reports as given. What each report holds, and that no unspent output is in two
-reports, is the contract of storage, and the model has no theorem about them.
+The model takes the reports as given. What each report holds, and that no unspent note or output is
+in two reports, is the contract of storage, and the model has no theorem about them.
 `UnqualifiedInputs.ofValues` and `ExcludedOutputs.ofValues` are the numbers that a report has for
 the values of the reported inputs of one class. The greatest value is more than a floor exactly when
 some value is (`UnqualifiedInputs.lt_greatest_ofValues_iff`), and the count of `ExcludedOutputs` is
@@ -105,9 +109,9 @@ theorem ExcludedOutputs.count_ofValues_pos_iff (floor : Nat) (values : List Nat)
   exact exists_congr fun v => by rw [List.mem_filter, decide_eq_true_iff]
 
 /-- The reports of storage for a request for everything, from the view of the wallet of which
-storage returns the lists. By the contract of storage, each unspent output is in at most one report,
-and no reported input is in a list or in a total of the test of the range. The model takes the
-contract as given. -/
+storage returns the lists. By the contract of storage, each unspent note or output is in at most one
+report, and no reported input is in a list or in a total of the test of the range. The model takes
+the contract as given. -/
 structure EverythingReports where
   /-- For each named input class, the unspent inputs at the receivers of the request that qualify in
   no lock class of the policy, without the outputs of `ephemeral`. -/
@@ -120,6 +124,9 @@ structure EverythingReports where
   the unspent outputs at the receivers of the request worth more than the floor of the class, also
   locked and immature ones, without the outputs of `ephemeral`. -/
   excluded : TransparentClass → ExcludedOutputs
+  /-- For each value pool that the spend policy permits and that is not usable: the unspent notes of
+  the account in the value pool, whatever their lock class and their confirmations. -/
+  notUsable : Pool → UnqualifiedInputs
 
 /-- The classes of a report with an input worth more than the floor of the class, each with its
 numbers. The argument `classes` is the list of classes, `report` is the numbers of each class, and

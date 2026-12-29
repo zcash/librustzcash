@@ -11,9 +11,9 @@ This module holds the theorems on the outcomes of the function for a request for
   exclude each other: the statement of a reason has the negation of the statements before it;
 * a proposal of the function answers the request, and its inputs are all eligible inputs of the view
   (`AllFundsRequest.everything_isAnswer`);
-* there is a proposal exactly when every input qualifies, there is an eligible input, and the
-  candidate of all eligible inputs is admissible
-  (`AllFundsRequest.exists_everything_eq_result_iff`);
+* there is a proposal exactly when no report has an input worth more than the floor of its class
+  (`AllFundsRequest.EveryInputQualifies`), there is an eligible input, and the candidate of all
+  eligible inputs is admissible (`AllFundsRequest.exists_everything_eq_result_iff`);
 * the function returns a proposal, exactly one reason, or the error of the fee rule
   (`AllFundsRequest.everything_cases`).
 
@@ -28,14 +28,18 @@ namespace AllFundsRequest
 /-- What a reason states for a request for everything. The argument `q` is the request, `reports` is
 the reports of storage, `lists` is the lists, and the last argument is the reason. The proposition
 is the statement of the reason, with the conditions under which no earlier reason applies. Each
-constructor is the statement of one reason. -/
+constructor is the statement of one reason. Here, every input qualifies when
+`AllFundsRequest.EveryInputQualifies` holds: no report has an input worth more than the floor of its
+class. -/
 inductive EverythingStates (q : AllFundsRequest) (reports : EverythingReports)
     (lists : SearchLists) : AllFundsReason → Prop where
   /-- Some reported input is worth more than the floor of its class. The reason has the classes with
-  such an input and the numbers that storage reports for them. -/
+  such an input, with the numbers that storage reports for them. It also has the value pools that
+  the spend policy permits, that are not usable, and that have a note worth more than the floor of
+  its class, with their numbers. -/
   | inputsDoNotQualify (hinputs : ¬ q.EveryInputQualifies reports) :
       EverythingStates q reports lists (.inputsDoNotQualify (q.unqualifiedInputs reports)
-        (q.ephemeralOutputs reports) (q.excludedOutputs reports))
+        (q.ephemeralOutputs reports) (q.excludedOutputs reports) (q.notUsableNotes reports))
   /-- Every input qualifies, and no named input class has an eligible input. -/
   | noEligibleInput (hinputs : q.EveryInputQualifies reports)
       (hzero : ∀ k, q.eligibleCounts lists k = 0) :
@@ -70,8 +74,9 @@ variable {q : AllFundsRequest} {reports : EverythingReports} {lists : SearchList
 
 /-! ## The reasons that need no fee -/
 
-/-- No reason that needs no fee applies exactly when every input qualifies, there is an eligible
-input, and the numbers of eligible inputs are within the limits of the request. -/
+/-- No reason that needs no fee applies exactly when every input qualifies
+(`AllFundsRequest.EveryInputQualifies`), there is an eligible input, and the numbers of eligible
+inputs are within the limits of the request. -/
 theorem everythingReason?_eq_none_iff :
     q.everythingReason? reports lists = none ↔ q.EveryInputQualifies reports ∧
       (∃ k, 0 < q.eligibleCounts lists k) ∧ q.withinLimits (q.eligibleCounts lists) = true := by
@@ -134,10 +139,10 @@ theorem price_eligibleCounts (ha : q.Assumptions lists v)
   (price_eq_ok_iff _ _).mpr ⟨rfl, hfee, sumClasses_candidateOf_le_maxMoney ha.agrees ha.passesRange
     fun _ => mem_classes_of_eligibleCounts_pos, rfl⟩
 
-/-- The function without a reason that needs no fee. Under the assumptions, let every input qualify,
-let there be an eligible input, let the numbers of eligible inputs be within the limits of the
-request, and let their mode fee be at most `MAX_MONEY`. Then the outcome of the function is that of
-the choice of all eligible inputs. -/
+/-- The function without a reason that needs no fee. Under the assumptions, let every input qualify
+(`AllFundsRequest.EveryInputQualifies`), let there be an eligible input, let the numbers of eligible
+inputs be within the limits of the request, and let their mode fee be at most `MAX_MONEY`. Then the
+outcome of the function is that of the choice of all eligible inputs. -/
 theorem everything_eq_choiceOutcome (ha : q.Assumptions lists v)
     (hinputs : q.EveryInputQualifies reports) (hsome : ∃ k, 0 < q.eligibleCounts lists k)
     (hwithin : q.withinLimits (q.eligibleCounts lists) = true)
@@ -222,10 +227,10 @@ theorem everything_eq_failure_iff (ha : q.Assumptions lists v) (reason : AllFund
 Hypotheses: the assumptions hold (`AllFundsRequest.Assumptions`), among them the preconditions of
 the request; and the function returns the proposal `P`.
 
-Conclusion: every input qualifies; `P` has the facts of `AllFundsRequest.IsAnswer` for some residual
-`r`; the spend counts of its candidate are the numbers of eligible inputs; and `P` spends every
-eligible note of the view in a named value pool and every eligible output of the view of a source
-class. -/
+Conclusion: every input qualifies (`AllFundsRequest.EveryInputQualifies`); `P` has the facts of
+`AllFundsRequest.IsAnswer` for some residual `r`; the spend counts of its candidate are the numbers
+of eligible inputs; and `P` spends every eligible note of the view in a named value pool and every
+eligible output of the view of a source class. -/
 theorem everything_isAnswer (ha : q.Assumptions lists v) {P : Proposal}
     (h : q.everything reports lists = .ok (.result P)) :
     q.EveryInputQualifies reports ∧ (∃ r, q.IsAnswer lists v P r) ∧
@@ -268,8 +273,9 @@ theorem everything_isAnswer (ha : q.Assumptions lists v) {P : Proposal}
 Hypotheses: the assumptions hold (`AllFundsRequest.Assumptions`), among them the preconditions of
 the request.
 
-Conclusion: the function returns a proposal exactly when every input qualifies, there is an eligible
-input, and the candidate of all eligible inputs is admissible at some residual. -/
+Conclusion: the function returns a proposal exactly when every input qualifies
+(`AllFundsRequest.EveryInputQualifies`), there is an eligible input, and the candidate of all
+eligible inputs is admissible at some residual. -/
 theorem exists_everything_eq_result_iff (ha : q.Assumptions lists v) :
     (∃ P, q.everything reports lists = .ok (.result P)) ↔ q.EveryInputQualifies reports ∧
       (∃ k, 0 < q.eligibleCounts lists k) ∧

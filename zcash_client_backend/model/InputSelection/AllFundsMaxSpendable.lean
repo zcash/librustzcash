@@ -415,9 +415,10 @@ report of storage on such inputs. -/
 theorem maxSpendable_ne_inputsDoNotQualify (q : AllFundsRequest) (lists : SearchLists)
     (unqualified : List (InputClass × UnqualifiedInputs))
     (ephemeral : List (TransparentClass × UnqualifiedInputs))
-    (excluded : List (TransparentClass × ExcludedOutputs)) :
+    (excluded : List (TransparentClass × ExcludedOutputs))
+    (notUsable : List (Pool × UnqualifiedInputs)) :
     q.maxSpendable lists ≠
-      .ok (.failure (some (.inputsDoNotQualify unqualified ephemeral excluded))) := by
+      .ok (.failure (some (.inputsDoNotQualify unqualified ephemeral excluded notUsable))) := by
   intro h
   unfold maxSpendable at h
   split at h

@@ -436,9 +436,12 @@ error of the fee rule. For the inputs that one transaction can spend, the first 
 greatest residual of all non-empty selections of eligible inputs of the view with which the wallet
 can answer the request. When a value is missing, it is the least that is missing for a non-empty
 selection of eligible inputs within the limits. For everything, there is a proposal exactly when
-neither of the first two reports of storage has an input worth more than the floor of its class, the
-report on the classes that the transaction excludes has no output, there is an eligible input, and
-the candidate of all eligible inputs is admissible.
+three conditions hold. No report of storage has an input worth more than the floor of its class.
+There is an eligible input. The candidate of all eligible inputs is admissible. The reports are
+about inputs that the request cannot spend. One of them is about the notes in a value pool that the
+spend policy permits and that is not usable. The notes of such a value pool are no named input
+class. For the inputs that one transaction can spend, the wallet leaves these notes out and does not
+read that report.
 
 The proposal of either function is the first proposal of the request. The wallet then makes two
 steps. When the residual output is change, the wallet can split it. It goes through a list of change
@@ -512,13 +515,16 @@ from storage have the uneconomic inputs of a class behind its eligible inputs, w
 room. The list of change modes with splits is given too, or no list when storage gives no answer to
 the wallet. The wallet reads it once, and keeps it for the step with free inputs. For a request for
 everything, storage reports the inputs that the request cannot spend from the same view
-(`EverythingReports`). Storage must keep each unspent output in at most one of the three reports.
-The model does not say how storage finds the inputs, and has no theorem that a report is complete or
-that the reports have no common output. For a recipient of ZIP 320, the fee of the second
-transaction and the size of its output are given. The wallet makes the checks of the request before
-it calls a function of the model. The model has a part of them as a proposition, on which the
+(`EverythingReports`). Storage must keep each unspent note or output in at most one of the four
+reports. The model does not say how storage finds the inputs, and has no theorem that a report is
+complete or that the reports have no common output. For a recipient of ZIP 320, the fee of the
+second transaction and the size of its output are given. The wallet makes the checks of the request
+before it calls a function of the model. The model has a part of them as a proposition, on which the
 theorems depend (`AllFundsRequest.MeetsPreconditions`), and has no function that returns their
-errors.
+errors. A request whose spend policy permits only value pools that are not usable can satisfy the
+proposition, and names no input class. For everything, its reason is that inputs do not qualify when
+a reported note of such a value pool is worth more than the floor of its class, and otherwise that
+there is no eligible input.
 
 The model does not have these parts of an all-funds request. It does not say how a change strategy
 makes the list of change modes with splits, or which upper bound on the change a policy for the
@@ -746,10 +752,10 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/AllFundsProposal.lean` | The first inputs of the lists for a choice of counts (`AllFundsRequest.firstNotes`, `AllFundsRequest.firstOutputs`) and the proposal that spends them (`AllFundsRequest.proposalOf`), whose candidate is that of the choice (`AllFundsRequest.ofNotes_first_eq_candidateOf`, `AllFundsRequest.candidate_proposalOf`); and the functions from the kept choice and from the lists to the proposal (`AllFundsRequest.finish`, `AllFundsRequest.greatestProposal`). |
 | `InputSelection/AllFundsGreatest.lean` | The claim of the greatest residual: the kept choice against every non-empty selection of eligible inputs of the view within the limits (`AllFundsRequest.le_residual_of_select`), the inputs of the proposal as such a selection (`AllFundsRequest.eligibleSelection_first`), the assumptions of the theorems on the proposal, among them the preconditions of the request (`AllFundsRequest.Assumptions`), and the facts of the proposal (`AllFundsRequest.IsAnswer`, `AllFundsRequest.IsGreatest`, `AllFundsRequest.greatestProposal_isGreatest`), also from any priced choice within the limits (`AllFundsRequest.exists_finish_eq_of_price`, `AllFundsRequest.isAnswer_of_finish`, `AllFundsRequest.price_of_select_eq_some`, `AllFundsRequest.exists_finish_eq`, `AllFundsRequest.sourcesUsable_of_mem_classes`); no admissible selection with at least one input when the function returns `none` (`AllFundsRequest.not_admissibleAt_of_greatestProposal_eq_none`); and the fee rule as the only source of an error (`AllFundsRequest.eq_feeUnavailable_of_greatestProposal_eq_error`). |
 | `InputSelection/AllFundsNumbers.lean` | The number of eligible inputs of each named input class of an all-funds request (`AllFundsRequest.eligibleCounts`, `AllFundsRequest.mem_classes_of_eligibleCounts_pos`), which is the number in the view (`AllFundsRequest.eligibleCounts_notes`, `AllFundsRequest.length_orderWhere_eq_eligibleCounts`, `AllFundsRequest.eligibleCounts_transparent`, `AllFundsRequest.EligibleSelection.eligibleCounts_pos`); and the lists have enough inputs for every choice within the limits (`AllFundsRequest.le_lengths_of_withinLimits`). |
-| `InputSelection/EverythingReports.lean` | The reports of storage for a request for everything (`EverythingReports`): the numbers of the inputs that qualify in no lock class of the policy and of the outputs at ephemeral receivers (`UnqualifiedInputs`), and of the outputs of a class that the transaction excludes (`ExcludedOutputs`); the classes of a report with an input worth more than the floor of the class (`reportedClasses`); and the numbers that a report has for given values (`UnqualifiedInputs.ofValues`, `UnqualifiedInputs.lt_greatest_ofValues_iff`, `ExcludedOutputs.ofValues`, `ExcludedOutputs.count_ofValues_pos_iff`). |
+| `InputSelection/EverythingReports.lean` | The reports of storage for a request for everything (`EverythingReports`): the numbers of the inputs that qualify in no lock class of the policy and of the outputs at ephemeral receivers (`UnqualifiedInputs`), of the outputs of a class that the transaction excludes (`ExcludedOutputs`), and of the notes of a permitted value pool that is not usable; the classes of a report with an input worth more than the floor of the class (`reportedClasses`); and the numbers that a report has for given values (`UnqualifiedInputs.ofValues`, `UnqualifiedInputs.lt_greatest_ofValues_iff`, `ExcludedOutputs.ofValues`, `ExcludedOutputs.count_ofValues_pos_iff`). |
 | `InputSelection/AllFundsReasons.lean` | The reasons for which an all-funds request has no proposal (`AllFundsReason`), the missing value of a priced choice (`AllFundsRequest.valueReason?`), and the outcome for a priced choice, which the functions for an all-funds request share (`AllFundsRequest.choiceOutcome`, `AllFundsRequest.choiceOutcome_cases`). |
 | `InputSelection/AllFundsMaxSpendable.lean` | The function for an all-funds request that asks for the inputs that one transaction can spend (`AllFundsRequest.maxSpendable`) and the reason when the wallet takes no choice (`AllFundsRequest.noChoiceReason?`, `AllFundsRequest.firstOneInputClass?`, `AllFundsRequest.of_firstOneInputClass?_eq_some`, `AllFundsRequest.firstOneInputClass?_eq_none_iff`). When the wallet takes no choice, no choice with at least one input is within the limits and there is a reason (`AllFundsRequest.withinLimits_eq_false_of_select_eq_none`, `AllFundsRequest.single_le_eligibleCounts`, `AllFundsRequest.exists_noChoiceReason?_eq_some`, `AllFundsRequest.of_noChoiceReason?_eq_some`). The outcomes of the function (`AllFundsRequest.maxSpendable_cases`, `AllFundsRequest.maxSpendable_eq_result_iff`, `AllFundsRequest.of_maxSpendable_eq_failure`, `AllFundsRequest.of_maxSpendable_eq_failure_of_ne`), and what each reason states (`AllFundsRequest.of_maxSpendable_eq_noEligibleInput`, `AllFundsRequest.of_maxSpendable_eq_outsidePathBound`, `AllFundsRequest.of_maxSpendable_eq_limitExceeded`, `AllFundsRequest.of_maxSpendable_eq_valueMissing`); the reason that inputs do not qualify does not occur, for any request (`AllFundsRequest.maxSpendable_ne_inputsDoNotQualify`). |
-| `InputSelection/AllFundsEverything.lean` | The function for a request for everything (`AllFundsRequest.everything`): the reported inputs worth more than the floor of their class (`AllFundsRequest.unqualifiedInputs`, `AllFundsRequest.ephemeralOutputs`, `AllFundsRequest.excludedClass`, `AllFundsRequest.excludedOutputs`, `AllFundsRequest.EveryInputQualifies`) and the first reason that needs no fee (`AllFundsRequest.everythingReason?`). Within the limits, the lists hold every eligible input (`AllFundsRequest.eligibleByValue_eq_of_withinLimits`, `AllFundsRequest.eligibleOutputsIn_eq_of_withinLimits`, `AllFundsRequest.mem_first_of_withinLimits`), and the input totals are those of the wallet (`AllFundsRequest.totals_candidateOf_eligibleCounts`). |
+| `InputSelection/AllFundsEverything.lean` | The function for a request for everything (`AllFundsRequest.everything`): the reported inputs worth more than the floor of their class (`AllFundsRequest.unqualifiedInputs`, `AllFundsRequest.ephemeralOutputs`, `AllFundsRequest.excludedClass`, `AllFundsRequest.excludedOutputs`), those in a permitted value pool that is not usable (`AllFundsRequest.permittedNotUsable`, `AllFundsRequest.notUsableNotes`, `AllFundsRequest.notUsableNotes_eq_nil_iff`), that there is none (`AllFundsRequest.EveryInputQualifies`), and the first reason that needs no fee (`AllFundsRequest.everythingReason?`). The outcome depends on the reports only through the four lists of the reason `inputsDoNotQualify`, each entry with its numbers (`AllFundsRequest.everything_congr_reports`). Within the limits, the lists hold every eligible input (`AllFundsRequest.eligibleByValue_eq_of_withinLimits`, `AllFundsRequest.eligibleOutputsIn_eq_of_withinLimits`, `AllFundsRequest.mem_first_of_withinLimits`), and the input totals are those of the wallet (`AllFundsRequest.totals_candidateOf_eligibleCounts`). |
 | `InputSelection/AllFundsEverythingFacts.lean` | The outcomes of the function for a request for everything: what each reason states (`AllFundsRequest.EverythingStates`, `AllFundsRequest.everythingReason?_eq_none_iff`, `AllFundsRequest.everythingStates_of_everythingReason?_eq_some`) and that the function returns a reason exactly then (`AllFundsRequest.everything_eq_failure_iff`); the price and the outcome of all eligible inputs (`AllFundsRequest.price_eligibleCounts`, `AllFundsRequest.everything_eq_choiceOutcome`); a proposal answers the request and spends every eligible input (`AllFundsRequest.everything_isAnswer`), and exists exactly when no report has an input worth more than the floor of its class, there is an eligible input, and the candidate of all eligible inputs is admissible (`AllFundsRequest.exists_everything_eq_result_iff`); and the three kinds of outcome (`AllFundsRequest.everything_cases`). |
 | `InputSelection/AllFundsSplit.lean` | The split of the change of an all-funds request: the request with a split (`AllFundsRequest.splitRequest?`, `AllFundsRequest.of_splitRequest?_eq_some`), with the contexts and the preconditions of the request (`AllFundsRequest.contextWith_of_splitRequest?`, `AllFundsRequest.meetsPreconditions_of_splitRequest?`), at least its mode fee (`AllFundsRequest.modeFee_le_of_splitRequest?`) and the same sum of the residual and the mode fee (`AllFundsRequest.residualOf_add_modeFee_of_splitRequest?`); the unswept proposal (`AllFundsRequest.unswept`, `AllFundsRequest.modesBefore`, `AllFundsRequest.splitProposal?`, `AllFundsRequest.splitProposal?_eq_some_iff`), which has the first split that the wallet does not skip (`AllFundsRequest.unswept_cases`), and which, for a request without a change output, is the first proposal (`AllFundsRequest.unswept_eq_self`); its facts (`AllFundsRequest.IsUnswept`, `AllFundsRequest.unswept_isUnswept`, `AllFundsRequest.IsUnswept.candidate_eq`, `AllFundsRequest.IsUnswept.residual_le`); the values of the outputs of a split (`AllFundsRequest.changeValues_of_split`); and what a list with splits gives (`AllFundsRequest.modesBefore_of_listWithSplits`). |
 | `InputSelection/AllFundsFreeInputs.lean` | The free inputs of an all-funds request (`AllFundsRequest.withFreeInputs`), by the procedure of a payment with another test of a new candidate; the value pools that take part are named (`AllFundsRequest.namedPool_of_searchesFreeNotes`); the facts of the proposal with free inputs, among them that its inputs are distinct inputs of the view (`AllFundsRequest.IsFinal`, `AllFundsRequest.withFreeInputs_isFinal`); and a candidate with the mode fee of an admissible candidate, usable source value pools and input totals of at least the same sum never fails by its value (`AllFundsRequest.deliver?_isSome_iff_of_modeFee_eq`), as every new candidate of a step (`AllFundsRequest.deliver?_isSome_iff_of_step`). |
@@ -870,7 +876,7 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 | `InputSelection/Examples/AllFundsViewCases.lean` | The test of the range over all named input classes; the proposals of a send-max of notes and of outputs, of a shielding under each dust action and of a coinbase shielding; and the theorems on the proposal, for a view with two outputs of which the byte budget admits one. |
 | `InputSelection/Examples/AllFundsFailureFixtures.lean` | The requests that the examples of all-funds requests without a proposal use: a shielding with room for one output (`shieldRoomForOne`), a send-max with a bound that excludes its first class (`noP2pkh`, `secondClassOnly`), a coinbase shielding with a byte budget (`shieldCoinbaseWithin`), a send-max with three other payments and a high marginal fee (`fourPayments`) with its lists (`feeErrorLists`), and a send-max of notes with the cap 0 of Sapling (`saplingCapZero`) with a view and its lists (`oneSaplingNote`, `oneSaplingNoteLists`); and reports of storage (`noReports`, `lockedReport`). |
 | `InputSelection/Examples/AllFundsFailureCases.lean` | The function for the inputs that one transaction can spend: a proposal and the missing value of a shielding under each dust action, the missing value with a ZIP 233 amount, with room for one of two outputs and above `MAX_MONEY`; the reasons without a choice, also for a value pool with the cap 0; the failed test of the range; an error of the fee rule after a choice with a fee; and the theorems on the outcomes, instantiated. |
-| `InputSelection/Examples/EverythingCases.lean` | The reports of storage for two lists of outputs; the function for a request for everything with a proposal, a missing value, the bound of the request, the limits on the Ironwood bundle and on the transparent input bytes, a value pool with the cap 0, no eligible input with and without a reported input, inputs that do not qualify in each of the three reports, an output at an ephemeral receiver in a class that the spend policy permits or not, a failed test of the range and an error of the fee rule; and the theorems on the outcomes, instantiated. |
+| `InputSelection/Examples/EverythingCases.lean` | The reports of storage for two lists of outputs; the function for a request for everything with a proposal, a missing value, the bound of the request, the limits on the Ironwood bundle and on the transparent input bytes, a value pool with the cap 0, no eligible input with and without a reported input, inputs that do not qualify in each of the four reports, an output at an ephemeral receiver in a class that the spend policy permits or not, notes of a value pool that is not usable (`sendMaxFrom`, `notUsableReport`, `orchardReport`) that the spend policy permits or not, worth exactly the floor, in two value pools and beside another report, a spend policy that permits such a value pool alone, a failed test of the range and an error of the fee rule; and the theorems on the outcomes, instantiated. |
 | `InputSelection/Examples/AllFundsPathCases.lean` | An all-funds request with a policy that admits locked inputs, the preference among two outputs of equal value, a send-max of a note and a transparent output, a coinbase shielding from a fixed context with the lists of a change strategy, for each policy for transparent change, and the first transaction of a send-max to a recipient of ZIP 320, for two fees of the second transaction. |
 | `InputSelection/Examples/PostQuantumOutputCases.lean` | Requests with a payout of 42 bytes, which stands for a post-quantum output: a send-max of the notes of two value pools, of transparent outputs beside a coinbase output, and with a permitted value pool that is not usable (`sendMaxToPostQuantum`); a payment from one Orchard note without a change output, and one with change, for each policy for transparent change and for an account whose transparent change output is a post-quantum output (`payFromOrchard`); and a send-max of all notes of another value pool, beside that payment. |
 | `InputSelection/Examples/AllFundsSplitCases.lean` | The split of the change of a shielding: a split that the wallet skips for the least value of the request, for a limit and for a fee above `MAX_MONEY`, and the split after it, which it takes; a split in another value pool and a split after the change mode of the request, which it does not take; a missing list; the division of the residual among the outputs; a send-max and a coinbase shielding; and the theorems, instantiated. |
@@ -2848,7 +2854,8 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
 - **Named input class.** For an all-funds request: the notes of a usable value pool that the spend
   policy permits, also with the cap 0 (`AllFundsRequest.namedPool`), or a source class of the
   request (`AllFundsRequest.classes`). Beside a transparent residual output, a class with coinbase
-  outputs is no source class.
+  outputs is no source class. The notes of a permitted value pool that is not usable are no named
+  input class (`AllFundsRequest.permittedNotUsable`).
 - **List from storage.** For an input class, an all-funds request and all lock classes of the policy
   together: the inputs of the class that storage returns, most valuable first, and at most as many
   as the cap of the class. The eligible inputs come first. When the cap leaves room, the uneconomic
@@ -2930,18 +2937,21 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   selection of eligible inputs with at least one input within the limits
   (`AllFundsRequest.of_maxSpendable_eq_valueMissing`). It does not say how much a further input must
   be worth.
-- **Request for everything.** An all-funds request that asks for every unspent input of the named
-  input classes worth more than the floor of its class (`AllFundsRequest.everything`). The wallet
-  makes no selection. After the test of the range, under the assumptions of
-  `AllFundsRequest.Assumptions`, the outcome is a proposal that spends every eligible input, a
-  failure with one reason, or the error of the fee rule (`AllFundsRequest.everything_cases`). A
-  proposal also needs that neither of the first two reports of storage has an input worth more than
-  the floor of its class, that the report on the classes that the transaction excludes has no
-  output, and that there is an eligible input (`AllFundsRequest.exists_everything_eq_result_iff`).
-  Within the limits, the lists hold every eligible input
-  (`AllFundsRequest.mem_first_of_withinLimits`). Its proposal is the first proposal of the request.
-  The function for the whole request is `AllFundsRequest.everythingFinal`.
-- **Reports of storage for a request for everything.** Three reports on the unspent inputs that the
+- **Request for everything.** An all-funds request that asks for every unspent input that the spend
+  policy permits and that is worth more than the floor of its class (`AllFundsRequest.everything`).
+  The request fails when a report of storage has an input worth more than the floor of its class, in
+  a named input class or outside the named input classes. The outcome is a proposal only when no
+  report has such an input (`AllFundsRequest.EveryInputQualifies`) and there is an eligible input
+  (`AllFundsRequest.exists_everything_eq_result_iff`). The wallet makes no selection. After the test
+  of the range, under the assumptions of `AllFundsRequest.Assumptions`, the outcome is a proposal
+  that spends every eligible input, a failure with one reason, or the error of the fee rule
+  (`AllFundsRequest.everything_cases`). The outcome depends on the reports only through the four
+  lists of the reason `AllFundsReason.inputsDoNotQualify`: the classes and the value pools with a
+  reported input worth more than the floor of its class, each with its numbers
+  (`AllFundsRequest.everything_congr_reports`). Within the limits, the lists hold every eligible
+  input (`AllFundsRequest.mem_first_of_withinLimits`). Its proposal is the first proposal of the
+  request. The function for the whole request is `AllFundsRequest.everythingFinal`.
+- **Reports of storage for a request for everything.** Four reports on the unspent inputs that the
   request cannot spend, from the view of the lists (`EverythingReports`). The first has, for each
   named input class, a count, a total value and a greatest value of the inputs at the receivers of
   the request that qualify in no lock class of the policy, without the outputs of the second report.
@@ -2950,16 +2960,21 @@ Run `lake build --wfail` in this directory. The model needs Lean 4.35.0 (see
   transparent input class that the spend policy permits, also a class that the transaction excludes.
   The third has, for each class that the spend policy permits and the transaction excludes, the
   count and the total value of the outputs at the receivers of the request worth more than the
-  floor, also locked and immature ones, without the outputs of the second report. The first two
-  reports have no floor, so their numbers can have inputs worth at most the floor. Storage must keep
-  each unspent output in at most one report, and in no list when it is in a report. The model takes
-  this contract as given, and has no theorem about it.
+  floor, also locked and immature ones, without the outputs of the second report. The fourth has,
+  for each value pool that the spend policy permits and that is not usable, the same three numbers
+  as the first for the unspent notes of the account in it, whatever their lock class and their
+  confirmations. The first, the second and the fourth report have no floor, so their numbers can
+  have inputs worth at most the floor. Storage must keep each unspent note or output in at most one
+  report, and in no list when it is in a report. The model takes this contract as given, and has no
+  theorem about it.
 - **Class that the transaction excludes.** For an all-funds request: a transparent input class that
   the spend policy permits and that is no source class, because it has coinbase outputs and the
   transaction has a transparent payout, such as a transparent residual output
   (`AllFundsRequest.excludedClass`).
 - **Inputs that do not qualify.** The reason of a request for everything when some reported input is
   worth more than the floor of its class (`AllFundsReason.inputsDoNotQualify`). It has the numbers
-  that storage reports for each such class. It is the first of the reasons, before "no eligible
-  input", the bound of the request, the limits and the missing value
+  that storage reports for each such class, and in a list of its own those for each value pool that
+  the spend policy permits, that is not usable, and that has a reported note worth more than the
+  floor of its class (`AllFundsRequest.notUsableNotes`). It is the first of the reasons, before "no
+  eligible input", the bound of the request, the limits and the missing value
   (`AllFundsRequest.EverythingStates`).

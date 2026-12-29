@@ -52,7 +52,8 @@ example :
       spentOutpoints ((q .exclude).maxSpendable (v.searchLists (q .exclude).params)) = some [0] ∧
       (q .exclude).everything (lockedReport [9_000]) (v.searchLists (q .exclude).params) =
         .ok (.failure (some (.inputsDoNotQualify
-          [(.transparent p2pkh, { count := 1, total := 9_000, greatest := 9_000 })] [] []))) := by
+          [(.transparent p2pkh, { count := 1, total := 9_000, greatest := 9_000 })]
+          [] [] []))) := by
   decide
 
 /-- Two outputs of 5,000 in the two lock classes, with room for one. The list of the class has the

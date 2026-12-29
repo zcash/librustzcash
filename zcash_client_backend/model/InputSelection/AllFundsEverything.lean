@@ -5,26 +5,34 @@ import InputSelection.RequestCheckOrder
 /-!
 # The function for a request for everything
 
-An all-funds request for everything asks for every unspent input of the named input classes that is
-worth more than the floor of its class. The wallet makes no selection: the candidate has every
-eligible input (`AllFundsRequest.everything`). The function makes the test of the range first. It
-then tests the conditions of the reasons that need no fee, in this order
-(`AllFundsRequest.everythingReason?`): inputs do not qualify; there is no eligible input; the spend
-counts do not satisfy the bound of the request; the layout breaks a limit. The spend counts are the
-numbers of eligible inputs (`AllFundsRequest.eligibleCounts`), and not the lengths of the lists.
-When none of these reasons applies, the wallet computes the mode fee and the residual.
+An all-funds request for everything asks for every unspent input that the spend policy permits and
+that is worth more than the floor of its class. The request fails when a report of storage has an
+input worth more than the floor of its class, in a named input class or outside the named input
+classes. The wallet makes no selection: the candidate has every eligible input
+(`AllFundsRequest.everything`). The function makes the test of the range first. It then tests the
+conditions of the reasons that need no fee, in this order (`AllFundsRequest.everythingReason?`):
+some report of storage has an input worth more than the floor of its class; there is no eligible
+input; the spend counts do not satisfy the bound of the request; the layout breaks a limit. The
+spend counts are the numbers of eligible inputs (`AllFundsRequest.eligibleCounts`), and not the
+lengths of the lists. When none of these reasons applies, the wallet computes the mode fee and the
+residual.
 
 When the numbers of eligible inputs are within the limits, the lists hold every eligible input. So
 the wallet has the inputs of the proposal. The proposal is the first proposal of the request: the
 wallet can then split the change, and adds free inputs. The module `AllFundsFinal` has the function
 for the whole request.
 
-The module holds these theorems, under the assumptions of `AllFundsRequest.Assumptions` and for
-numbers of eligible inputs within the limits: the first inputs of the lists are all eligible inputs
-of the view (`AllFundsRequest.mem_first_of_withinLimits`), and the input totals of the candidate are
-the totals that the wallet has for the test of the range
-(`AllFundsRequest.totals_candidateOf_eligibleCounts`). The theorems on the outcomes are in the
-module `AllFundsEverythingFacts`.
+The outcome depends on the reports only through the four lists of the reason `inputsDoNotQualify`
+(`AllFundsRequest.everything_congr_reports`): the classes and the value pools with an input worth
+more than the floor of its class, each with its numbers. The fourth list is about the value pools
+that the spend policy permits and that are not usable. No such value pool has a reported note worth
+more than the floor of its class exactly when the greatest reported value of each is at most that
+floor (`AllFundsRequest.notUsableNotes_eq_nil_iff`). The module also holds these theorems, under the
+assumptions of `AllFundsRequest.Assumptions` and for numbers of eligible inputs within the limits:
+the first inputs of the lists are all eligible inputs of the view
+(`AllFundsRequest.mem_first_of_withinLimits`), and the input totals of the candidate are the totals
+that the wallet has for the test of the range (`AllFundsRequest.totals_candidateOf_eligibleCounts`).
+The theorems on the outcomes are in the module `AllFundsEverythingFacts`.
 
 No definition or theorem of this module names a particular value pool, a particular input class or a
 kind of transparent output.
@@ -73,31 +81,67 @@ def excludedOutputs (q : AllFundsRequest) (reports : EverythingReports) :
   reportedClasses (q.context.orderedClasses q.excludedClass) reports.excluded fun _ numbers =>
     decide (0 < numbers.count)
 
-/-- Every input of the request qualifies: no named class, no permitted class and no excluded class
-has a reported input worth more than its floor. The argument `q` is the request, and `reports` is
-the reports of storage. -/
+/-- Whether the spend policy permits a value pool that is not usable. The argument `q` is the
+request, and `x` is the value pool. The result is `true` when the spend policy permits `x` and `x`
+is not usable. Such a value pool is no named value pool (`AllFundsRequest.namedPool`). -/
+def permittedNotUsable (q : AllFundsRequest) (x : Pool) : Bool :=
+  q.context.permitted x && !q.context.usable x
+
+/-- The value pools that the spend policy permits, that are not usable, and that have a note worth
+more than the floor of the class of their notes. The argument `q` is the request, and `reports` is
+the reports of storage. The result has each such value pool, in the pool order, with the numbers
+that storage reports for it. -/
+def notUsableNotes (q : AllFundsRequest) (reports : EverythingReports) :
+    List (Pool × UnqualifiedInputs) :=
+  reportedClasses (Pool.all.filter q.permittedNotUsable) reports.notUsable fun x numbers =>
+    decide (q.context.layout.classFloor q.context.feeRule (.notes x) < numbers.greatest)
+
+/-- No value pool is in the list of `AllFundsRequest.notUsableNotes` exactly when, for each value
+pool that the spend policy permits and that is not usable, the greatest reported value is at most
+the floor of the class of its notes. -/
+theorem notUsableNotes_eq_nil_iff (q : AllFundsRequest) (reports : EverythingReports) :
+    q.notUsableNotes reports = [] ↔ ∀ x, q.context.permitted x = true →
+      q.context.usable x = false → (reports.notUsable x).greatest ≤
+        q.context.layout.classFloor q.context.feeRule (.notes x) := by
+  rw [notUsableNotes, reportedClasses, List.filter_eq_nil_iff]
+  constructor
+  · intro h x hpermitted husable
+    refine Nat.le_of_not_lt fun hlt => h (x, reports.notUsable x) (List.mem_map.mpr
+      ⟨x, List.mem_filter.mpr ⟨Pool.mem_all x, ?_⟩, rfl⟩) (decide_eq_true hlt)
+    rw [permittedNotUsable, hpermitted, husable]
+    rfl
+  · intro h p hp hlt
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hp
+    obtain ⟨hpermitted, husable⟩ := Bool.and_eq_true_iff.mp (List.mem_filter.mp hx).2
+    exact Nat.not_lt_of_le (h x hpermitted ((Bool.not_eq_true' _).mp husable))
+      (of_decide_eq_true hlt)
+
+/-- No report of storage has an input worth more than the floor of its class: the lists of the named
+classes, of the permitted classes, of the excluded classes and of the permitted value pools that are
+not usable are empty. The argument `q` is the request, and `reports` is the reports of storage. -/
 def EveryInputQualifies (q : AllFundsRequest) (reports : EverythingReports) : Prop :=
   q.unqualifiedInputs reports = [] ∧ q.ephemeralOutputs reports = [] ∧
-    q.excludedOutputs reports = []
+    q.excludedOutputs reports = [] ∧ q.notUsableNotes reports = []
 
 /-- `EveryInputQualifies` is decidable. -/
 instance (q : AllFundsRequest) (reports : EverythingReports) :
     Decidable (q.EveryInputQualifies reports) :=
-  inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+  inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ _))
 
 /-! ## The function -/
 
 /-- The first reason that needs no fee, for a request for everything. The argument `q` is the
 request, `reports` is the reports of storage, and `lists` is the lists. The result is the first of
-these reasons that applies, and `none` when none applies. Some input does not qualify:
-`inputsDoNotQualify`. No named input class has an eligible input: `noEligibleInput`. The numbers of
-eligible inputs do not satisfy the bound of the request: `outsidePathBound`. The layout for these
-numbers breaks a limit: `limitExceeded` with the first that it breaks. -/
+these reasons that applies, and `none` when none applies. Some report has an input worth more than
+the floor of its class: `inputsDoNotQualify`. No named input class has an eligible input:
+`noEligibleInput`. The numbers of eligible inputs do not satisfy the bound of the request:
+`outsidePathBound`. The layout for these numbers breaks a limit: `limitExceeded` with the first that
+it breaks. -/
 def everythingReason? (q : AllFundsRequest) (reports : EverythingReports) (lists : SearchLists) :
     Option AllFundsReason :=
   if ¬ q.EveryInputQualifies reports then
     some (.inputsDoNotQualify (q.unqualifiedInputs reports) (q.ephemeralOutputs reports)
-      (q.excludedOutputs reports))
+      (q.excludedOutputs reports) (q.notUsableNotes reports))
   else if ∀ k, q.eligibleCounts lists k = 0 then some .noEligibleInput
   else if q.pathBound.holds (q.eligibleCounts lists) = false then some .outsidePathBound
   else (q.context.limits.firstBreak? q.context.layout
@@ -113,8 +157,8 @@ outcome is the error of the price, and otherwise the outcome for the priced choi
 (`AllFundsRequest.choiceOutcome`): a proposal, or the missing value. A proposal of the function is
 the first proposal of the request, before a split and free inputs.
 
-By the contract of storage (`EverythingReports`), each unspent output is in at most one report. The
-model takes this contract as given, and the function does not test it.
+By the contract of storage (`EverythingReports`), each unspent note or output is in at most one
+report. The model takes this contract as given, and the function does not test it.
 
 Under the preconditions of the request, a failure for the priced choice always has a reason
 (`AllFundsRequest.choiceOutcome_cases`).
@@ -137,6 +181,31 @@ def everything (q : AllFundsRequest) (reports : EverythingReports) (lists : Sear
   else .error .inputsOutOfRange
 
 variable {q : AllFundsRequest} {reports : EverythingReports} {lists : SearchLists} {v : WalletView}
+
+/-! ## The function and the reports -/
+
+/-- The outcome of the function depends on the reports only through the four lists of the reason
+`inputsDoNotQualify`: the classes and the value pools with an input worth more than the floor of its
+class, each with its numbers. Let `reports` and `reports'` have the same four lists of the reason
+`inputsDoNotQualify` for the request `q`. Then the function has the same value for both, for all
+lists of the search. In particular, with reports that have no such input, the function has the value
+that it has with empty reports. -/
+theorem everything_congr_reports {reports' : EverythingReports}
+    (hunqualified : q.unqualifiedInputs reports = q.unqualifiedInputs reports')
+    (hephemeral : q.ephemeralOutputs reports = q.ephemeralOutputs reports')
+    (hexcluded : q.excludedOutputs reports = q.excludedOutputs reports')
+    (hnotUsable : q.notUsableNotes reports = q.notUsableNotes reports') (lists : SearchLists) :
+    q.everything reports lists = q.everything reports' lists := by
+  have hiff : q.EveryInputQualifies reports ↔ q.EveryInputQualifies reports' := by
+    unfold EveryInputQualifies
+    rw [hunqualified, hephemeral, hexcluded, hnotUsable]
+  have hreason : q.everythingReason? reports lists = q.everythingReason? reports' lists := by
+    unfold everythingReason?
+    rw [hunqualified, hephemeral, hexcluded, hnotUsable]
+    by_cases h : q.EveryInputQualifies reports
+    · rw [ite_eq_right (Decidable.not_not.mpr h), ite_eq_right (Decidable.not_not.mpr (hiff.mp h))]
+    · rw [ite_eq_left h, ite_eq_left (mt hiff.mpr h)]
+  rw [everything, everything, hreason]
 
 /-! ## Within the limits, the lists hold every eligible input -/
 

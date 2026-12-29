@@ -99,7 +99,8 @@ def oneSaplingNoteLists : SearchLists :=
 def noReports : EverythingReports :=
   { unqualified := fun _ => .ofValues []
     ephemeral := fun _ => .ofValues []
-    excluded := fun _ => .ofValues 0 [] }
+    excluded := fun _ => .ofValues 0 []
+    notUsable := fun _ => .ofValues [] }
 
 /-- The reports of storage with P2PKH outputs of the values `values` that qualify in no lock class
 of the policy, and no other reported input. -/

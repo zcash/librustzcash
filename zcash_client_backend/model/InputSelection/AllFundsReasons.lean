@@ -31,10 +31,13 @@ inductive AllFundsReason where
   floor of its class. The lists `unqualified`, `ephemeral` and `excluded` have the classes with such
   an input and the numbers that storage reports for them (`EverythingReports`): the inputs that
   qualify in no lock class of the policy, the outputs at ephemeral receivers, and the outputs of a
-  class that the transaction excludes. -/
+  class that the transaction excludes. The list `notUsable` has the value pools that the spend
+  policy permits, that are not usable, and that have a note worth more than the floor of its class,
+  with their numbers. -/
   | inputsDoNotQualify (unqualified : List (InputClass × UnqualifiedInputs))
       (ephemeral : List (TransparentClass × UnqualifiedInputs))
       (excluded : List (TransparentClass × ExcludedOutputs))
+      (notUsable : List (Pool × UnqualifiedInputs))
   /-- No named input class has an eligible input. The wallet calls no fee rule for a transaction
   without an input, so the reason has no required amount. The reason
   `FailureReason.insufficientFunds` of a payment has the required amount when it is at most

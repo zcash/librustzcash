@@ -7,16 +7,15 @@ import InputSelection.Examples.AllFundsFailureFixtures
 
 The reports of storage, with two lists of outputs that a count, a total value and a greatest value
 do not tell apart; the function for a request for everything with a proposal, with each reason, with
-a failed test of the range and with an error of the fee rule, some beside the function for the
-inputs that one transaction can spend; and the theorems on the outcomes, instantiated. The root
-module `InputSelection` and the model modules import no example module. `lake build` checks every
-example module.
--/
+notes of a value pool that is not usable, with a failed test of the range and with an error of the
+fee rule, some beside the function for the inputs that one transaction can spend; and the theorems
+on the outcomes, instantiated. The root module `InputSelection` and the model modules import no
+example module. `lake build` checks every example module. -/
 
 namespace InputSelection.Examples.EverythingCases
 
 open InputSelection
-open InputSelection.Examples.Fixtures (countsOf notesOf note zat)
+open InputSelection.Examples.Fixtures (allPools countsOf notesOf note zat)
 open InputSelection.Examples.TransparentFixtures
 open InputSelection.Examples.AllFundsFixtures
 open InputSelection.Examples.AllFundsFailureFixtures
@@ -124,7 +123,8 @@ example :
       q.everything (lockedReport [1_000]) lists = .ok (.failure (some .noEligibleInput)) ∧
       q.everything (lockedReport [900, 1_001]) lists =
         .ok (.failure (some (.inputsDoNotQualify
-          [(.transparent p2pkh, { count := 2, total := 1_901, greatest := 1_001 })] [] []))) := by
+          [(.transparent p2pkh, { count := 2, total := 1_901, greatest := 1_001 })]
+          [] [] []))) := by
   decide
 
 /-- Inputs that do not qualify come before the limits. The output of 5,000 exceeds the byte budget
@@ -133,7 +133,7 @@ example :
     (sendMaxOutputs 150).everything (lockedReport [700])
         ((viewOf [output p2pkh 5_000 0]).searchLists (sendMaxOutputs 150).params) =
       .ok (.failure (some (.inputsDoNotQualify
-        [(.transparent p2pkh, { count := 1, total := 700, greatest := 700 })] [] []))) := by
+        [(.transparent p2pkh, { count := 1, total := 700, greatest := 700 })] [] [] []))) := by
   decide
 
 /-- A send-max to a P2PKH recipient under a spend policy that permits P2PKH outputs with and without
@@ -150,15 +150,15 @@ example :
       excluded := fun t => .ofValues 1_000 (if t = p2pkhCoinbase then values else []) }
     q.everything (coinbase [3_000, 1_500, 500]) lists =
         .ok (.failure (some (.inputsDoNotQualify [] []
-          [(p2pkhCoinbase, { count := 2, total := 4_500 })]))) ∧
+          [(p2pkhCoinbase, { count := 2, total := 4_500 })] []))) ∧
       q.everything (coinbase [3_000, 1_000, 1_000]) lists =
         .ok (.failure (some (.inputsDoNotQualify [] []
-          [(p2pkhCoinbase, { count := 1, total := 3_000 })]))) ∧
+          [(p2pkhCoinbase, { count := 1, total := 3_000 })] []))) ∧
       q.everything { coinbase [3_000] with
           ephemeral := fun t => .ofValues (if t = p2pkhCoinbase then [2_000] else []) } lists =
         .ok (.failure (some (.inputsDoNotQualify []
           [(p2pkhCoinbase, { count := 1, total := 2_000, greatest := 2_000 })]
-          [(p2pkhCoinbase, { count := 1, total := 3_000 })]))) ∧
+          [(p2pkhCoinbase, { count := 1, total := 3_000 })] []))) ∧
       q.maxSpendable lists = .ok (.result (allFundsProposal (fun _ => []) [output p2pkh 9_000 0]
         (.noChangeOutput none) [] (zat 2_000))) := by
   decide
@@ -181,7 +181,136 @@ example :
       (q [p2pkh]).residualOf P.candidate = 8_000 ∧
       (q [p2pkh, p2pkhCoinbase]).everything reports (lists [p2pkh, p2pkhCoinbase]) =
         .ok (.failure (some (.inputsDoNotQualify []
-          [(p2pkhCoinbase, { count := 1, total := 2_000, greatest := 2_000 })] []))) := by
+          [(p2pkhCoinbase, { count := 1, total := 2_000, greatest := 2_000 })] [] []))) := by
+  decide
+
+/-! ## Notes of a value pool that is not usable -/
+
+/-- A send-max of notes to a recipient in Ironwood under the fee rule `rule`, without a transparent
+source class. The spend policy permits the value pools of `permitted`, and the usable value pools
+are those of `usable`. -/
+def sendMaxFrom (permitted usable : PoolSet) (rule : FeeRule) : AllFundsRequest :=
+  .sendMaxToPool { allFunds permitted [] rule with usable := usable } .ironwood
+
+/-- Every value pool but Sapling. -/
+def notSapling : PoolSet := fun x => decide (x ≠ .sapling)
+
+/-- Every value pool but Orchard. -/
+def notOrchard : PoolSet := fun x => decide (x ≠ .orchard)
+
+/-- The reports of storage with notes of the values `values x` in each value pool `x`, in the report
+on the value pools that are not usable, and no other reported input. -/
+def notUsableReport (values : Pool → List Nat) : EverythingReports :=
+  { noReports with notUsable := fun x => .ofValues (values x) }
+
+/-- The reports `notUsableReport` with Orchard notes of the values `values`, and no note in another
+value pool. -/
+def orchardReport (values : List Nat) : EverythingReports :=
+  notUsableReport fun x => if x = .orchard then values else []
+
+/-- The lists of one Ironwood note of 30,000. -/
+def oneIronwoodNote : SearchLists := notesByValue (notesOf [] [] [note 30_000 0])
+
+/-- The proposal that spends the Ironwood note of 30,000 with the fee 1,000. -/
+def oneIronwoodProposal : Proposal :=
+  allFundsProposal (notesOf [] [] [note 30_000 0]) [] (.noChangeOutput none) [] (zat 1_000)
+
+/-- An Orchard note of 50,000 while Orchard is not usable. The fixed fee is 1,000, and the wallet
+has an Ironwood note of 30,000. The spend policy permits both value pools. The request for
+everything has the reason that inputs do not qualify, with the numbers of the Orchard note. For the
+inputs that one transaction can spend, the wallet spends the Ironwood note, with the residual
+29,000. For another wallet, which has the Ironwood note alone, storage reports no note, and the
+request for everything has that proposal. -/
+example :
+    let q := sendMaxFrom notSapling notOrchard (.fixed 1_000)
+    q.everything (orchardReport [50_000]) oneIronwoodNote =
+        .ok (.failure (some (.inputsDoNotQualify [] [] []
+          [(.orchard, { count := 1, total := 50_000, greatest := 50_000 })]))) ∧
+      q.maxSpendable oneIronwoodNote = .ok (.result oneIronwoodProposal) ∧
+      q.residualOf oneIronwoodProposal.candidate = 29_000 ∧
+      q.everything noReports oneIronwoodNote = .ok (.result oneIronwoodProposal) := by
+  decide
+
+/-- The two functions with lists that also have an entry for Orchard. For the same request and the
+same reports, both functions have the same outcomes as with the Ironwood note alone in the lists.
+Such lists are no lists of storage for this request, because Orchard is no named value pool. The
+example is about the functions alone. -/
+example :
+    let q := sendMaxFrom notSapling notOrchard (.fixed 1_000)
+    let lists := notesByValue (notesOf [] [note 50_000 0] [note 30_000 0])
+    q.everything (orchardReport [50_000]) lists =
+        q.everything (orchardReport [50_000]) oneIronwoodNote ∧
+      q.everything noReports lists = .ok (.result oneIronwoodProposal) ∧
+      q.maxSpendable lists = .ok (.result oneIronwoodProposal) := by
+  decide
+
+/-- When the spend policy permits Ironwood alone, the request for everything has the proposal with
+the residual 29,000, whatever the report on the value pools that are not usable has, by
+`AllFundsRequest.everything_congr_reports`. The spend policy permits no value pool that is not
+usable, so the fourth list of the reason is empty for every such report. -/
+example (notUsable : Pool → UnqualifiedInputs) :
+    (sendMaxFrom (.single .ironwood) notOrchard (.fixed 1_000)).everything
+      { noReports with notUsable := notUsable } oneIronwoodNote =
+        .ok (.result oneIronwoodProposal) :=
+  (AllFundsRequest.everything_congr_reports (reports' := noReports) rfl rfl rfl rfl _).trans
+    (by decide)
+
+/-- The floor of the class. Under the standard ZIP 317 rule from NU8 with the marginal fee 1,000,
+the floor of the notes of Orchard is 1,000. A greatest value of exactly 1,000 does not prevent the
+proposal, which pays the fee 2,000. With a note of 1,001 beside a note of 400, the reason has the
+count and the total value of both. -/
+example :
+    let q := sendMaxFrom notSapling notOrchard fromNU8Rule
+    q.context.layout.classFloor q.context.feeRule (.notes .orchard) = 1_000 ∧
+      q.everything (orchardReport [1_000, 400]) oneIronwoodNote =
+        .ok (.result (allFundsProposal (notesOf [] [] [note 30_000 0]) [] (.noChangeOutput none) []
+          (zat 2_000))) ∧
+      q.everything (orchardReport [1_001, 400]) oneIronwoodNote =
+        .ok (.failure (some (.inputsDoNotQualify [] [] []
+          [(.orchard, { count := 2, total := 1_401, greatest := 1_001 })]))) := by
+  decide
+
+/-- Two value pools that are not usable, in the pool order. The spend policy permits every value
+pool, and Ironwood alone is usable. The report has numbers for Ironwood too, and the reason does not
+have them. -/
+example :
+    (sendMaxFrom allPools (.single .ironwood) (.fixed 1_000)).everything
+        (notUsableReport (fun
+          | .sapling => [7_000, 2_000]
+          | .orchard => [50_000]
+          | .ironwood => [9])) oneIronwoodNote =
+      .ok (.failure (some (.inputsDoNotQualify [] [] []
+        [(.sapling, { count := 2, total := 9_000, greatest := 7_000 }),
+          (.orchard, { count := 1, total := 50_000, greatest := 50_000 })]))) := by
+  decide
+
+/-- Two reports with an input worth more than its floor. Storage also reports a locked Ironwood note
+of 4,000. There is one reason, with the locked note in its first list and the Orchard note in its
+fourth list. -/
+example :
+    (sendMaxFrom notSapling notOrchard (.fixed 1_000)).everything
+        { orchardReport [50_000] with
+          unqualified := fun k => .ofValues (if k = .notes .ironwood then [4_000] else []) }
+        oneIronwoodNote =
+      .ok (.failure (some (.inputsDoNotQualify
+        [(.notes .ironwood, { count := 1, total := 4_000, greatest := 4_000 })] [] []
+        [(.orchard, { count := 1, total := 50_000, greatest := 50_000 })]))) := by
+  decide
+
+/-- A request with a spend policy that permits Orchard alone, while Orchard is not usable. The
+request meets its preconditions, names no input class and passes the test of the range. With a
+reported Orchard note of 50,000, the reason is that inputs do not qualify. Without a reported note,
+it is that there is no eligible input. For the inputs that one transaction can spend, it is that
+there is no eligible input in both cases, because the wallet does not read the report. -/
+example :
+    let q := sendMaxFrom (.single .orchard) notOrchard (.fixed 1_000)
+    let lists := notesByValue (notesOf [] [] [])
+    q.MeetsPreconditions ∧ q.classes = [] ∧ q.passesRange lists = true ∧
+      q.everything (orchardReport [50_000]) lists =
+        .ok (.failure (some (.inputsDoNotQualify [] [] []
+          [(.orchard, { count := 1, total := 50_000, greatest := 50_000 })]))) ∧
+      q.everything noReports lists = .ok (.failure (some .noEligibleInput)) ∧
+      q.maxSpendable lists = .ok (.failure (some .noEligibleInput)) := by
   decide
 
 /-! ## The errors -/
@@ -238,6 +367,25 @@ example (q : AllFundsRequest) (reports : EverythingReports) (lists : SearchLists
     ∃ P, q.everything reports lists = .ok (.result P) :=
   (AllFundsRequest.exists_everything_eq_result_iff ha).mpr ⟨hinputs, ⟨k, hk⟩, r, hadm⟩
 
+/-- With a proposal, each permitted value pool that is not usable has only reported notes worth at
+most the floor of their class, by `AllFundsRequest.everything_isAnswer` and
+`AllFundsRequest.notUsableNotes_eq_nil_iff`. -/
+example (q : AllFundsRequest) (reports : EverythingReports) (lists : SearchLists) (v : WalletView)
+    (ha : q.Assumptions lists v) (P : Proposal)
+    (h : q.everything reports lists = .ok (.result P)) (x : Pool)
+    (hpermitted : q.context.permitted x = true) (husable : q.context.usable x = false) :
+    (reports.notUsable x).greatest ≤
+      q.context.layout.classFloor q.context.feeRule (.notes x) :=
+  (q.notUsableNotes_eq_nil_iff reports).mp (AllFundsRequest.everything_isAnswer ha h).1.2.2.2 x
+    hpermitted husable
+
+/-- A shielding permits no value pool as a source, so no value pool is in the list of
+`AllFundsRequest.notUsableNotes`, whatever storage reports, by
+`AllFundsRequest.notUsableNotes_eq_nil_iff`. -/
+example (sc : SearchContext) (x : Pool) (threshold : Nat) (reports : EverythingReports) :
+    (AllFundsRequest.shielding sc x threshold).notUsableNotes reports = [] :=
+  (AllFundsRequest.notUsableNotes_eq_nil_iff _ _).mpr fun _ h => nomatch h
+
 /-- When the mode fee for all eligible inputs is at most `MAX_MONEY`, the function returns a
 proposal or one reason, and no error, by `AllFundsRequest.everything_cases`. -/
 example (q : AllFundsRequest) (reports : EverythingReports) (lists : SearchLists) (v : WalletView)
@@ -263,9 +411,10 @@ do not qualify, whatever the request, the lists and the numbers, by
 example (q : AllFundsRequest) (lists : SearchLists)
     (unqualified : List (InputClass × UnqualifiedInputs))
     (ephemeral : List (TransparentClass × UnqualifiedInputs))
-    (excluded : List (TransparentClass × ExcludedOutputs)) :
+    (excluded : List (TransparentClass × ExcludedOutputs))
+    (notUsable : List (Pool × UnqualifiedInputs)) :
     q.maxSpendable lists ≠
-      .ok (.failure (some (.inputsDoNotQualify unqualified ephemeral excluded))) :=
-  q.maxSpendable_ne_inputsDoNotQualify lists unqualified ephemeral excluded
+      .ok (.failure (some (.inputsDoNotQualify unqualified ephemeral excluded notUsable))) :=
+  q.maxSpendable_ne_inputsDoNotQualify lists unqualified ephemeral excluded notUsable
 
 end InputSelection.Examples.EverythingCases
