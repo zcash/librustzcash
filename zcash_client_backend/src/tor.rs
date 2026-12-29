@@ -3,14 +3,14 @@
 use std::{fmt, io, path::Path, sync::Arc, time::Duration};
 
 use arti_client::{TorClient, config::TorClientConfigBuilder};
-use tokio_rustls::rustls::crypto::CryptoProvider;
+use rustls::crypto::CryptoProvider;
 use tor_rtcompat::PreferredRuntime;
 use tracing::debug;
 
 #[cfg(feature = "tor-aws-lc-rs")]
-use tokio_rustls::rustls::crypto::aws_lc_rs;
+use rustls::crypto::aws_lc_rs;
 #[cfg(all(feature = "tor-ring", not(feature = "tor-aws-lc-rs")))]
-use tokio_rustls::rustls::crypto::ring;
+use rustls::crypto::ring;
 
 // `tor-custom-provider` (which every `tor*` feature enables) enables `tower` for the gRPC
 // client in `grpc`, which also needs the `lightwalletd-tonic-tls-webpki-roots` feature. Cargo
@@ -31,7 +31,8 @@ pub use arti_client::DormantMode;
 /// Returns the `rustls` provider that [`Client::create`] installs when the application has
 /// not installed one: the provider that uses `aws-lc-rs`.
 ///
-/// This provider offers the hybrid post-quantum key exchange `X25519MLKEM768` first.
+/// This provider offers the hybrid post-quantum key exchange `X25519MLKEM768` first, with
+/// the `rustls` 0.23.48 or later that this crate requires.
 #[cfg(feature = "tor-aws-lc-rs")]
 fn fallback_provider() -> Option<CryptoProvider> {
     Some(aws_lc_rs::default_provider())
@@ -188,10 +189,12 @@ impl Client {
     /// installed one, this installs a provider of `rustls` as the process default:
     ///
     /// - With the `tor-aws-lc-rs` feature (enabled by the `tor` feature), the `aws-lc-rs`
-    ///   provider. With rustls 0.23.48 and later, it offers the key exchange groups
-    ///   `X25519MLKEM768` (hybrid post-quantum), P-384, X25519 and P-256, in this order.
-    /// - Otherwise, with the `tor-ring` feature, the `ring` provider. It offers only
-    ///   classical key exchange groups: P-384, X25519 and P-256. `rustls` deprecates this
+    ///   provider. It offers the hybrid post-quantum key exchange group `X25519MLKEM768`
+    ///   first, followed by the classical groups X25519, P-256 and P-384. This crate
+    ///   requires `rustls` 0.23.48 or later, the first release that orders these groups so
+    ///   regardless of its features.
+    /// - Otherwise, with the `tor-ring` feature, the `ring` provider. It offers only the
+    ///   classical key exchange groups X25519, P-256 and P-384. `rustls` deprecates this
     ///   provider because it has no post-quantum key exchange.
     /// - Otherwise, no provider: this returns [`Error::MissingCryptoProvider`].
     ///
@@ -393,7 +396,7 @@ mod tests {
     use super::fallback_provider;
 
     #[cfg(any(feature = "tor-ring", feature = "tor-aws-lc-rs"))]
-    use tokio_rustls::rustls::NamedGroup;
+    use rustls::NamedGroup;
 
     #[cfg(feature = "tor-aws-lc-rs")]
     #[test]
@@ -411,17 +414,21 @@ mod tests {
     fn ring_fallback_offers_only_classical_key_exchange() {
         let provider = fallback_provider().expect("tor-ring selects a provider");
 
-        let groups: Vec<_> = provider
+        // The order of the groups is not part of what this test checks.
+        let mut groups: Vec<_> = provider
             .kx_groups
             .iter()
-            .map(|group| group.name())
+            .map(|group| u16::from(group.name()))
             .collect();
+        groups.sort_unstable();
 
-        let exp_groups = [
-            NamedGroup::secp384r1,
+        let mut exp_groups = [
             NamedGroup::X25519,
             NamedGroup::secp256r1,
-        ];
+            NamedGroup::secp384r1,
+        ]
+        .map(u16::from);
+        exp_groups.sort_unstable();
         assert_eq!(groups, exp_groups);
     }
 

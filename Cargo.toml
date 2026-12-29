@@ -124,6 +124,9 @@ hyper = "1"
 http-body-util = "0.1"
 hyper-util = { version = "0.1.1", features = ["tokio"] }
 tokio-rustls = { version = "0.26", default-features = false }
+# 0.23.48 is the first release whose `aws-lc-rs` provider offers `X25519MLKEM768` first
+# regardless of features; the Tor client of `zcash_client_backend` relies on that order.
+rustls = { version = "0.23.48", default-features = false, features = ["std"] }
 webpki-roots = "1"
 
 # Logging and metrics

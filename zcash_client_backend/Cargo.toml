@@ -131,6 +131,7 @@ tower = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
@@ -294,6 +295,7 @@ tor-custom-provider = [
     "dep:hyper-util",
     "dep:rand",
     "dep:rust_decimal",
+    "dep:rustls",
     "dep:serde",
     "dep:serde_json",
     "dep:tokio",

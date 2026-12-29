@@ -7740,6 +7740,7 @@ dependencies = [
  "rayon",
  "redjubjub",
  "rust_decimal",
+ "rustls 0.23.49",
  "sapling-crypto",
  "secp256k1",
  "secrecy",
