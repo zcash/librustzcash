@@ -7,10 +7,9 @@ import InputSelection.Examples.AllFundsFixtures
 The named input classes and their lists; the taken choices and the kept choice when all inputs fit
 one transaction, and when they do not; two value pools of which the smaller set of sources wins; two
 choices with the same residual; a coinbase shielding of the outputs of two classes with the count 1;
-a send-max to a transparent recipient with coinbase outputs alone; and the errors of the selection.
-The root module `InputSelection` and the model modules import no example module. `lake build` checks
-every example module.
--/
+a send-max to a transparent recipient with coinbase outputs alone; the errors of the selection; and
+a greater residual with more inputs of one source. The root module `InputSelection` and the model
+modules import no example module. `lake build` checks every example module. -/
 
 namespace InputSelection.Examples.AllFundsCases
 
@@ -188,6 +187,16 @@ example (counts : SpendCounts) (hsome : ∃ k, 0 < counts k)
   obtain ⟨_, hc, hle⟩ := AllFundsRequest.select_greatest h hsome hclasses hlen hwithin
   cases hc
   exact hle
+
+/-- With more inputs of one source, the residual is greater, by
+`AllFundsRequest.residualOf_candidateOf_lt`. The Ironwood notes are worth 9,000, 8,000, 7,000, 5,000
+and 4,000. The residual is 7,000 with one note, 15,000 with two and 21,000 with three. -/
+example :
+    let residual := fun n =>
+      sendMaxNotes.residualOf (sendMaxNotes.candidateOf fiveNotes (countsOf 0 0 n))
+    (residual 1 = 7_000 ∧ residual 2 = 15_000 ∧ residual 3 = 21_000) ∧ residual 1 < residual 3 :=
+  ⟨by decide, sendMaxNotes.residualOf_candidateOf_lt fiveNotes (by decide) (by decide) (by decide)
+    (k := .notes .ironwood) (by decide)⟩
 
 /-- The wallet keeps no choice exactly when it takes none, by
 `AllFundsRequest.select_eq_none_iff`. With the byte budget 150 no P2PKH input fits, and the wallet

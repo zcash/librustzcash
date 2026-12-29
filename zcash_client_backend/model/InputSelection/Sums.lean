@@ -165,6 +165,26 @@ theorem le_addOne (counts : SpendCounts) (k j : InputClass) : counts j ≤ count
   rw [addMany_zero] at h
   exact h
 
+/-- One more spend, against greater spend counts. Let `counts` be at most `counts'` in every input
+class, and less in the input class `k`. Then `counts.addOne k` is at most `counts'` in every input
+class. -/
+theorem addOne_le_of_lt {counts counts' : SpendCounts} {k : InputClass}
+    (hle : ∀ j, counts j ≤ counts' j) (hk : counts k < counts' k) (j : InputClass) :
+    counts.addOne k j ≤ counts' j := by
+  by_cases hj : j = k
+  · rw [hj, addOne_self]
+    exact hk
+  · rw [addOne_of_ne hj]
+    exact hle j
+
+/-- Spend counts that are at most others in every input class are the same, or less in some input
+class. -/
+theorem eq_or_exists_lt_of_le {counts counts' : SpendCounts} (hle : ∀ k, counts k ≤ counts' k) :
+    counts = counts' ∨ ∃ k, counts k < counts' k := by
+  by_cases hex : ∃ k, counts k < counts' k
+  · exact Or.inr hex
+  · exact Or.inl (funext fun k => Nat.le_antisymm (hle k) (Nat.le_of_not_lt fun h => hex ⟨k, h⟩))
+
 /-- The spend counts with `n` spends in the input class `k` and no other spend. The result is `n`
 at `k`, and 0 at every other input class. -/
 def single (k : InputClass) (n : Nat) : SpendCounts :=

@@ -21,7 +21,8 @@ The module holds these theorems:
 
 * with the same sources and at least as many inputs of each class, the residual is at least as great
   (`AllFundsRequest.residualOf_candidateOf_le`). The comparison is of mode fees as natural numbers,
-  so it needs no checked mode fee, and it holds for residuals below 0;
+  so it needs no checked mode fee, and it holds for residuals below 0. With one more input of some
+  class at least, the residual is greater (`AllFundsRequest.residualOf_candidateOf_lt`);
 * the error of a selection is the error of the price of a taken choice
   (`AllFundsRequest.exists_of_select_eq_error`): the mode fee or the sum of the input totals
   exceeds `MAX_MONEY` (`AllFundsRequest.price_eq_error`);
@@ -149,6 +150,55 @@ theorem of_mem_takenChoices {counts : SpendCounts} (h : counts ∈ q.takenChoice
     (fun k hk => ((mem_populated_iff ..).mp hk).2) h
   exact ⟨hwithin, hsome, fun k hk => ((mem_populated_iff ..).mp (hkeys k hk)).1, hle⟩
 
+/-- One more input of a source. Let `counts` have an input of the input class `k`, and fewer inputs
+of it than its list has. Then the residual of the candidate of `counts` is less than that of the
+candidate with the next input of the list of `k` too. The two residuals can be less than 0. -/
+theorem residualOf_candidateOf_lt_addOne (q : AllFundsRequest) (lists : SearchLists)
+    {counts : SpendCounts} {k : InputClass} (hpos : 0 < counts k)
+    (hlt : counts k < q.lengths lists k) :
+    q.residualOf (q.candidateOf lists counts) <
+      q.residualOf (q.candidateOf lists (counts.addOne k)) := by
+  have hadd : (q.candidateOf lists counts).AddsInput (q.candidateOf lists (counts.addOne k)) k
+      (q.values lists k)[counts k] :=
+    { counts_eq := rfl
+      total_self := by
+        show ((q.values lists k).take (counts.addOne k k)).sum = _
+        rw [SpendCounts.addOne_self, List.take_succ_eq_append_getElem hlt, List.sum_append,
+          List.sum_singleton]
+        rfl
+      total_of_ne := fun j hj => by
+        show ((q.values lists j).take (counts.addOne k j)).sum = _
+        rw [SpendCounts.addOne_of_ne hj]
+        rfl }
+  exact q.residualOf_lt_of_addsInput hadd (fun _ => hpos)
+    (q.classFloor_lt_of_mem_values lists k _ (List.getElem_mem hlt))
+
+/-- More inputs with the same sources, and one input more at least. Let `counts'` have at least the
+count of `counts` in each input class, and more in the input class `k`. Let `counts'` have no input
+of a class of which `counts` has none, and at most as many inputs of each class as its list. Then
+the residual of the candidate of `counts` is less than that of the candidate of `counts'`. -/
+theorem residualOf_candidateOf_lt (q : AllFundsRequest) (lists : SearchLists)
+    {counts counts' : SpendCounts} (hle : ∀ k, counts k ≤ counts' k)
+    (hzero : ∀ k, counts k = 0 → counts' k = 0) (hlen : ∀ k, counts' k ≤ q.lengths lists k)
+    {k : InputClass} (hk : counts k < counts' k) :
+    q.residualOf (q.candidateOf lists counts) < q.residualOf (q.candidateOf lists counts') := by
+  have hpos : 0 < counts k := Nat.pos_of_ne_zero fun h => by
+    rw [hzero k h] at hk
+    exact Nat.not_lt_zero _ hk
+  have hle' := SpendCounts.addOne_le_of_lt hle hk
+  have hzero' : ∀ j, counts.addOne k j = 0 → counts' j = 0 := fun j hj =>
+    hzero j (Nat.eq_zero_of_le_zero (hj ▸ counts.le_addOne k j))
+  have hsum : sumClasses (counts.addOne k) = sumClasses counts + 1 :=
+    sumClasses_eq_add_of_eq_add (SpendCounts.addOne_self counts k)
+      fun j hj => SpendCounts.addOne_of_ne hj counts
+  have hbound := sumClasses_le_sumClasses hle'
+  have hstep := q.residualOf_candidateOf_lt_addOne lists hpos (Nat.lt_of_lt_of_le hk (hlen k))
+  rcases SpendCounts.eq_or_exists_lt_of_le hle' with heq | ⟨j, hj⟩
+  · rw [heq] at hstep
+    exact hstep
+  · exact Int.lt_trans hstep (residualOf_candidateOf_lt q lists hle' hzero' hlen hj)
+termination_by sumClasses counts' - sumClasses counts
+
 /-- More inputs with the same sources. Let `counts'` have at least the count of `counts` in each
 input class, no input of a class of which `counts` has none, and at most as many inputs of each
 class as its list. Then the residual of the candidate of `counts` is at most that of the candidate
@@ -157,52 +207,10 @@ theorem residualOf_candidateOf_le (q : AllFundsRequest) (lists : SearchLists)
     {counts counts' : SpendCounts} (hle : ∀ k, counts k ≤ counts' k)
     (hzero : ∀ k, counts k = 0 → counts' k = 0) (hlen : ∀ k, counts' k ≤ q.lengths lists k) :
     q.residualOf (q.candidateOf lists counts) ≤ q.residualOf (q.candidateOf lists counts') := by
-  by_cases hex : ∃ k, counts k < counts' k
-  · obtain ⟨k, hk⟩ := hex
-    have hpos : 0 < counts k := Nat.pos_of_ne_zero fun h => by
-      rw [hzero k h] at hk
-      exact Nat.not_lt_zero _ hk
-    have hidx : counts k < (q.values lists k).length := Nat.lt_of_lt_of_le hk (hlen k)
-    have hadd : (q.candidateOf lists counts).AddsInput (q.candidateOf lists (counts.addOne k)) k
-        (q.values lists k)[counts k] :=
-      { counts_eq := rfl
-        total_self := by
-          show ((q.values lists k).take (counts.addOne k k)).sum = _
-          rw [SpendCounts.addOne_self, List.take_succ_eq_append_getElem hidx, List.sum_append,
-            List.sum_singleton]
-          rfl
-        total_of_ne := fun j hj => by
-          show ((q.values lists j).take (counts.addOne k j)).sum = _
-          rw [SpendCounts.addOne_of_ne hj]
-          rfl }
-    have hstep := q.residualOf_lt_of_addsInput hadd (fun _ => hpos)
-      (q.classFloor_lt_of_mem_values lists k _ (List.getElem_mem hidx))
-    have hgrow : ∀ j, j = k ∨ counts.addOne k j = counts j := fun j =>
-      Decidable.or_iff_not_imp_left.mpr fun hj => SpendCounts.addOne_of_ne hj counts
-    have hle' : ∀ j, counts.addOne k j ≤ counts' j := fun j => by
-      cases hgrow j with
-      | inl hj =>
-        rw [hj, SpendCounts.addOne_self]
-        exact hk
-      | inr hj =>
-        rw [hj]
-        exact hle j
-    have hzero' : ∀ j, counts.addOne k j = 0 → counts' j = 0 := fun j hj => by
-      cases hgrow j with
-      | inl hjk =>
-        rw [hjk, SpendCounts.addOne_self] at hj
-        nomatch hj
-      | inr hjk => exact hzero j (hjk ▸ hj)
-    have hsum : sumClasses (counts.addOne k) = sumClasses counts + 1 :=
-      sumClasses_eq_add_of_eq_add (SpendCounts.addOne_self counts k)
-        fun j hj => SpendCounts.addOne_of_ne hj counts
-    have hbound := sumClasses_le_sumClasses hle'
-    exact Int.le_trans (Int.le_of_lt hstep) (residualOf_candidateOf_le q lists hle' hzero' hlen)
-  · have heq : counts = counts' := funext fun k =>
-      Nat.le_antisymm (hle k) (Nat.le_of_not_lt fun h => hex ⟨k, h⟩)
-    rw [heq]
+  rcases SpendCounts.eq_or_exists_lt_of_le hle with heq | ⟨k, hk⟩
+  · rw [heq]
     exact Int.le_refl _
-termination_by sumClasses counts' - sumClasses counts
+  · exact Int.le_of_lt (q.residualOf_candidateOf_lt lists hle hzero hlen hk)
 
 /-! ## The selection -/
 
