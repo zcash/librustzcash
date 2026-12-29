@@ -1775,7 +1775,7 @@ const TRANSPARENT_PAYMENT_OUTPUT_SIZE: usize = if pq::OUTPUT_BYTES > P2PKH_STAND
 /// Returns the size charged for a transparent output in the given pool, or `None` for a shielded
 /// pool. A legacy output is charged the size of a P2PKH output, the larger of the two legacy
 /// output sizes.
-fn transparent_output_size(pool: PoolType) -> Option<usize> {
+pub(crate) fn transparent_output_size(pool: PoolType) -> Option<usize> {
     match pool {
         PoolType::Transparent(TransparentPool::Legacy) => Some(P2PKH_STANDARD_OUTPUT_SIZE),
         PoolType::Transparent(TransparentPool::Zip273) => Some(pq::OUTPUT_BYTES),

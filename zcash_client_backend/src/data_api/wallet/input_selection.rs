@@ -59,6 +59,7 @@ use crate::{
     },
     proposal::{
         MaxTransactionSize, Proposal, ProposalError, ShieldedInputs, Step, TransactionSizeEstimate,
+        transparent_output_size,
     },
     wallet::{ReceivedNote, WalletTransparentOutput},
 };
@@ -2951,13 +2952,8 @@ where
             )
             .map(|fee| (fee, None)),
         Address::Unified(_) => {
-            let direct_transparent_output_size = direct_transparent_pool.map(|pool| {
-                if pool == PoolType::ZIP273_TRANSPARENT {
-                    pq::OUTPUT_BYTES
-                } else {
-                    P2PKH_STANDARD_OUTPUT_SIZE
-                }
-            });
+            let direct_transparent_output_size =
+                direct_transparent_pool.and_then(transparent_output_size);
             fee_rule
                 .fee_required(
                     params,
