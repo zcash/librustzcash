@@ -5464,7 +5464,7 @@ where
             let recipient = match (recipient, user_address) {
                 (PcztRecipient::External, Some(address)) => Recipient::External {
                     recipient_address: address,
-                    output_pool: PoolType::LEGACY_TRANSPARENT,
+                    output_pool: PoolType::ZIP273_TRANSPARENT,
                 },
                 (PcztRecipient::InternalTransparent { receiving_account }, None) => {
                     let receiver = output_receiver(coin);

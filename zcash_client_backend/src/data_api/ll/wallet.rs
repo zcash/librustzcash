@@ -1811,7 +1811,7 @@ where
 
             Recipient::External {
                 recipient_address,
-                output_pool: PoolType::LEGACY_TRANSPARENT,
+                output_pool: PoolType::Transparent(output.coin().pool()),
             }
         }
     };
