@@ -175,7 +175,7 @@ theorem modeFee_le_of_splitRequest? (h : q.splitRequest? m = some u) (hone : ¬ 
   have hle := LayoutContext.modeFeeUnder_withoutSplit_le u.context.layout u.context.feeRule
     (u.rules 0) u.mode counts
   rw [hmode, hwithout, ChangeMode.withoutSplit_eq_self hone] at hle
-  unfold modeFee residualContext ResidualContext.modeFee
+  unfold modeFee
   rw [hmode]
   refine Nat.le_trans (Nat.le_of_eq ?_) hle
   unfold rules

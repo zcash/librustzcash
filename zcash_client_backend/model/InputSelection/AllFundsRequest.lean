@@ -1,4 +1,3 @@
-import InputSelection.ResidualContext
 import InputSelection.ResidualOutput
 import InputSelection.SearchContext
 
@@ -7,8 +6,9 @@ import InputSelection.SearchContext
 
 An all-funds request asks the wallet to spend all funds in the input classes that it names, and
 names one output that has what is left: the residual output (`ResidualOutput`). A send-max, a
-shielding and a coinbase shielding are all-funds requests. This module defines an all-funds request
-(`AllFundsRequest`), and what the wallet computes from a request and spend counts.
+shielding and a coinbase shielding are all-funds requests. This module defines a bound on the spend
+counts (`PathBound`), an all-funds request (`AllFundsRequest`), and what the wallet computes from a
+request and spend counts.
 
 The fixed context of a request (`AllFundsRequest.context`) holds the other payouts, without the
 residual output. For a residual `r`, the wallet puts the residual output at the value `r` into the
@@ -24,8 +24,6 @@ threshold.
 
 The module also defines:
 
-* the residual context of a request (`AllFundsRequest.residualContext`). The functions of the next
-  two items are those of the residual context (module `ResidualContext`);
 * the layout and the mode fee for spend counts (`AllFundsRequest.layoutOf`,
   `AllFundsRequest.modeFee`), and whether spend counts are within the limits and the bound of the
   request (`AllFundsRequest.withinLimits`). Smaller spend counts are within the limits when greater
@@ -45,6 +43,36 @@ kind of transparent output.
 -/
 
 namespace InputSelection
+
+/-! ## The bound of a request on the spend counts -/
+
+/-- A bound on the spend counts of all input classes together. If spend counts satisfy the bound,
+then all spend counts that are at most those in every input class satisfy it. -/
+structure PathBound where
+  /-- Whether spend counts satisfy the bound. -/
+  holds : SpendCounts → Bool
+  /-- Spend counts satisfy the bound when they are at most, in every input class, spend counts that
+  satisfy it. -/
+  mono : ∀ counts counts' : SpendCounts, (∀ k, counts k ≤ counts' k) → holds counts' = true →
+    holds counts = true
+
+namespace PathBound
+
+/-- The bound that all spend counts satisfy: that of a send-max and of a shielding. -/
+def unbounded : PathBound where
+  holds := fun _ => true
+  mono := fun _ _ _ _ => rfl
+
+/-- The bound of a coinbase shielding. The argument `limit` is the count of the caller. Spend
+counts satisfy the bound when they have at most `limit` inputs in the input classes with coinbase
+outputs, in all these classes together. -/
+def coinbaseInputs (limit : Nat) : PathBound where
+  holds := fun counts =>
+    decide (((InputClass.all.filter InputClass.isCoinbase).map counts).sum ≤ limit)
+  mono := fun _ _ hle h => decide_eq_true
+    (Nat.le_trans (ListSum.sum_map_le_sum_map hle _) (of_decide_eq_true h))
+
+end PathBound
 
 /-! ## Requests -/
 
@@ -117,33 +145,20 @@ theorem rules_hasModeFee (q : AllFundsRequest) (r : Nat) :
 
 /-! ## The layout, the mode fee and the limits -/
 
-/-- The residual context of a request. The argument `q` is the request. The result has the layout
-context, the fee rule and the limits of the fixed context, the context of the rules with the
-residual output at the value 0, and the change mode and the bound of the request. The residual does
-not have the value of the other payouts with the ZIP 233 amount. -/
-def residualContext (q : AllFundsRequest) : ResidualContext :=
-  { layout := q.context.layout
-    feeRule := q.context.feeRule
-    limits := q.context.limits
-    rules := q.rules 0
-    mode := q.mode
-    pathBound := q.pathBound
-    deducted := q.context.payouts.total }
-
 /-- The layout of a transaction. The argument `q` is the request, and `counts` is the spend counts.
 The result is the layout in the change mode of the request, with the residual output. -/
 def layoutOf (q : AllFundsRequest) (counts : SpendCounts) : TransactionLayout :=
-  q.residualContext.layoutOf counts
+  q.context.layout.layout (q.rules 0) q.mode counts
 
 /-- The mode fee as a natural number. The argument `q` is the request, and `counts` is the spend
 counts. The result is the fee under the fee rule of the request for `q.layoutOf counts`. -/
 def modeFee (q : AllFundsRequest) (counts : SpendCounts) : Nat :=
-  q.residualContext.modeFee counts
+  q.context.layout.modeFeeUnder q.context.feeRule (q.rules 0) q.mode counts
 
 /-- The checked mode fee. The argument `q` is the request, and `counts` is the spend counts. The
 result is `none` when the mode fee exceeds `MAX_MONEY`. -/
 def modeFee? (q : AllFundsRequest) (counts : SpendCounts) : Option Zatoshis :=
-  q.residualContext.modeFee? counts
+  q.context.layout.modeFeeUnder? q.context.feeRule (q.rules 0) q.mode counts
 
 /-- The layout with the residual output at any value `r` is `q.layoutOf counts`. -/
 theorem layout_rules (q : AllFundsRequest) (r : Nat) (counts : SpendCounts) :
@@ -162,23 +177,26 @@ theorem modeFee_rules (q : AllFundsRequest) (r : Nat) (counts : SpendCounts) :
 `counts` is the spend counts. The result is `true` when the layout is within the limits, and the
 spend counts satisfy the bound of the request. No fee has a part in the test. -/
 def withinLimits (q : AllFundsRequest) (counts : SpendCounts) : Bool :=
-  q.residualContext.withinLimits counts
+  decide (q.context.limits.WithinLimits q.context.layout (q.layoutOf counts)) &&
+    q.pathBound.holds counts
 
 /-- Spend counts are within the limits of the request exactly when the layout is within the limits
 and the spend counts satisfy the bound. -/
 theorem withinLimits_eq_true_iff (q : AllFundsRequest) (counts : SpendCounts) :
     q.withinLimits counts = true ↔
       q.context.limits.WithinLimits q.context.layout (q.layoutOf counts) ∧
-        q.pathBound.holds counts = true :=
-  q.residualContext.withinLimits_eq_true_iff counts
+        q.pathBound.holds counts = true := by
+  rw [withinLimits, Bool.and_eq_true, decide_eq_true_iff]
 
 /-- Smaller spend counts are within the limits of the request when greater ones are. The size
 estimate satisfies `LayoutContext.EstimateMonotone`, and `counts` is at most `counts'` in every
 input class. -/
 theorem withinLimits_of_le {q : AllFundsRequest} (hmono : q.context.layout.EstimateMonotone)
     {counts counts' : SpendCounts} (hle : ∀ k, counts k ≤ counts' k)
-    (h : q.withinLimits counts' = true) : q.withinLimits counts = true :=
-  ResidualContext.withinLimits_of_le (s := q.residualContext) hmono hle h
+    (h : q.withinLimits counts' = true) : q.withinLimits counts = true := by
+  rw [withinLimits_eq_true_iff] at h ⊢
+  exact ⟨Decidable.byContradiction fun hbreak =>
+    Limits.not_withinLimits_of_counts_le hmono hbreak hle h.1, q.pathBound.mono _ _ hle h.2⟩
 
 /-! ## The residual -/
 
@@ -186,7 +204,7 @@ theorem withinLimits_of_le {q : AllFundsRequest} (hmono : q.context.layout.Estim
 result is the sum of the input totals, less the other payouts with the ZIP 233 amount, less the mode
 fee. It is an integer, and can be less than 0. -/
 def residualOf (q : AllFundsRequest) (c : Candidate) : Int :=
-  q.residualContext.residualOf c
+  (sumClasses c.totals : Int) - (q.context.payouts.total + q.modeFee c.counts : Nat)
 
 /-- The residual of a candidate `c` is the sum of its input totals, less the other payouts with the
 ZIP 233 amount, less the mode fee. -/
@@ -201,14 +219,20 @@ transparent input class, the input can be the first of the class. -/
 theorem residualOf_lt_of_addsInput (q : AllFundsRequest) {c c' : Candidate} {k : InputClass}
     {v : Nat} (hadd : c.AddsInput c' k v) (hpos : k.pool?.isSome → 0 < c.counts k)
     (hv : q.context.layout.classFloor q.context.feeRule k < v) :
-    q.residualOf c < q.residualOf c' :=
-  q.residualContext.residualOf_lt_of_addsInput hadd hpos hv
+    q.residualOf c < q.residualOf c' := by
+  have h := sumClasses_add_modeFeeUnder_add_le_of_addInput hadd hpos q.context.layout
+    q.context.feeRule (q.rules 0) q.mode
+  unfold residualOf modeFee
+  omega
 
 /-- More value with the same spend counts. If `c.TotalsLe c'`, then the residual of `c` is at most
 the residual of `c'`. -/
 theorem residualOf_le_of_totalsLe (q : AllFundsRequest) {c c' : Candidate} (h : c.TotalsLe c') :
-    q.residualOf c ≤ q.residualOf c' :=
-  q.residualContext.residualOf_le_of_totalsLe h
+    q.residualOf c ≤ q.residualOf c' := by
+  have hsum := sumClasses_le_sumClasses h.totals_le
+  unfold residualOf
+  rw [h.counts_eq]
+  omega
 
 /-! ## The preconditions -/
 
