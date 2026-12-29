@@ -6196,38 +6196,68 @@ mod tests {
         }
     }
 
+    /// Returns the references to the coin of `fixture` in the post-quantum pool, which holds
+    /// the coin, and in the legacy pool, which does not.
     #[cfg(feature = "pq-transparent-tests")]
-    #[test]
-    fn zip333_locks_distinguish_the_pool_at_an_outpoint() {
-        let mut fixture = PqSpendFixture::receive();
-        let proposal = fixture.proposal();
-        let expiry = BlockHeight::from(next_height(&fixture.state));
+    fn pq_and_legacy_refs(fixture: &PqSpendFixture) -> (OutputRef, OutputRef) {
         let txid = TxId::from_bytes(*fixture.outpoint.hash());
         let index = fixture.outpoint.n();
         let pq = OutputRef::new(txid, PoolType::ZIP273_TRANSPARENT, index);
         let legacy = OutputRef::new(txid, PoolType::LEGACY_TRANSPARENT, index);
+        (pq, legacy)
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_lock_request_with_the_wrong_pool_locks_nothing() {
+        let mut fixture = PqSpendFixture::receive();
+        let expiry = BlockHeight::from(next_height(&fixture.state));
+        let (pq, exp_failed) = pq_and_legacy_refs(&fixture);
         let owner = LockOwner::random(&mut test_rng());
         let wallet = fixture.state.wallet_mut();
 
-        let result = wallet.lock_outputs(&[pq, legacy], owner, expiry);
-        assert!(matches!(result, Err(LockError::LockFailure(output)) if output == legacy));
-        assert!(
-            wallet
-                .get_locked_outputs(fixture.account)
-                .unwrap()
-                .is_empty()
-        );
+        let result = wallet.lock_outputs(&[pq, exp_failed], owner, expiry);
+        let locked = wallet.get_locked_outputs(fixture.account).unwrap();
 
+        let exp_locked: [OutputRef; 0] = [];
+        assert!(matches!(result, Err(LockError::LockFailure(output)) if output == exp_failed));
+        assert_eq!(locked, exp_locked);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_unlock_with_the_wrong_pool_keeps_the_lock() {
+        let mut fixture = PqSpendFixture::receive();
+        let expiry = BlockHeight::from(next_height(&fixture.state));
+        let (pq, legacy) = pq_and_legacy_refs(&fixture);
+        let owner = LockOwner::random(&mut test_rng());
+        let wallet = fixture.state.wallet_mut();
         wallet.lock_outputs(&[pq], owner, expiry).unwrap();
-        assert!(!wallet.unlock_output(&legacy, owner).unwrap());
-        assert_eq!(wallet.get_locked_outputs(fixture.account).unwrap(), [pq]);
+
+        let unlocked = wallet.unlock_output(&legacy, owner).unwrap();
+        let locked = wallet.get_locked_outputs(fixture.account).unwrap();
+
+        let exp_locked = [pq];
+        assert!(!unlocked);
+        assert_eq!(locked, exp_locked);
+    }
+
+    #[cfg(feature = "pq-transparent-tests")]
+    #[test]
+    fn zip333_unlocking_the_inputs_of_a_proposal_releases_a_pq_coin() {
+        let mut fixture = PqSpendFixture::receive();
+        let proposal = fixture.proposal();
+        let expiry = BlockHeight::from(next_height(&fixture.state));
+        let (pq, _) = pq_and_legacy_refs(&fixture);
+        let owner = LockOwner::random(&mut test_rng());
+        let wallet = fixture.state.wallet_mut();
+        wallet.lock_outputs(&[pq], owner, expiry).unwrap();
+
         unlock_proposal_inputs(wallet, &proposal, owner).unwrap();
-        assert!(
-            wallet
-                .get_locked_outputs(fixture.account)
-                .unwrap()
-                .is_empty()
-        );
+        let locked = wallet.get_locked_outputs(fixture.account).unwrap();
+
+        let exp_locked: [OutputRef; 0] = [];
+        assert_eq!(locked, exp_locked);
     }
 
     #[cfg(all(feature = "pq-transparent-tests", feature = "pczt-tests"))]
